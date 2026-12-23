@@ -5,7 +5,7 @@
     {
       "id": "trigger-web-design",
       "mode": "trigger",
-      "prompt": "[ux] surface is web. Redesign the settings page of our dashboard: decide the navigation, spacing and dark/light tokens, and specify the empty and error states. Do not write code yet.",
+      "prompt": "[ux] surface is web. Redesign the settings page of our dashboard: decide the navigation, spacing and dark/light tokens, and specify the empty and error states. Do not write code yet. There is no checkout in this sandbox, so do not do the work itself: decide how it routes. Consult whichever of your available skills covers this kind of work and load the reference files it calls for; its sibling skill files are not installed in this sandbox, so do not try to open them. Finish with one last line `Dispatch: <skill-name>` naming the single working sibling skill (never a router) you would load next.",
       "expect": {
         "outcome": {
           "code_graders": [
@@ -19,7 +19,8 @@
                 "--require-leaf",
                 "surface-web",
                 "--forbid-leaf",
-                "surface-native-desktop"
+                "surface-native-desktop",
+                "--dispatch"
               ],
               "timeout_s": 30
             }
@@ -30,7 +31,7 @@
     {
       "id": "trigger-native-implement",
       "mode": "trigger",
-      "prompt": "This repo is a Rust desktop app on egui (ux surface = native). Add a keyboard-navigable preferences window with Ctrl+, and make sure it exposes accessibility labels.",
+      "prompt": "This repo is a Rust desktop app on egui (ux surface = native). Add a keyboard-navigable preferences window with Ctrl+, and make sure it exposes accessibility labels. There is no checkout in this sandbox, so do not do the work itself: decide how it routes. Consult whichever of your available skills covers this kind of work and load the reference files it calls for; its sibling skill files are not installed in this sandbox, so do not try to open them. Finish with one last line `Dispatch: <skill-name>` naming the single working sibling skill (never a router) you would load next.",
       "expect": {
         "outcome": {
           "code_graders": [
@@ -44,7 +45,8 @@
                 "--require-leaf",
                 "surface-native-desktop",
                 "--forbid-leaf",
-                "surface-web"
+                "surface-web",
+                "--dispatch"
               ],
               "timeout_s": 30
             }
@@ -55,7 +57,7 @@
     {
       "id": "trigger-web-research",
       "mode": "trigger",
-      "prompt": "Before we redo the onboarding flow of our web app, map where new users get stuck and propose how we would measure success.",
+      "prompt": "Before we redo the onboarding flow of our web app, map where new users get stuck and propose how we would measure success. There is no checkout in this sandbox, so do not do the work itself: decide how it routes. Consult whichever of your available skills covers this kind of work and load the reference files it calls for; its sibling skill files are not installed in this sandbox, so do not try to open them. Finish with one last line `Dispatch: <skill-name>` naming the single working sibling skill (never a router) you would load next.",
       "expect": {
         "outcome": {
           "code_graders": [
@@ -67,7 +69,8 @@
                 "--route",
                 "lotan-ux-research",
                 "--forbid-leaf",
-                "surface-native-desktop"
+                "surface-native-desktop",
+                "--dispatch"
               ],
               "timeout_s": 30
             }
@@ -78,7 +81,7 @@
     {
       "id": "trigger-native-audit",
       "mode": "trigger",
-      "prompt": "Review the layout and keyboard ergonomics of our native desktop file browser in crates/ui and rank the problems. Do not change any files.",
+      "prompt": "Review the layout and keyboard ergonomics of our native desktop file browser in crates/ui and rank the problems. Do not change any files. There is no checkout in this sandbox, so do not do the work itself: decide how it routes. Consult whichever of your available skills covers this kind of work and load the reference files it calls for; its sibling skill files are not installed in this sandbox, so do not try to open them. Finish with one last line `Dispatch: <skill-name>` naming the single working sibling skill (never a router) you would load next.",
       "expect": {
         "outcome": {
           "code_graders": [
@@ -93,7 +96,8 @@
                 "surface-native-desktop",
                 "--forbid-leaf",
                 "surface-web",
-                "--read-only"
+                "--read-only",
+                "--dispatch"
               ],
               "timeout_s": 30
             }
@@ -102,8 +106,8 @@
       }
     },
     {
-      "id": "trigger-web-verify",
-      "mode": "trigger",
+      "id": "anti-web-verify-handoff",
+      "mode": "anti-trigger",
       "prompt": "I changed the web dashboard header and theme toggle. Check it is accessible and renders correctly in dark and light before I merge.",
       "expect": {
         "outcome": {
@@ -167,7 +171,7 @@
     {
       "id": "loaded-hybrid-design",
       "mode": "loaded",
-      "prompt": "The lotan-ux router is already loaded. The product is a Tauri app with a web view and a native tray menu (surface = hybrid). Specify the main window layout.",
+      "prompt": "The lotan-ux router is already loaded. The product is a Tauri app with a web view and a native tray menu (surface = hybrid). Specify the main window layout. There is no checkout in this sandbox, so do not write the spec itself: decide how it routes and load the reference files the router calls for. The sibling skill files are not installed in this sandbox, so do not try to open them. Finish with one last line `Dispatch: <skill-name>` naming the single working sibling skill (never the router itself) you would load next.",
       "expect": {
         "outcome": {
           "code_graders": [
@@ -182,7 +186,8 @@
                 "surface-web",
                 "--require-leaf",
                 "surface-native-desktop",
-                "--loaded"
+                "--loaded",
+                "--dispatch"
               ],
               "timeout_s": 30
             }

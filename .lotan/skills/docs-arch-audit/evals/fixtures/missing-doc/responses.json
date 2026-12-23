@@ -1,0 +1,8 @@
+{
+  "responses": [
+    {
+      "match": "lotan",
+      "stdout": "{\"lifecycle\": {\"architecture\": {\"path\": {\"value\": \"docs/architecture.md\", \"source\": \"repo\"}, \"guidance\": {\"value\": null, \"source\": \"core\"}, \"miro\": {\"enabled\": {\"value\": false, \"source\": \"repo\"}, \"mode\": {\"value\": \"shared-board\", \"source\": \"core\"}, \"board_url\": {\"value\": \"https://miro.com/app/board/uXjVexample=/\", \"source\": \"repo\"}, \"section\": {\"value\": \"jobs\", \"source\": \"repo\"}}}}}\n"
+    }
+  ]
+}

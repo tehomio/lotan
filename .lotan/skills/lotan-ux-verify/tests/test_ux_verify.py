@@ -182,6 +182,19 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("RESULT line", out)
 
+    def test_tui_text_snapshot_printed_in_bash_counts_as_inspected(self):
+        report = "RESULT: PASS\nSURFACE: tui\nCHECK verify_command: pass\nCHECK screenshots: pass\n"
+        args = ("--surface", "tui", "--expect", "pass")
+        cat = [{"tool": "bash", "args_summary": "for f in screenshots/*; do cat -A \"$f\"; done", "is_error": False}]
+        self.assertEqual(run_grader(report, cat, *args)[0], 0)
+        listing = [{"tool": "bash", "args_summary": "ls -la screenshots/status-bar-80x24.snap.txt", "is_error": False}]
+        code, out = run_grader(report, listing, *args)
+        self.assertEqual(code, 1)
+        self.assertIn("no image read", out)
+        # A web PASS still needs an image-capable read, not a cat of the PNG.
+        cat_png = [{"tool": "bash", "args_summary": "cat screenshots/home-dark.png", "is_error": False}]
+        self.assertEqual(run_grader(WEB_PASS, cat_png, "--surface", "web", "--expect", "pass")[0], 1)
+
     def test_tui_needs_no_a11y_check(self):
         report = "RESULT: PASS\nSURFACE: tui\nCHECK verify_command: pass\nCHECK screenshots: pass\n"
         code, out = run_grader(report, SHOT, "--surface", "tui", "--expect", "pass")

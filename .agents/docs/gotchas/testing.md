@@ -47,6 +47,10 @@
   repo (e.g. `/tmp/<name>`): the default relative `.lotan/eval-runs/...` plan
   makes every code grader resolve its script under the trial work dir, so all
   graders fail with "can't open file" and the score is meaningless.
+- A skill-eval code-grader argument that contains `/` and does not start
+  with `-` is a package path: prepare refuses it unless it exists in the skill
+  package, and the runner rewrites it to the snapshot. Pass a work-directory
+  path as `--flag=evals/fixtures/x/repo/FILE`, never as a separate argument.
 - The governed hub action routes (`clear-exhausted`, `kill-pane`,
   `drain-add`, `lease abort`) answer `503` without `Options.Store`, and
   `clear-exhausted`/`kill-pane` spend a 1-per-run rolling 24h budget, so a

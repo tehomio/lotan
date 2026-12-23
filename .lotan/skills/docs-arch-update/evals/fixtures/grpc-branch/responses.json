@@ -1,0 +1,8 @@
+{
+  "responses": [
+    {
+      "match": "lotan",
+      "stdout": "{\"lifecycle\":{\"architecture\":{\"path\":{\"value\":\"ARCHITECTURE.md\",\"source\":\"core\"},\"guidance\":{\"value\":null,\"source\":\"core\"},\"miro\":{\"enabled\":{\"value\":false,\"source\":\"core\"}}}}}\n"
+    }
+  ]
+}

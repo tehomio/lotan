@@ -132,6 +132,36 @@ class RouteTests(unittest.TestCase):
         code, _ = run_grader([WEB], "Done.", "--anti")
         self.assertEqual(code, 1)
 
+    def test_dispatch_line_stands_in_for_an_uninstalled_sibling(self):
+        args = ("--route", "lotan-ux-design", "--require-leaf", "surface-web", "--dispatch")
+        code, out = run_grader([ROUTER, WEB], "Plan.\nDispatch: `lotan-ux-design`", *args)
+        self.assertEqual(code, 0, out)
+        code, out = run_grader([ROUTER, WEB], "Plan.\nDispatch: lotan-ux-audit", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("expected sibling lotan-ux-design", out)
+        code, out = run_grader([ROUTER, WEB], "Plan.", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("no Dispatch", out)
+        # A sibling actually read still counts against the case.
+        code, out = run_grader([ROUTER, AUDIT, WEB], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("extra siblings", out)
+
+    def test_bash_print_of_a_leaf_counts_but_listing_does_not(self):
+        args = ("--route", "lotan-ux-design", "--require-leaf", "surface-web",
+                "--forbid-leaf", "surface-native-desktop", "--dispatch")
+        cat = {"tool": "bash", "args_summary": "cd skills/lotan-ux && cat references/surface-web.md"}
+        code, out = run_grader([ROUTER, cat], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 0, out)
+        ls = {"tool": "bash", "args_summary": "ls references/surface-web.md"}
+        code, out = run_grader([ROUTER, ls], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("surface-web was not read", out)
+        wrong = {"tool": "bash", "args_summary": "head -50 references/surface-native-desktop.md"}
+        code, out = run_grader([ROUTER, cat, wrong], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("wrong-surface", out)
+
     def test_empty_answer_fails(self):
         code, out = run_grader([ROUTER, DESIGN], "  \n", "--route", "lotan-ux-design")
         self.assertEqual(code, 1)

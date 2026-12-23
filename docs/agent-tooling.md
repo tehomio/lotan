@@ -93,6 +93,8 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
 - `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
   `passed: true`) only with zero invalid and missing trials, `with_skill` pass
   rate `1.0` for every skill, and no `reject` verdict.
+- A trial the runner could not finish is `invalid`, never a pass, and is
+  never retried; a run cannot be resumed. See *Invalid trials* below.
 - Fixture `bin/` (or `*/bin/`) directories are prepended to the trial `PATH`
   so a case can mock `lotan`, `gh`, `bd`, `git` and the like; `bin/pi` is
   refused and the host `PATH` stays available to code graders.
@@ -107,6 +109,38 @@ blocks a skill-touching diff that lacks a passing blast-radius score. Before
 a change to the suite itself merges, run the full corpus
 (`prepare --all`, `--max-cost-usd 15`); it must score `passed: true` with
 `failed_skills`, `invalid` and `missing` all `0`.
+
+**Invalid trials.** A score with `invalid > 0` has not passed, whatever the
+other trials show, and its affected skills score `run-more`. Never edit,
+delete or re-score records to get around it. Instead:
+
+1. Read why each trial is invalid. Each record under
+   `<plan>/skills/<skill>/records/` that has `"status": "invalid"` carries an
+   `invalid_reason` and an `error`:
+   `jq -r 'select(.status == "invalid") | [.case, .invalid_reason, .error] | @tsv' <plan>/skills/*/records/*.json`.
+2. **Transient failure** (`truncated:error` from a provider API error, a
+   `runner-error` from a cancelled or killed run, or a one-off timeout):
+   prepare a fresh suite with the same selection (`--affected` and the same
+   ref), then run and score it again. The gate needs one passing report for
+   the current head. A `--filter <skill>` run of only the incomplete skills is
+   useful for diagnosis, but it does not replace that report. If the fresh
+   run would take total spend past the standing `--max-cost-usd 10`, ask the
+   operator before you start it (`lotan ask` in a pane).
+3. **Repeatable failure** (the same case is invalid again, or the reason is
+   `no-final-text`, `output-cap` or `nonzero-exit`): treat it as a case
+   defect, like a failing case. Read the trial's `.jsonl` events, fix the
+   case (for example a prompt that sends the agent into an unbounded task),
+   and run again.
+4. Record each run, with its invalid count and reasons, in the bead or PR
+   notes next to the passing report.
+
+**Case fixtures.** A trial starts in an empty work directory with only the
+case's `fixtures` copied in, and a skill's sibling files (such as a router's
+hidden working skills) are not installed beside it. A case that needs a
+repository, policy (`lotan --json status`) or git history must ship them as
+fixtures and shims, and say in the prompt where to work. A router case states
+that siblings are not installed and grades a final `Dispatch: <skill>` line.
+Otherwise a correct agent stops on the empty sandbox and the case fails.
 
 ## Overlay layers and modes
 
