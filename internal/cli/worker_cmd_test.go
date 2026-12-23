@@ -1231,8 +1231,8 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 // adds its port as the auto-forwarded tracker port.
 func TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker(t *testing.T) {
 	server := func(host string, port int64) config.Tracker {
-		shape, db := config.TrackerShapeServer, "beads"
-		return config.Tracker{Shape: &shape, ServerHost: &host, ServerPort: &port, ServerDatabase: &db}
+		shape := config.TrackerShapeServer
+		return config.Tracker{Shape: &shape, ServerHost: &host, ServerPort: &port}
 	}
 	local := config.TrackerShapeLocal
 	for _, tc := range []struct {
@@ -1255,6 +1255,38 @@ func TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker(t *testing.T) {
 				t.Fatalf("TrackerHostPort = %d, AllowHostPorts = %v; want %d, [4318 5432]", spec.TrackerHostPort, spec.AllowHostPorts, tc.want)
 			}
 		})
+	}
+}
+
+// TestWorkerSandboxSpecForwardsAUserLayerLoopbackTracker: a server shape set in
+// the user layer ~/.lotan/overlay/config.toml, with no server_database (the
+// database lives in .beads/metadata.json), is a loaded identity, and its
+// loopback port is forwarded into an isolated sandbox.
+func TestWorkerSandboxSpecForwardsAUserLayerLoopbackTracker(t *testing.T) {
+	isolateEnvironment(t)
+	t.Setenv("HOME", fitHome(t))
+	repo := t.TempDir()
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(layout.UserLayerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = 3307\n"
+	if err := os.WriteFile(filepath.Join(layout.UserLayerDir, "config.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if id, ok := cfg.Tracker.Identity(); !ok || id.Shape != config.TrackerShapeServer || id.ServerPort != 3307 {
+		t.Fatalf("Identity() = (%+v, %v), want the user layer's server shape", id, ok)
+	}
+	spec := workerSandboxSpec(cfg, config.Sandbox{Backend: "bwrap", Network: "isolated"})
+	if spec.TrackerHostPort != 3307 {
+		t.Fatalf("TrackerHostPort = %d, want 3307", spec.TrackerHostPort)
 	}
 }
 

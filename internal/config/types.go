@@ -854,16 +854,14 @@ type Tracker struct {
 	// turns the phase off.
 	CommitIntervalSeconds float64 `toml:"commit_interval_seconds"`
 
-	// Shape, ServerHost, ServerPort and ServerDatabase are the tracker identity keys as the
-	// committed .agents/lotan.toml sets them or, when it sets none, the home-local layer
-	// does (nil = not set). A home-local identity contradicting a committed one is refused
-	// (admitHomeTrackerIdentity), and every other layer setting one is refused
-	// (refuseUncommittedTrackerIdentity); read the resolved identity with Identity, or outside
-	// Load with ReadTrackerIdentity.
-	Shape          *string `toml:"shape"`
-	ServerHost     *string `toml:"server_host"`
-	ServerPort     *int64  `toml:"server_port"`
-	ServerDatabase *string `toml:"server_database"`
+	// Shape, ServerHost and ServerPort are the tracker identity keys as the user layers set
+	// them (nil = not set; an unset shape is local). Anywhere else they are retired, warned
+	// about and never decoded, as server_database is in every layer: the database comes from
+	// .beads/metadata.json. Read the loaded-config view with Identity, and the full identity
+	// (with the database) with ReadTrackerIdentity.
+	Shape      *string `toml:"shape"`
+	ServerHost *string `toml:"server_host"`
+	ServerPort *int64  `toml:"server_port"`
 
 	// External is the external issue tracker tickets are imported from
 	// ([tracker.external], local-only). See enterprise.go.

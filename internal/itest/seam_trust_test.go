@@ -901,7 +901,7 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	// 5c. With pasta present the run is wrapped in pasta with no published
 	// ports, host loopback denied but for the allowlist plus the loopback
 	// tracker port lotan forwards on its own, and no gateway-to-loopback map.
-	writeFile(t, w.LocalConfig, "[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = 3307\nserver_database = \"beads\"\n", 0o600)
+	writeFile(t, w.LocalConfig, "[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = 3307\n", 0o600)
 	w.setSandbox(isolated + "\nallow_host_ports = [5432]")
 	res, evs = w.work("isolated", w.agentTouchesMarker()...)
 	if res.Code != 0 {

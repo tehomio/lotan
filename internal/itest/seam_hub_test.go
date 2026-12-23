@@ -169,8 +169,9 @@ type hubLoop struct {
 	Interval string
 }
 
-// configure writes the user-wide config, the committed tracker identity of
-// a worker and a remote naming hubRepoName.
+// configure writes the user-wide config, a worker's tracker identity (shape,
+// host and port in the user layer ~/.lotan/overlay/config.toml, the database
+// in bd's committed .beads/metadata.json) and a remote naming hubRepoName.
 func (h hubLoop) configure() {
 	e := h.e
 	e.t.Helper()
@@ -183,9 +184,10 @@ func (h hubLoop) configure() {
 		e.t.Fatal(err)
 	}
 	if h.Worker {
-		writeFile(e.t, filepath.Join(e.Repo, ".agents", "lotan.toml"), fmt.Sprintf(
-			"[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = %d\nserver_database = \"app\"\n", h.Dolt.Port), 0o644)
-		e.Git("add", ".agents/lotan.toml")
+		writeFile(e.t, filepath.Join(e.Home, ".lotan", "overlay", "config.toml"), fmt.Sprintf(
+			"[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = %d\n", h.Dolt.Port), 0o600)
+		writeFile(e.t, filepath.Join(e.Repo, ".beads", "metadata.json"), `{"backend":"dolt","dolt_mode":"server","dolt_database":"app"}`, 0o644)
+		e.Git("add", "-f", ".beads/metadata.json")
 		e.Git("commit", "--quiet", "-m", "shared tracker")
 		e.Git("push", "--quiet", "origin", "main")
 	}

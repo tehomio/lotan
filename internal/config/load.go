@@ -357,6 +357,11 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	maps.Copy(retired, warnRetiredUsageEnabled(md, path))
 	maps.Copy(retired, warnRetiredWorkerKeys(md, path))
 	maps.Copy(retired, warnRetiredTopTier(md, path))
+	// The tracker shape, host and port are read only from the user layers (as
+	// ReadTrackerIdentity reads them); anywhere else, and server_database anywhere, they are
+	// retired: warned about, skipped by the refusals below and kept out of cfg.
+	identityLayer := isTrackerIdentityLayer(layer.kind, committed)
+	maps.Copy(retired, warnRetiredTrackerKeys(md, path, identityLayer))
 	warnMisplacedLifecycleTables(md, path, committed)
 	// [[fleets]] and [fleet] are retired tables: nothing under them is an
 	// unknown key. Their own warning is normalizeDrains's, below.
@@ -373,27 +378,8 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 			return toml.MetaData{}, nil, false, err
 		}
 	}
-	// The tracker identity is held to a stricter, positive test than the refusals above: a
-	// layer may carry it only when it IS the policy file the loader opened (the same device
-	// and inode), not merely when isCommittedLayer treats it as committed defensively.
-	isPolicyFile := layer.kind == layerPolicy ||
-		(policyInfo != nil && read.info != nil && os.SameFile(read.info, policyInfo))
-	// The home-local layer may carry an identity too, judged alone against the committed one
-	// (the only layer decoded before it): it supplies the identity only when nothing is
-	// committed, and is refused when it contradicts a committed one.
-	switch {
-	case isPolicyFile:
-	case layer.kind == layerHome:
-		if err := admitHomeTrackerIdentity(cfg.Tracker.identityKeys(), md, top, path); err != nil {
-			return toml.MetaData{}, nil, false, err
-		}
-	default:
-		if err := refuseUncommittedTrackerIdentity(md, path); err != nil {
-			return toml.MetaData{}, nil, false, err
-		}
-	}
 	unknown := unknownKeys(md, path, retired)
-	if err := decodeLayer(cfg, md, top, path, repoRoot, committed); err != nil {
+	if err := decodeLayer(cfg, md, top, path, repoRoot, committed, identityLayer); err != nil {
 		return toml.MetaData{}, nil, false, err
 	}
 	if committed {
@@ -1361,7 +1347,7 @@ func validateTracker(section Tracker) (Tracker, error) {
 		return Tracker{}, err
 	}
 	section.CommitIntervalSeconds = interval
-	if _, _, err := resolveTrackerIdentity(section.identityKeys()); err != nil {
+	if _, err := resolveTrackerIdentity(section.identityKeys()); err != nil {
 		return Tracker{}, err
 	}
 	return section, nil

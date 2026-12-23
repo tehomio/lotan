@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/tracker"
 )
@@ -93,26 +94,33 @@ func TestTrackerCommitIsLoopIndependent(t *testing.T) {
 	}
 }
 
-// committedRepo is a temp repository whose .agents/lotan.toml holds body.
-func committedRepo(t *testing.T, body string) string {
+// userLayerRepo is a temp repository under a fresh HOME whose user layer
+// (~/.lotan/overlay/config.toml) holds body.
+func userLayerRepo(t *testing.T, body string) string {
 	t.Helper()
+	home := fitHome(t)
+	t.Setenv("HOME", home)
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".agents"), 0o755); err != nil {
+	layout, err := config.ResolveLayout(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".agents", "lotan.toml"), []byte(body), 0o600); err != nil {
+	if err := os.MkdirAll(layout.UserLayerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layout.UserLayerDir, "config.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
 }
 
-func TestTrackerCommitSeamFollowsACommittedLocalIdentity(t *testing.T) {
+func TestTrackerCommitSeamFollowsAUserLayerLocalIdentity(t *testing.T) {
 	t.Setenv("DOLT_REMOTE_USER", "")
 	runner := &process.RecordingRunner{}
 	runner.Register([]string{"bd", "dolt", "status"}, `{"mode":"embedded"}`, 0)
 	runner.Register([]string{"bd", "dolt", "commit"}, "", 0)
 	res := trackerCommit(runner, tracker.Request{
-		Point: tracker.PointClaim, Message: "m", Repo: committedRepo(t, "[tracker]\nshape = \"local\"\n"),
+		Point: tracker.PointClaim, Message: "m", Repo: userLayerRepo(t, "[tracker]\nshape = \"local\"\n"),
 	})
 	if !res.Durable || !res.Committed || res.Mode != "embedded" || res.Pushed || res.Reason != "" {
 		t.Fatalf("result %+v", res)
@@ -122,10 +130,10 @@ func TestTrackerCommitSeamFollowsACommittedLocalIdentity(t *testing.T) {
 	}
 }
 
-func TestTrackerCommitSeamRefusesAnInvalidCommittedIdentity(t *testing.T) {
+func TestTrackerCommitSeamRefusesAnInvalidUserLayerIdentity(t *testing.T) {
 	runner := &process.RecordingRunner{}
 	res := trackerCommit(runner, tracker.Request{
-		Point: tracker.PointClaim, Message: "m", Repo: committedRepo(t, "[tracker]\nserver_host = \"h\"\n"),
+		Point: tracker.PointClaim, Message: "m", Repo: userLayerRepo(t, "[tracker]\nshape = \"server\"\n"),
 	})
 	if res.Durable || res.Reason != "identity-invalid" || len(runner.Calls) != 0 {
 		t.Fatalf("result %+v calls %v", res, runner.Calls)

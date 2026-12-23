@@ -613,46 +613,53 @@ ignored`, where `<key>` is `selection.include_labels`, `selection.domain`,
 
 ### `[tracker]`
 
-Go-only (`lotan`). Holds the repository's tracker identity and the scheduler loop's interval tracker commit.
+Go-only (`lotan`). Holds the repository's tracker shape, host and port and the scheduler loop's interval tracker commit.
 
 | Key | Default | Notes |
 |---|---|---|
 | `commit_interval_seconds` | `300` | seconds between interval commits; `0` (or negative) turns the phase off; `NaN`/`Inf` refused at load |
-| `shape` | none | `"local"` or `"server"`; committed layer, or home-local when none is committed |
-| `server_host` | none | non-empty string; server shape only |
-| `server_port` | none | integer 1-65535; server shape only |
-| `server_database` | none | non-empty string; server shape only |
+| `shape` | `"local"` | `"local"` or `"server"`; user layers only |
+| `server_host` | none | non-empty string; needed by the server shape; user layers only |
+| `server_port` | none | integer 1-65535; needed by the server shape; user layers only |
 
-**Tracker identity.** The four keys `shape`, `server_host`, `server_port` and
-`server_database` are accepted in the committed `.agents/scheduler.toml` and,
-only when that declares no identity, in the machine-private home-local layer
-(`~/.lotan/repos/<repo key>/config.toml`, the `local_config` path
-`lotan config --paths` prints; the checkout's legacy `.scheduler/config.toml`
-is never read). The repo key is the hash of the Git common directory, so every
-linked worktree of the repository reads the same home-local identity: a public
-repository can keep its private tracker server out of its history and still
-claim from fresh worktrees. The home-local keys are judged alone, as one
-complete identity, never combined with committed keys. A committed identity
-always wins: a home-local identity that names the same one loads, and one that
-contradicts it (or sits beside an invalid committed one) is a load refusal.
-Any identity key in the environment-named file or in an explicit `--config`
-file is a load refusal. The identity is ABSENT when none of
-the four is set and PRESENT when `shape = "server"` with all three `server_*`
-keys, or `shape = "local"` with none. Every other combination is refused at load,
-naming the key: a `server_*` key without `shape`, an unknown shape, a missing,
-empty or out-of-range `server_*` key, or a `server_*` key beside
-`shape = "local"`. The loader never refuses an ABSENT identity and there is no
-built-in default; `lotan tracker commit` refuses it (`identity-missing`), so a
-claim halts and a hand-off reports `not-replicated`.
+**Tracker identity.** One shared reader (`config.ReadTrackerIdentity`) resolves it:
+
+- **Shape, host and port** come from the four user layers, in precedence order
+  `~/.lotan/overlay/config.toml`, `~/.lotan/config.toml`,
+  `~/.lotan/overlay/repos/<owner>/<repo>/config.toml` and the machine-local
+  `~/.lotan/repos/<hash>/config.toml` (the `local_config` path
+  `lotan config --paths` prints); the last layer that sets a key wins. An unset
+  shape is the built-in `local`, so an identity always resolves. A per-repository
+  `shape = "local"` opts one repository out of a user-wide server default (the
+  server keys then do nothing). The server shape needs `server_host` and
+  `server_port`; a missing, empty or out-of-range one, or an unknown shape, is
+  refused at load, naming the key.
+- **The database** is `dolt_database` in bd's `<tracker dir>/.beads/metadata.json`,
+  else in the primary checkout's (the parent of the Git common directory), so a
+  linked worktree without its own copy still resolves it. A server shape with
+  neither file, or without the key, is `identity-invalid`, naming the file. Lotan
+  only reads that file; it never writes mode, host or port to it.
+- **A tracker kept under `~/.lotan`** (the externalized tracker) is always `local`.
+
+The committed `.agents/lotan.toml` `shape`, `server_host` and `server_port`, and
+`server_database` in any layer, are **retired**: the configuration still loads, one
+warning per layer names the keys (never their values), and they are ignored.
+`$LOTAN_CONFIG` and `--config` are not user layers either: an identity key there
+draws the same warning and is ignored, so the loaded view (`Tracker.Identity`, which
+the worker sandbox uses to forward a loopback Dolt port and which needs no
+database) and the commit read the same layers.
 
 In the server shape a write is durable only when `bd dolt status --json` reports
 mode `external`, running, and the configured host (`localhost`, `127.0.0.1` and
-`::1` are one host), port and database; nothing is pushed. In the local shape the
+`::1` are one host), port and the metadata database; anything else is
+`server-mismatch`, so a `BEADS_DOLT_*` environment or `--database` pointing at
+another repository on a shared server commits nothing. In the local shape the
 probe must report `embedded`; writes are durable once written locally, the local
 commit is best-effort, and nothing is pushed or pulled. A probe whose mode
-contradicts the shape is `shape-mismatch`. Tevel's own value is the server shape
-at `dolt.example.com:3306`, database `tevel`; see
-[the decision](../.agents/docs/decisions/shachar-tracker-identity.md).
+contradicts the shape is `shape-mismatch` (a server-mode bd under the default
+local shape included: set the server shape in `~/.lotan/overlay/config.toml`).
+When `lotan` is missing or too old, `bead_tracker.py` resolves no identity: it
+reports `identity-unavailable`, runs no probe and the claim halts.
 
 A workflow commits the tracker at its claim and at its hand-off. The interval
 commit is the third point: it bounds the window between those two, so a long

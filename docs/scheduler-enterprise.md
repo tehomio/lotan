@@ -41,12 +41,14 @@ interval, `[git]`, `[forge.review_loop]`, `[forge] type`, `[worktree]` branch an
 templates (`branch_template`, `base_ref`, `epic_branch_template`, `remove_on_archive`,
 sweep settings), `[selection]`, `[stall]`, `[reap]`, `[reload] enabled`, `[refresh]`,
 `[prompts]` (relative repo globs only), `[telemetry] enabled` and `attributes`,
-`[spawn_budget]`, `[top_tier]`, `[tracker] shape`, its commit interval and its
-`server_host`, `server_port` and `server_database`, the `[zellij]` markers,
+`[spawn_budget]`, `[top_tier]`, the `[tracker]` commit interval, the `[zellij]` markers,
 `[worker] orchestrator_persona` and `research_persona`, `antigravity.default_family`,
 and the `[usage]` rotation keys (`auth_keys`, `provider_weights`, `discover_accounts`,
 `poll_seconds`, `stale_after_seconds`, `handoff_grace_seconds`). This list is a
-summary: `committableKeys` in `internal/config/enterprise.go` is authoritative.
+summary: `committableKeys` in `internal/config/enterprise.go` is authoritative. The
+committed `[tracker]` `shape`, `server_host`, `server_port` and `server_database` are
+retired (warned about and ignored): the tracker identity comes from the user layers
+and `.beads/metadata.json` (see [`[tracker]`](./scheduler-configuration-zellij-1.md#tracker)).
 
 These are local-only, and a committed layer that sets them is refused:
 
