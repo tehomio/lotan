@@ -542,7 +542,7 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 	})
 }
 
-func TestDeployAuthSurfacesOnlyWhileActive(t *testing.T) {
+func TestDeployAuthSurfacesWhileActiveOrHeld(t *testing.T) {
 	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	active := &model.DeployAuth{GrantID: "g1", GrantedBy: "ops", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), Note: "maint window"}
 	for name, d := range map[string]*model.DeployAuth{
