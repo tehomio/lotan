@@ -34,7 +34,9 @@ A test that reaches a commit without its own private `HOME` therefore reads the
 developer's real `~/.lotan/overlay/config.toml` (often a server shape) and
 fails only on that machine; set `HOME` to a fresh 0755 temp dir and write the
 fixture identity there (`userTrackerLayer` in `internal/config`, `cfgRepo` in
-`internal/tracker`).
+`internal/tracker`). Inside a worker pane the launcher's
+`LOTAN_TRACKER_IDENTITY` replaces those layers (honoured only with `LOTAN_RUN`
+set and `LOTAN_REPO` the same repository), so clear it in a test's env helper.
 
 ## Telemetry names are lotan-spelled constants
 

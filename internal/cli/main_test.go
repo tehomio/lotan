@@ -38,6 +38,7 @@ func isolateEnvironment(t *testing.T) {
 	t.Setenv(config.WorkerCmdEnv, "")
 	t.Setenv(worker.EnvRun, "")
 	t.Setenv(worker.EnvSpawn, "")
+	t.Setenv(config.EnvTrackerIdentity, "")
 }
 
 // stubGit replaces the git seam for one test and restores it afterwards.

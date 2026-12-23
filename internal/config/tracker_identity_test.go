@@ -348,3 +348,69 @@ func TestLoadRefusesAnInvalidUserLayerIdentity(t *testing.T) {
 		})
 	}
 }
+
+// LOTAN_TRACKER_IDENTITY replaces the user layers only in the launcher's own pane (LOTAN_RUN set
+// and LOTAN_REPO the same repository); anywhere else the layers decide. A honoured value that is
+// not exactly one valid identity is refused whole, never half-applied, and never echoed.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata
+func TestLauncherTrackerIdentityIsHonouredOnlyInTheLaunchersPane(t *testing.T) {
+	const launched = `{"shape":"server","server_host":"db.example.test","server_port":3307}`
+	wantLaunched := TrackerIdentity{Shape: "server", ServerHost: "db.example.test", ServerPort: 3307, ServerDatabase: "d"}
+	setup := func(t *testing.T, run, repoEnv, value string) string {
+		t.Helper()
+		repo := newRepo(t)
+		userTrackerLayer(t, repo, "user", localShape)
+		trackerMetadata(t, repo, `{"dolt_database":"d"}`)
+		if repoEnv == "self" {
+			repoEnv = repo
+		}
+		t.Setenv(envWorkerRun, run)
+		t.Setenv(envWorkerRepo, repoEnv)
+		t.Setenv(EnvTrackerIdentity, value)
+		return repo
+	}
+	honoured := []struct {
+		name, run, repo string
+		want            TrackerIdentity
+	}{
+		{name: "launcher pane", run: "r1", repo: "self", want: wantLaunched},
+		{name: "outside a pane", run: "", repo: "self", want: TrackerIdentity{Shape: "local"}},
+		{name: "another repository's pane", run: "r1", repo: t.TempDir(), want: TrackerIdentity{Shape: "local"}},
+	}
+	for _, tc := range honoured {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := setup(t, tc.run, tc.repo, launched)
+			if got, err := ReadTrackerIdentity(repo); err != nil || got != tc.want {
+				t.Fatalf("ReadTrackerIdentity = (%+v, %v), want %+v", got, err, tc.want)
+			}
+		})
+	}
+	if got := TrackerIdentityEnvValue(wantLaunched); got != launched {
+		t.Fatalf("TrackerIdentityEnvValue = %s, want %s", got, launched)
+	}
+	if got := TrackerIdentityEnvValue(TrackerIdentity{Shape: "local"}); got != `{"shape":"local"}` {
+		t.Fatalf("local TrackerIdentityEnvValue = %s", got)
+	}
+	for _, value := range []string{
+		`server:db.example.test:3307`,
+		`{"shape":"server","server_host":"zzleak"}`,
+		`{"shape":"server","server_host":"zzleak","server_port":0}`,
+		`{"shape":"server","server_host":"zzleak","server_port":"3307"}`,
+		`{"shape":"local","server_port":3307}`,
+		`{"server_host":"zzleak","server_port":3307}`,
+		`{"shape":"local","token":"zzleak"}`,
+		`{"shape":"local"} {"shape":"zzleak"}`,
+		`{"shape":"remote"}`,
+	} {
+		t.Run("refuses "+value, func(t *testing.T) {
+			repo := setup(t, "r1", "self", value)
+			got, err := ReadTrackerIdentity(repo)
+			if err == nil || !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), EnvTrackerIdentity) {
+				t.Fatalf("ReadTrackerIdentity = (%+v, %v), want a config error naming %s", got, err, EnvTrackerIdentity)
+			}
+			if strings.Contains(err.Error(), "zzleak") {
+				t.Fatalf("error %q quotes the value", err)
+			}
+		})
+	}
+}

@@ -1154,8 +1154,10 @@ Runtime state stays under `~/.lotan/repos/<hash>/`.
 ### Requirement: Tracker identity comes from user-level layers and bd metadata
 
 One shared reader SHALL resolve the identity:
-- `shape` (`local` default, or `server`), `server_host` and `server_port` from the user configuration layers;
+- `shape` (`local` default, or `server`), `server_host` and `server_port` from the user configuration layers, except in a worker pane as below;
 - the database from `dolt_database` in the tracker's `.beads/metadata.json` (the checkout's, else the primary checkout's).
+
+Inside a worker pane, `shape`, `server_host` and `server_port` SHALL come from `LOTAN_TRACKER_IDENTITY` instead of the user layers, which the reader SHALL then not open (a sandbox masks or denies them). The variable SHALL be honoured only when `LOTAN_RUN` is set and `LOTAN_REPO` is the same repository; elsewhere it SHALL be ignored. Its value SHALL be exactly `{"shape":"local"}` or `{"shape":"server","server_host":<host>,"server_port":<port>}`; any other honoured value SHALL be refused as invalid, naming the variable but not echoing its value, and never applied in part. No user layer file SHALL be exposed to a pane for this.
 
 A tracker kept under `~/.lotan` SHALL be `local`. A server shape missing host, port or metadata database SHALL be invalid, naming what is missing. Lotan SHALL never write mode, host or port to `.beads/metadata.json`.
 
@@ -1163,6 +1165,17 @@ A tracker kept under `~/.lotan` SHALL be `local`. A server shape missing host, p
 
 - **WHEN** `~/.lotan/overlay/config.toml` sets `shape = "server"` with host and port, and `~/.lotan/overlay/repos/acme/widget/config.toml` sets `shape = "local"`
 - **THEN** the identity of `acme/widget` is `local`
+
+#### Scenario: A sandboxed pane resolves the launcher's identity
+
+- **WHEN** `~/.lotan/overlay/config.toml` sets `shape = "server"` with host and port, and a worker pane whose sandbox hides or denies `~/.lotan` runs `lotan tracker commit`
+- **THEN** the pane resolves the same shape, host and port as the host from `LOTAN_TRACKER_IDENTITY`, without reading any user layer
+
+#### Scenario: The pane identity is honoured only in the launcher's pane
+
+- **WHEN** `LOTAN_TRACKER_IDENTITY` is set but `LOTAN_RUN` is unset, or `LOTAN_REPO` names another repository
+- **THEN** the identity comes from the user layers
+- **AND** a honoured value that is not JSON, has an unknown key or trailing data, lacks `shape`, or carries server keys on the local shape is refused as invalid
 
 #### Scenario: Committed identity keys are retired
 
