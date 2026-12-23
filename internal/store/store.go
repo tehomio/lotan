@@ -226,6 +226,7 @@ func (s *Store) LoadBoard() (model.Board, error) {
 	}
 
 	return model.Board{
+		DeployAuth:         schedulerState.DeployAuth,
 		RetiredMolecules:   retired,
 		Runs:               runs,
 		SchedulerQuestions: schedulerState.Questions,
