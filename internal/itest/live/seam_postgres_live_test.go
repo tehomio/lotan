@@ -14,8 +14,11 @@ package itestlive_test
 // dedup entries and cascading a repository's deletion, and the migration v7
 // defect tables (hub_deploy_soaks, hub_defects, hub_defect_events,
 // hub_defect_retros) shared between the connections, pruned by retention and
-// cleaned by DeleteRepo. Everything lives in a scratch schema dropped at the
-// end, so the DSN may name a shared database.
+// cleaned by DeleteRepo, and the migration v9 release-pipeline tables
+// (hub_release_plans, hub_release_qualifications, hub_release_promotions)
+// sharing plans, freezes, qualification superseding, promotions, and
+// ON DELETE CASCADE across connections. Everything lives in a scratch schema
+// dropped at the end, so the DSN may name a shared database.
 
 import (
 	"crypto/rand"
@@ -88,6 +91,8 @@ func scratchSchema(t *testing.T, dsn string) string {
 // of the repository and no other repository's.
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-697
+	// itaudit:drift-reviewed=lotan-xc5p6.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",
@@ -97,6 +102,9 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v7 store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 		},
 		MaxDuration: 2 * time.Minute,
@@ -410,5 +418,78 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	if n := count(standalone, hubstore.BudgetActionClearExhausted, "run-1", time.Time{}); n != 1 {
 		t.Errorf("standalone budget entries after a repository deletion = %d, want 1 (untouched)", n)
+	}
+
+	// Release-pipeline tables (hub_release_plans, hub_release_qualifications,
+	// hub_release_promotions): shared CRUD across both connections,
+	// FreezeQueuedReleasePlans, SupersedeOldQualifications, and ON DELETE CASCADE.
+	const rpRepo, rpOther = "org/live-rp", "org/live-rp-other"
+	for _, id := range []string{rpRepo, rpOther} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	if _, err := stores[0].PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-live-1", HubRepoID: rpRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindSolo, State: hubstore.ReleasePlanActive,
+		TargetVersion: "0.19.0", RiskScore: 75, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutReleasePlan %s: %v", rpRepo, err)
+	}
+	if _, err := stores[0].PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-live-other", HubRepoID: rpOther, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanActive,
+		TargetVersion: "0.19.1", RiskScore: 5, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutReleasePlan %s: %v", rpOther, err)
+	}
+	if got, err := stores[1].GetReleasePlan(ctx, "plan-live-1"); err != nil || got.TrainKind != hubstore.ReleaseTrainKindSolo {
+		t.Fatalf("GetReleasePlan on the other connection = %+v, %v; want solo plan-live-1", got, err)
+	}
+	if n, err := stores[1].FreezeQueuedReleasePlans(ctx, rpRepo, "live soak failure", now); err != nil || n != 1 {
+		t.Fatalf("FreezeQueuedReleasePlans = %d, %v; want 1", n, err)
+	}
+	if got, err := stores[0].GetReleasePlan(ctx, "plan-live-1"); err != nil || got.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("GetReleasePlan after freeze = %+v, %v; want frozen", got, err)
+	}
+	shaA, shaB := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if _, err := stores[0].UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID: "qual-live-1", HubRepoID: rpRepo, PlanID: "plan-live-1", HeadSHA: shaA,
+		Cycle: 1, Status: hubstore.ReleaseQualPassed, Layer1Status: hubstore.ReleaseCheckPassed,
+		GoldenTierAStatus: hubstore.ReleaseCheckPassed, StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification shaA: %v", err)
+	}
+	if _, err := stores[1].UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID: "qual-live-2", HubRepoID: rpRepo, PlanID: "plan-live-1", HeadSHA: shaB,
+		Cycle: 1, Status: hubstore.ReleaseQualPassed, Layer1Status: hubstore.ReleaseCheckPassed,
+		GoldenTierAStatus: hubstore.ReleaseCheckPassed, StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification shaB: %v", err)
+	}
+	if n, err := stores[0].SupersedeOldQualifications(ctx, rpRepo, "", shaB, now); err != nil || n != 1 {
+		t.Fatalf("SupersedeOldQualifications = %d, %v; want 1", n, err)
+	}
+	if q, err := stores[1].GetReleaseQualification(ctx, "qual-live-1"); err != nil || q.Status != hubstore.ReleaseQualSuperseded {
+		t.Fatalf("qual-live-1 after supersede = %+v, %v; want superseded", q, err)
+	}
+	if _, err := stores[0].UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-live-1", HubRepoID: rpRepo, PlanID: "plan-live-1", ReleaseTag: "v0.19.0",
+		CommitSHA: shaB, Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertReleasePromotion: %v", err)
+	}
+	if err := stores[1].DeleteRepo(ctx, rpRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", rpRepo, err)
+	}
+	plans, perr := stores[0].ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: rpRepo})
+	quals, qerr := stores[0].ListReleaseQualifications(ctx, hubstore.ReleaseQualificationFilter{HubRepoID: rpRepo})
+	promos, prerr := stores[0].ListReleasePromotions(ctx, hubstore.ReleasePromotionFilter{HubRepoID: rpRepo})
+	if err := errors.Join(perr, qerr, prerr); err != nil || len(plans)+len(quals)+len(promos) != 0 {
+		t.Fatalf("after DeleteRepo(%s): %d plans, %d quals, %d promos (%v); want 0 (ON DELETE CASCADE)", rpRepo, len(plans), len(quals), len(promos), err)
+	}
+	if kept, err := stores[0].ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: rpOther}); err != nil || len(kept) != 1 {
+		t.Fatalf("other repo release plans after DeleteRepo = %+v, %v; want 1 kept", kept, err)
 	}
 }

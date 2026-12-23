@@ -143,6 +143,22 @@ type Options struct {
 	// accepts a Release Please PR with no CI checks (allow_no_checks); nil
 	// means false for every repository.
 	ReleaseAllowNoChecks func(repo hubstore.Repo) bool
+	// ReleasePipelineEnabled reports whether repo has [release_pipeline]
+	// enabled. When nil or returning false for repo, the release pipeline has
+	// no effect on merges, Release Please PRs, approvals or deploys, and
+	// writing calls to the release-plan, qualification and promotion routes
+	// are refused with 409; read routes remain available.
+	ReleasePipelineEnabled func(repo hubstore.Repo) bool
+	// ReleasePipelineRequireAttestation reports whether repo requires a
+	// head_sha-pinned RC qualification attestation before merging a Release
+	// Please PR when ReleasePipelineEnabled is true. When nil, defaults to
+	// true for opted-in repositories.
+	ReleasePipelineRequireAttestation func(repo hubstore.Repo) bool
+	// OnReleaseSoakFailure, when set, is called when a Ring 1 promotion soak
+	// reports failed so the host can run the trusted rollback adapter, file a
+	// caused-by fix bead, and emit supervisor wakes without hubserver importing
+	// hubsupervisor.
+	OnReleaseSoakFailure ReleaseSoakFailureFunc
 	// ApprovalDecided, when set, is called after a human decides a
 	// server-held approval, to wake the server flow waiting on it.
 	ApprovalDecided func(ctx context.Context, a hubstore.Approval)
@@ -183,6 +199,11 @@ type Server struct {
 	// (in-flight re-check, ResolveApproval, row -> merging) across repos; it is
 	// never held across forge I/O.
 	releaseMergeMu sync.Mutex
+	// releaseStateMu guards releaseStateLocks, which serializes per-repository
+	// release-plan, soak-result, and release-train hold/window transitions so
+	// concurrent writers cannot interleave stale snapshots.
+	releaseStateMu    sync.Mutex
+	releaseStateLocks map[string]*sync.Mutex
 }
 
 // New builds a Server with an empty registry.
@@ -408,6 +429,16 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-train", s.handleReleaseTrain)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/holds", s.handleReleaseTrainHolds)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-plans", s.handleReleasePlanList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans", s.handleReleasePlanCreate)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-plans/{planId}", s.handleReleasePlanGet)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/promote", s.handleReleasePlanPromote)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze", s.handleReleasePlanFreeze)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationRecord)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive", s.handleReleaseQualificationWaive)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-promotions", s.handleReleasePromotionList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result", s.handleReleasePromotionSoakResult)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerGet)
 	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
 	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)

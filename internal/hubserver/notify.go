@@ -130,3 +130,81 @@ func (n *NotifyStore) UpsertDefectRetro(ctx context.Context, r hubstore.DefectRe
 	}
 	return err
 }
+
+// PutReleasePlan implements hubstore.Store.
+func (n *NotifyStore) PutReleasePlan(ctx context.Context, p hubstore.ReleasePlan) (hubstore.ReleasePlan, error) {
+	out, err := n.Store.PutReleasePlan(ctx, p)
+	if err == nil {
+		n.notify(ChangeReleasePipeline, out.HubRepoID)
+	}
+	return out, err
+}
+
+// UpdateReleasePlanIfState implements hubstore.Store.
+func (n *NotifyStore) UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error {
+	err := n.Store.UpdateReleasePlanIfState(ctx, p, expectedState)
+	if err == nil {
+		repoID := p.HubRepoID
+		if repoID == "" {
+			if row, gerr := n.GetReleasePlan(ctx, p.PlanID); gerr == nil {
+				repoID = row.HubRepoID
+			}
+		}
+		n.notify(ChangeReleasePipeline, repoID)
+	}
+	return err
+}
+
+// FreezeQueuedReleasePlans implements hubstore.Store.
+func (n *NotifyStore) FreezeQueuedReleasePlans(ctx context.Context, hubRepoID, reason string, now time.Time) (int, error) {
+	count, err := n.Store.FreezeQueuedReleasePlans(ctx, hubRepoID, reason, now)
+	if err == nil && count > 0 {
+		n.notify(ChangeReleasePipeline, hubRepoID)
+	}
+	return count, err
+}
+
+// UpsertReleaseQualification implements hubstore.Store.
+func (n *NotifyStore) UpsertReleaseQualification(ctx context.Context, q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, error) {
+	out, err := n.Store.UpsertReleaseQualification(ctx, q)
+	if err == nil {
+		n.notify(ChangeReleasePipeline, out.HubRepoID)
+	}
+	return out, err
+}
+
+// UpsertReleaseQualificationAdmin implements hubstore.Store.
+func (n *NotifyStore) UpsertReleaseQualificationAdmin(ctx context.Context, q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, error) {
+	out, err := n.Store.UpsertReleaseQualificationAdmin(ctx, q)
+	if err == nil {
+		n.notify(ChangeReleasePipeline, out.HubRepoID)
+	}
+	return out, err
+}
+
+// SupersedeOldQualifications implements hubstore.Store.
+func (n *NotifyStore) SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error) {
+	count, err := n.Store.SupersedeOldQualifications(ctx, hubRepoID, component, activeHeadSHA, now)
+	if err == nil && count > 0 {
+		n.notify(ChangeReleasePipeline, hubRepoID)
+	}
+	return count, err
+}
+
+// SupersedeOldQualificationsBefore implements hubstore.Store.
+func (n *NotifyStore) SupersedeOldQualificationsBefore(ctx context.Context, hubRepoID, component, activeHeadSHA string, observedAt, now time.Time) (int, error) {
+	count, err := n.Store.SupersedeOldQualificationsBefore(ctx, hubRepoID, component, activeHeadSHA, observedAt, now)
+	if err == nil && count > 0 {
+		n.notify(ChangeReleasePipeline, hubRepoID)
+	}
+	return count, err
+}
+
+// UpsertReleasePromotion implements hubstore.Store.
+func (n *NotifyStore) UpsertReleasePromotion(ctx context.Context, p hubstore.ReleasePromotion) (hubstore.ReleasePromotion, error) {
+	out, err := n.Store.UpsertReleasePromotion(ctx, p)
+	if err == nil {
+		n.notify(ChangeReleasePipeline, out.HubRepoID)
+	}
+	return out, err
+}

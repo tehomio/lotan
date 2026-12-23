@@ -1,0 +1,100 @@
+# Release Pipeline & Golden Bug-Bead Qualification
+
+Lotan's agentic release pipeline gates stable releases between "PRs merged to `main`" and production rollout using deterministic risk scoring, AST-based migration-collision detection, a two-layer Release Candidate (RC) qualification gate, a two-tier Golden Bug-Bead Regression Suite, and ringed post-release promotion with automatic train freeze on soak failure.
+
+## 1. Three-Archetype Release Model
+
+Every repository opts into one of three archetypes via data-only `[release.pipeline]` in `.agents/lifecycle.toml` and trusted server policy in `--supervisor-config`:
+
+| Archetype | Reference Repo | Pre-Merge Planning Gate | Ring 0 Qualification | Stable Cut | Ring 1 Soak & Ring 2 Rollout |
+|---|---|---|---|---|---|
+| `versioned-artifact` | `tehomio/lotan` | Risk scorer + AST `migrations.go` collision gate + solo-vs-batch train | `v<next>-rc.<N>.<sha7>` via `rc_qualify.yml` -> `release.yml` (`workflow_call`) -> Ephemeral RC Sandbox (`<=20m`) + Layer 2 QA/Golden Tier B (`<=15m`) + optional Ring 0b `staging_adapter` | `ReleasePRManager` gated on exact `head_sha` `ReleaseReadiness` attestation (+ `release-promote` for `solo`/major) | Ring 1 prod soak -> opens Ring 2 fleet rollout; soak failure rolls back, engages `release_hold` + `patch-only`, freezes queued plans, and drains a `caused-by` fix bead |
+| `staged-monorepo` | `tehomio/zaphon` | Per-component risk scoring + cross-repo `solo` coupling | Component `dev` deployment + deterministic Tier A + read-only `qa-breaker` diff probe | Per-component `ReleasePRManager` serialized 1-at-a-time after `head_sha` attestation | Prod bump PR -> Ring 1 prod soak -> auto-freeze + rollback on failure |
+| `continuous-gitops` | `tehomio/tevel` | Layer-risk solo-vs-batch PR trains | Read-only pre-merge plan/template/check + diff blast-radius `qa-breaker` attestation on PR `head_sha` | Direct merge to `main` gated by `ReleasePlan` + attestation | Post-apply Ring 1 soak -> auto-freeze + `deploy_hold` + forward-fix bead on failure |
+
+## 2. Deterministic Risk Scoring & `migrations.go` Collision Gate
+
+`internal/releaseplan` scores every candidate PR or epic deterministically (stdlib only) into one of three train kinds persisted in `hub_release_plans`:
+
+- **`patch`** (score `< 20`, zero solo triggers, patch-safe): auto-admitted and auto-released after a passing RC qualification.
+- **`batchable`** (score `< 50`, zero solo triggers): requires `RoleAdmin` approval of `release-plan-approve` before opening the capability window, then auto-releases on green RC.
+- **`solo`** (score `>= 50` or any solo trigger: DB migration, `proto/`, security/auth/Vault/sandbox/deploy/update paths, cross-repo coupling, major/breaking change): requires both `release-plan-approve` AND `release-promote` approvals, and automatically triggers Ring 0b staging when touching server, migration, UI, deploy, or proto surfaces.
+
+For Go repositories with `internal/hubstore/migrations.go`, `releaseplan.DetectMigrationVersions` parses `var migrations = []migration{...}` via `go/parser` + `go/ast` and refuses duplicate or non-contiguous migration versions with HTTP `409 migration-version-collision`. While an active `solo` plan or in-flight RC is active, incompatible capability merges are refused with HTTP `409 release-plan-blocked`.
+
+## 3. Configuration & Trust Boundaries
+
+### Committable Data-Only Lifecycle Table (`.agents/lifecycle.toml`)
+
+Layered `Core -> Global -> Repo -> HomeLocal`, strictly data-only (zero commands, URLs, or secrets; never executed by `lotan-server`):
+
+```toml
+[release.pipeline]
+archetype = "versioned-artifact"
+deterministic_timeout_minutes = 20   # hard ceiling: 1..20
+agentic_timeout_minutes = 15         # hard ceiling: 1..15
+max_rc_cycles = 2                    # hard ceiling: 1..2
+staging_required_for = ["solo", "migration", "ui"]
+golden_dataset_dir = ".agents/benchmarks/release-regression"
+tier_a_timeout_minutes = 5           # hard ceiling: 1..5
+tier_b_max_tasks = 8                 # hard ceiling: 1..8
+tier_b_max_cost_usd = 5.0            # hard ceiling: >0..25.0
+
+[release.pipeline.risk_paths]
+solo_prefixes = ["internal/hubstore/migrations.go", "proto/", "internal/hubvault/", "internal/hubdeploy/", "internal/sandbox/", "internal/update/"]
+solo_tokens = ["auth", "vault", "sandbox", "migration", "deploy", "update"]
+migration_files = ["internal/hubstore/migrations.go"]
+proto_files = ["proto/lotan/hub/v1/hub.proto"]
+```
+
+### Local-Only CLI Defaults (`~/.lotan/config.toml`)
+
+Top-level `[release_pipeline]` (`golden_model`, `golden_tier`, `golden_max_cost_usd`, `rc_sandbox_image`, `hub_repo_id`) is strictly local-only and refused with exit code `2` if present in a committed `.agents/lotan.toml`.
+
+### Trusted Server Config (`lotan-server --supervisor-config`)
+
+`lotan-server` reads server-side release-pipeline enforcement and deploy/soak adapters exclusively from `--supervisor-config` (`[release_pipeline]` and `[repos."<id>".release_pipeline]`). Startup fails closed with exit code `2` on unknown keys, caps exceeding `20m`/`15m`/`2` cycles, unknown adapter references, or `enabled = true` without a configured server forge.
+
+## 4. Two-Layer RC Qualification & `.github/workflows/rc_qualify.yml`
+
+Push-triggered runs of `.github/workflows/rc_qualify.yml` on `main` are gated behind the repository variable `LOTAN_RC_QUALIFY_ON_PUSH == 'true'`: when unset (or any other value), `rc_tag` and every downstream job (`rc_release`, `rc_sandbox_layer1`, `rc_agentic_layer2`, `rc_attest`, `rc_prune`) are skipped cleanly so the run never tags, builds, attests, prunes, or fails. `workflow_dispatch` on `refs/heads/main` always runs regardless of `LOTAN_RC_QUALIFY_ON_PUSH`. Activation sequence: apply the `tehomio/tevel` Vault change adding `rc_qualify.yml@refs/heads/main` to `lotan_release_callers`, verify with one `workflow_dispatch` run, then set `LOTAN_RC_QUALIFY_ON_PUSH=true`.
+
+1. **RC Tag & Build (`rc_tag` -> `rc_release`):** `.config/mise/scripts/lotan-rc-tag.sh` cuts `v<next>-rc.<N>.<sha7>` strictly at `refs/heads/main` tip (respecting `RELEASE_HOLD`), then invokes `.github/workflows/release.yml` via `workflow_call`, preserving `release.yml`'s Vault OIDC `lotan-release` and separated build/publish pod boundary. Older RC GitHub Releases are pruned by `release_prune.py --line shachar --kind rc --keep 5` (never deleting git tags).
+2. **Layer 1 Deterministic RC Sandbox (`rc_sandbox_layer1`, `ubuntu-latest`, `<= 20m`):** `.config/mise/scripts/lotan-rc-sandbox.sh` runs:
+   - `v(N-1) -> RC` Postgres forward migration in the real distroless `lotan-server` container + concurrent startup race check (`lotan-71za`);
+   - Real `dolt sql-server` (`v2.8.6`) + checksum-pinned `bd v1.3.4` tracker and worker lease cycle (`lotan-wyzs`);
+   - `v(N-1) -> RC` CLI asset upgrade and `lotan verify --user`;
+   - Unmocked live Playwright verification (`mise run hubui:verify:live`) against the running RC container;
+   - Loopback rate-limited fake forge (`X-RateLimit-Remaining`, `304` ETags);
+   - **Tier A Golden Bug-Bead Deterministic Replay** (`lotan release golden run --tier deterministic`, zero LLM, `<= 5m`).
+3. **Layer 2 `qa-breaker` Agentic QA & Tier B Golden Slice (`rc_agentic_layer2`, `<= 15m`):** Installs pinned `pi` and reads `LOTAN_RC_LLM_API_KEY`, failing closed when `run_agentic_qa=true` or `run_tier_b=true` without credentials and skipping cleanly with a notice otherwise. Boots the RC `lotan-server` against an ephemeral scratch database with an ephemeral probe token and runs `lotan release qualify --layer 2 --approve-model-run --rc-endpoint-url <url> --rc-probe-token-file <file> --max-tasks 8 --max-cost-usd 5.0`, executing:
+   - The context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA agent (`internal/releaseqa`) targeting `git diff <last-stable-tag>..<rc-head-sha>`, active `ReleasePlan` risk, and affected OpenSpec requirements against the booted RC (`git status --porcelain` verified unchanged before/after, ephemeral probes under `${TMPDIR:-/tmp}/lotan-rc-qa-XXXXXX`);
+   - The Tier B Golden Bug-Bead agentic slice (`internal/releasegolden`), folded into `golden_tier_b` (`skipped` on an empty selection, never passing Layer 2 without a passing `qa-breaker` verdict).
+4. **Attestation (`rc_attest`):** Emits `lotan.release.readiness/v1` pinned to the exact `head_sha` and posts it to `POST /api/v1/repos/{repoId}/release-qualifications`. Moving `head_sha` marks prior qualifications `superseded` and re-locks `#519` `ReleasePRManager`. Up to `max_rc_cycles = 2` failed RC cycles file repro-first bug beads before escalating `needs_human` with an `rc-qualification-exhausted` wake.
+
+## 5. Operator CLI, Hub APIs & Hub Web UI
+
+### CLI (`lotan release`)
+
+Legacy run teardown (`lotan release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]`) is preserved unchanged alongside six release-pipeline sub-verbs emitting `lotan.release.*/v1` JSON under `--json`:
+
+- `lotan release plan [--local | --propose] [--hub-repo R] [--base origin/main] [--component C] [--json]`
+- `lotan release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P] [--base REF] [--rc-endpoint-url URL] [--rc-probe-token T | --rc-probe-token-file P] [--readiness-out P] [--approve-model-run] [--max-cost-usd F] [--post] [--json]`
+- `lotan release status [--hub-repo R] [--json]`
+- `lotan release promote --hub-repo R --plan ID [--head-sha SHA] [--note TEXT] [--json]` (admin only)
+- `lotan release waive --hub-repo R --qual ID --head-sha SHA --reason TEXT [--json]` (admin only)
+- `lotan release golden validate|scaffold|run|graduate [...]`
+
+### Hub HTTP APIs & RBAC
+
+All 10 routes under `/api/v1/repos/{repoId}/release-{plans,qualifications,promotions}*` publish `release-pipeline` SSE events (`ChangeReleasePipeline`, zero `hub.proto` changes). `POST .../release-plans/{planId}/promote` and `POST .../release-qualifications/{qualId}/waive` are `humanOnlyRoute` endpoints: `RoleSupervisor` tokens receive HTTP `403` with an audited `api.request` denial in `hub_action_audit`.
+
+### Hub Web UI (`Releases` Tab)
+
+The per-repository **Releases** tab (`/repos/:client/releases`) subscribes to `release-pipeline` SSE and displays the active Release Plan risk/collision card, RC Qualification & `ReleaseReadiness` attestation panel (with confirmation dialogs for Promote/Freeze/Waive), and Ring `0 -> 1 -> 2` promotion/soak-freeze tracker. The **Supervisors** screen renders enriched `release-plan-approve` and `release-promote` approval cards.
+
+## Related
+
+- [Agentic Benchmark & Golden Regression Suite](./scheduler-bench.md)
+- [Escaped Defects, QA and Rollback](./scheduler-defects-qa.md)
+- [Testing Policy](./testing.md)

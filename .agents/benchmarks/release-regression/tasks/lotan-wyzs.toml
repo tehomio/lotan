@@ -1,0 +1,25 @@
+id = "lotan-wyzs"
+title = "A hub lease release hands the bead back so the re-dispatch claim is not refused"
+surface = "cross-surface"
+tier = "micro"
+prompt = """
+Deterministic replay of lotan-wyzs (escaped in v0.14.7): releasing a hub lease left assignee=lotan-hub on the bead, so the re-dispatch claim was refused. Aborting a live lease must let the hub re-lease the same bead to the worker. Runs the real RC lotan-server and lotan worker loop over a real Dolt SQL server and the pinned bd."""
+timeout_s = 300
+
+[fixture]
+dir = "fixtures/lotan-wyzs"
+
+[regression]
+bead_id = "lotan-wyzs"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+graduated_test = ""
+components = ["hubdispatch", "doltbeads"]
+risk_weight = 7
+created_at = "2026-12-23T00:00:00Z"
+replay_command = ["fixtures/lotan-wyzs/replay.sh"]
+
+# The replay exits 0 only when the escape stays fixed and prints the sentinel last.
+[expect.outcome]
+contains = ["replay ok: lotan-wyzs"]

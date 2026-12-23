@@ -184,7 +184,13 @@ neither, the hub picks the repository's newest soak. A failed rollback exits `1`
 and leaves the holds set. While an admin owns the release (`lotan release owner`), a
 supervisor token is refused `409 release-owned-by-other` and nothing runs; a
 non-owner admin's rollback proceeds with a `release-owned-by:<name>` warning.
-The hub's own rollback of a failed soak is not gated by the owner.
+The hub's own rollback of a failed soak is not gated by the owner, and runs
+only for the current Ring 1 promotion while it is `soaking` or `deploying` and
+its own linked deploy soak is still running (with no fallback to another soak).
+A late `failed` report on an already-healthy, frozen, or superseded promotion
+sets `release_hold`, freezes queued plans, and wakes a person without changing
+what is deployed; use `POST /rollback` (with its owner check) if a rollback is
+wanted.
 
 `clear-hold` lifts both holds through the release-train holds route (human only)
 once the forward fix is deployed. It does not resume a paused defect flow: use
