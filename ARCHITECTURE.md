@@ -449,9 +449,15 @@ does not compile.
   harness adapters from it. `internal/cli` resolves `init`, `verify`,
   `activate`, and `tiers resolve` by the detected scope: the Lotan source
   checkout (`config.IsLotanSource`), a consumer repository, or outside any
-  repository (the user scope). The removed `--stealth` flag (and `--user` on `activate` and
-  `tiers resolve`) is hidden and exits 2 before any read or write; on `init`, `update`
-  and `verify` the hidden `--user` is a deprecated user-scope alias that reads no repository for scope, assets, registration, migration guards or configuration (only the process-wide telemetry export policy still honours the repository's read-only `[telemetry]` opt-out). `lotan update`,
+  repository (the user scope). The removed `--stealth` flag is hidden and
+  exits 2 before any read or write, as does `--user` on `activate` and
+  `tiers resolve`. On `init`, `update`, and `verify`, the hidden `--user` is a
+  deprecated alias for the user scope, because older releases still send it.
+  That alias reads only the user-global configuration layers
+  (`config.LoadUser`) and never reads the selected repository for scope,
+  assets, registration, or migration guards. The one exception is the
+  process-wide telemetry export policy. It still reads the repository's
+  `[telemetry]` opt-out, read-only, so it can only suppress export. `lotan update`,
   `update --assets-only`, and the loop's release watch target only the user
   scope (`~/.lotan/user-assets`, through `update.ReconcileUser`). They never
   write a repository checkout's tracked files, run no `git push`, and open no
@@ -588,6 +594,12 @@ unavailable instead of running the agent unsandboxed.
   reports the files as deferred. The liveness check (`hasLiveRun` in
   `internal/cli`) fails closed: an empty state directory, an unreadable runs
   directory or board, or a configuration that does not load counts as live.
+- Legacy home-root core retirement (`install.RetireLegacyUserCore`, run by a
+  user-scope reconcile) removes a file under the old `~/.lotan/` core
+  directories only when the file is an unedited copy. Its bytes must equal the
+  current payload entry, carry the generated marker, or match a digest in the
+  frozen `internal/install/legacy_payload_sha256.txt` list of released files.
+  It keeps and reports every other file and every symlink.
 - An eval trial refuses (`ErrRefused`) before any model call when its sandbox
   cannot run: `Preflight` probes the backend, and any OS other than Linux
   or macOS is refused.
