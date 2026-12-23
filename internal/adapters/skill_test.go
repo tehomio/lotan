@@ -153,6 +153,7 @@ func TestSkillWrapperOmitsMetadataWhenNotDisabled(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Workflow adapter rendering forwards source frontmatter
 func TestWorkflowWrapperForwardsSourceFrontmatter(t *testing.T) {
 	tmpl := "---\nname: \"{{name}}\"\ndescription: {{description}}\n{{metadata}}---\n" + GeneratedMarker + "\nRead `.lotan/workflows/{{name}}.md` now.\n"
 	src := "---\nname: w1\ndescription: Run the flow.\ndisable-model-invocation: true\n---\n\n# W1\n"

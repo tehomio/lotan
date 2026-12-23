@@ -176,6 +176,7 @@ func wantFindings(t *testing.T, r spectrace.Report, want []string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
 func TestCheckResolvesBindingsInEveryLanguage(t *testing.T) {
 	dir := t.TempDir()
 	writeRepo(t, dir, baseRepo())
@@ -190,6 +191,7 @@ func TestCheckResolvesBindingsInEveryLanguage(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
 func TestCheckReportsTestToSpecAndCoverageFindings(t *testing.T) {
 	const searchSpec = "openspec/specs/app/search/spec.md"
 	const dashSpec = "openspec/specs/app/dashboard/spec.md"
@@ -277,6 +279,7 @@ func gitRepo(t *testing.T, files map[string]string) (string, func(args ...string
 	return dir, git
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
 func TestCheckAgainstADiffBase(t *testing.T) {
 	modified := strings.Replace(authSrc, "Tokens rotate.", "Tokens rotate hourly.", 1)
 	reviewedPy := "# @spec-drift-reviewed: lotan-abc\n" + baseRepo()[pyTest]
