@@ -420,3 +420,53 @@ func TestPrepareSuiteAffectedExcludesContentIdenticalToMain(t *testing.T) {
 		t.Fatalf("empty score = %+v, %v", rep, err)
 	}
 }
+
+func TestRunSuiteRelativePlanResolvesPackageGraders(t *testing.T) {
+	root := t.TempDir()
+	skillDir := filepath.Join(root, ".lotan", "skills")
+	write(t, filepath.Join(skillDir, "demo.md"), "---\nname: demo\ndescription: Demo skill. Not for other work.\n---\n# demo\n")
+	write(t, filepath.Join(skillDir, "demo", "evals", "evals.json"), `{"schema_version":1,"skill":"demo","evals":[{
+	 "id":"c1","mode":"loaded","prompt":"Do demo.","expect":{"outcome":{"contains":["OK: 3"],"code_graders":[
+	  {"id":"pkg-script","command":["sh","evals/check.sh"],"timeout_s":10}]}}}]}`)
+	write(t, filepath.Join(skillDir, "demo", "evals", "check.sh"), "#!/bin/sh\ngrep -q 'OK: 3' \"$EVAL_FINAL_TEXT_FILE\"\n")
+	if err := os.MkdirAll(filepath.Join(root, ".lotan", "eval-runs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "replay")}
+	t.Chdir(root)
+
+	t.Run("suite", func(t *testing.T) {
+		relSuite := filepath.Join(".lotan", "eval-runs", "suite-rel")
+		if _, err := PrepareSuite(SuiteOptions{Root: ".", All: true, Out: relSuite}); err != nil {
+			t.Fatalf("PrepareSuite: %v", err)
+		}
+		sum, err := RunSuite(context.Background(), relSuite, RunOptions{ApproveModelRun: true, Runner: runner})
+		if err != nil || sum.Failed() || sum.Trials != 2 {
+			t.Fatalf("RunSuite(%q) = %+v, %v", relSuite, sum, err)
+		}
+		rec := trialsByArm(t, filepath.Join(relSuite, "skills", "demo"))[ArmWithSkill][0]
+		if len(rec.Graders) != 1 || rec.Graders[0].ID != "pkg-script" || !rec.Graders[0].Passed {
+			t.Fatalf("graders = %+v, want pkg-script to pass", rec.Graders)
+		}
+		rep, err := ScoreSuite(relSuite)
+		if err != nil || !rep.Passed {
+			t.Fatalf("ScoreSuite(%q) = %+v, %v", relSuite, rep, err)
+		}
+	})
+
+	t.Run("single plan", func(t *testing.T) {
+		relPlan := filepath.Join(".lotan", "eval-runs", "plan-rel")
+		if _, err := Prepare(PrepareOptions{Skill: filepath.Join(".lotan", "skills", "demo.md"), Out: relPlan}); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		sum, err := Run(context.Background(), relPlan, RunOptions{ApproveModelRun: true, Runner: runner})
+		if err != nil || sum.Failed() || sum.Trials != 2 {
+			t.Fatalf("Run(%q) = %+v, %v", relPlan, sum, err)
+		}
+		rec := trialsByArm(t, relPlan)[ArmWithSkill][0]
+		if len(rec.Graders) != 1 || rec.Graders[0].ID != "pkg-script" || !rec.Graders[0].Passed {
+			t.Fatalf("graders = %+v, want pkg-script to pass", rec.Graders)
+		}
+	})
+}
