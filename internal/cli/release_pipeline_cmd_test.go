@@ -305,3 +305,137 @@ max_rc_cycles = 1
 		t.Fatalf("expected repo-attributed release.pipeline in status output:\n%s", out)
 	}
 }
+
+func isolateReleaseTestEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LOTAN_REPO", "")
+	t.Setenv("LOTAN_RUN", "")
+	t.Setenv("LOTAN_STATE_DIR", "")
+	t.Setenv("LOTAN_JOURNAL", "")
+	t.Setenv("LOTAN_HUB_LEASE", "")
+}
+
+func TestReleaseQualifyResolvesDatasetFromRepoRootAndFailsClosed(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	dir := initReleaseTestGitRepo(t)
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing default dataset must fail closed for both layer 1 and layer 2 (no vacuous pass).
+	t.Chdir(sub)
+	if code, out, errs := runCapture(t, "release", "qualify", "--layer", "1", "--json"); code != exitError || !strings.Contains(errs, "golden dataset") {
+		t.Fatalf("missing dataset layer 1: code=%d err=%q out=%s", code, errs, out)
+	}
+	if code, out, errs := runCapture(t, "release", "qualify", "--layer", "2", "--approve-model-run", "--json"); code != exitError || !strings.Contains(errs, "golden dataset") {
+		t.Fatalf("missing dataset layer 2: code=%d err=%q out=%s", code, errs, out)
+	}
+
+	// Scaffold a failing Tier A task in repoRoot and run from sub/: must resolve against repoRoot and fail closed.
+	code, _, errs := runCapture(t, "release", "golden", "scaffold",
+		"--bead", "lotan-abc1", "--escaped", "v0.1.0", "--tier", "deterministic", "--title", "subdir repro")
+	if code != exitOK {
+		t.Fatalf("scaffold from sub: code=%d err=%q", code, errs)
+	}
+	replayPath := filepath.Join(dir, ".agents", "benchmarks", "release-regression", "fixtures", "lotan-abc1", "replay.sh")
+	if err := os.WriteFile(replayPath, []byte("#!/usr/bin/env bash\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errs := runCapture(t, "release", "golden", "validate", "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("validate from sub: code=%d err=%q out=%s", code, errs, out)
+	}
+	if vdoc := decode(t, out); vdoc["valid"] != true || vdoc["active_tier_a"] != float64(1) {
+		t.Fatalf("validate from sub doc=%v", vdoc)
+	}
+
+	if code, out, _ := runCapture(t, "release", "golden", "run", "--tier", "deterministic", "--json"); code != exitTickFailed {
+		t.Fatalf("golden run from sub: code=%d want %d out=%s", code, exitTickFailed, out)
+	}
+
+	code, out, _ = runCapture(t, "release", "qualify", "--layer", "1", "--json")
+	if code != exitTickFailed {
+		t.Fatalf("qualify failing tier A from sub: code=%d want %d out=%s", code, exitTickFailed, out)
+	}
+	var qdoc releaseQualifyDoc
+	if err := json.Unmarshal([]byte(out), &qdoc); err != nil {
+		t.Fatalf("decode qualify: %v\n%s", err, out)
+	}
+	if qdoc.Readiness.Verdict != releaseplan.StatusFailed || qdoc.Readiness.Layer1 != releaseplan.StatusFailed || qdoc.Readiness.GoldenTierA != releaseplan.StatusFailed {
+		t.Fatalf("unexpected qualify readiness from sub: %+v", qdoc.Readiness)
+	}
+
+	// Graduate the only Tier A task: qualify with 0 active tasks must fail closed (never layer1=passed).
+	if code, _, errs := runCapture(t, "release", "golden", "graduate",
+		"--task", "lotan-abc1", "--test", "internal/cli.TestReleaseQualifyResolvesDatasetFromRepoRootAndFailsClosed"); code != exitOK {
+		t.Fatalf("graduate from sub: code=%d err=%q", code, errs)
+	}
+	code, out, _ = runCapture(t, "release", "qualify", "--layer", "1", "--json")
+	if code != exitTickFailed {
+		t.Fatalf("qualify empty active tier A: code=%d want %d out=%s", code, exitTickFailed, out)
+	}
+	qdoc = releaseQualifyDoc{}
+	if err := json.Unmarshal([]byte(out), &qdoc); err != nil {
+		t.Fatalf("decode empty qualify: %v\n%s", err, out)
+	}
+	if qdoc.Readiness.Verdict != releaseplan.StatusFailed || qdoc.Readiness.Layer1 != releaseplan.StatusFailed || qdoc.Readiness.GoldenTierA != "skipped" {
+		t.Fatalf("unexpected empty-tier qualify readiness: %+v", qdoc.Readiness)
+	}
+}
+
+func TestReleaseSubverbsSurfaceInvalidLifecycleAndApplyDefaults(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	dir := initReleaseTestGitRepo(t)
+
+	// Without any lifecycle.toml, built-in core defaults must apply (not zero-valued config).
+	code, out, errs := runCapture(t, "--repo", dir, "release", "status", "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("status defaults: code=%d err=%q out=%s", code, errs, out)
+	}
+	var sdoc releaseStatusDoc
+	if err := json.Unmarshal([]byte(out), &sdoc); err != nil {
+		t.Fatalf("decode status defaults: %v\n%s", err, out)
+	}
+	if sdoc.PipelineConfig == nil || sdoc.PipelineConfig.Archetype.Value != "versioned-artifact" ||
+		sdoc.PipelineConfig.MaxRCCycles.Value != 2 || sdoc.PipelineConfig.GoldenDatasetDir.Value != releaseDefaultGoldenDataset {
+		t.Fatalf("expected core defaults, got %+v", sdoc.PipelineConfig)
+	}
+
+	// Invalid [release.pipeline] in .agents/lifecycle.toml must fail closed (exit 2 naming the key) across subverbs.
+	lcPath := filepath.Join(dir, ".agents", "lifecycle.toml")
+	if err := os.MkdirAll(filepath.Dir(lcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lcPath, []byte("[release.pipeline]\nmax_rc_cycles = 9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, argv := range [][]string{
+		{"--repo", dir, "release", "plan", "--local", "--base", "main", "--json"},
+		{"--repo", dir, "release", "status", "--json"},
+		{"--repo", dir, "release", "qualify", "--json"},
+		{"--repo", dir, "release", "golden", "validate", "--json"},
+	} {
+		code, out, errs := runCapture(t, argv...)
+		if code != exitError || !strings.Contains(errs, "release.pipeline.max_rc_cycles") {
+			t.Fatalf("%v: code=%d err=%q out=%s; want exit 2 naming release.pipeline.max_rc_cycles", argv, code, errs, out)
+		}
+	}
+}
+
+func TestReleasePlanRefusesOptionLikeBaseRef(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	dir := initReleaseTestGitRepo(t)
+	victim := filepath.Join(t.TempDir(), "should-not-exist")
+
+	code, out, errs := runCapture(t, "--repo", dir, "release", "plan", "--local", "--base=--output="+victim, "--json")
+	if code != exitError || !strings.Contains(errs, "invalid --base ref") {
+		t.Fatalf("option-like --base: code=%d err=%q out=%s", code, errs, out)
+	}
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatalf("option-like --base created/touched file %s (err=%v)", victim, err)
+	}
+}

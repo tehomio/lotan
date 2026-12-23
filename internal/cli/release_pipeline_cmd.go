@@ -22,7 +22,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tehomio/lotan/internal/bench"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasegolden"
@@ -98,7 +97,10 @@ func runReleasePlanLocal(opts options, base, component, title string, asJSON boo
 	if err != nil {
 		return admissionError(stderr, err)
 	}
-	pipeline := resolveReleasePipelineConfig(repoRoot)
+	pipeline, err := resolveReleasePipelineConfig(repoRoot)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
 	doc, err := buildLocalReleasePlan(repoRoot, base, component, title, pipeline)
 	if err != nil {
 		return admissionError(stderr, err)
@@ -133,7 +135,13 @@ func runReleasePlanPropose(opts options, hubRepo, base, component, title, target
 	}
 	var localDoc *releasePlanDoc
 	if repoRoot, repoErr := discoverRepo(opts.repo); repoErr == nil {
-		pipeline := resolveReleasePipelineConfig(repoRoot)
+		pipeline, err := resolveReleasePipelineConfig(repoRoot)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		if err := validateGitBaseRef(base); err != nil {
+			return admissionError(stderr, err)
+		}
 		if d, err := buildLocalReleasePlan(repoRoot, base, component, title, pipeline); err == nil {
 			localDoc = &d
 			payload["archetype"] = d.Archetype
@@ -213,7 +221,21 @@ func runReleasePlanList(opts options, hubRepo, component string, asJSON bool, st
 	return exitOK
 }
 
+func validateGitBaseRef(base string) error {
+	trimmed := strings.TrimSpace(base)
+	if trimmed == "" || trimmed != base || strings.HasPrefix(trimmed, "-") || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return fmt.Errorf("invalid --base ref %q: must be a non-empty git ref not starting with '-'", base)
+	}
+	return nil
+}
+
 func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lifecycleconfig.ReleasePipeline) (releasePlanDoc, error) {
+	if err := validateGitBaseRef(base); err != nil {
+		return releasePlanDoc{}, err
+	}
+	if _, ok := runGit("-C", repoRoot, "rev-parse", "--verify", base+"^{commit}"); !ok {
+		return releasePlanDoc{}, fmt.Errorf("invalid --base ref %q: not a valid git commit (pass --base <ref>)", base)
+	}
 	headSHA, ok := runGit("-C", repoRoot, "rev-parse", "HEAD")
 	if !ok || strings.TrimSpace(headSHA) == "" {
 		return releasePlanDoc{}, errors.New("could not resolve HEAD commit SHA")
@@ -298,11 +320,11 @@ func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lif
 
 func gitDiffStats(repoRoot, base string) ([]string, int, error) {
 	rangeExpr := base + "...HEAD"
-	namesRaw, ok := runGit("-C", repoRoot, "diff", "--name-only", rangeExpr)
+	namesRaw, ok := runGit("-C", repoRoot, "diff", "--name-only", rangeExpr, "--")
 	if !ok {
 		// Fall back to two-dot diff when base has no merge-base with HEAD.
 		rangeExpr = base + "..HEAD"
-		namesRaw, ok = runGit("-C", repoRoot, "diff", "--name-only", rangeExpr)
+		namesRaw, ok = runGit("-C", repoRoot, "diff", "--name-only", rangeExpr, "--")
 		if !ok {
 			return nil, 0, fmt.Errorf("git diff against %q failed (pass --base <ref>)", base)
 		}
@@ -314,7 +336,7 @@ func gitDiffStats(repoRoot, base string) ([]string, int, error) {
 		}
 	}
 	diffLines := 0
-	if numstat, ok := runGit("-C", repoRoot, "diff", "--numstat", rangeExpr); ok {
+	if numstat, ok := runGit("-C", repoRoot, "diff", "--numstat", rangeExpr, "--"); ok {
 		for _, line := range strings.Split(numstat, "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 2 {
@@ -389,7 +411,10 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 	}
 
 	repoRoot := benchRepo(opts)
-	pipeline := resolveReleasePipelineConfig(repoRoot)
+	pipeline, err := resolveReleasePipelineConfig(repoRoot)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
 	if cycle < 1 || cycle > pipeline.MaxRCCycles.Value {
 		scrubbedPrintf(stderr, "%s: release qualify: --cycle %d must be within [1, %d]\n", config.Program, cycle, pipeline.MaxRCCycles.Value)
 		return exitUsage
@@ -405,17 +430,13 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 		headSHA = "0000000000000000000000000000000000000000"
 	}
 
-	dsDir := resolveGoldenDatasetDir(dataset, pipeline)
-	dsExplicit := dataset != ""
-	var loadedDS *bench.Dataset
-	if _, err := os.Stat(dsDir); err == nil {
-		d, issues := benchValidated(dsDir, repoRoot)
-		if d == nil {
-			return benchInvalid(dsDir, issues, stderr)
-		}
-		loadedDS = d
-	} else if dsExplicit {
-		return admissionError(stderr, err)
+	dsDir := resolveGoldenDatasetDir(repoRoot, dataset, pipeline)
+	if _, err := os.Stat(dsDir); err != nil {
+		return admissionError(stderr, fmt.Errorf("release qualify: golden dataset %q: %w", dsDir, err))
+	}
+	loadedDS, issues := benchValidated(dsDir, repoRoot)
+	if loadedDS == nil {
+		return benchInvalid(dsDir, issues, stderr)
 	}
 
 	readiness := releaseplan.Readiness{
@@ -441,81 +462,91 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 
 	if layer == "1" || layer == "all" {
 		l1Start := time.Now()
-		readiness.Layer1 = releaseplan.StatusPassed
-		if loadedDS != nil {
-			tierATimeout := time.Duration(pipeline.TierATimeoutMinutes.Value) * time.Minute
-			rep, err := releasegolden.RunTierA(ctx, loadedDS, releasegolden.TierAOptions{
-				RepoRoot:    repoRoot,
-				RCBin:       rcBin,
-				RCServerBin: rcServerBin,
-				RCVersion:   rcTag,
-				RCSHA:       headSHA,
-				Timeout:     tierATimeout,
-				Progress:    stderr,
-			})
-			if err != nil {
-				return admissionError(stderr, err)
-			}
-			doc.TierA = &rep
-			readiness.GoldenTierA = rep.Status
-			if rep.Status != releasegolden.RunStatusPassed {
-				readiness.Layer1 = releaseplan.StatusFailed
-				readiness.Verdict = releaseplan.StatusFailed
-			}
+		tierATimeout := time.Duration(pipeline.TierATimeoutMinutes.Value) * time.Minute
+		rep, err := releasegolden.RunTierA(ctx, loadedDS, releasegolden.TierAOptions{
+			RepoRoot:    repoRoot,
+			RCBin:       rcBin,
+			RCServerBin: rcServerBin,
+			RCVersion:   rcTag,
+			RCSHA:       headSHA,
+			Timeout:     tierATimeout,
+			Progress:    stderr,
+		})
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		doc.TierA = &rep
+		switch {
+		case rep.TasksTotal == 0:
+			scrubbedPrintf(stderr, "%s: release qualify: no active tier A golden tasks in %s\n", config.Program, dsDir)
+			readiness.GoldenTierA = "skipped"
+			readiness.Layer1 = releaseplan.StatusFailed
+			readiness.Verdict = releaseplan.StatusFailed
+		case rep.Status == releasegolden.RunStatusPassed:
+			readiness.GoldenTierA = releaseplan.StatusPassed
+			readiness.Layer1 = releaseplan.StatusPassed
+		default:
+			readiness.GoldenTierA = releaseplan.StatusFailed
+			readiness.Layer1 = releaseplan.StatusFailed
+			readiness.Verdict = releaseplan.StatusFailed
 		}
 		readiness.Layer1DurationMS = time.Since(l1Start).Milliseconds()
 	}
 
 	if needsModel {
 		l2Start := time.Now()
-		readiness.Layer2 = releaseplan.StatusPassed
-		if loadedDS != nil {
-			cfg, err := resolveConfig(opts)
-			if err != nil {
-				return admissionError(stderr, err)
-			}
-			effMaxTasks := maxTasks
-			if effMaxTasks == 0 {
-				effMaxTasks = pipeline.TierBMaxTasks.Value
-			}
-			effMaxCost := maxCostUSD
-			if effMaxCost == 0 {
-				if cfg.ReleasePipeline.GoldenMaxCostUSD > 0 {
-					effMaxCost = cfg.ReleasePipeline.GoldenMaxCostUSD
-				} else {
-					effMaxCost = pipeline.TierBMaxCostUSD.Value
-				}
-			}
-			effModel := model
-			if effModel == "" && modelTier == "" {
-				effModel = cfg.ReleasePipeline.GoldenModel
-			}
-			rep, code, ok := executeGoldenTierB(ctx, loadedDS, cfg, goldenTierBParams{
-				approve:         approve,
-				model:           effModel,
-				modelTier:       modelTier,
-				provider:        provider,
-				pi:              pi,
-				keyEnv:          keyEnv,
-				maxTasks:        effMaxTasks,
-				maxCostUSD:      effMaxCost,
-				repeats:         releasegolden.DefaultTierBRepeats,
-				parallel:        parallel,
-				unsafeNoSandbox: unsafeNoSandbox,
-				gitSHA:          headSHA,
-			}, stderr)
-			if !ok {
-				return code
-			}
-			doc.TierB = &rep
-			readiness.GoldenCostUSD = rep.CostUSD
-			if rep.Status == releasegolden.RunStatusPassed {
-				readiness.GoldenTierB = releaseplan.StatusPassed
+		cfg, err := resolveConfig(opts)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		effMaxTasks := maxTasks
+		if effMaxTasks == 0 {
+			effMaxTasks = pipeline.TierBMaxTasks.Value
+		}
+		effMaxCost := maxCostUSD
+		if effMaxCost == 0 {
+			if cfg.ReleasePipeline.GoldenMaxCostUSD > 0 {
+				effMaxCost = cfg.ReleasePipeline.GoldenMaxCostUSD
 			} else {
-				readiness.GoldenTierB = releaseplan.StatusFailed
-				readiness.Layer2 = releaseplan.StatusFailed
-				readiness.Verdict = releaseplan.StatusFailed
+				effMaxCost = pipeline.TierBMaxCostUSD.Value
 			}
+		}
+		effModel := model
+		if effModel == "" && modelTier == "" {
+			effModel = cfg.ReleasePipeline.GoldenModel
+		}
+		rep, code, ok := executeGoldenTierB(ctx, loadedDS, cfg, goldenTierBParams{
+			approve:         approve,
+			model:           effModel,
+			modelTier:       modelTier,
+			provider:        provider,
+			pi:              pi,
+			keyEnv:          keyEnv,
+			maxTasks:        effMaxTasks,
+			maxCostUSD:      effMaxCost,
+			repeats:         releasegolden.DefaultTierBRepeats,
+			parallel:        parallel,
+			unsafeNoSandbox: unsafeNoSandbox,
+			gitSHA:          headSHA,
+		}, stderr)
+		if !ok {
+			return code
+		}
+		doc.TierB = &rep
+		readiness.GoldenCostUSD = rep.CostUSD
+		switch {
+		case rep.TasksTotal == 0:
+			scrubbedPrintf(stderr, "%s: release qualify: no active tier B golden tasks in %s\n", config.Program, dsDir)
+			readiness.GoldenTierB = "skipped"
+			readiness.Layer2 = releaseplan.StatusFailed
+			readiness.Verdict = releaseplan.StatusFailed
+		case rep.Status == releasegolden.RunStatusPassed:
+			readiness.GoldenTierB = releaseplan.StatusPassed
+			readiness.Layer2 = releaseplan.StatusPassed
+		default:
+			readiness.GoldenTierB = releaseplan.StatusFailed
+			readiness.Layer2 = releaseplan.StatusFailed
+			readiness.Verdict = releaseplan.StatusFailed
 		}
 		readiness.Layer2DurationMS = time.Since(l2Start).Milliseconds()
 	}
@@ -576,7 +607,10 @@ func runReleaseStatus(argv []string, opts options, stdout, stderr io.Writer) int
 
 	doc := releaseStatusDoc{Schema: releaseStatusSchema}
 	if repoRoot := benchRepo(opts); repoRoot != "" {
-		pipeline := resolveReleasePipelineConfig(repoRoot)
+		pipeline, err := resolveReleasePipelineConfig(repoRoot)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
 		doc.PipelineConfig = &pipeline
 	}
 
@@ -795,26 +829,30 @@ func resolveReleaseHubRepo(explicit string, opts options) (string, error) {
 	return "", errors.New("hub repository id is required (pass --hub-repo or set [release_pipeline] hub_repo_id)")
 }
 
-func resolveReleasePipelineConfig(repoRoot string) lifecycleconfig.ReleasePipeline {
-	if repoRoot != "" {
-		if lcOpts, err := config.LifecycleOptions(repoRoot); err == nil {
-			if rp, err := lifecycleconfig.ResolveReleasePipelineLayered(lcOpts); err == nil {
-				return rp
-			}
-		}
+func resolveReleasePipelineConfig(repoRoot string) (lifecycleconfig.ReleasePipeline, error) {
+	if repoRoot == "" {
+		return lifecycleconfig.ResolveReleasePipelineLayered(lifecycleconfig.ResolveOptions{})
 	}
-	rp, _ := lifecycleconfig.ResolveReleasePipelineLayered(lifecycleconfig.ResolveOptions{})
-	return rp
+	lcOpts, err := config.LifecycleOptions(repoRoot)
+	if err != nil {
+		return lifecycleconfig.ReleasePipeline{}, err
+	}
+	return lifecycleconfig.ResolveReleasePipelineLayered(lcOpts)
 }
 
-func resolveGoldenDatasetDir(explicit string, pipeline lifecycleconfig.ReleasePipeline) string {
+func resolveGoldenDatasetDir(repoRoot, explicit string, pipeline lifecycleconfig.ReleasePipeline) string {
 	if d := strings.TrimSpace(explicit); d != "" {
 		return d
 	}
-	if d := strings.TrimSpace(pipeline.GoldenDatasetDir.Value); d != "" {
-		return d
+	d := strings.TrimSpace(pipeline.GoldenDatasetDir.Value)
+	if d == "" {
+		d = releaseDefaultGoldenDataset
 	}
-	return releaseDefaultGoldenDataset
+	d = filepath.FromSlash(d)
+	if repoRoot != "" && !filepath.IsAbs(d) {
+		return filepath.Join(repoRoot, d)
+	}
+	return d
 }
 
 func shortSHA(sha string) string {

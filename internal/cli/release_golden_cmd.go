@@ -81,8 +81,12 @@ func goldenDatasetDir(positional, flag string, opts options) (string, error) {
 		dir = flag
 	}
 	if dir == "" {
-		pipeline := resolveReleasePipelineConfig(benchRepo(opts))
-		dir = resolveGoldenDatasetDir("", pipeline)
+		repoRoot := benchRepo(opts)
+		pipeline, err := resolveReleasePipelineConfig(repoRoot)
+		if err != nil {
+			return "", err
+		}
+		dir = resolveGoldenDatasetDir(repoRoot, "", pipeline)
 	}
 	if benchFileExists(filepath.Join(dir, "bench.toml")) {
 		return dir, nil
@@ -313,7 +317,10 @@ func runReleaseGoldenRun(argv []string, opts options, stdout, stderr io.Writer) 
 		if d == nil {
 			return benchInvalid(dir, issues, stderr)
 		}
-		pipeline := resolveReleasePipelineConfig(cfg.RepoRoot)
+		pipeline, err := resolveReleasePipelineConfig(cfg.RepoRoot)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
 		effModel := model
 		if effModel == "" && modelTier == "" {
 			effModel = cfg.ReleasePipeline.GoldenModel
@@ -381,11 +388,12 @@ func runReleaseGoldenTierA(
 	if d == nil {
 		return benchInvalid(dir, issues, stderr)
 	}
-	if timeout == 0 {
-		pipeline := resolveReleasePipelineConfig(repoRoot)
-		if pipeline.TierATimeoutMinutes.Value > 0 {
-			timeout = time.Duration(pipeline.TierATimeoutMinutes.Value) * time.Minute
-		}
+	pipeline, err := resolveReleasePipelineConfig(repoRoot)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
+	if timeout == 0 && pipeline.TierATimeoutMinutes.Value > 0 {
+		timeout = time.Duration(pipeline.TierATimeoutMinutes.Value) * time.Minute
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

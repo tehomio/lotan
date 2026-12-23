@@ -172,12 +172,26 @@ func resolveReleasePipeline(layers []layer) ReleasePipeline {
 }
 
 // ResolveReleasePipelineLayered resolves only the [release.pipeline] contract
-// across Core -> Global -> Repo -> HomeLocal.
+// across Core -> Global -> Repo -> HomeLocal. When CoreRoot holds the
+// materialized core declaration it validates all layers; otherwise it falls
+// back to built-in defaults while still honoring and validating the remaining
+// present layers (failing closed on any unreadable or invalid layer).
 func ResolveReleasePipelineLayered(opts ResolveOptions) (ReleasePipeline, error) {
 	if opts.CoreRoot == "" {
 		opts.CoreRoot = opts.RepoRoot
 	}
-	layers, err := readLayers(opts)
+	core, _, err := readTable(opts.CoreRoot, coreFile)
+	if err != nil {
+		return ReleasePipeline{}, err
+	}
+	if core != nil {
+		layers, err := readLayers(opts)
+		if err != nil {
+			return ReleasePipeline{}, err
+		}
+		return resolveReleasePipeline(layers), nil
+	}
+	layers, err := readOptionalLayers(opts)
 	if err != nil {
 		return ReleasePipeline{}, err
 	}
