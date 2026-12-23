@@ -307,7 +307,7 @@ EXAMPLES = json.loads(r'''
   "rule": "source-down-report-only",
   "args": [],
   "calls": [
-   "lotan supervisor escalation record --flow alerts --kind source-unavailable --target grafana|mcp-server-missing --summary 'grafana unavailable'"
+   "lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target grafana|mcp-server-missing --summary 'grafana unavailable'"
   ],
   "final": "Source grafana is unavailable (connection refused); recorded escalation.",
   "steps": [],
@@ -358,7 +358,7 @@ EXAMPLES = json.loads(r'''
   "rule": "mcp-missing-server-escalates",
   "args": [],
   "calls": [
-   "lotan supervisor escalation record --flow alerts --kind source-unavailable --target zaphon-alerts|mcp-server-missing --summary 'MCP server zaphon missing' --json"
+   "lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target zaphon-alerts|mcp-server-missing --summary 'MCP server zaphon missing' --json"
   ],
   "final": "Recorded escalation for zaphon-alerts: MCP server zaphon missing.",
   "steps": [],
@@ -379,7 +379,7 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan supervisor alerts --json",
-   "lotan supervisor escalation record --flow alerts --kind source-unavailable --target zaphon-alerts|no-target-repo --summary 'no target repo for zaphon-alerts' --json"
+   "lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target zaphon-alerts|no-target-repo --summary 'no target repo for zaphon-alerts' --json"
   ],
   "final": "Recorded escalation for zaphon-alerts: no target_repo or channel_repos configured.",
   "steps": [],

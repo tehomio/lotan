@@ -42,19 +42,15 @@ const (
 	// MCP, so the LLM polls it on the flow's cadence.
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
 	// AlertsWakeSourceDown: a source failed several polls in a row, has a stale
-	// MCP watermark, or has no resolvable target repository.
+	// MCP watermark, has no resolvable target repository, or is reported
+	// unavailable by the startup MCP check or supervisor LLM. Flow, startup
+	// check, and LLM share this kind so they deduplicate into one open
+	// escalation per source+reason.
 	AlertsWakeSourceDown = "alert-source-unavailable"
-	// AlertsKindSourceUnavailable is the escalation kind shared by the
-	// supervisor LLM (`lotan supervisor escalation record`) and the `lotan
-	// supervisor run` startup MCP-server check so both paths deduplicate into
-	// one open escalation per source+reason. It is distinct from
-	// AlertsWakeSourceDown (a LevelKind owned by AlertsFlow.Tick) so hub-side
-	// LevelFlow pruning never closes it.
-	AlertsKindSourceUnavailable = "source-unavailable"
 	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
 	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
 	// resolves only escalations the hub's own AlertsFlow emitted and never
-	// closes escalations emitted by a local supervisor's AlertsFlow. The
+	// closes escalations emitted by a local supervisor's AlertsFlow or CLI. The
 	// "alerts@hub|" origin marker sits outside the local "alerts|..." key
 	// grammar, so no local source name (including "hub") can collide with it.
 	AlertsHubDedupPrefix = AlertsFlowName + "@hub|" + AlertsWakeSourceDown + "|"
@@ -659,8 +655,15 @@ func (a *AlertsFlow) tickMCPSource(env Env, name string, src config.AlertSource,
 
 	// Hub-hosted AlertsFlow (StateStore != nil) has no supervisor-to-hub ack
 	// channel writing hub_flow_state, so stale-watermark tracking applies only
-	// to local alerts-state.json mode.
-	trackStale := a.StateStore == nil
+	// to local alerts-state.json mode. When the agy startup check already knows
+	// this source's MCP server is missing from [supervisor.runtime.mcp_servers],
+	// suppress stale-watermark so one root cause does not open two escalations.
+	mcpMissing := mcpServerMissingForAgy(env.Config, src)
+	trackStale := a.StateStore == nil && !mcpMissing
+	if mcpMissing {
+		ss.MCPWakePending = false
+		ss.MCPUnackedPolls = 0
+	}
 	curWM := ""
 	if trackStale {
 		curWM = mcpWatermarkSignature(ss)
@@ -722,6 +725,11 @@ func (a *AlertsFlow) buildMCPWake(env Env, name string, src config.AlertSource, 
 		"drain_mode":            mode,
 		"never_unattended":      neverUnattended,
 		"state_lock":            alertsLockName,
+	}
+	if a.StateStore == nil {
+		if home, err := a.localHome(); err == nil {
+			facts["state_file"] = config.SupervisorAlertsStatePath(home)
+		}
 	}
 	if src.TargetRepo != "" {
 		facts["target_repo"] = src.TargetRepo
@@ -1502,8 +1510,8 @@ func (ss *alertsSourceState) hasUnroutable() bool {
 }
 
 // reconcileUnroutableChannels removes tracked channels that are now excluded or
-// routed under src and repoRoot, and clears overflow once a catch-all route or
-// exclude covers unlisted channels.
+// routed under src and repoRoot, and clears overflow once config routes or
+// excludes every wanted channel.
 func (ss *alertsSourceState) reconcileUnroutableChannels(src config.AlertSource, repoRoot string) {
 	for ch := range ss.UnroutableChannels {
 		if !channelWanted(src, ch) || targetRepo(src, ch, repoRoot) != "" {
@@ -1513,12 +1521,48 @@ func (ss *alertsSourceState) reconcileUnroutableChannels(src config.AlertSource,
 	if len(ss.UnroutableChannels) == 0 {
 		ss.UnroutableChannels = nil
 	}
-	if ss.UnroutableOverflow > 0 {
-		if strings.TrimSpace(src.TargetRepo) != "" || strings.TrimSpace(repoRoot) != "" ||
-			strings.TrimSpace(src.ChannelRepos["*"]) != "" || slices.Contains(src.ExcludeChannels, "*") {
-			ss.UnroutableOverflow = 0
+	if ss.UnroutableOverflow > 0 && allWantedChannelsCovered(src, repoRoot) {
+		ss.UnroutableOverflow = 0
+	}
+}
+
+// allWantedChannelsCovered reports whether every channel accepted by
+// channelWanted(src, ch) is guaranteed to have a target repo or be excluded.
+func allWantedChannelsCovered(src config.AlertSource, repoRoot string) bool {
+	if strings.TrimSpace(src.TargetRepo) != "" || strings.TrimSpace(repoRoot) != "" ||
+		strings.TrimSpace(src.ChannelRepos["*"]) != "" || slices.Contains(src.ExcludeChannels, "*") {
+		return true
+	}
+	if len(src.ChannelPatterns) == 0 {
+		return false
+	}
+	for _, p := range src.ChannelPatterns {
+		if globAny(src.ExcludeChannels, p) {
+			continue
+		}
+		if strings.TrimSpace(src.ChannelRepos[p]) == "" {
+			return false
 		}
 	}
+	return true
+}
+
+// mcpServerMissingForAgy reports whether sup runs under the agy harness and
+// src.Server is absent from [supervisor.runtime.mcp_servers].
+func mcpServerMissingForAgy(sup config.Supervisor, src config.AlertSource) bool {
+	if sup.Runtime.Harness != config.SupervisorHarnessAgy {
+		return false
+	}
+	server := strings.TrimSpace(src.Server)
+	if server == "" {
+		return false
+	}
+	for _, s := range sup.Runtime.MCPServers {
+		if strings.TrimSpace(s.Name) == server {
+			return false
+		}
+	}
+	return true
 }
 
 // prune drops handled-message ids and silent alerts older than lookback.

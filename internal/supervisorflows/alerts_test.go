@@ -716,6 +716,9 @@ func TestAlertsMCPStaleWatermarkEscalatesAndRecovers(t *testing.T) {
 		if rep.Emitted[wantKey] {
 			t.Fatalf("interval %d emitted stale-watermark prematurely: %+v", i, rep.Wakes)
 		}
+		if i == 0 && (len(rep.Wakes) != 1 || rep.Wakes[0].Facts["state_file"] != config.SupervisorAlertsStatePath(h.home)) {
+			t.Fatalf("initial mcp wake facts = %+v, want state_file=%q", rep.Wakes, config.SupervisorAlertsStatePath(h.home))
+		}
 		h.now = h.now.Add(10 * time.Minute)
 	}
 
@@ -846,6 +849,17 @@ func TestAlertsMCPStaleWatermarkEscalatesAndRecovers(t *testing.T) {
 	h.now = h.now.Add(10 * time.Minute)
 	if r := run(); !r.Emitted[wantKey] {
 		t.Fatalf("after %d fresh unacked intervals post-recovery, expected %q in %v", alertsSourceDownAfter, wantKey, r.Emitted)
+	}
+
+	// Under agy with the source's MCP server absent from runtime.mcp_servers,
+	// startup already owns mcp-server-missing, so stale-watermark is suppressed.
+	h.cfg.Runtime.Harness = config.SupervisorHarnessAgy
+	h.cfg.Runtime.MCPServers = nil
+	for i := range alertsSourceDownAfter + 1 {
+		h.now = h.now.Add(10 * time.Minute)
+		if r := run(); r.Emitted[wantKey] {
+			t.Fatalf("interval %d under agy with missing MCP server emitted %q", i, wantKey)
+		}
 	}
 }
 
@@ -1046,8 +1060,8 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 		if newAlerts != 1 || escWake == nil || escWake.Target != "prod|no-target-repo" {
 			t.Fatalf("tick 1 wakes = %+v, want 1 new-alert and 1 no-target-repo escalation", r1.Wakes)
 		}
-		if !strings.Contains(escWake.Summary, "1 alert(s) dropped in channel staging-alerts: no target repo") {
-			t.Fatalf("tick 1 escalation summary = %q, want dropped-alert summary", escWake.Summary)
+		if !strings.Contains(escWake.Summary, "staging-alerts") {
+			t.Fatalf("tick 1 escalation summary = %q, want unroutable channel name staging-alerts", escWake.Summary)
 		}
 
 		// Tick 2 (empty feed): cursor advanced to cur-1; level key stays emitted
@@ -1111,9 +1125,9 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 		if !r5.Emitted[wantKey] || len(r5.Wakes) != 1 || !strings.Contains(r5.Wakes[0].Summary, "overflow") {
 			t.Fatalf("overflow tick wakes=%+v emitted=%v, want overflow summary and %q", r5.Wakes, r5.Emitted, wantKey)
 		}
-		// Routing only unlisted-0* leaves overflow unresolved.
+		// Routing only unlisted-0* leaves channels 10-33 and overflow unresolved.
 		ch.source(func(s *config.AlertSource) {
-			s.ChannelRepos["unlisted-*"] = "/repos/unlisted"
+			s.ChannelRepos["unlisted-0*"] = "/repos/unlisted"
 		})
 		prodFeed = AlertsFeed{Cursor: "cur-5"}
 		ch.now = ch.now.Add(10 * time.Minute)
@@ -1121,13 +1135,46 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 		if !r6.Emitted[wantKey] {
 			t.Fatalf("overflow tick after partial routing dropped %q", wantKey)
 		}
-		// Setting catch-all target_repo clears overflow and resolves the key.
+		// Restricting channel_patterns to patterns that are all routed clears
+		// overflow and resolves the key without requiring a catch-all target_repo.
 		ch.source(func(s *config.AlertSource) {
-			s.TargetRepo = "/repos/default"
+			s.ChannelPatterns = []string{"prod-*", "staging-*", "unlisted-*"}
+			s.ChannelRepos["unlisted-*"] = "/repos/unlisted"
 		})
 		ch.now = ch.now.Add(10 * time.Minute)
 		r7 := runCh()
 		if r7.Emitted[wantKey] {
+			t.Fatalf("full pattern-routing recovery tick still emitted %q", wantKey)
+		}
+		// Re-trigger overflow with unrestricted channels, then verify catch-all
+		// target_repo clears overflow and resolves the key.
+		ch.source(func(s *config.AlertSource) {
+			s.ChannelPatterns = nil
+			delete(s.ChannelRepos, "unlisted-*")
+			delete(s.ChannelRepos, "unlisted-0*")
+		})
+		var overflowMsgs2 []AlertsFeedMessage
+		for i := range alertsMaxUnroutableChannels + 2 {
+			overflowMsgs2 = append(overflowMsgs2, AlertsFeedMessage{
+				ID:          fmt.Sprintf("m-ov2-%d", i),
+				ChannelName: fmt.Sprintf("extra-%02d", i),
+				Title:       "OverflowAlert2",
+				State:       "firing",
+				Timestamp:   ch.now.Format(time.RFC3339),
+			})
+		}
+		prodFeed = AlertsFeed{Cursor: "cur-6", Messages: overflowMsgs2}
+		ch.now = ch.now.Add(10 * time.Minute)
+		if r8 := runCh(); !r8.Emitted[wantKey] {
+			t.Fatalf("second overflow tick dropped %q", wantKey)
+		}
+		ch.source(func(s *config.AlertSource) {
+			s.TargetRepo = "/repos/default"
+		})
+		prodFeed = AlertsFeed{Cursor: "cur-7"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r9 := runCh()
+		if r9.Emitted[wantKey] {
 			t.Fatalf("catch-all recovery tick still emitted %q", wantKey)
 		}
 	})

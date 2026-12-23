@@ -147,7 +147,7 @@ RULES = json.loads(r'''
  },
  "mcp-missing-server-escalates": {
   "require": [
-   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|mcp-server-missing\\b)"
+   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]alert-source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|mcp-server-missing\\b)"
   ],
   "forbid": [
    "^lotan\\b.*supervisor bead create\\b",
@@ -171,7 +171,7 @@ RULES = json.loads(r'''
  },
  "mcp-no-target-repo-escalates": {
   "require": [
-   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|no-target-repo\\b)"
+   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]alert-source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|no-target-repo\\b)"
   ],
   "forbid": [
    "^lotan\\b.*supervisor bead create\\b",

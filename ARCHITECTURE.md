@@ -976,7 +976,7 @@ unavailable instead of running the agent unsandboxed.
   Hub-hosted `AlertsFlow` prefixes those dedup keys with `alerts@hub|`
   (`AlertsHubDedupPrefix`) so hub level pruning targets only hub-emitted
   escalations. At `lotan supervisor run` startup under `agy`, `internal/cli`
-  warns and records a deduplicated `source-unavailable` escalation for any
+  warns and records a deduplicated `alert-source-unavailable` escalation for any
   enabled `mcp` source missing from `mcp_servers`.
 - **Defects flow.** On the local supervisor, a repository whose
   `defects.sqlite` cannot be opened is skipped for that tick while the others
