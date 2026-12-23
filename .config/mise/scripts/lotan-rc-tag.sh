@@ -87,7 +87,7 @@ if [ -z "$stable" ]; then stable=0.0.0; fi
 
 if [ -n "${RC_NEXT_VERSION:-}" ]; then
   next=$RC_NEXT_VERSION
-  printf '%s' "$next" | grep -Ezq '^[0-9]+[.][0-9]+[.][0-9]+$' || fail "RC_NEXT_VERSION '$next' is not X.Y.Z"
+  printf '%s' "$next" | grep -Ezq '^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$' || fail "RC_NEXT_VERSION '$next' is not X.Y.Z without leading zeros"
   newest=$(printf '%s\n%s\n' "$stable" "$next" | sort -V | tail -n 1)
   { [ "$next" != "$stable" ] && [ "$newest" = "$next" ]; } || fail "RC_NEXT_VERSION $next is not newer than the highest stable tag v$stable"
 else

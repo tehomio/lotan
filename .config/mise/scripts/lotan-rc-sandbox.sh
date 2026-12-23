@@ -8,16 +8,18 @@
 #
 # Stages, in order (a full run is every stage and finishes inside the 20 minute budget):
 #   tools          pinned Dolt (v2.8.6) and bd (v1.3.4), each downloaded and sha256-verified
-#   pg_upgrade     v(N-1) lotan-server seeds a fresh Postgres, then the RC server migrates it forward
-#                  with every seeded row kept (hub_repos/drains/leases/tokens/approvals/release_train/
-#                  release_prs)
+#   pg_upgrade     v(N-1) lotan-server seeds a fresh Postgres, then the RC distroless lotan-server
+#                  container (--read-only --cap-drop=ALL, tmpfs /tmp and workspaces) migrates it forward
+#                  with every seeded row kept and readable through its API (hub_repos/drains/leases/
+#                  tokens/approvals/release_train/release_prs)
 #   pg_concurrent  two RC servers start at the same moment on a fresh Postgres database (lotan-71za)
 #   dolt_bd        real Dolt + the pinned bd under the RC server and an RC worker loop: an epic, a child
 #                  and a caused-by edge, then a lease claimed, kept alive, aborted, re-leased and
 #                  completed with no stale assignee left behind (lotan-wyzs)
 #   cli_upgrade    the v(N-1) lotan installs the user assets, the RC lotan takes the install over;
 #                  `lotan verify --user`, `lotan status --json` and `lotan config --json` all pass
-#   live_ui        the unmocked live Playwright suite (`mise run hubui:verify:live`) against the RC server
+#   live_ui        the unmocked live Playwright suite (`mise run hubui:verify:live`) against the RC
+#                  distroless lotan-server container on Postgres
 #   fake_forge     a loopback fake GitHub that answers X-RateLimit-Remaining: 10 and 304 ETags: the RC
 #                  server must back off instead of hammering it, then revalidate with If-None-Match
 #   golden_tier_a  `lotan release golden run --tier deterministic` over the release-regression dataset
@@ -41,6 +43,11 @@
 #   LOTAN_RC_SANDBOX_DIR, LOTAN_RC_SANDBOX_KEEP=1
 #                                       work directory and keeping it after the run.
 #   LOTAN_RC_SKIP_PLAYWRIGHT_SETUP=1    skip `mise run hubui:verify:setup` before the live stage.
+#   LOTAN_RC_SERVER_IMAGE               a prebuilt distroless lotan-server image to run in the pg_upgrade and
+#                                       live_ui stages. Unset: the image is built from
+#                                       cmd/lotan-server/Dockerfile with LOTAN_RC_SERVER_BIN (a linux
+#                                       static binary, as the release's lotan-server-<version>-linux-<arch>
+#                                       asset) as the one file of the build context.
 #
 # Exit 0: every requested stage passed. Exit 1: a stage failed. Exit 2: usage or missing prerequisite.
 # Exit 124: the budget ran out.
@@ -96,6 +103,8 @@ budget=${LOTAN_RC_SANDBOX_BUDGET_SECONDS:-$MAX_BUDGET}
 if [ "$budget" -gt "$MAX_BUDGET" ] || [ "$budget" -lt 1 ]; then die "budget $budget is outside 1..$MAX_BUDGET seconds"; fi
 
 orig_home=$HOME
+orig_pwd=$PWD
+prev_version=${LOTAN_RC_PREV_VERSION:-}
 work=${LOTAN_RC_SANDBOX_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/lotan-rc-sandbox-XXXXXX")}
 mkdir -p "$work"
 work=$(cd "$work" && pwd -P)
@@ -119,8 +128,10 @@ export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 # to clean up, the Postgres endpoint, the downloaded v(N-1) binaries.
 pids_file=$work/pids
 containers_file=$work/containers
+images_file=$work/images
 : > "$pids_file"
 : > "$containers_file"
+: > "$images_file"
 cleanup_done=0
 cleanup() {
   [ "$cleanup_done" = 0 ] || return 0
@@ -132,6 +143,9 @@ cleanup() {
   while read -r c; do
     [ -z "$c" ] || docker rm -f "$c" >/dev/null 2>&1 || true
   done < "$containers_file"
+  while read -r c; do
+    [ -z "$c" ] || docker rmi -f "$c" >/dev/null 2>&1 || true
+  done < "$images_file"
   sleep 0.3
   while read -r pid; do
     [ -z "$pid" ] || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
@@ -189,9 +203,6 @@ with open(out, "w", encoding="utf-8") as f:
 print(f"rc_sandbox: report {out}: verdict {verdict}", file=sys.stderr)
 PY
 }
-
-orig_pwd=$PWD
-prev_version=${LOTAN_RC_PREV_VERSION:-}
 
 # ---- generic helpers -------------------------------------------------------------------------
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not on PATH"; }
@@ -297,6 +308,101 @@ api() {
   fi
 }
 
+# repo_listed: the current server lists $REPO_NAME among its hub repositories.
+repo_listed() {
+  api GET /api/v1/repos | python3 -c '
+import json, sys
+repos = json.load(sys.stdin).get("repos") or []
+sys.exit(0 if any(r.get("hubRepoId") == sys.argv[1] for r in repos) else 1)
+' "$REPO_NAME"
+}
+
+# wait_repo_ready: /healthz answers before the dispatcher has synced the --repos-config entries (it does
+# that asynchronously, after the listener is up), so a repo-scoped call right after server_ready races
+# it: SQL seeded against hub_repos hits its foreign key, an API call 404s. Poll until the repo is listed.
+wait_repo_ready() {
+  wait_for 60 "$SRV_NAME to list $REPO_NAME (the async repo sync)" repo_listed \
+    || { echo "$SRV_NAME never listed $REPO_NAME" >&2; tail -n 30 "$SRV_LOG" >&2; return 1; }
+}
+
+# The distroless lotan-server container the RC runs in (design 7.1/7.2). The image is built once per run
+# from cmd/lotan-server/Dockerfile with the RC server binary as the build context's only file (the same
+# shape .config/mise/scripts/lotan-server-image.sh and ci.yml's server-image job use), unless
+# LOTAN_RC_SERVER_IMAGE names one. Stages run in subshells, so the tag lives in a file.
+rc_image=
+ensure_rc_image() {
+  need docker
+  if [ -n "${LOTAN_RC_SERVER_IMAGE:-}" ]; then rc_image=$LOTAN_RC_SERVER_IMAGE; return 0; fi
+  if [ -s "$work/image.env" ]; then read -r rc_image < "$work/image.env"; return 0; fi
+  [ "$(uname -s)" = Linux ] || { echo "the RC server image needs a linux lotan-server binary (host is $(uname -s))" >&2; return 1; }
+  local ctx=$work/image-ctx tag=lotan-rc-server:$run_id
+  mkdir -p "$ctx"
+  install -m 0755 "$LOTAN_RC_SERVER_BIN" "$ctx/lotan-server"
+  docker build -q --file "$repo_root/cmd/lotan-server/Dockerfile" -t "$tag" "$ctx" >/dev/null \
+    || { echo "building the RC lotan-server image from cmd/lotan-server/Dockerfile failed" >&2; return 1; }
+  echo "$tag" >> "$images_file"
+  echo "$tag" > "$work/image.env"
+  rc_image=$tag
+}
+
+# launch_rc_container NAME DSN REPOS_FILE [extra flags...]: starts the RC lotan-server container the way
+# ci.yml's server-image job does (--read-only --cap-drop=ALL, tmpfs /tmp and workspaces, HOME unset), on
+# the host network so it reaches the Postgres container's published port and the host reaches it. Sets
+# SRV_* like launch_server (SRV_PID is the foreground `docker run` client, which forwards signals); call
+# server_ready afterwards. The container runs as the invoking user (the image's 65532 cannot own the
+# 0600 token file the host must read back), with no-new-privileges added to the contract; the bind mount
+# is relabelled (:z) so an SELinux host lets the container user write the token file.
+launch_rc_container() {
+  local name=$1 dsn=$2 repos=$3
+  shift 3
+  ensure_rc_image
+  local dir=$work/$name cname=lotan-rc-$run_id-$name
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  cp "$repos" "$dir/repos.toml"
+  chmod 600 "$dir/repos.toml"
+  echo "$cname" >> "$containers_file"
+  SRV_NAME=$name SRV_LOG=$dir/server.log SRV_TOKEN_FILE=$dir/token
+  spawn "$SRV_LOG" docker run --rm --name "$cname" --network host --user "$(id -u):$(id -g)" \
+    --read-only --cap-drop=ALL --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,mode=1777 --tmpfs /var/lib/lotan/workspaces:rw,noexec,nosuid,mode=1777 \
+    -e HOME= -v "$dir:/rc:rw,z" "$rc_image" serve --listen 127.0.0.1:0 --token-file /rc/token \
+    --db-dsn "$dsn" --workspace-dir /var/lib/lotan/workspaces --repos-config /rc/repos.toml "$@"
+  SRV_PID=$SPAWNED
+}
+
+# json_has JSON_ARRAY_KEY FIELD VALUE: stdin holds a JSON object; succeeds when its array KEY has an
+# element whose FIELD equals VALUE.
+json_has() {
+  python3 -c '
+import json, sys
+rows = json.load(sys.stdin).get(sys.argv[1]) or []
+sys.exit(0 if any(str(r.get(sys.argv[2])) == sys.argv[3] for r in rows) else 1)
+' "$1" "$2" "$3"
+}
+
+# assert_seeded_via_api WHO: every row pg_upgrade seeded with SQL reads back through WHO's API (the store
+# parses each row's timestamps on read, so a row written in a layout it cannot parse fails here).
+assert_seeded_via_api() {
+  local who=$1
+  seeded_reads "$REPO_PATH/drains" drains beadId app-seed-1 || { echo "$who: the seeded drain app-seed-1 is not readable through the API: $SEEDED_OUT" >&2; return 1; }
+  seeded_reads '/api/v1/leases?state=all' leases leaseId lease-seed-1 || { echo "$who: the seeded lease lease-seed-1 is not readable through the API: $SEEDED_OUT" >&2; return 1; }
+  seeded_reads '/api/v1/approvals?hub_repo_id=org%2Fapp' approvals approvalId appr-seed-1 || { echo "$who: the seeded approval appr-seed-1 is not readable through the API: $SEEDED_OUT" >&2; return 1; }
+  seeded_reads '/api/v1/release-prs?repo=org%2Fapp' releasePrs prNumber 7 || { echo "$who: the seeded release PR #7 is not readable through the API: $SEEDED_OUT" >&2; return 1; }
+  seeded_reads "$REPO_PATH/release-train" "" "" "" 'rc sandbox seed' || { echo "$who: the seeded release hold is not readable through the API: $SEEDED_OUT" >&2; return 1; }
+}
+
+# seeded_reads PATH KEY FIELD VALUE [SUBSTRING]: GETs PATH (sets SEEDED_OUT to the body) and succeeds when
+# the body's array KEY has an element whose FIELD equals VALUE, or, with an empty KEY, holds SUBSTRING.
+seeded_reads() {
+  SEEDED_OUT=$(api GET "$1") || return 1
+  if [ -z "$2" ]; then
+    [[ $SEEDED_OUT == *"$5"* ]]
+  else
+    json_has "$2" "$3" "$4" <<< "$SEEDED_OUT"
+  fi
+}
+
 write_repos_config() { # FILE DOLT_PORT
   cat > "$1" <<EOF
 [[repos]]
@@ -341,10 +447,15 @@ pg_dsn() { echo "postgres://lotan:lotan-rc@127.0.0.1:$PG_PORT/$1?sslmode=disable
 
 # ---- pinned tools ----------------------------------------------------------------------------
 tools_bin=
+# tools_marker_ok FILE: the marker exists and records exactly the pinned versions, so a marker left by
+# a run with other pins is never trusted.
+tools_marker_ok() {
+  [ -f "$1" ] && [ "$(cat "$1")" = "dolt=$DOLT_VERSION bd=$BD_VERSION" ]
+}
 ensure_tools() {
   # Reuse tools an earlier stage (or the process that ran this stage) verified: the marker file is
   # written only after the checksums matched.
-  if [ -f "$work/tools/bin/.lotan-rc-tools-verified" ]; then
+  if tools_marker_ok "$work/tools/bin/.lotan-rc-tools-verified"; then
     tools_bin=$work/tools/bin
     export PATH="$tools_bin:$PATH"
     return 0
@@ -353,7 +464,7 @@ ensure_tools() {
   bdpath=$(command -v bd 2>/dev/null || true)
   if [ -n "$bdpath" ]; then
     dir=$(dirname "$bdpath")
-    if [ -f "$dir/.lotan-rc-tools-verified" ] && [ -x "$dir/dolt" ]; then tools_bin=$dir; return 0; fi
+    if tools_marker_ok "$dir/.lotan-rc-tools-verified" && [ -x "$dir/dolt" ]; then tools_bin=$dir; return 0; fi
   fi
   need curl
   need tar
@@ -391,7 +502,7 @@ ensure_tools() {
   [[ $got == *"bd version $BD_VERSION "* ]] || { echo "bd reports '$got', want $BD_VERSION" >&2; return 1; }
   got=$(cd "$work" && "$work/tools/bin/dolt" version 2>&1 || true)
   [[ $got == *"dolt version $DOLT_VERSION"* ]] || { echo "dolt reports '$got', want $DOLT_VERSION" >&2; return 1; }
-  : > "$work/tools/bin/.lotan-rc-tools-verified"
+  echo "dolt=$DOLT_VERSION bd=$BD_VERSION" > "$work/tools/bin/.lotan-rc-tools-verified"
   tools_bin=$work/tools/bin
   export PATH="$tools_bin:$PATH"
 }
@@ -455,18 +566,22 @@ stage_pg_upgrade() {
   # v(N-1) initializes and seeds the database.
   launch_server hub-prev "$prev_server_bin" "$dsn" --repos-config "$repos"
   server_ready
+  wait_repo_ready
   api POST /api/v1/tokens "{\"name\":\"w-seed-1\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
   api POST /api/v1/tokens "{\"name\":\"w-seed-2\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
   api POST "$REPO_PATH/release-train/holds" '{"releaseHold":true,"reason":"rc sandbox seed"}' >/dev/null
   pg_sql lotan_rc_upgrade "
     INSERT INTO hub_drains (hub_repo_id, bead_id, kind, rank, set_by, set_at)
-      VALUES ('$REPO_NAME', 'app-seed-1', 'bead', 1, 'rc-sandbox', '2026-01-01T00:00:00Z');
+      VALUES ('$REPO_NAME', 'app-seed-1', 'bead', 1, 'rc-sandbox', '2026-01-01T00:00:00.000000000Z');
     INSERT INTO hub_leases (lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id, fencing_token, state, claimed_at, expires_at, updated_at)
-      VALUES ('lease-seed-1', '$REPO_NAME', 'app-seed-0', 'w-seed', 's-seed', 1, 'released', '2026-01-01T00:00:00Z', '2026-01-01T00:05:00Z', '2026-01-01T00:05:00Z');
+      VALUES ('lease-seed-1', '$REPO_NAME', 'app-seed-0', 'w-seed', 's-seed', 1, 'released', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:05:00.000000000Z', '2026-01-01T00:05:00.000000000Z');
     INSERT INTO hub_approvals (approval_id, hub_repo_id, kind, target_ref, summary, status, created_at)
-      VALUES ('appr-seed-1', '$REPO_NAME', 'deploy', 'app-seed-1', 'rc sandbox seed', 'pending', '2026-01-01T00:00:00Z');
+      VALUES ('appr-seed-1', '$REPO_NAME', 'deploy', 'app-seed-1', 'rc sandbox seed', 'pending', '2026-01-01T00:00:00.000000000Z');
     INSERT INTO hub_release_prs (hub_repo_id, pr_number, head_ref, state, first_seen_at, updated_at)
-      VALUES ('$REPO_NAME', 7, 'release-please--branches--main', 'awaiting_ci', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');" >/dev/null
+      VALUES ('$REPO_NAME', 7, 'release-please--branches--main', 'awaiting_ci', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:00:00.000000000Z');" >/dev/null
+  # The hubstore timestamp layout is fixed-width with nine fractional digits; the seeded rows above use
+  # it, and must read back through the v(N-1) server's own API before the upgrade.
+  assert_seeded_via_api "v$prev_version"
   local seeded="hub_repos hub_drains hub_leases hub_tokens hub_approvals hub_release_train hub_release_prs"
   local table
   declare -A before=()
@@ -483,8 +598,9 @@ stage_pg_upgrade() {
   stop_pid "$SRV_PID"
 
   # The RC server takes the same database over.
-  launch_server hub-rc "$LOTAN_RC_SERVER_BIN" "$dsn" --repos-config "$repos"
+  launch_rc_container hub-rc "$dsn" "$repos"
   server_ready
+  wait_repo_ready
   local rc_schema
   rc_schema=$(pg_sql lotan_rc_upgrade "SELECT max(version) FROM schema_migrations")
   [ "$rc_schema" -ge "$prev_schema" ] || { echo "schema version went backwards: $prev_schema -> $rc_schema" >&2; return 1; }
@@ -510,8 +626,9 @@ stage_pg_upgrade() {
   local names
   names=$(api GET /api/v1/tokens | python3 -c 'import json,sys; print(" ".join(sorted(t["name"] for t in json.load(sys.stdin).get("tokens", []))))')
   [ "$names" = "w-seed-1 w-seed-2" ] || { echo "tokens after the upgrade: '$names', want 'w-seed-1 w-seed-2'" >&2; return 1; }
+  assert_seeded_via_api "the RC server container"
   stop_pid "$SRV_PID"
-  log "postgres v$prev_version (schema $prev_schema) -> RC (schema $rc_schema): clean, all ${#all_before[@]} hub tables kept their rows"
+  log "postgres v$prev_version (schema $prev_schema) -> RC container (schema $rc_schema): clean, all ${#all_before[@]} hub tables kept their rows, seeded rows readable through the API"
 }
 
 stage_pg_concurrent() {
@@ -644,6 +761,7 @@ EOF
   LOTAN_SERVER_DOLT_USER=root launch_server hub-dolt "$LOTAN_RC_SERVER_BIN" "$work/hub-dolt.sqlite" \
     --strict-worker-auth --repos-config "$repos" --dispatch-interval 200ms --lease-ttl 12s
   server_ready
+  wait_repo_ready
   local worker_token
   worker_token=$(api POST /api/v1/tokens "{\"name\":\"w1\",\"repos\":[\"$REPO_NAME\"]}" | json token)
   [ -n "$worker_token" ] || { echo "no worker token minted" >&2; return 1; }
@@ -817,8 +935,9 @@ stage_live_ui() {
   pg_createdb lotan_rc_ui
   local repos=$work/repos-ui.toml
   write_repos_config "$repos" 1
-  launch_server hub-ui "$LOTAN_RC_SERVER_BIN" "$(pg_dsn lotan_rc_ui)" --repos-config "$repos"
+  launch_rc_container hub-ui "$(pg_dsn lotan_rc_ui)" "$repos"
   server_ready
+  wait_repo_ready
   # The suite needs a browser; mise and node live in the invoking user's home, not the sandbox's.
   if [ "${LOTAN_RC_SKIP_PLAYWRIGHT_SETUP:-0}" != 1 ]; then
     (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" mise run hubui:verify:setup) >&2
@@ -826,7 +945,7 @@ stage_live_ui() {
   (cd "$repo_root" && HOME=$orig_home HUBUI_LIVE_BASE_URL="$SRV_URL" HUBUI_LIVE_TOKEN="$SRV_TOKEN" \
     timeout "$(remaining)" mise run hubui:verify:live) >&2
   stop_pid "$SRV_PID"
-  log "live Playwright suite passed against the real RC lotan-server"
+  log "live Playwright suite passed against the RC distroless lotan-server container on Postgres"
 }
 
 write_fake_forge() {
@@ -893,6 +1012,7 @@ stage_fake_forge() {
   launch_server hub-forge "$LOTAN_RC_SERVER_BIN" "$work/hub-forge.sqlite" --repos-config "$repos" \
     --forge-api-url "http://127.0.0.1:$forge_port" --forge-token-file "$work/forge.token" --forge-host github.com
   server_ready
+  wait_repo_ready
 
   forge_requests() { wc -l < "$forge_log" | tr -d ' '; }
   prs_status() { curl -s -o /dev/null -m 20 -w '%{http_code}' -H "Authorization: Bearer $SRV_TOKEN" "$SRV_URL$REPO_PATH/prs"; }

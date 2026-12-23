@@ -10,5 +10,13 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd -P)
 cd "$repo"
-bash .config/mise/scripts/lotan-rc-sandbox.sh --stage dolt_bd
+# The sandbox is chatty; its output is kept in a temp log and shown (tail only) when the stage fails, so the
+# sentinel below stays inside the 8 KiB of output Tier A captures.
+log=$(mktemp "${TMPDIR:-/tmp}/lotan-wyzs-replay-XXXXXX")
+trap 'rm -f "$log"' EXIT
+if ! bash .config/mise/scripts/lotan-rc-sandbox.sh --stage dolt_bd >"$log" 2>&1; then
+  tail -n 60 "$log" >&2
+  echo "replay FAILED: lotan-wyzs (dolt_bd stage)" >&2
+  exit 1
+fi
 echo "replay ok: lotan-wyzs"
