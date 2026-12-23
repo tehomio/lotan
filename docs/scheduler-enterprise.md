@@ -874,10 +874,14 @@ token cache is `~/.lotan/supervisor/oidc-tokens.json` (`0600`).
 `alert-source-unavailable` (`LevelFlow`) escalation per source and reason when an
 HTTP/command source fails three consecutive polls (`poll-failed`), an enabled
 source has neither `target_repo` nor `channel_repos` (and no supervisor repo
-fallback, `no-target-repo`), a message arrives in a wanted channel that matches
-no `channel_repos` pattern with no `target_repo` or repo fallback
-(`no-target-repo`; the message stays unprocessed and the poll cursor is held so
-it is retried once routing is fixed), or — in local `alerts-state.json` mode,
+fallback, `no-target-repo`), a polled or webhook message arrives in a wanted
+channel that matches no `channel_repos` pattern with no `target_repo` or repo
+fallback (`no-target-repo`; the message is marked processed so the poll cursor
+advances normally and routable channels are never stalled, while the dropped
+count, channel, and any overflow beyond 32 channels are persisted and reported
+in the escalation until routing or channel exclusion clears them, even across
+empty polls, transient poll errors, and hub ticks), or — in local
+`alerts-state.json` mode,
 where the supervisor shares the state file as an acknowledgement channel — an
 `mcp` source's watermark (`last_acked_at` / `channels`) does not advance for
 three consecutive poll intervals (`stale-watermark`), and auto-resolves the

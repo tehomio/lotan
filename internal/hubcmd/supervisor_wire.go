@@ -473,12 +473,16 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		flows = append(flows, &hubsupervisor.VaultFlow{Renewer: c.Vault})
 	}
 	if c.AlertsFlow {
-		flows = append(flows, &supervisorflows.AlertsFlow{
+		af := &supervisorflows.AlertsFlow{
 			StateStore:        &hubsupervisor.HubAlertsStateStore{Store: deps.Store},
 			Beads:             &hubsupervisor.DoltAlertBeads{Repos: deps.Store, Trackers: deps.Trackers},
 			FeedClient:        &supervisorflows.AlertsFeedClient{Home: ""},
 			GuardrailsForRepo: c.guardrailsForRepoRef(deps.Store),
-		})
+		}
+		if deps.Webhooks != nil {
+			af.WebhookSource = deps.Webhooks.Source
+		}
+		flows = append(flows, af)
 	}
 	if c.UnblockFlow {
 		src := &hubsupervisor.ServerUnblockSource{

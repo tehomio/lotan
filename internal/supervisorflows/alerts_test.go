@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -955,8 +956,11 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 	}
 
 	// Unroutable channel on a polled source with channel_repos (no target_repo):
-	// leaves the message unprocessed, holds the cursor, raises one level-triggered
-	// no-target-repo escalation, and retries + auto-resolves once routing is fixed.
+	// marks the unroutable message processed and advances the cursor so routable
+	// alerts in the same batch are processed once without stalling; keeps the
+	// no-target-repo escalation open across empty polls and transient poll errors
+	// (including multi-source ticks), handles >32-channel overflow, and resolves
+	// once routing is fixed.
 	t.Run("unroutable-channel", func(t *testing.T) {
 		ch := newAlertsHarness(t)
 		ch.source(func(s *config.AlertSource) {
@@ -965,7 +969,23 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 			s.ChannelPatterns = nil
 			s.ChannelRepos = map[string]string{"prod-*": "/repos/prod"}
 		})
-		msg := AlertsFeedMessage{
+		// Add a second enabled source so a transient poll error on "prod" still
+		// returns (wakes, nil) from Tick, exercising multi-source level pruning.
+		ch.cfg.Alerts.Sources["other"] = config.AlertSource{
+			Enabled:    true,
+			Transport:  "http",
+			TargetRepo: "/repos/other",
+		}
+		routableMsg := AlertsFeedMessage{
+			ID:          "m-prod-1",
+			ChannelID:   "c-prod",
+			ChannelName: "prod-alerts",
+			Title:       "ProdDown",
+			Severity:    "critical",
+			State:       "firing",
+			Timestamp:   ch.now.Format(time.RFC3339),
+		}
+		unroutableMsg := AlertsFeedMessage{
 			ID:          "m-staging-1",
 			ChannelID:   "c-staging",
 			ChannelName: "staging-alerts",
@@ -975,10 +995,18 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 			Timestamp:   ch.now.Format(time.RFC3339),
 		}
 		var sawSince []string
-		feed := AlertsFeed{Cursor: "cur-1", Messages: []AlertsFeedMessage{msg}}
-		ch.flow.Poll = func(_ context.Context, _ config.AlertSource, since string) (AlertsFeed, error) {
+		prodFeed := AlertsFeed{Cursor: "cur-1", Messages: []AlertsFeedMessage{routableMsg, unroutableMsg}}
+		var prodErr error
+		var otherFeed AlertsFeed
+		ch.flow.Poll = func(_ context.Context, src config.AlertSource, since string) (AlertsFeed, error) {
+			if src.TargetRepo == "/repos/other" {
+				return otherFeed, nil
+			}
 			sawSince = append(sawSince, since)
-			return feed, nil
+			if prodErr != nil {
+				return AlertsFeed{}, prodErr
+			}
+			return prodFeed, nil
 		}
 		chReg, err := NewRegistry(ch.flow)
 		if err != nil {
@@ -996,47 +1024,111 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 			return rep
 		}
 
-		// Tick 1: unroutable message escalates once and is not dropped.
+		// Tick 1: routable alert wakes once, unroutable alert is dropped with
+		// a descriptive no-target-repo escalation, and the cursor advances.
 		r1 := runCh()
-		if len(r1.Wakes) != 1 || r1.Wakes[0].Kind != AlertsWakeSourceDown || r1.Wakes[0].Target != "prod|no-target-repo" || !r1.Emitted[wantKey] {
-			t.Fatalf("tick 1 = %+v (emitted=%v), want single no-target-repo escalation", r1.Wakes, r1.Emitted)
+		if !r1.Emitted[wantKey] {
+			t.Fatalf("tick 1 emitted = %v, want %q", r1.Emitted, wantKey)
+		}
+		var newAlerts int
+		var escWake *WakeException
+		for i := range r1.Wakes {
+			switch r1.Wakes[i].Kind {
+			case AlertsWakeNewAlert:
+				newAlerts++
+				if r1.Wakes[i].Repo != "/repos/prod" {
+					t.Fatalf("new-alert repo = %q, want /repos/prod", r1.Wakes[i].Repo)
+				}
+			case AlertsWakeSourceDown:
+				escWake = &r1.Wakes[i]
+			}
+		}
+		if newAlerts != 1 || escWake == nil || escWake.Target != "prod|no-target-repo" {
+			t.Fatalf("tick 1 wakes = %+v, want 1 new-alert and 1 no-target-repo escalation", r1.Wakes)
+		}
+		if !strings.Contains(escWake.Summary, "1 alert(s) dropped in channel staging-alerts: no target repo") {
+			t.Fatalf("tick 1 escalation summary = %q, want dropped-alert summary", escWake.Summary)
 		}
 
-		// Tick 2 (even with an empty feed): level key stays emitted with 0 new
-		// wakes, and the cursor was NOT advanced past cur-1.
-		feed = AlertsFeed{Cursor: "cur-2"}
+		// Tick 2 (empty feed): cursor advanced to cur-1; level key stays emitted
+		// with 0 new wakes; routable alert is not replayed.
+		prodFeed = AlertsFeed{Cursor: "cur-2"}
 		ch.now = ch.now.Add(10 * time.Minute)
 		r2 := runCh()
 		if len(r2.Wakes) != 0 || !r2.Emitted[wantKey] {
 			t.Fatalf("tick 2 = %+v (emitted=%v), want 0 new wakes and level key kept", r2.Wakes, r2.Emitted)
 		}
-		if len(sawSince) < 2 || sawSince[1] == "cur-1" {
-			t.Fatalf("tick 2 since = %v, want cursor held (not cur-1)", sawSince)
+		if len(sawSince) < 2 || sawSince[1] != "cur-1" {
+			t.Fatalf("tick 2 since = %v, want cursor advanced to cur-1", sawSince)
 		}
 
-		// Recovery: adding staging-* routing retries m-staging-1, emits new-alert,
-		// advances cursor, and clears the no-target-repo level key.
+		// Tick 3 (transient poll error on prod while "other" emits a wake):
+		// prod|no-target-repo must remain emitted so level pruning never closes it.
+		prodErr = errors.New("temporary 503")
+		otherFeed = AlertsFeed{Cursor: "o-1", Messages: []AlertsFeedMessage{{
+			ID: "m-other-1", ChannelName: "other-ch", Title: "OtherDown", State: "firing",
+			Timestamp: ch.now.Format(time.RFC3339),
+		}}}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r3 := runCh()
+		if !r3.Emitted[wantKey] {
+			t.Fatalf("tick 3 (transient poll error) dropped %q from Emitted=%v", wantKey, r3.Emitted)
+		}
+		prodErr = nil
+		otherFeed = AlertsFeed{Cursor: "o-1"}
+
+		// Recovery: adding staging-* routing resolves the no-target-repo key on
+		// the next tick even with an empty feed.
 		ch.source(func(s *config.AlertSource) {
 			s.ChannelRepos = map[string]string{
 				"prod-*":    "/repos/prod",
 				"staging-*": "/repos/staging",
 			}
 		})
-		feed = AlertsFeed{Cursor: "cur-3", Messages: []AlertsFeedMessage{msg}}
+		prodFeed = AlertsFeed{Cursor: "cur-3"}
 		ch.now = ch.now.Add(10 * time.Minute)
-		r3 := runCh()
-		if r3.Emitted[wantKey] {
+		r4 := runCh()
+		if r4.Emitted[wantKey] {
 			t.Fatalf("recovery tick still emitted %q", wantKey)
 		}
-		if len(r3.Wakes) != 1 || r3.Wakes[0].Kind != AlertsWakeNewAlert || r3.Wakes[0].Repo != "/repos/staging" {
-			t.Fatalf("recovery wakes = %+v, want single new-alert for /repos/staging", r3.Wakes)
+
+		// Overflow beyond alertsMaxUnroutableChannels keeps the escalation open
+		// and mentions overflow even after listed channels are routed, until a
+		// catch-all target_repo resolves it.
+		var overflowMsgs []AlertsFeedMessage
+		for i := range alertsMaxUnroutableChannels + 2 {
+			overflowMsgs = append(overflowMsgs, AlertsFeedMessage{
+				ID:          fmt.Sprintf("m-ov-%d", i),
+				ChannelName: fmt.Sprintf("unlisted-%02d", i),
+				Title:       "OverflowAlert",
+				State:       "firing",
+				Timestamp:   ch.now.Format(time.RFC3339),
+			})
 		}
-		// Next poll uses the advanced cursor cur-3.
-		feed = AlertsFeed{Cursor: "cur-3"}
+		prodFeed = AlertsFeed{Cursor: "cur-4", Messages: overflowMsgs}
 		ch.now = ch.now.Add(10 * time.Minute)
-		_ = runCh()
-		if sawSince[len(sawSince)-1] != "cur-3" {
-			t.Fatalf("post-recovery since = %q, want cur-3", sawSince[len(sawSince)-1])
+		r5 := runCh()
+		if !r5.Emitted[wantKey] || len(r5.Wakes) != 1 || !strings.Contains(r5.Wakes[0].Summary, "overflow") {
+			t.Fatalf("overflow tick wakes=%+v emitted=%v, want overflow summary and %q", r5.Wakes, r5.Emitted, wantKey)
+		}
+		// Routing only unlisted-0* leaves overflow unresolved.
+		ch.source(func(s *config.AlertSource) {
+			s.ChannelRepos["unlisted-*"] = "/repos/unlisted"
+		})
+		prodFeed = AlertsFeed{Cursor: "cur-5"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r6 := runCh()
+		if !r6.Emitted[wantKey] {
+			t.Fatalf("overflow tick after partial routing dropped %q", wantKey)
+		}
+		// Setting catch-all target_repo clears overflow and resolves the key.
+		ch.source(func(s *config.AlertSource) {
+			s.TargetRepo = "/repos/default"
+		})
+		ch.now = ch.now.Add(10 * time.Minute)
+		r7 := runCh()
+		if r7.Emitted[wantKey] {
+			t.Fatalf("catch-all recovery tick still emitted %q", wantKey)
 		}
 	})
 }
