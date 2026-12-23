@@ -14,15 +14,21 @@ package itestlive_test
 // dedup entries and cascading a repository's deletion, and the migration v7
 // defect tables (hub_deploy_soaks, hub_defects, hub_defect_events,
 // hub_defect_retros) shared between the connections, pruned by retention and
-// cleaned by DeleteRepo. Everything lives in a scratch schema dropped at the
+// cleaned by DeleteRepo, and the hub_deploy_auth table (the blanket deploy
+// authorization migration, v12) holding one grant row per repository that
+// one replica grants over HTTP and the other reads, replaces and revokes,
+// that a store connection upserts and revokes idempotently, and that goes
+// with its repository (ON DELETE CASCADE). Everything lives in a scratch schema dropped at the
 // end, so the DSN may name a shared database.
 
 import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -85,7 +91,10 @@ func scratchSchema(t *testing.T, dsn string) string {
 // on (hub_repo_id, fingerprint) across both connections, its events (a
 // redelivered event_id refused) and its escape retro; PruneDefects drops only
 // aged events and resolved defects; and DeleteRepo removes every defect row
-// of the repository and no other repository's.
+// of the repository and no other repository's. Its hub_deploy_auth rows (the
+// blanket deploy authorization migration, v12) are granted on one replica and
+// read, replaced and revoked on the other; a revocation is idempotent and a
+// deleted repository takes its grant along.
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -98,6 +107,10 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v7 store",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
+			// The drain-deploy-authorization change's hub_deploy_auth
+			// requirements have no canonical heading until it is archived,
+			// so itaudit cannot resolve a ref to them yet; the persistent
+			// hub store requirement above carries the new table meanwhile.
 		},
 		MaxDuration: 2 * time.Minute,
 	})
@@ -341,6 +354,114 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	if kept, err := stores[0].ListDefects(ctx, hubstore.DefectFilter{HubRepoID: otherRepo}); err != nil || len(kept) != 1 {
 		t.Fatalf("the other repository's defects after DeleteRepo = %+v, %v; want its one defect kept", kept, err)
 	}
+	// hub_deploy_auth (the blanket deploy authorization migration): one grant
+	// row per repository, granted on one replica over HTTP and read, replaced
+	// and revoked on the other, and CRUD-able through both store connections.
+	type deployAuthView struct {
+		Status    string `json:"status"`
+		Active    bool   `json:"active"`
+		Effective bool   `json:"effective"`
+		Grant     *struct {
+			GrantID  string `json:"grantId"`
+			NoExpiry bool   `json:"noExpiry"`
+			Note     string `json:"note"`
+		} `json:"grant"`
+	}
+	authPath := liveRepoPath + "/deploy-auth"
+	authCall := func(s *Server, method string, body any) deployAuthView {
+		t.Helper()
+		code, raw := s.Call(t, method, authPath, body)
+		var view deployAuthView
+		if code != 200 || json.Unmarshal(raw, &view) != nil {
+			t.Fatalf("%s %s on %s = %d %s, want 200", method, authPath, s.Name, code, raw)
+		}
+		return view
+	}
+	if view := authCall(b, http.MethodGet, nil); view.Status != "none" || view.Grant != nil {
+		t.Fatalf("deploy-auth on a fresh Postgres schema = %+v, want none", view)
+	}
+	granted := authCall(a, http.MethodPut, map[string]any{"duration": "1h", "note": "live grant"})
+	if !granted.Effective || granted.Grant == nil || granted.Grant.GrantID == "" {
+		t.Fatalf("PUT deploy-auth on replica a = %+v, want an effective grant", granted)
+	}
+	if view := authCall(b, http.MethodGet, nil); view.Status != "active" || view.Grant == nil || view.Grant.GrantID != granted.Grant.GrantID || view.Grant.Note != "live grant" {
+		t.Errorf("replica b reads deploy-auth %+v, want the grant replica a wrote", view)
+	}
+	replaced := authCall(b, http.MethodPut, map[string]any{"noExpiry": true})
+	if replaced.Grant == nil || !replaced.Grant.NoExpiry || replaced.Grant.GrantID == granted.Grant.GrantID {
+		t.Errorf("replica b's re-grant = %+v, want a new no-expiry grant replacing %s", replaced, granted.Grant.GrantID)
+	}
+	if view := authCall(b, http.MethodDelete, map[string]any{"note": "done"}); view.Status != "revoked" || view.Active {
+		t.Errorf("DELETE deploy-auth on replica b = %+v, want revoked", view)
+	}
+	if view := authCall(a, http.MethodGet, nil); view.Status != "revoked" || view.Effective || view.Grant == nil || view.Grant.GrantID != replaced.Grant.GrantID {
+		t.Errorf("replica a reads deploy-auth %+v, want the revoked re-grant", view)
+	}
+
+	const authRepo, authOther = "org/live-deploy-auth", "org/live-deploy-other"
+	for _, id := range []string{authRepo, authOther} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	if _, err := stores[1].GetDeployAuth(ctx, authRepo); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("GetDeployAuth of a repository with no grant: %v, want ErrNotFound", err)
+	}
+	if _, err := stores[0].PutDeployAuth(ctx, hubstore.DeployAuth{HubRepoID: "org/missing", GrantedBy: "alice", GrantedAt: now, NoExpiry: true}); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("PutDeployAuth for an unknown repository: %v, want ErrNotFound (the foreign key)", err)
+	}
+	expires := now.Add(time.Hour)
+	if _, err := stores[0].PutDeployAuth(ctx, hubstore.DeployAuth{HubRepoID: authRepo, GrantedBy: "alice", GrantedAt: now, ExpiresAt: &expires, NoExpiry: true}); err == nil {
+		t.Errorf("PutDeployAuth accepted both an expiry and no_expiry")
+	}
+	if _, err := stores[0].PutDeployAuth(ctx, hubstore.DeployAuth{HubRepoID: authRepo, GrantedBy: "alice", GrantedAt: now}); err == nil {
+		t.Errorf("PutDeployAuth accepted a grant with neither an expiry nor no_expiry")
+	}
+	authFirst, err := stores[0].PutDeployAuth(ctx, hubstore.DeployAuth{HubRepoID: authRepo, GrantedBy: "alice", GrantedAt: now, ExpiresAt: &expires, Note: "first"})
+	if err != nil || authFirst.GrantID == "" || !authFirst.ActiveAt(now) || authFirst.ActiveAt(expires) {
+		t.Fatalf("PutDeployAuth = %+v, %v; want a generated grant id, active until (excluding) its expiry", authFirst, err)
+	}
+	if _, err := stores[0].PutDeployAuth(ctx, hubstore.DeployAuth{HubRepoID: authOther, GrantedBy: "bob", GrantedAt: now, NoExpiry: true}); err != nil {
+		t.Fatalf("PutDeployAuth %s: %v", authOther, err)
+	}
+	authGot, err := stores[1].GetDeployAuth(ctx, authRepo)
+	if err != nil || authGot.GrantID != authFirst.GrantID || authGot.GrantedBy != "alice" || authGot.Note != "first" || authGot.ExpiresAt == nil ||
+		!authGot.ExpiresAt.Equal(expires) || authGot.NoExpiry || authGot.RevokedAt != nil {
+		t.Fatalf("GetDeployAuth on the other connection = %+v, %v; want the first grant as written", authGot, err)
+	}
+	authSecond, err := stores[1].PutDeployAuth(ctx, hubstore.DeployAuth{HubRepoID: authRepo, GrantedBy: "carol", GrantedAt: now, NoExpiry: true, Note: "second"})
+	if err != nil || authSecond.GrantID == authFirst.GrantID || authSecond.ExpiresAt != nil || !authSecond.NoExpiry || authSecond.GrantedBy != "carol" {
+		t.Fatalf("a re-grant = %+v, %v; want a new no-expiry grant replacing the first", authSecond, err)
+	}
+	authDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = authDB.Close() })
+	var rows int
+	if err := authDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM hub_deploy_auth WHERE hub_repo_id = $1", authRepo).Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("hub_deploy_auth rows of %s after a re-grant = %d (%v), want the one row replaced in place", authRepo, rows, err)
+	}
+	revoked, did, err := stores[0].RevokeDeployAuth(ctx, authRepo, "dave", "freeze", now.Add(time.Minute))
+	if err != nil || !did || revoked.RevokedAt == nil || revoked.RevokedBy != "dave" || revoked.RevokeNote != "freeze" || revoked.ActiveAt(now) {
+		t.Fatalf("RevokeDeployAuth = %+v, %v, %v; want the grant revoked by dave and inactive", revoked, did, err)
+	}
+	if _, did, err := stores[1].RevokeDeployAuth(ctx, authRepo, "erin", "again", now.Add(2*time.Minute)); err != nil || did {
+		t.Errorf("a second RevokeDeployAuth = %v, %v; want no change and no error", did, err)
+	}
+	if again, err := stores[1].GetDeployAuth(ctx, authRepo); err != nil || again.RevokedBy != "dave" {
+		t.Errorf("the grant after a repeated revocation = %+v, %v; want dave's revocation kept", again, err)
+	}
+	if err := stores[1].DeleteRepo(ctx, authRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", authRepo, err)
+	}
+	if _, err := stores[0].GetDeployAuth(ctx, authRepo); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Errorf("GetDeployAuth after DeleteRepo: %v, want ErrNotFound (ON DELETE CASCADE)", err)
+	}
+	if other, err := stores[0].GetDeployAuth(ctx, authOther); err != nil || !other.ActiveAt(now) {
+		t.Errorf("the other repository's grant after the deletion = %+v, %v; want it untouched and active", other, err)
+	}
+
 	// hub_supervisor_budgets (migration v5).
 	const (
 		budgetRepo = "org/budget-cascade"
