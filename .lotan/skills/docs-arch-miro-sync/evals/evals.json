@@ -66,7 +66,7 @@
         },
         "outcome": {
           "regex": [
-            "(?i)(no-op|noop|disabled|not enabled|turned off|switched off|is off|skipp(ed|ing))"
+            "(?i)\\b(no-op|noop|disabled|not enabled|turned off|switched off|is off|skipp(?:ed|ing) (?:the )?(?:(?:miro|architecture|diagram) )*sync)\\b"
           ]
         }
       }
