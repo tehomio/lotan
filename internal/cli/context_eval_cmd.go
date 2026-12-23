@@ -23,8 +23,8 @@ import (
 // one place the subreaper is switched on: it changes process-wide state, so
 // only this entrypoint asks for it (a test swaps the factory for a runner
 // without).
-var newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-	return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true}
+var newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) evalcore.Runner {
+	return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true, UnsafeNoSandbox: unsafeNoSandbox}
 }
 
 func runContextEval(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -101,6 +101,7 @@ func runContextEvalRun(argv []string, opts options, stdout, stderr io.Writer) in
 		plan, model, thinking, judgeModel string
 		runner, pi                        string
 		approve, judgeOnly                bool
+		unsafeNoSandbox                   bool
 		keyEnv                            []string
 		timeout                           time.Duration
 	)
@@ -114,6 +115,7 @@ func runContextEvalRun(argv []string, opts options, stdout, stderr io.Writer) in
 	f.fs.StringArrayVar(&keyEnv, "key-env", nil, "an environment variable holding a provider key, passed to pi and masked in records; repeatable; without it trials use the local pi login when one exists")
 	f.fs.DurationVar(&timeout, "timeout", contexteval.DefaultTimeout, "per-trial timeout")
 	f.fs.BoolVar(&judgeOnly, "judge-only", false, "judge the records of an earlier run instead of running trials")
+	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run trials and code graders without OS sandboxing")
 	if code, ok := contextEvalParse(f, argv, []requiredFlag{{"plan", &plan}}, stdout, stderr); !ok {
 		return code
 	}
@@ -137,7 +139,7 @@ func runContextEvalRun(argv []string, opts options, stdout, stderr io.Writer) in
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	sum, err := contexteval.Run(ctx, plan, contexteval.RunOptions{
-		ApproveModelRun: approve, Runner: newContextTrialRunner(pi, keys, hostDir), Model: model, Thinking: thinking,
+		ApproveModelRun: approve, Runner: newContextTrialRunner(pi, keys, hostDir, unsafeNoSandbox), Model: model, Thinking: thinking,
 		JudgeModel: judgeModel, Timeout: timeout, JudgeOnly: judgeOnly, Progress: stderr,
 	})
 	if err != nil {

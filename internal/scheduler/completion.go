@@ -27,13 +27,16 @@ import (
 // exited, and then ends when `bd` no longer shows the bead in_progress. One
 // whose worker exited with the bead still in_progress is not ended here —
 // the dead-worker phase handles it exactly as it handles a build run.
+//
+// An acceptance run never closes its bead either: it ends when its agent
+// reports done or its worker exits (acceptanceFinished).
 func (s *Scheduler) refreshCompletion(board model.Board, report *TickReport) error {
 	for _, run := range board.Active() {
 		if run.BeadClosed {
 			continue
 		}
 		if isAcceptanceRun(run) {
-			if !run.WorkerExited() {
+			if !acceptanceFinished(run) {
 				continue
 			}
 			if err := s.markAcceptanceEnded(run, board, report); err != nil {

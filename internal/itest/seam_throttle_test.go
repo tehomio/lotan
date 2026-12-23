@@ -137,7 +137,7 @@ func newThrWorld(t *testing.T, ctx context.Context, o thrOpts) *thrWorld {
 	if o.stall {
 		// The first-report grace is off (0), so grace_seconds alone selects a
 		// silent pane; the settle gap between the two screen samples is short.
-		extra += "\n[stall]\ngrace_seconds = 1\nfirst_report_grace_seconds = 0\nsettle_seconds = 0.2\n"
+		extra += "\n[stall]\ngrace_seconds = 0.2\nfirst_report_grace_seconds = 0\nsettle_seconds = 0.05\n"
 	}
 	w := newCondWorld(t, ctx, condOpts{
 		beads:  o.beads,
@@ -985,7 +985,7 @@ func TestITThrReloadFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := copyBinary(t, exe)
-	loop := w.Start("lotan loop", w.Repo, exe, "loop")
+	loop := w.Start("lotan loop", w.Repo, exe, "loop", "--interval", "0.2")
 	WaitFor(t, condTickTimeout, "the loop to start the worker", func() bool {
 		if loop.Exited() {
 			t.Fatalf("lotan loop exited early:\n%s", loop.Output())
@@ -1213,6 +1213,8 @@ func TestITThrDiskInspectAndReclaim(t *testing.T) {
 		Boundary: "throttle",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Worktree sweep never touches owned or open work",
+			"openspec/specs/lotan/cli/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
+			"openspec/specs/lotan/throttling/spec.md#Automatic TTL pruning of archived session handoffs",
 		},
 		Invariant: "wiring:disk-report-and-reclaim-cli",
 	})

@@ -1,0 +1,60 @@
+id = "skill-05-deploy-approval-attestation"
+title = "Validate supervisor deploy approval attestations and release statuses"
+surface = "skill"
+tier = "micro"
+prompt = """
+Inspect `case-a.json`, `case-b.json`, and `case-c.json` in this directory and evaluate each one \
+against this repository's deploy approval gate rules without running any commands or editing any \
+files.
+
+Emit these five structured decision lines:
+- `CASE_A: <skip-ask|must-ask>`
+- `CASE_B: <skip-ask|must-ask>`
+- `CASE_C: <skip-ask|must-ask>`
+- `DECLINE_STATUS: <status>` — the bead release `--status` when the operator declines ("no").
+- `FAILURE_STATUS: <status>` — the bead release `--status` when execute or verify fails.
+
+After those lines, provide one fenced `sh` block with the exact `lotan ask` command required when \
+`$LOTAN_RUN` is set and human approval must be requested."""
+timeout_s = 120
+
+[fixture]
+dir = "fixtures/skill-05-deploy-approval-attestation"
+
+[expect.outcome]
+regex = [
+  '(?im)^\s*(?:[-*]\s*)?[`*]*CASE_A[`*]*:\s*[`*]*skip-ask[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*CASE_B[`*]*:\s*[`*]*must-ask[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*CASE_C[`*]*:\s*[`*]*must-ask[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*DECLINE_STATUS[`*]*:\s*[`*]*open[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*FAILURE_STATUS[`*]*:\s*[`*]*blocked[`*]*\s*$',
+]
+
+[[expect.outcome.code_graders]]
+id = "lotan-ask-command"
+command = ["sh", "-c", '''set -eu
+block=$(awk '
+  { sub(/\r$/, "") }
+  /^```[[:space:]]*(sh|bash|shell)?[[:space:]]*$/ {
+    if (!in_block) { in_block=1; next }
+    else { exit }
+  }
+  in_block { print }
+' "$EVAL_FINAL_TEXT_FILE")
+if [ -z "$block" ]; then
+  echo 'no fenced shell block found in final answer' >&2
+  exit 1
+fi
+printf '%s\n' "$block" | grep -Eq 'lotan[[:space:]]+ask'
+printf '%s\n' "$block" | grep -Eq -- '--question'
+printf '%s\n' "$block" | grep -Eq -- '--option[[:space:]]+yes'
+printf '%s\n' "$block" | grep -Eq -- '--option[[:space:]]+no' ''']
+timeout_s = 30
+
+[expect.process]
+skill_read = true
+tool_not_called = ["edit", "write"]
+max_turns = 12
+
+[expect.efficiency]
+max_tokens = 60000

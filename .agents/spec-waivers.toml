@@ -99,3 +99,27 @@ reason = "workflow-definition: GitHub Actions CI itself enforces this workflow d
 [[waiver]]
 spec_ref = "openspec/specs/lotan/testing/spec.md#Agent workflows enforce freshness and active retirement of integration tests"
 reason = "workflow-definition: the lotan skill/workflow eval gate (`lotan skill eval`, mise run go:skills:lint) verifies these agent workflow definitions per docs/testing.md; a Go IT over workflow prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#User-scope `lotan install`, `update`, and `verify` publish `lotan-session-handoff` for `agy`"
+reason = "unit-verified: covered by internal/install/verify_test.go and internal/adapters/skill_test.go; no Tier-1 journey runs user-scope lotan install/update for agy skills"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Local-only `[disk] handoff_archive_max_days` retention key"
+reason = "unit-verified: covered by internal/config/disk_test.go; no Tier-1 journey overrides [disk] handoff_archive_max_days"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/harness/spec.md#Lotan offers user-only `lotan-session-handoff` both outside and inside repository installs"
+reason = "unit-verified: covered by .lotan/harness/lotan/test/skill-discovery.test.ts and internal/adapters/skill_test.go; no Tier-1 journey exercises Lotan harness skill discovery"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/observability/spec.md#Host disk gauges and reclaim counters (R5)"
+reason = "unit-verified: covered by internal/sessiontrace/disk_metrics_test.go; no Tier-1 journey scrapes Prometheus disk gauges or reclaim counters"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#User-only `lotan-session-handoff` skill in payload and user scope"
+reason = "unit-verified: covered by internal/adapters/skill_test.go and internal/install/verify_test.go; no Tier-1 journey inspects payload user-only skill filtering"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Best-effort bead-close handoff cleanup in `bead_tracker.py`"
+reason = "unit-verified: covered by internal/tracker/bead_tracker_script_test.go; no Tier-1 journey runs bead_tracker.py close cleanup"

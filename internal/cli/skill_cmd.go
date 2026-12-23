@@ -244,7 +244,8 @@ func skillUsage(w io.Writer) {
        %[1]s skill eval prepare (--all | --filter <glob>... | --affected <git-ref>) [--root <dir>] [--catalog <dir>]
                                 [--out <dir>] [--repeats N] [--json]
        %[1]s skill eval run --plan <dir> --approve-model-run [--runner pi] [--pi <path>] [--model <m>] [--judge-model <m>]
-                            [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--parallel N] [--max-cost-usd F] [--json]
+                            [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--parallel N] [--max-cost-usd F]
+                            [--unsafe-no-sandbox] [--json]
        %[1]s skill eval score --plan <dir> [--json]
        %[1]s skill eval calibrate --plan <dir> --human <file> [--json]
 
