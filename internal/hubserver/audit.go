@@ -49,8 +49,9 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 		return errNoAuditStore
 	}
 	detail := ""
-	if ev.Detail != nil {
-		b, err := json.Marshal(ev.Detail)
+	declared := DeclaredActorFrom(ctx)
+	if ev.Detail != nil || declared != "" {
+		b, err := encodeAuditDetail(ev.Detail, declared)
 		if err != nil {
 			return fmt.Errorf("audit %s: encode detail: %w", ev.Action, err)
 		}
@@ -71,4 +72,23 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 		return fmt.Errorf("audit %s: %w", ev.Action, err)
 	}
 	return nil
+}
+
+func encodeAuditDetail(v any, declared string) ([]byte, error) {
+	if declared == "" {
+		return json.Marshal(v)
+	}
+	if v == nil {
+		return json.Marshal(map[string]any{"declaredActor": declared})
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(b, &obj); err == nil && obj != nil {
+		obj["declaredActor"] = declared
+		return json.Marshal(obj)
+	}
+	return json.Marshal(map[string]any{"value": v, "declaredActor": declared})
 }
