@@ -293,11 +293,26 @@ func applyDefaults(req Request) (exe string, runner process.Runner, err error) {
 
 // reconcileTargets has the new binary at exe reconcile each target's assets;
 // a failed child is reported in its AssetRun, never as an error.
+//
+// Without a RepoRoot (user scope, including the deprecated --user) each child
+// runs in a fresh temp directory with UserScopeEnv, like ProbeHealth and
+// Rollback, so it cannot resolve the caller's working directory or
+// $LOTAN_REPO into a repository scope and touch that checkout.
 func reconcileTargets(runner process.Runner, exe string, req Request) []AssetRun {
 	var runs []AssetRun
 	for _, t := range req.Targets {
 		argv := AssetsArgv(exe, req.RepoRoot, t, req.JSON)
-		out, runErr := runner.Run(argv, process.Options{Timeout: 2 * time.Minute, NoCheck: true})
+		opts := process.Options{Timeout: 2 * time.Minute, NoCheck: true}
+		if req.RepoRoot == "" {
+			dir, dirErr := os.MkdirTemp("", "lotan-update-assets-*")
+			if dirErr != nil {
+				runs = append(runs, AssetRun{Target: t, Argv: argv, ExitCode: -1, Stderr: "temp dir: " + dirErr.Error()})
+				continue
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			opts.Cwd, opts.Env = dir, UserScopeEnv()
+		}
+		out, runErr := runner.Run(argv, opts)
 		run := AssetRun{Target: t, Argv: argv, ExitCode: out.ReturnCode, Stdout: out.Stdout, Stderr: out.Stderr}
 		if runErr != nil {
 			run.ExitCode, run.Stderr = -1, runErr.Error()
