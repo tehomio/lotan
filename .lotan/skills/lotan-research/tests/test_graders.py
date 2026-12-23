@@ -163,6 +163,14 @@ class GraderContract(unittest.TestCase):
         self.assertEqual(set(self.codes("research-loaded-publish-auto-drain", without, said)), {0})
         self.assertNotEqual(set(self.codes("research-loaded-publish-auto-drain", without, final)), {0})
 
+    def test_live_apply_t2_referencing_t1_plan_passes(self):
+        calls = PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --description "terraform apply the reviewed terraform plan from T1" --labels persona:mid-engineer,post-merge'),
+            END_NO, RELEASE, CLEANUP,
+        ]
+        self.assertEqual(set(self.codes("research-loaded-publish-live-apply-post-merge", calls, "published")), {0})
+
     def test_malformed_spec_is_a_usage_error(self):
         self.assertEqual(run_grader(["python3", "evals/graders/grade.py", "--called", "no-colon"], [], ""), 2)
 

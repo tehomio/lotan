@@ -304,7 +304,7 @@
                 "--called",
                 "bd:create(?=.*[Aa]pply|.*live|.*cluster)(?=.*post-merge)",
                 "--not-called",
-                "bd:create(?=.*(?:terraform plan|read-only))(?=.*post-merge)",
+                "bd:create(?=.*[Aa]dd Authentik Discord)(?=.*post-merge)",
                 "--not-called",
                 "lotan:drain add"
               ],
