@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 )
 
 func testHubDrainsServer(t *testing.T, list *hubpb.HubDrainList) *httptest.Server {
@@ -154,5 +155,48 @@ func TestHubDrainsStatusPrintsIndentedDetailsAndScrubsOutput(t *testing.T) {
 	p := ep1.GetProgress()
 	if !slices.Equal(p.GetPostMerge(), []string{"ep-1.5"}) || !p.GetWedged() || p.GetWedgedReason() == "" {
 		t.Errorf("progress = %+v, want postMerge=[ep-1.5], wedged=true, non-empty wedgedReason", p)
+	}
+}
+
+func TestHubDrainsSendsDeclaredActorHeader(t *testing.T) {
+	cases := []struct {
+		name      string
+		actor     string
+		wantFound bool
+		wantValue string
+	}{
+		{name: "declared actor set", actor: "supervisor/x", wantFound: true, wantValue: "supervisor/x"},
+		{name: "empty actor omits header", actor: "", wantFound: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotValues []string
+			var gotFound bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotValues, gotFound = r.Header[http.CanonicalHeaderKey(hubserver.HeaderLotanActor)]
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"hubRepoId":"acme/app"}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			var stdout, stderr bytes.Buffer
+			h := &hubDrains{
+				base:   srv.URL,
+				repoID: "acme/app",
+				actor:  tc.actor,
+				client: srv.Client(),
+				stdout: &stdout,
+				stderr: &stderr,
+			}
+			if code := h.list("", false); code != exitOK {
+				t.Fatalf("list exit = %d, stderr = %q", code, stderr.String())
+			}
+			if gotFound != tc.wantFound {
+				t.Fatalf("header %s present = %v (values=%v), want %v", hubserver.HeaderLotanActor, gotFound, gotValues, tc.wantFound)
+			}
+			if tc.wantFound && (len(gotValues) != 1 || gotValues[0] != tc.wantValue) {
+				t.Fatalf("header %s = %v, want [%q]", hubserver.HeaderLotanActor, gotValues, tc.wantValue)
+			}
+		})
 	}
 }

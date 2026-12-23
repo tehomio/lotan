@@ -64,7 +64,7 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	}
 	p, ok := PrincipalFrom(ctx)
 	actorName := p.Name
-	if !ok || actorName == "" {
+	if !ok {
 		actorName = ActorUnauthenticated
 	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{

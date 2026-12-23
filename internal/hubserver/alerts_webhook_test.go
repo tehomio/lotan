@@ -155,8 +155,8 @@ func TestAlertWebhookAuthIsolationAndRoles(t *testing.T) {
 	}
 
 	// Missing credentials fail 401.
-	if code, _, _ := postWebhookRaw(t, base+"/api/v1/alerts/webhook/grafana", "", sampleGrafanaFiring); code != http.StatusUnauthorized {
-		t.Fatalf("no credentials = %d, want 401", code)
+	if code, body, _ := postWebhookRaw(t, base+"/api/v1/alerts/webhook/grafana", "", sampleGrafanaFiring); code != http.StatusUnauthorized || body["error"] != "unauthenticated" {
+		t.Fatalf("no credentials = %d %v, want 401 unauthenticated", code, body)
 	}
 
 	// Worker token fails 403.
@@ -197,9 +197,15 @@ func TestAlertWebhookAuthIsolationAndRoles(t *testing.T) {
 	if !hasAudit(rows, actionAlertWebhook, AuditDenied, "", "other") {
 		t.Fatalf("missing denied audit row for cross-source 401: %v", rows)
 	}
+	if !hasAudit(rows, actionAlertWebhook, AuditDenied, "", "grafana") {
+		t.Fatalf("missing denied audit row for unauthenticated 401: %v", rows)
+	}
 	for _, r := range rows {
 		if name, _ := r["actorName"].(string); name == "" {
 			t.Fatalf("audit row has empty actorName: %v", r)
+		}
+		if r["actorRole"] == "" && r["actorName"] != ActorUnauthenticated {
+			t.Fatalf("unauthenticated audit row actorName = %v, want %q", r["actorName"], ActorUnauthenticated)
 		}
 		if r["actorRole"] == RoleWebhook && r["actorName"] != "webhook:grafana" {
 			t.Fatalf("webhook actorName = %v, want webhook:grafana", r["actorName"])
@@ -208,58 +214,6 @@ func TestAlertWebhookAuthIsolationAndRoles(t *testing.T) {
 		if strings.Contains(string(b), webhookGrafanaSecret) || strings.Contains(string(b), webhookOtherSecret) {
 			t.Fatalf("audit row leaked webhook secret: %s", b)
 		}
-	}
-}
-
-func TestWebhookUnauthenticatedAndFailedAuthAuditActorName(t *testing.T) {
-	st := openTestStore(t)
-	wh := newFakeAlertWebhookHandler(
-		map[string]string{"grafana": webhookGrafanaSecret},
-		map[string][]string{"grafana": {"org/repo"}},
-	)
-	_, base := startServer(t, Options{
-		AuthToken:     testToken,
-		Store:         st,
-		AlertWebhooks: wh,
-	})
-
-	// Unauthenticated webhook call (no credentials): 401 and denied audit row
-	// carrying ActorUnauthenticated with an empty role.
-	code, body, _ := postWebhookRaw(t, base+"/api/v1/alerts/webhook/grafana", "", sampleGrafanaFiring)
-	if code != http.StatusUnauthorized || body["error"] != "unauthenticated" {
-		t.Fatalf("unauthenticated webhook = %d %v, want 401 unauthenticated", code, body)
-	}
-
-	// Failed webhook authentication (backend error): 503 and failed audit row
-	// carrying ActorUnauthenticated with an empty role.
-	wh.mu.Lock()
-	wh.authErr = errors.New("webhook secret store unavailable")
-	wh.mu.Unlock()
-	code, body, _ = postWebhookRaw(t, base+"/api/v1/alerts/webhook/grafana", "some-unknown-bearer-token-0123456789", sampleGrafanaFiring)
-	if code != http.StatusServiceUnavailable || body["error"] != "unavailable" {
-		t.Fatalf("failed webhook auth = %d %v, want 503 unavailable", code, body)
-	}
-
-	rows := auditRows(t, base, testToken, "action=alert.webhook")
-	var sawDenied, sawFailed bool
-	for _, r := range rows {
-		name, _ := r["actorName"].(string)
-		role, _ := r["actorRole"].(string)
-		if name != ActorUnauthenticated || role != "" {
-			t.Fatalf("webhook auth audit row = %v, want actorName=%q actorRole=\"\"", r, ActorUnauthenticated)
-		}
-		if r["target"] != "grafana" {
-			t.Fatalf("webhook audit target = %v, want grafana", r["target"])
-		}
-		switch r["outcome"] {
-		case AuditDenied:
-			sawDenied = true
-		case AuditFailed:
-			sawFailed = true
-		}
-	}
-	if !sawDenied || !sawFailed {
-		t.Fatalf("want both denied and failed audit rows, saw denied=%v failed=%v rows=%v", sawDenied, sawFailed, rows)
 	}
 }
 
@@ -414,6 +368,7 @@ func TestAlertWebhookAuthBackendErrorsReturn503AndAuditFailed(t *testing.T) {
 		name     string
 		setup    func(t *testing.T, base string, wh *fakeAlertWebhookHandler) string
 		wantRole string
+		wantName string
 	}{
 		{
 			name: "authenticate error",
@@ -422,6 +377,7 @@ func TestAlertWebhookAuthBackendErrorsReturn503AndAuditFailed(t *testing.T) {
 				return webhookGrafanaSecret
 			},
 			wantRole: "",
+			wantName: ActorUnauthenticated,
 		},
 		{
 			name: "allows supervisor error",
@@ -430,6 +386,7 @@ func TestAlertWebhookAuthBackendErrorsReturn503AndAuditFailed(t *testing.T) {
 				return mintRoleToken(t, base, "s-err", hubstore.RoleSupervisor, []string{"org/repo"})
 			},
 			wantRole: RoleSupervisor,
+			wantName: "s-err",
 		},
 	}
 
@@ -447,12 +404,21 @@ func TestAlertWebhookAuthBackendErrorsReturn503AndAuditFailed(t *testing.T) {
 			})
 			tok := tc.setup(t, base, wh)
 
-			code, _, raw := postWebhookRaw(t, base+"/api/v1/alerts/webhook/grafana", tok, sampleGrafanaFiring)
-			if code != http.StatusServiceUnavailable {
-				t.Fatalf("status = %d (%s), want 503", code, raw)
+			code, body, raw := postWebhookRaw(t, base+"/api/v1/alerts/webhook/grafana", tok, sampleGrafanaFiring)
+			if code != http.StatusServiceUnavailable || body["error"] != "unavailable" {
+				t.Fatalf("status = %d (%s), want 503 unavailable", code, raw)
 			}
 			rows := auditRows(t, base, testToken, "action=alert.webhook")
-			if !hasAudit(rows, actionAlertWebhook, AuditFailed, tc.wantRole, "grafana") {
+			var found bool
+			for _, r := range rows {
+				if r["action"] == actionAlertWebhook && r["outcome"] == AuditFailed && r["actorRole"] == tc.wantRole && r["target"] == "grafana" {
+					found = true
+					if r["actorName"] != tc.wantName {
+						t.Fatalf("failed audit row actorName = %v, want %q (row=%v)", r["actorName"], tc.wantName, r)
+					}
+				}
+			}
+			if !found {
 				t.Fatalf("missing failed audit row (role=%q): %v", tc.wantRole, rows)
 			}
 		})
