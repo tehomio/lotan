@@ -1985,6 +1985,12 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 			}
 		}
 	}
+	if s.opts.OnReleaseSoakFailure == nil && promo.Ring == hubstore.ReleaseRing1ProdSoak && !alreadyFailed && current &&
+		(fromStatus == hubstore.ReleasePromoSoaking || fromStatus == hubstore.ReleasePromoDeploying) {
+		// A rollback is due but no rollback handler is configured: the
+		// runtime was not restored.
+		nextPromo.Status = hubstore.ReleasePromoRollbackFailed
+	}
 	if !s.checkPromoRoute(w, r, ev, releaseplan.Request{
 		From: fromStatus, Event: releaseplan.EventPromoSoakFailed, To: nextPromo.Status, Actor: routeActor(r),
 		Current: current, RollbackRan: rollbackRan,
