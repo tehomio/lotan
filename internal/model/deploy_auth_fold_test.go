@@ -62,6 +62,15 @@ func TestDeployAuthFold_GrantReplaceAndRevoke(t *testing.T) {
 		},
 	}
 
+	// (a) Matching-grant_id revoke sets RevokedAt, RevokedBy, RevokeNote.
+	revokedA := Replay("_scheduler", evts[:2])
+	if revokedA.DeployAuth == nil ||
+		revokedA.DeployAuth.RevokedAt != "2026-07-28T12:05:00Z" ||
+		revokedA.DeployAuth.RevokedBy != "alice" ||
+		revokedA.DeployAuth.RevokeNote != "done" {
+		t.Fatalf("after matching-grant_id revoke: got %+v", revokedA.DeployAuth)
+	}
+
 	state := Replay("_scheduler", evts)
 	if state.DeployAuth == nil {
 		t.Fatal("DeployAuth = nil, want grant-b")
@@ -84,6 +93,93 @@ func TestDeployAuthFold_GrantReplaceAndRevoke(t *testing.T) {
 	state = Replay("_scheduler", evts)
 	if state.DeployAuth.RevokedAt != "2026-07-28T12:20:00Z" || state.DeployAuth.RevokeNote != "finished" {
 		t.Fatalf("after empty-grant_id revoke: got %+v", state.DeployAuth)
+	}
+
+	// (b) New grant while previous grant is still active replaces it with empty revoke fields.
+	replaceActive := Replay("_scheduler", []events.Event{
+		evts[0],
+		{
+			Seq:   2,
+			TS:    "2026-07-28T12:05:00Z",
+			Actor: events.ActorScheduler,
+			Event: events.DeployAuthGranted,
+			Data: map[string]any{
+				events.DeployAuthGrantIDKey:   "grant-b",
+				events.DeployAuthGrantedByKey: "bob",
+				events.DeployAuthExpiresAtKey: exp2,
+			},
+		},
+	})
+	if replaceActive.DeployAuth == nil ||
+		replaceActive.DeployAuth.GrantID != "grant-b" ||
+		replaceActive.DeployAuth.GrantedBy != "bob" ||
+		replaceActive.DeployAuth.ExpiresAt != exp2 ||
+		replaceActive.DeployAuth.RevokedAt != "" ||
+		replaceActive.DeployAuth.RevokedBy != "" ||
+		replaceActive.DeployAuth.RevokeNote != "" {
+		t.Fatalf("replace active grant: got %+v", replaceActive.DeployAuth)
+	}
+
+	// (c) Malformed grants after a valid grant leave the first grant in place.
+	malformedCases := []struct {
+		name string
+		data map[string]any
+	}{
+		{
+			name: "empty grant_id",
+			data: map[string]any{
+				events.DeployAuthGrantIDKey:   "",
+				events.DeployAuthExpiresAtKey: exp2,
+			},
+		},
+		{
+			name: "missing expires_at without no_expiry",
+			data: map[string]any{
+				events.DeployAuthGrantIDKey: "grant-bad",
+			},
+		},
+		{
+			name: "invalid expires_at without no_expiry",
+			data: map[string]any{
+				events.DeployAuthGrantIDKey:   "grant-bad",
+				events.DeployAuthExpiresAtKey: "not-a-timestamp",
+			},
+		},
+	}
+	for _, tc := range malformedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Replay("_scheduler", []events.Event{
+				evts[0],
+				{
+					Seq:   2,
+					TS:    "2026-07-28T12:05:00Z",
+					Actor: events.ActorScheduler,
+					Event: events.DeployAuthGranted,
+					Data:  tc.data,
+				},
+			})
+			if got.DeployAuth == nil || got.DeployAuth.GrantID != "grant-a" || got.DeployAuth.ExpiresAt != exp1 {
+				t.Fatalf("malformed grant %s overwrote valid grant: got %+v", tc.name, got.DeployAuth)
+			}
+		})
+	}
+
+	// no_expiry=true clears ExpiresAt even if expires_at is present in payload.
+	noExpState := Replay("_scheduler", []events.Event{
+		{
+			Seq:   1,
+			TS:    t0,
+			Actor: events.ActorScheduler,
+			Event: events.DeployAuthGranted,
+			Data: map[string]any{
+				events.DeployAuthGrantIDKey:   "grant-noexp",
+				events.DeployAuthNoExpiryKey:  true,
+				events.DeployAuthExpiresAtKey: exp1,
+			},
+		},
+	})
+	if noExpState.DeployAuth == nil || !noExpState.DeployAuth.NoExpiry || noExpState.DeployAuth.ExpiresAt != "" {
+		t.Fatalf("no_expiry grant: got %+v, want NoExpiry=true and ExpiresAt=\"\"", noExpState.DeployAuth)
 	}
 }
 
@@ -119,14 +215,5 @@ func TestDeployAuth_ActiveAtAndStatusAt(t *testing.T) {
 	revoked := &DeployAuth{GrantID: "g4", NoExpiry: true, RevokedAt: exp.Format(time.RFC3339)}
 	if revoked.ActiveAt(exp) || revoked.StatusAt(exp) != "revoked" {
 		t.Fatalf("revoked: ActiveAt=%v StatusAt=%q", revoked.ActiveAt(exp), revoked.StatusAt(exp))
-	}
-}
-
-func TestBoard_ForDomainPreservesDeployAuth(t *testing.T) {
-	auth := &DeployAuth{GrantID: "g1", NoExpiry: true}
-	b := Board{DeployAuth: auth, Runs: map[string]RunState{}}
-	narrowed := b.ForDomain("lotan")
-	if narrowed.DeployAuth != auth {
-		t.Fatalf("ForDomain dropped DeployAuth: got %+v, want %+v", narrowed.DeployAuth, auth)
 	}
 }

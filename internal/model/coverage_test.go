@@ -4,10 +4,41 @@ package model
 import (
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/events"
 )
+
+// TestKnownEventsFoldPartition verifies that foldHandlers and deliberateNoOps
+// partition events.KnownEvents() exactly, every foldHandlers key is a known
+// event, and every deliberateNoOps entry has a non-empty reason.
+func TestKnownEventsFoldPartition(t *testing.T) {
+	known := make(map[string]bool)
+	for _, name := range events.KnownEvents() {
+		known[name] = true
+		_, inHandlers := foldHandlers[name]
+		_, inNoOps := deliberateNoOps[name]
+		if inHandlers == inNoOps {
+			t.Errorf("event %q: inHandlers=%v, inNoOps=%v (must be in exactly one)", name, inHandlers, inNoOps)
+		}
+	}
+
+	for name := range foldHandlers {
+		if !known[name] {
+			t.Errorf("foldHandlers key %q is not in events.KnownEvents()", name)
+		}
+	}
+
+	for name, reason := range deliberateNoOps {
+		if !known[name] {
+			t.Errorf("deliberateNoOps key %q is not in events.KnownEvents()", name)
+		}
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("deliberateNoOps[%q] has empty reason", name)
+		}
+	}
+}
 
 // TestDeclaredNoOpsReallyFoldNothing is what stops deliberateNoOps being a way to
 // silence the coverage test above. It DIFFERENCES TWO REPLAYS per declared no-op, so an

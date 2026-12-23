@@ -1807,7 +1807,9 @@ func foldDeployAuthGranted(state RunState, record events.Event, data map[string]
 	}
 	noExpiry, _ := data[events.DeployAuthNoExpiryKey].(bool)
 	expiresAt := stringField(data, events.DeployAuthExpiresAtKey, "")
-	if !noExpiry {
+	if noExpiry {
+		expiresAt = ""
+	} else {
 		if expiresAt == "" {
 			return state
 		}
