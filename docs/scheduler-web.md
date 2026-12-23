@@ -1234,12 +1234,15 @@ action disabled.
   `localStorage` under `lotan.hubui.theme`, and an inline script in
   `index.html` applies it before first paint. Terminals re-theme live without reattaching.
 - **Confirmations.** Destructive and irreversible actions share one
-  `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
+  `ConfirmDialog`: an accessible alert dialog with an explicit verb. Abort
   lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
-  at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
+  at most); the release pipeline's Promote (a note), Freeze and Report soak
+  failure show an optional one and Waive a required one (1024 bytes at most).
+  The hub audit-logs every reason, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
-  Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
+  Recycle session, Self-release, Kill and Remove terminal, Revoke token, and
+  the Releases tab's Promote, Freeze, Waive, Mark healthy and Report failure.
 - **Overview** (`/`): a KPI strip, the **Supervisor** section (each supervisor's
   liveness, host, status text, last-seen age, and an Attach link when its
   terminal is on a live client), the **Shared repositories** section (one panel
@@ -1260,7 +1263,14 @@ action disabled.
   **Active release PRs** panel lists tracked Release Please PRs across
   repositories (`GET /api/v1/release-prs`, live-updated on `release-prs` SSE;
   hidden when none are tracked). Pending `release-pr-merge` approval cards show
-  the pinned PR, component, version, bump kind, and head SHA.
+  the pinned PR, component, version, bump kind, and head SHA; a
+  `release-plan-approve` card shows the plan, its train kind (`patch`,
+  `batchable`, `solo`), risk score and reasons, target version and admitted
+  items; a `release-promote` card shows the plan and the exact head SHA and RC
+  tag it promotes. Both link to the repository's Releases tab when a loop on
+  it is registered. The action audit log's filter offers the `release_plan.*`,
+  `release_qual.*` and `release_promo.*` actions and re-fetches on
+  `release-pipeline` events.
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
   `GET /api/v1/supervisors/{id}/events`, keeps its place while you read
@@ -1304,7 +1314,7 @@ action disabled.
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
   and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and seven tabs:
+  + `release-prs` SSE, hidden when none are tracked), and eight tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -1359,6 +1369,31 @@ action disabled.
     no resume, retro or rollback controls (`lotan defect`, `lotan rollback`).
     A standalone loop, a hub without `[flows.defects]` (`501`), an empty
     repository and a failed load (with Retry) each show their own state.
+  - *Releases* (`/repos/{client}/releases`): the agentic release pipeline of
+    the hub repository. A banner when the release train is frozen (release
+    hold, with its reason). The **release plan** card (the newest plan still
+    in flight; *All release plans* switches to another): train kind and state,
+    the risk score against the solo threshold with its reasons, a migration
+    version collision as a blocking banner, a frozen plan's reason, exhausted
+    RC cycles, the plan-approval, promotion-approval and Ring 0b staging gates,
+    claimed migration versions, the RC cycle count and the admitted items, with
+    **Promote** (enabled once the plan's RC head has a passing or admin-waived
+    attestation) and **Freeze**. The **RC qualification & attestation** panel:
+    status and whether it attests the plan's head, RC tag, head and cycle
+    `N/max`, Layer 1 and Layer 2 elapsed against their `20m` and `15m` caps,
+    Ring 0b staging, Golden Tier A and B with cost, filed beads, any waiver,
+    earlier qualifications, and **Waive**. The **promotion rings** tracker:
+    Ring 0 (RC sandbox), Ring 0b (staging, or not required), Ring 1
+    (production soak) and Ring 2 (fleet rollout), each with its release tag,
+    commit, failure reason and fix bead; a soaking Ring 1 offers **Mark
+    healthy** and **Report failure** (which freezes the train). It reads
+    `GET .../release-plans`, `.../release-qualifications` and
+    `.../release-promotions`, re-fetched on the repository's
+    `release-pipeline` events and on a reconnect. Promote and Waive are
+    admin-only on the hub; a refusal (`403`, or a `409` such as
+    `rc-qualification-required`) stays in the dialog. A standalone loop, a hub
+    without the pipeline (`404`), a repository with no plans and a failed load
+    (with Retry) each show their own state.
 
 ### Building and developing the dashboard
 
@@ -1378,10 +1413,23 @@ output is committed**.
   Playwright with `@axe-core/playwright` in Chromium against WCAG 2.2 AA. The
   tests run `vite preview` on `dist/` and mock every hub REST and SSE call
   (`e2e/fixtures.ts`), so no `lotan-server` runs. Each spec (`shell`,
-  `overview-repos`, `supervisors`, `ops-screens`) runs at desktop (1440 px) and
+  `overview-repos`, `supervisors`, `ops-screens`, `releases`) runs at desktop (1440 px) and
   mobile (390 px) widths in dark and light themes, and fails on a console or
   page error. Screenshots land in `internal/hubui/web/test-results/screenshots`
   and the HTML report in `playwright-report/`; both are gitignored.
+- `mise run hubui:verify:live` (`npm run verify:live`,
+  `playwright.live.config.ts`) runs the unmocked suite in `e2e-live/` against
+  a running `lotan-server` at `HUBUI_LIVE_BASE_URL`, signing in with
+  `HUBUI_LIVE_TOKEN` through `POST /api/v1/auth/session`. Nothing is
+  intercepted and the browser's own `EventSource` follows the event stream. It
+  checks the HttpOnly session cookie, live `release-pipeline`, `approvals` and
+  `release-train` events, dotted SPA routes and WCAG 2.2 AA in the same four
+  projects, and fails on any console or page error. The event journey writes
+  to the hub: it creates a throwaway batchable release plan, rejects its card
+  at once and re-asserts the deploy hold unchanged. `HUBUI_LIVE_READONLY=1`
+  skips that journey. Without both variables every test skips, unless
+  `HUBUI_LIVE_STRICT=1` makes that a failure. The RC sandbox runs it against
+  the RC's container. Screenshots land in `test-results/live/screenshots`.
 - `mise run hubui:verify:setup` installs Chromium with its OS packages
   (`npx playwright install --with-deps chromium`; it may need sudo). Run it once
   on a fresh Linux host and in CI, where it is part of the `web-and-harness`
