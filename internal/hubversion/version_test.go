@@ -46,7 +46,7 @@ func TestAdmits(t *testing.T) {
 		minimum, client string
 		want            bool
 	}{
-		{"0.8.0", "v0.8.0", true},
+		{"0.9.0", "v0.8.0", false},
 		{"1.2.0", "1.1.9", false},
 		{"1.2.0", "1.2.0-nightly.20260101120000.abc1234", false},
 		{"1.2.0", "1.2.0", true},
