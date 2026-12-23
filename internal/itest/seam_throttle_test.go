@@ -478,7 +478,6 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder",
 			"openspec/specs/lotan/cli/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references",
 			"openspec/specs/lotan/cli/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle UX table fields and layering",
 			"openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers",
 			"openspec/specs/lotan/tiers/spec.md#Split-root and four-layer Antigravity (`agy-tiers.toml`) resolution",
 			"openspec/specs/lotan/payload/spec.md#Overlay agy agents are installed per repository under namespaced names",

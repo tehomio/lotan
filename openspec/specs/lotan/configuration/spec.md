@@ -1041,7 +1041,7 @@ The `[refresh]` section SHALL accept `main_sync_timeout_seconds` (floating-point
 
 ### Requirement: Lifecycle `[acceptance]` table fields, defaults, and layering
 
-`.lotan/adapters/lifecycle.toml`, `.agents/lifecycle.toml`, `~/.lotan/overlay/lifecycle.toml`, and `~/.lotan/overlay/repos/<key>/lifecycle.toml` SHALL accept an optional `[acceptance]` table with `mode` (`"required"` default, or `"off"`) and `max_remediation_rounds` (integer `0..5`, default `2`). `lifecycleconfig.ResolveLayered` SHALL merge fields in `Core -> Global -> Repo -> HomeLocal` order with per-field `Source` attribution and refuse unknown keys or out-of-range values naming `acceptance.<key>`.
+The core, committed, user-global (`~/.lotan/overlay/lifecycle.toml`) and per-repository user lifecycle files SHALL accept an optional `[acceptance]` table with `mode` (`"required"` default, or `"off"`) and `max_remediation_rounds` (integer `0..5`, default `2`). `lifecycleconfig.ResolveLayered` SHALL merge fields in `Core -> Global -> Repo -> HomeLocal` order with per-field `Source` attribution and refuse unknown keys or out-of-range values naming `acceptance.<key>`.
 
 #### Scenario: Absent `[acceptance]` table resolves default-on core policy
 
