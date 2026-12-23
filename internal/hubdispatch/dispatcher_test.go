@@ -679,3 +679,23 @@ func (s *statusSpyTracker) Show(id string) (beads.Record, error) {
 	*s.calls = append(*s.calls, id)
 	return s.Client.Show(id)
 }
+
+func TestDispatchServesTheHigherPriorityDrainFirstWhateverItsRank(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	h.tracker.ChildrenByParent["root"] = []beads.Record{
+		beads.Bead("epic-old", "older drain", beads.WithField("issue_type", "epic"), beads.WithPriority(2)),
+		beads.Bead("epic-new", "newer drain", beads.WithField("issue_type", "epic"), beads.WithPriority(0)),
+	}
+	h.tracker.ChildrenByParent["epic-old"] = []beads.Record{beads.Bead("old-1", "old work", beads.WithPriority(2))}
+	h.tracker.ChildrenByParent["epic-new"] = []beads.Record{beads.Bead("new-1", "new work", beads.WithPriority(0))}
+	ready(h, beads.Bead("old-1", "old work", beads.WithPriority(2)), beads.Bead("new-1", "new work", beads.WithPriority(0)))
+	h.repoWithDrains(hubstore.Drain{BeadID: "epic-old", Kind: "epic"}, hubstore.Drain{BeadID: "epic-new", Kind: "epic"})
+	h.connect("w", 1, linux())
+
+	h.tick()
+
+	got := h.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != "new-1" || got[0].GetDrainEpic() != "epic-new" {
+		t.Fatalf("leases = %v, want new-1 from the P0 drain epic-new ahead of the earlier-ranked P2 drain", got)
+	}
+}

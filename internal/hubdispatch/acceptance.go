@@ -56,18 +56,21 @@ func (h *AcceptanceHooks) dispatches() bool {
 	return h != nil && h.EpicBranchTip != nil && h.ResolveAcceptance != nil
 }
 
-// dispatchAcceptanceLocked leases every finished epic drain of repo whose
-// acceptance needs a run at its epic/<id> tip. The epic's acceptance_json is
-// stamped running at the tip before the lease is pushed. Only a Vault mint
-// failure is returned (errVaultMint).
+// dispatchAcceptanceLocked leases, in drains order, every finished epic
+// drain of repo whose acceptance needs a run at its epic/<id> tip, and
+// returns the epic ids it leased. It runs before bead dispatch, so a pending
+// acceptance run takes the next free slot ahead of every ready bead. The
+// epic's acceptance_json is stamped running at the tip before the lease is
+// pushed. Only a Vault mint failure is returned (errVaultMint).
 func (d *Dispatcher) dispatchAcceptanceLocked(
 	ctx context.Context, tr beads.Client, repo hubstore.Repo, drains []hubstore.Drain, unfinished []beads.Record,
 	leased []string, workers []*workerState, active map[string]int, now time.Time,
-) error {
+) ([]string, error) {
 	h := d.opts.Acceptance
 	if !h.dispatches() {
-		return nil
+		return nil, nil
 	}
+	var accepted []string
 	index := make(map[string]beads.Record, len(unfinished))
 	for _, rec := range unfinished {
 		if _, seen := index[rec.ID]; !seen && rec.ID != "" {
@@ -100,12 +103,12 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 			p, err := h.ResolveAcceptance(repo)
 			if err != nil {
 				d.log.Warn("hub dispatch: resolving [acceptance]; no acceptance dispatched", "repo", repo.HubRepoID, "err", err)
-				return nil
+				return accepted, nil
 			}
 			policy = &p
 		}
 		if policy.Mode.Value != lifecycleconfig.AcceptanceModeRequired {
-			return nil
+			return accepted, nil
 		}
 		tip, err := h.EpicBranchTip(ctx, repo, dr.BeadID)
 		if err != nil {
@@ -148,12 +151,13 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 		if ok {
 			w.freeSlots--
 			active[w.ClientID]++
+			accepted = append(accepted, epicID)
 		}
 		if err != nil {
-			return err
+			return accepted, err
 		}
 	}
-	return nil
+	return accepted, nil
 }
 
 // finishedForAcceptance reports whether epic has nothing unfinished under it

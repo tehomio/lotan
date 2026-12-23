@@ -103,6 +103,14 @@ If A's remaining beads were all held for consent, the next tick would give every
 free slot to B and C instead of idling: C first, because it then holds fewer
 runs than B.
 
+A member bead's own priority orders it only within its drain; it never lifts
+the drain past another one. A P0 bead under a P2 epic waits while a P1 drain
+has workable beads. To move a drain ahead, raise its own bead's priority
+(`bd update <id> --priority N`). The Hub's dispatcher uses the same ordering
+for hub drains, and it leases a finished epic's pending acceptance run before
+any drained bead (see
+[Hub bead dispatch](./scheduler-web.md#hub-bead-dispatch-worker-mode)).
+
 ## Epic drains and one-bead drains
 
 An **epic drain** works the unfinished beads beneath an epic, at any depth. It

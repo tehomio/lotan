@@ -249,11 +249,27 @@ func TestOpenSpecEpicStaysOpenUntilAcceptanceIsSatisfiedAtTheBranchTip(t *testin
 	}
 	tip := git(t, h.work, "rev-parse", branch)
 
-	// Pass 1: the integration PR opens; no acceptance has run at the tip.
+	// Pass 1: the integration PR opens; no acceptance run is leased at the
+	// tip yet, so the run is queued, not running.
 	h.tick()
 	c := h.drain().Closeout
-	if c == nil || c.Stage != model.CloseoutAcceptanceRunning || c.PRNumber != 1 || c.AcceptanceHeadSHA != tip {
-		t.Fatalf("closeout = %+v, want acceptance-running for PR #1 at %s", c, tip)
+	if c == nil || c.Stage != model.CloseoutAcceptanceQueued || c.PRNumber != 1 || c.AcceptanceHeadSHA != tip {
+		t.Fatalf("closeout = %+v, want acceptance-queued for PR #1 at %s", c, tip)
+	}
+
+	// The dispatcher leases the run (acceptance_json running at the tip):
+	// the run is live.
+	h.setAcceptance(`{"schema_version":1,"status":"running","head_sha":"` + tip + `","max_rounds":2}`)
+	h.tick()
+	if c = h.drain().Closeout; c == nil || c.Stage != model.CloseoutAcceptanceRunning || c.AcceptanceStatus != "running" {
+		t.Fatalf("closeout = %+v, want acceptance-running while the run is leased", c)
+	}
+
+	// The lease drops (acceptance_json back to pending): queued again.
+	h.setAcceptance(`{"schema_version":1,"status":"pending","head_sha":"` + tip + `","max_rounds":2}`)
+	h.tick()
+	if c = h.drain().Closeout; c == nil || c.Stage != model.CloseoutAcceptanceQueued || c.AcceptanceStatus != "pending" {
+		t.Fatalf("closeout = %+v, want acceptance-queued once the run's lease dropped", c)
 	}
 
 	// An escalated verdict is projected with its reason and round.

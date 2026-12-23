@@ -3,6 +3,7 @@ package hubdispatch
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -279,5 +280,28 @@ func TestRefusedAcceptanceLeaseResetsToPendingAndRedispatches(t *testing.T) {
 	}
 	if st := a.state(); st == nil || st.Status != acceptance.StatusRunning {
 		t.Fatalf("acceptance_json after re-dispatch = %+v, want running", st)
+	}
+}
+
+func TestPendingAcceptanceRunTakesTheNextFreeSlotAheadOfReadyBeads(t *testing.T) {
+	a := newAccHarness(t, nil, "")
+	// Two earlier-ranked, higher-priority bead drains keep more beads ready
+	// than the one free slot.
+	for i, id := range []string{"b-hot-1", "b-hot-2"} {
+		ready(a.harness, beads.Bead(id, "urgent", beads.WithPriority(0)))
+		if err := a.store.PutDrain(a.ctx, hubstore.Drain{HubRepoID: testRepo, BeadID: id, Kind: "bead", Rank: i - 2, SetAt: a.now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.connect("w", 1, linux())
+
+	a.tick()
+
+	got := a.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != accEpic || got[0].GetWorkflow() != events.WorkflowAcceptance {
+		t.Fatalf("leases = %v, want the one free slot to go to %s's acceptance run", got, accEpic)
+	}
+	if slices.Contains(a.tracker.Claimed, "b-hot-1") || slices.Contains(a.tracker.Claimed, "b-hot-2") {
+		t.Fatalf("claims = %v, want no bead leased ahead of the acceptance run", a.tracker.Claimed)
 	}
 }
