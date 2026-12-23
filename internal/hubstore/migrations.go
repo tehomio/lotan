@@ -378,9 +378,18 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 		},
 	},
 	{
+		// A completing lease saves the worker's report so the hub can re-apply
+		// it after a tracker outage or restart.
+		version: 8,
+		statements: []string{
+			`ALTER TABLE hub_leases ADD COLUMN report_outcome TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE hub_leases ADD COLUMN report_detail TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
 		version: 9,
 		// Agentic release pipeline: release plans, RC qualifications, and
-		// ringed promotions (v8 is reserved by a sibling epic built in parallel).
+		// ringed promotions.
 		statements: []string{
 			`CREATE TABLE hub_release_plans (
   plan_id                   TEXT PRIMARY KEY,

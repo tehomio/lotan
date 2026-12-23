@@ -45,6 +45,22 @@ func (c SupervisorConfig) vaultBroker(leaseTTL time.Duration) *hubvault.Broker {
 	return &hubvault.Broker{Client: c.Vault, Policy: c.WorkerPolicy, TTL: ttl}
 }
 
+// deployCommitCheck verifies that commit is an ancestor of repo's default
+// branch, wrapping hubcloseout.ErrCommitNotOnDefaultBranch with
+// hubdeploy.ErrCommitNotOnDefaultBranch so both layers recognize the refusal.
+func deployCommitCheck(mirrors *hubcloseout.Mirrors) func(context.Context, hubstore.Repo, string) error {
+	return func(ctx context.Context, repo hubstore.Repo, commit string) error {
+		if mirrors == nil {
+			return errors.New("no mirror store is configured")
+		}
+		err := mirrors.VerifyCommitOnDefaultBranch(ctx, repo, commit)
+		if errors.Is(err, hubcloseout.ErrCommitNotOnDefaultBranch) {
+			return fmt.Errorf("%w: %w", hubdeploy.ErrCommitNotOnDefaultBranch, err)
+		}
+		return err
+	}
+}
+
 // deployExecutor builds the trusted deploy executor, or nil when no adapter is
 // declared.
 func (c SupervisorConfig) deployExecutor() *hubdeploy.Executor {
@@ -573,6 +589,14 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Approvals: approvals,
 		})
 		if exec := c.deployExecutor(); exec != nil {
+			check := deployCommitCheck(deps.Mirrors)
+			exec.VerifyCommit = func(ctx context.Context, hubRepoID, commit string) error {
+				repo, err := deps.Store.GetRepo(ctx, hubRepoID)
+				if err != nil {
+					return err
+				}
+				return check(ctx, repo, commit)
+			}
 			deployRunner = &hubsupervisor.DeployRunner{
 				Executor:   exec,
 				Approvals:  approvals,
@@ -689,11 +713,17 @@ const epicTipTimeout = time.Minute
 
 // epicTips answers the dispatcher's AcceptanceHooks.EpicBranchTip without
 // blocking it: a tip younger than epicTipTTL is returned, anything else
-// answers "" (not known yet) and refreshes in the background from the
-// repository's bare mirror.
+// answers hubdispatch.ErrEpicTipPending while it refreshes in the background
+// from the repository's bare mirror. A finished refresh calls onReady (the
+// dispatcher's Wake), and its result is served to the next Tip call however
+// old it has grown by then, so a held slot is released on the wake rather
+// than at the next interval tick, and a slow tick can never find the result
+// already expired and hold again. A failed refresh answers "" (not known)
+// until epicTipTTL passes, so a broken mirror does not keep a slot held back.
 type epicTips struct {
 	ctx     context.Context
-	mirrors *hubcloseout.Mirrors
+	read    func(ctx context.Context, repo hubstore.Repo, epicID string) (string, error)
+	onReady func()
 	log     *slog.Logger
 	now     func() time.Time
 
@@ -705,10 +735,24 @@ type epicTip struct {
 	sha        string
 	at         time.Time
 	refreshing bool
+	// served is false from a refresh until the next Tip call returns it.
+	served bool
 }
 
-func newEpicTips(ctx context.Context, mirrors *hubcloseout.Mirrors, log *slog.Logger) *epicTips {
-	return &epicTips{ctx: ctx, mirrors: mirrors, log: log, now: time.Now, entries: map[string]*epicTip{}}
+// newEpicTips reads tips from mirrors; onReady may be nil.
+func newEpicTips(ctx context.Context, mirrors *hubcloseout.Mirrors, onReady func(), log *slog.Logger) *epicTips {
+	read := func(ctx context.Context, repo hubstore.Repo, epicID string) (string, error) {
+		var sha string
+		err := mirrors.WithContext(ctx, repo, func(path string, runner process.Runner) error {
+			tip, exists, err := closeout.RemoteBranchTip(runner, path, "origin", "epic/"+epicID)
+			if err == nil && exists {
+				sha = strings.ToLower(tip)
+			}
+			return err
+		})
+		return sha, err
+	}
+	return &epicTips{ctx: ctx, read: read, onReady: onReady, log: log, now: time.Now, entries: map[string]*epicTip{}}
 }
 
 // Tip implements hubdispatch.AcceptanceHooks.EpicBranchTip.
@@ -718,39 +762,36 @@ func (t *epicTips) Tip(_ context.Context, repo hubstore.Repo, epicID string) (st
 	defer t.mu.Unlock()
 	e := t.entries[key]
 	if e == nil {
-		e = &epicTip{}
+		e = &epicTip{served: true}
 		t.entries[key] = e
 	}
-	if !e.at.IsZero() && t.now().Sub(e.at) < epicTipTTL {
+	if !e.at.IsZero() && (!e.served || t.now().Sub(e.at) < epicTipTTL) {
+		e.served = true
 		return e.sha, nil
 	}
 	if !e.refreshing {
 		e.refreshing = true
 		go t.refresh(key, repo, epicID)
 	}
-	return "", nil
+	return "", hubdispatch.ErrEpicTipPending
 }
 
 func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
 	ctx, cancel := context.WithTimeout(t.ctx, epicTipTimeout)
 	defer cancel()
-	var sha string
-	err := t.mirrors.WithContext(ctx, repo, func(path string, runner process.Runner) error {
-		tip, exists, err := closeout.RemoteBranchTip(runner, path, "origin", "epic/"+epicID)
-		if err == nil && exists {
-			sha = strings.ToLower(tip)
-		}
-		return err
-	})
+	sha, err := t.read(ctx, repo, epicID)
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	e := t.entries[key]
-	e.refreshing = false
+	e.refreshing, e.served = false, false
 	if err != nil {
 		if t.log != nil && ctx.Err() == nil {
 			t.log.Warn("hub acceptance: reading epic branch tip", "repo", repo.HubRepoID, "epic", epicID, "err", err)
 		}
-		return
+		sha = ""
 	}
 	e.sha, e.at = sha, t.now()
+	t.mu.Unlock()
+	if t.onReady != nil && t.ctx.Err() == nil {
+		t.onReady()
+	}
 }

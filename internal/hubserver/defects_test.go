@@ -247,11 +247,15 @@ func deployScripts(t *testing.T, want string, rollbackOK bool) (deploy, verify, 
 	return write("deploy.sh", "echo shipped"), write("verify.sh", `[ "$LOTAN_DEPLOY_SHA" = "`+want+`" ]`), write("rollback.sh", rollbackBody), marker
 }
 
+// onDefaultBranch is a DeployCommitCheck that finds every commit on the
+// default branch.
+func onDefaultBranch(context.Context, hubstore.Repo, string) error { return nil }
+
 func TestFailedSmokeCheckRollsBackSetsHoldsAndHandsOffTheForwardFix(t *testing.T) {
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	deploy, verify, rollback, marker := deployScripts(t, "good-old", true)
-	failDeploy, failVerify, failRollback, _ := deployScripts(t, "good-old", false)
+	deploy, verify, rollback, marker := deployScripts(t, "900d01d", true)
+	failDeploy, failVerify, failRollback, _ := deployScripts(t, "900d01d", false)
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
 		"prod": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}},
 		"soak": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
@@ -260,7 +264,7 @@ func TestFailedSmokeCheckRollsBackSetsHoldsAndHandsOffTheForwardFix(t *testing.T
 		},
 	}}
 	backend := &fakeDefectsBackend{}
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor, Defects: backend})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, DeployCommitCheck: onDefaultBranch, Deployer: executor, Defects: backend})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
 	post := func(adapter, sha, prev string) (int, map[string]any) {
 		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
@@ -269,27 +273,27 @@ func TestFailedSmokeCheckRollsBackSetsHoldsAndHandsOffTheForwardFix(t *testing.T
 
 	// A smoke check that fails at the new commit rolls the runtime back to the
 	// previous one, re-verifies it there, and sets both holds.
-	code, body := post("prod", "bad-new", "good-old")
+	code, body := post("prod", "bad0e11", "900d01d")
 	if code != http.StatusBadGateway || body["error"] != "deploy-rolled-back" {
 		t.Fatalf("deploy with a failing smoke check = %d %v, want 502 deploy-rolled-back", code, body)
 	}
-	if got, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(got)) != "good-old" {
-		t.Fatalf("rollback marker = %q, %v; want the rollback to target good-old", got, err)
+	if got, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(got)) != "900d01d" {
+		t.Fatalf("rollback marker = %q, %v; want the rollback to target 900d01d", got, err)
 	}
 	rt, err := st.GetReleaseTrain(context.Background(), actionRepo)
 	if err != nil || !rt.DeployHold || !rt.ReleaseHold {
 		t.Fatalf("release train = %+v, %v; want deploy_hold and release_hold", rt, err)
 	}
 	soaks, err := st.ListDeploySoaks(context.Background(), actionRepo, 10)
-	if err != nil || len(soaks) != 1 || soaks[0].Status != "rolled_back" || soaks[0].PreviousSHA != "good-old" {
-		t.Fatalf("soaks = %+v, %v; want one rolled_back soak targeting good-old", soaks, err)
+	if err != nil || len(soaks) != 1 || soaks[0].Status != "rolled_back" || soaks[0].PreviousSHA != "900d01d" {
+		t.Fatalf("soaks = %+v, %v; want one rolled_back soak targeting 900d01d", soaks, err)
 	}
 	if got := backend.regressed(); len(got) != 1 || got[0].SoakID != soaks[0].SoakID {
 		t.Fatalf("deploy regressions handed to the flow = %+v, want the rolled-back soak", got)
 	}
 
 	// The release hold now refuses the next deploy until a human clears it.
-	if code, body := post("prod", "good-old", ""); code != http.StatusConflict || body["error"] != "deploy-hold" {
+	if code, body := post("prod", "900d01d", ""); code != http.StatusConflict || body["error"] != "deploy-hold" {
 		t.Fatalf("deploy under the rollback hold = %d %v, want 409 deploy-hold", code, body)
 	}
 	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":false,"releaseHold":false}`); code != http.StatusOK {
@@ -298,12 +302,12 @@ func TestFailedSmokeCheckRollsBackSetsHoldsAndHandsOffTheForwardFix(t *testing.T
 
 	// A passing smoke check with a soak window leaves the deploy soaking,
 	// and the operator can still roll it back by hand.
-	code, body = post("soak", "good-old", "")
+	code, body = post("soak", "900d01d", "")
 	pd, _ := body["postDeploy"].(map[string]any)
 	if code != http.StatusOK || pd["status"] != "soaking" || pd["rolledBack"] != false {
 		t.Fatalf("deploy with a passing smoke check = %d %v, want 200 soaking", code, body)
 	}
-	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", sup, `{"previousSha":"good-old","reason":"customer report"}`)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", sup, `{"previousSha":"900d01d","reason":"customer report"}`)
 	if code != http.StatusOK || body["soak"].(map[string]any)["status"] != "rolled_back" {
 		t.Fatalf("operator rollback = %d %v, want 200 rolled_back", code, body)
 	}
@@ -315,7 +319,7 @@ func TestFailedSmokeCheckRollsBackSetsHoldsAndHandsOffTheForwardFix(t *testing.T
 	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":false,"releaseHold":false}`); code != http.StatusOK {
 		t.Fatalf("admin clear holds = %d, want 200", code)
 	}
-	code, body = post("stuck", "bad-new", "good-old")
+	code, body = post("stuck", "bad0e11", "900d01d")
 	if code != http.StatusBadGateway || body["error"] != "rollback-failed" {
 		t.Fatalf("deploy whose rollback fails = %d %v, want 502 rollback-failed", code, body)
 	}
@@ -357,7 +361,7 @@ func TestRollbackRefusalsAndNoDefectsFlowLeaveStateAlone(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	deploy, verify, rollback, _ := deployScripts(t, "good-old", true)
+	deploy, verify, rollback, _ := deployScripts(t, "900d01d", true)
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
 		"soak":      {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
 		"no-roll":   {Command: []string{deploy}, VerifyCommand: []string{verify}, SoakWindow: time.Hour},
@@ -367,8 +371,8 @@ func TestRollbackRefusalsAndNoDefectsFlowLeaveStateAlone(t *testing.T) {
 
 	// Without the defects flow nothing promotes a soak, so a verified deploy
 	// is healthy at once rather than soaking forever.
-	_, noFlow := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor})
-	code, body := apiJSON(t, http.MethodPost, noFlow+actionRepoURL+"/deploy", tok, `{"adapter":"soak","deploySha":"good-old"}`)
+	_, noFlow := startServer(t, Options{AuthToken: testToken, Store: st, DeployCommitCheck: onDefaultBranch, Deployer: executor})
+	code, body := apiJSON(t, http.MethodPost, noFlow+actionRepoURL+"/deploy", tok, `{"adapter":"soak","deploySha":"900d01d"}`)
 	if pd, _ := body["postDeploy"].(map[string]any); code != http.StatusOK || pd["status"] != "healthy" {
 		t.Fatalf("deploy without the defects flow = %d %v, want 200 and a healthy soak", code, body)
 	}
@@ -376,7 +380,7 @@ func TestRollbackRefusalsAndNoDefectsFlowLeaveStateAlone(t *testing.T) {
 	// A rollback the executor would refuse changes nothing: the soak stays as
 	// it was, no hold is set and the flow is not told.
 	backend := &fakeDefectsBackend{}
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor, Defects: backend})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, DeployCommitCheck: onDefaultBranch, Deployer: executor, Defects: backend})
 	seed := func(id, adapter, prev string) {
 		t.Helper()
 		if err := st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
@@ -387,8 +391,8 @@ func TestRollbackRefusalsAndNoDefectsFlowLeaveStateAlone(t *testing.T) {
 		}
 	}
 	seed("soak-no-target", "with-roll", "")
-	seed("soak-no-roll", "no-roll", "good-old")
-	seed("soak-unknown", "gone", "good-old")
+	seed("soak-no-roll", "no-roll", "900d01d")
+	seed("soak-unknown", "gone", "900d01d")
 	for _, c := range []struct{ soak, payload string }{
 		{"soak-no-target", `{"soakId":"soak-no-target","previousSha":"   "}`},
 		{"soak-no-roll", `{"soakId":"soak-no-roll"}`},
@@ -409,7 +413,7 @@ func TestRollbackRefusalsAndNoDefectsFlowLeaveStateAlone(t *testing.T) {
 	}
 	// The supplied target is applied once it is non-blank.
 	seed("soak-ok", "with-roll", "")
-	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", tok, `{"soakId":"soak-ok","previousSha":" good-old "}`); code != http.StatusOK {
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", tok, `{"soakId":"soak-ok","previousSha":" 900d01d "}`); code != http.StatusOK {
 		t.Fatalf("rollback with a supplied target = %d %v, want 200", code, body)
 	}
 }
