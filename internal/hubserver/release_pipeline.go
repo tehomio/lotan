@@ -180,12 +180,18 @@ var (
 	}
 )
 
-// releasePlanFrozenOrTerminal reports whether a release plan is frozen or in a
-// terminal state that qualification recording must never transition out of.
-func releasePlanFrozenOrTerminal(state string) bool {
-	return state == hubstore.ReleasePlanFrozen ||
-		state == hubstore.ReleasePlanReleased ||
-		state == hubstore.ReleasePlanCancelled
+// releasePlanQualifiable reports whether a release plan is in a state that
+// qualification recording may update or transition.
+func releasePlanQualifiable(state string) bool {
+	switch state {
+	case hubstore.ReleasePlanActive,
+		hubstore.ReleasePlanQualifying,
+		hubstore.ReleasePlanAwaitingPromotionApproval,
+		hubstore.ReleasePlanNeedsHuman:
+		return true
+	default:
+		return false
+	}
 }
 
 // ---- views ----
@@ -1381,7 +1387,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 
 func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store, hubRepoID string, plan hubstore.ReleasePlan, saved hubstore.ReleaseQualification, now time.Time) bool {
 	for attempt := 0; attempt < 2; attempt++ {
-		if releasePlanFrozenOrTerminal(plan.State) {
+		if !releasePlanQualifiable(plan.State) {
 			return false
 		}
 		expectedState := plan.State
@@ -1465,8 +1471,8 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 				s.log.Warn("failed to reload linked release plan after state conflict", "plan", plan.PlanID, "err", gerr)
 				return false
 			}
-			if releasePlanFrozenOrTerminal(refreshed.State) {
-				s.log.Info("skipping linked release plan update after qualification; plan transitioned to frozen or terminal", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
+			if !releasePlanQualifiable(refreshed.State) {
+				s.log.Info("skipping linked release plan update after qualification; plan transitioned out of qualifiable state", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
 				return false
 			}
 			plan = refreshed
@@ -1737,12 +1743,13 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				return
 			case plan.HubRepoID == repo.HubRepoID:
 				switch plan.State {
-				case hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled, hubstore.ReleasePlanNeedsHuman:
+				case hubstore.ReleasePlanPromoting, hubstore.ReleasePlanSoaking:
+					linkedPlan = &plan
+				default:
 					s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state",
 						fmt.Sprintf("release plan %s is %s and cannot be released", plan.PlanID, plan.State))
 					return
 				}
-				linkedPlan = &plan
 			}
 		}
 		ring2ID := promo.PromoID + "-ring2"
@@ -1764,7 +1771,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		if !ok {
 			return
 		}
-		if linkedPlan != nil && linkedPlan.State != hubstore.ReleasePlanReleased {
+		if linkedPlan != nil {
 			expectedState := linkedPlan.State
 			linkedPlan.State = hubstore.ReleasePlanReleased
 			linkedPlan.UpdatedAt = now
