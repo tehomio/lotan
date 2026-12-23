@@ -93,7 +93,7 @@ var (
 			"command":          nonEmptyString,
 			"timeout_minutes":  intRange(1, 240),
 		}),
-		"deploy_adapter":   oneOf(deployDir),
+		"deploy_adapter":   oneOf(deployDir, legacyDeployDir),
 		"security_trigger": object(securityFields),
 		"review":           reviewRule,
 		"hooks":            hooksRule,

@@ -43,13 +43,18 @@ surface = "web"
 paths = ["internal/hubui/"]
 verify_command = "mise run hubui:verify"
 `)
-	writeStatusTiersFile(t, root, overlayManifest, `[personas.local]
+	layout, err := config.ResolveLayout(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ensurePrivateOverlayDir(t, layout.HomeDir, layout.RepoLayerDir)
+	writeStatusTiersFile(t, layout.RepoLayerDir, "overlay.toml", `[personas.local]
 role = "author"
 tier = "frontier"
 package_owner = true
 owns = ["tools/"]
 `)
-	writeStatusTiersFile(t, root, ".agents/overlay/personas/local.md", "local owner")
+	writeStatusTiersFile(t, layout.RepoLayerDir, "personas/local.md", "local owner")
 	code, out, errs := statusTiersRun(t, root, false)
 	if code != exitOK || errs != "" {
 		t.Fatalf("status = %d (%s): %s", code, errs, out)
@@ -65,7 +70,7 @@ owns = ["tools/"]
 		t.Fatalf("status --json = %d (%s), %v: %s", code, errs, err, out)
 	}
 	e := doc.Lifecycle
-	if e.Handoff.Value != "branch" || e.Handoff.Source != "repo" || len(e.PackageOwners) != 3 || e.PackageOwners[1].Persona != "local" || e.PackageOwners[1].Source != "repo" {
+	if e.Handoff.Value != "branch" || e.Handoff.Source != "repo" || len(e.PackageOwners) != 3 || e.PackageOwners[1].Persona != "local" || e.PackageOwners[1].Source != "home-local" {
 		t.Fatalf("unexpected effective lifecycle: %+v", e)
 	}
 	if ux := e.UX; ux.Surface.Value == nil || *ux.Surface.Value != "web" || ux.Surface.Source != "repo" ||
@@ -129,8 +134,13 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 				writeStatusTiersFile(t, repo, lifecycleRepoPath, tc.repo)
 			}
 			if tc.manifest != "" {
-				writeStatusTiersFile(t, repo, overlayManifest, tc.manifest)
-				writeStatusTiersFile(t, repo, ".agents/overlay/personas/local.md", "local")
+				layout, err := config.ResolveLayout(repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ensurePrivateOverlayDir(t, layout.HomeDir, layout.RepoLayerDir)
+				writeStatusTiersFile(t, layout.RepoLayerDir, "overlay.toml", tc.manifest)
+				writeStatusTiersFile(t, layout.RepoLayerDir, "personas/local.md", "local")
 			}
 			doc := assertVerifyFindings(t, repo, verifyFinding{Check: "lifecycle", Detail: tc.want})
 			if tc.core == "" && (doc.Counts.Matches == 0 || doc.Counts.Modified+doc.Counts.Missing+doc.Counts.Unexpected != 0) {
@@ -235,6 +245,18 @@ prompt = "ticket?"
 	code, out, errs = runCapture(t, "--repo", root, "--state-dir", filepath.Join(t.TempDir(), "state"), "status")
 	if code != exitOK || errs != "" || !strings.Contains(out, "\n  hooks [repo]: ") || !strings.Contains(out, "\n  review [repo]: ") {
 		t.Fatalf("status text lacks the review and hooks lines (%d, %s):\n%s", code, errs, out)
+	}
+}
+
+func ensurePrivateOverlayDir(t *testing.T, home, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for cur := dir; cur != home && cur != filepath.Dir(cur); cur = filepath.Dir(cur) {
+		if err := os.Chmod(cur, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

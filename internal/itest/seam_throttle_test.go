@@ -461,6 +461,7 @@ func withoutAgy(t testing.TB, e *Env) {
 func TestITThrAgyFallbackLatch(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=agy-fallback-worktree-resolution
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-02",
 		Boundary: "throttle",
@@ -719,8 +720,9 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 // thrWorktreeTiersResolve runs `lotan tiers resolve --agy` in a linked
 // worktree of a primary checkout whose core assets are untracked, so the
 // worktree has no .lotan/: the core comes from the primary checkout, layered
-// with the worktree's own .agents/agy-tiers.toml and .agents/overlay/; under
-// LOTAN_STEALTH=1 the checkout's .agents/ is ignored.
+// with the worktree's own .agents/agy-tiers.toml while committed
+// .agents/overlay/ personas are ignored; under LOTAN_STEALTH=1 the checkout's
+// .agents/ and the primary's .lotan/ are ignored as well.
 func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	t.Helper()
 	ctx := w.ctx
@@ -761,7 +763,8 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 		return res.Code, doc, res.Stderr
 	}
 
-	// The worktree's override and overlay persona layer over the primary's core.
+	// The worktree's tier override layers over the primary's core, while a
+	// committed .agents/overlay/ persona is ignored.
 	code, doc, errs := resolve("sdet")
 	if code != 0 || doc.Schema != "lotan.tiers.resolve/v1" || doc.Target != "agy" || doc.Model != "worktree-gemini-sdet" || doc.Effort != "high" {
 		t.Errorf("sdet in the worktree = exit %d %+v (%s), want the worktree override", code, doc, errs)
@@ -769,8 +772,8 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	if code, doc, errs = resolve("mid-engineer"); code != 0 || doc.Model != "primary-gemini-balanced" || doc.Family != "gemini" {
 		t.Errorf("mid-engineer in the worktree = exit %d %+v (%s), want the primary checkout's core binding", code, doc, errs)
 	}
-	if code, doc, errs = resolve("wt-specialist"); code != 0 || doc.Tier != "balanced" || doc.Model != "primary-gemini-balanced" {
-		t.Errorf("wt-specialist in the worktree = exit %d %+v (%s), want the overlay persona on the balanced tier", code, doc, errs)
+	if code, _, errs = resolve("wt-specialist"); code != 1 || !strings.Contains(errs, "unknown persona") {
+		t.Errorf("wt-specialist from committed .agents/overlay/ = exit %d (%s), want ignored (exit 1, unknown persona)", code, errs)
 	}
 
 	// The user-scope baseline: what the installed core alone resolves, with no
@@ -796,8 +799,8 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	}
 
 	// Under stealth the checkout's .agents/ and the primary's .lotan/ are never
-	// read: the override and the overlay persona vanish, and the core is the
-	// installed user-scope one.
+	// read: the tier override vanishes, committed .agents/overlay/ remains
+	// ignored, and the core is the installed user-scope one.
 	w.withEnv(t, "LOTAN_STEALTH", "1", func() {
 		w.withEnv(t, "LOTAN_ASSETS_ROOT", w.Home, func() {
 			if code, doc, errs := resolve("sdet"); code != 0 || doc.Model != userSdet.Model || doc.Effort != userSdet.Effort {
