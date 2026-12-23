@@ -218,6 +218,7 @@ func TestLoadRefusesSymlinks(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Adapter and overlay markers use the `lotan` name
 func TestHasOverlaySourceMarker(t *testing.T) {
 	for _, tt := range []struct {
 		text string

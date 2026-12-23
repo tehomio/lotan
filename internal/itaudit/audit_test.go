@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/build"
 	"io/fs"
 	"maps"
 	"os"
@@ -204,6 +205,7 @@ func TestAuditPassesACleanRepository(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Every integration scenario declares a verified spec or invariant binding
 func TestAuditFailsBrokenScenarioMetadataAndBindings(t *testing.T) {
 	scenarioFile := func(body string) map[string]string {
 		return map[string]string{"internal/itest/seam_x_test.go": "package itest_test\n\nimport (\n\t\"testing\"\n\n\tit \"example.com/m/internal/itest\"\n)\n\nfunc TestX(t *testing.T) {\n\t" + body + "\n}\n"}
@@ -247,6 +249,7 @@ func TestAuditFailsBrokenScenarioMetadataAndBindings(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Tier-1 suite enforces runtime, count, sleep, quarantine, and fixture budgets
 func TestAuditEnforcesTheTier1CountBudget(t *testing.T) {
 	scenarios := func(n int, dir string) map[string]string {
 		var b strings.Builder
@@ -272,6 +275,7 @@ func TestAuditEnforcesTheTier1CountBudget(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Tier-1 suite enforces runtime, count, sleep, quarantine, and fixture budgets
 func TestAuditBansFixedSleepsOutsideWaitFor(t *testing.T) {
 	for _, tc := range []struct{ name, file, src string }{
 		{"in a scenario", "internal/itest/seam_x_test.go",
@@ -291,6 +295,7 @@ func TestAuditBansFixedSleepsOutsideWaitFor(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Tier-1 suite enforces runtime, count, sleep, quarantine, and fixture budgets
 func TestAuditBoundsQuarantines(t *testing.T) {
 	quarantined := func(spec string) map[string]string {
 		return map[string]string{"internal/itest/seam_q_test.go": "package itest_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/internal/itest\"\n)\n\nfunc TestQ(t *testing.T) {\n\titest.Quarantine(t, itest.QuarantineSpec{" + spec + "})\n}\n"}
@@ -316,6 +321,7 @@ func TestAuditBoundsQuarantines(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Tier-1 suite enforces runtime, count, sleep, quarantine, and fixture budgets
 func TestAuditFailsOrphanedFixtures(t *testing.T) {
 	orphan := map[string]string{"internal/itest/testdata/hub/IT-HUB-09.state.golden.json": "{}\n", "internal/itest/testdata/hub/README.md": "notes\n"}
 	wantError(t, audit(t, with(baseRepo(), orphan), baseManifest()), RuleFixture, "IT-HUB-09.state.golden.json")
@@ -328,6 +334,7 @@ func TestAuditFailsOrphanedFixtures(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Structural composition and contract auto-guards prevent silent seam drift
 func TestAuditFailsMissingAndStaleManifestEntries(t *testing.T) {
 	base := baseRepo()
 	src := func(p string) string { return string(base[p].Data) }
@@ -441,6 +448,7 @@ func write(t *testing.T, dir string, fsys fstest.MapFS) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Spec deltas surface bound integration scenarios for update or retirement
 func TestAuditDetectsSpecDriftAgainstTheDiffBase(t *testing.T) {
 	const specPath = "openspec/specs/lotan/cli/spec.md"
 	const seamPath = "internal/itest/seam_conductor_test.go"
@@ -536,5 +544,33 @@ func TestRunExitCodesAndJSON(t *testing.T) {
 	}
 	if code != exitClean || report.ExitCode != exitClean {
 		t.Fatalf("repository audit exit %d:\n%s", code, out.String())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Tier-1 hermetic integration tests are build-tag isolated and run compiled binaries
+func TestTier1IntegrationBuildTagIsolation(t *testing.T) {
+	bareCtx := build.Default
+	bareCtx.BuildTags = nil
+	for _, dir := range []string{"../itest", "../itest/live"} {
+		pkg, err := bareCtx.ImportDir(dir, 0)
+		if err == nil && (len(pkg.GoFiles) > 0 || len(pkg.TestGoFiles) > 0 || len(pkg.XTestGoFiles) > 0) {
+			t.Fatalf("bare build without integration tags compiled files in %s: go=%v test=%v xtest=%v",
+				dir, pkg.GoFiles, pkg.TestGoFiles, pkg.XTestGoFiles)
+		}
+	}
+
+	itCtx := build.Default
+	itCtx.BuildTags = []string{"integration"}
+	pkg, err := itCtx.ImportDir("../itest", 0)
+	if err != nil {
+		t.Fatalf("ImportDir(../itest) with -tags integration: %v", err)
+	}
+	if len(pkg.XTestGoFiles) == 0 {
+		t.Fatal("internal/itest has no integration XTestGoFiles under -tags integration")
+	}
+	for _, imp := range pkg.Imports {
+		if strings.Contains(imp, ".") {
+			t.Errorf("internal/itest helper package imports non-stdlib package %q", imp)
+		}
 	}
 }

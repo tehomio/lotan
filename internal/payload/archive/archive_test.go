@@ -52,6 +52,7 @@ func assertSingleFileEntry(t *testing.T, entries []Entry, file, content string) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
 func TestCollectCopiesSyntheticFileRootBytes(t *testing.T) {
 	oldRoots := Roots
 	t.Cleanup(func() { Roots = oldRoots })
@@ -197,6 +198,7 @@ func TestCollectRefusesASymlink(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The harness adapter bundle is generated at build time
 func TestCollectRefusesAMissingRoot(t *testing.T) {
 	root := miniTree(t)
 	if err := os.RemoveAll(filepath.Join(root, ".lotan/schemas")); err != nil {

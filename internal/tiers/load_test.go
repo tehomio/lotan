@@ -55,6 +55,7 @@ func writePrivate(t *testing.T, dir, rel, content string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every persona of the persona set has a tier
 func TestLoadEmptyRootIsEmptyLadder(t *testing.T) {
 	l, err := Load(t.TempDir())
 	if err != nil {
@@ -65,6 +66,7 @@ func TestLoadEmptyRootIsEmptyLadder(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
 func TestLoadReadsAllThreeFiles(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -81,6 +83,7 @@ func TestLoadReadsAllThreeFiles(t *testing.T) {
 	}})
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every persona of the persona set has a tier
 func TestLoadMissingDefaultLayer(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -106,6 +109,7 @@ func TestLoadOtherReadErrorIsWrapped(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Ladder refusals name the file, the persona or tier, and the provider
 func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -118,6 +122,8 @@ func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Four-layer tier ladder paths under `.lotan/` and `~/.lotan/`
 func TestLoadLayeredMergesHomeLayersInOrder(t *testing.T) {
 	repo := t.TempDir()
 	global, home := privateHome(t)
@@ -169,6 +175,7 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
 func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -211,6 +218,7 @@ func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder keys
 func TestLoadLayeredRefusesProvidersInRepoBackedCoreLayer(t *testing.T) {
 	repo := t.TempDir()
 	writeRel(t, repo, AdapterPath, testAdapter)
@@ -262,5 +270,63 @@ func TestLoadIgnoresTheLegacyCoreDirectory(t *testing.T) {
 	}
 	if _, ok := l.Persona("architect"); !ok {
 		t.Fatal("the .lotan/ core was not read beside a legacy .shachar/")
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The shipped default ladder defines four tiers
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The shipped default ladder reproduces the existing bindings
+func TestShippedDefaultLadderResolution(t *testing.T) {
+	// Load only the shipped core ladder (blank RepoRoot skips any repo override).
+	l, err := LoadLayered(LoadOptions{CoreRoot: "../.."})
+	if err != nil {
+		t.Fatalf("LoadLayered(CoreRoot=../..): %v", err)
+	}
+	if got := l.DefaultProvider(); got != "anthropic" {
+		t.Fatalf("DefaultProvider() = %q, want anthropic", got)
+	}
+	wantTiers := []string{"balanced", "capable", "efficient", "frontier"}
+	if got := l.TierNames(); !reflect.DeepEqual(got, wantTiers) {
+		t.Fatalf("TierNames() = %v, want %v", got, wantTiers)
+	}
+	wantUltra := map[string]Binding{
+		"frontier":  {Model: "gemini-4-neon", Effort: "xhigh"},
+		"capable":   {Model: "gemini-4-neon", Effort: "high"},
+		"balanced":  {Model: "gemini-4-neon", Effort: "medium"},
+		"efficient": {Model: "gemini-4-hydrogen", Effort: "low"},
+	}
+	for tierName, want := range wantUltra {
+		bindings, ok := l.Tier(tierName)
+		if !ok {
+			t.Fatalf("Tier(%q) missing", tierName)
+		}
+		if got := bindings["google-ai-ultra"]; got != want {
+			t.Errorf("Tier(%q)[google-ai-ultra] = %+v, want %+v", tierName, got, want)
+		}
+		if got := bindings["anthropic"]; got.Model == "" || got.Effort == "" {
+			t.Errorf("Tier(%q)[anthropic] = %+v, want non-empty binding", tierName, got)
+		}
+	}
+	orch, ok := l.Persona("build-orchestrator")
+	if !ok {
+		t.Fatal("build-orchestrator missing from shipped ladder")
+	}
+	if orch.Tier != "capable" {
+		t.Errorf("build-orchestrator tier = %q, want capable", orch.Tier)
+	}
+	for _, prov := range []string{"anthropic", "google-ai-ultra"} {
+		if b := orch.Bindings[prov]; b.Effort != "medium" {
+			t.Errorf("build-orchestrator[%s].Effort = %q, want medium", prov, b.Effort)
+		}
+	}
+	for _, name := range l.PersonaNames() {
+		p, ok := l.Persona(name)
+		if !ok {
+			t.Fatalf("Persona(%q) not found", name)
+		}
+		for _, prov := range []string{"anthropic", "google-ai-ultra"} {
+			if b := p.Bindings[prov]; b.Model == "" || b.Effort == "" {
+				t.Errorf("Persona(%q)[%s] = %+v, want non-empty binding", name, prov, b)
+			}
+		}
 	}
 }

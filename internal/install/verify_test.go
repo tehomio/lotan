@@ -1103,6 +1103,7 @@ func TestVerifyRootOpenErrorIsReturned(t *testing.T) {
 	wantPermissionError(t, r, err, tg.Path(root))
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
 func TestVerifyUserPiAgentsCatchesStrayLeavesSiblingUntouched(t *testing.T) {
 	home := harnessEnv(t)
 	tg := resolveScope(t, true)

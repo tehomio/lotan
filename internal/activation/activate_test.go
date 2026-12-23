@@ -17,6 +17,7 @@ import (
 // preserved keys, ensure_ascii escaping with <, > and & left alone, Python's
 // number forms, and cross-family author/reviewer routing), and Activate writes
 // no .pi/settings.same-family.json.
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The shipped default ladder reproduces the existing bindings
 func TestActivateMatchesGoldens(t *testing.T) {
 	for _, profile := range []string{"claude", "codex"} {
 		t.Run(profile, func(t *testing.T) {
@@ -492,6 +493,7 @@ effort = "low"
 
 // A video-producer assigned below its capable floor is refused by Render
 // before any settings are produced; at capable it renders.
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Video-producer persona enforces a minimum capable tier floor
 func TestRenderRefusesVideoProducerBelowTierFloor(t *testing.T) {
 	adapter := fixtureAdapter + "video-producer = 'author'\n\n[persona.pi.video-producer]\n"
 	for tier, wantErr := range map[string]bool{"capable": false, "balanced": true} {

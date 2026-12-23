@@ -81,6 +81,7 @@ func floorRoot(t *testing.T, persona, agyOverride string) *tiers.Ladder {
 	return l
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Video-producer persona enforces a minimum capable tier floor
 func TestValidatePersonaFloors(t *testing.T) {
 	for _, tc := range []struct {
 		name, persona, agy string
@@ -127,6 +128,7 @@ func TestValidatePersonaFloors(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Video-producer persona enforces a minimum capable tier floor
 func TestValidatePersonaFloorsIgnoresAbsentPersona(t *testing.T) {
 	l, err := tiers.Parse([]byte("[persona.pi.other]\nmodel = \"x\"\n"),
 		[]byte(floorLadder+"[personas.other]\ntier = \"efficient\"\n"), nil)
