@@ -85,7 +85,9 @@ starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
 `--repos` only, and is refused `403` on token admin, client forget, release-owner
-changes and other human-only endpoints. Token creation refuses the reserved
+changes and other human-only endpoints. An `admin` token minted with named
+`--repos` is held to them on every route (see
+[Scoped admin tokens](#scoped-admin-tokens)). Token creation refuses the reserved
 audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
 `hub_action_audit` uses for the admin `--token-file`, the browser session cookie
 and `--insecure-no-auth` respectively so every audit row carries a non-empty
@@ -1150,6 +1152,51 @@ bead, pane-tail and run-events reads follow the same scope: a repository or
 client outside it is `403`. The `lotan supervisor` read and governed verbs
 wrap these routes (see
 [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md)).
+
+#### Scoped admin tokens
+
+An admin token whose `--repos` do not include `*` is held to those
+repositories on every HTTP route and gRPC call; an all-repo admin token (and
+the `--token-file`, its session cookie and `--insecure-no-auth`) works as
+before.
+
+- **Default deny.** Every `/api/v1/` route is classified by method and path. A
+  `/repos/{repoId}/...`, `/clients/{clientId}/...` or `/leases/{leaseId}/...`
+  route needs the repository (of the client or lease) in scope; an unknown
+  repository, client or lease is the same `403`. A path without a rule,
+  including an unknown one, is `403` (an all-repo token still gets `404`).
+  Every refusal is audited as a denied `api.request`.
+- **Lists are filtered.** `GET /api/v1/clients`, `repos`, `leases`,
+  `approvals`, `release-prs` and `supervisors` show only rows of the token's
+  repositories. `GET /api/v1/audit` returns only their rows: rows without a
+  repository (global rows) are visible to all-repo tokens only, and a
+  `hub_repo_id` outside the scope is an empty list. `GET /api/v1/events`
+  sends only their clients, states, terminals, supervisors and repository
+  events.
+- **Supervisors.** A supervisor's credential scope is the union of the
+  repositories of every token that connected (`SupervisorConnect`) or
+  heartbeated (`POST /api/v1/supervisors/heartbeat`) as it; it resets only when
+  the supervisor is forgotten (`DELETE /api/v1/supervisors/{id}` or the forget
+  timeout). An empty scope or one with `*` is covered by all-repo tokens only;
+  the supervisor's self-declared `managedRepos` is never trusted. A scoped
+  token (admin or supervisor) may create a new supervisor id, but reaches an
+  existing one (relay, runtime, events, delete, heartbeat, `SupervisorConnect`)
+  only when its repositories cover that scope; otherwise the call is `403` or
+  `PermissionDenied` and the live stream is kept. A supervisor events stream
+  ends once the scope widens past the caller. A scoped supervisor refused a
+  reconnect after an all-repo credential used its id recovers once an all-repo
+  admin forgets it or after `DefaultSupervisorForgetAfter` (30 minutes).
+- **Token administration** (`GET|POST /api/v1/tokens`,
+  `DELETE /api/v1/tokens/{tokenId}`) needs an all-repo admin token.
+- **gRPC.** `PaneDigest`, and a `SupervisorConnect` hello that binds a client
+  session, need the client's repository in scope; an unknown client is the
+  same `PermissionDenied`.
+- **Push webhooks.** A scoped admin may post to
+  `/api/v1/alerts/webhook/{source}` and `/api/v1/defects/ingest/{source}` only
+  for a source whose repositories it covers, as a supervisor token may.
+- **Foreign approval ids.** Naming another repository's approval card on
+  `POST .../beads/{beadId}/unblock` or `POST .../deploy` answers exactly like an
+  unknown id (`no such approval: <id>`).
 
 ### The hub's HTTP API
 

@@ -351,10 +351,15 @@ func (s *Service) live(clientID string) (*conn, error) {
 // PaneDigest relays req to its client and returns the screen digests of the
 // client's active runs. Relay failures map to gRPC codes: an unknown client is
 // NOT_FOUND, an offline one UNAVAILABLE, a silent one DEADLINE_EXCEEDED, and a
-// client that predates PaneDigest (ERROR_CODE_UNSUPPORTED) UNIMPLEMENTED.
+// client that predates PaneDigest (ERROR_CODE_UNSUPPORTED) UNIMPLEMENTED. A
+// repository-scoped token gets PERMISSION_DENIED for a client outside its
+// scope and for an unknown one alike.
 func (s *Service) PaneDigest(ctx context.Context, req *hubpb.PaneDigestRequest) (*hubpb.PaneDigestResponse, error) {
 	if req.GetClientId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
+	}
+	if err := authorizeClient(ctx, s.reg, req.GetClientId()); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.opts.RelayTimeout)
 	defer cancel()

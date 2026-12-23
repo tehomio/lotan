@@ -1416,14 +1416,30 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 // approval of repo whose TargetRef is the bead (approvalID, when set, must be
 // that card). It returns the 409 code and message of a refusal, or "" with
 // the approval id that admits the unblock.
-func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo, beadID, approvalID string) (id, code, msg string, err error) {
+//
+// allowed, when set, reports whether the caller may see a card of another
+// repository: a card it may not see is answered exactly like an unknown id,
+// so the refusal names neither its repository nor its target.
+func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo, beadID, approvalID string, allowed func(hubRepoID string) (bool, error)) (id, code, msg string, err error) {
 	if approvalID != "" {
+		notFound := "no such approval: " + approvalID
 		a, gerr := st.GetApproval(ctx, approvalID)
 		switch {
 		case errors.Is(gerr, hubstore.ErrApprovalNotFound):
-			return "", "approval-mismatch", "no such approval: " + approvalID, nil
+			return "", "approval-mismatch", notFound, nil
 		case gerr != nil:
 			return "", "", "", gerr
+		}
+		if a.HubRepoID != repo.HubRepoID && allowed != nil {
+			ok, aerr := allowed(a.HubRepoID)
+			switch {
+			case aerr != nil:
+				return "", "", "", aerr
+			case !ok:
+				return "", "approval-mismatch", notFound, nil
+			}
+		}
+		switch {
 		case a.HubRepoID != repo.HubRepoID || a.TargetRef != beadID:
 			return "", "approval-mismatch", fmt.Sprintf("approval %s targets %s in %s, not %s in %s", a.ApprovalID, a.TargetRef, a.HubRepoID, beadID, repo.HubRepoID), nil
 		case a.Status != hubstore.ApprovalApproved:
@@ -1506,7 +1522,11 @@ func (s *Server) handleBeadUnblock(w http.ResponseWriter, r *http.Request) {
 	}
 	if gate := s.unblockGate(repo, rec); gate != "" {
 		detail["gate"] = gate
-		approval, code, msg, err := unblockApproval(r.Context(), st, repo, id, body.ApprovalID)
+		var allowed func(string) (bool, error)
+		if p, _ := PrincipalFrom(r.Context()); !p.AllowsRepo("") {
+			allowed = func(hubRepoID string) (bool, error) { return principalAllowsHubRepo(r, st, hubRepoID) }
+		}
+		approval, code, msg, err := unblockApproval(r.Context(), st, repo, id, body.ApprovalID, allowed)
 		switch {
 		case err != nil:
 			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
@@ -2427,6 +2447,20 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
+	}
+	if p, _ := PrincipalFrom(r.Context()); found && approval.HubRepoID != repo.HubRepoID && !p.AllowsRepo("") {
+		// A card the caller may not see answers like an unknown id.
+		visible, aerr := principalAllowsHubRepo(r, st, approval.HubRepoID)
+		switch {
+		case aerr != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", aerr.Error())
+			return
+		case !visible:
+			s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+body.ApprovalID)
+			return
+		}
+	}
+	switch {
 	case found && !deployApprovalMatches(approval, repo.HubRepoID, target, body.Adapter):
 		s.deny(w, r, ev, http.StatusConflict, "approval-mismatch",
 			fmt.Sprintf("approval %s is not a deploy approval of adapter %s for %s in %s", approval.ApprovalID, body.Adapter, target, repo.HubRepoID))
@@ -2605,6 +2639,11 @@ func principalAllowsHubRepo(r *http.Request, st hubstore.Store, hubRepoID string
 	}
 	if p.AllowsRepo("") {
 		return true, nil
+	}
+	if st == nil || hubRepoID == "" {
+		// No store to resolve it, or a row without a repository: only an
+		// all-repo token sees it.
+		return false, nil
 	}
 	repo, err := st.GetRepo(r.Context(), hubRepoID)
 	switch {
@@ -3386,7 +3425,7 @@ func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Limit = n
 	}
-	rows, err := st.ListAudit(r.Context(), f)
+	rows, err := s.scopedAudit(r, st, f)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -3402,6 +3441,50 @@ func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// scopedAudit lists the audit rows f matches that r's principal may see. An
+// all-repo token sees every row, including the global ones without a
+// repository. A narrower token sees only the rows of its repositories: a
+// named repository outside its scope is an empty list, and without one each
+// allowed repository is queried and the pages merged newest first, so the
+// limit still fills.
+func (s *Server) scopedAudit(r *http.Request, st hubstore.Store, f hubstore.AuditFilter) ([]hubstore.AuditEntry, error) {
+	p, ok := PrincipalFrom(r.Context())
+	if ok && p.AllowsRepo("") {
+		return st.ListAudit(r.Context(), f)
+	}
+	if f.HubRepoID != "" {
+		allowed, err := principalAllowsHubRepo(r, st, f.HubRepoID)
+		if err != nil || !allowed {
+			return nil, err
+		}
+		return st.ListAudit(r.Context(), f)
+	}
+	repos, err := st.ListRepos(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	var rows []hubstore.AuditEntry
+	for _, repo := range repos {
+		if !p.AllowsRepo(repo.RepoName) {
+			continue
+		}
+		rf := f
+		rf.HubRepoID = repo.HubRepoID
+		page, err := st.ListAudit(r.Context(), rf)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+	}
+	slices.SortFunc(rows, func(a, b hubstore.AuditEntry) int {
+		return cmp.Or(b.At.Compare(a.At), cmp.Compare(b.AuditID, a.AuditID))
+	})
+	if f.Limit > 0 && len(rows) > f.Limit {
+		rows = rows[:f.Limit]
+	}
+	return rows, nil
 }
 
 // ---- branch reset ----

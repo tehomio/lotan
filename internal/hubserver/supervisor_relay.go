@@ -114,6 +114,11 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	}
 	var superseded <-chan struct{} // nil blocks forever: no client session bound
 	if hello.GetClientId() != "" || hello.GetSessionId() != "" {
+		// A scoped token is checked before the session lookup, so it cannot
+		// probe client ids outside its scope (NotFound vs Aborted).
+		if err := authorizeClient(stream.Context(), s.reg, hello.GetClientId()); err != nil {
+			return err
+		}
 		done, err := s.reg.Session(hello.GetClientId(), hello.GetSessionId())
 		switch {
 		case errors.Is(err, ErrSupersededSession):
@@ -125,7 +130,10 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	}
 	p, _ := PrincipalFrom(stream.Context())
 	c := newSupConn(hello.GetSupervisorId(), hello.GetHost(), p)
-	s.attachSupervisor(c)
+	if err := s.attachSupervisor(c); err != nil {
+		s.log.Info("supervisor refused", "supervisor", c.id, "actor", p.Name, "err", err)
+		return status.Errorf(codes.PermissionDenied, "token is not authorized for supervisor %q", c.id)
+	}
 	defer s.detachSupervisor(c)
 	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
 	if s.opts.OnSupervisorConnect != nil {
@@ -191,27 +199,43 @@ func (s *Service) handleSupervisor(c *supConn, msg *hubpb.SupervisorConnectReque
 
 // attachSupervisor registers c's supervisor as managed and makes c its
 // stream, ending any previous one. The registry update happens under s.mu so
-// a concurrent detach of the previous stream cannot interleave with it.
-func (s *Service) attachSupervisor(c *supConn) {
+// a concurrent detach of the previous stream cannot interleave with it. A
+// principal that does not cover the existing record's credential scope is
+// refused with errSupervisorNotCovered before the swap, so the live stream
+// is kept.
+func (s *Service) attachSupervisor(c *supConn) error {
 	s.mu.Lock()
+	if _, ok := s.reg.ConnectSupervisorAs(c.id, c.host, c.principal.Role, c.principal.Repos, scopeAdmit(c.principal)); !ok {
+		s.mu.Unlock()
+		return errSupervisorNotCovered
+	}
 	old := s.sups[c.id]
 	s.sups[c.id] = c
-	s.reg.ConnectSupervisor(c.id, c.host, c.principal.Role)
 	s.mu.Unlock()
 	if old != nil {
 		old.shutdown()
 	}
+	return nil
 }
 
 // reconnectIfCurrent re-registers a supervisor forgotten through the API while
 // its stream stayed open, but only while c is still the supervisor's stream; a
-// replaced or detached stream must not resurrect the record.
+// replaced or detached stream must not resurrect the record. When another
+// principal recreated the record meanwhile and c's principal does not cover
+// it, c is dropped and ended.
 func (s *Service) reconnectIfCurrent(c *supConn) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sups[c.id] == c {
-		s.reg.ConnectSupervisor(c.id, c.host, c.principal.Role)
+	if s.sups[c.id] != c {
+		s.mu.Unlock()
+		return
 	}
+	if _, ok := s.reg.ConnectSupervisorAs(c.id, c.host, c.principal.Role, c.principal.Repos, scopeAdmit(c.principal)); ok {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.sups, c.id)
+	s.mu.Unlock()
+	c.shutdown()
 }
 
 // detachSupervisor drops c and, only if c is still the current stream, marks
@@ -234,11 +258,23 @@ func (s *Service) detachSupervisor(c *supConn) {
 // returned as *ReplyErr; a ctx deadline is ErrClientTimeout. The caller bounds
 // ctx.
 func (s *Service) SupervisorCall(ctx context.Context, supervisorID string, cmd *hubpb.SupervisorCommand) (*hubpb.SupervisorReply, error) {
+	return s.supervisorCallIf(ctx, supervisorID, cmd, nil)
+}
+
+// supervisorCallIf is SupervisorCall that sends only when allow (when set)
+// accepts the principal of the supervisor's open stream, checked under s.mu
+// with the stream lookup; otherwise it is errSupervisorNotCovered and nothing
+// is sent.
+func (s *Service) supervisorCallIf(ctx context.Context, supervisorID string, cmd *hubpb.SupervisorCommand, allow func(Principal) bool) (*hubpb.SupervisorReply, error) {
 	if _, err := s.reg.SupervisorRuntime(supervisorID); err != nil && !errors.Is(err, ErrSupervisorNoState) {
 		return nil, err
 	}
 	s.mu.Lock()
 	c := s.sups[supervisorID]
+	if c != nil && allow != nil && !allow(c.principal) {
+		s.mu.Unlock()
+		return nil, errSupervisorNotCovered
+	}
 	s.mu.Unlock()
 	if c == nil {
 		return nil, fmt.Errorf("%w: supervisor has no open SupervisorConnect stream", ErrSupervisorOffline)
