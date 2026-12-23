@@ -34,8 +34,6 @@ import (
 const securitySubcommand = "security"
 
 const (
-	// securityStoreFile is the standalone security store inside the repo dir.
-	securityStoreFile = "security.sqlite"
 	// securityModeHub and securityModeStandalone name where a command ran.
 	securityModeHub        = "hub"
 	securityModeStandalone = "standalone"
@@ -356,24 +354,19 @@ func openSecurityEnv(command string, opts options, asJSON bool, hubRepo, tokenFi
 		}
 		return e, exitOK
 	}
-	e.repoID = hubRepo
 	if command == "rotate" {
 		return nil, e.fail(exitHubRefused, "%s", securityOffline)
 	}
 	if cfgErr != nil {
 		return nil, e.fail(exitError, "%v", cfgErr)
 	}
-	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	// The standalone store is keyed by layout.RepoKey, the same key the
+	// standalone SecurityFlow reads and writes; --hub-repo names a Hub
+	// repository and so does not apply here.
+	var err error
+	e.storeAt, e.repoID, err = standaloneSecurityStore(cfg.RepoRoot)
 	if err != nil {
 		return nil, e.fail(exitError, "%v", err)
-	}
-	e.storeAt = filepath.Join(layout.RepoDir, securityStoreFile)
-	if e.repoID == "" {
-		if id, err := hubRepoIDFor(cfg); err == nil {
-			e.repoID = id
-		} else {
-			e.repoID = layout.RepoKey
-		}
 	}
 	return e, exitOK
 }
@@ -921,6 +914,9 @@ func runSecurityRecord(argv []string, opts options, stdout, stderr io.Writer) in
 	if !nativeSecurityFormats[format] {
 		return securityRefuseUsage(stderr, fmt.Sprintf("security record: unknown --format %q", format), usage)
 	}
+	if f.fs.NArg() != 1 || strings.TrimSpace(f.fs.Arg(0)) == "" {
+		return securityRefuseUsage(stderr, "security record: a report FILE (or - for stdin) is required", usage)
+	}
 	e, code := f.open("record", opts, stdout, stderr)
 	if e == nil {
 		return code
@@ -1163,7 +1159,9 @@ func runSecurityRotate(argv []string, opts options, stdout, stderr io.Writer) in
 				doc.Rotation = &d
 				doc.Message = security.ScrubText(err.Error(), security.MaxFieldBytes)
 				securityPrintf(stderr, "%s: security rotate: %v\n", config.Program, err)
-				emitTo(stdout, stderr, doc, "", e.asJSON)
+				if e.asJSON {
+					emitTo(stdout, stderr, doc, "", true)
+				}
 				return exitHubRefused
 			}
 		}

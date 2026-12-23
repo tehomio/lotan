@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/security"
 )
 
@@ -96,11 +98,27 @@ func TestSecurityStandaloneRecordsAndReadsFindingsWithoutEchoingSecrets(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := os.ReadFile(filepath.Join(layout.RepoDir, securityStoreFile))
+	storePath := filepath.Join(layout.RepoDir, securityStoreName)
+	stored, err := os.ReadFile(storePath)
 	if err != nil {
 		t.Fatalf("standalone store not written under the repo dir: %v", err)
 	}
 	assertNoSecurityEcho(t, "security.sqlite", string(stored))
+
+	// The rows sit under the repo key the standalone SecurityFlow reads, so
+	// the flow sees and dedupes against them.
+	st, err := hubstore.OpenSecuritySQLite(context.Background(), storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	rows, err := st.ListSecurityFindings(context.Background(), hubstore.SecurityFindingFilter{HubRepoID: layout.RepoKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all, err := st.ListSecurityFindings(context.Background(), hubstore.SecurityFindingFilter{}); err != nil || len(rows) != 2 || len(all) != 2 {
+		t.Fatalf("findings under repo key %q = %d of %d (err %v), want 2 of 2", layout.RepoKey, len(rows), len(all), err)
+	}
 }
 
 func TestSecurityReadsOfAnUnrecordedRepositoryAreEmptyAndCreateNothing(t *testing.T) {
@@ -120,7 +138,7 @@ func TestSecurityReadsOfAnUnrecordedRepositoryAreEmptyAndCreateNothing(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(layout.RepoDir, securityStoreFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(layout.RepoDir, securityStoreName)); !os.IsNotExist(err) {
 		t.Fatalf("a read created the standalone store: %v", err)
 	}
 }
@@ -147,6 +165,10 @@ func TestSecurityRotateAndAuditTriggerRefuseWithoutHub(t *testing.T) {
 		if code, _, _ := runCapture(t, argv...); code != exitUsage {
 			t.Errorf("%v = %d, want usage exit %d", argv, code, exitUsage)
 		}
+	}
+	// A record with no FILE is a usage refusal, not a failed file open.
+	if _, _, errOut := runCapture(t, "--repo", repo, "security", "record", "--source", "gitleaks"); !strings.Contains(errOut, "usage:") || strings.Contains(errOut, "reading the report") {
+		t.Errorf("record without FILE stderr = %q, want the usage text", errOut)
 	}
 }
 
