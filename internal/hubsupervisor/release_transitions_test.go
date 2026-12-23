@@ -84,7 +84,6 @@ func (r *tableRig) post(t *testing.T, tok, path, body string) (int, map[string]a
 
 const (
 	tblHead  = "cccccccccccccccccccccccccccccccccccccccc"
-	tblPlan  = "plan-t"
 	tblPromo = "promo-t"
 )
 
@@ -98,6 +97,9 @@ const (
 	roleOtherAdmin caseRole = "other-admin"
 	roleHub        caseRole = "hub"
 )
+
+// tblPlan is the plan id of a case's repository (plan ids are global).
+func tblPlan(repo string) string { return "plan-" + repo }
 
 var caseRoles = []caseRole{roleSupervisor, roleOwner, roleOtherAdmin, roleHub}
 
@@ -139,11 +141,11 @@ func (r *tableRig) seedCase(t *testing.T, repo, planState, promoStatus string, o
 			t.Fatal(err)
 		}
 	}
-	planApproval := releaseplan.PlanApprovalID(repo, tblPlan)
-	promoteApproval := releaseplan.PromoteApprovalID(repo, tblPlan, tblHead)
+	planApproval := releaseplan.PlanApprovalID(repo, tblPlan(repo))
+	promoteApproval := releaseplan.PromoteApprovalID(repo, tblPlan(repo), tblHead)
 	if planState != releaseplan.PlanNone {
 		p := hubstore.ReleasePlan{
-			PlanID: tblPlan, HubRepoID: repo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			PlanID: tblPlan(repo), HubRepoID: repo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
 			TrainKind: hubstore.ReleaseTrainKindSolo, State: planState, ItemsJSON: `["` + epicID + `"]`,
 			RequiresPlanApproval: true, RequiresPromoteApproval: true, PlanApprovalID: planApproval,
 			RCHeadSHA: tblHead, RCCyclesUsed: 1, MaxRCCycles: 2,
@@ -161,11 +163,11 @@ func (r *tableRig) seedCase(t *testing.T, repo, planState, promoStatus string, o
 		if _, err := st.PutReleasePlan(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		planDetails, _ := json.Marshal(releaseplan.PlanApprovalDetails{Repo: repo, PlanID: tblPlan, TrainKind: releaseplan.TrainSolo})
-		promoteDetails, _ := json.Marshal(releaseplan.PromoteApprovalDetails{Repo: repo, PlanID: tblPlan, HeadSHA: tblHead, TrainKind: releaseplan.TrainSolo})
+		planDetails, _ := json.Marshal(releaseplan.PlanApprovalDetails{Repo: repo, PlanID: tblPlan(repo), TrainKind: releaseplan.TrainSolo})
+		promoteDetails, _ := json.Marshal(releaseplan.PromoteApprovalDetails{Repo: repo, PlanID: tblPlan(repo), HeadSHA: tblHead, TrainKind: releaseplan.TrainSolo})
 		for _, a := range []hubstore.Approval{
-			{ApprovalID: planApproval, HubRepoID: repo, Kind: releaseplan.PlanApproveKind, TargetRef: tblPlan, Summary: "plan", DetailsJSON: string(planDetails), CreatedAt: rpStart},
-			{ApprovalID: promoteApproval, HubRepoID: repo, Kind: releaseplan.PromoteKind, TargetRef: tblPlan, Summary: "promote", DetailsJSON: string(promoteDetails), CreatedAt: rpStart},
+			{ApprovalID: planApproval, HubRepoID: repo, Kind: releaseplan.PlanApproveKind, TargetRef: tblPlan(repo), Summary: "plan", DetailsJSON: string(planDetails), CreatedAt: rpStart},
+			{ApprovalID: promoteApproval, HubRepoID: repo, Kind: releaseplan.PromoteKind, TargetRef: tblPlan(repo), Summary: "promote", DetailsJSON: string(promoteDetails), CreatedAt: rpStart},
 		} {
 			if _, err := st.PutApproval(ctx, a); err != nil {
 				t.Fatal(err)
@@ -179,7 +181,7 @@ func (r *tableRig) seedCase(t *testing.T, repo, planState, promoStatus string, o
 			}
 		}
 		if _, err := st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
-			QualID: "q-" + repo, HubRepoID: repo, PlanID: tblPlan, HeadSHA: tblHead, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+			QualID: "q-" + repo, HubRepoID: repo, PlanID: tblPlan(repo), HeadSHA: tblHead, Cycle: 1, Status: hubstore.ReleaseQualPassed,
 			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed, StagingStatus: hubstore.ReleaseCheckPassed,
 			StartedAt: rpStart.Add(-30 * time.Minute), UpdatedAt: rpStart.Add(-30 * time.Minute),
 		}); err != nil {
@@ -194,7 +196,7 @@ func (r *tableRig) seedCase(t *testing.T, repo, planState, promoStatus string, o
 		}); err != nil {
 			t.Fatal(err)
 		}
-		planID := tblPlan
+		planID := tblPlan(repo)
 		if planState == releaseplan.PlanNone {
 			planID = ""
 		}
@@ -210,18 +212,17 @@ func (r *tableRig) seedCase(t *testing.T, repo, planState, promoStatus string, o
 
 func (r *tableRig) planState(t *testing.T, repo string) string {
 	t.Helper()
-	p, err := r.st.GetReleasePlan(context.Background(), tblPlan)
-	if err != nil || p.HubRepoID != repo {
+	p, err := r.st.GetReleasePlan(context.Background(), tblPlan(repo))
+	if err != nil {
 		return releaseplan.PlanNone
 	}
 	return p.State
 }
 
-// planOf reads repo's plan; plan ids are global, so each case's plan lives in
-// its own store.
-func (r *tableRig) plan(t *testing.T) (hubstore.ReleasePlan, bool) {
+// plan reads repo's plan.
+func (r *tableRig) plan(t *testing.T, repo string) (hubstore.ReleasePlan, bool) {
 	t.Helper()
-	p, err := r.st.GetReleasePlan(context.Background(), tblPlan)
+	p, err := r.st.GetReleasePlan(context.Background(), tblPlan(repo))
 	return p, err == nil
 }
 
@@ -273,7 +274,7 @@ func (r *tableRig) gateOpen(t *testing.T, repo string) bool {
 // of exactly tblHead.
 func (r *tableRig) promoteApproved(t *testing.T, repo string) bool {
 	t.Helper()
-	a, err := r.st.GetApproval(context.Background(), releaseplan.PromoteApprovalID(repo, tblPlan, tblHead))
+	a, err := r.st.GetApproval(context.Background(), releaseplan.PromoteApprovalID(repo, tblPlan(repo), tblHead))
 	return err == nil && a.Status == hubstore.ApprovalApproved && a.DecidedBy != ""
 }
 
@@ -291,7 +292,7 @@ func repoPath(repo string) string { return "/api/v1/repos/" + url.PathEscape(rep
 func qualRoute(event releaseplan.Event, status string, cycle int) planEventRoute {
 	return planEventRoute{event: event, evidence: true, call: func(t *testing.T, r *tableRig, repo, tok string) int {
 		code, _ := r.post(t, tok, repoPath(repo)+"/release-qualifications",
-			fmt.Sprintf(`{"qualId":"q2-%s","planId":%q,"headSha":%q,"cycle":%d,"status":%q,"stagingStatus":"passed"}`, repo, tblPlan, tblHead, cycle, status))
+			fmt.Sprintf(`{"qualId":"q2-%s","planId":%q,"headSha":%q,"cycle":%d,"status":%q,"stagingStatus":"passed"}`, repo, tblPlan(repo), tblHead, cycle, status))
 		return code
 	}}
 }
@@ -299,27 +300,27 @@ func qualRoute(event releaseplan.Event, status string, cycle int) planEventRoute
 var planRoutes = []planEventRoute{
 	{event: releaseplan.EventCreate, to: hubstore.ReleasePlanActive, call: func(t *testing.T, r *tableRig, repo, tok string) int {
 		code, _ := r.post(t, tok, repoPath(repo)+"/release-plans",
-			fmt.Sprintf(`{"planId":%q,"title":"fix(cli): typo","changedFiles":["internal/cli/help.go"]}`, tblPlan))
+			fmt.Sprintf(`{"planId":%q,"title":"fix(cli): typo","changedFiles":["internal/cli/help.go"]}`, tblPlan(repo)))
 		return code
 	}},
 	{event: releaseplan.EventPromote, to: hubstore.ReleasePlanPromoting, call: func(t *testing.T, r *tableRig, repo, tok string) int {
-		code, _ := r.post(t, tok, repoPath(repo)+"/release-plans/"+tblPlan+"/promote", fmt.Sprintf(`{"headSha":%q}`, tblHead))
+		code, _ := r.post(t, tok, repoPath(repo)+"/release-plans/"+tblPlan(repo)+"/promote", fmt.Sprintf(`{"headSha":%q}`, tblHead))
 		return code
 	}},
 	{event: releaseplan.EventFreeze, to: hubstore.ReleasePlanFrozen, call: func(t *testing.T, r *tableRig, repo, tok string) int {
-		code, _ := r.post(t, tok, repoPath(repo)+"/release-plans/"+tblPlan+"/freeze", `{"reason":"stop"}`)
+		code, _ := r.post(t, tok, repoPath(repo)+"/release-plans/"+tblPlan(repo)+"/freeze", `{"reason":"stop"}`)
 		return code
 	}},
 	{event: releaseplan.EventApprovePlan, to: hubstore.ReleasePlanActive, call: func(t *testing.T, r *tableRig, repo, tok string) int {
-		code, _ := r.post(t, tok, "/api/v1/approvals/"+releaseplan.PlanApprovalID(repo, tblPlan)+"/decide", `{"decision":"approve"}`)
+		code, _ := r.post(t, tok, "/api/v1/approvals/"+releaseplan.PlanApprovalID(repo, tblPlan(repo))+"/decide", `{"decision":"approve"}`)
 		return code
 	}},
 	{event: releaseplan.EventRejectPlan, to: hubstore.ReleasePlanCancelled, call: func(t *testing.T, r *tableRig, repo, tok string) int {
-		code, _ := r.post(t, tok, "/api/v1/approvals/"+releaseplan.PlanApprovalID(repo, tblPlan)+"/decide", `{"decision":"reject"}`)
+		code, _ := r.post(t, tok, "/api/v1/approvals/"+releaseplan.PlanApprovalID(repo, tblPlan(repo))+"/decide", `{"decision":"reject"}`)
 		return code
 	}},
 	{event: releaseplan.EventApprovePromote, to: hubstore.ReleasePlanPromoting, call: func(t *testing.T, r *tableRig, repo, tok string) int {
-		code, _ := r.post(t, tok, "/api/v1/approvals/"+releaseplan.PromoteApprovalID(repo, tblPlan, tblHead)+"/decide", `{"decision":"approve"}`)
+		code, _ := r.post(t, tok, "/api/v1/approvals/"+releaseplan.PromoteApprovalID(repo, tblPlan(repo), tblHead)+"/decide", `{"decision":"approve"}`)
 		return code
 	}},
 	qualRoute(releaseplan.EventQualificationRunning, hubstore.ReleaseQualRunning, 1),
@@ -412,6 +413,7 @@ func TestReleaseTransitionTableExhaustive(t *testing.T) {
 	// Plan events: every plan state x event x role x owned.
 	for _, state := range planStates {
 		for _, owned := range []bool{false, true} {
+			r := newTableRig(t)
 			for _, route := range planRoutes {
 				for _, role := range caseRoles {
 					if role == roleHub {
@@ -419,15 +421,14 @@ func TestReleaseTransitionTableExhaustive(t *testing.T) {
 					}
 					cases++
 					name := fmt.Sprintf("%s/%s/%s/owned=%v", stateLabel(state), route.event, role, owned)
-					r := newTableRig(t)
-					repo := "r-case"
+					repo := fmt.Sprintf("r%d", cases)
 					r.seedCase(t, repo, state, releaseplan.PromoNone, owned)
-					deploys := r.deploys()
+					rollbacks, deploys := r.rollbacks(), r.deploys()
 					approvedBefore := r.promoteApproved(t, repo)
 					code := route.call(t, r, repo, r.token(role))
 					after := r.planState(t, repo)
 					r.checkPlanOutcome(t, name, repo, state, after, route, role, owned, code, approvedBefore)
-					if r.deploys() != deploys || r.rollbacks() != 0 {
+					if r.deploys() != deploys || r.rollbacks() != rollbacks {
 						t.Errorf("%s: deploy/rollback commands ran: %v", name, r.runner.runs)
 					}
 					r.checkGate(t, name, repo)
@@ -436,7 +437,7 @@ func TestReleaseTransitionTableExhaustive(t *testing.T) {
 			// Hub steps: one manager tick; every change it makes is a table
 			// transition the hub may cause.
 			cases++
-			r := newTableRig(t)
+			r = newTableRig(t)
 			repo := repoID
 			r.seedCase(t, repo, state, releaseplan.PromoNone, owned)
 			before := r.planState(t, repo)
@@ -457,13 +458,13 @@ func TestReleaseTransitionTableExhaustive(t *testing.T) {
 	// Soak events: every plan state x promotion state x event x role x owned.
 	for _, state := range planStates {
 		for _, status := range promoStatuses {
+			r := newTableRig(t)
 			for _, owned := range []bool{false, true} {
 				for _, event := range soakEvents {
 					for _, role := range caseRoles {
 						cases++
 						name := fmt.Sprintf("%s/%s/%s/%s/owned=%v", stateLabel(state), stateLabel(status), event, role, owned)
-						r := newTableRig(t)
-						repo := repoID
+						repo := fmt.Sprintf("r%d", cases)
 						r.seedCase(t, repo, state, status, owned)
 						r.runSoakCase(t, name, repo, state, status, event, role, owned)
 					}
@@ -556,7 +557,7 @@ func (r *tableRig) checkGate(t *testing.T, name, repo string) {
 	if r.promoteApproved(t, repo) {
 		return
 	}
-	p, ok := r.plan(t)
+	p, ok := r.plan(t, repo)
 	if ok && p.HubRepoID == repo && p.PromoteApprovalID == "" && strings.EqualFold(p.RCHeadSHA, tblHead) &&
 		p.State == hubstore.ReleasePlanPromoting {
 		if entries, _ := r.st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: repo}); slices.ContainsFunc(entries, func(e hubstore.AuditEntry) bool {
@@ -576,6 +577,7 @@ func (r *tableRig) runSoakCase(t *testing.T, name, repo, planFrom, promoFrom str
 	if event == releaseplan.EventSoakFailed {
 		result = "failed"
 	}
+	rollbacksBefore, deploysBefore := r.rollbacks(), r.deploys()
 	code := 0
 	if role == roleHub {
 		var err error
@@ -602,7 +604,7 @@ func (r *tableRig) runSoakCase(t *testing.T, name, repo, planFrom, promoFrom str
 	if promoFrom != promoAfter || result == "failed" && promoFrom != releaseplan.PromoNone && code == http.StatusOK {
 		if _, err := releaseplan.CheckPromo(releaseplan.Request{
 			From: promoFrom, To: promoAfter, Event: promoEvent, Actor: actor, Owned: owned, IsOwner: isOwner,
-			Current: true, RollbackRan: r.rollbacks() > 0,
+			Current: true, RollbackRan: r.rollbacks() > rollbacksBefore,
 		}); err != nil && promoFrom != promoAfter {
 			t.Errorf("%s: promotion moved %s -> %s, refused by the table: %v", name, stateLabel(promoFrom), stateLabel(promoAfter), err)
 		}
@@ -613,16 +615,16 @@ func (r *tableRig) runSoakCase(t *testing.T, name, repo, planFrom, promoFrom str
 	if result == "failed" && (promoFrom == hubstore.ReleasePromoSoaking || promoFrom == hubstore.ReleasePromoDeploying) {
 		wantRollbacks = 1
 	}
-	if got := r.rollbacks(); got != wantRollbacks {
+	if got := r.rollbacks() - rollbacksBefore; got != wantRollbacks {
 		t.Errorf("%s: %d rollback commands, want %d", name, got, wantRollbacks)
 	}
-	if r.deploys() != 0 {
+	if r.deploys() != deploysBefore {
 		t.Errorf("%s: deploy commands ran: %v", name, r.runner.runs)
 	}
 	if promoAfter == hubstore.ReleasePromoRollbackFailed && promoFrom != promoAfter && wantRollbacks == 0 {
 		t.Errorf("%s: rollback_failed recorded although no rollback was due", name)
 	}
-	if promoAfter == hubstore.ReleasePromoRolledBack && promoFrom != promoAfter && r.rollbacks() == 0 {
+	if promoAfter == hubstore.ReleasePromoRolledBack && promoFrom != promoAfter && r.rollbacks() == rollbacksBefore {
 		t.Errorf("%s: rolled_back recorded although no rollback ran", name)
 	}
 
