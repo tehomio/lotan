@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -1656,5 +1659,119 @@ func TestReleasePRMergeApprovalDecideFailsClosedThenMerges(t *testing.T) {
 	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
 	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#11") {
 		t.Fatalf("pr.merge audit = %v, want denied+ok for #10 and failed for #11", mergeRows)
+	}
+}
+
+// TestApprovalRoutesFollowAdminTokenRepoScope: an admin token scoped to
+// another repository is refused deciding a card of any kind, exactly like the
+// other repo-scoped routes, and leaves the card and its plan untouched; the
+// approvals list hides the cards it does not cover; an all-repositories token
+// still decides every kind.
+func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	const otherRepo = "other/repo"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: &fakePullRequests{},
+		DeployCommitCheck: onDefaultBranch, ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	scopedTok := mint(t, st, "scoped", RoleAdmin, otherRepo)
+	allTok := mint(t, st, "all", RoleAdmin)
+
+	putPlan := func(id, state string) {
+		t.Helper()
+		if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: id, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind: hubstore.ReleaseTrainKindBatchable, State: state, RequiresPlanApproval: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putPlan("plan-a", hubstore.ReleasePlanAwaitingPlanApproval)
+	putPlan("plan-p", hubstore.ReleasePlanPromoting)
+	planDetails, _ := json.Marshal(releaseplan.PlanApprovalDetails{Repo: actionRepo, PlanID: "plan-a", TrainKind: releaseplan.TrainBatchable})
+	renovateDetails, _ := json.Marshal(supervisorflows.RenovateApprovalDetails{Repo: actionRepo, PRNumber: 7, HeadSHA: "sha7", MergeMethod: "squash"})
+	releasePRDetails, _ := json.Marshal(supervisorflows.ReleasePRApprovalDetails{Repo: actionRepo, PRNumber: 8, HeadSHA: "sha8", MergeMethod: "squash"})
+	cards := []hubstore.Approval{
+		{ApprovalID: "c-deploy", Kind: approvalKindDeploy, TargetRef: "prod", DetailsJSON: `{"adapter":"prod","commit":"abc1234"}`},
+		{ApprovalID: "c-renovate", Kind: approvalKindRenovateMerge, TargetRef: "#7", DetailsJSON: string(renovateDetails)},
+		{ApprovalID: "c-release-pr", Kind: approvalKindReleasePRMerge, TargetRef: "#8", DetailsJSON: string(releasePRDetails)},
+		{ApprovalID: "c-train", Kind: approvalKindReleaseTrain, TargetRef: actionRepo},
+		{ApprovalID: "c-plan", Kind: releaseplan.PlanApproveKind, TargetRef: "plan-a", DetailsJSON: string(planDetails)},
+		{ApprovalID: "c-promote", Kind: releaseplan.PromoteKind, TargetRef: "plan-p"},
+	}
+	for _, c := range cards {
+		c.HubRepoID, c.Summary = actionRepo, c.Kind
+		if _, err := st.PutApproval(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{ApprovalID: "c-other", HubRepoID: otherRepo, Kind: approvalKindDeploy, TargetRef: "prod", Summary: "other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The refusal every other repo-scoped route gives this token.
+	wantCode, wantBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-owner", scopedTok, "")
+	if wantCode != http.StatusForbidden || wantBody["error"] != "forbidden" {
+		t.Fatalf("release-owner read with out-of-scope admin = %d %v, want 403 forbidden", wantCode, wantBody)
+	}
+	plansBefore := map[string]hubstore.ReleasePlan{}
+	for _, id := range []string{"plan-a", "plan-p"} {
+		plansBefore[id], _ = st.GetReleasePlan(ctx, id)
+	}
+	for _, c := range cards {
+		for _, decision := range []string{"approve", "reject"} {
+			t.Run(c.Kind+"/"+decision, func(t *testing.T) {
+				code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+c.ApprovalID+"/decide", scopedTok, `{"decision":"`+decision+`"}`)
+				if code != wantCode || !maps.Equal(body, wantBody) {
+					t.Fatalf("decide = %d %v, want %d %v", code, body, wantCode, wantBody)
+				}
+				if a, _ := st.GetApproval(ctx, c.ApprovalID); a.Status != hubstore.ApprovalPending || a.DecidedBy != "" {
+					t.Fatalf("card after refusal = %s by %q, want pending", a.Status, a.DecidedBy)
+				}
+			})
+		}
+	}
+	for id, before := range plansBefore {
+		if after, _ := st.GetReleasePlan(ctx, id); !reflect.DeepEqual(after, before) {
+			t.Fatalf("plan %s changed after refusals:\n got %+v\nwant %+v", id, after, before)
+		}
+	}
+	if rows := auditRows(t, base, testToken, "action="+actionApprovalDecide); !hasAudit(rows, actionApprovalDecide, AuditDenied, RoleAdmin, "c-promote") {
+		t.Fatalf("no denied approval.decide audit row for the out-of-scope token: %v", rows)
+	}
+
+	listIDs := func(tok, query string) []string {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodGet, base+"/api/v1/approvals"+query, tok, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /approvals%s = %d %v", query, code, body)
+		}
+		var ids []string
+		for _, a := range body["approvals"].([]any) {
+			ids = append(ids, a.(map[string]any)["approvalId"].(string))
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got := listIDs(scopedTok, ""); !slices.Equal(got, []string{"c-other"}) {
+		t.Fatalf("scoped list = %v, want only c-other", got)
+	}
+	if got := listIDs(scopedTok, "?hub_repo_id="+url.QueryEscape(actionRepo)); len(got) != 0 {
+		t.Fatalf("scoped list of out-of-scope repo = %v, want none", got)
+	}
+	if got := listIDs(allTok, ""); len(got) != len(cards)+1 {
+		t.Fatalf("all-repo list = %v, want all %d cards", got, len(cards)+1)
+	}
+
+	for _, c := range cards {
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+c.ApprovalID+"/decide", allTok, `{"decision":"reject"}`)
+		if code != http.StatusOK || body["status"] != hubstore.ApprovalRejected {
+			t.Fatalf("all-repo reject %s = %d %v, want 200 rejected", c.Kind, code, body)
+		}
 	}
 }
