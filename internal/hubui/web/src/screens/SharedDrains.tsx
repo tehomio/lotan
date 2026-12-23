@@ -3,13 +3,13 @@
 // /api/v1/repos/{id}/drains load that re-fetches on drains/leases events and
 // on a reconnect. The Overview's shared-repository panels and a worker-mode
 // repository's Closed & drains tab both render them.
-import { Check, ChevronRight, ExternalLink, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, Hourglass, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useHub } from "../hub";
 import { Button, cx, ErrorText, useAction, useLoad } from "../ui";
-import type { DrainCloseout, DrainView, HubDrainEntry } from "../types";
+import type { DrainBlocker, DrainCloseout, DrainView, HubDrainEntry } from "../types";
 
 export type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
 
@@ -47,6 +47,13 @@ export const activeHubDrains = (drains: readonly HubDrainEntry[]) => drains.filt
 
 /** An unfinished drain with no workable and no in-progress work left. */
 export const isWedged = (d: Pick<DrainView, "wedged" | "done"> | null | undefined) => Boolean(d?.wedged && !d.done);
+
+/**
+ * An unfinished drain whose own epic is blocked: nothing in it is workable until
+ * its blockers close, and it resumes by itself. Not a needs-person state.
+ */
+export const isWaiting = (d: Pick<DrainView, "waitingOn" | "done"> | null | undefined) =>
+  Boolean(d && !d.done && (d.waitingOn?.length ?? 0) > 0);
 
 /** A drain that waits on a person: wedged, or its release failed. */
 export const drainNeedsPerson = (d: Pick<DrainView, "wedged" | "done" | "closeout">) =>
@@ -107,6 +114,39 @@ export function WedgedPill() {
       <TriangleAlert aria-hidden="true" className="size-3" />
       wedged
     </Pill>
+  );
+}
+
+/** The waiting pill a drain row carries in its header while its epic is blocked. */
+export function WaitingPill() {
+  return (
+    <Pill tone="neutral" title="The drain's epic is blocked; it resumes when its blockers close">
+      <Hourglass aria-hidden="true" className="size-3" />
+      waiting
+    </Pill>
+  );
+}
+
+/** The unfinished blockers a waiting drain's epic waits on, by title and id. */
+export function WaitingOn({ beadId, blockers }: { beadId: string; blockers: readonly DrainBlocker[] }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs text-muted">
+      <span className="font-medium">Waiting on</span>
+      <ul aria-label={`Blockers of ${beadId}`} className="m-0 flex min-w-0 list-none flex-wrap gap-x-1 p-0 text-fg">
+        {blockers.map((b, i) => (
+          <li key={b.id} className="min-w-0 break-words">
+            {b.title ? (
+              <>
+                {b.title} (<span className="font-mono">{b.id}</span>)
+              </>
+            ) : (
+              <span className="font-mono">{b.id}</span>
+            )}
+            {i < blockers.length - 1 && ","}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -215,7 +255,9 @@ export function SharedDrainRow({
   const closeout = drain.closeout ?? p?.closeout ?? null;
   const tone = closeout ? closeoutTone(closeout.stage) : "accent";
   const failed = tone === "danger";
-  const wedged = isWedged(p);
+  // The hub never marks a waiting drain wedged; should both arrive, waiting wins.
+  const waiting = isWaiting(p);
+  const wedged = !waiting && isWedged(p);
   const postMerge = p?.postMerge ?? [];
   const blocked = p?.blocked ?? [];
   const needsHuman = p?.needsHuman ?? [];
@@ -227,6 +269,7 @@ export function SharedDrainRow({
           <span className="font-mono text-[0.8125rem] font-medium">{drain.beadId}</span>
           <Pill tone="neutral">{drain.kind}</Pill>
           {p?.title && <span className="min-w-0 truncate text-sm">{p.title}</span>}
+          {waiting && <WaitingPill />}
           {wedged && <WedgedPill />}
           {closeout && (
             <Pill tone={tone}>
@@ -262,6 +305,7 @@ export function SharedDrainRow({
           />
         </div>
       </div>
+      {waiting && <WaitingOn beadId={drain.beadId} blockers={p?.waitingOn ?? []} />}
       {wedged && p?.wedgedReason && <WedgedReason reason={p.wedgedReason} />}
       {(postMerge.length > 0 || blocked.length > 0 || needsHuman.length > 0) && (
         <dl className="m-0 flex flex-wrap gap-x-4 gap-y-1">
