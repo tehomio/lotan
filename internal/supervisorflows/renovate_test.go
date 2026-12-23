@@ -115,7 +115,7 @@ func TestRenovateBehindGreenPRMergesDirectlyWithoutRebase(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release-actions-respect-the-recorded-owner
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestRenovateSkipsMergesWhileReleaseOwnerHolds(t *testing.T) {
 	unlisted := greenMinor("bbb2222")
 	unlisted.Number, unlisted.HeadRef = 8, "renovate/right-pad"
