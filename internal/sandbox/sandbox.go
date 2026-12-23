@@ -88,6 +88,9 @@ type Spec struct {
 	// SchedulerRunDir is <StateDir>/runs/_scheduler, written by
 	// `shachar molecule`. Read-write.
 	SchedulerRunDir string
+	// HubStateDir is <StateDir>/hub-state, host-written and mounted READ-ONLY
+	// as a directory so atomic renames inside it are immediately visible.
+	HubStateDir string
 	// RepoDir is the repository root, available to command templates as
 	// {repo}. It is not writable by itself.
 	RepoDir string
@@ -510,6 +513,7 @@ type pathSet struct {
 	// app roots; usage and exe are matched as single files.
 	privateRW, privateRO []string
 	privateFiles         []string
+	hubStateDir          string
 	creds                []string
 	git                  gitProtection
 }
@@ -538,6 +542,13 @@ func buildPathSet(spec Spec, exe string) (pathSet, error) {
 	}
 	if ps.privateRO, err = cleanAbs([]string{spec.AssetsRoot, spec.RenderedRoot}); err != nil {
 		return ps, err
+	}
+	if spec.HubStateDir != "" {
+		hs, err := cleanAbs([]string{spec.HubStateDir})
+		if err != nil {
+			return ps, err
+		}
+		ps.hubStateDir = hs[0]
 	}
 	for _, root := range privateRoots(spec.HomeDir) {
 		ps.privateFiles = append(ps.privateFiles, filepath.Join(root, "usage.json"))

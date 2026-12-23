@@ -22,10 +22,15 @@ type fakeDispatchHub struct {
 	mu       sync.Mutex
 	received []*hubpb.ConnectRequest
 	out      chan *hubpb.ConnectResponse
+	drop     chan struct{}
 }
 
 func newFakeDispatchHub(resp *hubpb.RegisterResponse) *fakeDispatchHub {
-	return &fakeDispatchHub{resp: resp, out: make(chan *hubpb.ConnectResponse, 16)}
+	return &fakeDispatchHub{
+		resp: resp,
+		out:  make(chan *hubpb.ConnectResponse, 16),
+		drop: make(chan struct{}, 1),
+	}
 }
 
 func (h *fakeDispatchHub) Register(context.Context, *hubpb.RegisterRequest) (*hubpb.RegisterResponse, error) {
@@ -52,6 +57,8 @@ func (h *fakeDispatchHub) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectR
 			if err := stream.Send(m); err != nil {
 				return err
 			}
+		case <-h.drop:
+			return nil
 		case err := <-errc:
 			return err
 		case <-stream.Context().Done():

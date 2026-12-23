@@ -174,6 +174,16 @@ func TestWorkerSandboxPreparesPrivateDirectoriesBeforeWrapping(t *testing.T) {
 			t.Errorf("%s is not bound read-write into the sandbox:\n%s", d, args)
 		}
 	}
+	hubState := filepath.Join(state, "hub-state")
+	if info, err := os.Stat(hubState); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("%s: %v, %v; want a 0700 directory created before the sandbox started", hubState, info, err)
+	}
+	if !strings.Contains(string(args), "--ro-bind\n"+hubState+"\n"+hubState+"\n") {
+		t.Errorf("%s is not bound read-only into the sandbox:\n%s", hubState, args)
+	}
+	if strings.Contains(string(args), "--bind\n"+hubState+"\n"+hubState+"\n") {
+		t.Errorf("%s must never be bound read-write into the sandbox:\n%s", hubState, args)
+	}
 }
 
 func TestWorkerSandboxAppliesTheEnvironmentDelta(t *testing.T) {

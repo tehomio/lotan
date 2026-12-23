@@ -248,7 +248,11 @@ which journals the agent's lifetime and forwards signals.
   the branch syncer on these defaults.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
-  private `~/.lotan` roots and masks credential locations. On Linux, network
+  private `~/.lotan` roots and masks credential locations. It mounts
+  `<StateDir>/hub-state` (`Spec.HubStateDir`) read-only after all writable binds
+  in bubblewrap and write-denied in Seatbelt. The host writes `deploy-auth.json`
+  (`lotan.hub.deploy-auth-mirror/v1`) there by atomic rename, so sandboxed
+  workers read hub deploy authorization without forging it. On Linux, network
   `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
   agent its own network namespace. Only the `allow_host_ports` loopback ports
   and a loopback `[tracker] server_port` are bridged in, never the local
@@ -452,7 +456,7 @@ answer "where does X live?".
 | Package | Owns |
 |---|---|
 | `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the push alert webhook route and its `AlertWebhookHandler` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), and supervisor wake delivery |
-| `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
+| `internal/hubclient` | The conductor's best-effort connection to the hub, the atomic `<StateDir>/hub-state/deploy-auth.json` mirror of `DeployAuthState`, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
@@ -699,6 +703,9 @@ unavailable instead of running the agent unsandboxed.
   (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
   or for a branch whose checked-out worktree has uncommitted changes. A refusal
   changes nothing.
+- `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
+  `connected=false` and `effective=false` on startup, failed `Register`, and
+  `Connect` stream disconnect, so sandboxed workers fail closed when offline.
 - `internal/hubclient` scrubs a relayed `PaneTail` or `RunEvents` answer
   before it leaves the worker. Pane text passes through `redact.Secrets` and
   `term.ScrubTerminalText` and is capped at 32 KiB. Journal events are
@@ -709,8 +716,8 @@ unavailable instead of running the agent unsandboxed.
 ### Warn and continue
 
 - **Hub connection.** `internal/hubclient` costs one warning per outage and
-  reconnects with capped exponential backoff. It never blocks ticks and never
-  changes their exit code.
+  reconnects with capped exponential backoff. Mirror write errors warn once and
+  continue. It never blocks ticks and never changes their exit code.
 - **Telemetry.** `internal/telemetry` is never fatal. Without an OTLP endpoint
   it touches no network. A failure prints at most one stderr line.
 - **Notifications.** `internal/notify` never returns an error to the caller.

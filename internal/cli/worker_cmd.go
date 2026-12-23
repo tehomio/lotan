@@ -50,6 +50,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/harness"
+	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/store"
@@ -331,6 +332,7 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	spec.ServerAdminTokenFiles = hubAdminTokenFiles(cfg.Server)
 	if cfg.StateDir != "" {
 		spec.SchedulerRunDir = filepath.Join(cfg.StateDir, "runs", config.SchedulerRunID)
+		spec.HubStateDir = hubclient.HubStateDir(cfg.StateDir)
 	}
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
