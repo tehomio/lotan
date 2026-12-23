@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/websocket"
 	"golang.org/x/sys/unix"
@@ -241,18 +242,37 @@ const HeaderLotanActor = "X-Lotan-Actor"
 
 var declaredActorPattern = regexp.MustCompile(`^[a-z]+/[A-Za-z0-9._-]{1,64}$`)
 
+func isInvisibleOrControlRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+func stripInvisibleForActorMatch(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		if isInvisibleOrControlRune(r) || unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // IsReservedActorName reports whether name is reserved for a built-in hub
 // credential, hub-initiated actor, or unauthenticated call and therefore
-// refused for minted or configured tokens.
+// refused for minted or configured tokens. Invisible format, control, and
+// whitespace characters are stripped before comparison so look-alike names
+// (such as "lotan-server\u200b") cannot impersonate a reserved hub actor.
 func IsReservedActorName(name string) bool {
-	return strings.EqualFold(name, ActorAdminTokenFile) ||
-		strings.EqualFold(name, ActorDashboard) ||
-		strings.EqualFold(name, ActorInsecureNoAuth) ||
-		strings.EqualFold(name, ActorUnauthenticated) ||
-		strings.EqualFold(name, ActorHubServer) ||
-		strings.EqualFold(name, ActorHubSupervisor) ||
-		strings.EqualFold(name, ActorHubCloseout) ||
-		strings.EqualFold(name, ActorHubServerReconcile)
+	norm := stripInvisibleForActorMatch(name)
+	return strings.EqualFold(norm, ActorAdminTokenFile) ||
+		strings.EqualFold(norm, ActorDashboard) ||
+		strings.EqualFold(norm, ActorInsecureNoAuth) ||
+		strings.EqualFold(norm, ActorUnauthenticated) ||
+		strings.EqualFold(norm, ActorHubServer) ||
+		strings.EqualFold(norm, ActorHubSupervisor) ||
+		strings.EqualFold(norm, ActorHubCloseout) ||
+		strings.EqualFold(norm, ActorHubServerReconcile)
 }
 
 // parseDeclaredActor returns v when it matches the X-Lotan-Actor format, or ""

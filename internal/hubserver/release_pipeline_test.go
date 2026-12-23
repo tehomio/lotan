@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -3358,5 +3359,318 @@ func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 				t.Fatalf("merge at %s = %d %v, want %d %s", tc.mergeHead[:7], code, body, tc.wantCode, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestReleasePRMergeApprovalAppliesPipelineGates(t *testing.T) {
+	ctx := context.Background()
+	const sha1 = "1111111111111111111111111111111111111111"
+	const sha2 = "2222222222222222222222222222222222222222"
+
+	putCard := func(t *testing.T, st hubstore.Store, number int, sha string) string {
+		t.Helper()
+		id := supervisorflows.ReleasePRApprovalID(actionRepo, number, sha)
+		raw, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+			Repo: actionRepo, PRNumber: number, HeadSHA: sha, MergeMethod: "squash",
+			Version: "0.21.0", BumpKind: "minor", Gate: "major-release",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: id, HubRepoID: actionRepo, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+			TargetRef: "#" + strconv.Itoa(number), Summary: "Merge release PR", DetailsJSON: string(raw), CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	// Enabled pipeline: missing RC attestation and frozen plan both block release-pr-merge approval.
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	forge := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 301, Title: "chore(main): release 0.21.0", HeadRef: "release-please--branches--main", HeadSHA: sha1,
+			Labels: []string{"autorelease: pending"}, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+	}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+	cardID := putCard(t, st, 301, sha1)
+
+	code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+cardID+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusConflict || body["error"] != releasetrain.ReasonRCQualificationRequired {
+		t.Fatalf("approve release-pr-merge without qualification = %d %v, want 409 %s", code, body, releasetrain.ReasonRCQualificationRequired)
+	}
+	if forge.mergeAttempts() != 0 {
+		t.Fatalf("merge attempts without qualification = %d, want 0", forge.mergeAttempts())
+	}
+
+	// Record passing qualification tied to a plan, then freeze the plan -> still refused.
+	sup := mint(t, st, "sup-rpr-gate", RoleSupervisor, actionRepo)
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup,
+		`{"planId":"plan-rpr-frozen","title":"fix: tiny patch","changedFiles":["README.md"]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST plan = %d, want 201", code)
+	}
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-rpr-frozen","headSha":%q,"status":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qual = %d, want 201", code)
+	}
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-rpr-frozen/freeze", testToken, `{"reason":"hold"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST freeze = %d, want 200", code)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+cardID+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusConflict || body["error"] != releasetrain.ReasonRCQualificationRequired {
+		t.Fatalf("approve release-pr-merge on frozen plan = %d %v, want 409 %s", code, body, releasetrain.ReasonRCQualificationRequired)
+	}
+	if forge.mergeAttempts() != 0 {
+		t.Fatalf("merge attempts on frozen plan = %d, want 0", forge.mergeAttempts())
+	}
+
+	// Control: repository without release pipeline enabled still merges on release-pr-merge approval.
+	stOff := NewNotifyStore(openTestStore(t))
+	seedRepo(t, stOff)
+	forgeOff := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 302, Title: "chore(main): release 0.21.0", HeadRef: "release-please--branches--main", HeadSHA: sha2,
+			Labels: []string{"autorelease: pending"}, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+	}}
+	_, baseOff := startServer(t, Options{AuthToken: testToken, Store: stOff, PullRequests: forgeOff})
+	cardOff := putCard(t, stOff, 302, sha2)
+	code, body = apiJSON(t, http.MethodPost, baseOff+"/api/v1/approvals/"+cardOff+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusOK || forgeOff.mergeAttempts() != 1 {
+		t.Fatalf("approve release-pr-merge without pipeline = %d %v (merges=%d), want 200 merges=1", code, body, forgeOff.mergeAttempts())
+	}
+}
+
+type failingQualStore struct {
+	hubstore.Store
+	err error
+}
+
+func (f *failingQualStore) UpsertReleaseQualification(context.Context, hubstore.ReleaseQualification) (hubstore.ReleaseQualification, error) {
+	return hubstore.ReleaseQualification{}, f.err
+}
+
+func (f *failingQualStore) UpsertReleaseQualificationAdmin(context.Context, hubstore.ReleaseQualification) (hubstore.ReleaseQualification, error) {
+	return hubstore.ReleaseQualification{}, f.err
+}
+
+func TestReleaseQualificationCheckStatusValidationAndStorageError(t *testing.T) {
+	const sha1 = "1111111111111111111111111111111111111111"
+	baseSt := openTestStore(t)
+	seedRepo(t, baseSt)
+	failSt := &failingQualStore{Store: baseSt, err: errors.New("sqlite disk I/O error: /secret/db.sqlite")}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: failSt, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, baseSt, "sup-qual-err", RoleSupervisor, actionRepo)
+
+	// Invalid values for any of the five check-status fields fail with 400 before hitting the store.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"layer1Status", fmt.Sprintf(`{"headSha":%q,"status":"running","layer1Status":"bogus"}`, sha1)},
+		{"layer2Status", fmt.Sprintf(`{"headSha":%q,"status":"running","layer2Status":"bogus"}`, sha1)},
+		{"stagingStatus", fmt.Sprintf(`{"headSha":%q,"status":"running","stagingStatus":"bogus"}`, sha1)},
+		{"goldenTierAStatus", fmt.Sprintf(`{"headSha":%q,"status":"running","goldenTierAStatus":"running"}`, sha1)},
+		{"goldenTierBStatus", fmt.Sprintf(`{"headSha":%q,"status":"running","goldenTierBStatus":"bogus"}`, sha1)},
+	} {
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, tc.body)
+		if code != http.StatusBadRequest || body["error"] != "bad-request" {
+			t.Fatalf("%s: POST = %d %v, want 400 bad-request", tc.name, code, body)
+		}
+	}
+
+	// Valid payload hitting a store failure answers 500 internal error without leaking DB details.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"headSha":%q,"status":"passed","layer1Status":"passed","layer2Status":"passed","stagingStatus":"skipped","goldenTierAStatus":"passed","goldenTierBStatus":"skipped"}`, sha1))
+	if code != http.StatusInternalServerError || body["error"] != "internal" || body["message"] != "internal error" {
+		t.Fatalf("storage failure POST = %d %v, want 500 internal 'internal error'", code, body)
+	}
+}
+
+func TestReleaseQualificationRequiresStagingBeforeAutoPromote(t *testing.T) {
+	ctx := context.Background()
+	const sha1 = "1111111111111111111111111111111111111111"
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-staging-gate", RoleSupervisor, actionRepo)
+
+	// Batchable plan with requiresStaging=true (hubserver surface, score < 50, no solo trigger).
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-batch-staging",
+		"title": "feat: add endpoint",
+		"changedFiles": ["internal/hubserver/health.go"]
+	}`)
+	if code != http.StatusCreated || created["trainKind"] != hubstore.ReleaseTrainKindBatchable || created["requiresStaging"] != true {
+		t.Fatalf("POST batchable staging plan = %d %v, want 201 batchable requiresStaging=true", code, created)
+	}
+	planApprID, _ := created["planApprovalId"].(string)
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("approve plan card = %d %v, want 200", code, body)
+	}
+
+	// Passed qualification with stagingStatus=skipped must NOT auto-promote to promoting.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-batch-staging","headSha":%q,"status":"passed","stagingStatus":"skipped"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qual staging skipped = %d %v, want 201", code, body)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-batch-staging")
+	if err != nil || plan.State != hubstore.ReleasePlanQualifying {
+		t.Fatalf("plan after stagingStatus=skipped = %+v (%v), want qualifying (not promoting)", plan, err)
+	}
+
+	// Passed qualification with stagingStatus=passed auto-promotes to promoting.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-batch-staging","headSha":%q,"status":"passed","stagingStatus":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qual staging passed = %d %v, want 201", code, body)
+	}
+	plan, err = st.GetReleasePlan(ctx, "plan-batch-staging")
+	if err != nil || plan.State != hubstore.ReleasePlanPromoting {
+		t.Fatalf("plan after stagingStatus=passed = %+v (%v), want promoting", plan, err)
+	}
+}
+
+func TestReleaseQualificationIgnoresMismatchedComponentPlan(t *testing.T) {
+	ctx := context.Background()
+	const sha1 = "1111111111111111111111111111111111111111"
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-comp-mismatch", RoleSupervisor, actionRepo)
+
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-web",
+		"component": "web",
+		"title": "fix: web typo",
+		"changedFiles": ["web/README.md"]
+	}`)
+	if code != http.StatusCreated || created["state"] != hubstore.ReleasePlanActive {
+		t.Fatalf("POST web plan = %d %v, want 201 active", code, created)
+	}
+
+	// Qualification for component "api" pointing at plan-web must not advance plan-web.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-web","component":"api","headSha":%q,"status":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST api qual = %d %v, want 201", code, body)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-web")
+	if err != nil || plan.State != hubstore.ReleasePlanActive || plan.RCHeadSHA != "" {
+		t.Fatalf("plan-web after api qual = %+v (%v), want untouched active with empty rcHeadSha", plan, err)
+	}
+}
+
+func TestReleaseQualificationCollidingQualIDReturns409(t *testing.T) {
+	ctx := context.Background()
+	const sha1 = "1111111111111111111111111111111111111111"
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-qual-collide", RoleSupervisor, actionRepo)
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"qualId":"qual-a","headSha":%q,"cycle":1,"status":"running"}`, sha1))
+	if code != http.StatusCreated || body["qualId"] != "qual-a" {
+		t.Fatalf("first POST qual-a = %d %v, want 201 qual-a", code, body)
+	}
+
+	// Supplying a different qualId on the same natural key (repo, headSha, component, cycle) answers 409.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"qualId":"qual-b","headSha":%q,"cycle":1,"status":"passed"}`, sha1))
+	if code != http.StatusConflict || body["error"] != "qualification-conflict" {
+		t.Fatalf("colliding qualId POST = %d %v, want 409 qualification-conflict", code, body)
+	}
+	if q, err := st.GetReleaseQualification(ctx, "qual-a"); err != nil || q.Status != hubstore.ReleaseQualRunning {
+		t.Fatalf("existing qual-a after collision = %+v (%v), want untouched running", q, err)
+	}
+
+	// Repeating with the same qualId updates idempotently.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"qualId":"qual-a","headSha":%q,"cycle":1,"status":"passed"}`, sha1))
+	if code != http.StatusCreated || body["qualId"] != "qual-a" || body["status"] != hubstore.ReleaseQualPassed {
+		t.Fatalf("idempotent POST qual-a = %d %v, want 201 passed", code, body)
+	}
+}
+
+func TestReleaseQualificationReopensPromoteCardOnHeadMove(t *testing.T) {
+	ctx := context.Background()
+	const sha1 = "1111111111111111111111111111111111111111"
+	const sha2 = "2222222222222222222222222222222222222222"
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	aaron := mint(t, st, "aaron", RoleAdmin)
+	sup := mint(t, st, "sup-reopen-card", RoleSupervisor, actionRepo)
+
+	// Create solo plan and approve plan card.
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-solo-reopen",
+		"title": "feat(hub)!: breaking proto change",
+		"changedFiles": ["proto/hub.proto"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST solo plan = %d %v, want 201", code, created)
+	}
+	planApprID, _ := created["planApprovalId"].(string)
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", aaron, `{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("approve plan card = %d %v, want 200", code, body)
+	}
+
+	// Take admin release ownership so waitingReason is also verified.
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaron, `{"note":"watching"}`); code != http.StatusOK {
+		t.Fatalf("take release owner = %d %v, want 200", code, body)
+	}
+
+	// Passed qualification at sha1 opens promote card for sha1.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-solo-reopen","headSha":%q,"cycle":1,"status":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST sha1 qual = %d %v, want 201", code, body)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-solo-reopen")
+	if err != nil || plan.State != hubstore.ReleasePlanAwaitingPromotionApproval || plan.PromoteApprovalID == "" {
+		t.Fatalf("plan after sha1 = %+v (%v), want awaiting_promotion_approval with card", plan, err)
+	}
+	card1ID := plan.PromoteApprovalID
+
+	// Passed qualification at sha2 while awaiting approval reopens promote card for sha2,
+	// withdraws card1, and records waitingReason under admin ownership.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-solo-reopen","headSha":%q,"cycle":2,"status":"passed"}`, sha2))
+	if code != http.StatusCreated {
+		t.Fatalf("POST sha2 qual = %d %v, want 201", code, body)
+	}
+	plan, err = st.GetReleasePlan(ctx, "plan-solo-reopen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCard2ID := releaseplan.PromoteApprovalID(actionRepo, "plan-solo-reopen", sha2)
+	if plan.State != hubstore.ReleasePlanAwaitingPromotionApproval || plan.RCHeadSHA != sha2 ||
+		plan.PromoteApprovalID != wantCard2ID || plan.WaitingReason != "waiting: release owned by aaron" {
+		t.Fatalf("plan after sha2 = %+v, want awaiting_promotion_approval head=%s card=%s waitingReason='waiting: release owned by aaron'",
+			plan, sha2, wantCard2ID)
+	}
+	// Approving the stale sha1 card still answers 409 head-mismatch, while the new sha2 card is pending.
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+card1ID+"/decide", aaron, `{"decision":"approve"}`)
+	if code != http.StatusConflict || body["error"] != releaseplan.CodeHeadMismatch {
+		t.Fatalf("approve stale sha1 card = %d %v, want 409 %s", code, body, releaseplan.CodeHeadMismatch)
+	}
+	card2, err := st.GetApproval(ctx, wantCard2ID)
+	if err != nil || card2.Status != hubstore.ApprovalPending {
+		t.Fatalf("new sha2 card = %+v (%v), want pending", card2, err)
+	}
+
+	// Approving the new sha2 card unblocks and promotes the plan.
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+wantCard2ID+"/decide", aaron, `{"decision":"approve"}`)
+	if code != http.StatusOK {
+		t.Fatalf("approve sha2 promote card = %d %v, want 200", code, body)
+	}
+	plan, err = st.GetReleasePlan(ctx, "plan-solo-reopen")
+	if err != nil || plan.State != hubstore.ReleasePlanPromoting || plan.RCHeadSHA != sha2 {
+		t.Fatalf("plan after sha2 approve = %+v (%v), want promoting at %s", plan, err, sha2)
 	}
 }

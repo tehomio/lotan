@@ -584,7 +584,7 @@ func (r *plRun) latestQual(p hubstore.ReleasePlan) (hubstore.ReleaseQualificatio
 	var best hubstore.ReleaseQualification
 	found := false
 	for _, q := range quals {
-		if q.Status == hubstore.ReleaseQualSuperseded {
+		if q.Status == hubstore.ReleaseQualSuperseded || q.Component != p.Component {
 			continue
 		}
 		if !found || newerQual(q, best) {

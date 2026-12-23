@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -534,5 +535,37 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 	}
 	if code, body := apiJSON(t, http.MethodPost, abortURL, testToken, `{"override":true}`); code != http.StatusOK {
 		t.Fatalf("admin override = %d %v, want 200", code, body)
+	}
+}
+
+func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
+	st := openTestStore(t)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	for _, name := range []string{
+		"lotan-server\u200b",
+		"\ufeffadmin-token-file",
+		"hubsupervisor\u200d",
+		"worker\u200b",
+	} {
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken,
+			`{"name":`+strconv.Quote(name)+`,"role":"supervisor","repos":["*"]}`)
+		if code != http.StatusBadRequest {
+			t.Fatalf("POST /api/v1/tokens name=%q = %d %v, want 400", name, code, body)
+		}
+		if _, _, err := MintToken(context.Background(), st, name, RoleSupervisor, []string{"*"}, time.Now()); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("MintToken(%q) err = %v, want ErrInvalidToken", name, err)
+		}
+	}
+
+	cfg := writeAuthConfig(t, `
+[[workers]]
+name = "lotan-server`+"\u200b"+`"
+role = "supervisor"
+repos = ["org/repo-a"]
+token_hash = "`+hubstore.HashToken("raw-secret-0123456789abcdef0123456789abcdef")+`"
+`)
+	if _, err := LoadAuthConfig(cfg, nil); err == nil {
+		t.Fatal("LoadAuthConfig accepted reserved actor name with invisible character")
 	}
 }

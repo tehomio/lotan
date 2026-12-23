@@ -293,6 +293,132 @@ func TestReleaseQualifyPostRoundTripsRealHubServer(t *testing.T) {
 	}
 }
 
+func TestReleasePipelineVerbsRoundTripRealHubServer(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    filepath.Join(t.TempDir(), "hub.sqlite"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	const repoID = "tehomio/lotan"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID:     repoID,
+		RepoName:      repoID,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := hubserver.New(hubserver.Options{
+		Store:                  st,
+		AuthToken:              supervisorTestToken,
+		ReleasePipelineEnabled: func(hubstore.Repo) bool { return true },
+	})
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+	writeHubConfig(t, strings.TrimPrefix(ts.URL, "http://"), true)
+
+	repoDir := initReleaseTestGitRepo(t)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("checkout", "-b", "fix/small-patch")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("patch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "README.md")
+	git("commit", "-m", "fix: small readme update")
+	headSHA := git("rev-parse", "HEAD")
+
+	// 1. plan --propose round-trips camelCase JSON against real hubserver (DisallowUnknownFields).
+	code, out, errs := runCapture(t, "--repo", repoDir, "release", "plan",
+		"--propose", "--hub-repo", repoID, "--base", "main",
+		"--component", "api", "--target-version", "0.21.0", "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("plan --propose: code=%d err=%q out=%s", code, errs, out)
+	}
+	var pdoc releasePlanDoc
+	if err := json.Unmarshal([]byte(out), &pdoc); err != nil {
+		t.Fatalf("decode plan --propose: %v\n%s", err, out)
+	}
+	var createdPlan struct {
+		PlanID        string `json:"planId"`
+		Component     string `json:"component"`
+		TargetVersion string `json:"targetVersion"`
+		State         string `json:"state"`
+	}
+	if err := json.Unmarshal(pdoc.Plan, &createdPlan); err != nil {
+		t.Fatalf("decode plan response: %v\n%s", err, pdoc.Plan)
+	}
+	if createdPlan.PlanID == "" || createdPlan.Component != "api" || createdPlan.TargetVersion != "0.21.0" || createdPlan.State != hubstore.ReleasePlanActive {
+		t.Fatalf("unexpected proposed plan: %+v", createdPlan)
+	}
+
+	// 2. Record a failed qualification, then waive via CLI against real hubserver (camelCase headSha).
+	qual, err := st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID:    "qual-cli-rt",
+		HubRepoID: repoID,
+		PlanID:    createdPlan.PlanID,
+		HeadSHA:   headSHA,
+		Component: "api",
+		Cycle:     1,
+		Status:    hubstore.ReleaseQualFailed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = runCapture(t, "release", "waive",
+		"--hub-repo", repoID, "--qual", qual.QualID, "--head-sha", headSHA,
+		"--reason", "emergency hotfix verified manually", "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("waive: code=%d err=%q out=%s", code, errs, out)
+	}
+	storedQual, err := st.GetReleaseQualification(ctx, qual.QualID)
+	if err != nil || storedQual.Status != hubstore.ReleaseQualWaived || storedQual.WaiverReason != "emergency hotfix verified manually" {
+		t.Fatalf("stored waived qual = %+v (err=%v), want waived", storedQual, err)
+	}
+
+	// 3. promote --head-sha with an unattested SHA is refused by the real server (proves --head-sha is wired).
+	otherSHA := "ffffffffffffffffffffffffffffffffffffffff"
+	code, _, errs = runCapture(t, "release", "promote",
+		"--hub-repo", repoID, "--plan", createdPlan.PlanID, "--head-sha", otherSHA, "--note", "wrong sha")
+	if code != exitTickFailed || !strings.Contains(errs, "HTTP 409") {
+		t.Fatalf("promote unattested --head-sha: code=%d err=%q, want exit %d HTTP 409", code, errs, exitTickFailed)
+	}
+
+	// 4. promote --head-sha with the waived headSHA succeeds against the real hubserver.
+	code, out, errs = runCapture(t, "release", "promote",
+		"--hub-repo", repoID, "--plan", createdPlan.PlanID, "--head-sha", headSHA, "--note", "ship it", "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("promote: code=%d err=%q out=%s", code, errs, out)
+	}
+	var promDoc releasePromoteDoc
+	if err := json.Unmarshal([]byte(out), &promDoc); err != nil {
+		t.Fatalf("decode promote: %v\n%s", err, out)
+	}
+	if promDoc.HeadSHA != headSHA {
+		t.Fatalf("promote doc head_sha = %q, want %q", promDoc.HeadSHA, headSHA)
+	}
+	storedPlan, err := st.GetReleasePlan(ctx, createdPlan.PlanID)
+	if err != nil || storedPlan.State != hubstore.ReleasePlanPromoting || storedPlan.RCHeadSHA != headSHA {
+		t.Fatalf("stored promoted plan = %+v (err=%v), want promoting at %s", storedPlan, err, headSHA)
+	}
+}
+
 func TestReleaseGoldenLifecycleAndGates(t *testing.T) {
 	dsDir := filepath.Join(t.TempDir(), "release-regression")
 
