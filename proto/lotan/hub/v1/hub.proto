@@ -130,7 +130,47 @@ message ConnectResponse {
     LeaseRenewed lease_renewed = 6;
     // An order to abort a stale or revoked lease.
     AbortLease abort_lease = 7;
+    // The repository's current deploy authorization state.
+    DeployAuthState deploy_auth_state = 8;
   }
+}
+
+// DeployAuthState is a hub-managed repository's deploy authorization as
+// pushed to workers. It is flat because http.proto imports this file. Times
+// are RFC 3339 UTC.
+message DeployAuthState {
+  // Canonical cross-host repository id.
+  string hub_repo_id = 1;
+  // Opaque id of the stored grant; empty when none.
+  string grant_id = 2;
+  // Who granted the authorization.
+  string granted_by = 3;
+  // When the grant was made.
+  string granted_at = 4;
+  // When the grant expires; empty when no_expiry.
+  string expires_at = 5;
+  // Whether the grant never expires.
+  bool no_expiry = 6;
+  // Operator note on the grant.
+  string note = 7;
+  // Who revoked the grant; empty when not revoked.
+  string revoked_by = 8;
+  // When the grant was revoked; empty when not revoked.
+  string revoked_at = 9;
+  // Operator note recorded at revocation.
+  string revoke_note = 10;
+  // Whether the repository's release train holds deploys.
+  bool deploy_hold = 11;
+  // Why deploys are held; empty when not held.
+  string hold_reason = 12;
+  // Whether a grant is currently active (not expired, not revoked).
+  bool active = 13;
+  // Whether deploys are authorized in effect: an active grant and no hold.
+  bool effective = 14;
+  // Grant state: none, active, expired or revoked.
+  string status = 15;
+  // The instant the state was evaluated.
+  string evaluated_at = 16;
 }
 
 // WorkerCapabilities is what a worker-mode loop can run. An empty list
