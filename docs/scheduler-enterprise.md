@@ -124,13 +124,20 @@ override a user-global `false`.
   update source.
   A following host needs the reload watch (`[reload] enabled`, no
   `--no-reload`) and a release build; `supervisor run` reads `follow` from
-  the user-global `~/.lotan/config.toml`. Every following loop and the
+  the user-global `~/.lotan/config.toml`, and an invalid `[update]` table
+  (such as `follow = "hub"` with `auto_update = true`) ends its start with
+  exit `2`. Every following loop and the
   supervisor on a host share `~/.lotan/fleet-target.json` (the target and the
   generation the host finished), a lock beside it and one marker per process
-  under `~/.lotan/fleet-loops/`. A host acts once per `generation`:
+  under `~/.lotan/fleet-loops/` (written and read under one lock). A host
+  acts once per `generation`; an unreadable `fleet-target.json` is replaced by
+  the next target the hub offers, and an offer whose generation is not newer
+  than the stored one but names another version is ignored with a warning:
   - **Up:** every loop stops taking leases (a hub worker advertises no free
     slot, with the update as its hold reason) and marks itself drained once it
-    holds none. When all are drained, the one process holding the lock installs
+    holds none. When all are drained (a markers directory that cannot be
+    listed, or an unreadable marker of a live process, counts as not
+    drained), the one process holding the lock installs
     exactly the target version (`lotan update`'s download, checksum and
     `--version` checks, its snapshot, and `hold.json`) and updates the user
     assets. Each loop restarts onto the new binary at its next service

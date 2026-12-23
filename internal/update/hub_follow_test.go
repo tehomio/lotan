@@ -1,10 +1,12 @@
 package update
 
 import (
-	"github.com/tehomio/lotan/internal/lifecycleconfig"
-
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 )
 
 // Order up: no loop updates until every loop on the host finished its work;
@@ -172,5 +174,86 @@ func TestFollowRefusesUnknownSettingAndVersion(t *testing.T) {
 				t.Errorf("refusal not reported: %v", h.notes)
 			}
 		})
+	}
+}
+
+// The update starts only after a scan that saw every live loop drained: an
+// unreadable marker of a live process or a markers directory that cannot be
+// listed blocks it, for a loop and for the supervisor with no loop it can
+// see. Once the scan succeeds the host updates.
+func TestFollowLoopScanFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		breakMarkers func(dir string) error
+	}{
+		{"unreadable marker", func(dir string) error {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(dir, "999.json"), []byte("{"), 0o600)
+		}},
+		{"unlistable markers", func(dir string) error {
+			return os.WriteFile(dir, nil, 0o600)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost(t)
+			markers := filepath.Join(h.dir, fleetMarkersDir)
+			if err := os.MkdirAll(h.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.breakMarkers(markers); err != nil {
+				t.Fatal(err)
+			}
+			sup := h.follower(103, FollowSupervisor, "1.2.0", "", "", nil)
+			if err := sup.Offer(FleetTarget{Version: "1.3.0", Generation: 7}); err != nil {
+				t.Fatalf("offer: %v", err)
+			}
+			a := h.follower(101, FollowLoop, "1.2.0", "o/r", h.repoHome("k1"), &fakeDrain{})
+			for range 3 {
+				sup.Step()
+				a.Step()
+			}
+			if len(h.applied) != 0 {
+				t.Fatalf("updated after a failed loop scan: %+v", h.applied)
+			}
+			if err := os.RemoveAll(markers); err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				a.Step()
+			}
+			if len(h.applied) != 1 {
+				t.Fatalf("applied = %+v after the scan recovered, want one update", h.applied)
+			}
+		})
+	}
+}
+
+// A corrupt stored target does not block later offers, and an offer whose
+// generation went back is ignored with a warning.
+func TestFollowOfferRecoversCorruptStateAndWarnsOnStaleGeneration(t *testing.T) {
+	h := newFakeHost(t)
+	if err := os.MkdirAll(h.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.dir, FleetTargetFile), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := h.follower(101, FollowLoop, "1.2.0", "o/r", h.repoHome("k1"), &fakeDrain{})
+	if err := a.Offer(FleetTarget{Version: "1.3.0", Generation: 7}); err != nil {
+		t.Fatalf("offer over a corrupt state: %v", err)
+	}
+	if st := h.state(); st.Target.Generation != 7 || st.Target.Version != "1.3.0" {
+		t.Fatalf("state = %+v, want generation 7 stored", st)
+	}
+	if err := a.Offer(FleetTarget{Version: "1.4.0", Generation: 2}); err != nil {
+		t.Fatalf("stale offer: %v", err)
+	}
+	if st := h.state(); st.Target.Generation != 7 {
+		t.Fatalf("state = %+v, a stale generation replaced the target", st)
+	}
+	if !h.noted("WARNING") {
+		t.Errorf("stale generation not warned: %v", h.notes)
 	}
 }

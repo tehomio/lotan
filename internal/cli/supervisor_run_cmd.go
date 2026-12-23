@@ -271,12 +271,7 @@ var supervisorFleetRestart = reload.Restart
 // supervisor restarts last: after every following loop on the host runs the
 // settled target, or, with no loop on the host, after it installed the target
 // itself.
-func supervisorFollower(home string, logf func(string, ...any)) *update.Follower {
-	up, err := config.LoadUpdate(home)
-	if err != nil {
-		logf("hub follow off: %v", err)
-		return nil
-	}
+func supervisorFollower(home string, up config.Update, logf func(string, ...any)) *update.Follower {
 	if up.Follow != config.UpdateFollowHub {
 		return nil
 	}
@@ -352,6 +347,12 @@ func runSupervisorRunOnce(argv []string, opts options, stdout, stderr io.Writer)
 	if err != nil {
 		return fail(err)
 	}
+	// An invalid [update] table (such as follow = "hub" with auto_update =
+	// true) ends the start, as it fails `lotan status`.
+	up, err := config.LoadUpdate(home)
+	if err != nil {
+		return fail(err)
+	}
 	// flowCfg is the layered configuration inside a repository (its own
 	// [supervisor.*] over the user-global one), else the user-global [supervisor]
 	// table. Everything the runner reads from [supervisor] comes from it, so a
@@ -419,7 +420,7 @@ func runSupervisorRunOnce(argv []string, opts options, stdout, stderr io.Writer)
 		if err != nil {
 			return fail(err)
 		}
-		follower = supervisorFollower(home, logf)
+		follower = supervisorFollower(home, up, logf)
 		var onFleetTarget func(*hubpb.FleetTarget)
 		if follower != nil {
 			onFleetTarget = func(t *hubpb.FleetTarget) {

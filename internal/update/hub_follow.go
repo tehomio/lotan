@@ -33,7 +33,10 @@ import (
 //   - Each following process writes a marker (FollowMarker) under
 //     fleetMarkersDir naming its pid, role, running version, repository and
 //     whether it is drained. A marker of a dead process, or one not refreshed
-//     for markerStale, does not count.
+//     for markerStale, does not count. Markers are written and scanned under
+//     one lock (fleetMarkerLock), so a scan never misses a marker being
+//     replaced; a scan that cannot list the directory or read the marker of
+//     a live process fails, and a failed scan blocks the update (fail closed).
 //   - Order up: every loop stops taking leases (its DrainGate). Once every
 //     live loop is drained, the one process that takes the updater lock
 //     (fleetLockFile) beside the target installs the pinned version once per
@@ -64,6 +67,7 @@ const (
 	fleetLockFile   = "fleet-target.lock"
 	fleetStateLock  = "fleet-target.json.lock"
 	fleetMarkersDir = "fleet-loops"
+	fleetMarkerLock = "fleet-loops.lock"
 	markerStale     = 15 * time.Minute
 	stateLockWait   = 5 * time.Second
 	maxFollowFile   = 256 << 10
@@ -199,10 +203,22 @@ func NewFollower(o FollowOptions) *Follower {
 // Offer stores t as the host's target when its generation is newer than the
 // stored one. A target the host refuses is stored as refused, so no
 // following process acts on it, and the refusal is returned.
+//
+// A stored state that cannot be read is replaced by the offered target, so a
+// corrupt FleetTargetFile does not block every later offer. A target whose
+// generation is not newer than the stored one but names another version is
+// ignored with a warning (the hub's generation went back).
 func (f *Follower) Offer(t FleetTarget) error {
 	var refusal error
-	err := f.withState(func(st *FollowState) bool {
-		if t.Generation == 0 || t.Generation <= st.Target.Generation {
+	var stale FleetTarget
+	corrupt, err := f.editState(true, func(st *FollowState) bool {
+		if t.Generation == 0 {
+			return false
+		}
+		if t.Generation <= st.Target.Generation {
+			if !sameVersion(t.Version, st.Target.Version) || t.Rollback != st.Target.Rollback {
+				stale = st.Target
+			}
 			return false
 		}
 		*st = FollowState{Target: t}
@@ -211,8 +227,15 @@ func (f *Follower) Offer(t FleetTarget) error {
 		}
 		return true
 	})
+	if corrupt != nil {
+		f.say(fmt.Sprintf("hub follow: replaced the unreadable %s with the offered target: %v", FleetTargetFile, corrupt))
+	}
 	if err != nil {
 		return err
+	}
+	if stale.Generation != 0 {
+		f.say(fmt.Sprintf("hub follow: WARNING: ignored fleet target %s (generation %d): this host already has generation %d (%s); the hub's generation went back",
+			t.Version, t.Generation, stale.Generation, stale.Version))
 	}
 	if refusal != nil {
 		f.say(fmt.Sprintf("hub follow: refused fleet target %s (generation %d); nothing changed: %v", t.Version, t.Generation, refusal))
@@ -326,7 +349,10 @@ func (f *Follower) stepLoop(st FollowState) {
 	if st.Applied == gen {
 		return // the binary is changed; the reload watch restarts this loop
 	}
-	if !f.allLoops(func(m FollowMarker) bool { return m.Drained && m.Generation == gen }) {
+	if ok, err := f.allLoops(func(m FollowMarker) bool { return m.Drained && m.Generation == gen }); err != nil {
+		f.say(fmt.Sprintf("hub follow: not updating to lotan %s (generation %d): %v", st.Target.Version, gen, err))
+		return
+	} else if !ok {
 		f.say(fmt.Sprintf("hub follow: draining for lotan %s (generation %d): waiting for every loop on this host to finish its work",
 			st.Target.Version, gen))
 		return
@@ -340,7 +366,11 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 	if gen == 0 || st.Refused == gen || st.Failed == gen || f.onTarget(st.Target) {
 		return false
 	}
-	loops := f.liveLoops()
+	loops, err := f.liveLoops()
+	if err != nil {
+		f.say(fmt.Sprintf("hub follow: not updating to lotan %s (generation %d): %v", st.Target.Version, gen, err))
+		return false
+	}
 	if len(loops) == 0 && st.Applied != gen {
 		// No loop on this host: the supervisor is the updater.
 		f.update(gen)
@@ -357,7 +387,7 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 	if st, _ = f.readState(); st.Target.Generation != gen || st.Applied != gen || st.Settled != gen {
 		return false
 	}
-	if !f.allLoops(func(m FollowMarker) bool { return sameVersion(m.Version, st.Target.Version) }) {
+	if ok, err := f.allLoops(func(m FollowMarker) bool { return sameVersion(m.Version, st.Target.Version) }); err != nil || !ok {
 		return false
 	}
 	own, _ := f.readMarker(f.pid)
@@ -443,7 +473,11 @@ func (f *Follower) down(t FleetTarget) (failure string, escalate bool) {
 		if s.MinVersion != "" && !settingRefusedBy(s, want) {
 			continue // the restored version accepts it
 		}
-		for _, dir := range f.repoHomes(s.Repo) {
+		dirs, err := f.repoHomes(s.Repo)
+		if err != nil {
+			return fmt.Sprintf("remove host setting %s for %s: %v", s.Key, s.Repo, err), false
+		}
+		for _, dir := range dirs {
 			if err := lifecycleconfig.RemoveHostSetting(dir, s.Key); err != nil {
 				return fmt.Sprintf("remove host setting %s for %s: %v", s.Key, s.Repo, err), false
 			}
@@ -471,7 +505,10 @@ func (f *Follower) down(t FleetTarget) (failure string, escalate bool) {
 // and marks the generation settled.
 func (f *Follower) settle(st FollowState) {
 	gen := st.Target.Generation
-	if !f.allLoops(func(m FollowMarker) bool { return sameVersion(m.Version, st.Target.Version) }) {
+	if ok, err := f.allLoops(func(m FollowMarker) bool { return sameVersion(m.Version, st.Target.Version) }); err != nil {
+		f.say(fmt.Sprintf("hub follow: not settling lotan %s (generation %d): %v", st.Target.Version, gen, err))
+		return
+	} else if !ok {
 		f.say(fmt.Sprintf("hub follow: running lotan %s; waiting for every loop on this host to restart onto it", st.Target.Version))
 		return
 	}
@@ -486,7 +523,12 @@ func (f *Follower) settle(st FollowState) {
 			if settingRefusedBy(s, cur) {
 				continue
 			}
-			for _, dir := range f.repoHomes(s.Repo) {
+			dirs, err := f.repoHomes(s.Repo)
+			if err != nil {
+				f.say(fmt.Sprintf("hub follow: writing host setting %s for %s failed: %v", s.Key, s.Repo, err))
+				return
+			}
+			for _, dir := range dirs {
 				if err := lifecycleconfig.WriteHostSetting(dir, s.Key, s.Value); err != nil {
 					f.say(fmt.Sprintf("hub follow: writing host setting %s for %s failed: %v", s.Key, s.Repo, err))
 					return
@@ -562,12 +604,13 @@ func (f *Follower) marker(gen uint32) {
 
 func (f *Follower) writeMarker(m FollowMarker) {
 	m.SeenAt = f.now().UTC().Format(time.RFC3339)
-	dir := filepath.Join(f.o.Dir, fleetMarkersDir)
-	if err := ensurePrivateDir(dir); err != nil {
-		f.say(fmt.Sprintf("hub follow: %v", err))
-		return
-	}
-	if err := writeJSONAtomic(filepath.Join(dir, strconv.Itoa(m.PID)+".json"), m); err != nil {
+	err := f.withMarkers(func(dir string) error {
+		if err := ensurePrivateDir(dir); err != nil {
+			return err
+		}
+		return writeJSONAtomic(filepath.Join(dir, strconv.Itoa(m.PID)+".json"), m)
+	})
+	if err != nil {
 		f.say(fmt.Sprintf("hub follow: %v", err))
 	}
 }
@@ -578,53 +621,110 @@ func (f *Follower) readMarker(pid int) (FollowMarker, bool) {
 	return m, ok
 }
 
-// liveLoops is every loop marker of a live process refreshed within
-// markerStale. Markers of dead processes are removed.
-func (f *Follower) liveLoops() []FollowMarker {
-	dir := filepath.Join(f.o.Dir, fleetMarkersDir)
-	ents, err := os.ReadDir(dir)
+// withMarkers runs fn on the markers directory under the markers lock, which
+// every marker write and scan takes: a directory listing taken while another
+// process renames its marker into place can miss that marker.
+func (f *Follower) withMarkers(fn func(dir string) error) error {
+	if err := os.MkdirAll(f.o.Dir, 0o700); err != nil {
+		return err
+	}
+	path := filepath.Join(f.o.Dir, fleetMarkerLock)
+	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // private-root lock file
 	if err != nil {
-		return nil
+		return err
 	}
-	var out []FollowMarker
-	for _, e := range ents {
-		pid, err := strconv.Atoi(strings.TrimSuffix(e.Name(), ".json"))
-		if err != nil || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		var m FollowMarker
-		if readJSON(filepath.Join(dir, e.Name()), &m) != nil || m.PID != pid {
-			continue
-		}
-		if !f.alive(pid) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
-			continue
-		}
-		seen, err := time.Parse(time.RFC3339, m.SeenAt)
-		if err != nil || f.now().Sub(seen) > markerStale || m.Role != FollowLoop {
-			continue
-		}
-		out = append(out, m)
+	defer func() { _ = lock.Close() }()
+	if err := flockRecord(int(lock.Fd()), path, stateLockWait); err != nil { //nolint:gosec // fd fits int
+		return err
 	}
-	return out
+	return fn(filepath.Join(f.o.Dir, fleetMarkersDir))
 }
 
-// allLoops reports whether every live loop satisfies ok.
-func (f *Follower) allLoops(ok func(FollowMarker) bool) bool {
-	return !slices.ContainsFunc(f.liveLoops(), func(m FollowMarker) bool { return !ok(m) })
+// liveLoops is every loop marker of a live process refreshed within
+// markerStale. Markers of dead processes are removed. It fails, rather than
+// leaving a loop out, when the directory cannot be listed or the marker of a
+// live process cannot be read.
+func (f *Follower) liveLoops() ([]FollowMarker, error) {
+	var out []FollowMarker
+	err := f.withMarkers(func(dir string) error {
+		ents, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("list loop markers: %w", err)
+		}
+		for _, e := range ents {
+			name := e.Name()
+			if !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			pid, err := strconv.Atoi(strings.TrimSuffix(name, ".json"))
+			if err != nil || pid <= 0 {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			if !f.alive(pid) {
+				_ = os.Remove(path)
+				continue
+			}
+			var m FollowMarker
+			if err := readJSON(path, &m); err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				return fmt.Errorf("read the marker of process %d: %w", pid, err)
+			}
+			if m.PID != pid {
+				return fmt.Errorf("the marker of process %d names process %d", pid, m.PID)
+			}
+			seen, err := time.Parse(time.RFC3339, m.SeenAt)
+			if err != nil {
+				return fmt.Errorf("the marker of process %d: %w", pid, err)
+			}
+			if f.now().Sub(seen) > markerStale || m.Role != FollowLoop {
+				continue
+			}
+			out = append(out, m)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// allLoops reports whether every live loop satisfies ok; a failed scan is an
+// error, never a pass.
+func (f *Follower) allLoops(ok func(FollowMarker) bool) (bool, error) {
+	loops, err := f.liveLoops()
+	if err != nil {
+		return false, err
+	}
+	for _, m := range loops {
+		if !ok(m) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // repoHomes is the distinct repository home directories of the live loops
 // of repo.
-func (f *Follower) repoHomes(repo string) []string {
+func (f *Follower) repoHomes(repo string) ([]string, error) {
+	loops, err := f.liveLoops()
+	if err != nil {
+		return nil, err
+	}
 	var dirs []string
-	for _, m := range f.liveLoops() {
+	for _, m := range loops {
 		if strings.EqualFold(m.Repo, repo) && m.RepoHomeDir != "" && !slices.Contains(dirs, m.RepoHomeDir) {
 			dirs = append(dirs, m.RepoHomeDir)
 		}
 	}
 	slices.Sort(dirs)
-	return dirs
+	return dirs, nil
 }
 
 // readState reads FleetTargetFile; a missing file is the zero state.
@@ -643,27 +743,37 @@ func (f *Follower) readState() (FollowState, error) {
 // withState runs edit on the state under the state lock and saves it when
 // edit reports a change.
 func (f *Follower) withState(edit func(*FollowState) bool) error {
+	_, err := f.editState(false, edit)
+	return err
+}
+
+// editState is withState; with reset, a state that cannot be read is
+// edited from the zero state, and corrupt is the read error.
+func (f *Follower) editState(reset bool, edit func(*FollowState) bool) (corrupt, err error) {
 	if err := os.MkdirAll(f.o.Dir, 0o700); err != nil {
-		return fmt.Errorf("hub follow: %w", err)
+		return nil, fmt.Errorf("hub follow: %w", err)
 	}
 	path := filepath.Join(f.o.Dir, fleetStateLock)
 	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // private-root lock file
 	if err != nil {
-		return fmt.Errorf("hub follow: %w", err)
+		return nil, fmt.Errorf("hub follow: %w", err)
 	}
 	defer func() { _ = lock.Close() }()
 	if err := flockRecord(int(lock.Fd()), path, stateLockWait); err != nil { //nolint:gosec // fd fits int
-		return fmt.Errorf("hub follow: %w", err)
+		return nil, fmt.Errorf("hub follow: %w", err)
 	}
 	st, err := f.readState()
 	if err != nil {
-		return err
+		if !reset {
+			return nil, err
+		}
+		corrupt, st = err, FollowState{}
 	}
 	if !edit(&st) {
-		return nil
+		return corrupt, nil
 	}
 	st.Schema = FollowStateSchema
-	return writeJSONAtomic(filepath.Join(f.o.Dir, FleetTargetFile), st)
+	return corrupt, writeJSONAtomic(filepath.Join(f.o.Dir, FleetTargetFile), st)
 }
 
 // tryLock takes name's flock without waiting; ok is false when another
