@@ -335,34 +335,42 @@ expected to hold, and `init`, `verify`, `update` and the release-watch start
 reconcile all share it:
 
 - **Repo-local scope:** `Entries()` minus every harness entry (a path under
-  `.lotan/harness/`), plus the harness adapters rendered by
+  `.lotan/harness/`) and minus `adapters.UserOnlySkills` (`lotan-session-handoff`,
+  which is bundled in the payload for user-scope only and omitted from
+  repo-local and stealth scopes—no `.agents/skills/lotan-session-handoff/`
+  wrapper, 0 repo passive bytes), plus the harness adapters rendered by
   `internal/adapters`.
 - **User scope:** `Entries()`, harness entries included, plus the inlined
   persona agents described under
-  [User-scope persona agents](#user-scope-persona-agents) and one private Pi
-  wrapper for each lifecycle skill present in the payload,
-  `.lotan/pi-resources/skills/<name>/SKILL.md` for `<name>` in the 16
-  `adapters.UserScopeSkills`: `shachar-skill-{author,create,audit,test,eval}`,
-  `shachar-persona-{author,create,audit,test,eval}`,
-  `shachar-context-{author,create,audit,test,eval}` and
-  `lotan-frontier-research-update`
+  [User-scope persona agents](#user-scope-persona-agents), the Gemini plugin
+  skill wrappers at `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`
+  rendered by `adapters.RenderUserGeminiSkills` for supervisor skills
+  (`lotan-supervisor` and `lotan-supervisor-*`) and `adapters.UserOnlySkills`,
+  and one private Pi wrapper for each lifecycle skill present in the payload,
+  `.lotan/pi-resources/skills/<name>/SKILL.md` for `<name>` in the 17
+  `adapters.UserScopeSkills`: `lotan-skill-{author,create,audit,test,eval}`,
+  `lotan-persona-{author,create,audit,test,eval}`,
+  `lotan-context-{author,create,audit,test,eval}`,
+  `lotan-frontier-research-update` and `lotan-session-handoff`
   (`adapters.RenderUserSkills`, rendered from the same skill template with a
-  lint-first preamble and linking `../../../skills/<name>.md`; a skill whose
-  source the payload lacks gets none). Only the three routers,
-  `lotan-skill-author`, `lotan-persona-author` and `lotan-context-author`,
-  are passively advertised; the other thirteen carry
-  `disable-model-invocation: true`. The repo
+  lint-first preamble—omitted for `UserOnlySkills`—and linking
+  `../../../skills/<name>.md`; a skill whose source the payload lacks gets
+  none). Only the three routers (`lotan-skill-author`, `lotan-persona-author`,
+  `lotan-context-author`) and `lotan-session-handoff` are passively advertised;
+  the other thirteen carry `disable-model-invocation: true`. The repo
   adapters are never copied there, because their bodies point at a
   repo-relative `.lotan/` path; the user-scope persona agents inline the
   persona body instead. A private wrapper lies outside every payload root, so like a repo
-  adapter it is shachar-owned only while it carries the generated-adapter
+  adapter it is lotan-owned only while it carries the generated-adapter
   marker (an unmarked file there is refused by `update`), and the directories
   created on the way to it are 0700. Lotan, the Pi extension, offers every
-  valid wrapper to Pi through `resources_discover` only when neither the working
+  valid wrapper to Pi through `resources_discover` when neither the working
   directory nor an ancestor (the home directory aside) holds a repository
-  install, skipping any skill that has a `~/.agents/skills/<name>` copy, so Pi
-  never sees two candidates; it warns once on stderr for a damaged slot and
-  omits it. Every owned neutral source links only files under `.lotan/skills/`,
+  install, and offers `adapters.UserOnlySkills` inside Lotan repositories too
+  unless shadowed by an `.agents/skills/<name>/SKILL.md` wrapper in `cwd` or
+  an ancestor, skipping any skill that has a `~/.agents/skills/<name>` copy,
+  so Pi never sees two candidates; it warns once on stderr for a damaged slot
+  and omits it. Every owned neutral source links only files under `.lotan/skills/`,
   so the installed wrappers lint clean (`lotan skill lint`) outside any
   repository.
 
