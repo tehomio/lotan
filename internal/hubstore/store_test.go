@@ -1931,3 +1931,56 @@ func testReleasePipeline(t *testing.T, s Store) {
 		t.Fatalf("other repo promotion deleted: %v", err)
 	}
 }
+
+func TestUpdateReleasePlanIfState(t *testing.T) {
+	ctx := context.Background()
+	s := sqliteBackend(t)
+	if err := s.UpsertRepo(ctx, Repo{HubRepoID: "o/r"}); err != nil {
+		t.Fatalf("UpsertRepo: %v", err)
+	}
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	plan, err := s.PutReleasePlan(ctx, ReleasePlan{
+		PlanID:      "plan-cas",
+		HubRepoID:   "o/r",
+		Archetype:   ReleaseArchetypeVersionedArtifact,
+		TrainKind:   ReleaseTrainKindPatch,
+		State:       ReleasePlanQualifying,
+		MaxRCCycles: 2,
+		CreatedAt:   t0,
+		UpdatedAt:   t0,
+	})
+	if err != nil {
+		t.Fatalf("PutReleasePlan: %v", err)
+	}
+
+	// Matching expectedState succeeds.
+	plan.State = ReleasePlanFrozen
+	plan.FreezeReason = "owner freeze"
+	plan.UpdatedAt = t0.Add(time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, plan, ReleasePlanQualifying); err != nil {
+		t.Fatalf("UpdateReleasePlanIfState(matching) = %v, want nil", err)
+	}
+
+	// Stale expectedState returns ErrReleasePlanConflict without modifying the stored row.
+	stale := plan
+	stale.State = ReleasePlanNeedsHuman
+	stale.FreezeReason = ""
+	stale.UpdatedAt = t0.Add(2 * time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, stale, ReleasePlanQualifying); !errors.Is(err, ErrReleasePlanConflict) {
+		t.Fatalf("UpdateReleasePlanIfState(stale) = %v, want ErrReleasePlanConflict", err)
+	}
+	got, err := s.GetReleasePlan(ctx, "plan-cas")
+	if err != nil {
+		t.Fatalf("GetReleasePlan: %v", err)
+	}
+	if got.State != ReleasePlanFrozen || got.FreezeReason != "owner freeze" {
+		t.Fatalf("stored plan after conflict = (%q, %q), want (frozen, owner freeze)", got.State, got.FreezeReason)
+	}
+
+	// Missing plan_id returns ErrNotFound.
+	missing := stale
+	missing.PlanID = "plan-missing"
+	if err := s.UpdateReleasePlanIfState(ctx, missing, ReleasePlanQualifying); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateReleasePlanIfState(missing) = %v, want ErrNotFound", err)
+	}
+}

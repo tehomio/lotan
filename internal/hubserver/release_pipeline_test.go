@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -1473,5 +1474,127 @@ func TestReleaseQualificationNeverTransitionsFrozenOrTerminalPlan(t *testing.T) 
 				t.Fatalf("GET %s after %s qual = %d %v, want 200 %s", tc.planID, status, code, pResp, tc.state)
 			}
 		}
+	}
+}
+
+type supersedeHookStore struct {
+	hubstore.Store
+	mu     sync.Mutex
+	onCall func()
+}
+
+func (h *supersedeHookStore) SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error) {
+	h.mu.Lock()
+	fn := h.onCall
+	h.onCall = nil
+	h.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return h.Store.SupersedeOldQualifications(ctx, hubRepoID, component, activeHeadSHA, now)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestReleaseQualificationConcurrentFreezeDoesNotOverwritePlan(t *testing.T) {
+	ctx := context.Background()
+	raw := NewNotifyStore(openTestStore(t))
+	hooked := &supersedeHookStore{Store: raw}
+	seedRepo(t, raw)
+	now := time.Date(2026, 6, 1, 18, 0, 0, 0, time.UTC)
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     hooked,
+		Now:       func() time.Time { return now },
+	})
+
+	aaronTok := mint(t, raw, "aaron", RoleAdmin)
+	supTok := mint(t, raw, "sup-qual-race", RoleSupervisor, actionRepo)
+
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"holding release"}`); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+
+	// Case 1: failed qualification at cycle=maxRcCycles racing with owner freeze must
+	// record qualification (201) without overwriting frozen/freezeReason with needs_human.
+	if _, err := raw.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "pf-race-fail", HubRepoID: actionRepo,
+		Archetype:   hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind:   hubstore.ReleaseTrainKindPatch,
+		State:       hubstore.ReleasePlanQualifying,
+		MaxRCCycles: 2, CreatedBy: "aaron", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sha1 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var freezeCode int
+	var freezeBody map[string]any
+	hooked.mu.Lock()
+	hooked.onCall = func() {
+		freezeCode, freezeBody = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/pf-race-fail/freeze", aaronTok, `{"reason":"owner freeze mid-qual"}`)
+	}
+	hooked.mu.Unlock()
+
+	code, qBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"pf-race-fail","headSha":%q,"cycle":2,"status":"failed"}`, sha1))
+	if freezeCode != http.StatusOK || freezeBody["state"] != hubstore.ReleasePlanFrozen {
+		t.Fatalf("interleaved POST /freeze = %d %v, want 200 frozen", freezeCode, freezeBody)
+	}
+	if code != http.StatusCreated || qBody["status"] != hubstore.ReleaseQualFailed {
+		t.Fatalf("POST failed qual during freeze race = %d %v, want 201 failed", code, qBody)
+	}
+	got, err := raw.GetReleasePlan(ctx, "pf-race-fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != hubstore.ReleasePlanFrozen || got.FreezeReason != "owner freeze mid-qual" {
+		t.Fatalf("plan after freeze race = (%q, %q), want (frozen, owner freeze mid-qual)", got.State, got.FreezeReason)
+	}
+
+	// Promote must remain rejected because the plan stayed frozen (not needs_human).
+	if code, body := apiJSON(t, http.MethodDelete, base+actionRepoURL+"/release-owner", aaronTok, ""); code != http.StatusOK {
+		t.Fatalf("DELETE release-owner = %d %v", code, body)
+	}
+	code, promBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/pf-race-fail/promote", aaronTok, fmt.Sprintf(`{"headSha":%q}`, sha1))
+	if code != http.StatusConflict || promBody["error"] != "invalid-plan-state" {
+		t.Fatalf("POST promote on frozen pf-race-fail = %d %v, want 409 invalid-plan-state", code, promBody)
+	}
+
+	// Case 2: passed qualification on a plan requiring promote approval racing with
+	// freeze must keep the plan frozen and must not open an orphan promote approval card.
+	if _, err := raw.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "pf-race-pass", HubRepoID: actionRepo,
+		Archetype:               hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind:               hubstore.ReleaseTrainKindSolo,
+		State:                   hubstore.ReleasePlanQualifying,
+		RequiresPromoteApproval: true,
+		MaxRCCycles:             2, CreatedBy: "aaron", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sha2 := "cccccccccccccccccccccccccccccccccccccccc"
+	hooked.mu.Lock()
+	hooked.onCall = func() {
+		freezeCode, freezeBody = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/pf-race-pass/freeze", aaronTok, `{"reason":"freeze before promote card"}`)
+	}
+	hooked.mu.Unlock()
+
+	code, qBody = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"pf-race-pass","headSha":%q,"cycle":1,"status":"passed"}`, sha2))
+	if freezeCode != http.StatusOK || freezeBody["state"] != hubstore.ReleasePlanFrozen {
+		t.Fatalf("interleaved POST /freeze (pass) = %d %v, want 200 frozen", freezeCode, freezeBody)
+	}
+	if code != http.StatusCreated || qBody["status"] != hubstore.ReleaseQualPassed {
+		t.Fatalf("POST passed qual during freeze race = %d %v, want 201 passed", code, qBody)
+	}
+	got2, err := raw.GetReleasePlan(ctx, "pf-race-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.State != hubstore.ReleasePlanFrozen || got2.FreezeReason != "freeze before promote card" || got2.PromoteApprovalID != "" {
+		t.Fatalf("plan after pass freeze race = (%q, %q, %q), want (frozen, freeze before promote card, empty approval)", got2.State, got2.FreezeReason, got2.PromoteApprovalID)
+	}
+	apprID := releaseplan.PromoteApprovalID(actionRepo, "pf-race-pass", sha2)
+	if a, err := raw.GetApproval(ctx, apprID); !errors.Is(err, hubstore.ErrApprovalNotFound) {
+		t.Fatalf("expected no promote approval card after freeze race, got (%+v, %v)", a, err)
 	}
 }
