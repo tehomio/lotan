@@ -151,6 +151,35 @@ type ReleaseTrain struct {
 	UpdatedAt        time.Time
 }
 
+// DeployAuth is a hub_deploy_auth row: a repo's single blanket deploy grant.
+type DeployAuth struct {
+	HubRepoID  string
+	GrantID    string
+	GrantedBy  string
+	GrantedAt  time.Time
+	ExpiresAt  *time.Time // nil iff NoExpiry
+	NoExpiry   bool
+	Note       string
+	RevokedBy  string
+	RevokedAt  *time.Time
+	RevokeNote string
+}
+
+// ActiveAt reports whether the grant authorizes deploys at now. It fails
+// closed: a missing grant id, a revocation, or a missing expiry on an expiring
+// grant is inactive, and a grant is inactive exactly at its expiry.
+func (d DeployAuth) ActiveAt(now time.Time) bool {
+	switch {
+	case d.GrantID == "" || d.RevokedAt != nil:
+		return false
+	case d.NoExpiry:
+		return true
+	case d.ExpiresAt == nil:
+		return false
+	}
+	return now.Before(*d.ExpiresAt)
+}
+
 // PRSyncState is a hub_pr_sync_state row: the last branch-sync outcome for one
 // open PR, keyed by (HubRepoID, PRNumber).
 type PRSyncState struct {
@@ -271,6 +300,20 @@ type SupervisorStateStore interface {
 	// UpsertReleaseTrain replaces the repo's row. ErrNotFound when the repo
 	// does not exist.
 	UpsertReleaseTrain(ctx context.Context, rt ReleaseTrain) error
+
+	// GetDeployAuth returns the repo's deploy grant row (active, expired or
+	// revoked); ErrNotFound when none exists.
+	GetDeployAuth(ctx context.Context, hubRepoID string) (DeployAuth, error)
+	// PutDeployAuth upserts the repo's grant: an empty GrantID is generated,
+	// times are normalised to UTC and any prior revocation is cleared. It
+	// errors unless exactly one of NoExpiry and ExpiresAt is set, and returns
+	// ErrNotFound when the repo does not exist. It returns the stored row.
+	PutDeployAuth(ctx context.Context, d DeployAuth) (DeployAuth, error)
+	// RevokeDeployAuth stamps the revocation on an active grant and returns
+	// the updated row with true. It is idempotent: a missing row returns
+	// (zero, false, nil) and an expired or already revoked row is returned
+	// unchanged with false, keeping the first revocation stamp.
+	RevokeDeployAuth(ctx context.Context, hubRepoID, by, note string, now time.Time) (DeployAuth, bool, error)
 
 	// GetPRSyncState returns one PR's sync state; ErrNotFound when none.
 	GetPRSyncState(ctx context.Context, hubRepoID string, prNumber int) (PRSyncState, error)
@@ -585,6 +628,103 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
 		return ErrNotFound
 	}
 	return err
+}
+
+// ---- deploy auth ----
+
+const deployAuthCols = `hub_repo_id, grant_id, granted_by, granted_at, expires_at, no_expiry, note, revoked_by, revoked_at, revoke_note`
+
+func scanDeployAuth(sc scanner) (DeployAuth, error) {
+	var (
+		d                  DeployAuth
+		granted            string
+		expires, revokedAt sql.NullString
+		noExpiry           int
+	)
+	if err := sc.Scan(&d.HubRepoID, &d.GrantID, &d.GrantedBy, &granted, &expires, &noExpiry, &d.Note, &d.RevokedBy,
+		&revokedAt, &d.RevokeNote); err != nil {
+		return DeployAuth{}, err
+	}
+	var err error
+	if d.GrantedAt, err = parseTime(granted); err != nil {
+		return DeployAuth{}, err
+	}
+	if d.ExpiresAt, err = optTime(expires); err != nil {
+		return DeployAuth{}, err
+	}
+	d.NoExpiry = noExpiry != 0
+	d.RevokedAt, err = optTime(revokedAt)
+	return d, err
+}
+
+func (s *sqlStore) GetDeployAuth(ctx context.Context, hubRepoID string) (DeployAuth, error) {
+	d, err := scanDeployAuth(s.queryRow(ctx, `SELECT `+deployAuthCols+` FROM hub_deploy_auth WHERE hub_repo_id = ?`, hubRepoID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeployAuth{}, ErrNotFound
+	}
+	return d, err
+}
+
+func (s *sqlStore) PutDeployAuth(ctx context.Context, d DeployAuth) (DeployAuth, error) {
+	switch {
+	case d.HubRepoID == "":
+		return DeployAuth{}, errors.New("hubstore: deploy auth hub_repo_id is required")
+	case d.NoExpiry && d.ExpiresAt != nil:
+		return DeployAuth{}, errors.New("hubstore: deploy auth no_expiry and expires_at are mutually exclusive")
+	case !d.NoExpiry && d.ExpiresAt == nil:
+		return DeployAuth{}, errors.New("hubstore: deploy auth requires expires_at or no_expiry")
+	}
+	if d.GrantID == "" {
+		d.GrantID = newID()
+	}
+	var expires *time.Time
+	if d.ExpiresAt != nil {
+		e := d.ExpiresAt.UTC()
+		expires = &e
+	}
+	_, err := s.exec(ctx, `INSERT INTO hub_deploy_auth (`+deployAuthCols+`) VALUES (?,?,?,?,?,?,?,'',NULL,'')
+ON CONFLICT (hub_repo_id) DO UPDATE SET
+  grant_id = excluded.grant_id, granted_by = excluded.granted_by, granted_at = excluded.granted_at,
+  expires_at = excluded.expires_at, no_expiry = excluded.no_expiry, note = excluded.note,
+  revoked_by = '', revoked_at = NULL, revoke_note = ''`,
+		d.HubRepoID, d.GrantID, d.GrantedBy, formatTime(d.GrantedAt), optFormatTime(expires), boolInt(d.NoExpiry), d.Note)
+	if s.d.isForeignKey(err) {
+		return DeployAuth{}, ErrNotFound
+	}
+	if err != nil {
+		return DeployAuth{}, err
+	}
+	return s.GetDeployAuth(ctx, d.HubRepoID)
+}
+
+func (s *sqlStore) RevokeDeployAuth(ctx context.Context, hubRepoID, by, note string, now time.Time) (DeployAuth, bool, error) {
+	cur, err := s.GetDeployAuth(ctx, hubRepoID)
+	if errors.Is(err, ErrNotFound) {
+		return DeployAuth{}, false, nil
+	}
+	if err != nil {
+		return DeployAuth{}, false, err
+	}
+	if !cur.ActiveAt(now) {
+		return cur, false, nil
+	}
+	res, err := s.exec(ctx, `UPDATE hub_deploy_auth SET revoked_by = ?, revoked_at = ?, revoke_note = ?
+WHERE hub_repo_id = ? AND grant_id = ? AND revoked_at IS NULL`, by, formatTime(now), note, hubRepoID, cur.GrantID)
+	if err != nil {
+		return DeployAuth{}, false, err
+	}
+	if affected(res) == 0 { // lost a race with another revoke or replacement
+		latest, err := s.GetDeployAuth(ctx, hubRepoID)
+		if errors.Is(err, ErrNotFound) {
+			return DeployAuth{}, false, nil
+		}
+		return latest, false, err
+	}
+	updated, err := s.GetDeployAuth(ctx, hubRepoID)
+	if err != nil {
+		return DeployAuth{}, false, err
+	}
+	return updated, true, nil
 }
 
 // ---- PR sync state ----
