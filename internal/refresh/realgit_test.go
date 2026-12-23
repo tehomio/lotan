@@ -500,12 +500,14 @@ func TestRealPrimaryNeedsMainSyncAndIsLeftAsItWas(t *testing.T) {
 		{"conflict", func(t *testing.T, cfg config.Config, origin string) {
 			realCommit(t, cfg.RepoRoot, "rust/crates/other.rs", "ours\n")
 		}, "merge conflicts with origin/main"},
-		{"tracked dirty file", func(t *testing.T, cfg config.Config, origin string) {
+		{"overlapping tracked dirty file", func(t *testing.T, cfg config.Config, origin string) {
+			realCommit(t, origin, ".lotan/skills/scheduler.md", "upstream edit\n")
+			Fetch(cfg, nil)
 			write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "a human's edit\n")
-		}, "tracked dirty files blocking merge"},
-		{"untracked file outside the runtime noise", func(t *testing.T, cfg config.Config, origin string) {
-			write(t, cfg.RepoRoot, "scratch.txt", "a human's file\n")
-		}, "tracked dirty files blocking merge"},
+		}, "dirty files overlap incoming changes"},
+		{"overlapping untracked file outside the runtime noise", func(t *testing.T, cfg config.Config, origin string) {
+			write(t, cfg.RepoRoot, "rust/crates/other.rs", "a human's untracked file\n")
+		}, "dirty files overlap incoming changes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireGit(t)
@@ -527,6 +529,50 @@ func TestRealPrimaryNeedsMainSyncAndIsLeftAsItWas(t *testing.T) {
 			}
 		})
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
+func TestRealPrimaryDisjointDirtyFilesDoNotTriggerMainSync(t *testing.T) {
+	t.Run("fast-forwards cleanly while preserving disjoint staged, unstaged, and untracked files", func(t *testing.T) {
+		requireGit(t)
+		cfg, _, primary := onMain(t)
+		write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "unstaged edit\n")
+		write(t, cfg.RepoRoot, "staged.txt", "staged file\n")
+		realGit(t, cfg.RepoRoot, "add", "staged.txt")
+		write(t, cfg.RepoRoot, "scratch.txt", "untracked file\n")
+
+		out := Refresh(cfg, primary, nil)
+
+		if out.Action != Synced || out.Commits != 1 || rev(t, cfg.RepoRoot, "HEAD") != rev(t, cfg.RepoRoot, "origin/main") {
+			t.Fatalf("outcome = %+v, want Synced to origin/main", out)
+		}
+		if read(t, cfg.RepoRoot, "rust/crates/other.rs") != "upstream\n" {
+			t.Errorf("incoming file not updated: %q", read(t, cfg.RepoRoot, "rust/crates/other.rs"))
+		}
+		if read(t, cfg.RepoRoot, ".lotan/skills/scheduler.md") != "unstaged edit\n" ||
+			read(t, cfg.RepoRoot, "staged.txt") != "staged file\n" ||
+			read(t, cfg.RepoRoot, "scratch.txt") != "untracked file\n" {
+			t.Error("disjoint dirty files were disturbed")
+		}
+	})
+
+	t.Run("diverged branch with disjoint tracked dirty file skips without spawning main-sync", func(t *testing.T) {
+		requireGit(t)
+		cfg, _, primary := onMain(t)
+		realCommit(t, cfg.RepoRoot, "notes.md", "local commit\n")
+		write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "unstaged edit\n")
+		before := rev(t, cfg.RepoRoot, "HEAD")
+		status := realGit(t, cfg.RepoRoot, "status", "--porcelain")
+
+		out := Refresh(cfg, primary, nil)
+
+		if out.Action != Skipped {
+			t.Fatalf("outcome = %+v, want Skipped", out)
+		}
+		if rev(t, cfg.RepoRoot, "HEAD") != before || realGit(t, cfg.RepoRoot, "status", "--porcelain") != status {
+			t.Error("diverged dirty primary checkout was modified")
+		}
+	})
 }
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
