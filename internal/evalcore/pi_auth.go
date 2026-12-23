@@ -283,7 +283,10 @@ func (r *PiRunner) hostRefresh(ctx context.Context, dir, provider string, timeou
 // masker replaces secrets with ***: literally and in their JSON-escaped forms
 // (one and two levels, as a secret appears inside a JSON event or a JSON
 // string within one).
-type masker struct{ r *strings.Replacer }
+type masker struct {
+	r      *strings.Replacer
+	maxLen int
+}
 
 func newMasker(secrets ...[]string) masker {
 	seen := map[string]bool{"": true}
@@ -303,11 +306,15 @@ func newMasker(secrets ...[]string) masker {
 		}
 	}
 	slices.SortFunc(all, func(a, b string) int { return len(b) - len(a) })
+	maxLen := 0
+	if len(all) > 0 {
+		maxLen = len(all[0])
+	}
 	pairs := make([]string, 0, 2*len(all))
 	for _, s := range all {
 		pairs = append(pairs, s, "***")
 	}
-	return masker{strings.NewReplacer(pairs...)}
+	return masker{r: strings.NewReplacer(pairs...), maxLen: maxLen}
 }
 
 // jsonEscape is s as the inside of a JSON string literal.

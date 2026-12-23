@@ -46,6 +46,13 @@ func runGraders(ctx context.Context, s scratch, spec TrialSpec, final string, st
 // root; without one, argv runs verbatim, so a workdir-relative command such
 // as go test ./internal/x keeps its ./ form.
 func runGrader(ctx context.Context, box *confiner, g CodeGrader, root, work, inputs string, env []string) GraderResult {
+	if root != "" {
+		abs, err := filepath.Abs(root)
+		if err != nil {
+			return GraderResult{ID: g.ID, ExitCode: -1, Output: err.Error()}
+		}
+		root = abs
+	}
 	pkgPaths := map[string]bool{}
 	for _, p := range g.GraderPaths() {
 		pkgPaths[p] = true
@@ -59,9 +66,7 @@ func runGrader(ctx context.Context, box *confiner, g CodeGrader, root, work, inp
 	}
 	extraRO := []string{inputs}
 	if root != "" {
-		if abs, err := filepath.Abs(root); err == nil {
-			extraRO = append(extraRO, abs)
-		}
+		extraRO = append(extraRO, root)
 	}
 	if box == nil {
 		argv[0] = lookPathEnv(argv[0], env)

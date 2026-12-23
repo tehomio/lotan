@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/evalcore"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/pricing"
 )
 
@@ -25,8 +27,11 @@ const JudgmentSchema = "lotan.bench.judgment/v1"
 
 // Run statuses.
 const (
-	RunComplete  = "complete"
-	RunCancelled = "cancelled"
+	RunComplete       = "complete"
+	RunCancelled      = "cancelled"
+	RunBudgetExceeded = "budget-exceeded"
+
+	pricesFile = "prices.toml"
 )
 
 // Surface layout of a repository, relative to its root. Context files load
@@ -74,6 +79,13 @@ type ExecOptions struct {
 	Timeout time.Duration
 	// Prices prices usage; nil loads the embedded table.
 	Prices *pricing.PriceTable
+	// MaxCostUSD caps total USD spend across the run (0 is uncapped). When
+	// positive, the run fails closed: unpriced models or reaching the cap
+	// halt unstarted trials and mark the run RunBudgetExceeded.
+	MaxCostUSD float64
+	// TaskFilter restricts Execute to the named task IDs when non-empty.
+	// Unknown task IDs are refused with evalcore.ErrRefused.
+	TaskFilter []string
 	// RunID names the run; empty generates one.
 	RunID string
 	// GitSHA is the host repository revision recorded with the run.
@@ -125,17 +137,21 @@ func Execute(ctx context.Context, d *Dataset, m Matrix, opts ExecOptions) (Run, 
 	if opts.Repeats < 1 {
 		return Run{}, evalcore.Refusef("repeats must be at least 1, got %d", opts.Repeats)
 	}
+	if opts.MaxCostUSD < 0 || math.IsNaN(opts.MaxCostUSD) || math.IsInf(opts.MaxCostUSD, 0) {
+		return Run{}, evalcore.Refusef("--max-cost-usd must be a finite amount >= 0 (0 is uncapped)")
+	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	prices := opts.Prices
-	if prices == nil {
-		p, err := pricing.LoadPrices()
-		if err != nil {
-			return Run{}, fmt.Errorf("bench: loading prices: %w", err)
-		}
-		prices = &p
+	prices, err := loadBenchPrices(opts)
+	if err != nil {
+		return Run{}, err
 	}
+	filtered, err := filterDatasetTasks(d, opts.TaskFilter)
+	if err != nil {
+		return Run{}, err
+	}
+	d = filtered
 	repo, err := filepath.Abs(opts.RepoRoot)
 	if err != nil {
 		return Run{}, evalcore.Refusef("repository root %s: %v", opts.RepoRoot, err)
@@ -173,8 +189,15 @@ func Execute(ctx context.Context, d *Dataset, m Matrix, opts ExecOptions) (Run, 
 	for i, p := range plans {
 		specs[i] = p.spec
 	}
-	results := evalcore.RunParallel(ctx, opts.Runner, specs, opts.Parallel, func(r evalcore.ParallelResult) {
+	stopCtx, stopCancel := context.WithCancel(ctx)
+	defer stopCancel()
+	b := &benchBudget{max: opts.MaxCostUSD, prices: *prices, stop: stopCancel}
+	runner := evalcore.Runner(gatedRunner{r: opts.Runner, stop: stopCtx})
+	results := evalcore.RunParallel(ctx, runner, specs, opts.Parallel, func(r evalcore.ParallelResult) {
 		p := plans[r.Index]
+		if !errors.Is(r.Err, errNotStarted) && (ctx.Err() == nil || !errors.Is(r.Err, ctx.Err())) {
+			b.charge(opts.Binding.Provider, opts.Binding.Model, r.Output.Usage)
+		}
 		progress(opts.Progress, "%s %s %s %s", p.trial.ID, p.task.ID, p.arm, resultStatus(r))
 	})
 
@@ -193,10 +216,10 @@ func Execute(ctx context.Context, d *Dataset, m Matrix, opts ExecOptions) (Run, 
 		Model: opts.Binding.Model, Tier: opts.Binding.Tier, Repeats: opts.Repeats, CreatedAt: created, Status: RunComplete,
 		ConfigJSON: mustJSON(runConfig{Matrix: m, Binding: opts.Binding, JudgeModel: jModel,
 			Repeats: opts.Repeats, Parallel: opts.Parallel, TimeoutS: int(opts.Timeout / time.Second),
-			Guardrails: d.Manifest.Guardrails}),
+			MaxCostUSD: opts.MaxCostUSD, Guardrails: d.Manifest.Guardrails}),
 	}}
 	for i, r := range results {
-		rec, graders, judgment := gradeResult(ctx, plans[i], r, *prices, jModel, opts)
+		rec, graders, judgment := gradeResult(ctx, plans[i], r, *prices, jModel, b, opts)
 		run.Trials = append(run.Trials, rec)
 		run.Graders = append(run.Graders, graders...)
 		if judgment != nil {
@@ -205,6 +228,9 @@ func Execute(ctx context.Context, d *Dataset, m Matrix, opts ExecOptions) (Run, 
 		if rec.Status == evalcore.StatusMissing {
 			run.Status = RunCancelled
 		}
+	}
+	if b.exceeded {
+		run.Status = RunBudgetExceeded
 	}
 	slices.SortFunc(run.Trials, func(a, b TrialRecord) int { return strings.Compare(a.TrialID, b.TrialID) })
 
@@ -217,6 +243,9 @@ func Execute(ctx context.Context, d *Dataset, m Matrix, opts ExecOptions) (Run, 
 		return Run{}, err
 	}
 	run.Verdict, run.VerdictReason = c.Verdict, c.Reason
+	if b.exceeded && b.reason != "" {
+		run.VerdictReason = b.reason
+	}
 	return run, nil
 }
 
@@ -228,6 +257,7 @@ type runConfig struct {
 	Repeats    int          `json:"repeats"`
 	Parallel   int          `json:"parallel"`
 	TimeoutS   int          `json:"timeout_s,omitempty"`
+	MaxCostUSD float64      `json:"max_cost_usd,omitempty"`
 	Guardrails Guardrails   `json:"guardrails"`
 }
 
@@ -277,12 +307,132 @@ func preflightBench(ctx context.Context, d *Dataset, opts ExecOptions) error {
 
 func resultStatus(r evalcore.ParallelResult) string {
 	switch {
-	case r.Err != nil && errors.Is(r.Err, context.Canceled), r.Err != nil && errors.Is(r.Err, context.DeadlineExceeded):
+	case r.Err != nil && (errors.Is(r.Err, errNotStarted) || errors.Is(r.Err, context.Canceled) || errors.Is(r.Err, context.DeadlineExceeded)):
 		return evalcore.StatusMissing
 	case r.Err != nil:
 		return evalcore.StatusInvalid
 	}
 	return r.Output.Status
+}
+
+// loadBenchPrices loads opts.Prices when set, else the embedded table layered
+// with ~/.lotan/prices.toml. Under a cost cap an unreadable override refuses
+// the run so the cap never prices with an unintended table.
+func loadBenchPrices(opts ExecOptions) (*pricing.PriceTable, error) {
+	if opts.Prices != nil {
+		return opts.Prices, nil
+	}
+	var paths []string
+	if root, err := fspath.PrivateRoot(); err == nil {
+		paths = append(paths, filepath.Join(root, pricesFile))
+	}
+	table, err := pricing.LoadPricesWithOverrides(paths...)
+	if err != nil {
+		if opts.MaxCostUSD > 0 {
+			return nil, evalcore.Refusef("--max-cost-usd needs a usable price table: %v", err)
+		}
+		if table, err = pricing.LoadPrices(); err != nil {
+			return nil, fmt.Errorf("bench: loading prices: %w", err)
+		}
+	}
+	return &table, nil
+}
+
+// filterDatasetTasks returns a shallow copy of d restricted to the IDs in
+// filter (in dataset order), or d unchanged when filter is empty.
+func filterDatasetTasks(d *Dataset, filter []string) (*Dataset, error) {
+	if len(filter) == 0 {
+		return d, nil
+	}
+	want := make(map[string]bool, len(filter))
+	for _, id := range filter {
+		if strings.TrimSpace(id) == "" {
+			return nil, evalcore.Refusef("task filter contains an empty task id")
+		}
+		want[id] = true
+	}
+	tasks := make([]Task, 0, len(want))
+	found := make(map[string]bool, len(want))
+	for _, t := range d.Tasks {
+		if want[t.ID] {
+			tasks = append(tasks, t)
+			found[t.ID] = true
+		}
+	}
+	var missing []string
+	for id := range want {
+		if !found[id] {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return nil, evalcore.Refusef("task filter: unknown task(s): %s", strings.Join(missing, ", "))
+	}
+	cp := *d
+	cp.Tasks = tasks
+	return &cp, nil
+}
+
+// benchBudget tracks a run's spend against ExecOptions.MaxCostUSD. Its methods
+// are called from RunParallel's serialized callback and sequential judging.
+type benchBudget struct {
+	max      float64
+	prices   pricing.PriceTable
+	spent    float64
+	exceeded bool
+	reason   string
+	stop     context.CancelFunc
+}
+
+func (b *benchBudget) charge(provider, model string, u evalcore.Usage) float64 {
+	if b == nil {
+		return 0
+	}
+	components := u.Input + u.Output + u.CacheRead + u.CacheWrite
+	if components+u.TotalTokens == 0 && u.CostUSD == 0 {
+		return 0
+	}
+	usd, ok := CostFromUsage(b.prices, provider, model, u)
+	if !ok {
+		if b.max > 0 && !b.exceeded {
+			name := model
+			if name == "" {
+				name = provider
+			}
+			b.halt(fmt.Sprintf("no price for model %q: --max-cost-usd cannot be enforced; add it to ~/.lotan/prices.toml", name))
+		}
+		return 0
+	}
+	b.spent += usd
+	if b.max > 0 && b.spent >= b.max && !b.exceeded {
+		b.halt(fmt.Sprintf("spent $%.4f, reaching --max-cost-usd $%.4f", b.spent, b.max))
+	}
+	return usd
+}
+
+func (b *benchBudget) halt(reason string) {
+	b.exceeded, b.reason = true, reason
+	if b.stop != nil {
+		b.stop()
+	}
+}
+
+// errNotStarted marks a trial the budget stopped before it started.
+var errNotStarted = errors.New("not started: the run was stopped")
+
+// gatedRunner starts a trial only while stop is live, so a budget stop cancels
+// unstarted work while trials already in flight finish cleanly under ctx.
+type gatedRunner struct {
+	r    evalcore.Runner
+	stop context.Context
+}
+
+func (g gatedRunner) Run(ctx context.Context, spec evalcore.TrialSpec) (evalcore.TrialOutput, error) {
+	if g.stop.Err() != nil || ctx.Err() != nil {
+		return evalcore.TrialOutput{}, errNotStarted
+	}
+	return g.r.Run(ctx, spec)
 }
 
 // armSurfaces is what one arm mounts, resolved against the host repository
@@ -439,9 +589,15 @@ func trialSpec(id string, t *Task, a armSurfaces, datasetRoot, repo string, opts
 // gradeResult turns one runner result into its stored records: it judges a
 // valid trial of a rubric task blindly (a judgment that is not ok makes the
 // trial invalid), grades it, and prices its usage.
-func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, prices pricing.PriceTable, jModel string, opts ExecOptions) (TrialRecord, []GraderRecord, *JudgmentRecord) {
+func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, prices pricing.PriceTable, jModel string, b *benchBudget, opts ExecOptions) (TrialRecord, []GraderRecord, *JudgmentRecord) {
 	out := r.Output
 	switch {
+	case r.Err != nil && errors.Is(r.Err, errNotStarted):
+		reason := "not-started"
+		if b != nil && b.exceeded {
+			reason = RunBudgetExceeded
+		}
+		out = evalcore.TrialOutput{Status: evalcore.StatusMissing, InvalidReason: reason, Error: r.Err.Error()}
 	case r.Err != nil && resultStatus(r) == evalcore.StatusMissing:
 		out = evalcore.TrialOutput{Status: evalcore.StatusMissing, InvalidReason: "not-started", Error: r.Err.Error()}
 	case r.Err != nil:
@@ -452,19 +608,26 @@ func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, pr
 	var judgment *evalcore.Judgment
 	var jrec *JudgmentRecord
 	if rubric != nil && out.Status == evalcore.StatusOK {
-		digest := evalcore.RubricDigest(*rubric)
-		req := evalcore.BlindJudgeRequest(JudgmentSchema, p.trial.ID, p.task.Prompt, *rubric, digest, out)
-		timeout := opts.Timeout
-		if timeout <= 0 {
-			timeout = evalcore.DefaultTimeout
-		}
-		j := evalcore.Judge(ctx, opts.JudgeRunner, jModel, timeout, req)
-		judgment = &j
-		jrec = &JudgmentRecord{TrialID: p.trial.ID, RubricDigest: j.RubricDigest, Status: j.Status,
-			Score: finiteOr(j.Score, 0), Passed: j.Pass, CriteriaJSON: mustJSON(j.Criteria), Error: j.Error}
-		progress(opts.Progress, "%s judge %s", p.trial.ID, j.Status)
-		if j.Status != evalcore.StatusOK {
-			out.Status, out.InvalidReason = evalcore.StatusInvalid, "judge-invalid"
+		if b != nil && b.exceeded {
+			out.Status, out.InvalidReason, out.Error = evalcore.StatusMissing, RunBudgetExceeded, b.reason
+		} else {
+			digest := evalcore.RubricDigest(*rubric)
+			req := evalcore.BlindJudgeRequest(JudgmentSchema, p.trial.ID, p.task.Prompt, *rubric, digest, out)
+			timeout := opts.Timeout
+			if timeout <= 0 {
+				timeout = evalcore.DefaultTimeout
+			}
+			j := evalcore.Judge(ctx, opts.JudgeRunner, jModel, timeout, req)
+			if j.Usage != nil {
+				b.charge("", jModel, *j.Usage)
+			}
+			judgment = &j
+			jrec = &JudgmentRecord{TrialID: p.trial.ID, RubricDigest: j.RubricDigest, Status: j.Status,
+				Score: finiteOr(j.Score, 0), Passed: j.Pass, CriteriaJSON: mustJSON(j.Criteria), Error: j.Error}
+			progress(opts.Progress, "%s judge %s", p.trial.ID, j.Status)
+			if j.Status != evalcore.StatusOK {
+				out.Status, out.InvalidReason = evalcore.StatusInvalid, "judge-invalid"
+			}
 		}
 	}
 

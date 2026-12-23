@@ -75,3 +75,65 @@ func TestCheckMergeAcceptanceGate(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckMergeReleasePlanAndReadinessGates(t *testing.T) {
+	const rpRef = "release-please--branches--main"
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	soloPlan := &releasetrain.ActivePlanGate{PlanID: "p1", TrainKind: "solo", State: "active", AllowedPRs: []int{7}}
+	attested := func() *releasetrain.ReadinessGate {
+		return &releasetrain.ReadinessGate{Required: true, AttestedHeadSHA: sha, Status: "passed"}
+	}
+	soloRelease := func(approved bool) *releasetrain.ReadinessGate {
+		g := attested()
+		g.PromotionRequired, g.PromotionApproved = true, approved
+		return g
+	}
+	rpMinor := MergeRequest{Title: "chore(main): release 1.2.0", HeadRef: rpRef, HeadSHA: sha, Mode: releasetrain.ModeAcceptingCapabilities}
+	feat := MergeRequest{Number: 3, Title: "feat: other", HeadSHA: sha, Mode: releasetrain.ModeAcceptingCapabilities}
+	with := func(r MergeRequest, f func(*MergeRequest)) MergeRequest { f(&r); return r }
+	tests := []struct {
+		name       string
+		req        MergeRequest
+		wantReason string
+		wantClass  releasetrain.Classification
+	}{
+		{"nil gates keep legacy behavior", feat, "", 0},
+		{"solo plan refuses foreign capability PR", with(feat, func(r *MergeRequest) { r.ActivePlan = soloPlan }), "release-plan-blocked", releasetrain.ClassCapability},
+		{"solo plan admits its own PR", with(feat, func(r *MergeRequest) { r.ActivePlan = soloPlan; r.Number = 7 }), "", 0},
+		{"migration collision refuses the merge", with(feat, func(r *MergeRequest) {
+			r.ActivePlan = &releasetrain.ActivePlanGate{TrainKind: "batchable", State: "active", MigrationCollision: true}
+		}), "migration-version-collision", releasetrain.ClassCapability},
+		{"override bypasses the plan guard", with(feat, func(r *MergeRequest) { r.ActivePlan = soloPlan; r.HumanOverride = true }), "", 0},
+		{"override does not bypass a release hold", with(feat, func(r *MergeRequest) { r.ActivePlan = soloPlan; r.HumanOverride, r.ReleaseHold = true, true }), "release_hold", releasetrain.ClassCapability},
+		{"unattested release PR is held", with(rpMinor, func(r *MergeRequest) { r.ReleaseReadiness = &releasetrain.ReadinessGate{Required: true} }), "rc-qualification-required", releasetrain.ClassReleaseMinor},
+		{"attestation for a moved head is stale", with(rpMinor, func(r *MergeRequest) {
+			g := attested()
+			g.AttestedHeadSHA = "fedcba9876543210fedcba9876543210fedcba98"
+			r.ReleaseReadiness = g
+		}), "rc-qualification-required", releasetrain.ClassReleaseMinor},
+		{"attested release PR merges", with(rpMinor, func(r *MergeRequest) { r.ReleaseReadiness = attested() }), "", 0},
+		{"override does not bypass the readiness gate", with(rpMinor, func(r *MergeRequest) {
+			r.ReleaseReadiness = &releasetrain.ReadinessGate{Required: true}
+			r.HumanOverride = true
+		}), "rc-qualification-required", releasetrain.ClassReleaseMinor},
+		{"solo release needs promotion approval", with(rpMinor, func(r *MergeRequest) { r.ReleaseReadiness = soloRelease(false) }), "release-promote-approval-required", releasetrain.ClassReleaseMinor},
+		{"approved solo release merges", with(rpMinor, func(r *MergeRequest) { r.ReleaseReadiness = soloRelease(true) }), "", 0},
+		{"ordinary PR ignores readiness gate", with(feat, func(r *MergeRequest) { r.ReleaseReadiness = &releasetrain.ReadinessGate{Required: true} }), "", 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckMerge(tc.req)
+			if tc.wantReason == "" {
+				if err != nil {
+					t.Fatalf("CheckMerge = %v, want nil", err)
+				}
+				return
+			}
+			var blocked *MergeBlockedError
+			if !errors.Is(err, ErrMergeBlocked) || !errors.As(err, &blocked) ||
+				blocked.Reason != tc.wantReason || blocked.Class != tc.wantClass {
+				t.Fatalf("CheckMerge = %v, want blocked %s for %v", err, tc.wantReason, tc.wantClass)
+			}
+		})
+	}
+}
