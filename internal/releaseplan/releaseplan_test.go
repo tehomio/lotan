@@ -152,8 +152,19 @@ func TestDetectMigrationVersionsOnRealHubstore(t *testing.T) {
 		t.Fatal(err)
 	}
 	versions, err := DetectMigrationVersions(raw)
-	if err != nil || len(versions) == 0 || versions[0] != 1 {
+	// Reserved migration numbers for parallel in-flight epics produce an
+	// intentional gap until earlier epics land on main; duplicates and parse
+	// failures remain errors.
+	if err != nil && !errors.Is(err, ErrMigrationSequence) {
 		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
+	}
+	if len(versions) == 0 || versions[0] != 1 {
+		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
+	}
+	for i := 1; i < len(versions); i++ {
+		if versions[i] <= versions[i-1] {
+			t.Fatalf("DetectMigrationVersions(hubstore) has duplicate or unsorted version: %v", versions)
+		}
 	}
 }
 
