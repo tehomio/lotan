@@ -180,6 +180,8 @@ type statusPayload struct {
 	Drains []statusDrain `json:"drains"`
 	// Pauses lists every operator pause on admission; always a list.
 	Pauses []pausePayload `json:"pauses"`
+	// DeployAuth is the blanket deploy authorization; nil (omitted) when inactive and unheld.
+	DeployAuth *drainstatus.DeployAuth `json:"deploy_auth,omitempty"`
 	// Tiers is the tier binding table; nil (omitted) when the checkout defines no persona.
 	Tiers *tiersPayload `json:"tiers,omitempty"`
 	// AgyFallback is the google-ai-ultra -> agy fallback; nil (omitted) unless it is active or forced in subscription mode.
@@ -443,7 +445,8 @@ func newStatusPayload(board model.Board, fleet *fleets.Registration, global int)
 	return statusPayload{
 		Runs: runs, Scheduler: schedulerPayload{Failing: board.SchedulerHealth.Failing(), FailingSince: board.SchedulerHealth.FailingSince, Error: board.SchedulerHealth.Error},
 		Questions: statusQuestions(board.PendingQuestions()), Blocked: blocked, Exhausted: exhausted, HumanGated: humanGated, Stalled: stalled, StuckHandoffs: stuckHandoffs, Fleet: fleetPayload, Drains: statusDrains(board),
-		Pauses: pausePayloads(board, board.Pauses),
+		Pauses:     pausePayloads(board, board.Pauses),
+		DeployAuth: drainstatus.NewDeployAuth(board.DeployAuth, deployAuthNow(), false, ""),
 	}
 }
 
@@ -594,6 +597,7 @@ func boardLines(board model.Board) []string {
 	lines := schedulerHealthLines(board.SchedulerHealth)
 	lines = append(lines, boardPauseLines(board)...)
 	lines = append(lines, boardDrainLines(board.Focuses, board.EpicCloseouts)...)
+	lines = append(lines, boardDeployAuthLines(board)...)
 	if len(board.Runs) == 0 && len(board.SchedulerQuestions) == 0 {
 		return append(lines, "no runs on record")
 	}
@@ -740,4 +744,14 @@ func boardDrainLines(entries []model.Focus, closeouts map[string]model.EpicClose
 		}
 	}
 	return append(lines, "  only drained work is admitted; "+config.Program+" drain remove <id> ends one")
+}
+
+// boardDeployAuthLines is the one deploy-auth line of an active blanket
+// deploy authorization or a deploy hold; none when inactive and unheld.
+func boardDeployAuthLines(board model.Board) []string {
+	auth := drainstatus.NewDeployAuth(board.DeployAuth, deployAuthNow(), false, "")
+	if auth == nil {
+		return nil
+	}
+	return []string{strings.TrimRight(auth.Line(), "\n")}
 }
