@@ -16,6 +16,8 @@ import type {
   DefectList,
   DeploySoakList,
   DrainAddResult,
+  HubDeployAuthGrantRequest,
+  HubDeployAuthStatus,
   HubDrainEntry,
   HubDrainList,
   HubInfo,
@@ -252,6 +254,15 @@ export const api = {
   mintToken: (name: string, repos: string[], role: "worker" | "admin" = "worker") =>
     call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
   revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
+  /** A repository's blanket deploy authorization, evaluated live against its deploy hold. */
+  deployAuth: (hubRepoId: string, signal?: AbortSignal) =>
+    get<HubDeployAuthStatus>(`${hubRepo(hubRepoId)}/deploy-auth`, signal),
+  /** Human only: grants (or replaces) the blanket deploy authorization; set exactly one lifetime. */
+  grantDeployAuth: (hubRepoId: string, req: HubDeployAuthGrantRequest) =>
+    call<HubDeployAuthStatus>("PUT", `${hubRepo(hubRepoId)}/deploy-auth`, req),
+  /** Human only: revokes the active grant (an idempotent 200 when none is active). */
+  revokeDeployAuth: (hubRepoId: string, note = "") =>
+    call<HubDeployAuthStatus>("DELETE", `${hubRepo(hubRepoId)}/deploy-auth`, withOptional({}, { note })),
   releaseTrain: (hubRepoId: string, signal?: AbortSignal) =>
     get<ReleaseTrainView>(`${hubRepo(hubRepoId)}/release-train`, signal),
   /** Human only: opens the capability window and approves its pending prompt. */
