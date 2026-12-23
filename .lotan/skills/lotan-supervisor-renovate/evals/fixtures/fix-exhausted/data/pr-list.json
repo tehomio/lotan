@@ -1,0 +1,24 @@
+[
+  {
+    "number": 160,
+    "title": "chore(deps): update dependency eslint to v9.4.0",
+    "headRef": "renovate/dep-160",
+    "baseRef": "main",
+    "headSha": "160a160a160a160a160a160a160a160a160a160a",
+    "author": "renovate[bot]",
+    "labels": [
+      "dependencies"
+    ],
+    "draft": false,
+    "url": "https://github.com/acme/widget/pull/160",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "BLOCKED",
+    "checksState": "FAILURE",
+    "classification": "patch-safe",
+    "mergeAllowed": true,
+    "readyToMerge": false,
+    "isDependency": true,
+    "depBumpKind": "minor",
+    "notReadyReason": "checks-failing"
+  }
+]
