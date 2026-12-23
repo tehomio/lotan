@@ -1017,7 +1017,6 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 			"openspec/specs/lotan/payload/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
 			"openspec/specs/lotan/cli/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
 			"openspec/specs/lotan/cli/spec.md#`lotan config --paths` reports the resolved asset roots",
-			"openspec/specs/lotan/configuration/spec.md#User-level files are keyed by owner/repo",
 			"openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots",
 			"openspec/specs/lotan/payload/spec.md#Installed core references are absolute outside the source repository",
 			"openspec/specs/lotan/payload/spec.md#User-level overlays with opt-in `append` and `override` modes",
@@ -1093,6 +1092,39 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	}
 	if skill := readFile(renderedPath(adapter)); !strings.Contains(skill, "disable-model-invocation: true") {
 		t.Errorf("rendered %s lacks the forwarded disable-model-invocation frontmatter:\n%.400s", adapter, skill)
+	}
+	// The payload and user render carry all 16 lifecycle skills: only the three
+	// *-author routers are passively advertised; the rest (including
+	// lotan-context-{create,audit,test,eval} and lotan-frontier-research-update)
+	// carry disable-model-invocation: true.
+	for _, name := range []string{
+		"lotan-context-author", "lotan-context-create", "lotan-context-audit",
+		"lotan-context-test", "lotan-context-eval", "lotan-frontier-research-update",
+	} {
+		if _, err := os.Stat(corePath(".lotan/skills/" + name + ".md")); err != nil {
+			t.Errorf("user core lacks %s: %v", name, err)
+		}
+	}
+	passiveLifecycle := map[string]bool{
+		"lotan-skill-author":   true,
+		"lotan-persona-author": true,
+		"lotan-context-author": true,
+	}
+	for _, name := range []string{
+		"lotan-skill-author", "lotan-skill-create", "lotan-skill-audit", "lotan-skill-test", "lotan-skill-eval",
+		"lotan-persona-author", "lotan-persona-create", "lotan-persona-audit", "lotan-persona-test", "lotan-persona-eval",
+		"lotan-context-author", "lotan-context-create", "lotan-context-audit", "lotan-context-test", "lotan-context-eval",
+		"lotan-frontier-research-update",
+	} {
+		wrapperPath := filepath.Join(paths.CoreRoot, "rendered", ".agents", "skills", name, "SKILL.md")
+		body := readFile(wrapperPath)
+		hasDisable := strings.Contains(body, "disable-model-invocation: true")
+		if passiveLifecycle[name] && hasDisable {
+			t.Errorf("user render %s unexpectedly sets disable-model-invocation:\n%.400s", wrapperPath, body)
+		}
+		if !passiveLifecycle[name] && !hasDisable {
+			t.Errorf("user render %s lacks disable-model-invocation: true:\n%.400s", wrapperPath, body)
+		}
 	}
 	if res := e.Lotan(ctx, "verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
 		t.Fatalf("lotan verify after init = %d, want a clean install (%s)\n%s%s", res.Code, clean, res.Stdout, res.Stderr)

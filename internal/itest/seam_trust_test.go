@@ -208,10 +208,8 @@ func TestITTrust02ConsumerZeroCommit(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation",
 			"openspec/specs/lotan/cli/spec.md#Plain `lotan init` onboards a consumer repository without writing to it",
 			"openspec/specs/lotan/cli/spec.md#`verify` reports leftover committed Lotan assets and misplaced settings",
-			"openspec/specs/lotan/cli/spec.md#Sandbox posture verification and unsandboxed consumer warnings",
 			"openspec/specs/lotan/configuration/spec.md#Committed repository settings are optional allowlisted overrides and committed overlays are never read",
 			"openspec/specs/lotan/configuration/spec.md#Misplaced lifecycle tables in a configuration layer are reported",
-			"openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state",
 		},
 		RegressionBead: "lotan-sv0",
 	})

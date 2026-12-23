@@ -1145,6 +1145,7 @@ func TestITCond06TrackerIdentityDurabilityGate(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#The tracker commit follows the user-level tracker identity and the bd metadata database",
 			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim under the resolved identity",
 			"openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata",
+			"openspec/specs/lotan/configuration/spec.md#User-level files are keyed by owner/repo",
 		},
 		RegressionBead: "lotan-dfz",
 	})
