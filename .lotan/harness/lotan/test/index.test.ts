@@ -115,7 +115,6 @@ async function withEnv(set: Record<string, string>, fn: () => Promise<void>): Pr
   }
 }
 
-// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 test("the default export registers usage status, the agy fallback latch, reviewer routing, skill discovery and supervisor context even without a telemetry endpoint", async () => {
   const { api, events } = fakeApi();
   await withEnv({ OTEL_SDK_DISABLED: "true" }, () => entry(api));

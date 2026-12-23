@@ -127,7 +127,6 @@ func TestHarnessGenericExpandsFullPlaceholderSet(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary event (R6)
 func TestHarnessParseUsage(t *testing.T) {
 	dir := t.TempDir()
 	for _, kind := range []string{"pi", "claude", "codex", "generic"} {

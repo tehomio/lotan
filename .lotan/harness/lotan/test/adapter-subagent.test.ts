@@ -398,9 +398,7 @@ test("degraded span for an in-process child: one invoke_agent with lotan.agent.d
   assert.equal(usage.subagent_calls, 1);
 });
 
-// @spec-ref: openspec/specs/lotan/harness/spec.md#Stock pi-subagents behaviours relied on
 // @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan harness extension telemetry identity and subagent bindings
-// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 test("no degraded span for background launches; a line appended later reaches the roll-up by shutdown", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();

@@ -616,7 +616,7 @@ test("a call in flight at shutdown ends incomplete with lotan.span.incomplete=tr
   assert.equal(points(finalMetrics(mem), A.M_INVOCATIONS).length, 1, "invocations recorded once");
 });
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary event (R6)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary fields (R6)
 test("the usage file is written atomically with the R6 keys, harness_name and harness_version", async () => {
   const mem = createMemoryExporters();
   const { env, dir } = schedulerEnv();

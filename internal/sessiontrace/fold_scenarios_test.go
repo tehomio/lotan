@@ -234,7 +234,6 @@ func TestParkedSessionEndsAtWorkerExit(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow end report closes the workflow (R2)
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Terminal steps report the workflow end (R9)
 func TestWorkflowOutcomeFromEndReport(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)

@@ -491,6 +491,7 @@ function latchedGeminiPane(home: string, env: Record<string, string> = {}) {
 }
 
 // @spec-ref: openspec/specs/lotan/harness/spec.md#Fail-closed `agy` agent discovery across plugin, user, and workspace paths
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Full canonical and overlay persona delegation parity
 test("a consumer worktree without .lotan delegates every canonical builder via user-scope launch.mjs and Gemini agents", async () => {
   const ws = makeWorkspace({ settings: false, personas: [] });
   const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
@@ -563,6 +564,7 @@ test("agy agents register only when agy can load them from the workspace, failin
   }
 });
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Full canonical and overlay persona delegation parity
 test("add-mode overlay personas join the delegable sets by role and the repo overlay is ignored under LOTAN_STEALTH=1", async () => {
   const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
   put(

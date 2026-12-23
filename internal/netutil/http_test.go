@@ -142,7 +142,6 @@ func TestUnusableCABundleFailsClosed(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/observability/spec.md#Universal HTTP proxy and custom CA adherence
 func TestNoRedirectReturnsTheRedirectResponse(t *testing.T) {
 	clearProxyEnv(t)
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
