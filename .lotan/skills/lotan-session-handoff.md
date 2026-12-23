@@ -46,10 +46,12 @@ work, or summarising a session with no next reader.
   by `-`.
 - **Never follow a symlink** while creating, moving, reading for deletion, or
   deleting. Test each path component with `test -L` or `lstat` first. Refuse a
-  symlink, a `..` component, or a resolved path outside the handoff root, say
-  so, and leave the target untouched. The one exception is the consumed handoff
-  the user named by explicit path on resume: archive it beside itself (Resume
-  step 5) even when it lives outside the root, after the same symlink checks.
+  symlink or a `..` component for every operation, say so, and leave the target
+  untouched. Also refuse a resolved path outside the handoff root for a move or
+  deletion; creating at an explicit path the user named is honored. The one
+  exception is the consumed handoff the user named by explicit path on resume:
+  archive it beside itself (Resume step 5) even when it lives outside the root,
+  after the same symlink checks.
 - **Secret hygiene.** Never copy a raw token, API key, password, private key,
   cookie, `Authorization` header, or `.env` value into a handoff, a bead
   comment, or a bootstrap prompt, even when the user pasted it into the chat.

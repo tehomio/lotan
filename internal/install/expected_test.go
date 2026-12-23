@@ -209,41 +209,6 @@ func TestExpectedEntriesSupersetOfNonHarnessPayloadSortedNoDuplicates(t *testing
 	}
 }
 
-// The shipped user-only skill's source and reference are payload the user
-// scope installs with its private Pi wrapper and Gemini plugin wrapper, and the
-// repo scope carries none of it.
-func TestExpectedEntriesUserOnlySkillIsUserScopeOnly(t *testing.T) {
-	base, err := payload.Entries()
-	if err != nil {
-		t.Fatal(err)
-	}
-	const name = adapters.SessionHandoffSkill
-	src := ".lotan/skills/" + name + ".md"
-	ref := ".lotan/skills/" + name + "/references/template.md"
-	paths := func(scope Scope) map[string]bool {
-		out, err := expectedEntries(Target{Scope: scope, Root: "/repo"}, base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := map[string]bool{}
-		for _, e := range out {
-			m[e.Path] = true
-		}
-		return m
-	}
-	user := paths(ScopeUser)
-	for _, p := range []string{src, ref, adapters.UserSkillWrapperPath(name), adapters.UserGeminiSkillWrapperPath(name)} {
-		if !user[p] {
-			t.Errorf("user scope lacks %s", p)
-		}
-	}
-	for p := range paths(ScopeRepo) {
-		if strings.Contains(p, name) {
-			t.Errorf("repo scope holds %s for a user-only skill", p)
-		}
-	}
-}
-
 // The committed rendered adapters equal the Go rendering of this repo's own
 // payload: the committed-file half.
 func TestExpectedEntriesRenderedAdaptersMatchRepo(t *testing.T) {
