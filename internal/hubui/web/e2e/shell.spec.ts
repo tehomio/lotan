@@ -59,7 +59,6 @@ test.describe("sign in", () => {
     await page.goto("/");
 
     await expect(page.getByRole("heading", { name: "Sign in to the lotan hub" })).toBeVisible();
-    await expect(page.getByText("~/.lotan/server.token")).toBeVisible();
     await expectAccessible(page, testInfo, "auth-gate");
     await snap(page, testInfo, "auth-gate");
 

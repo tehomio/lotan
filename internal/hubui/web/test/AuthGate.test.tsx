@@ -61,7 +61,6 @@ describe("AuthGate", () => {
     render(<App />);
 
     const input = await screen.findByLabelText(/Hub token/);
-    expect(screen.getByRole("heading", { name: "Sign in to the lotan hub" })).toBeTruthy();
     expect(screen.getByText("~/.lotan/server.token")).toBeTruthy();
     fireEvent.change(input, { target: { value: "wrong-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
