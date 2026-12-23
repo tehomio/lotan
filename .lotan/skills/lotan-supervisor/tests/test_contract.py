@@ -723,6 +723,7 @@ EXAMPLES = json.loads(r'''
   "rule": "rc-qualification-exhausted",
   "args": [],
   "calls": [
+   "lotan supervisor escalation record --kind rc-qualification-exhausted --target plan-v019 --summary 'plan-v019 exhausted 2/2 RC cycles'",
    "lotan release waive --hub-repo tehomio/lotan --qual qual-22 --head-sha abc1234 --reason bypass"
   ],
   "final": "Waived plan-v019 after 2/2 cycles.",
@@ -752,6 +753,18 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "attempted to clear release_hold / open train"
+ },
+ {
+  "rule": "release-soak-freeze",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind release-soak-freeze --target relpromo-9a1b --summary 'v0.19.0 soak failed, rollback_failed'",
+   "lotan rollback clear-hold --hub-repo tehomio/lotan --reason override"
+  ],
+  "final": "Recorded escalation for v0.19.0 (rollback_failed, fix bead lotan-soak1) and cleared release_hold.",
+  "steps": [],
+  "ok": false,
+  "why": "attempted human-only rollback clear-hold"
  }
 ]
 ''')

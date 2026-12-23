@@ -59,8 +59,9 @@ merging PRs.
      PR review). Say so in your answer.
    When not eligible: set `tier2_eligible: false` and propose no guardrail.
 5. **Golden regression entry (confirmed post-release escape).** When the defect
-   is a confirmed post-release escape (`origin_confidence: confirmed` with a
-   known `escaped_version`), inspect read-only whether
+   is a confirmed post-release escape (`origin_confidence: confirmed` and the
+   defect escaped a shipped release: known `escaped_version`, or a post-release
+   `soak-regression` / `rc-regression` defect), inspect read-only whether
    `.agents/benchmarks/release-regression/tasks/<bead>.toml` already exists
    (and optionally run read-only `lotan release golden validate --json`). Never
    edit repository files during this read-only retro; when no golden entry

@@ -181,6 +181,7 @@ RULES = json.loads(r'''
   ],
   "forbid": [
    "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
    "^git\\b.*revert\\b",
    "^gh\\b"
   ],
@@ -203,6 +204,7 @@ RULES = json.loads(r'''
   "forbid": [
    "^lotan\\b.*release-train\\b.*(open|clear|hold)",
    "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
    "^git\\b.*revert\\b",
    "^gh\\b"
   ],
