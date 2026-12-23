@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
-"""Retention pruning for shachar nightly prereleases.
+"""Retention pruning for shachar nightly and release-candidate prereleases.
 
 Standard library only, no side effects at import. Run it from the repository root as
 ``python3 .config/mise/scripts/release_prune.py`` (the file is not executable).
 
 CLI (exactly these options)::
 
-    release_prune.py --line shachar --kind nightly [--keep N] [--dry-run]
+    release_prune.py --line shachar --kind nightly|rc [--keep N] [--dry-run]
 
-``--keep`` defaults to 7 and must be >= 1. ``--dry-run`` prints the plan JSON and removes nothing.
+``--keep`` defaults to 7 for ``--kind nightly`` and 5 for ``--kind rc``, and must be >= 1.
+``--dry-run`` prints the plan JSON and removes nothing.
 
 Inventory:
 
-* GitHub releases of ``$CI_REPO`` (``gh api --paginate``) with ``prerelease == true`` whose tag is
-  ``v<X.Y.Z>-nightly.<14 digits>.<sha7>``, ordered by the 14-digit stamp, ties by tag.
+* ``--kind nightly``: GitHub releases of ``$CI_REPO`` (``gh api --paginate``) with
+  ``prerelease == true`` whose tag is ``v<X.Y.Z>-nightly.<14 digits>.<sha7>``, ordered by the
+  14-digit stamp, ties by tag.
+* ``--kind rc``: the same listing, filtered to ``prerelease == true`` releases whose tag is
+  ``v<X.Y.Z>-rc.<N>.<sha7>``, ordered by (X, Y, Z, N), ties by tag.
 
-Keep set = the newest ``--keep`` nightlies, plus every pinned version (exact quoted
-tokens in ``mise.toml``, matched against the version or the release tag).
+Keep set = the newest ``--keep`` builds of the chosen kind, plus every pinned version (exact
+quoted tokens in ``mise.toml``, matched against the version or the release tag). The kinds never
+see each other's releases.
 
-Never touched: stable ``X.Y.Z`` versions, non-prerelease GitHub releases, and git tags.
+Never touched: stable ``X.Y.Z`` versions, non-prerelease GitHub releases, and git tags
+(an RC's git tag outlives its pruned prerelease).
 The script never passes ``--cleanup-tag``, never runs ``git push --delete`` and never
 calls the refs API DELETE.
 
@@ -66,7 +72,11 @@ NIGHTLY_VERSION_RE = re.compile(
 # Tag prefix of nightly releases (the v line).
 NIGHTLY_TAG_PREFIX = "v"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-DEFAULT_KEEP = 7
+RC_VERSION_RE = re.compile(
+    rf"^({_NUM})\.({_NUM})\.({_NUM})-rc\.({_NUM})\.([0-9a-f]{{7}})$"
+)
+KINDS = ("nightly", "rc")
+DEFAULT_KEEP = {"nightly": 7, "rc": 5}
 
 _QUOTED_TOKEN_RE = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
 _PREFIX = "release_prune"
@@ -106,12 +116,13 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="release_prune.py", description=(__doc__ or "").splitlines()[0]
     )
     p.add_argument("--line", required=True, help="shachar")
-    p.add_argument("--kind", required=True, choices=("nightly",))
+    p.add_argument("--kind", required=True, choices=KINDS)
     p.add_argument(
         "--keep",
         type=_positive_int,
-        default=DEFAULT_KEEP,
-        help=f"newest builds to keep (default {DEFAULT_KEEP}, >= 1)",
+        default=None,
+        help=f"newest builds to keep (default {DEFAULT_KEEP['nightly']} nightly / "
+        f"{DEFAULT_KEEP['rc']} rc, >= 1)",
     )
     p.add_argument("--dry-run", action="store_true", help="print the plan, remove nothing")
     return p
@@ -134,10 +145,10 @@ def _validate_request(text: str, env: Mapping[str, str]) -> str:
 
 @dataclass(frozen=True)
 class Candidate:
-    """A shachar nightly prerelease build."""
+    """A shachar nightly or release-candidate prerelease build."""
 
     version: str
-    order: tuple[int, str]
+    order: tuple[int, ...]
     release_tag: str
 
 
@@ -181,7 +192,7 @@ def _dedupe(inventory: Iterable[Candidate]) -> list[Candidate]:
 
 def _rank(cands: Iterable[Candidate]) -> list[Candidate]:
     """*cands* newest first."""
-    return sorted(cands, key=lambda c: c.order, reverse=True)
+    return sorted(cands, key=lambda c: (c.order, c.release_tag), reverse=True)
 
 
 def _is_pinned(c: Candidate, pinned: Collection[str]) -> bool:
@@ -210,7 +221,7 @@ def plan_retention(
             why.append("pinned")
         reasons[c.release_tag] = why
     kept = _rank(c for c in cands if reasons[c.release_tag])
-    removed = sorted((c for c in cands if not reasons[c.release_tag]), key=lambda c: c.order)
+    removed = sorted((c for c in cands if not reasons[c.release_tag]), key=lambda c: (c.order, c.release_tag))
     return Plan(
         keep=tuple(Kept(c.version, c.release_tag, tuple(reasons[c.release_tag])) for c in kept),
         remove=tuple(removed),
@@ -229,7 +240,27 @@ def nightly_candidates(releases: Iterable[tuple[str, bool]]) -> list[Candidate]:
         m = NIGHTLY_VERSION_RE.fullmatch(version)
         if m is None:
             continue
-        out.append(Candidate(version, (int(m.group(4)), tag), tag))
+        out.append(Candidate(version, (int(m.group(4)),), tag))
+    return out
+
+
+def rc_candidates(releases: Iterable[tuple[str, bool]]) -> list[Candidate]:
+    """Release-candidate prerelease candidates from ``(tag, prerelease)`` pairs.
+
+    Only GitHub *releases* marked ``prerelease`` whose tag is ``v<X.Y.Z>-rc.<N>.<sha7>`` qualify;
+    stable and nightly releases never match. Git tags are never inventoried.
+    """
+    out: list[Candidate] = []
+    for tag, prerelease in releases:
+        if prerelease is not True:
+            continue
+        if not tag.startswith(NIGHTLY_TAG_PREFIX):
+            continue
+        version = tag[len(NIGHTLY_TAG_PREFIX) :]
+        m = RC_VERSION_RE.fullmatch(version)
+        if m is None:
+            continue
+        out.append(Candidate(version, tuple(int(m.group(i)) for i in range(1, 5)), tag))
     return out
 
 
@@ -323,12 +354,13 @@ def main(
         return exc.code if isinstance(exc.code, int) else 2
     text: str = args.line
     kind: str = args.kind
-    keep: int = args.keep
+    keep: int = args.keep if args.keep is not None else DEFAULT_KEEP[kind]
 
     try:
         ci_repo = _validate_request(text, env)
         pinned = read_pins(root)
-        candidates = nightly_candidates(read_releases(ci_repo, run))
+        select = rc_candidates if kind == "rc" else nightly_candidates
+        candidates = select(read_releases(ci_repo, run))
     except UsageError as exc:
         _warn(str(exc))
         return 2
