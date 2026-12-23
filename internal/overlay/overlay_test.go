@@ -277,6 +277,7 @@ func layerFile(t *testing.T, root, name, content string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Three-layer overlays with opt-in `append` and `override` modes
 func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
 	global, repo, home := t.TempDir(), t.TempDir(), t.TempDir()
 	layerFile(t, global, "overlay/overlay.toml", "[skills.corp]\ndescription = 'Corp'\n[personas.reviewer]\nmode = 'append'\nexclude_tools = 'edit, write'\n")

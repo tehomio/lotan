@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/build"
 	"io/fs"
@@ -553,7 +554,14 @@ func TestTier1IntegrationBuildTagIsolation(t *testing.T) {
 	bareCtx.BuildTags = nil
 	for _, dir := range []string{"../itest", "../itest/live"} {
 		pkg, err := bareCtx.ImportDir(dir, 0)
-		if err == nil && (len(pkg.GoFiles) > 0 || len(pkg.TestGoFiles) > 0 || len(pkg.XTestGoFiles) > 0) {
+		var noGo *build.NoGoError
+		if err != nil {
+			if !errors.As(err, &noGo) {
+				t.Fatalf("bare build ImportDir(%s): unexpected error %v", dir, err)
+			}
+			continue
+		}
+		if len(pkg.GoFiles) > 0 || len(pkg.TestGoFiles) > 0 || len(pkg.XTestGoFiles) > 0 {
 			t.Fatalf("bare build without integration tags compiled files in %s: go=%v test=%v xtest=%v",
 				dir, pkg.GoFiles, pkg.TestGoFiles, pkg.XTestGoFiles)
 		}

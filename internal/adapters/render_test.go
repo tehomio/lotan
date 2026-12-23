@@ -75,7 +75,6 @@ func renderMap(t *testing.T, es []archive.Entry) map[string]string {
 	return m
 }
 
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Adapter and overlay markers use the `lotan` name
 func TestRenderNativeAgentsAndManifest(t *testing.T) {
 	config := baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"review\"\n"
 	tmpl := "---\nname: agy-{{name}}\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n" + GeneratedMarker + "\nRead `{{source}}`.\n"

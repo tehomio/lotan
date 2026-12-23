@@ -17,7 +17,6 @@ import (
 // preserved keys, ensure_ascii escaping with <, > and & left alone, Python's
 // number forms, and cross-family author/reviewer routing), and Activate writes
 // no .pi/settings.same-family.json.
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#The shipped default ladder reproduces the existing bindings
 func TestActivateMatchesGoldens(t *testing.T) {
 	for _, profile := range []string{"claude", "codex"} {
 		t.Run(profile, func(t *testing.T) {
