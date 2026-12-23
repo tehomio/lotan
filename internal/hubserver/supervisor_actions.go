@@ -2264,6 +2264,32 @@ func approvalAdapter(a hubstore.Approval) string {
 	return d.Adapter
 }
 
+// approvalCommit is the commit SHA recorded on a deploy approval card, or ""
+// when none is recorded.
+func approvalCommit(a hubstore.Approval) string {
+	var d struct {
+		Commit string `json:"commit"`
+	}
+	if a.DetailsJSON == "" || json.Unmarshal([]byte(a.DetailsJSON), &d) != nil {
+		return ""
+	}
+	return strings.TrimSpace(d.Commit)
+}
+
+// commitSHAsMatch reports whether two commit SHAs match by case-insensitive
+// prefix (so a short SHA matches its full SHA in either direction).
+func commitSHAsMatch(a, b string) bool {
+	a, b = strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	return a != "" && strings.HasPrefix(b, a)
+}
+
+func isCommitNotOnDefaultBranch(err error) bool {
+	return errors.Is(err, hubcloseout.ErrCommitNotOnDefaultBranch) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch)
+}
+
 // deployApprovalMatches reports whether approval a governs a deploy of
 // adapter for target in hubRepoID.
 func deployApprovalMatches(a hubstore.Approval, hubRepoID, target, adapter string) bool {
@@ -2294,8 +2320,16 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "adapter is required")
 		return
 	}
+	if body.DeploySHA != "" && !hubcloseout.IsValidCommitSHA(body.DeploySHA) {
+		writeError(w, http.StatusBadRequest, "bad-request", "deploySha must be a 7-40 hex commit SHA")
+		return
+	}
 	if s.opts.Deployer == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "no deploy executor is configured on this hub")
+		return
+	}
+	if s.opts.DeployCommitCheck == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "no deploy commit verifier is configured on this hub")
 		return
 	}
 	target := cmp.Or(body.BeadID, body.Adapter)
@@ -2320,6 +2354,37 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("approval %s is not a deploy approval of adapter %s for %s in %s", approval.ApprovalID, body.Adapter, target, repo.HubRepoID))
 		return
 	}
+	cardCommit := ""
+	if found {
+		cardCommit = approvalCommit(approval)
+	}
+	if body.DeploySHA != "" && cardCommit != "" && !commitSHAsMatch(body.DeploySHA, cardCommit) {
+		s.deny(w, r, ev, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s is for commit %s, not %s", approval.ApprovalID, cardCommit, body.DeploySHA))
+		return
+	}
+	commit := cmp.Or(body.DeploySHA, cardCommit)
+	if commit != "" {
+		detail["commit"] = commit
+	}
+	if !rt.DeployHold {
+		if commit == "" {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", "deploy requires a commit SHA on the default branch")
+			return
+		}
+		if !hubcloseout.IsValidCommitSHA(commit) {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", fmt.Sprintf("invalid commit SHA %q", commit))
+			return
+		}
+		if err := s.opts.DeployCommitCheck(r.Context(), repo, commit); err != nil {
+			if isCommitNotOnDefaultBranch(err) {
+				s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+				return
+			}
+			s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
+			return
+		}
+	}
 	state := hubdeploy.ApprovalNone
 	if found {
 		state = hubdeploy.ApprovalState(approval.Status)
@@ -2327,7 +2392,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.opts.Deployer.Execute(r.Context(), hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
-		DeployHold: rt.DeployHold, Approval: state, DeploySHA: body.DeploySHA, PreviousDeploySHA: body.PreviousSHA,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
 	})
 	var failed *hubdeploy.FailedError
 	switch {
@@ -2338,11 +2403,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 		s.deny(w, r, ev, http.StatusConflict, "deploy-hold", msg)
 		return
+	case isCommitNotOnDefaultBranch(err):
+		s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+		return
 	case errors.Is(err, hubdeploy.ErrUnknownAdapter):
 		s.deny(w, r, ev, http.StatusNotFound, "unknown-adapter", err.Error())
 		return
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
-		s.deployNeedsApproval(w, r, st, repo, ev, body, target, approval, found, res, err)
+		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found, res, err)
 		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut
@@ -2363,7 +2431,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if pd := s.postDeploy(); pd != nil {
 		post, perr := pd.Run(r.Context(), PostDeployRequest{
 			Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID,
-			DeploySHA: body.DeploySHA, PreviousSHA: body.PreviousSHA,
+			DeploySHA: commit, PreviousSHA: body.PreviousSHA,
 		})
 		out.PostDeploy = newPostDeployView(post)
 		if post.Configured {
@@ -2409,11 +2477,11 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 // deployNeedsApproval answers a deploy refused for want of approval: 409,
 // opening a pending card when the target has none yet.
 func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
-	body deployRequest, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
+	body deployRequest, commit, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
 ) {
 	if !found {
 		details, _ := json.Marshal(map[string]any{
-			"adapter": body.Adapter, "bead": body.BeadID, "changedFiles": body.ChangedFiles,
+			"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
 			"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
 		})
 		created, err := st.PutApproval(r.Context(), hubstore.Approval{
@@ -2534,6 +2602,11 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.decideReleasePromoteApproval(w, r, st, a, body.Note, ev)
 		return
 	}
+	if a.Kind == approvalKindDeploy && status == hubstore.ApprovalApproved {
+		if !s.checkDeployApprovalCommit(w, r, st, a, ev) {
+			return
+		}
+	}
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{ApprovalID: id, Status: status, DecidedBy: actor(r), Note: body.Note, Now: s.auth.now()})
 	switch {
 	case errors.Is(err, hubstore.ErrApprovalNotPending):
@@ -2559,6 +2632,47 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	s.publish(ChangeApprovals, a.HubRepoID)
 	s.approvalDecided(r.Context(), a)
 	s.succeed(w, r, ev, http.StatusOK, newApprovalView(a))
+}
+
+// checkDeployApprovalCommit enforces the default-branch commit guard before
+// approving a deploy card. Any refusal leaves the card pending and writes the
+// HTTP response + audit entry, returning false.
+func (s *Server) checkDeployApprovalCommit(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, ev AuditEvent) bool {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, ev, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return false
+	}
+	if s.opts.DeployCommitCheck == nil {
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "no deploy commit verifier is configured on this hub")
+		return false
+	}
+	commit := approvalCommit(a)
+	if commit == "" {
+		s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", "deploy approval card names no commit SHA")
+		return false
+	}
+	if !hubcloseout.IsValidCommitSHA(commit) {
+		s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", fmt.Sprintf("deploy approval card has invalid commit SHA %q", commit))
+		return false
+	}
+	repo, err := st.GetRepo(r.Context(), a.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.fail(w, r, ev, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
+		return false
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return false
+	}
+	if err := s.opts.DeployCommitCheck(r.Context(), repo, commit); err != nil {
+		if isCommitNotOnDefaultBranch(err) {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+			return false
+		}
+		s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
+		return false
+	}
+	return true
 }
 
 // decideRenovateMergeApproval executes an operator approval of a renovate-merge

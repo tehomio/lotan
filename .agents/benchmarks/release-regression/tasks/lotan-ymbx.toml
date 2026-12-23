@@ -1,0 +1,25 @@
+id = "lotan-ymbx"
+title = "A soak reported twice yields a distinct defect event id for every report"
+surface = "cross-surface"
+tier = "micro"
+prompt = """
+Deterministic replay of lotan-ymbx (escaped in v0.14.7): deployRegressionEvent derived one event id from the soak id, so reporting one soak twice hit the hub_defect_events.event_id UNIQUE constraint. Two reports of one soak must yield distinct event ids. Runs a probe test against the release candidate's source."""
+timeout_s = 180
+
+[fixture]
+dir = "fixtures/lotan-ymbx"
+
+[regression]
+bead_id = "lotan-ymbx"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+graduated_test = ""
+components = ["hubsupervisor", "defects"]
+risk_weight = 8
+created_at = "2026-12-23T00:00:00Z"
+replay_command = ["fixtures/lotan-ymbx/replay.sh"]
+
+# The replay exits 0 only when the escape stays fixed and prints the sentinel last.
+[expect.outcome]
+contains = ["replay ok: lotan-ymbx"]

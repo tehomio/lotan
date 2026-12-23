@@ -158,6 +158,46 @@ func TestExecuteWithVaultPolicyButNoVaultFails(t *testing.T) {
 	}
 }
 
+func TestExecuteVerifyCommitRefusesEmptyAndNonDefaultBranch(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	prog := script(t, "touch "+marker)
+	const mainSHA = "1111111111111111111111111111111111111111"
+	const epicSHA = "2222222222222222222222222222222222222222"
+
+	ex := executor(DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, nil)
+	ex.VerifyCommit = func(_ context.Context, _, commit string) error {
+		if commit == epicSHA {
+			return ErrCommitNotOnDefaultBranch
+		}
+		return nil
+	}
+
+	for name, sha := range map[string]string{
+		"empty commit":  "",
+		"branch commit": epicSHA,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ex.Execute(context.Background(), Request{
+				Adapter: "k8s", HubRepoID: "org/repo", Approval: ApprovalApproved, DeploySHA: sha,
+			})
+			if !errors.Is(err, ErrCommitNotOnDefaultBranch) {
+				t.Fatalf("Execute err = %v, want ErrCommitNotOnDefaultBranch", err)
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Fatal("adapter ran despite non-default-branch refusal")
+			}
+		})
+	}
+
+	// Default-branch commit with approval succeeds.
+	res, err := ex.Execute(context.Background(), Request{
+		Adapter: "k8s", HubRepoID: "org/repo", Approval: ApprovalApproved, DeploySHA: mainSHA,
+	})
+	if err != nil || !res.OK() {
+		t.Fatalf("Execute(mainSHA) = %+v, %v; want ok", res, err)
+	}
+}
+
 func TestValidateVerifyRollbackAndSoak(t *testing.T) {
 	prog := script(t, "true")
 	base := func(mut func(*DeployAdapterConfig)) DeployAdapterConfig {

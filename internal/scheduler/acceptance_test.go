@@ -338,6 +338,46 @@ func TestStandaloneAcceptancePassRemediationAndEscalation(t *testing.T) {
 		}
 	})
 
+	assertQueued := func(t *testing.T, w *world, epicID string) {
+		t.Helper()
+		board, err := w.S.Store.LoadBoard()
+		if err != nil {
+			t.Fatalf("LoadBoard: %v", err)
+		}
+		c := board.EpicCloseouts[epicID]
+		if c.Stage != model.CloseoutAcceptanceQueued || c.AcceptanceStatus != string(acceptance.StatusPending) ||
+			c.AcceptanceHeadSHA != testAcceptanceSHA {
+			t.Errorf("closeout = %+v, want acceptance-queued/pending at %s", c, testAcceptanceSHA)
+		}
+		if st, _ := acceptance.ReadState(w.Beads.Records[epicID]); st != nil && st.Status == acceptance.StatusRunning {
+			t.Errorf("acceptance state = %+v, want not running with no live run", st)
+		}
+	}
+
+	t.Run("paused tick shows acceptance queued, not running", func(t *testing.T) {
+		w, epicID := setup(t, 2)
+		pauseSet(w, "", "")
+		if _, err := w.S.Tick(nil, nil); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		if len(w.Zellij.Spawns) != 0 {
+			t.Fatalf("spawns = %d, want 0 while paused", len(w.Zellij.Spawns))
+		}
+		assertQueued(t, w, epicID)
+	})
+
+	t.Run("refused claim resets running state and stays queued", func(t *testing.T) {
+		w, epicID := setup(t, 2)
+		w.Beads.ClaimError = errClaimRefused
+		if _, err := w.S.Tick(nil, nil); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		if len(w.Zellij.Spawns) != 0 {
+			t.Fatalf("spawns = %d, want 0 after a refused claim", len(w.Zellij.Spawns))
+		}
+		assertQueued(t, w, epicID)
+	})
+
 	t.Run("remediation deduplicates against existing child bead", func(t *testing.T) {
 		w, epicID := setup(t, 2)
 		if _, err := w.S.Tick(nil, nil); err != nil {

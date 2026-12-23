@@ -127,6 +127,10 @@ type Options struct {
 	// Deployer runs trusted server-config deploy adapters
 	// (*hubdeploy.Executor).
 	Deployer Deployer
+	// DeployCommitCheck verifies that a deploy's commit SHA is an ancestor of
+	// the repository's default branch. When nil, deploy and deploy-approval
+	// routes refuse 503 unavailable (fail closed).
+	DeployCommitCheck func(ctx context.Context, repo hubstore.Repo, commit string) error
 	// MaxBranchResets caps the ResetBranch relays per repository branch
 	// (hub_reset_counters) that a supervisor may make; an admin may
 	// override it. Zero means DefaultMaxBranchResets.

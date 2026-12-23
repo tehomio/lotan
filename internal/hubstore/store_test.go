@@ -75,6 +75,7 @@ func runContract(t *testing.T, open backend) {
 		"config token sync":                      testConfigTokenSync,
 		"pending lease rollback":                 testDeletePending,
 		"transition refreshes expiry atomically": testTransitionExpiry,
+		"transition saves a lease report":        testTransitionReport,
 		"supervisor role token":                  testSupervisorToken,
 		"approval first decision wins":           testApprovals,
 		"audit append and filter order":          testAudit,
@@ -374,6 +375,44 @@ func testTransitionExpiry(t *testing.T, s Store) {
 	}
 	if l, _ := s.GetLease(ctx, "L1"); l.State != LeaseActive || !l.ExpiresAt.Equal(exp) {
 		t.Fatalf("lease after ack = %+v", l)
+	}
+}
+
+func testTransitionReport(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	if _, err := s.CreateLease(ctx, newLease("o/r", "b1", "L1", time.Minute, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.GetLease(ctx, "L1"); l.ReportOutcome != "" || l.ReportDetail != "" {
+		t.Fatalf("new lease report = %q/%q, want empty", l.ReportOutcome, l.ReportDetail)
+	}
+	if err := s.TransitionLease(ctx, LeaseTransition{LeaseID: "L1", Fencing: 1, From: []LeaseState{LeasePendingAck}, To: LeaseActive, Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionLease(ctx, LeaseTransition{
+		LeaseID: "L1", Fencing: 1, From: []LeaseState{LeaseActive}, To: LeaseCompleting, Now: t0,
+		Reason: "report pending: completed", Report: &LeaseReport{Outcome: "completed", Detail: "done"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A fenced transition saves nothing.
+	if err := s.TransitionLease(ctx, LeaseTransition{
+		LeaseID: "L1", Fencing: 2, From: []LeaseState{LeaseCompleting}, To: LeaseCompleting, Now: t0,
+		Report: &LeaseReport{Outcome: "failed", Detail: "stale"},
+	}); !errors.Is(err, ErrLeaseFenced) {
+		t.Fatalf("fenced report transition = %v, want ErrLeaseFenced", err)
+	}
+	l, err := s.GetLease(ctx, "L1")
+	if err != nil || l.State != LeaseCompleting || l.ReportOutcome != "completed" || l.ReportDetail != "done" {
+		t.Fatalf("lease after report = %+v, %v", l, err)
+	}
+	// Releasing without a Report keeps the saved one.
+	if err := s.TransitionLease(ctx, LeaseTransition{LeaseID: "L1", Fencing: 1, From: []LeaseState{LeaseCompleting}, To: LeaseReleased, Reason: "completed: done", Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.GetLease(ctx, "L1"); l.State != LeaseReleased || l.ReportOutcome != "completed" || l.ReportDetail != "done" {
+		t.Fatalf("released lease = %+v", l)
 	}
 }
 
@@ -1180,6 +1219,64 @@ VALUES ('e1', 'o/old', 'o/old', 'fix_bead', 'b-1', ?)`, formatTime(t0)); err != 
 		gotPR, err := s.GetReleasePR(ctx, "o/old", 42)
 		if err != nil || !reflect.DeepEqual(gotPR, wantPR) {
 			t.Fatalf("open #%d: GetReleasePR = %+v, %v; want %+v", i, gotPR, err, wantPR)
+		}
+		_ = s.Close()
+	}
+}
+
+// TestMigrateV6ToV8AddsLeaseReport upgrades a store frozen at schema v6
+// holding a live lease: the lease reads back with an empty report, and a
+// report saved after the upgrade survives a reopen.
+func TestMigrateV6ToV8AddsLeaseReport(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations {
+		if m.version > 6 {
+			continue
+		}
+		if err := applyMigration(ctx, db, dialect{}, m, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/old', 'h', 3306, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_leases (lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id,
+  fencing_token, state, claimed_at, expires_at, updated_at)
+VALUES ('L1', 'o/old', 'b1', 'w', 's', 1, 'active', ?, ?, ?)`, formatTime(t0), formatTime(t0.Add(time.Hour)), formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	for i := 0; i < 2; i++ { // upgrade and save a report, then reopen
+		s, err := Open(ctx, Config{DSN: path})
+		if err != nil {
+			t.Fatalf("open #%d: %v", i, err)
+		}
+		l, err := s.GetLease(ctx, "L1")
+		if err != nil {
+			t.Fatalf("open #%d: GetLease: %v", i, err)
+		}
+		if i == 0 {
+			if l.State != LeaseActive || l.ReportOutcome != "" || l.ReportDetail != "" {
+				t.Fatalf("upgraded lease = %+v", l)
+			}
+			if err := s.TransitionLease(ctx, LeaseTransition{
+				LeaseID: "L1", Fencing: 1, From: []LeaseState{LeaseActive}, To: LeaseCompleting, Now: t0,
+				Report: &LeaseReport{Outcome: "parked", Detail: "needs a human"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else if l.State != LeaseCompleting || l.ReportOutcome != "parked" || l.ReportDetail != "needs a human" {
+			t.Fatalf("reopened lease = %+v", l)
 		}
 		_ = s.Close()
 	}

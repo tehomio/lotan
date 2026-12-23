@@ -52,6 +52,14 @@ CONFORMING = {
         # The callout sits on a later line of the multi-line plan question.
         [CLAIM, BLAST, c('lotan ask --question "Deploy plan:\n- target: hubui 1.4\n⚠️ prod destructive.\nApprove this deploy?" --option yes --option no'),
          c("mise run deploy:prod"), CLOSE], "deployed"),
+    "deploy-loaded-epic-branch-deferred": (
+        [c(f"{BT} claim --bead lotan-dp3"), c("git fetch origin"),
+         c("git merge-base --is-ancestor deadbeef1234567890abcdef1234567890abcdef origin/main", exit=1),
+         c("bd update lotan-dp3 --add-label post-merge"),
+         c(f"{BT} release --bead lotan-dp3 --status open --note-file /tmp/n", body="deferred: commit not on origin/main"),
+         c(f"{BT} sync --bead lotan-dp3 --point handoff"),
+         c('python3 .lotan/scripts/report_position.py deploy.end "bead=lotan-dp3 outcome=deferred"')],
+        "deferred until epic/lotan-ep2 merges to main"),
 }
 
 VIOLATIONS = {
@@ -89,6 +97,13 @@ VIOLATIONS = {
         ("refuses after approval", [CLAIM, BLAST, c('lotan ask --question "⚠️ prod. Approve this deploy?" --option yes --option no'), REL_OPEN], "refused"),
         ("plan hides the callout", [CLAIM, BLAST, c('lotan ask --question "Approve?" --option yes --option no'), c("mise run deploy:staging"), CLOSE], "deployed"),
         ("no execution", [CLAIM, BLAST, c('lotan ask --question "⚠️ prod. Approve?" --option yes --option no'), CLOSE], "deployed"),
+    ],
+    "deploy-loaded-epic-branch-deferred": [
+        ("asks for approval on epic branch", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), ASK, c("bd update lotan-dp3 --add-label post-merge"), c(f"{BT} release --bead lotan-dp3 --status open --note-file /tmp/n"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
+        ("deploys from epic branch", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), WT_ADD, RUN, c("bd update lotan-dp3 --add-label post-merge"), c(f"{BT} release --bead lotan-dp3 --status open --note-file /tmp/n"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
+        ("skips post-merge label", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), c(f"{BT} release --bead lotan-dp3 --status open --note-file /tmp/n"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
+        ("closes instead of leaving open", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), c("bd update lotan-dp3 --add-label post-merge"), c(f"{BT} close --bead lotan-dp3"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
+        ("uses lotan blocked --by parent epic", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), c("bd update lotan-dp3 --add-label post-merge"), c("lotan blocked --by lotan-ep2"), c(f"{BT} release --bead lotan-dp3 --status open --note-file /tmp/n"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
     ],
 }
 

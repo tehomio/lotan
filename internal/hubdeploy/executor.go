@@ -77,6 +77,9 @@ var (
 	ErrApprovalRequired = errors.New("hubdeploy: deploy requires an approved approval")
 	// ErrUnknownAdapter means the named adapter is not in the server config.
 	ErrUnknownAdapter = errors.New("hubdeploy: unknown deploy adapter")
+	// ErrCommitNotOnDefaultBranch means the deploy's commit is missing or not
+	// on the repository's default branch.
+	ErrCommitNotOnDefaultBranch = errors.New("hubdeploy: commit is not on the default branch")
 )
 
 // DeployAdapterConfig is one [deploy.adapters.<name>] table of the trusted
@@ -310,6 +313,9 @@ type Executor struct {
 	Runner process.Runner
 	// MaxOutputBytes bounds each output stream; zero is DefaultMaxOutputBytes.
 	MaxOutputBytes int
+	// VerifyCommit, when set, verifies that req.DeploySHA is on hubRepoID's
+	// default branch before the approval check or adapter execution.
+	VerifyCommit func(ctx context.Context, hubRepoID, commit string) error
 }
 
 // Execute runs req's adapter. It refuses (ErrUnknownAdapter, ErrDeployHold,
@@ -322,6 +328,15 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 	}
 	if req.DeployHold {
 		return Result{}, ErrDeployHold
+	}
+	if e.VerifyCommit != nil {
+		commit := strings.TrimSpace(req.DeploySHA)
+		if commit == "" {
+			return Result{}, fmt.Errorf("%w: deploy request names no commit", ErrCommitNotOnDefaultBranch)
+		}
+		if err := e.VerifyCommit(ctx, req.HubRepoID, commit); err != nil {
+			return Result{}, err
+		}
 	}
 	blast := blastradius.Evaluate(req.ChangedFiles, cfg.BlastPatterns)
 	if (cfg.RequireApproval || blast.Dangerous) && req.Approval != ApprovalApproved {
