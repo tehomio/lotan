@@ -1182,7 +1182,11 @@ export interface ReleaseQualificationView {
   layer1DurationMs: number;
   layer2Status: string;
   layer2DurationMs: number;
-  /** Ring 0b staging (lotan-server-staging) status; empty when not run. */
+  /**
+   * Ring 0b staging (lotan-server-staging) status. The hub stores "skipped" when
+   * unset, so on a plan that requires staging "skipped" (or empty) still means
+   * pending; only on a plan without staging does it mean not required.
+   */
   stagingStatus: string;
   goldenTierAStatus: string;
   goldenTierBStatus: string;

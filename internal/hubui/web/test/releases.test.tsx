@@ -240,6 +240,52 @@ describe("Releases tab", () => {
     expect(posted).toEqual([{ url: `${REPO}/release-promotions/promo-1/soak-result`, body: { result: "failed", reason: "error budget burned" } }]);
   });
 
+  it("keeps Ring 0b pending on a plan that requires staging while the hub reports the default skipped", async () => {
+    stubHub({ plans: [plan({ state: "qualifying" })], quals: [qual({ status: "running", layer2Status: "running", stagingStatus: "skipped" })], promos: [] });
+    renderReleases();
+
+    const rc = await screen.findByRole("region", { name: /RC qualification & attestation/ });
+    expect(within(rc).getByText("Ring 0b staging").nextElementSibling?.textContent).toBe("pending");
+    const rings = within(screen.getByRole("region", { name: /Promotion rings/ })).getAllByRole("listitem");
+    expect(rings[1].textContent).toMatch(/Ring 0bStaging.*pending/);
+    expect(rings[1].textContent).not.toMatch(/not required/);
+  });
+
+  it("reads the rings from the live RC at the plan's head only, never from a stale or superseded one", async () => {
+    stubHub({ plans: [plan({ state: "qualifying" })], quals: [qual({ headSha: "0ld0ld0", status: "failed", stagingStatus: "failed" })], promos: [] });
+    renderReleases();
+
+    const rings = within(await screen.findByRole("region", { name: /Promotion rings/ })).getAllByRole("listitem");
+    expect(rings[0].textContent).toMatch(/Ring 0RC sandbox.*pending/);
+    expect(rings[1].textContent).toMatch(/Ring 0bStaging.*pending/);
+  });
+
+  it("never lets another component's unlinked attestation at the same head enable Promote", async () => {
+    stubHub({ plans: [plan({ component: "api" })], quals: [qual({ planId: undefined, component: "web" })], promos: [] });
+    renderReleases();
+
+    const card = await screen.findByRole("region", { name: /Release plan plan-v019/ });
+    expect((within(card).getByRole("button", { name: "Promote" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/No RC has been qualified for this plan yet/)).toBeTruthy();
+  });
+
+  it("renders repeated risk reasons, items and filed beads without key collisions", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    stubHub({
+      plans: [plan({ riskReasons: ["hub UI: internal/hubui/", "hub UI: internal/hubui/"], items: ["#519", "#519"] })],
+      quals: [qual({ filedBeads: ["app-qa1", "app-qa1"] })],
+      promos: [],
+    });
+    renderReleases();
+
+    const card = await screen.findByRole("region", { name: /Release plan plan-v019/ });
+    expect(within(card).getAllByText("hub UI: internal/hubui/")).toHaveLength(2);
+    expect(within(card).getAllByText("#519")).toHaveLength(2);
+    expect(screen.getAllByText("app-qa1")).toHaveLength(2);
+    expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
+    errors.mockRestore();
+  });
+
   it("re-fetches on its repository's release-pipeline events only", async () => {
     let quals = [qual({ status: "running", layer1Status: "running" })];
     const { fetchMock } = stubHub({

@@ -146,10 +146,34 @@ export function currentPlan(plans: readonly ReleasePlanView[]): ReleasePlanView 
   return plans.find((p) => !TERMINAL_PLAN.has(p.state)) ?? plans[0];
 }
 
-/** A plan's qualifications, newest first: linked by plan id, or unlinked but at its RC head. */
+/**
+ * A plan's qualifications, newest first: linked by plan id, or unlinked but at
+ * its RC head for its component (the hub looks attestations up by repository,
+ * head and plan component, so another component's RC never vouches for it).
+ */
 function planQualifications(plan: ReleasePlanView, quals: readonly ReleaseQualificationView[]) {
   const head = (plan.rcHeadSha ?? "").toLowerCase();
-  return quals.filter((q) => q.planId === plan.planId || (!q.planId && head !== "" && q.headSha.toLowerCase() === head));
+  return quals.filter(
+    (q) => q.planId === plan.planId || (!q.planId && head !== "" && q.headSha.toLowerCase() === head && q.component === plan.component),
+  );
+}
+
+/** The qualification a plan is judged by: the live one at its RC head, else the newest. */
+function currentQualification(plan: ReleasePlanView, quals: readonly ReleaseQualificationView[]) {
+  const head = (plan.rcHeadSha ?? "").toLowerCase();
+  return quals.find((q) => head !== "" && q.headSha.toLowerCase() === head && q.status !== "superseded") ?? quals[0];
+}
+
+/**
+ * q's Ring 0b staging status for plan, as the hub reads it: on a plan that
+ * requires staging, an unset or "skipped" status (the store's default) is still
+ * pending unless an admin waived the RC; "skipped" means not required otherwise.
+ */
+function stagingStatus(plan: ReleasePlanView, q: ReleaseQualificationView | undefined): string {
+  const s = q?.stagingStatus ?? "";
+  if (!plan.requiresStaging) return s || "skipped";
+  if (s !== "" && s !== "skipped") return s;
+  return q?.status === "waived" ? "waived" : "pending";
 }
 
 const H2 = "m-0 flex flex-wrap items-center gap-2 text-[0.9375rem] font-semibold";
@@ -492,8 +516,8 @@ function PlanCard({ hubRepoId, plan, qual, onChanged }: { hubRepoId: string; pla
                   Risk reasons
                 </h3>
                 <ul aria-labelledby={reasonsId} className="m-0 flex list-disc flex-col gap-0.5 pl-5 text-[0.8125rem] break-words">
-                  {plan.riskReasons.map((r) => (
-                    <li key={r}>{r}</li>
+                  {plan.riskReasons.map((r, i) => (
+                    <li key={`${i}:${r}`}>{r}</li>
                   ))}
                 </ul>
               </>
@@ -530,9 +554,9 @@ function PlanCard({ hubRepoId, plan, qual, onChanged }: { hubRepoId: string; pla
                   Admitted items
                 </h3>
                 <ul aria-labelledby={itemsId} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                  {plan.items.map((i) => (
-                    <li key={i} className="rounded-md border border-line bg-inset px-1.5 font-mono text-xs break-all">
-                      {i}
+                  {plan.items.map((item, i) => (
+                    <li key={`${i}:${item}`} className="rounded-md border border-line bg-inset px-1.5 font-mono text-xs break-all">
+                      {item}
                     </li>
                   ))}
                 </ul>
@@ -613,8 +637,7 @@ function QualificationPanel({
   const headingId = useId();
   const beadsId = useId();
   const earlierId = useId();
-  const head = (plan.rcHeadSha ?? "").toLowerCase();
-  const current = quals.find((q) => head !== "" && q.headSha.toLowerCase() === head && q.status !== "superseded") ?? quals[0];
+  const current = currentQualification(plan, quals);
   if (!current) {
     return (
       <Panel title="RC qualification & attestation" icon={ShieldCheck} headingId={headingId}>
@@ -627,7 +650,7 @@ function QualificationPanel({
   }
   const attested = attestationSatisfied(current, plan.rcHeadSha || current.headSha);
   const earlier = quals.filter((q) => q !== current);
-  const staging = current.stagingStatus || (plan.requiresStaging ? "pending" : "");
+  const staging = stagingStatus(plan, current);
   return (
     <Panel
       title="RC qualification & attestation"
@@ -671,7 +694,7 @@ function QualificationPanel({
           </ul>
           <dl className="m-0 flex flex-col gap-1.5 text-[0.8125rem]">
             <Fact term="Ring 0b staging">
-              {staging ? <Pill tone={stageTone(staging)}>{words(staging)}</Pill> : <span className="text-muted">not required</span>}
+              {staging === "skipped" ? <span className="text-muted">not required</span> : <Pill tone={stageTone(staging)}>{words(staging)}</Pill>}
             </Fact>
             <Fact term="Golden Tier A">
               <Pill tone={stageTone(current.goldenTierAStatus)}>{current.goldenTierAStatus ? words(current.goldenTierAStatus) : "not run"}</Pill>
@@ -690,8 +713,8 @@ function QualificationPanel({
               Filed beads
             </h3>
             <ul aria-labelledby={beadsId} className="m-0 mt-1 flex list-none flex-wrap gap-1.5 p-0">
-              {current.filedBeads.map((b) => (
-                <li key={b} className="rounded-md border border-line bg-inset px-1.5 font-mono text-xs break-all">
+              {current.filedBeads.map((b, i) => (
+                <li key={`${i}:${b}`} className="rounded-md border border-line bg-inset px-1.5 font-mono text-xs break-all">
                   {b}
                 </li>
               ))}
@@ -732,8 +755,13 @@ interface RingStep {
   promo?: ReleasePromotionView;
 }
 
-/** Each ring's status: its newest promotion row, else what the plan and RC say about it. */
-function ringSteps(plan: ReleasePlanView, qual: ReleaseQualificationView | undefined, promos: readonly ReleasePromotionView[]): RingStep[] {
+/**
+ * Each ring's status: its newest promotion row, else what the plan and its live
+ * RC at the plan's head say about it (a superseded or stale RC says nothing).
+ */
+function ringSteps(plan: ReleasePlanView, current: ReleaseQualificationView | undefined, promos: readonly ReleasePromotionView[]): RingStep[] {
+  const head = (plan.rcHeadSha ?? "").toLowerCase();
+  const qual = current && current.status !== "superseded" && (head === "" || current.headSha.toLowerCase() === head) ? current : undefined;
   return RINGS.map(({ ring, name, detail }) => {
     const promo = promos.find((p) => p.ring === ring);
     if (promo) return { ring, name, detail, status: promo.status, promo };
@@ -741,10 +769,7 @@ function ringSteps(plan: ReleasePlanView, qual: ReleaseQualificationView | undef
       const q = qual?.status;
       return { ring, name, detail, status: q === "queued" || q === "running" ? "deploying" : q === "passed" || q === "waived" ? "healthy" : q === "failed" ? "frozen" : "pending" };
     }
-    if (ring === "ring0_staging") {
-      if (!plan.requiresStaging && !qual?.stagingStatus) return { ring, name, detail, status: "skipped" };
-      return { ring, name, detail, status: qual?.stagingStatus || "pending" };
-    }
+    if (ring === "ring0_staging") return { ring, name, detail, status: stagingStatus(plan, qual) };
     return { ring, name, detail, status: "pending" };
   });
 }
@@ -1015,8 +1040,7 @@ export function Releases({ hubRepoId, train }: { hubRepoId: string; train: Relea
     );
   }
   const quals = planQualifications(plan, data.quals);
-  const head = (plan.rcHeadSha ?? "").toLowerCase();
-  const qual = quals.find((q) => head !== "" && q.headSha.toLowerCase() === head && q.status !== "superseded") ?? quals[0];
+  const qual = currentQualification(plan, quals);
   const promos = data.promos.filter((p) => p.planId === plan.planId);
   return (
     <div className="flex flex-col gap-4">

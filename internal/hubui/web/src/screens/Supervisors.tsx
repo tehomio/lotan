@@ -2468,8 +2468,8 @@ function ReleasePlanApprovalFacts({ d, hubRepoId }: { d: ReleasePlanApprovalDeta
       </dl>
       {d.riskReasons.length > 0 && (
         <ul aria-label={`Risk reasons for ${d.planId}`} className="m-0 mb-2 flex list-disc flex-col gap-0.5 pl-5 text-xs break-words text-fg">
-          {d.riskReasons.map((r) => (
-            <li key={r}>{r}</li>
+          {d.riskReasons.map((r, i) => (
+            <li key={`${i}:${r}`}>{r}</li>
           ))}
         </ul>
       )}

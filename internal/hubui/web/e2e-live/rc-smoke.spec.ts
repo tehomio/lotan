@@ -121,7 +121,7 @@ test.describe("live RC smoke", () => {
   test("serves dotted SPA routes", async ({ page, problems }, testInfo) => {
     await signIn(page, problems);
     // An unregistered supervisor's page still opens its event stream, which the hub answers 404.
-    problems.allow(/status of 404 \(Not Found\) @ \S+\/api\/v1\/supervisors\/rc-smoke\.supervisor\.example\.lan\/events$/);
+    problems.allow(/status of 404\b.* @ \S+\/api\/v1\/supervisors\/rc-smoke\.supervisor\.example\.lan\/events$/);
 
     for (const [route, text] of [
       ["/supervisors/rc-smoke.supervisor.example.lan", "This supervisor is not registered with the hub."],
