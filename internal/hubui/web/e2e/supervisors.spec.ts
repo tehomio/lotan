@@ -391,7 +391,6 @@ test.describe("supervisors list", () => {
     await expect(page.getByRole("article", { name: "old-laptop" })).toHaveCount(0);
   });
 
-  // @spec-ref: openspec/specs/lotan/web/spec.md#The dashboard shows the release owner and the supervisor's credential
   test("warns with Admin token while a supervisor is connected with an admin token, and clears live on reconnect", async ({ page, hub }, testInfo) => {
     workstation(hub);
     hub.supervisors[0] = { ...hub.supervisors[0], credentialRole: "admin" };
