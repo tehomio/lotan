@@ -1,5 +1,5 @@
 // The built-in supervisor plugin registry: one descriptor table that the
-// config package and the CLI share, so the nine built-in plugin names, verbs,
+// config package and the CLI share, so the built-in plugin names, verbs,
 // skills and schemas have a single source of truth.
 //
 // The blank line below keeps this header out of package-doc position:
@@ -33,7 +33,7 @@ type SupervisorPluginDescriptor struct {
 	Active func(Supervisor) bool
 }
 
-// BuiltinSupervisorPlugins returns the nine built-in plugin descriptors,
+// BuiltinSupervisorPlugins returns the built-in plugin descriptors,
 // sorted by Name.
 func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 	builtin := func(name, verb string, state func(string) string, enabled, active func(Supervisor) bool) SupervisorPluginDescriptor {

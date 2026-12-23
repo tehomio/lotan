@@ -1265,7 +1265,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "plugins   lists every built-in and custom local-only supervisor plugin with its effective state (repo scope inside a repository, user scope outside)."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, defects, self-release, unblock, vault, host-hygiene"); err != nil {
+	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, defects, devops, self-release, unblock, vault, host-hygiene"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {

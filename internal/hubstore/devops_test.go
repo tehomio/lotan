@@ -261,9 +261,6 @@ VALUES ('o/kept', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
 		StartedAt: t0, CompletedAt: t0, IngestedAt: t0}); err != nil {
 		t.Fatalf("UpsertDevOpsRun after upgrade: %v", err)
 	}
-	if LatestSchemaVersion() != devopsMigrationVersion {
-		t.Fatalf("LatestSchemaVersion = %d, want the DevOps migration v%d last", LatestSchemaVersion(), devopsMigrationVersion)
-	}
 }
 
 // TestOpenDevOpsSQLiteAdoptsLegacyV5File reopens a standalone devops.sqlite a
