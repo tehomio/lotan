@@ -192,13 +192,15 @@ func TestUsageRetiredKeysWarnAndAreIgnored(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("want one warning line, got %q", buf.String())
 			}
-			for _, want := range []string{"usage." + tc.key, ".lotan", "config.toml"} {
+			configPath := homeLayerPath(t, cfg.RepoRoot)
+			for _, want := range []string{configPath, "usage." + tc.key, ".lotan", "config.toml"} {
 				if !strings.Contains(lines[0], want) {
 					t.Errorf("warning %q lacks %q", lines[0], want)
 				}
 			}
+			withoutPath := strings.ReplaceAll(lines[0], configPath, "")
 			for _, bad := range []string{"SECRETVAL", "12345", "67890"} {
-				if strings.Contains(lines[0], bad) {
+				if strings.Contains(withoutPath, bad) {
 					t.Errorf("warning echoes the value: %q", lines[0])
 				}
 			}
@@ -268,7 +270,7 @@ func TestUsagePollSecondsKeepsFloor(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsageRetiredKeysInCommittedLayerWarn(t *testing.T) {
 	buf := captureRetiredKeyWarnings(t)
-	_, err := loadUsageLayer(t, NeutralConfigRelPath, "[usage]\nendpoint = \"https://SECRETVAL.example/x\"\n")
+	cfg, err := loadUsageLayer(t, NeutralConfigRelPath, "[usage]\nendpoint = \"https://SECRETVAL.example/x\"\n")
 	if err != nil {
 		t.Fatalf("refused: %v", err)
 	}
@@ -276,12 +278,14 @@ func TestUsageRetiredKeysInCommittedLayerWarn(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("want one line, got %q", buf.String())
 	}
-	for _, want := range []string{"usage.endpoint", NeutralConfigRelPath} {
+	configPath := filepath.Join(cfg.RepoRoot, NeutralConfigRelPath)
+	for _, want := range []string{configPath, "usage.endpoint", NeutralConfigRelPath} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("warning %q lacks %q", lines[0], want)
 		}
 	}
-	if strings.Contains(lines[0], "SECRETVAL") {
+	withoutPath := strings.ReplaceAll(lines[0], configPath, "")
+	if strings.Contains(withoutPath, "SECRETVAL") {
 		t.Errorf("warning echoes the value: %q", lines[0])
 	}
 }
