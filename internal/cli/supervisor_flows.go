@@ -305,10 +305,67 @@ func (b *bdDefectBeads) DeployOrigin(_ context.Context, t supervisorflows.Defect
 	if t.RepoRoot != "" {
 		src.CommitSubject = func(sha string) (string, error) {
 			res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "log", "-1", "--format=%s", sha + "^{commit}", "--"}, process.Options{Timeout: defectOriginTimeout})
-			return strings.TrimSpace(res.Stdout), err
+			if err != nil {
+				if gitObjectNotFound(err) {
+					return "", nil
+				}
+				return "", err
+			}
+			return strings.TrimSpace(res.Stdout), nil
+		}
+		src.ResolveRelease = func(release string) (string, error) {
+			for _, ref := range supervisorflows.ReleaseTagCandidates(release) {
+				res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "rev-parse", "--verify", "--quiet", ref + "^{commit}"}, process.Options{Timeout: defectOriginTimeout})
+				if err != nil {
+					if gitRevNotFound(err) {
+						continue
+					}
+					return "", err
+				}
+				if s := strings.TrimSpace(res.Stdout); supervisorflows.ValidDeploySHA(s) {
+					return s, nil
+				}
+			}
+			return "", nil
+		}
+		src.FileCommit = func(filePath string) (string, error) {
+			res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "log", "-1", "--format=%H", "HEAD", "--", filePath}, process.Options{Timeout: defectOriginTimeout})
+			if err != nil {
+				if gitObjectNotFound(err) {
+					return "", nil
+				}
+				return "", err
+			}
+			return strings.TrimSpace(res.Stdout), nil
+		}
+		src.HeadCommit = func() (string, error) {
+			res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"}, process.Options{Timeout: defectOriginTimeout})
+			if err != nil {
+				if gitRevNotFound(err) {
+					return "", nil
+				}
+				return "", err
+			}
+			return strings.TrimSpace(res.Stdout), nil
 		}
 	}
 	return supervisorflows.CorrelateDeployOrigin(src, q)
+}
+
+func gitRevNotFound(err error) bool {
+	var failed *process.CommandFailed
+	return errors.As(err, &failed) && failed.Result.ReturnCode == 1
+}
+
+func gitObjectNotFound(err error) bool {
+	var failed *process.CommandFailed
+	if !errors.As(err, &failed) || failed.Result.ReturnCode != 128 {
+		return false
+	}
+	s := strings.ToLower(failed.Result.Stderr)
+	return strings.Contains(s, "unknown revision") || strings.Contains(s, "bad revision") ||
+		strings.Contains(s, "bad object") || strings.Contains(s, "not a valid object") ||
+		strings.Contains(s, "needed a single revision")
 }
 
 // FileDefectBead implements supervisorflows.DefectBeads. Every value rides in

@@ -284,6 +284,12 @@ func scanDefect(sc scanner) (Defect, error) {
 		}
 		d.ResolvedAt = &t
 	}
+	if d.OriginEpic == "" && d.OriginBead == "" && d.OriginConfidence == "correlated" {
+		// Migration v7 requires a non-empty origin_confidence CHECK value, so
+		// UpsertDefect stores "correlated" as the placeholder for unattributed
+		// rows. A real correlated origin always names an epic or bead.
+		d.OriginConfidence = ""
+	}
 	return d, nil
 }
 

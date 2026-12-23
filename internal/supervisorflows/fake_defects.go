@@ -94,13 +94,17 @@ func (f *FakeDefectsReverts) RevertEvents(_ context.Context, _ DefectsTarget, si
 }
 
 // FakeDefectsOrigins is a scripted DefectsOrigins: a query's deploy bead is
-// looked up in ByBead, then its commit in BySHA; Err fails every call.
+// looked up in ByBead, then its commit in BySHA, then release in ByRelease,
+// then stack frames in ByFrame, then Head; Err fails every call.
 type FakeDefectsOrigins struct {
-	mu      sync.Mutex
-	ByBead  map[string]DeployOrigin
-	BySHA   map[string]DeployOrigin
-	Err     error
-	Queries []DeployOriginQuery
+	mu        sync.Mutex
+	ByBead    map[string]DeployOrigin
+	BySHA     map[string]DeployOrigin
+	ByRelease map[string]DeployOrigin
+	ByFrame   map[string]DeployOrigin
+	Head      DeployOrigin
+	Err       error
+	Queries   []DeployOriginQuery
 }
 
 // DeployOrigin implements DefectsOrigins.
@@ -114,5 +118,24 @@ func (f *FakeDefectsOrigins) DeployOrigin(_ context.Context, _ DefectsTarget, q 
 	if o, ok := f.ByBead[q.DeployBeadID]; ok && q.DeployBeadID != "" {
 		return o, nil
 	}
-	return f.BySHA[q.DeploySHA], nil
+	if o, ok := f.BySHA[q.DeploySHA]; ok && q.DeploySHA != "" {
+		return o, nil
+	}
+	if o, ok := f.ByRelease[q.ReleaseVersion]; ok && q.ReleaseVersion != "" {
+		return o, nil
+	}
+	for _, frame := range q.StackFrames {
+		if o, ok := f.ByFrame[frame]; ok {
+			return o, nil
+		}
+		if p := stackFrameFilePath(frame); p != "" {
+			if o, ok := f.ByFrame[p]; ok {
+				return o, nil
+			}
+		}
+	}
+	if q.DeploySHA == "" {
+		return f.Head, nil
+	}
+	return DeployOrigin{}, nil
 }

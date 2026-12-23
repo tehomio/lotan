@@ -1152,9 +1152,7 @@ func (s *Server) fileSiblingDefects(ctx context.Context, st hubstore.Store, bw B
 		if origin.Validate() == nil {
 			meta[defects.OriginMetadataKey] = origin
 			labels = append(labels, origin.Labels()...)
-			if beads.ValidID(epic) {
-				causedBy = []string{epic}
-			}
+			causedBy = supervisorflows.OriginCausedBy(origin)
 		}
 		rawMeta, merr := json.Marshal(meta)
 		if merr != nil {

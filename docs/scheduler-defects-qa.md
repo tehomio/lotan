@@ -29,17 +29,24 @@ the change that caused it:
 ## Originating-epic attribution
 
 When a defect is recorded (or a held one is about to be filed), the flow
-correlates the deploy it fired against with the epic that shipped it. The
-deploy is the commit the event's `deploy_sha` names, the soak it collapsed onto,
-or, for an inbound `git revert`, the reverted commit. Three sources are tried in
+correlates it with the epic that shipped the broken code. The deploy signal is
+the commit the event's `deploy_sha` names, the soak it collapsed onto, the
+reverted commit for an inbound `git revert`, or—when an event names no deploy
+and matches no active soak—the repository's currently running deploy (active
+soaking/verifying soak, else the latest healthy soak). Sources are tried in
 order, and each must agree on a single epic:
 
-1. the deploy bead the deploy's soak recorded (`deploy_bead_id`);
+1. the deploy bead the matched or currently running soak recorded
+   (`deploy_bead_id`);
 2. a deploy bead whose `supervisor_deploy_approval` attestation names the
    commit;
 3. the bead ids in the deployed merge commit's subject: a `<prefix>-<id>`
    token, a conventional-commit scope such as `feat(lgw5)` under the tracker's
-   id prefix, or the `epic/<id>` branch of `Merge pull request #N from ...`.
+   id prefix, or the `epic/<id>` branch of `Merge pull request #N from ...`;
+4. the event's `release_version` (an inline commit SHA or a git tag resolved in
+   the repository) and its stack-frame file history (the latest commit touching
+   the failing file);
+5. when none of those yields a commit, the repository's default-branch `HEAD`.
 
 Each candidate is read back from the tracker and walked up its parents to an
 epic, so Lotan never guesses from text alone. Candidates that disagree, or that
@@ -49,12 +56,12 @@ the tracker does not hold, count as no match. A match records
 forward-fix bead gets a non-blocking `caused-by` edge to the epic (or to the
 originating bead when it has no epic) plus `metadata.defect_origin`.
 
-A deploy that maps to no epic falls back to `origin_commit` (the deployed
-commit) with `origin_confidence: "legacy-unattributed"` and the
-`legacy-unattributed` label, and the bead has no `caused-by` edge. The same
-fallback applies when the lookup fails. A defect whose event names no deploy,
-and that collapsed onto no soak, stays unattributed. Attribution never stops a
-defect bead from being filed.
+A resolved commit that maps to no epic falls back to `origin_commit` with
+`origin_confidence: "legacy-unattributed"` and the `legacy-unattributed` label,
+and the bead has no `caused-by` edge. When the origin lookup itself fails (for
+example, the tracker or mirror is unreachable), the flow does not apply
+`legacy-unattributed`; it still files the bead and leaves attribution unset for
+a later pass. Attribution never stops a defect bead from being filed.
 
 The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
 `origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written
