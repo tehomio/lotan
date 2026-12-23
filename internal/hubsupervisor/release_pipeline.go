@@ -300,16 +300,24 @@ func (r *plRun) fail(format string, args ...any) {
 	r.errs = append(r.errs, fmt.Errorf(format, args...))
 }
 
-func (r *plRun) reconcile(ctx context.Context) {
-	r.ctx = ctx
-	ownerRec, err := r.m.Store.GetReleaseOwner(ctx, r.repo.HubRepoID)
+func (r *plRun) loadOwner() error {
+	ownerRec, err := r.m.Store.GetReleaseOwner(r.ctx, r.repo.HubRepoID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
+		return nil
 	case err != nil:
-		r.fail("reading release owner: %w", err)
-		return
+		return fmt.Errorf("reading release owner: %w", err)
 	case ownerRec.OwnerRole == hubserver.RoleAdmin:
 		r.owner = &ownerRec
+	}
+	return nil
+}
+
+func (r *plRun) reconcile(ctx context.Context) {
+	r.ctx = ctx
+	if err := r.loadOwner(); err != nil {
+		r.errs = append(r.errs, err)
+		return
 	}
 	plans, err := r.m.Store.ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID, States: livePlanStates})
 	if err != nil {
@@ -1061,8 +1069,8 @@ func (r *plRun) soaking(p hubstore.ReleasePlan) {
 }
 
 // soakHealthy records Ring 1 healthy, opens Ring 2 and releases the plan.
-// While an admin owns the release, hub-initiated Ring 2 promotion in Tick is
-// skipped and the plan records the waiting reason.
+// While an admin owns the release, hub-initiated Ring 2 promotion is skipped
+// and the plan records the waiting reason.
 func (r *plRun) soakHealthy(p hubstore.ReleasePlan, promo hubstore.ReleasePromotion) {
 	if r.owner != nil {
 		r.recordWaitingOnOwner(p, p)
@@ -1132,8 +1140,10 @@ func (m *ReleasePipelineManager) HandleSoakFailure(ctx context.Context, hubRepoI
 }
 
 // HandleSoakHealthy records a healthy Ring 1 soak of promoID: Ring 2 opens
-// and the plan is released. A promotion already rolled back, rollback_failed
-// or frozen is refused unchanged: a late healthy report cannot undo a failure.
+// and the plan is released. While an admin owns the release, Ring 2 promotion
+// is skipped and the plan records the waiting reason. A promotion already
+// rolled back, rollback_failed or frozen is refused unchanged: a late healthy
+// report cannot undo a failure.
 func (m *ReleasePipelineManager) HandleSoakHealthy(ctx context.Context, hubRepoID, promoID string) ([]supervisorflows.WakeException, error) {
 	r, promo, err := m.soakRun(ctx, hubRepoID, promoID)
 	if err != nil {
@@ -1142,6 +1152,9 @@ func (m *ReleasePipelineManager) HandleSoakHealthy(ctx context.Context, hubRepoI
 	switch promo.Status {
 	case hubstore.ReleasePromoRolledBack, hubstore.ReleasePromoRollbackFailed, hubstore.ReleasePromoFrozen:
 		return nil, fmt.Errorf("release pipeline: promotion %q is %s; a healthy soak report cannot release it", promoID, promo.Status)
+	}
+	if err := r.loadOwner(); err != nil {
+		return nil, fmt.Errorf("release pipeline: %w", err)
 	}
 	p, err := m.Store.GetReleasePlan(ctx, promo.PlanID)
 	if err != nil {

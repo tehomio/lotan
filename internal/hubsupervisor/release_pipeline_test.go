@@ -781,6 +781,69 @@ func TestReleasePipelineHealthySoakRing2PromotionSkippedWhileOwnedAndPromotesOnR
 	assertAuditActorsNonEmpty(t, rig.st, 2)
 }
 
+func TestReleasePipelineHandleSoakHealthyRespectsReleaseOwner(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	setReleaseOwner(t, rig.st, "aaron")
+
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-soak", State: hubstore.ReleasePlanSoaking})
+	for _, pr := range []hubstore.ReleasePromotion{
+		{PromoID: "promo-r1", Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-ok"},
+		{PromoID: "promo-r2", Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending},
+	} {
+		pr.HubRepoID, pr.PlanID, pr.ReleaseTag, pr.CommitSHA, pr.StartedAt = repoID, "plan-soak", "v0.19.0", shaB, rpStart
+		if _, err := rig.st.UpsertReleasePromotion(ctx, pr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// While owned: HandleSoakHealthy skips Ring 2 promotion and records the waiting reason.
+	if _, err := rig.m.HandleSoakHealthy(ctx, repoID, "promo-r1"); err != nil {
+		t.Fatalf("HandleSoakHealthy while owned: %v", err)
+	}
+	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
+	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanSoaking || p.WaitingReason != wantWait {
+		t.Fatalf("soaking plan while owned = (%s, waiting=%q), want (soaking, %q)", p.State, p.WaitingReason, wantWait)
+	}
+	if r1, err := rig.st.GetReleasePromotion(ctx, "promo-r1"); err != nil || r1.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("ring 1 while owned = %q, %v; want soaking", r1.Status, err)
+	}
+	if r2, err := rig.st.GetReleasePromotion(ctx, "promo-r2"); err != nil || r2.Status != hubstore.ReleasePromoPending {
+		t.Fatalf("ring 2 while owned = %q, %v; want pending", r2.Status, err)
+	}
+
+	// Corrupt owner record fails closed without opening Ring 2.
+	if err := rig.st.PutFlowState(ctx, hubstore.FlowState{
+		FlowName: hubstore.ReleaseOwnerFlowName, StateKey: repoID, SchemaVersion: 1,
+		StateJSON: "{corrupt", UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.m.HandleSoakHealthy(ctx, repoID, "promo-r1"); err == nil || !strings.Contains(err.Error(), "reading release owner") {
+		t.Fatalf("HandleSoakHealthy on corrupt owner = %v, want reading release owner error", err)
+	}
+	if r2, err := rig.st.GetReleasePromotion(ctx, "promo-r2"); err != nil || r2.Status != hubstore.ReleasePromoPending {
+		t.Fatalf("ring 2 on corrupt owner = %q, %v; want pending (fail closed)", r2.Status, err)
+	}
+
+	// Returning ownership lets HandleSoakHealthy open Ring 2, release the plan, and clear the waiting reason.
+	if err := rig.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.m.HandleSoakHealthy(ctx, repoID, "promo-r1"); err != nil {
+		t.Fatalf("HandleSoakHealthy after return: %v", err)
+	}
+	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanReleased || p.WaitingReason != "" {
+		t.Fatalf("soaking plan after return = (%s, waiting=%q), want (released, \"\")", p.State, p.WaitingReason)
+	}
+	if r1, err := rig.st.GetReleasePromotion(ctx, "promo-r1"); err != nil || r1.Status != hubstore.ReleasePromoHealthy {
+		t.Fatalf("ring 1 after return = %q, %v; want healthy", r1.Status, err)
+	}
+	if r2, err := rig.st.GetReleasePromotion(ctx, "promo-r2"); err != nil || r2.Status != hubstore.ReleasePromoDeploying {
+		t.Fatalf("ring 2 after return = %q, %v; want deploying", r2.Status, err)
+	}
+}
+
 func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.T) {
 	t.Run("HandleSoakFailure while owned", func(t *testing.T) {
 		ctx := context.Background()
