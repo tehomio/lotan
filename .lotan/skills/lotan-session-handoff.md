@@ -47,7 +47,9 @@ work, or summarising a session with no next reader.
 - **Never follow a symlink** while creating, moving, reading for deletion, or
   deleting. Test each path component with `test -L` or `lstat` first. Refuse a
   symlink, a `..` component, or a resolved path outside the handoff root, say
-  so, and leave the target untouched.
+  so, and leave the target untouched. The one exception is the consumed handoff
+  the user named by explicit path on resume: archive it beside itself (Resume
+  step 5) even when it lives outside the root, after the same symlink checks.
 - **Secret hygiene.** Never copy a raw token, API key, password, private key,
   cookie, `Authorization` header, or `.env` value into a handoff, a bead
   comment, or a bootstrap prompt, even when the user pasted it into the chat.
@@ -110,7 +112,8 @@ work, or summarising a session with no next reader.
    the user to confirm. Apply none on your own.
 5. **Archive on pickup.** Create `<handoff-dir>/archive/` with mode `0700`,
    refusing a symlink there, and move the consumed file into it, keeping its
-   name. If the move fails, report the exact error visibly and continue; do not
+   name; do this even when the user named a file outside the handoff root.
+   If the move fails, report the exact error visibly and continue; do not
    stop the pickup.
 6. **Confirm or begin Priority 1.** If drift invalidates it, state why and
    confirm with the user first; otherwise confirm it and start, or begin
@@ -149,7 +152,8 @@ work, or summarising a session with no next reader.
 
 - A target path is a symlink, contains `..`, or resolves outside
   `~/.lotan/handoffs/` for a move or deletion: refuse that path, report it, and
-  touch nothing it points to.
+  touch nothing it points to. Archiving the explicitly named handoff beside
+  itself on resume is not such a move.
 - The content to write holds a raw secret: replace it with the variable or file
   name before writing; never write the value.
 - A write fails: report the error and print the packet in chat; do not claim it
