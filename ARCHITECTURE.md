@@ -603,16 +603,21 @@ unavailable instead of running the agent unsandboxed.
   the version pinned in `hold.json`, and refuses every upgrade while the hold
   records a failed rollback; an unreadable hold also refuses. It captures a
   snapshot before the first rename, and a failed capture aborts the swap.
-  When the caller asks for post-swap health or soak probes (`ProbeHealth`:
-  version, `verify --user`, optional server `/healthz`) and one fails, it
+  Post-swap health or soak probes (`ProbeHealth`) check version, user-scope
+  `lotan verify`, and optional server `/healthz`. On failure, `Rollback`
   restores the snapshot (checksums first, `lotan-server` before `lotan`),
   re-reconciles user assets with the restored binary, and pins the failed
-  version. If that reset or the post-rollback probe fails, the hold records
-  a failed rollback and further upgrades wait for an operator to recover the
-  host and remove `hold.json`. `ReleaseWatch` reports a hold or a rollback
-  and stays on its current version. `SelfReleaseFlow` in
+  version. Both `ProbeHealth` and `Rollback` run child commands in isolated
+  temporary directories with a scrubbed user-scope environment
+  (`update.UserScopeEnv`), so repository selectors cannot redirect them.
+  `Rollback` detects whether a restored pre-unification binary still needs
+  `--user`, fails closed if reconcile leaves user scope, and reports
+  `AssetsReset` only when a reset occurred. If asset reset or post-rollback
+  verification fails, `hold.json` records a failed rollback and blocks further
+  upgrades until an operator removes it. `ReleaseWatch` reports a hold or
+  rollback and stays on its current version. `SelfReleaseFlow` in
   `internal/supervisorflows` snapshots before install and rolls back when
-  `lotan init --user --yes` or `lotan verify` fails after it.
+  user-scope `lotan init --yes` or `lotan verify` fails after it.
 - **Post-deploy rollback.** The deploy route and `DeployRunner` both hand a
   successful hub deploy to `PostDeploy` in `internal/hubserver`. It acts only
   when the adapter declares a verify command or a soak window. When the verify
