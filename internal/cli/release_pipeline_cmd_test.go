@@ -657,16 +657,14 @@ func TestReleaseQualifyLayer2RequiresQABreakerAndFoldsTierB(t *testing.T) {
 		}
 	}
 
-	// Seed qa-breaker persona + one deterministic golden task (0 active Tier B tasks).
-	personaPath := filepath.Join(dir, ".lotan", "personas", "qa-breaker.md")
+	// Seed qa-breaker persona in user core root (consumer repo has no .lotan/ in checkout).
+	personaPath := filepath.Join(config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan", "personas", "qa-breaker.md")
 	if err := os.MkdirAll(filepath.Dir(personaPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(personaPath, []byte("# QA Breaker\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	git("add", ".lotan/personas/qa-breaker.md")
-	git("commit", "-m", "chore: add qa-breaker")
 	git("tag", "v0.14.0")
 
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("rc change\n"), 0o644); err != nil {
