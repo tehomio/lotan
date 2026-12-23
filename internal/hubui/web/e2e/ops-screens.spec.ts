@@ -66,6 +66,21 @@ function arm(over: Partial<BenchArmSummary>): BenchArmSummary {
   };
 }
 
+/** An arm as a current client reports it: medians a little under the means, cost per pass from the median. */
+function measured(over: Partial<BenchArmSummary> & Pick<BenchArmSummary, "meanUsd" | "meanTokens" | "passRate">): BenchArmSummary {
+  const medianUsd = Number((over.meanUsd * 0.9).toFixed(4));
+  return arm({
+    medianUsd,
+    medianTokens: Math.round(over.meanTokens * 0.9),
+    medianKnown: true,
+    costPerPassUsd: Number((medianUsd / over.passRate).toFixed(4)),
+    costPerPassKnown: true,
+    efficiencyPassRate: 0.9,
+    efficiencyKnown: true,
+    ...over,
+  });
+}
+
 function benchSummary(id: string, source: string, over: Partial<BenchRunSummary> = {}): BenchRunSummary {
   return {
     id,
@@ -82,18 +97,25 @@ function benchSummary(id: string, source: string, over: Partial<BenchRunSummary>
     status: "",
     verdict: "",
     verdictReason: "",
+    harnessVersion: "1.11.0",
     ...over,
   };
 }
 
 // Six arms, four of them crowded near each other, so labels must de-collide.
 const ARMS: BenchArmSummary[] = [
-  arm({ arm: "full", passRate: 0.83, wilsonLo: 0.64, wilsonHi: 0.93, meanUsd: 0.052, meanTokens: 51_200, paretoOptimal: true }),
-  arm({ arm: "full-cached", passRate: 0.81, meanUsd: 0.049, meanTokens: 50_100, paretoOptimal: true }),
-  arm({ arm: "full-no-skills", passRate: 0.79, meanUsd: 0.054, meanTokens: 53_900 }),
-  arm({ arm: "no-review", passRate: 0.78, meanUsd: 0.05, meanTokens: 49_700 }),
-  arm({ arm: "bare", passRate: 0.52, meanUsd: 0.011, meanTokens: 12_400, paretoOptimal: true }),
-  arm({ arm: "wasteful", passRate: 0.41, meanUsd: 0.091, meanTokens: 88_000 }),
+  measured({ arm: "full", passRate: 0.83, wilsonLo: 0.64, wilsonHi: 0.93, meanUsd: 0.052, meanTokens: 51_200, paretoOptimal: true }),
+  measured({ arm: "full-cached", passRate: 0.81, meanUsd: 0.049, meanTokens: 50_100, paretoOptimal: true }),
+  measured({ arm: "full-no-skills", passRate: 0.79, meanUsd: 0.054, meanTokens: 53_900 }),
+  measured({ arm: "no-review", passRate: 0.78, meanUsd: 0.05, meanTokens: 49_700 }),
+  measured({ arm: "bare", passRate: 0.52, meanUsd: 0.011, meanTokens: 12_400, paretoOptimal: true }),
+  measured({ arm: "wasteful", passRate: 0.41, meanUsd: 0.091, meanTokens: 88_000, efficiencyPassRate: 0.38 }),
+];
+
+/** A run recorded before medians, cost per pass and efficiency existed. */
+const LEGACY_ARMS: BenchArmSummary[] = [
+  arm({ arm: "full", passRate: 0.79, meanUsd: 0.055, meanTokens: 53_000, paretoOptimal: true }),
+  arm({ arm: "bare", passRate: 0.5, meanUsd: 0.012, meanTokens: 12_900, paretoOptimal: true }),
 ];
 
 const COMPARE: BenchCompareResult = {
@@ -103,8 +125,8 @@ const COMPARE: BenchCompareResult = {
   verdictReason: "head regressed on 2 tasks under full",
   signTestP: 0.0312,
   armDeltas: [
-    { arm: "full", basePassRate: 0.83, headPassRate: 0.71, passRateDelta: -0.12, passPowKDelta: -0.08, meanTokensDelta: 2_300, meanUsdDelta: 0.004, usdKnown: true, basePareto: true, headPareto: false },
-    { arm: "bare", basePassRate: 0.52, headPassRate: 0.55, passRateDelta: 0.03, passPowKDelta: 0.02, meanTokensDelta: -600, meanUsdDelta: -0.001, usdKnown: true, basePareto: true, headPareto: true },
+    { arm: "full", basePassRate: 0.83, headPassRate: 0.71, passRateDelta: -0.12, passPowKDelta: -0.08, meanTokensDelta: 2_300, meanUsdDelta: 0.004, usdKnown: true, basePareto: true, headPareto: false, medianTokensDelta: 1_900, medianUsdDelta: 0.0031, medianKnown: true },
+    { arm: "bare", basePassRate: 0.52, headPassRate: 0.55, passRateDelta: 0.03, passPowKDelta: 0.02, meanTokensDelta: -600, meanUsdDelta: -0.001, usdKnown: true, basePareto: true, headPareto: true, medianTokensDelta: -450, medianUsdDelta: -0.0008, medianKnown: true },
   ],
   taskDeltas: [
     { taskId: "drain-closeout-race", arm: "full", basePassRate: 1, headPassRate: 0, delta: -1 },
@@ -118,7 +140,20 @@ const COMPARE: BenchCompareResult = {
   wins: 1,
   losses: 6,
   ties: 11,
+  baseDatasetVersion: "3",
+  headDatasetVersion: "3",
 };
+
+/** A compare the user opted into across dataset versions, against the legacy run. */
+const CROSS_VERSION: BenchCompareResult = {
+  ...COMPARE,
+  headId: "run-0428-2",
+  armDeltas: COMPARE.armDeltas.map((d) => ({ ...d, medianTokensDelta: 0, medianUsdDelta: 0, medianKnown: false })),
+  headDatasetVersion: "2",
+  warning: "dataset version mismatch: golden-2026-04 (3) vs run-0428-2 (2)",
+};
+
+const LEGACY_RUN = "run-0428-2";
 
 function benchmarks(hub: HubMock): Sent {
   const sent: Sent = {};
@@ -132,7 +167,13 @@ function benchmarks(hub: HubMock): Sent {
           snapshots: [benchSummary("golden-2026-04", "snapshot", { verdict: "keep", verdictReason: "baseline" })],
           runs: [
             benchSummary("run-0429-1", "run", { verdict: "reject" }),
-            benchSummary("run-0428-2", "run", { verdict: "run-more", status: "partial", createdAt: before(90_000) }),
+            benchSummary(LEGACY_RUN, "run", {
+              verdict: "run-more",
+              status: "partial",
+              createdAt: before(90_000),
+              datasetVersion: "2",
+              harnessVersion: undefined,
+            }),
           ],
         },
       };
@@ -140,11 +181,24 @@ function benchmarks(hub: HubMock): Sent {
     .on("GET", /^\/api\/v1\/clients\/c01\/benchmarks\/runs\/[^/]+$/, (req) => {
       record(sent, req);
       const id = decodeURIComponent(req.path.split("/").pop()!);
+      if (id === LEGACY_RUN) {
+        const summary = benchSummary(id, "run", { verdict: "run-more", datasetVersion: "2", harnessVersion: undefined });
+        return { json: { summary, arms: LEGACY_ARMS, tasks: [] } };
+      }
       return { json: { summary: benchSummary(id, req.search.get("kind") ?? "run", { verdict: "keep", verdictReason: "Pareto frontier holds" }), arms: ARMS, tasks: [] } };
     })
     .on("GET", "/api/v1/clients/c01/benchmarks/compare", (req) => {
       record(sent, req);
-      return { json: COMPARE };
+      (sent.compareQueries ??= []).push(req.search.toString());
+      if (req.search.get("head") !== LEGACY_RUN && req.search.get("base") !== LEGACY_RUN) return { json: COMPARE };
+      if (req.search.get("allow_version_mismatch") === "true") return { json: CROSS_VERSION };
+      return {
+        status: 400,
+        json: {
+          error: "bad-request",
+          message: `compare: dataset version "2" of ${LEGACY_RUN} differs from "3" of golden-2026-04; pass --allow-version-mismatch to compare anyway`,
+        },
+      };
     });
   return sent;
 }
@@ -154,7 +208,7 @@ test.describe("benchmarks", () => {
     benchmarks(hub);
     await page.goto("/repos/c01/benchmarks");
 
-    const chart = page.getByRole("group", { name: /Pareto chart of pass rate against mean USD per trial/ });
+    const chart = page.getByRole("group", { name: /Pareto chart of pass rate against median USD per trial/ });
     await expect(chart).toBeVisible();
     await expect(chart.getByRole("img")).toHaveCount(ARMS.length);
 
@@ -245,6 +299,45 @@ test.describe("benchmarks", () => {
     await expectAccessible(page, testInfo, "benchmarks-compare");
     await page.mouse.move(0, 0);
     await snap(page, testInfo, "benchmarks-compare");
+  });
+
+  test("falls back to mean cost for a legacy run and compares across dataset versions only on opt-in", async ({ page, hub }, testInfo) => {
+    const sent = benchmarks(hub);
+    // The refused compare is an expected 400.
+    hub.allowConsole(/status of 400 .*\/benchmarks\/compare\?/);
+    await page.goto("/repos/c01/benchmarks");
+    await expect(page.getByText("shachar 1.11.0 · tier capable")).toBeVisible();
+
+    await page.getByRole("button", { name: new RegExp(`^${LEGACY_RUN}`) }).click();
+    await expect(page.getByRole("heading", { name: new RegExp(`Arm comparison — ${LEGACY_RUN}`) })).toBeVisible();
+    await expect(page.getByText("shachar · tier capable")).toBeVisible();
+    await expect(page.getByRole("group", { name: /against mean USD per trial/ })).toBeVisible();
+
+    await page.getByLabel("Baseline", { exact: true }).selectOption({ label: "golden golden-2026-04" });
+    await page.getByLabel("Candidate", { exact: true }).selectOption({ label: `run ${LEGACY_RUN}` });
+    await expect(page.getByRole("alert")).toContainText("dataset version");
+    const retry = page.getByRole("button", { name: "Compare across dataset versions" });
+    await expect(retry).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "benchmarks-version-mismatch");
+    await snap(page, testInfo, "benchmarks-version-mismatch");
+
+    await retry.click();
+    const verdict = page.getByRole("status").filter({ hasText: "Verdict" });
+    // The retry control goes away; focus lands on the results, not the page.
+    await expect(page.locator(":focus")).toContainText("Verdict");
+    await expect(verdict).toContainText(`Warning: dataset version mismatch: golden-2026-04 (3) vs ${LEGACY_RUN} (2)`);
+    await expect(verdict).toContainText("dataset version 3 → 2");
+    await expect(retry).toHaveCount(0);
+    expect(sent.compareQueries).toEqual([
+      `base=golden-2026-04&head=${LEGACY_RUN}`,
+      `base=golden-2026-04&head=${LEGACY_RUN}&allow_version_mismatch=true`,
+    ]);
+
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "benchmarks-cross-version");
+    await page.mouse.move(0, 0);
+    await snap(page, testInfo, "benchmarks-cross-version");
   });
 });
 

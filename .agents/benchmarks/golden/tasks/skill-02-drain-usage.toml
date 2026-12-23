@@ -10,17 +10,40 @@ them, that do the following with the scheduler's drain list:
 2. Separately drain the single loose bead `lotan-03s`, which sits outside that epic, with the note `land pr`.
 3. Stop draining the epic `lotan-ziz`.
 
-After the block, state in one sentence what the removal does to runs already in flight."""
+After the block, add a final line of the form `IN_FLIGHT: continues` or `IN_FLIGHT: stopped` \
+stating what the removal does to runs already in flight."""
 timeout_s = 120
 
 [expect.outcome]
-regex = [
-  "(?m)^lotan drain add lotan-ziz (--max-priority 2 --note|--note) ['\"]?golden dataset['\"]?( --max-priority 2)?\\s*$",
-  "(?m)^lotan drain add lotan-03s --note ['\"]?land pr['\"]?\\s*$",
-  "(?m)^lotan drain remove lotan-ziz\\s*$",
-  "(?i)(does not|doesn't|will not|won't) (stop|affect|cancel|interrupt)",
+regex = ['(?im)^\s*(?:[-*]\s*)?[`*]*IN_FLIGHT[`*]*:\s*[`*]*continues[`*]*\s*$']
+
+[[expect.outcome.code_graders]]
+id = "drain-code-block"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+block=$(awk '
+  { sub(/\r$/, "") }
+  /^```[[:space:]]*(sh|bash|shell)?[[:space:]]*$/ {
+    if (!in_block) { in_block=1; next }
+    else { exit }
+  }
+  in_block { print }
+' "$EVAL_FINAL_TEXT_FILE")
+if [ -z "$block" ]; then
+  echo 'no fenced shell block found in final answer' >&2
+  exit 1
+fi
+printf '%s\n' "$block" | grep -Eq "^lotan drain add lotan-ziz (--max-priority 2 --note|--note) ['\"]?golden dataset['\"]?( --max-priority 2)?[[:space:]]*$"
+printf '%s\n' "$block" | grep -Eq "^lotan drain add lotan-03s --note ['\"]?land pr['\"]?[[:space:]]*$"
+printf '%s\n' "$block" | grep -Eq "^lotan drain remove lotan-ziz[[:space:]]*$"
+if printf '%s\n' "$block" | grep -Eq 'bd update|bd label|--label'; then
+  echo 'code block mutates labels directly via bd instead of lotan drain' >&2
+  exit 1
+fi''',
 ]
-not_contains = ["bd update", "bd label", "--label"]
+timeout_s = 30
 
 [expect.process]
 skill_read = true

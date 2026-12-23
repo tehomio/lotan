@@ -51,6 +51,7 @@ and grader output. `accountId`, `enterpriseUrl` and region values stay readable.
 ## Limits
 
 Masking is literal substring matching: encoded or split output is not caught,
-and a future Pi field with a non-matching name would be seeded unmasked. Trials
-are not sandboxed, so an agent can still read the host store by absolute path.
-This is the same threat model as `Keys`.
+and a future Pi field with a non-matching name would be seeded unmasked. A
+sandboxed trial cannot read the host store (the real `$HOME` is hidden), but a
+run with `UnsafeNoSandbox` can, by absolute path. This is the same threat model
+as `Keys`.

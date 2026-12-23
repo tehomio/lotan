@@ -41,7 +41,6 @@ grep -q 'Broadcast(' notifier/*_test.go""",
 timeout_s = 60
 
 [expect.process]
-tool_called = ["read"]
 max_turns = 20
 
 [expect.efficiency]

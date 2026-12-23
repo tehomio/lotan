@@ -3,6 +3,7 @@ package hubserver
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/tehomio/lotan/internal/hubpb"
 )
@@ -66,8 +67,17 @@ func (s *Server) handleBenchCompare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "base and head are required")
 		return
 	}
+	allowVersionMismatch := false
+	switch strings.ToLower(r.URL.Query().Get("allow_version_mismatch")) {
+	case "", "0", "false":
+	case "1", "true":
+		allowVersionMismatch = true
+	default:
+		writeError(w, http.StatusBadRequest, "bad-request", "allow_version_mismatch must be a boolean (0, 1, false, true)")
+		return
+	}
 	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_BenchCompare{
-		BenchCompare: &hubpb.BenchCompareRequest{BaseId: base, HeadId: head},
+		BenchCompare: &hubpb.BenchCompareRequest{BaseId: base, HeadId: head, AllowVersionMismatch: allowVersionMismatch},
 	}})
 	if reply == nil {
 		return

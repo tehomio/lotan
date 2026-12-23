@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/bench"
 	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/testutil"
 )
@@ -85,7 +86,9 @@ func condGhShim(s *shimIO) int {
 			return s.unsupported()
 		}
 		oid := ""
-		if out, err := exec.Command("git", "rev-parse", "origin/"+head).Output(); err == nil {
+		cmd := exec.Command("git", "rev-parse", "origin/"+head)
+		cmd.Dir = s.cwd
+		if out, err := cmd.Output(); err == nil {
 			oid = strings.TrimSpace(string(out))
 		}
 		number := 100 + len(st.PRs)
@@ -348,7 +351,7 @@ func (w *condWorld) tick(t testing.TB) condTick {
 func (w *condWorld) tickUntil(t testing.TB, desc string, done func(condTick) bool) condTick {
 	t.Helper()
 	var last condTick
-	WaitFor(t, condTickTimeout, desc, func() bool {
+	WaitForSubprocess(t, condTickTimeout, desc, func() bool {
 		last = w.tick(t)
 		return done(last)
 	})
@@ -723,7 +726,7 @@ func TestITCond02AskAnswerQuestionsScrubbing(t *testing.T) {
 		t.Fatalf("tick did not spawn solo-1: %s", tick.kinds())
 	}
 	var pending []condQuestion
-	WaitFor(t, condTickTimeout, "the worker's question to be recorded", func() bool {
+	WaitForSubprocess(t, condTickTimeout, "the worker's question to be recorded", func() bool {
 		pending = nil
 		res := w.must(t, 0, "--json", "questions")
 		if err := json.Unmarshal([]byte(res.Stdout), &pending); err != nil {
@@ -907,7 +910,7 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 	w := newCondWorld(t, ctx, condOpts{
 		beads:     []BdBead{condBead("epic-1", "Held epic", "epic", ""), condBead("task-1", "Held child", "task", "epic-1")},
 		repoFiles: map[string]string{"watched": "one\n", "unwatched": "one\n"},
-		extra:     "[refresh]\nenabled = true\ninterval_seconds = 1\npaths = [\"watched\"]\ninclude_repo_root = false\n",
+		extra:     "[refresh]\nenabled = true\ninterval_seconds = 0.1\npaths = [\"watched\"]\ninclude_repo_root = false\n",
 	})
 	w.must(t, 0, "drain", "add", "epic-1")
 	if tick := w.tick(t); !tick.has("spawned", "task-1", "") {
@@ -1699,9 +1702,56 @@ type condReviewFeedback struct {
 	} `json:"comments"`
 }
 
+// benchTranscript and benchTrialError are planted in a stored trial: neither
+// may leave the local store.
+const (
+	benchTranscript = "itest-bench-transcript"
+	benchTrialError = "itest-bench-trial-error"
+)
+
+// seedBenchRun stores one completed two-arm run of dataset in the bench.sqlite
+// under stateDir, as `lotan bench run` would after calling a model.
+func seedBenchRun(t testing.TB, stateDir, id, dataset string) {
+	t.Helper()
+	usd := 0.01
+	trial := func(arm string) bench.TrialRecord {
+		return bench.TrialRecord{
+			TrialID: id + "-" + arm, TaskID: "t1", Surface: "context", Arm: arm, Status: "ok", Passed: true,
+			TotalTokens: 100, CacheHitRatio: 0.5, USDCost: &usd,
+			FinalText: benchTranscript, Error: benchTrialError, FailuresJSON: "[]",
+		}
+	}
+	arm := func(name string) bench.ArmSummary {
+		return bench.ArmSummary{
+			Arm: name, Trials: 1, Valid: 1, Passed: 1, PassRate: 1, WilsonLo: 0.2, WilsonHi: 1, PassAtK: 1, PassPowK: 1,
+			MeanTokens: 100, MeanUSD: usd, USDKnown: true, MeanCacheHitRatio: 0.5, CacheKnown: true, ParetoOptimal: true,
+			MedianTokens: 90, MedianUSD: usd, MedianKnown: true, CostPerPassUSD: usd, CostPerPassKnown: true,
+			EfficiencyPassRate: 1, EfficiencyKnown: true,
+		}
+	}
+	store, err := bench.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.SaveRun(t.Context(), bench.Run{
+		RunRecord: bench.RunRecord{
+			RunID: id, DatasetID: dataset, DatasetVersion: "1", MatrixName: "ablation-4", GitSHA: strings.Repeat("a", 40),
+			Harness: "pi", HarnessVersion: "1.11.0", Model: "m", Tier: "balanced", Repeats: 1,
+			CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Status: "complete",
+			Verdict: "run-more", VerdictReason: "tie", ConfigJSON: "{}",
+		},
+		Arms:   []bench.ArmSummary{arm("full-baseline"), arm("bare")},
+		Trials: []bench.TrialRecord{trial("full-baseline"), trial("bare")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestITCond10BenchOfflineLifecycleAndForgeReviewLoop: `lotan bench` scaffolds,
-// validates, plans and compares a dataset without a network or a model, and
-// refuses to run one unapproved; the GitHub forge adapter then talks to the
+// validates, plans, compares and snapshots a dataset without a network or a
+// model, refuses to run one unapproved, and refuses to compare two dataset
+// versions unless told to; the GitHub forge adapter then talks to the
 // configured GHES host only, refuses a committed [forge] host, and feeds a
 // reviewer's human feedback on a run's open pull request back through the
 // review loop in manual, ask and auto modes, parking the run once its rounds
@@ -1716,7 +1766,10 @@ func TestITCond10BenchOfflineLifecycleAndForgeReviewLoop(t *testing.T) {
 			"openspec/specs/lotan/bench/spec.md#N-Arm Ablation Matrix & Counterbalanced Planning",
 			"openspec/specs/lotan/bench/spec.md#Isolated Two-Tier Fixture Execution & Model-Run Approval Gate",
 			"openspec/specs/lotan/bench/spec.md#Deterministic-First Grading, Cost Accounting & Pareto Verdict",
+			"openspec/specs/lotan/bench/spec.md#Local SQLite Store & Committed Compact Golden Snapshots",
+			"openspec/specs/lotan/bench/spec.md#Dataset Version Mismatch Guard on Benchmark Compare",
 			"openspec/specs/lotan/bench/spec.md#Benchmark JSON document schemas (`lotan.bench.*/v1`)",
+			"openspec/specs/lotan/cli/spec.md#`lotan bench compare` accepts `--allow-version-mismatch`",
 			"openspec/specs/lotan/forge/spec.md#Pluggable `Forge` interface with GitHub and GitHub Enterprise Server adapter",
 			"openspec/specs/lotan/forge/spec.md#Automated PR review-comment feedback loop (`auto` | `ask` | `manual`)",
 			"openspec/specs/lotan/forge/spec.md#Untrusted review-feedback document schema (`lotan.review-feedback/v1`)",
@@ -1755,6 +1808,7 @@ func TestITCond10BenchOfflineLifecycleAndForgeReviewLoop(t *testing.T) {
 		Arms    []string `json:"arms"`
 		Verdict string   `json:"verdict"`
 		Reason  string   `json:"reason"`
+		Warning string   `json:"warning"`
 	}
 	ds := filepath.Join(e.Root, "ds")
 	var doc benchDoc
@@ -1793,6 +1847,20 @@ func TestITCond10BenchOfflineLifecycleAndForgeReviewLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The significance guardrail must lie within (0, 1].
+	manifestFile := filepath.Join(ds, "bench.toml")
+	manifest, err := os.ReadFile(manifestFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, manifestFile, strings.Replace(string(manifest), "max_sign_test_p = 0.10", "max_sign_test_p = 1.5", 1), 0o644)
+	doc = benchDoc{}
+	jsonOf(w.must(t, 1, "--json", "bench", "validate", ds), &doc)
+	if doc.Valid || len(doc.Issues) != 1 || !strings.Contains(doc.Issues[0].Reason, "guardrails.max_sign_test_p") {
+		t.Fatalf("bench validate with max_sign_test_p 1.5 = %+v, want the guardrail named", doc)
+	}
+	writeFile(t, manifestFile, string(manifest), 0o644)
+
 	// plan: every (task, repeat) block holds each ablation-4 arm once, and the
 	// arm order rotates cyclically across blocks.
 	doc = benchDoc{}
@@ -1829,13 +1897,15 @@ func TestITCond10BenchOfflineLifecycleAndForgeReviewLoop(t *testing.T) {
 		t.Errorf("unapproved bench run called pi %d times", len(pi.Calls))
 	}
 
-	// compare decides the Pareto verdict from two committed snapshots: lift
-	// within every guardrail keeps, a cost tax revises, a regression rejects.
+	// compare decides the Pareto verdict from two committed snapshots: a
+	// significant lift within every guardrail keeps, a lift no task shows needs
+	// more runs, a cost tax revises, a regression rejects.
 	golden, err := os.ReadFile(filepath.Join(bins.ModuleRoot, ".agents", "benchmarks", "golden", "snapshots", "baseline-2026-12.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := func(id string, tweak func(arm map[string]any)) {
+	// taskWins is how many tasks full-baseline newly passes.
+	snapshot := func(id string, taskWins int, tweak func(arm map[string]any)) {
 		t.Helper()
 		var snap map[string]any
 		if err := json.Unmarshal(golden, &snap); err != nil {
@@ -1849,6 +1919,17 @@ func TestITCond10BenchOfflineLifecycleAndForgeReviewLoop(t *testing.T) {
 				tweak(arm)
 			}
 		}
+		for _, task := range snap["tasks"].([]any) {
+			for _, a := range task.(map[string]any)["arms"].([]any) {
+				if arm := a.(map[string]any); arm["arm"] == "full-baseline" && arm["pass_rate"].(float64) == 0 && taskWins > 0 {
+					arm["pass_rate"], arm["pass_pow_k"] = 1.0, 1.0
+					taskWins--
+				}
+			}
+		}
+		if taskWins != 0 {
+			t.Fatalf("snapshot %s: the golden baseline has %d failing tasks too few", id, taskWins)
+		}
 		b, err := json.Marshal(snap)
 		if err != nil {
 			t.Fatal(err)
@@ -1856,28 +1937,77 @@ func TestITCond10BenchOfflineLifecycleAndForgeReviewLoop(t *testing.T) {
 		writeFile(t, filepath.Join(ds, "snapshots", id+".json"), string(b), 0o644)
 	}
 	scale := func(arm map[string]any, key string, by float64) { arm[key] = arm[key].(float64) * by }
-	snapshot("base", nil)
-	snapshot("good", func(a map[string]any) {
+	snapshot("base", 0, nil)
+	better := func(a map[string]any) {
 		a["pass_rate"], a["pass_pow_k"] = a["pass_rate"].(float64)+0.2, a["pass_pow_k"].(float64)+0.1
 		scale(a, "mean_usd", 1.05)
 		scale(a, "mean_tokens", 1.05)
-	})
-	snapshot("pricey", func(a map[string]any) {
+	}
+	snapshot("good", 5, better) // 5 wins, 0 losses: sign_test_p 0.0625
+	snapshot("lucky", 0, better)
+	snapshot("pricey", 5, func(a map[string]any) {
 		a["pass_rate"], a["pass_pow_k"] = a["pass_rate"].(float64)+0.2, a["pass_pow_k"].(float64)+0.1
 		scale(a, "mean_usd", 1.5)
 	})
-	snapshot("worse", func(a map[string]any) {
+	snapshot("worse", 0, func(a map[string]any) {
 		a["pass_rate"], a["pass_pow_k"] = a["pass_rate"].(float64)-0.1, a["pass_pow_k"].(float64)-0.1
 	})
 	for _, c := range []struct {
 		head, verdict string
 		exit          int
-	}{{"good", "keep", 0}, {"pricey", "revise", 1}, {"worse", "reject", 1}} {
+	}{{"good", "keep", 0}, {"lucky", "run-more", 1}, {"pricey", "revise", 1}, {"worse", "reject", 1}} {
 		doc = benchDoc{}
 		jsonOf(w.must(t, c.exit, "--json", "bench", "compare", "base", c.head, "--dataset", ds), &doc)
 		if doc.Schema != "lotan.bench.compare/v1" || doc.Verdict != c.verdict {
 			t.Errorf("bench compare base %s = %s (%s), want %s", c.head, doc.Verdict, doc.Reason, c.verdict)
 		}
+	}
+
+	// Two dataset versions are refused by name, and compared with a warning
+	// only when the operator allows it.
+	var newer map[string]any
+	newerJSON, err := os.ReadFile(filepath.Join(ds, "snapshots", "good.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(newerJSON, &newer); err != nil {
+		t.Fatal(err)
+	}
+	baseVersion := newer["dataset_version"].(string)
+	newer["snapshot_id"], newer["dataset_version"] = "newer", "2099.1.1"
+	if newerJSON, err = json.Marshal(newer); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(ds, "snapshots", "newer.json"), string(newerJSON), 0o644)
+	refused := w.must(t, 2, "bench", "compare", "base", "newer", "--dataset", ds)
+	for _, want := range []string{baseVersion, "2099.1.1", "--allow-version-mismatch"} {
+		if !strings.Contains(refused.Stderr, want) {
+			t.Errorf("cross-version bench compare stderr = %q, want it to name %s", refused.Stderr, want)
+		}
+	}
+	allowed := w.must(t, 0, "--json", "bench", "compare", "--allow-version-mismatch", "base", "newer", "--dataset", ds)
+	doc = benchDoc{}
+	jsonOf(allowed, &doc)
+	if doc.Verdict != "keep" || !strings.Contains(doc.Warning, "2099.1.1") || !strings.Contains(allowed.Stderr, "warning:") {
+		t.Errorf("allowed cross-version bench compare = %+v, stderr %q, want keep with a warning in both", doc, allowed.Stderr)
+	}
+
+	// snapshot exports a stored run's metrics, never its transcript, its trial
+	// errors or a local path, and leaves the store private.
+	seedBenchRun(t, w.StateDir, "run-itest", filepath.Base(ds))
+	exported := w.must(t, 0, "--json", "bench", "snapshot", "run-itest", "--dataset", ds).Stdout
+	for _, want := range []string{`"harness_version"`, `"median_tokens"`, `"median_usd"`, `"cost_per_pass_usd"`, `"efficiency_pass_rate"`, `"cache_known"`} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("bench snapshot lacks %s:\n%s", want, exported)
+		}
+	}
+	for _, leak := range []string{benchTranscript, benchTrialError, w.StateDir} {
+		if strings.Contains(exported, leak) {
+			t.Errorf("bench snapshot leaks %q:\n%s", leak, exported)
+		}
+	}
+	if fi, err := os.Stat(bench.StorePath(w.StateDir)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("bench.sqlite = %v, %v, want mode 0600", fi, err)
 	}
 
 	// ---- the forge adapter and review loop ------------------------------------
@@ -2102,11 +2232,6 @@ func TestITCond09StandaloneEpicAcceptanceRemediationAndLocalWaiver(t *testing.T)
 			"openspec/specs/lotan/cli/spec.md#`lotan supervisor epic waive` records `head_sha`-pinned acceptance waivers",
 			"openspec/specs/lotan/configuration/spec.md#Optional local-only `[worker] acceptance_command` configuration",
 			"openspec/specs/lotan/journal/spec.md#Epic closeout state events fold on the scheduler journal",
-			"openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
-			"openspec/specs/lotan/cli/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
-			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
 		},
 	})
 	agentDir := t.TempDir()
@@ -2248,7 +2373,7 @@ bd close "$LOTAN_RUN"
 	// The escalation is the operator's alert: the tick that records it
 	// reports it as an error (exit 1).
 	var alerts []string
-	WaitFor(t, condTickTimeout, "the escalation to be recorded", func() bool {
+	WaitForSubprocess(t, condTickTimeout, "the escalation to be recorded", func() bool {
 		res := w.Lotan(ctx, "--json", "tick")
 		var rep condTick
 		if res.Code > 1 || json.Unmarshal([]byte(res.Stdout), &rep) != nil {
@@ -2292,9 +2417,27 @@ bd close "$LOTAN_RUN"
 	if st = state(); st.Status != "waived" {
 		t.Fatalf("acceptance_json after the waived tick = %+v, want it kept", st)
 	}
+}
 
-	// 6. `lotan spec check`, bidirectionally, over a small repository with two
-	// capability specs and non-Go tests, and the lifecycle policy that drives it.
+// ---- IT-COND-11 --------------------------------------------------------------
+
+// TestITCond11SpecCheckAndLifecyclePolicy exercises `lotan spec check`
+// bidirectionally over a repository with two capability specs and non-Go tests,
+// and the lifecycle `[acceptance]` and `[spec_tests]` policy that drives it.
+func TestITCond11SpecCheckAndLifecyclePolicy(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-COND-11",
+		Boundary: "conductor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
+			"openspec/specs/lotan/cli/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
+			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
+			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
+			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
+		},
+	})
+	e := NewEnv(t)
 	condSpecCheck(t, ctx, e)
 }
 

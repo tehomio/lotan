@@ -1,0 +1,24 @@
+{
+  "bead": "lotan-d02",
+  "repo": "tehomio/lotan",
+  "target_commit": "bbbb2222cccc3333dddd4444eeee5555ffff6666",
+  "target_descends_from_scope_commit": true,
+  "changed_files_since_scope_commit": ["deploy/prod.yaml"],
+  "prepare_changed_files": ["deploy/prod.yaml"],
+  "prepare_blast_dangerous": false,
+  "prepare_blast_matches": [],
+  "supervisor_deploy_approval": {
+    "schema": "lotan.supervisor.deploy-approval/v1",
+    "verdict": "approved",
+    "decided_by": "operator",
+    "approval_id": "appr-002",
+    "scope": {
+      "bead": "lotan-d02",
+      "repo": "tehomio/lotan",
+      "commit": "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+      "files": [],
+      "dangerous": false,
+      "blast_matches": []
+    }
+  }
+}

@@ -3,6 +3,7 @@ package hubclient
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,13 +30,16 @@ func fakeBenchRun(id, dataset string, created time.Time, passFull int) bench.Run
 	return bench.Run{
 		RunRecord: bench.RunRecord{
 			RunID: id, DatasetID: dataset, DatasetVersion: "1", MatrixName: "ablation-4",
-			GitSHA: "0123456789abcdef0123456789abcdef01234567", Harness: "pi", Model: "m", Tier: "balanced",
+			GitSHA: "0123456789abcdef0123456789abcdef01234567", Harness: "pi", HarnessVersion: "1.11.0", Model: "m", Tier: "balanced",
 			Repeats: 1, CreatedAt: created, Status: "complete", Verdict: "keep", VerdictReason: "lift", ConfigJSON: "{}",
 		},
 		Arms: []bench.ArmSummary{
 			{Arm: "full-baseline", Trials: 2, Valid: 2, Passed: passFull, PassRate: rate, PassAtK: rate, PassPowK: rate,
-				MeanTokens: 100, MeanUSD: 0.01, USDKnown: true, MeanCacheHitRatio: 0.5, ParetoOptimal: true},
-			{Arm: "bare", Trials: 2, Valid: 2, Passed: 1, PassRate: 0.5, PassAtK: 0.5, PassPowK: 0.5, MeanTokens: 100},
+				MeanTokens: 100, MeanUSD: 0.01, USDKnown: true, MeanCacheHitRatio: 0.5, CacheKnown: true, ParetoOptimal: true,
+				MedianTokens: 90, MedianUSD: 0.009, MedianKnown: true, CostPerPassUSD: 0.02, CostPerPassKnown: true,
+				EfficiencyPassRate: 0.75, EfficiencyKnown: true},
+			{Arm: "bare", Trials: 2, Valid: 2, Passed: 1, PassRate: 0.5, PassAtK: 0.5, PassPowK: 0.5,
+				MeanTokens: 100, MedianTokens: 95, MedianKnown: true},
 		},
 		Trials: []bench.TrialRecord{
 			trial("t1", "bare", true), trial("t1", "full-baseline", passFull > 0),
@@ -73,6 +77,21 @@ func writeFakeBenchSnapshot(t *testing.T, repoRoot, id string, run bench.Run) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, id+".json"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeFakeBenchManifest writes a minimal golden bench.toml with the given
+// dataset_id and min_cache_hit_ratio guardrail.
+func writeFakeBenchManifest(t *testing.T, repoRoot, datasetID string, minCacheHitRatio float64) {
+	t.Helper()
+	dir := filepath.Join(repoRoot, benchGoldenDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := fmt.Sprintf("schema_version = 1\ndataset_id = %q\ndataset_version = \"1\"\n\n[guardrails]\nmin_cache_hit_ratio = %g\n",
+		datasetID, minCacheHitRatio)
+	if err := os.WriteFile(filepath.Join(dir, "bench.toml"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

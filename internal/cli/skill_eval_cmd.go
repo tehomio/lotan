@@ -31,8 +31,8 @@ const (
 // newTrialRunner builds the runner `skill eval run` drives. It is the one
 // place the subreaper is switched on: it changes process-wide state, so only
 // this entrypoint asks for it (a test swaps the factory for a runner without).
-var newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
-	return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true}
+var newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) skilleval.Runner {
+	return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true, UnsafeNoSandbox: unsafeNoSandbox}
 }
 
 // evalHostLogin decides whether an approved run borrows the local Pi login.
@@ -196,6 +196,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		plan, model, judgeModel string
 		runner, pi              string
 		approve, judgeOnly      bool
+		unsafeNoSandbox         bool
 		keyEnv                  []string
 		timeout                 time.Duration
 		parallel                int
@@ -212,6 +213,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.BoolVar(&judgeOnly, "judge-only", false, "judge the records of an earlier run instead of running trials")
 	f.fs.IntVar(&parallel, "parallel", 1, fmt.Sprintf("trials run at once (1..%d)", skilleval.MaxParallel))
 	f.fs.Float64Var(&maxCost, "max-cost-usd", 0, "stop starting trials and judgments once the run has spent this many US dollars (0: uncapped)")
+	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run trials and code graders without OS sandboxing")
 	if code, ok := evalParse(f, argv, []requiredFlag{{"plan", &plan}}, stdout, stderr); !ok {
 		return code
 	}
@@ -245,7 +247,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ro := skilleval.RunOptions{
-		ApproveModelRun: approve, Runner: newTrialRunner(pi, keys, hostDir), Model: model, JudgeModel: judgeModel,
+		ApproveModelRun: approve, Runner: newTrialRunner(pi, keys, hostDir, unsafeNoSandbox), Model: model, JudgeModel: judgeModel,
 		Timeout: timeout, JudgeOnly: judgeOnly, Parallel: parallel, MaxCostUSD: maxCost, Progress: stderr,
 	}
 	if isSuite {

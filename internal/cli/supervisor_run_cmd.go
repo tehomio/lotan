@@ -165,6 +165,12 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 			Harness:   sup.Runtime.Harness,
 		},
 	}
+	// Test hook (Tier-1 integration suite) to shorten supervisorrun.FlowPollInterval.
+	if raw := os.Getenv("LOTAN_SUPERVISOR_FLOW_POLL_INTERVAL"); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			rc.FlowPollInterval = d
+		}
+	}
 	if !thin && sup.Vault.Enabled {
 		rc.VaultConfig = sup.Vault
 		tokenFile := ""
