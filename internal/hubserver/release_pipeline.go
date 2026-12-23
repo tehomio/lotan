@@ -687,10 +687,22 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 		},
 	}
 
+	if state == hubstore.ReleasePlanAwaitingPlanApproval {
+		plan.PlanApprovalID = releaseplan.PlanApprovalID(repo.HubRepoID, planID)
+	}
+
+	created, err := st.PutReleasePlan(r.Context(), plan)
+	switch {
+	case errors.Is(err, hubstore.ErrReleasePlanExists):
+		s.deny(w, r, ev, http.StatusConflict, "release-plan-exists", fmt.Sprintf("release plan %s already exists", planID))
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+
 	var openedApproval bool
 	if state == hubstore.ReleasePlanAwaitingPlanApproval {
-		apprID := releaseplan.PlanApprovalID(repo.HubRepoID, planID)
-		plan.PlanApprovalID = apprID
 		details := releaseplan.PlanApprovalDetails{
 			Repo:          repo.HubRepoID,
 			PlanID:        planID,
@@ -702,7 +714,7 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 			Items:         items,
 		}
 		_, err := st.PutApproval(r.Context(), hubstore.Approval{
-			ApprovalID:  apprID,
+			ApprovalID:  plan.PlanApprovalID,
 			HubRepoID:   repo.HubRepoID,
 			Kind:        releaseplan.PlanApproveKind,
 			TargetRef:   planID,
@@ -715,16 +727,6 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		openedApproval = err == nil
-	}
-
-	created, err := st.PutReleasePlan(r.Context(), plan)
-	switch {
-	case errors.Is(err, hubstore.ErrReleasePlanExists):
-		s.deny(w, r, ev, http.StatusConflict, "release-plan-exists", fmt.Sprintf("release plan %s already exists", planID))
-		return
-	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
-		return
 	}
 
 	s.publish(ChangeReleasePipeline, repo.HubRepoID)
@@ -807,7 +809,10 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if plan.State == hubstore.ReleasePlanCancelled || plan.State == hubstore.ReleasePlanReleased || plan.State == hubstore.ReleasePlanFrozen {
+	switch plan.State {
+	case hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying, hubstore.ReleasePlanAwaitingPromotionApproval, hubstore.ReleasePlanNeedsHuman:
+		// Plan has passed plan approval (or auto-admitted patch) and is eligible for promotion once attested.
+	default:
 		s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s cannot be promoted from state %s", planID, plan.State))
 		return
 	}
@@ -1577,9 +1582,9 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 }
 
 // decideReleasePromoteApproval executes a human approval of a release-promote
-// card. All pre-checks (payload integrity, no release_hold, zero collision,
-// exact head_sha AttestationSatisfied) run before ResolveApproval so any 409
-// leaves the card pending.
+// card. All pre-checks (payload integrity, valid plan state, no release_hold,
+// zero collision, exact head_sha AttestationSatisfied) run before
+// ResolveApproval so any 409 leaves the card pending.
 func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
 	if a.Status != hubstore.ApprovalPending {
 		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
@@ -1602,6 +1607,10 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		return
 	case err != nil:
 		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if plan.State != hubstore.ReleasePlanAwaitingPromotionApproval {
+		s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s is in state %s", plan.PlanID, plan.State))
 		return
 	}
 	if plan.CollisionError != "" {

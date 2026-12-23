@@ -339,6 +339,12 @@ func TestReleaseApprovalDecidePreChecksFailClosed(t *testing.T) {
 	// 2. release-promote fails closed without passing attestation, leaving card pending.
 	headSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	promID := releaseplan.PromoteApprovalID(actionRepo, planID, headSHA)
+	p, _ = st.GetReleasePlan(ctx, planID)
+	p.State = hubstore.ReleasePlanAwaitingPromotionApproval
+	p.PromoteApprovalID = promID
+	if err := st.UpdateReleasePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
 	promDetails, _ := json.Marshal(releaseplan.PromoteApprovalDetails{
 		Repo: actionRepo, PlanID: planID, HeadSHA: headSHA, TrainKind: releaseplan.TrainSolo,
 	})
@@ -604,4 +610,155 @@ func TestReleasePromotionSoakResultAndSSE(t *testing.T) {
 		t.Fatalf("plan-queued state after soak failure = %s, want frozen", p.State)
 	}
 	waitEvent(string(ChangeReleaseTrain))
+}
+
+func TestReleasePromoteApprovalRefusesNonAwaitingPlanStates(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	sup := mint(t, st, "sup-prom-state", RoleSupervisor, actionRepo)
+
+	// Create a solo plan, approve it, and record a passing qualification to open release-promote.
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-solo-frozen",
+		"title": "feat(auth): rotate keys",
+		"changedFiles": ["internal/hubserver/auth.go"],
+		"items": ["#50"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST solo plan = %d %v, want 201", code, created)
+	}
+	planApprID, _ := created["planApprovalId"].(string)
+	code, _ = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusOK {
+		t.Fatalf("approve plan card = %d, want 200", code)
+	}
+
+	sha1 := "1111111111111111111111111111111111111111"
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, fmt.Sprintf(
+		`{"planId":"plan-solo-frozen","headSha":%q,"status":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qual = %d, want 201", code)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-solo-frozen")
+	if err != nil || plan.State != hubstore.ReleasePlanAwaitingPromotionApproval || plan.PromoteApprovalID == "" {
+		t.Fatalf("plan after qual = %+v (err=%v), want awaiting_promotion_approval with promoteApprovalId", plan, err)
+	}
+	promID := plan.PromoteApprovalID
+
+	// Freeze the plan, then try to approve the release-promote card -> 409 invalid-plan-state.
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-solo-frozen/freeze", sup, `{"reason":"incident"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST freeze = %d, want 200", code)
+	}
+	code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+promID+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusConflict || body["error"] != "invalid-plan-state" {
+		t.Fatalf("approve promote on frozen plan = %d %v, want 409 invalid-plan-state", code, body)
+	}
+	if a, _ := st.GetApproval(ctx, promID); a.Status != hubstore.ApprovalPending {
+		t.Fatalf("promote card status after frozen 409 = %s, want pending", a.Status)
+	}
+	if p, _ := st.GetReleasePlan(ctx, "plan-solo-frozen"); p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("plan state after frozen 409 = %s, want frozen", p.State)
+	}
+
+	// Cancelled plan with pending promote card -> 409 invalid-plan-state, card stays pending.
+	p, _ := st.GetReleasePlan(ctx, "plan-solo-frozen")
+	p.State = hubstore.ReleasePlanCancelled
+	if err := st.UpdateReleasePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+promID+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusConflict || body["error"] != "invalid-plan-state" {
+		t.Fatalf("approve promote on cancelled plan = %d %v, want 409 invalid-plan-state", code, body)
+	}
+	if a, _ := st.GetApproval(ctx, promID); a.Status != hubstore.ApprovalPending {
+		t.Fatalf("promote card status after cancelled 409 = %s, want pending", a.Status)
+	}
+	if p, _ = st.GetReleasePlan(ctx, "plan-solo-frozen"); p.State != hubstore.ReleasePlanCancelled {
+		t.Fatalf("plan state after cancelled 409 = %s, want cancelled", p.State)
+	}
+}
+
+func TestReleasePlanPromoteRefusesUnapprovedPlanStates(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	sup := mint(t, st, "sup-prom-unapproved", RoleSupervisor, actionRepo)
+
+	// Batchable plan awaiting plan approval cannot be promoted even with a passing qualification.
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-unapproved",
+		"title": "feat(cli): new flag",
+		"changedFiles": ["internal/cli/flags.go"],
+		"items": ["#60"]
+	}`)
+	if code != http.StatusCreated || created["state"] != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("POST batchable plan = %d %v, want 201 awaiting_plan_approval", code, created)
+	}
+	planApprID, _ := created["planApprovalId"].(string)
+	sha1 := "3333333333333333333333333333333333333333"
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, fmt.Sprintf(
+		`{"planId":"plan-unapproved","headSha":%q,"status":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qual = %d, want 201", code)
+	}
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-unapproved/promote", testToken, fmt.Sprintf(`{"headSha":%q}`, sha1))
+	if code != http.StatusConflict || body["error"] != "invalid-plan-state" {
+		t.Fatalf("POST /promote on awaiting_plan_approval = %d %v, want 409 invalid-plan-state", code, body)
+	}
+	if p, _ := st.GetReleasePlan(ctx, "plan-unapproved"); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("plan state after refused promote = %s, want awaiting_plan_approval", p.State)
+	}
+	if a, _ := st.GetApproval(ctx, planApprID); a.Status != hubstore.ApprovalPending {
+		t.Fatalf("plan approval card status = %s, want pending", a.Status)
+	}
+
+	// Draft and soaking plans are also refused with 409 invalid-plan-state.
+	for _, stVal := range []string{hubstore.ReleasePlanDraft, hubstore.ReleasePlanSoaking} {
+		p, _ := st.GetReleasePlan(ctx, "plan-unapproved")
+		p.State = stVal
+		if err := st.UpdateReleasePlan(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-unapproved/promote", testToken, fmt.Sprintf(`{"headSha":%q}`, sha1))
+		if code != http.StatusConflict || body["error"] != "invalid-plan-state" {
+			t.Fatalf("POST /promote on %s = %d %v, want 409 invalid-plan-state", stVal, code, body)
+		}
+	}
+}
+
+func TestReleasePlanCreateConflictLeavesNoOrphanApprovalCard(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	sup := mint(t, st, "sup-dup", RoleSupervisor, actionRepo)
+
+	// Create a patch plan (no approval card).
+	code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-dup",
+		"title": "fix(cli): typo",
+		"changedFiles": ["internal/cli/help.go"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST initial plan = %d, want 201", code)
+	}
+
+	// Conflicting create of a solo plan with the same planId must return 409 without creating an approval card.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-dup",
+		"title": "feat(auth): conflicting solo",
+		"changedFiles": ["internal/hubserver/auth.go"]
+	}`)
+	if code != http.StatusConflict || body["error"] != "release-plan-exists" {
+		t.Fatalf("POST conflicting plan = %d %v, want 409 release-plan-exists", code, body)
+	}
+	apprID := releaseplan.PlanApprovalID(actionRepo, "plan-dup")
+	if a, err := st.GetApproval(ctx, apprID); err == nil {
+		t.Fatalf("expected no orphan approval card on create conflict, got %+v", a)
+	}
 }
