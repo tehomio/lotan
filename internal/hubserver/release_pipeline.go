@@ -2433,29 +2433,25 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	component := ""
 	promotionRequired := false
 	promotionApproved := false
-	if activePlan != nil {
-		component = activePlan.Component
-		promotionRequired = activePlan.RequiresPromoteApproval
-		if headSHA != "" {
-			apprIDs := []string{releaseplan.PromoteApprovalID(repo.HubRepoID, activePlan.PlanID, headSHA)}
-			if activePlan.PromoteApprovalID != "" && activePlan.PromoteApprovalID != apprIDs[0] {
-				apprIDs = append(apprIDs, activePlan.PromoteApprovalID)
+	gatePlan := activePlan
+	if headSHA != "" {
+		approvedPlan, aerr := ApprovedReleasePlanForHead(ctx, st, repo.HubRepoID, plans, headSHA)
+		if aerr != nil {
+			return aerr
+		}
+		if approvedPlan != nil {
+			gatePlan, promotionApproved = approvedPlan, true
+		}
+	}
+	if gatePlan != nil {
+		component = gatePlan.Component
+		promotionRequired = gatePlan.RequiresPromoteApproval
+		if headSHA != "" && !promotionApproved {
+			ok, aerr := ReleasePromoteApproved(ctx, st, repo.HubRepoID, *gatePlan, headSHA)
+			if aerr != nil {
+				return aerr
 			}
-			for _, apprID := range apprIDs {
-				if a, aerr := st.GetApproval(ctx, apprID); aerr == nil && a.Status == hubstore.ApprovalApproved {
-					if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, headSHA) {
-						promotionApproved = true
-						break
-					}
-				}
-			}
-			// Direct admin promotion (POST /release-plans/{id}/promote) without a
-			// promote-approval card pins approval to activePlan.RCHeadSHA.
-			if !promotionApproved && promotionRequired && activePlan.PromoteApprovalID == "" &&
-				(activePlan.State == hubstore.ReleasePlanPromoting || activePlan.State == hubstore.ReleasePlanSoaking || activePlan.State == hubstore.ReleasePlanReleased) &&
-				strings.EqualFold(activePlan.RCHeadSHA, headSHA) {
-				promotionApproved = true
-			}
+			promotionApproved = ok
 		}
 	}
 
@@ -2468,6 +2464,78 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	}
 	req.ReleaseReadiness = releaseplan.NewReadinessGate(qual, headSHA, promotionRequired, promotionApproved)
 	return nil
+}
+
+// ApprovalReader reads one approval card by id; the release merge gates need
+// nothing else from the store.
+type ApprovalReader interface {
+	GetApproval(ctx context.Context, approvalID string) (hubstore.Approval, error)
+}
+
+// ApprovedReleasePlanForHead returns the promoting or soaking plan among
+// plans whose release promotion is approved at head (see
+// ReleasePromoteApproved), or nil. Both merge gates (the hub's
+// POST /prs/{n}/merge route and the release-pipeline manager's
+// CheckReleasePR) resolve the plan this way first, so a newer plan that is
+// still qualifying or awaiting its own promote card never displaces the plan
+// a person approved at head. Callers pass only plans of the PR's component.
+func ApprovedReleasePlanForHead(ctx context.Context, st ApprovalReader, hubRepoID string, plans []hubstore.ReleasePlan, head string) (*hubstore.ReleasePlan, error) {
+	head = strings.ToLower(strings.TrimSpace(head))
+	if head == "" {
+		return nil, nil
+	}
+	for i := range plans {
+		p := &plans[i]
+		if p.HubRepoID != hubRepoID || (p.State != hubstore.ReleasePlanPromoting && p.State != hubstore.ReleasePlanSoaking) {
+			continue
+		}
+		ok, err := ReleasePromoteApproved(ctx, st, hubRepoID, *p, head)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return p, nil
+		}
+	}
+	return nil, nil
+}
+
+// ReleasePromoteApproved reports whether plan's release promotion is approved
+// at head: its release-promote card for head (or the card the plan recorded)
+// is approved and that card's own head is head, or, for a promote-approval
+// plan an admin promoted directly (POST /release-plans/{id}/promote, no card),
+// the plan is promoting, soaking or released at head. A storage failure other
+// than a missing card is returned.
+func ReleasePromoteApproved(ctx context.Context, st ApprovalReader, hubRepoID string, plan hubstore.ReleasePlan, head string) (bool, error) {
+	head = strings.ToLower(strings.TrimSpace(head))
+	if head == "" {
+		return false, nil
+	}
+	apprIDs := []string{releaseplan.PromoteApprovalID(hubRepoID, plan.PlanID, head)}
+	if plan.PromoteApprovalID != "" && plan.PromoteApprovalID != apprIDs[0] {
+		apprIDs = append(apprIDs, plan.PromoteApprovalID)
+	}
+	for _, apprID := range apprIDs {
+		a, err := st.GetApproval(ctx, apprID)
+		switch {
+		case errors.Is(err, hubstore.ErrApprovalNotFound):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("read release-promote approval: %w", err)
+		}
+		if a.Status != hubstore.ApprovalApproved {
+			continue
+		}
+		if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, head) {
+			return true, nil
+		}
+	}
+	if plan.RequiresPromoteApproval && plan.PromoteApprovalID == "" &&
+		(plan.State == hubstore.ReleasePlanPromoting || plan.State == hubstore.ReleasePlanSoaking || plan.State == hubstore.ReleasePlanReleased) &&
+		strings.EqualFold(plan.RCHeadSHA, head) {
+		return true, nil
+	}
+	return false, nil
 }
 
 func storeQualToReleasePlan(q hubstore.ReleaseQualification) releaseplan.Qualification {

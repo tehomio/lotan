@@ -3260,51 +3260,81 @@ func TestStalePromoteCardForSupersededHeadAnswersHeadMismatch(t *testing.T) {
 }
 
 // A qualification recorded for a newer head never invalidates the head a
-// promoting plan was approved at: the Release Please PR still merges at the
-// approved card's head.
+// promoting plan was approved at, nor does a newer plan awaiting its own
+// promote card displace it: the Release Please PR still merges at the
+// approved card's head, and the newer, unapproved head stays refused.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
 func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
-	ctx := context.Background()
-	st := NewNotifyStore(openTestStore(t))
-	seedRepo(t, st)
 	sha1, sha2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
-	forge := &fakePullRequests{open: []supervisorforge.PRSummary{
-		{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: "release-please--branches--main", HeadSHA: sha1,
-			Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
-	}}
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
-	sup := mint(t, st, "sup-approved-head", RoleSupervisor, actionRepo)
+	cases := []struct {
+		name string
+		// laterPlan is the plan the SHA2 qualification is recorded for; a
+		// plan other than p5 is created and its plan card approved first.
+		laterPlan string
+		// mergeHead and the wanted answer of POST /prs/200/merge.
+		mergeHead string
+		wantCode  int
+		wantError string
+	}{
+		{name: "same plan qualifies a newer head", laterPlan: "p5", mergeHead: sha1, wantCode: http.StatusOK},
+		{name: "newer plan awaits its own promote card", laterPlan: "p6", mergeHead: sha1, wantCode: http.StatusOK},
+		{name: "newer plan's unapproved head stays refused", laterPlan: "p6", mergeHead: sha2,
+			wantCode: http.StatusConflict, wantError: releasetrain.ReasonReleasePromoteApprovalRequired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := NewNotifyStore(openTestStore(t))
+			seedRepo(t, st)
+			forge := &fakePullRequests{open: []supervisorforge.PRSummary{
+				{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: "release-please--branches--main", HeadSHA: tc.mergeHead,
+					Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+			}}
+			_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+			sup := mint(t, st, "sup-approved-head", RoleSupervisor, actionRepo)
 
-	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup,
-		`{"planId":"p5","title":"feat(hub)!: breaking proto change","changedFiles":["proto/hub.proto"],"items":["PR#200"]}`)
-	if code != http.StatusCreated {
-		t.Fatalf("POST plan = %d %v, want 201", code, created)
-	}
-	planApprID, _ := created["planApprovalId"].(string)
-	if code, _ = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
-		t.Fatalf("approve plan card = %d, want 200", code)
-	}
-	postQual := func(sha string, cycle int) {
-		t.Helper()
-		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
-			fmt.Sprintf(`{"planId":"p5","headSha":%q,"cycle":%d,"status":"passed"}`, sha, cycle))
-		if code != http.StatusCreated {
-			t.Fatalf("POST qual %s = %d %v, want 201", sha, code, body)
-		}
-	}
-	postQual(sha1, 1)
-	plan, err := st.GetReleasePlan(ctx, "p5")
-	if err != nil || plan.PromoteApprovalID == "" {
-		t.Fatalf("plan after SHA1 qual = %+v, %v; want a promote card", plan, err)
-	}
-	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+plan.PromoteApprovalID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
-		t.Fatalf("approve promote card = %d %v, want 200", code, body)
-	}
-	postQual(sha2, 2)
+			postPlan := func(planID string) {
+				t.Helper()
+				code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup,
+					fmt.Sprintf(`{"planId":%q,"title":"feat(hub)!: breaking proto change","changedFiles":["proto/hub.proto"],"items":["PR#200"]}`, planID))
+				if code != http.StatusCreated {
+					t.Fatalf("POST plan %s = %d %v, want 201", planID, code, created)
+				}
+				planApprID, _ := created["planApprovalId"].(string)
+				if code, _ = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
+					t.Fatalf("approve plan %s card = %d, want 200", planID, code)
+				}
+			}
+			postQual := func(planID, sha string, cycle int) {
+				t.Helper()
+				code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+					fmt.Sprintf(`{"planId":%q,"headSha":%q,"cycle":%d,"status":"passed"}`, planID, sha, cycle))
+				if code != http.StatusCreated {
+					t.Fatalf("POST qual %s@%s = %d %v, want 201", planID, sha, code, body)
+				}
+			}
+			postPlan("p5")
+			postQual("p5", sha1, 1)
+			plan, err := st.GetReleasePlan(ctx, "p5")
+			if err != nil || plan.PromoteApprovalID == "" {
+				t.Fatalf("plan after SHA1 qual = %+v, %v; want a promote card", plan, err)
+			}
+			if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+plan.PromoteApprovalID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
+				t.Fatalf("approve promote card = %d %v, want 200", code, body)
+			}
+			cycle := 2
+			if tc.laterPlan != "p5" {
+				postPlan(tc.laterPlan)
+				cycle = 1
+			}
+			postQual(tc.laterPlan, sha2, cycle)
 
-	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, sha1))
-	if code != http.StatusOK || body["merged"] != true {
-		t.Fatalf("merge at approved SHA1 = %d %v, want 200 merged", code, body)
+			code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, tc.mergeHead))
+			if code != tc.wantCode || (tc.wantCode == http.StatusOK && body["merged"] != true) ||
+				(tc.wantError != "" && body["error"] != tc.wantError) {
+				t.Fatalf("merge at %s = %d %v, want %d %s", tc.mergeHead[:7], code, body, tc.wantCode, tc.wantError)
+			}
+		})
 	}
 }
