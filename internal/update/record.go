@@ -9,12 +9,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload/archive"
+	"github.com/tehomio/lotan/internal/repos"
 )
 
 // The reconcile record: per install scope, which release last reconciled it.
@@ -181,13 +183,70 @@ func writeRecord(dirFd int, file string, t install.Target, v Version) error {
 	return nil
 }
 
+// ReconcileUser reconciles the user scope from entries. When the user core root
+// (~/.lotan/user-assets) holds no install yet, but the host has a legacy
+// home-root core, a user-scope reconcile record, or a registered repository in
+// ~/.lotan/repos.json, it creates the root privately and runs a fresh
+// install.Install so an upgraded host populates the new user core automatically;
+// otherwise it runs the gated install.Reconcile.
+func ReconcileUser(t install.Target, entries []archive.Entry) (install.ReconcileReport, error) {
+	if t.Scope == install.ScopeUser && t.UserLayerDir != "" && userCoreEmpty(t, entries) && hostHasLegacyUserState(t) {
+		if err := fspath.EnsurePrivateDir(t.Root); err != nil {
+			return install.ReconcileReport{}, err
+		}
+		return install.Install(t, entries)
+	}
+	return install.Reconcile(t, entries)
+}
+
+func userCoreEmpty(t install.Target, entries []archive.Entry) bool {
+	if _, err := os.Stat(t.Root); errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	rep, err := install.Verify(t, entries)
+	if err != nil {
+		return false
+	}
+	return install.NeverInstalled(rep)
+}
+
+func hostHasLegacyUserState(t install.Target) bool {
+	if home := t.Harness.Home; home != "" {
+		if legacy, err := install.LegacyUserCore(home); err == nil && len(legacy) > 0 {
+			return true
+		}
+		if list, err := repos.List(home); err == nil && len(list) > 0 {
+			return true
+		}
+	}
+	return hasUserScopeRecord()
+}
+
+func hasUserScopeRecord() bool {
+	dir, err := RecordDir()
+	if err != nil {
+		return false
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	prefix := string(install.ScopeUser) + "-"
+	for _, ent := range ents {
+		if !ent.IsDir() && strings.HasPrefix(ent.Name(), prefix) && strings.HasSuffix(ent.Name(), ".json") {
+			return true
+		}
+	}
+	return false
+}
+
 // ReconcileRecorded is the CLI's reconcile (`update --assets-only`, and the
 // not-swapped `update`): it always reconciles t from entries (an explicit
 // command) and, for a release build, does so under t's record lock and then
 // records version as the release that last reconciled t — when t is installed.
 // A dev (non-release) version reconciles without touching any record at all.
 func ReconcileRecorded(t install.Target, version string, entries []archive.Entry) (install.ReconcileReport, error) {
-	return writeRecorded(t, version, entries, install.Reconcile, recordAlways)
+	return writeRecorded(t, version, entries, ReconcileUser, recordAlways)
 }
 
 // InstallRecorded is init's write: ReconcileRecorded through install.Install, so
@@ -281,34 +340,6 @@ func writeRecorded(t install.Target, version string, entries []archive.Entry,
 		return writeRecord(dirFd, file, t, v)
 	})
 	return rep, err
-}
-
-// recordReconciled records version for t after a reconcile made outside t's
-// record lock (a published repo-scope update reconciles in a temporary
-// worktree): under the lock, unconditionally like the CLI reconcile, when rep
-// found t installed and completed any asset transition. A dev (non-release)
-// version records nothing.
-func recordReconciled(t install.Target, version string, rep install.ReconcileReport) error {
-	v, err := ParseVersion(version)
-	if err != nil || !rep.Installed || assetTransitionIncomplete(rep) {
-		return nil
-	}
-	return withRecordLock(t, func(dirFd int, file string) error {
-		return writeRecord(dirFd, file, t, v)
-	})
-}
-
-// recordBehind reports, under t's record lock, whether t's record names no
-// release or one older than cur: the start reconcile's "is this scope
-// behind" test, for a reconcile that cannot run under the lock.
-func recordBehind(t install.Target, cur Version) (bool, error) {
-	var behind bool
-	err := withRecordLock(t, func(dirFd int, file string) error {
-		recorded, ok, err := readRecord(dirFd, file, t)
-		behind = err == nil && (!ok || Compare(recorded, cur) < 0)
-		return err
-	})
-	return behind, err
 }
 
 // assetTransitionIncomplete prevents an incomplete transition from advancing the

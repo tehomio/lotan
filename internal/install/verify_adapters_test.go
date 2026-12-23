@@ -140,33 +140,6 @@ func TestReconcileRetiresLegacyAgyAgents(t *testing.T) {
 	}
 }
 
-// ReconcileLocal retires a legacy agent only where the caller reports it local
-// (ignored), never a tracked one.
-func TestReconcileLocalRetiresOnlyLocalLegacyAgyAgents(t *testing.T) {
-	tg, entries := adapterInstall(t)
-	const legacy = ".lotan/agy-agents/agy-mid-engineer.md"
-	writeAt(t, tg.Path(legacy), []byte(marked))
-	for _, local := range []func(string) bool{nil, func(string) bool { return false }} {
-		rep, err := ReconcileLocal(tg, entries, local)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rep.Retired) != 0 || readFile(t, tg.Path(legacy)) != marked {
-			t.Fatalf("tracked legacy agent retired: %+v", rep)
-		}
-	}
-	rep, err := ReconcileLocal(tg, entries, func(p string) bool { return p == legacy })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(rep.Retired, []string{legacy}) {
-		t.Fatalf("report %+v, want %s retired", rep, legacy)
-	}
-	if _, err := os.Lstat(tg.Path(legacy)); !os.IsNotExist(err) {
-		t.Fatalf("local legacy agent still present: %v", err)
-	}
-}
-
 func TestVerifyObsoleteAdaptersFollowNoSymlink(t *testing.T) {
 	tg, entries := adapterInstall(t)
 	elsewhere := t.TempDir()

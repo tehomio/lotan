@@ -339,23 +339,6 @@ func CheckCoreRoot(coreRoot string) error {
 	return nil
 }
 
-// PayloadSourceMarker is the repo-relative path of the payload generator. Its
-// presence marks a repository root as the shachar source repository, the one
-// whose committed .lotan/ and .beads/formulas/ trees the payload is built
-// from, so its repo-local scope is a source tree rather than an install.
-const PayloadSourceMarker = "internal/payload/gen/main.go"
-
-// IsPayloadSource reports whether root is the Lotan source repository
-// (config.IsLotanSource of its resolved layout: the payload generator at
-// PayloadSourceMarker and a tehomio/lotan origin or upstream remote). A layout
-// that cannot be resolved reads as false, so an unreadable root is treated as
-// an ordinary consumer repository. cli-scope-commands replaces its callers
-// with config.IsLotanSource.
-func IsPayloadSource(root string) bool {
-	layout, err := config.ResolveLayout(root)
-	return err == nil && config.IsLotanSource(layout)
-}
-
 // registeredAgyOverlay renders, for every repository registered in
 // ~/.lotan/repos.json whose rendered root exists, the overlay-derived agy
 // agents of its render (adapters.RenderUserAgyOverlay over core plus both user
