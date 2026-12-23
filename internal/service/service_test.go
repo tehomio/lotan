@@ -48,6 +48,7 @@ func readFile(t *testing.T, path string) string {
 	return string(raw)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Native OS service management (`lotan service install|uninstall|status`)
 func TestSystemdInstallWritesLoadBearingUnitAndEnablesInstance(t *testing.T) {
 	m, rr := newManager(t, "linux")
 
@@ -141,6 +142,7 @@ func TestSystemdControlAndStatusDriveTheInstance(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Native OS service management (`lotan service install|uninstall|status`)
 func TestLaunchdInstallAbandonsProcessGroupAndBootstraps(t *testing.T) {
 	m, rr := newManager(t, "darwin")
 	if err := m.Install(unit(keyA), service.InstallOptions{}); err != nil {

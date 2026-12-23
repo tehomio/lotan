@@ -413,6 +413,7 @@ func TestMeasureTrackerDownFailsFirstReadSayingSo(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain status` is the CLI-owned drain measurement
 func TestMeasureACloseoutKeepsAFinishedDrainActive(t *testing.T) {
 	tr := newTracker()
 	tr.root("E", "The epic")

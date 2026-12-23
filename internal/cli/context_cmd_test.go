@@ -30,6 +30,7 @@ func demoContextRepo(t *testing.T, extra map[string]string) string {
 	return dir
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestContextLintAuditExitCodes(t *testing.T) {
 	clean := demoContextRepo(t, nil)
 	broken := demoContextRepo(t, map[string]string{"AGENTS.md": "# Demo\n\nSee [guide](docs/gone.md).\n"})
@@ -95,6 +96,7 @@ func TestContextTestExitCodesAndRunScripts(t *testing.T) {
 // TestContextUsageErrors pins each context CLI guard by its diagnostic:
 // exitUsage and exitError are both 2, so the exit code alone cannot tell a
 // guard from the failure it would otherwise fall through to.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestContextUsageErrors(t *testing.T) {
 	dir := demoContextRepo(t, nil)
 	missing := filepath.Join(dir, "missing")
@@ -147,6 +149,7 @@ func TestOfflineFamiliesInstallNoTelemetry(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestContextEvalLifecycleExitCodes(t *testing.T) {
 	// The real runner switches the process into subreaper mode; keep that out
 	// of the test binary but still check the entrypoint asks for it.

@@ -207,6 +207,7 @@ func TestDrainDaemonFailureExitsOne(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain` manages the drain list
 func TestDrainLogsTailsTheTargetLog(t *testing.T) {
 	daemonHome(t)
 	repo := gitRepoAt(t, t.TempDir(), "app", "")

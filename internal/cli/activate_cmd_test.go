@@ -61,6 +61,7 @@ func readActivatedSettings(t *testing.T, path string) activatedSettings {
 	return s
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` writes the Pi persona settings from the tier ladder
 func TestActivateWritesSettingsFile(t *testing.T) {
 	isolateEnvironment(t)
 	root := activateCheckout(t)
@@ -105,6 +106,7 @@ func TestActivateWritesSettingsFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` writes the Pi persona settings from the tier ladder
 func TestActivateRefusalWritesNothing(t *testing.T) {
 	isolateEnvironment(t)
 	root := activateCheckout(t)

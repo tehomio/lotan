@@ -334,6 +334,7 @@ func TestFocusCeilingAllowRefusesBeadPulledInByTwoDrains(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The text reports show each drain's ceiling
 func TestFocusCeilingShowJSON(t *testing.T) {
 	opts := admissionOptions(t)
 	ceilingFake(t)

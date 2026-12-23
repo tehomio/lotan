@@ -46,6 +46,7 @@ func attachMaxPriorityInside(t *testing.T) {
 	useZellijScript(t, "attach-session", 42)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#attach accepts --max-priority
 func TestConductAttachAcceptsAMaxPriorityAndStoresItOnTheRegistration(t *testing.T) {
 	for _, level := range []string{"0", "4"} {
 		t.Run(level, func(t *testing.T) {
@@ -82,6 +83,7 @@ func TestConductAttachWithoutMaxPriorityPassesANilLevel(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#attach accepts --max-priority
 func TestConductAttachRefusesAnOutOfRangeMaxPriorityBeforeConducting(t *testing.T) {
 	for _, tc := range []struct {
 		value string
@@ -135,6 +137,7 @@ func TestConductAttachRefusesAnOutOfRangeMaxPriorityBeforeTheZellijChecks(t *tes
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#attach accepts --max-priority
 func TestConductServeHasNoMaxPriorityFlag(t *testing.T) {
 	rec := attachMaxPriorityStub(t)
 	opts := options{repo: t.TempDir(), stateDir: t.TempDir()}

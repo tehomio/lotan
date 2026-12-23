@@ -165,6 +165,7 @@ func configJSONWithTelemetryLayer(t *testing.T, layerTOML string) []byte {
 	return stdout.Bytes()
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#config reports the telemetry table without values
 func TestConfigTelemetryPrintsRoutingDisabledStateAndCredentialSourceKind(t *testing.T) {
 	out := configJSONWithTelemetryLayer(t, telemetryFullTOML)
 	var doc struct {
@@ -190,6 +191,7 @@ func TestConfigTelemetryPrintsRoutingDisabledStateAndCredentialSourceKind(t *tes
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#config never prints header or attribute values
 func TestConfigTelemetryPrintsNoSecretValue(t *testing.T) {
 	out := string(configJSONWithTelemetryLayer(t, telemetryFullTOML))
 	for _, secret := range []string{"PREFIX-SECRET-MARKER", "HEADER-VALUE-ZETA", "HEADER-VALUE-ALPHA", "ATTRIBUTE-VALUE-ZONE", "ATTRIBUTE-VALUE-NAME"} {
@@ -204,6 +206,7 @@ func TestConfigTelemetryPrintsNoSecretValue(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#config reports the telemetry table without values
 func TestConfigTelemetryDefaultsAreEnabledWithNoCredentialSource(t *testing.T) {
 	out := configJSONWithTelemetryLayer(t, "")
 	var doc struct {
@@ -311,5 +314,29 @@ func TestConfigRendersSandboxIsolatedNetworkAndAllowHostPorts(t *testing.T) {
 	}
 	if want := []int{4318, 5432}; !reflect.DeepEqual(doc.Worker.Sandbox.AllowHostPorts, want) {
 		t.Errorf("worker.sandbox.allow_host_ports = %v, want %v", doc.Worker.Sandbox.AllowHostPorts, want)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan config --json` projects `refresh.main_sync_timeout_seconds`
+func TestConfigProjectsTheEffectiveMainSyncTimeout(t *testing.T) {
+	cfg := config.DefaultConfig(t.TempDir())
+	var doc struct {
+		Refresh struct {
+			MainSyncTimeoutSeconds *float64 `json:"main_sync_timeout_seconds"`
+		} `json:"refresh"`
+	}
+	for _, want := range []float64{cfg.Refresh.MainSyncTimeoutSeconds, 42.5} {
+		cfg.Refresh.MainSyncTimeoutSeconds = want
+		raw, err := json.Marshal(newConfigDocument(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc.Refresh.MainSyncTimeoutSeconds = nil
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got := doc.Refresh.MainSyncTimeoutSeconds; got == nil || *got != want {
+			t.Errorf("config --json refresh.main_sync_timeout_seconds = %v, want the effective %v", got, want)
+		}
 	}
 }
