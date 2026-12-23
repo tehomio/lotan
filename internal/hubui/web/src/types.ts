@@ -122,6 +122,8 @@ export interface DrainBlocker {
   id: string;
   status: string;
   priority: number;
+  /** Blocker bead title; empty on outside blockers and from older hubs. */
+  title?: string;
 }
 
 // The epic's closeout in flight (its PR, then its release). protojson omits
@@ -171,6 +173,8 @@ export interface DrainView {
   wedged?: boolean;
   /** One line on what holds a wedged drain. */
   wedgedReason?: string;
+  /** Unfinished blockers of the drain's own epic; nothing is workable while any remains. */
+  waitingOn?: DrainBlocker[];
 }
 
 export interface RunTerminal {
