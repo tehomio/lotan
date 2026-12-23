@@ -62,9 +62,34 @@ remediation beads, close the epic, or write `acceptance_json` metadata.
    - Judge behavioral/integration-test and eval adequacy per
      [`docs/testing.md`](../../docs/testing.md). Record each check result and
      any blocking test/verification gaps.
-4. **`emit-report`:**
+4. **`qa-verify` (`qa-breaker`, read-only):**
+   - **Fast no-op:** read `lotan --json status | jq .lifecycle.qa` and
+     `git diff --name-status <base>...HEAD`. When `lifecycle.qa` is null or
+     absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no
+     changed path starts with a `qa.paths.value` prefix, record
+     `qa_changed=false` with the skip reason, spawn nothing, and record a
+     `qa-verify` check with `status: "skip"` in the acceptance report.
+   - **Active probes:** otherwise snapshot `git status --porcelain`, assemble a
+     strictly isolated QA brief (worktree path, base ref, head SHA,
+     `git diff <base>...HEAD`, relevant OpenSpec requirements/invariants &
+     public contracts, and `lifecycle.qa` — zero builder transcripts or
+     implementation plans), and run `lotan-qa-verify` via `qa-breaker`
+     (ephemeral `$TMPDIR` probes bounded by `max_probes` and
+     `timeout_seconds`).
+   - **Clean worktree & reporting:** verify `git status --porcelain` is
+     unchanged after `qa-breaker` exits; any dirty repo file fails closed
+     (`qa-verify` check `status: "fail"` and a `blocking` gap). Zero
+     `must-fix` findings with a clean tree records `qa_changed=true` and
+     `qa-verify` check `status: "pass"`. Report each confirmed `must-fix`
+     finding (or setup/probe blocker) with `qa-verify` check `status: "fail"`
+     and a `blocking` gap (concrete evidence, affected file paths, and owning
+     engineer persona `junior-engineer | mid-engineer | senior-engineer`);
+     never edit repo files, commit, or create remediation beads.
+5. **`emit-report`:**
    - Assemble and validate the `lotan.epic.acceptance.report/v1` JSON manifest
-     (<= 64 KiB) combining `spec-audit` and `verify-audit` results, write it to
+     (<= 64 KiB) combining `spec-audit`, `verify-audit`, and `qa-verify`
+     results (recording the `qa-verify` check as `pass`, `fail`, or `skip`
+     when skipped with `qa_changed=false`, plus any QA gaps), write it to
      `$LOTAN_ACCEPTANCE_OUTPUT`, verify the tree is still clean and `HEAD`
      unchanged, and finish with `lotan done` (when `$LOTAN_RUN` is set).
 
@@ -88,7 +113,7 @@ Write a single JSON object (<= 64 KiB) to `$LOTAN_ACCEPTANCE_OUTPUT`:
     {
       "id": "<stable-gap-slug>",
       "severity": "blocking | advisory",
-      "category": "missing-requirement | scope-narrowed | test-gap | unsynced-spec | spec-contradiction | needs-human",
+      "category": "missing-requirement | scope-narrowed | test-gap | qa-defect | unsynced-spec | spec-contradiction | needs-human",
       "title": "<short remediation title>",
       "summary": "<concrete evidence and required fix>",
       "owner": "junior-engineer | mid-engineer | senior-engineer",

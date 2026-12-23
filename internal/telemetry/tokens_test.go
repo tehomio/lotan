@@ -210,6 +210,7 @@ func TestContractVectors(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Typed journal derivations are bounded (R11)
 func TestTypedDerivationsAreBounded(t *testing.T) {
 	long, ok := strings.Repeat("a", 129), strings.Repeat("a", 128)
 	strKeys := []string{"persona", "provider", "request_model", "response_model", "effort", "harness_name", "harness_version"}

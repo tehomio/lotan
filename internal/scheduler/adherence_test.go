@@ -110,6 +110,7 @@ func asJSON(t *testing.T, v any) string {
 // TestAdherenceFromJournalsRunSummary is "Orchestration adherence score is
 // recorded on the run summary": the run.summary a closed Build run journals
 // carries `adherence`, exactly five keys, with the hand-counted values.
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence score is recorded on the run summary
 func TestAdherenceFromJournalsRunSummary(t *testing.T) {
 	cases := []struct{ run, want string }{
 		{fixtureFleetRun, wantFleetAdherence},

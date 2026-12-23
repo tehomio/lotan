@@ -16,6 +16,7 @@ func hostileCheckout(t *testing.T) string {
 	return repo
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables
 func TestExplicitStealthIgnoresEveryCommittedLayer(t *testing.T) {
 	for _, where := range []string{"home-local", "user-global"} {
 		t.Run(where, func(t *testing.T) {

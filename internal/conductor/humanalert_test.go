@@ -83,6 +83,7 @@ var alertPark = scheduler.HumanGatedPark{
 // TestHumanAlertFollowsAQuietReset: an attached fleet whose AfterTick did
 // nothing gets AlertHumanGated with this tick's own report, after AfterTick,
 // and a sent alert is described on the notify seam in its own words.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Home-pane alert for a human-gated park
 func TestHumanAlertFollowsAQuietReset(t *testing.T) {
 	f := newServeFixture(t)
 	f.dictateReport(scheduler.TickReport{FreeSlots: 3, HumanGated: []scheduler.HumanGatedPark{alertPark}})

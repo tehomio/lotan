@@ -123,6 +123,7 @@ func TestStartPrunesAPaneClosedExternallyAndRelaunches(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Harness-aware interactive prompt panes and legacy start hint
 func TestStartFailsClosedOnHeadlessAndOnEmptyCommand(t *testing.T) {
 	r := newRig(t, "headless")
 	if _, err := Start(context.Background(), r.Options, StartRequest{}); !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "headless") {
@@ -131,8 +132,9 @@ func TestStartFailsClosedOnHeadlessAndOnEmptyCommand(t *testing.T) {
 
 	r = newRig(t, "herdr-core")
 	r.Supervisor.Command = nil
-	if _, err := Start(context.Background(), r.Options, StartRequest{}); !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "[supervisor] command") {
-		t.Fatalf("empty command: err = %v", err)
+	if _, err := Start(context.Background(), r.Options, StartRequest{}); !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), "[supervisor] command") ||
+		!strings.Contains(err.Error(), `["lotan", "supervisor", "run"]`) {
+		t.Fatalf("empty command: err = %v, want a refusal suggesting lotan supervisor run", err)
 	}
 	if len(r.hc.Terminals()) != 0 || len(r.registryIDs(t)) != 0 {
 		t.Fatal("a refused start launched a pane or seeded the registry")

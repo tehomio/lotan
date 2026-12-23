@@ -65,6 +65,7 @@ func TestCloseDrainEpicsClosesFinishedRoot(t *testing.T) {
 
 // TestCloseDrainEpicsHeldByNoAuto pins that a no-auto sub-epic holds itself
 // and its drain epic, and the hold is recorded in plan order.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#An epic labelled no-auto is never closed by the scheduler
 func TestCloseDrainEpicsHeldByNoAuto(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -84,6 +85,7 @@ func TestCloseDrainEpicsHeldByNoAuto(t *testing.T) {
 // TestCloseDrainEpicsCeilingKeepsRootWithAboveCeilingWork pins that a
 // ceiling drain closes a finished sub-epic but not its epic while work above
 // the ceiling remains.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling drain keeps its epic open while work above the ceiling remains
 func TestCloseDrainEpicsCeilingKeepsRootWithAboveCeilingWork(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -148,6 +150,7 @@ func TestCloseDrainEpicsExhaustedReason(t *testing.T) {
 
 // TestCloseDrainEpicsHeldByActiveOpenSpecChange pins that the OpenSpec guard
 // holds a finished capability epic and its drain epic, with its cause.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#An epic whose OpenSpec change is still active is never closed
 func TestCloseDrainEpicsHeldByActiveOpenSpecChange(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -172,6 +175,7 @@ func TestCloseDrainEpicsHeldByActiveOpenSpecChange(t *testing.T) {
 // TestCloseDrainEpicsClosesCapabilityEpicOnceArchived pins that an archived
 // change (ls-tree prints nothing, exit 0) lets the finished capability epic
 // and its drain epic close.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#An epic whose OpenSpec change is still active is never closed
 func TestCloseDrainEpicsClosesCapabilityEpicOnceArchived(t *testing.T) {
 	w := newDrainsWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -188,6 +192,7 @@ func TestCloseDrainEpicsClosesCapabilityEpicOnceArchived(t *testing.T) {
 
 // TestCloseDrainEpicsGuardReadFailureHolds pins that a failed guard read
 // holds the capability epic and reports one error naming the change.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#An epic whose OpenSpec change is still active is never closed
 func TestCloseDrainEpicsGuardReadFailureHolds(t *testing.T) {
 	w := newDrainsWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{

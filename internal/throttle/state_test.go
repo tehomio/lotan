@@ -234,6 +234,7 @@ func TestHardeningFollowsAWidthChangeBeforeItIsMet(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#No readable account keeps the fail-safe contract
 func TestKnownFalseKeepsPersistedLevel(t *testing.T) {
 	prev := State{Level: Level80, Detected: true, Hardening: true}
 	next, dec, recs := Advance(prev, Observation{}, 6, t0)

@@ -97,6 +97,7 @@ func installFromFile(t *testing.T, cfg telemetry.FileConfig, envEndpoint string)
 	return filepath.Join(state, "lotan", "telemetry")
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log while disabled (R13)
 func TestLocalLogJournalDisabledWritesLocallyAndOpensNoSocket(t *testing.T) {
 	c, url := newCollector(t)
 	dir := installFromFile(t, telemetry.FileConfig{Disabled: true}, url)

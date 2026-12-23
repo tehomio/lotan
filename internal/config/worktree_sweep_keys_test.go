@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worktree sweep keys
 func TestWorktreeSweepKeysDefaults(t *testing.T) {
 	cfg := mustLoad(t, "[worktree]\n")
 	if !cfg.Worktree.SweepEnabled {
@@ -18,6 +19,7 @@ func TestWorktreeSweepKeysDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worktree sweep keys
 func TestWorktreeSweepKeysRoundTrip(t *testing.T) {
 	cfg := mustLoad(t, "[worktree]\nsweep_enabled = false\nsweep_grace_days = 0\nsweep_ref_retention_days = 0\n")
 	if cfg.Worktree.SweepEnabled {
@@ -31,6 +33,7 @@ func TestWorktreeSweepKeysRoundTrip(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worktree sweep keys
 func TestWorktreeSweepKeysRefuseNegativeDays(t *testing.T) {
 	mustRefuse(t, "[worktree]\nsweep_grace_days = -1\n", "worktree.sweep_grace_days must not be negative")
 	mustRefuse(t, "[worktree]\nsweep_ref_retention_days = -1\n", "worktree.sweep_ref_retention_days must not be negative")
@@ -46,6 +49,7 @@ func TestWorktreeSweepKeysRefuseWrongType(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worktree sweep keys
 func TestWorktreeArtifactDirsValidation(t *testing.T) {
 	invalid := []struct {
 		name  string

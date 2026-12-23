@@ -13,6 +13,7 @@ func pw(ws ...int) []ProviderWeight {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The fleet width is shared by provider weight
 func TestShares(t *testing.T) {
 	second := pw(2, 1)
 	second[1].Eligible = false
@@ -44,6 +45,7 @@ func TestShares(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The fleet width is shared by provider weight
 func TestSharesSumToWidth(t *testing.T) {
 	for _, ws := range [][]int{{2, 1}, {1, 1}, {3, 1}} {
 		for w := 0; w <= 20; w++ {

@@ -21,7 +21,7 @@ As a result:
 
 ### Out of scope
 
-- Changes to `internal/spectrace` engine mechanics, `[spec_tests]` TOML schema, or `lotan spec check` CLI flags (owned by prerequisite `lotan-64ns`).
+- Changes to the `[spec_tests]` TOML schema or `lotan spec check` CLI flags (owned by prerequisite `lotan-64ns`). One engine change was decided in Wave 2 (lotan-sfys.9, human decision): `coverage_mode = "all"` counts only canonical specs, like `diff`, because unarchived planning deltas describe work not built yet and cannot have tests.
 - Removing the live transitional `lotan focus` alias (tracked separately as the contract follow-up to `shachar-epic-only-drains`).
 - Relaxing `docs/testing.md` Tier-1 scenario count (`25–45` target, `50` warn, `60` fail) or wall-clock (`<=60s`) budgets.
 - Writing prohibited tests of prose, static config values, or CI YAML (explicitly barred by `docs/testing.md`).
@@ -48,3 +48,5 @@ Per `openspec/specs/lotan/README.md`, this change modifies specifications in fiv
 - `lotan/configuration` — removes 1 dead `[web]` `Console table` requirement (`configuration/spec.md:152`).
 - `lotan/web` — removes 4 dead standalone `lotan web` HTTP server requirements (`web/spec.md:8,107,116,130`).
 - `lotan/worker` — removes 1 dead `lotan mirror-settings` requirement (`worker/spec.md:533`).
+- `lotan/worker` (Wave 2 additions from Wave-1 audits) — also removes `The settings swap is undone around refresh and at pane end` (the `.pi/settings.same-family.json` swap was retired; no production code restores or re-applies it) and the stale, contradictory `The throttle off applies no swap` (code and `Same-family fallback is applied per pane worktree` give `cross_family` false with the throttle off).
+- `lotan/tiers` (Wave 2 addition) — corrects `The shipped default ladder defines four tiers` to the shipped `anthropic` and `google-ai-ultra` bindings (the text still named `openai-codex` models).

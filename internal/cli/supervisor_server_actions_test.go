@@ -48,6 +48,8 @@ func (r *actionHubRecorder) got() (method, uri, auth, body string, hits int) {
 	return r.method, r.uri, r.auth, r.body, r.hits
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Server-backed PR override merge, branch sync, and dependency filters in `lotan supervisor pr`
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -287,6 +289,7 @@ func jsonEqual(t *testing.T, a, b string) bool {
 	return reflect.DeepEqual(x, y)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorServerActionsExitNonZeroWithTheHubsReason(t *testing.T) {
 	const refusal = `{"error":"reset-cap-reached","message":"branch sched/x was already reset 3 time(s)"}`
 	startActionHub(t, http.StatusConflict, refusal)
@@ -325,6 +328,8 @@ func TestSupervisorServerActionsFailWithoutAReachableHub(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Server-backed PR override merge, branch sync, and dependency filters in `lotan supervisor pr`
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *testing.T) {
 	hub := startActionHub(t, http.StatusOK, `{}`)
 	for _, args := range [][]string{
@@ -391,6 +396,7 @@ func TestSupervisorActionVerbHelpPrintsUsageToStdout(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorRunVerbsDoNotShadowTheRuntime(t *testing.T) {
 	hub := startActionHub(t, http.StatusOK, `{"text":"x"}`)
 	// `run pane|logs` go to the hub; any other `run` argv is still the runtime's.

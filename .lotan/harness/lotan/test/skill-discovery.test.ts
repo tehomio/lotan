@@ -43,6 +43,7 @@ function discover(home: string, cwd: string): { result: unknown; warnings: strin
   return { result: handler!({ type: "resources_discover", cwd, reason: "startup" }, {}), warnings };
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan offers user-scope `context-*` and `frontier-research-update` wrappers outside repository installs
 test("outside any repository every valid user-scope lifecycle wrapper is offered", () => {
   const { home, project, cleanup } = userInstall();
   try {

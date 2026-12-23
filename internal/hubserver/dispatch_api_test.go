@@ -299,6 +299,7 @@ func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
 func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

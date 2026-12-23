@@ -218,6 +218,7 @@ func wedgedLocalFixture() (model.Board, *beads.Fake) {
 	return board, bd
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Supervisor `unblock` flow emits `epic-wedged` escalation wakes
 func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
 	board, bd := wedgedLocalFixture()
 	src := localUnblock(board, nil, bd)
@@ -238,6 +239,7 @@ func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Supervisor `unblock` flow emits `epic-wedged` escalation wakes
 func TestUnblockAdapterLocalDrainsSkippedInWorkerMode(t *testing.T) {
 	board, bd := wedgedLocalFixture()
 	workerCfg := config.Config{Server: config.Server{Enabled: true, Mode: config.ServerModeWorker}}
@@ -271,6 +273,7 @@ func TestUnblockAdapterLocalDrainsSkippedInWorkerMode(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Supervisor `unblock` flow emits `epic-wedged` escalation wakes
 func TestUnblockAdapterRemoteWedgedEpicsEvenWithoutOutsideBlockers(t *testing.T) {
 	state := &hubpb.RepoState{Board: &hubpb.BoardView{
 		Drains: []*hubpb.DrainView{

@@ -103,6 +103,7 @@ func wantAuth(t *testing.T, s *authSink, path, want string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file location (R13)
 func TestInstallFileOnlyExport(t *testing.T) {
 	buf := isolate(t)
 	sink, srv := newAuthSink(t)
@@ -119,6 +120,7 @@ func TestInstallFileOnlyExport(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration precedence (R13)
 func TestInstallEnvWinsOverFile(t *testing.T) {
 	buf := isolate(t)
 	a, srvA := newAuthSink(t)
@@ -157,6 +159,7 @@ func TestInstallEnvHeadersWinOverFileHeaders(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration precedence (R13)
 func TestInstallDisabledWinsOverFile(t *testing.T) {
 	for _, mode := range []os.FileMode{0o600, 0o640} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -178,6 +181,7 @@ func TestInstallDisabledWinsOverFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file refusal (R13)
 func TestInstallRefusedFile(t *testing.T) {
 	t.Run("no env endpoint", func(t *testing.T) {
 		buf := isolate(t)
@@ -220,6 +224,7 @@ func TestInstallRefusedFile(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file cleartext endpoint refusal (R13)
 func TestInstallRefusedCleartextEndpoint(t *testing.T) {
 	const cleartext = "http://otlp.invalid:4318"
 	t.Run("no env endpoint", func(t *testing.T) {
@@ -261,6 +266,7 @@ func TestInstallRefusedCleartextEndpoint(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration is read once and never propagated (R13)
 func TestInstallFileNotPropagated(t *testing.T) {
 	isolate(t)
 	_, srv := newAuthSink(t)
@@ -531,6 +537,7 @@ func wantResourceAttr(t *testing.T, name string, lines []string, top, key, value
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log while disabled (R13)
 func TestInstallMarkerWritesLocalLog(t *testing.T) {
 	for _, protocol := range []string{"", "http/protobuf", "grpc"} {
 		t.Run("env protocol "+protocol, func(t *testing.T) {
@@ -643,6 +650,7 @@ func TestInstallMarkerWithoutLocalLog(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Per-signal routing (R13)
 func TestInstallSignalsOffBeatsEnvEndpoint(t *testing.T) {
 	isolate(t)
 	a, srvA := newAuthSink(t)
@@ -682,6 +690,7 @@ func TestInstallFilePerSignalEndpoint(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Configured resource attributes (R13)
 func TestInstallConfiguredAttributesWhileExporting(t *testing.T) {
 	isolate(t)
 	_, srv := newAuthSink(t)

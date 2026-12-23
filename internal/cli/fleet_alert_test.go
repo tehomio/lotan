@@ -118,6 +118,7 @@ func (f *fleetAlertFixture) alerts(run string) int {
 // one line into the REGISTRY's home pane naming both runs, journal one
 // run.human_alerted each, and a report rebuilt from the folded journal then
 // carries nothing, so a second call types nothing.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Tick report lists human-gated parks
 func TestFleetHumanAlertTypesOneLineIntoTheRegisteredPaneOncePerEpisode(t *testing.T) {
 	f := newFleetAlertFixture(t, true)
 	f.park("tevel-a1", "needs-spec")

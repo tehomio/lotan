@@ -9,6 +9,7 @@ import (
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 func TestInstallRetiresApprovedLegacyBeforeActivation(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/legacy-tevel-telemetry-index.js")
 	if err != nil {
@@ -43,6 +44,7 @@ func TestInstallRetiresApprovedLegacyBeforeActivation(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 func TestInstallRefusesUnsafeRetirementParent(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/legacy-tevel-telemetry-index.js")
 	if err != nil {

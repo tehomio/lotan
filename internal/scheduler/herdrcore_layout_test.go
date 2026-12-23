@@ -59,6 +59,7 @@ func herdrCoreBeadIDs(n int) []string {
 	return ids
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core worker tabs
 func TestHerdrCoreLayoutSpawnsTwoPerTabAndBackfills(t *testing.T) {
 	w := newHerdrCoreWorld(t, herdrCoreConfig(5))
 	w.ready(herdrBeads(herdrCoreBeadIDs(5)...)...)
@@ -646,6 +647,7 @@ func journalTabID(t *testing.T, w *world, beadID, kind, paneID string) string {
 // TestHerdrCoreJournalTabIDStrings: run.spawned, run.revived and run.adopted
 // journal tab_id as the adapter's own tab id, as a JSON string (an hc tab id
 // is "tab-<hex>", never a decimal, which the journal would write as an integer).
+// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr-core journal tab_id
 func TestHerdrCoreJournalTabIDStrings(t *testing.T) {
 	hc := herdrcore.NewFakeHC()
 	home := newHcHome(hc)

@@ -58,6 +58,8 @@ func wantAttributes(t *testing.T, got Telemetry, local, committed map[string]str
 
 // The committed layer's [telemetry.attributes] is committed-class, in every
 // TOML spelling.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry resource attributes are layer-classed
 func TestTelemetryAttributesCommittedLayerIsCommittedClass(t *testing.T) {
 	for _, body := range []string{
 		"[telemetry.attributes]\nteam = \"platform\"\n",
@@ -93,6 +95,8 @@ func TestTelemetryAttributesLocalLayersAreLocalClass(t *testing.T) {
 
 // A key set in both classes appears only in LocalAttributes, with the local
 // value; a committed-only key stays committed-class.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry resource attributes are layer-classed
 func TestTelemetryAttributesLocalWinsOverCommitted(t *testing.T) {
 	got, err := loadAttributeLayers(t,
 		"[telemetry.attributes]\nteam = \"platform\"\nregion = \"eu\"\n",
@@ -105,6 +109,8 @@ func TestTelemetryAttributesLocalWinsOverCommitted(t *testing.T) {
 
 // Within the local class the layers merge key by key in layer order: home,
 // then the environment-named layer, then the explicit file.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry resource attributes are layer-classed
 func TestTelemetryAttributesMergeInLayerOrder(t *testing.T) {
 	got, err := loadAttributeLayers(t, "",
 		"[telemetry.attributes]\na = \"home\"\nb = \"home\"\nc = \"home\"\n",
@@ -202,6 +208,8 @@ func TestTelemetryAttributesKeyBoundCountsBothClasses(t *testing.T) {
 
 // A bad key, a bad value or a non-string value is refused naming the key and
 // never the value, from either class.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry resource attributes are bounded
 func TestTelemetryAttributesBoundsRefusedNamingKey(t *testing.T) {
 	long := strings.Repeat("x", 129)
 	for _, tc := range []struct{ name, entry, key string }{
@@ -299,6 +307,8 @@ func TestTelemetryAttributesWithRoutingValidation(t *testing.T) {
 // match the vector, which the telemetry package's ValidateResourceAttributes
 // and file reader also pass, so the config mirror and the runtime rule cannot
 // drift.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry resource attributes are bounded
 func TestTelemetryAttributesAgreeWithSharedVectors(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "telemetry", "testdata", "user-config-vectors.json"))
 	if err != nil {
