@@ -1745,6 +1745,9 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				switch plan.State {
 				case hubstore.ReleasePlanPromoting, hubstore.ReleasePlanSoaking:
 					linkedPlan = &plan
+				case hubstore.ReleasePlanReleased:
+					// Idempotent retry after a prior call released the plan before
+					// failing on promotion or Ring 2 upsert; skip the plan write.
 				default:
 					s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state",
 						fmt.Sprintf("release plan %s is %s and cannot be released", plan.PlanID, plan.State))

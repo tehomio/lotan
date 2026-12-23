@@ -32,3 +32,24 @@ func (f *freezeRetryStore) UpdateReleasePlanIfState(ctx context.Context, p hubst
 	}
 	return f.Store.UpdateReleasePlanIfState(ctx, p, expectedState)
 }
+
+type failFirstPromoUpsertStore struct {
+	hubstore.Store
+	mu       sync.Mutex
+	failed   bool
+	targetID string
+	err      error
+}
+
+func (f *failFirstPromoUpsertStore) UpsertReleasePromotion(ctx context.Context, p hubstore.ReleasePromotion) (hubstore.ReleasePromotion, error) {
+	f.mu.Lock()
+	shouldFail := !f.failed && p.PromoID == f.targetID && p.Status == hubstore.ReleasePromoHealthy
+	if shouldFail {
+		f.failed = true
+	}
+	f.mu.Unlock()
+	if shouldFail {
+		return hubstore.ReleasePromotion{}, f.err
+	}
+	return f.Store.UpsertReleasePromotion(ctx, p)
+}

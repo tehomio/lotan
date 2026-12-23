@@ -2699,3 +2699,77 @@ func TestReleaseSoakHealthyRejectsNonReleasablePlanStates(t *testing.T) {
 		t.Fatalf("unexpected ring2 promotion created: err=%v, want ErrNotFound", err)
 	}
 }
+
+func TestReleaseSoakHealthyRetryAfterPlanAlreadyReleased(t *testing.T) {
+	ctx := context.Background()
+	baseStore := openTestStore(t)
+	wrapped := &failFirstPromoUpsertStore{
+		Store:    baseStore,
+		targetID: "promo-soak-retry",
+		err:      errors.New("injected promotion upsert failure"),
+	}
+	st := NewNotifyStore(wrapped)
+	seedRepo(t, st)
+	now := time.Date(2026, 6, 1, 22, 45, 0, 0, time.UTC)
+	_, base := startServer(t, Options{
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	sup := mint(t, st, "sup-soak-retry", RoleSupervisor, actionRepo)
+	sha := strings.Repeat("d", 40)
+
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-soak-retry", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State:     hubstore.ReleasePlanSoaking,
+		CreatedBy: "sup-soak-retry", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-soak-retry", HubRepoID: actionRepo, PlanID: "plan-soak-retry",
+		ReleaseTag: "v1.3.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First call transitions the plan to released, then fails on UpsertReleasePromotion.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-soak-retry/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("first healthy soak = %d %v, want 500", code, body)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-soak-retry"); err != nil || pl.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("plan after failed first call = %+v, err=%v; want released", pl, err)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-soak-retry"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo after failed first call = %+v, err=%v; want soaking", p, err)
+	}
+
+	// Retry must accept the already-released plan, mark promotion healthy, and create Ring 2.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-soak-retry/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusOK {
+		t.Fatalf("retry healthy soak = %d %v, want 200", code, body)
+	}
+	promoView, _ := body["promotion"].(map[string]any)
+	ring2View, _ := body["ring2"].(map[string]any)
+	if promoView["status"] != hubstore.ReleasePromoHealthy {
+		t.Fatalf("retry response promotion = %v, want status healthy", promoView)
+	}
+	if ring2View["promoId"] != "promo-soak-retry-ring2" || ring2View["status"] != hubstore.ReleasePromoPending {
+		t.Fatalf("retry response ring2 = %v, want promo-soak-retry-ring2 pending", ring2View)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-soak-retry"); err != nil || p.Status != hubstore.ReleasePromoHealthy {
+		t.Fatalf("stored promo after retry = %+v, err=%v; want healthy", p, err)
+	}
+	if r2, err := st.GetReleasePromotion(ctx, "promo-soak-retry-ring2"); err != nil || r2.Ring != hubstore.ReleaseRing2Fleet || r2.Status != hubstore.ReleasePromoPending {
+		t.Fatalf("stored ring2 after retry = %+v, err=%v; want ring2_fleet pending", r2, err)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-soak-retry"); err != nil || pl.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("stored plan after retry = %+v, err=%v; want released", pl, err)
+	}
+}
