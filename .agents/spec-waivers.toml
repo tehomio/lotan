@@ -107,3 +107,7 @@ reason = "workflow-definition: a review rule for the sdet, test-verifier and qa-
 [[waiver]]
 spec_ref = "openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI"
 reason = "browser-ui: Playwright with axe-core (internal/hubui/web/e2e/ops-screens.spec.ts, mise run hubui:verify) and vitest (internal/hubui/web/test/defects.test.tsx) verify this view on every PR; IT-HUB-15 covers the APIs behind it"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Epic acceptance runs required path-triggered `lotan-qa-verify` step"
+reason = "workflow-definition: the lotan skill/workflow eval gate (`lotan skill eval`, mise run go:skills:lint) verifies the lotan-epic-acceptance workflow and formula per docs/testing.md; a Go IT over workflow prose would be a fake prose test"
