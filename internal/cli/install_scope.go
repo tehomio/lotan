@@ -155,14 +155,19 @@ func resolveUserTarget(layout config.Layout) (install.Target, error) {
 }
 
 // hasLiveRun reports whether the repository configured by cfg currently has any
-// active run. It fails closed: if the board cannot be loaded, it returns true
-// so checkout files are never deleted underneath an unreadable state directory.
+// active run. It fails closed: if StateDir is empty or the runs directory or
+// board cannot be read, it returns true so checkout files are never deleted
+// underneath an unknown or unreadable state directory.
 func hasLiveRun(cfg config.Config) bool {
 	if cfg.StateDir == "" {
-		return false
+		return true
 	}
-	if _, err := os.Stat(cfg.RunsDir()); errors.Is(err, fs.ErrNotExist) {
-		return false
+	info, err := os.Stat(cfg.RunsDir())
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	if !info.IsDir() {
+		return true
 	}
 	board, err := store.New(cfg, nil).LoadBoard()
 	if err != nil {

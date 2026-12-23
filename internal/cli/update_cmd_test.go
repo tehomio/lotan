@@ -710,3 +710,107 @@ func TestUpdateAssetsOnlyMigratesLegacyHostAndFillsUserCore(t *testing.T) {
 		t.Fatalf("user layer tiers.toml not migrated: %v", err)
 	}
 }
+
+// TestUpdateAssetsOnlyBrokenConfigWithLiveRunDefersCheckoutRetirement verifies
+// that when a consumer repository's config fails to load (e.g. an unknown TOML
+// key) while a run is live, `update --assets-only` fails closed on liveness and
+// keeps + defers untracked checkout assets rather than deleting them.
+func TestUpdateAssetsOnlyBrokenConfigWithLiveRunDefersCheckoutRetirement(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	repo, _ := verifyEnv(t)
+	updateSetVersion(t, "1.3.0")
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	writeStatusTiersFile(t, repo, "README.md", "hello\n")
+	updateGit(t, repo, "add", "-A")
+	updateGit(t, repo, "commit", "--quiet", "-m", "initial")
+
+	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
+		t.Fatalf("init %d: %s", c, e)
+	}
+	cfg, err := config.Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.New(cfg, nil).Record("live-1", "run.claimed", map[string]any{"bead": "live-1"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Break config load with an unknown key while keeping the live run in the
+	// layout's real state dir.
+	writeStatusTiersFile(t, repo, ".agents/lotan.toml", "[worker]\nfuture_key_from_newer_release = true\n")
+	updateGit(t, repo, "add", ".agents/lotan.toml")
+	updateGit(t, repo, "commit", "--quiet", "-m", "add unknown config key")
+
+	untrackedFormula := filepath.Join(repo, ".beads", "formulas", "lotan-build.formula.toml")
+	untrackedSkill := filepath.Join(repo, ".lotan", "skills", "x.md")
+	writeStatusTiersFile(t, repo, ".beads/formulas/lotan-build.formula.toml", "formula = 'live-stale'\n")
+	writeStatusTiersFile(t, repo, ".lotan/skills/x.md", "stale skill\n")
+
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
+	d := updateDecodeAssets(t, out)
+	if code != exitOK || len(d.CheckoutRetired) != 0 ||
+		!slices.Contains(d.CheckoutDeferred, ".beads/formulas/lotan-build.formula.toml") ||
+		!slices.Contains(d.CheckoutDeferred, ".lotan/skills/x.md") {
+		t.Fatalf("broken config + live run: code=%d stderr=%q doc=%+v", code, errs, d)
+	}
+	if _, err := os.Stat(untrackedFormula); err != nil {
+		t.Fatalf("untracked formula was removed while run was live: %v", err)
+	}
+	if _, err := os.Stat(untrackedSkill); err != nil {
+		t.Fatalf("untracked skill was removed while run was live: %v", err)
+	}
+}
+
+// TestUpdateAssetsOnlyUnreadableStateDirDefersCheckoutRetirement verifies that
+// when the consumer repository's state directory cannot be read, `update
+// --assets-only` fails closed on liveness and defers checkout retirement.
+func TestUpdateAssetsOnlyUnreadableStateDirDefersCheckoutRetirement(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses chmod 0000 permission checks")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	repo, _ := verifyEnv(t)
+	updateSetVersion(t, "1.3.0")
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	writeStatusTiersFile(t, repo, "README.md", "hello\n")
+	updateGit(t, repo, "add", "-A")
+	updateGit(t, repo, "commit", "--quiet", "-m", "initial")
+
+	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
+		t.Fatalf("init %d: %s", c, e)
+	}
+	cfg, err := config.Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg.StateDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cfg.StateDir, 0o700) })
+
+	untrackedFormula := filepath.Join(repo, ".beads", "formulas", "lotan-build.formula.toml")
+	writeStatusTiersFile(t, repo, ".beads/formulas/lotan-build.formula.toml", "formula = 'unreadable-state'\n")
+
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
+	d := updateDecodeAssets(t, out)
+	if code != exitOK || len(d.CheckoutRetired) != 0 ||
+		!slices.Contains(d.CheckoutDeferred, ".beads/formulas/lotan-build.formula.toml") {
+		t.Fatalf("unreadable state dir: code=%d stderr=%q doc=%+v", code, errs, d)
+	}
+	if _, err := os.Stat(untrackedFormula); err != nil {
+		t.Fatalf("untracked formula was removed with unreadable state dir: %v", err)
+	}
+}

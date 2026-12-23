@@ -246,11 +246,18 @@ func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts opt
 	var retireRep install.CheckoutRetireReport
 	if rs.scope == scopeConsumer {
 		cfg, cfgErr := resolveConfig(opts)
+		live := true
 		if cfgErr != nil {
+			// Config could not be loaded (e.g. unknown key or unsafe private dir),
+			// so effective state_dir is unknown: fail closed and defer checkout
+			// retirement rather than probing DefaultConfig's legacy checkout path.
 			cfg = config.DefaultConfig(rs.layout.RepoRoot)
+			cfg.StateDir = rs.layout.DefaultStateDir
+		} else {
+			live = hasLiveRun(cfg)
 		}
 		roots := assetroots.Resolve(cfg, rs.layout)
-		if retireRep, err = install.RetireCheckoutInstall(roots, hasLiveRun(cfg)); err != nil {
+		if retireRep, err = install.RetireCheckoutInstall(roots, live); err != nil {
 			return updateAssetsDocument{}, "", 0, err
 		}
 	}
