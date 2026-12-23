@@ -106,11 +106,13 @@ which journals the agent's lifetime and forwards signals.
 - **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
   `Store`, persists CI run, job, test, and regression time series in
   `hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, and
-  `hub_devops_regressions`. These tables carry no foreign key to `hub_repos`.
+  `hub_devops_regressions`, created by hub migration v10. These tables carry no
+  foreign key to `hub_repos`.
   `DeleteRepo` deletes their rows explicitly. `PruneDevOps` enforces retention:
   it deletes run, job, and test rows older than a cutoff, plus regressions
   resolved before it. `OpenDevOpsSQLite` opens a standalone local SQLite file
-  with the same DDL at `~/.lotan/repos/<repo key>/devops.sqlite`. `lotan devops
+  at `~/.lotan/repos/<repo key>/devops.sqlite` and applies only migration v10
+  to it. `lotan devops
   record --store` and the standalone `devops` supervisor flow write it, and
   `lotan devops status|report|check --local` read it. The standalone flow keeps
   its own JSON state in `~/.lotan/supervisor/devops-state.json`.
@@ -191,8 +193,8 @@ which journals the agent's lifetime and forwards signals.
   `[devops.ingest."owner/repo"]` secret, and otherwise the route answers
   `503`. Its `IngestDevOpsReport` calls `hubsupervisor.Host.IngestDevOpsReport`,
   which stores the report and, with the flow enabled, runs the `devops` flow
-  once for that repository without a forge poll. Admins and repo-scoped supervisors
-  read the stored series through
+  once for that repository without a forge poll. Admin and supervisor tokens
+  whose repository scope covers the repository read the stored series through
   `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`, which
   read `Options.Store` directly. A stored report publishes a `devops` change
   (`ChangeDevOps`) on the server-sent event stream. `lotan devops status`,
@@ -301,9 +303,11 @@ which journals the agent's lifetime and forwards signals.
   constant time. `requireAuth` consults it only after no hub credential
   matched and only for `POST /api/v1/repos/{repoId}/devops/ingest`
   (`devOpsIngestRepo`), and only for that path's repository. It opens no read
-  route, no other repository, and no gRPC stream. That route also admits an
-  admin token and a supervisor token scoped to the repository. A worker token
-  gets `403`. An unknown repository, a repository without a secret, and a wrong
+  route, no other repository, and no gRPC stream. The DevOps ingest and read
+  routes are on the supervisor route allowlist, and each handler checks the
+  token's repository scope for every role, so a repository-scoped admin token
+  reaches only its own repositories, as a supervisor token does. An
+  out-of-scope token and a worker token get `403`. An unknown repository, a repository without a secret, and a wrong
   secret all answer the same `401`, so the route is no existence oracle.
   `hubsupervisor.DevOpsIngestRegistry` takes each secret from exactly one of
   `secret_file` and `secret_env` in `[devops.ingest."owner/repo"]`. It re-reads
@@ -604,7 +608,7 @@ answer "where does X live?".
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, defects, devops, self_release) that run without an LLM wake. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
-| `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events) |
+| `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, and the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events) |
 
 ### Asset suite and tooling
 
@@ -981,7 +985,8 @@ unavailable instead of running the agent unsandboxed.
   unavailable. Each refusal stores nothing. An ingest error answers `500`. Every
   request that reaches body parsing records a `devops.ingest` row in
   `hub_action_audit`, best effort. The DevOps read routes answer
-  `501 unsupported` without a hub store and `503` on a store read error.
+  `501 unsupported` without a hub store, `403` to an out-of-scope token, and
+  `503` on a store read error. A `503` names no store error; the hub logs it.
 - A DevOps SLO table read from a mirror that exceeds 64 KiB or fails
   validation is an error for that repository. The flow logs it and skips that
   repository, and the other repositories still run.
@@ -1200,7 +1205,8 @@ unavailable instead of running the agent unsandboxed.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
   numbered and forward-only, with shared DDL plus per-dialect statements in one
-  transaction. A decided approval never reopens: the first decision wins. Both
+  transaction. A standalone `devops.sqlite` that recorded the DevOps schema as
+  the legacy v5 is re-recorded as v10 without re-running its DDL. A decided approval never reopens: the first decision wins. Both
   `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
   and head SHA, so a rejected card never reappears for the same head.
   `hub_release_qualifications` enforces one row per
