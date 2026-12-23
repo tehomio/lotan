@@ -313,7 +313,6 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
 			"openspec/specs/lotan/configuration/spec.md#Local-only `[server]` worker-mode configuration",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#One recorded release owner per repository",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner",
 		},
