@@ -1147,8 +1147,9 @@ func foldRunsAndStatus(runs []runWire, combined statusWire) (verdict string, hel
 	var states []string
 	heldRuns := 0
 	for _, r := range newestPerWorkflow(runs) {
-		states = append(states, runState(r.Status, r.Conclusion))
-		if strings.EqualFold(r.Conclusion, "action_required") {
+		st := runState(r.Status, r.Conclusion)
+		states = append(states, st)
+		if st == "FAILURE" && strings.EqualFold(r.Conclusion, "action_required") {
 			heldRuns++
 		}
 	}
