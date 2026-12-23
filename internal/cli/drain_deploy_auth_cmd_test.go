@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +216,14 @@ func TestDeployAuthHubMirrorFailsClosed(t *testing.T) {
 		{name: "disconnected", status: "unavailable", reason: "disconnected", now: deployAuthT0, write: func(t *testing.T, dir string) {
 			saveMirror(t, dir, mirrorState(nil), "30s", deployAuthT0)
 			if err := hubclient.MarkDeployAuthDisconnected(dir, deployAuthT0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "unreadable", status: "unavailable", reason: "unreadable", now: deployAuthT0, write: func(t *testing.T, dir string) {
+			if err := os.MkdirAll(filepath.Dir(hubclient.DeployAuthMirrorPath(dir)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hubclient.DeployAuthMirrorPath(dir), []byte("{not json"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},

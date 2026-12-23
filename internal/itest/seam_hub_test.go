@@ -4899,6 +4899,36 @@ func hubDeployAuthCall(t testing.TB, s *Server, method, token string, body any) 
 	return code, view
 }
 
+// hubPaneDeployAuth is the lotan.drain.deploy-auth/v1 document a worker pane
+// reads from `lotan --json drain deploy-auth`.
+type hubPaneDeployAuth struct {
+	Source    string `json:"source"`
+	Active    bool   `json:"active"`
+	Effective bool   `json:"effective"`
+	Status    string `json:"status"`
+	Grant     *struct {
+		GrantID string `json:"grant_id"`
+	} `json:"grant"`
+}
+
+// hubPaneDeployAuthDoc runs `lotan --json drain deploy-auth` in e and decodes
+// the document, requiring a clean exit and the v1 schema.
+func hubPaneDeployAuthDoc(t testing.TB, e *Env) hubPaneDeployAuth {
+	t.Helper()
+	res := e.Lotan(t.Context(), "--json", "drain", "deploy-auth")
+	if res.Code != 0 {
+		t.Fatalf("lotan drain deploy-auth: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var doc struct {
+		hubPaneDeployAuth
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil || doc.Schema != "lotan.drain.deploy-auth/v1" {
+		t.Fatalf("lotan drain deploy-auth printed %q (%v), want lotan.drain.deploy-auth/v1", res.Stdout, err)
+	}
+	return doc.hubPaneDeployAuth
+}
+
 // TestITHubBlanketDeployAuthAPIAndWorkerMirror: a real lotan-server and a
 // worker-mode loop over the hub's gRPC stream. The repository's blanket deploy
 // authorization is readable with an admin, a repository-scoped supervisor or
@@ -4961,19 +4991,9 @@ func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 			t.Errorf("DELETE deploy-auth by %s = %d, want 403", c.name, code)
 		}
 	}
-	for _, c := range []struct {
-		name string
-		body map[string]any
-	}{
-		{"no lifetime", map[string]any{"note": "x"}},
-		{"two lifetimes", map[string]any{"duration": "1h", "noExpiry": true}},
-		{"a non-positive duration", map[string]any{"duration": "-1h"}},
-		{"a past expiry", map[string]any{"expiresAt": "2001-01-01T00:00:00Z"}},
-		{"an oversized note", map[string]any{"duration": "1h", "note": strings.Repeat("x", 257)}},
-	} {
-		if code, _ := hubDeployAuthCall(t, s, http.MethodPut, s.Token, c.body); code != http.StatusBadRequest {
-			t.Errorf("PUT deploy-auth with %s = %d, want 400", c.name, code)
-		}
+	// One representative malformed body; the hubserver unit tests cover the rest.
+	if code, _ := hubDeployAuthCall(t, s, http.MethodPut, s.Token, map[string]any{"duration": "1h", "noExpiry": true}); code != http.StatusBadRequest {
+		t.Errorf("PUT deploy-auth with two lifetimes = %d, want 400", code)
 	}
 	if _, view := hubDeployAuthCall(t, s, http.MethodGet, s.Token, nil); view.Status != "none" {
 		t.Fatalf("deploy-auth after refused writes = %+v, want none", view)
@@ -5012,7 +5032,7 @@ func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 
 	// A worker pane ($LOTAN_HUB_LEASE) reads that mirror.
 	e.Setenv("LOTAN_HUB_LEASE", "lease-itest")
-	pane := func() trustDeployAuth { return trustDeployAuthDoc(t, e, 0) }
+	pane := func() hubPaneDeployAuth { return hubPaneDeployAuthDoc(t, e) }
 	if doc := pane(); doc.Source != "hub-mirror" || doc.Status != "none" || doc.Effective {
 		t.Errorf("pane deploy-auth before any grant = %+v, want hub-mirror, none, not effective", doc)
 	}
@@ -5060,7 +5080,8 @@ func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 		t.Errorf("pane deploy-auth after the revocation = %+v, want revoked, not effective", doc)
 	}
 
-	// Both changes are audited: the grants and the one real revocation.
+	// Both changes are audited: the two grants and the two revocations (the repeat is idempotent
+	// but still audited).
 	for action, want := range map[string]int{"deploy_auth.grant": 2, "deploy_auth.revoke": 2} {
 		ok := 0
 		for _, row := range gateAudit(t, s, action) {

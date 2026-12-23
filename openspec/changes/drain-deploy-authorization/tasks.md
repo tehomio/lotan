@@ -338,11 +338,13 @@ packages:
       - internal/itest/live/seam_sandbox_live_test.go
       - internal/itaudit/manifests.go
     spec: |
-      Add IT-TRUST-06, IT-HUB-12, and IT-SUP-08 registered via itest.Register (zero
-      time.Sleep; use WaitFor). Because `internal/itaudit` indexes only canonical
-      `openspec/specs/lotan/*/spec.md` (not unarchived change deltas), bind these three
-      scenarios with `Invariant` (`wiring:blanket-deploy-auth-cli`,
-      `isolation:blanket-deploy-auth-hub-mirror`, `wiring:blanket-deploy-auth-supervisor`)
+      Add IT-HUB-12 and IT-SUP-08 registered via itest.Register (zero
+      time.Sleep; use WaitFor). The CLI-only journey was dropped: it exercised no
+      cross-component seam beyond the `internal/cli` unit tests and the hub mirror loop in
+      the hub journey. Because `internal/itaudit` indexes only canonical
+      `openspec/specs/lotan/*/spec.md` (not unarchived change deltas), bind these two
+      scenarios with `Invariant` (`isolation:blanket-deploy-auth-hub-mirror`,
+      `wiring:blanket-deploy-auth-supervisor`)
       following the `IT-TRUST-04` precedent in `internal/itest/seam_trust_test.go` so
       `mise run go:it:audit` passes pre-archive (rebind to canonical SpecRefs when the change
       archives). Extend IT-LIVE-04 (Postgres hub_deploy_auth CRUD after migration v5) and
