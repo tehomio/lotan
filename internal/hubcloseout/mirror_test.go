@@ -715,3 +715,65 @@ func TestMirrorWorktreeMergeReportsConflictWithoutTheRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestVerifyCommitOnDefaultBranch(t *testing.T) {
+	_, work, repo := archiveUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	ctx := context.Background()
+
+	mainFirst := strings.TrimSpace(git(t, work, "rev-parse", "main"))
+
+	// Create an unmerged epic branch commit pushed to origin.
+	git(t, work, "checkout", "-b", "epic/e1", "main")
+	if err := os.WriteFile(filepath.Join(work, "epic.txt"), []byte("branch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", "epic.txt")
+	git(t, work, "commit", "-m", "epic commit")
+	git(t, work, "push", "-u", "origin", "epic/e1")
+	epicSHA := strings.TrimSpace(git(t, work, "rev-parse", "HEAD"))
+
+	// Create a local-only commit never pushed to origin.
+	git(t, work, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(work, "local.txt"), []byte("local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", "local.txt")
+	git(t, work, "commit", "-m", "local only")
+	localOnlySHA := strings.TrimSpace(git(t, work, "rev-parse", "HEAD"))
+	git(t, work, "reset", "--hard", mainFirst)
+
+	// Initial main commit is accepted (full and 7-char prefix).
+	if err := mirrors.VerifyCommitOnDefaultBranch(ctx, repo, mainFirst); err != nil {
+		t.Fatalf("main commit rejected: %v", err)
+	}
+	if err := mirrors.VerifyCommitOnDefaultBranch(ctx, repo, mainFirst[:7]); err != nil {
+		t.Fatalf("short main commit rejected: %v", err)
+	}
+
+	// Unmerged epic branch commit, local-only commit, and invalid SHAs are refused.
+	for name, sha := range map[string]string{
+		"epic branch":      epicSHA,
+		"local only":       localOnlySHA,
+		"empty":            "",
+		"too short":        "abc123",
+		"non-hex":          "ggggggg",
+		"branch ref spoof": "main",
+		"flag injection":   "--all-1234",
+	} {
+		err := mirrors.VerifyCommitOnDefaultBranch(ctx, repo, sha)
+		if !errors.Is(err, ErrCommitNotOnDefaultBranch) {
+			t.Errorf("%s (%q): err = %v, want ErrCommitNotOnDefaultBranch", name, sha, err)
+		}
+	}
+
+	// Advance origin/main; mirror fetches the new tip and accepts both the new tip and the older ancestor.
+	commitFile(t, work, "main", "next.txt", "next\n")
+	mainSecond := strings.TrimSpace(git(t, work, "rev-parse", "main"))
+	if err := mirrors.VerifyCommitOnDefaultBranch(ctx, repo, mainSecond); err != nil {
+		t.Fatalf("new main tip rejected after fetch: %v", err)
+	}
+	if err := mirrors.VerifyCommitOnDefaultBranch(ctx, repo, mainFirst); err != nil {
+		t.Fatalf("older main ancestor rejected: %v", err)
+	}
+}

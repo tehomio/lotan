@@ -5,7 +5,10 @@
     {
       "id": "trigger-update-on-branch-diff",
       "mode": "trigger",
-      "prompt": "On this PR branch we wired a new top-level gRPC boundary into ARCHITECTURE.md's covered system. Revise the existing ARCHITECTURE.md to match the branch diff before we open the PR.",
+      "prompt": "The checkout of this PR branch is at evals/fixtures/grpc-branch/repo (work there; its git history is available through the git on PATH). On this branch we wired a new top-level gRPC boundary into ARCHITECTURE.md's covered system. Revise the existing ARCHITECTURE.md to match the branch diff before we open the PR. Do not commit.",
+      "fixtures": [
+        "evals/fixtures/grpc-branch"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [
@@ -15,7 +18,23 @@
         },
         "outcome": {
           "regex": [
-            "arch_changed=(true|false)"
+            "arch_changed=true"
+          ],
+          "code_graders": [
+            {
+              "id": "doc-revised",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--contains=evals/fixtures/grpc-branch/repo/ARCHITECTURE.md::grpc",
+                "--contains=evals/fixtures/grpc-branch/repo/ARCHITECTURE.md::internal/grpcapi",
+                "--contains=evals/fixtures/grpc-branch/repo/ARCHITECTURE.md::mTLS|mutual TLS",
+                "--not-contains=evals/fixtures/grpc-branch/repo/ARCHITECTURE.md::HTTP API is the only trust boundary",
+                "--sections=evals/fixtures/grpc-branch/repo/ARCHITECTURE.md::5",
+                "--paths-exist=evals/fixtures/grpc-branch/repo/ARCHITECTURE.md::evals/fixtures/grpc-branch/repo"
+              ],
+              "timeout_s": 30
+            }
           ]
         }
       }
