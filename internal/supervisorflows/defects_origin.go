@@ -1,7 +1,6 @@
 package supervisorflows
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -168,8 +167,14 @@ func parentOf(rec beads.Record) string {
 		return rec.Parent
 	}
 	for _, d := range rec.Dependencies {
-		if strings.EqualFold(cmp.Or(d.Type, d.DependencyType), "parent-child") && d.DependsOnID != "" && d.DependsOnID != rec.ID {
-			return d.DependsOnID
+		// Pair each shape's kind with its own target: `bd list` carries
+		// Type/DependsOnID, `bd show` carries DependencyType/ID.
+		kind, target := d.Type, d.DependsOnID
+		if kind == "" {
+			kind, target = d.DependencyType, d.ID
+		}
+		if strings.EqualFold(kind, "parent-child") && target != "" && target != rec.ID {
+			return target
 		}
 	}
 	return ""

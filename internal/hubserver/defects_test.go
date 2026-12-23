@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -442,5 +443,62 @@ func TestDefectRetroSiblingFilingHonorsAConfiguredOpenDefectCap(t *testing.T) {
 	code, body := apiJSON(t, http.MethodPost, base+defectsURL("defects", "def-1", "retro"), sup, retro)
 	if code != http.StatusOK || body["siblingsFiled"] != float64(1) || len(writer.created) != 1 {
 		t.Fatalf("POST retro = %d %v with %d beads, want one sibling filed under the configured cap of 2", code, body, len(writer.created))
+	}
+}
+
+func TestDefectRetroBackfillsAndCorrectsThePrimaryBeadOrigin(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	now := time.Now().UTC()
+	const sha = "abc1234def5678abc1234def5678abc1234def56"
+	if _, err := st.UpsertDefect(ctx, hubstore.Defect{
+		DefectID: "def-1", HubRepoID: actionRepo, Fingerprint: "aaaaaaaaaaaaaaaa", Severity: "p3", Status: "remediating", Title: "boom",
+		BeadID: "rp-fix", OriginCommit: sha, OriginConfidence: string(defects.ConfidenceLegacy), FirstSeenAt: now, LastSeenAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fix := beads.Bead("rp-fix", "defect: boom")
+	fix.Labels = []string{defects.LabelDefect, defects.LabelLegacyUnattributed}
+	writer := newFakeBeadWriter(beads.Bead("rp-epic", "the originating epic"), fix)
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, Defects: &fakeDefectsBackend{status: DefectsStatus{MaxOpenDefects: 5}},
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	post := func(origin string) (hubstore.Defect, beads.Record) {
+		t.Helper()
+		retro := `{"schema":"lotan.defect.retro/v1","defect_id":"def-1","hub_repo_id":"` + actionRepo + `",` + origin + `,
+"escape_stage":"over-mocked-test","root_cause_summary":"the seam was stubbed"}`
+		if code, body := apiJSON(t, http.MethodPost, base+defectsURL("defects", "def-1", "retro"), sup, retro); code != http.StatusOK {
+			t.Fatalf("POST retro = %d %v", code, body)
+		}
+		d, err := st.GetDefect(ctx, "def-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, _ := writer.Show("rp-fix")
+		return d, rec
+	}
+
+	// legacy -> confirmed: the row, the caused-by edge, the metadata and the label follow.
+	d, rec := post(`"origin_epic":"rp-epic","origin_confidence":"confirmed"`)
+	if d.OriginEpic != "rp-epic" || d.OriginCommit != sha || d.OriginConfidence != string(defects.ConfidenceConfirmed) {
+		t.Fatalf("defect origin = %q/%q/%q, want rp-epic/%s/confirmed", d.OriginEpic, d.OriginCommit, d.OriginConfidence, sha)
+	}
+	if !slices.Contains(writer.deps, "rp-fix->rp-epic:"+beads.CausedByDependency) {
+		t.Fatalf("deps = %v, want rp-fix caused-by rp-epic", writer.deps)
+	}
+	if !strings.Contains(string(rec.Metadata), `"origin_epic":"rp-epic"`) || slices.Contains(rec.Labels, defects.LabelLegacyUnattributed) {
+		t.Fatalf("primary bead = %s %v, want confirmed defect_origin and no legacy-unattributed label", rec.Metadata, rec.Labels)
+	}
+
+	// confirmed -> legacy: the stale epic does not survive the correction.
+	d, rec = post(`"origin_commit":"` + sha + `","origin_confidence":"legacy-unattributed"`)
+	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != string(defects.ConfidenceLegacy) {
+		t.Fatalf("defect origin = %q/%q/%q, want no epic or bead at legacy-unattributed", d.OriginEpic, d.OriginBead, d.OriginConfidence)
+	}
+	if strings.Contains(string(rec.Metadata), "rp-epic") || !slices.Contains(rec.Labels, defects.LabelLegacyUnattributed) {
+		t.Fatalf("primary bead = %s %v, want legacy defect_origin without the stale epic", rec.Metadata, rec.Labels)
 	}
 }

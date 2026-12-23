@@ -25,6 +25,11 @@ func TestCorrelateDeployOriginOnlyNamesAnEpicTheTrackerConfirms(t *testing.T) {
 		"lotan-dep1":   {ID: "lotan-dep1", IssueType: "task", Parent: "lotan-ep1.3"},
 		"lotan-orphan": {ID: "lotan-orphan", IssueType: "task"},
 		"lotan-bug9":   {ID: "lotan-bug9", IssueType: "bug"},
+		// standalone bd: `bd show --json` names the parent only as a
+		// show-shape parent-child dependency.
+		"lotan-dep2": {ID: "lotan-dep2", IssueType: "task", Dependencies: []beads.Dependency{
+			{ID: "lotan-ep2", DependencyType: "parent-child"},
+		}},
 	}
 	cases := []struct {
 		name     string
@@ -36,6 +41,8 @@ func TestCorrelateDeployOriginOnlyNamesAnEpicTheTrackerConfirms(t *testing.T) {
 	}{
 		{name: "the soak's deploy bead walks up to its epic", q: DeployOriginQuery{DeploySHA: sha, DeployBeadID: "lotan-dep1"},
 			want: DeployOrigin{Epic: "lotan-ep1", Via: OriginViaDeployBead}},
+		{name: "a show-shape parent-child dependency walks up to its epic", q: DeployOriginQuery{DeploySHA: sha, DeployBeadID: "lotan-dep2"},
+			want: DeployOrigin{Epic: "lotan-ep2", Via: OriginViaDeployBead}},
 		{name: "a deploy attestation naming the commit", q: DeployOriginQuery{DeploySHA: sha},
 			deploys: []beads.Record{attested("lotan-dep7", "lotan-ep2", sha[:12]), attested("lotan-dep8", "lotan-ep1", "fff0000")},
 			want:    DeployOrigin{Epic: "lotan-ep2", Via: OriginViaAttestation}},

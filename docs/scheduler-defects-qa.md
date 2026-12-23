@@ -60,7 +60,10 @@ The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
 `origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written
 back to the defect (`hub_defects.origin_*`). The primary forward-fix bead then
 gets the `caused-by` edge and an updated `metadata.defect_origin`, and the
-`legacy-unattributed` label is added or removed to match.
+`legacy-unattributed` label is added or removed to match. A retro that corrects
+the origin to `legacy-unattributed` clears the defect's `origin_epic` and
+`origin_bead`, so a wrong correlated epic does not linger; an existing
+`caused-by` edge on the bead is left as is.
 
 ## `lotan defect`
 

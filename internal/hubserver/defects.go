@@ -911,17 +911,18 @@ func (s *Server) handleDefectRetro(w http.ResponseWriter, r *http.Request) {
 		}
 		escapes = append(escapes, defects.EscapeRecord{DefectID: p.DefectID, EscapeClass: p.EscapeClass, OriginEpic: p.OriginEpic})
 	}
+	originEpic, _ := retroOriginIDs(d, retro)
 	decision := defects.Tier2Eligibility(defects.GuardrailInput{
 		Current: defects.EscapeRecord{
 			DefectID: d.DefectID, Severity: defects.Severity(d.Severity),
-			EscapeClass: cmp.Or(retro.EscapeClass, d.EscapeClass), OriginEpic: cmp.Or(retro.OriginEpic, d.OriginEpic),
+			EscapeClass: cmp.Or(retro.EscapeClass, d.EscapeClass), OriginEpic: originEpic,
 		},
 		Prior: escapes,
 	})
 	retro.Tier2Eligible, retro.Tier2TriggerReason = decision.Eligible, decision.Reason
 
 	row := hubstore.DefectRetro{
-		RetroID: retroID, DefectID: d.DefectID, HubRepoID: repo.HubRepoID, OriginEpic: cmp.Or(retro.OriginEpic, d.OriginEpic),
+		RetroID: retroID, DefectID: d.DefectID, HubRepoID: repo.HubRepoID, OriginEpic: originEpic,
 		EscapeStage: string(retro.EscapeStage), EscapeClass: cmp.Or(retro.EscapeClass, d.EscapeClass),
 		Summary: retro.RootCauseSummary, SiblingsFound: len(retro.SiblingFindings), Tier2Eligible: decision.Eligible,
 		Tier2BeadID: previous.Tier2BeadID, SiblingsFiled: previous.SiblingsFiled, CreatedAt: s.auth.now().UTC(),
@@ -986,15 +987,26 @@ func (s *Server) handleDefectRetro(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// confirmedOrigin is the origin d's retro confirms: the retro's epic and
-// bead when it names either (else the defect's correlated ones), its commit
-// or the defect's, at the retro's confidence. ok is false when that is not a
-// valid lotan.defect.origin/v1.
-func confirmedOrigin(d hubstore.Defect, retro defects.Retro) (defects.Origin, bool) {
-	epic, bead := d.OriginEpic, d.OriginBead
-	if retro.OriginEpic != "" || retro.OriginBead != "" {
-		epic, bead = retro.OriginEpic, retro.OriginBead
+// retroOriginIDs is the origin epic and bead d's retro settles on: none when
+// the retro corrects the origin to legacy-unattributed (so a stale correlated
+// epic does not survive the correction), else the retro's pair when it names
+// either, else the defect's correlated pair.
+func retroOriginIDs(d hubstore.Defect, retro defects.Retro) (epic, bead string) {
+	switch {
+	case retro.OriginConfidence == defects.ConfidenceLegacy:
+		return "", ""
+	case retro.OriginEpic != "" || retro.OriginBead != "":
+		return retro.OriginEpic, retro.OriginBead
+	default:
+		return d.OriginEpic, d.OriginBead
 	}
+}
+
+// confirmedOrigin is the origin d's retro confirms: retroOriginIDs' epic and
+// bead, its commit or the defect's, at the retro's confidence. ok is false
+// when that is not a valid lotan.defect.origin/v1.
+func confirmedOrigin(d hubstore.Defect, retro defects.Retro) (defects.Origin, bool) {
+	epic, bead := retroOriginIDs(d, retro)
 	o := defects.Origin{
 		Schema: defects.OriginSchema, OriginEpic: epic, OriginBead: bead,
 		OriginCommit: cmp.Or(retro.OriginCommit, d.OriginCommit), OriginConfidence: retro.OriginConfidence,
@@ -1109,9 +1121,9 @@ func (s *Server) fileSiblingDefects(ctx context.Context, st hubstore.Store, bw B
 		maxOpen = defects.DefaultMaxOpenDefects
 	}
 	budget := min(maxSiblingBeads, max(0, maxOpen-len(open)-len(rem)))
-	epic := cmp.Or(retro.OriginEpic, d.OriginEpic)
+	epic, bead := retroOriginIDs(d, *retro)
 	origin := defects.Origin{
-		Schema: defects.OriginSchema, OriginEpic: epic, OriginBead: cmp.Or(retro.OriginBead, d.OriginBead),
+		Schema: defects.OriginSchema, OriginEpic: epic, OriginBead: bead,
 		OriginCommit: cmp.Or(retro.OriginCommit, d.OriginCommit), OriginConfidence: retro.OriginConfidence,
 	}
 	var (

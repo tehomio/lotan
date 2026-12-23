@@ -890,7 +890,7 @@ func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect) {
 			logf(r.env, "defects: %s: reading soaks for %s: %v", r.t.RepoID, d.DefectID, err)
 		}
 		for _, s := range soaks {
-			if (d.SoakID != "" && s.SoakID == d.SoakID) || (d.SoakID == "" && commit != "" && s.DeploySHA == commit) {
+			if (d.SoakID != "" && s.SoakID == d.SoakID) || (d.SoakID == "" && sameCommit(s.DeploySHA, commit)) {
 				q.DeployBeadID = s.DeployBeadID
 				if q.DeploySHA == "" {
 					q.DeploySHA = s.DeploySHA
