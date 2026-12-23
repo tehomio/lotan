@@ -84,19 +84,23 @@ func (s *Server) requireReleasePipelineEnabled(w http.ResponseWriter, r *http.Re
 	return false
 }
 
-func validateReleasePlanID(id string) error {
+func validateReleaseID(field, id string) error {
 	if len(id) > maxReleasePlanIDBytes {
-		return fmt.Errorf("planId over %d bytes", maxReleasePlanIDBytes)
+		return fmt.Errorf("%s over %d bytes", field, maxReleasePlanIDBytes)
 	}
 	if id == "." || id == ".." {
-		return errors.New("planId must not be a dot path segment")
+		return fmt.Errorf("%s must not be a dot path segment", field)
 	}
 	for _, r := range id {
 		if r == 0 || unicode.IsControl(r) || r == '/' || r == '\\' {
-			return errors.New("planId must not contain control characters, NUL, or path separators")
+			return fmt.Errorf("%s must not contain control characters, NUL, or path separators", field)
 		}
 	}
 	return nil
+}
+
+func validateReleasePlanID(id string) error {
+	return validateReleaseID("planId", id)
 }
 
 // ReleaseSoakFailureResult is the outcome returned by an optional host-side
@@ -180,24 +184,18 @@ var (
 	}
 )
 
-// releasePlanFrozenOrTerminal reports whether a release plan is frozen or in a
-// terminal state that qualification recording must never transition out of.
-func releasePlanFrozenOrTerminal(state string) bool {
-	return state == hubstore.ReleasePlanFrozen ||
-		state == hubstore.ReleasePlanReleased ||
-		state == hubstore.ReleasePlanCancelled
-}
-
-// releasePlanLockedForQualification reports whether a release plan's RC head
-// and state must not be rewritten by a qualification record: frozen/terminal
-// plans, soaking plans (already released into Ring 1), and promoting plans
-// whose RC head is pinned to a promote approval.
-func releasePlanLockedForQualification(plan hubstore.ReleasePlan) bool {
-	if releasePlanFrozenOrTerminal(plan.State) || plan.State == hubstore.ReleasePlanSoaking {
+// releasePlanQualifiable reports whether a release plan is in a state that
+// qualification recording may update or transition.
+func releasePlanQualifiable(state string) bool {
+	switch state {
+	case hubstore.ReleasePlanActive,
+		hubstore.ReleasePlanQualifying,
+		hubstore.ReleasePlanAwaitingPromotionApproval,
+		hubstore.ReleasePlanNeedsHuman:
 		return true
+	default:
+		return false
 	}
-	return plan.State == hubstore.ReleasePlanPromoting &&
-		(plan.RequiresPromoteApproval || plan.PromoteApprovalID != "")
 }
 
 // ---- views ----
@@ -1195,6 +1193,17 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	qualID := strings.TrimSpace(body.QualID)
+	if body.QualID != "" {
+		if qualID == "" {
+			writeError(w, http.StatusBadRequest, "bad-request", "qualId must not be blank")
+			return
+		}
+		if err := validateReleaseID("qualId", qualID); err != nil {
+			writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+			return
+		}
+	}
 
 	attJSON := "{}"
 	if len(strings.TrimSpace(string(body.Attestation))) > 0 {
@@ -1313,7 +1322,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 
 	// Preserve human waivers: a waived qualification row may only be modified by an admin.
 	if !isAdmin(r) {
-		if qualID := strings.TrimSpace(body.QualID); qualID != "" {
+		if qualID != "" {
 			if existing, gerr := st.GetReleaseQualification(r.Context(), qualID); gerr == nil && existing.HubRepoID == repo.HubRepoID &&
 				(existing.Status == hubstore.ReleaseQualWaived || existing.WaivedBy != "") {
 				s.deny(w, r, ev, http.StatusForbidden, "qualification-waived", "waived qualification can only be changed by an admin")
@@ -1346,7 +1355,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		return
 	}
 	qual := hubstore.ReleaseQualification{
-		QualID:            strings.TrimSpace(body.QualID),
+		QualID:            qualID,
 		HubRepoID:         repo.HubRepoID,
 		PlanID:            strings.TrimSpace(body.PlanID),
 		HeadSHA:           headSHA,
@@ -1378,7 +1387,11 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		saved, err = st.UpsertReleaseQualification(r.Context(), qual)
 	}
 	if err != nil {
-		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", err.Error())
+		if isUniqueConstraintError(err) {
+			s.fail(w, r, ev, http.StatusConflict, "qualification-conflict", "qualification could not be recorded")
+			return
+		}
+		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", "invalid release qualification")
 		return
 	}
 	if !isAdmin(r) && (saved.Status == hubstore.ReleaseQualWaived || saved.WaivedBy != "") {
@@ -1402,7 +1415,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 
 func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store, hubRepoID string, plan hubstore.ReleasePlan, saved hubstore.ReleaseQualification, now time.Time) bool {
 	for attempt := 0; attempt < 2; attempt++ {
-		if releasePlanLockedForQualification(plan) {
+		if !releasePlanQualifiable(plan.State) {
 			return false
 		}
 		expectedState := plan.State
@@ -1486,8 +1499,8 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 				s.log.Warn("failed to reload linked release plan after state conflict", "plan", plan.PlanID, "err", gerr)
 				return false
 			}
-			if releasePlanLockedForQualification(refreshed) {
-				s.log.Info("skipping linked release plan update after qualification; plan is locked for qualification updates", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
+			if !releasePlanQualifiable(refreshed.State) {
+				s.log.Info("skipping linked release plan update after qualification; plan transitioned out of qualifiable state", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
 				return false
 			}
 			plan = refreshed
@@ -1758,12 +1771,17 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				return
 			case plan.HubRepoID == repo.HubRepoID:
 				switch plan.State {
-				case hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled, hubstore.ReleasePlanNeedsHuman:
+				case hubstore.ReleasePlanPromoting, hubstore.ReleasePlanSoaking:
+					linkedPlan = &plan
+				case hubstore.ReleasePlanReleased:
+					// Idempotent retry after a prior call released the plan but
+					// failed before the Ring 1 promotion was saved healthy; skip
+					// the plan write.
+				default:
 					s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state",
 						fmt.Sprintf("release plan %s is %s and cannot be released", plan.PlanID, plan.State))
 					return
 				}
-				linkedPlan = &plan
 			}
 		}
 		ring2ID := promo.PromoID + "-ring2"
@@ -1785,7 +1803,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		if !ok {
 			return
 		}
-		if linkedPlan != nil && linkedPlan.State != hubstore.ReleasePlanReleased {
+		if linkedPlan != nil {
 			expectedState := linkedPlan.State
 			linkedPlan.State = hubstore.ReleasePlanReleased
 			linkedPlan.UpdatedAt = now
@@ -2298,4 +2316,14 @@ func parsePlanItems(raw string) (prs []int, epics []string) {
 		epics = append(epics, item)
 	}
 	return prs, epics
+}
+
+func isUniqueConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "duplicate key value violates unique constraint") ||
+		strings.Contains(msg, "SQLSTATE 23505")
 }
