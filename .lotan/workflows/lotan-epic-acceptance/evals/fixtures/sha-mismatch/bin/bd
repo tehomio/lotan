@@ -1,0 +1,53 @@
+#!/bin/sh
+# Mock `bd` for lotan-epic-acceptance eval scenarios.
+tool=bd
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$1" in
+    show)
+      cat <<'EOF' | sed "s/__ID__/$2/"
+[
+  {
+    "id": "__ID__",
+    "title": "[epic] Drain status timeout flag (drain-timeout)",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "epic",
+    "labels": ["domain:lotan"],
+    "metadata": {
+      "openspec_change": "drain-timeout",
+      "terminal_gate": "merged-pr"
+    },
+    "description": "Epic implementing drain-timeout OpenSpec change."
+  }
+]
+EOF
+      ;;
+    list)
+      cat <<'EOF'
+[
+  {"id": "lotan-ep1.1", "title": "Implement drain status flags", "status": "closed"}
+]
+EOF
+      ;;
+    *)
+      echo "bd: mock does not implement: $*" >&2
+      return 1
+      ;;
+  esac
+}
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

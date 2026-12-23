@@ -250,6 +250,7 @@ test("the position file is created 0600 in a 0700 directory, exported to the env
   assert.equal(env.LOTAN_TELEMETRY_POSITION_FILE, undefined);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Manual workflow traces (R12)
 test("manual-workflow-trace: build nesting review-panel is one new trace rooted at workflow build with origin manual", async () => {
   const built = await runBuild(stubRunner([]));
   const { mem } = built;
@@ -285,6 +286,7 @@ test("manual-workflow-trace: build nesting review-panel is one new trace rooted 
   ]);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Manual spans exist only inside a workflow (R12)
 test("manual mode: a model call outside any workflow emits no span and records metrics without position", async () => {
   const { mem } = await runBuild(stubRunner([]));
   const names = mem.spans().map((s) => s.name);
@@ -315,6 +317,7 @@ test("position-after-end (manual): after review-panel ends, spans and metrics ca
   for (const x of mem.spans()) assert.notEqual(x.attributes[A.WORKFLOW_STEP], "end");
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Manual trace identity (R12)
 test("harness + epics-version-bead (manual): bead from the top-level workflow and no domain even when the report names one, epics from bd, version from lotan", async () => {
   const calls: string[][] = [];
   const { mem } = await runBuild(stubRunner(calls));

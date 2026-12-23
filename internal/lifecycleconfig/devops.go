@@ -156,7 +156,7 @@ func namedTable(fields map[string]rule) rule {
 // zeroOr accepts the number 0, which means no limit, and otherwise defers to check.
 func zeroOr(check rule) rule {
 	return func(value any, where string) error {
-		if n, ok := number(value); ok && n == 0 {
+		if n, ok := devopsNumber(value); ok && n == 0 {
 			return nil
 		}
 		return check(value, where)
@@ -166,7 +166,7 @@ func zeroOr(check rule) rule {
 // floatRange accepts a TOML integer or float within [low, high].
 func floatRange(low, high float64) rule {
 	return func(value any, where string) error {
-		n, ok := number(value)
+		n, ok := devopsNumber(value)
 		if !ok {
 			return fmt.Errorf("%s: expected number", where)
 		}
@@ -182,8 +182,8 @@ func boolish(value any) bool {
 	return b
 }
 
-// number reads a TOML integer or float.
-func number(value any) (float64, bool) {
+// devopsNumber reads a finite TOML integer or float.
+func devopsNumber(value any) (float64, bool) {
 	switch v := value.(type) {
 	case int64:
 		return float64(v), true
@@ -255,7 +255,7 @@ func setInt(p *Point[int], t table, key string, src Source) {
 
 func setFloat(p *Point[float64], t table, key string, src Source) {
 	if v, ok := t[key]; ok {
-		n, _ := number(v)
+		n, _ := devopsNumber(v)
 		*p = Point[float64]{n, src}
 	}
 }
@@ -274,11 +274,11 @@ func applyWorkflow(w *DevOpsWorkflow, t table) {
 		w.QueueP90Seconds = &n
 	}
 	if v, ok := t["min_cache_hit_ratio"]; ok {
-		f, _ := number(v)
+		f, _ := devopsNumber(v)
 		w.MinCacheHitRatio = &f
 	}
 	if v, ok := t["max_flake_rate"]; ok {
-		f, _ := number(v)
+		f, _ := devopsNumber(v)
 		w.MaxFlakeRate = &f
 	}
 }
@@ -297,7 +297,7 @@ func applySuite(s *DevOpsSuite, t table) {
 		s.MaxTestSeconds = &n
 	}
 	if v, ok := t["max_flake_rate"]; ok {
-		f, _ := number(v)
+		f, _ := devopsNumber(v)
 		s.MaxFlakeRate = &f
 	}
 }

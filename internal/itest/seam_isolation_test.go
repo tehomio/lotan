@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,7 +28,9 @@ import (
 )
 
 // Seam 4 — multi-repo host isolation, daemon lifecycle and layered config
-// precedence (IT-ISO-01..05). Every scenario drives the real lotan binary
+// precedence, the embedded payload's install, verify, update and overlay
+// rendering (IT-ISO-01..06), and qa-breaker harness isolation with the
+// data-only [qa] policy (IT-ISO-07). Every scenario drives the real lotan binary
 // against the hermetic Env; the multiplexer is the hc shim, the tracker the bd
 // shim and the supervisor harness the agy ACP shim. Fixtures live under
 // testdata/isolation/.
@@ -232,6 +235,7 @@ func TestITIsoFleetsNeverCrossAdopt(t *testing.T) {
 	e := NewEnv(t)
 	alpha, beta := isoSiblingRepo(t, e, "alpha"), isoSiblingRepo(t, e, "beta")
 	e.InstallShim("bd", &BdState{Actor: "itest"})
+	e.InstallShim("agy", &AgyState{})
 	isoHome(e, alpha, beta)
 
 	// Two repositories, one HOME, one hc core.
@@ -706,7 +710,7 @@ func TestITIsoDrainDaemonAndUpDownLifecycle(t *testing.T) {
 // [supervisor.runtime] key.
 var isoDeprecation = regexp.MustCompile(`\[supervisor\.runtime\] (vault_renew_enabled|vault_address|tmp_cleanup_enabled) is deprecated; use (\[supervisor\.[a-z_]+\] [a-z_]+)`)
 
-func TestITIsoConfigPrecedence(t *testing.T) {
+func TestITIso04ConfigAndScope(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-04",
@@ -715,9 +719,19 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 			"openspec/specs/lotan/configuration/spec.md#Deprecated `[supervisor.runtime]` Vault and `/tmp` keys warn and fall back",
 			"openspec/specs/lotan/configuration/spec.md#`[supervisor.vault]` and `[supervisor.host_hygiene]` are the single sources of truth",
 			"openspec/specs/lotan/configuration/spec.md#Per-repository `[supervisor.runtime]` layering",
+			"openspec/specs/lotan/cli/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
 		},
 		RegressionBead: "lotan-9fmf",
 	})
+	t.Run("precedence", func(t *testing.T) {
+		runITIso04ConfigPrecedence(t, ctx)
+	})
+	t.Run("scope", func(t *testing.T) {
+		runITIso04OutsideRepoScope(t, ctx)
+	})
+}
+
+func runITIso04ConfigPrecedence(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
 	e.InstallShim("agy", &AgyState{})
@@ -814,16 +828,7 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 	}
 }
 
-func TestITIsoOutsideRepoScope(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-ISO-05",
-		Boundary: "isolation",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
-		},
-		RegressionBead: "lotan-9fmf",
-	})
+func runITIso04OutsideRepoScope(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	alpha, beta := isoSiblingRepo(t, e, "alpha"), isoSiblingRepo(t, e, "beta")
 	e.InstallShim("bd", &BdState{Actor: "itest"})
@@ -961,7 +966,9 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 
 	// Thin server-backed mode ([server] enabled): reads live Hub clients alone
 	// and never inspects local repositories on disk.
-	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n\n"+hubConfig, 0o600)
+	supTokenFile := filepath.Join(e.Root, "sup-thin.token")
+	writeFile(t, supTokenFile, mintToken(t, srv, "sup-thin", "supervisor", "*")+"\n", 0o600)
+	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n\n"+hubConfig+"supervisor_token_file = "+strconv.Quote(supTokenFile)+"\n", 0o600)
 	supThin := e.Start("supervisor run (thin)", outside, bins.Lotan, "supervisor", "run", "--id", "sup-thin")
 	remotePromptKey := "question:" + remoteKey + ":remote-1:" + remoteQ
 	WaitFor(t, isoAsyncTimeout, "a prompt pane for the remote Hub client's question", func() bool {
@@ -983,4 +990,335 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 		}
 	}
 	supThin.Stop()
+}
+
+// isoPayloadReport is the part of `lotan --json init|update --assets-only`
+// the payload scenario reads.
+type isoPayloadReport struct {
+	OK      bool     `json:"ok"`
+	Written []string `json:"written"`
+	Refused []string `json:"refused"`
+}
+
+// TestITIsoPayloadInstallVerifyUpdateAndOverlay: the compiled lotan embeds
+// the lotan-epic-acceptance workflow and formula. `init` installs them with
+// the rendered workflow adapter (model invocation disabled) and none of the
+// workflow's evals/ or tests/ files; `verify` never reports such repository
+// side test assets as unexpected yet does report a stray asset and a
+// drifted one; `update --assets-only` rewrites a drifted asset from the
+// payload without a network; and a repository append overlay reaches the
+// rendered adapter alone, never the bundled core workflow.
+func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-ISO-06",
+		Boundary: "isolation",
+		SpecRefs: []string{
+			"openspec/specs/lotan/payload/spec.md#Payload bundles `lotan-epic-acceptance` workflow, formula, and per-bead scope-integrity rules",
+			"openspec/specs/lotan/payload/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification",
+			"openspec/specs/lotan/payload/spec.md#Three-layer overlays with opt-in `append` and `override` modes",
+			"openspec/specs/lotan/payload/spec.md#Workflow adapter rendering forwards source frontmatter",
+			"openspec/specs/lotan/payload/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
+		},
+	})
+	e := NewEnv(t)
+	e.InstallShim("bd", &BdState{Actor: "itest"})
+	const (
+		workflow = ".lotan/workflows/lotan-epic-acceptance.md"
+		formula  = ".beads/formulas/lotan-epic-acceptance.formula.toml"
+		adapter  = ".agents/skills/lotan-epic-acceptance/SKILL.md"
+	)
+	path := func(rel string) string { return filepath.Join(e.Repo, filepath.FromSlash(rel)) }
+	read := func(rel string) string {
+		t.Helper()
+		b, err := os.ReadFile(path(rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	report := func(res Result) isoPayloadReport {
+		t.Helper()
+		var doc isoPayloadReport
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			t.Fatalf("decode %q: %v (stderr %s)", res.Stdout, err, res.Stderr)
+		}
+		return doc
+	}
+	const clean = "0 modified, 0 missing, 0 unexpected"
+
+	// 1. init installs the acceptance workflow, its formula and the rendered
+	// workflow adapter, which forwards disable-model-invocation, and none of
+	// the workflow's evals/ or tests/ files.
+	res := e.Lotan(ctx, "--json", "init", "--yes")
+	if res.Code != 0 {
+		t.Fatalf("lotan init --yes = %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
+	doc := report(res)
+	for _, want := range []string{workflow, formula, adapter} {
+		if !slices.Contains(doc.Written, want) {
+			t.Errorf("init wrote %d files without %s", len(doc.Written), want)
+		}
+	}
+	for _, got := range doc.Written {
+		if strings.Contains(got, "lotan-epic-acceptance/evals/") || strings.Contains(got, "lotan-epic-acceptance/tests/") {
+			t.Errorf("init wrote the repository-side test asset %s", got)
+		}
+	}
+	if skill := read(adapter); !strings.Contains(skill, "disable-model-invocation: true") {
+		t.Errorf("rendered %s lacks the forwarded disable-model-invocation frontmatter:\n%.400s", adapter, skill)
+	}
+	if res := e.Lotan(ctx, "verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
+		t.Fatalf("lotan verify after init = %d, want a clean install (%s)\n%s%s", res.Code, clean, res.Stdout, res.Stderr)
+	}
+
+	// 2. The workflow's evals/ and tests/ never count as unexpected, yet a
+	// stray asset and a drifted one are both reported.
+	writeFile(t, path(".lotan/workflows/lotan-epic-acceptance/evals/evals.json"), "{}\n", 0o644)
+	writeFile(t, path(".lotan/workflows/lotan-epic-acceptance/tests/test_graders.py"), "# authoring-only\n", 0o644)
+	if res := e.Lotan(ctx, "verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
+		t.Fatalf("lotan verify with the workflow's evals/ and tests/ = %d, want them ignored (%s)\n%s%s", res.Code, clean, res.Stdout, res.Stderr)
+	}
+	writeFile(t, path(".lotan/skills/stray.md"), "stray\n", 0o644)
+	if res := e.Lotan(ctx, "verify"); res.Code != 1 || !strings.Contains(res.Stdout, "unexpected  .lotan/skills/stray.md") {
+		t.Errorf("lotan verify with a stray skill = %d, want exit 1 naming it unexpected\n%s", res.Code, res.Stdout)
+	}
+	if err := os.Remove(path(".lotan/skills/stray.md")); err != nil {
+		t.Fatal(err)
+	}
+	original := read(formula)
+	writeFile(t, path(formula), original+"# local drift\n", 0o644)
+	if res := e.Lotan(ctx, "verify"); res.Code != 1 || !strings.Contains(res.Stdout, "modified    "+formula) {
+		t.Errorf("lotan verify with a drifted formula = %d, want exit 1 naming it modified\n%s", res.Code, res.Stdout)
+	}
+
+	// 3. update --assets-only restores the drifted formula from the payload
+	// (no network, no swap) and leaves the evals/ and tests/ files alone.
+	res = e.Lotan(ctx, "--json", "update", "--assets-only")
+	if doc = report(res); res.Code != 0 || !doc.OK || !slices.Equal(doc.Written, []string{formula}) || len(doc.Refused) != 0 {
+		t.Fatalf("lotan update --assets-only = %d %+v, want exactly %s rewritten\n%s", res.Code, doc, formula, res.Stderr)
+	}
+	if got := read(formula); got != original {
+		t.Errorf("%s after update differs from the bundled one", formula)
+	}
+	if _, err := os.Stat(path(".lotan/workflows/lotan-epic-acceptance/evals/evals.json")); err != nil {
+		t.Errorf("update removed the workflow's evals file: %v", err)
+	}
+
+	// 4. A repository append overlay is rendered into the adapter after the
+	// workflow body and is never payload: the bundled workflow is untouched.
+	coreWorkflow := read(workflow)
+	writeFile(t, path(".agents/overlay/overlay.toml"), "[workflows.lotan-epic-acceptance]\nmode = \"append\"\n", 0o644)
+	writeFile(t, path(".agents/overlay/workflows/lotan-epic-acceptance.md"), "Team addendum: confirm the runbook too.\n", 0o644)
+	if res := e.Lotan(ctx, "verify"); res.Code != 1 || !strings.Contains(res.Stdout, "modified    "+adapter) {
+		t.Errorf("lotan verify with an unrendered overlay = %d, want exit 1 naming %s modified\n%s", res.Code, adapter, res.Stdout)
+	}
+	res = e.Lotan(ctx, "--json", "update", "--assets-only")
+	if doc = report(res); res.Code != 0 || !slices.Equal(doc.Written, []string{adapter}) {
+		t.Fatalf("lotan update --assets-only with an overlay = %d %+v, want only %s rewritten\n%s", res.Code, doc, adapter, res.Stderr)
+	}
+	skill := read(adapter)
+	marker := "<!-- lotan-overlay-append: repo:.agents/overlay/workflows/lotan-epic-acceptance.md -->"
+	if i, j := strings.Index(skill, marker), strings.Index(skill, "Team addendum: confirm the runbook too."); i < 0 || j < i {
+		t.Errorf("rendered %s lacks the append marker followed by the addendum:\n%s", adapter, skill)
+	}
+	if got := read(workflow); got != coreWorkflow {
+		t.Errorf("the overlay changed the bundled workflow %s", workflow)
+	}
+	if res := e.Lotan(ctx, "verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
+		t.Errorf("lotan verify after the overlay render = %d, want clean (%s)\n%s", res.Code, clean, res.Stdout)
+	}
+}
+
+// ---- IT-ISO-07 --------------------------------------------------------------
+
+// isoFrontmatter is the frontmatter block of a rendered adapter at path.
+func isoFrontmatter(t testing.TB, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read rendered adapter: %v", err)
+	}
+	fm, _, ok := strings.Cut(strings.TrimPrefix(string(raw), "---\n"), "\n---\n")
+	if !ok || !strings.HasPrefix(string(raw), "---\n") {
+		t.Fatalf("%s has no frontmatter:\n%s", path, raw)
+	}
+	return fm
+}
+
+// isoFrontmatterKey is one key's value line of a frontmatter block.
+func isoFrontmatterKey(fm, key string) string {
+	for line := range strings.SplitSeq(fm, "\n") {
+		if v, ok := strings.CutPrefix(line, key+": "); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// TestITIsoQABreakerHarnessIsolationAndQAPolicy: the compiled lotan renders
+// the qa-breaker review persona for every harness with its shell kept and its
+// edit, write and spawn tools masked: Pi through `lotan init` (excludeTools
+// without bash) and Agy (run_command granted by the review_shell allowlist
+// while write_to_file, replace_file_content and invoke_subagent stay masked,
+// and every other reviewer stays shell-less), Claude and Codex through
+// `lotan init --stealth` with [worker] harness set to each. personaaudit
+// refuses run_command on a reviewer outside review_shell, the tier floor
+// refuses qa-breaker below capable, the installed payload carries no skill
+// evals/, and the lifecycle [qa] table is resolved as data with layer
+// sources, never executed, and refused when a path escapes the repository.
+func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-ISO-07",
+		Boundary: "isolation",
+		SpecRefs: []string{
+			"openspec/specs/lotan/payload/spec.md#Bundled qa-breaker review persona with audited shell-review isolation",
+			"openspec/specs/lotan/payload/spec.md#Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate",
+			"openspec/specs/lotan/tiers/spec.md#qa-breaker capable tier binding and minimum tier floor",
+			"openspec/specs/lotan/configuration/spec.md#Committable data-only lifecycle [qa] verification contract",
+		},
+		Invariant: "isolation:qa-breaker-review-shell",
+	})
+	e := NewEnv(t)
+	e.InstallShim("bd", &BdState{})
+	lotan := func(dir string, args ...string) Result {
+		t.Helper()
+		return e.Run(ctx, dir, bins.Lotan, args...)
+	}
+	if res := lotan(e.Repo, "init", "--yes"); res.Code != 0 {
+		t.Fatalf("lotan init --yes: exit %d\n%s\n%s", res.Code, res.Stdout, res.Stderr)
+	}
+
+	// ---- Pi and Agy (repo scope) ----
+	pi := isoFrontmatter(t, filepath.Join(e.Repo, ".agents", "agents", "qa-breaker.md"))
+	if ex := isoFrontmatterKey(pi, "excludeTools"); !strings.Contains(ex, "edit") || !strings.Contains(ex, "write") || strings.Contains(ex, "bash") {
+		t.Errorf("Pi qa-breaker excludeTools = %q, want edit and write masked with bash kept", ex)
+	}
+	agyTools := func(persona string) string {
+		return isoFrontmatterKey(isoFrontmatter(t, filepath.Join(e.Repo, ".agents", "agy-agents", "agy-"+persona+".md")), "tools")
+	}
+	qa := agyTools("qa-breaker")
+	if !strings.Contains(qa, "run_command") {
+		t.Errorf("Agy qa-breaker tools = %s, want run_command from review_shell", qa)
+	}
+	for _, mutating := range []string{"write_to_file", "replace_file_content", "invoke_subagent"} {
+		if strings.Contains(qa, mutating) {
+			t.Errorf("Agy qa-breaker tools = %s grants %s", qa, mutating)
+		}
+	}
+	if tv := agyTools("test-verifier"); strings.Contains(tv, "run_command") {
+		t.Errorf("Agy test-verifier tools = %s, want a reviewer outside review_shell kept shell-less", tv)
+	}
+	for _, path := range []string{".lotan/personas/qa-breaker.md", ".lotan/skills/lotan-qa-verify.md", ".lotan/skills/lotan-supervisor-defects.md",
+		".lotan/skills/lotan-defect-fix.md", ".lotan/skills/lotan-defect-retro.md"} {
+		if _, err := os.Stat(filepath.Join(e.Repo, path)); err != nil {
+			t.Errorf("installed payload lacks %s: %v", path, err)
+		}
+	}
+	_ = filepath.WalkDir(filepath.Join(e.Repo, ".lotan"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && (d.Name() == "evals" || d.Name() == "tests") {
+			t.Errorf("installed payload carries %s", path)
+		}
+		return nil
+	})
+
+	// ---- personaaudit refuses a shell on a reviewer outside review_shell ----
+	tvPath := filepath.Join(e.Repo, ".agents", "agy-agents", "agy-test-verifier.md")
+	tvBody, err := os.ReadFile(tvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, tvPath, strings.Replace(string(tvBody), "find_by_name]", "find_by_name, run_command]", 1), 0o644)
+	res := lotan(e.Repo, "persona", "audit", ".", "--json")
+	var audit struct {
+		Findings []struct {
+			Path string `json:"path"`
+			Rule string `json:"rule"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &audit); err != nil {
+		t.Fatalf("persona audit --json: exit %d, %v\n%s\n%s", res.Code, err, res.Stdout, res.Stderr)
+	}
+	var shellFindings []string
+	for _, f := range audit.Findings {
+		if f.Rule == "review-agy-mutating-tool" {
+			shellFindings = append(shellFindings, f.Path)
+		}
+	}
+	if res.Code != 1 || !slices.Equal(shellFindings, []string{".agents/agy-agents/agy-test-verifier.md"}) {
+		t.Errorf("persona audit: exit %d, review-agy-mutating-tool findings %v; want exit 1 flagging test-verifier only", res.Code, shellFindings)
+	}
+	writeFile(t, tvPath, string(tvBody), 0o644)
+
+	// ---- the qa-breaker tier floor ----
+	tiers := filepath.Join(e.Repo, ".agents", "tiers.toml")
+	writeFile(t, tiers, "[personas.qa-breaker]\ntier = \"efficient\"\n", 0o644)
+	if res := lotan(e.Repo, "init", "--yes"); res.Code != 2 || !strings.Contains(res.Stderr, `"qa-breaker"`) || !strings.Contains(res.Stderr, `"capable"`) {
+		t.Errorf("init with qa-breaker on efficient: exit %d, stderr %q; want exit 2 naming qa-breaker and the capable floor", res.Code, res.Stderr)
+	}
+	if err := os.Remove(tiers); err != nil {
+		t.Fatal(err)
+	}
+
+	// ---- [qa] is data: resolved with sources, never executed ----
+	marker := filepath.Join(e.Root, "qa-probe-ran")
+	lifecycle := filepath.Join(e.Repo, ".agents", "lifecycle.toml")
+	writeFile(t, lifecycle, fmt.Sprintf("[qa]\nenabled = true\npaths = [\"internal/\"]\nprobe_command = \"touch %s\"\nsetup_command = \"touch %s\"\nmax_probes = 4\n", marker, marker), 0o644)
+	res = lotan(e.Repo, "--json", "status")
+	var status struct {
+		Lifecycle struct {
+			QA map[string]struct {
+				Value  any    `json:"value"`
+				Source string `json:"source"`
+			} `json:"qa"`
+		} `json:"lifecycle"`
+	}
+	if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &status) != nil {
+		t.Fatalf("lotan --json status: exit %d\n%s\n%s", res.Code, res.Stdout, res.Stderr)
+	}
+	q := status.Lifecycle.QA
+	if q["enabled"].Value != true || q["enabled"].Source != "repo" || q["max_probes"].Value != float64(4) ||
+		q["timeout_seconds"].Value != float64(300) || q["timeout_seconds"].Source != "core" || q["probe_command"].Source != "repo" {
+		t.Errorf("status lifecycle.qa = %+v, want the repo [qa] over core defaults", q)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("resolving [qa] ran its probe or setup command")
+	}
+	writeFile(t, lifecycle, "[qa]\nenabled = true\npaths = [\"../escape\"]\n", 0o644)
+	if res := lotan(e.Repo, "status"); res.Code != 2 || !strings.Contains(res.Stderr, "qa.paths") {
+		t.Errorf("status with an escaping [qa] path: exit %d, stderr %q; want exit 2 naming qa.paths", res.Code, res.Stderr)
+	}
+
+	// ---- Claude and Codex (stealth, rendered outside the checkout) ----
+	stealth := isoSiblingRepo(t, e, "stealth")
+	var rendered, claudeRoot string
+	for _, harness := range []string{"claude", "codex"} {
+		cfg := filepath.Join(e.Root, harness+".toml")
+		writeFile(t, cfg, "[worker]\nharness = \""+harness+"\"\n", 0o600)
+		res := lotan(stealth, "--json", "--config", cfg, "init", "--stealth", "--yes")
+		var doc struct {
+			OK           bool   `json:"ok"`
+			RenderedRoot string `json:"rendered_root"`
+		}
+		if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &doc) != nil || !doc.OK || doc.RenderedRoot == "" {
+			t.Fatalf("init --stealth with %s: exit %d\n%s\n%s", harness, res.Code, res.Stdout, res.Stderr)
+		}
+		rendered = doc.RenderedRoot
+		if harness == "claude" {
+			claudeRoot = doc.RenderedRoot
+		}
+	}
+	claude := isoFrontmatter(t, filepath.Join(claudeRoot, ".claude", "agents", "qa-breaker.md"))
+	if dis := isoFrontmatterKey(claude, "disallowedTools"); !strings.Contains(dis, "Write") || !strings.Contains(dis, "Edit") || strings.Contains(dis, "Bash") {
+		t.Errorf("Claude qa-breaker disallowedTools = %q, want Edit and Write masked with Bash kept", dis)
+	}
+	for _, skill := range []string{".claude/skills/lotan-qa-verify/SKILL.md", ".codex/skills/lotan-qa-verify/SKILL.md", ".codex/skills/lotan-supervisor-defects/SKILL.md"} {
+		if _, err := os.Stat(filepath.Join(rendered, skill)); err != nil {
+			t.Errorf("stealth render lacks %s: %v", skill, err)
+		}
+	}
+	if out := e.Git("-C", stealth, "status", "--porcelain"); strings.Contains(out, ".claude") || strings.Contains(out, ".codex") || strings.Contains(out, ".agents/") {
+		t.Errorf("stealth init wrote harness adapters into the checkout:\n%s", out)
+	}
 }

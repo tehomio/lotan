@@ -27,6 +27,7 @@ func reviveTelSpawned(t *testing.T, w *world) trace.TraceID {
 	return tickTelClaimTrace(t, w, "tevel-a1")
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Tick traces only when a tick acted (R8)
 func TestRevivingALostRunExportsTheLostSessionFirst(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	w := newWorld(t)

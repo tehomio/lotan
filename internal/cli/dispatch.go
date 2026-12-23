@@ -50,12 +50,16 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		standardsSubcommand:  standard(runStandardsSubcommand),
 		supervisorSubcommand: standard(runSupervisorSubcommand),
 		benchSubcommand:      standard(runBenchSubcommand),
+		specSubcommand:       standard(runSpecSubcommand),
 		importSubcommand:     standard(runImportSubcommand),
 		fallbackSubcommand:   standard(runFallbackSubcommand),
+		tiersSubcommand:      standard(runTiersSubcommand),
 		repoSubcommand:       standard(runRepoSubcommand),
 		serviceSubcommand:    standard(runServiceSubcommand),
 		upSubcommand:         standard(runUpSubcommand),
 		downSubcommand:       standard(runDownSubcommand),
+		defectSubcommand:     standard(runDefectSubcommand),
+		rollbackSubcommand:   standard(runRollbackSubcommand),
 	}
 }
 
@@ -84,5 +88,5 @@ func focusAlias(opts options, stderr io.Writer, h commandHandler) commandHandler
 // ones that read files only.
 var offlineCommands = map[string]bool{
 	skillSubcommand: true, personaSubcommand: true, contextSubcommand: true, standardsSubcommand: true,
-	benchSubcommand: true,
+	benchSubcommand: true, specSubcommand: true, tiersSubcommand: true,
 }

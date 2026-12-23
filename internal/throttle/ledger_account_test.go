@@ -27,6 +27,7 @@ func wantOpened(t *testing.T, got bool, err error, want bool) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account readability episodes are journaled to the usage ledger
 func TestLedgerRecordAccountUnreadableOpensOnce(t *testing.T) {
 	p := ledgerPath(t.TempDir())
 	l := NewLedger(p, fixedClock())
@@ -54,6 +55,7 @@ func TestLedgerRecordAccountUnreadableOpensOnce(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account readability episodes are journaled to the usage ledger
 func TestLedgerRecordAccountReadableClosesAndReopens(t *testing.T) {
 	p := ledgerPath(t.TempDir())
 	l := NewLedger(p, fixedClock())
@@ -87,6 +89,7 @@ func TestLedgerRecordAccountReadableClosesAndReopens(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account readability episodes are journaled to the usage ledger
 func TestLedgerRecordAccountReadableWithoutEpisodeWritesNothing(t *testing.T) {
 	p := ledgerPath(t.TempDir())
 	l := NewLedger(p, fixedClock())
@@ -106,6 +109,7 @@ func TestLedgerRecordAccountReadableWithoutEpisodeWritesNothing(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Open readability episodes survive a restart
 func TestLedgerRecordAccountUnreadableSurvivesRestart(t *testing.T) {
 	p := ledgerPath(t.TempDir())
 	l1 := NewLedger(p, fixedClock())
@@ -121,6 +125,7 @@ func TestLedgerRecordAccountUnreadableSurvivesRestart(t *testing.T) {
 	wantOpened(t, ok, err, true)
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Readability episode records are credential-free and restart-safe
 func TestLedgerRecordAccountUnreadableIndependentPerAccount(t *testing.T) {
 	l := NewLedger(ledgerPath(t.TempDir()), fixedClock())
 	for _, a := range []string{"acct-a", "acct-b"} {
@@ -167,6 +172,7 @@ func TestLedgerRecordAccountUnreadableWritesSinceAsUTC(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Readability episode records are credential-free and restart-safe
 func TestLedgerRecordAccountUnreadableDataCarriesOnlyContractKeys(t *testing.T) {
 	p := ledgerPath(t.TempDir())
 	l := NewLedger(p, fixedClock())

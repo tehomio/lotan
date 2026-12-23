@@ -300,6 +300,11 @@ func reconcileLocal(t Target, entries []archive.Entry, local func(path string) b
 	if err := removeRetiredFormulas(t, narrowed, &rep); err != nil {
 		return ReconcileReport{}, err
 	}
+	// Only a legacy agy agent the caller reports local (ignored, untracked) is
+	// unlinked: a tracked copy in the primary checkout is never touched.
+	if err := retireLegacyAgyAgents(t, before, byPath, func(p string) bool { return local != nil && local(p) }, &rep); err != nil {
+		return ReconcileReport{}, err
+	}
 	sort.Strings(rep.Written)
 	return rep, nil
 }

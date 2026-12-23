@@ -407,6 +407,49 @@ func TestReleaseOnlyMovesWorkableBeads(t *testing.T) {
 	})
 }
 
+func TestReopenMovesParkedBeadsBackToOpen(t *testing.T) {
+	t.Run("a blocked bead goes back to open with the note", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(1))
+		f.respond("UPDATE issues SET notes", affected(1))
+		if err := c.Reopen("b-1", "prerequisite landed"); err != nil {
+			t.Fatal(err)
+		}
+		reopen := f.sent("UPDATE issues SET status = 'open'")
+		if len(reopen) != 1 || !strings.Contains(reopen[0].sql, "assignee = ''") || !strings.Contains(reopen[0].sql, "'blocked'") {
+			t.Errorf("reopen statement = %+v", reopen)
+		}
+		note := f.sent("UPDATE issues SET notes")
+		if len(note) != 1 || note[0].args[0] != "prerequisite landed" {
+			t.Errorf("note = %+v", note)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 1 || ended(f) != "commit" {
+			t.Errorf("events = %v, want one DOLT_COMMIT then commit", f.events())
+		}
+	})
+
+	t.Run("a closed bead is left untouched and reported", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(0))
+		holderIs(f, beads.StatusClosed, "")
+		if err := c.Reopen("b-1", "why"); err == nil || errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Reopen of a closed bead = %v, want a non-not-found error", err)
+		}
+		if len(f.sent("SET notes")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+			t.Errorf("events = %v, want nothing written", f.events())
+		}
+	})
+
+	t.Run("a missing bead is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(0))
+		noHolder(f)
+		if err := c.Reopen("b-1", "why"); !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Reopen = %v, want beads.ErrNotFound", err)
+		}
+	})
+}
+
 func TestBlockCloseNoteWrites(t *testing.T) {
 	t.Run("Block blocks with the reason noted", func(t *testing.T) {
 		f, c := newFakeDolt(t)
@@ -651,8 +694,9 @@ func TestCreate(t *testing.T) {
 	t.Run("inserts the bead, labels and edges, recomputes is_blocked and commits in one transaction", func(t *testing.T) {
 		f, c := newFakeDolt(t)
 		f.respond("FROM config", rowsOf([]string{"value"}, []driver.Value{"lotan"}))
-		beadsExist(f, "lotan-par1", "lotan-blk1", "lotan-blk2")
+		beadsExist(f, "lotan-par1", "lotan-blk1", "lotan-blk2", "lotan-cause1")
 		f.respond("INSERT INTO issues", affected(1))
+		f.respond("UPDATE issues SET metadata", affected(1))
 		f.respond("INSERT IGNORE INTO labels", affected(1))
 		f.respond("INSERT INTO dependencies", affected(1))
 		f.respond("UPDATE issues SET is_blocked", affected(1))
@@ -663,6 +707,8 @@ func TestCreate(t *testing.T) {
 			Labels:   []string{"host:a", "", "host:a", "worker-tag:gpu"},
 			Parent:   "lotan-par1",
 			Blockers: []string{"lotan-blk1", "lotan-blk2", "lotan-blk1"},
+			CausedBy: []string{"lotan-cause1"},
+			Metadata: json.RawMessage(`{ "a": 1 }`),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -696,17 +742,21 @@ func TestCreate(t *testing.T) {
 			}
 			edges = append(edges, s.args[2].(string)+">"+s.args[3].(string))
 		}
-		if want := []string{"parent-child>lotan-par1", "blocks>lotan-blk1", "blocks>lotan-blk2"}; !slices.Equal(edges, want) {
+		if want := []string{"parent-child>lotan-par1", "blocks>lotan-blk1", "blocks>lotan-blk2", "caused-by>lotan-cause1"}; !slices.Equal(edges, want) {
 			t.Errorf("edges = %v, want %v", edges, want)
+		}
+		metaWrites := f.sent("UPDATE issues SET metadata")
+		if len(metaWrites) != 1 || metaWrites[0].args[0] != `{"a":1}` {
+			t.Errorf("metadata writes = %+v", metaWrites)
 		}
 		commit := f.sent("CALL DOLT_COMMIT")
 		if len(commit) != 1 || commit[0].args[0] != "lotan-hub: create "+id {
 			t.Errorf("commit = %v", commit)
 		}
-		// Phase order: one transaction wrapping inserts, then the is_blocked
-		// recompute, then the Dolt commit.
+		// Phase order: one transaction wrapping inserts and metadata update,
+		// then the is_blocked recompute, then the Dolt commit.
 		var begins, commits int
-		firstInsert, lastInsert, recompute, doltCommit, commitAt, beginAt := -1, -1, -1, -1, -1, -1
+		firstInsert, metaUpdate, lastInsert, recompute, doltCommit, commitAt, beginAt := -1, -1, -1, -1, -1, -1, -1
 		for i, e := range f.events() {
 			switch {
 			case e == "begin":
@@ -720,18 +770,25 @@ func TestCreate(t *testing.T) {
 					firstInsert = i
 				}
 				lastInsert = i
+			case strings.HasPrefix(e, "exec: UPDATE issues SET metadata"):
+				metaUpdate = i
 			case strings.HasPrefix(e, "exec: WITH RECURSIVE"):
 				recompute = i
 			case strings.HasPrefix(e, "exec: CALL DOLT_COMMIT"):
 				doltCommit = i
 			}
 		}
-		if begins != 1 || commits != 1 || firstInsert < 0 || beginAt > firstInsert {
-			t.Errorf("begins = %d at %d, commits = %d, first insert at %d, want one transaction opened before the inserts (events %v)", begins, beginAt, commits, firstInsert, f.events())
+		if begins != 1 || commits != 1 || firstInsert < 0 || metaUpdate < 0 || beginAt >= firstInsert || firstInsert >= metaUpdate || metaUpdate >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("begins = %d at %d, commits = %d at %d, firstInsert = %d, metaUpdate = %d, doltCommit = %d; want begins=1, commits=1, beginAt < firstInsert < metaUpdate < doltCommit < commitAt (events %v)",
+				begins, beginAt, commits, commitAt, firstInsert, metaUpdate, doltCommit, f.events())
 		}
-		if lastInsert < 0 || lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
-			t.Errorf("phase order insert %d, recompute %d, dolt commit %d, commit %d; want inserts < recompute < dolt commit < commit (events %v)",
+		if lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("phase order lastInsert %d, recompute %d, dolt commit %d, commit %d; want lastInsert < recompute < dolt commit < commit (events %v)",
 				lastInsert, recompute, doltCommit, commitAt, f.events())
+		}
+		metaUpdates := f.sent("UPDATE issues SET metadata")
+		if len(metaUpdates) != 1 || metaUpdates[0].args[2] != rec.ID {
+			t.Errorf("metadata updates = %v, want one for %s", metaUpdates, rec.ID)
 		}
 	})
 
@@ -767,10 +824,11 @@ func TestCreate(t *testing.T) {
 		}
 	})
 
-	t.Run("a missing parent or blocker is ErrNotFound and nothing is written", func(t *testing.T) {
+	t.Run("a missing parent, blocker, or caused-by target is ErrNotFound and nothing is written", func(t *testing.T) {
 		for _, req := range []CreateBeadRequest{
 			{Title: "t", Parent: "lotan-gone"},
 			{Title: "t", Blockers: []string{"lotan-gone"}},
+			{Title: "t", CausedBy: []string{"lotan-gone"}},
 		} {
 			f, c := newFakeDolt(t)
 			c.prefix = "lotan"
@@ -786,7 +844,12 @@ func TestCreate(t *testing.T) {
 
 	t.Run("invalid requests are refused before the database is touched", func(t *testing.T) {
 		bad := 9
-		for _, req := range []CreateBeadRequest{{Title: " "}, {Title: "t", Priority: &bad}} {
+		for _, req := range []CreateBeadRequest{
+			{Title: " "},
+			{Title: "t", Priority: &bad},
+			{Title: "t", Metadata: []byte("[]")},
+			{Title: "t", Metadata: []byte("{bad")},
+		} {
 			f, c := newFakeDolt(t)
 			if _, err := c.Create(req); !errors.Is(err, errs.ErrBeads) {
 				t.Errorf("Create(%+v) = %v, want errs.ErrBeads", req, err)
@@ -810,7 +873,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestAddDep(t *testing.T) {
-	for _, kind := range []string{"blocks", "parent-child"} {
+	for _, kind := range []string{"blocks", "parent-child", "caused-by"} {
 		t.Run(kind+" inserts the edge, recomputes is_blocked and commits", func(t *testing.T) {
 			f, c := newFakeDolt(t)
 			beadsExist(f, "b-1", "b-2")
@@ -864,6 +927,152 @@ func TestAddDep(t *testing.T) {
 			if len(f.events()) != 0 {
 				t.Errorf("events = %v", f.events())
 			}
+		}
+	})
+}
+
+func TestCommentsOrderAndNotFound(t *testing.T) {
+	t.Run("comments come back in write order with their fields", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT id FROM issues WHERE id = ?", ids("b-1"))
+		f.respond("FROM comments WHERE issue_id = ?", rowsOf([]string{"id", "issue_id", "author", "text", "created_at"},
+			[]driver.Value{"c1", "b-1", "alice", "first", created},
+			[]driver.Value{"c2", "b-1", nil, "second", closedAt}))
+		got, err := c.Comments("b-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []Comment{
+			{ID: "c1", IssueID: "b-1", Author: "alice", Text: "first", CreatedAt: "2026-12-15T04:25:19Z"},
+			{ID: "c2", IssueID: "b-1", Author: "", Text: "second", CreatedAt: "2026-12-16T09:00:00Z"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Comments(b-1) = %+v, want %+v", got, want)
+		}
+		if sent := f.sent("FROM comments WHERE issue_id = ?"); len(sent) != 1 || !strings.Contains(sent[0].sql, "ORDER BY created_at, id") {
+			t.Errorf("comments query = %v, want ORDER BY created_at, id", sent)
+		}
+	})
+
+	t.Run("an issue with no comments yields an empty slice", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT id FROM issues WHERE id = ?", ids("b-1"))
+		f.respond("FROM comments WHERE issue_id = ?", rowsOf([]string{"id", "issue_id", "author", "text", "created_at"}))
+		got, err := c.Comments("b-1")
+		if err != nil || got == nil || len(got) != 0 {
+			t.Errorf("Comments(b-1) = %v, %v, want empty non-nil", got, err)
+		}
+	})
+
+	t.Run("a missing issue is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT id FROM issues WHERE id = ?", ids())
+		if _, err := c.Comments("gone"); !errors.Is(err, beads.ErrNotFound) || !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("Comments(gone) = %v, want beads.ErrNotFound and errs.ErrBeads", err)
+		}
+		if len(f.sent("FROM comments")) != 0 {
+			t.Error("comments were read for a missing issue")
+		}
+	})
+
+	t.Run("a blank id is refused", func(t *testing.T) {
+		_, c := newFakeDolt(t)
+		if _, err := c.Comments(" "); !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("Comments(blank) = %v, want errs.ErrBeads", err)
+		}
+	})
+}
+
+func TestListFiltersAndLimit(t *testing.T) {
+	listRows := func(f *fakeDolt, found ...string) {
+		f.respond("SELECT i.id FROM issues i", ids(found...))
+		serveRecords(f, nil, nil, nil)
+	}
+
+	t.Run("default lists unfinished non-ephemeral beads up to 100", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		if _, err := c.List(ListFilter{}); err != nil {
+			t.Fatal(err)
+		}
+		sent := f.sent("SELECT i.id FROM issues i")
+		if len(sent) != 1 {
+			t.Fatalf("list ran %d times", len(sent))
+		}
+		q := sent[0].sql
+		if !strings.Contains(q, "i.status <> 'closed'") || !strings.Contains(q, "i.ephemeral = 0 OR i.ephemeral IS NULL") {
+			t.Errorf("default query = %s, want unfinished and non-ephemeral", q)
+		}
+		if last := sent[0].args[len(sent[0].args)-1]; last != int64(100) {
+			t.Errorf("default limit = %v, want 100", last)
+		}
+	})
+
+	t.Run("statuses select exactly those, and all drops the status filter", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		if _, err := c.List(ListFilter{Statuses: []string{" Open", "blocked"}}); err != nil {
+			t.Fatal(err)
+		}
+		sent := f.sent("SELECT i.id FROM issues i")
+		if !strings.Contains(sent[0].sql, "i.status IN (?,?)") || sent[0].args[0] != "open" || sent[0].args[1] != "blocked" {
+			t.Errorf("status query = %s args %v", sent[0].sql, sent[0].args)
+		}
+		if _, err := c.List(ListFilter{Statuses: []string{"all"}}); err != nil {
+			t.Fatal(err)
+		}
+		all := f.sent("SELECT i.id FROM issues i")[1]
+		if strings.Contains(all.sql, "status") {
+			t.Errorf("all-statuses query still filters status: %s", all.sql)
+		}
+	})
+
+	t.Run("label, type, parent and query are bound as arguments", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		_, err := c.List(ListFilter{Label: "domain:lotan", IssueType: "task", Parent: "epic-1", Query: "50%_off", Limit: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := f.sent("SELECT i.id FROM issues i")[0]
+		for _, want := range []string{"l.label = ?", "i.issue_type = ?", "d.depends_on_issue_id = ?", "LOWER(i.title) LIKE ?"} {
+			if !strings.Contains(sent.sql, want) {
+				t.Errorf("query %s lacks %q", sent.sql, want)
+			}
+		}
+		want := []driver.Value{"domain:lotan", "task", "epic-1", `%50\%\_off%`, `%50\%\_off%`, `%50\%\_off%`, int64(7)}
+		if !reflect.DeepEqual(sent.args, want) {
+			t.Errorf("args = %v, want %v", sent.args, want)
+		}
+	})
+
+	t.Run("limit is clamped to 500", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		if _, err := c.List(ListFilter{Limit: 9000}); err != nil {
+			t.Fatal(err)
+		}
+		if last := f.sent("SELECT i.id FROM issues i")[0].args; last[len(last)-1] != int64(500) {
+			t.Errorf("limit arg = %v, want 500", last[len(last)-1])
+		}
+	})
+
+	t.Run("records come back hydrated in the id order the query chose", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT i.id FROM issues i", ids("b", "a"))
+		serveRecords(f,
+			[][]driver.Value{issue("a", "open"), issue("b", "open")},
+			[][]driver.Value{{"a", "domain:lotan"}},
+			[][]driver.Value{{"a", "p", "parent-child", "open"}})
+		got, err := c.List(ListFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := ids2(got); !slices.Equal(g, []string{"b", "a"}) {
+			t.Fatalf("List ids = %v, want [b a]", g)
+		}
+		if got[1].Parent != "p" || !slices.Equal(got[1].Labels, []string{"domain:lotan"}) {
+			t.Errorf("List()[1] = %+v, want label and parent hydrated", got[1])
 		}
 	})
 }

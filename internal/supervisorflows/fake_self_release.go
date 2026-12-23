@@ -31,6 +31,18 @@ type FakeSelfRelease struct {
 	Versions map[int]string
 	// InstallErr fails Install.
 	InstallErr error
+	// SnapshotID is returned by CaptureSnapshot ("snap-1" when empty).
+	SnapshotID string
+	// SnapshotErr fails CaptureSnapshot.
+	SnapshotErr error
+	// InitUserErr fails InitUser.
+	InitUserErr error
+	// VerifyRepoErr fails Verify when user is false.
+	VerifyRepoErr error
+	// VerifyUserErr fails Verify when user is true.
+	VerifyUserErr error
+	// RollbackErr fails Rollback.
+	RollbackErr error
 
 	mu    sync.Mutex
 	polls int
@@ -99,6 +111,19 @@ func (f *FakeSelfRelease) Request(_ context.Context, req ApprovalRequest) error 
 	return nil
 }
 
+// CaptureSnapshot implements SelfReleaseHost.
+func (f *FakeSelfRelease) CaptureSnapshot(_ context.Context, _ string) (string, error) {
+	if f.SnapshotErr != nil {
+		return "", f.SnapshotErr
+	}
+	id := f.SnapshotID
+	if id == "" {
+		id = "snap-1"
+	}
+	f.call("snapshot %s", id)
+	return id, nil
+}
+
 // Install implements SelfReleaseHost.
 func (f *FakeSelfRelease) Install(_ context.Context, candidate, version string) error {
 	if f.InstallErr != nil {
@@ -113,20 +138,26 @@ func (f *FakeSelfRelease) Install(_ context.Context, candidate, version string) 
 	return nil
 }
 
+// Rollback implements SelfReleaseHost.
+func (f *FakeSelfRelease) Rollback(_ context.Context, snapshotID, blockedVersion, _ string) error {
+	f.call("rollback %s %s", snapshotID, blockedVersion)
+	return f.RollbackErr
+}
+
 // InitUser implements SelfReleaseHost.
 func (f *FakeSelfRelease) InitUser(context.Context) error {
 	f.call("init")
-	return nil
+	return f.InitUserErr
 }
 
 // Verify implements SelfReleaseHost.
 func (f *FakeSelfRelease) Verify(_ context.Context, repo string, user bool) error {
 	if user {
 		f.call("verify --user")
-	} else {
-		f.call("verify %s", repo)
+		return f.VerifyUserErr
 	}
-	return nil
+	f.call("verify %s", repo)
+	return f.VerifyRepoErr
 }
 
 // Conductors implements SelfReleaseHost.

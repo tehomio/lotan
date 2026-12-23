@@ -7,9 +7,18 @@ package itestlive_test
 // replica on the migrated one, state shared between them and kept across a
 // restart, lease
 // exclusivity and fencing under concurrent creates from two store
-// connections, as the servers then report it, and the hub_flow_state table
-// (migration v3) round-tripping flow state between them. Everything lives in a scratch
-// schema dropped at the end, so the DSN may name a shared database.
+// connections, as the servers then report it, the hub_flow_state table
+// (migration v3) round-tripping flow state between them, the
+// hub_supervisor_budgets table (migration v5) counting rolling-window
+// supervisor budgets for hub repositories and standalone clients, finding live
+// dedup entries and cascading a repository's deletion, and the migration v7
+// defect tables (hub_deploy_soaks, hub_defects, hub_defect_events,
+// hub_defect_retros) shared between the connections, pruned by retention and
+// cleaned by DeleteRepo, and the migration v9 release-pipeline tables
+// (hub_release_plans, hub_release_qualifications, hub_release_promotions)
+// sharing plans, freezes, qualification superseding, promotions, and
+// ON DELETE CASCADE across connections. Everything lives in a scratch schema
+// dropped at the end, so the DSN may name a shared database.
 
 import (
 	"crypto/rand"
@@ -70,9 +79,20 @@ func scratchSchema(t *testing.T, dsn string) string {
 // is refused, the next lease gets token 2, and both servers report that
 // history. The migrated schema's hub_flow_state
 // rows can be put, read back (also from the second connection), upserted,
-// listed per flow in state-key order and deleted idempotently.
+// listed per flow in state-key order and deleted idempotently. Its
+// hub_supervisor_budgets rows, hub-repository scoped (hub_repo_id set) and
+// standalone ("client:<id>" with a NULL hub_repo_id), count within the rolling
+// 24h window from either connection, resolve a live dedup key, prune by age,
+// and the hub-repository rows go with their repository (ON DELETE CASCADE).
+// Its migration v7 defect tables hold a soaking deploy, a defect deduplicated
+// on (hub_repo_id, fingerprint) across both connections, its events (a
+// redelivered event_id refused) and its escape retro; PruneDefects drops only
+// aged events and resolved defects; and DeleteRepo removes every defect row
+// of the repository and no other repository's.
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-697
+	// itaudit:drift-reviewed=lotan-xc5p6.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",
@@ -81,6 +101,11 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v7 store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
+			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 		},
 		MaxDuration: 2 * time.Minute,
 	})
@@ -240,5 +265,231 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	if got := keys("alerts"); !slices.Equal(got, []string{"webhook:grafana"}) {
 		t.Fatalf("ListFlowStates alerts after a delete = %q, want webhook:grafana only", got)
+	}
+
+	// Migration v7: the defect tables, shared between the two connections.
+	const defectRepo, otherRepo = "org/live-defects", "org/live-other"
+	for _, id := range []string{defectRepo, otherRepo} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	old := now.AddDate(0, 0, -120)
+	for _, repo := range []string{defectRepo, otherRepo} {
+		if err := stores[0].UpsertDeploySoak(ctx, hubstore.DeploySoak{SoakID: "soak-" + repo, HubRepoID: repo, Adapter: "prod",
+			DeploySHA: "2222222", PreviousSHA: "1111111", Status: "soaking", ErrorThreshold: 1, StartedAt: now, SoakEndsAt: now.Add(10 * time.Minute)}); err != nil {
+			t.Fatalf("UpsertDeploySoak %s: %v", repo, err)
+		}
+	}
+	if soak, ok, err := stores[1].ActiveDeploySoak(ctx, defectRepo); err != nil || !ok || soak.SoakID != "soak-"+defectRepo {
+		t.Fatalf("ActiveDeploySoak on the other connection = %+v, %v, %v; want the soaking deploy", soak, ok, err)
+	}
+	defect := func(id, repo, fp, status string, seen time.Time) hubstore.Defect {
+		return hubstore.Defect{DefectID: id, HubRepoID: repo, Fingerprint: fp, SourceKind: "sentry", Severity: "p1", Status: status,
+			Title: "checkout " + id, OriginEpic: "app-epic1", OriginConfidence: "confirmed", FirstSeenAt: seen, LastSeenAt: seen}
+	}
+	if _, err := stores[0].UpsertDefect(ctx, defect("def-1", defectRepo, "00000000000000a1", "open", now)); err != nil {
+		t.Fatalf("UpsertDefect: %v", err)
+	}
+	again := defect("def-1", defectRepo, "00000000000000a1", "remediating", now)
+	again.BeadID, again.OccurrenceCount = "app-fix1", 2
+	if _, err := stores[1].UpsertDefect(ctx, again); err != nil {
+		t.Fatalf("UpsertDefect on the other connection: %v", err)
+	}
+	for _, d := range []hubstore.Defect{
+		defect("def-old", defectRepo, "00000000000000b2", "resolved", old),
+		defect("def-other", otherRepo, "00000000000000a1", "open", now),
+	} {
+		if _, err := stores[0].UpsertDefect(ctx, d); err != nil {
+			t.Fatalf("UpsertDefect %s: %v", d.DefectID, err)
+		}
+	}
+	if got, err := stores[0].GetDefectByFingerprint(ctx, defectRepo, "00000000000000a1"); err != nil || got.DefectID != "def-1" || got.Status != "remediating" || got.BeadID != "app-fix1" {
+		t.Fatalf("GetDefectByFingerprint = %+v, %v; want def-1 updated in place by the other connection", got, err)
+	}
+	event := func(id string, at time.Time) hubstore.DefectEvent {
+		return hubstore.DefectEvent{EventID: id, DefectID: "def-1", HubRepoID: defectRepo, Source: "sentry-prod", SourceKind: "sentry",
+			Fingerprint: "00000000000000a1", Severity: "p1", OccurredAt: at, IngestedAt: at, PayloadJSON: `{"title":"[REDACTED_PII]"}`}
+	}
+	for _, ev := range []hubstore.DefectEvent{event("evt-new", now), event("evt-old", old)} {
+		if err := stores[0].AppendDefectEvent(ctx, ev); err != nil {
+			t.Fatalf("AppendDefectEvent %s: %v", ev.EventID, err)
+		}
+	}
+	if err := stores[1].AppendDefectEvent(ctx, event("evt-new", now)); err == nil {
+		t.Fatalf("a redelivered event_id was appended twice")
+	}
+	if err := stores[1].UpsertDefectRetro(ctx, hubstore.DefectRetro{RetroID: "retro-def-1", DefectID: "def-1", HubRepoID: defectRepo, OriginEpic: "app-epic1",
+		EscapeStage: "over-mocked-test", EscapeClass: "unchecked-id", Summary: "an unloaded cart id", SiblingsFound: 1, SiblingsFiled: 1,
+		Tier2Eligible: true, Tier2BeadID: "app-guard1", CreatedAt: now, ReportJSON: `{"schema":"lotan.defect.retro/v1"}`}); err != nil {
+		t.Fatalf("UpsertDefectRetro: %v", err)
+	}
+	if retros, err := stores[0].ListDefectRetros(ctx, defectRepo, "app-epic1", 10); err != nil || len(retros) != 1 || !retros[0].Tier2Eligible {
+		t.Fatalf("ListDefectRetros = %+v, %v; want the Tier-2 eligible retro", retros, err)
+	}
+	if n, err := stores[1].CountDistinctFingerprintsSince(ctx, defectRepo, now.Add(-time.Hour)); err != nil || n != 1 {
+		t.Fatalf("CountDistinctFingerprintsSince = %d, %v; want 1", n, err)
+	}
+	if n, err := stores[0].PruneDefects(ctx, defectRepo, now.AddDate(0, 0, -90)); err != nil || n != 2 {
+		t.Fatalf("PruneDefects = %d, %v; want the aged event and the aged resolved defect", n, err)
+	}
+	if events, err := stores[1].ListDefectEvents(ctx, "def-1", 10); err != nil || len(events) != 1 || events[0].EventID != "evt-new" {
+		t.Fatalf("ListDefectEvents after the prune = %+v, %v; want evt-new only", events, err)
+	}
+	if err := stores[1].DeleteRepo(ctx, defectRepo); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	gone, err := stores[0].ListDefects(ctx, hubstore.DefectFilter{HubRepoID: defectRepo})
+	soaks, serr := stores[0].ListDeploySoaks(ctx, defectRepo, 10)
+	retros, rerr := stores[0].ListDefectRetros(ctx, defectRepo, "", 10)
+	events, eerr := stores[0].ListDefectEvents(ctx, "def-1", 10)
+	if err := errors.Join(err, serr, rerr, eerr); err != nil || len(gone)+len(soaks)+len(retros)+len(events) != 0 {
+		t.Fatalf("after DeleteRepo: %d defects, %d soaks, %d retros, %d events (%v); want none", len(gone), len(soaks), len(retros), len(events), err)
+	}
+	if kept, err := stores[0].ListDefects(ctx, hubstore.DefectFilter{HubRepoID: otherRepo}); err != nil || len(kept) != 1 {
+		t.Fatalf("the other repository's defects after DeleteRepo = %+v, %v; want its one defect kept", kept, err)
+	}
+	// hub_supervisor_budgets (migration v5).
+	const (
+		budgetRepo = "org/budget-cascade"
+		standalone = "client:c-live"
+		dedupKey   = "fix-for:app-9:rffmpeg-argv"
+	)
+	if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: budgetRepo, RepoName: budgetRepo, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+		t.Fatalf("UpsertRepo %s: %v", budgetRepo, err)
+	}
+	record := func(e hubstore.BudgetEntry) {
+		t.Helper()
+		if _, err := stores[0].RecordSupervisorBudget(ctx, e); err != nil {
+			t.Fatalf("RecordSupervisorBudget %+v: %v", e, err)
+		}
+	}
+	record(hubstore.BudgetEntry{ScopeKey: budgetRepo, HubRepoID: budgetRepo, Action: hubstore.BudgetActionFixBead, TargetKey: "app-9",
+		DedupKey: dedupKey, LinkedBeadID: "app-fix1", FixesBeadID: "app-9", CreatedAt: now})
+	record(hubstore.BudgetEntry{ScopeKey: budgetRepo, HubRepoID: budgetRepo, Action: hubstore.BudgetActionFixBead, TargetKey: "app-9",
+		CreatedAt: now.Add(-25 * time.Hour)})
+	record(hubstore.BudgetEntry{ScopeKey: standalone, Action: hubstore.BudgetActionClearExhausted, TargetKey: "run-1", CreatedAt: now})
+	if _, err := stores[0].RecordSupervisorBudget(ctx, hubstore.BudgetEntry{ScopeKey: "org/missing", HubRepoID: "org/missing",
+		Action: hubstore.BudgetActionKillPane, TargetKey: "run-1", CreatedAt: now}); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("RecordSupervisorBudget for an unknown repository: %v, want ErrNotFound (the foreign key)", err)
+	}
+	count := func(scope, action, target string, since time.Time) int {
+		t.Helper()
+		n, err := stores[1].CountSupervisorBudgetSince(ctx, scope, action, target, since)
+		if err != nil {
+			t.Fatalf("CountSupervisorBudgetSince %s/%s/%s: %v", scope, action, target, err)
+		}
+		return n
+	}
+	window := now.Add(-24 * time.Hour)
+	if n := count(budgetRepo, hubstore.BudgetActionFixBead, "app-9", window); n != 1 {
+		t.Errorf("fix_bead budget of %s in the last 24h = %d, want 1 (the 25h-old entry is outside the window)", budgetRepo, n)
+	}
+	if n := count(standalone, hubstore.BudgetActionClearExhausted, "run-1", window); n != 1 {
+		t.Errorf("clear_exhausted budget of %s = %d, want 1", standalone, n)
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	var nulls int
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM hub_supervisor_budgets WHERE scope_key = $1 AND hub_repo_id IS NULL", standalone).Scan(&nulls); err != nil || nulls != 1 {
+		t.Errorf("standalone budget rows with a NULL hub_repo_id = %d (%v), want 1", nulls, err)
+	}
+	hit, err := stores[1].FindActiveBudgetByDedup(ctx, budgetRepo, dedupKey, window)
+	if err != nil || hit.LinkedBeadID != "app-fix1" || hit.HubRepoID != budgetRepo {
+		t.Errorf("FindActiveBudgetByDedup %s = %+v, %v; want the entry linking app-fix1", dedupKey, hit, err)
+	}
+	if _, err := stores[1].FindActiveBudgetByDedup(ctx, budgetRepo, dedupKey, now.Add(time.Minute)); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Errorf("FindActiveBudgetByDedup past the window: %v, want ErrNotFound", err)
+	}
+	if err := stores[1].PruneSupervisorBudgetsBefore(ctx, window); err != nil {
+		t.Fatalf("PruneSupervisorBudgetsBefore: %v", err)
+	}
+	if n := count(budgetRepo, hubstore.BudgetActionFixBead, "app-9", time.Time{}); n != 1 {
+		t.Errorf("fix_bead entries of %s after pruning = %d, want 1 (the 25h-old one pruned)", budgetRepo, n)
+	}
+	if err := stores[0].DeleteRepo(ctx, budgetRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", budgetRepo, err)
+	}
+	if n := count(budgetRepo, hubstore.BudgetActionFixBead, "app-9", time.Time{}); n != 0 {
+		t.Errorf("fix_bead entries of %s after deleting it = %d, want 0 (ON DELETE CASCADE)", budgetRepo, n)
+	}
+	if n := count(standalone, hubstore.BudgetActionClearExhausted, "run-1", time.Time{}); n != 1 {
+		t.Errorf("standalone budget entries after a repository deletion = %d, want 1 (untouched)", n)
+	}
+
+	// Release-pipeline tables (hub_release_plans, hub_release_qualifications,
+	// hub_release_promotions): shared CRUD across both connections,
+	// FreezeQueuedReleasePlans, SupersedeOldQualifications, and ON DELETE CASCADE.
+	const rpRepo, rpOther = "org/live-rp", "org/live-rp-other"
+	for _, id := range []string{rpRepo, rpOther} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	if _, err := stores[0].PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-live-1", HubRepoID: rpRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindSolo, State: hubstore.ReleasePlanActive,
+		TargetVersion: "0.19.0", RiskScore: 75, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutReleasePlan %s: %v", rpRepo, err)
+	}
+	if _, err := stores[0].PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-live-other", HubRepoID: rpOther, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanActive,
+		TargetVersion: "0.19.1", RiskScore: 5, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutReleasePlan %s: %v", rpOther, err)
+	}
+	if got, err := stores[1].GetReleasePlan(ctx, "plan-live-1"); err != nil || got.TrainKind != hubstore.ReleaseTrainKindSolo {
+		t.Fatalf("GetReleasePlan on the other connection = %+v, %v; want solo plan-live-1", got, err)
+	}
+	if n, err := stores[1].FreezeQueuedReleasePlans(ctx, rpRepo, "live soak failure", now); err != nil || n != 1 {
+		t.Fatalf("FreezeQueuedReleasePlans = %d, %v; want 1", n, err)
+	}
+	if got, err := stores[0].GetReleasePlan(ctx, "plan-live-1"); err != nil || got.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("GetReleasePlan after freeze = %+v, %v; want frozen", got, err)
+	}
+	shaA, shaB := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if _, err := stores[0].UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID: "qual-live-1", HubRepoID: rpRepo, PlanID: "plan-live-1", HeadSHA: shaA,
+		Cycle: 1, Status: hubstore.ReleaseQualPassed, Layer1Status: hubstore.ReleaseCheckPassed,
+		GoldenTierAStatus: hubstore.ReleaseCheckPassed, StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification shaA: %v", err)
+	}
+	if _, err := stores[1].UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID: "qual-live-2", HubRepoID: rpRepo, PlanID: "plan-live-1", HeadSHA: shaB,
+		Cycle: 1, Status: hubstore.ReleaseQualPassed, Layer1Status: hubstore.ReleaseCheckPassed,
+		GoldenTierAStatus: hubstore.ReleaseCheckPassed, StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification shaB: %v", err)
+	}
+	if n, err := stores[0].SupersedeOldQualifications(ctx, rpRepo, "", shaB, now); err != nil || n != 1 {
+		t.Fatalf("SupersedeOldQualifications = %d, %v; want 1", n, err)
+	}
+	if q, err := stores[1].GetReleaseQualification(ctx, "qual-live-1"); err != nil || q.Status != hubstore.ReleaseQualSuperseded {
+		t.Fatalf("qual-live-1 after supersede = %+v, %v; want superseded", q, err)
+	}
+	if _, err := stores[0].UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-live-1", HubRepoID: rpRepo, PlanID: "plan-live-1", ReleaseTag: "v0.19.0",
+		CommitSHA: shaB, Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertReleasePromotion: %v", err)
+	}
+	if err := stores[1].DeleteRepo(ctx, rpRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", rpRepo, err)
+	}
+	plans, perr := stores[0].ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: rpRepo})
+	quals, qerr := stores[0].ListReleaseQualifications(ctx, hubstore.ReleaseQualificationFilter{HubRepoID: rpRepo})
+	promos, prerr := stores[0].ListReleasePromotions(ctx, hubstore.ReleasePromotionFilter{HubRepoID: rpRepo})
+	if err := errors.Join(perr, qerr, prerr); err != nil || len(plans)+len(quals)+len(promos) != 0 {
+		t.Fatalf("after DeleteRepo(%s): %d plans, %d quals, %d promos (%v); want 0 (ON DELETE CASCADE)", rpRepo, len(plans), len(quals), len(promos), err)
+	}
+	if kept, err := stores[0].ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: rpOther}); err != nil || len(kept) != 1 {
+		t.Fatalf("other repo release plans after DeleteRepo = %+v, %v; want 1 kept", kept, err)
 	}
 }

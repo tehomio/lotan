@@ -38,6 +38,8 @@ func obsoleteAdapters(t Target, entries []archive.Entry, expected map[string]arc
 		if patterns, err = adapters.OutputPatterns(entries); err != nil {
 			return nil, err
 		}
+		// The agy agents moved from the gitignored .lotan/ to a tracked path.
+		patterns = append(patterns, legacyAgyPattern)
 	default:
 		return nil, nil
 	}

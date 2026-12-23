@@ -101,6 +101,13 @@ const (
 	// of the bead the worker is on. Exported only when non-empty.
 	EnvExternalRef = "LOTAN_EXTERNAL_REF"
 
+	// EnvWorkflow, EnvAcceptanceHeadSHA and EnvAcceptanceOutput carry the
+	// workflow and epic acceptance audit parameters through scrubbed
+	// [worker.env_policy] into the spawned agent pane.
+	EnvWorkflow          = "LOTAN_WORKFLOW"
+	EnvAcceptanceHeadSHA = "LOTAN_ACCEPTANCE_HEAD_SHA"
+	EnvAcceptanceOutput  = "LOTAN_ACCEPTANCE_OUTPUT"
+
 	// EnvGitMergeStrategy, EnvGitCommitSigning, EnvGitSignoff and
 	// EnvGitCoAuthoredBy carry the [git] policy to the worker.
 	EnvGitMergeStrategy = "LOTAN_GIT_MERGE_STRATEGY"
@@ -132,6 +139,14 @@ const FlagTargetBranch = "target-branch"
 // EnvExternalRef. Shared by the scheduler's argv and the subcommand's flag set
 // like FlagSpawnBudget; the scheduler omits it when the bead has none.
 const FlagExternalRef = "external-ref"
+
+// The `worker` subcommand flags (without their leading "--") carrying workflow
+// and acceptance audit parameters through scrubbed [worker.env_policy].
+const (
+	FlagWorkflow          = "workflow"
+	FlagAcceptanceHeadSHA = "acceptance-head-sha"
+	FlagAcceptanceOutput  = "acceptance-output"
+)
 
 // The `worker` subcommand flags (without their leading "--") carrying a hub
 // lease's Vault access to the wrapper, which exports it to the agent as
@@ -352,6 +367,13 @@ type Options struct {
 	// it. Empty exports nothing and leaves any inherited value alone (a
 	// hand-run wrapper).
 	TargetBranch string
+	// Workflow, AcceptanceHeadSHA and AcceptanceOutput, when non-empty, are
+	// exported to the child as EnvWorkflow, EnvAcceptanceHeadSHA and
+	// EnvAcceptanceOutput after ExtraEnv and Telemetry so neither can override
+	// them.
+	Workflow          string
+	AcceptanceHeadSHA string
+	AcceptanceOutput  string
 	// VaultTokenFile, when non-empty, is a leased run's ephemeral Vault token
 	// file: the child gets it as EnvVaultTokenFile with VaultAddr and
 	// VaultNamespace (each only when non-empty), and any inherited
@@ -1224,6 +1246,15 @@ func childEnv(opts Options) []string {
 	}
 	if opts.TargetBranch != "" {
 		extra = mergeEnv(extra, map[string]string{EnvPRBaseBranch: opts.TargetBranch})
+	}
+	if opts.Workflow != "" {
+		extra = mergeEnv(extra, map[string]string{EnvWorkflow: opts.Workflow})
+	}
+	if opts.AcceptanceHeadSHA != "" {
+		extra = mergeEnv(extra, map[string]string{EnvAcceptanceHeadSHA: opts.AcceptanceHeadSHA})
+	}
+	if opts.AcceptanceOutput != "" {
+		extra = mergeEnv(extra, map[string]string{EnvAcceptanceOutput: opts.AcceptanceOutput})
 	}
 	if opts.VaultTokenFile != "" {
 		vault := map[string]string{EnvVaultTokenFile: opts.VaultTokenFile}

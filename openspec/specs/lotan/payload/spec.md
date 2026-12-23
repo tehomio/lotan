@@ -137,15 +137,19 @@ When `[repo] mode = "stealth"` (or `mode = "auto"` without `.lotan/`), Lotan SHA
 - **THEN** `git status --porcelain` remains empty, core assets exist under `~/.lotan/user-assets/`, rendered adapters with valid absolute pointers and synthesized `.pi/settings.json` exist under `~/.lotan/repos/<key>/rendered/`, and `bd -C ~/.lotan/repos/<key>/tracker status` succeeds
 
 ### Requirement: Three-layer overlays with opt-in `append` and `override` modes
-`internal/overlay` and `internal/adapters` SHALL compose `~/.lotan/overlay/` → `.agents/overlay/` → `~/.lotan/repos/<key>/overlay/`. Entries default to `mode = "add"` (refusing shadowing); opt-in `mode = "append"` (skills, workflows, personas) and `mode = "override"` (skills, workflows, personas, formulas) SHALL inline composed bodies at render time. `scripts` stay `add`-only; committed overlays SHALL NOT remove `edit`/`write` exclusions from core `role == "review"` personas.
+`internal/overlay` and `internal/adapters` SHALL compose `~/.lotan/overlay/` → `.agents/overlay/` → `~/.lotan/repos/<key>/overlay/`. Entries default to `add` (no shadowing); `append` and `override` SHALL inline persona bodies into both `.agents/agents/<name>.md` and `.agents/agy-agents/agy-<name>.md` keeping markers and read-only review tools. `scripts` stay `add`-only; committed overlays SHALL NOT remove `edit`/`write` exclusions on `role == "review"` personas.
 
 #### Scenario: Global and home-local append addenda compose in layer order
 - **WHEN** `~/.lotan/overlay/` appends an enterprise checklist to `review-senior-engineer` (`mode = "append"`) and `~/.lotan/repos/<key>/overlay/` appends repo-specific criteria (`mode = "append"`)
-- **THEN** the rendered `review-senior-engineer` adapter inlines the core body followed by the global addendum and then the home-local addendum
+- **THEN** both `.agents/agents/review-senior-engineer.md` and `.agents/agy-agents/agy-review-senior-engineer.md` inline the core body followed by the global addendum and then the home-local addendum
 
 #### Scenario: Untrusted repo overlay cannot grant write tools to read-only review personas
 - **WHEN** a committed `.agents/overlay/overlay.toml` declares `mode = "override"` for any core persona with `role == "review"` in `adapter.toml` omitting `edit`/`write` from `exclude_tools`
 - **THEN** `adapters.RenderRepo` refuses the overlay with an overlay refusal error
+
+#### Scenario: Composed Antigravity review adapter retains read-only tools
+- **WHEN** a persona overlay uses `mode = "append"` or `mode = "override"` on a core `role == "review"` persona
+- **THEN** `.agents/agy-agents/agy-<name>.md` includes `GeneratedMarker`, `<!-- lotan-overlay-{append,override}: ... -->`, and only read-only review tools
 
 ### Requirement: Functional debranding and posture-aware core assets
 Core personas, skills, workflows, formulas, and `blast_radius.py` SHALL contain no hardcoded Tevel homelab repository paths (`repos/tehomio/tevel`), solo-homelab scope assumptions, or mandatory Vault renewal requirements, and SHALL read lifecycle `review.stance`, `review.rounds`, `review.extra_personas`, `hooks`, `ready_for_review`, and `LOTAN_GIT_*` policy at runtime while preserving current pragmatic defaults when unset.
@@ -177,7 +181,7 @@ The core payload SHALL include `.lotan/skills/lotan-supervisor-renovate.md` with
 
 #### Scenario: Active Renovate watch manages rebases, failing checks, and safe merges
 - **WHEN** `lotan --repo <root> supervisor renovate --json` reports `active: true`
-- **THEN** the supervisor polls open Renovate PRs no more frequently than `poll_interval_minutes`, triggers Renovate's rebase checkbox on conflicts/behind-main before filing beads, files and auto-drains at most one active `no-spec` + `renovate-fix` bead per failing PR pushing to the Renovate PR branch (including major PRs, capped at `max_fix_attempts`), respects `[guardrails]` / `never_unattended`, auto-merges green non-major PRs with `--match-head-commit`, and notifies the human for green major PRs when `auto_merge_majors` is `false`
+- **THEN** the supervisor polls open Renovate PRs no more frequently than `poll_interval_minutes`, triggers Renovate's rebase checkbox only on merge conflicts (`CONFLICTING`/`DIRTY`, never on `BEHIND` alone) before filing beads, files and auto-drains at most one active `no-spec` + `renovate-fix` bead per failing PR pushing to the Renovate PR branch (including major PRs, capped at `max_fix_attempts`), respects `[guardrails]` / `never_unattended`, auto-merges green non-major PRs with `--match-head-commit`, and notifies the human for green major PRs when `auto_merge_majors` is `false`
 
 ### Requirement: Unattended research epic closeout without confirmation
 `.lotan/skills/lotan-supervisor.md` SHALL close finished research epics without asking human confirmation while respecting `release_pr_merge`: (a) when a finished research epic is held on `openspec/changes/<name>` with no `epic/<id>` branch, spawn a single-flight background `release-mechanic` subagent to open, drive green, and merge an OpenSpec archive PR on `main` so the scheduler closes the epic; and (b) when a finished non-drained research epic has all children closed and any `openspec_change` archived on `origin/main`, close the epic directly via `bd close`.
@@ -248,3 +252,91 @@ The adapter renderer (`internal/adapters`) and `.lotan/adapters/templates/workfl
 #### Scenario: Workflow source with frontmatter renders its description into `SKILL.md`
 - **WHEN** `.lotan/workflows/lotan-build.md` carries valid YAML frontmatter with `name: lotan-build` and a third-person description containing an exclusion clause
 - **THEN** `adapters.Render` emits `.agents/skills/lotan-build/SKILL.md` carrying that exact YAML-quoted description instead of the generic fallback
+
+### Requirement: Payload bundles `lotan-epic-acceptance` workflow, formula, and per-bead scope-integrity rules
+
+The embedded payload SHALL bundle `.lotan/workflows/lotan-epic-acceptance.md` (rendered with `disable-model-invocation: true`, adding zero passive context bytes) and `.beads/formulas/lotan-epic-acceptance.formula.toml` orchestrating read-only `plan-architect` and `sdet` audits, excluding `.lotan/workflows/lotan-epic-acceptance/{evals,tests}/` from `payload.tar.gz`. Core implementer personas (`junior-engineer`, `mid-engineer`, `senior-engineer`), review assets (`review-senior-engineer`, `lotan-hygiene-review`, `lotan-build`, Build formulas), and PR assets (`lotan-pull-request`, `release-mechanic`) SHALL enforce three-stage per-bead scope integrity: forbidding silent scope narrowing, classifying omitted criteria or unapproved deferrals as blocking `must-fix`, requiring a `Scope check` section in PR bodies, and forbidding unresolved scope deferrals in `Advisory notes`.
+
+#### Scenario: Payload bundles acceptance workflow and formula while excluding its eval subtree
+
+- **WHEN** `payload.tar.gz` is generated from the source tree
+- **THEN** it contains `.lotan/workflows/lotan-epic-acceptance.md` and `.beads/formulas/lotan-epic-acceptance.formula.toml`
+- **AND** `.lotan/workflows/lotan-epic-acceptance/evals/` and `tests/` are excluded from the archive and ignored by `lotan verify`
+
+### Requirement: User-scope Gemini plugin carries inlined canonical `agy` persona agents
+`internal/adapters` SHALL render every canonical `.lotan/personas/*.md` (excluding the `lotan-research` skill) to `.lotan/harness/gemini/plugins/lotan/agents/agy-<name>.md` with its frontmatter-stripped body inlined directly and no repo-relative `.lotan/personas/` pointer. `ScopeUser` SHALL install, refresh, and verify these under `~/.gemini/config/plugins/lotan/agents/agy-<name>.md`.
+
+#### Scenario: User-scope Gemini plugin carries inlined canonical `agy` persona agents
+- **WHEN** `lotan init --user --yes` (or `lotan update --user`) runs
+- **THEN** `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` is written for every canonical persona in `.lotan/personas/*.md` with `GeneratedMarker`, role-appropriate `tools`, and the inlined canonical body (containing no repo-relative `.lotan/personas/` pointer), and `agy-lotan-research.md` is not written there
+
+### Requirement: Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
+`.lotan/adapters/adapter.toml` SHALL set `[targets.agy] personas = ".agents/agy-agents/agy-{name}.md"` and `.agents/agents.json` SHALL reference `.agents/agy-agents`, with a worktree fallback hint to `~/.lotan/personas/<name>.md` stripped in stealth renders. `ScopeRepo` verification SHALL flag marker-bearing `.lotan/agy-agents/agy-*.md` as `Unexpected` (ignoring unmarked files), and reconciliation SHALL unlink them via `O_NOFOLLOW` + inode/ctime checks once `.agents/agy-agents/` matches.
+
+#### Scenario: Repository-scope render places tracked `agy` agents under `.agents/agy-agents/` and updates `.agents/agents.json`
+- **WHEN** `adapters.Render` (or `mise run go:adapters:render`) runs for a repository
+- **THEN** `.agents/agy-agents/agy-<name>.md` is emitted for every canonical and overlay persona plus `agy-lotan-research.md`, and `.agents/agents.json` lists `.agents/agy-agents` (not `.lotan/agy-agents`)
+
+#### Scenario: Legacy generated `.lotan/agy-agents/` files are flagged by verify and retired safely on reconcile
+- **WHEN** a repository checkout still contains a marker-bearing `.lotan/agy-agents/agy-mid-engineer.md` and an unmarked user file `.lotan/agy-agents/custom.md`
+- **THEN** `lotan verify` flags `.lotan/agy-agents/agy-mid-engineer.md` as `Unexpected` while ignoring `custom.md`, and `lotan update --assets-only` removes `agy-mid-engineer.md` (recording it in `Retired`) once `.agents/agy-agents/agy-mid-engineer.md` matches on disk while leaving `custom.md` untouched
+
+### Requirement: User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
+`internal/adapters` SHALL render every canonical `.lotan/personas/*.md` to `.lotan/harness/pi/agents/lotan/<name>.md` with full Pi frontmatter and its frontmatter-stripped body inlined directly. `ScopeUser` SHALL install, refresh, and verify these under `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` using harness write rules (`0700` dirs, `O_NOFOLLOW`, atomic rename). `verify --user` SHALL judge unexpected files only inside `agents/lotan/`, leaving sibling user agents untouched.
+
+#### Scenario: User-scope install writes inlined Pi personas without touching user-owned Pi agents
+- **WHEN** `$PI_CODING_AGENT_DIR/agents/custom.md` already exists and `lotan init --user --yes` runs
+- **THEN** `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` is written for every canonical persona with its body inlined, `$PI_CODING_AGENT_DIR/agents/custom.md` is untouched, and `lotan verify --user` exits `0`
+
+#### Scenario: Stray file inside `$PI_CODING_AGENT_DIR/agents/lotan/` fails `verify --user` while sibling custom agent passes
+- **WHEN** `$PI_CODING_AGENT_DIR/agents/custom.md` and `$PI_CODING_AGENT_DIR/agents/lotan/stray.md` both exist
+- **THEN** `lotan verify --user` reports `$PI_CODING_AGENT_DIR/agents/lotan/stray.md` as `Unexpected`, exits non-zero, and does not report or modify `custom.md`
+
+### Requirement: Bundled thin-mode supervisor skills implement active LLM unblocker and judge parity
+
+The six bundled supervisor skills (`lotan-supervisor`, `unblock`, `deploy`, `closeout`, `alerts`, `vault`) SHALL verify wakes and worker questions via an isolated read-only `capable`-tier diagnostic subagent (read-only host tools, Hub read verbs, and ACP MCPs; zero mutations or secret reads), execute all mutations via governed server verbs, apply the 3-way judge, and manage `"triaging"` SLAs.
+
+#### Scenario: Supervisor verifies a false worker claim, files and drains root-cause fix beads, and suppresses operator paging
+
+- **WHEN** a thin supervisor receives a worker `lotan ask` or `deploy-failed` wake claiming a missing Vault secret while live evidence shows the secret exists and a repository config/image bug caused the failure
+- **THEN** the supervisor delegates read-only diagnosis, does not echo the unverified claim to the operator, files and drains deduplicated bug fix bead(s), wires `--dep <fix>:blocks` and parks the blocked bead, answers the worker, and resolves or parks the `"triaging"` escalation without paging the operator
+
+### Requirement: Bundled qa-breaker review persona with audited shell-review isolation
+
+Payload SHALL bundle `.lotan/personas/qa-breaker.md` (`role = "review"`) across Pi, Claude, Codex, and Agy. Pi/Claude SHALL mask edit/write/spawn while keeping sandboxed shell; Agy SHALL grant `run_command` only via `review_shell` in `adapter.toml` while masking write/replace/spawn, verified by `personaaudit`. `qa-breaker` MUST receive only specs, public interfaces, and git diff (zero builder transcripts) and leave a clean tree.
+
+#### Scenario: qa-breaker renders safely across all harnesses while other reviewers stay shell-masked on Agy
+- **WHEN** `mise run go:adapters:render` and `mise run go:personas:lint` run
+- **THEN** `qa-breaker` masks `edit`/`write` on Pi/Claude and receives `run_command` without `write_to_file`/`replace_file_content`/`invoke_subagent` on Agy
+- **AND** granting `run_command` to any review persona not declared in `review_shell` fails `personaaudit`
+
+### Requirement: Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate
+
+Payload SHALL bundle `lotan-qa-verify` plus hidden skills `lotan-supervisor-defects`, `lotan-defect-fix`, and `lotan-defect-retro` (`disable-model-invocation: true`, with `evals/` excluded from `payload.tar.gz`). `lotan-build` and `lotan-build-direct` SHALL add a path-triggered `qa-verify` step (fast no-op `qa_changed=false` when `[qa]` paths are untouched) and enforce the `defect:repro-required` red-first gate. Skill edits MUST pass `lotan skill eval`.
+
+#### Scenario: Build qa-verify fast no-ops on untouched paths and blocks on broken invariant
+- **WHEN** a Build branch touches no path matching `[qa] paths` (or `[qa] enabled = false`)
+- **THEN** `qa-verify` closes immediately recording `qa_changed=false` with zero subagent spawn
+- **AND** when a `[qa]` path changes, `qa-breaker` runs with isolated context and any broken invariant blocks merge until fixed and verified
+
+#### Scenario: Runtime defect bead without deterministic repro fails closed
+- **WHEN** a Build run claims a bead labelled `defect:repro-required` and cannot reproduce the failure deterministically from sanitized telemetry
+- **THEN** the run makes zero production code edits, labels the bead `needs-human`, records an escalation, and stops fail-closed
+
+### Requirement: Epic acceptance runs required path-triggered `lotan-qa-verify` step
+
+`.lotan/workflows/lotan-epic-acceptance.md` and `.beads/formulas/lotan-epic-acceptance.formula.toml` SHALL include a required `qa-verify` step (read-only, feeding `emit-report`). When `lifecycle.qa` is absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no path in the epic diff (`<base>...HEAD`) matches a `qa.paths.value` prefix, `qa-verify` SHALL fast no-op (`qa_changed=false`), spawn nothing, and record a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`. Otherwise `qa-verify` SHALL run `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief (zero builder transcripts or plans), verify `git status --porcelain` stays clean, and report confirmed `must-fix` findings (or a dirty worktree / probe blocker) as `qa-verify` check `status: "fail"` with `blocking` gaps in the acceptance report without mutating the repository.
+
+#### Scenario: Epic acceptance with `[qa]` enabled and matching paths runs `lotan-qa-verify` and reports findings
+- **WHEN** an epic acceptance run evaluates an epic branch whose diff touches a configured `[qa] paths` prefix with `[qa] enabled = true`
+- **THEN** `qa-verify` runs `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief
+- **AND** `emit-report` records `qa-verify` check `status: "pass"` when zero `must-fix` findings occur, or `status: "fail"` with each confirmed finding emitted as a `blocking` gap (with owning engineer persona and evidence) without editing repo files or creating beads
+
+#### Scenario: Epic acceptance with `[qa]` disabled or untouched paths records a skip
+- **WHEN** `lifecycle.qa` is absent, `[qa] enabled = false`, `[qa] paths` is empty, or no path in the epic diff matches a `[qa] paths` prefix
+- **THEN** `qa-verify` closes immediately recording `qa_changed=false` with zero subagent spawn
+- **AND** `emit-report` includes a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`
+
+#### Scenario: Epic acceptance `qa-verify` fails closed if the acceptance worktree becomes dirty
+- **WHEN** `git status --porcelain` changes after `qa-breaker` exits during epic acceptance
+- **THEN** `qa-verify` fails closed, recording `qa-verify` check `status: "fail"` and a `blocking` gap so `emit-report` emits `verdict: "fail"` without modifying or cleaning repository files

@@ -3,6 +3,33 @@ mode = "release-please"
 release_pr_merge = "auto"
 workflow_name = "release-please"
 
+# Data-only release-pipeline contract (patterns and bounded numeric caps; never commands, URLs or
+# secrets). The agentic release pipeline reads it to risk-score release candidates, bound RC
+# qualification, and find the golden bug-bead regression dataset.
+[release.pipeline]
+archetype = "versioned-artifact"
+deterministic_timeout_minutes = 20
+agentic_timeout_minutes = 15
+max_rc_cycles = 2
+staging_required_for = ["solo", "migration", "ui"]
+golden_dataset_dir = ".agents/benchmarks/release-regression"
+tier_a_timeout_minutes = 5
+tier_b_max_tasks = 8
+tier_b_max_cost_usd = 5.0
+
+[release.pipeline.risk_paths]
+solo_prefixes = [
+  "internal/hubstore/migrations.go",
+  "proto/",
+  "internal/hubvault/",
+  "internal/hubdeploy/",
+  "internal/sandbox/",
+  "internal/update/",
+]
+solo_tokens = ["auth", "vault", "sandbox", "migration", "deploy", "update"]
+migration_files = ["internal/hubstore/migrations.go"]
+proto_files = ["proto/lotan/hub/v1/hub.proto"]
+
 [architecture]
 path = "ARCHITECTURE.md"
 guidance = "Client/server architecture: the lotan CLI/scheduler and the lotan-server hub, plus the embedded hub dashboard and payload.tar.gz, and their bd/Dolt, Git/GitHub, agent-harness (Pi, Claude, Codex, Agy), OTLP and terminal-multiplexer dependencies. Document error-handling strategy in the architecture file, not on the board."
@@ -21,3 +48,35 @@ preview_command = "npm --prefix internal/hubui/web run preview -- --host 127.0.0
 preview_url = "http://127.0.0.1:4173"
 verify_command = "mise run hubui:verify"
 screenshot_dir = "internal/hubui/web/test-results/screenshots"
+
+[acceptance]
+mode = "required"
+max_remediation_rounds = 2
+
+[spec_tests]
+enabled = true
+spec_glob = "openspec/specs/lotan/*/spec.md"
+test_globs = [
+  "internal/**/*_test.go",
+  ".lotan/harness/lotan/test/*.test.ts",
+  "internal/hubui/web/test/*.test.ts",
+  "internal/hubui/web/test/*.test.tsx",
+  "internal/hubui/web/e2e/*.spec.ts",
+]
+run_command = "mise run go:test:it"
+coverage_mode = "all"
+require_every_spec = true
+waiver_file = ".agents/spec-waivers.toml"
+
+[qa]
+enabled = true
+paths = [
+  "internal/cli/",
+  "internal/hubserver/",
+  "internal/supervisorflows/",
+  "internal/defects/",
+  "internal/update/",
+]
+max_probes = 6
+timeout_seconds = 300
+guidance = "Probe real compiled CLI, Hub HTTP/SSE, and supervisor flow contracts in ephemeral $TMPDIR sandboxes; leave git status clean."

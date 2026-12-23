@@ -50,7 +50,7 @@ exemption. Elsewhere the operator approves spending model time.
    --affected origin/main` (edited skills, parent routers of edited hidden
    skills, and every advertised skill when a frontmatter header changes; also
    `--all` or `--filter <glob>`), then `lotan skill eval run --plan <dir>
-   --approve-model-run --parallel 4 --max-cost-usd 10`, then `lotan skill eval
+   --approve-model-run --parallel 4 --max-cost-usd 25`, then `lotan skill eval
    score --plan <dir> --json`. It passes only with `passed: true`, 0 invalid and
    0 missing; attach the report to the PR or bead.
 7. **Record** the target result, each guardrail, the run count, the uncertainty,

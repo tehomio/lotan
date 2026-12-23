@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#The [multiplexer] table (R1)
 func TestMultiplexerDefaults(t *testing.T) {
 	if got := DefaultMultiplexer(); got != (Multiplexer{Backend: "auto", PanesPerTab: 2}) {
 		t.Errorf("DefaultMultiplexer() = %+v, want {auto 2}", got)
@@ -19,6 +20,7 @@ func TestMultiplexerDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#The [multiplexer] table (R1)
 func TestMultiplexerValidation(t *testing.T) {
 	mustRefuseLocal(t, "[multiplexer]\nbackend = \"screen\"\n",
 		`[multiplexer] backend must be one of auto, zellij, herdr, herdr-core, tmux, headless, not "screen"`)

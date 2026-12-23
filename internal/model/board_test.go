@@ -697,6 +697,7 @@ func TestTheZeroBoardAnswersEveryRead(t *testing.T) {
 
 // -- the views, pinned to a golden --------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
 func TestBoardPausesForMatchesGlobalAndOwnDomain(t *testing.T) {
 	global := Pause{Domain: "", SetBy: "aaron", Note: "everything"}
 	infra := Pause{Domain: "infra", SetBy: "aaron", Note: "infra only"}

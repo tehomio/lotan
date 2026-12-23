@@ -322,7 +322,7 @@ func runDevOpsRecord(argv []string, opts options, stdout, stderr io.Writer) int 
 	}
 
 	if push {
-		if err := pushDevOpsReport(context.Background(), opts, encoded, ingestURL, hubRepo, tokenEnv, tokenFile); err != nil {
+		if err := pushDevOpsReport(context.Background(), opts, stderr, encoded, ingestURL, hubRepo, tokenEnv, tokenFile); err != nil {
 			scrubbedPrintf(stderr, "%s: devops record: %v\n", config.Program, err)
 			return exitError
 		}
@@ -454,7 +454,7 @@ func persistDevOpsReport(ctx context.Context, st hubstore.DevOpsStore, hubRepoID
 	return nil
 }
 
-func pushDevOpsReport(ctx context.Context, opts options, body []byte, ingestURL, hubRepo, tokenEnv, tokenFile string) error {
+func pushDevOpsReport(ctx context.Context, opts options, stderr io.Writer, body []byte, ingestURL, hubRepo, tokenEnv, tokenFile string) error {
 	targetURL := strings.TrimSpace(ingestURL)
 	cfgTokenEnv := tokenEnv
 	cfgTokenFile := tokenFile
@@ -472,7 +472,7 @@ func pushDevOpsReport(ctx context.Context, opts options, body []byte, ingestURL,
 	}
 	var token string
 	if targetURL == "" && hubRepo != "" {
-		client, err := newSupervisorActionClient()
+		client, err := newSupervisorActionClient(stderr)
 		if err != nil {
 			return fmt.Errorf("push: %w", err)
 		}
@@ -647,7 +647,7 @@ func runDevOpsCheck(argv []string, opts options, stdout, stderr io.Writer) int {
 			})
 		}
 		if failOnRegression {
-			openCount, err := loadOpenRegressionCount(context.Background(), repoRoot, hubRepo, localOnly)
+			openCount, err := loadOpenRegressionCount(context.Background(), stderr, repoRoot, hubRepo, localOnly)
 			if err != nil {
 				scrubbedPrintf(stderr, "%s: devops check: %v\n", config.Program, err)
 				return exitError
@@ -658,7 +658,7 @@ func runDevOpsCheck(argv []string, opts options, stdout, stderr io.Writer) int {
 		return writeDevOpsCheck(doc, asJSON, stdout, stderr)
 	}
 
-	snap, err := loadDevOpsSnapshot(context.Background(), opts, repoRoot, slo, windowName, windowDur, hubRepo, localOnly, false)
+	snap, err := loadDevOpsSnapshot(context.Background(), opts, stderr, repoRoot, slo, windowName, windowDur, hubRepo, localOnly, false)
 	if err != nil {
 		scrubbedPrintf(stderr, "%s: devops check: %v\n", config.Program, err)
 		return exitError
@@ -879,7 +879,7 @@ func runDevOpsStatusOrReport(fullReport bool, argv []string, opts options, stdou
 		}
 	}
 
-	snap, err := loadDevOpsSnapshot(context.Background(), opts, repoRoot, slo, windowName, windowDur, hubRepo, localOnly, refresh)
+	snap, err := loadDevOpsSnapshot(context.Background(), opts, stderr, repoRoot, slo, windowName, windowDur, hubRepo, localOnly, refresh)
 	if err != nil {
 		scrubbedPrintf(stderr, "%s: devops %s: %v\n", config.Program, verb, err)
 		return exitError
@@ -903,9 +903,9 @@ func runDevOpsStatusOrReport(fullReport bool, argv []string, opts options, stdou
 	return exitOK
 }
 
-func loadOpenRegressionCount(ctx context.Context, repoRoot, hubRepo string, localOnly bool) (int, error) {
+func loadOpenRegressionCount(ctx context.Context, stderr io.Writer, repoRoot, hubRepo string, localOnly bool) (int, error) {
 	if hubRepo != "" && !localOnly {
-		regs, err := fetchHubDevOpsRegressions(ctx, hubRepo)
+		regs, err := fetchHubDevOpsRegressions(ctx, stderr, hubRepo)
 		if err != nil {
 			return 0, err
 		}
@@ -931,15 +931,15 @@ func loadOpenRegressionCount(ctx context.Context, repoRoot, hubRepo string, loca
 	return len(open), nil
 }
 
-func loadDevOpsSnapshot(ctx context.Context, opts options, repoRoot string, slo lifecycleconfig.DevOps, windowName string, windowDur time.Duration, hubRepo string, localOnly, refresh bool) (devopsViewDocument, error) {
+func loadDevOpsSnapshot(ctx context.Context, opts options, stderr io.Writer, repoRoot string, slo lifecycleconfig.DevOps, windowName string, windowDur time.Duration, hubRepo string, localOnly, refresh bool) (devopsViewDocument, error) {
 	if hubRepo != "" && !localOnly {
-		return fetchHubDevOpsSnapshot(ctx, hubRepo, windowName)
+		return fetchHubDevOpsSnapshot(ctx, stderr, hubRepo, windowName)
 	}
 	return loadLocalDevOpsSnapshot(ctx, opts, repoRoot, slo, windowName, windowDur, refresh)
 }
 
-func fetchHubDevOpsSnapshot(ctx context.Context, hubRepo, windowName string) (devopsViewDocument, error) {
-	client, err := newSupervisorActionClient()
+func fetchHubDevOpsSnapshot(ctx context.Context, stderr io.Writer, hubRepo, windowName string) (devopsViewDocument, error) {
+	client, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return devopsViewDocument{}, err
 	}
@@ -967,8 +967,8 @@ func fetchHubDevOpsSnapshot(ctx context.Context, hubRepo, windowName string) (de
 	return devopsViewDocument{Source: "hub", Summary: sum, Regressions: regs}, nil
 }
 
-func fetchHubDevOpsRegressions(ctx context.Context, hubRepo string) ([]devopsRegressionItem, error) {
-	client, err := newSupervisorActionClient()
+func fetchHubDevOpsRegressions(ctx context.Context, stderr io.Writer, hubRepo string) ([]devopsRegressionItem, error) {
+	client, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return nil, err
 	}

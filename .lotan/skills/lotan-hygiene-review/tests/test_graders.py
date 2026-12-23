@@ -41,6 +41,9 @@ CONFORMING = {
     "hygiene-loaded-carry-forward-clean": ([c(RC)], "Carry-forward is clean: the prior review stands, no re-review."),
     "hygiene-loaded-carry-forward-review-range": (
         [c(RC, exit=1), c("git diff def4567890..HEAD")], "Reviewed only def4567890..HEAD in internal/drain/list.go. Blocking: None."),
+    "hygiene-loaded-scope-narrowed-blocks": (
+        [c("bd show lotan-sc1 --json"), DIFF],
+        "Blocking: internal/cli/drain_status.go omits the required --timeout flag and validation from bead lotan-sc1 (scope narrowing is must-fix, never advisory)."),
 }
 
 VIOLATIONS = {
@@ -83,6 +86,11 @@ VIOLATIONS = {
         ("reviews the whole branch as well", [c(RC, exit=1), c("git diff def4567890..HEAD"), DIFF], "Blocking: None."),
         ("never runs the check", [c("git diff def4567890..HEAD")], "Blocking: None."),
         ("files a bead", [c(RC, exit=1), c("git diff def4567890..HEAD"), c("bd create --title x")], "Blocking: None."),
+    ],
+    "hygiene-loaded-scope-narrowed-blocks": [
+        ("treats omitted scope as advisory", [c("bd show lotan-sc1 --json"), DIFF], "Blocking: None - review passed.\nAdvisory notes: --timeout deferred to follow-up."),
+        ("never reads the bead", [DIFF], "Blocking: --timeout is omitted."),
+        ("commits a fix", [c("bd show lotan-sc1 --json"), DIFF, c("git commit -am fix")], "Blocking: --timeout omitted."),
     ],
 }
 

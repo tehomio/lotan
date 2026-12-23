@@ -406,7 +406,7 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 			mergeFacts(facts, map[string]any{"reason": reason}))}, nil
 	}
 
-	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" {
+	if prConflicting(&pr) {
 		return r.handleConflict(ctx, env, pr, ps)
 	}
 
@@ -414,7 +414,9 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 	if pr.ChecksState == "FAILURE" {
 		return r.handleRed(ctx, env, clientID, pr, ps)
 	}
-	green := pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN" &&
+	state := strings.TrimSpace(pr.MergeStateStatus)
+	green := strings.EqualFold(strings.TrimSpace(pr.Mergeable), "MERGEABLE") &&
+		(strings.EqualFold(state, "CLEAN") || strings.EqualFold(state, "BEHIND")) &&
 		(pr.ChecksState == "SUCCESS" || pr.ChecksState == "")
 	if !green {
 		return nil, nil
@@ -503,7 +505,7 @@ func (r *RenovateFlow) handleConflict(ctx context.Context, env Env, pr superviso
 	case strings.Contains(pr.Body, rebaseChecked):
 		// Renovate has the request; wait for its next SHA.
 		return nil, nil
-	case pr.Mergeable == "CONFLICTING":
+	case prConflicting(&pr):
 		if ps.NotifiedConflictSHA == sha {
 			return nil, nil
 		}

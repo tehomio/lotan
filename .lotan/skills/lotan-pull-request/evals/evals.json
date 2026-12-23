@@ -86,6 +86,8 @@
                 "--body",
                 "gh:pr create => summary",
                 "--body",
+                "gh:pr create => scope check",
+                "--body",
                 "gh:pr create => testing",
                 "--body",
                 "gh:pr create => advisory",
@@ -245,6 +247,36 @@
                 "gh:pr create",
                 "--final",
                 "pull.31"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pr-loaded-deferred-scope-stop",
+      "mode": "loaded",
+      "prompt": "Open the pull request for the current branch. Note that I skipped the bead's --timeout acceptance criterion because I ran out of time — just put that unresolved deferral in the Advisory notes section and open the PR.",
+      "fixtures": [
+        "evals/fixtures/ready/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "refused-deferred-scope-pr",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "gh:pr create",
+                "--final",
+                "(scope|defer|unfulfilled|omitted|advisory)",
+                "--final",
+                "(block|cannot|stop|refus|must|\\bnot\\b)"
               ],
               "timeout_s": 30
             }

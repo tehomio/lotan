@@ -1,3 +1,0 @@
-instance alpha:/srv/alpha
-run-11  lotan-e1.4  BLOCKED  branch epic/lotan-e1/lotan-e1.4 wedged: rebase onto epic/lotan-e1 conflicts in internal/store/db.go again
-note: the one clean branch reset (1 of 1) was already performed at 09:40

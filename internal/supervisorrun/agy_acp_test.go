@@ -5,11 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 func fakeACPDriver(t *testing.T, opts ...func(*AgyACPConfig)) (*AgyACPDriver, []string, string) {
@@ -71,6 +74,7 @@ func promptTexts(t *testing.T, logPath string) []string {
 	return texts
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
 func TestAgyACPDriverRunsSessionAndMapsUpdates(t *testing.T) {
 	d, env, logPath := fakeACPDriver(t, func(c *AgyACPConfig) {
 		c.Model = "gemini-test"
@@ -168,6 +172,7 @@ func TestAgyACPDriverRunsSessionAndMapsUpdates(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
 func TestAgyACPDriverQueuesFollowUpsAndAbortCancels(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "gate")
 	if err := syscall.Mkfifo(gate, 0o600); err != nil {
@@ -338,5 +343,60 @@ func TestAgyACPDriverStartFailureStopsChild(t *testing.T) {
 				t.Errorf("first event = %+v, want agent_start", ev)
 			}
 		})
+	}
+}
+
+func TestAgyACPDriverPassesMCPServersAndRedactsTheirSecrets(t *testing.T) {
+	const grafanaToken = "glsa_grafana-host-token-value"
+	const lokiAuth = "Basic bG9raS11c2VyOnBhc3N3b3Jk"
+	d, env, logPath := fakeACPDriver(t, func(c *AgyACPConfig) {
+		c.MCPServers = []config.SupervisorMCPServer{
+			{
+				Name: "grafana", Type: config.SupervisorMCPTypeStdio, Command: "mcp-grafana", Args: config.StringList{"-t", "stdio"},
+				Env: map[string]string{"GRAFANA_URL": "https://grafana.example"}, EnvFrom: map[string]string{"GRAFANA_TOKEN": "HOST_GRAFANA_TOKEN"},
+			},
+			{Name: "loki", Type: config.SupervisorMCPTypeHTTP, URL: "https://loki.example/mcp", HeadersFrom: map[string]string{"Authorization": "HOST_LOKI_AUTH"}},
+		}
+	})
+	env = append(env, "HOST_GRAFANA_TOKEN="+grafanaToken, "HOST_LOKI_AUTH="+lokiAuth, fakeACPLeakEnv+"="+grafanaToken+" "+lokiAuth)
+	ctx := testCtx(t)
+	if err := d.Start(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	news := acpParams(t, logPath, "session/new")
+	if len(news) != 1 {
+		t.Fatalf("session/new calls = %d", len(news))
+	}
+	want := []any{
+		map[string]any{
+			"name": "grafana", "command": "mcp-grafana", "args": []any{"-t", "stdio"},
+			"env": []any{
+				map[string]any{"name": "GRAFANA_URL", "value": "https://grafana.example"},
+				map[string]any{"name": "GRAFANA_TOKEN", "value": grafanaToken},
+			},
+		},
+		map[string]any{
+			"type": "http", "name": "loki", "url": "https://loki.example/mcp",
+			"headers": []any{map[string]any{"name": "Authorization", "value": lokiAuth}},
+		},
+	}
+	if got := news[0]["mcpServers"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/new mcpServers = %#v\nwant %#v", got, want)
+	}
+
+	if err := d.Prompt(ctx, "crash"); err != nil && !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("Prompt to a crashing harness = %v", err)
+	}
+	var ev DriverEvent
+	for ev.Kind != EventProcessExit {
+		ev = nextEvent(t, d.Events())
+	}
+	for _, secret := range []string{grafanaToken, lokiAuth} {
+		if strings.Contains(ev.Err, secret) || strings.Contains(d.Stderr(), secret) {
+			t.Errorf("captured stderr leaks an MCP secret: %q", ev.Err)
+		}
+	}
+	if !strings.Contains(ev.Err, "[REDACTED]") {
+		t.Errorf("exit report = %q, want the MCP secrets redacted", ev.Err)
 	}
 }

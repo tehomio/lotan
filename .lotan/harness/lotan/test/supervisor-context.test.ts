@@ -43,6 +43,7 @@ function stateFile(content: string): string {
   return file;
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Supervisor runtime context windowing in the Lotan Pi extension
 test("without LOTAN_SUPERVISOR_RUNTIME=1 compaction proceeds and context is untouched", () => {
   for (const flag of [undefined, "0", "true"]) {
     const h = setup({ ...LIMITS, LOTAN_SUPERVISOR_RUNTIME: flag });

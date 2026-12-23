@@ -258,6 +258,11 @@ var deliberateNoOps = map[string]string{
 		"reader and the tick report; it carries no run state to fold. The close itself " +
 		"lives in the tracker, and ending a drain is still focus.cleared's job alone.",
 
+	events.EpicAcceptanceWaived: "A human operator's local acceptance waiver is an audit RECORD " +
+		"for the journal reader; the active waiver state lives in the epic bead's " +
+		"acceptance_json metadata, outside every run's journal, so RunState deliberately " +
+		"carries no field for it.",
+
 	events.Note: "A free-text journal entry. Folding anything out of prose would be " +
 		"inventing state, so the fold reads none of it; the scheduler's " +
 		"created-workspace note carries workspace binding keys, which " +
@@ -888,6 +893,10 @@ func foldWorktreesFetched(state RunState, record events.Event, data map[string]a
 	return state
 }
 
+// maxMainSyncRecentSpawns bounds the sliding-window spawn timestamp history
+// retained in MainSyncState.
+const maxMainSyncRecentSpawns = 16
+
 // foldMainSyncStarted marks the `main-sync` pane active and records what it was
 // spawned for. It leaves the backoff pair alone: a pane started for a NEW SHA
 // pair is not a retry of the failed one, and the scheduler's own comparison
@@ -902,33 +911,49 @@ func foldMainSyncStarted(state RunState, record events.Event, data map[string]an
 	next.BaseSHA = stringField(data, "base_sha", "")
 	next.BaseRef = stringField(data, "base_ref", "")
 	next.Reason = stringField(data, "reason", "")
+	if record.TS != "" {
+		spawns := append(slices.Clone(next.RecentSpawns), record.TS)
+		if len(spawns) > maxMainSyncRecentSpawns {
+			spawns = spawns[len(spawns)-maxMainSyncRecentSpawns:]
+		}
+		next.RecentSpawns = spawns
+	}
 	state.MainSync = &next
 	return state
 }
 
-// foldMainSyncCompleted clears the active pane AND the backoff pair: the
-// primary checkout now contains the base, so there is nothing left to back off
-// from.
+// foldMainSyncCompleted clears the active pane, the backoff pair, and the
+// consecutive-failure counter: the primary checkout now contains the base, so
+// there is nothing left to back off from.
 func foldMainSyncCompleted(state RunState, _ events.Event, _ map[string]any, _ *foldState) RunState {
 	next := mainSyncCopy(state)
 	next.Active = false
 	next.PaneID = ""
 	next.BackedOffHead = ""
 	next.BackedOffBase = ""
+	next.ConsecutiveFailures = 0
 	next.LastOutcome = "completed"
 	state.MainSync = &next
 	return state
 }
 
-// foldMainSyncFailed clears the active pane and records the (head, base) pair
-// as backed off, so the scheduler does not respawn a pane for the same pair
-// after a restart. outcome is "failed" or "timeout"; a record carrying neither
-// is read as "failed", since a failure with no stated kind is still a failure.
+// foldMainSyncFailed clears the active pane, increments consecutive failures
+// for the same HEAD (resetting to 1 when HEAD changed), and records the
+// (head, base) pair as backed off, so the scheduler does not respawn a pane
+// for the same pair after a restart. outcome is "failed" or "timeout"; a
+// record carrying neither is read as "failed", since a failure with no stated
+// kind is still a failure.
 func foldMainSyncFailed(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
 	next := mainSyncCopy(state)
 	next.Active = false
 	next.PaneID = ""
-	next.BackedOffHead = stringField(data, "head_sha", "")
+	headSHA := stringField(data, "head_sha", "")
+	if next.BackedOffHead != headSHA {
+		next.ConsecutiveFailures = 1
+	} else {
+		next.ConsecutiveFailures++
+	}
+	next.BackedOffHead = headSHA
 	next.BackedOffBase = stringField(data, "base_sha", "")
 	next.LastOutcome = stringField(data, "outcome", "failed")
 	next.LastReason = stringField(data, "reason", "")
@@ -1404,11 +1429,15 @@ func foldPauseCleared(state RunState, _ events.Event, data map[string]any, _ *fo
 
 // closeoutStages is the closed set of stages foldEpicCloseoutUpdated accepts.
 var closeoutStages = map[string]CloseoutStage{
-	string(CloseoutPROpen):            CloseoutPROpen,
-	string(CloseoutAwaitingReleasePR): CloseoutAwaitingReleasePR,
-	string(CloseoutAwaitingRelease):   CloseoutAwaitingRelease,
-	string(CloseoutReleaseFailed):     CloseoutReleaseFailed,
-	string(CloseoutPostMerge):         CloseoutPostMerge,
+	string(CloseoutPROpen):                CloseoutPROpen,
+	string(CloseoutAcceptanceQueued):      CloseoutAcceptanceQueued,
+	string(CloseoutAcceptanceRunning):     CloseoutAcceptanceRunning,
+	string(CloseoutAcceptanceRemediating): CloseoutAcceptanceRemediating,
+	string(CloseoutAcceptanceEscalated):   CloseoutAcceptanceEscalated,
+	string(CloseoutAwaitingReleasePR):     CloseoutAwaitingReleasePR,
+	string(CloseoutAwaitingRelease):       CloseoutAwaitingRelease,
+	string(CloseoutReleaseFailed):         CloseoutReleaseFailed,
+	string(CloseoutPostMerge):             CloseoutPostMerge,
 }
 
 // foldEpicCloseoutUpdated upserts the epic's closeout from the record's full
@@ -1447,6 +1476,9 @@ func foldEpicCloseoutUpdated(state RunState, record events.Event, data map[strin
 		ReleaseRunID:      stringField(data, "release_run_id", ""),
 		ReleaseRunURL:     stringField(data, "release_run_url", ""),
 		ReleaseTag:        stringField(data, "release_tag", ""),
+		AcceptanceStatus:  stringField(data, "acceptance_status", ""),
+		AcceptanceHeadSHA: stringField(data, "acceptance_head_sha", ""),
+		AcceptanceRound:   intOf("acceptance_round"),
 		Detail:            stringField(data, "detail", ""),
 		StartedAt:         record.TS,
 		UpdatedAt:         record.TS,
@@ -1458,7 +1490,8 @@ func foldEpicCloseoutUpdated(state RunState, record events.Event, data map[strin
 			next.StartedAt = prev.StartedAt
 		}
 		newEpisode := prev.Stage != stage || next.ReleasePRNumber != prev.ReleasePRNumber ||
-			(stage == CloseoutReleaseFailed && (next.Detail != prev.Detail || next.ReleaseRunID != prev.ReleaseRunID))
+			(stage == CloseoutReleaseFailed && (next.Detail != prev.Detail || next.ReleaseRunID != prev.ReleaseRunID)) ||
+			(stage == CloseoutAcceptanceEscalated && (next.Detail != prev.Detail || next.AcceptanceHeadSHA != prev.AcceptanceHeadSHA))
 		switch {
 		case newEpisode:
 			// A new episode intentionally leaves AlertedAt empty (alert pending).

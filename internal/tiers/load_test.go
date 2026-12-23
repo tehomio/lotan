@@ -55,6 +55,7 @@ func writePrivate(t *testing.T, dir, rel, content string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every persona of the persona set has a tier
 func TestLoadEmptyRootIsEmptyLadder(t *testing.T) {
 	l, err := Load(t.TempDir())
 	if err != nil {
@@ -65,6 +66,7 @@ func TestLoadEmptyRootIsEmptyLadder(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
 func TestLoadReadsAllThreeFiles(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -81,6 +83,7 @@ func TestLoadReadsAllThreeFiles(t *testing.T) {
 	}})
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every persona of the persona set has a tier
 func TestLoadMissingDefaultLayer(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -106,6 +109,7 @@ func TestLoadOtherReadErrorIsWrapped(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Ladder refusals name the file, the persona or tier, and the provider
 func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -118,6 +122,8 @@ func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Four-layer tier ladder paths under `.lotan/` and `~/.lotan/`
 func TestLoadLayeredMergesHomeLayersInOrder(t *testing.T) {
 	repo := t.TempDir()
 	global, home := privateHome(t)
@@ -169,6 +175,7 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
 func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -211,6 +218,7 @@ func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder keys
 func TestLoadLayeredRefusesProvidersInRepoBackedCoreLayer(t *testing.T) {
 	repo := t.TempDir()
 	writeRel(t, repo, AdapterPath, testAdapter)

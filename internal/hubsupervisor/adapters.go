@@ -925,7 +925,15 @@ type DeployRunner struct {
 	// Beads opens hubRepoID's tracker to close the bead after a successful
 	// deploy; nil leaves the bead open.
 	Beads func(hubRepoID string) (DeployBeads, error)
-	Now   func() time.Time
+	// PostDeploy, when set, verifies each deploy that succeeded with its
+	// adapter's verify_command, opens its soak window and, on a failed smoke
+	// check, rolls it back and sets the holds: the same runner as the Hub's
+	// deploy route. nil skips post-deploy verification.
+	PostDeploy *hubserver.PostDeploy
+	// OnRegression, when set, hands a failed post-deploy verification to the
+	// defects flow, which files the forward-fix bead.
+	OnRegression func(ctx context.Context, hubRepoID string, soak hubstore.DeploySoak, reason string)
+	Now          func() time.Time
 }
 
 func (d *DeployRunner) now() time.Time {
@@ -982,11 +990,30 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	changed := append(slices.Clone(details.Files), details.Matches...)
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
 		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
-		DeployHold: rt.DeployHold, Approval: state,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: details.Commit,
 	})
 	d.audit(ctx, repo, bead, adapter, cardID, res, err)
 	if err != nil {
 		return true, fail(err.Error())
+	}
+	if d.PostDeploy != nil {
+		post, perr := d.PostDeploy.Run(ctx, hubserver.PostDeployRequest{
+			Adapter: adapter, HubRepoID: repo, Bead: bead, DeploySHA: details.Commit,
+		})
+		d.auditPostDeploy(ctx, repo, bead, adapter, post, perr)
+		if post.VerifyFailed && d.OnRegression != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), regressionTimeout)
+			d.OnRegression(rctx, repo, post.Soak, post.Reason)
+			cancel()
+		}
+		switch {
+		case perr != nil:
+			return true, fail("deployed, but the post-deploy bookkeeping failed: " + perr.Error())
+		case post.RollbackFailed:
+			return true, fail("deployed, but " + post.Reason + " and the rollback did not leave a verified runtime; deploy_hold and release_hold are set")
+		case post.VerifyFailed:
+			return true, fail("deployed, but " + post.Reason + "; the deploy was rolled back and deploy_hold and release_hold are set")
+		}
 	}
 	if d.Beads != nil {
 		reason := fmt.Sprintf("deployed by lotan-server adapter %s (%s)", adapter, res.Duration.Round(time.Second))
@@ -1001,13 +1028,106 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	return true, nil
 }
 
+// StagingRequest names one release candidate to deploy to Ring 0b staging.
+type StagingRequest struct {
+	// Adapter is the trusted staging adapter ([deploy.adapters.<name>]).
+	Adapter   string
+	HubRepoID string
+	// PlanID is the release plan; it identifies the deploy in the token's
+	// display name.
+	PlanID string
+	RCTag  string
+	// HeadSHA is the RC commit (LOTAN_DEPLOY_SHA).
+	HeadSHA string
+	// Approved records that a person approved the plan, satisfying an
+	// adapter that requires approval.
+	Approved bool
+}
+
+// RunStaging deploys a release candidate with the trusted Ring 0b staging
+// adapter (the RC sandbox's staging deploy, e.g. lotan-server-staging in a
+// dev namespace). It runs the adapter like any deploy: refused while
+// deploy_hold is set, and, when the adapter requires approval, unless a
+// person approved the release plan. The adapter verifies the staged RC
+// itself; a non-zero exit is a failed staging. It never opens a production
+// soak or touches the holds. The run is audited as release_plan.staging.exec.
+func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubdeploy.Result, error) {
+	if d == nil || d.Executor == nil {
+		return hubdeploy.Result{}, errors.New("staging: no deploy executor is configured")
+	}
+	if strings.TrimSpace(req.Adapter) == "" {
+		return hubdeploy.Result{}, fmt.Errorf("%w: no staging adapter named", hubdeploy.ErrUnknownAdapter)
+	}
+	if d.Trains == nil {
+		return hubdeploy.Result{}, errors.New("staging: no release train reader is configured")
+	}
+	rt, err := releaseTrain(ctx, d.Trains, req.HubRepoID)
+	if err != nil {
+		return hubdeploy.Result{}, fmt.Errorf("staging: reading the release train: %w", err)
+	}
+	state := hubdeploy.ApprovalNone
+	if req.Approved {
+		state = hubdeploy.ApprovalApproved
+	}
+	bead := "release-plan:" + req.PlanID
+	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
+		Adapter: req.Adapter, HubRepoID: req.HubRepoID, Bead: bead,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: req.HeadSHA,
+	})
+	if d.Audit != nil {
+		outcome, reason := hubstore.AuditOK, ""
+		switch {
+		case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
+			outcome, reason = hubstore.AuditDenied, err.Error()
+		case err != nil:
+			outcome, reason = hubstore.AuditFailed, err.Error()
+		}
+		detail, _ := json.Marshal(map[string]any{
+			"adapter": req.Adapter, "planId": req.PlanID, "rcTag": req.RCTag, "headSha": req.HeadSHA,
+			"exitCode": res.ExitCode, "timedOut": res.TimedOut,
+		})
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+		_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
+			At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: req.HubRepoID,
+			Action: "release_plan.staging.exec", Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
+		})
+		cancel()
+	}
+	return res, err
+}
+
+// auditPostDeploy records the post-deploy verification of a deploy that ran.
+func (d *DeployRunner) auditPostDeploy(ctx context.Context, repo, bead, adapter string, post hubserver.PostDeployResult, err error) {
+	if d.Audit == nil || !post.Configured {
+		return
+	}
+	outcome, reason := hubstore.AuditOK, ""
+	switch {
+	case err != nil:
+		outcome, reason = hubstore.AuditFailed, err.Error()
+	case post.VerifyFailed:
+		outcome, reason = hubstore.AuditFailed, post.Reason
+	}
+	detail, _ := json.Marshal(map[string]any{
+		"adapter": adapter, "bead": bead, "soakId": post.Soak.SoakID, "soakStatus": post.Soak.Status,
+		"rolledBack": post.RolledBack, "rollbackFailed": post.RollbackFailed,
+	})
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
+		At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: repo, Action: "deploy.verify",
+		Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
+	})
+}
+
 func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID string, res hubdeploy.Result, err error) {
 	if d.Audit == nil {
 		return
 	}
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
-	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
+	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()

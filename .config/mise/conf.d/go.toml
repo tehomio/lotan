@@ -47,7 +47,7 @@ run = "go test -tags integration -race -count=1 -timeout 90s ./internal/itest/..
 [tasks."go:test:it:flake"]
 description = "Flake-stress the Tier-1 integration suite: three race-detector passes"
 depends = ["go:generate"]
-run = "go test -tags integration -race -count=3 -timeout 240s ./internal/itest/..."
+run = "go test -tags integration -race -count=3 -timeout 270s ./internal/itest/..."
 
 [tasks."go:test:it:live"]
 description = "Run the Tier-2 live integration suite (internal/itest/live); set LOTAN_ITEST_LIVE_STRICT=1 to fail instead of skip when a live dependency is absent"
@@ -126,7 +126,7 @@ sources = [
   "{{config_root}}/internal/**/*",
   "!{{config_root}}/internal/hubui/web/node_modules/**",
   "{{config_root}}/.lotan/adapters/**/*",
-  "{{config_root}}/.lotan/agy-agents/**/*",
+  "{{config_root}}/.agents/agy-agents/**/*",
   "{{config_root}}/.lotan/personas/**/*",
   "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/.lotan/workflows/**/*",
@@ -177,7 +177,7 @@ sources = [
   "{{config_root}}/.lotan/skills/**/*",
   "{{config_root}}/.lotan/workflows/**/*",
   "{{config_root}}/.lotan/adapters/**/*",
-  "{{config_root}}/.lotan/agy-agents/**/*",
+  "{{config_root}}/.agents/agy-agents/**/*",
   "{{config_root}}/.agents/agents/**/*",
   "{{config_root}}/.agents/tiers.toml",
   "{{config_root}}/.agents/agy-tiers.toml",
@@ -212,9 +212,12 @@ sources = [
 ]
 
 [tasks."go:bench:validate"]
-description = "Validate the golden benchmark dataset offline with shachar bench validate"
+description = "Validate the golden and release-regression benchmark datasets offline with lotan bench validate"
 depends = ["go:generate"]
-run = "go run ./cmd/lotan bench validate {{config_root}}"
+run = [
+  "go run ./cmd/lotan bench validate {{config_root}}/.agents/benchmarks/golden",
+  "go run ./cmd/lotan bench validate {{config_root}}/.agents/benchmarks/release-regression",
+]
 sources = [
   "{{config_root}}/go.mod",
   "{{config_root}}/cmd/**/*",
@@ -279,3 +282,7 @@ run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwrig
 description = "Verify the hub dashboard in Chromium: Playwright + axe-core (WCAG 2.2 AA), desktop/mobile x dark/light, screenshots in internal/hubui/web/test-results/screenshots"
 dir = "internal/hubui/web"
 run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run build && npx --no-install playwright test"
+
+[tasks."hubui:verify:live"]
+description = "Verify a live lotan-server in Chromium with the unmocked Playwright suite (needs HUBUI_LIVE_BASE_URL and HUBUI_LIVE_TOKEN; the RC sandbox runs it against the RC build)"
+run = "npm --prefix internal/hubui/web run verify:live"

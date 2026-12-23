@@ -9,11 +9,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
@@ -76,6 +79,14 @@ func (o fakeForges) WithForge(_ context.Context, hubRepoID string, fn func(super
 	return fn(o.f, hubRepoID)
 }
 
+// fakePRSummaries lists a scripted forge's open PRs as the forge's list
+// endpoint would (hubserver.OpenPRSummaryLister).
+type fakePRSummaries struct{ f *supervisorforge.FakeClient }
+
+func (o fakePRSummaries) ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	return o.f.ListOpenPRs(ctx, repo.HubRepoID, nil, nil)
+}
+
 // fakeTags scripts the newest release tag per repo.
 type fakeTags map[string]string
 
@@ -88,23 +99,28 @@ type fakeRenewer struct{ err error }
 
 func (r fakeRenewer) Renew(context.Context) error { return r.err }
 
-// fakeRunner records every deploy command and exits zero.
+// fakeRunner records every deploy command and exits zero unless hook overrides it.
 type fakeRunner struct {
 	mu    sync.Mutex
 	runs  [][]string
 	onRun chan struct{}
+	hook  func(argv []string) (process.CommandResult, error)
 }
 
 func (r *fakeRunner) Run(argv []string, _ process.Options) (process.CommandResult, error) {
 	r.mu.Lock()
 	r.runs = append(r.runs, argv)
 	ch := r.onRun
+	hook := r.hook
 	r.mu.Unlock()
 	if ch != nil {
 		select {
 		case ch <- struct{}{}:
 		default:
 		}
+	}
+	if hook != nil {
+		return hook(argv)
 	}
 	return process.CommandResult{Argv: argv}, nil
 }
@@ -231,6 +247,21 @@ func (t *fakeDoltTracker) Unfinished() ([]beads.Record, error) {
 
 func (t *fakeDoltTracker) Ready() ([]beads.Record, error) { return t.Unfinished() }
 
+// List honours the label filter and the "all" status; any other filter reads
+// as unfinished.
+func (t *fakeDoltTracker) List(f doltbeads.ListFilter) ([]beads.Record, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	all := slices.Equal(f.Statuses, []string{"all"})
+	var out []beads.Record
+	for _, r := range t.records {
+		if (all || r.Status != beads.StatusClosed) && (f.Label == "" || slices.Contains(r.Labels, f.Label)) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 func (t *fakeDoltTracker) Show(beadID string) (beads.Record, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -257,7 +288,18 @@ func (t *fakeDoltTracker) Blockers(beadID string) ([]string, error) {
 	return out, nil
 }
 
-func (t *fakeDoltTracker) FocusTree([]string) ([]beads.Record, error)     { return t.Unfinished() }
+// FocusTree returns every record, closed and unfinished, so drain measurement
+// counts closed scope beads the way the Dolt tracker does.
+func (t *fakeDoltTracker) FocusTree([]string) ([]beads.Record, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]beads.Record, 0, len(t.records))
+	for _, r := range t.records {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 func (t *fakeDoltTracker) ClosedSince(time.Time, []string) (int, error)   { return 0, nil }
 func (t *fakeDoltTracker) ResearchGoals() (map[string]string, error)      { return nil, nil }
 func (t *fakeDoltTracker) Subtree(root string) ([]beads.Record, error)    { return nil, nil }
@@ -266,8 +308,19 @@ func (t *fakeDoltTracker) Claim(string) error                             { retu
 func (t *fakeDoltTracker) Release(string, string) error                   { return nil }
 func (t *fakeDoltTracker) Block(string, string) error                     { return nil }
 func (t *fakeDoltTracker) Note(string, string) error                      { return nil }
-func (t *fakeDoltTracker) AddLabel(string, string) error                  { return nil }
 func (t *fakeDoltTracker) RemoveLabel(string, string) error               { return nil }
+
+func (t *fakeDoltTracker) AddLabel(beadID, label string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r, ok := t.records[beadID]
+	if !ok {
+		return fmt.Errorf("bead %s not found", beadID)
+	}
+	r.Labels = append(r.Labels, label)
+	t.records[beadID] = r
+	return nil
+}
 
 func (t *fakeDoltTracker) StatusOf(beadID string) (string, error) {
 	r, err := t.Show(beadID)
@@ -321,10 +374,41 @@ func (t *fakeDoltTracker) Create(req doltbeads.CreateBeadRequest) (beads.Record,
 		IssueType:   req.IssueType,
 		Priority:    req.Priority,
 		Labels:      slices.Clone(req.Labels),
+		Metadata:    slices.Clone(req.Metadata),
 		Status:      beads.StatusOpen,
+	}
+	for _, c := range req.CausedBy {
+		r.Dependencies = append(r.Dependencies, beads.Dependency{DependsOnID: c, Type: beads.CausedByDependency})
 	}
 	t.records[id] = r
 	return r, nil
+}
+
+// failCloseTracker is a tracker whose Close always fails with err.
+type failCloseTracker struct {
+	*fakeDoltTracker
+	err error
+}
+
+func (t failCloseTracker) Close(string, string) error { return t.err }
+
+// fakeLeaseAborter records AbortLease calls.
+type fakeLeaseAborter struct {
+	mu      sync.Mutex
+	aborted []string
+}
+
+func (a *fakeLeaseAborter) AbortLease(_ context.Context, leaseID, _ string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.aborted = append(a.aborted, leaseID)
+	return nil
+}
+
+func (a *fakeLeaseAborter) got() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.aborted)
 }
 
 func (t *fakeDoltTracker) getComments(beadID string) []string {
@@ -391,4 +475,78 @@ func (f fakeFactoryStore) ListLeases(context.Context, hubstore.LeaseFilter) ([]h
 
 func (f fakeFactoryStore) ListDrains(context.Context, string) ([]hubstore.Drain, error) {
 	return f.drains, nil
+}
+
+// fakeEscalations is an EscalationRelay over in-memory supervisor runtimes: it
+// applies the resolve, park and unpark commands as a connected supervisor
+// would, so the next OpenEscalations reflects them.
+type fakeEscalations struct {
+	mu   sync.Mutex
+	sups map[string][]*hubpb.SupervisorEscalation
+}
+
+func newFakeEscalations(supervisorID string, escs ...*hubpb.SupervisorEscalation) *fakeEscalations {
+	return &fakeEscalations{sups: map[string][]*hubpb.SupervisorEscalation{supervisorID: escs}}
+}
+
+func (f *fakeEscalations) OpenEscalations() []hubserver.SupervisorEscalations {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []hubserver.SupervisorEscalations
+	for id, escs := range f.sups {
+		cp := make([]*hubpb.SupervisorEscalation, len(escs))
+		for i, e := range escs {
+			cp[i] = proto.CloneOf(e)
+		}
+		out = append(out, hubserver.SupervisorEscalations{SupervisorID: id, Escalations: cp})
+	}
+	return out
+}
+
+func (f *fakeEscalations) SupervisorCall(_ context.Context, supervisorID string, cmd *hubpb.SupervisorCommand) (*hubpb.SupervisorReply, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	escs := f.sups[supervisorID]
+	find := func(id string) int {
+		return slices.IndexFunc(escs, func(e *hubpb.SupervisorEscalation) bool { return e.GetId() == id })
+	}
+	switch k := cmd.GetKind().(type) {
+	case *hubpb.SupervisorCommand_Escalation:
+		i := find(k.Escalation.GetEscalationId())
+		if i < 0 {
+			return nil, fmt.Errorf("unknown escalation %s", k.Escalation.GetEscalationId())
+		}
+		f.sups[supervisorID] = slices.Delete(escs, i, i+1)
+	case *hubpb.SupervisorCommand_EscalationPark:
+		i := find(k.EscalationPark.GetEscalationId())
+		if i < 0 {
+			return nil, fmt.Errorf("unknown escalation %s", k.EscalationPark.GetEscalationId())
+		}
+		escs[i].Disposition, escs[i].ParkedReason = "parked", k.EscalationPark.GetReason()
+	case *hubpb.SupervisorCommand_EscalationUnpark:
+		i := find(k.EscalationUnpark.GetEscalationId())
+		if i < 0 {
+			return nil, fmt.Errorf("unknown escalation %s", k.EscalationUnpark.GetEscalationId())
+		}
+		escs[i].Disposition, escs[i].ParkedReason = "needs_decision", ""
+	default:
+		return nil, fmt.Errorf("unexpected command %T", k)
+	}
+	return &hubpb.SupervisorReply{}, nil
+}
+
+// state is "id:disposition" of every open escalation of supervisorID, sorted.
+func (f *fakeEscalations) state(supervisorID string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, e := range f.sups[supervisorID] {
+		d := e.GetDisposition()
+		if d == "" {
+			d = "needs_decision"
+		}
+		out = append(out, e.GetId()+":"+d)
+	}
+	slices.Sort(out)
+	return out
 }

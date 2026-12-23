@@ -14,8 +14,25 @@ and generated adapters.
 - `.beads/formulas/{shachar-,mol-shachar-}*.formula.toml` — core workflow DAG
   formulas.
 - `.agents/agents/*.md`, `.agents/skills/shachar-*/SKILL.md`,
-  `.lotan/agy-agents/*.md` — generated harness adapters kept in sync via
-  `mise run go:adapters:render` and verified by `mise run go:adapters:check`.
+  `.agents/agy-agents/*.md` (with `.agents/agents.json`) — generated harness
+  adapters kept in sync via `mise run go:adapters:render` and verified by
+  `mise run go:adapters:check`. The agy agents moved from the retired
+  gitignored `.lotan/agy-agents/`; `init`/`update` retire the old generated
+  files.
+- User scope (`lotan init --user`): inlined persona agents at
+  `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` (agy) and
+  `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` (Pi), for worktrees and
+  stealth checkouts without `.lotan/`. `lotan activate --user` merges the
+  ladder's `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}`
+  into `$PI_CODING_AGENT_DIR/settings.json` and nothing else.
+- `lotan tiers resolve [--agy] [--family F | --provider P] [--user] [--json]
+  <persona>` — offline, read-only binding lookup over the layered ladder (the
+  reader `launch.mjs` calls); `--agy` reads `agy-tiers.toml` (core, `~/.lotan`,
+  the checkout's `.agents/agy-tiers.toml`, the repo home layer) and honors the
+  checkout's `.agents/overlay/`. In a linked worktree without `.lotan/` the
+  core comes from the primary checkout; under `LOTAN_STEALTH=1` or
+  `[repo] mode = "stealth"` no checkout `.agents/*` is read. Exit 1 when the
+  ladder cannot satisfy the request.
 
 ## 15-Persona SDLC Roster
 
@@ -56,7 +73,7 @@ against a real model, blinded and in isolated scratch directories:
 
 ```sh
 lotan skill eval prepare --all                    # or --filter <glob> (repeatable), --affected <git-ref>
-lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10
+lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25
 lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score/v1
 ```
 
@@ -76,6 +93,8 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
 - `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
   `passed: true`) only with zero invalid and missing trials, `with_skill` pass
   rate `1.0` for every skill, and no `reject` verdict.
+- A trial the runner could not finish is `invalid`, never a pass, and is
+  never retried; a run cannot be resumed. See *Invalid trials* below.
 - Fixture `bin/` (or `*/bin/`) directories are prepended to the trial `PATH`
   so a case can mock `lotan`, `gh`, `bd`, `git` and the like; `bin/pi` is
   refused and the host `PATH` stays available to code graders.
@@ -83,13 +102,48 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
 **Standing approval and blast radius.** As recorded in `AGENTS.md`, any change
 under `.lotan/skills/` or `.lotan/workflows/` carries standing approval to run
 `prepare --affected origin/main`, `run --approve-model-run --parallel 4
---max-cost-usd 10` and `score --json`; the score must pass before merge, with
+--max-cost-usd 25` and `score --json`; the score must pass before merge, with
 no lint-only exemption, and the report is attached to the PR or bead. Without
 credentials or budget, stop and block rather than skip. The Build review gate
 blocks a skill-touching diff that lacks a passing blast-radius score. Before
 a change to the suite itself merges, run the full corpus
-(`prepare --all`, `--max-cost-usd 15`); it must score `passed: true` with
+(`prepare --all`, `--max-cost-usd 30`); it must score `passed: true` with
 `failed_skills`, `invalid` and `missing` all `0`.
+
+**Invalid trials.** A score with `invalid > 0` has not passed, whatever the
+other trials show, and its affected skills score `run-more`. Never edit,
+delete or re-score records to get around it. Instead:
+
+1. Read why each trial is invalid. Score counts every record under
+   `<plan>/skills/<skill>/records/` whose `status` is not `ok` (`invalid`
+   or `timeout`) as invalid; each carries an `invalid_reason` and an `error`:
+   `jq -r 'select(.status != "ok") | [.case, .status, .invalid_reason, .error] | @tsv' <plan>/skills/*/records/*.json`.
+   If every record is `ok`, a rubric judgment failed instead:
+   `jq -r 'select(.status != "ok") | [.trial, .status, .error] | @tsv' <plan>/skills/*/judgments/*.json`.
+2. **Transient failure** (`truncated:error` from a provider API error, a
+   `runner-error` or `cancelled` from a cancelled or killed run, or a
+   one-off timeout):
+   prepare a fresh suite with the same selection (`--affected` and the same
+   ref), then run and score it again. The gate needs one passing report for
+   the current head. A `--filter <skill>` run of only the incomplete skills is
+   useful for diagnosis, but it does not replace that report. If the fresh
+   run would take total spend past the standing `--max-cost-usd 10`, ask the
+   operator before you start it (`lotan ask` in a pane).
+3. **Repeatable failure** (the same case is invalid again, or the reason is
+   `no-final-text`, `output-cap` or `nonzero-exit`): treat it as a case
+   defect, like a failing case. Read the trial's `.jsonl` events, fix the
+   case (for example a prompt that sends the agent into an unbounded task),
+   and run again.
+4. Record each run, with its invalid count and reasons, in the bead or PR
+   notes next to the passing report.
+
+**Case fixtures.** A trial starts in an empty work directory with only the
+case's `fixtures` copied in, and a skill's sibling files (such as a router's
+hidden working skills) are not installed beside it. A case that needs a
+repository, policy (`lotan --json status`) or git history must ship them as
+fixtures and shims, and say in the prompt where to work. A router case states
+that siblings are not installed and grades a final `Dispatch: <skill>` line.
+Otherwise a correct agent stops on the empty sandbox and the case fails.
 
 ## Overlay layers and modes
 

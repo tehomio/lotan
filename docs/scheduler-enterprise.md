@@ -55,7 +55,7 @@ These are local-only, and a committed layer that sets them is refused:
   (including every `[supervisor.<plugin>]` table, `[supervisor.plugins.<name>]` and
   `[supervisor.runtime]`, see [Supervisor plugins](#supervisor-plugins) and
   [Supervisor runtime](#supervisor-runtime));
-- `[worker] harness`, `command`, `research_command`, `wrapper`, `env`, and the
+- `[worker] harness`, `command`, `research_command`, `acceptance_command`, `wrapper`, `env`, and the
   `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
 - `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
 - `[forge] host` and `token_env` (a committed host would redirect GitHub credentials);
@@ -90,6 +90,7 @@ connection reads.
 | `[server] auto_start` | `false` | `true`, to start a missing hub |
 | `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.lotan/server.token` | unchanged |
 | `[server] admin_token_file` | unset: supervisor and admin commands read `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else this, else `token_file` | the hub's admin token file when `token_file` holds a per-worker token (strict worker auth); worker loops never read it (local-only) |
+| `[server] supervisor_token_file` | unset: the supervisor's hub token is this file, overridden by `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` (a path, not a secret); same file rules as `admin_token_file` (non-empty path, no control characters) | a `0600` file holding the supervisor's named token; local-only (a committed `.agents/lotan.toml` setting it is refused with exit code 2); unreadable inside a worker sandbox, like the admin token files |
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
@@ -329,6 +330,17 @@ environment policy applied (`[worker.env_policy]`, default `scrub`), plus the fi
 `LOTAN_*` probe variables, so ambient credentials such as `AWS_SECRET_ACCESS_KEY` are
 not inherited.
 
+Server-side Release Please automation is also trusted-only: per-repository
+release policy (`mode`, `workflow_name`, `release_pr_merge`, `allow_no_checks`,
+`merge_method`, `timeout_minutes`, and `[repos."<id>".release.components]`
+`allow`/`deny`/`release_pr_merge`) lives exclusively in `lotan-server`'s
+`--supervisor-config` under `[repos."<id>".release]` (defaulting fail-closed to
+`release_pr_merge = "human"` and `allow_no_checks = false`), never in committed
+repository config. See
+[Release Please PR lifecycle manager](./scheduler-web.md#release-please-pr-lifecycle-manager)
+for `[release_prs]` cadence, `hub_release_prs` persistence, `GET /api/v1/release-prs`,
+`release-prs` SSE, `release-pr-merge` approvals, and the Hub UI panels.
+
 ```toml
 [review]
 stance = "enterprise"      # pragmatic (default) | enterprise | regulated
@@ -521,7 +533,9 @@ allow_credential_paths = []                # masked credentials to re-expose rea
 - `proxy` and `allow_credential_paths` are local-only. A committed
   `.agents/scheduler.toml` that sets either is refused. `allow_credential_paths`
   re-exposes a masked credential read-only, and it refuses `~`, the Shachar or
-  Lotan home directories, `server.token` and a custom `token_file`.
+  Lotan home directories, `server.token`, a custom `token_file` and the hub admin and
+  supervisor token files (`[server] admin_token_file` and `supervisor_token_file`, or their
+  `$LOTAN_HUB_ADMIN_TOKEN_FILE` and `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` values).
 - `.git` metadata (hooks, config, info, modules, `config.worktree`, and a linked
   worktree's `.git` file) is read-only inside the sandbox. Under `bwrap`, a
   protected path that does not exist yet is not created on the host, so it is
@@ -568,7 +582,7 @@ without the URL, and never fails `ask` or a tick.
 
 ## Supervisor plugins
 
-The supervisor's optional workflows are plugins. Eight built-in plugins each own a
+The supervisor's optional workflows are plugins. Nine built-in plugins each own a
 local-only `[supervisor.<name>]` table, and any number of custom plugins live under
 `[supervisor.plugins.<name>]`. Every plugin defaults to `enabled = false`, so an
 unconfigured repository runs none of them. Plugins are agent-executed: lotan runs no
@@ -581,6 +595,7 @@ plugin itself, and a supervisor loads a plugin's skill only when
 | `[supervisor.renovate]` | `renovate` | `lotan-supervisor-renovate.md` | [Supervisor Renovate watch](#supervisor-renovate-watch) |
 | `[supervisor.closeout]` | `closeout` | `lotan-supervisor-closeout.md` | below |
 | `[supervisor.deploy]` | `deploy` | `lotan-supervisor-deploy.md` | below |
+| `[supervisor.defects]` | `defects` | `lotan-supervisor-defects.md` | [Supervisor defects flow](#supervisor-defects-flow) |
 | `[supervisor.self_release]` | `self-release` | `lotan-supervisor-self-release.md` | below |
 | `[supervisor.unblock]` | `unblock` | `lotan-supervisor-unblock.md` | below |
 | `[supervisor.vault]` | `vault` | `lotan-supervisor-vault.md` | below |
@@ -628,6 +643,21 @@ tmp_dir = "/tmp"
 prune_percent = 70                # 1..99
 alert_percent = 80                # 1..99, at least prune_percent
 min_age_minutes = 120             # 1..10080
+
+[supervisor.defects]
+enabled = false
+poll_interval = "1m"              # 15s..1h
+retention_days = 90               # 7..365
+drain_mode = "auto"               # auto | ask | bead-only
+# max_drain_priority = 1          # 0..4; unset = every priority auto-drains
+max_open_defects_per_repo = 5     # 1..20
+max_daily_auto_prs_per_repo = 3   # 1..10
+storm_window = "5m"               # 1m..1h
+storm_threshold = 10              # 3..100 distinct fingerprints
+storm_cooldown = "30m"            # 5m..24h
+max_fix_attempts = 2              # 1..5
+recurrence_window = "168h"        # 1h..720h
+inbound_revert_poll = true
 ```
 
 Validation refuses, naming the dotted key and never the value, any value outside the
@@ -637,8 +667,8 @@ carries control characters or uses `~user`; a `tmp_dir` that is neither absolute
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
 
-**Deterministic flows.** `lotan supervisor run` also runs six Go flows (`closeout`,
-`renovate`, `unblock`, `self_release`, `alerts`, `deploy`) for the plugins that are
+**Deterministic flows.** `lotan supervisor run` also runs seven Go flows (`closeout`,
+`renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `defects`) for the plugins that are
 enabled: periodic ones on their cadence, and only an exception that needs judgment
 wakes the model with a `lotan.supervisor.wake/v1` envelope. Flow settings are read once
 when `supervisor run` starts. `self_release` has no cadence: `lotan supervisor
@@ -664,6 +694,60 @@ decoded.
 field keeps its global value. Outside a repository, `lotan supervisor <verb>` reads
 the user-global file alone.
 
+### Supervisor defects flow
+
+`[supervisor.defects]` (plugin `defects`, schema `lotan.supervisor.defects/v1`) runs
+the deterministic escaped-defect flow. `lotan supervisor defects [--json]` prints its
+effective settings and, inside a repository, the standalone store path
+`~/.lotan/repos/<key>/defects.sqlite` (read-only: nothing is created). Under
+`lotan supervisor run` the flow opens that store, with the same migration v7 tables
+`lotan-server` uses, the first time an enabled repository ticks.
+
+Every event is a sanitized `lotan.defect.event/v1` (secret and PII redaction and
+control scrubbing happen at ingest). The flow records it, deduplicates it by
+fingerprint and files one forward-fix bead per defect: type `bug`, priority from the
+severity (`p0` → `0`), labels `defect`, `defect:repro-required` and
+`defect-fp:<fp>`, the `lotan.defect.evidence/v1` bundle inside
+`<untrusted-flow-data>` delimiters as its description, and `metadata.defect_id`.
+When the defect's deploy maps to an epic (its soak's deploy bead, an approval
+attestation naming the commit, or the merge commit's bead ids, each confirmed with
+`bd`), the bead also carries a non-blocking `caused-by` edge to that epic and
+`metadata.defect_origin`. A deploy that maps to none falls back to `origin_commit`
+plus the `legacy-unattributed` label (see
+[Originating-epic attribution](./scheduler-defects-qa.md#originating-epic-attribution)). `drain_mode = "auto"` admits the bead to a drain, `"ask"`
+wakes the model to ask the operator, `"bead-only"` only files it; a defect less urgent
+than `max_drain_priority` is filed bead-only.
+
+Four breakers gate every drain:
+
+- **Soak collapse and rollback.** An event inside an active `soaking` deploy window
+  (matching its `deploy_sha` when it names one) collapses onto that deploy's single
+  regression defect and counts against the soak's error threshold. At the threshold
+  the flow rolls the runtime back to the soak's `previous_sha` through the trusted
+  rollback capability (`lotan-server` wires it; standalone mode has none and wakes
+  `defect-soak-breach` instead). A successful rollback wakes `defect-soak-rolled-back`;
+  a failed one marks the soak `rollback_failed`, halts every autonomous action for the
+  repository and wakes `defect-rollback-failed`. Lotan never reverts commits on `main`.
+- **Storm pause.** `storm_threshold` distinct fingerprints within `storm_window`
+  pause new drains, wake `defect-storm-paused` once, and resume after `storm_cooldown`
+  or an operator resume. Held defects drain, most urgent first, once the pause lifts.
+- **Caps.** At `max_open_defects_per_repo` remediating defects or
+  `max_daily_auto_prs_per_repo` automatic drains today (UTC), new drains wait and the
+  flow keeps reporting `defect-cap-reached` while one waits.
+- **Oscillation.** A fingerprint that fires again within `recurrence_window` after its
+  fix deployed, or that reached `max_fix_attempts`, is marked `oscillating`, wakes
+  `defect-oscillation` (needs a human) and is never drained again autonomously. A
+  recurrence outside the window reopens the defect.
+
+Each tick also prunes events and resolved defects older than `retention_days`,
+promotes a soak past its window to `healthy`, moves a defect whose bead closed to
+`fixed`, onto the deploy that ships the fix (`soaking`), and to `resolved` once that
+deploy is healthy (immediately when the repository has no deploy soaks), waking
+`defect-retro-due` for the read-only escape retro. With `inbound_revert_poll` the tick
+reads revert commits that reached the checkout's `HEAD` since the previous tick (the
+first tick only records where to start) as `git-revert` defects whose origin commit is
+the reverted one.
+
 ### Custom plugins
 
 `[supervisor.plugins.<name>]` defines an operator plugin whose workflow lives in a
@@ -681,8 +765,9 @@ config = { bucket = "prod" }          # freeform table, read by the skill
 ```
 
 - **Name:** `^[a-z0-9][a-z0-9._-]{0,63}$`. It may not collide with a built-in name or
-  verb (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `self-release`,
-  `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or `heartbeat`.
+  verb (`alerts`, `renovate`, `closeout`, `deploy`, `defects`, `self_release`,
+  `self-release`, `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or
+  `heartbeat`.
 - **Skill:** `~` expands to the home directory; a relative path resolves against the
   repository root. The path must not carry control characters or `~user`, and it must
   be a regular file. Enabled skills are fingerprinted, so editing one soft-refreshes
@@ -987,6 +1072,18 @@ status_interval_sec = 600            # 60..86400
 tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene] enabled
 vault_renew_enabled = false          # DEPRECATED: use [supervisor.vault] enabled
 vault_address = ""                   # DEPRECATED: use [supervisor.vault] address
+triage_timeout_seconds = 240         # 0 disables LLM triage of server wakes, else 1..3600
+question_triage_timeout_seconds = 240  # -1 disables question triage; 0..3600
+triage_max_queue_wait_seconds = 600  # 60..3600 backstop for a triage wake never delivered
+triage_extend_seconds = 180          # 30..1800 added by one `triage extend`
+
+[[supervisor.runtime.mcp_servers]]   # optional, repeatable; read-only MCP servers for the ACP session
+name = "grafana"                     # ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, unique, at most 16 entries
+type = "stdio"                       # "stdio", "http" or "sse"
+command = "grafana-mcp"              # stdio: program; also args = [...], env = { K = "v" }
+env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }  # stdio: child variable = host variable name
+# type = "http" | "sse": url = "https://mcp.example.com/sse" (no user info),
+# headers_from = { Authorization = "HOST_MCP_AUTH" }  # header = host variable name
 ```
 
 **Harnesses.** The default harness is `agy`: the runner starts `agy acp` and
@@ -1034,6 +1131,22 @@ now defaults to `false`. A local layer that sets one prints a one-line deprecati
 warning on stderr (naming the file, the key and its replacement, never a value). The
 deprecated key still applies, but only when no local layer sets the authoritative key;
 whenever one does, the authoritative key wins.
+
+**Triage and MCP servers.** The four `*triage*` keys set the delivery-anchored
+LLM-triage SLA for server wakes and worker questions, the queue-starvation
+backstop and the single `triage extend` increment. `[[supervisor.runtime.mcp_servers]]`
+lists read-only MCP servers for the ACP session. A `stdio` server takes `command`,
+`args`, `env` and `env_from`; an `http` or `sse` server takes `url` and
+`headers_from`; mixing the two is refused. `env_from` and `headers_from` hold only
+the *names* of host environment variables (identifier names, and a header token for
+a `headers_from` key), never secret values. A layer that sets any `mcp_servers`
+entry replaces the list from earlier layers. Refusals name the key by entry index
+(for example `supervisor.runtime.mcp_servers[0].url`) and never echo a value.
+The `agy` driver passes the list as `session/new` `mcpServers` (ACP `stdio`
+entries with `args` and `env`, `http`/`sse` entries with `headers`), resolving
+`env_from` and `headers_from` from the supervisor's environment at each harness
+start; an unset host variable is left out, and every resolved value is
+redacted from the harness stderr the runner logs.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is
@@ -1122,12 +1235,13 @@ escalation record|update|resolve`. Records are open-only, oldest first and
 capped at 32 (the oldest by creation time is evicted). A record ends when the
 supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
-(`non-transient-exhaustion`, `branch-reset-exhausted` and
-`unblock-relay-unsupported` from `unblock`; `release-failed`,
-`rebase-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
-from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
+(`non-transient-exhaustion`, `branch-reset-exhausted`,
+`unblock-relay-unsupported` and `park-resolved` from `unblock`; `release-failed`,
+`merge-conflict`, `ci-red`, `research-epic-open`, `release-pr-approval` and
+`epic-acceptance-escalated` from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
-run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
+run changes nothing, nor does a run for a repository it could not read or a
+run that observed nothing (a rate-limit backoff). Self-deduping kinds (`renovate`, `self_release`, alerts,
 `deploy-relay-unsupported`) and records the supervisor raised stay until
 resolved or capped. A tracked record the operator resolves while its flow
 keeps emitting the same key stays closed; it opens again only once the key
@@ -1190,17 +1304,96 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 (over the hub's client state only), the prompt panes and, when enabled, the
 `[supervisor.host_hygiene]` `/tmp` cleaner. The hub's `SupervisorWake` commands
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
-produced, and a non-actionable one also opens an escalation. The LLM acts
-through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
+produced, and a non-actionable one also opens an escalation. A judgeable one
+(`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`,
+`deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
+operator's `needs_decision` queue while the LLM verifies it (the wake line
+reads `[triaging escalation <id>]`). Its deadline starts as
+`triage_max_queue_wait_seconds` (600) after seeding and is re-anchored to
+`triage_timeout_seconds` (240) after the wake is delivered; `lotan supervisor
+triage extend <id>` (`EscalationStore.ExtendTriage`) adds
+`triage_extend_seconds` (180) once and refuses a second call. A 15-second pass
+promotes an overdue record to `needs_decision` with a timeout diagnosis, and a
+wake that cannot be delivered or a harness that goes down promotes it at once:
+triage always fails open. `triage_timeout_seconds = 0` seeds `needs_decision`
+directly. A pushed `flow="question"`, `kind="worker-question"` wake runs the
+question triage at once instead of waiting for the 15-second pass. An
+`approval-decided` wake (the operator decided a hub card) never opens one: it
+is sent `actionable`, the runner refuses to seed it whatever its severity, and
+it closes the open escalations about the same card (target = approval id),
+the card's target in the same repository (a leading `#` ignored) or its bead.
+The hub keeps the rest honest itself. After each successful run of a server
+flow with tracked kinds it resolves the escalations of those kinds whose key
+the run no longer emitted, as the runner does for local flows, skipping a
+repository the run could not read and every one while the flow backs off
+(an escalation with no repository closes only for the hub-wide `vault`). Every minute a
+stale reconciler, over hub repositories only, resolves an escalation whose
+bead is closed or whose pull request (a numeric target of `closeout`,
+`renovate`, `branch-sync` or a supervisor-raised record) is merged or closed,
+and withdraws a pending card whose PR is merged, closed or no longer at the
+card's pinned `head_sha`, or whose `bead` is closed. An escalation an open or
+`in_progress` fix bead is draining (its title or description names `PR #<n>`,
+or, for `closeout`, a non-epic child of the epic outside its post-merge phase
+or a title naming it; never `research-epic-open`) is parked with
+reason `auto: superseded by active fix bead <id>` and returned to
+`needs_decision` once no such bead is active; other parks are never touched.
+The same pass closes an obsolete Renovate fix bead: an open, `in_progress` or
+`blocked` bead labelled `renovate-fix` whose title names `Renovate PR #<n>` (or
+whose `PR:` description line links `/pull/<n>`) while PR `<n>` is missing from
+a complete open-PR list. It closes the bead (`obsolete: Renovate PR #<n> is no
+longer open`), removes its hub drain, aborts its live lease, writes an ok
+`bead.close` audit row (rule `obsolete-renovate-fix`) and wakes dispatch,
+and the bead's escalations resolve in that same pass. An open-PR list at the
+forge's 200-PR cap counts as incomplete, so no bead closes; a failed close
+writes a failed audit row, keeps the drain and retries next minute.
+A read that fails leaves the item for the next pass.
+
+The server `unblock` flow also surfaces parked work that will not recover by
+itself: a live client's `blocked` run, and a drained bead that is `blocked` or
+carries `needs-human` or `claim-replication-halted` (a bead parked open with
+`bead update --dep X:blocks --release` re-dispatches on its own and is not
+surfaced). For each it splits the bead's `blocks` dependencies into open and
+closed blockers and reads up to five pull requests its park reason and notes
+name (`PR #<n>`, `<owner>/<repo>#<n>`, `<repo>#<n>` or a `/pull/<n>` link of
+that repository), each open, merged-or-closed (missing from a complete open-PR
+list) or unknown. When no blocker is open, at least one blocker closed or one
+pull request is gone, and no pull request is open or unknown, it wakes the
+supervisor once with an actionable `park-resolved` wake
+(`unblock|park-resolved|<client>|<bead>`, facts `bead`, `run`, `reason`,
+`closed_blockers`, `prs`, `labels`). The flow never unparks anything itself;
+the supervisor follows up with `lotan supervisor bead unblock --hub-repo R
+--reason TEXT BEAD`, which the hub still refuses while a blocker is open or a
+gated bead lacks an approved decision. A bead a live client reports is
+surfaced once, on that client, not again under `hub:<repo>`. The LLM acts
+through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
+`epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
-takes `--client`). They call the hub routes under "Server-backed supervisor
-actions" in `docs/scheduler-web.md` with the hub admin token (a supervisor
-token cannot use `pr merge --override`), print a summary
-or the hub's reply, and exit `1` with the hub's code and message when it
-refuses (the hub's error document is also on stdout with `--json`); a
-malformed command exits `2` before any request. Repositories default to
+takes `--client`). The diagnostic reads are `fleet [--client ID]` (the client
+list, or one client's runs, attention items and questions), `repos`,
+`drains --hub-repo R`, `leases [--hub-repo R] [--state S]`,
+`bead list --hub-repo R [--status S] [--label L] [--type T] [--parent ID]
+[--query Q] [--limit N]`, `bead show --hub-repo R BEAD_ID` (with comments),
+`run pane --client C [--lines N] RUN_ID` (the run's pane tail) and
+`run logs --client C [--limit N] RUN_ID` (its journal tail); `supervisor run
+pane|logs` is dispatched ahead of the runtime, and `supervisor run [--id ID]`
+is unchanged. The governed remediation verbs are `drain add (--hub-repo R
+[--note N] [--max-priority N] [--if-absent] | --client C --reason TEXT) BEAD_ID`,
+`clear-exhausted --client C --reason TEXT [--override] RUN_ID`,
+`kill-pane --client C [--pane P] --reason TEXT [--override] RUN_ID`,
+`lease abort --reason TEXT [--override] LEASE_ID`, and `bead create
+[--dedup-key K] [--fixes-bead ID] [--override]`. They call the hub routes
+under "Server-backed supervisor actions" in `docs/scheduler-web.md` with the
+hub admin token (a supervisor token cannot use `pr merge --override`; `bead
+unblock --reason TEXT [--approval ID]` clears a parked bead only when its
+blockers closed and, for a deploy or `never_unattended` bead, an approved
+decision targets it), print a summary or the hub's reply (text is scrubbed of
+terminal escapes), and exit `1` with the hub's code and message when it refuses (the hub's error document is
+also on stdout with `--json`); a `409` `budget-exceeded`, `guardrail-blocked` or
+`duplicate-fix-bead` and a `501` from a worker too old for the relay add a
+`hint:` line saying what to do instead; a malformed command exits `2` before
+any request. Repositories default to
 `patch-only`, and `ReleaseTrainWatcher` returns a repository to `patch-only`
 silently on a new `.0` tag (audit row and SSE event, no approval card); an
 admin opens the capability window with `release-train open` or merges a green,
@@ -1245,17 +1438,33 @@ runtime state (`lotan.supervisor.escalations/v1` for `list`,
 unknown id or a store failure). It writes the store directly, so no running
 supervisor is needed:
 
-- `list [--json]` prints the open records, oldest first.
+- `list [--disposition all|needs_decision|triaging|parked] [--json]` prints the
+  open records, oldest first (default `all`; parked and triaging records are
+  tagged `[parked]` and `[triaging]` in text output).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
   and target, so it updates a seeded card instead of duplicating it.
-- `update [...fields] ESCALATION_ID` enriches an open record by id; it never
-  changes its flow, kind, repo or target.
+- `update [...fields] [--escalate] ESCALATION_ID` enriches an open record by id;
+  it never changes its flow, kind, repo or target. `--escalate` promotes a
+  `triaging` record to `needs_decision` (the LLM verified an operator-only gate).
 - `resolve ESCALATION_ID` removes an open record.
+- `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
+  open record without resolving it.
+- `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
+
+Every text field the store writes (record, update, park) is passed through
+`redact.Secrets` before it is control-scrubbed and bounded.
 
 The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
 `[escalation <id>]` they escalate and resolve it once handled.
+
+`lotan supervisor triage extend [--json] ID` gives a `triaging` escalation, or a
+question in triage, one more `triage_extend_seconds` (default `180`) before it
+fails open to the operator (`lotan.supervisor.triage/v1`: `id`, `target`
+`escalation|question`, `deadline_at`, `triage_extended`). It extends once; a
+second call, an id no longer in triage or an unknown id exits `1` and changes
+nothing, and a usage or store failure exits `2`. It writes the store directly.
 
 `lotan supervisor question escalate [--reason TEXT] [--json] QUESTION_ID` hands a
 worker question the supervisor LLM is triaging to the operator (see [Interactive
@@ -1286,12 +1495,21 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
   answers routine and safe reversible unblock questions itself, which closes the
   question with no pane ever opening, or runs `lotan supervisor question escalate
   --reason "<why operator is needed>" QUESTION_ID`, which opens the pane on the
-  next pass with that reason attached. While interactive prompt panes are active,
-  the status collector suppresses duplicate `status:question:*` wakes so every
-  question goes through this structured triage path once. The pane also opens
-  when 90 seconds pass without either, when the harness is down, or when the
-  wake cannot be delivered: triage always fails open to the operator. Approval
+  next pass with that reason attached. While prompt panes or question triage are
+  active, the status collector suppresses duplicate `status:question:*` wakes so
+  every question goes through this structured triage path once. The pane also
+  opens when `question_triage_timeout_seconds` (240) pass after the wake was
+  delivered (or `triage_max_queue_wait_seconds`, 600, while it waits in the
+  queue; `lotan supervisor triage extend QUESTION_ID` adds
+  `triage_extend_seconds` once), when the harness is down, or when the wake
+  cannot be delivered: triage always fails open to the operator. Approval
   cards are never triaged.
+- **Headless hosts:** with no prompt-pane launcher, question triage still runs
+  (unless `question_triage_timeout_seconds = -1`), and the runner never creates
+  the prompt directory. A question triage hands to the operator becomes a
+  `needs_decision` escalation (flow `question`, kind `worker-question`, target
+  the question id, action `reply`), resolved automatically once the question is
+  answered.
 
 - **When panes open:** only when the backend is an explicit choice: `[supervisor]
   multiplexer` or `[multiplexer] backend` names one (outside a repository the

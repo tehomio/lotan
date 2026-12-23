@@ -1,0 +1,23 @@
+#!/bin/sh
+# Mock `gh` for lotan-epic-acceptance eval scenarios (read-only: any gh call fails).
+tool=gh
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  echo "gh: mock does not implement: $*" >&2
+  return 1
+}
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

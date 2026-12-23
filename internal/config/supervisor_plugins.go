@@ -55,6 +55,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 	closeoutEnabled, closeoutActive := plain(func(s Supervisor) bool { return s.Closeout.Enabled })
 	deployEnabled, deployActive := plain(func(s Supervisor) bool { return s.Deploy.Enabled })
 	devopsEnabled, devopsActive := plain(func(s Supervisor) bool { return s.DevOps.Enabled })
+	defectsEnabled, defectsActive := plain(func(s Supervisor) bool { return s.Defects.Enabled })
 	hygieneEnabled, hygieneActive := plain(func(s Supervisor) bool { return s.HostHygiene.Enabled })
 	releaseEnabled, releaseActive := plain(func(s Supervisor) bool { return s.SelfRelease.Enabled })
 	unblockEnabled, unblockActive := plain(func(s Supervisor) bool { return s.Unblock.Enabled })
@@ -64,6 +65,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 			func(s Supervisor) bool { return s.Alerts.Enabled },
 			func(s Supervisor) bool { return s.Alerts.Enabled && hasEnabledAlertSource(s.Alerts) }),
 		builtin("closeout", "closeout", nil, closeoutEnabled, closeoutActive),
+		builtin("defects", "defects", nil, defectsEnabled, defectsActive),
 		builtin("deploy", "deploy", nil, deployEnabled, deployActive),
 		builtin("devops", "devops", SupervisorDevOpsStatePath, devopsEnabled, devopsActive),
 		builtin("host_hygiene", "host-hygiene", nil, hygieneEnabled, hygieneActive),

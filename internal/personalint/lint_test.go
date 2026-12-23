@@ -61,7 +61,7 @@ workflows = ".agents/skills/{name}/SKILL.md"
 personas = ".agents/agents/{name}.md"
 
 [targets.agy]
-personas = ".lotan/agy-agents/agy-{name}.md"
+personas = ".agents/agy-agents/agy-{name}.md"
 
 [descriptions]
 dev = "Does dev work. Never more."
@@ -111,21 +111,21 @@ const goodPersona = "\n<role>\n\nYou do the work.\n\n</role>\n"
 // adapter.
 func baseRepo() map[string]string {
 	return map[string]string{
-		".lotan/adapters/adapter.toml":      adapterTOML,
-		".lotan/adapters/tiers.toml":        tiersTOML,
-		".lotan/adapters/agy-tiers.toml":    "default_family = \"gemini\"\n",
-		".lotan/personas/dev.md":            goodPersona,
-		".lotan/personas/reviewer.md":       goodPersona,
-		".agents/overlay/overlay.toml":      overlayTOML,
-		".agents/overlay/personas/infra.md": goodPersona,
-		".agents/agents/dev.md":             renderedPi("dev", ".lotan/personas/dev.md", ""),
-		".agents/agents/reviewer.md":        renderedPi("reviewer", ".lotan/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
-		".agents/agents/infra.md":           renderedPi("infra", ".agents/overlay/personas/infra.md", ""),
-		".lotan/agy-agents/agy-dev.md":      renderedAgy("dev", ".lotan/personas/dev.md", "read_file, run_command, write_to_file"),
-		".lotan/agy-agents/agy-reviewer.md": renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, list_dir"),
-		".lotan/agy-agents/agy-infra.md":    renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file, run_command"),
+		".lotan/adapters/adapter.toml":       adapterTOML,
+		".lotan/adapters/tiers.toml":         tiersTOML,
+		".lotan/adapters/agy-tiers.toml":     "default_family = \"gemini\"\n",
+		".lotan/personas/dev.md":             goodPersona,
+		".lotan/personas/reviewer.md":        goodPersona,
+		".agents/overlay/overlay.toml":       overlayTOML,
+		".agents/overlay/personas/infra.md":  goodPersona,
+		".agents/agents/dev.md":              renderedPi("dev", ".lotan/personas/dev.md", ""),
+		".agents/agents/reviewer.md":         renderedPi("reviewer", ".lotan/personas/reviewer.md", "excludeTools: \"edit, write\"\n"),
+		".agents/agents/infra.md":            renderedPi("infra", ".agents/overlay/personas/infra.md", ""),
+		".agents/agy-agents/agy-dev.md":      renderedAgy("dev", ".lotan/personas/dev.md", "read_file, run_command, write_to_file"),
+		".agents/agy-agents/agy-reviewer.md": renderedAgy("reviewer", ".lotan/personas/reviewer.md", "read_file, list_dir"),
+		".agents/agy-agents/agy-infra.md":    renderedAgy("infra", ".agents/overlay/personas/infra.md", "read_file, run_command"),
 		// Rendered from a skill, not a persona: never judged.
-		".lotan/agy-agents/agy-shachar-research.md": "---\nname: \"agy-shachar-research\"\n---\n\nno marker, no pointer\n",
+		".agents/agy-agents/agy-shachar-research.md": "---\nname: \"agy-shachar-research\"\n---\n\nno marker, no pointer\n",
 	}
 }
 
@@ -178,7 +178,7 @@ func TestSinglePersonaTargetsResolveToTheirRepo(t *testing.T) {
 		f[".lotan/personas/dev.md"] = goodPersona + "\nSee [gone](missing.md).\n"
 		f[".lotan/personas/reviewer.md"] = goodPersona + "\nSee [gone](missing.md).\n"
 	})
-	for _, rel := range []string{".lotan/personas/dev.md", ".agents/agents/dev.md", ".lotan/agy-agents/agy-dev.md"} {
+	for _, rel := range []string{".lotan/personas/dev.md", ".agents/agents/dev.md", ".agents/agy-agents/agy-dev.md"} {
 		r := lint(t, filepath.Join(root, filepath.FromSlash(rel)))
 		if r.Kind != "owned persona" || len(r.Personas) != 3 {
 			t.Fatalf("%s: kind %q personas %d", rel, r.Kind, len(r.Personas))
@@ -225,16 +225,16 @@ func TestManifestTierAndAdapterParity(t *testing.T) {
 			f[".lotan/adapters/agy-tiers.toml"] = "bogus = 1\n"
 		}, "error .lotan/adapters/agy-tiers.toml agy-tiers-invalid"},
 		{"generated Pi adapter missing", func(f map[string]string) { delete(f, ".agents/agents/dev.md") }, "error .agents/agents/dev.md adapter-missing"},
-		{"generated Agy adapter missing", func(f map[string]string) { delete(f, ".lotan/agy-agents/agy-infra.md") }, "error .lotan/agy-agents/agy-infra.md adapter-missing"},
+		{"generated Agy adapter missing", func(f map[string]string) { delete(f, ".agents/agy-agents/agy-infra.md") }, "error .agents/agy-agents/agy-infra.md adapter-missing"},
 		{"hand-written adapter", func(f map[string]string) {
 			f[".agents/agents/dev.md"] = strings.ReplaceAll(f[".agents/agents/dev.md"], marker, "")
 		}, "error .agents/agents/dev.md adapter-not-generated"},
 		{"adapter pointing elsewhere", func(f map[string]string) {
-			f[".lotan/agy-agents/agy-dev.md"] = renderedAgy("dev", ".lotan/personas/reviewer.md", "read_file")
-		}, "error .lotan/agy-agents/agy-dev.md adapter-pointer"},
+			f[".agents/agy-agents/agy-dev.md"] = renderedAgy("dev", ".lotan/personas/reviewer.md", "read_file")
+		}, "error .agents/agy-agents/agy-dev.md adapter-pointer"},
 		{"adapter of a retired persona", func(f map[string]string) {
-			f[".lotan/agy-agents/agy-retired.md"] = renderedAgy("retired", ".lotan/personas/retired.md", "read_file")
-		}, "error .lotan/agy-agents/agy-retired.md adapter-orphan"},
+			f[".agents/agy-agents/agy-retired.md"] = renderedAgy("retired", ".lotan/personas/retired.md", "read_file")
+		}, "error .agents/agy-agents/agy-retired.md adapter-orphan"},
 		{"orchestrator sharing a mechanic's model", func(f map[string]string) {
 			f[".lotan/adapters/adapter.toml"] = strings.Replace(adapterTOML, "[descriptions]\n", "[descriptions]\nbuild-orchestrator = \"x\"\nworkflow-mechanic = \"x\"\nrelease-mechanic = \"x\"\n", 1) +
 				"\n[persona.pi.build-orchestrator]\n[persona.pi.workflow-mechanic]\n[persona.pi.release-mechanic]\n"
@@ -243,7 +243,7 @@ func TestManifestTierAndAdapterParity(t *testing.T) {
 			for _, n := range []string{"build-orchestrator", "workflow-mechanic", "release-mechanic"} {
 				f[".lotan/personas/"+n+".md"] = goodPersona
 				f[".agents/agents/"+n+".md"] = renderedPi(n, ".lotan/personas/"+n+".md", "")
-				f[".lotan/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file")
+				f[".agents/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file")
 			}
 		}, "error .lotan/adapters/tiers.toml orchestrator-floor"},
 		{"video-producer below its capable floor", func(f map[string]string) {
@@ -253,7 +253,7 @@ func TestManifestTierAndAdapterParity(t *testing.T) {
 			f[".lotan/adapters/tiers.toml"] = tiersTOML + "\n[personas." + n + "]\ntier = \"balanced\"\n"
 			f[".lotan/personas/"+n+".md"] = goodPersona
 			f[".agents/agents/"+n+".md"] = renderedPi(n, ".lotan/personas/"+n+".md", "")
-			f[".lotan/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file")
+			f[".agents/agy-agents/agy-"+n+".md"] = renderedAgy(n, ".lotan/personas/"+n+".md", "read_file")
 		}, "error .lotan/adapters/tiers.toml persona-tier-floor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -262,6 +262,19 @@ func TestManifestTierAndAdapterParity(t *testing.T) {
 				t.Fatalf("findings = %v, want %q", rules(r), tc.want)
 			}
 		})
+	}
+}
+
+// An append/override overlay inlines the persona body in place of the source
+// pointer: that adapter still lints clean.
+func TestComposedAdaptersNeedNoSourcePointer(t *testing.T) {
+	root := newRepo(t, func(f map[string]string) {
+		for _, p := range []string{".agents/agents/dev.md", ".agents/agy-agents/agy-dev.md"} {
+			f[p] = strings.Replace(f[p], "Read `.lotan/personas/dev.md` now and follow it exactly.", "<!-- lotan-overlay-append: global:dev.md -->", 1)
+		}
+	})
+	if r := lint(t, root); hasFinding(r, "error", ".agents/agy-agents/agy-dev.md", "adapter-pointer") || hasFinding(r, "error", ".agents/agents/dev.md", "adapter-pointer") {
+		t.Fatalf("composed adapter rejected: %v", rules(r))
 	}
 }
 
@@ -359,8 +372,8 @@ func TestUnresolvableTargetsAreErrors(t *testing.T) {
 	// A generated adapter of no persona (the research entry included) is not
 	// a persona target.
 	root := newRepo(t, nil)
-	write(t, root, map[string]string{".lotan/agy-agents/agy-ghost.md": "x\n"})
-	for _, rel := range []string{".lotan/agy-agents/agy-shachar-research.md", ".lotan/agy-agents/agy-ghost.md"} {
+	write(t, root, map[string]string{".agents/agy-agents/agy-ghost.md": "x\n"})
+	for _, rel := range []string{".agents/agy-agents/agy-shachar-research.md", ".agents/agy-agents/agy-ghost.md"} {
 		if _, err := Lint(filepath.Join(root, filepath.FromSlash(rel))); err == nil || !strings.Contains(fmt.Sprint(err), "not a core or overlay persona") {
 			t.Errorf("Lint(%s): %v", rel, err)
 		}

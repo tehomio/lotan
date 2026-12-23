@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/multiplexer"
@@ -95,7 +96,24 @@ func (s *Scheduler) reap(
 		); err != nil {
 			return err
 		}
-		if s.hubWorker != nil {
+		if isAcceptanceRun(run) {
+			// Capture <runDir>/acceptance-report.json (capped at 64 KiB) BEFORE
+			// dropWorktree / archiveRun moves <runDir> into archive/.
+			rawReport, readErr := readAcceptanceReport(acceptanceReportPath(s.Config, run.RunID))
+			if s.hubWorker != nil {
+				var leaseReason string
+				if readErr != nil {
+					leaseReason = fmt.Sprintf("acceptance report unreadable: %v", readErr)
+				} else if formatted, ferr := acceptance.FormatLeaseReason(rawReport); ferr != nil {
+					leaseReason = fmt.Sprintf("acceptance report invalid: %v", ferr)
+				} else {
+					leaseReason = formatted
+				}
+				s.hubWorker.markAcceptanceReaped(run, leaseReason)
+			} else {
+				s.completeAcceptance(run, rawReport, readErr, report)
+			}
+		} else if s.hubWorker != nil {
 			s.hubWorker.markReaped(run)
 		}
 		// The ledger a Research run's record counts lives in the worktree
@@ -130,7 +148,7 @@ func (s *Scheduler) reap(
 // reap always enforced. A research run opens no pull request — Research
 // publishes through its own path, so the condition would hold it forever.
 func (s *Scheduler) prGateUnmet(run model.RunState, report *TickReport) string {
-	if !s.Config.Reap.RequirePRMerged || run.IsResearch() {
+	if !s.Config.Reap.RequirePRMerged || run.IsResearch() || isAcceptanceRun(run) {
 		return ""
 	}
 	gate := run.TerminalGate
@@ -189,6 +207,9 @@ const closedByPaneReapedReason = "bead closed by its pane"
 func reapedReason(run model.RunState) string {
 	if run.IsResearch() {
 		return ResearchReapedReason
+	}
+	if isAcceptanceRun(run) {
+		return AcceptanceReapedReason
 	}
 	return closedByPaneReapedReason
 }

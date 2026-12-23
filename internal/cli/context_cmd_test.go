@@ -30,6 +30,7 @@ func demoContextRepo(t *testing.T, extra map[string]string) string {
 	return dir
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestContextLintAuditExitCodes(t *testing.T) {
 	clean := demoContextRepo(t, nil)
 	broken := demoContextRepo(t, map[string]string{"AGENTS.md": "# Demo\n\nSee [guide](docs/gone.md).\n"})
@@ -95,6 +96,7 @@ func TestContextTestExitCodesAndRunScripts(t *testing.T) {
 // TestContextUsageErrors pins each context CLI guard by its diagnostic:
 // exitUsage and exitError are both 2, so the exit code alone cannot tell a
 // guard from the failure it would otherwise fall through to.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestContextUsageErrors(t *testing.T) {
 	dir := demoContextRepo(t, nil)
 	missing := filepath.Join(dir, "missing")
@@ -147,18 +149,19 @@ func TestOfflineFamiliesInstallNoTelemetry(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestContextEvalLifecycleExitCodes(t *testing.T) {
 	// The real runner switches the process into subreaper mode; keep that out
 	// of the test binary but still check the entrypoint asks for it.
-	real, ok := newContextTrialRunner("pi", nil, "").(*evalcore.PiRunner)
+	real, ok := newContextTrialRunner("pi", nil, "", false).(*evalcore.PiRunner)
 	if !ok || !real.EnableSubreaper {
 		t.Fatalf("eval run must enable the subreaper on its PiRunner, got %#v", real)
 	}
-	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) evalcore.Runner) func() {
 		return func() { newContextTrialRunner = old }
 	}(newContextTrialRunner))
-	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) evalcore.Runner {
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
 	repo := demoContextRepo(t, map[string]string{".agents/context-evals/evals.json": contextEvals})
@@ -216,5 +219,33 @@ func TestContextEvalLifecycleExitCodes(t *testing.T) {
 	code, out, _ = runCapture(t, "--json", "context", "eval", "run", "--plan", bad, "--approve-model-run", "--pi", fakePi(t, "DONE", 1))
 	if doc := decode(t, out); code != exitLintFindings || doc["invalid"] != float64(4) {
 		t.Fatalf("invalid trials: code=%d doc=%v", code, doc)
+	}
+}
+
+func TestContextEvalRunUnsafeNoSandboxPassThrough(t *testing.T) {
+	realUnsafe, ok := newContextTrialRunner("pi", nil, "", true).(*evalcore.PiRunner)
+	if !ok || !realUnsafe.UnsafeNoSandbox {
+		t.Fatalf("newContextTrialRunner(..., true) must set UnsafeNoSandbox, got %#v", realUnsafe)
+	}
+	var gotUnsafe []bool
+	old := newContextTrialRunner
+	t.Cleanup(func() { newContextTrialRunner = old })
+	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) evalcore.Runner {
+		gotUnsafe = append(gotUnsafe, unsafeNoSandbox)
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	t.Setenv("HOME", t.TempDir())
+	repo := demoContextRepo(t, map[string]string{".agents/context-evals/evals.json": contextEvals})
+	pi := fakePi(t, "DONE", 0)
+	for _, extra := range [][]string{nil, {"--unsafe-no-sandbox"}} {
+		plan := filepath.Join(t.TempDir(), "plan")
+		runCapture(t, "context", "eval", "prepare", "--repo", repo, "--out", plan)
+		argv := append([]string{"context", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi}, extra...)
+		if code, _, errs := runCapture(t, argv...); code != exitOK {
+			t.Fatalf("context eval run %v: code=%d err=%q", extra, code, errs)
+		}
+	}
+	if len(gotUnsafe) != 2 || gotUnsafe[0] || !gotUnsafe[1] {
+		t.Fatalf("unsafeNoSandbox pass-through = %v, want [false true]", gotUnsafe)
 	}
 }

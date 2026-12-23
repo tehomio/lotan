@@ -97,6 +97,8 @@ test("build creates a not-yet-existing nested output directory", async () => {
   }
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness adapter installation (R3)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension exports over gRPC from its bundle
 test("the gRPC exporters and @grpc/grpc-js are inlined: the bundle imports and requires node built-ins only", () => {
   const js = readFileSync(BUNDLE_PATH, "utf8");
   assert.ok(js.includes("OTLPTraceExporter") && js.includes("TraceService/Export"), "fixture honesty: the grpc exporter is in the bundle");

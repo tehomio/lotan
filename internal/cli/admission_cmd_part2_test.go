@@ -56,6 +56,7 @@ func TestDrainOperandErrorsDoNotAppendEvents(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain allow` releases a `no-auto` bead inside an epic drain
 func TestDrainAllowAcceptsSeveralOperandsAfterTheEpicDrain(t *testing.T) {
 	opts := admissionOptions(t)
 	fake := beads.NewFake()

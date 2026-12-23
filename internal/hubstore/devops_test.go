@@ -228,3 +228,89 @@ func TestOpenDevOpsSQLite(t *testing.T) {
 		t.Fatalf("unexpected runs: %+v (err=%v)", runs, err)
 	}
 }
+
+// TestMigrateV9ToV10AddsDevOpsKeepingData upgrades a hub store frozen at v9
+// (main's release pipeline schema) to the v10 DevOps tables without touching
+// the rows already there.
+func TestMigrateV9ToV10AddsDevOpsKeepingData(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	cfg := Config{Driver: DriverSQLite, DSN: path}
+	if err := MigrateTo(ctx, cfg, 9); err != nil {
+		t.Fatalf("MigrateTo(9): %v", err)
+	}
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/kept', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Open (v9 -> v10): %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.GetRepo(ctx, "o/kept"); err != nil {
+		t.Fatalf("v9 row after upgrade: %v", err)
+	}
+	if err := s.UpsertDevOpsRun(ctx, DevOpsRun{HubRepoID: "o/kept", RunID: "r1", Workflow: "ci",
+		StartedAt: t0, CompletedAt: t0, IngestedAt: t0}); err != nil {
+		t.Fatalf("UpsertDevOpsRun after upgrade: %v", err)
+	}
+	if LatestSchemaVersion() != devopsMigrationVersion {
+		t.Fatalf("LatestSchemaVersion = %d, want the DevOps migration v%d last", LatestSchemaVersion(), devopsMigrationVersion)
+	}
+}
+
+// TestOpenDevOpsSQLiteAdoptsLegacyV5File reopens a standalone devops.sqlite a
+// pre-renumber build wrote (the DevOps schema recorded as v5): the rows stay
+// and the file is recorded as v10 without re-running the DDL.
+func TestOpenDevOpsSQLiteAdoptsLegacyV5File(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "devops.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations {
+		if m.version == devopsMigrationVersion {
+			m.version = legacyDevOpsMigrationVersion
+			if err := applyMigration(ctx, db, dialect{}, m, t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_devops_runs (hub_repo_id, run_id, workflow, started_at, completed_at, ingested_at)
+VALUES ('local', 'old', 'ci', ?, ?, ?)`, formatTime(t0), formatTime(t0), formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	for range 2 {
+		st, err := OpenDevOpsSQLite(ctx, path)
+		if err != nil {
+			t.Fatalf("OpenDevOpsSQLite(legacy v5 file): %v", err)
+		}
+		runs, err := st.ListDevOpsRuns(ctx, DevOpsRunFilter{HubRepoID: "local"})
+		_ = st.Close()
+		if err != nil || len(runs) != 1 || runs[0].RunID != "old" {
+			t.Fatalf("runs after reopen = %+v (err=%v), want the legacy row", runs, err)
+		}
+	}
+	db, err = openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, devopsMigrationVersion).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("v10 rows = %d (err=%v), want 1", n, err)
+	}
+}

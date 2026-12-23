@@ -14,6 +14,7 @@ var ambientSample = []string{
 	"LOTAN_CA_BUNDLE=/lotan-ca.pem", "CARGO_TARGET_DIR=/var/tmp/cargo-shared",
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker environment scrubbing
 func TestEnvScrubDefaultKeepsOnlyTheSafeBaseline(t *testing.T) {
 	got := ScrubEnv(ambientSample, config.DefaultEnvPolicy())
 	for _, keep := range []string{"PATH", "HOME", "LC_ALL", "XDG_CONFIG_HOME", "MISE_SHELL", "HTTPS_PROXY", "SSL_CERT_FILE", "GIT_AUTHOR_NAME", "LOTAN_CA_BUNDLE", "CARGO_TARGET_DIR"} {
@@ -28,6 +29,7 @@ func TestEnvScrubDefaultKeepsOnlyTheSafeBaseline(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker environment scrubbing
 func TestEnvScrubAllowAddsAndDenyAlwaysWins(t *testing.T) {
 	got := ScrubEnv(ambientSample, config.EnvPolicy{
 		Mode:  config.EnvPolicyScrub,

@@ -153,7 +153,7 @@ The user scope also installs and verifies [Antigravity’s native Lotan plugin](
 channel = "nightly"
 ```
 
-The default channel is `stable`, and `update.channel` is refused in the committed `.agents/scheduler.toml` in any TOML spelling (whatever its value), so one merged line can never move every fleet on the repository onto nightlies. Older lotan binaries ignore the unknown top-level `[update]` table. A loop picks up a channel change at its next re-execution. The channel governs the binary install a loop runs, not just that checkout: every fleet and loop sharing one installed lotan binary must use the same channel. A stable-channel loop that shares a binary with a nightly-channel one (or after `lotan update --channel nightly`) runs the nightly until a newer stable is published — likewise after switching `nightly` → `stable`; the loop prints a notice on stderr at start when it runs a nightly on the stable channel, and `lotan update` prints one when the nightly stays (not when it swaps to a newer stable). Use `lotan config` to display the resolved `[update]` channel. See [Lotan release build and publication](./infrastructure.md#lotan-release-build-and-publication) for the pipeline.
+The default channel is `stable`, and `update.channel` is refused in the committed `.agents/scheduler.toml` in any TOML spelling (whatever its value), so one merged line can never move every fleet on the repository onto nightlies. Older lotan binaries ignore the unknown top-level `[update]` table. A loop picks up a channel change at its next re-execution. The channel governs the binary install a loop runs, not just that checkout: every fleet and loop sharing one installed lotan binary must use the same channel. A stable-channel loop that shares a binary with a nightly-channel one (or after `lotan update --channel nightly`) runs the nightly until a newer stable is published — likewise after switching `nightly` → `stable`; the loop prints a notice on stderr at start when it runs a nightly on the stable channel, and `lotan update` prints one when the nightly stays (not when it swaps to a newer stable). Use `lotan config` to display the resolved `[update]` channel. Two more local-only `[update]` keys bound host rollback: `soak_seconds` (`0..1800`, default `0`: post-update health checks only) is the post-update soak a supervised rollout watches before it keeps a new binary, and `rollback_keep_snapshots` (`1..10`, default `3`) is how many pre-upgrade snapshots stay under `$XDG_STATE_HOME/lotan/rollback/`. Like `channel`, both are refused (exit `2`) in the committed layer. See [Lotan release build and publication](./infrastructure.md#lotan-release-build-and-publication) for the pipeline.
 
 **The release watch:** A running loop automatically watches for new releases when the local-only `[update] auto_update = true` is set (default `false`), `[reload] enabled` is on with `--no-reload` not set (the watch restarts the loop through the reload watch), and the binary is a release build (never for dev). The watch runs once per hour, checking GitHub for a newer release on the fleet's channel. If found, it calls the same `update.Apply` primitive the CLI calls to swap the binary, then leaves the restart to the existing binary watch, which sees the swapped bytes and re-execs the loop at the next service boundary after its usual preflight — worker panes are never restarted. Once each time the loop process starts (including after every such re-exec), the watch also reconciles the installed agent assets in the repo-local and user scopes — each only if already installed, and never the repo-local scope of the lotan source repository itself (the one carrying `internal/payload/gen/main.go`), whose `.lotan/` and `.beads/formulas/` are committed source — in-process from that binary's own payload, but only a scope that no release, or only an older release, has reconciled. Which release last reconciled a scope is recorded outside every scope, in `$XDG_STATE_HOME/lotan/reconciled/` (else `~/.local/state/lotan/reconciled/`), one small JSON file (plus a lock file) per scope, keyed by the scope and its symlink-resolved root; every release-build reconcile — this one, `lotan update`, and the `update --assets-only` child — writes it under an exclusive lock, and a dev build never writes or honours one. So a loop restarted by another process's swap, or whose post-swap reconcile did not complete (and so recorded nothing), still brings its own assets current; a plain restart or a config-only re-exec of the same release finds its own version recorded and leaves the scope alone; and an older binary's loop start never writes its older payload over a scope a newer release reconciled. The 10-second bound on taking a record lock is per lock: each scope's reconcile waits up to 10 seconds on its own scope's lock, so a loop start reconciling both scopes can wait up to 10 seconds on each in turn. A lock still held after that fails that scope's reconcile with `reconcile record: lock <path> still held after 10s by pid N ("comm")` and writes and records nothing. The holder is read from `/proc/locks` on Linux and may since have exited, its pid reused, so the message says to check it before stopping it; it reads a bare `by pid N` when the holder's command name cannot be read, and `(holder unknown)` when no holder can be found: off Linux, or on Linux when `/proc/locks` lists no holder for the lock (as when the process that took it has exited while a child still holds it). `lotan init` and `lotan update` (including `--assets-only`, where exit 2 means nothing recorded) exit 2 with that message, and the loop's start reconcile logs it to stderr and leaves the scope for its next start. Harness payload entries are reconciled with the user scope only: the repo-local reconcile leaves them out, and they are recorded in the user scope's own record. There is no separate harness record; record files an earlier release wrote with a `harness-` prefix are ignored and left unchanged. The user scope's lock is keyed by its home directory, not by the harness directory its harness entries land in (for pi, `PI_CODING_AGENT_DIR` when set), so one harness directory has one owner: two user scopes with different home directories must not share one `PI_CODING_AGENT_DIR`, because nothing serialises their harness writes. After upgrading from a release that predates this ownership, restart every loop still running the older binary: until it re-execs, it writes the harness directory from the repo-local scope under its own `harness-` lock, unserialised against the new release. If the post-swap reconcile instead refused some assets, it still recorded the new release, so nothing retries them: the refused paths stay as they are until you remove the obstruction and run `lotan update --assets-only`. An explicit `update --assets-only` (or an `update` that finds nothing newer) always reconciles the scope against the running binary's payload and records its version, even an older one over a newer record; a newer loop's next start brings the scope back up. A deliberate local edit therefore survives until the next release reconciles that scope (or until you run `update --assets-only`). Outcomes are logged to the loop's stderr; a reconcile that wrote nothing is silent. The restart itself (if it occurs) is journalled as `scheduler.reloaded` / `scheduler.started` like any code reload. The release watch is opted into by `[update] auto_update` and uses the `gh` CLI's existing GitHub authentication, with the same pinned host as `update` (above). Releases are published for linux/amd64 and darwin/arm64, but self-update supports linux/amd64 only; on any other platform the watch is still built, but `Apply` fails and the (de-duplicated) notice says self-update is not supported on that platform, and the loop stays on the running binary.
 
@@ -261,8 +261,16 @@ While the `google-ai-ultra` → `agy` fallback is active (the pane's spawn
 journaled `agy_fallback: true`, or `~/.lotan/agy-fallback.json` is latched), the
 same extension also routes to `lotan-agy-<persona>` agents: `external-cli`
 runtime agents backed by `.lotan/scripts/antigravity_delegate/launch.mjs`,
-registered for each delegable review or build persona with a rendered
-`.lotan/agy-agents/agy-<persona>.md`. The pane's logical provider then comes
+registered for each delegable review or build persona (the canonical ones plus
+`add`-mode overlay personas) with a discoverable `agy-<persona>.md`: in the user
+plugin directory `~/.gemini/config/plugins/lotan/agents/` or
+`~/.gemini/config/agents/`, or under a directory `.agents/agents.json` names
+inside the worktree (the tracked `.agents/agy-agents/`; a symlink escaping the
+worktree is rejected). With none discoverable nothing registers and calls stay
+on Pi/Claude. `launch.mjs` resolves the model and effort with `lotan tiers
+resolve --agy <persona> --json`, so a linked worktree without `.lotan/` still
+resolves. Blocking single calls go out as `{ async: false, tasks: [{ agent,
+task }] }` (the `pi-subagents` 0.91 shape). The pane's logical provider then comes
 from the journal first. An `anthropic` pane keeps builders on Claude and sends
 reviews to `agy` when its Gemini quota is the healthiest non-self choice; a
 latched `google-ai-ultra` pane sends delegable builders to `agy` and reviews
@@ -271,6 +279,22 @@ the fallback, and a call `pi-subagents` cannot run as `external-cli` (model or
 other overrides, unresolved placeholders, input over 16 KiB) stays on Pi/Claude.
 The same extension latches the fallback itself: two `google-ai-ultra` HTTP 429s
 within five minutes, or one monthly-quota 429, set the file under its lock.
+`lotan fallback status` explains an active or forced latch that is not
+effective with an `effective_reason` in its JSON (and in parentheses in the
+text): `api-billing-mode`, `policy-off`, `provider-unconfigured`,
+`outside-repo-unconfigured` (no Git repository here, so `auth_keys` is
+unresolved; pass `--repo <target>`) or `agy-unavailable`. It is absent when the
+fallback is effective or inactive.
+
+For Pi, `lotan activate --user` merges the ladder's `subagents`
+bindings into the user-scope `$PI_CODING_AGENT_DIR/settings.json` (no
+`modelScope`, every other key kept), and `lotan init --user` installs inlined
+persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/` and
+`~/.gemini/config/plugins/lotan/agents/`. The reviewer-routing extension reads
+bindings from the checkout's `.pi/settings.json`, then `$LOTAN_RENDERED_ROOT`,
+then that user settings file. The repo-scope agy agents live in the tracked
+`.agents/agy-agents/` (formerly the gitignored `.lotan/agy-agents/`, retired by
+`init`/`update`); see [scheduler-payload.md](./scheduler-payload.md#user-scope-persona-agents).
 
 **Research panes** are routed like Build panes when `[worker] research_command`
 uses `{model}` (see Provider choice above): they flip provider by headroom, and
@@ -591,9 +615,20 @@ soft or hard shortfall and otherwise every `hygiene_interval_minutes`.
 Ambient caches are bounded to a 75% low watermark once one passes its cap (or
 holds entries older than `cache_max_age_days`): `GOCACHE` (`$GOCACHE` or
 `~/.cache/go-build`) loses its oldest-modified files inside the `00/`..`ff/`
-shard directories and never `trim.txt`, `testexpire.txt`, locks or symlinks;
-`golangci-lint`, `uv` and `npm` are trimmed the same way (`uv cache prune`
-first). `~/.cargo` is left to Cargo outside the hard floor. Trimming is
+shard directories and never `trim.txt`, `testexpire.txt`, locks or symlinks.
+Scheduled trims never evict `GOCACHE` or `golangci-lint` shard entries modified
+within the last 24 hours, even when the cache is over its cap: Go only refreshes
+a cache entry's mtime about once per hour, so an entry read by a running compile
+or link can appear over an hour old; the 24-hour floor keeps every active build
+entry intact. `uv` and `npm` are trimmed the same way with a 1-hour active-entry
+floor (`uv cache prune`
+runs first with a short `UV_LOCK_TIMEOUT` and a hard per-command deadline, and
+is skipped when another process holds the `uv` cache lock so the age and size
+trim still runs). Emergency toolchain cleans (`go clean -cache`, `uv cache
+clean`, `npm cache clean --force`) carry per-command deadlines, and each tick's
+entire disk hygiene pass is bounded to 30 seconds so no reclaim step can hold
+up hub lease acknowledgement. `~/.cargo` is left to Cargo outside the hard
+floor. Trimming is
 serialized host-wide by `~/.lotan/disk-gc.lock`: a scheduled pass that finds it
 held skips, a manual or emergency pass waits. The artifact strip removes the
 gitignored `[worktree] artifact_dirs` (nested at any depth) from linked
@@ -615,7 +650,7 @@ defaults are:
 | `hard_min_free_gib` / `_percent` / `_inode_percent` | `15` / `5` / `5` | Must not exceed the matching soft floor |
 | `recovery_hysteresis_gib` / `_inode_percent` | `2` / `1` | Margin above the hard floor before a hold clears |
 | `cache_max_age_days` | `14` | `0` turns age eviction off |
-| `gocache_max_gib`, `golangci_lint_cache_max_gib`, `uv_cache_max_gib`, `npm_cache_max_gib` | `10`, `2`, `5`, `2` | `0` turns a cap off |
+| `gocache_max_gib`, `golangci_lint_cache_max_gib`, `uv_cache_max_gib`, `npm_cache_max_gib` | `10`, `2`, `5`, `2` | `0` turns a cap off; on hosts with many concurrent Go slots (e.g. 6–8+), raise `gocache_max_gib` to ~3–4 GiB per busy slot (`20`–`30` GiB) so the active 24-hour working set fits under the cap |
 | `archive_max_days`, `archive_max_gib` | `30`, `2` | Archive retention; an archive whose `summary.json` names a worktree still on disk is kept |
 | `bench_max_runs`, `bench_max_days`, `bench_max_gib` | `50`, `30`, `1` | `bench.sqlite` pruning; `running` benchmarks are never deleted and `VACUUM` waits for space |
 | `git_maintenance_enabled`, `git_maintenance_interval_hours` | `true`, `24` | Serialized `git maintenance run --auto` (never `--prune=now`) |

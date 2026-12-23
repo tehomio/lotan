@@ -13,6 +13,7 @@ board_url = "https://miro.com/app/board/uXjVEDAiQ5U=/"
 section = "lotan"
 `
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture documentation table
 func TestResolveArchitectureLayerPrecedence(t *testing.T) {
 	opts := layeredFixture(t,
 		"[architecture]\nguidance = \"global guidance\"\n",
@@ -40,6 +41,8 @@ func TestResolveArchitectureLayerPrecedence(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture documentation table
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture Miro board table
 func TestResolveArchitectureRefusals(t *testing.T) {
 	const board = "board_url = \"https://miro.com/app/board/x/\"\n"
 	for _, tc := range []struct{ name, repo, want string }{
@@ -68,6 +71,7 @@ func TestResolveArchitectureRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture Miro board table
 func TestResolveArchitecturePerRepoModeAccepted(t *testing.T) {
 	root := buildFixture(t, "", ".agents/lifecycle.toml",
 		"[architecture.miro]\nenabled = true\nmode = \"per-repo\"\nboard_url = \"https://miro.com/app/board/x/\"\n")

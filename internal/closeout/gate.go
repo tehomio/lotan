@@ -18,9 +18,11 @@
 package closeout
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -420,16 +422,53 @@ func (c *Gate) releasePlease(next model.EpicCloseout, rel lifecycleconfig.Releas
 	return false
 }
 
-// releasePleasePRs picks, from prs, the earliest-merged Release Please pull
-// request whose merge commit descends from mergeSHA (covering) and the
-// first open one. ok is false when an ancestry check could not be answered.
+// releasePleasePRs picks, from prs, the Release Please pull request the epic
+// merged at mergeSHA is waiting on: covering is the covering pull request whose
+// release workflow completes the release, open the first open one. ok is false
+// when an ancestry check could not be answered.
+//
+// In a monorepo each package has its own Release Please pull request (head
+// ref suffix --components--<component>). A component pull request matches the
+// epic only when one of the merge commit's changed paths lies under the
+// component's package directory; a pull request without a component matches
+// unconditionally. An epic touching several components is released once every
+// touched component's pull request has merged: while any touched component
+// has no covering merged pull request but an open one, that open pull request
+// is returned (covering nil); covering is returned only when none remain
+// open. When git cannot say which paths the epic changed, matching falls back
+// to treating every pull request as one package.
 func (c *Gate) releasePleasePRs(
 	prs []github.PullRequestRef, mergeSHA string,
 ) (covering, open *github.PullRequestRef, ok bool) {
+	paths := c.changedPathsForCommit(mergeSHA)
+	var dirs map[string]string
+	if len(paths) > 0 {
+		dirs = c.releasePleaseComponentPaths(mergeSHA)
+	}
+	// coveredBy is each component's earliest-merged covering pull request.
+	earlier := func(a, b *github.PullRequestRef) bool {
+		if !a.MergedAt.Equal(b.MergedAt) {
+			return a.MergedAt.Before(b.MergedAt)
+		}
+		return a.Number < b.Number
+	}
+	coveredBy := map[string]*github.PullRequestRef{}
+	type openPR struct {
+		component string
+		pr        *github.PullRequestRef
+	}
+	var opens []openPR
 	for i := range prs {
 		pr := prs[i]
 		if !isReleasePleasePR(pr, c.DefaultBranch) {
 			continue
+		}
+		comp := ""
+		if len(paths) > 0 {
+			comp = releasePleaseComponent(pr.HeadRefName)
+			if comp != "" && !componentTouched(paths, componentDir(dirs, comp)) {
+				continue
+			}
 		}
 		switch {
 		case pr.State == model.PrMerged && pr.MergeSHA != "":
@@ -437,14 +476,152 @@ func (c *Gate) releasePleasePRs(
 			if !answered {
 				return nil, nil, false
 			}
-			if descends && (covering == nil || pr.MergedAt.Before(covering.MergedAt)) {
-				covering = &pr
+			if prev := coveredBy[comp]; descends && (prev == nil || earlier(&pr, prev)) {
+				coveredBy[comp] = &pr
 			}
-		case pr.State == model.PrOpen && open == nil:
-			open = &pr
+		case pr.State == model.PrOpen:
+			opens = append(opens, openPR{component: comp, pr: &pr})
 		}
 	}
-	return covering, open, true
+	for _, o := range opens {
+		if coveredBy[o.component] == nil {
+			open = o.pr
+			break
+		}
+	}
+	if open != nil {
+		// A touched component is still unreleased: the epic is not covered yet.
+		return nil, open, true
+	}
+	for _, pr := range coveredBy {
+		if covering == nil || earlier(covering, pr) {
+			covering = pr
+		}
+	}
+	return covering, nil, true
+}
+
+// releasePleaseComponentMarker separates the base branch from the component
+// in a monorepo Release Please head ref
+// (release-please--branches--<base>--components--<component>).
+const releasePleaseComponentMarker = "--components--"
+
+// releasePleaseConfigFile is Release Please's manifest configuration.
+const releasePleaseConfigFile = "release-please-config.json"
+
+// releasePleaseComponent is the component a Release Please head ref names, or
+// "" for a single-package pull request.
+func releasePleaseComponent(headRef string) string {
+	if !strings.HasPrefix(headRef, "release-please--") {
+		return ""
+	}
+	_, comp, found := strings.Cut(headRef, releasePleaseComponentMarker)
+	if !found {
+		return ""
+	}
+	return comp
+}
+
+// componentDir is the repository directory of component: its package
+// directory in dirs, else the component itself.
+func componentDir(dirs map[string]string, comp string) string {
+	if dir, ok := dirs[comp]; ok {
+		return dir
+	}
+	return cleanRepoPath(comp)
+}
+
+// cleanRepoPath is p as a slash-separated repository-relative path with no
+// leading "./" or trailing "/"; the repository root is ".".
+func cleanRepoPath(p string) string {
+	return path.Clean(strings.TrimPrefix(p, "/"))
+}
+
+// componentTouched reports whether any of paths is dir or lies under it; the
+// repository root (".") holds every path.
+func componentTouched(paths []string, dir string) bool {
+	if dir == "." {
+		return true
+	}
+	return slices.ContainsFunc(paths, func(p string) bool {
+		return p == dir || strings.HasPrefix(p, dir+"/")
+	})
+}
+
+// changedPathsForCommit is the paths the commit sha changed against its first
+// parent, or nil when git cannot say.
+func (c *Gate) changedPathsForCommit(sha string) []string {
+	result, err := c.runner().Run([]string{
+		worktrees.GitBin, "-C", c.Repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", sha,
+	}, process.Options{NoCheck: true})
+	if err != nil || result.ReturnCode != 0 {
+		return nil
+	}
+	var paths []string
+	for line := range strings.SplitSeq(result.Stdout, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			paths = append(paths, cleanRepoPath(line))
+		}
+	}
+	return paths
+}
+
+// releasePleaseComponentPaths maps each component name in the
+// release-please-config.json at sha to its package directory (the "packages"
+// key). A package's component is, in priority order over sorted package keys:
+// its explicit "component"; else its "package-name" (and, for "@scope/name",
+// the unscoped "name"), when unclaimed; else, for a non-root directory, its
+// base name, when no other package shares it and it is unclaimed. It is nil
+// when the file is absent or unreadable; only the repository's structural
+// layout is read, never policy.
+func (c *Gate) releasePleaseComponentPaths(sha string) map[string]string {
+	result, err := c.runner().Run([]string{
+		worktrees.GitBin, "-C", c.Repo, "show", sha + ":" + releasePleaseConfigFile,
+	}, process.Options{NoCheck: true})
+	if err != nil || result.ReturnCode != 0 {
+		return nil
+	}
+	var cfg struct {
+		Packages map[string]struct {
+			Component   string `json:"component"`
+			PackageName string `json:"package-name"`
+		} `json:"packages"`
+	}
+	if json.Unmarshal([]byte(result.Stdout), &cfg) != nil {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(cfg.Packages))
+	dirs := make(map[string]string, len(cfg.Packages))
+	mapped := map[string]bool{} // package keys that already have a component
+	claim := func(name, key string) {
+		if _, taken := dirs[name]; name != "" && !taken {
+			dirs[name] = cleanRepoPath(key)
+			mapped[key] = true
+		}
+	}
+	for _, key := range keys {
+		claim(cfg.Packages[key].Component, key)
+	}
+	for _, key := range keys {
+		if mapped[key] {
+			continue
+		}
+		name := cfg.Packages[key].PackageName
+		claim(name, key)
+		if _, suffix, scoped := strings.Cut(name, "/"); scoped && strings.HasPrefix(name, "@") {
+			claim(suffix, key)
+		}
+	}
+	bases := map[string]int{}
+	for _, key := range keys {
+		bases[path.Base(cleanRepoPath(key))]++
+	}
+	for _, key := range keys {
+		if dir := cleanRepoPath(key); !mapped[key] && dir != "." && bases[path.Base(dir)] == 1 {
+			claim(path.Base(dir), key)
+		}
+	}
+	return dirs
 }
 
 // isReleasePleasePR reports whether pr is a Release Please pull request into
@@ -698,6 +875,7 @@ func Data(next model.EpicCloseout) map[string]any {
 		"release_pr_url": next.ReleasePRURL, "release_pr_merge_sha": next.ReleasePRMergeSHA,
 		"release_run_id": next.ReleaseRunID, "release_run_url": next.ReleaseRunURL,
 		"release_tag": next.ReleaseTag, "detail": next.Detail,
+		"acceptance_status": next.AcceptanceStatus, "acceptance_head_sha": next.AcceptanceHeadSHA,
 	} {
 		if value != "" {
 			data[key] = value
@@ -708,6 +886,9 @@ func Data(next model.EpicCloseout) map[string]any {
 	}
 	if next.ReleasePRNumber > 0 {
 		data["release_pr_number"] = next.ReleasePRNumber
+	}
+	if next.AcceptanceRound > 0 {
+		data["acceptance_round"] = next.AcceptanceRound
 	}
 	return data
 }

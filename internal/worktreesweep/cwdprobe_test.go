@@ -133,6 +133,34 @@ func TestBusyPathsSkipsZombie(t *testing.T) {
 	}
 }
 
+// An exiting process loses its cwd just before it reads as a zombie, so the
+// first look finds a live status with no cwd.
+func TestBusyPathsSkipsProcessCaughtExiting(t *testing.T) {
+	root := fakeProc(t)
+	addProc(t, root, "100", "", statusFor("R (running)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "200", "/a/tree", statusFor("S (sleeping)", os.Getuid(), os.Getuid()))
+	exiting := filepath.Join(root, "100", "cwd")
+	looks := 0
+	old := readlinkCwd
+	readlinkCwd = func(path string) (string, error) {
+		if path == exiting {
+			if looks++; looks == 2 {
+				addProc(t, root, "100", "", statusFor("Z (zombie)", os.Getuid(), os.Getuid()))
+			}
+		}
+		return old(path)
+	}
+	t.Cleanup(func() { readlinkCwd = old })
+
+	busy, err := busyPaths()
+	if err != nil {
+		t.Fatalf("a process caught exiting must be skipped: %v", err)
+	}
+	if !busy["/a/tree"] || len(busy) != 1 {
+		t.Errorf("busy = %v", busy)
+	}
+}
+
 func TestBusyPathsErrorsOnUnparsableStatus(t *testing.T) {
 	for name, status := range map[string]string{
 		"garbage":      "this is not a status file\n",

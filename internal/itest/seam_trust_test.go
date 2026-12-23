@@ -66,18 +66,29 @@ func trustDropCommitted(e *Env, path string) {
 
 // ---- IT-TRUST-01 -------------------------------------------------------------
 
-func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
+func TestITTrust01PolicyAndStealth(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=disk-space-management
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",
 		SpecRefs: []string{
 			"openspec/specs/lotan/configuration/spec.md#Local-only security trust boundary",
 			"openspec/specs/lotan/tiers/spec.md#Tier ladder keys",
+			"openspec/specs/lotan/cli/spec.md#Zero-commit stealth onboarding (`lotan init --stealth`)",
+			"openspec/specs/lotan/configuration/spec.md#Stealth mode ignores repository-committed configuration, lifecycle, tier, and overlay files",
 		},
 		RegressionBead: "lotan-ffta.1",
 	})
+	t.Run("policy", func(t *testing.T) {
+		runITTrust01CommittedPolicyDefaultDeny(t, ctx)
+	})
+	t.Run("stealth", func(t *testing.T) {
+		runITTrust01StealthZeroCommit(t, ctx)
+	})
+}
+
+func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
 	e.InstallShim("gh", &GhState{})
@@ -152,7 +163,7 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 	}
 }
 
-// ---- IT-TRUST-02 -------------------------------------------------------------
+// ---- IT-TRUST-01 (stealth zero-commit) ---------------------------------------
 
 // trustBdTool is the bd shim that also answers `bd init`, which stealth
 // onboarding runs once in the private tracker directory.
@@ -198,18 +209,7 @@ func trustTree(t testing.TB, root string) []string {
 	return out
 }
 
-func TestITTrust02StealthZeroCommit(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=sandbox-network-isolation
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-TRUST-02",
-		Boundary: "trust",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Zero-commit stealth onboarding (`lotan init --stealth`)",
-			"openspec/specs/lotan/configuration/spec.md#Stealth mode ignores repository-committed configuration, lifecycle, tier, and overlay files",
-		},
-		RegressionBead: "lotan-sv0",
-	})
+func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	installShimAs(e, "bd", trustBdTool, &BdState{Actor: "itest"})
 	e.InstallShim("gh", &GhState{})
@@ -753,7 +753,7 @@ func (w *trustSandboxWorld) requireRefused(res Result, evs []condEvent, want str
 
 func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=sandbox-network-isolation
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-04",
 		Boundary: "trust",
@@ -1114,8 +1114,9 @@ func TestITTrust05PATForge(t *testing.T) {
 		cfgPath := filepath.Join(e.Home, ".lotan", "trust.toml")
 		writeFile(t, cfgPath, "[supervisor.renovate]\nenabled = true\n", 0o600)
 		e.Setenv("LOTAN_CONFIG", cfgPath)
+		e.Setenv("LOTAN_SUPERVISOR_FLOW_POLL_INTERVAL", "200ms")
 
-		// Flows are polled every supervisorrun.FlowPollInterval (10s).
+		// Flows default to supervisorrun.FlowPollInterval (10s), overridden above to 200ms for Tier-1 speed.
 		sup := e.Start("lotan supervisor run", e.Repo, bins.Lotan, "supervisor", "run", "--id", "sup")
 		WaitFor(t, 20*time.Second, "the Renovate flow to merge PR #5", func() bool {
 			var gh GhState

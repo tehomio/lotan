@@ -493,6 +493,12 @@ const (
 	// episode alerted only when updated_at equals the entry's current
 	// UpdatedAt, mirroring RunHumanAlerted.
 	EpicCloseoutAlerted = "epic.closeout_alerted"
+
+	// EpicAcceptanceWaived: a human operator waived the epic acceptance gate
+	// for a specific head_sha in standalone local mode. Recorded against the
+	// scheduler's own run with ActorHuman as an audit record; the active waiver
+	// itself lives in the epic bead's acceptance_json metadata.
+	EpicAcceptanceWaived = "epic.acceptance_waived"
 )
 
 // --- pause: an operator stopping admission while runs in flight drain ------
@@ -770,6 +776,9 @@ const (
 	// WorkflowResearch is the RunClaimedWorkflowKey value of a run dispatched
 	// from a research request.
 	WorkflowResearch = "research"
+	// WorkflowAcceptance is the RunClaimedWorkflowKey value of a read-only epic
+	// acceptance run dispatched against an epic integration branch tip.
+	WorkflowAcceptance = "acceptance"
 
 	// BeadClosedReasonKey is the additive run.bead_closed data key saying why
 	// the scheduler recorded the close. Informational: the fold reads none of it.
@@ -1059,6 +1068,7 @@ var knownEvents = map[string]struct{}{
 	EpicCloseoutUpdated:    {},
 	EpicCloseoutCleared:    {},
 	EpicCloseoutAlerted:    {},
+	EpicAcceptanceWaived:   {},
 	PauseSet:               {},
 	PauseCleared:           {},
 	ResearchRequested:      {},

@@ -229,6 +229,10 @@ func newRenderer(entries []archive.Entry, override []byte) (*renderer, map[strin
 			roles[name], _ = role.(string)
 		}
 	}
+	reviewShell, err := validateReviewShell(cfg, sources["personas"])
+	if err != nil {
+		return nil, nil, err
+	}
 	if patterns["agy"] != "" {
 		if len(roles) != len(sources["personas"]) {
 			return nil, nil, fmt.Errorf("adapters: agy requires a role for every persona")
@@ -251,7 +255,7 @@ func newRenderer(entries []archive.Entry, override []byte) (*renderer, map[strin
 			return nil, nil, fmt.Errorf("adapters: %s: %w", tiers.AgyDefaultPath, err)
 		}
 	}
-	return &renderer{byPath: byPath, patterns: patterns, tmpls: tmpls, descs: descs, bindings: bindings, roles: roles, agyModels: native.NamedAgents, owners: map[string]string{}}, sources, nil
+	return &renderer{byPath: byPath, patterns: patterns, tmpls: tmpls, descs: descs, bindings: bindings, roles: roles, reviewShell: reviewShell, agyModels: native.NamedAgents, owners: map[string]string{}}, sources, nil
 }
 
 // resolveTierBindings applies the tier ladder before checking the orchestrator floor.
@@ -390,15 +394,16 @@ type binding struct {
 }
 
 type renderer struct {
-	byPath    map[string][]byte
-	patterns  map[string]string
-	tmpls     map[string]string
-	descs     map[string]string
-	bindings  map[string]binding
-	roles     map[string]string
-	agyModels map[string]string
-	owners    map[string]string
-	out       []archive.Entry
+	byPath      map[string][]byte
+	patterns    map[string]string
+	tmpls       map[string]string
+	descs       map[string]string
+	bindings    map[string]binding
+	roles       map[string]string
+	reviewShell map[string]bool
+	agyModels   map[string]string
+	owners      map[string]string
+	out         []archive.Entry
 }
 
 func (r *renderer) add(kind, name string) error {
@@ -436,12 +441,17 @@ func (r *renderer) addAgy(name, source, role string) error {
 		return err
 	}
 	tools := "read_file, list_dir, grep_search, find_by_name"
-	if role == "author" {
+	switch role {
+	case "author":
 		tools += ", run_command, write_to_file, replace_file_content"
 		if name == "build-orchestrator" || isResearchSkill(name) {
 			tools += ", invoke_subagent"
 		}
-	} else if role != "review" {
+	case "review":
+		if r.reviewShell[name] {
+			tools += ", run_command"
+		}
+	default:
 		return fmt.Errorf("adapters: invalid agy role %q for %s", role, name)
 	}
 	model := "inherit"
@@ -457,7 +467,14 @@ func (r *renderer) addAgy(name, source, role string) error {
 	if !isResearchSkill(name) {
 		contextBrief = "\n\n" + strings.TrimSuffix(contextBriefSection, "\n")
 	}
-	content, err := renderTemplate(r.tmpls["agy"], map[string]string{"name": name, "source": source, "description": quoted, "tools": tools, "model": model, "context_brief": contextBrief})
+	// A repo-scope canonical persona pointer also names the user-scope copy:
+	// a worktree can lack the gitignored .lotan/. Overlay sources and the
+	// research skill carry no such hint.
+	sourceFallback := ""
+	if strings.HasPrefix(source, lotanCore+"/personas/") {
+		sourceFallback = " (or `~/" + source + "` if `" + lotanCore + "/` is absent in a worktree)"
+	}
+	content, err := renderTemplate(r.tmpls["agy"], map[string]string{"name": name, "source": source, "source_fallback": sourceFallback, "description": quoted, "tools": tools, "model": model, "context_brief": contextBrief})
 	if err != nil {
 		return err
 	}

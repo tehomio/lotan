@@ -165,6 +165,7 @@ func configJSONWithTelemetryLayer(t *testing.T, layerTOML string) []byte {
 	return stdout.Bytes()
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#config reports the telemetry table without values
 func TestConfigTelemetryPrintsRoutingDisabledStateAndCredentialSourceKind(t *testing.T) {
 	out := configJSONWithTelemetryLayer(t, telemetryFullTOML)
 	var doc struct {
@@ -190,6 +191,7 @@ func TestConfigTelemetryPrintsRoutingDisabledStateAndCredentialSourceKind(t *tes
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#config never prints header or attribute values
 func TestConfigTelemetryPrintsNoSecretValue(t *testing.T) {
 	out := string(configJSONWithTelemetryLayer(t, telemetryFullTOML))
 	for _, secret := range []string{"PREFIX-SECRET-MARKER", "HEADER-VALUE-ZETA", "HEADER-VALUE-ALPHA", "ATTRIBUTE-VALUE-ZONE", "ATTRIBUTE-VALUE-NAME"} {
@@ -204,6 +206,7 @@ func TestConfigTelemetryPrintsNoSecretValue(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#config reports the telemetry table without values
 func TestConfigTelemetryDefaultsAreEnabledWithNoCredentialSource(t *testing.T) {
 	out := configJSONWithTelemetryLayer(t, "")
 	var doc struct {
@@ -311,5 +314,38 @@ func TestConfigRendersSandboxIsolatedNetworkAndAllowHostPorts(t *testing.T) {
 	}
 	if want := []int{4318, 5432}; !reflect.DeepEqual(doc.Worker.Sandbox.AllowHostPorts, want) {
 		t.Errorf("worker.sandbox.allow_host_ports = %v, want %v", doc.Worker.Sandbox.AllowHostPorts, want)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan config --json` projects `refresh.main_sync_timeout_seconds`
+func TestConfigProjectsTheEffectiveMainSyncTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, toml string
+		want       float64
+	}{
+		{"omitted prints the 600s default", "poll_interval_seconds = 30\n", 600},
+		{"layer override", "[refresh]\nmain_sync_timeout_seconds = 42.5\n", 42.5},
+		{"zero disables the bound", "[refresh]\nmain_sync_timeout_seconds = 0\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateEnvironment(t)
+			t.Setenv("HOME", fitHome(t))
+			target := writeTempRepo(t, tc.toml)
+			var out, errb bytes.Buffer
+			if code := run([]string{"--repo", target, "--json", "config"}, &out, &errb); code != exitOK {
+				t.Fatalf("`config` exited %d, stderr %q", code, errb.String())
+			}
+			var doc struct {
+				Refresh struct {
+					MainSyncTimeoutSeconds *float64 `json:"main_sync_timeout_seconds"`
+				} `json:"refresh"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+				t.Fatalf("decode %q: %v", out.String(), err)
+			}
+			if got := doc.Refresh.MainSyncTimeoutSeconds; got == nil || *got != tc.want {
+				t.Errorf("config --json refresh.main_sync_timeout_seconds = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

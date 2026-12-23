@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
@@ -497,6 +498,56 @@ func TestUpdateChannelFromConfigAndFlagWins(t *testing.T) {
 	}
 	if len(*got) != 2 || (*got)[0].Channel != update.ChannelNightly || (*got)[1].Channel != update.ChannelStable {
 		t.Fatalf("requests %+v", *got)
+	}
+}
+
+// TestUpdatePassesRollbackSettingsAndReportsTheSnapshot pins that the [update]
+// soak window and snapshot retention reach the swap (with the post-swap health
+// gate on), and that the pre-upgrade snapshot id is reported.
+func TestUpdatePassesRollbackSettingsAndReportsTheSnapshot(t *testing.T) {
+	repo, _ := verifyEnv(t)
+	updateSetVersion(t, "1.2.0")
+	updateLocalLayer(t, repo, "[update]\nsoak_seconds = 90\nrollback_keep_snapshots = 5\n")
+	got := updateStub(t, update.Result{From: "1.2.0", To: "1.3.0", Exe: "/x", Swapped: true, SnapshotID: "20260102T030405Z-1.2.0"}, nil)
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update")
+	var d updateDocument
+	if err := json.Unmarshal([]byte(out), &d); err != nil || code != exitOK || d.SnapshotID != "20260102T030405Z-1.2.0" || d.RolledBack {
+		t.Fatalf("code %d doc %q err %v stderr %q", code, out, err, errs)
+	}
+	r := (*got)[0]
+	if r.VerifyHealth || r.SoakDuration != 90*time.Second || r.KeepSnapshots != 5 {
+		t.Errorf("repo-scope request = %+v, want no `verify --user` gate (the user assets were not reconciled), a 90s soak and 5 snapshots", r)
+	}
+	if code, _, errs := runCapture(t, "--repo", repo, "--json", "update", "--user"); code != exitOK {
+		t.Fatalf("update --user: code %d stderr %q", code, errs)
+	}
+	if r := (*got)[1]; !r.VerifyHealth {
+		t.Errorf("user-scope request = %+v, want the `verify --user` health gate", r)
+	}
+}
+
+// TestUpdateReportsARolledBackSwap pins the outcome of a swapped binary that
+// failed its health check: the host was restored, so it exits 2 with the cause
+// on stderr and, with --json, a document naming the snapshot and the rollback.
+func TestUpdateReportsARolledBackSwap(t *testing.T) {
+	repo, _ := verifyEnv(t)
+	updateSetVersion(t, "1.2.0")
+	for _, tc := range []struct {
+		name       string
+		res        update.Result
+		wantRolled bool
+		wantErr    string
+	}{
+		{"rolled back", update.Result{From: "1.2.0", To: "1.3.0", SnapshotID: "snap-1", RolledBack: true}, true, ""},
+		{"rollback failed", update.Result{From: "1.2.0", To: "1.3.0", SnapshotID: "snap-1", RollbackError: "restore refused"}, false, "restore refused"},
+	} {
+		updateStub(t, tc.res, errors.New("post-update health check failed: verify --user exited 1"))
+		code, out, errs := runCapture(t, "--repo", repo, "--json", "update")
+		var d updateDocument
+		if err := json.Unmarshal([]byte(out), &d); err != nil || code != exitError || d.Swapped || d.SnapshotID != "snap-1" ||
+			d.RolledBack != tc.wantRolled || d.RollbackError != tc.wantErr || !strings.Contains(errs, "post-update health check failed") {
+			t.Fatalf("%s: code %d doc %q err %v stderr %q", tc.name, code, out, err, errs)
+		}
 	}
 }
 

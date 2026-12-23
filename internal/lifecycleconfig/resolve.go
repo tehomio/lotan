@@ -85,6 +85,7 @@ type Release struct {
 	Workflows      Point[[]string] `json:"workflows,omitempty"`
 	Command        Point[*string]  `json:"command,omitempty"`
 	TimeoutMinutes Point[int]      `json:"timeout_minutes"`
+	Pipeline       ReleasePipeline `json:"pipeline"`
 }
 
 // Effective is the resolved lifecycle, with the same JSON shape as the
@@ -101,9 +102,12 @@ type Effective struct {
 	Review          Review                     `json:"review"`
 	Hooks           Hooks                      `json:"hooks"`
 	Release         Release                    `json:"release"`
+	Acceptance      Acceptance                 `json:"acceptance"`
+	SpecTests       SpecTests                  `json:"spec_tests"`
 	Architecture    Architecture               `json:"architecture"`
 	UX              UX                         `json:"ux"`
 	DevOps          DevOps                     `json:"devops"`
+	QA              QA                         `json:"qa"`
 }
 
 // ResolveOptions names every layer's location. A blank directory skips its
@@ -172,6 +176,10 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
+	specTests, err := resolveSpecTests(layers)
+	if err != nil {
+		return Effective{}, err
+	}
 	architecture, err := resolveArchitecture(layers)
 	if err != nil {
 		return Effective{}, err
@@ -181,6 +189,10 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 		return Effective{}, err
 	}
 	devops, err := resolveDevOps(layers)
+	if err != nil {
+		return Effective{}, err
+	}
+	qa, err := resolveQA(layers)
 	if err != nil {
 		return Effective{}, err
 	}
@@ -200,9 +212,12 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 		Review:          mergeReview(layers),
 		Hooks:           mergeHooks(layers),
 		Release:         release,
+		Acceptance:      resolveAcceptance(layers),
+		SpecTests:       specTests,
 		Architecture:    architecture,
 		UX:              ux,
 		DevOps:          devops,
+		QA:              qa,
 	}, nil
 }
 

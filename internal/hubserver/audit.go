@@ -1,12 +1,15 @@
 package hubserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
 )
 
 // Audit outcomes, re-exported so action handlers need no hubstore import.
@@ -37,31 +40,79 @@ type AuditEvent struct {
 // errNoAuditStore reports that no store is configured to hold the audit trail.
 var errNoAuditStore = errors.New("no hub store is configured for the action audit")
 
+// WithHubActor attaches a hub-initiated system principal to ctx so server-side
+// audit rows are attributed to a reserved hub actor name rather than
+// ActorUnauthenticated. An empty name defaults to ActorHubServer. Any
+// request-scoped declared actor hint is cleared so hub-initiated rows do not
+// inherit a caller's X-Lotan-Actor header.
+func WithHubActor(ctx context.Context, name string) context.Context {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = ActorHubServer
+	}
+	ctx = context.WithValue(ctx, principalKey{}, Principal{Role: "system", Name: name})
+	return context.WithValue(ctx, declaredActorKey{}, "")
+}
+
 // audit appends ev to hub_action_audit, attributed to the Principal on ctx
-// (an absent principal is recorded with an empty role). Denied and failed
-// attempts are recorded like successes. A returned error means the row is NOT
-// durable; mutating handlers must treat that as a failure rather than act
+// (an absent principal is recorded with an empty role and
+// ActorUnauthenticated; a principal with an empty name falls back to its role
+// or ActorHubServer so ActorName is never empty). Denied and failed attempts
+// are recorded like successes. Reason and detail are secret-scrubbed
+// (redact.Secrets) before they are written. A returned error means the row is
+// NOT durable; mutating handlers must treat that as a failure rather than act
 // unaudited.
 func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	if s.opts.Store == nil {
 		return errNoAuditStore
 	}
 	detail := ""
-	if ev.Detail != nil {
-		b, err := json.Marshal(ev.Detail)
+	declared := DeclaredActorFrom(ctx)
+	if ev.Detail != nil || declared != "" {
+		b, err := encodeAuditDetail(ev.Detail, declared)
 		if err != nil {
 			return fmt.Errorf("audit %s: encode detail: %w", ev.Action, err)
 		}
-		detail = string(b)
+		detail = redact.Secrets(string(b))
+		if !json.Valid([]byte(detail)) {
+			// A redaction that broke the JSON keeps the row's detail an object.
+			b, _ = json.Marshal(map[string]string{"redacted": detail})
+			detail = string(b)
+		}
 	}
-	p, _ := PrincipalFrom(ctx)
+	p, ok := PrincipalFrom(ctx)
+	actorName := strings.TrimSpace(p.Name)
+	if !ok {
+		actorName = ActorUnauthenticated
+	} else if actorName == "" {
+		actorName = cmp.Or(strings.TrimSpace(p.Role), ActorHubServer)
+	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
-		At: s.auth.now(), ActorRole: p.Role, ActorName: p.Name, ActorTokenID: p.TokenID,
+		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID,
 		HubRepoID: ev.Repo, Action: ev.Action, Target: ev.Target,
-		Outcome: ev.Outcome, Reason: ev.Reason, DetailJSON: detail,
+		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
 	})
 	if err != nil {
 		return fmt.Errorf("audit %s: %w", ev.Action, err)
 	}
 	return nil
+}
+
+func encodeAuditDetail(v any, declared string) ([]byte, error) {
+	if declared == "" {
+		return json.Marshal(v)
+	}
+	if v == nil {
+		return json.Marshal(map[string]any{"declaredActor": declared})
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(b, &obj); err == nil && obj != nil {
+		obj["declaredActor"] = declared
+		return json.Marshal(obj)
+	}
+	return json.Marshal(map[string]any{"value": v, "declaredActor": declared})
 }

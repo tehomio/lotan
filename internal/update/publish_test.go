@@ -146,6 +146,7 @@ func assertPristineFrom(t *testing.T, root, head, status string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
 func TestPublishRepoAssetsOpensAndReusesPRWithoutTouchingCheckout(t *testing.T) {
 	tg, remote, rel, want := publishRepo(t, true)
 	gh := fakeGH(t)
@@ -196,6 +197,7 @@ func TestPublishRepoAssetsAutoMergeRefusedKeepsPROpen(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
 func TestPublishRepoAssetsNoOpWhenAssetsMatch(t *testing.T) {
 	tg, remote, _, _ := publishRepo(t, false)
 	gh := fakeGH(t)
@@ -257,6 +259,7 @@ func TestPublishRepoAssetsKeepsLocalBranchWhenUnpublishable(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
 func TestPublishRepoAssetsReconcilesNonGitRootInPlace(t *testing.T) {
 	isolateHome(t)
 	isolateState(t)
@@ -314,6 +317,71 @@ func TestPublishRepoAssetsCommitsRetiredLegacyPersonas(t *testing.T) {
 	}
 	if calls := ghCalls(t, gh); countPrefix(calls, "pr create") != 1 {
 		t.Fatalf("gh calls: %v", calls)
+	}
+}
+
+// A tracked legacy .lotan/agy-agents agent is retired on the published branch
+// only; the primary checkout keeps the tracked file.
+func TestPublishRepoAssetsRetiresTrackedLegacyAgyAgentOnBranchOnly(t *testing.T) {
+	tg, remote, _, _ := publishRepo(t, false)
+	fakeGH(t)
+	const legacy = ".lotan/agy-agents/agy-mid-engineer.md"
+	writeAt(t, tg, archive.Entry{Path: legacy, Content: []byte(adapters.GeneratedMarker + "\nold\n")})
+	gitIn(t, tg.Root, "add", "-A")
+	gitIn(t, tg.Root, "commit", "--quiet", "-m", "legacy agy agent")
+	gitIn(t, tg.Root, "push", "--quiet", "origin", "main")
+	head := gitIn(t, tg.Root, "rev-parse", "HEAD")
+
+	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Reconcile.Retired, []string{legacy}) {
+		t.Fatalf("retired %v, want %s", res.Reconcile.Retired, legacy)
+	}
+	assertPristine(t, tg.Root, head)
+	if _, err := os.Stat(tg.Path(legacy)); err != nil {
+		t.Fatalf("tracked legacy agent touched in the primary checkout: %v", err)
+	}
+	if got := gitIn(t, remote, "ls-tree", "--name-only", res.Branch, "--", legacy); got != "" {
+		t.Fatalf("retired %s still on the published branch", legacy)
+	}
+}
+
+// In a split install (gitignored .lotan/) the legacy agent is a local copy and
+// is retired in place, with nothing committed.
+func TestPublishRepoAssetsRetiresGitignoredLegacyAgyAgentInPlace(t *testing.T) {
+	requireGit(t)
+	isolateHome(t)
+	isolateState(t)
+	base := t.TempDir()
+	remote, work := filepath.Join(base, "origin.git"), filepath.Join(base, "work")
+	gitIn(t, base, "init", "--quiet", "--bare", "-b", "main", remote)
+	gitIn(t, base, "init", "--quiet", "-b", "main", work)
+	tg := install.Target{Scope: install.ScopeRepo, Root: work}
+	installPayload(t, tg)
+	const legacy = ".lotan/agy-agents/agy-mid-engineer.md"
+	writeAt(t, tg, archive.Entry{Path: legacy, Content: []byte(adapters.GeneratedMarker + "\nold\n")})
+	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte(".lotan/\n.beads/formulas/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "--quiet", "-m", "install adapters")
+	gitIn(t, work, "remote", "add", "origin", remote)
+	gitIn(t, work, "push", "--quiet", "-u", "origin", "main")
+	head := gitIn(t, work, "rev-parse", "HEAD")
+	fakeGH(t)
+
+	res, err := PublishRepoAssets(PublishRequest{Target: tg, Version: "1.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Reconcile.Retired, []string{legacy}) {
+		t.Fatalf("retired %v, want %s", res.Reconcile.Retired, legacy)
+	}
+	assertPristine(t, work, head)
+	if _, err := os.Lstat(tg.Path(legacy)); !os.IsNotExist(err) {
+		t.Fatalf("gitignored legacy agent still present: %v", err)
 	}
 }
 

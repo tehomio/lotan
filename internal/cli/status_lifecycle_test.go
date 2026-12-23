@@ -25,6 +25,7 @@ engineer_tier = "junior"
 paths = []
 `
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces resolved lifecycle UX policy and `ux-designer` ownership
 func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
 	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
@@ -33,10 +34,19 @@ func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 test = "check repo"
 [handoff]
 default = "branch"
+[acceptance]
+max_remediation_rounds = 3
+[spec_tests]
+enabled = true
+test_globs = ["internal/**/*_test.go"]
 [ux]
 surface = "web"
 paths = ["internal/hubui/"]
 verify_command = "mise run hubui:verify"
+[qa]
+enabled = true
+paths = ["internal/cli/"]
+probe_command = "mise run test:affected"
 `)
 	writeStatusTiersFile(t, root, overlayManifest, `[personas.local]
 role = "author"
@@ -63,11 +73,20 @@ owns = ["tools/"]
 	if e.Handoff.Value != "branch" || e.Handoff.Source != "repo" || len(e.PackageOwners) != 3 || e.PackageOwners[1].Persona != "local" || e.PackageOwners[1].Source != "repo" {
 		t.Fatalf("unexpected effective lifecycle: %+v", e)
 	}
+	if qa := e.QA; !qa.Enabled.Value || qa.Enabled.Source != "repo" || len(qa.Paths.Value) != 1 ||
+		qa.Paths.Value[0] != "internal/cli/" || qa.ProbeCommand.Value == nil || *qa.ProbeCommand.Value != "mise run test:affected" {
+		t.Fatalf("unexpected lifecycle qa %+v", qa)
+	}
 	if ux := e.UX; ux.Surface.Value == nil || *ux.Surface.Value != "web" || ux.Surface.Source != "repo" ||
 		len(ux.Paths.Value) != 1 || ux.Paths.Value[0] != "internal/hubui/" ||
 		ux.VerifyCommand.Value == nil || *ux.VerifyCommand.Value != "mise run hubui:verify" ||
 		e.PackageOwners[2].Persona != "ux-designer" || e.PackageOwners[2].Paths[0] != "internal/hubui/" {
 		t.Fatalf("unexpected lifecycle ux %+v and owners %+v", ux, e.PackageOwners)
+	}
+	if a, st := e.Acceptance, e.SpecTests; a.Mode.Value != "required" || a.Mode.Source != "core" ||
+		a.MaxRemediationRounds.Value != 3 || a.MaxRemediationRounds.Source != "repo" ||
+		!st.Enabled.Value || st.Enabled.Source != "repo" || st.CoverageMode.Value != "diff" || st.CoverageMode.Source != "core" {
+		t.Fatalf("unexpected lifecycle acceptance %+v and spec_tests %+v", a, st)
 	}
 	var raw struct {
 		Lifecycle struct {

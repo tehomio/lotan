@@ -202,7 +202,7 @@ func TestPiRunnerSeedsAnAccessOnlyLoginFromTheHostAgentDir(t *testing.T) {
 	host := hostStore(t)
 	before, _ := os.ReadFile(filepath.Join(host, "auth.json"))
 	pi := fakePi(t, "report")
-	bare := runReport(t, &PiRunner{Pi: pi}, TrialSpec{Model: "anthropic/claude"})
+	bare := runReport(t, &PiRunner{UnsafeNoSandbox: true, Pi: pi}, TrialSpec{Model: "anthropic/claude"})
 	if bare.HasAuth {
 		t.Fatalf("no HostAgentDir must seed nothing: %+v", bare)
 	}
@@ -219,7 +219,7 @@ func TestPiRunnerSeedsAnAccessOnlyLoginFromTheHostAgentDir(t *testing.T) {
 		"a !command key entry is never narrowed":  {"cmdkey/m", []string{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rep := runReport(t, &PiRunner{Pi: pi, HostAgentDir: host}, TrialSpec{Model: tc.model})
+			rep := runReport(t, &PiRunner{UnsafeNoSandbox: true, Pi: pi, HostAgentDir: host}, TrialSpec{Model: tc.model})
 			if len(tc.want) == 0 {
 				if rep.HasAuth {
 					t.Errorf("nothing to seed, yet pi saw an auth.json: %+v", rep.Providers)
@@ -246,7 +246,7 @@ func TestPiRunnerSeedsAnAccessOnlyLoginFromTheHostAgentDir(t *testing.T) {
 			if g := rep.Providers["google-ai-ultra"]; g != nil && g["refresh"] != "" {
 				t.Errorf("google refresh token was seeded: %+v", g)
 			}
-			bareRun := runReport(t, &PiRunner{Pi: pi}, TrialSpec{Model: tc.model})
+			bareRun := runReport(t, &PiRunner{UnsafeNoSandbox: true, Pi: pi}, TrialSpec{Model: tc.model})
 			if !slices.Equal(rep.Args, bareRun.Args) || !slices.Equal(rep.EnvNames, bareRun.EnvNames) {
 				t.Errorf("argv/env differ from an unseeded run:\n%v %v\n%v %v", rep.Args, rep.EnvNames, bareRun.Args, bareRun.EnvNames)
 			}
@@ -259,8 +259,8 @@ func TestPiRunnerSeedsAnAccessOnlyLoginFromTheHostAgentDir(t *testing.T) {
 
 func TestPiRunnerWithoutAHostStoreSeedsNothing(t *testing.T) {
 	pi := fakePi(t, "report")
-	want := runReport(t, &PiRunner{Pi: pi}, TrialSpec{Model: "p/m"})
-	got := runReport(t, &PiRunner{Pi: pi, HostAgentDir: t.TempDir()}, TrialSpec{Model: "p/m"})
+	want := runReport(t, &PiRunner{UnsafeNoSandbox: true, Pi: pi}, TrialSpec{Model: "p/m"})
+	got := runReport(t, &PiRunner{UnsafeNoSandbox: true, Pi: pi, HostAgentDir: t.TempDir()}, TrialSpec{Model: "p/m"})
 	if got.HasAuth || !slices.Equal(got.Args, want.Args) || !slices.Equal(got.EnvNames, want.EnvNames) {
 		t.Errorf("empty host dir: %+v, want %+v", got, want)
 	}
@@ -276,7 +276,7 @@ func TestPiRunnerMasksEveryHostSecretAndRemovesTheLoginBeforeGraders(t *testing.
 	for _, exit := range []string{"0", "1"} {
 		t.Run("exit "+exit, func(t *testing.T) {
 			pi := fakePiEnv(t, "leak", "EVALCORE_HOST_DIR", host, "EVALCORE_FAKE_EXIT", exit)
-			r := &PiRunner{Pi: pi, HostAgentDir: host, Keys: map[string]string{"FAKE_API_KEY": envKey}}
+			r := &PiRunner{UnsafeNoSandbox: true, Pi: pi, HostAgentDir: host, Keys: map[string]string{"FAKE_API_KEY": envKey}}
 			out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "go", Graders: graders})
 			if err != nil {
 				t.Fatal(err)
@@ -336,7 +336,7 @@ func TestPiRunnerRefusesAnUnusableHostStoreBeforePiStarts(t *testing.T) {
 			setup(dir)
 			started := filepath.Join(t.TempDir(), "started")
 			pi := fakePiEnv(t, "report", "EVALCORE_START_MARKER", started)
-			_, err := (&PiRunner{Pi: pi, HostAgentDir: dir}).Run(context.Background(),
+			_, err := (&PiRunner{UnsafeNoSandbox: true, Pi: pi, HostAgentDir: dir}).Run(context.Background(),
 				TrialSpec{ID: "t", Prompt: "go", Model: "p/m"})
 			if !errors.Is(err, ErrRefused) {
 				t.Fatalf("err = %v, want ErrRefused", err)
@@ -358,7 +358,7 @@ func TestPiRunnerRefreshesAnOAuthLoginOnTheHostFirst(t *testing.T) {
 		log := filepath.Join(t.TempDir(), "calls")
 		pi := fakePiEnv(t, mode, "EVALCORE_AUTH_LOG", log, "EVALCORE_AUTH_TOKEN", fresh, "EVALCORE_AUTH_EXIT", authExit,
 			"EVALCORE_HOST_DIR", host)
-		r := &PiRunner{Pi: pi, HostAgentDir: host}
+		r := &PiRunner{UnsafeNoSandbox: true, Pi: pi, HostAgentDir: host}
 		out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "go", Model: model, Timeout: timeout})
 		if err != nil {
 			t.Fatal(err)
@@ -454,3 +454,40 @@ func TestHostPiLogin(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestPiRunnerMasksSecretStraddlingStderrCap(t *testing.T) {
+	const secret = "PRB7tok-9f8e7d6c5b4a3210"
+	const prefix = "PRB7tok-9f"
+	for _, tc := range []struct {
+		name string
+		pad  int
+	}{
+		{name: "straddles 1MiB cap", pad: (1 << 20) - len(prefix)},
+		{name: "straddles 1MiB+secret cap", pad: (1 << 20) + len(secret) - len(prefix)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Write a tiny shell script that emits tc.pad bytes of 'x' followed by
+			// the secret to stderr and exits 1.
+			script := filepath.Join(t.TempDir(), "fake-pi")
+			body := fmt.Sprintf("#!/bin/sh\nhead -c %d /dev/zero | tr '\\0' 'x' >&2\nprintf '%%s' '%s' >&2\nexit 1\n", tc.pad, secret)
+			if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r := &PiRunner{UnsafeNoSandbox: true, Pi: script}
+			out, err := r.Run(context.Background(), TrialSpec{
+				ID:      "stderr-cap",
+				Prompt:  "go",
+				Secrets: []string{secret},
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if out.Status != StatusInvalid {
+				t.Fatalf("status = %q, want invalid", out.Status)
+			}
+			if strings.Contains(out.Error, secret) || strings.Contains(out.Error, prefix) {
+				t.Fatalf("stderr tail leaked secret or partial prefix: %q", out.Error[max(0, len(out.Error)-64):])
+			}
+		})
+	}
+}

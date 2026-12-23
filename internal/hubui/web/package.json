@@ -10,7 +10,8 @@
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "dev": "vite",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify:live": "playwright test -c playwright.live.config.ts"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.3.6",

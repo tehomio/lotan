@@ -86,6 +86,7 @@ func liveAssertKeys(t *testing.T, got map[string][]liveSeries, name string, want
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Live per-active-run gauges (R5)
 func TestLiveGaugesStopWhenTheRunEnds(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetRuns("agentic", []RunGauge{liveFull()})
@@ -107,6 +108,7 @@ func TestLiveGaugesStopWhenTheRunEnds(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Scheduler metric attribute keys (R5)
 func TestLiveSeriesAttributeKeys(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetRuns("agentic", []RunGauge{liveFull()})
@@ -157,6 +159,7 @@ func TestLiveSetRunsCopiesItsInput(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Host and subscription gauges (R5)
 func TestLiveHostSeriesCarryNoAttributes(t *testing.T) {
 	l, r := liveNewHarness(t)
 	a, tot := 100.0, 200.0
@@ -241,6 +244,7 @@ func liveUsageByLabel(t *testing.T, r *sdkmetric.ManualReader) map[string]float6
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Host and subscription gauges (R5)
 func TestLiveUsageSeriesCarryAccountAndWindow(t *testing.T) {
 	l, r := liveNewHarness(t)
 	l.SetUsageSeries([]UsageSeries{
@@ -300,6 +304,7 @@ func TestLiveUsageSeriesDropUnsafeTokens(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Live per-active-run gauges (R5)
 func TestLiveFocus(t *testing.T) {
 	l, r := liveNewHarness(t)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

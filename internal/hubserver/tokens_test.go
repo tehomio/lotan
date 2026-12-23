@@ -3,6 +3,7 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -62,7 +63,9 @@ func connectErr(t *testing.T, hub hubpb.HubServiceClient, tok string, reg *hubpb
 		t.Fatal(err)
 	}
 	hello := &hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}}}
-	if err := stream.Send(hello); err != nil {
+	// Send reports io.EOF once the server has already ended the stream; the
+	// real status is only available from Recv, so fall through on EOF.
+	if err := stream.Send(hello); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	// A refused stream ends promptly; an admitted one idles until the timeout.
@@ -169,6 +172,17 @@ func apiJSON(t *testing.T, method, url, token, body string) (int, map[string]any
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp.StatusCode, out
+}
+
+// listOf is the array of objects at key of a decoded body.
+func listOf(body map[string]any, key string) []map[string]any {
+	raw, _ := body[key].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, e := range raw {
+		m, _ := e.(map[string]any)
+		out = append(out, m)
+	}
+	return out
 }
 
 func TestTokenAdminAPIMintsListsAndRevokes(t *testing.T) {
@@ -331,6 +345,7 @@ token_hash = "`+hubstore.HashToken("raw-sup-secret-0123456789abcdef0123456789")+
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
 func TestSupervisorTokenOnGRPC(t *testing.T) {
 	st := openTestStore(t)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -368,6 +383,8 @@ func TestSupervisorTokenOnGRPC(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
 func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -398,7 +415,8 @@ func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 		{"scoped reads its repo", "GET", "/api/v1/repos/org%2Frepo-a/drains", scoped, http.StatusOK},
 		{"scoped refused another repo", "GET", "/api/v1/repos/org%2Frepo-b/drains", scoped, http.StatusForbidden},
 		{"scoped refused an unknown repo", "GET", "/api/v1/repos/nope/drains", scoped, http.StatusForbidden},
-		{"scoped refused unfilterable repo list", "GET", "/api/v1/repos", scoped, http.StatusForbidden},
+		{"scoped repo list is filtered", "GET", "/api/v1/repos", scoped, http.StatusOK},
+		{"scoped client list is filtered", "GET", "/api/v1/clients", scoped, http.StatusOK},
 		{"scoped refused an unknown client", "POST", "/api/v1/clients/ghost/clear-exhausted", scoped, http.StatusForbidden},
 		{"scoped refused another repo's client", "GET", "/api/v1/clients/" + regB.GetClientId() + "/state", scoped, http.StatusForbidden},
 		{"scoped lease list needs a repo", "GET", "/api/v1/leases", scoped, http.StatusForbidden},
@@ -421,6 +439,18 @@ func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 		if code, _ := apiJSON(t, tc.method, base+tc.path, tc.tok, ""); code != tc.want {
 			t.Errorf("%s: %s %s = %d, want %d", tc.name, tc.method, tc.path, code, tc.want)
 		}
+	}
+	// Discovery lists only the scoped token's repository and its clients.
+	if _, body := apiJSON(t, http.MethodGet, base+"/api/v1/repos", scoped, ""); len(listOf(body, "repos")) != 1 ||
+		listOf(body, "repos")[0]["hubRepoId"] != "org/repo-a" {
+		t.Errorf("scoped GET /repos = %v, want org/repo-a only", body)
+	}
+	if _, body := apiJSON(t, http.MethodGet, base+"/api/v1/clients", scoped, ""); len(listOf(body, "clients")) != 1 ||
+		listOf(body, "clients")[0]["clientId"] != regA.GetClientId() {
+		t.Errorf("scoped GET /clients = %v, want the org/repo-a client only", body)
+	}
+	if _, body := apiJSON(t, http.MethodGet, base+"/api/v1/clients", wild, ""); len(listOf(body, "clients")) != 2 {
+		t.Errorf("wildcard GET /clients = %v, want both clients", body)
 	}
 	// Every supervisor refusal above that names a token, repo or human-only
 	// route is audited as denied.
@@ -486,7 +516,23 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 	if l, err := st.GetLease(ctx, leases["repo-b"]); err != nil || l.State != hubstore.LeasePendingAck {
 		t.Fatalf("repo-b lease = %+v, %v, want untouched", l, err)
 	}
-	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/leases/"+leases["repo-a"]+"/abort", scoped, ""); code == http.StatusForbidden {
-		t.Errorf("abort of its own repo's lease = %d, want it admitted", code)
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/leases/"+leases["repo-a"]+"/abort", scoped, ""); code != http.StatusOK {
+		t.Fatalf("abort of its own repo's lease = %d %v, want 200", code, body)
+	}
+	// The bead's lease_abort budget (1 per 24h) is now spent: a re-leased b1
+	// is refused to the supervisor, and only an admin override aborts it.
+	again, err := st.CreateLease(ctx, hubstore.NewLease{HubRepoID: "repo-a", BeadID: "b1", WorkerClientID: "w1", Now: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	abortURL := base + "/api/v1/leases/" + again.LeaseID + "/abort"
+	if code, body := apiJSON(t, http.MethodPost, abortURL, scoped, `{"reason":"again"}`); code != http.StatusConflict || body["error"] != "budget-exceeded" {
+		t.Fatalf("second abort of b1 = %d %v, want 409 budget-exceeded", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, abortURL, scoped, `{"override":true}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor override = %d, want 403", code)
+	}
+	if code, body := apiJSON(t, http.MethodPost, abortURL, testToken, `{"override":true}`); code != http.StatusOK {
+		t.Fatalf("admin override = %d %v, want 200", code, body)
 	}
 }

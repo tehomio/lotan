@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { AppShell } from "../src/components/AppShell";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
 import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
+import { Ago } from "../src/ui";
 import { client, drain, repoState, run, supervisor } from "./fixtures";
 import type { ClientInfo, ClientStatus, DrainView, RepoState } from "../src/types";
 
@@ -111,6 +113,8 @@ describe("RepoPage", () => {
     expect(bodyOf(fetchMock, "POST", "/api/v1/clients/c1/answers")).toEqual({ run: "r1", questionId: "q1", text: "yes" });
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   it("forgets a stale client from its banner only after confirming in the dialog", async () => {
     const fetchMock = stubFetch((url, method) =>
       url === "/api/v1/clients/c1" && method === "DELETE" ? new Response(null, { status: 204 }) : undefined,
@@ -145,6 +149,7 @@ describe("Active work controls", () => {
     expect(within(attention).getByText("3 attempts failed")).toBeTruthy();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("clears an exhausted run with the operator's reason after confirmation", async () => {
     const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/clear-exhausted" ? json({ cleared: true }) : undefined));
     renderRepo("CLIENT_STATUS_LIVE", "", withAttention);
@@ -161,6 +166,8 @@ describe("Active work controls", () => {
     });
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   it("kills a worker pane only once the dialog is confirmed, naming the pane", async () => {
     const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/kill-pane" ? json({ killed: true }) : undefined));
     renderRepo("CLIENT_STATUS_LIVE", "", withAttention);
@@ -217,7 +224,10 @@ describe("Closed & drains", () => {
   });
   const finished = drain({ id: "tevel-epic3", rank: 2, done: true, total: 4, closed: 3 });
   const drains = (list: DrainView[]) => ({ states: { c1: stateWith((s) => (s.board!.drains = list)) } });
+  const drainsTab = () =>
+    within(screen.getByRole("navigation", { name: "Repository sections" })).getByRole("link", { name: /Closed & drains/ });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Mode and drain progress
   it("renders progress, the closeout stage and its links", () => {
     renderRepo("CLIENT_STATUS_LIVE", "drains", drains([inFlight, failed, finished]));
 
@@ -231,6 +241,27 @@ describe("Closed & drains", () => {
     );
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+  it("flags a wedged drain with its reason and post-merge beads, and marks the tab badge as needing attention", () => {
+    const wedged = drain({
+      id: "tevel-epic5",
+      closed: 3,
+      total: 5,
+      blocked: ["tevel-b1"],
+      needsHuman: ["tevel-b1"],
+      postMerge: ["tevel-d1"],
+      wedged: true,
+      wedgedReason: "1 blocked, 1 needs-human",
+    });
+    renderRepo("CLIENT_STATUS_LIVE", "drains", drains([wedged]));
+
+    expect(screen.getByText("wedged")).toBeTruthy();
+    expect(screen.getByText("1 blocked, 1 needs-human")).toBeTruthy();
+    expect(screen.getByText("Post-merge", { selector: "dt" }).nextElementSibling?.textContent).toBe("tevel-d1");
+    expect(drainsTab().textContent).toBe("Closed & drains1 active drains, attention needed");
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("admits a bead to a live standalone client's drains", async () => {
     const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/drain-add" ? json({ admitted: true }) : undefined));
     renderRepo("CLIENT_STATUS_LIVE", "drains");
@@ -282,6 +313,9 @@ describe("Closed & drains", () => {
 
       expect(await screen.findByRole("progressbar", { name: "app-9 progress" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Allow app-12" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Remove drain app-8" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Completed (1)" }).getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(screen.getByRole("button", { name: "Completed (1)" }));
       expect(screen.getByRole("button", { name: "Remove drain app-8" })).toBeTruthy();
       expect(screen.queryByText("lotan-bx7m")).toBeNull();
       // app-8 is done with no closeout: only app-9 is active.
@@ -297,6 +331,38 @@ describe("Closed & drains", () => {
       expect(callsTo(fetchMock, "GET", "/api/v1/repos/org%2Fapp/drains")).toHaveLength(2);
     });
 
+    // @spec-ref: openspec/specs/lotan/web/spec.md#Mode and drain progress
+    // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+    it("surfaces a wedged shared drain's reason, its bead lists and post-merge closeout links, and marks the tab badge", async () => {
+      const wedged = sharedEntry("app-9", {
+        closeout: { stage: "post-merge", prNumber: 12, prUrl: "https://gh/pr/12" },
+        progress: drain({
+          id: "app-9",
+          total: 6,
+          closed: 4,
+          blocked: ["app-14"],
+          needsHuman: ["app-14"],
+          postMerge: ["app-15", "app-16"],
+          wedged: true,
+          wedgedReason: "app-14 blocked on a person",
+        }),
+      });
+      stubFetch((url, method) =>
+        url === "/api/v1/repos/org%2Fapp/drains" && method === "GET" ? json({ hubRepoId: "org/app", drains: [wedged] }) : undefined,
+      );
+      renderWorker(hubWith("CLIENT_STATUS_LIVE", stale, worker));
+
+      expect(await screen.findByText("app-14 blocked on a person")).toBeTruthy();
+      expect(screen.getByText("wedged")).toBeTruthy();
+      expect(screen.getByText("closeout: post-merge")).toBeTruthy();
+      expect(screen.getByRole("link", { name: /PR #12/ }).getAttribute("href")).toBe("https://gh/pr/12");
+      const ids = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+      expect(ids("Post-merge")).toBe("app-15, app-16");
+      expect(ids("Blocked")).toBe("app-14");
+      expect(ids("Needs human")).toBe("app-14");
+      expect(drainsBadge().textContent).toBe("Closed & drains1 active drains, attention needed");
+    });
+
     it("keeps reading a standalone client's own drain list without asking the hub", () => {
       const fetchMock = stubFetch(() => undefined);
       renderRepo("CLIENT_STATUS_LIVE", "drains", stale);
@@ -309,6 +375,7 @@ describe("Closed & drains", () => {
 });
 
 describe("Questions & research", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("renders each research approval's findings inline", () => {
     const state = stateWith((s) => {
       s.board!.fleet!.researchApprovals = [
@@ -369,6 +436,7 @@ describe("Backlog", () => {
     expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("drains a backlog bead in one click on a standalone client", async () => {
     const fetchMock = stubFetch((url) =>
       url === "/api/v1/clients/c1/drain-add" ? json({ admitted: true }) : backlogReply(url),
@@ -435,6 +503,47 @@ describe("Overview", () => {
     expect(value("Pending input")).toBe("1");
   });
 
+  it("counts open escalations and approvals as waiting on supervisors, never parked escalations", () => {
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [
+          supervisor({ host: "control-01", openEscalations: 1, parkedEscalations: 4, pendingApprovals: 2 }),
+          supervisor({ supervisorId: "sup-2", host: "quiet-box", openEscalations: 0, parkedEscalations: 3 }),
+        ],
+      }),
+    );
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    const hint = within(kpis).getByText("Live supervisors").closest("div")!.querySelectorAll("dd")[1].textContent;
+    expect(hint).toBe("1 escalation · 2 approvals waiting");
+    const busy = screen.getByRole("link", { name: "control-01" }).closest("article")!;
+    expect(within(busy).getByText("1 needs decision")).toBeTruthy();
+    expect(within(busy).getByText("2 pending")).toBeTruthy();
+    const quiet = screen.getByRole("link", { name: "quiet-box" }).closest("article")!;
+    expect(within(quiet).queryByText(/needs decision|pending/)).toBeNull();
+  });
+
+  it("says nothing is waiting when supervisors only hold parked escalations", () => {
+    renderOverview(hubWith("CLIENT_STATUS_LIVE", { supervisors: [supervisor({ openEscalations: 0, parkedEscalations: 2 })] }));
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    expect(within(kpis).getByText("nothing waiting on you")).toBeTruthy();
+    expect(screen.queryByText(/needs decision/)).toBeNull();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
+  it("excludes triaging escalations from Overview attention hints and cards", () => {
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [supervisor({ openEscalations: 0, parkedEscalations: 1, triagingEscalations: 2 })],
+      }),
+    );
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    expect(within(kpis).getByText("nothing waiting on you")).toBeTruthy();
+    expect(screen.queryByText(/needs decision/)).toBeNull();
+  });
+
   it("renders the Supervisor card with a 3-segment Attach link when its client is live", () => {
     renderOverview(
       hubWith("CLIENT_STATUS_LIVE", {
@@ -459,6 +568,8 @@ describe("Overview", () => {
     expect(screen.queryByRole("link", { name: "Attach" })).toBeNull();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   it("forgets a stale loop through the confirmation dialog and offers no Forget on live ones", async () => {
     const fetchMock = stubFetch((url, method) => {
       if (url === "/api/v1/repos") return json({ repos: [] });
@@ -548,6 +659,7 @@ describe("Overview shared repositories", () => {
       </HubContext.Provider>,
     );
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
   it("groups drains, leases and workers by hub repo and adds a drain", async () => {
     const fetchMock = sharedHub([]);
     renderShared();
@@ -564,6 +676,8 @@ describe("Overview shared repositories", () => {
     expect(bodyOf(fetchMock, "POST", "/api/v1/repos/org%2Fapp/drains")).toEqual({ beadId: "app-9", note: "" });
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   it("aborts a lease with a reason only after confirming in the dialog", async () => {
     const fetchMock = sharedHub([]);
     renderShared();
@@ -594,6 +708,7 @@ describe("Overview shared repositories", () => {
     expect(stat()).toBe("1");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("allows a no-auto bead on a shared drain and refreshes the drains list", async () => {
     const progress = { ...drain({ id: "app-9", total: 5, closed: 2, workable: 1 }), noAuto: ["app-12"] };
     const fetchMock = sharedHub([entry({ progress })]);
@@ -605,5 +720,90 @@ describe("Overview shared repositories", () => {
     expect(callsTo(fetchMock, "POST", "/api/v1/repos/org%2Fapp/drains/app-12/allow")).toHaveLength(1);
     expect(callsTo(fetchMock, "GET", "/api/v1/repos/org%2Fapp/drains").length).toBeGreaterThan(1);
     expect(screen.getByText("Allowed:")).toBeTruthy();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Mode and drain progress
+  it("shows active shared drains by default and collapses done drains behind a Completed toggle", async () => {
+    const active = entry({
+      beadId: "app-active",
+      progress: drain({ id: "app-active", title: "Still running", total: 2, closed: 1, workable: 1, done: false }),
+    });
+    const closingOut = entry({
+      beadId: "app-closeout",
+      kind: "epic",
+      closeout: { stage: "pr-open", prUrl: "", prNumber: 0, releasePrUrl: "", releasePrNumber: 0, tag: "", detail: "" },
+      progress: drain({ id: "app-closeout", title: "Awaiting PR merge", total: 2, closed: 2, workable: 0, done: true }),
+    });
+    const completed = entry({
+      beadId: "app-done",
+      kind: "bead",
+      progress: drain({ id: "app-done", title: "Already closed", total: 1, closed: 1, workable: 0, done: true }),
+    });
+    sharedHub([active, closingOut, completed]);
+    renderShared();
+
+    expect(await screen.findByText("app-active")).toBeTruthy();
+    expect(screen.getByText("app-closeout")).toBeTruthy();
+    expect(screen.queryByText("app-done")).toBeNull();
+
+    const toggle = screen.getByRole("button", { name: "Completed (1)" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("app-done")).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("app-done")).toBeNull();
+  });
+});
+
+describe("AppShell Supervisors badge", () => {
+  const renderShell = (state: HubState) =>
+    render(
+      <HubContext.Provider value={state}>
+        <AppShell onSignOut={async () => {}}>
+          <p>content</p>
+        </AppShell>
+      </HubContext.Provider>,
+    );
+  const supervisorsLinks = () => screen.getAllByRole("link", { name: /^Supervisors/ });
+
+  it("counts questions, open escalations and approvals as items needing attention, never parked ones", () => {
+    renderShell(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [supervisor({ openEscalations: 1, parkedEscalations: 5, pendingApprovals: 2 })],
+      }),
+    );
+    // 1 worker question + 1 open escalation + 2 approvals.
+    for (const link of supervisorsLinks()) expect(link.textContent).toContain("4 items needing attention");
+  });
+});
+
+describe("Ago", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
+  it("renders a relative time and updates periodically as time advances", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-01T12:00:10Z"));
+
+    const { container } = render(<Ago iso="2026-05-01T12:00:00Z" />);
+    const time = container.querySelector("time")!;
+    expect(time.getAttribute("dateTime")).toBe("2026-05-01T12:00:00Z");
+    expect(time.textContent).toBe("10s ago");
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(time.textContent).toBe("25s ago");
+
+    act(() => {
+      vi.advanceTimersByTime(45_000);
+    });
+    expect(time.textContent).toBe("1m ago");
   });
 });

@@ -241,6 +241,13 @@ func assembleStatus(statuses []repoStatus, skipQuestionAnomalies bool) (supervis
 				note("status:closeout:"+s.label+":"+d.GetId(), supervisorflows.Scrub(fmt.Sprintf(
 					"%s: closeout of %s is release-failed: %s", s.label, d.GetId(), d.GetCloseout().GetDetail()), statusDetailBytes))
 			}
+			if !d.GetDone() && d.GetWedged() && d.GetId() != "" {
+				msg := fmt.Sprintf("%s: epic drain %s is wedged", s.label, d.GetId())
+				if reason := d.GetWedgedReason(); reason != "" {
+					msg += ": " + reason
+				}
+				note("status:wedged:"+s.label+":"+d.GetId(), supervisorflows.Scrub(msg, statusDetailBytes))
+			}
 		}
 	}
 	slices.SortFunc(anomalies, func(a, b supervisorrun.Anomaly) int { return strings.Compare(a.Key, b.Key) })

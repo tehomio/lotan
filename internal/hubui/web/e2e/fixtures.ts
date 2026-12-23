@@ -1,7 +1,8 @@
 // Deterministic hub mocks and verification helpers for the Playwright suite.
 //
-// - Data builders (hubInfo, client, supervisor, run, question, repoState,
-//   manyClients, devopsSummary, devopsSeries) produce protojson-shaped
+// - Data builders (hubInfo, client, supervisor, run, question, escalation,
+//   repoState, manyClients, releasePR, releasePlan, releaseQualification,
+//   releasePromotion, devopsSummary, devopsSeries) produce protojson-shaped
 //   fixtures; override any field. DevOps reads default to a quiet hub
 //   (hasData: false).
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
@@ -27,8 +28,14 @@ import type {
   DevOpsWindow,
   HubInfo,
   QuestionView,
+  ReleaseOwnerView,
+  ReleasePlanView,
+  ReleasePRView,
+  ReleasePromotionView,
+  ReleaseQualificationView,
   RepoState,
   RunView,
+  SupervisorEscalation,
   SupervisorInfo,
 } from "../src/types";
 
@@ -128,6 +135,147 @@ export function question(over: Partial<QuestionView> = {}): QuestionView {
     askedBy: "senior-engineer",
     options: ["ship", "wait"],
     askedAt: before(180),
+    ...over,
+  };
+}
+
+/** A Release Please pull request the hub tracks: a patch release awaiting CI. */
+export function releasePR(over: Partial<ReleasePRView> = {}): ReleasePRView {
+  return {
+    hubRepoId: "tehomio/atlas",
+    prNumber: 70,
+    headRef: "release-please--branches--main",
+    baseRef: "main",
+    component: "",
+    version: "2.3.1",
+    bumpKind: "patch",
+    title: "chore(main): release 2.3.1",
+    url: "https://github.com/tehomio/atlas/pull/70",
+    headSha: "7070707070707070707070707070707070707070",
+    baseSha: "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    state: "awaiting_ci",
+    ciState: "pending",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    approvalId: "",
+    mergeSha: "",
+    releaseRunUrl: "",
+    releaseTag: "",
+    lastError: "",
+    firstSeenAt: before(1_800),
+    updatedAt: before(120),
+    ...over,
+  };
+}
+
+/** A release plan: a solo minor at its RC head, awaiting the admin's promotion approval. */
+export function releasePlan(over: Partial<ReleasePlanView> = {}): ReleasePlanView {
+  return {
+    planId: "plan-v019",
+    hubRepoId: "tehomio/atlas",
+    archetype: "versioned-artifact",
+    component: "",
+    trainKind: "solo",
+    state: "awaiting_promotion_approval",
+    targetVersion: "v0.19.0",
+    riskScore: 90,
+    riskReasons: ["db-migration: internal/hubstore/migrations.go adds version 7", "hub UI: internal/hubui/web/src/screens/Releases.tsx"],
+    items: ["#519", "atlas-envxj"],
+    migrationVersions: [7],
+    requiresPlanApproval: true,
+    requiresPromoteApproval: true,
+    requiresStaging: true,
+    planApprovalId: "relplan-0123456789abcdef",
+    promoteApprovalId: "relprom-0123456789abcdef",
+    rcTag: "v0.19.0-rc.1.ec9bf87",
+    rcHeadSha: "ec9bf87a1b2c3d4e5f60718293a4b5c6d7e8f901",
+    rcCyclesUsed: 1,
+    maxRcCycles: 2,
+    createdBy: "admin",
+    createdAt: before(7_200),
+    updatedAt: before(600),
+    ...over,
+  };
+}
+
+/** An RC qualification of releasePlan() that passed every layer at its head. */
+export function releaseQualification(over: Partial<ReleaseQualificationView> = {}): ReleaseQualificationView {
+  return {
+    qualId: "qual-1",
+    hubRepoId: "tehomio/atlas",
+    planId: "plan-v019",
+    headSha: "ec9bf87a1b2c3d4e5f60718293a4b5c6d7e8f901",
+    rcTag: "v0.19.0-rc.1.ec9bf87",
+    component: "",
+    cycle: 1,
+    status: "passed",
+    layer1Status: "passed",
+    layer1DurationMs: 750_000,
+    layer2Status: "passed",
+    layer2DurationMs: 540_000,
+    stagingStatus: "passed",
+    goldenTierAStatus: "passed",
+    goldenTierBStatus: "passed",
+    goldenCostUsd: 3.42,
+    attestation: { schema: "lotan.release.readiness/v1", verdict: "passed" },
+    filedBeads: [],
+    startedAt: before(3_000),
+    completedAt: before(1_500),
+    updatedAt: before(1_500),
+    ...over,
+  };
+}
+
+/** A promotion ring of releasePlan()'s stable release: Ring 1 soaking in production. */
+export function releasePromotion(over: Partial<ReleasePromotionView> = {}): ReleasePromotionView {
+  return {
+    promoId: "promo-1",
+    hubRepoId: "tehomio/atlas",
+    planId: "plan-v019",
+    releaseTag: "v0.19.0",
+    component: "",
+    commitSha: "ec9bf87a1b2c3d4e5f60718293a4b5c6d7e8f901",
+    ring: "ring1_prod_soak",
+    status: "soaking",
+    startedAt: before(900),
+    updatedAt: before(900),
+    ...over,
+  };
+}
+
+/** Current release owner for a repository (defaults to supervisor). */
+export function releaseOwner(over: Partial<ReleaseOwnerView> = {}): ReleaseOwnerView {
+  return {
+    schema: "lotan.release.owner/v1",
+    hubRepoId: "tehomio/atlas",
+    ownerRole: "supervisor",
+    ownerName: "supervisor",
+    prs: [],
+    epics: [],
+    generation: 0,
+    ...over,
+  };
+}
+
+/** An open (needs_decision) supervisor escalation; pass disposition "parked" and its fields to park it. */
+export function escalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
+  return {
+    id: "esc-0123456789ab",
+    dedupKey: "unblock|non-transient-exhaustion|tehomio/tevel|r1",
+    flow: "unblock",
+    kind: "non-transient-exhaustion",
+    repo: "tehomio/tevel",
+    target: "r1",
+    summary: "Run r1 exhausted its retries",
+    diagnosis: "The build keeps failing on a missing fixture.",
+    recommendation: "Restore the fixture, then clear the exhaustion.",
+    suggestedAction: "reply",
+    clientId: "",
+    runId: "r1",
+    beadId: "tevel-abc",
+    createdAt: before(1_200),
+    updatedAt: before(600),
+    disposition: "needs_decision",
     ...over,
   };
 }
@@ -236,6 +384,12 @@ export class HubMock {
   clients: ClientInfo[] = [];
   supervisors: SupervisorInfo[] = [];
   states: Record<string, RepoState> = {};
+  /** Tracked Release Please pull requests, served by GET /api/v1/release-prs (?repo=, ?state=). */
+  releasePRs: ReleasePRView[] = [];
+  /** Release plans, RC qualifications and promotion rings, served per repository by GET .../release-plans, release-qualifications and release-promotions. */
+  releasePlans: ReleasePlanView[] = [];
+  releaseQualifications: ReleaseQualificationView[] = [];
+  releasePromotions: ReleasePromotionView[] = [];
   /** When true, every call but POST /api/v1/auth/session needs a session. */
   authRequired = false;
   signedIn = true;
@@ -343,6 +497,16 @@ export class HubMock {
         forgeConfigured: true,
       });
     }
+    const pipeline = /^\/api\/v1\/repos\/([^/]+)\/(release-plans|release-qualifications|release-promotions)$/.exec(req.path);
+    if (pipeline) {
+      const repo = decodeURIComponent(pipeline[1]);
+      const mine = <T extends { hubRepoId: string }>(rows: T[]) => rows.filter((r) => r.hubRepoId === repo);
+      if (pipeline[2] === "release-plans") return json(200, { plans: mine(this.releasePlans) });
+      if (pipeline[2] === "release-qualifications") return json(200, { qualifications: mine(this.releaseQualifications) });
+      return json(200, { promotions: mine(this.releasePromotions) });
+    }
+    const ro = /^\/api\/v1\/repos\/([^/]+)\/release-owner$/.exec(req.path);
+    if (ro) return json(200, releaseOwner({ hubRepoId: decodeURIComponent(ro[1]) }));
     switch (req.path) {
       case "/api/v1/hub":
         return json(200, this.hub);
@@ -360,6 +524,13 @@ export class HubMock {
         return json(200, { approvals: [] });
       case "/api/v1/audit":
         return json(200, { entries: [] });
+      case "/api/v1/release-prs": {
+        const repo = req.search.get("repo");
+        const states = req.search.get("state")?.split(",");
+        return json(200, {
+          releasePrs: this.releasePRs.filter((p) => (!repo || p.hubRepoId === repo) && (!states || states.includes(p.state))),
+        });
+      }
     }
     return null;
   }

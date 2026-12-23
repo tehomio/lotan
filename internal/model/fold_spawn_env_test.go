@@ -80,6 +80,7 @@ func TestALegacyJournalFoldsIdenticallyExceptSpawnEnv(t *testing.T) {
 
 func providerOf(records ...events.Event) RunState { return Replay("tevel-a1", records) }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Spawn records the pane provider and review family
 func TestProviderFoldsFromFreshProcessOnly(t *testing.T) {
 	spawn := evt(events.RunSpawned, d{"pane_id": "t1", "spawn": "w1", "provider": "openai-codex", "cross_family": true})
 	got := providerOf(spawn)
@@ -105,6 +106,7 @@ func agyFallbackOf(records ...events.Event) bool {
 	return Replay("tevel-a1", all).AgyFallback
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Fallback lifecycle events and spawn marker
 func TestAgyFallbackFoldsFromSpawnAndRevive(t *testing.T) {
 	on := d{"pane_id": "t1", "spawn": "w1", "provider": events.ProviderGoogleAIUltra, events.RunSpawnedAgyFallbackKey: true}
 	off := d{"pane_id": "t1", "spawn": "w1", "provider": events.ProviderGoogleAIUltra}

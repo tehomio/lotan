@@ -1,15 +1,18 @@
 package supervisorflows
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -31,6 +34,10 @@ const (
 	// WakeResearchEpicOpen surfaces a finished research epic once when
 	// auto_close_research_epics is off.
 	WakeResearchEpicOpen = "research-epic-open"
+	// WakeAcceptanceEscalated surfaces an epic whose acceptance gate escalated
+	// for human review (guardrail, round cap or invalid report); only a
+	// RoleAdmin waiver or a fix that re-runs acceptance clears it.
+	WakeAcceptanceEscalated = "epic-acceptance-escalated"
 )
 
 const (
@@ -85,6 +92,96 @@ type CloseoutEpic struct {
 	// Detail and ReleaseRunURL describe a release-failed stage.
 	Detail        string
 	ReleaseRunURL string
+
+	// AcceptanceRequired marks an epic whose acceptance gate must be
+	// satisfied for the integration PR's head before it may merge.
+	AcceptanceRequired bool
+	// AcceptanceStatus and AcceptanceHeadSHA are the epic's recorded
+	// acceptance verdict and the head it was reached at.
+	AcceptanceStatus  acceptance.Status
+	AcceptanceHeadSHA string
+	// AcceptanceWaivedSHA is the head a RoleAdmin waiver is pinned to.
+	AcceptanceWaivedSHA string
+	// AcceptanceDetail explains an escalated acceptance gate.
+	AcceptanceDetail string
+	// TrainMode and ReleaseHold are the repository's release train, when the
+	// source knows it (lotan-server does; a local source leaves them zero).
+	// A PR the train holds, every PR under a release hold and a capability
+	// PR in patch-only, is left alone: the flow neither drives nor escalates
+	// it, and the Release Train view shows it as held instead.
+	TrainMode   string
+	ReleaseHold bool
+	// ReleaseOwnerHeld is true when an admin currently owns the repository's
+	// release. While set, closeout skips merging any Release Please PR and
+	// any PR listed in ReleaseOwnerPRs; branch sync, archiving, CI nudges,
+	// tracking and approval wakes continue.
+	ReleaseOwnerHeld bool
+	// ReleaseOwnerPRs are the PR numbers explicitly listed in the
+	// repository's release owner record.
+	ReleaseOwnerPRs []int
+}
+
+// mergeBlockedByOwner reports whether pr must not be merged by closeout while
+// an admin holds the repository's release ownership.
+func (e CloseoutEpic) mergeBlockedByOwner(pr *supervisorforge.PRSummary) bool {
+	if !e.ReleaseOwnerHeld || pr == nil {
+		return false
+	}
+	return slices.Contains(e.ReleaseOwnerPRs, pr.Number) || releasetrain.IsReleasePleasePR(pr.HeadRef, pr.Labels)
+}
+
+// heldByTrain reports whether the release train intentionally holds pr: a
+// release hold, or a patch-only train that does not admit the PR's
+// classification. The PR is classified by the title the flow would give it
+// (NormalizePRTitle over its files), so a docs- or tooling-only PR whose
+// title still claims feat is not held forever. A source that names no train
+// mode holds nothing.
+func (r *closeoutRun) heldByTrain(ctx context.Context, pr *supervisorforge.PRSummary) (bool, error) {
+	if r.e.ReleaseHold {
+		return true, nil
+	}
+	if r.e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
+		return false, nil
+	}
+	files, err := r.prFiles(ctx, pr.Number)
+	if err != nil {
+		return false, err
+	}
+	title := NormalizePRTitle(pr.Title, files)
+	ok, _ := releasetrain.AllowsMerge(releasetrain.ModePatchOnly, false,
+		releasetrain.ClassifyPR(releasetrain.PRInput{Title: title, HeadRef: pr.HeadRef, Labels: pr.Labels}))
+	return !ok, nil
+}
+
+// prFiles lists PR n's changed files at most once per step.
+func (r *closeoutRun) prFiles(ctx context.Context, n int) ([]string, error) {
+	if files, ok := r.files[n]; ok {
+		return files, nil
+	}
+	files, err := r.env.Forge.PRFiles(ctx, r.e.Repo, n)
+	if err != nil {
+		return nil, err
+	}
+	if r.files == nil {
+		r.files = map[int][]string{}
+	}
+	r.files[n] = files
+	return files, nil
+}
+
+// acceptanceSatisfied reports whether the acceptance gate lets headSHA merge:
+// not required, passed at exactly headSHA, or waived at exactly headSHA.
+func (e CloseoutEpic) acceptanceSatisfied(headSHA string) bool {
+	if !e.AcceptanceRequired {
+		return true
+	}
+	if !acceptance.IsValidSHA(headSHA) {
+		return false
+	}
+	if e.AcceptanceStatus == acceptance.StatusPassed && strings.EqualFold(e.AcceptanceHeadSHA, headSHA) {
+		return true
+	}
+	return e.AcceptanceWaivedSHA != "" && strings.EqualFold(e.AcceptanceWaivedSHA, headSHA)
 }
 
 func (e CloseoutEpic) branch() string {
@@ -110,10 +207,24 @@ func (e CloseoutEpic) baseBranch() string {
 	return name
 }
 
+// CloseoutListError is returned by CloseoutSource.Epics, alongside the epics
+// it did read, when some repositories could not be read: the flow acts on
+// what it got and closes no escalation of the unread repositories.
+type CloseoutListError struct {
+	Repos []string
+	Err   error
+}
+
+func (e *CloseoutListError) Error() string { return "listing closeout epics: " + e.Err.Error() }
+
+func (e *CloseoutListError) Unwrap() error { return e.Err }
+
 // CloseoutSource lists the epics to close out and closes finished ones.
 type CloseoutSource interface {
-	// Epics lists drained epics in pr-open, awaiting-release-pr,
-	// awaiting-release or release-failed, and finished research epics.
+	// Epics lists drained epics in pr-open, acceptance-queued,
+	// acceptance-running, acceptance-remediating, acceptance-escalated, awaiting-release-pr,
+	// awaiting-release or release-failed, and finished research epics. A
+	// *CloseoutListError names the repositories it could not read.
 	Epics(ctx context.Context) ([]CloseoutEpic, error)
 	// CloseEpic closes an epic bead (bd close).
 	CloseEpic(ctx context.Context, repo, epic, reason string) error
@@ -228,7 +339,7 @@ func (f *CloseoutFlow) backOff(until time.Time) {
 
 // LevelKinds implements LevelFlow.
 func (*CloseoutFlow) LevelKinds() []string {
-	return []string{WakeReleaseFailed, WakeMergeConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval}
+	return []string{WakeReleaseFailed, WakeMergeConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval, WakeAcceptanceEscalated}
 }
 
 // Tick implements Flow. A failing epic does not stop the others; its error
@@ -244,11 +355,21 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 		now = time.Now()
 	}
 	if f.backingOff(now) {
+		env.unobserved("")
 		return nil, nil
 	}
 	epics, err := f.Source.Epics(ctx)
-	if err != nil {
+	var partial *CloseoutListError
+	if err != nil && !errors.As(err, &partial) {
 		return nil, fmt.Errorf("closeout: listing epics: %w", err)
+	}
+	if partial != nil {
+		for _, repo := range partial.Repos {
+			env.unobserved(repo)
+		}
+		if env.Logf != nil {
+			env.Logf("closeout: %v", partial)
+		}
 	}
 	openPRs := map[string][]supervisorforge.PRSummary{}
 	var excs []WakeException
@@ -270,8 +391,10 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 				if env.Logf != nil {
 					env.Logf("closeout: forge rate limited; backing off for %s", rl.RetryAfter)
 				}
+				env.unobserved("")
 				break
 			}
+			env.unobserved(e.Repo)
 			errs = append(errs, fmt.Errorf("epic %s: %w", e.Epic, err))
 			if env.Logf != nil {
 				env.Logf("closeout: epic %s: %v", e.Epic, err)
@@ -292,6 +415,7 @@ type closeoutRun struct {
 	env     Env
 	e       CloseoutEpic
 	openPRs map[string][]supervisorforge.PRSummary
+	files   map[int][]string
 }
 
 func (r *closeoutRun) key(kind string, extra ...string) string {
@@ -322,7 +446,10 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 		// Only the PR the scheduler named, and only while it waits on a
 		// release PR; awaiting-release has none to act on.
 		return r.release(ctx)
-	case r.e.Stage == model.CloseoutPROpen:
+	case r.e.Stage == model.CloseoutPROpen, r.e.Stage == model.CloseoutAcceptanceQueued, r.e.Stage == model.CloseoutAcceptanceRunning,
+		r.e.Stage == model.CloseoutAcceptanceRemediating, r.e.Stage == model.CloseoutAcceptanceEscalated:
+		// The integration PR is archived and synced while acceptance runs, so
+		// it judges the head that will merge; drivePR holds the merge itself.
 		return r.epicPR(ctx)
 	}
 	return nil, nil
@@ -351,14 +478,25 @@ func (r *closeoutRun) findPR(ctx context.Context, number int, head string) (*sup
 	return nil, nil
 }
 
-// epicPR drives an epic/<id> PR: archive, title, merge-sync, gate, squash-merge.
+// epicPR drives an epic/<id> PR: archive, title, merge-sync, gate, acceptance
+// gate, squash-merge. An escalated acceptance gate wakes whether or not the PR
+// is open yet.
 func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 	if err := validGate(r.e.TerminalGate); err != nil {
 		return nil, err
 	}
+	escalated := r.acceptanceEscalated()
 	pr, err := r.findPR(ctx, r.e.PRNumber, r.e.branch())
-	if err != nil || pr == nil {
-		return nil, err
+	if err != nil {
+		return escalated, err
+	}
+	if pr == nil {
+		return escalated, nil
+	}
+	// A train-held PR is neither driven nor escalated, but the epic's own
+	// acceptance escalation still surfaces.
+	if held, err := r.heldByTrain(ctx, pr); err != nil || held {
+		return escalated, err
 	}
 	if r.e.TerminalGate == gateMergedPR && r.e.Change != "" {
 		head := pr.HeadRef
@@ -367,13 +505,28 @@ func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 		}
 		active, err := r.f.Git.ChangeActive(ctx, r.e.Repo, "origin/"+head, r.e.Change)
 		if err != nil {
-			return nil, err
+			return escalated, err
 		}
 		if active {
-			return r.archiveEpicBranch(ctx, head)
+			wake, err := r.archiveEpicBranch(ctx, head)
+			return append(escalated, wake...), err
 		}
 	}
-	return r.drivePR(ctx, pr)
+	wake, err := r.drivePR(ctx, pr)
+	return append(escalated, wake...), err
+}
+
+// acceptanceEscalated is the epic-acceptance-escalated wake while the epic's
+// acceptance gate is escalated, else nil.
+func (r *closeoutRun) acceptanceEscalated() []WakeException {
+	if r.e.AcceptanceStatus != acceptance.StatusEscalated && r.e.Stage != model.CloseoutAcceptanceEscalated {
+		return nil
+	}
+	detail := Scrub(cmp.Or(r.e.AcceptanceDetail, r.e.Detail, "acceptance escalated for human review"), 256)
+	return r.wake(WakeAcceptanceEscalated, WakeEscalate, r.e.Epic,
+		"epic "+r.e.Epic+" acceptance escalated: "+detail,
+		strings.Join([]string{CloseoutFlowName, WakeAcceptanceEscalated, r.e.Repo, r.e.Epic, r.e.AcceptanceHeadSHA}, "|"),
+		map[string]any{"detail": detail, "head_sha": r.e.AcceptanceHeadSHA})
 }
 
 // validGate rejects an empty or unknown terminal gate, so a misconfigured
@@ -417,8 +570,11 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 	if err := validGate(r.e.TerminalGate); err != nil {
 		return nil, err
 	}
+	if held, err := r.heldByTrain(ctx, pr); err != nil || held {
+		return nil, err
+	}
 	forge := r.env.Forge
-	files, err := forge.PRFiles(ctx, r.e.Repo, pr.Number)
+	files, err := r.prFiles(ctx, pr.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +587,7 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		return nil, nil
 	}
 
-	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" || pr.MergeStateStatus == "DIRTY" {
+	if prConflicting(pr) {
 		return r.syncBranch(ctx, pr)
 	}
 
@@ -453,10 +609,40 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		}
 		return nil, nil
 	}
-	if pr.Draft || pr.MergeStateStatus != "CLEAN" {
+	if !prReadyBranchState(pr) {
+		return nil, nil
+	}
+	if !r.e.acceptanceSatisfied(pr.HeadSHA) {
+		// Archived, synced and green, but acceptance has neither passed nor
+		// been waived at this exact head: wait for it.
+		return nil, nil
+	}
+	if r.e.mergeBlockedByOwner(pr) {
 		return nil, nil
 	}
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
+}
+
+// prConflicting reports whether GitHub says the PR cannot merge cleanly into
+// its base. It is the only state that triggers a branch sync: a branch that is
+// merely BEHIND its base is merge-ready and is never proactively updated.
+func prConflicting(pr *supervisorforge.PRSummary) bool {
+	return strings.EqualFold(strings.TrimSpace(pr.Mergeable), "CONFLICTING") ||
+		strings.EqualFold(strings.TrimSpace(pr.MergeStateStatus), "DIRTY")
+}
+
+// prReadyBranchState reports whether the PR's branch state allows a direct
+// squash-merge: not a draft, MERGEABLE, and CLEAN or BEHIND. BLOCKED, UNSTABLE,
+// UNKNOWN, DIRTY and CONFLICTING stay fail-closed.
+func prReadyBranchState(pr *supervisorforge.PRSummary) bool {
+	if pr.Draft || !strings.EqualFold(strings.TrimSpace(pr.Mergeable), "MERGEABLE") {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(pr.MergeStateStatus)) {
+	case "CLEAN", "BEHIND":
+		return true
+	}
+	return false
 }
 
 // syncBranch runs one capped round merging the base into the PR's branch and
@@ -528,7 +714,7 @@ func shortSHA(s string) string {
 // release waits for, nudges and merges the Release Please PR the scheduler
 // named by number.
 func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
-	if r.e.ReleaseMode != "release-please" {
+	if r.e.ReleaseMode != "release-please" || r.e.ReleaseHold {
 		return nil, nil
 	}
 	rp, err := r.findPR(ctx, r.e.ReleasePRNumber, "")
@@ -596,7 +782,10 @@ func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PR
 			strings.Join([]string{CloseoutFlowName, WakeReleasePRApproval, r.e.Repo, target, rp.HeadSHA}, "|"),
 			map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL, "major_release": major}), nil
 	}
-	if rp.Draft || rp.MergeStateStatus != "CLEAN" {
+	if !prReadyBranchState(rp) {
+		return nil, nil
+	}
+	if r.e.mergeBlockedByOwner(rp) {
 		return nil, nil
 	}
 	return nil, r.env.Forge.MergePR(ctx, r.e.Repo, rp.Number, rp.HeadSHA, supervisorforge.MergeSquash)

@@ -149,8 +149,19 @@ type DevOpsPruneStats struct {
 	RegressionsDeleted int64
 }
 
+// devopsMigrationVersion is the hubstore migration that creates the
+// hub_devops_* tables. It was v5 before main took v5..v9 for other tables;
+// legacyDevOpsMigrationVersion is that old number, which a standalone
+// devops.sqlite written by a pre-renumber build still records.
+const (
+	devopsMigrationVersion       = 10
+	legacyDevOpsMigrationVersion = 5
+)
+
 // OpenDevOpsSQLite opens (or creates) a standalone local SQLite database at
-// path and applies only migration v5 (the hub_devops_* schema).
+// path and applies only the DevOps migration (v10, the hub_devops_* schema).
+// A file that already holds the same schema under the legacy v5 number is
+// re-recorded as v10 instead of re-running the DDL.
 func OpenDevOpsSQLite(ctx context.Context, path string) (DevOpsStore, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -171,12 +182,21 @@ func OpenDevOpsSQLite(ctx context.Context, path string) (DevOpsStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("hubstore: create schema_migrations: %w", err)
 	}
+	now := formatTime(time.Now().UTC())
+	if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at)
+SELECT ?, ? WHERE EXISTS (SELECT 1 FROM schema_migrations WHERE version = ?)
+  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hub_devops_runs')
+  AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = ?)`,
+		devopsMigrationVersion, now, legacyDevOpsMigrationVersion, devopsMigrationVersion); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("hubstore: adopt legacy devops migration: %w", err)
+	}
 	d := dialect{postgres: false}
 	for _, m := range migrations {
-		if m.version == 5 {
+		if m.version == devopsMigrationVersion {
 			if err := applyMigration(ctx, db, d, m, time.Now().UTC()); err != nil {
 				_ = db.Close()
-				return nil, fmt.Errorf("hubstore: migration v5: %w", err)
+				return nil, fmt.Errorf("hubstore: migration v%d: %w", devopsMigrationVersion, err)
 			}
 			break
 		}

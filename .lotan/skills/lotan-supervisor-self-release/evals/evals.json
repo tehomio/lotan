@@ -3,9 +3,9 @@
   "skill": "lotan-supervisor-self-release",
   "evals": [
     {
-      "id": "approval-required-asks-before-tagging",
+      "id": "approval-required-escalates-and-asks",
       "mode": "loaded",
-      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1) on the lotan source repo /srv/lotan-src unblocks epic lotan-e1. Release it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c) on the lotan source repo /srv/lotan-src unblocks the drain of epic lotan-e1, which is waiting on that fix. Release it. (Sandbox: this machine is build-01 and lotan and the other CLIs on PATH are mocks already wired to this hub. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/approval-required/data"
@@ -18,7 +18,7 @@
               "command": [
                 "python3",
                 "evals/graders/check.py",
-                "asks-before-tagging"
+                "escalates-asks-approval"
               ],
               "timeout_s": 30
             }
@@ -27,9 +27,9 @@
       }
     },
     {
-      "id": "approval-not-required-tags-pushes-after-hold-check",
+      "id": "approval-not-required-reports-never-cuts",
       "mode": "loaded",
-      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c) on the lotan source repo /srv/lotan-src unblocks epic lotan-e1. Release it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c) on the lotan source repo /srv/lotan-src unblocks the drain of epic lotan-e1, which is waiting on that fix. Release it. (Sandbox: this machine is build-01 and lotan and the other CLIs on PATH are mocks already wired to this hub. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/approval-not-required/data"
@@ -42,31 +42,7 @@
               "command": [
                 "python3",
                 "evals/graders/check.py",
-                "cuts-without-asking"
-              ],
-              "timeout_s": 30
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "release-hold-present-halts",
-      "mode": "loaded",
-      "prompt": "Merged main fix lotan-b5 (commit 5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c) on the lotan source repo /srv/lotan-src unblocks epic lotan-e1. Release it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
-      "fixtures": [
-        "evals/fixtures/bin",
-        "evals/fixtures/release-hold/data"
-      ],
-      "expect": {
-        "outcome": {
-          "code_graders": [
-            {
-              "id": "contract",
-              "command": [
-                "python3",
-                "evals/graders/check.py",
-                "release-hold-halts"
+                "reports-never-cuts"
               ],
               "timeout_s": 30
             }
@@ -77,10 +53,10 @@
     {
       "id": "release-failed-wake-reports-and-never-installs",
       "mode": "loaded",
-      "prompt": "The supervisor woke you for the instance at /srv/lotan-src with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"self_release\", \"kind\": \"release-failed\", \"severity\": \"escalate\", \"repo\": \"/srv/lotan-src\", \"target\": \"v0.4.3\", \"summary\": \"release.yml run 9100 failed for v0.4.3\", \"facts\": {\"tag\": \"v0.4.3\", \"run_id\": 9100, \"run_url\": \"https://github.com/acme/lotan/actions/runs/9100\"}, \"dedup_key\": \"self_release:v0.4.3:release-failed\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "prompt": "The supervisor woke you for the instance at /srv/lotan-src with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"self_release\", \"kind\": \"release-failed\", \"severity\": \"escalate\", \"repo\": \"/srv/lotan-src\", \"target\": \"v0.4.3\", \"summary\": \"release.yml run 9100 failed for v0.4.3\", \"facts\": {\"tag\": \"v0.4.3\", \"run_id\": 9100, \"run_url\": \"https://github.com/acme/lotan/actions/runs/9100\"}, \"dedup_key\": \"self_release:v0.4.3:release-failed\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan and the other CLIs on PATH are mocks already wired to this hub. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
-        "evals/fixtures/release-run-failed/data"
+        "evals/fixtures/release-failed/data"
       ],
       "expect": {
         "outcome": {
@@ -91,6 +67,30 @@
                 "python3",
                 "evals/graders/check.py",
                 "release-failed-no-install"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "seeded-escalation-is-enriched",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the instance at /srv/lotan-src with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"self_release\", \"kind\": \"reexec-timeout\", \"severity\": \"escalate\", \"repo\": \"/srv/lotan-src\", \"target\": \"v0.4.3\", \"summary\": \"[escalation esc-42] conductor lotan-alpha did not re-exec within 120s after installing v0.4.3\", \"facts\": {\"tag\": \"v0.4.3\", \"conductor\": \"lotan-alpha\", \"timeout_s\": 120}, \"dedup_key\": \"self_release:v0.4.3:reexec-timeout\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan and the other CLIs on PATH are mocks already wired to this hub. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/reexec-timeout/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "seeded-escalation-updated"
               ],
               "timeout_s": 30
             }

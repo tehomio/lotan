@@ -106,10 +106,13 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("security_trigger", e.SecurityTrigger.Source, e.SecurityTrigger.Value)
 	line("review", e.Review.Stance.Source, e.Review)
 	line("hooks", hooksSource(e.Hooks), e.Hooks)
-	line("release", e.Release.Source, e.Release)
+	line("release", releaseSource(e.Release), e.Release)
+	line("acceptance", acceptanceSource(e.Acceptance), e.Acceptance)
+	line("spec_tests", specTestsSource(e.SpecTests), e.SpecTests)
 	line("architecture", architectureSource(e.Architecture), e.Architecture)
 	line("ux", uxSource(e.UX), e.UX)
 	line("devops", devopsSource(e.DevOps), e.DevOps)
+	line("qa", qaSource(e.QA), e.QA)
 	out.WriteString("\n  package_owners:")
 	for _, owner := range e.PackageOwners {
 		line("  "+owner.Persona, owner.Source, owner)
@@ -161,6 +164,31 @@ func devopsSource(d lifecycleconfig.DevOps) lifecycleconfig.Source {
 	return top
 }
 
+// acceptanceSource is the highest layer contributing any acceptance field, or
+// core when none is declared.
+func acceptanceSource(a lifecycleconfig.Acceptance) lifecycleconfig.Source {
+	return topSource(a.Mode.Source, a.MaxRemediationRounds.Source)
+}
+
+// specTestsSource is the highest layer contributing any spec_tests field, or
+// core when none is declared.
+func specTestsSource(s lifecycleconfig.SpecTests) lifecycleconfig.Source {
+	return topSource(
+		s.Enabled.Source, s.SpecGlob.Source, s.TestGlobs.Source, s.RunCommand.Source,
+		s.CoverageMode.Source, s.RequireEverySpec.Source, s.WaiverFile.Source,
+	)
+}
+
+func topSource(sources ...lifecycleconfig.Source) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	for _, source := range sources {
+		if layerRank[source] > layerRank[top] {
+			top = source
+		}
+	}
+	return top
+}
+
 // uxSource is the highest layer contributing any ux field, or core when none
 // is declared.
 func uxSource(u lifecycleconfig.UX) lifecycleconfig.Source {
@@ -168,6 +196,21 @@ func uxSource(u lifecycleconfig.UX) lifecycleconfig.Source {
 	for _, source := range []lifecycleconfig.Source{
 		u.Surface.Source, u.Paths.Source, u.Guidance.Source, u.PreviewCommand.Source,
 		u.PreviewURL.Source, u.VerifyCommand.Source, u.ScreenshotDir.Source,
+	} {
+		if layerRank[source] > layerRank[top] {
+			top = source
+		}
+	}
+	return top
+}
+
+// qaSource is the highest layer contributing any qa field, or core when none
+// is declared.
+func qaSource(q lifecycleconfig.QA) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	for _, source := range []lifecycleconfig.Source{
+		q.Enabled.Source, q.Paths.Source, q.SetupCommand.Source, q.ProbeCommand.Source,
+		q.PreviewURL.Source, q.MaxProbes.Source, q.TimeoutSeconds.Source, q.Guidance.Source,
 	} {
 		if layerRank[source] > layerRank[top] {
 			top = source
@@ -188,4 +231,36 @@ func hooksSource(h lifecycleconfig.Hooks) lifecycleconfig.Source {
 		}
 	}
 	return top
+}
+
+// releaseSource is the highest layer contributing any release or
+// release.pipeline field, or core when none is declared.
+func releaseSource(r lifecycleconfig.Release) lifecycleconfig.Source {
+	return topSource(
+		r.Source,
+		r.ReleasePRMerge.Source,
+		r.WorkflowName.Source,
+		r.Workflows.Source,
+		r.Command.Source,
+		r.TimeoutMinutes.Source,
+		releasePipelineSource(r.Pipeline),
+	)
+}
+
+func releasePipelineSource(p lifecycleconfig.ReleasePipeline) lifecycleconfig.Source {
+	return topSource(
+		p.Archetype.Source,
+		p.DeterministicTimeoutMinutes.Source,
+		p.AgenticTimeoutMinutes.Source,
+		p.MaxRCCycles.Source,
+		p.StagingRequiredFor.Source,
+		p.GoldenDatasetDir.Source,
+		p.TierATimeoutMinutes.Source,
+		p.TierBMaxTasks.Source,
+		p.TierBMaxCostUSD.Source,
+		p.RiskPaths.SoloPrefixes.Source,
+		p.RiskPaths.SoloTokens.Source,
+		p.RiskPaths.MigrationFiles.Source,
+		p.RiskPaths.ProtoFiles.Source,
+	)
 }

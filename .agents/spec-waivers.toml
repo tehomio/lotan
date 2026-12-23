@@ -1,0 +1,219 @@
+# Spec-to-test waivers for `lotan spec check` ([spec_tests] waiver_file).
+# Each entry names exactly one requirement as `<spec file>#<Requirement title>`.
+#
+# A waiver is allowed only when no Go, TypeScript or Hub UI test could verify
+# the requirement, and its reason MUST start with one of five categories and
+# name the concrete verifier that checks it instead:
+#   external-repo:              verified in another repository
+#   ci-workflow:                enforced by a CI workflow or CI-run mise task
+#   repro-or-container:         a reproducible-build or container-image check
+#   skill-eval:                 skill/workflow/formula prose, checked by
+#                               `lotan skill eval` and the skill/context lints
+#   meta-or-one-time-migration: governance, release-process or one-time
+#                               migration rules with no runtime surface
+# Live Go, TypeScript or Hub UI runtime behavior is never waived: bind it with
+# `@spec-ref:` above the test that verifies it (docs/testing.md).
+
+# ---- external-repo ------------------------------------------------------------
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Dashboard public surfaces change only through this specification"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Lotan fleet dashboard"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Dashboard applied from the repository"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Stuck-now table"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Stuck-now freshness and links"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Step duration and rounds"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Waits, subagents, exhaustions and run results"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Model usage"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Token types and cache hit ratio"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Approximate cost"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Subscription usage"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Fleet health"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Metric panels link to traces"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#The dashboard consumes only observability names"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Stall counts by step"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Build wall-clock by lane"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Subscription usage by provider"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Same-family review fallbacks"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Research fallbacks are labelled research"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Spawns by tier"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Drain variable"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+# Pending in the active devops-velocity-self-healing change; the same
+# tehomio/tevel Grafana Terraform stack, so it is waived here too.
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Lotan DevOps and Velocity SLOs Grafana dashboard"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/harness/spec.md#Stock pi-subagents behaviours relied on"
+reason = "external-repo: behavior of the publisher-released, unpatched pi-subagents extension (provider-override merging on child launch, background-only PI_SUBAGENT_EXTENSION_BINDINGS); verifier: the upstream pi-subagents release and the live stock Pi smoke"
+
+# ---- ci-workflow ----------------------------------------------------------
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#CI and nightly workflows gate PRs on Tier-1 race runs and audit"
+reason = "ci-workflow: GitHub Actions enforces this workflow definition itself; verifier: .github/workflows/ci.yml (go-integration race run and go:it:audit in go-lint) on every PR and .github/workflows/nightly_tests.yml each night; per docs/testing.md a Go test over workflow YAML would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/tiers/spec.md#The shipped default ladder defines four tiers"
+reason = "ci-workflow: static checked-in data in .lotan/adapters/tiers.toml, which docs/testing.md forbids asserting in a test; verifier: the go-lint CI job runs mise run go:adapters:check, which re-renders every persona adapter from the shipped ladder and fails on drift or a refused ladder"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/tiers/spec.md#The shipped default ladder reproduces the existing bindings"
+reason = "ci-workflow: static checked-in data in .lotan/adapters/tiers.toml and the rendered adapters; verifier: the go-lint CI job runs mise run go:adapters:check, which fails when the committed persona adapters differ from a render of the shipped ladder"
+
+# ---- repro-or-container ---------------------------------------------------
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#A bare Go build is unsupported"
+reason = "repro-or-container: a property of a fresh checkout without the generated internal/payload/payload.tar.gz (go:embed); verifier: mise run go:generate is the supported build path in CI, and a fresh-checkout bare go build fails to compile on the missing archive"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Generated artifacts are byte-identical per commit"
+reason = "repro-or-container: verifier: mise run go:repro (nightly_tests.yml), a clean double build comparing the harness bundles, payload.tar.gz and the linux/amd64 and darwin/arm64 release binaries byte for byte"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/web/spec.md#Distroless `lotan-server` container image with `git`, CA roots, and read-only rootfs contract"
+reason = "repro-or-container: verifier: the server-image job in .github/workflows/ci.yml builds cmd/lotan-server/Dockerfile and smoke-tests it under --read-only --cap-drop=ALL (non-root user, git present, no gh or shell, --version and healthz)"
+
+# ---- skill-eval -----------------------------------------------------------
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#Agent workflows enforce freshness and active retirement of integration tests"
+reason = "skill-eval: agent workflow prose; verifier: lotan skill eval of .lotan/workflows/lotan-build/evals and .lotan/workflows/lotan-epic-acceptance/evals, plus mise run go:skills:lint; a Go test over workflow prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/observability/spec.md#Position report detail (R9)"
+reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/observability/spec.md#Terminal steps report the workflow end (R9)"
+reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/observability/spec.md#Nested invocations name their parent step (R9)"
+reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/observability/spec.md#Workflow keys (R9)"
+reason = "skill-eval: formula content in .beads/formulas/*.formula.toml (its runtime fold is bound under the R2 position requirements); verifier: lotan skill eval of .lotan/workflows/lotan-build/evals (direct-lane, full-lane and terminal-* fixtures shim report_position) and formula review"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Functional debranding and posture-aware core assets"
+reason = "skill-eval: core persona, skill, workflow and formula prose; verifier: mise run go:skills:lint, mise run go:personas:lint and lotan skill eval (.lotan/skills/lotan-deploy/evals, .lotan/workflows/lotan-build/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Optional hidden Renovate watch supervisor skill"
+reason = "skill-eval: supervisor skill content and its load gate prose; verifier: mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor-renovate/evals, .lotan/skills/lotan-supervisor/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Unattended research epic closeout without confirmation"
+reason = "skill-eval: lotan-supervisor skill instructions; verifier: mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals, .lotan/skills/lotan-supervisor-closeout/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Unified plugin gate and slimmed `lotan-supervisor` core skill"
+reason = "skill-eval: lotan-supervisor skill body budget and plugin-gate instructions; verifier: mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Runtime-gated alert-watch loading and soft refresh in `lotan-supervisor`"
+reason = "skill-eval: lotan-supervisor skill instructions; verifier: mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals, .lotan/skills/lotan-supervisor-alerts/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Hidden `lotan-supervisor-unblock` plugin skill and exception-handler posture"
+reason = "skill-eval: plugin skill content; verifier: mise run go:adapters:check, mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor-unblock/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Bundled thin-mode supervisor skills implement active LLM unblocker and judge parity"
+reason = "skill-eval: supervisor skill instructions; verifier: mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-supervisor/evals and .lotan/skills/lotan-supervisor-{unblock,deploy,closeout,alerts,vault}/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/supervisor-server-actions/spec.md#Read-only diagnostic subagent alert triage and durable escalation recording"
+reason = "skill-eval: lotan-supervisor and lotan-supervisor-alerts skill instructions; verifier: lotan skill eval (.lotan/skills/lotan-supervisor/evals, .lotan/skills/lotan-supervisor-alerts/evals) and mise run go:skills:lint"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#Anti-over-mocking real-seam rule and bounded QA regression graduation"
+reason = "skill-eval: a review rule for the sdet, test-verifier and qa-breaker agents; verifier: mise run go:personas:lint and lotan skill eval (.lotan/skills/lotan-qa-verify/evals, .lotan/workflows/lotan-build/evals); a Go test over their prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Epic acceptance runs required path-triggered `lotan-qa-verify` step"
+reason = "skill-eval: lotan-epic-acceptance workflow and formula prose; verifier: lotan skill eval (.lotan/workflows/lotan-epic-acceptance/evals) and mise run go:skills:lint"
+
+# ---- meta-or-one-time-migration -------------------------------------------
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#The committed policy stays loadable by the previous binary (R3)"
+reason = "meta-or-one-time-migration: a one-time rollback-compatibility rule that .agents/lotan.toml documents [multiplexer] in comments only; a test would assert checked-in config (docs/testing.md forbids it); verifier: PR review of .agents/lotan.toml"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/observability/spec.md#Observability public surfaces change only through this specification"
+reason = "meta-or-one-time-migration: a governance rule that observability surface changes land as spec deltas; no runtime surface; verifier: PR review and the OpenSpec delta check of lotan spec check / go:it:audit"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/harness/spec.md#Harness extensions are used unpatched"
+reason = "meta-or-one-time-migration: a packaging and onboarding policy (no stock-extension patch, install or settings step); no runtime surface of its own; verifier: PR review of internal/install and internal/activation and the attended live stock smoke"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/harness/spec.md#Clean stock readiness and attended rollout"
+reason = "meta-or-one-time-migration: a release-readiness and attended machine-checkpoint policy; verifier: the attended operator rollout checklist and the live stock smoke in an isolated home"

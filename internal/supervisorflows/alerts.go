@@ -1,6 +1,7 @@
 package supervisorflows
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -458,7 +460,8 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 	}
 	ss.LastPolledAt = now.Format(time.RFC3339)
 	mode, maxPrio := effectiveDrain(env.Config.Alerts, src)
-	neverUnattended := a.neverUnattendedForRepo(env, targetRepo(src, "", env.RepoRoot))
+	repo := targetRepo(src, "", env.RepoRoot)
+	neverUnattended := a.neverUnattendedForRepo(env, repo)
 	facts := map[string]any{
 		"source":                name,
 		"provider":              src.Provider,
@@ -469,6 +472,12 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		"never_unattended":      neverUnattended,
 		"state_lock":            alertsLockName,
 	}
+	if src.TargetRepo != "" {
+		facts["target_repo"] = src.TargetRepo
+	}
+	if len(src.ChannelRepos) > 0 {
+		facts["channel_repos"] = maps.Clone(src.ChannelRepos)
+	}
 	if maxPrio != nil {
 		facts["max_drain_priority"] = *maxPrio
 	}
@@ -478,7 +487,7 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 	return WakeException{
 		Kind:     AlertsWakeMCPPoll,
 		Severity: WakeActionable,
-		Repo:     env.RepoRoot,
+		Repo:     repo,
 		Target:   name,
 		Summary:  "Alert source " + name + " uses the mcp transport; poll it per the alerts skill",
 		Facts:    facts,
@@ -871,6 +880,27 @@ func targetRepo(src config.AlertSource, channel, fallback string) string {
 		return src.TargetRepo
 	}
 	return fallback
+}
+
+// AlertRoute maps a push alert to its target repository ref the way AlertsFlow
+// does: the channel (name, else id) must pass the source's channel filters,
+// and ok is false for a filtered channel or one with no repository.
+func AlertRoute(src config.AlertSource, m AlertsFeedMessage) (repo string, ok bool) {
+	channel := cmp.Or(m.ChannelName, m.ChannelID)
+	if !channelWanted(src, channel) {
+		return "", false
+	}
+	repo = targetRepo(src, channel, "")
+	return repo, repo != ""
+}
+
+// AlertBeadMatch finds, among open, the bead AlertsFlow would have matched to
+// message m of source: one labelled alert-fp:<key>, one naming the feed's own
+// fingerprint or the key, or one carrying the alert's title. The defects flow
+// adopts such a bead rather than filing a duplicate.
+func AlertBeadMatch(open []AlertBead, source string, m AlertsFeedMessage) *AlertBead {
+	fp := alertFingerprint(source, m, cmp.Or(m.ChannelName, m.ChannelID))
+	return matchAlertBead(open, alertKey(source, fp), m, fp)
 }
 
 // alertFingerprint is the stable dedup key of a message: its Fingerprint, else

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -42,6 +43,33 @@ const (
 	// minActiveEntryAge prevents trimming active cache entries modified within
 	// the last hour for uv, npm, and emergency cargo sweeps.
 	minActiveEntryAge = time.Hour
+
+	// minShardEntryAge protects active Go and golangci-lint build-cache shard
+	// entries during scheduled trims. Go's cmd/go/internal/cache refreshes an
+	// entry's mtime at most once per hour (mtimeInterval = 1h), so an entry
+	// used by an active compile or link can already appear >1h old. A 24h floor
+	// guarantees any entry read within the last 23h survives even when the
+	// cache exceeds its size cap.
+	minShardEntryAge = 24 * time.Hour
+
+	// uvLockTimeoutSeconds bounds how long `uv cache prune` / `uv cache clean`
+	// waits for ~/.cache/uv/.lock (UV_LOCK_TIMEOUT, in seconds). Long-lived
+	// uvx processes hold a shared lock on that file; without this bound uv
+	// waits 5 minutes by default.
+	uvLockTimeoutSeconds = 2
+
+	// defaultUVCmdTimeout is the hard per-command deadline for `uv cache prune`
+	// and emergency `uv cache clean`, so a stalled uv binary cannot hold up
+	// cache trimming or the scheduler tick.
+	defaultUVCmdTimeout = 10 * time.Second
+
+	// defaultToolchainCmdTimeout is the hard per-command deadline for emergency
+	// `go clean -cache` and `npm cache clean --force`.
+	defaultToolchainCmdTimeout = 15 * time.Second
+
+	// execWaitDelay bounds how long exec.CommandContext waits for child stdio
+	// to close after killing a timed-out subprocess.
+	execWaitDelay = 2 * time.Second
 )
 
 // CategoryReport records the measured bytes and reclaim outcome for one
@@ -72,6 +100,10 @@ func DefaultCmdRunner() CmdRunner { return execCmdRunner{} }
 
 func (execCmdRunner) Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	cmd.WaitDelay = execWaitDelay
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -125,12 +157,14 @@ func ResolveCachePaths(homeDir string, env func(string) string) CachePaths {
 
 // CacheOptions configures ambient cache inspection and trimming.
 type CacheOptions struct {
-	Paths     CachePaths
-	Disk      config.Disk
-	Emergency bool
-	DryRun    bool
-	Now       time.Time
-	Runner    CmdRunner
+	Paths               CachePaths
+	Disk                config.Disk
+	Emergency           bool
+	DryRun              bool
+	Now                 time.Time
+	Runner              CmdRunner
+	UVCmdTimeout        time.Duration
+	ToolchainCmdTimeout time.Duration
 }
 
 // InspectCaches measures ambient toolchain cache sizes read-only.
@@ -188,36 +222,56 @@ func TrimCaches(ctx context.Context, opts CacheOptions) ([]CategoryReport, error
 		runner = DefaultCmdRunner()
 	}
 	maxAge := time.Duration(opts.Disk.CacheMaxAgeDays) * 24 * time.Hour
+	uvCmdTimeout := opts.UVCmdTimeout
+	if uvCmdTimeout <= 0 {
+		uvCmdTimeout = defaultUVCmdTimeout
+	}
+	toolchainCmdTimeout := opts.ToolchainCmdTimeout
+	if toolchainCmdTimeout <= 0 {
+		toolchainCmdTimeout = defaultToolchainCmdTimeout
+	}
 
 	if opts.Emergency {
-		return trimCachesEmergency(ctx, opts.Paths, opts.DryRun, now, runner)
+		return trimCachesEmergency(ctx, opts.Paths, opts.DryRun, now, runner, uvCmdTimeout, toolchainCmdTimeout)
 	}
 
 	var reports []CategoryReport
 	var errs []error
 
-	goRep, err := trimShardCache(ctx, CategoryGoCache, opts.Paths.GoCache, gibToInt64(opts.Disk.GoCacheMaxGiB), maxAge, opts.DryRun, now)
+	goRep, err := trimShardCache(ctx, CategoryGoCache, opts.Paths.GoCache, gibToInt64(opts.Disk.GoCacheMaxGiB), maxAge, minShardEntryAge, opts.DryRun, now)
 	reports = append(reports, goRep)
 	if err != nil {
 		errs = append(errs, err)
 	}
+	if ctx.Err() != nil {
+		return reports, errors.Join(errs...)
+	}
 
-	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, opts.Paths.GolangCILint, gibToInt64(opts.Disk.GolangCILintCacheMaxGiB), maxAge, opts.DryRun, now)
+	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, opts.Paths.GolangCILint, gibToInt64(opts.Disk.GolangCILintCacheMaxGiB), maxAge, minShardEntryAge, opts.DryRun, now)
 	reports = append(reports, lintRep)
 	if err != nil {
 		errs = append(errs, err)
 	}
+	if ctx.Err() != nil {
+		return reports, errors.Join(errs...)
+	}
 
-	uvRep, err := trimUVCache(ctx, opts.Paths.UV, gibToInt64(opts.Disk.UVCacheMaxGiB), maxAge, opts.DryRun, now, runner)
+	uvRep, err := trimUVCache(ctx, opts.Paths.UV, gibToInt64(opts.Disk.UVCacheMaxGiB), maxAge, opts.DryRun, now, runner, uvCmdTimeout)
 	reports = append(reports, uvRep)
 	if err != nil {
 		errs = append(errs, err)
+	}
+	if ctx.Err() != nil {
+		return reports, errors.Join(errs...)
 	}
 
 	npmRep, err := trimNPMCache(ctx, opts.Paths.NPM, gibToInt64(opts.Disk.NPMCacheMaxGiB), maxAge, opts.DryRun, now)
 	reports = append(reports, npmRep)
 	if err != nil {
 		errs = append(errs, err)
+	}
+	if ctx.Err() != nil {
+		return reports, errors.Join(errs...)
 	}
 
 	cargoRep := CategoryReport{
@@ -245,10 +299,14 @@ type trimCandidate struct {
 }
 
 // trimShardCache evicts oldest-mtime regular files strictly inside 00..ff hex
-// shard directories. Bookkeeping files (trim.txt, testexpire.txt), locks, and
-// symlinks are never touched.
-func trimShardCache(ctx context.Context, category, root string, capBytes int64, maxAge time.Duration, dryRun bool, now time.Time) (CategoryReport, error) {
+// shard directories. Bookkeeping files (trim.txt, testexpire.txt), locks,
+// symlinks, and entries newer than minAge (when > 0) are never touched.
+func trimShardCache(ctx context.Context, category, root string, capBytes int64, maxAge, minAge time.Duration, dryRun bool, now time.Time) (CategoryReport, error) {
 	rep := CategoryReport{Category: category, Path: root}
+	if err := ctx.Err(); err != nil {
+		rep.Error = err.Error()
+		return rep, err
+	}
 	if root == "" {
 		rep.Skipped = true
 		rep.SkipReason = "path unset"
@@ -284,6 +342,11 @@ func trimShardCache(ctx context.Context, category, root string, capBytes int64, 
 		return rep, fmt.Errorf("disk: %s readdir %s: %w", category, root, err)
 	}
 
+	var minAgeCutoff time.Time
+	if minAge > 0 {
+		minAgeCutoff = now.Add(-minAge)
+	}
+
 	var candidates []trimCandidate
 	for _, te := range topEntries {
 		if err := ctx.Err(); err != nil {
@@ -303,6 +366,10 @@ func trimShardCache(ctx context.Context, category, root string, capBytes int64, 
 			return rep, fmt.Errorf("disk: %s readdir shard %s: %w", category, shardDir, err)
 		}
 		for _, f := range files {
+			if err := ctx.Err(); err != nil {
+				rep.Error = err.Error()
+				return rep, err
+			}
 			if f.Type()&fs.ModeSymlink != 0 || f.IsDir() {
 				continue
 			}
@@ -314,6 +381,9 @@ func trimShardCache(ctx context.Context, category, root string, capBytes int64, 
 				continue
 			}
 			if !fi.Mode().IsRegular() {
+				continue
+			}
+			if minAge > 0 && !fi.ModTime().Before(minAgeCutoff) {
 				continue
 			}
 			candidates = append(candidates, trimCandidate{
@@ -335,8 +405,12 @@ func trimShardCache(ctx context.Context, category, root string, capBytes int64, 
 	return rep, nil
 }
 
-func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.Duration, dryRun bool, now time.Time, runner CmdRunner) (CategoryReport, error) {
+func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.Duration, dryRun bool, now time.Time, runner CmdRunner, cmdTimeout time.Duration) (CategoryReport, error) {
 	rep := CategoryReport{Category: CategoryUV, Path: root}
+	if err := ctx.Err(); err != nil {
+		rep.Error = err.Error()
+		return rep, err
+	}
 	if root == "" {
 		rep.Skipped = true
 		rep.SkipReason = "path unset"
@@ -367,9 +441,20 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 	currentBytes := beforeBytes
 
 	var pruneReclaimed int64
-	if !dryRun {
+	if !dryRun && ctx.Err() == nil {
 		if _, lpErr := runner.LookPath("uv"); lpErr == nil {
-			if _, _, runErr := runner.Run(ctx, "", []string{"UV_CACHE_DIR=" + root}, "uv", "cache", "prune"); runErr == nil {
+			pruneCtx, cancel := context.WithTimeout(ctx, cmdTimeout)
+			_, _, runErr := runner.Run(
+				pruneCtx,
+				"",
+				[]string{
+					"UV_CACHE_DIR=" + root,
+					fmt.Sprintf("UV_LOCK_TIMEOUT=%d", uvLockTimeoutSeconds),
+				},
+				"uv", "cache", "prune",
+			)
+			cancel()
+			if runErr == nil {
 				if afterPrune, mErr := dirSizeRegular(ctx, root); mErr == nil {
 					if beforeBytes > afterPrune {
 						pruneReclaimed = beforeBytes - afterPrune
@@ -378,6 +463,10 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 				}
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		rep.Error = err.Error()
+		return rep, err
 	}
 
 	// Collect entries older than 1 hour under archive-v*, wheels-v*, simple-v*.
@@ -389,6 +478,10 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 	}
 	var candidates []trimCandidate
 	for _, te := range topEntries {
+		if err := ctx.Err(); err != nil {
+			rep.Error = err.Error()
+			return rep, err
+		}
 		if te.Type()&fs.ModeSymlink != 0 || !te.IsDir() {
 			continue
 		}
@@ -404,6 +497,10 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 			continue
 		}
 		for _, ch := range children {
+			if err := ctx.Err(); err != nil {
+				rep.Error = err.Error()
+				return rep, err
+			}
 			if ch.Type()&fs.ModeSymlink != 0 {
 				continue
 			}
@@ -434,6 +531,10 @@ func trimUVCache(ctx context.Context, root string, capBytes int64, maxAge time.D
 
 func trimNPMCache(ctx context.Context, root string, capBytes int64, maxAge time.Duration, dryRun bool, now time.Time) (CategoryReport, error) {
 	rep := CategoryReport{Category: CategoryNPM, Path: root}
+	if err := ctx.Err(); err != nil {
+		rep.Error = err.Error()
+		return rep, err
+	}
 	if root == "" {
 		rep.Skipped = true
 		rep.SkipReason = "path unset"
@@ -510,11 +611,14 @@ func trimNPMCache(ctx context.Context, root string, capBytes int64, maxAge time.
 	return rep, nil
 }
 
-func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now time.Time, runner CmdRunner) ([]CategoryReport, error) {
+func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now time.Time, runner CmdRunner, uvCmdTimeout, toolchainCmdTimeout time.Duration) ([]CategoryReport, error) {
 	var reports []CategoryReport
 	var errs []error
 
 	// 1. go clean -cache
+	if ctx.Err() != nil {
+		return reports, ctx.Err()
+	}
 	goRep := CategoryReport{Category: CategoryGoCache, Path: paths.GoCache}
 	if paths.GoCache != "" {
 		if sz, err := dirSizeRegular(ctx, paths.GoCache); err == nil {
@@ -523,7 +627,10 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 				goRep.ReclaimedBytes = sz
 				goRep.BytesAfter = 0
 			} else if _, lpErr := runner.LookPath("go"); lpErr == nil {
-				if _, _, runErr := runner.Run(ctx, "", []string{"GOCACHE=" + paths.GoCache}, "go", "clean", "-cache"); runErr != nil {
+				cmdCtx, cancel := context.WithTimeout(ctx, toolchainCmdTimeout)
+				_, _, runErr := runner.Run(cmdCtx, "", []string{"GOCACHE=" + paths.GoCache}, "go", "clean", "-cache")
+				cancel()
+				if runErr != nil {
 					goRep.Error = runErr.Error()
 					errs = append(errs, fmt.Errorf("disk: emergency go clean -cache: %w", runErr))
 					goRep.BytesAfter = sz
@@ -546,12 +653,19 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 		goRep.SkipReason = "path unset"
 	}
 	reports = append(reports, goRep)
+	if ctx.Err() != nil {
+		errs = append(errs, ctx.Err())
+		return reports, errors.Join(errs...)
+	}
 
 	// 2. golangci-lint: trim all shard files under emergency pressure.
-	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, paths.GolangCILint, 1, 0, dryRun, now)
+	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, paths.GolangCILint, 1, 0, 0, dryRun, now)
 	reports = append(reports, lintRep)
 	if err != nil {
 		errs = append(errs, err)
+	}
+	if ctx.Err() != nil {
+		return reports, errors.Join(errs...)
 	}
 
 	// 3. uv cache clean
@@ -563,7 +677,18 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 				uvRep.ReclaimedBytes = sz
 				uvRep.BytesAfter = 0
 			} else if _, lpErr := runner.LookPath("uv"); lpErr == nil {
-				if _, _, runErr := runner.Run(ctx, "", []string{"UV_CACHE_DIR=" + paths.UV}, "uv", "cache", "clean"); runErr != nil {
+				cmdCtx, cancel := context.WithTimeout(ctx, uvCmdTimeout)
+				_, _, runErr := runner.Run(
+					cmdCtx,
+					"",
+					[]string{
+						"UV_CACHE_DIR=" + paths.UV,
+						fmt.Sprintf("UV_LOCK_TIMEOUT=%d", uvLockTimeoutSeconds),
+					},
+					"uv", "cache", "clean",
+				)
+				cancel()
+				if runErr != nil {
 					uvRep.Error = runErr.Error()
 					errs = append(errs, fmt.Errorf("disk: emergency uv cache clean: %w", runErr))
 					uvRep.BytesAfter = sz
@@ -586,6 +711,10 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 		uvRep.SkipReason = "path unset"
 	}
 	reports = append(reports, uvRep)
+	if ctx.Err() != nil {
+		errs = append(errs, ctx.Err())
+		return reports, errors.Join(errs...)
+	}
 
 	// 4. npm cache clean --force
 	npmRep := CategoryReport{Category: CategoryNPM, Path: paths.NPM}
@@ -596,7 +725,10 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 				npmRep.ReclaimedBytes = sz
 				npmRep.BytesAfter = 0
 			} else if _, lpErr := runner.LookPath("npm"); lpErr == nil {
-				if _, _, runErr := runner.Run(ctx, "", []string{"npm_config_cache=" + paths.NPM}, "npm", "cache", "clean", "--force"); runErr != nil {
+				cmdCtx, cancel := context.WithTimeout(ctx, toolchainCmdTimeout)
+				_, _, runErr := runner.Run(cmdCtx, "", []string{"npm_config_cache=" + paths.NPM}, "npm", "cache", "clean", "--force")
+				cancel()
+				if runErr != nil {
 					npmRep.Error = runErr.Error()
 					errs = append(errs, fmt.Errorf("disk: emergency npm cache clean: %w", runErr))
 					npmRep.BytesAfter = sz
@@ -619,6 +751,10 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 		npmRep.SkipReason = "path unset"
 	}
 	reports = append(reports, npmRep)
+	if ctx.Err() != nil {
+		errs = append(errs, ctx.Err())
+		return reports, errors.Join(errs...)
+	}
 
 	// 5. ~/.cargo/registry/{cache,src} (>1h old only; never touch credentials*, config.toml, bin/)
 	cargoRep, err := trimCargoEmergency(ctx, paths.Cargo, dryRun, now)
@@ -632,6 +768,10 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 
 func trimCargoEmergency(ctx context.Context, cargoHome string, dryRun bool, now time.Time) (CategoryReport, error) {
 	rep := CategoryReport{Category: CategoryCargo, Path: cargoHome}
+	if err := ctx.Err(); err != nil {
+		rep.Error = err.Error()
+		return rep, err
+	}
 	if cargoHome == "" {
 		rep.Skipped = true
 		rep.SkipReason = "path unset"

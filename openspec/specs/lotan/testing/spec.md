@@ -71,17 +71,69 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: CI and nightly workflows gate PRs on Tier-1 race runs and audit
 
-`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator. `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`, with no new `lotan` CLI subcommand introduced.
+`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) and `lotan spec check` (with `--diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator, failing when the measured suite wall-clock exceeds `75s` (the `60s` budget plus a `15s` runner-jitter margin). `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`.
 
-#### Scenario: PR CI gates on both integration audit and race-enabled Tier-1 execution
+#### Scenario: PR CI gates on integration audit, bidirectional spec check, and race-enabled Tier-1 execution
 - **WHEN** a pull request runs `.github/workflows/ci.yml`
-- **THEN** `go-lint` executes `go:it:audit -diff-base origin/<base>` and parallel job `go-integration` executes `mise run go:test:it` (`-race`) before the required `ci` aggregator succeeds
+- **THEN** `go-lint` executes `go:it:audit -diff-base origin/<base>` and `lotan spec check --diff-base origin/<base>`, and parallel job `go-integration` executes `mise run go:test:it` (`-race`) before the required `ci` aggregator succeeds
 
 ### Requirement: Agent workflows enforce freshness and active retirement of integration tests
 
-`lotan-research` `design.md` SHALL require an `## IT Impact` section (`add`/`update`/`retire`/`none`). `lotan-build` and `lotan-build-direct` review gates SHALL include `sdet` and trigger seam verification (plus `go:test:it`/`go:it:audit` when `internal/itest` and `internal/itaudit` exist) on seam or spec diffs, skipping non-seam diffs. `test-verifier` SHALL allow flagging superseded pre-existing ITs in the same subsystem, and read-only `lotan-it-audit` SHALL support pre-minor-release audits.
+`lotan-research` `design.md` SHALL require an `## IT Impact` section (`add`/`update`/`retire`/`none`, including `[spec_tests]` binding plans when enabled). `lotan-build`, `lotan-build-direct`, and `lotan-epic-acceptance` review/audit gates SHALL include `sdet`, trigger seam verification (`go:test:it`/`go:it:audit` when `internal/itest` and `internal/itaudit` exist) on seam or spec diffs, and run `lotan spec check` plus `[spec_tests] run_command` whenever lifecycle `[spec_tests] enabled` is true, skipping cleanly when neither applies. `test-verifier` SHALL allow flagging superseded pre-existing ITs in the same subsystem, and read-only `lotan-it-audit` SHALL support pre-minor-release audits.
 
-#### Scenario: Seam-touching PR triggers sdet review while non-seam PR skips cleanly
-- **WHEN** a Build branch modifies `internal/hubserver/`, `internal/supervisorrun/`, or `openspec/specs/lotan/`
-- **THEN** the review gate runs `go:test:it` and `go:it:audit` and spawns `sdet` to verify seam coverage and test retirement
-- **AND** when a branch touches only non-seam files, the gate records `it_seam_touched=false` and skips the IT seam spawn
+#### Scenario: Seam or `[spec_tests]`-enabled PR triggers `sdet` verification while non-seam disabled PR skips cleanly
+- **WHEN** a Build or Epic Acceptance branch modifies `internal/hubserver/`, `internal/supervisorrun/`, or `openspec/specs/lotan/`, or the repository enables `[spec_tests]`
+- **THEN** the review/acceptance gate runs `go:test:it` and `go:it:audit` (when present) and `lotan spec check` plus `[spec_tests] run_command` (when enabled) and spawns `sdet` to verify coverage and retirement
+- **AND** when a branch touches only non-seam files in a repo with `[spec_tests]` disabled, the gate records `it_seam_touched=false` and skips cleanly
+
+### Requirement: Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
+
+`internal/spectrace` and `lotan spec check` SHALL recognize universal source-comment annotations (`@spec-ref: <spec>#<Title>`, `@spec-waiver: <spec>#<Title> | <reason>`, `@spec-drift-reviewed: <id>`) in any language alongside Go `itest.Register` `SpecRefs` and optional structured TOML waivers (`waiver_file`). They SHALL enforce Test -> Spec resolution and drift (failing on dangling refs, referenced `REMOVED` requirements, or `MODIFIED` requirements without a changed test file or drift-review note) AND Spec -> Test coverage: failing on uncovered `ADDED`/`MODIFIED` requirements in `coverage_mode = "diff"`, failing on any uncovered requirement in `coverage_mode = "all"`, and failing on any 0%-covered unwaived spec file when `require_every_spec = true`. In both coverage modes, coverage and drift SHALL inspect only canonical `spec_glob` files and SHALL NOT count unarchived planning deltas under `openspec/changes/*/specs/` (which describe work not built yet) until they are synced or archived; such deltas stay indexed so a `@spec-ref:` to them resolves. `tehomio/lotan` SHALL enable `[spec_tests]` in `.agents/lifecycle.toml` with `coverage_mode = "all"`, `require_every_spec = true`, `run_command = "mise run go:test:it"`, and multi-boundary `test_globs` covering all CI-gated behavioral suites (`internal/**/*_test.go`, `.lotan/harness/lotan/test/*.test.ts`, `internal/hubui/web/test/*.test.ts`, `internal/hubui/web/test/*.test.tsx`, `internal/hubui/web/e2e/*.spec.ts`). Entries in `.agents/spec-waivers.toml` SHALL be restricted to five allowlisted non-unit/non-IT categories (`external-repo:`, `ci-workflow:`, `repro-or-container:`, `skill-eval:`, `meta-or-one-time-migration:`), each citing its concrete verifier; waiving live Go, TypeScript, or Hub UI runtime behavior SHALL be prohibited.
+
+#### Scenario: Full-repo `coverage_mode = "all"` enforces 100% requirement coverage across multi-boundary suites
+
+- **WHEN** `lotan spec check --all --require-every-spec --json` runs on `tehomio/lotan` with `[spec_tests] coverage_mode = "all"` and multi-boundary `test_globs`
+- **THEN** every `### Requirement:` across `openspec/specs/lotan/*/spec.md` resolves either to >=1 genuine behavioral Go/TypeScript/Playwright test (`@spec-ref:` or `itest.Register` `SpecRefs`) or to an allowlisted entry in `.agents/spec-waivers.toml`, and `lotan spec check` exits `0`
+- **AND** adding an uncovered `### Requirement:` or introducing a dangling `@spec-ref:` fails closed with exit `1`
+
+#### Scenario: Unarchived planning deltas are not counted in either coverage mode
+
+- **WHEN** an unarchived change under `openspec/changes/<change>/specs/` ADDs a requirement that no test binds yet
+- **THEN** `lotan spec check` in `coverage_mode = "diff"` and in `coverage_mode = "all"` (or `--all`) neither counts nor reports that requirement, and exits `0`
+- **AND** once the requirement is synced into the canonical `spec_glob` files it is counted, and an unbound one fails closed with exit `1`
+
+#### Scenario: Language-agnostic `@spec-ref:` and `@spec-waiver:` satisfy bidirectional check
+
+- **WHEN** a non-Go test file (such as Python, TypeScript, Rust, or SQL) annotates a test with `# @spec-ref: openspec/specs/app/auth/spec.md#Token rotation` or waives an external requirement with `# @spec-waiver: openspec/specs/app/auth/spec.md#External IdP | verified in IdP repo`
+- **THEN** `lotan spec check` resolves both annotations against `spec_glob`, passes with exit `0`, and fails with exit `1` if any waiver omits its justification or targets a nonexistent requirement
+
+#### Scenario: `require_every_spec = true` forbids zero-coverage capability specs
+
+- **WHEN** `require_every_spec = true` is enabled and a spec file matched by `spec_glob` has zero linked tests and at least one unwaived requirement
+- **THEN** `lotan spec check` reports an `uncovered-spec-file` finding naming that spec file and exits `1`
+
+### Requirement: Anti-over-mocking real-seam rule and bounded QA regression graduation
+
+`docs/testing.md`, `sdet`, and `test-verifier` SHALL reject tests that stub or mock the exact seam they claim to prove when a hermetic real boundary exists. `qa-breaker` exploratory probes SHALL stay ephemeral with zero committed tests unless a real defect is found; graduated regression tests SHALL be capped at 1–3 minimal behavioral tests per broken invariant (hard ceiling 5 per change), all gated by `test-verifier`.
+
+#### Scenario: Over-mocked test or regression test bloat is rejected at review
+- **WHEN** a branch adds a test stubbing the exact seam under test despite a hermetic real boundary, or commits more than 5 graduated QA regression tests in one change
+- **THEN** `test-verifier` emits a blocking `must-fix` finding citing the anti-over-mocking rule or graduated regression ceiling
+
+### Requirement: Closed-loop QA, defect ingest, and rollback integration journeys
+
+Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51 total, under the hard ceiling of 60, zero `time.Sleep`) covering defect ingest/PII redaction, soak/auto-rollback, the soak-rollback, storm and cap breakers (`internal/supervisorflows` unit tests cover the oscillation breaker), host self-rollback, `caused-by` attribution, and `qa-breaker` harness isolation. Tier-2 `IT-LIVE-04` SHALL verify migration v7 defect tables and `DeleteRepo` cleanup on real Postgres.
+
+#### Scenario: Tier-1 suite and audit stay within budget with full manifest coverage
+- **WHEN** `mise run go:test:it` and `mise run go:it:audit` execute after adding `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07`
+- **THEN** all 51 Tier-1 scenarios pass with `-race` and zero `time.Sleep`, and `itaudit` verifies every new plugin, CLI command, and Hub route manifest binding
+
+### Requirement: Tier-2 Ephemeral Real-Stack RC Sandbox qualification journey
+
+`internal/itest/live` SHALL include a Tier-2 live journey (`IT-LIVE-05`) verifying the real-stack RC qualification seam: forward Postgres migration from `v(N-1)` to the RC schema, real Dolt with checksum-pinned `bd` (`v1.3.4`), CLI upgrade self-check, and structured `ReleaseReadiness` output, skipping cleanly when local dependencies are absent and failing closed under `LOTAN_ITEST_LIVE_STRICT=1`.
+
+#### Scenario: Tier-2 RC Sandbox journey runs strictly in CI and skips gracefully when local services are absent
+
+- **WHEN** `mise run go:test:it:live` runs locally without `LOTAN_TEST_POSTGRES_DSN` or `dolt`/`bd`
+- **THEN** `IT-LIVE-05` skips cleanly with a diagnostic message
+- **AND** when `LOTAN_ITEST_LIVE_STRICT=1` is set with Postgres, Dolt, and `bd v1.3.4` present, `IT-LIVE-05` verifies `v(N-1)->RC` schema upgrade, tracker operations, and valid `lotan.release.readiness/v1` output

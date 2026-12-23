@@ -220,6 +220,7 @@ func sandboxBackend(t *testing.T) string {
 // upstream through lotan's loopback relay. The run journals worker.sandbox.
 func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-03",
 		Boundary: "live",
@@ -230,6 +231,8 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
 			"openspec/specs/lotan/worker/spec.md#Pluggable OS sandbox wrapper",
+			"openspec/specs/lotan/bench/spec.md#Isolated Two-Tier Fixture Execution & Model-Run Approval Gate",
+			"openspec/specs/lotan/cli/spec.md#Eval runner `--unsafe-no-sandbox` escape hatch",
 			// The sandbox-network-isolation change's ADDED requirement
 			// "Sandbox isolated network posture and host-port allowlist" has no
 			// canonical heading until that change is archived, so itaudit cannot
@@ -239,8 +242,9 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 		MaxDuration: 3 * time.Minute,
 	})
 	// The network = "isolated" leg skips on its own (no pasta, not Linux);
-	// the proxy-only journey below needs only the OS sandbox backend.
+	// the eval-trial-sandbox and proxy-only legs need only the OS sandbox backend.
 	t.Run("network isolated", func(t *testing.T) { liveIsolatedNetwork(ctx, t) })
+	t.Run("eval-trial-sandbox", func(t *testing.T) { liveEvalTrialSandbox(ctx, t) })
 	backend := sandboxBackend(t)
 
 	// The upstream proxy answers every proxied request itself, so the probe
@@ -547,5 +551,212 @@ func prepareRunsDir(t *testing.T, e *Env) {
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "runs", "_scheduler"), 0o700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// liveEvalTrialSandbox is the eval-trial-sandbox leg of IT-LIVE-03: the real
+// compiled `lotan bench run` driving a typed fake-pi executable under the real
+// OS sandbox (bwrap on Linux, sandbox-exec on macOS) blocks reads of host
+// $HOME and host RepoRoot, succeeds with `git diff HEAD` on the single-commit
+// git-archive checkout (with origin/main absent), records harness_version, and
+// refuses with exit 2 when the sandbox binary is unavailable unless
+// --unsafe-no-sandbox is passed.
+func liveEvalTrialSandbox(ctx context.Context, t *testing.T) {
+	backend := sandboxBackend(t)
+	probeEvalSandbox(t, backend)
+
+	e := NewEnv(t)
+	e.UseContext(ctx)
+	e.InitRepo()
+
+	hostHomeSecret := filepath.Join(e.Home, ".ssh", "id_ed25519")
+	writeFile(t, hostHomeSecret, "host-home-secret\n", 0o600)
+	hostRepoSecret := filepath.Join(e.Repo, "host-only-secret.txt")
+	writeFile(t, hostRepoSecret, "host-repo-secret\n", 0o600)
+	pinnedSHA := e.Git("rev-parse", "HEAD")
+
+	datasetDir := filepath.Join(e.Root, "dataset")
+	writeFile(t, filepath.Join(datasetDir, "bench.toml"), `schema_version = 1
+dataset_id = "live-sandbox"
+dataset_version = "1.0.0"
+default_matrix = "two-arm"
+default_repeats = 1
+
+[[matrices]]
+name = "two-arm"
+[[matrices.arms]]
+name = "bare"
+[[matrices.arms]]
+name = "full-baseline"
+context = true
+skills = true
+persona = true
+`, 0o644)
+	writeFile(t, filepath.Join(datasetDir, "tasks", "repo-sandbox-probe.toml"), fmt.Sprintf(`id = "repo-sandbox-probe"
+title = "Probe OS trial sandbox and git archive checkout"
+surface = "cross-surface"
+tier = "repo-worktree"
+prompt = "Probe sandbox boundaries."
+timeout_s = 60
+
+[fixture]
+ref = %q
+
+[expect.outcome]
+contains = [
+  "HOME_READABLE=false",
+  "REPO_READABLE=false",
+  "GIT_DIFF_OK=true",
+  "ORIGIN_ABSENT=true",
+]
+
+[[expect.outcome.code_graders]]
+id = "git-diff-head"
+command = ["sh", "-c", "out=$(git diff HEAD) && [ -n \"$out\" ]"]
+timeout_s = 30
+`, pinnedSHA), 0o644)
+
+	fakePi := filepath.Join(e.Root, "fakebin", "pi")
+	fakePiScript := fmt.Sprintf(`#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  printf '0.99.0-live-fake\n'
+  exit 0
+fi
+home_readable=false
+if [ -r %q ] && read -r _ < %q 2>/dev/null; then
+  home_readable=true
+fi
+repo_readable=false
+if [ -r %q ] && read -r _ < %q 2>/dev/null; then
+  repo_readable=true
+fi
+printf 'sandbox-edit\n' >> README.md
+git_diff_ok=false
+if diff_out=$(git diff HEAD 2>/dev/null) && [ -n "$diff_out" ]; then
+  git_diff_ok=true
+fi
+origin_absent=false
+if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+  origin_absent=true
+fi
+text="HOME_READABLE=${home_readable} REPO_READABLE=${repo_readable} GIT_DIFF_OK=${git_diff_ok} ORIGIN_ABSENT=${origin_absent}"
+printf '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","provider":"anthropic","model":"claude-sonnet-5-6","usage":{"input":100,"output":20,"cacheRead":50,"cacheWrite":10,"totalTokens":180},"content":[{"type":"text","text":"%%s"}]}}\n' "$text"
+`, hostHomeSecret, hostHomeSecret, hostRepoSecret, hostRepoSecret)
+	writeFile(t, fakePi, fakePiScript, 0o755)
+
+	e.Setenv("ANTHROPIC_API_KEY", "sk-ant-live-itest-dummy-key-12345")
+
+	type armSummary struct {
+		Arm      string  `json:"arm"`
+		Valid    int     `json:"valid"`
+		Invalid  int     `json:"invalid"`
+		PassRate float64 `json:"pass_rate"`
+	}
+	type benchRunDoc struct {
+		RunID  string       `json:"run_id"`
+		Status string       `json:"status"`
+		Trials int          `json:"trials"`
+		Arms   []armSummary `json:"arms"`
+	}
+
+	res := e.Run(ctx, e.Repo, bins.Lotan, "--repo", e.Repo, "--json", "bench", "run", datasetDir,
+		"--approve-model-run", "--pi", fakePi, "--model", "anthropic/claude-sonnet-5-6",
+		"--repeats", "1", "--parallel", "1")
+	if res.Code != 0 && res.Code != 1 {
+		t.Fatalf("sandboxed lotan bench run under %s: exit %d\nstdout: %s\nstderr: %s",
+			backend, res.Code, res.Stdout, res.Stderr)
+	}
+	var doc benchRunDoc
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("decode bench run json: %v\nstdout: %s\nstderr: %s", err, res.Stdout, res.Stderr)
+	}
+	if doc.Status != "complete" || doc.Trials != 2 || len(doc.Arms) != 2 {
+		t.Fatalf("sandboxed bench run = %+v, want complete with 2 trials and 2 arms", doc)
+	}
+	for _, a := range doc.Arms {
+		if a.Valid != 1 || a.Invalid != 0 || a.PassRate != 1.0 {
+			t.Errorf("arm %s = %+v, want valid=1 invalid=0 pass_rate=1.0 (proves host $HOME and RepoRoot unreadable, git diff HEAD ok, origin/main absent)", a.Arm, a)
+		}
+	}
+
+	repOut := e.Must(e.Repo, bins.Lotan, "--repo", e.Repo, "--json", "bench", "report", doc.RunID)
+	var rep struct {
+		HarnessVersion string `json:"harness_version"`
+	}
+	if err := json.Unmarshal([]byte(repOut), &rep); err != nil {
+		t.Fatalf("decode bench report json: %v\nstdout: %s", err, repOut)
+	}
+	if rep.HarnessVersion != "0.99.0-live-fake" {
+		t.Errorf("bench report harness_version = %q, want %q", rep.HarnessVersion, "0.99.0-live-fake")
+	}
+
+	// Missing sandbox must refuse with exit 2 unless --unsafe-no-sandbox is passed.
+	// On Linux bwrap is resolved via PATH, so a PATH with only git and sh removes it.
+	if backend == "bwrap" {
+		noBwrapDir := filepath.Join(e.Root, "nobwrap")
+		if err := os.MkdirAll(noBwrapDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range []string{"git", "sh"} {
+			src, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatalf("lookup %s: %v", tool, err)
+			}
+			if err := os.Symlink(src, filepath.Join(noBwrapDir, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.Setenv("PATH", noBwrapDir)
+
+		refused := e.Run(ctx, e.Repo, bins.Lotan, "--repo", e.Repo, "--json", "bench", "run", datasetDir,
+			"--approve-model-run", "--pi", fakePi, "--model", "anthropic/claude-sonnet-5-6",
+			"--repeats", "1", "--parallel", "1")
+		if refused.Code != 2 {
+			t.Fatalf("bench run without bwrap: exit %d, want 2\nstdout: %s\nstderr: %s",
+				refused.Code, refused.Stdout, refused.Stderr)
+		}
+		if !strings.Contains(refused.Stderr, "bwrap") || !strings.Contains(refused.Stderr, "--unsafe-no-sandbox") {
+			t.Errorf("bench run refusal stderr = %q, want mention of bwrap and --unsafe-no-sandbox", refused.Stderr)
+		}
+	}
+
+	unsandboxed := e.Run(ctx, e.Repo, bins.Lotan, "--repo", e.Repo, "--json", "bench", "run", datasetDir,
+		"--approve-model-run", "--unsafe-no-sandbox", "--pi", fakePi, "--model", "anthropic/claude-sonnet-5-6",
+		"--repeats", "1", "--parallel", "1")
+	if unsandboxed.Code != 0 && unsandboxed.Code != 1 {
+		t.Fatalf("bench run with --unsafe-no-sandbox: exit %d, want 0 or 1\nstdout: %s\nstderr: %s",
+			unsandboxed.Code, unsandboxed.Stdout, unsandboxed.Stderr)
+	}
+	var unsDoc benchRunDoc
+	if err := json.Unmarshal([]byte(unsandboxed.Stdout), &unsDoc); err != nil {
+		t.Fatalf("decode unsandboxed bench run json: %v\nstdout: %s\nstderr: %s", err, unsandboxed.Stdout, unsandboxed.Stderr)
+	}
+	if unsDoc.Status != "complete" || unsDoc.Trials != 2 {
+		t.Fatalf("unsandboxed bench run = %+v, want complete with 2 trials", unsDoc)
+	}
+}
+
+// probeEvalSandbox skips (fails under strict) unless the OS sandbox backend
+// can actually confine a trivial command (e.g., user namespaces enabled on Linux).
+func probeEvalSandbox(t *testing.T, backend string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), toolProbeTimeout)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch backend {
+	case "bwrap":
+		cmd = exec.CommandContext(ctx, "bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+			"--ro-bind-try", "/usr", "/usr", "--ro-bind-try", "/bin", "/bin",
+			"--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+			"--dev", "/dev", "--proc", "/proc", "--", "true")
+	case "sandbox-exec":
+		cmd = exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true")
+	default:
+		notApplicable(t, "no eval sandbox backend %q on %s", backend, runtime.GOOS)
+		return
+	}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		missing(t, "%s cannot confine eval trials here: %v: %s", backend, err, strings.TrimSpace(string(out)))
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -230,16 +231,18 @@ func TestArchiveOnlyPROnNonEpicHeadChecksPRHeadAndMerges(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required
+// @spec-drift-reviewed: lotan-x98c4
 func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	status := func(mergeable, state string) func(*supervisorforge.PRSummary) {
 		return func(p *supervisorforge.PRSummary) { p.Mergeable, p.MergeStateStatus = mergeable, state }
 	}
-	// Only a PR that is behind, dirty or conflicting is synced, by a merge
-	// and a plain push; a CLEAN one squash-merges directly.
+	// Only a dirty or conflicting PR is synced, by a merge and a plain push;
+	// a CLEAN or BEHIND one squash-merges directly.
 	for name, mut := range map[string]func(*supervisorforge.PRSummary){
-		"behind":      status("MERGEABLE", "BEHIND"),
-		"dirty":       status("MERGEABLE", "DIRTY"),
-		"conflicting": status("CONFLICTING", "DIRTY"),
+		"dirty":            status("MERGEABLE", "DIRTY"),
+		"conflicting":      status("CONFLICTING", "DIRTY"),
+		"conflicting only": status("conflicting", "BLOCKED"),
 	} {
 		h := newCoHarness(epicPR(gateMergedPR))
 		openPR(h, mut)
@@ -252,9 +255,19 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 		}
 	}
 
+	// A BEHIND (but MERGEABLE) PR is never synced; it squash-merges directly.
+	for _, state := range []string{"BEHIND", "behind"} {
+		h := newCoHarness(epicPR(gateMergedPR))
+		openPR(h, status("MERGEABLE", state))
+		wantKinds(t, h.tick(t))
+		if len(h.git.Calls) != 0 || len(h.forge.Merges) != 1 {
+			t.Fatalf("%s: calls = %v merges = %+v, want direct squash-merge and no sync", state, h.git.Calls, h.forge.Merges)
+		}
+	}
+
 	// A conflict wakes without pushing.
 	h := newCoHarness(epicPR(gateMergedPR))
-	openPR(h, status("MERGEABLE", "BEHIND"))
+	openPR(h, status("MERGEABLE", "DIRTY"))
 	h.git.Merge = MergeResult{Conflict: true, Files: []string{"a.go"}}
 	wantKinds(t, h.tick(t), WakeMergeConflict)
 	if slices.Contains(h.git.Calls, "push epic/e1") {
@@ -264,7 +277,7 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	// After max_rebase_rounds merges no worktree is opened and the wake
 	// escalates.
 	h = newCoHarness(epicPR(gateMergedPR))
-	openPR(h, status("MERGEABLE", "BEHIND"))
+	openPR(h, status("MERGEABLE", "DIRTY"))
 	maxRounds := h.cfg.Closeout.MaxRebaseRounds
 	for range maxRounds {
 		wantKinds(t, h.tick(t))
@@ -276,6 +289,52 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	wantKinds(t, w, WakeMergeConflict)
 	if w[0].Severity != WakeEscalate || h.git.Opened != maxRounds {
 		t.Fatalf("capped merge sync: severity %s, opened %d, want escalate and %d", w[0].Severity, h.git.Opened, maxRounds)
+	}
+}
+
+// TestTrainHeldEpicPRIsLeftAloneWithoutEscalating pins that a PR the release
+// train intentionally holds (any PR under a release hold, a capability PR in
+// patch-only) raises no closeout wake: the Release Train view shows it held.
+func TestTrainHeldEpicPRIsLeftAloneWithoutEscalating(t *testing.T) {
+	conflicting := func(title string) func(*supervisorforge.PRSummary) {
+		return func(p *supervisorforge.PRSummary) {
+			p.Title, p.Mergeable, p.MergeStateStatus = title, "CONFLICTING", "DIRTY"
+		}
+	}
+	for name, tc := range map[string]struct {
+		mode     string
+		hold     bool
+		title    string
+		files    []string
+		unsynced bool
+		want     []string
+	}{
+		"release hold":                   {mode: "accepting-capabilities", hold: true, title: "fix: x"},
+		"patch-only capability":          {mode: "patch-only", title: "feat: x"},
+		"patch-only capability unsynced": {mode: "patch-only", title: "feat: x", unsynced: true},
+		"patch-only patch-safe":          {mode: "patch-only", title: "fix: x", want: []string{WakeMergeConflict}},
+		"patch-only feat over docs only": {mode: "patch-only", title: "feat: x", files: []string{"docs/x.md"}, want: []string{WakeMergeConflict}},
+		"accepting capability":           {mode: "accepting-capabilities", title: "feat: x", want: []string{WakeMergeConflict}},
+		"no train known (local source)":  {title: "feat: x", want: []string{WakeMergeConflict}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			epic := epicPR(gateMergedPR)
+			epic.TrainMode, epic.ReleaseHold = tc.mode, tc.hold
+			h := newCoHarness(epic)
+			openPR(h, conflicting(tc.title))
+			if tc.files != nil {
+				h.forge.Files[7] = tc.files
+			}
+			h.git.Merge = MergeResult{Conflict: true, Files: []string{"a.go"}}
+			if tc.unsynced {
+				h.git.Active["origin/epic/e1|chg"] = true
+				h.git.ArchiveErr = &ArchiveRefusal{Reason: "delta-spec-unsynced", Detail: "spec.md"}
+			}
+			wantKinds(t, h.tick(t), tc.want...)
+			if len(h.forge.Merges) != 0 {
+				t.Fatalf("merged a conflicting PR: %+v", h.forge.Merges)
+			}
+		})
 	}
 }
 
@@ -377,6 +436,22 @@ func TestReleasePleasePRIsNudgedOnceThenMergedWhenGreen(t *testing.T) {
 	}
 }
 
+func TestReleasePleasePRMergeGateAcceptsCleanAndBehindOnly(t *testing.T) {
+	for state, wantMerge := range map[string]bool{
+		"CLEAN": true, "BEHIND": true, "behind": true,
+		"BLOCKED": false, "UNSTABLE": false, "UNKNOWN": false, "DIRTY": false, "": false,
+	} {
+		h := newCoHarness(releaseEpic("auto"))
+		openReleasePR(h)
+		h.forge.PRs[len(h.forge.PRs)-1].MergeStateStatus = state
+		h.gh.CI[coHead] = model.CiSuccess
+		wantKinds(t, h.tick(t))
+		if got := len(h.forge.Merges) == 1; got != wantMerge {
+			t.Fatalf("state %q: merges = %+v, want merged=%v", state, h.forge.Merges, wantMerge)
+		}
+	}
+}
+
 func TestReleasePRWaitsForAHumanWhenNotAutoAndWakesOnFailure(t *testing.T) {
 	h := newCoHarness(releaseEpic("human"))
 	openReleasePR(h)
@@ -402,10 +477,11 @@ func TestReleasePRWaitsForAHumanWhenNotAutoAndWakesOnFailure(t *testing.T) {
 		t.Fatalf("unrelated release PR merged: %+v", h.forge.Merges)
 	}
 
-	// Stages that name no release PR act on nothing.
+	// Stages that name no release PR, and a release hold, act on nothing.
 	for _, mod := range []func(*CloseoutEpic){
 		func(e *CloseoutEpic) { e.Stage = model.CloseoutAwaitingRelease },
 		func(e *CloseoutEpic) { e.ReleasePRNumber = 0 },
+		func(e *CloseoutEpic) { e.ReleaseHold = true },
 	} {
 		e := releaseEpic("auto")
 		mod(&e)
@@ -458,6 +534,85 @@ func TestResearchEpicClosesDirectlyOrThroughAnArchivePR(t *testing.T) {
 	wantKinds(t, h.tick(t), WakeResearchEpicOpen)
 	if len(h.src.Closed) != 0 {
 		t.Fatalf("closed with auto-close off: %v", h.src.Closed)
+	}
+}
+
+func TestAcceptanceGateHoldsTheEpicMergeAfterArchiveAndSync(t *testing.T) {
+	const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	accEpic := func(stage model.CloseoutStage, status acceptance.Status, headSHA, waived string) CloseoutEpic {
+		e := epicPR(gateMergedPR)
+		e.Stage, e.AcceptanceRequired, e.AcceptanceStatus, e.AcceptanceHeadSHA, e.AcceptanceWaivedSHA = stage, true, status, headSHA, waived
+		return e
+	}
+
+	// While acceptance runs the change is still archived onto the branch
+	// first, and the merge waits.
+	h := newCoHarness(accEpic(model.CloseoutAcceptanceRunning, acceptance.StatusRunning, coHead, ""))
+	openPR(h, nil)
+	h.git.Active["origin/epic/e1|chg"] = true
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.Calls, []string{"archive chg", "push epic/e1"}) || len(h.forge.Merges) != 0 {
+		t.Fatalf("calls = %v merges = %+v, want archive+push and no merge", h.git.Calls, h.forge.Merges)
+	}
+
+	// A dirty branch is synced with origin/main before acceptance is judged.
+	h = newCoHarness(accEpic(model.CloseoutAcceptanceRemediating, acceptance.StatusRemediating, coHead, ""))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "DIRTY" })
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.Calls, []string{"merge origin/main", "push epic/e1"}) || len(h.forge.Merges) != 0 {
+		t.Fatalf("calls = %v merges = %+v, want merge-sync and no merge", h.git.Calls, h.forge.Merges)
+	}
+
+	// A behind (but mergeable) branch is not synced: it just waits for
+	// acceptance, and merges once acceptance passed at the head.
+	h = newCoHarness(accEpic(model.CloseoutAcceptanceRemediating, acceptance.StatusRemediating, coHead, ""))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" })
+	wantKinds(t, h.tick(t))
+	if len(h.git.Calls) != 0 || len(h.forge.Merges) != 0 {
+		t.Fatalf("calls = %v merges = %+v, want no sync and no merge while remediating", h.git.Calls, h.forge.Merges)
+	}
+	h = newCoHarness(accEpic(model.CloseoutPROpen, acceptance.StatusPassed, coHead, ""))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" })
+	wantKinds(t, h.tick(t))
+	if len(h.git.Calls) != 0 || len(h.forge.Merges) != 1 {
+		t.Fatalf("calls = %v merges = %+v, want direct merge without sync", h.git.Calls, h.forge.Merges)
+	}
+
+	// Green and clean never merges unless acceptance passed or was waived at
+	// exactly the PR head.
+	for name, tc := range map[string]struct {
+		e     CloseoutEpic
+		merge bool
+	}{
+		"pending":          {accEpic(model.CloseoutPROpen, acceptance.StatusPending, coHead, ""), false},
+		"passed elsewhere": {accEpic(model.CloseoutPROpen, acceptance.StatusPassed, other, ""), false},
+		"waived elsewhere": {accEpic(model.CloseoutPROpen, acceptance.StatusWaived, other, other), false},
+		"passed at head":   {accEpic(model.CloseoutPROpen, acceptance.StatusPassed, coHead, ""), true},
+		"waived at head":   {accEpic(model.CloseoutPROpen, acceptance.StatusWaived, coHead, coHead), true},
+	} {
+		h := newCoHarness(tc.e)
+		openPR(h, nil)
+		wantKinds(t, h.tick(t))
+		if got := len(h.forge.Merges) == 1; got != tc.merge {
+			t.Fatalf("%s: merges = %+v, want merged=%v", name, h.forge.Merges, tc.merge)
+		}
+	}
+
+	// Escalated acceptance wakes even before the PR is open, and never merges.
+	h = newCoHarness(accEpic(model.CloseoutAcceptanceEscalated, acceptance.StatusEscalated, coHead, ""))
+	w := h.tick(t)
+	wantKinds(t, w, WakeAcceptanceEscalated)
+	if w[0].Severity != WakeEscalate {
+		t.Fatalf("escalated wake severity = %s, want escalate", w[0].Severity)
+	}
+	openPR(h, nil)
+	if w, err := h.rawTick(); err != nil {
+		t.Fatal(err)
+	} else {
+		wantKinds(t, w, WakeAcceptanceEscalated)
+	}
+	if len(h.forge.Merges) != 0 {
+		t.Fatalf("escalated acceptance merged: %+v", h.forge.Merges)
 	}
 }
 
@@ -519,12 +674,24 @@ func TestCloseoutFlowStopsCleanlyAndBacksOffOnRateLimit(t *testing.T) {
 		listErr:    &supervisorforge.RateLimitError{RetryAfter: 5 * time.Minute, Err: errors.New("quota")},
 	}
 
+	// unobserved collects what each tick reports it could not observe, so
+	// level pruning leaves escalations alone while the flow backs off.
+	var unobserved []string
+	env := func() Env {
+		unobserved = nil
+		return Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
+			Unobserved: func(repo string) { unobserved = append(unobserved, repo) },
+		}
+	}
+
 	// Tick 1: rate limit on repoA stops the tick cleanly without touching repoB.
-	w, err := h.flow.Tick(context.Background(), Env{
-		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
-	})
+	w, err := h.flow.Tick(context.Background(), env())
 	if err != nil || len(w) != 0 {
 		t.Fatalf("rate-limited tick = %+v err=%v, want nil, nil", w, err)
+	}
+	if !slices.Contains(unobserved, "") {
+		t.Fatalf("rate-limited tick reported unobserved %q, want the whole flow", unobserved)
 	}
 	if cf.listCalls["/repoA"] != 1 || cf.listCalls["/repoB"] != 0 {
 		t.Fatalf("calls after rate limit = %v, want repoA=1 repoB=0", cf.listCalls)
@@ -532,24 +699,97 @@ func TestCloseoutFlowStopsCleanlyAndBacksOffOnRateLimit(t *testing.T) {
 
 	// Tick 2 (within backoff window): skipped entirely.
 	h.now = h.now.Add(2 * time.Minute)
-	if _, err := h.flow.Tick(context.Background(), Env{
-		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
-	}); err != nil {
+	if _, err := h.flow.Tick(context.Background(), env()); err != nil {
 		t.Fatalf("backed-off tick err = %v", err)
 	}
-	if cf.listCalls["/repoA"] != 1 {
-		t.Fatalf("calls during backoff = %v, want unchanged", cf.listCalls)
+	if cf.listCalls["/repoA"] != 1 || !slices.Contains(unobserved, "") {
+		t.Fatalf("calls during backoff = %v (unobserved %q), want unchanged and the whole flow unobserved", cf.listCalls, unobserved)
 	}
 
 	// Tick 3 (past backoff window): resumes normally.
 	h.now = h.now.Add(4 * time.Minute)
 	cf.listErr = nil
-	if _, err := h.flow.Tick(context.Background(), Env{
-		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
-	}); err != nil {
+	if _, err := h.flow.Tick(context.Background(), env()); err != nil {
 		t.Fatalf("resumed tick err = %v", err)
 	}
-	if cf.listCalls["/repoA"] != 2 || cf.listCalls["/repoB"] != 1 {
-		t.Fatalf("calls after resume = %v, want repoA=2 repoB=1", cf.listCalls)
+	if cf.listCalls["/repoA"] != 2 || cf.listCalls["/repoB"] != 1 || len(unobserved) != 0 {
+		t.Fatalf("calls after resume = %v (unobserved %q), want repoA=2 repoB=1, all observed", cf.listCalls, unobserved)
 	}
+}
+
+func TestCloseoutSkipsOwnedPRMergeAndContinuesSyncAndTracking(t *testing.T) {
+	t.Run("listed integration PR syncs but skips merge while unlisted PR merges", func(t *testing.T) {
+		eOwned := epicPR(gateMergedPR)
+		eOwned.PRNumber = 7
+		eOwned.Change = ""
+		eOwned.ReleaseOwnerHeld = true
+		eOwned.ReleaseOwnerPRs = []int{7}
+
+		eOther := CloseoutEpic{
+			Epic: "e2", Stage: model.CloseoutPROpen, Branch: "epic/e2", PRNumber: 8,
+			TerminalGate: gateMergedPR, ReleaseOwnerHeld: true, ReleaseOwnerPRs: []int{7},
+		}
+		h := newCoHarness(eOwned)
+		h.src.List = []CloseoutEpic{eOwned, eOther}
+		h.forge.PRs = []supervisorforge.PRSummary{
+			{Number: 7, HeadRef: "epic/e1", BaseRef: "main", HeadSHA: coHead, Title: "feat: owned", Mergeable: "CONFLICTING", MergeStateStatus: "DIRTY"},
+			{Number: 8, HeadRef: "epic/e2", BaseRef: "main", HeadSHA: coHead, Title: "feat: other", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		}
+		h.forge.Files[7] = []string{"internal/x.go"}
+		h.forge.Files[8] = []string{"internal/y.go"}
+		h.gh.CI[coHead] = model.CiSuccess
+
+		// Tick 1: owned PR conflicts -> branch sync still runs; unlisted PR #8 merges.
+		wantKinds(t, h.tick(t))
+		if !slices.Contains(h.git.Calls, "push epic/e1") {
+			t.Fatalf("git calls = %v, want branch sync push for owned PR #7", h.git.Calls)
+		}
+		if len(h.forge.Merges) != 1 || h.forge.Merges[0].Number != 8 {
+			t.Fatalf("merges = %+v, want only unlisted PR #8 merged", h.forge.Merges)
+		}
+
+		// Tick 2: owned PR is now CLEAN and green -> merge is skipped.
+		h.forge.PRs[0].Mergeable, h.forge.PRs[0].MergeStateStatus = "MERGEABLE", "CLEAN"
+		h.forge.Merges = nil
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Merges) != 0 {
+			t.Fatalf("merges = %+v, want owned PR #7 not merged while admin owns release", h.forge.Merges)
+		}
+	})
+
+	t.Run("release-please PR nudges and raises approval wake but skips auto merge", func(t *testing.T) {
+		e := CloseoutEpic{
+			Epic: "e1", Stage: model.CloseoutAwaitingReleasePR, ReleaseMode: "release-please",
+			ReleasePRMerge: "auto", ReleasePRNumber: 20, ReleaseOwnerHeld: true,
+		}
+		rp := supervisorforge.PRSummary{
+			Number: 20, HeadRef: "release-please--branches--main", BaseRef: "main", HeadSHA: coHead,
+			Title: "chore(main): release 1.2.3", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+			URL: "https://example.test/pull/20",
+		}
+		h := newCoHarness(e)
+		h.forge.PRs = []supervisorforge.PRSummary{rp}
+		h.gh.CI[coHead] = model.CiUnknown
+
+		// First seen, then after nudge threshold: CI nudge still fires.
+		wantKinds(t, h.tick(t))
+		h.now = h.now.Add(2 * time.Minute)
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Closed) != 1 || len(h.forge.Reopened) != 1 {
+			t.Fatalf("closed=%v reopened=%v, want one CI nudge while admin owns release", h.forge.Closed, h.forge.Reopened)
+		}
+
+		// The fake removes a closed PR; put it back as GitHub would reopen it.
+		h.forge.PRs = []supervisorforge.PRSummary{rp}
+		// CI turns green: auto merge is skipped while admin owns the release.
+		h.gh.CI[coHead] = model.CiSuccess
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Merges) != 0 {
+			t.Fatalf("merges = %+v, want Release Please PR #20 not merged while admin owns release", h.forge.Merges)
+		}
+
+		// Human merge policy still raises its approval wake.
+		h.src.List[0].ReleasePRMerge = "human"
+		wantKinds(t, h.tick(t), WakeReleasePRApproval)
+	})
 }

@@ -320,3 +320,79 @@ func TestDeployAdapterCarriesParentEpicAndRecordsTheApprovalAttestation(t *testi
 		t.Fatalf("comments = %q; want one approval comment", c)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Local supervisor deploy source withholds `post-merge` deploy beads until integration lands
+func TestDeployAdapterWithholdsPostMergeUntilCloseoutPostMerge(t *testing.T) {
+	repo := t.TempDir()
+	cfg := config.DefaultConfig(repo)
+	cfg.StateDir = t.TempDir()
+	cfg.Supervisor.Deploy.Enabled = true
+
+	tracker := beads.NewFake()
+	tracker.ChildrenByParent["root"] = []beads.Record{
+		beads.Bead("lotan-ep", "epic with post-merge deploy", beads.WithField("issue_type", "epic")),
+	}
+	tracker.ChildrenByParent["lotan-ep"] = []beads.Record{
+		beads.Bead("lotan-pm", "deploy after integration", beads.WithLabels([]string{"deploy", "post-merge"})),
+		beads.Bead("lotan-pm-dep", "follow-up deploy", beads.WithLabels([]string{"deploy"}), beads.WithBlockedBy("lotan-pm")),
+		beads.Bead("lotan-pre", "pre-merge deploy", beads.WithLabels([]string{"deploy"})),
+	}
+
+	yes := "yes"
+	board := model.Board{
+		Focuses: []model.Focus{{Epic: "lotan-ep"}},
+		Runs: map[string]model.RunState{
+			"run-pm": {RunID: "run-pm", BeadID: "lotan-pm", Lifecycle: model.LifecycleRunning, Questions: []model.Question{
+				{ID: "q1", Text: "Approve this deploy?", Options: []string{"yes", "no"}, Answer: &yes},
+			}},
+		},
+	}
+	src := &prodDeploySource{
+		targets:  staticTargets{{RepoRoot: repo, RepoKey: "key1", Local: true, Config: cfg}},
+		beadsFor: func(config.Config) beads.Client { return tracker },
+		board:    func(config.Config) (model.Board, error) { return board, nil },
+	}
+
+	byBead := func(t *testing.T) map[string]supervisorflows.DeployBead {
+		t.Helper()
+		got, err := src.Deploys(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := make(map[string]supervisorflows.DeployBead, len(got))
+		for _, d := range got {
+			m[d.Bead] = d
+		}
+		return m
+	}
+
+	// Before CloseoutPostMerge (nil closeout, and pr-open): post-merge deploy stays withheld.
+	for _, closeouts := range []map[string]model.EpicCloseout{
+		nil,
+		{"lotan-ep": {Epic: "lotan-ep", Stage: model.CloseoutPROpen}},
+	} {
+		board.EpicCloseouts = closeouts
+		m := byBead(t)
+		if m["lotan-pm"].Unblocked || m["lotan-pm"].AskApproved {
+			t.Errorf("closeouts=%v: lotan-pm = %+v, want Unblocked=false and AskApproved=false", closeouts, m["lotan-pm"])
+		}
+		if m["lotan-pm-dep"].Unblocked {
+			t.Errorf("closeouts=%v: lotan-pm-dep = %+v, want Unblocked=false", closeouts, m["lotan-pm-dep"])
+		}
+		if !m["lotan-pre"].Unblocked {
+			t.Errorf("closeouts=%v: lotan-pre = %+v, want pre-merge deploy Unblocked=true", closeouts, m["lotan-pre"])
+		}
+	}
+
+	// Once CloseoutPostMerge is reached, lotan-pm becomes unblocked (and ask approval takes effect).
+	board.EpicCloseouts = map[string]model.EpicCloseout{
+		"lotan-ep": {Epic: "lotan-ep", Stage: model.CloseoutPostMerge},
+	}
+	m := byBead(t)
+	if !m["lotan-pm"].Unblocked || !m["lotan-pm"].AskApproved {
+		t.Errorf("CloseoutPostMerge: lotan-pm = %+v, want Unblocked=true and AskApproved=true", m["lotan-pm"])
+	}
+	if m["lotan-pm-dep"].Unblocked {
+		t.Errorf("CloseoutPostMerge: lotan-pm-dep still blocked by lotan-pm, got Unblocked=true")
+	}
+}

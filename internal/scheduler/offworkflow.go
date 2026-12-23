@@ -62,6 +62,11 @@ func (s *Scheduler) offWorkflowPark(
 		if err := s.parkOne(refolded, pt, pane, report); err != nil {
 			return err
 		}
+		if s.hubWorker != nil {
+			if err := s.releaseParkedHubRun(refolded.RunID, report); err != nil {
+				return err
+			}
+		}
 	}
 	if pt == nil || len(pt.fresh) == 0 {
 		return nil

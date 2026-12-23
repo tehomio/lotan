@@ -221,6 +221,260 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 	},
 	{
 		version: 5,
+		// Rolling-24h budget ledger for the supervisor's governed mutations.
+		// scope_key is hub_repo_id for hub repos (hub_repo_id non-NULL, so the
+		// FK cascades on DeleteRepo) and "client:<id>" for standalone clients
+		// (hub_repo_id SQL NULL, which the FK permits on both dialects).
+		statements: []string{
+			`CREATE TABLE hub_supervisor_budgets (
+  entry_id       TEXT PRIMARY KEY,
+  scope_key      TEXT NOT NULL,
+  hub_repo_id    TEXT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  action         TEXT NOT NULL CHECK (action IN ('fix_bead', 'clear_exhausted', 'kill_pane', 'lease_abort')),
+  target_key     TEXT NOT NULL,
+  actor_role     TEXT NOT NULL DEFAULT '',
+  actor_name     TEXT NOT NULL DEFAULT '',
+  dedup_key      TEXT NOT NULL DEFAULT '',
+  linked_bead_id TEXT NOT NULL DEFAULT '',
+  fixes_bead_id  TEXT NOT NULL DEFAULT '',
+  created_at     TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_supervisor_budgets_window
+  ON hub_supervisor_budgets (scope_key, action, target_key, created_at)`,
+			`CREATE INDEX idx_hub_supervisor_budgets_dedup
+  ON hub_supervisor_budgets (scope_key, dedup_key)
+  WHERE dedup_key <> ''`,
+		},
+	},
+	{
+		version: 6,
+		// hub_release_prs tracks the Release Please PR lifecycle per
+		// (hub_repo_id, pr_number). Purely additive; shared DDL.
+		statements: []string{
+			`CREATE TABLE hub_release_prs (
+  hub_repo_id        TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  pr_number          INTEGER NOT NULL,
+  head_ref           TEXT NOT NULL,
+  base_ref           TEXT NOT NULL DEFAULT 'main',
+  component          TEXT NOT NULL DEFAULT '',
+  version            TEXT NOT NULL DEFAULT '',
+  bump_kind          TEXT NOT NULL DEFAULT 'major' CHECK (bump_kind IN ('patch','minor','major')),
+  title              TEXT NOT NULL DEFAULT '',
+  url                TEXT NOT NULL DEFAULT '',
+  head_sha           TEXT NOT NULL DEFAULT '',
+  base_sha           TEXT NOT NULL DEFAULT '',
+  state              TEXT NOT NULL CHECK (state IN (
+                       'discovered','syncing','nudged','awaiting_ci',
+                       'awaiting_approval','merging','verifying_release',
+                       'released','failed','held'
+                     )),
+  ci_state           TEXT NOT NULL DEFAULT '',
+  mergeable          TEXT NOT NULL DEFAULT '',
+  merge_state_status TEXT NOT NULL DEFAULT '',
+  first_seen_at      TEXT NOT NULL,
+  nudge_sha          TEXT NOT NULL DEFAULT '',
+  nudged_at          TEXT,
+  sync_pair          TEXT NOT NULL DEFAULT '',
+  sync_attempts      INTEGER NOT NULL DEFAULT 0,
+  last_sync_at       TEXT,
+  approval_id        TEXT NOT NULL DEFAULT '',
+  merge_sha          TEXT NOT NULL DEFAULT '',
+  merged_at          TEXT,
+  release_run_id     TEXT NOT NULL DEFAULT '',
+  release_run_url    TEXT NOT NULL DEFAULT '',
+  release_tag        TEXT NOT NULL DEFAULT '',
+  last_error         TEXT NOT NULL DEFAULT '',
+  updated_at         TEXT NOT NULL,
+  PRIMARY KEY (hub_repo_id, pr_number)
+)`,
+			`CREATE INDEX idx_hub_release_prs_state ON hub_release_prs (state, updated_at)`,
+		},
+	},
+	{
+		version: 7,
+		// Closed-loop QA: deploy soaks, defects, defect events and retros.
+		statements: []string{
+			`CREATE TABLE hub_deploy_soaks (
+  soak_id          TEXT PRIMARY KEY,
+  hub_repo_id      TEXT NOT NULL,
+  adapter          TEXT NOT NULL,
+  deploy_bead_id   TEXT NOT NULL DEFAULT '',
+  deploy_sha       TEXT NOT NULL,
+  previous_sha     TEXT NOT NULL DEFAULT '',
+  status           TEXT NOT NULL CHECK (status IN ('verifying','soaking','healthy','rolled_back','rollback_failed')),
+  error_count      INTEGER NOT NULL DEFAULT 0,
+  error_threshold  INTEGER NOT NULL DEFAULT 1,
+  started_at       TEXT NOT NULL,
+  soak_ends_at     TEXT NOT NULL,
+  completed_at     TEXT,
+  rollback_reason  TEXT NOT NULL DEFAULT '',
+  detail_json      TEXT NOT NULL DEFAULT '{}'
+)`,
+			`CREATE INDEX idx_hub_deploy_soaks_repo_status ON hub_deploy_soaks (hub_repo_id, status, started_at DESC)`,
+			`CREATE INDEX idx_hub_deploy_soaks_repo_sha ON hub_deploy_soaks (hub_repo_id, deploy_sha)`,
+			`CREATE TABLE hub_defects (
+  defect_id           TEXT PRIMARY KEY,
+  hub_repo_id         TEXT NOT NULL,
+  fingerprint         TEXT NOT NULL,
+  source_kind         TEXT NOT NULL,
+  service             TEXT NOT NULL DEFAULT '',
+  severity            TEXT NOT NULL CHECK (severity IN ('p0','p1','p2','p3','p4')),
+  status              TEXT NOT NULL CHECK (status IN ('open','remediating','fixed','soaking','resolved','unreproducible','oscillating','suppressed')),
+  title               TEXT NOT NULL,
+  bead_id             TEXT NOT NULL DEFAULT '',
+  soak_id             TEXT NOT NULL DEFAULT '',
+  deploy_sha          TEXT NOT NULL DEFAULT '',
+  fix_pr_number       INTEGER NOT NULL DEFAULT 0,
+  fix_deploy_sha      TEXT NOT NULL DEFAULT '',
+  fix_attempts        INTEGER NOT NULL DEFAULT 0,
+  recurrence_count    INTEGER NOT NULL DEFAULT 0,
+  occurrence_count    INTEGER NOT NULL DEFAULT 1,
+  origin_epic         TEXT NOT NULL DEFAULT '',
+  origin_bead         TEXT NOT NULL DEFAULT '',
+  origin_commit       TEXT NOT NULL DEFAULT '',
+  origin_confidence   TEXT NOT NULL DEFAULT 'correlated' CHECK (origin_confidence IN ('immediate','correlated','confirmed','legacy-unattributed')),
+  escape_class        TEXT NOT NULL DEFAULT '',
+  first_seen_at       TEXT NOT NULL,
+  last_seen_at        TEXT NOT NULL,
+  resolved_at         TEXT,
+  evidence_json       TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (hub_repo_id, fingerprint)
+)`,
+			`CREATE INDEX idx_hub_defects_repo_status ON hub_defects (hub_repo_id, status, last_seen_at DESC)`,
+			`CREATE INDEX idx_hub_defects_origin_epic ON hub_defects (hub_repo_id, origin_epic)`,
+			`CREATE TABLE hub_defect_events (
+  event_id        TEXT PRIMARY KEY,
+  defect_id       TEXT NOT NULL,
+  hub_repo_id     TEXT NOT NULL,
+  source          TEXT NOT NULL,
+  source_kind     TEXT NOT NULL,
+  fingerprint     TEXT NOT NULL,
+  deploy_sha      TEXT NOT NULL DEFAULT '',
+  soak_id         TEXT NOT NULL DEFAULT '',
+  severity        TEXT NOT NULL,
+  occurred_at     TEXT NOT NULL,
+  ingested_at     TEXT NOT NULL,
+  payload_json    TEXT NOT NULL DEFAULT '{}'
+)`,
+			`CREATE INDEX idx_hub_defect_events_repo_time ON hub_defect_events (hub_repo_id, ingested_at DESC)`,
+			`CREATE INDEX idx_hub_defect_events_defect ON hub_defect_events (defect_id, ingested_at DESC)`,
+			`CREATE TABLE hub_defect_retros (
+  retro_id          TEXT PRIMARY KEY,
+  defect_id         TEXT NOT NULL,
+  hub_repo_id       TEXT NOT NULL,
+  origin_epic       TEXT NOT NULL DEFAULT '',
+  escape_stage      TEXT NOT NULL CHECK (escape_stage IN ('spec-gap','over-mocked-test','qa-probe-missed','review-missed','soak-missed','env-drift','unknown')),
+  escape_class      TEXT NOT NULL DEFAULT '',
+  summary           TEXT NOT NULL,
+  siblings_found    INTEGER NOT NULL DEFAULT 0,
+  siblings_filed    INTEGER NOT NULL DEFAULT 0,
+  tier2_eligible    INTEGER NOT NULL DEFAULT 0,
+  tier2_bead_id     TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL,
+  report_json       TEXT NOT NULL DEFAULT '{}'
+)`,
+			`CREATE INDEX idx_hub_defect_retros_repo_epic ON hub_defect_retros (hub_repo_id, origin_epic, created_at DESC)`,
+			`CREATE INDEX idx_hub_defect_retros_class ON hub_defect_retros (hub_repo_id, escape_class, created_at DESC)`,
+		},
+	},
+	{
+		// A completing lease saves the worker's report so the hub can re-apply
+		// it after a tracker outage or restart.
+		version: 8,
+		statements: []string{
+			`ALTER TABLE hub_leases ADD COLUMN report_outcome TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE hub_leases ADD COLUMN report_detail TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		version: 9,
+		// Agentic release pipeline: release plans, RC qualifications, and
+		// ringed promotions.
+		statements: []string{
+			`CREATE TABLE hub_release_plans (
+  plan_id                   TEXT PRIMARY KEY,
+  hub_repo_id               TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  archetype                 TEXT NOT NULL CHECK (archetype IN ('versioned-artifact','staged-monorepo','continuous-gitops')),
+  component                 TEXT NOT NULL DEFAULT '',
+  train_kind                TEXT NOT NULL CHECK (train_kind IN ('patch','batchable','solo')),
+  state                     TEXT NOT NULL CHECK (state IN (
+                              'draft','awaiting_plan_approval','active','qualifying',
+                              'awaiting_promotion_approval','promoting','soaking',
+                              'released','frozen','needs_human','cancelled'
+                            )),
+  target_version            TEXT NOT NULL DEFAULT '',
+  risk_score                INTEGER NOT NULL DEFAULT 0,
+  risk_reasons_json         TEXT NOT NULL DEFAULT '[]',
+  items_json                TEXT NOT NULL DEFAULT '[]',
+  migration_versions_json   TEXT NOT NULL DEFAULT '[]',
+  collision_error           TEXT NOT NULL DEFAULT '',
+  requires_plan_approval    INTEGER NOT NULL DEFAULT 0,
+  requires_promote_approval INTEGER NOT NULL DEFAULT 0,
+  requires_staging          INTEGER NOT NULL DEFAULT 0,
+  plan_approval_id          TEXT NOT NULL DEFAULT '',
+  promote_approval_id       TEXT NOT NULL DEFAULT '',
+  rc_tag                    TEXT NOT NULL DEFAULT '',
+  rc_head_sha               TEXT NOT NULL DEFAULT '',
+  rc_cycles_used            INTEGER NOT NULL DEFAULT 0,
+  max_rc_cycles             INTEGER NOT NULL DEFAULT 2,
+  freeze_reason             TEXT NOT NULL DEFAULT '',
+  waiting_reason            TEXT NOT NULL DEFAULT '',
+  created_by                TEXT NOT NULL DEFAULT '',
+  created_at                TEXT NOT NULL,
+  updated_at                TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_release_plans_repo_state ON hub_release_plans (hub_repo_id, state, updated_at DESC)`,
+			`CREATE TABLE hub_release_qualifications (
+  qual_id                   TEXT PRIMARY KEY,
+  hub_repo_id               TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  plan_id                   TEXT NOT NULL DEFAULT '',
+  head_sha                  TEXT NOT NULL,
+  rc_tag                    TEXT NOT NULL DEFAULT '',
+  component                 TEXT NOT NULL DEFAULT '',
+  cycle                     INTEGER NOT NULL DEFAULT 1,
+  status                    TEXT NOT NULL CHECK (status IN ('queued','running','passed','failed','waived','superseded')),
+  layer1_status             TEXT NOT NULL DEFAULT 'pending' CHECK (layer1_status IN ('pending','running','passed','failed','skipped')),
+  layer1_duration_ms        INTEGER NOT NULL DEFAULT 0,
+  layer2_status             TEXT NOT NULL DEFAULT 'pending' CHECK (layer2_status IN ('pending','running','passed','failed','skipped')),
+  layer2_duration_ms        INTEGER NOT NULL DEFAULT 0,
+  staging_status            TEXT NOT NULL DEFAULT 'skipped' CHECK (staging_status IN ('pending','running','passed','failed','skipped')),
+  golden_tier_a_status      TEXT NOT NULL DEFAULT 'pending' CHECK (golden_tier_a_status IN ('pending','passed','failed','skipped')),
+  golden_tier_b_status      TEXT NOT NULL DEFAULT 'skipped' CHECK (golden_tier_b_status IN ('pending','passed','failed','skipped')),
+  golden_cost_usd           DOUBLE PRECISION NOT NULL DEFAULT 0,
+  attestation_json          TEXT NOT NULL DEFAULT '{}',
+  filed_beads_json          TEXT NOT NULL DEFAULT '[]',
+  waived_by                 TEXT NOT NULL DEFAULT '',
+  waiver_role               TEXT NOT NULL DEFAULT '',
+  waiver_reason             TEXT NOT NULL DEFAULT '',
+  started_at                TEXT NOT NULL,
+  completed_at              TEXT,
+  updated_at                TEXT NOT NULL,
+  UNIQUE (hub_repo_id, head_sha, component, cycle)
+)`,
+			`CREATE INDEX idx_hub_release_qual_repo_sha ON hub_release_qualifications (hub_repo_id, head_sha, updated_at DESC)`,
+			`CREATE INDEX idx_hub_release_qual_plan ON hub_release_qualifications (plan_id, cycle DESC)`,
+			`CREATE TABLE hub_release_promotions (
+  promo_id                  TEXT PRIMARY KEY,
+  hub_repo_id               TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  plan_id                   TEXT NOT NULL DEFAULT '',
+  release_tag               TEXT NOT NULL,
+  component                 TEXT NOT NULL DEFAULT '',
+  commit_sha                TEXT NOT NULL,
+  ring                      TEXT NOT NULL CHECK (ring IN ('ring0_rc','ring0_staging','ring1_prod_soak','ring2_fleet')),
+  status                    TEXT NOT NULL CHECK (status IN ('pending','deploying','soaking','healthy','rolled_back','rollback_failed','frozen')),
+  soak_id                   TEXT NOT NULL DEFAULT '',
+  origin_epic               TEXT NOT NULL DEFAULT '',
+  fix_bead_id               TEXT NOT NULL DEFAULT '',
+  failure_reason            TEXT NOT NULL DEFAULT '',
+  started_at                TEXT NOT NULL,
+  completed_at              TEXT,
+  updated_at                TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_release_promo_repo_ring ON hub_release_promotions (hub_repo_id, ring, status, updated_at DESC)`,
+		},
+	},
+	{
+		version: 10,
 		statements: []string{
 			`CREATE TABLE hub_devops_runs (
   hub_repo_id   TEXT NOT NULL,
@@ -308,14 +562,44 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 	},
 }
 
+// LatestSchemaVersion returns the highest migration version defined by hubstore.
+func LatestSchemaVersion() int {
+	maxVer := 0
+	for _, m := range migrations {
+		if m.version > maxVer {
+			maxVer = m.version
+		}
+	}
+	return maxVer
+}
+
+// MigrateTo applies pending migrations up to and including maxVersion on the
+// configured database. It is used by forward-upgrade tests to seed a schema at
+// v(N-1) before starting an RC server.
+func MigrateTo(ctx context.Context, cfg Config, maxVersion int) error {
+	db, d, err := openDB(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	return migrateUpTo(ctx, db, d, maxVersion, time.Now())
+}
+
 // migrate applies every migration not yet recorded in schema_migrations, each
 // in its own transaction. It is idempotent: a fully migrated store is a no-op.
 func migrate(ctx context.Context, db *sql.DB, d dialect, now time.Time) error {
+	return migrateUpTo(ctx, db, d, LatestSchemaVersion(), now)
+}
+
+func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now time.Time) error {
 	if _, err := db.ExecContext(ctx,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("hubstore: create schema_migrations: %w", err)
 	}
 	for _, m := range migrations {
+		if m.version > maxVersion {
+			continue
+		}
 		if err := applyMigration(ctx, db, d, m, now); err != nil {
 			return fmt.Errorf("hubstore: migration v%d: %w", m.version, err)
 		}

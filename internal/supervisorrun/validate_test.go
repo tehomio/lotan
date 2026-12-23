@@ -42,6 +42,7 @@ func allEnabled() config.Supervisor {
 	sup.Closeout.Enabled = true
 	sup.Deploy.Enabled = true
 	sup.DevOps.Enabled = true
+	sup.Defects.Enabled = true
 	sup.HostHygiene.Enabled = true
 	sup.Renovate.Enabled = true
 	sup.SelfRelease.Enabled = true
@@ -59,6 +60,7 @@ type wiredFlows struct {
 	alerts   *supervisorflows.AlertsFlow
 	renovate *supervisorflows.RenovateFlow
 	devops   *supervisorflows.DevOpsFlow
+	defects  *supervisorflows.DefectsFlow
 }
 
 func wiredRunner(t *testing.T) (RunnerConfig, *wiredFlows) {
@@ -75,8 +77,12 @@ func wiredRunner(t *testing.T) (RunnerConfig, *wiredFlows) {
 			Targets:    func(context.Context) ([]supervisorflows.DevOpsTarget, error) { return nil, nil },
 			StateStore: stubDevOpsStateStore{},
 		},
+		defects: &supervisorflows.DefectsFlow{
+			Beads:   &supervisorflows.FakeDefectBeads{},
+			Targets: func(context.Context) ([]supervisorflows.DefectsTarget, error) { return nil, nil },
+		},
 	}
-	reg, err := supervisorflows.NewRegistry(w.closeout, w.unblock, w.deploy, w.release, w.alerts, w.renovate, w.devops)
+	reg, err := supervisorflows.NewRegistry(w.closeout, w.unblock, w.deploy, w.release, w.alerts, w.renovate, w.defects, w.devops)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +145,8 @@ func TestValidateRunnerWiringRefusesAnyUnwiredEnabledPlugin(t *testing.T) {
 		{"renovate beads", "renovate", func(_ *RunnerConfig, w *wiredFlows) { w.renovate.Beads = nil }},
 		{"devops targets", "devops", func(_ *RunnerConfig, w *wiredFlows) { w.devops.Targets = nil }},
 		{"devops state store", "devops", func(_ *RunnerConfig, w *wiredFlows) { w.devops.StateStore = nil }},
+		{"defects beads", "defects", func(_ *RunnerConfig, w *wiredFlows) { w.defects.Beads = nil }},
+		{"defects store", "defects", func(_ *RunnerConfig, w *wiredFlows) { w.defects.Targets = nil }},
 		{"forge", "closeout", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Forge = nil }},
 		{"relay", "renovate", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Relay = nil }},
 		{"vault config switch", "vault", func(rc *RunnerConfig, _ *wiredFlows) { rc.VaultConfig.Enabled = false }},

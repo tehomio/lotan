@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +9,17 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
@@ -73,6 +80,7 @@ func hasAudit(rows []map[string]any, action, outcome, role, target string) bool 
 	return false
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Host-targeted dispatch and atomic create-target-drain
 func TestBeadCreateTargetsAHostAndDrainsForDispatch(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -227,6 +235,7 @@ func TestPRMergeIsHeldInPatchOnlyUntilAnAdminOpensTheWindow(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -330,6 +339,7 @@ func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
 func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -340,6 +350,7 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 		{Number: 3, Title: "feat: pending ci", HeadSHA: "ccc333", ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
 		{Number: 4, Title: "feat: behind base", HeadSHA: "ddd444", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"},
 		{Number: 5, Title: "chore(main): release 1.0.0", HeadRef: "release-please--branches--main", HeadSHA: "eee555", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 7, Title: "feat: dirty pr", HeadSHA: "ggg777", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "DIRTY"},
 	}}
 	closeout := &fakeCloseoutTrigger{}
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs, Closeout: closeout})
@@ -367,11 +378,21 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}{
 		{"2", "bbb222", "pr-draft"},
 		{"3", "ccc333", "ci-pending"},
-		{"4", "ddd444", "pr-behind"},
+		{"7", "ggg777", "pr-conflicting"},
 	} {
 		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/"+tc.num+"/merge", testToken, `{"headSha":"`+tc.sha+`","override":true}`); code != http.StatusConflict || body["error"] != tc.wantCode {
 			t.Fatalf("override merge #%s = %d %v, want 409 %s", tc.num, code, body, tc.wantCode)
 		}
+	}
+
+	// Admin override lands a green, MERGEABLE/BEHIND held PR while keeping
+	// the repo in patch-only.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/4/merge", testToken, `{"headSha":"ddd444","override":true}`); code != http.StatusOK ||
+		body["merged"] != true || body["classification"] != "capability" || body["override"] != true {
+		t.Fatalf("admin override merge of behind held PR = %d %v, want 200", code, body)
+	}
+	if rt, err := releaseTrain(ctx, st, actionRepo); err != nil || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after behind override merge = %+v, %v; want patch-only unchanged", rt, err)
 	}
 
 	// Admin override lands a green, clean held PR while keeping repo in patch-only
@@ -403,6 +424,8 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
+// @spec-drift-reviewed: lotan-x98c4
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -494,7 +517,12 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 		"prod":    {Command: []string{prog}, RequireApproval: true},
 		"staging": {Command: []string{prog}, RequireApproval: true},
 	}}
-	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor})
+	srv, base := startServer(t, Options{
+		AuthToken:         testToken,
+		Store:             st,
+		Deployer:          executor,
+		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+	})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
 	other := mint(t, st, "sup-other", RoleSupervisor, "org/other")
 
@@ -513,8 +541,9 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	defer closeOther()
 	outsider := newFakeSupervisor(t, srv, otherHub, supHello("outsider"), ackAll)
 
+	const deployCommit = "1111111111111111111111111111111111111111"
 	deploy := func() (int, map[string]any) {
-		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"rp-9"}`)
+		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"rp-9","deploySha":"`+deployCommit+`"}`)
 	}
 	ran := func() bool { _, err := os.Stat(marker); return err == nil }
 
@@ -556,6 +585,10 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	if wake.GetFlow() != "deploy" || wake.GetKind() != "approval-decided" || wake.GetTarget() != approvalID || wake.GetHubRepoId() != actionRepo {
 		t.Fatalf("supervisor wake = %v, want the deploy approval decision", wake)
 	}
+	var decided struct{ Severity, Status string }
+	if err := json.Unmarshal([]byte(wake.GetDetailsJson()), &decided); err != nil || decided.Severity != "actionable" || decided.Status != "approved" {
+		t.Fatalf("decision wake details = %s, want an actionable approved decision (the operator already acted)", wake.GetDetailsJson())
+	}
 	select {
 	case cmd := <-outsider.commands:
 		t.Fatalf("a supervisor scoped to another repo was woken with %v", cmd)
@@ -564,8 +597,9 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 
 	// The approved card authorizes only its own target and adapter.
 	for _, req := range []string{
-		`{"adapter":"prod","beadId":"rp-10","approvalId":"` + approvalID + `"}`,
-		`{"adapter":"staging","beadId":"rp-9","approvalId":"` + approvalID + `"}`,
+		`{"adapter":"prod","beadId":"rp-10","approvalId":"` + approvalID + `","deploySha":"` + deployCommit + `"}`,
+		`{"adapter":"staging","beadId":"rp-9","approvalId":"` + approvalID + `","deploySha":"` + deployCommit + `"}`,
+		`{"adapter":"prod","beadId":"rp-9","approvalId":"` + approvalID + `","deploySha":"2222222222222222222222222222222222222222"}`,
 	} {
 		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, req); code != http.StatusConflict || body["error"] != "approval-mismatch" || ran() {
 			t.Fatalf("deploy %s reusing another approval = %d %v (ran=%v), want 409 approval-mismatch", req, code, body, ran())
@@ -583,14 +617,165 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 			denied++
 		}
 	}
-	if denied != 5 || !hasAudit(rows, "deploy.exec", "ok", RoleSupervisor, "rp-9") {
-		t.Fatalf("deploy audit = %v, want 5 denials and the run", rows)
+	if denied != 6 || !hasAudit(rows, "deploy.exec", "ok", RoleSupervisor, "rp-9") {
+		t.Fatalf("deploy audit = %v, want 6 denials and the run", rows)
 	}
 	if rows := auditRows(t, base, testToken, "action=approval.decide"); !hasAudit(rows, "approval.decide", "ok", RoleAdmin, approvalID) {
 		t.Fatalf("decide audit = %v, want the admin approval", rows)
 	}
 }
 
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestDeployAndApprovalRefuseCommitNotOnDefaultBranch(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	bare := filepath.Join(root, "upstream.git")
+	work := filepath.Join(root, "work")
+	runGit(t, root, "init", "--bare", "--initial-branch=main", bare)
+	runGit(t, root, "clone", bare, work)
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "add", "a.txt")
+	runGit(t, work, "commit", "-m", "initial")
+	runGit(t, work, "push", "-u", "origin", "main")
+	mainFirst := runGit(t, work, "rev-parse", "HEAD")
+
+	runGit(t, work, "checkout", "-b", "epic/e1", "main")
+	if err := os.WriteFile(filepath.Join(work, "epic.txt"), []byte("branch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "add", "epic.txt")
+	runGit(t, work, "commit", "-m", "epic commit")
+	runGit(t, work, "push", "-u", "origin", "epic/e1")
+	epicSHA := runGit(t, work, "rev-parse", "HEAD")
+
+	st := openTestStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID: actionRepo, RepoName: actionRepo, DefaultBranch: "main", GitRemoteURL: "file://" + bare,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mirrors := &hubcloseout.Mirrors{Dir: filepath.Join(root, "mirrors")}
+
+	marker := filepath.Join(root, "deployed")
+	prog := filepath.Join(root, "deploy.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho shipped\ntouch "+marker+"\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+		t.Fatal(err)
+	}
+	ran := func() bool { _, err := os.Stat(marker); return err == nil }
+
+	var decidedWakes []string
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     st,
+		Deployer: &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+			"prod": {Command: []string{prog}, RequireApproval: true},
+		}},
+		DeployCommitCheck: mirrors.VerifyCommitOnDefaultBranch,
+		ApprovalDecided: func(_ context.Context, a hubstore.Approval) {
+			decidedWakes = append(decidedWakes, a.ApprovalID)
+		},
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	// (a) POST .../deploy with an epic/e1 commit or empty commit returns 409 commit-not-on-default-branch,
+	// opens no approval card, runs no adapter, and audits denied. Invalid hex returns 400.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-bad","deploySha":"not-a-sha"}`); code != http.StatusBadRequest || body["error"] != "bad-request" {
+		t.Fatalf("invalid deploySha = %d %v, want 400 bad-request", code, body)
+	}
+	for name, payload := range map[string]string{
+		"epic commit":  `{"adapter":"prod","beadId":"b-epic","deploySha":"` + epicSHA + `"}`,
+		"empty commit": `{"adapter":"prod","beadId":"b-empty"}`,
+	} {
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, payload)
+		if code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" || ran() {
+			t.Fatalf("%s deploy = %d %v (ran=%v), want 409 commit-not-on-default-branch", name, code, body, ran())
+		}
+	}
+	if cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: actionRepo, Kind: approvalKindDeploy}); err != nil || len(cards) != 0 {
+		t.Fatalf("refused deploys opened cards = %v, %v; want none", cards, err)
+	}
+	if rows := auditRows(t, base, sup, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=deploy.exec"); !hasAudit(rows, "deploy.exec", "denied", RoleSupervisor, "b-epic") || !hasAudit(rows, "deploy.exec", "denied", RoleSupervisor, "b-empty") {
+		t.Fatalf("deploy audit = %v, want denied rows for b-epic and b-empty", rows)
+	}
+
+	// (b) POST .../approvals/{id}/decide with approve on a deploy card carrying an epic/e1 commit or missing commit
+	// returns 409 commit-not-on-default-branch, leaves card pending, does not wake ApprovalDecided, while reject returns 200.
+	epicCard, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: actionRepo, Kind: approvalKindDeploy, TargetRef: "b-card-epic", Summary: "Deploy epic",
+		DetailsJSON: `{"adapter":"prod","commit":"` + epicSHA + `"}`, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCard, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: actionRepo, Kind: approvalKindDeploy, TargetRef: "b-card-legacy", Summary: "Legacy deploy",
+		DetailsJSON: `{"adapter":"prod"}`, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, card := range map[string]hubstore.Approval{"epic": epicCard, "legacy missing commit": legacyCard} {
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+card.ApprovalID+"/decide", testToken, `{"decision":"approve"}`)
+		if code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" {
+			t.Fatalf("approve %s card = %d %v, want 409 commit-not-on-default-branch", name, code, body)
+		}
+		got, err := st.GetApproval(ctx, card.ApprovalID)
+		if err != nil || got.Status != hubstore.ApprovalPending {
+			t.Fatalf("%s card status = %q, %v; want pending", name, got.Status, err)
+		}
+	}
+	if len(decidedWakes) != 0 {
+		t.Fatalf("ApprovalDecided fired on refused approvals: %v", decidedWakes)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+legacyCard.ApprovalID+"/decide", testToken, `{"decision":"reject"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalRejected {
+		t.Fatalf("reject legacy card = %d %v, want 200 rejected", code, body)
+	}
+
+	// (c) POST .../deploy referencing an already-approved card whose commit is not on origin/main still returns 409.
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: epicCard.ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: "admin", Now: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-card-epic","approvalId":"`+epicCard.ApprovalID+`"}`); code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" || ran() {
+		t.Fatalf("deploy with approved epic card = %d %v (ran=%v), want 409 commit-not-on-default-branch", code, body, ran())
+	}
+
+	// (d) POST .../deploy and decide succeed for a commit that is an ancestor of origin/main
+	// (with case-insensitive prefix matching).
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-main","deploySha":"`+mainFirst+`"}`)
+	mainCardID, _ := body["approvalId"].(string)
+	if code != http.StatusConflict || body["error"] != "approval-required" || mainCardID == "" {
+		t.Fatalf("unapproved main deploy = %d %v, want 409 approval-required", code, body)
+	}
+
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+mainCardID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalApproved {
+		t.Fatalf("approve main card = %d %v, want 200 approved", code, body)
+	}
+	shortUpper := strings.ToUpper(mainFirst[:10])
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-main","approvalId":"`+mainCardID+`","deploySha":"`+shortUpper+`"}`); code != http.StatusOK || !ran() {
+		t.Fatalf("approved main deploy (short uppercase prefix) = %d %v (ran=%v), want 200", code, body, ran())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Remote `ResetBranch` relay with server-side reset counters
 func TestResetBranchRelaysToTheClientWithinItsCap(t *testing.T) {
 	st := openTestStore(t)
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -873,5 +1058,603 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#42") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#42") ||
 		!hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#44") || !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#45") {
 		t.Fatalf("pr.merge audit = %v, want denied+ok for #42, failed for #44, denied for #45", mergeRows)
+	}
+}
+
+// governedClient registers a standalone conductor of actionRepo that answers
+// ClearExhausted and KillPane, and returns its id.
+func governedClient(t *testing.T, srv *Server, base string) string {
+	t.Helper()
+	hub, closeHub, err := dialAs(base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	fc := newFakeClient(t, srv, hub, registerFor(actionRepo), func(req *hubpb.Request) *hubpb.Reply {
+		switch {
+		case req.GetClearExhausted() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}
+		case req.GetKillPane() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_KillPane{KillPane: &hubpb.KillPaneResult{Killed: true}}}
+		}
+		return nil
+	})
+	return fc.id()
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
+func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, RelayTimeout: 2 * time.Second})
+	client := base + "/api/v1/clients/" + governedClient(t, srv, base)
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	for _, route := range []string{"/clear-exhausted", "/kill-pane"} {
+		if code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","reason":"stuck"}`); code != http.StatusOK {
+			t.Fatalf("first %s = %d %v, want 200", route, code, body)
+		}
+		code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","reason":"again"}`)
+		if code != http.StatusConflict || body["error"] != "budget-exceeded" || body["used"] != float64(1) ||
+			body["limit"] != float64(1) || body["windowHours"] != float64(24) || body["target"] != "r1" {
+			t.Fatalf("second %s = %d %v, want 409 budget-exceeded 1 of 1 in 24h", route, code, body)
+		}
+		if code, _ := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r2"}`); code != http.StatusOK {
+			t.Fatalf("%s for another run = %d, want 200 (budgets count per run)", route, code)
+		}
+		if code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","override":true}`); code != http.StatusForbidden {
+			t.Fatalf("supervisor override of %s = %d %v, want 403", route, code, body)
+		}
+		if code, body := apiJSON(t, http.MethodPost, client+route, testToken, `{"runId":"r1","override":true}`); code != http.StatusOK {
+			t.Fatalf("admin override of %s = %d %v, want 200", route, code, body)
+		}
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied, ok int
+	for _, e := range rows {
+		if e.Action == "run.clear_exhausted" || e.Action == "pane.kill" {
+			switch e.Outcome {
+			case hubstore.AuditDenied:
+				denied++
+			case hubstore.AuditOK:
+				ok++
+			}
+		}
+	}
+	if denied != 4 || ok != 6 {
+		t.Fatalf("clear-exhausted/kill-pane audit = %d denied, %d ok; want 4 and 6", denied, ok)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
+func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	writer := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter()}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st,
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+		Budgets:     &Budgets{MaxFixBeadsPer24h: 2},
+		Guardrails:  config.Guardrails{NeverUnattended: []string{"secrets"}},
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	beadsURL := base + actionRepoURL + "/beads"
+	create := func(tok, body string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, beadsURL, tok, body)
+	}
+
+	code, body := create(sup, `{"title":"Fix rffmpeg argv (Bearer abc123def)","issueType":"bug","labels":["bug"],"dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1","drain":true}`)
+	if code != http.StatusCreated {
+		t.Fatalf("fix bead = %d %v, want 201", code, body)
+	}
+	first, _ := body["bead"].(map[string]any)["id"].(string)
+	rec, _ := writer.Show(first)
+	if !slices.Contains(rec.Labels, "dedup:fix-for:tevel-1:rffmpeg-argv") || strings.Contains(rec.Title, "abc123def") {
+		t.Fatalf("fix bead = %+v, want the dedup label and a scrubbed title", rec)
+	}
+
+	// The same dedup key while the first is open: 409 with its id, nothing filed.
+	code, body = create(sup, `{"title":"Fix it again","dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1"}`)
+	if code != http.StatusConflict || body["error"] != "duplicate-fix-bead" || body["existingBeadId"] != first {
+		t.Fatalf("duplicate fix bead = %d %v, want 409 duplicate-fix-bead naming %s", code, body, first)
+	}
+	// Once the first closes the key is free, and the second spends the cap of 2.
+	if err := writer.Close(first, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := create(sup, `{"title":"Fix it again","dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1"}`); code != http.StatusCreated {
+		t.Fatalf("fix bead after the first closed = %d %v, want 201", code, body)
+	}
+	code, body = create(sup, `{"title":"Third fix","dedupKey":"fix-for:tevel-1:other","fixesBead":"tevel-1"}`)
+	if code != http.StatusConflict || body["error"] != "budget-exceeded" || body["action"] != "fix_bead" || body["target"] != "tevel-1" {
+		t.Fatalf("third fix bead = %d %v, want 409 budget-exceeded on tevel-1", code, body)
+	}
+	if code, _ := create(sup, `{"title":"Third fix","fixesBead":"tevel-1","override":true}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor override = %d, want 403", code)
+	}
+	if code, body := create(testToken, `{"title":"Third fix","fixesBead":"tevel-1","override":true}`); code != http.StatusCreated {
+		t.Fatalf("admin override = %d %v, want 201", code, body)
+	}
+
+	// Auto-drain refuses a guarded bead; without drain it may be filed.
+	for _, labels := range []string{`["needs-human"]`, `["area:secrets"]`} {
+		if code, body := create(sup, `{"title":"guarded","labels":`+labels+`,"drain":true}`); code != http.StatusConflict || body["error"] != "guardrail-blocked" {
+			t.Fatalf("auto-drained %s bead = %d %v, want 409 guardrail-blocked", labels, code, body)
+		}
+	}
+	if code, _ := create(sup, `{"title":"guarded","labels":["needs-human"]}`); code != http.StatusCreated {
+		t.Fatalf("undrained needs-human bead = %d, want 201", code)
+	}
+	rows := auditRows(t, base, sup, "hub_repo_id="+url.QueryEscape(actionRepo))
+	if !hasAudit(rows, "bead.create", "denied", RoleSupervisor, first) || !hasAudit(rows, "bead.create_drain", "denied", RoleSupervisor, "") {
+		t.Fatalf("audit = %v, want the denied duplicate and guarded drain", rows)
+	}
+	for _, r := range rows {
+		if strings.Contains(jsonOf(t, r), "abc123def") {
+			t.Fatalf("audit row leaks a secret: %v", r)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
+func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	writer := readingBeadWriter{
+		fakeBeadWriter: newFakeBeadWriter(beads.Record{ID: "rp-1", Title: "Deploy fails", Status: "open", Labels: []string{"bug"},
+			Description: "password=hunter2-hunter2", Metadata: json.RawMessage(`{"token":"sk-ABCDEFGHIJKL"}`),
+			Dependencies: []beads.Dependency{{ID: "rp-0", DependencyType: "blocks", Status: "open"}}},
+			beads.Record{ID: "rp-2", Title: "Docs", Status: "open"}),
+		comments: map[string][]doltbeads.Comment{"rp-1": {
+			{ID: "1", Author: "worker", Text: "first: vault says hvs.ABCDEFGHIJKLMN is unknown", CreatedAt: "2026-05-01T10:00:00Z"},
+			{ID: "2", Author: "supervisor", Text: "second", CreatedAt: "2026-05-01T11:00:00Z"},
+		}},
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads?label=bug&limit=10", sup, "")
+	if list := listOf(body, "beads"); code != http.StatusOK || len(list) != 1 || list[0]["id"] != "rp-1" {
+		t.Fatalf("GET beads?label=bug = %d %v, want rp-1 only", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads?limit=501", sup, ""); code != http.StatusBadRequest {
+		t.Fatalf("GET beads?limit=501 = %d, want 400", code)
+	}
+	code, body = apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads/rp-1", sup, "")
+	comments := listOf(body, "comments")
+	if code != http.StatusOK || len(comments) != 2 || comments[0]["text"] == "second" || comments[1]["text"] != "second" ||
+		len(listOf(body, "dependencies")) != 1 || listOf(body, "dependencies")[0]["id"] != "rp-0" {
+		t.Fatalf("GET bead = %d %v, want rp-1 with its blocker and both comments in order", code, body)
+	}
+	if out := jsonOf(t, body); strings.Contains(out, "hvs.ABCDEFGHIJKLMN") || strings.Contains(out, "hunter2") || strings.Contains(out, "sk-ABCDEFGHIJKL") {
+		t.Fatalf("GET bead leaks a secret: %s", out)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads/rp-404", sup, ""); code != http.StatusNotFound {
+		t.Fatalf("GET unknown bead = %d, want 404", code)
+	}
+
+	// A tracker without the read surface answers 503.
+	_, plain := startServer(t, Options{AuthToken: testToken, Store: st, BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return newFakeBeadWriter(), nil }})
+	if code, _ := apiJSON(t, http.MethodGet, plain+actionRepoURL+"/beads", testToken, ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("GET beads without a BeadReader = %d, want 503", code)
+	}
+}
+
+// unblockHub is a hub with a real store and dispatcher over writer, whose
+// supervisor token is scoped to actionRepo.
+type unblockHub struct {
+	srv  *Server
+	base string
+	st   hubstore.Store
+	sup  string
+}
+
+func startUnblockHub(t *testing.T, writer *fakeBeadWriter, withDispatcher bool, neverUnattended ...string) unblockHub {
+	t.Helper()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	opts := Options{
+		AuthToken: testToken, Store: st, Trackers: writer.tracker,
+		BeadWriters:     func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+		NeverUnattended: func(hubstore.Repo) []string { return neverUnattended },
+	}
+	if withDispatcher {
+		d, err := hubdispatch.New(hubdispatch.Options{Store: st, Trackers: writer.tracker, Repos: hubdispatch.DefaultReposConfig(), LeaseTTL: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.Dispatcher = d
+	}
+	srv, base := startServer(t, opts)
+	return unblockHub{srv: srv, base: base, st: st, sup: mint(t, st, "sup", RoleSupervisor, actionRepo)}
+}
+
+func (h unblockHub) unblock(t *testing.T, tok, bead, body string) (int, map[string]any) {
+	t.Helper()
+	return apiJSON(t, http.MethodPost, h.base+actionRepoURL+"/beads/"+bead+"/unblock", tok, body)
+}
+
+func (h unblockHub) lease(t *testing.T, bead string) hubstore.Lease {
+	t.Helper()
+	l, err := h.st.CreateLease(context.Background(), hubstore.NewLease{HubRepoID: actionRepo, BeadID: bead, WorkerClientID: "w1", Now: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// parkedBead is a blocked bead held by both labels whose blocks dep closed.
+func parkedBead(id string, labels ...string) beads.Record {
+	rec := beads.Bead(id, "parked "+id)
+	rec.Status = beads.StatusBlocked
+	rec.Labels = append([]string{"needs-human", "claim-replication-halted", "domain:lotan"}, labels...)
+	rec.Dependencies = []beads.Dependency{{ID: "rp-dep", DependencyType: "blocks", Status: beads.StatusClosed}}
+	return rec
+}
+
+func TestBeadUnblockReopensAParkedBeadAbortsItsLeaseAndResolvesItsEscalation(t *testing.T) {
+	writer := newFakeBeadWriter(parkedBead("rp-1"))
+	h := startUnblockHub(t, writer, true)
+	l := h.lease(t, "rp-1")
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHub()
+	sup := newFakeSupervisor(t, h.srv, hub, supHello("sup-1"), ackAll)
+	sup.pushState(&hubpb.SupervisorRuntimeState{Escalations: []*hubpb.SupervisorEscalation{
+		{Id: "esc-1", Kind: "waiting", Repo: actionRepo, BeadId: "rp-1", Summary: "waiting on #3553"},
+		{Id: "esc-other", Kind: "waiting", Repo: actionRepo, BeadId: "rp-9", Summary: "another bead"},
+	}})
+	waitFor(t, func() bool { _, err := h.srv.reg.SupervisorRuntime("sup-1"); return err == nil })
+
+	code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"tevel#3553 merged"}`)
+	if code != http.StatusOK || body["status"] != "open" || body["previousStatus"] != "blocked" ||
+		body["abortedLease"] != l.LeaseID || body["escalationsResolved"] != float64(1) {
+		t.Fatalf("unblock = %d %v, want 200 open with the lease aborted and one escalation resolved", code, body)
+	}
+	rec, _ := writer.Show("rp-1")
+	if rec.Status != "open" || strings.Join(rec.Labels, ",") != "domain:lotan" {
+		t.Fatalf("bead = %+v, want open with only domain:lotan left", rec)
+	}
+	if got, err := h.st.GetLease(context.Background(), l.LeaseID); err != nil || got.State != hubstore.LeaseAborted {
+		t.Fatalf("lease = %+v, %v; want aborted", got, err)
+	}
+	select {
+	case cmd := <-sup.commands:
+		if cmd.GetEscalation().GetEscalationId() != "esc-1" {
+			t.Fatalf("supervisor command = %v, want resolve esc-1", cmd)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor received no resolve command")
+	}
+	rows := auditRows(t, h.base, h.sup, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=bead.unblock")
+	if len(rows) != 1 || rows[0]["outcome"] != "ok" || rows[0]["reason"] != "tevel#3553 merged" || rows[0]["target"] != "rp-1" {
+		t.Fatalf("audit = %v, want one ok bead.unblock row with the reason", rows)
+	}
+}
+
+func TestBeadUnblockRefusesWhatItMustNotUnpark(t *testing.T) {
+	blocked := parkedBead("rp-blocked")
+	blocked.Dependencies = append(blocked.Dependencies, beads.Dependency{ID: "rp-open", DependencyType: "blocks", Status: "open"})
+	working := beads.Bead("rp-working", "busy")
+	working.Status = beads.StatusInProgress
+	closed := parkedBead("rp-closed")
+	closed.Status = beads.StatusClosed
+	writer := newFakeBeadWriter(blocked, working, closed)
+	h := startUnblockHub(t, writer, true)
+	l := h.lease(t, "rp-working")
+	other := mint(t, h.st, "other", RoleSupervisor, "org/other")
+
+	for _, tc := range []struct {
+		name, tok, bead, body string
+		code                  int
+		errCode               string
+	}{
+		{"open blocks dep", h.sup, "rp-blocked", `{"reason":"go"}`, http.StatusConflict, "open-blockers"},
+		{"not parked", h.sup, "rp-working", `{"reason":"go"}`, http.StatusConflict, "not-parked"},
+		{"closed", h.sup, "rp-closed", `{"reason":"go"}`, http.StatusConflict, "bead-closed"},
+		{"missing reason", h.sup, "rp-blocked", `{}`, http.StatusBadRequest, "bad-request"},
+		{"unknown bead", h.sup, "rp-404", `{"reason":"go"}`, http.StatusNotFound, "bead-not-found"},
+		{"other repo token", other, "rp-blocked", `{"reason":"go"}`, http.StatusForbidden, "forbidden"},
+	} {
+		if code, body := h.unblock(t, tc.tok, tc.bead, tc.body); code != tc.code || body["error"] != tc.errCode {
+			t.Errorf("%s: unblock = %d %v, want %d %s", tc.name, code, body, tc.code, tc.errCode)
+		}
+	}
+	if rec, _ := writer.Show("rp-blocked"); rec.Status != beads.StatusBlocked || len(rec.Labels) != 3 {
+		t.Errorf("refused bead = %+v, want unchanged", rec)
+	}
+	if got, _ := h.st.GetLease(context.Background(), l.LeaseID); got.State == hubstore.LeaseAborted {
+		t.Errorf("lease of an unparked bead = %s, want untouched", got.State)
+	}
+	rows := auditRows(t, h.base, h.sup, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=bead.unblock")
+	if !hasAudit(rows, "bead.unblock", "denied", RoleSupervisor, "rp-blocked") {
+		t.Errorf("audit = %v, want a denied row for rp-blocked", rows)
+	}
+}
+
+func TestBeadUnblockOfALeasedBeadNeedsADispatcher(t *testing.T) {
+	writer := newFakeBeadWriter(parkedBead("rp-1"))
+	h := startUnblockHub(t, writer, false)
+	h.lease(t, "rp-1")
+	if code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"go"}`); code != http.StatusServiceUnavailable {
+		t.Fatalf("unblock = %d %v, want 503", code, body)
+	}
+	if rec, _ := writer.Show("rp-1"); rec.Status != beads.StatusBlocked || len(rec.Labels) != 3 {
+		t.Fatalf("bead = %+v, want unchanged", rec)
+	}
+}
+
+func TestBeadUnblockOfAGatedBeadNeedsAnApprovedDecision(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, label string }{{"deploy", "deploy"}, {"never_unattended", "risk:secrets"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := newFakeBeadWriter(parkedBead("rp-1", tc.label))
+			h := startUnblockHub(t, writer, true, "Secrets")
+			card := func(target, status string) string {
+				a, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: actionRepo, Kind: "unblock", TargetRef: target, Summary: "unblock?", CreatedAt: time.Now()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status != hubstore.ApprovalPending {
+					if err := h.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: a.ApprovalID, Status: status, DecidedBy: "ops", Now: time.Now()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return a.ApprovalID
+			}
+			with := func(id string) string { return `{"reason":"go","approvalId":"` + id + `"}` }
+			if code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"go"}`); code != http.StatusConflict || body["error"] != "approval-required" {
+				t.Fatalf("no approval = %d %v, want 409 approval-required", code, body)
+			}
+			for _, refused := range []string{card("rp-1", hubstore.ApprovalPending), card("rp-1", hubstore.ApprovalRejected), card("rp-2", hubstore.ApprovalApproved)} {
+				if code, body := h.unblock(t, h.sup, "rp-1", with(refused)); code != http.StatusConflict {
+					t.Fatalf("approval %s = %d %v, want 409", refused, code, body)
+				}
+			}
+			if code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"go"}`); code != http.StatusConflict || body["error"] != "approval-required" {
+				t.Fatalf("only other-target approvals = %d %v, want 409 approval-required", code, body)
+			}
+			if code, body := h.unblock(t, h.sup, "rp-1", with(card("rp-1", hubstore.ApprovalApproved))); code != http.StatusOK || body["status"] != "open" {
+				t.Fatalf("approved = %d %v, want 200 open", code, body)
+			}
+		})
+	}
+}
+
+func TestReleasePRListFiltersAndScopesSupervisorTokens(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	const other = "org/other"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: other, RepoName: other}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []hubstore.ReleasePR{
+		{HubRepoID: actionRepo, PRNumber: 1, HeadRef: "release-please--branches--main", State: hubstore.ReleasePRAwaitingCI, Version: "1.0.1", BumpKind: hubstore.ReleasePRBumpPatch},
+		{HubRepoID: actionRepo, PRNumber: 2, HeadRef: "release-please--branches--main--b", State: hubstore.ReleasePRHeld},
+		{HubRepoID: actionRepo, PRNumber: 3, HeadRef: "release-please--branches--main--c", State: hubstore.ReleasePRFailed, LastError: "boom"},
+		{HubRepoID: other, PRNumber: 9, HeadRef: "release-please--branches--main", State: hubstore.ReleasePRAwaitingCI},
+	} {
+		if err := st.UpsertReleasePR(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	numbers := func(tok, query string) []int {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs"+query, tok, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /release-prs%s = %d %v", query, code, body)
+		}
+		var out []int
+		for _, e := range body["releasePrs"].([]any) {
+			out = append(out, int(e.(map[string]any)["prNumber"].(float64)))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		tok, query string
+		want       []int
+	}{
+		{testToken, "", []int{9, 1, 2, 3}},
+		{testToken, "?repo=" + url.QueryEscape(actionRepo), []int{1, 2, 3}},
+		{testToken, "?repo=" + url.QueryEscape(actionRepo) + "&state=held,failed", []int{2, 3}},
+		{testToken, "?repo=" + url.QueryEscape(actionRepo) + "&state=held&state=failed", []int{2, 3}},
+		{testToken, "?state=awaiting_ci", []int{9, 1}},
+		// A scoped supervisor sees only its repository, named or not.
+		{sup, "", []int{1, 2, 3}},
+		{sup, "?repo=" + url.QueryEscape(actionRepo) + "&state=failed", []int{3}},
+	} {
+		if got := numbers(tc.tok, tc.query); !slices.Equal(got, tc.want) {
+			t.Errorf("GET /release-prs%s = %v, want %v", tc.query, got, tc.want)
+		}
+	}
+	code, body := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs?repo="+url.QueryEscape(actionRepo)+"&state=failed", testToken, "")
+	row := body["releasePrs"].([]any)[0].(map[string]any)
+	if code != http.StatusOK || row["lastError"] != "boom" || row["state"] != "failed" || row["hubRepoId"] != actionRepo {
+		t.Fatalf("release PR row = %d %v", code, row)
+	}
+	if code, body := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs?state=bogus", testToken, ""); code != http.StatusBadRequest || body["error"] != "bad-request" {
+		t.Fatalf("unknown state = %d %v, want 400 bad-request", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs?repo="+url.QueryEscape(other), sup, ""); code != http.StatusForbidden {
+		t.Fatalf("supervisor naming another repo = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d, want 401", code)
+	}
+}
+
+func TestReleasePRsSSEEvent(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	events := sseReader{bufio.NewScanner(resp.Body)}
+	for range 3 { // hub, clients, supervisors snapshots
+		events.next(t)
+	}
+	srv.Registry().PublishHubChange(ChangeReleasePRs, actionRepo)
+	if ev, data := events.next(t); ev != "release-prs" || data != `{"hubRepoId":"`+actionRepo+`"}` {
+		t.Fatalf("event = %s %s, want release-prs for %s", ev, data, actionRepo)
+	}
+}
+
+func TestReleasePRMergeApprovalDecideFailsClosedThenMerges(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	putTracked := func(number int, sha, state string) string {
+		t.Helper()
+		id := supervisorflows.ReleasePRApprovalID(actionRepo, number, sha)
+		raw, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+			Repo: actionRepo, PRNumber: number, HeadSHA: sha, MergeMethod: "squash",
+			Version: "2.0.0", BumpKind: "major", Gate: "major-release",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: id, HubRepoID: actionRepo, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+			TargetRef: "#" + strconv.Itoa(number), Summary: "Merge release PR", DetailsJSON: string(raw), CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: actionRepo, PRNumber: number, HeadRef: "release-please--branches--main", HeadSHA: sha,
+			State: state, ApprovalID: id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	decide := func(base, id string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+id+"/decide", testToken, `{"decision":"approve","note":"ship"}`)
+	}
+	wantPending := func(id, why string) {
+		t.Helper()
+		if a, err := st.GetApproval(ctx, id); err != nil || a.Status != hubstore.ApprovalPending {
+			t.Fatalf("card after %s = %+v, %v; want pending (retryable)", why, a, err)
+		}
+	}
+	id10 := putTracked(10, "sha10", hubstore.ReleasePRAwaitingApproval)
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 10, Title: "chore(main): release 2.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha10", Labels: []string{"autorelease: pending"}, ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 11, Title: "chore(main): release 2.1.0", HeadRef: "release-please--branches--main--b", HeadSHA: "sha11", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+	}}
+	allowNoChecks := false
+	srv, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: prs,
+		ReleaseAllowNoChecks: func(hubstore.Repo) bool { return allowNoChecks },
+	})
+
+	// Another release already merging in the repo -> 409 release-in-flight.
+	id11 := putTracked(11, "sha11", hubstore.ReleasePRMerging)
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "release-in-flight" {
+		t.Fatalf("approve while #11 merging = %d %v, want 409 release-in-flight", code, body)
+	}
+	wantPending(id10, "release-in-flight")
+	if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{HubRepoID: actionRepo, PRNumber: 11, HeadRef: "release-please--branches--main--b", HeadSHA: "sha11", State: hubstore.ReleasePRAwaitingApproval, ApprovalID: id11}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Checks pending -> 409 ci-pending.
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "ci-pending" {
+		t.Fatalf("approve while ci-pending = %d %v, want 409 ci-pending", code, body)
+	}
+	wantPending(id10, "ci-pending")
+
+	// Head moved -> 409 head-moved.
+	prs.updatePR(10, func(pr *supervisorforge.PRSummary) { pr.ChecksState = "SUCCESS"; pr.HeadSHA = "sha10-new" })
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "head-moved" {
+		t.Fatalf("approve after head moved = %d %v, want 409 head-moved", code, body)
+	}
+	wantPending(id10, "head-moved")
+
+	// Release hold -> 409 release-train-blocked.
+	prs.updatePR(10, func(pr *supervisorforge.PRSummary) { pr.HeadSHA = "sha10" })
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":true,"reason":"freeze"}`); code != http.StatusOK {
+		t.Fatalf("set releaseHold = %d", code)
+	}
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("approve under release_hold = %d %v, want 409 release-train-blocked", code, body)
+	}
+	wantPending(id10, "release_hold")
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":false}`); code != http.StatusOK {
+		t.Fatalf("clear releaseHold = %d", code)
+	}
+
+	// No checks reported: refused unless the trusted release policy allows it.
+	prs.updatePR(10, func(pr *supervisorforge.PRSummary) { pr.ChecksState = "" })
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "ci-unknown" {
+		t.Fatalf("approve with no checks = %d %v, want 409 ci-unknown", code, body)
+	}
+	wantPending(id10, "ci-unknown")
+	allowNoChecks = true
+
+	events, cancel := srv.Registry().Subscribe()
+	defer cancel()
+	if code, body := decide(base, id10); code != http.StatusOK || body["status"] != hubstore.ApprovalApproved {
+		t.Fatalf("approve with allow_no_checks = %d %v, want 200 approved", code, body)
+	}
+	if got := prs.merges(); len(got) != 1 || got[0].Number != 10 || got[0].HeadSHA != "sha10" || got[0].Method != supervisorforge.MergeSquash {
+		t.Fatalf("merges = %+v, want #10 at sha10 squash", got)
+	}
+	row, err := st.GetReleasePR(ctx, actionRepo, 10)
+	if err != nil || row.State != hubstore.ReleasePRVerifyingRelease || row.MergedAt == nil {
+		t.Fatalf("row after merge = %+v, %v; want verifying_release with merged_at", row, err)
+	}
+	seen := map[ChangeKind]bool{}
+	for range 4 { // approvals, release-prs (merging), release-train, release-prs
+		select {
+		case ev := <-events:
+			seen[ev.Kind] = true
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for SSE events; saw %v", seen)
+		}
+	}
+	if !seen[ChangeApprovals] || !seen[ChangeReleaseTrain] || !seen[ChangeReleasePRs] {
+		t.Fatalf("SSE events = %v, want approvals, release-train and release-prs", seen)
+	}
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "already-decided" {
+		t.Fatalf("second approve = %d %v, want 409 already-decided", code, body)
+	}
+
+	// A forge merge failure marks the tracked row failed with the error (the
+	// first release has finished verifying, so #11 is no longer held back).
+	row.State = hubstore.ReleasePRReleased
+	if err := st.UpsertReleasePR(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	prs.setMergeErr(errors.New("forge exploded"))
+	if code, body := decide(base, id11); code != http.StatusBadGateway || body["error"] != "forge-error" {
+		t.Fatalf("approve with merge failure = %d %v, want 502 forge-error", code, body)
+	}
+	if row, err := st.GetReleasePR(ctx, actionRepo, 11); err != nil || row.State != hubstore.ReleasePRFailed || !strings.Contains(row.LastError, "forge exploded") {
+		t.Fatalf("row after failed merge = %+v, %v; want failed with last_error", row, err)
+	}
+
+	decideRows := auditRows(t, base, testToken, "action=approval.decide")
+	if !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, id10) {
+		t.Fatalf("approval.decide audit = %v, want ok row for %s", decideRows, id10)
+	}
+	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
+	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#11") {
+		t.Fatalf("pr.merge audit = %v, want denied+ok for #10 and failed for #11", mergeRows)
 	}
 }

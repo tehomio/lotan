@@ -8,12 +8,15 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -38,6 +41,7 @@ type CloseoutRepoPolicy struct {
 // CloseoutStore is the part of hubstore.Store used by ServerCloseoutSource.
 type CloseoutStore interface {
 	RepoStore
+	ReleaseOwnerReader
 	ListDrains(ctx context.Context, hubRepoID string) ([]hubstore.Drain, error)
 	RemoveDrain(ctx context.Context, hubRepoID, beadID string) error
 }
@@ -46,15 +50,25 @@ var _ CloseoutStore = hubstore.Store(nil)
 
 // ServerCloseoutSource implements supervisorflows.CloseoutSource on
 // lotan-server: it enumerates drained epics in closeout stages (pr-open,
-// awaiting-release-pr, awaiting-release, release-failed) and finished research
+// acceptance-queued, acceptance-running, acceptance-remediating,
+// acceptance-escalated, awaiting-release-pr, awaiting-release, release-failed) and finished research
 // drains (set_by == "research" with 0 unfinished children), and closes epics
 // in Dolt while removing their drain idempotently.
 type ServerCloseoutSource struct {
-	Store          CloseoutStore
-	Trackers       func(repo hubstore.Repo) (beads.Client, error)
-	Policy         func(repo hubstore.Repo) CloseoutRepoPolicy
+	Store    CloseoutStore
+	Trackers func(repo hubstore.Repo) (beads.Client, error)
+	Policy   func(repo hubstore.Repo) CloseoutRepoPolicy
+	// Acceptance is the repository's [acceptance] policy: an epic carrying
+	// an OpenSpec change under mode "required" has its acceptance gate
+	// filled from its metadata acceptance_json (a policy that cannot be
+	// resolved requires it). Nil applies no acceptance gate.
+	Acceptance     func(repo hubstore.Repo) (lifecycleconfig.Acceptance, error)
 	OnDrainsChange func(hubRepoID string)
-	Log            *slog.Logger
+	// Trains, when set, stamps each epic with its repository's release
+	// train, so the flow leaves a PR the train intentionally holds alone
+	// rather than escalating it.
+	Trains ReleaseTrainReader
+	Log    *slog.Logger
 }
 
 var _ supervisorflows.CloseoutSource = (*ServerCloseoutSource)(nil)
@@ -78,6 +92,7 @@ func (s *ServerCloseoutSource) Epics(ctx context.Context) ([]supervisorflows.Clo
 	var (
 		out      []supervisorflows.CloseoutEpic
 		failures []error
+		failed   []string
 		tried    int
 	)
 	for _, repo := range repos {
@@ -91,21 +106,25 @@ func (s *ServerCloseoutSource) Epics(ctx context.Context) ([]supervisorflows.Clo
 		tried++
 		epics, err := s.repoEpics(ctx, repo, policy)
 		if err != nil {
-			s.log().Warn("closeout: repo skipped", "repo", repo.HubRepoID, "err", err)
+			s.log().Warn("closeout: repo not fully read", "repo", repo.HubRepoID, "err", err)
 			failures = append(failures, fmt.Errorf("%s: %w", repo.HubRepoID, err))
-			continue
+			failed = append(failed, repo.HubRepoID)
 		}
 		out = append(out, epics...)
 	}
-	if len(out) == 0 && tried > 0 && len(failures) == tried {
+	switch {
+	case len(out) == 0 && tried > 0 && len(failures) == tried:
 		return nil, errors.Join(failures...)
+	case len(failures) > 0:
+		return out, &supervisorflows.CloseoutListError{Repos: failed, Err: errors.Join(failures...)}
 	}
 	return out, nil
 }
 
 func isCloseoutFlowStage(stage model.CloseoutStage) bool {
 	switch stage {
-	case model.CloseoutPROpen, model.CloseoutAwaitingReleasePR, model.CloseoutAwaitingRelease, model.CloseoutReleaseFailed:
+	case model.CloseoutPROpen, model.CloseoutAcceptanceQueued, model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated,
+		model.CloseoutAwaitingReleasePR, model.CloseoutAwaitingRelease, model.CloseoutReleaseFailed:
 		return true
 	default:
 		return false
@@ -146,38 +165,68 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 	if gate == "" {
 		gate = defaultTerminalGate
 	}
+	var train hubstore.ReleaseTrain
+	if s.Trains != nil {
+		if train, err = releaseTrain(ctx, s.Trains, repo.HubRepoID); err != nil {
+			s.log().Warn("closeout: release train unreadable; no PR is treated as held", "repo", repo.HubRepoID, "err", err)
+			train = hubstore.ReleaseTrain{}
+		}
+	}
+	var (
+		ownerHeld bool
+		ownerPRs  []int
+	)
+	owner, err := s.Store.GetReleaseOwner(ctx, repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		return nil, fmt.Errorf("reading release owner: %w", err)
+	case owner.OwnerRole == hubserver.RoleAdmin:
+		ownerHeld = true
+		ownerPRs = owner.PRs
+	}
 
-	var out []supervisorflows.CloseoutEpic
+	var (
+		out     []supervisorflows.CloseoutEpic
+		skipped []error
+	)
 	for _, d := range inFlight {
 		c := d.Closeout
 		rec, err := cli.Show(d.BeadID)
 		if err != nil {
-			s.log().Warn("closeout: skipping epic with unreadable bead", "repo", repo.HubRepoID, "epic", d.BeadID, "err", err)
+			skipped = append(skipped, fmt.Errorf("epic %s: %w", d.BeadID, err))
 			continue
 		}
 		change, _ := closeout.OpenSpecChangeOf(rec)
-		out = append(out, supervisorflows.CloseoutEpic{
-			Repo:            repo.HubRepoID,
-			Epic:            d.BeadID,
-			Stage:           c.Stage,
-			Change:          change,
-			Branch:          "epic/" + d.BeadID,
-			BaseRef:         baseRef,
-			PRNumber:        c.PRNumber,
-			TerminalGate:    gate,
-			ReleaseMode:     c.ReleaseMode,
-			ReleasePRMerge:  c.ReleasePRMerge,
-			ReleasePRNumber: c.ReleasePRNumber,
-			Detail:          c.Detail,
-			ReleaseRunURL:   c.ReleaseRunURL,
-		})
+		e := supervisorflows.CloseoutEpic{
+			Repo:             repo.HubRepoID,
+			Epic:             d.BeadID,
+			Stage:            c.Stage,
+			Change:           change,
+			Branch:           "epic/" + d.BeadID,
+			BaseRef:          baseRef,
+			PRNumber:         c.PRNumber,
+			TerminalGate:     gate,
+			ReleaseMode:      c.ReleaseMode,
+			ReleasePRMerge:   c.ReleasePRMerge,
+			ReleasePRNumber:  c.ReleasePRNumber,
+			Detail:           c.Detail,
+			ReleaseRunURL:    c.ReleaseRunURL,
+			TrainMode:        train.Mode,
+			ReleaseHold:      train.ReleaseHold,
+			ReleaseOwnerHeld: ownerHeld,
+			ReleaseOwnerPRs:  ownerPRs,
+		}
+		if change != "" {
+			s.fillAcceptance(repo, rec, &e)
+		}
+		out = append(out, e)
 	}
 
 	if len(research) > 0 {
 		unfinished, err := cli.Unfinished()
 		if err != nil {
-			s.log().Warn("closeout: skipping research drains (unfinished query failed)", "repo", repo.HubRepoID, "err", err)
-			return out, nil
+			return out, errors.Join(append(skipped, fmt.Errorf("research drains: listing unfinished beads: %w", err))...)
 		}
 		children := beads.IndexChildren(unfinished)
 		for _, d := range research {
@@ -186,7 +235,7 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			}
 			rec, err := cli.Show(d.BeadID)
 			if err != nil {
-				s.log().Warn("closeout: skipping research epic", "repo", repo.HubRepoID, "epic", d.BeadID, "err", err)
+				skipped = append(skipped, fmt.Errorf("research epic %s: %w", d.BeadID, err))
 				continue
 			}
 			if rec.Status == beads.StatusClosed {
@@ -199,15 +248,49 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 				}
 			}
 			out = append(out, supervisorflows.CloseoutEpic{
-				Repo:     repo.HubRepoID,
-				Epic:     d.BeadID,
-				Research: true,
-				Change:   change,
-				BaseRef:  baseRef,
+				Repo:             repo.HubRepoID,
+				Epic:             d.BeadID,
+				Research:         true,
+				Change:           change,
+				BaseRef:          baseRef,
+				TrainMode:        train.Mode,
+				ReleaseHold:      train.ReleaseHold,
+				ReleaseOwnerHeld: ownerHeld,
+				ReleaseOwnerPRs:  ownerPRs,
 			})
 		}
 	}
-	return out, nil
+	return out, errors.Join(skipped...)
+}
+
+// fillAcceptance fills e's acceptance gate from rec's acceptance_json when
+// the repository's [acceptance] mode is "required". It fails closed: an
+// unresolvable policy requires the gate, and a corrupt acceptance_json reads
+// as escalated.
+func (s *ServerCloseoutSource) fillAcceptance(repo hubstore.Repo, rec beads.Record, e *supervisorflows.CloseoutEpic) {
+	if s.Acceptance == nil {
+		return
+	}
+	policy, err := s.Acceptance(repo)
+	if err != nil {
+		s.log().Warn("closeout: [acceptance] unresolved; gate required", "repo", repo.HubRepoID, "epic", e.Epic, "err", err)
+	} else if policy.Mode.Value != lifecycleconfig.AcceptanceModeRequired {
+		return
+	}
+	e.AcceptanceRequired = true
+	st, err := acceptance.ReadState(rec)
+	if err != nil {
+		e.AcceptanceStatus = acceptance.StatusEscalated
+		e.AcceptanceDetail = "corrupt acceptance_json: " + err.Error()
+		return
+	}
+	if st == nil {
+		return
+	}
+	e.AcceptanceStatus, e.AcceptanceHeadSHA, e.AcceptanceDetail = st.Status, st.HeadSHA, st.EscalationReason
+	if w := st.Waiver; w != nil && strings.EqualFold(strings.TrimSpace(w.ActorRole), acceptance.RoleAdmin) && strings.TrimSpace(w.Reason) != "" {
+		e.AcceptanceWaivedSHA = w.HeadSHA
+	}
 }
 
 // CloseEpic implements supervisorflows.CloseoutSource: closes the epic in

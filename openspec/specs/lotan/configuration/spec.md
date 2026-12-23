@@ -149,27 +149,6 @@ The committed `.agents/lotan.toml` SHALL document the `[multiplexer]` table in c
 - **WHEN** a binary built before this change loads the committed `.agents/lotan.toml`
 - **THEN** it loads without an unknown-section refusal
 
-### Requirement: Console table
-
-`[web]` SHALL accept:
-
-- `listen`: `host:port` with a numeric port 1–65535, default `"0.0.0.0:7420"`;
-- `refresh_seconds`: 1–3600, default 30;
-- `closed_window_days`: an integer 1–365, default 7;
-- `hosts`: a list of non-empty strings without control characters, default empty.
-
-A value out of range SHALL fail the load, naming the key and not the value. `lotan config` SHALL print the resolved table. The committed repository layer SHALL carry the table only commented out.
-
-#### Scenario: Defaults
-
-- **WHEN** no layer sets `[web]`
-- **THEN** `lotan config` prints `listen = 0.0.0.0:7420`, `refresh_seconds = 30`, `closed_window_days = 7` and an empty `hosts`
-
-#### Scenario: Refusal
-
-- **WHEN** a layer sets `refresh_seconds = 0`
-- **THEN** the load fails naming `web.refresh_seconds`
-
 ### Requirement: Research command key
 `[worker]` SHALL accept `research_command`, an argv list, default empty. Like `command`, it is a harness binding set in the local layer and not in the committed one, and SHALL accept `{model}` and `{effort}` placeholders resolved from `[worker] research_persona` for the Research pane's chosen provider. `lotan config` SHALL print it, and the worker prompt fingerprint SHALL cover it.
 
@@ -449,22 +428,27 @@ A consumer of the tracker identity SHALL read it through one shared reader from 
 
 ### Requirement: Worktree sweep keys
 
-`[worktree]` SHALL accept three keys that tune the worktree sweep: `sweep_enabled` (bool, default true), `sweep_grace_days` (whole days, default 7) and `sweep_ref_retention_days` (whole days, default 30). Loading SHALL refuse a negative value of either day key; 0 is legal and means no wait. `sweep_enabled` gates only the loop's automatic sweep; `lotan worktrees`, with or without `--apply`, runs either way. `sweep_grace_days` is the grace counted from the bead's close before unmerged or dirty work is saved and its tree removed, and also the mtime age after which non-goal scratch is removed. `sweep_ref_retention_days` is the age after which a hidden ref under `refs/lotan/reaped/` is deleted. `remove_on_archive` SHALL keep its meaning and default and SHALL NOT gate the sweep. No other sweep key exists; any further tunable is a code constant. `lotan config` SHALL print the three keys beside `remove_on_archive`.
+`[worktree]` SHALL accept committable sweep and artifact-stripping keys: `sweep_enabled` (bool, default `true`), `sweep_grace_days` (whole days, default `1`), `sweep_ref_retention_days` (whole days, default `30`), `strip_artifacts_enabled` (bool, default `true`), and `artifact_dirs` (12 default single-segment basenames). Loading SHALL refuse negative day counts and unsafe `artifact_dirs` entries. `remove_on_archive` keeps its meaning and default; `lotan config` prints all keys (`[]` for empty slices).
 
 #### Scenario: Defaults
 
-- **WHEN** no layer sets the three keys
-- **THEN** configuration loads with `sweep_enabled = true`, `sweep_grace_days = 7` and `sweep_ref_retention_days = 30`, and `lotan config` prints them
+- **WHEN** no layer sets the `[worktree]` sweep or artifact-stripping keys
+- **THEN** configuration loads with `sweep_enabled = true`, `sweep_grace_days = 1`, `sweep_ref_retention_days = 30`, `strip_artifacts_enabled = true`, and the 12 default `artifact_dirs` basenames (`target`, `node_modules`, `.venv`, `.gradle`, `dist`, `build`, `.next`, `.nuxt`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), and `lotan config` prints them
 
 #### Scenario: Negative day value refused
 
 - **WHEN** a layer sets `sweep_grace_days` or `sweep_ref_retention_days` below zero
 - **THEN** loading fails with a configuration error naming the key
 
+#### Scenario: Unsafe `artifact_dirs` entry refused
+
+- **WHEN** a layer sets `worktree.artifact_dirs` containing an empty string, path separator (`/` or `\`), glob metacharacter (`*?[]`), control character, `.`, `..`, or `.git`
+- **THEN** loading fails with a configuration error naming `worktree.artifact_dirs`
+
 #### Scenario: Zero days
 
 - **WHEN** a layer sets `sweep_grace_days = 0`
-- **THEN** configuration loads and unmerged or dirty work of a closed bead is eligible for the sweep at once
+- **THEN** configuration loads and dirty closed-bead trees and retired molecule roots are eligible for sweep at once
 
 #### Scenario: Sweep disabled
 
@@ -621,17 +605,20 @@ In drains mode, loading SHALL accept `[selection] include_labels`, `domain`, `do
 
 ### Requirement: Local-only security trust boundary
 
-A committed `.agents/lotan.toml` SHALL use an explicit committable-key allowlist (default-deny: every non-allowlisted or future key is local-only and SHALL fail `config.Load` before decode with exit code `2`, naming the file, key without value, and `~/.lotan/repos/<key>/config.toml`). Empty table headers and retired keys SHALL keep their existing behavior.
+A committed `.agents/lotan.toml` SHALL use an explicit committable-key allowlist (default-deny: every non-allowlisted or future key, including all `disk.*` keys, is local-only and SHALL fail `config.Load` before decode with exit code `2`, naming the file, key without value, and `~/.lotan/repos/<key>/config.toml`). Empty table headers and retired keys SHALL keep their existing behavior.
 
 #### Scenario: Committed repo config cannot weaken workstation security or spend controls
-- **WHEN** `.agents/lotan.toml` defines any non-allowlisted key (including `state_dir`, `repo.mode`, `worker.{harness,command,research_command,wrapper,env}`, `worker.{env_policy,sandbox,limits}.*` (including `worker.sandbox.proxy` and `worker.sandbox.allow_credential_paths`), `worktree.{enabled,root,name_template,copy_paths,setup_commands}`, `compact.*`, `forge.{host,token_env}`, `guardrails.*`, `zellij.{max_panes,session}`, `multiplexer.*`, `usage.{mode,auth_file,auth_key,api_budget.*}`, `tracker.external.*`, `server.*`, `update.*`, `supervisor.*`, `notifications.*`, or non-allowlisted `telemetry.*`)
+
+- **WHEN** `.agents/lotan.toml` defines any non-allowlisted key (including `state_dir`, `repo.mode`, `disk.*`, `worker.{harness,command,research_command,wrapper,env}`, `worker.{env_policy,sandbox,limits}.*` (including `worker.sandbox.proxy` and `worker.sandbox.allow_credential_paths`), `worktree.{enabled,root,name_template,copy_paths,setup_commands}`, `compact.*`, `forge.{host,token_env}`, `guardrails.*`, `zellij.{max_panes,session}`, `multiplexer.*`, `usage.{mode,auth_file,auth_key,api_budget.*}`, `tracker.external.*`, `server.*`, `update.*`, `supervisor.*`, `notifications.*`, or non-allowlisted `telemetry.*`)
 - **THEN** `config.Load` refuses the committed layer before decode with exit code `2`, naming the offending key and `~/.lotan/repos/<key>/config.toml` without echoing its value
 
 #### Scenario: Allowlisted policy keys remain committable
-- **WHEN** `.agents/lotan.toml` sets `poll_interval_seconds`, `[git] merge_strategy`, `[forge.review_loop] mode`, `[worktree] epic_branch_template`, `[selection] exclude_labels`, `[stall] grace_seconds`, `[prompts]` relative repo globs, and `[telemetry] enabled = false`
+
+- **WHEN** `.agents/lotan.toml` sets `poll_interval_seconds`, `[git] merge_strategy`, `[forge.review_loop] mode`, `[worktree] epic_branch_template`, `[worktree] strip_artifacts_enabled`, `[worktree] artifact_dirs = ["target", "out"]`, `[selection] exclude_labels`, `[stall] grace_seconds`, `[prompts]` relative repo globs, and `[telemetry] enabled = false`
 - **THEN** `config.Load` succeeds
 
 #### Scenario: Committed repo config cannot declare alert sources
+
 - **WHEN** `.agents/lotan.toml` defines `[supervisor.alerts.sources.ops]` (as a table, dotted key, or inline table)
 - **THEN** `config.Load` refuses the committed layer before decode naming the key and the local layer without echoing values
 
@@ -825,11 +812,11 @@ Configuration environment overrides SHALL use `LOTAN_CONFIG`, `LOTAN_WORKER_CMD`
 - **THEN** it returns defaults when absent, loads and validates `[supervisor.renovate]` when private (`0600`, regular, owner-owned, non-symlink), and refuses symlinked or group/world-readable files without decoding their bytes
 
 ### Requirement: Unified local-only built-in supervisor plugin tables
-`config.Load` SHALL accept strictly local-only `[supervisor.<name>]` tables for all seven built-in supervisor plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`), all excluded from `committableKeys` (refused before decode in committed `.agents/lotan.toml`) and defaulting to `enabled = false`. `config.BuiltinSupervisorPlugins()` SHALL expose the descriptor table for all seven built-ins, and `lotan config` JSON SHALL render them under `supervisor`.
+`config.Load` SHALL accept strictly local-only `[supervisor.<name>]` tables for all nine built-in supervisor plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`, `unblock`, `defects`), all excluded from `committableKeys` (refused before decode in committed `.agents/lotan.toml`) and defaulting to `enabled = false`. `config.BuiltinSupervisorPlugins()` SHALL expose the descriptor table for all nine built-ins, and `lotan config` JSON SHALL render them under `supervisor`.
 
-#### Scenario: All seven built-in plugins default to disabled with documented defaults
+#### Scenario: All nine built-in plugins default to disabled with documented defaults
 - **WHEN** no local layer defines `[supervisor]`
-- **THEN** `config.Load` resolves `enabled = false` for `alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, and `host_hygiene`, with `closeout` (`max_rebase_rounds = 3`, `max_fix_rounds = 3`, `auto_close_research_epics = true`, `release_please_wait_minutes = 5`), `deploy` (`require_approval = true`, `persona = "release-mechanic"`), `self_release` (`source_repo = ""`, `tag_prefix = "v"`, `require_approval = false`), `vault` (`renew_interval_minutes = 10`, `escalate_interactive_auth = true`), `host_hygiene` (`tmp_dir = "/tmp"`, `prune_percent = 70`, `alert_percent = 80`, `min_age_minutes = 120`), and `plugins = {}`
+- **THEN** `config.Load` resolves `enabled = false` for `alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`, `unblock`, and `defects`, with `closeout` (`max_rebase_rounds = 3`, `max_fix_rounds = 3`, `auto_close_research_epics = true`, `release_please_wait_minutes = 5`), `deploy` (`require_approval = true`, `persona = "release-mechanic"`), `self_release` (`source_repo = ""`, `tag_prefix = "v"`, `require_approval = false`), `vault` (`renew_interval_minutes = 10`, `escalate_interactive_auth = true`), `host_hygiene` (`tmp_dir = "/tmp"`, `prune_percent = 70`, `alert_percent = 80`, `min_age_minutes = 120`), and `plugins = {}`
 
 #### Scenario: Committed repo config cannot enable or configure any built-in supervisor plugin
 - **WHEN** `.agents/lotan.toml` sets any key under `[supervisor.closeout]`, `[supervisor.deploy]`, `[supervisor.self_release]`, `[supervisor.vault]`, or `[supervisor.host_hygiene]` (table, dotted key, or inline table)
@@ -855,7 +842,7 @@ Configuration environment overrides SHALL use `LOTAN_CONFIG`, `LOTAN_WORKER_CMD`
 - **THEN** `config.Load` fails naming the offending dotted key
 
 ### Requirement: Unified standalone user-global supervisor loader
-`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all seven built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`.
+`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all nine built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`.
 
 #### Scenario: Standalone loader enforces private file checks and validates the full `[supervisor]` table
 - **WHEN** `config.LoadSupervisor(home)` reads `~/.lotan/config.toml`
@@ -909,10 +896,10 @@ Across local layers (`~/.lotan/config.toml` → `~/.lotan/repos/<key>/config.tom
 - **THEN** it returns defaults when the file is absent, loads and validates `[supervisor.alerts]` when private (`0600`, regular, owner-owned, non-symlink), and refuses symlinked or group/world-readable files without decoding their bytes
 
 ### Requirement: `[supervisor.runtime]` is strictly local-only configuration
-The `[supervisor.runtime]` table (`harness`, `command`, `model`, `trim_high_tokens`, `trim_target_tokens`, `idle_recycle_minutes`, `status_interval_sec`, `tmp_cleanup_enabled`, `vault_renew_enabled`, `vault_address`) SHALL be loadable only from user-global (`~/.lotan/config.toml`) and per-repository local config layers, and SHALL be refused before decode in committed `.agents/lotan.toml`. `trim_target_tokens` SHALL be strictly less than `trim_high_tokens`. `[supervisor.runtime]` SHALL hold no secret values.
+The `[supervisor.runtime]` table (including `harness`, `command`, `model`, `interactive_prompt_enabled`, `interactive_prompt_model`, `interactive_prompt_command`, trim/recycle/status bounds, and deprecated Vault/tmp keys) SHALL load only from local config layers and be refused before decode in committed `.agents/lotan.toml`. `harness` SHALL accept `"agy"` (default) or `"pi"`, `trim_target_tokens` SHALL be below `trim_high_tokens`, and the table SHALL hold no secrets.
 
 #### Scenario: Committed `[supervisor.runtime]` is refused
-- **WHEN** `.agents/lotan.toml` declares `[supervisor.runtime]`
+- **WHEN** `.agents/lotan.toml` declares `[supervisor.runtime]` (including `interactive_prompt_model`)
 - **THEN** config loading fails naming `supervisor.runtime` and the local layer
 
 #### Scenario: Invalid trim bounds are refused
@@ -1120,3 +1107,163 @@ The `[refresh]` section SHALL accept `main_sync_timeout_seconds` (floating-point
 #### Scenario: Unwatched path changes on base ref do not create a worker sync commit
 - **WHEN** commits land on `<baseRef>` touching only paths outside `[refresh] paths` (and its `.agents/overlay` / `.agents/lifecycle.toml` extension points)
 - **THEN** Phase 13 leaves worker branches untouched and creates no sync commit
+
+### Requirement: Lifecycle `[acceptance]` table fields, defaults, and layering
+
+`.lotan/adapters/lifecycle.toml`, `.agents/lifecycle.toml`, `~/.lotan/lifecycle.toml`, and `~/.lotan/repos/<key>/lifecycle.toml` SHALL accept an optional `[acceptance]` table with `mode` (`"required"` default, or `"off"`) and `max_remediation_rounds` (integer `0..5`, default `2`). `lifecycleconfig.ResolveLayered` SHALL merge fields in `Core -> Global -> Repo -> HomeLocal` order with per-field `Source` attribution and refuse unknown keys or out-of-range values naming `acceptance.<key>`.
+
+#### Scenario: Absent `[acceptance]` table resolves default-on core policy
+
+- **WHEN** no lifecycle layer overrides `[acceptance]`
+- **THEN** `lifecycleconfig.ResolveLayered` returns `acceptance.mode = "required"` and `acceptance.max_remediation_rounds = 2` with `source = "core"`
+
+#### Scenario: Invalid `[acceptance]` values fail closed naming the key
+
+- **WHEN** a lifecycle layer sets `acceptance.mode = "advisory"` or `acceptance.max_remediation_rounds = 9`
+- **THEN** `lifecycleconfig.ResolveLayered` fails with an error naming `acceptance.mode` or `acceptance.max_remediation_rounds`
+
+### Requirement: Lifecycle `[spec_tests]` table fields, validation, and layering
+
+`.lotan/adapters/lifecycle.toml`, `.agents/lifecycle.toml`, `~/.lotan/lifecycle.toml`, and `~/.lotan/repos/<key>/lifecycle.toml` SHALL accept an optional `[spec_tests]` table (`enabled` default `false`, `spec_glob` default `"openspec/specs/**/spec.md"`, `test_globs` default `[]`, optional single-line `run_command`, `coverage_mode` `"diff"` default or `"all"`, `require_every_spec` default `false`, and optional repo-relative `waiver_file`). `lifecycleconfig.ResolveLayered` SHALL layer fields in `Core -> Global -> Repo -> HomeLocal` order, never execute `run_command`, validate all globs and paths as clean repo-relative paths without `..`, and refuse `enabled = true` when effective `test_globs` is empty.
+
+#### Scenario: Enabled `[spec_tests]` without `test_globs` is refused
+
+- **WHEN** `.agents/lifecycle.toml` sets `[spec_tests] enabled = true` and omits or empties `test_globs`
+- **THEN** `lifecycleconfig.ResolveLayered` fails naming `spec_tests.test_globs` and `lotan verify` reports a lifecycle finding
+
+#### Scenario: Valid `[spec_tests]` declaration resolves layered policy
+
+- **WHEN** `.agents/lifecycle.toml` configures `[spec_tests]` with `enabled = true`, `spec_glob = "openspec/specs/lotan/*/spec.md"`, `test_globs = ["internal/itest/**/*_test.go"]`, `run_command = "mise run go:test:it"`, `coverage_mode = "diff"`, `require_every_spec = true`, and `waiver_file = ".agents/spec-waivers.toml"`
+- **THEN** `lifecycleconfig.ResolveLayered` resolves every field with `source = "repo"` and never executes `run_command`
+
+### Requirement: Optional local-only `[worker] acceptance_command` configuration
+
+The `[worker]` table SHALL accept an optional local-only `acceptance_command` argv list (refused in the committed `.agents/lotan.toml` layer like `command` and `research_command`). When unset, acceptance panes SHALL fall back to `[worker] command` with `AcceptanceGrantsSentence` expanded into `{grants}`. Both `acceptance_command` and `AcceptanceGrantsSentence` SHALL contribute to the worker prompt fingerprint.
+
+#### Scenario: Committed `[worker] acceptance_command` is refused
+
+- **WHEN** committed `.agents/lotan.toml` sets `[worker] acceptance_command = ["pi", "..."]`
+- **THEN** configuration loading refuses it naming `worker.acceptance_command`
+
+### Requirement: Local-only `[disk]` hygiene, thresholds, and retention configuration
+
+Local configuration layers (`~/.lotan/config.toml` and `~/.lotan/repos/<key>/config.toml`) SHALL support the local-only `[disk]` table for hygiene cadence, two-tier byte/inode floors, recovery hysteresis, ambient cache caps, archive/bench retention, Git maintenance, and `/tmp` cleanup. Loading SHALL refuse invalid ranges, any `hard_*` floor exceeding its matching `soft_*` floor, or unsafe `tmp_dir`, and `lotan config --json` SHALL project `.disk`.
+
+#### Scenario: Built-in `[disk]` defaults load with hygiene enabled
+
+- **WHEN** no layer defines `[disk]`
+- **THEN** `config.Load` resolves `enabled = true`, `hygiene_interval_minutes = 15`, soft floors `30 GiB / 15% / 10% inodes`, hard floors `15 GiB / 5% / 5% inodes`, recovery hysteresis `2 GiB / 1% inodes`, `cache_max_age_days = 14`, cache caps `gocache = 10 GiB`, `golangci_lint = 2 GiB`, `uv = 5 GiB`, `npm = 2 GiB`, archive `30d / 2 GiB`, bench `50 runs / 30d / 1 GiB`, `git_maintenance_enabled = true` (`24h`), `tmp_min_age_minutes = 120`, and `lotan config --json` projects `.disk`
+
+#### Scenario: Hard threshold above soft threshold is refused
+
+- **WHEN** a local layer sets `[disk] soft_min_free_gib = 10` and `hard_min_free_gib = 20`
+- **THEN** `config.Load` fails with a configuration error naming `disk.hard_min_free_gib`
+
+#### Scenario: Committed `[disk]` key is refused before decode
+
+- **WHEN** `.agents/lotan.toml` sets `[disk] enabled = false`
+- **THEN** `config.Load` fails with exit code `2` naming `disk.enabled` and `~/.lotan/repos/<key>/config.toml` without echoing the value
+
+### Requirement: Sandbox isolated network posture and host-port allowlist
+`[worker.sandbox] network` SHALL accept `"isolated"` alongside `"full"` (default), `"none"`, and `"proxy-only"`, and `[worker.sandbox]` SHALL accept local-only `allow_host_ports` (default `[]`; TCP ports in `1..65535`, rendered as `[]` when empty in `lotan config` JSON). Both keys SHALL be refused in committed `.agents/lotan.toml` before decode.
+
+#### Scenario: Out-of-range or committed `allow_host_ports` is refused
+- **WHEN** a local config layer sets `allow_host_ports = [0]` (or `65536`), or `.agents/lotan.toml` sets `worker.sandbox.allow_host_ports` or `worker.sandbox.network`
+- **THEN** `config.Load` fails naming the offending key
+
+#### Scenario: Valid `network = "isolated"` and `allow_host_ports` render in `lotan config`
+- **WHEN** a local config layer sets `[worker.sandbox] network = "isolated"` and `allow_host_ports = [4318, 5432]`
+- **THEN** `config.Load` succeeds and `lotan config` JSON emits `"network": "isolated"` and `"allow_host_ports": [4318, 5432]` (and `[]` when unset)
+
+### Requirement: Per-harness `[supervisor.runtime]` defaults and model validation
+Default `command`, `model`, `interactive_prompt_model`, and `PromptCommand()` SHALL derive from the resolved `[supervisor.runtime] harness` across local layers: `"agy"` defaults to `agy acp --dangerously-skip-permissions`, `gemini-4-neon-high`, `gemini-4-hydrogen-low`, and `agy --model <prompt-model> --mode auto -i`; `"pi"` preserves its `pi --mode rpc` and `anthropic/claude-opus-5-5` defaults. Under `"agy"`, `/` slash syntax in model keys SHALL fail validation without echoing values.
+
+#### Scenario: Built-in `[supervisor.runtime]` defaults select `agy` and Hydrogen prompt panes
+- **WHEN** no local layer defines `[supervisor.runtime]`
+- **THEN** `LoadSupervisorRuntime` returns `harness = "agy"`, `command = ["agy", "acp", "--dangerously-skip-permissions"]`, `model = "gemini-4-neon-high"`, `interactive_prompt_model = "gemini-4-hydrogen-low"`, and `PromptCommand() = ["agy", "--model", "gemini-4-hydrogen-low", "--mode", "auto", "-i"]`
+
+#### Scenario: Explicit empty `interactive_prompt_model` omits `--model` under `agy`
+- **WHEN** `~/.lotan/config.toml` sets `[supervisor.runtime] interactive_prompt_model = ""` under default `harness = "agy"`
+- **THEN** `PromptCommand()` returns `["agy", "--mode", "auto", "-i"]`
+
+#### Scenario: Opt-in `harness = "pi"` resolves Pi defaults without overriding `command` or `model`
+- **WHEN** `~/.lotan/config.toml` sets `[supervisor.runtime] harness = "pi"` without setting `command`, `model`, or `interactive_prompt_model`
+- **THEN** `LoadSupervisorRuntime` resolves `command = ["pi", "--mode", "rpc"]`, `model = "anthropic/claude-opus-5-5"`, and `PromptCommand() = ["pi", "--model", "anthropic/claude-opus-5-5"]`
+
+#### Scenario: Pi-style slash model syntax is refused under `harness = "agy"`
+- **WHEN** `~/.lotan/config.toml` sets `[supervisor.runtime] model = "anthropic/claude-opus-5-5"` (or `interactive_prompt_model = "google-ai-ultra/gemini-4-neon"`) with `harness` unset or `"agy"`
+- **THEN** config validation fails naming `supervisor.runtime.model` (or `supervisor.runtime.interactive_prompt_model`), without echoing the value, and points the operator to `agy models` or `harness = "pi"`
+
+### Requirement: Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
+
+`~/.lotan/config.toml` SHALL support local-only `[supervisor.runtime]` triage keys (`triage_timeout_seconds`, `question_triage_timeout_seconds`, `triage_max_queue_wait_seconds`, `triage_extend_seconds`) and `[[supervisor.runtime.mcp_servers]]` (`name`, `type`, `command`, `args`, `url`, `env`, `env_from`, `headers_from`). Committed `.agents/lotan.toml` SHALL refuse these keys with exit `2`; resolved `env_from`/`headers_from` secrets SHALL redact from stderr.
+
+#### Scenario: Committed `.agents/lotan.toml` cannot configure supervisor triage timeouts or MCP servers
+
+- **WHEN** a repository's committed `.agents/lotan.toml` sets `[supervisor.runtime] triage_timeout_seconds` or `[[supervisor.runtime.mcp_servers]]`
+- **THEN** configuration loading fails closed with exit `2` naming the refused key without echoing values
+
+#### Scenario: Local `[[supervisor.runtime.mcp_servers]]` wires into ACP `session/new` and redacts env secrets
+
+- **WHEN** `~/.lotan/config.toml` configures a `stdio` MCP server with `env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }`
+- **THEN** `AgyACPDriver` includes the resolved server entry in `session/new` `mcpServers` and redacts the `HOST_GRAFANA_TOKEN` value from captured stderr
+
+### Requirement: Trusted server `--supervisor-config` `[supervisor.budgets]` caps
+
+`lotan-server --supervisor-config` SHALL support an optional `[supervisor.budgets]` table configuring `max_fix_beads_per_24h` (default `3`, `0..50`), `max_clear_exhausted_per_24h` (default `1`, `0..20`), `max_kill_pane_per_24h` (default `1`, `0..20`), and `max_lease_abort_per_24h` (default `1`, `0..20`), refusing unknown or out-of-bounds keys at startup with exit `2`.
+
+#### Scenario: Out-of-bounds `[supervisor.budgets]` fails `lotan-server` startup
+
+- **WHEN** `lotan-server serve` is started with `--supervisor-config` setting `max_fix_beads_per_24h = -1`
+- **THEN** `lotan-server` refuses to start and exits with code `2`
+
+### Requirement: Local-only supervisor token file
+
+`[server] supervisor_token_file` SHALL name the file with the supervisor's hub token, overridden by `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE`. It SHALL be local-only, SHALL follow the file rules of `admin_token_file`, and SHALL be unreadable inside a worker sandbox.
+
+#### Scenario: A committed supervisor token path is refused
+
+- **WHEN** a repository commits `[server] supervisor_token_file` in `.agents/lotan.toml`
+- **THEN** configuration loading refuses it with exit code `2`
+
+### Requirement: Committable data-only lifecycle [qa] verification contract
+
+`lifecycleconfig` SHALL resolve an optional `[qa]` table (`enabled`, `paths`, `probe_command`, `setup_command`, `preview_url`, `max_probes`, `timeout_seconds`, `guidance`) across `Core -> Global -> Repo -> HomeLocal`, rejecting unknown keys, path traversal, or `enabled = true` without valid `paths`. Configured commands SHALL be pure data executed strictly inside worker OS sandboxes and MUST NEVER run in `lifecycleconfig` or on `lotan-server`.
+
+#### Scenario: Valid [qa] policy resolves across layers without executing commands
+- **WHEN** `.agents/lifecycle.toml` sets `[qa] enabled = true`, `paths = ["internal/"]`, and `probe_command = "go test ./..."`
+- **THEN** `lifecycleconfig.ResolveLayered` resolves the effective `[qa]` policy with `repo` source attribution and executes no command
+
+#### Scenario: Invalid [qa] paths or enabled without paths fails closed
+- **WHEN** a lifecycle layer sets `[qa] enabled = true` with `paths = []` or `paths = ["../escape"]`
+- **THEN** lifecycle resolution refuses the file with an error naming the invalid `qa.*` key
+
+### Requirement: Local-only [supervisor.defects] and [update] rollback/soak policy
+
+`[supervisor.defects]` (plugin #9, default disabled, caps, storm/recurrence windows, `drain_mode`) and `[update]` `soak_seconds` and `rollback_keep_snapshots` SHALL remain local-only and fail closed (exit `2`) if declared in committed `.agents/lotan.toml`. `--supervisor-config` SHALL add opt-in `[flows.defects]`, `[defects]`, `[defects.webhooks.<name>]`, and `[deploy.adapters.<name>]` verify/rollback/soak keys, failing exit `2` on invalid combinations.
+
+#### Scenario: Committed [supervisor.defects] or [update] rollback key is refused
+- **WHEN** committed `.agents/lotan.toml` defines `[supervisor.defects] enabled = true` or `[update] soak_seconds = 60`
+- **THEN** `lotan` refuses the configuration before decode and exits `2` naming the key
+
+#### Scenario: Server supervisor config refuses shell rollback command or soak without rollback
+- **WHEN** `--supervisor-config` defines `[deploy.adapters.prod]` with `rollback_command = ["/bin/sh", "-c", "..."]` or `soak_window = "10m"` without `rollback_command`
+- **THEN** `lotan-server serve` refuses startup and exits `2`
+
+### Requirement: Committable data-only `[release.pipeline]` lifecycle table
+
+`.agents/lifecycle.toml` SHALL support an optional `[release.pipeline]` table layered `Core -> Global -> Repo -> HomeLocal` declaring `archetype` (`versioned-artifact`, `staged-monorepo`, or `continuous-gitops`), hard RC caps (`deterministic_timeout_minutes` `1..20`, `agentic_timeout_minutes` `1..15`, `max_rc_cycles` `1..2`), `staging_required_for`, `golden_dataset_dir`, Tier A/B bounds, and repo-relative `risk_paths`. It SHALL remain strictly data-only with zero commands, URLs, or secrets.
+
+#### Scenario: Invalid caps or unsafe risk paths in `[release.pipeline]` fail validation closed
+
+- **WHEN** a repository sets `deterministic_timeout_minutes = 30`, `max_rc_cycles = 5`, or a `../` path under `[release.pipeline.risk_paths]`
+- **THEN** lifecycle config loading refuses the configuration naming the offending key
+
+### Requirement: Local-only `[release_pipeline]` config and trusted server `--supervisor-config` bounds
+
+Top-level `[release_pipeline]` in `lotan` configuration SHALL be strictly local-only and refused with exit code `2` if present in a committed `.agents/lotan.toml`. In `lotan-server --supervisor-config`, `[release_pipeline]` and `[repos."<id>".release_pipeline]` SHALL reject unknown keys, caps exceeding `20m`/`15m`/`2` cycles, unknown adapter references, or `enabled = true` without a configured server forge, exiting with code `2` at startup.
+
+#### Scenario: Committed `[release_pipeline]` or invalid server caps fail closed with exit 2
+
+- **WHEN** a committed `.agents/lotan.toml` declares `[release_pipeline]` OR `lotan-server serve` loads `--supervisor-config` with `agentic_cap = "25m"` or `enabled = true` without a forge
+- **THEN** both `lotan` and `lotan-server` refuse startup with exit code `2` without echoing secret values

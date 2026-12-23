@@ -78,6 +78,17 @@ jobs:
             export LOTAN_ITAUDIT_DIFF_BASE="origin/${GITHUB_BASE_REF}"
           fi
           mise run go:it:audit
+      # The same two directions between the specs and their tests, for every
+      # language: [spec_tests] in .agents/lifecycle.toml. A pull request is
+      # checked over <base>...HEAD; a push to main checks the whole tree's
+      # per-spec floor.
+      - name: Check spec-to-test traceability (lotan spec check)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            mise exec -- go run ./cmd/lotan spec check --diff-base "origin/${GITHUB_BASE_REF}"
+          else
+            mise exec -- go run ./cmd/lotan spec check
+          fi
 
   go-test:
     runs-on: ubuntu-latest
@@ -130,24 +141,81 @@ jobs:
             internal/hubui/web/package-lock.json
             .lotan/harness/lotan/package-lock.json
       - run: mise run go:generate
-      # Build the race-instrumented test binary and the lotan and lotan-server
-      # binaries TestMain compiles, without running a scenario.
+      # Build the race-instrumented test binary and prebuild lotan,
+      # lotan-server (-race), and shimclient (non-race) into $RUNNER_TEMP so
+      # the timed run below measures suite execution rather than binary linking.
       - name: Compile the integration suite
-        run: mise exec -- go test -tags integration -race -count=1 -run '^$' ./internal/itest/...
+        run: |
+          bin_dir="$RUNNER_TEMP/itest-bin"
+          mkdir -p "$bin_dir"
+          mise exec -- go build -race -o "$bin_dir/lotan" ./cmd/lotan &
+          pid_lotan=$!
+          mise exec -- go build -race -o "$bin_dir/lotan-server" ./cmd/lotan-server &
+          pid_server=$!
+          mise exec -- go build -o "$bin_dir/shimclient" ./internal/itest/shimclient &
+          pid_shim=$!
+          mise exec -- go test -tags integration -race -c -o "$bin_dir/itest.test" ./internal/itest &
+          pid_test=$!
+          wait "$pid_lotan"
+          wait "$pid_server"
+          wait "$pid_shim"
+          wait "$pid_test"
+          rm -f "$bin_dir/itest.test"
+          {
+            echo "LOTAN_ITEST_BIN=$bin_dir/lotan"
+            echo "LOTAN_SERVER_ITEST_BIN=$bin_dir/lotan-server"
+            echo "LOTAN_ITEST_SHIM_BIN=$bin_dir/shimclient"
+          } >> "$GITHUB_ENV"
       # The integration tests use a disposable HOME. Carry the same exact
       # checkout trust as setup-ci into their nested git commands, without
       # importing ~/.gitconfig.
       - name: Run the Tier-1 integration suite (60s budget)
         run: |
+          set -o pipefail
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
           export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          budget=60
+          margin=15
+          limit=$((budget + margin))
           start=$SECONDS
-          mise run --skip-deps go:test:it
+          mise exec -- go test -tags integration -race -count=1 -timeout 90s -json ./internal/itest/... | python3 -c '
+          import json, sys
+          tests, pkg, outputs, pkg_out = [], None, {}, []
+          for line in sys.stdin:
+              try:
+                  ev = json.loads(line)
+              except Exception:
+                  sys.stdout.write(line)
+                  continue
+              act, name = ev.get("Action"), ev.get("Test")
+              if act == "output":
+                  if name:
+                      outputs.setdefault(name, []).append(ev.get("Output", ""))
+                  else:
+                      pkg_out.append(ev.get("Output", ""))
+              elif act in ("pass", "fail"):
+                  if name:
+                      tests.append((ev.get("Elapsed", 0.0), act, name))
+                      if act == "fail":
+                          sys.stdout.writelines(outputs.get(name, []))
+                  elif ev.get("Package") == "github.com/tehomio/lotan/internal/itest":
+                      pkg = (act, ev.get("Elapsed", 0.0))
+          if not pkg or pkg[0] != "pass":
+              sys.stdout.writelines(pkg_out)
+          if pkg:
+              print(f"{pkg[0]}  github.com/tehomio/lotan/internal/itest  {pkg[1]:.3f}s")
+          tests.sort(reverse=True)
+          print(f"Slowest Tier-1 tests (top 15 of {len(tests)}, sum {sum(t[0] for t in tests):.2f}s):")
+          for el, act, name in tests[:15]:
+              print(f"  {el:6.2f}s  {act}  {name}")
+          '
           elapsed=$((SECONDS - start))
-          echo "Tier-1 wall-clock: ${elapsed}s (budget 60s)"
-          if [ "$elapsed" -gt 300 ]; then
-            echo "::error::the Tier-1 integration suite took ${elapsed}s, over its 60s budget"
+          echo "Tier-1 wall-clock: ${elapsed}s (budget ${budget}s, fail threshold ${limit}s = ${budget}s + ${margin}s margin)"
+          if [ "$elapsed" -gt "$limit" ]; then
+            echo "::error::the Tier-1 integration suite took ${elapsed}s, over its ${limit}s ceiling (${budget}s budget + ${margin}s margin)"
             exit 1
+          elif [ "$elapsed" -gt "$budget" ]; then
+            echo "::warning::the Tier-1 integration suite took ${elapsed}s, over its ${budget}s budget (within ${margin}s runner-jitter margin)"
           fi
 
   web-and-harness:

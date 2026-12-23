@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,6 +48,10 @@ func fakePiMain() int {
 	switch {
 	case len(os.Args) > 1 && os.Args[1] == "auth":
 		return fakeAuthMain()
+	case len(os.Args) > 1 && os.Args[1] == "--version":
+		fmt.Println("0.99.0-fake")
+		fmt.Println("extra detail")
+		return 0
 	case mode == "report":
 		return fakeReportMain()
 	case mode == "leak":
@@ -134,7 +139,7 @@ func runEcho(t *testing.T, r *PiRunner, spec TrialSpec) piDump {
 
 func TestPiRunnerPassesPromptToolAndThinkingFlags(t *testing.T) {
 	const secret = "sk-test-0123456789abcdef"
-	r := &PiRunner{Pi: fakePi(t, "echo"), Keys: map[string]string{"FAKE_API_KEY": secret}}
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "echo"), Keys: map[string]string{"FAKE_API_KEY": secret}}
 
 	// Unset, the argv is exactly the stock flags, the model and the prompt.
 	plain := runEcho(t, r, TrialSpec{ID: "t", Prompt: "Do it.", Model: "prov/m"})
@@ -148,14 +153,29 @@ func TestPiRunnerPassesPromptToolAndThinkingFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	d := runEcho(t, r, TrialSpec{ID: "t", Prompt: "Do it.", AppendSystemPromptFile: "persona.md",
-		ExcludeTools: []string{"edit", "write"}, Thinking: "high"})
+	out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "Do it.", AppendSystemPromptFile: "persona.md",
+		ExcludeTools: []string{"edit", "write"}, Thinking: "high",
+		Graders: []CodeGrader{{ID: "prompt", Command: []string{"cat", "../prompt/system.md"}, TimeoutS: 10}}})
+	if err != nil || out.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	var d piDump
+	if err := json.Unmarshal([]byte(out.FinalText), &d); err != nil {
+		t.Fatal(err)
+	}
 	args := strings.Join(d.Args, " ")
-	for _, w := range []string{"--append-system-prompt " + filepath.Join(dir, "persona.md"),
-		"--exclude-tools edit,write", "--thinking high"} {
+	for _, w := range []string{"--exclude-tools edit,write", "--thinking high"} {
 		if !strings.Contains(args, w) {
 			t.Errorf("argv %q lacks %q", args, w)
 		}
+	}
+	// The prompt reaches pi as a scratch copy: no host path in the argv.
+	if i := slices.Index(d.Args, "--append-system-prompt"); i < 0 || i+1 >= len(d.Args) ||
+		!strings.HasSuffix(d.Args[i+1], filepath.Join("prompt", "system.md")) || strings.Contains(args, dir) {
+		t.Errorf("argv %q must pass the scratch copy of the system prompt", args)
+	}
+	if len(out.Graders) != 1 || out.Graders[0].Output != "You are a reviewer.\n" {
+		t.Errorf("scratch system prompt = %+v, want the persona file's content", out.Graders)
 	}
 	if !strings.HasSuffix(args, " -- Do it.") {
 		t.Errorf("argv %q must end with the prompt after --", args)
@@ -172,7 +192,7 @@ func TestPiRunnerPutsFixtureShimsOnTheTrialPathOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shims, "gh"), []byte("#!/bin/sh\necho shim\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r := &PiRunner{Pi: fakePi(t, "echo")}
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "echo")}
 	grader := CodeGrader{ID: "path", Command: []string{"sh", "-c", `printf %s "$PATH"`}, TimeoutS: 10}
 	out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p",
 		Fixtures: []Fixture{{Rel: "scenario/bin", Src: shims}}, Graders: []CodeGrader{grader}})
@@ -190,12 +210,10 @@ func TestPiRunnerPutsFixtureShimsOnTheTrialPathOnly(t *testing.T) {
 		}
 	}
 	first, rest, _ := strings.Cut(trialPath, string(os.PathListSeparator))
-	if !strings.HasSuffix(first, filepath.Join("work", "scenario", "bin")) || rest != os.Getenv("PATH") {
-		t.Errorf("trial PATH = %q, want the fixture shim directory before the host PATH", trialPath)
+	if !strings.HasSuffix(first, filepath.Join("work", "scenario", "bin")) || len(out.Graders) != 1 || rest != out.Graders[0].Output {
+		t.Errorf("trial PATH = %q, grader %+v: want the fixture shim directory before the grader's PATH", trialPath, out.Graders)
 	}
-	if len(out.Graders) != 1 || out.Graders[0].Output != os.Getenv("PATH") {
-		t.Errorf("grader PATH = %+v, want the host PATH without shims", out.Graders)
-	}
+	assertShimFreeHostPath(t, rest)
 
 	if err := os.WriteFile(filepath.Join(shims, "pi"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -206,7 +224,7 @@ func TestPiRunnerPutsFixtureShimsOnTheTrialPathOnly(t *testing.T) {
 }
 
 func TestPiRunnerRecordsPiReportedCost(t *testing.T) {
-	out, err := (&PiRunner{Pi: fakePi(t, "cost")}).Run(context.Background(), TrialSpec{ID: "t", Prompt: "p"})
+	out, err := (&PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "cost")}).Run(context.Background(), TrialSpec{ID: "t", Prompt: "p"})
 	if err != nil || out.Status != StatusOK {
 		t.Fatalf("Run = %+v, %v", out, err)
 	}
@@ -219,7 +237,7 @@ func TestPiRunnerRecordsPiReportedCost(t *testing.T) {
 func TestPiRunnerRefusesAMissingSystemPromptFile(t *testing.T) {
 	dir := t.TempDir()
 	// A pi that does not exist: reaching exec would fail differently.
-	r := &PiRunner{Pi: filepath.Join(dir, "no-pi")}
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: filepath.Join(dir, "no-pi")}
 	for name, p := range map[string]string{"missing": filepath.Join(dir, "absent.md"), "directory": dir} {
 		t.Run(name, func(t *testing.T) {
 			_, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", AppendSystemPromptFile: p})
@@ -296,7 +314,7 @@ func TestJudgeSeesOnlyTheBlindRecord(t *testing.T) {
 // subreaperHarness runs one detaching trial in a separate process, so the
 // process-wide subreaper never touches the test binary's other children.
 func subreaperHarness() int {
-	r := &PiRunner{Pi: os.Getenv("EVALCORE_PI"), EnableSubreaper: os.Getenv("EVALCORE_SUBREAPER_HARNESS") == "on",
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: os.Getenv("EVALCORE_PI"), EnableSubreaper: os.Getenv("EVALCORE_SUBREAPER_HARNESS") == "on",
 		TermGrace: 200 * time.Millisecond}
 	out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Timeout: 2 * time.Second})
 	if err != nil {
@@ -317,7 +335,7 @@ func subreaperHarness() int {
 // once in a separate process and prints both statuses, slow first.
 func parallelSubreaperHarness() int {
 	run := func(pi string) string {
-		r := &PiRunner{Pi: pi, EnableSubreaper: true, TermGrace: 200 * time.Millisecond}
+		r := &PiRunner{UnsafeNoSandbox: true, Pi: pi, EnableSubreaper: true, TermGrace: 200 * time.Millisecond}
 		out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Timeout: 10 * time.Second})
 		if err != nil {
 			return "error"
@@ -383,6 +401,19 @@ func TestSubreaperReapsDetachedDescendantsOnTimeout(t *testing.T) {
 	}
 }
 
+// assertShimFreeHostPath checks a trial PATH keeps every host PATH entry
+// but the mise shims directories, which it drops.
+func assertShimFreeHostPath(t *testing.T, path string) {
+	t.Helper()
+	got := filepath.SplitList(path)
+	for _, want := range filepath.SplitList(os.Getenv("PATH")) {
+		shim := strings.HasSuffix(filepath.ToSlash(want), "/mise/shims")
+		if slices.Contains(got, want) == shim {
+			t.Errorf("trial PATH %q: host entry %s (mise shims: %v) kept wrongly", path, want, shim)
+		}
+	}
+}
+
 func writeFixtureBin(t *testing.T, tool string) string {
 	t.Helper()
 	src := t.TempDir()
@@ -398,7 +429,7 @@ func writeFixtureBin(t *testing.T, tool string) string {
 func TestFixtureBinPrependsToTrialPathOnly(t *testing.T) {
 	spec := TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "evals/fixtures/s", Src: writeFixtureBin(t, "ffmpeg")}},
 		Graders: []CodeGrader{{ID: "path", Command: []string{"sh", "-c", "echo $PATH"}, TimeoutS: 30}}}
-	out, err := (&PiRunner{Pi: fakePi(t, "echo")}).Run(context.Background(), spec)
+	out, err := (&PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "echo")}).Run(context.Background(), spec)
 	if err != nil || out.Status != StatusOK || len(out.Graders) != 1 {
 		t.Fatalf("Run = %+v, %v", out, err)
 	}
@@ -413,18 +444,37 @@ func TestFixtureBinPrependsToTrialPathOnly(t *testing.T) {
 		}
 	}
 	shim, rest, _ := strings.Cut(agent, string(os.PathListSeparator))
-	if !strings.HasSuffix(shim, filepath.Join("evals", "fixtures", "s", "bin")) || rest != os.Getenv("PATH") {
-		t.Errorf("agent PATH = %q, want the fixture bin first then the host PATH", agent)
+	if got := strings.TrimSpace(out.Graders[0].Output); !strings.HasSuffix(shim, filepath.Join("evals", "fixtures", "s", "bin")) || rest != got {
+		t.Errorf("agent PATH = %q, grader PATH %q: want the fixture bin first then the grader's PATH", agent, got)
 	}
-	if got := strings.TrimSpace(out.Graders[0].Output); got != os.Getenv("PATH") {
-		t.Errorf("grader PATH = %q, want the host PATH only", got)
-	}
+	assertShimFreeHostPath(t, rest)
 }
 
 func TestFixtureBinRefusesPi(t *testing.T) {
-	r := &PiRunner{Pi: filepath.Join(t.TempDir(), "no-pi")}
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: filepath.Join(t.TempDir(), "no-pi")}
 	_, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", Fixtures: []Fixture{{Rel: "f", Src: writeFixtureBin(t, "pi")}}})
 	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "must not provide pi") {
 		t.Fatalf("err = %v, want a refusal that the fixture must not provide pi", err)
+	}
+}
+
+func TestPiRunnerResolvesRelativeGraderRoot(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "inputs", "evals", "check.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "echo")}
+	out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", GraderRoot: "inputs",
+		Graders: []CodeGrader{{ID: "pkg-script", Command: []string{"sh", "evals/check.sh"}, TimeoutS: 10}}})
+	if err != nil || out.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	if len(out.Graders) != 1 || !out.Graders[0].Passed {
+		t.Fatalf("graders = %+v, want pkg-script to pass with relative GraderRoot", out.Graders)
 	}
 }

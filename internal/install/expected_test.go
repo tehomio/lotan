@@ -12,6 +12,9 @@ import (
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The payload and user scope carry the `context-*` suite and `frontier-research-update`
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
+// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish inlined `agy` and Pi persona agents
 func TestExpectedEntriesIsScopeAware(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {
@@ -24,22 +27,37 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 	if len(gemini) == 0 {
 		t.Fatal("fixture: payload carries no supervisor skills")
 	}
+	geminiAgents, err := adapters.RenderUserGeminiAgents(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(geminiAgents) == 0 {
+		t.Fatal("fixture: payload carries no Gemini user persona agents")
+	}
+	piAgents, err := adapters.RenderUserPiAgents(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(piAgents) == 0 {
+		t.Fatal("fixture: payload carries no Pi user persona agents")
+	}
 	userTarget := Target{
 		Scope:   ScopeUser,
 		Root:    "/home",
-		Harness: HarnessDirs{Home: "/home", Gemini: "/home/.gemini/config"},
+		Harness: HarnessDirs{Home: "/home", Pi: "/home/.pi/agent", Gemini: "/home/.gemini/config"},
 	}
 	user, err := ExpectedEntries(userTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The user scope is the whole payload plus one private Pi wrapper per
-	// lifecycle skill and one Gemini plugin wrapper per supervisor skill.
+	// lifecycle skill, one Gemini plugin wrapper per supervisor skill, and
+	// inlined Gemini plugin + Pi persona agents.
 	got := map[string][]byte{}
 	for _, e := range user {
 		got[e.Path] = e.Content
 	}
-	wantCount := len(base) + len(adapters.UserScopeSkills) + len(gemini)
+	wantCount := len(base) + len(adapters.UserScopeSkills) + len(gemini) + len(geminiAgents) + len(piAgents)
 	if len(user) != wantCount {
 		t.Fatalf("user scope: %d entries, want %d", len(user), wantCount)
 	}
@@ -74,6 +92,26 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 			t.Fatalf("Gemini supervisor wrapper %s placed at %s, want under %s", g.Path, dst, wantDir)
 		}
 	}
+	for _, g := range geminiAgents {
+		agent, ok := got[g.Path]
+		if !ok || !bytes.Contains(agent, []byte(adapters.GeneratedMarker)) {
+			t.Fatalf("user scope lacks the Gemini persona agent %s", g.Path)
+		}
+		wantDir := filepath.Join("/home", ".gemini", "config", "plugins", "lotan", "agents") + string(filepath.Separator)
+		if dst := userTarget.Path(g.Path); !strings.HasPrefix(dst, wantDir) {
+			t.Fatalf("Gemini persona agent %s placed at %s, want under %s", g.Path, dst, wantDir)
+		}
+	}
+	for _, p := range piAgents {
+		agent, ok := got[p.Path]
+		if !ok || !bytes.Contains(agent, []byte(adapters.GeneratedMarker)) {
+			t.Fatalf("user scope lacks the Pi persona agent %s", p.Path)
+		}
+		wantDir := filepath.Join("/home", ".pi", "agent", "agents", "lotan") + string(filepath.Separator)
+		if dst := userTarget.Path(p.Path); !strings.HasPrefix(dst, wantDir) {
+			t.Fatalf("Pi persona agent %s placed at %s, want under %s", p.Path, dst, wantDir)
+		}
+	}
 	repo, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: "/repo"})
 	if err != nil {
 		t.Fatal(err)
@@ -85,9 +123,13 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 		if strings.HasPrefix(e.Path, ".lotan/harness/gemini/") {
 			t.Fatalf("repo scope carries the user-scope Gemini wrapper %s", e.Path)
 		}
+		if strings.HasPrefix(e.Path, ".lotan/harness/pi/") {
+			t.Fatalf("repo scope carries the user-scope Pi harness entry %s", e.Path)
+		}
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset roots belong to the user scope
 func TestExpectedEntriesRepoScopeExcludesHarnessPathsKeepsEverythingElse(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {

@@ -148,9 +148,16 @@ type SelfReleaseConductor struct {
 
 // SelfReleaseHost is the install side: everything that changes this host.
 type SelfReleaseHost interface {
+	// CaptureSnapshot captures the pre-install lotan binary, lotan-server (if
+	// present), and reconcile records under $XDG_STATE_HOME/lotan/rollback/,
+	// returning the snapshot ID.
+	CaptureSnapshot(ctx context.Context, currentVersion string) (string, error)
 	// Install atomically swaps the checksum-verified candidate over the
 	// installed lotan, after probing that it reports version.
 	Install(ctx context.Context, candidate, version string) error
+	// Rollback restores snapshotID after a failed post-install InitUser or
+	// Verify, re-reconciles user assets, and pins blockedVersion in hold.json.
+	Rollback(ctx context.Context, snapshotID, blockedVersion, reason string) error
 	// InitUser runs `lotan init --user --yes` with the new binary.
 	InitUser(ctx context.Context) error
 	// Verify runs `lotan verify` for the repo, or `lotan verify --user`.
@@ -464,17 +471,28 @@ func (f *SelfReleaseFlow) install(ctx context.Context, env Env, src, tag, versio
 	if err := update.VerifyChecksum(candidate, candidate+".sha256", asset); err != nil {
 		return fmt.Errorf("checksum: %w", err)
 	}
+	snapID, err := f.Host.CaptureSnapshot(ctx, "")
+	if err != nil {
+		return fmt.Errorf("capturing pre-install snapshot: %w", err)
+	}
 	if err := f.Host.Install(ctx, candidate, version); err != nil {
 		return fmt.Errorf("installing: %w", err)
 	}
+	rollbackOnErr := func(step string, stepErr error) error {
+		reason := fmt.Sprintf("%s: %v", step, stepErr)
+		if rbErr := f.Host.Rollback(ctx, snapID, version, reason); rbErr != nil {
+			return fmt.Errorf("%s: %w (rollback of snapshot %s also failed: %v)", step, stepErr, snapID, rbErr)
+		}
+		return fmt.Errorf("%s: %w (rolled back using snapshot %s)", step, stepErr, snapID)
+	}
 	if err := f.Host.InitUser(ctx); err != nil {
-		return fmt.Errorf("lotan init --user --yes: %w", err)
+		return rollbackOnErr("lotan init --user --yes", err)
 	}
 	if err := f.Host.Verify(ctx, src, false); err != nil {
-		return fmt.Errorf("lotan verify: %w", err)
+		return rollbackOnErr("lotan verify", err)
 	}
 	if err := f.Host.Verify(ctx, src, true); err != nil {
-		return fmt.Errorf("lotan verify --user: %w", err)
+		return rollbackOnErr("lotan verify --user", err)
 	}
 	return nil
 }

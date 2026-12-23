@@ -50,8 +50,12 @@ For **each** added or modified test, prove ALL six admission criteria from
    agreement, private structure, trivial delegation, mirrored logic, or
    compiler/dependency guarantees.
 4. **Non-redundancy:** no existing test, native validator, or linter already catches it.
-5. **Boundary & class:** lowest adequate boundary and a distinct behavioral equivalence
-   class, not an equivalent permutation.
+5. **Boundary, real-seam & class:** lowest adequate boundary and a distinct behavioral
+   equivalence class, not an equivalent permutation. Reject any test that stubs or mocks
+   the exact seam it claims to prove when a hermetic real boundary exists
+   (anti-over-mocking / real-seam rule). For graduated QA regression tests, reject
+   additions exceeding **1–3 minimal behavioral tests per broken invariant (hard ceiling
+   5 per change)** as `must-fix`.
 6. **Maintenance value:** long-term protection justifies permanent cost and survives
    behavior-preserving refactors.
 

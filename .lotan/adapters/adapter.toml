@@ -1,10 +1,12 @@
+review_shell = ["qa-breaker"]
+
 [targets.pi]
 skills = ".agents/skills/{name}/SKILL.md"
 workflows = ".agents/skills/{name}/SKILL.md"
 personas = ".agents/agents/{name}.md"
 
 [targets.agy]
-personas = ".lotan/agy-agents/agy-{name}.md"
+personas = ".agents/agy-agents/agy-{name}.md"
 
 [descriptions]
 architect = "Use this agent as the default architect for Build and standard Research to turn requirements into a concise, read-only implementation plan and dependency-minimal parallel work graph of file-disjoint packages. It never writes code and escalates to principal-architect strictly for frontier deep design."
@@ -15,6 +17,7 @@ junior-engineer = "Use this agent to implement an unambiguous spec where every t
 mid-engineer = "Use this agent for a spec whose shape is decided but whose execution needs reading surrounding code to follow existing idioms. It writes code and minimal behavioral tests where behavior changes (zero new tests when existing coverage or static validation suffices), escalating public-contract or schema questions to senior-engineer."
 plan-architect = "Use this agent to independently ground a prospective planning record against the real repository tree before implementation begins. It is read-only: it returns concrete findings and never edits artifacts, creates tracker issues, or writes code."
 principal-architect = "Use this agent strictly for frontier deep design: introducing or removing a crate, service, or proto package, a cross-boundary or compatibility-affecting schema change, auth/secret design, or an infra topology change. It is read-only and produces the work-graph spec plus blast-radius and rollback analysis; prefer architect for standard Build and Research work."
+qa-breaker = "Use this agent for context-isolated adversarial QA probing of a branch diff against specs and public contracts in a clean worktree. It is read-only on the repository, runs ephemeral probes in $TMPDIR, and never edits or commits code or tests."
 release-mechanic = "Use this agent to run the scripted release plumbing of a workflow step: PR preflight, PR body and creation, merge, and executing human-approved deploys cleanly. It follows the step body directly, stops and reports unexpected failures for failure-triager, and never executes unapproved destructive actions."
 review-senior-engineer = "Use this agent for single-pass pragmatic code review of a diff: block (must-fix) only on real bugs, regressions, security/safety flaws, broken contracts, or unjustified complexity — never style nitpicks. It is read-only and never writes or edits code."
 sdet = "Use this agent to cover behavioral test adequacy and adversarial acceptance checks against docs/testing.md: unprotected changed behavior, hollow assertions, real-semantics violations, complete-pipeline budget regressions, and missing test-framework pieces. It is a read-only reviewer and never writes or edits tests."
@@ -34,6 +37,7 @@ junior-engineer = "author"
 mid-engineer = "author"
 plan-architect = "review"
 principal-architect = "author"
+qa-breaker = "review"
 release-mechanic = "author"
 review-senior-engineer = "review"
 sdet = "review"
@@ -62,6 +66,9 @@ excludeTools = "edit, write, bg_run_pi_attested"
 
 [persona.pi.principal-architect]
 excludeTools = "edit, bg_run_pi_attested"
+
+[persona.pi.qa-breaker]
+excludeTools = "edit, write, bg_run_pi_attested"
 
 [persona.pi.release-mechanic]
 

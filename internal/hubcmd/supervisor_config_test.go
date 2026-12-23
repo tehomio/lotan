@@ -2,11 +2,15 @@ package hubcmd
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -19,47 +23,114 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n"
 
 	for name, doc := range map[string]string{
-		"unknown key":                        "[release_train]\nwatch = true\nbogus = 1\n",
-		"unknown flow":                       "[flows.self_release]\nenabled = true\n",
-		"vault flow without vault":           "[flows.vault]\nenabled = true\n",
-		"alerts flow without sources":        "[flows.alerts]\nenabled = true\n",
-		"alerts webhooks without flow":       "[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n",
-		"alerts command transport":           "[flows.alerts]\nenabled = true\n[alerts.sources.cmd]\nprovider = \"custom\"\ntransport = \"command\"\ntarget_repo = \"org/app\"\n",
-		"alerts http without target":         "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\n",
-		"alerts webhook without target":      "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\n",
-		"alerts poll_interval xor seconds":   validWebhook + "[alerts]\npoll_interval = \"5m\"\npoll_interval_seconds = 300\n",
-		"alerts cooldown sub-minute":         validWebhook + "[alerts]\nnoise_rewake_cooldown = \"90s\"\n",
-		"alerts cooldown too high":           validWebhook + "[alerts]\nnoise_rewake_cooldown = \"169h\"\n",
-		"alerts source cred env and file":    "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\ncredential_env = \"A\"\ncredential_file = \"/tmp/a\"\n",
-		"alerts oidc client_id xor":          "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\n[alerts.sources.s.oidc]\ntoken_url = \"https://idp.example.com/token\"\nclient_id_env = \"ID\"\nclient_id_file = \"/tmp/id\"\nclient_secret_env = \"SEC\"\n",
-		"alerts webhook secret xor both":     "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\ntarget_repo = \"org/app\"\n",
-		"alerts webhook secret xor neither":  "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\ntarget_repo = \"org/app\"\n",
-		"adapter vault policy without vault": "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
-		"deploy unknown default_adapter":     "[deploy]\ndefault_adapter = \"missing\"\n",
-		"repo unknown deploy adapter":        "[repos.\"org/app\".deploy]\nadapter = \"missing\"\n",
-		"repo duplicate after lowercasing":   "[repos.\"Org/App\".closeout]\nenabled = true\n[repos.\"org/app\".closeout]\nenabled = false\n",
-		"repo bad closeout terminal_gate":    "[repos.\"org/app\".closeout]\nterminal_gate = \"ship-it\"\n",
-		"plain http vault":                   "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
-		"forge empty":                        "[forge]\n",
-		"forge token file and env":           "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
-		"forge bad timeout":                  "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
-		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
-		"release_train non-positive sync":    "[release_train]\nsync_interval = \"0s\"\n",
-		"dependencies empty author":          "[dependencies]\nauthors = [\"\"]\n",
-		"devops poll_interval too short":     "[devops]\npoll_interval = \"1m\"\n",
-		"devops cooldown not whole hours":    "[devops]\ncooldown = \"90m\"\n",
-		"devops api calls out of bounds":     "[devops]\nmax_api_calls_per_tick = 5\n",
-		"devops cpd window below 2x samples": "[devops]\ncpd_min_samples = 20\ncpd_window_size = 30\n",
-		"devops ingest secret xor both":      "[devops.ingest.\"org/app\"]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\n",
-		"devops ingest secret xor neither":   "[devops.ingest.\"org/app\"]\nenabled = true\n",
-		"devops ingest bad repo key":         "[devops.ingest.app]\nsecret_env = \"A\"\n",
-		"repo devops unknown key":            "[repos.\"org/app\".devops]\ncommand = \"make ci\"\n",
+		"unknown key":                         "[release_train]\nwatch = true\nbogus = 1\n",
+		"unknown flow":                        "[flows.self_release]\nenabled = true\n",
+		"vault flow without vault":            "[flows.vault]\nenabled = true\n",
+		"alerts flow without sources":         "[flows.alerts]\nenabled = true\n",
+		"alerts webhooks without flow":        "[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n",
+		"alerts command transport":            "[flows.alerts]\nenabled = true\n[alerts.sources.cmd]\nprovider = \"custom\"\ntransport = \"command\"\ntarget_repo = \"org/app\"\n",
+		"alerts http without target":          "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\n",
+		"alerts webhook without target":       "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\n",
+		"alerts poll_interval xor seconds":    validWebhook + "[alerts]\npoll_interval = \"5m\"\npoll_interval_seconds = 300\n",
+		"alerts cooldown sub-minute":          validWebhook + "[alerts]\nnoise_rewake_cooldown = \"90s\"\n",
+		"alerts cooldown too high":            validWebhook + "[alerts]\nnoise_rewake_cooldown = \"169h\"\n",
+		"alerts source cred env and file":     "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\ncredential_env = \"A\"\ncredential_file = \"/tmp/a\"\n",
+		"alerts oidc client_id xor":           "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\n[alerts.sources.s.oidc]\ntoken_url = \"https://idp.example.com/token\"\nclient_id_env = \"ID\"\nclient_id_file = \"/tmp/id\"\nclient_secret_env = \"SEC\"\n",
+		"alerts webhook secret xor both":      "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\ntarget_repo = \"org/app\"\n",
+		"alerts webhook secret xor neither":   "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\ntarget_repo = \"org/app\"\n",
+		"adapter vault policy without vault":  "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
+		"deploy unknown default_adapter":      "[deploy]\ndefault_adapter = \"missing\"\n",
+		"repo unknown deploy adapter":         "[repos.\"org/app\".deploy]\nadapter = \"missing\"\n",
+		"repo duplicate after lowercasing":    "[repos.\"Org/App\".closeout]\nenabled = true\n[repos.\"org/app\".closeout]\nenabled = false\n",
+		"repo bad closeout terminal_gate":     "[repos.\"org/app\".closeout]\nterminal_gate = \"ship-it\"\n",
+		"repo bad acceptance mode":            "[repos.\"org/app\".acceptance]\nmode = \"maybe\"\n",
+		"repo acceptance rounds over cap":     "[repos.\"org/app\".acceptance]\nmax_remediation_rounds = 6\n",
+		"plain http vault":                    "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
+		"forge empty":                         "[forge]\n",
+		"forge token file and env":            "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
+		"forge bad timeout":                   "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
+		"relative adapter argv0":              "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
+		"release_train non-positive sync":     "[release_train]\nsync_interval = \"0s\"\n",
+		"dependencies empty author":           "[dependencies]\nauthors = [\"\"]\n",
+		"release_prs non-positive poll":       "[release_prs]\npoll_interval = \"0s\"\n",
+		"release_prs poll above bound":        "[release_prs]\npoll_interval = \"2h\"\n",
+		"release_prs cooldown above bound":    "[release_prs]\nsync_cooldown = \"1h\"\n",
+		"release unknown mode":                "[repos.\"org/app\".release]\nmode = \"command\"\n",
+		"release bad release_pr_merge":        "[repos.\"org/app\".release]\nrelease_pr_merge = \"maybe\"\n",
+		"release bad merge_method":            "[repos.\"org/app\".release]\nmerge_method = \"fast-forward\"\n",
+		"release timeout zero":                "[repos.\"org/app\".release]\ntimeout_minutes = 0\n",
+		"release timeout too high":            "[repos.\"org/app\".release]\ntimeout_minutes = 241\n",
+		"release workflow name leading space": "[repos.\"org/app\".release]\nworkflow_name = \" Release Please\"\n",
+		"release workflow name trailing tab":  "[repos.\"org/app\".release]\nworkflow_name = \"Release Please\\t\"\n",
+		"release component bad merge value":   "[repos.\"org/app\".release.components.release_pr_merge]\nzaphon = \"yes\"\n",
+		"release component empty allow name":  "[repos.\"org/app\".release.components]\nallow = [\"\"]\n",
+		"release component empty deny name":   "[repos.\"org/app\".release.components]\ndeny = [\" \"]\n",
+		"defects webhooks without flow":       "[defects.webhooks.sentry]\nmapper = \"sentry\"\nsecret_env = \"S\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook secret xor both":     "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"sentry\"\nsecret_env = \"S\"\nsecret_file = \"/tmp/s\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook secret xor neither":  "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"sentry\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook unknown mapper":      "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"datadog\"\nsecret_env = \"S\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook without target":      "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"sentry\"\nsecret_env = \"S\"\n",
+		"defects knob out of range":           "[flows.defects]\nenabled = true\n[defects]\nstorm_threshold = 2\n",
+		"defects unknown key":                 "[flows.defects]\nenabled = true\n[defects]\ninbound_revert_poll = true\n",
+		"adapter zero soak threshold":         "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_error_threshold = 0\n",
+		"devops poll_interval too short":      "[devops]\npoll_interval = \"1m\"\n",
+		"devops cooldown not whole hours":     "[devops]\ncooldown = \"90m\"\n",
+		"devops api calls out of bounds":      "[devops]\nmax_api_calls_per_tick = 5\n",
+		"devops cpd window below 2x samples":  "[devops]\ncpd_min_samples = 20\ncpd_window_size = 30\n",
+		"devops ingest secret xor both":       "[devops.ingest.\"org/app\"]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\n",
+		"devops ingest secret xor neither":    "[devops.ingest.\"org/app\"]\nenabled = true\n",
+		"devops ingest bad repo key":          "[devops.ingest.app]\nsecret_env = \"A\"\n",
+		"repo devops unknown key":             "[repos.\"org/app\".devops]\ncommand = \"make ci\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
 				t.Fatal("ParseSupervisorConfig accepted an invalid document")
 			}
 		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
+func TestParseSupervisorConfigBudgets(t *testing.T) {
+	cfg, err := ParseSupervisorConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (SupervisorBudgets{MaxFixBeadsPer24h: 3, MaxClearExhaustedPer24h: 1, MaxKillPanePer24h: 1, MaxLeaseAbortPer24h: 1}); cfg.Budgets != want {
+		t.Fatalf("default budgets = %+v, want %+v", cfg.Budgets, want)
+	}
+
+	// A key the table omits keeps its default; 0 and the upper bounds are valid.
+	cfg, err = ParseSupervisorConfig("[supervisor.budgets]\nmax_fix_beads_per_24h = 50\nmax_kill_pane_per_24h = 0\nmax_lease_abort_per_24h = 20\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (SupervisorBudgets{MaxFixBeadsPer24h: 50, MaxClearExhaustedPer24h: 1, MaxKillPanePer24h: 0, MaxLeaseAbortPer24h: 20}); cfg.Budgets != want {
+		t.Fatalf("budgets = %+v, want %+v", cfg.Budgets, want)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
+func TestParseSupervisorConfigBudgetsRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
+	for _, tc := range []struct{ doc, key, value string }{
+		{"[supervisor.budgets]\nmax_fix_beads_per_24h = -7\n", "supervisor.budgets.max_fix_beads_per_24h", "-7"},
+		{"[supervisor.budgets]\nmax_fix_beads_per_24h = 51\n", "supervisor.budgets.max_fix_beads_per_24h", "51"},
+		{"[supervisor.budgets]\nmax_clear_exhausted_per_24h = 21\n", "supervisor.budgets.max_clear_exhausted_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_kill_pane_per_24h = 21\n", "supervisor.budgets.max_kill_pane_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_lease_abort_per_24h = 21\n", "supervisor.budgets.max_lease_abort_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_lease_abort_per_24h = 4242\n", "supervisor.budgets.max_lease_abort_per_24h", "4242"},
+		{"[supervisor.budgets]\nmax_branch_resets_per_24h = 1\n", "max_branch_resets_per_24h", ""},
+		{"[supervisor.runtime]\ntriage_timeout_seconds = 1\n", "supervisor.runtime", ""},
+	} {
+		_, err := ParseSupervisorConfig(tc.doc)
+		if err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("ParseSupervisorConfig(%q) error = %v, want it to name %q", tc.doc, err, tc.key)
+			continue
+		}
+		if tc.value != "" && strings.Contains(err.Error(), tc.value) {
+			t.Errorf("ParseSupervisorConfig(%q) error echoes the value %q: %v", tc.doc, tc.value, err)
+		}
 	}
 }
 
@@ -247,6 +318,7 @@ func TestHighestReleaseTagPicksTheNewestPlainSemverTag(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testing.T) {
 	for name, c := range map[string]struct{ doc, host string }{
 		"github app": {doc: "[forge]\napp_id = 123456\ninstallation_id = 78901234\nprivate_key_file = \"/etc/lotan/forge/private-key.pem\"\n" +
@@ -275,6 +347,7 @@ func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testin
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 	defAuthors := releasetrain.DefaultDepMatcher().Authors
 
@@ -395,5 +468,369 @@ ci_wall_p90_seconds = 600
 	}
 	if err := cfg.ValidateWithRuntime(false); err != nil {
 		t.Fatalf("github_poll = false without forge: %v", err)
+	}
+}
+
+func TestRepoAcceptanceOverridesDefaultToRequiredWithTwoRounds(t *testing.T) {
+	cfg, err := ParseSupervisorConfig("[repos.\"org/app\".acceptance]\nmode = \"off\"\n" +
+		"[repos.\"org/lib\".acceptance]\nmax_remediation_rounds = 4\n" +
+		"[repos.\"org/lib\".guardrails]\nnever_unattended = [\"security-review\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		repo   string
+		mode   string
+		rounds int
+	}{
+		{"org/app", lifecycleconfig.AcceptanceModeOff, 2},
+		{"org/lib", lifecycleconfig.AcceptanceModeRequired, 4},
+		{"org/other", lifecycleconfig.AcceptanceModeRequired, 2},
+	} {
+		got, err := cfg.acceptanceResolver(hubstore.Repo{HubRepoID: tc.repo, RepoName: tc.repo})
+		if err != nil || got.Mode.Value != tc.mode || got.MaxRemediationRounds.Value != tc.rounds {
+			t.Errorf("%s: acceptance = %+v, %v; want mode %s, %d rounds", tc.repo, got, err, tc.mode, tc.rounds)
+		}
+	}
+	if got := cfg.neverUnattended(hubstore.Repo{HubRepoID: "org/lib"}); !slices.Contains(got, "security-review") || !slices.Contains(got, "secrets") {
+		t.Errorf("never_unattended = %v, want the repo's and the top-level tokens", got)
+	}
+}
+
+func TestParseSupervisorConfigReadsDefectsFlowWebhooksAndAdapterRollout(t *testing.T) {
+	cfg, err := ParseSupervisorConfig(`
+[flows.defects]
+enabled = true
+
+[defects]
+storm_threshold = 12
+max_open_defects_per_repo = 7
+drain_mode = "ask"
+
+[defects.webhooks.sentry-prod]
+mapper = "sentry"
+secret_file = "/run/secrets/sentry/token"
+target_repo = "org/app"
+
+[defects.webhooks.otel]
+enabled = false
+mapper = "otel"
+secret_env = "OTEL_SECRET"
+target_repo = "org/app"
+drain_mode = "bead-only"
+
+[deploy.adapters.prod]
+command = ["/usr/bin/deploy"]
+verify_command = ["/usr/bin/smoke", "--prod"]
+verify_timeout = "90s"
+rollback_command = ["/usr/bin/undo"]
+soak_window = "10m"
+soak_error_threshold = 3
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.DefectsFlow || !cfg.Supervisor.Defects.Enabled || cfg.Supervisor.Defects.StormThreshold != 12 ||
+		cfg.Supervisor.Defects.MaxOpenDefectsPerRepo != 7 || cfg.Supervisor.Defects.DrainMode != "ask" {
+		t.Fatalf("defects policy = %+v flow=%v, want enabled with the [defects] knobs", cfg.Supervisor.Defects, cfg.DefectsFlow)
+	}
+	wh := cfg.DefectWebhooks["sentry-prod"]
+	if !wh.Enabled || wh.Mapper != "sentry" || wh.SecretFile != "/run/secrets/sentry/token" || wh.TargetRepo != "org/app" {
+		t.Fatalf("webhook sentry-prod = %+v", wh)
+	}
+	if off := cfg.DefectWebhooks["otel"]; off.Enabled || off.DrainMode != "bead-only" {
+		t.Fatalf("webhook otel = %+v, want disabled with its own drain mode", off)
+	}
+	ad := cfg.Adapters["prod"]
+	if !slices.Equal(ad.VerifyCommand, []string{"/usr/bin/smoke", "--prod"}) || ad.VerifyTimeout != 90*time.Second ||
+		!slices.Equal(ad.RollbackCommand, []string{"/usr/bin/undo"}) || ad.SoakWindow != 10*time.Minute || ad.SoakErrorThreshold != 3 {
+		t.Fatalf("adapter prod = %+v, want the verify, rollback and soak settings", ad)
+	}
+
+	// An adapter that leaves soak_error_threshold unset takes the default 1.
+	cfg, err = ParseSupervisorConfig("[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_window = \"1m\"\n")
+	if err != nil || cfg.Adapters["prod"].WithDefaults().SoakErrorThreshold != 1 {
+		t.Fatalf("unset soak_error_threshold = %+v, %v; want the default 1", cfg.Adapters["prod"], err)
+	}
+}
+
+func TestParseSupervisorConfigReleasePRsCadence(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePRsInterval != 2*time.Minute || cfg.ReleasePRNudgeAfter != 60*time.Second || cfg.ReleasePRSyncCooldown != 2*time.Minute {
+			t.Fatalf("cadence = %v/%v/%v, want 2m/60s/2m", cfg.ReleasePRsInterval, cfg.ReleasePRNudgeAfter, cfg.ReleasePRSyncCooldown)
+		}
+	})
+	t.Run("explicit and partial", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[release_prs]\npoll_interval = \"45s\"\nnudge_after = \"2m\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePRsInterval != 45*time.Second || cfg.ReleasePRNudgeAfter != 2*time.Minute || cfg.ReleasePRSyncCooldown != 2*time.Minute {
+			t.Fatalf("cadence = %v/%v/%v, want 45s/2m/2m", cfg.ReleasePRsInterval, cfg.ReleasePRNudgeAfter, cfg.ReleasePRSyncCooldown)
+		}
+	})
+}
+
+func TestParseSupervisorConfigReleasePolicy(t *testing.T) {
+	t.Run("defaults fail closed", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[repos.\"Org/App\".release]\nmode = \"release-please\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hubsupervisor.ReleaseRepoPolicy{
+			Mode: "release-please", WorkflowName: "release-please", ReleasePRMerge: "human",
+			MergeMethod: "squash", TimeoutMinutes: 45,
+		}
+		got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: "org/app"})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ReleasePolicy = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("explicit values, matched by id or name", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig(`
+[repos."org/app".release]
+mode = "release-please"
+workflow_name = "Release Please"
+release_pr_merge = "auto"
+allow_no_checks = true
+merge_method = "rebase"
+timeout_minutes = 240
+[repos."org/app".release.components]
+allow = ["a", "b"]
+deny = ["b"]
+release_pr_merge = { a = "human", c = "auto" }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hubsupervisor.ReleaseRepoPolicy{
+			Mode: "release-please", WorkflowName: "Release Please", ReleasePRMerge: "auto", AllowNoChecks: true,
+			MergeMethod: "rebase", TimeoutMinutes: 240,
+			ComponentsAllow: []string{"a", "b"}, ComponentsDeny: []string{"b"},
+			ComponentMerge: map[string]string{"a": "human", "c": "auto"},
+		}
+		for _, repo := range []hubstore.Repo{{HubRepoID: "org/app"}, {HubRepoID: "hub-1", RepoName: "Org/App"}} {
+			if got := cfg.ReleasePolicy(repo); !reflect.DeepEqual(got, want) {
+				t.Fatalf("ReleasePolicy(%+v) = %+v, want %+v", repo, got, want)
+			}
+		}
+	})
+
+	t.Run("unconfigured repositories have no policy", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[repos.\"org/app\".release]\nmode = \"workflow\"\n[repos.\"org/other\".closeout]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"org/other", "org/unknown"} {
+			if got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: id}); got.Mode != "" {
+				t.Fatalf("ReleasePolicy(%s).Mode = %q, want none", id, got.Mode)
+			}
+		}
+	})
+}
+
+func TestValidateWithRuntimeRequiresAServerForgeForReleasePlease(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc      string
+		hasForge bool
+		wantErr  string
+	}{
+		"release-please without forge": {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", false, "repos.org/app.release"},
+		"release-please with forge":    {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", true, ""},
+		"workflow without forge":       {"[repos.\"org/app\".release]\nmode = \"workflow\"\n", false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseSupervisorConfig(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = cfg.ValidateWithRuntime(c.hasForge)
+			switch {
+			case c.wantErr == "" && err != nil:
+				t.Fatalf("ValidateWithRuntime = %v, want nil", err)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "forge")):
+				t.Fatalf("ValidateWithRuntime = %v, want a forge error naming %q", err, c.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseSupervisorConfigReleasePipeline(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePipeline.Enabled {
+			t.Fatal("ReleasePipeline.Enabled = true, want false")
+		}
+		if pol := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"}); pol.Enabled {
+			t.Fatalf("ReleasePipelinePolicy = %+v, want disabled", pol)
+		}
+
+		enabledCfg, err := ParseSupervisorConfig("[release_pipeline]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol := enabledCfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"})
+		if !pol.Enabled || !pol.RequireAttestationForReleasePR || pol.MaxRCCycles != 2 {
+			t.Fatalf("ReleasePipelinePolicy = %+v, want Enabled=true RequireAttestationForReleasePR=true MaxRCCycles=2", pol)
+		}
+	})
+
+	t.Run("valid top-level and per-repo policy", func(t *testing.T) {
+		doc := `
+[deploy.adapters.stage-dev]
+command = ["/usr/bin/true"]
+
+[deploy.adapters.prod-soak]
+command = ["/usr/bin/true"]
+
+[release_pipeline]
+enabled = true
+poll_interval = "90s"
+require_attestation_for_release_pr = true
+deterministic_cap = "18m"
+agentic_cap = "12m"
+max_rc_cycles = 1
+
+[repos."Org/App".release_pipeline]
+archetype = "versioned-artifact"
+rc_qualify_workflow = "rc_qualify.yml"
+staging_adapter = "stage-dev"
+prod_soak_adapter = "prod-soak"
+freeze_on_soak_failure = false
+auto_file_fix_bead = false
+
+[repos."org/off".release_pipeline]
+enabled = false
+`
+		cfg, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.ReleasePipeline.Enabled || cfg.ReleasePipeline.PollInterval != 90*time.Second ||
+			cfg.ReleasePipeline.DeterministicCap != 18*time.Minute ||
+			cfg.ReleasePipeline.AgenticCap != 12*time.Minute ||
+			cfg.ReleasePipeline.MaxRCCycles != 1 {
+			t.Fatalf("ReleasePipeline = %+v", cfg.ReleasePipeline)
+		}
+		want := hubsupervisor.ReleasePipelineRepoPolicy{
+			Enabled:                        true,
+			RequireAttestationForReleasePR: true,
+			MaxRCCycles:                    1,
+			StagingAdapter:                 "stage-dev",
+			ProdSoakAdapter:                "prod-soak",
+			FreezeOnSoakFailure:            false,
+			AutoFileFixBead:                false,
+		}
+		for _, repo := range []hubstore.Repo{{HubRepoID: "org/app"}, {HubRepoID: "hub-1", RepoName: "Org/App"}} {
+			if got := cfg.ReleasePipelinePolicy(repo); got != want {
+				t.Fatalf("ReleasePipelinePolicy(%+v) = %+v, want %+v", repo, got, want)
+			}
+		}
+		if got := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/off"}); got.Enabled {
+			t.Fatalf("disabled repo policy = %+v, want disabled", got)
+		}
+		other := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/other"})
+		if !other.Enabled || !other.RequireAttestationForReleasePR || other.MaxRCCycles != 1 || !other.FreezeOnSoakFailure || !other.AutoFileFixBead {
+			t.Fatalf("inherited repo policy = %+v", other)
+		}
+	})
+
+	t.Run("refuses cap ceilings, invalid values and unknown adapters", func(t *testing.T) {
+		cases := map[string]struct {
+			doc     string
+			wantErr string
+		}{
+			"poll_interval below 30s": {
+				"[release_pipeline]\npoll_interval = \"10s\"\n",
+				"poll_interval",
+			},
+			"poll_interval above 1h": {
+				"[release_pipeline]\npoll_interval = \"2h\"\n",
+				"poll_interval",
+			},
+			"deterministic_cap above 20m": {
+				"[release_pipeline]\ndeterministic_cap = \"21m\"\n",
+				"deterministic_cap",
+			},
+			"agentic_cap above 15m": {
+				"[release_pipeline]\nagentic_cap = \"25m\"\n",
+				"agentic_cap",
+			},
+			"max_rc_cycles above 2": {
+				"[release_pipeline]\nmax_rc_cycles = 3\n",
+				"max_rc_cycles",
+			},
+			"max_rc_cycles zero": {
+				"[release_pipeline]\nmax_rc_cycles = 0\n",
+				"max_rc_cycles",
+			},
+			"per-repo max_rc_cycles above 2": {
+				"[repos.\"org/app\".release_pipeline]\nmax_rc_cycles = 3\n",
+				"max_rc_cycles",
+			},
+			"invalid archetype": {
+				"[repos.\"org/app\".release_pipeline]\narchetype = \"invalid\"\n",
+				"archetype",
+			},
+			"unsafe rc_qualify_workflow": {
+				"[repos.\"org/app\".release_pipeline]\nrc_qualify_workflow = \"../evil.yml\"\n",
+				"rc_qualify_workflow",
+			},
+			"unknown staging_adapter": {
+				"[repos.\"org/app\".release_pipeline]\nstaging_adapter = \"missing\"\n",
+				"staging_adapter",
+			},
+			"unknown prod_soak_adapter": {
+				"[repos.\"org/app\".release_pipeline]\nprod_soak_adapter = \"missing\"\n",
+				"prod_soak_adapter",
+			},
+		}
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, err := ParseSupervisorConfig(tc.doc)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseSupervisorConfig = %v, want error containing %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+}
+
+func TestValidateWithRuntimeRequiresAServerForgeForReleasePipeline(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc      string
+		hasForge bool
+		wantErr  string
+	}{
+		"top-level enabled without forge": {"[release_pipeline]\nenabled = true\n", false, "release_pipeline"},
+		"top-level enabled with forge":    {"[release_pipeline]\nenabled = true\n", true, ""},
+		"top-level disabled without forge": {
+			"[release_pipeline]\nenabled = false\n[repos.\"org/app\".release_pipeline]\narchetype = \"versioned-artifact\"\n",
+			false,
+			"",
+		},
+		"per-repo enabled without forge": {"[repos.\"org/app\".release_pipeline]\nenabled = true\n", false, "repos.org/app.release_pipeline"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseSupervisorConfig(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = cfg.ValidateWithRuntime(c.hasForge)
+			switch {
+			case c.wantErr == "" && err != nil:
+				t.Fatalf("ValidateWithRuntime = %v, want nil", err)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "forge")):
+				t.Fatalf("ValidateWithRuntime = %v, want a forge error naming %q", err, c.wantErr)
+			}
+		})
 	}
 }

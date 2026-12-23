@@ -39,7 +39,7 @@ const marked = adapters.GeneratedMarker + "\nobsolete\n"
 
 func TestNativeAdaptersReconcileAndProtectManifest(t *testing.T) {
 	tg, entries := adapterInstall(t)
-	const agent = ".lotan/agy-agents/agy-mid-engineer.md"
+	const agent = ".agents/agy-agents/agy-mid-engineer.md"
 	const manifest = ".agents/agents.json"
 	if err := os.Remove(tg.Path(agent)); err != nil {
 		t.Fatal(err)
@@ -99,6 +99,73 @@ func TestVerifyReportsObsoleteMarkedAdaptersOnly(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("architect adapter judged %d times, want 1", n)
+	}
+}
+
+// A generated agy agent at the retired .lotan/agy-agents path is flagged, then
+// unlinked once its tracked replacement matches; the consumer's own files and
+// symlinks there stay, and the emptied directory goes.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
+func TestReconcileRetiresLegacyAgyAgents(t *testing.T) {
+	tg, entries := adapterInstall(t)
+	const legacy = ".lotan/agy-agents/agy-mid-engineer.md"
+	writeAt(t, tg.Path(legacy), []byte(marked))
+	writeAt(t, tg.Path(".lotan/agy-agents/custom.md"), []byte("consumer agent\n"))
+	if err := os.Symlink(tg.Path(legacy), tg.Path(".lotan/agy-agents/agy-link.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got := unexpectedPaths(mustVerify(t, tg, entries)); !slices.Equal(got, []string{legacy}) {
+		t.Fatalf("unexpected = %v, want only the marked legacy agent", got)
+	}
+	rep := mustReconcile(t, tg, entries)
+	if !slices.Equal(rep.Retired, []string{legacy}) || len(rep.Removed) != 0 || len(rep.Unexpected) != 0 || !rep.OK() {
+		t.Fatalf("report %+v, want %s retired and nothing else", rep, legacy)
+	}
+	if _, err := os.Lstat(tg.Path(legacy)); !os.IsNotExist(err) {
+		t.Fatalf("legacy agent still present: %v", err)
+	}
+	for _, kept := range []string{"custom.md", "agy-link.md"} {
+		if _, err := os.Lstat(tg.Path(".lotan/agy-agents/" + kept)); err != nil {
+			t.Fatalf("%s not left in place: %v", kept, err)
+		}
+	}
+	for _, p := range []string{".lotan/agy-agents/custom.md", ".lotan/agy-agents/agy-link.md"} {
+		if err := os.Remove(tg.Path(p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAt(t, tg.Path(legacy), []byte(marked))
+	mustReconcile(t, tg, entries)
+	if _, err := os.Lstat(tg.Path(".lotan/agy-agents")); !os.IsNotExist(err) {
+		t.Fatalf("emptied legacy directory remains: %v", err)
+	}
+}
+
+// ReconcileLocal retires a legacy agent only where the caller reports it local
+// (ignored), never a tracked one.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
+func TestReconcileLocalRetiresOnlyLocalLegacyAgyAgents(t *testing.T) {
+	tg, entries := adapterInstall(t)
+	const legacy = ".lotan/agy-agents/agy-mid-engineer.md"
+	writeAt(t, tg.Path(legacy), []byte(marked))
+	for _, local := range []func(string) bool{nil, func(string) bool { return false }} {
+		rep, err := ReconcileLocal(tg, entries, local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Retired) != 0 || readFile(t, tg.Path(legacy)) != marked {
+			t.Fatalf("tracked legacy agent retired: %+v", rep)
+		}
+	}
+	rep, err := ReconcileLocal(tg, entries, func(p string) bool { return p == legacy })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rep.Retired, []string{legacy}) {
+		t.Fatalf("report %+v, want %s retired", rep, legacy)
+	}
+	if _, err := os.Lstat(tg.Path(legacy)); !os.IsNotExist(err) {
+		t.Fatalf("local legacy agent still present: %v", err)
 	}
 }
 

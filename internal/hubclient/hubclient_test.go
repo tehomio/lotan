@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/websocket"
 	"google.golang.org/grpc"
@@ -32,6 +34,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
@@ -196,6 +199,7 @@ func (f *fixture) connected(base string) string {
 	return id
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Requesting Research from the console
 func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 	f := newFixture(t)
 	addr := startHub(t)
@@ -284,9 +288,16 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 // TestClientRelaysSupervisorActions drives ClearExhausted, DrainAdd and
 // KillPane end to end through a real hub: each applies once and each guardrail
 // refusal writes nothing.
+// @spec-ref: openspec/specs/lotan/web/spec.md#Authenticated Hub gRPC relay for remote-host supervisor actions
 func TestClientRelaysSupervisorActions(t *testing.T) {
 	f := newFixture(t)
-	addr := startHub(t)
+	// The governed action routes audit and budget in the hub store.
+	store, err := hubstore.Open(context.Background(), hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	addr := startHubWith(t, hubserver.Options{AllowUnauthenticated: true, Store: store})
 	base := "http://" + addr
 	worker := map[string]string{hcrpc.LabelFleet: "alpha", hcrpc.LabelBead: "t"}
 	f.hc.AddTerminal(hcrpc.Terminal{Address: "t3", Labels: worker})
@@ -435,11 +446,19 @@ func TestClientRelaysPaneDigest(t *testing.T) {
 func TestClientKillPaneWithoutHCIs503(t *testing.T) {
 	f := newFixture(t)
 	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
-	addr := startHub(t)
+	// A hub store keeps the hub's own fail-closed 503 out of the way, so the
+	// refusal comes from the client.
+	store, err := hubstore.Open(context.Background(), hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	addr := startHubWith(t, hubserver.Options{AllowUnauthenticated: true, Store: store})
 	f.run(addr, func(o *Options) { o.HC = nil })
 	api := "http://" + addr + "/api/v1/clients/" + f.connected("http://"+addr)
-	if code, body := call(t, "POST", api+"/kill-pane", `{"runId":"run-2"}`); code != http.StatusServiceUnavailable {
-		t.Fatalf("kill-pane without hc = %d %s, want 503", code, body)
+	code, body := call(t, "POST", api+"/kill-pane", `{"runId":"run-2"}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "no hc core is configured") {
+		t.Fatalf("kill-pane without hc = %d %s, want 503 for the missing hc core", code, body)
 	}
 }
 
@@ -785,6 +804,7 @@ func TestRepoNameFromGitRemote(t *testing.T) {
 // TestComposeCarriesTheSupervisorSkillFingerprint: the composed state names the
 // supervisor skill surface's digest as prompts.Resolve computes it, and is empty
 // when there are no skill files.
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub `RepoState` and SSE stream propagate `supervisor_skill_fingerprint`
 func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -818,10 +838,50 @@ func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 	}
 }
 
+// TestComposeOmitsLocalDrainsInWorkerMode: a hub-worker client uses shared
+// hub_drains on lotan-server, so stale pre-hub local journal drains are never
+// serialized into board.drains (even when the tracker read fails), while
+// standalone mode keeps reporting them.
+func TestComposeOmitsLocalDrainsInWorkerMode(t *testing.T) {
+	f := newFixture(t)
+	f.record(config.SchedulerRunID, events.FocusSet, map[string]any{"epic": "stale-bead", "drain_kind": "bead", "set_by": "human"}, "human")
+
+	standalone := &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	st, err := standalone.Compose(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.GetBoard().GetDrains()) != 1 || st.GetBoard().GetDrains()[0].GetId() != "stale-bead" {
+		t.Fatalf("standalone drains = %v, want [stale-bead]", st.GetBoard().GetDrains())
+	}
+
+	workerCfg := f.cfg
+	workerCfg.Server.Mode = config.ServerModeWorker
+	worker := &StateSource{Store: f.st, Beads: f.beads, Config: workerCfg, Clock: func() time.Time { return fixedNow }}
+	wst, err := worker.Compose(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wst.GetBoard().GetDrains(); len(got) != 0 {
+		t.Fatalf("worker-mode drains = %v, want empty", got)
+	}
+
+	// Even on a tracker failure, worker mode must not fall back to local journal drains.
+	f.beads.UnfinishedErr = errors.New("dolt unreachable")
+	wstErr, err := worker.Compose(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wstErr.GetBoard().GetDrains(); len(got) != 0 {
+		t.Fatalf("worker-mode drains on tracker error = %v, want empty", got)
+	}
+}
+
 // TestSessionRelaysResetBranch drives a ResetBranch request through the
 // session's dispatcher against a real repository: a clean branch is reset to
 // the base ref and answers its head; the default branch, a dirty worktree and
 // an unknown ref are refused and move nothing.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Remote `ResetBranch` relay with server-side reset counters
 func TestSessionRelaysResetBranch(t *testing.T) {
 	repo := t.TempDir()
 	git := func(dir string, args ...string) string {
@@ -897,4 +957,188 @@ func TestSessionRelaysResetBranch(t *testing.T) {
 	if got := reset("work", "main").GetResetBranch(); !got.GetReset_() || got.GetHeadSha() != base || head("work") != base {
 		t.Fatalf("work reset = %v, head %s, want %s", got, head("work"), base)
 	}
+}
+
+// telemetrySession is a session whose Actions serve f's store, with screens
+// as the pane screens, and a helper that dispatches one Request.
+func (f *fixture) telemetrySession(screens map[string]string) func(*hubpb.Request) *hubpb.Reply {
+	a := &Actions{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	a.ScreenReader = func(_ context.Context, pane string) (string, error) {
+		s, ok := screens[pane]
+		if !ok {
+			return "", errors.New("pane is gone")
+		}
+		return s, nil
+	}
+	s := &session{c: &client{o: Options{Actions: a}}}
+	return func(req *hubpb.Request) *hubpb.Reply { return s.handle(context.Background(), req) }
+}
+
+func paneTail(run string, lines int32) *hubpb.Request {
+	return &hubpb.Request{Kind: &hubpb.Request_PaneTail{PaneTail: &hubpb.PaneTailRequest{RunId: run, Lines: lines}}}
+}
+
+func runEvents(run string, limit int32) *hubpb.Request {
+	return &hubpb.Request{Kind: &hubpb.Request_RunEvents{RunEvents: &hubpb.RunEventsRequest{RunId: run, Limit: limit}}}
+}
+
+func wantReplyError(t *testing.T, r *hubpb.Reply, code hubpb.ErrorCode) {
+	t.Helper()
+	if r.GetError().GetCode() != code {
+		t.Fatalf("reply = %v, want error %v", r, code)
+	}
+}
+
+const pemKey = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----"
+
+// TestSessionRelaysPaneTail: PaneTail answers the scrubbed tail of the pane an
+// active run owns, bounded by lines and 32 KiB, and refuses what it cannot
+// serve with the code the hub maps to an HTTP status.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Bounded worker pane-tail and run-events telemetry relay
+func TestSessionRelaysPaneTail(t *testing.T) {
+	f := newFixture(t)
+	f.record("run-2", events.RunClaimed, map[string]any{"bead": "t-2", "title": "t-2", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
+	f.record("run-3", events.RunClaimed, map[string]any{"bead": "t-3", "title": "t-3", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-3", events.RunSpawned, map[string]any{"pane_id": "t4", "spawn": "s-3"}, events.ActorScheduler)
+	f.record("run-w", events.RunClaimed, map[string]any{"bead": "t-w", "title": "t-w", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-w", events.RunSpawned, map[string]any{"pane_id": "w1", "spawn": "s-w"}, events.ActorScheduler)
+	f.record("run-s", events.RunClaimed, map[string]any{"bead": "t-s", "title": "t-s", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-s", events.RunSpawned, map[string]any{"pane_id": "s1", "spawn": "s-s"}, events.ActorScheduler)
+	f.record("run-b", events.RunClaimed, map[string]any{"bead": "t-b", "title": "t-b", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-b", events.RunSpawned, map[string]any{"pane_id": "b1", "spawn": "s-b"}, events.ActorScheduler)
+
+	var numbered strings.Builder
+	for i := 1; i <= 130; i++ {
+		fmt.Fprintf(&numbered, "line %d\n", i)
+	}
+	// 40000 two-byte runes: over the byte cap, and cut on a rune boundary.
+	// The "a" prefix makes the naive cut land mid-rune.
+	wide := "a" + strings.Repeat("é", 40000)
+	var short strings.Builder
+	for i := 1; i <= 600; i++ {
+		fmt.Fprintf(&short, "s%d\n", i)
+	}
+	secrets := "Authorization: Bearer abc123def\nvault hvs.CAESIabcdefgh12345\nkey sk-abcdefgh12345678\n" +
+		"clone https://user:pass@example.com/r.git\n" + pemKey + "\nok \x1b[31mred\x1b[0m\x07\n"
+	run := f.telemetrySession(map[string]string{"t3": secrets, "t4": numbered.String(), "w1": wide, "s1": short.String(), "b1": "ok \xff\xfe bad\n"})
+
+	got := run(paneTail("run-2", 0)).GetPaneTail()
+	if got.GetRunId() != "run-2" || got.GetPaneId() != "t3" || got.GetTruncated() {
+		t.Fatalf("PaneTail = %v", got)
+	}
+	for _, leak := range []string{"abc123def", "CAESIabcdefgh", "sk-abcdefgh", "user:pass", "MIIEvQIB", "\x1b", "\x07"} {
+		if strings.Contains(got.GetText(), leak) {
+			t.Errorf("PaneTail text leaks %q: %q", leak, got.GetText())
+		}
+	}
+	for _, kept := range []string{"Bearer [REDACTED]", "https://[REDACTED]@example.com", "ok [31mred"} {
+		if !strings.Contains(got.GetText(), kept) {
+			t.Errorf("PaneTail text lost %q: %q", kept, got.GetText())
+		}
+	}
+
+	// The default is 120 lines, an explicit count wins and one over 500 is
+	// clamped; a cut sets Truncated.
+	if got := run(paneTail("run-3", 0)).GetPaneTail(); !got.GetTruncated() ||
+		!strings.HasPrefix(got.GetText(), "line 11\n") || !strings.HasSuffix(got.GetText(), "line 130") {
+		t.Fatalf("default tail = %q (truncated %v)", got.GetText(), got.GetTruncated())
+	}
+	if got := run(paneTail("run-3", 2)).GetPaneTail(); got.GetText() != "line 129\nline 130" || !got.GetTruncated() {
+		t.Fatalf("2-line tail = %q (truncated %v)", got.GetText(), got.GetTruncated())
+	}
+	if got := run(paneTail("run-3", 100000)).GetPaneTail(); got.GetTruncated() || !strings.HasPrefix(got.GetText(), "line 1\n") {
+		t.Fatalf("clamped tail = %q (truncated %v)", got.GetText(), got.GetTruncated())
+	}
+	// A request over 500 lines is clamped to 500 of 600 and says so.
+	if got := run(paneTail("run-s", 100000)).GetPaneTail(); !got.GetTruncated() ||
+		len(strings.Split(got.GetText(), "\n")) != 500 || !strings.HasPrefix(got.GetText(), "s101\n") {
+		t.Fatalf("500-line clamp: %d lines, truncated %v", len(strings.Split(got.GetText(), "\n")), got.GetTruncated())
+	}
+
+	// Invalid UTF-8 from the multiplexer must not make the reply unmarshalable.
+	bad := run(paneTail("run-b", 0))
+	if _, err := proto.Marshal(bad); err != nil || !strings.Contains(bad.GetPaneTail().GetText(), "ok \uFFFD") {
+		t.Fatalf("invalid UTF-8 reply = %v (marshal err %v)", bad, err)
+	}
+
+	capped := run(paneTail("run-w", 500)).GetPaneTail()
+	if !capped.GetTruncated() || len(capped.GetText()) > 32*1024 || len(capped.GetText()) < 32*1024-1 || !utf8.ValidString(capped.GetText()) {
+		t.Fatalf("byte-capped tail: %d bytes, truncated %v, valid UTF-8 %v",
+			len(capped.GetText()), capped.GetTruncated(), utf8.ValidString(capped.GetText()))
+	}
+
+	wantReplyError(t, run(paneTail("../x", 0)), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+	wantReplyError(t, run(paneTail("run-9", 0)), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+	wantReplyError(t, run(paneTail("run-1", 0)), hubpb.ErrorCode_ERROR_CODE_REFUSED) // asking, no pane
+	f.record("run-3", events.RunSpawned, map[string]any{"pane_id": "gone", "spawn": "s-4"}, events.ActorScheduler)
+	wantReplyError(t, run(paneTail("run-3", 0)), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE) // unreadable screen
+}
+
+// TestSessionRelaysRunEvents: RunEvents answers the scrubbed tail of a run's
+// journal, oldest first, bounded by limit and 64 KiB, and a run with no
+// journal is NOT_FOUND.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Bounded worker pane-tail and run-events telemetry relay
+func TestSessionRelaysRunEvents(t *testing.T) {
+	f := newFixture(t)
+	f.record("run-1", events.RunRecord, map[string]any{
+		"text": "Authorization: Bearer abc123def", "token": "plain-value-1",
+		"nested": map[string]any{"url": "https://user:pass@example.com/r.git", "key": "sk-abcdefgh12345678", "n": 7},
+		"pem":    pemKey, "vault": "hvs.CAESIabcdefgh12345",
+		"password": "raw-secret-123 https://u:p@host", "api_key": "raw-prefix-sk-abcdefgh12345678",
+	}, "actor-sk-abcdefgh12345678")
+	run := f.telemetrySession(nil)
+
+	got := run(runEvents("run-1", 0)).GetRunEvents()
+	if got.GetRunId() != "run-1" || got.GetTruncated() || len(got.GetEvents()) != 3 {
+		t.Fatalf("RunEvents = %v", got)
+	}
+	if first := got.GetEvents()[0]; first.GetEvent() != events.RunClaimed || first.GetSeq() != 1 || first.GetActor() != events.ActorScheduler || first.GetTs() == "" {
+		t.Fatalf("first event = %v", first)
+	}
+	note := got.GetEvents()[2]
+	var data map[string]any
+	if err := json.Unmarshal([]byte(note.GetDataJson()), &data); err != nil {
+		t.Fatalf("data_json is not JSON: %v: %s", err, note.GetDataJson())
+	}
+	for _, leak := range []string{"abc123def", "plain-value-1", "user:pass", "sk-abcdefgh", "MIIEvQIB", "CAESIabcdefgh", "raw-secret-123", "raw-prefix"} {
+		if strings.Contains(note.GetDataJson(), leak) || strings.Contains(note.GetActor(), leak) {
+			t.Errorf("event leaks %q: %s / %s", leak, note.GetDataJson(), note.GetActor())
+		}
+	}
+	if data["token"] != "[REDACTED]" || data["password"] != "[REDACTED]" || data["api_key"] != "[REDACTED]" || data["text"] != "Authorization: Bearer [REDACTED]" || data["nested"].(map[string]any)["n"] != float64(7) {
+		t.Errorf("scrubbed data = %v", data)
+	}
+
+	if got := run(runEvents("run-1", 1)).GetRunEvents(); len(got.GetEvents()) != 1 || got.GetEvents()[0].GetEvent() != events.RunRecord || got.GetTruncated() {
+		t.Fatalf("limit 1 = %v", got)
+	}
+
+	// Past 64 KiB the oldest events are dropped and the newest kept.
+	for i := range 40 {
+		f.record("run-1", events.RunRecord, map[string]any{"text": strings.Repeat("x", 4096), "i": i}, events.ActorWorker)
+	}
+	got = run(runEvents("run-1", 200)).GetRunEvents()
+	if !got.GetTruncated() || len(got.GetEvents()) >= 43 || proto.Size(got) > 64*1024 ||
+		!strings.Contains(got.GetEvents()[len(got.GetEvents())-1].GetDataJson(), `"i":39`) {
+		t.Fatalf("byte-capped events: %d kept, %d bytes, truncated %v", len(got.GetEvents()), proto.Size(got), got.GetTruncated())
+	}
+
+	wantReplyError(t, run(runEvents("run-9", 0)), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+	wantReplyError(t, run(runEvents("a/b", 0)), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
+}
+
+// TestSessionTelemetryWithoutActionsIsUnavailable: a loop that serves no
+// repository answers PaneTail and RunEvents UNAVAILABLE, and a pane with no
+// screen reader is UNAVAILABLE too.
+func TestSessionTelemetryWithoutActionsIsUnavailable(t *testing.T) {
+	s := &session{c: &client{}}
+	wantReplyError(t, s.handle(context.Background(), paneTail("run-1", 0)), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+	wantReplyError(t, s.handle(context.Background(), runEvents("run-1", 0)), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+
+	f := newFixture(t)
+	f.record("run-2", events.RunClaimed, map[string]any{"bead": "t-2", "title": "t-2", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
+	s = &session{c: &client{o: Options{Actions: &Actions{Store: f.st, Config: f.cfg}}}}
+	wantReplyError(t, s.handle(context.Background(), paneTail("run-2", 0)), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
 }
