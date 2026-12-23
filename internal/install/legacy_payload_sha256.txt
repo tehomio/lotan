@@ -9,6 +9,7 @@
 #   for t in $(git tag -l 'v*' | grep -v -- -); do git ls-tree -r "$t" -- .lotan; done |
 #     awk -F'\t' '$2 ~ /^\.lotan\/(adapters\/[^\/]+\.toml|(adapters\/templates|personas|schemas|scripts|skills|workflows)\/)/ && $2 !~ /^\.lotan\/(skills|workflows)\/[^\/]+\/(evals|tests)\// {split($1, m, " "); print m[3]}' |
 #     sort -u | while read -r blob; do git cat-file blob "$blob" | sha256sum | cut -d' ' -f1; done | sort -u
+0368cf65c5683322b6767882deff7d6ec82c738a08ac49b5242657c0d8014854
 04ecc54acce8bf11ec6df117c05a23d5476d24905d96b33851b88905e9efdda4
 054190f6f14d960d1bbaa09cc8c3916b3c02a753e7872dc85f5e7646dd8c65a3
 054dd5bc47f5d2320abad6c79ee8bbaa10339edca9a14ff1fa108a0fbf8f3106
@@ -92,6 +93,7 @@
 5517a44996a260a25e33f6c4a711776f5df3a1675a1b091ecf1b6ed1ed858b69
 5597be4b0886d774a187c4eefbba60ed67f3d37a0335b158703219178f2da424
 55df977a7b635705ac220193e4042920e735f193bf1d62ea3a0dfa570df892c3
+561d02311314a24bbc0af41706b57033010a6170552bc695b1e91302bbd5cb87
 56771c3c5c4b2b31f8fe61cee051ad3cf7e32a26a6f3bed46b0014625416f12f
 568f3656a4b5b7df6e92ed6f494ac153e979315873d56a11e0f364d94c108448
 56cea1bf848931ba87155a31896d2ebc8b54a436aab682fd35207320d0df88dc

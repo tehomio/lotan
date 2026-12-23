@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/term"
@@ -216,29 +217,43 @@ func Rollback(ctx context.Context, req RollbackRequest) (res RollbackResult, ret
 	} else {
 		defer func() { _ = os.RemoveAll(workDir) }()
 		legacyUser = probeLegacyUserFlag(runner, exeDst, workDir)
-		reconcileArgv := rollbackAssetsArgv(exeDst, legacyUser)
-		out, runErr := runner.Run(reconcileArgv, process.Options{
-			Cwd:     workDir,
-			Env:     UserScopeEnv(),
-			Timeout: 2 * time.Minute,
-			NoCheck: true,
-		})
-		switch {
-		case runErr != nil:
-			postErr = fmt.Errorf("restore user assets (%s): %w", strings.Join(reconcileArgv, " "), runErr)
-		case out.ReturnCode != 0:
-			detail := strings.TrimSpace(out.Stderr)
-			if detail == "" {
-				detail = strings.TrimSpace(out.Stdout)
+		// Clear generated user-scope agent adapters written by this release
+		// before the restored binary reconciles its own payload, so agents
+		// added after the restored release do not linger as unexpected files
+		// during post-rollback verify. Skip when a fake runner is injected so
+		// unit tests that do not isolate HOME never touch the host's files.
+		if runner == process.Default {
+			if userTarget, tErr := install.Resolve(true, ""); tErr == nil {
+				if cErr := install.ClearUserGeneratedAdapters(userTarget); cErr != nil {
+					postErr = fmt.Errorf("clear generated user adapters before restore: %w", cErr)
+				}
 			}
-			detail = redact.SecretsAndPII(term.ScrubTerminalText(detail))
-			postErr = fmt.Errorf("restore user assets exited %d: %s", out.ReturnCode, detail)
-		default:
-			reset, chkErr := checkRollbackReconcileOutput(out.Stdout)
-			if chkErr != nil {
-				postErr = chkErr
-			} else {
-				res.AssetsReset = reset
+		}
+		if postErr == nil {
+			reconcileArgv := rollbackAssetsArgv(exeDst, legacyUser)
+			out, runErr := runner.Run(reconcileArgv, process.Options{
+				Cwd:     workDir,
+				Env:     UserScopeEnv(),
+				Timeout: 2 * time.Minute,
+				NoCheck: true,
+			})
+			switch {
+			case runErr != nil:
+				postErr = fmt.Errorf("restore user assets (%s): %w", strings.Join(reconcileArgv, " "), runErr)
+			case out.ReturnCode != 0:
+				detail := strings.TrimSpace(out.Stderr)
+				if detail == "" {
+					detail = strings.TrimSpace(out.Stdout)
+				}
+				detail = redact.SecretsAndPII(term.ScrubTerminalText(detail))
+				postErr = fmt.Errorf("restore user assets exited %d: %s", out.ReturnCode, detail)
+			default:
+				reset, chkErr := checkRollbackReconcileOutput(out.Stdout)
+				if chkErr != nil {
+					postErr = chkErr
+				} else {
+					res.AssetsReset = reset
+				}
 			}
 		}
 	}

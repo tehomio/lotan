@@ -698,6 +698,36 @@ func retirable(p string) bool {
 	return false
 }
 
+// ClearUserGeneratedAdapters removes every marker-bearing generated agent
+// adapter under the user-scope Pi and Gemini agent directories
+// (adapters.UserPiAgentsRoot and adapters.UserGeminiAgentsRoot), walking
+// without following symlinks and leaving unmarked user files untouched.
+// Rollback calls this before the restored binary's `update --assets-only` so
+// generated adapters introduced by the rolled-back release do not remain as
+// unexpected files when rolling back to an older binary that does not know
+// about them.
+func ClearUserGeneratedAdapters(t Target) error {
+	if t.Scope != ScopeUser {
+		return nil
+	}
+	empty := map[string]archive.Entry{}
+	for _, root := range []string{adapters.UserPiAgentsRoot, adapters.UserGeminiAgentsRoot} {
+		assets, err := unexpectedUnder(t, root, empty)
+		if err != nil {
+			return err
+		}
+		for _, a := range assets {
+			if a.Detail != "" {
+				continue
+			}
+			if _, err := unlinkMarked(t, a.Path); err != nil {
+				return fmt.Errorf("%s: %w", t.Path(a.Path), err)
+			}
+		}
+	}
+	return nil
+}
+
 // unlinkMarked removes the regular file at payload path p in t when it carries
 // the generated marker, walking to it without following a symlink. It reports
 // whether it removed the file.
