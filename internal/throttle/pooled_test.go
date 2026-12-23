@@ -34,6 +34,8 @@ type pooledRow struct {
 	wantData []map[string]any
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Stale readings are lower bounds
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Fresh readings set the level and every reading caps a rise
 func TestAdvancePooled(t *testing.T) {
 	now := pooledNow
 	future := now.Add(2 * time.Hour)
@@ -166,6 +168,7 @@ func TestAdvancePooledUndetectedMatchesAdvance(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#No readable account keeps the fail-safe contract
 func TestAdvancePooledUnknownKeepsState(t *testing.T) {
 	prev := pooledPrev80(pooledNow.Add(time.Hour))
 	prev.Pending = []PendingHandoff{{RunID: "r1", BeadID: "b1", Domain: "d", RequestedAt: pooledNow}}
