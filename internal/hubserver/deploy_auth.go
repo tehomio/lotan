@@ -284,10 +284,10 @@ func (s *Server) succeedDeployAuth(w http.ResponseWriter, r *http.Request, st hu
 }
 
 // liveBlanketGrant reads hubRepoID's blanket grant live and returns it when it
-// is active now. An explicitly rejected approval is never overridden, so a
-// rejected card yields no grant.
-func (s *Server) liveBlanketGrant(ctx context.Context, st hubstore.Store, hubRepoID string, approval hubdeploy.ApprovalState) (*hubstore.DeployAuth, error) {
-	if approval == hubdeploy.ApprovalRejected {
+// is active now. An explicitly rejected approval is never overridden, so
+// rejected (the deploy's card was rejected) yields no grant.
+func (s *Server) liveBlanketGrant(ctx context.Context, st hubstore.Store, hubRepoID string, rejected bool) (*hubstore.DeployAuth, error) {
+	if rejected {
 		return nil, nil
 	}
 	d, err := st.GetDeployAuth(ctx, hubRepoID)

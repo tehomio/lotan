@@ -2249,6 +2249,24 @@ func deployApproval(ctx context.Context, st hubstore.Store, hubRepoID, target, a
 	return hubstore.Approval{}, false, nil
 }
 
+// deployRejected reports whether an operator explicitly rejected the deploy:
+// the cited card (state) is rejected, or, when the supervisor named an
+// approvalID, the newest non-withdrawn deploy card of target and adapter is.
+// Citing an older card never sidesteps a newer rejection.
+func deployRejected(ctx context.Context, st hubstore.Store, hubRepoID, target, adapter string, state hubdeploy.ApprovalState, approvalID string) (bool, error) {
+	if state == hubdeploy.ApprovalRejected {
+		return true, nil
+	}
+	if approvalID == "" {
+		return false, nil
+	}
+	newest, found, err := deployApproval(ctx, st, hubRepoID, target, adapter, "")
+	if err != nil {
+		return false, err
+	}
+	return found && newest.Status == hubstore.ApprovalRejected, nil
+}
+
 // approvalAdapter is the deploy adapter recorded on a deploy approval card,
 // or "" when none is recorded.
 func approvalAdapter(a hubstore.Approval) string {
@@ -2327,7 +2345,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	blanket, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, state)
+	rejected, err := deployRejected(r.Context(), st, repo.HubRepoID, target, body.Adapter, state, strings.TrimSpace(body.ApprovalID))
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	blanket, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected)
 	if err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return

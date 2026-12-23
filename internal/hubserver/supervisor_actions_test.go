@@ -613,7 +613,7 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		b, _ := os.ReadFile(marker)
 		return strings.Count(string(b), "shipped")
 	}
-	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy"), beads.Bead("rp-2", "deploy"), beads.Bead("rp-3", "deploy"))
+	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy"), beads.Bead("rp-2", "deploy"), beads.Bead("rp-3", "deploy"), beads.Bead("rp-4", "deploy"))
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
 		"prod": {Command: []string{prog}, RequireApproval: true},
 	}}
@@ -635,6 +635,18 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+rejectedID+"/decide", testToken, `{"decision":"reject"}`); code != http.StatusOK {
 		t.Fatalf("reject = %d", code)
 	}
+	// So does one whose bead an earlier, since-withdrawn card still names.
+	_, body = deploy("rp-4")
+	withdrawnID, _ := body["approvalId"].(string)
+	if err := st.WithdrawApproval(t.Context(), withdrawnID, "sup", "superseded", time.Now()); err != nil {
+		t.Fatalf("withdraw %s: %v", withdrawnID, err)
+	}
+	code, body = deploy("rp-4")
+	if newer, _ := body["approvalId"].(string); code != http.StatusConflict || newer == "" || newer == withdrawnID {
+		t.Fatalf("deploy after withdrawal = %d %v, want 409 opening a fresh card", code, body)
+	} else if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+newer+"/decide", testToken, `{"decision":"reject"}`); code != http.StatusOK {
+		t.Fatalf("reject = %d", code)
+	}
 	code, body = apiJSON(t, http.MethodPut, da, testToken, `{"duration":"1h","note":"release week"}`)
 	grantID, _ := field(t, jsonOf(t, body), "grant", "grantId").(string)
 	if code != http.StatusOK || grantID == "" {
@@ -642,6 +654,10 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 	}
 	if code, body := deploy("rp-2"); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 0 {
 		t.Fatalf("deploy of a rejected card under a grant = %d %v (runs=%d), want 409", code, body, runs())
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+		`{"adapter":"prod","beadId":"rp-4","approvalId":"`+withdrawnID+`"}`); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 0 {
+		t.Fatalf("deploy citing a withdrawn card over a newer rejection under a grant = %d %v (runs=%d), want 409", code, body, runs())
 	}
 
 	// The grant authorizes a deploy with no approved card, attested as blanket.
