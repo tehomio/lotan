@@ -342,6 +342,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			}
 		},
 		ReleaseAllowNoChecks: func(repo hubstore.Repo) bool { return effectiveSup.ReleasePolicy(repo).AllowNoChecks },
+		DeployCommitCheck:    deployCommitCheck(mirrors),
 		ApprovalDecided: func(_ context.Context, a hubstore.Approval) {
 			if host != nil {
 				host.QueueApprovalDecided(a)
