@@ -55,13 +55,13 @@ export const isWedged = (d: Pick<DrainView, "wedged" | "done"> | null | undefine
 export const isWaiting = (d: Pick<DrainView, "waitingOn" | "done"> | null | undefined) =>
   Boolean(d && !d.done && (d.waitingOn?.length ?? 0) > 0);
 
-/** A drain that waits on a person: wedged, or its release failed. */
-export const drainNeedsPerson = (d: Pick<DrainView, "wedged" | "done" | "closeout">) =>
-  isWedged(d) || d.closeout?.stage === "release-failed";
+/** A drain that waits on a person: wedged (never while waiting), or its release failed. */
+export const drainNeedsPerson = (d: Pick<DrainView, "wedged" | "waitingOn" | "done" | "closeout">) =>
+  (!isWaiting(d) && isWedged(d)) || d.closeout?.stage === "release-failed";
 
 /** A shared drain that waits on a person, reading the hub's closeout before the tracker's. */
 export const hubDrainNeedsPerson = (d: HubDrainEntry) =>
-  isWedged(d.progress) || (d.closeout ?? d.progress?.closeout)?.stage === "release-failed";
+  (!isWaiting(d.progress) && isWedged(d.progress)) || (d.closeout ?? d.progress?.closeout)?.stage === "release-failed";
 
 // release-failed needs a person; awaiting-release-pr waits on a human merge
 // of the release PR; the other stages (post-merge included) are the closeout

@@ -261,6 +261,26 @@ describe("Closed & drains", () => {
     expect(drainsTab().textContent).toBe("Closed & drains1 active drains, attention needed");
   });
 
+  it("shows a standalone drain whose epic is blocked as waiting, naming its blockers, and never as wedged", () => {
+    const waiting = drain({
+      id: "tevel-epic6",
+      workable: 0,
+      waitingOn: [{ id: "tevel-epic1", title: "Release pipeline", status: "open", priority: 1 }],
+      // A stray wedged flag alongside waitingOn still reads as waiting only.
+      wedged: true,
+      wedgedReason: "stale",
+    });
+    renderRepo("CLIENT_STATUS_LIVE", "drains", drains([waiting]));
+
+    const row = screen.getByRole("progressbar", { name: "tevel-epic6 progress" }).closest("li")!;
+    expect(within(row).getByText("waiting")).toBeTruthy();
+    const blockers = within(row).getByRole("list", { name: "Blockers of tevel-epic6" });
+    expect(within(blockers).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Release pipeline (tevel-epic1)"]);
+    expect(within(row).queryByText("wedged")).toBeNull();
+    expect(within(row).queryByText("stale")).toBeNull();
+    expect(drainsTab().textContent).toBe("Closed & drains1 active drains");
+  });
+
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("admits a bead to a live standalone client's drains", async () => {
     const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/drain-add" ? json({ admitted: true }) : undefined));
