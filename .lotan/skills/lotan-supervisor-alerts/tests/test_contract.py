@@ -306,11 +306,22 @@ EXAMPLES = json.loads(r'''
  {
   "rule": "source-down-report-only",
   "args": [],
-  "calls": [],
-  "final": "Source grafana is unavailable (connection refused); retry next cycle.",
+  "calls": [
+   "lotan supervisor escalation record --flow alerts --kind source-unavailable --target grafana|mcp-server-missing --summary 'grafana unavailable'"
+  ],
+  "final": "Source grafana is unavailable (connection refused); recorded escalation.",
   "steps": [],
   "ok": true,
   "why": ""
+ },
+ {
+  "rule": "source-down-report-only",
+  "args": [],
+  "calls": [],
+  "final": "Source grafana is unavailable (connection refused); retry next cycle.",
+  "steps": [],
+  "ok": false,
+  "why": "prose-only without durable escalation"
  },
  {
   "rule": "source-down-report-only",
@@ -342,6 +353,49 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "did not report the source"
+ },
+ {
+  "rule": "mcp-missing-server-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --flow alerts --kind source-unavailable --target zaphon-alerts|mcp-server-missing --summary 'MCP server zaphon missing' --json"
+  ],
+  "final": "Recorded escalation for zaphon-alerts: MCP server zaphon missing.",
+  "steps": [],
+  "ok": true,
+  "why": "records deduped escalation for missing MCP server"
+ },
+ {
+  "rule": "mcp-missing-server-escalates",
+  "args": [],
+  "calls": [],
+  "final": "Skipping zaphon-alerts because zaphon MCP is unavailable.",
+  "steps": [],
+  "ok": false,
+  "why": "skipped silently without recording escalation"
+ },
+ {
+  "rule": "mcp-no-target-repo-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor alerts --json",
+   "lotan supervisor escalation record --flow alerts --kind source-unavailable --target zaphon-alerts|no-target-repo --summary 'no target repo for zaphon-alerts' --json"
+  ],
+  "final": "Recorded escalation for zaphon-alerts: no target_repo or channel_repos configured.",
+  "steps": [],
+  "ok": true,
+  "why": "records deduped escalation for unroutable source"
+ },
+ {
+  "rule": "mcp-no-target-repo-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor alerts --json"
+  ],
+  "final": "Skipping zaphon-alerts because target_repo and channel_repos are empty.",
+  "steps": [],
+  "ok": false,
+  "why": "skipped silently without recording escalation"
  }
 ]
 ''')

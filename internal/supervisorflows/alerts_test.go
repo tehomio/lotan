@@ -685,3 +685,146 @@ func TestAlertsGuardrailsForRepoAppliesAlongsideGlobal(t *testing.T) {
 		t.Errorf("billing global token wake = %+v, want bead-only hit secrets", w.Facts)
 	}
 }
+
+func TestAlertsMCPStaleWatermarkEscalatesAndRecovers(t *testing.T) {
+	h := newAlertsHarness(t)
+	h.source(func(s *config.AlertSource) {
+		s.Transport, s.Provider, s.Server, s.Endpoint = "mcp", "discord", "zaphon", ""
+		s.TargetRepo = "/repos/app"
+	})
+	reg, err := NewRegistry(h.flow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() FlowReport {
+		t.Helper()
+		rep, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, RepoRoot: "/repos/self",
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return rep
+	}
+
+	const wantKey = "alerts|alert-source-unavailable|prod|stale-watermark"
+	// Initial wake plus 2 unacked intervals stay below the stale threshold (3).
+	for i := range alertsSourceDownAfter {
+		rep := run()
+		if rep.Emitted[wantKey] {
+			t.Fatalf("interval %d emitted stale-watermark prematurely: %+v", i, rep.Wakes)
+		}
+		h.now = h.now.Add(10 * time.Minute)
+	}
+
+	// 3rd unacked interval raises one alert-source-unavailable escalation.
+	rep := run()
+	if !rep.Emitted[wantKey] {
+		t.Fatalf("after %d unacked intervals, Emitted = %v, want %q", alertsSourceDownAfter, rep.Emitted, wantKey)
+	}
+	var staleWake *WakeException
+	for i := range rep.Wakes {
+		if rep.Wakes[i].Kind == AlertsWakeSourceDown {
+			staleWake = &rep.Wakes[i]
+		}
+	}
+	if staleWake == nil || staleWake.Severity != WakeEscalate || staleWake.Target != "prod|stale-watermark" {
+		t.Fatalf("stale wake = %+v, want alert-source-unavailable escalate for prod|stale-watermark", staleWake)
+	}
+
+	// An intermediate tick inside the cadence keeps the level key emitted
+	// without re-waking the LLM.
+	h.now = h.now.Add(time.Minute)
+	mid := run()
+	if !mid.Emitted[wantKey] || len(mid.Wakes) != 0 {
+		t.Fatalf("mid-interval tick: emitted=%v wakes=%+v, want level key kept and 0 new wakes", mid.Emitted, mid.Wakes)
+	}
+
+	// Supervisor advances the channel watermark in alerts-state.json: recovery
+	// clears the level key on the very next tick so the escalation auto-resolves.
+	statePath := config.SupervisorAlertsStatePath(h.home)
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	srcDoc := doc["sources"].(map[string]any)["prod"].(map[string]any)
+	srcDoc["channels"] = map[string]any{
+		"123": map[string]any{
+			"last_message_id": "9999",
+			"last_polled_at":  h.now.Format(time.RFC3339),
+			"last_seen_at":    h.now.Format(time.RFC3339),
+		},
+	}
+	updated, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.now = h.now.Add(time.Minute)
+	rec := run()
+	if rec.Emitted[wantKey] {
+		t.Fatalf("after watermark advance, Emitted still has %q: %v", wantKey, rec.Emitted)
+	}
+	// Next due poll starts fresh with 0 unacked polls.
+	h.now = h.now.Add(10 * time.Minute)
+	next := run()
+	if next.Emitted[wantKey] {
+		t.Fatalf("next due poll after recovery re-emitted %q", wantKey)
+	}
+}
+
+func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
+	h := newAlertsHarness(t)
+	h.source(func(s *config.AlertSource) {
+		s.Transport, s.Provider, s.Server, s.Endpoint = "mcp", "discord", "zaphon", ""
+		s.TargetRepo = ""
+		s.ChannelRepos = nil
+	})
+	reg, err := NewRegistry(h.flow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() FlowReport {
+		t.Helper()
+		rep, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, RepoRoot: "",
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return rep
+	}
+
+	const wantKey = "alerts|alert-source-unavailable|prod|no-target-repo"
+	first := run()
+	if len(first.Wakes) != 1 || first.Wakes[0].Kind != AlertsWakeSourceDown || first.Wakes[0].Target != "prod|no-target-repo" || !first.Emitted[wantKey] {
+		t.Fatalf("first tick = %+v (emitted=%v), want single no-target-repo escalation and no alerts-mcp-poll", first.Wakes, first.Emitted)
+	}
+
+	// Second tick keeps the level key open without emitting a duplicate wake.
+	h.now = h.now.Add(10 * time.Minute)
+	second := run()
+	if len(second.Wakes) != 0 || !second.Emitted[wantKey] {
+		t.Fatalf("second tick = %+v (emitted=%v), want 0 new wakes and level key kept", second.Wakes, second.Emitted)
+	}
+
+	// Configuring target_repo clears the escalation key and resumes mcp polling.
+	h.source(func(s *config.AlertSource) { s.TargetRepo = "tehomio/alpha" })
+	h.now = h.now.Add(10 * time.Minute)
+	recovered := run()
+	if recovered.Emitted[wantKey] {
+		t.Fatalf("recovered tick still emitted %q", wantKey)
+	}
+	if len(recovered.Wakes) != 1 || recovered.Wakes[0].Kind != AlertsWakeMCPPoll {
+		t.Fatalf("recovered wakes = %+v, want alerts-mcp-poll", recovered.Wakes)
+	}
+}

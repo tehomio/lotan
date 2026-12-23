@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -257,6 +260,68 @@ func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config,
 	return supervisorrun.ValidateRunnerWiring(rc, cfg.Supervisor)
 }
 
+// reconcileStartupAlertMCPServers checks enabled mcp alert sources against
+// [supervisor.runtime.mcp_servers] when running under the agy ACP harness.
+// A missing MCP server logs a warning and records one deduplicated escalation
+// (alerts / source-unavailable / <source>|mcp-server-missing); once the server
+// is configured on a later start, any open escalation for it is resolved.
+func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.Store, sup config.Supervisor, repoRoot string, logf func(string, ...any)) {
+	if store == nil || !sup.Alerts.Enabled || sup.Runtime.Harness != config.SupervisorHarnessAgy {
+		return
+	}
+	configured := make(map[string]bool, len(sup.Runtime.MCPServers))
+	for _, s := range sup.Runtime.MCPServers {
+		if name := strings.TrimSpace(s.Name); name != "" {
+			configured[name] = true
+		}
+	}
+	names := make([]string, 0, len(sup.Alerts.Sources))
+	for name, src := range sup.Alerts.Sources {
+		if src.Enabled && src.Transport == "mcp" && strings.TrimSpace(src.Server) != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	slices.Sort(names)
+
+	esc := supervisorrun.NewEscalationStore(store, nil)
+	open, err := esc.List(ctx)
+	if err != nil {
+		logf("alerts: reading open escalations at startup: %v", err)
+		return
+	}
+	for _, name := range names {
+		src := sup.Alerts.Sources[name]
+		target := name + "|" + supervisorflows.AlertsReasonMCPServerMissing
+		if !configured[src.Server] {
+			logf("alerts: mcp source %q requires MCP server %q, which is not configured in [supervisor.runtime.mcp_servers]", name, src.Server)
+			if _, _, err := esc.Record(ctx, supervisorrun.EscalationFields{
+				Flow:           supervisorflows.AlertsFlowName,
+				Kind:           supervisorflows.AlertsKindSourceUnavailable,
+				Repo:           repoRoot,
+				Target:         target,
+				Summary:        fmt.Sprintf("Alert source %s requires MCP server %s, which is absent from supervisor.runtime.mcp_servers", name, src.Server),
+				Diagnosis:      fmt.Sprintf("Enabled mcp alert source %q references server %q, but no [[supervisor.runtime.mcp_servers]] entry with that name is configured for the agy harness.", name, src.Server),
+				Recommendation: fmt.Sprintf("Add [[supervisor.runtime.mcp_servers]] with name = %q to ~/.lotan/config.toml and restart supervisor run.", src.Server),
+			}); err != nil {
+				logf("alerts: recording startup escalation for source %q: %v", name, err)
+			}
+			continue
+		}
+		for _, rec := range open {
+			if rec.Flow == supervisorflows.AlertsFlowName && rec.Kind == supervisorflows.AlertsKindSourceUnavailable && rec.Target == target {
+				if _, err := esc.Resolve(ctx, rec.ID); err != nil {
+					logf("alerts: resolving startup escalation %s for source %q: %v", rec.ID, name, err)
+				} else {
+					logf("alerts: resolved escalation %s: MCP server %q for source %q is now configured", rec.ID, src.Server, name)
+				}
+			}
+		}
+	}
+}
+
 // runSupervisorRun implements `supervisor run [--id ID]`: the managed
 // supervisor runtime. It runs the harness and the deterministic loops, serves
 // the local attach socket, connects outbound to the hub when [server] is
@@ -320,6 +385,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		return fail(err)
 	}
 	store := rc.Store
+	reconcileStartupAlertMCPServers(context.Background(), store, flowCfg.Supervisor, flowCfg.RepoRoot, logf)
 	feed := supervisorrun.NewFeed()
 	host, _ := os.Hostname()
 	pane := detectSupervisorPane("", os.Getenv)

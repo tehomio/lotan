@@ -1606,3 +1606,144 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	})
 	p.terminate()
 }
+
+func TestITSup15AlertSourceUnavailableEscalationAndRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:             "IT-SUP-15",
+		Boundary:       "supervisor",
+		Invariant:      "resilience:alert-source-unavailable-escalation-and-recovery",
+		RegressionBead: "lotan-nkxcs",
+	})
+	w := newSupWorld(t, ctx, nil, nil)
+	outsideDir := t.TempDir()
+	const supID = "sup-alerts-unavail"
+
+	listEscalations := func() []supervisorrun.EscalationRecord {
+		t.Helper()
+		res := w.lotan(outsideDir, "supervisor", "escalation", "list", "--json")
+		if res.Code != 0 {
+			t.Fatalf("supervisor escalation list: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+		}
+		var doc struct {
+			Escalations []supervisorrun.EscalationRecord `json:"escalations"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			t.Fatalf("parse escalation list %q: %v", res.Stdout, err)
+		}
+		return doc.Escalations
+	}
+
+	// ---- Phase 1: missing MCP server + no target_repo/channel_repos ----
+	brokenCfg := `[supervisor.runtime]
+harness = "agy"
+
+[supervisor.alerts]
+enabled = true
+poll_interval_seconds = 60
+
+[supervisor.alerts.sources.zaphon-alerts]
+enabled = true
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts*"]
+`
+	w.userConfig(brokenCfg)
+
+	p := w.startSupervisor(supID, outsideDir)
+	WaitFor(t, supFlowTimeout, "startup mcp-server-missing and flow no-target-repo escalations", func() bool {
+		recs := listEscalations()
+		var hasMCP, hasRepo bool
+		for _, r := range recs {
+			if r.Flow == "alerts" && r.Kind == "source-unavailable" && r.Target == "zaphon-alerts|mcp-server-missing" {
+				hasMCP = true
+			}
+			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|no-target-repo" {
+				hasRepo = true
+			}
+		}
+		return hasMCP && hasRepo
+	})
+	if recs := listEscalations(); len(recs) != 2 {
+		t.Fatalf("after first run: escalations = %+v, want exactly 2 (one per source+reason)", recs)
+	}
+	p.terminate()
+
+	// Restarting with the same broken config must keep exactly 1 open
+	// escalation per source+reason (zero duplicates).
+	p = w.startSupervisor(supID, outsideDir)
+	w.waitState(supFlowTimeout, "second alerts flow tick after restart", func(s supervisorrun.RuntimeState) bool {
+		return s.Flows["alerts"].Runs >= 2
+	})
+	if recs := listEscalations(); len(recs) != 2 {
+		t.Fatalf("after restart with broken config: escalations = %+v, want still exactly 2", recs)
+	}
+	p.terminate()
+
+	// ---- Phase 2: recovery auto-resolves both escalations ----
+	fixedCfg := fmt.Sprintf(`[supervisor.runtime]
+harness = "agy"
+
+[[supervisor.runtime.mcp_servers]]
+name = "zaphon"
+type = "stdio"
+command = "mcp-zaphon"
+
+[supervisor.alerts]
+enabled = true
+poll_interval_seconds = 60
+
+[supervisor.alerts.sources.zaphon-alerts]
+enabled = true
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts*"]
+target_repo = %q
+`, w.Repo)
+	w.userConfig(fixedCfg)
+
+	p = w.startSupervisor(supID, outsideDir)
+	WaitFor(t, supFlowTimeout, "both source-unavailable escalations to auto-resolve on recovery", func() bool {
+		return len(listEscalations()) == 0
+	})
+	p.terminate()
+
+	// ---- Phase 3: CLI record dedupes per source+reason and resolve clears ----
+	type recDoc struct {
+		Created    bool                           `json:"created"`
+		Escalation supervisorrun.EscalationRecord `json:"escalation"`
+	}
+	recordOnce := func(summary string) recDoc {
+		t.Helper()
+		res := w.lotan(outsideDir, "supervisor", "escalation", "record",
+			"--flow", "alerts",
+			"--kind", "source-unavailable",
+			"--target", "zaphon-alerts|auth-failed",
+			"--summary", summary,
+			"--json")
+		if res.Code != 0 {
+			t.Fatalf("escalation record: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+		}
+		var d recDoc
+		if err := json.Unmarshal([]byte(res.Stdout), &d); err != nil {
+			t.Fatalf("parse escalation record %q: %v", res.Stdout, err)
+		}
+		return d
+	}
+	first := recordOnce("auth failed on zaphon-alerts")
+	second := recordOnce("auth still failing on zaphon-alerts")
+	if !first.Created || second.Created || first.Escalation.ID != second.Escalation.ID {
+		t.Fatalf("dedup record: first=%+v second=%+v, want created=true then created=false with same ID", first, second)
+	}
+	if recs := listEscalations(); len(recs) != 1 {
+		t.Fatalf("open escalations after duplicate record = %+v, want 1", recs)
+	}
+	if res := w.lotan(outsideDir, "supervisor", "escalation", "resolve", "--json", first.Escalation.ID); res.Code != 0 {
+		t.Fatalf("escalation resolve: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
+	if recs := listEscalations(); len(recs) != 0 {
+		t.Fatalf("open escalations after resolve = %+v, want 0", recs)
+	}
+}

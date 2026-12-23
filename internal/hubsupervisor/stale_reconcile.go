@@ -475,7 +475,10 @@ func (r *StaleReconciler) call(ctx context.Context, supervisorID string, e *hubp
 
 // hubWideFlows are the server flows whose escalations name no repository
 // (Repo ""); only lotan-server runs them, so PruneLevel may close those.
-var hubWideFlows = map[string]bool{VaultFlowName: true}
+var hubWideFlows = map[string]bool{
+	VaultFlowName:                  true,
+	supervisorflows.AlertsFlowName: true,
+}
 
 // PruneLevel resolves every open escalation of flow whose kind is one of
 // kinds (the flow's level kinds) and whose dedup key the flow's latest
