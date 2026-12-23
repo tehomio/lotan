@@ -2,7 +2,6 @@ package hubsupervisor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,14 +28,15 @@ const (
 	WakeBranchSyncConflict = "branch-sync-conflict"
 	// DefaultBranchSyncInterval is the syncer's cadence.
 	DefaultBranchSyncInterval = 5 * time.Minute
-	// DefaultBranchSyncMaxUpdatesPerRepo caps update-branch calls per repo
-	// per tick.
+	// DefaultBranchSyncMaxUpdatesPerRepo is retained for config compatibility;
+	// the syncer no longer calls update-branch.
 	DefaultBranchSyncMaxUpdatesPerRepo = 5
-	// DefaultBranchSyncCooldown is the least time between update-branch calls
-	// for one PR at one (head, base) pair.
+	// DefaultBranchSyncCooldown is retained for config compatibility; the
+	// syncer no longer calls update-branch.
 	DefaultBranchSyncCooldown = 2 * time.Minute
 
-	// AuditActionPRSync is the audit action of a branch-sync attempt.
+	// AuditActionPRSync is the audit action of a branch-sync attempt (kept
+	// for audit-log compatibility; the manual update-branch endpoint writes it).
 	AuditActionPRSync = "pr.sync"
 
 	maxSyncErrorBytes = 512
@@ -54,41 +54,39 @@ type BranchSyncStore interface {
 
 var _ BranchSyncStore = hubstore.Store(nil)
 
-// BranchSyncForge is the forge the syncer reads and updates through;
+// BranchSyncForge is the read-only forge the syncer watches through;
 // *hubforge.PullRequestsAdapter implements it.
 type BranchSyncForge interface {
 	ListOpenPRs(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
 	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
-	UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error
 }
 
-// BranchSyncer keeps the branches of held pull requests current with their
-// base, so a held PR is mergeable the moment its hold lifts. A pull request is
-// held when the release train would not auto-merge it (patch-only for a
+// BranchSyncer watches held pull requests for merge conflicts. A pull request
+// is held when the release train would not auto-merge it (patch-only for a
 // capability or unclassified change, or a release_hold) or carries the
 // needs-human label. Drafts, Release Please PRs and dependency-update PRs
 // (Deps) are never touched.
 //
-// A BEHIND branch gets one update-branch call pinned to its head. A
-// conflicting branch is recorded in hub_pr_sync_state for its (head, base)
-// pair, wakes once, and is left alone until either SHA moves. A rate limit
-// pauses the whole syncer until the forge's retry time.
+// It never updates a branch: a BEHIND branch with no conflict is left alone,
+// since GitHub squash-merges it directly. A CONFLICTING or DIRTY branch is
+// recorded in hub_pr_sync_state for its (head, base) pair and wakes once per
+// pair. A conflict that has since resolved (the PR is MERGEABLE, whether CLEAN
+// or BEHIND) is cleared. A rate limit pauses the whole syncer until the
+// forge's retry time. The manual update-branch endpoint is unaffected.
 type BranchSyncer struct {
 	Store BranchSyncStore
 	Forge BranchSyncForge
 	// Deps matches the dependency-update PRs the syncer leaves alone.
 	Deps     releasetrain.DepMatcher
 	OnChange func(hubRepoID string)
-	// MaxUpdatesPerRepo caps update-branch calls per repo per tick; <= 0 is
-	// DefaultBranchSyncMaxUpdatesPerRepo.
+	// MaxUpdatesPerRepo, Cooldown and Actor are retained so existing wiring
+	// keeps compiling; the syncer no longer calls update-branch, so it reads
+	// none of them.
 	MaxUpdatesPerRepo int
-	// Cooldown is the least gap between update-branch calls for one PR at an
-	// unchanged (head, base) pair; <= 0 is DefaultBranchSyncCooldown.
-	Cooldown time.Duration
-	// Actor is the audit actor name; "" is DefaultActor.
-	Actor string
-	Now   func() time.Time
-	Log   *slog.Logger
+	Cooldown          time.Duration
+	Actor             string
+	Now               func() time.Time
+	Log               *slog.Logger
 
 	mu         sync.Mutex
 	retryAfter time.Time
@@ -99,27 +97,6 @@ func (b *BranchSyncer) now() time.Time {
 		return b.Now()
 	}
 	return time.Now()
-}
-
-func (b *BranchSyncer) maxUpdates() int {
-	if b.MaxUpdatesPerRepo > 0 {
-		return b.MaxUpdatesPerRepo
-	}
-	return DefaultBranchSyncMaxUpdatesPerRepo
-}
-
-func (b *BranchSyncer) cooldown() time.Duration {
-	if b.Cooldown > 0 {
-		return b.Cooldown
-	}
-	return DefaultBranchSyncCooldown
-}
-
-func (b *BranchSyncer) actor() string {
-	if b.Actor != "" {
-		return b.Actor
-	}
-	return DefaultActor
 }
 
 func (b *BranchSyncer) backingOff(now time.Time) bool {
@@ -198,7 +175,6 @@ type syncRun struct {
 	baseSHA map[string]string
 	wakes   []supervisorflows.WakeException
 	errs    []error
-	updates int
 }
 
 func (b *BranchSyncer) repo(ctx context.Context, repo hubstore.Repo, now time.Time) ([]supervisorflows.WakeException, error) {
@@ -231,12 +207,12 @@ func (b *BranchSyncer) repo(ctx context.Context, repo hubstore.Repo, now time.Ti
 		if !b.eligible(rt, pr) {
 			continue
 		}
-		if pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN" {
-			run.clearResolved(ctx, pr)
+		if conflicting(pr) {
+			needAction = append(needAction, pr)
 			continue
 		}
-		if conflicting(pr) || pr.MergeStateStatus == "BEHIND" {
-			needAction = append(needAction, pr)
+		if strings.EqualFold(strings.TrimSpace(pr.Mergeable), "MERGEABLE") {
+			run.clearResolved(ctx, pr)
 		}
 	}
 	for _, pr := range needAction {
@@ -251,7 +227,8 @@ func (b *BranchSyncer) repo(ctx context.Context, repo hubstore.Repo, now time.Ti
 }
 
 func conflicting(pr supervisorforge.PRSummary) bool {
-	return pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "DIRTY"
+	return strings.EqualFold(strings.TrimSpace(pr.Mergeable), "CONFLICTING") ||
+		strings.EqualFold(strings.TrimSpace(pr.MergeStateStatus), "DIRTY")
 }
 
 // eligible reports whether the syncer looks after pr: a non-draft PR that is
@@ -268,7 +245,7 @@ func (b *BranchSyncer) eligible(rt hubstore.ReleaseTrain, pr supervisorforge.PRS
 	return slices.ContainsFunc(pr.Labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), "needs-human") })
 }
 
-// clearResolved marks a stored conflict or failure of a now clean PR synced.
+// clearResolved marks a stored conflict or failure of a now mergeable PR synced.
 func (r *syncRun) clearResolved(ctx context.Context, pr supervisorforge.PRSummary) {
 	prev, ok := r.states[pr.Number]
 	if !ok || (prev.Status == hubstore.PRSyncSynced && prev.HeadSHA == pr.HeadSHA) {
@@ -321,54 +298,8 @@ func (r *syncRun) act(ctx context.Context, pr supervisorforge.PRSummary) error {
 	if err != nil {
 		return err
 	}
-	prev, hadPrev := r.states[pr.Number]
-	samePair := hadPrev && prev.HeadSHA == pr.HeadSHA && prev.BaseSHA == baseSHA
-	pair := pr.HeadSHA + ":" + baseSHA
-
-	if conflicting(pr) {
-		r.conflict(ctx, pr, prev, baseSHA, pair, "", false)
-		return nil
-	}
-	// BEHIND: a recorded conflict at this pair stays until a SHA moves, and a
-	// recent attempt at it waits out the cooldown.
-	if samePair && prev.Status == hubstore.PRSyncConflict {
-		return nil
-	}
-	if samePair && r.now.Sub(prev.LastAttemptAt) < r.b.cooldown() {
-		return nil
-	}
-	if r.updates >= r.b.maxUpdates() {
-		return nil
-	}
-	r.updates++
-	err = r.b.Forge.UpdateBranch(ctx, r.repo, pr.Number, pr.HeadSHA)
-	switch {
-	case err == nil:
-		synced := r.now
-		if r.save(ctx, hubstore.PRSyncState{
-			HubRepoID: r.repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, BaseSHA: baseSHA,
-			Status: hubstore.PRSyncSynced, LastAttemptAt: r.now, LastSyncedAt: &synced,
-		}) {
-			r.audit(ctx, pr, hubstore.AuditOK, "branch updated", pair)
-			r.b.changed(r.repo.HubRepoID)
-		}
-	case errors.Is(err, supervisorforge.ErrUpdateBranchConflict):
-		r.conflict(ctx, pr, prev, baseSHA, pair, scrubError(err), true)
-	case errors.Is(err, supervisorforge.ErrUpdateBranchHeadMismatch):
-		// The head moved under the call; the next tick reads the new one.
-	case rateLimit(err) != nil:
-		return r.b.forgeError(err, r.now)
-	default:
-		msg := scrubError(err)
-		if r.save(ctx, hubstore.PRSyncState{
-			HubRepoID: r.repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, BaseSHA: baseSHA,
-			Status: hubstore.PRSyncFailed, ErrorMessage: msg, LastAttemptAt: r.now, LastSyncedAt: prev.LastSyncedAt,
-			ConflictNotified: carry(prev, pr.HeadSHA, baseSHA),
-		}) {
-			r.audit(ctx, pr, hubstore.AuditFailed, msg, pair)
-			r.b.changed(r.repo.HubRepoID)
-		}
-	}
+	prev := r.states[pr.Number]
+	r.conflict(ctx, pr, prev, baseSHA, pr.HeadSHA+":"+baseSHA, "")
 	return nil
 }
 
@@ -380,10 +311,8 @@ func carry(prev hubstore.PRSyncState, head, base string) string {
 	return ""
 }
 
-// conflict records a conflicting pair and wakes once per pair. fromCall says
-// the forge refused an update-branch call (audited) rather than the PR list
-// reporting the conflict.
-func (r *syncRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, prev hubstore.PRSyncState, baseSHA, pair, msg string, fromCall bool) {
+// conflict records a conflicting pair and wakes once per pair.
+func (r *syncRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, prev hubstore.PRSyncState, baseSHA, pair, msg string) {
 	notified := carry(prev, pr.HeadSHA, baseSHA)
 	if prev.Status == hubstore.PRSyncConflict && prev.HeadSHA == pr.HeadSHA && prev.BaseSHA == baseSHA && notified == pair {
 		return // already recorded and announced
@@ -406,9 +335,6 @@ func (r *syncRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, pr
 	if shouldWake {
 		r.wakes = append(r.wakes, r.wake(pr, baseSHA))
 	}
-	if fromCall {
-		r.audit(ctx, pr, hubstore.AuditFailed, "merge-conflict", pair)
-	}
 	r.b.changed(r.repo.HubRepoID)
 }
 
@@ -421,16 +347,6 @@ func (r *syncRun) wake(pr supervisorforge.PRSummary, baseSHA string) supervisorf
 			"number": pr.Number, "head_ref": pr.HeadRef, "base_ref": pr.BaseRef, "head_sha": pr.HeadSHA, "base_sha": baseSHA,
 		},
 		DedupKey: strings.Join([]string{BranchSyncFlowName, "conflict", r.repo.HubRepoID, target, pr.HeadSHA, baseSHA}, "|"),
-	}
-}
-
-func (r *syncRun) audit(ctx context.Context, pr supervisorforge.PRSummary, outcome, reason, pair string) {
-	detail, _ := json.Marshal(map[string]any{"number": pr.Number, "pair": pair, "base_ref": pr.BaseRef})
-	if _, err := r.b.Store.AppendAudit(ctx, hubstore.AuditEntry{
-		At: r.now.UTC(), ActorRole: "system", ActorName: r.b.actor(), HubRepoID: r.repo.HubRepoID,
-		Action: AuditActionPRSync, Target: "#" + strconv.Itoa(pr.Number), Outcome: outcome, Reason: reason, DetailJSON: string(detail),
-	}); err != nil {
-		r.errs = append(r.errs, fmt.Errorf("#%d: auditing %s: %w", pr.Number, AuditActionPRSync, err))
 	}
 }
 

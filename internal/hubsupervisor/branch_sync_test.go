@@ -3,7 +3,6 @@ package hubsupervisor_test
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,15 +12,17 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
-// fakeSyncForge scripts the open PRs, the base branch head and the
-// update-branch answer per PR, and records every update-branch call.
+// fakeSyncForge scripts the open PRs and the base branch head. BranchSyncForge
+// has no UpdateBranch, so the syncer cannot call update-branch at all; heads
+// counts the base-branch reads that only a conflicting PR needs.
 type fakeSyncForge struct {
-	prs     []supervisorforge.PRSummary
-	base    string
-	updates map[int]error
-	calls   []int
-	heads   int
+	prs      []supervisorforge.PRSummary
+	base     string
+	headsErr error
+	heads    int
 }
+
+var _ hubsupervisor.BranchSyncForge = (*fakeSyncForge)(nil)
 
 func (f *fakeSyncForge) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	return f.prs, nil
@@ -29,12 +30,7 @@ func (f *fakeSyncForge) ListOpenPRs(context.Context, hubstore.Repo) ([]superviso
 
 func (f *fakeSyncForge) BranchHeadSHA(context.Context, hubstore.Repo, string) (string, error) {
 	f.heads++
-	return f.base, nil
-}
-
-func (f *fakeSyncForge) UpdateBranch(_ context.Context, _ hubstore.Repo, number int, _ string) error {
-	f.calls = append(f.calls, number)
-	return f.updates[number]
+	return f.base, f.headsErr
 }
 
 type clock struct{ t time.Time }
@@ -48,44 +44,53 @@ func behindPR(number int, title, author, headRef string) supervisorforge.PRSumma
 	}
 }
 
+func conflictingPR(number int, title, author, headRef string) supervisorforge.PRSummary {
+	pr := behindPR(number, title, author, headRef)
+	pr.Mergeable, pr.MergeStateStatus = "CONFLICTING", "DIRTY"
+	return pr
+}
+
 func newSyncer(st hubstore.Store, f *fakeSyncForge, c *clock) *hubsupervisor.BranchSyncer {
 	return &hubsupervisor.BranchSyncer{Store: st, Forge: f, Deps: releasetrain.DefaultDepMatcher(), Now: c.now}
 }
 
-func TestBranchSyncUpdatesOnlyHeldPRs(t *testing.T) {
+func TestBranchSyncWatchesOnlyHeldPRs(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t) // no release-train row: patch-only
-	draft := behindPR(5, "feat: draft", "alice", "feat/draft")
+	draft := conflictingPR(5, "feat: draft", "alice", "feat/draft")
 	draft.Draft = true
 	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{
-		behindPR(1, "feat: widget", "alice", "feat/widget"),
-		behindPR(2, "fix: typo", "alice", "fix/typo"),
-		behindPR(3, "Update dependency x to v2", "renovate[bot]", "renovate/x"),
-		behindPR(4, "chore(main): release 1.0.0", "bot", "release-please--branches--main"),
+		conflictingPR(1, "feat: widget", "alice", "feat/widget"),
+		conflictingPR(2, "fix: typo", "alice", "fix/typo"),
+		conflictingPR(3, "Update dependency x to v2", "renovate[bot]", "renovate/x"),
+		conflictingPR(4, "chore(main): release 1.0.0", "bot", "release-please--branches--main"),
 		draft,
+		behindPR(6, "feat: behind", "alice", "feat/behind"),
 	}}
-	c := &clock{t: time.Unix(1_700_000_000, 0)}
 	changed := 0
-	s := newSyncer(st, f, c)
+	s := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)})
 	s.OnChange = func(string) { changed++ }
 
 	wakes, err := s.Tick(ctx)
-	if err != nil || len(wakes) != 0 {
-		t.Fatalf("Tick = %v, %v; want no wakes and no error", wakes, err)
+	if err != nil || len(wakes) != 1 || wakes[0].Target != "#1" || wakes[0].Kind != hubsupervisor.WakeBranchSyncConflict {
+		t.Fatalf("Tick = %v, %v; want one branch-sync-conflict wake for the held feat PR 1", wakes, err)
 	}
-	if !slices.Equal(f.calls, []int{1}) {
-		t.Fatalf("update-branch calls = %v, want only the held feat PR 1", f.calls)
+	if f.heads != 1 {
+		t.Fatalf("base reads = %d, want one (only PR 1 conflicts and is eligible)", f.heads)
 	}
-	state, err := st.GetPRSyncState(ctx, repoID, 1)
-	if err != nil || state.Status != hubstore.PRSyncSynced || state.LastSyncedAt == nil {
-		t.Fatalf("sync state = %+v, %v; want synced", state, err)
+	if state, err := st.GetPRSyncState(ctx, repoID, 1); err != nil || state.Status != hubstore.PRSyncConflict {
+		t.Fatalf("PR 1 sync state = %+v, %v; want conflict", state, err)
 	}
-	audit, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "pr.sync"})
-	if err != nil || len(audit) != 1 || audit[0].Outcome != hubstore.AuditOK {
-		t.Fatalf("pr.sync audit = %+v, %v; want one ok row", audit, err)
+	for _, n := range []int{2, 3, 4, 5, 6} {
+		if _, err := st.GetPRSyncState(ctx, repoID, n); !errors.Is(err, hubstore.ErrNotFound) {
+			t.Fatalf("PR %d sync state err = %v, want none (skipped or merely behind)", n, err)
+		}
+	}
+	if audit, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: hubsupervisor.AuditActionPRSync}); err != nil || len(audit) != 0 {
+		t.Fatalf("pr.sync audit = %+v, %v; want none", audit, err)
 	}
 	if changed == 0 {
-		t.Fatal("OnChange not called after the update")
+		t.Fatal("OnChange not called after the conflict was recorded")
 	}
 }
 
@@ -93,24 +98,23 @@ func TestBranchSyncSkipsAutoMergeablePRsOutsidePatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
 	setMode(t, st, hubstore.ModeAcceptingCapabilities)
-	needsHuman := behindPR(2, "feat: gated", "alice", "feat/gated")
+	needsHuman := conflictingPR(2, "feat: gated", "alice", "feat/gated")
 	needsHuman.Labels = []string{"Needs-Human"}
-	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{behindPR(1, "feat: widget", "alice", "feat/widget"), needsHuman}}
-	if _, err := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)}).Tick(ctx); err != nil {
-		t.Fatal(err)
+	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "feat/widget"), needsHuman}}
+	wakes, err := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)}).Tick(ctx)
+	if err != nil || len(wakes) != 1 || wakes[0].Target != "#2" {
+		t.Fatalf("Tick = %v, %v; want one wake for the needs-human PR 2 only", wakes, err)
 	}
-	if !slices.Equal(f.calls, []int{2}) {
-		t.Fatalf("update-branch calls = %v, want only the needs-human PR 2", f.calls)
+	if _, err := st.GetPRSyncState(ctx, repoID, 1); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("auto-mergeable PR 1 sync state err = %v, want none", err)
 	}
 }
 
-func TestBranchSyncConflictBacksOffAndWakesOncePerPair(t *testing.T) {
+func TestBranchSyncConflictWakesOncePerPair(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
-	f := &fakeSyncForge{base: shaB, updates: map[int]error{1: supervisorforge.ErrUpdateBranchConflict},
-		prs: []supervisorforge.PRSummary{behindPR(1, "feat: widget", "alice", "feat/widget")}}
-	c := &clock{t: time.Unix(1_700_000_000, 0)}
-	s := newSyncer(st, f, c)
+	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "feat/widget")}}
+	s := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)})
 
 	wakes, err := s.Tick(ctx)
 	if err != nil || len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeBranchSyncConflict {
@@ -119,89 +123,74 @@ func TestBranchSyncConflictBacksOffAndWakesOncePerPair(t *testing.T) {
 	if state, _ := st.GetPRSyncState(ctx, repoID, 1); state.Status != hubstore.PRSyncConflict || state.ConflictNotified == "" {
 		t.Fatalf("sync state = %+v, want a notified conflict", state)
 	}
-
-	c.t = c.t.Add(time.Hour)
-	wakes, err = s.Tick(ctx)
-	if err != nil || len(wakes) != 0 || len(f.calls) != 1 {
-		t.Fatalf("second Tick = %v, %v with %d calls; want backoff: no wake, no new call", wakes, err, len(f.calls))
+	if wakes, err = s.Tick(ctx); err != nil || len(wakes) != 0 {
+		t.Fatalf("second Tick = %v, %v; want no wake for the same pair", wakes, err)
 	}
 
-	// The base moved: the pair is new, so the sync is tried again and, still
-	// conflicting, wakes again.
-	f.base = "cccccccccccccccccccccccccccccccccccccccc"
-	wakes, err = s.Tick(ctx)
-	if err != nil || len(wakes) != 1 || len(f.calls) != 2 {
-		t.Fatalf("Tick after base move = %v, %v with %d calls; want a retry and a new wake", wakes, err, len(f.calls))
+	f.base = "cccccccccccccccccccccccccccccccccccccccc" // the base moved: a new pair
+	if wakes, err = s.Tick(ctx); err != nil || len(wakes) != 1 {
+		t.Fatalf("Tick after base move = %v, %v; want a new wake", wakes, err)
+	}
+	f.prs[0].HeadSHA = shaB // the head moved: a new pair
+	if wakes, err = s.Tick(ctx); err != nil || len(wakes) != 1 {
+		t.Fatalf("Tick after head move = %v, %v; want a new wake", wakes, err)
 	}
 }
 
-func TestBranchSyncRecordsListedConflictWithoutCallingGitHub(t *testing.T) {
+func TestBranchSyncMatchesConflictStatusCaseInsensitively(t *testing.T) {
 	ctx := context.Background()
-	st := newStore(t)
-	pr := behindPR(1, "feat: widget", "alice", "feat/widget")
-	pr.Mergeable, pr.MergeStateStatus = "CONFLICTING", "DIRTY"
-	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{pr}}
-	s := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)})
-	for i, want := range []int{1, 0} {
-		wakes, err := s.Tick(ctx)
-		if err != nil || len(wakes) != want {
-			t.Fatalf("Tick %d = %v, %v; want %d wakes", i, wakes, err, want)
-		}
-	}
-	if len(f.calls) != 0 {
-		t.Fatalf("update-branch called %v for a conflicting PR", f.calls)
-	}
-
-	// The conflict resolves: a clean PR clears the stored conflict.
-	f.prs[0].Mergeable, f.prs[0].MergeStateStatus = "MERGEABLE", "CLEAN"
-	if _, err := s.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if state, _ := st.GetPRSyncState(ctx, repoID, 1); state.Status != hubstore.PRSyncSynced {
-		t.Fatalf("sync state = %+v, want the resolved conflict cleared", state)
+	for name, edit := range map[string]func(*supervisorforge.PRSummary){
+		"conflicting": func(pr *supervisorforge.PRSummary) { pr.Mergeable = " conflicting " },
+		"dirty":       func(pr *supervisorforge.PRSummary) { pr.MergeStateStatus = "dirty" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pr := behindPR(1, "feat: widget", "alice", "feat/widget")
+			edit(&pr)
+			f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{pr}}
+			wakes, err := newSyncer(newStore(t), f, &clock{t: time.Unix(1_700_000_000, 0)}).Tick(ctx)
+			if err != nil || len(wakes) != 1 {
+				t.Fatalf("Tick = %v, %v; want one wake", wakes, err)
+			}
+		})
 	}
 }
 
-func TestBranchSyncCooldownAndHeadMismatch(t *testing.T) {
+func TestBranchSyncClearsResolvedConflictWhenMergeable(t *testing.T) {
 	ctx := context.Background()
-	st := newStore(t)
-	f := &fakeSyncForge{base: shaB, updates: map[int]error{},
-		prs: []supervisorforge.PRSummary{behindPR(1, "feat: widget", "alice", "feat/widget")}}
-	c := &clock{t: time.Unix(1_700_000_000, 0)}
-	s := newSyncer(st, f, c)
+	for _, resolved := range []string{"CLEAN", "BEHIND"} {
+		t.Run(resolved, func(t *testing.T) {
+			st := newStore(t)
+			f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "feat/widget")}}
+			s := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)})
+			if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 1 {
+				t.Fatalf("Tick = %v, %v; want one wake", wakes, err)
+			}
+			if state, _ := st.GetPRSyncState(ctx, repoID, 1); state.Status != hubstore.PRSyncConflict {
+				t.Fatalf("sync state = %+v, want conflict", state)
+			}
 
-	for _, step := range []struct {
-		advance time.Duration
-		calls   int
-	}{{0, 1}, {time.Minute, 1}, {2 * time.Minute, 2}} {
-		c.t = c.t.Add(step.advance)
-		if _, err := s.Tick(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if len(f.calls) != step.calls {
-			t.Fatalf("after +%s: %d calls, want %d (cooldown)", step.advance, len(f.calls), step.calls)
-		}
-	}
-
-	// A moved head is retried later and never recorded as a conflict.
-	f.prs[0].HeadSHA = shaB
-	f.updates[1] = supervisorforge.ErrUpdateBranchHeadMismatch
-	wakes, err := s.Tick(ctx)
-	if err != nil || len(wakes) != 0 {
-		t.Fatalf("Tick = %v, %v; want no wake on a head mismatch", wakes, err)
-	}
-	if state, _ := st.GetPRSyncState(ctx, repoID, 1); state.Status == hubstore.PRSyncConflict {
-		t.Fatalf("sync state = %+v, head mismatch must not record a conflict", state)
+			f.prs[0].Mergeable, f.prs[0].MergeStateStatus = "mergeable", resolved
+			heads := f.heads
+			if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 0 {
+				t.Fatalf("Tick = %v, %v; want no wake", wakes, err)
+			}
+			if state, _ := st.GetPRSyncState(ctx, repoID, 1); state.Status != hubstore.PRSyncSynced {
+				t.Fatalf("sync state = %+v, want the resolved conflict cleared", state)
+			}
+			if f.heads != heads {
+				t.Fatal("a mergeable PR read the base branch")
+			}
+		})
 	}
 }
 
 func TestBranchSyncRateLimitPausesUntilRetryAfter(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
-	f := &fakeSyncForge{base: shaB, updates: map[int]error{1: &supervisorforge.RateLimitError{RetryAfter: 10 * time.Minute}},
+	f := &fakeSyncForge{base: shaB, headsErr: &supervisorforge.RateLimitError{RetryAfter: 10 * time.Minute},
 		prs: []supervisorforge.PRSummary{
-			behindPR(1, "feat: a", "alice", "feat/a"),
-			behindPR(2, "feat: b", "alice", "feat/b"),
+			conflictingPR(1, "feat: a", "alice", "feat/a"),
+			conflictingPR(2, "feat: b", "alice", "feat/b"),
 		}}
 	c := &clock{t: time.Unix(1_700_000_000, 0)}
 	s := newSyncer(st, f, c)
@@ -209,57 +198,42 @@ func TestBranchSyncRateLimitPausesUntilRetryAfter(t *testing.T) {
 	if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 0 {
 		t.Fatalf("Tick = %v, %v; want a clean stop", wakes, err)
 	}
-	if !slices.Equal(f.calls, []int{1}) {
-		t.Fatalf("calls = %v, want the tick to stop at the rate limit", f.calls)
+	if f.heads != 1 {
+		t.Fatalf("base reads = %d, want the tick to stop at the rate limit", f.heads)
 	}
 	if _, err := st.GetPRSyncState(ctx, repoID, 1); !errors.Is(err, hubstore.ErrNotFound) {
 		t.Fatalf("a rate-limited PR must not be recorded, got %v", err)
 	}
 
 	c.t = c.t.Add(5 * time.Minute)
-	if _, err := s.Tick(ctx); err != nil || len(f.calls) != 1 {
-		t.Fatalf("Tick during backoff made calls %v (err %v)", f.calls, err)
+	if _, err := s.Tick(ctx); err != nil || f.heads != 1 {
+		t.Fatalf("Tick during backoff read the forge %d times (err %v)", f.heads, err)
 	}
 	c.t = c.t.Add(6 * time.Minute)
-	f.updates = map[int]error{}
-	if _, err := s.Tick(ctx); err != nil || !slices.Equal(f.calls, []int{1, 1, 2}) {
-		t.Fatalf("calls after backoff = %v (err %v), want syncing to resume", f.calls, err)
+	f.headsErr = nil
+	if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 2 {
+		t.Fatalf("Tick after backoff = %v, %v; want both conflicts woken", wakes, err)
 	}
 }
 
-func TestBranchSyncCapsUpdatesPerRepo(t *testing.T) {
-	ctx := context.Background()
-	st := newStore(t)
-	f := &fakeSyncForge{base: shaB}
-	for n := 1; n <= 8; n++ {
-		f.prs = append(f.prs, behindPR(n, "feat: x", "alice", "feat/x"))
-	}
-	if _, err := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)}).Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.calls) != hubsupervisor.DefaultBranchSyncMaxUpdatesPerRepo {
-		t.Fatalf("calls = %v, want %d per repo per tick", f.calls, hubsupervisor.DefaultBranchSyncMaxUpdatesPerRepo)
-	}
-}
-
-func TestBranchSyncSkipsBaseLookupWhenNothingIsBehind(t *testing.T) {
-	st := newStore(t)
-	pr := behindPR(1, "feat: widget", "alice", "feat/widget")
-	pr.MergeStateStatus = "CLEAN"
-	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{pr}}
-	if _, err := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)}).Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if f.heads != 0 || len(f.calls) != 0 {
-		t.Fatalf("base lookups = %d, updates = %v; want none for a clean PR", f.heads, f.calls)
+func TestBranchSyncSkipsBaseLookupWhenNothingConflicts(t *testing.T) {
+	for _, status := range []string{"CLEAN", "BEHIND"} {
+		t.Run(status, func(t *testing.T) {
+			pr := behindPR(1, "feat: widget", "alice", "feat/widget")
+			pr.MergeStateStatus = status
+			f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{pr}}
+			wakes, err := newSyncer(newStore(t), f, &clock{t: time.Unix(1_700_000_000, 0)}).Tick(context.Background())
+			if err != nil || len(wakes) != 0 || f.heads != 0 {
+				t.Fatalf("Tick = %v, %v with %d base reads; want none for a %s PR", wakes, err, f.heads, status)
+			}
+		})
 	}
 }
 
 func TestHostRunsBranchSyncAndRoutesConflictWake(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
-	f := &fakeSyncForge{base: shaB, updates: map[int]error{1: supervisorforge.ErrUpdateBranchConflict},
-		prs: []supervisorforge.PRSummary{behindPR(1, "feat: widget", "alice", "feat/widget")}}
+	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "feat/widget")}}
 	sink := &fakeSink{}
 	h := newHost(t, hubsupervisor.Options{Sink: sink, BranchSync: newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)})})
 
@@ -274,7 +248,7 @@ func TestHostRunsBranchSyncAndRoutesConflictWake(t *testing.T) {
 
 func TestHostRunFiresShortSyncIntervalPromptly(t *testing.T) {
 	st := newStore(t)
-	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{behindPR(1, "feat: widget", "alice", "feat/widget")}}
+	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "feat/widget")}}
 	ran := make(chan struct{}, 1)
 	s := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)})
 	s.OnChange = func(string) {

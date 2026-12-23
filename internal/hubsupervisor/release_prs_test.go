@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -359,35 +360,112 @@ func TestReleasePRsAllowNoChecksMergesWithoutNudge(t *testing.T) {
 	}
 }
 
-func TestReleasePRsBehindSyncIsBoundedAndConflictWakesOnce(t *testing.T) {
+// A BEHIND Release Please PR is mergeable: the manager never updates its
+// branch (ReleasePRForge has no UpdateBranch) and merges or raises its
+// approval card directly, whether the row is new or a pre-upgrade syncing one.
+func TestReleasePRsBehindMergesDirectlyOrRaisesApproval(t *testing.T) {
 	st := newStore(t)
-	var prs []supervisorforge.PRSummary
-	for n := 1; n <= 5; n++ {
-		pr := rpPR(n, "0.1.1")
+	patch, major, legacy := rpPR(1, "0.1.1"), rpPR(2, "1.0.0"), rpPR(3, "0.3.1")
+	for _, pr := range []*supervisorforge.PRSummary{&patch, &major, &legacy} {
 		pr.MergeStateStatus = "BEHIND"
-		prs = append(prs, pr)
 	}
-	f := &fakeReleaseForge{open: prs, base: shaB, updateErr: map[int]error{1: supervisorforge.ErrUpdateBranchConflict}}
+	if err := st.UpsertReleasePR(context.Background(), hubstore.ReleasePR{
+		HubRepoID: repoID, PRNumber: 3, HeadRef: legacy.HeadRef, HeadSHA: legacy.HeadSHA, Component: "c3", Version: "0.3.1",
+		BumpKind: hubstore.ReleasePRBumpPatch, State: hubstore.ReleasePRSyncing, FirstSeenAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{patch, major, legacy}, base: shaB}
+	m := newReleaseManager(st, f, &clock{t: rpStart}, autoPolicy())
+
+	if wakes := tick(t, m); len(wakes) != 0 {
+		t.Fatalf("wakes = %+v, want none for BEHIND PRs", wakes)
+	}
+	// One merge per repo per tick: the first ready PR merges, the major one waits for its card.
+	if f.count("merge 1") != 1 || f.count("merge 2") != 0 {
+		t.Fatalf("calls = %v, want the BEHIND patch PR merged directly and the major one not", f.calls)
+	}
+	wantState(t, st, 2, hubstore.ReleasePRAwaitingApproval)
+	if cards := pendingCards(t, st); len(cards) != 1 || cards[0].TargetRef != "#2" {
+		t.Fatalf("cards = %+v, want one release-pr-merge card for the BEHIND major PR", cards)
+	}
+	if row := wantState(t, st, 3, hubstore.ReleasePRAwaitingCI); row.MergeStateStatus != "BEHIND" {
+		t.Fatalf("row 3 = %+v, want the pre-upgrade syncing row to move on", row)
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "update") {
+			t.Fatalf("calls = %v, want no update-branch call for a BEHIND PR", f.calls)
+		}
+	}
+}
+
+func TestReleasePRsBehindNudgesWhenChecksAreUnknown(t *testing.T) {
+	st := newStore(t)
+	pr := rpPR(1, "0.1.1")
+	pr.MergeStateStatus, pr.ChecksState = "BEHIND", ""
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{pr}, base: shaB}
 	c := &clock{t: rpStart}
 	m := newReleaseManager(st, f, c, autoPolicy())
 
-	wakes := tick(t, m)
-	if f.count("update 1")+f.count("update 2")+f.count("update 3") != 3 || f.count("update 4") != 0 {
-		t.Fatalf("calls = %v, want at most 3 branch updates per repo per tick", f.calls)
+	tick(t, m)
+	c.t = c.t.Add(2 * time.Minute)
+	tick(t, m)
+	if f.count("close 1") != 1 || f.count("reopen 1") != 1 || f.count("merge 1") != 0 {
+		t.Fatalf("calls = %v, want one nudge and no merge while checks are unknown", f.calls)
 	}
-	if len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeReleasePRConflict {
-		t.Fatalf("wakes = %+v, want one conflict wake", wakes)
-	}
-	wantState(t, st, 1, hubstore.ReleasePRFailed)
-	wantState(t, st, 2, hubstore.ReleasePRSyncing)
+	wantState(t, st, 1, hubstore.ReleasePRAwaitingCI)
 
-	// Same (head, base) pairs: no second update, no second wake, even past the cooldown.
-	c.t = c.t.Add(10 * time.Minute)
-	wakes = tick(t, m)
-	if len(wakes) != 0 || f.count("update 1") != 1 || f.count("update 2") != 1 || f.count("update 4") != 1 {
-		t.Fatalf("calls = %v, wakes = %+v; want one update per pair and the rest of the queue served", f.calls, wakes)
+	f.open[0].ChecksState = "SUCCESS"
+	tick(t, m)
+	if f.count("merge 1") != 1 {
+		t.Fatalf("calls = %v, want a direct merge once CI passed on the BEHIND PR", f.calls)
 	}
-	wantState(t, st, 1, hubstore.ReleasePRFailed)
+	for _, call := range f.calls {
+		if strings.HasPrefix(call, "update") {
+			t.Fatalf("calls = %v, want no update-branch call", f.calls)
+		}
+	}
+}
+
+func TestReleasePRsConflictFailsAndWakesOncePerPair(t *testing.T) {
+	for name, edit := range map[string]func(*supervisorforge.PRSummary){
+		"conflicting": func(pr *supervisorforge.PRSummary) { pr.Mergeable, pr.MergeStateStatus = "CONFLICTING", "DIRTY" },
+		"dirty":       func(pr *supervisorforge.PRSummary) { pr.MergeStateStatus = "DIRTY" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newStore(t)
+			pr := rpPR(1, "0.1.1")
+			edit(&pr)
+			f := &fakeReleaseForge{open: []supervisorforge.PRSummary{pr}, base: shaB}
+			m := newReleaseManager(st, f, &clock{t: rpStart}, autoPolicy())
+
+			wakes := tick(t, m)
+			if len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeReleasePRConflict {
+				t.Fatalf("wakes = %+v, want one release-pr-conflict wake", wakes)
+			}
+			wantState(t, st, 1, hubstore.ReleasePRFailed)
+			if wakes = tick(t, m); len(wakes) != 0 {
+				t.Fatalf("wakes = %+v, want none for the same (head, base) pair", wakes)
+			}
+
+			f.base = "cccccccccccccccccccccccccccccccccccccccc" // the base moved: a new pair
+			if wakes = tick(t, m); len(wakes) != 1 {
+				t.Fatalf("wakes after base move = %+v, want one", wakes)
+			}
+			f.open[0].HeadSHA = rpSHA(21) // the head moved: a new pair
+			if wakes = tick(t, m); len(wakes) != 1 {
+				t.Fatalf("wakes after head move = %+v, want one", wakes)
+			}
+			if f.count("merge 1") != 0 {
+				t.Fatalf("calls = %v, want no merge of a conflicting PR", f.calls)
+			}
+			for _, c := range f.calls {
+				if strings.HasPrefix(c, "update") {
+					t.Fatalf("calls = %v, want no update-branch call", f.calls)
+				}
+			}
+		})
+	}
 }
 
 func TestReleasePRsCIFailureHoldAndRefusedMerge(t *testing.T) {
