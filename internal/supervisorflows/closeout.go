@@ -111,6 +111,18 @@ type CloseoutEpic struct {
 	// it, and the Release Train view shows it as held instead.
 	TrainMode   string
 	ReleaseHold bool
+	// HoldRunID and HoldSetByHub are the hold's run-scoped exception: a
+	// hold the hub set for a release run's failed soak still lets that
+	// run's fix and release PRs through (releasetrain.CheckHold).
+	HoldRunID    string
+	HoldSetByHub bool
+	// ReleasePlan is the approved release plan's authorization when the
+	// repository has release control enabled; nil when it has none. A PR
+	// the plan names is never held by the train: closeout archives, syncs
+	// and readies it, and leaves its merge to the release run (planned
+	// items merge in plan order) or merges it on the plan's authority (the
+	// run's fix PRs, and its Release Please PR without a merge card).
+	ReleasePlan *releasetrain.PlanAuthorization
 	// ReleaseOwnerHeld is true when an admin currently owns the repository's
 	// release. While set, closeout skips merging any Release Please PR and
 	// any PR listed in ReleaseOwnerPRs; branch sync, archiving, CI nudges,
@@ -130,17 +142,33 @@ func (e CloseoutEpic) mergeBlockedByOwner(pr *supervisorforge.PRSummary) bool {
 	return slices.Contains(e.ReleaseOwnerPRs, pr.Number) || releasetrain.IsReleasePleasePR(pr.HeadRef, pr.Labels)
 }
 
+// hold is the release train's hold with its run-scoped exception.
+func (e CloseoutEpic) hold() releasetrain.Hold {
+	return releasetrain.Hold{Active: e.ReleaseHold, RunID: e.HoldRunID, SetByHub: e.HoldSetByHub}
+}
+
+// planRole is how the approved release plan covers pr.
+func (e CloseoutEpic) planRole(pr *supervisorforge.PRSummary) releasetrain.PlanRole {
+	if pr == nil {
+		return releasetrain.PlanRoleNone
+	}
+	return e.ReleasePlan.RoleOf(pr.Number, pr.HeadRef, pr.Labels)
+}
+
 // heldByTrain reports whether the release train intentionally holds pr: a
-// release hold, or a patch-only train that does not admit the PR's
-// classification. The PR is classified by the title the flow would give it
+// release hold that does not admit it (only a release run's own fix and
+// release PRs pass the hold its failed soak set), or a patch-only train that
+// does not admit the PR's classification. A PR an approved release plan
+// names is never held by the mode. The PR is classified by the title the flow would give it
 // (NormalizePRTitle over its files), so a docs- or tooling-only PR whose
 // title still claims feat is not held forever. A source that names no train
 // mode holds nothing.
 func (r *closeoutRun) heldByTrain(ctx context.Context, pr *supervisorforge.PRSummary) (bool, error) {
-	if r.e.ReleaseHold {
+	role := r.e.planRole(pr)
+	if ok, _ := releasetrain.CheckHold(r.e.hold(), r.e.ReleasePlan.RunIDFor(role)); !ok {
 		return true, nil
 	}
-	if r.e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
+	if role != releasetrain.PlanRoleNone || r.e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
 		return false, nil
 	}
 	files, err := r.prFiles(ctx, pr.Number)
@@ -620,7 +648,24 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 	if r.e.mergeBlockedByOwner(pr) {
 		return nil, nil
 	}
+	if role := r.e.planRole(pr); role != releasetrain.PlanRoleNone {
+		// A planned item merges in its release run, in plan order; the run's
+		// fix PR merges here once the plan authorizes it at this green head.
+		if role == releasetrain.PlanRoleItem || !r.planAuthorizes(pr) {
+			return nil, nil
+		}
+	}
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
+}
+
+// planAuthorizes reports whether the approved release plan authorizes
+// merging pr at its head, whose checks the caller found green.
+func (r *closeoutRun) planAuthorizes(pr *supervisorforge.PRSummary) bool {
+	_, ok, _ := releasetrain.CheckPlanAuthorization(r.e.ReleasePlan, releasetrain.PlanPR{
+		Number: pr.Number, HeadRef: pr.HeadRef, Labels: pr.Labels, HeadSHA: pr.HeadSHA, ChecksState: "SUCCESS",
+		Class: releasetrain.ClassifyPR(releasetrain.PRInput{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels}),
+	})
+	return ok
 }
 
 // prConflicting reports whether GitHub says the PR cannot merge cleanly into
@@ -667,6 +712,11 @@ func (r *closeoutRun) syncBranch(ctx context.Context, pr *supervisorforge.PRSumm
 		return nil, err
 	}
 	if res.Conflict {
+		if r.e.planRole(pr) != releasetrain.PlanRoleNone {
+			// The release run files and drains a conflict fix bead for a
+			// planned PR (hubsupervisor's branch syncer); no wake here.
+			return nil, nil
+		}
 		facts["files"] = res.Files
 		return r.wake(WakeMergeConflict, WakeActionable, target,
 			fmt.Sprintf("merging %s into PR #%d conflicts", r.e.base(), pr.Number), dedup, facts), nil
@@ -714,12 +764,18 @@ func shortSHA(s string) string {
 // release waits for, nudges and merges the Release Please PR the scheduler
 // named by number.
 func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
-	if r.e.ReleaseMode != "release-please" || r.e.ReleaseHold {
+	if r.e.ReleaseMode != "release-please" {
+		return nil, nil
+	}
+	if r.e.ReleaseHold && r.e.ReleasePlan == nil {
 		return nil, nil
 	}
 	rp, err := r.findPR(ctx, r.e.ReleasePRNumber, "")
 	if err != nil {
 		return nil, err
+	}
+	if ok, _ := releasetrain.CheckHold(r.e.hold(), r.e.ReleasePlan.RunIDFor(r.e.planRole(rp))); !ok {
+		return nil, nil
 	}
 	if rp == nil || !strings.HasPrefix(rp.HeadRef, releasePleaseHeadPrefix) || rp.BaseRef != r.e.baseBranch() {
 		// The scheduler's PR is gone (merged or closed) or is not a Release
@@ -775,7 +831,14 @@ func (r *closeoutRun) releasePRFailed(rp *supervisorforge.PRSummary, why string)
 
 func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PRSummary) ([]WakeException, error) {
 	major := releasetrain.ClassifyPR(releasetrain.PRInput{Title: rp.Title, HeadRef: rp.HeadRef, Labels: rp.Labels}) == releasetrain.ClassReleaseMajor
-	if r.e.ReleasePRMerge != "auto" || major {
+	// The run's own minor or patch Release Please PR merges on the approved
+	// plan's authority, without a merge card, and only while the plan
+	// authorizes it; a major release always asks.
+	planned := !major && r.e.planRole(rp) == releasetrain.PlanRoleRelease
+	if planned && !r.planAuthorizes(rp) {
+		return nil, nil
+	}
+	if (r.e.ReleasePRMerge != "auto" && !planned) || major {
 		target := strconv.Itoa(rp.Number)
 		return r.wake(WakeReleasePRApproval, WakeApproval, target,
 			fmt.Sprintf("Merge Release Please PR #%d (%s)?", rp.Number, Scrub(rp.URL, 200)),

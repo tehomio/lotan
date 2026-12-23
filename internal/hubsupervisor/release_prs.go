@@ -149,6 +149,7 @@ func (p ReleaseRepoPolicy) mergeMode(component string) string {
 type ReleasePRStore interface {
 	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
 	ReleaseTrainReader
+	ReleaseHoldReader
 	ReleaseOwnerReader
 	ApprovalStore
 	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
@@ -214,6 +215,13 @@ type ReleasePRManager struct {
 	// plan or a major release, an approved release-promote card) before it
 	// merges or raises its merge card; nil is the ungated #519 behavior.
 	Attestation AttestationGate
+	// Plans resolves the approved release plan of each repository with
+	// release control; nil means none has it. The run's own patch or minor
+	// Release Please PR then merges on the plan's authority, without a
+	// release-pr-merge card even under release_pr_merge = "human", and
+	// passes the hold its run's failed soak set; a major release still
+	// raises its card.
+	Plans ReleasePlanSource
 	// Actor is the audit and approval actor name; "" is DefaultActor.
 	Actor string
 	Now   func() time.Time
@@ -313,6 +321,8 @@ type prRun struct {
 	repo       hubstore.Repo
 	pol        ReleaseRepoPolicy
 	rt         hubstore.ReleaseTrain
+	hold       releasetrain.Hold
+	plan       *releasetrain.PlanAuthorization
 	owner      *hubstore.ReleaseOwner
 	now        time.Time
 	observedAt time.Time
@@ -331,6 +341,14 @@ func (m *ReleasePRManager) repo(ctx context.Context, repo hubstore.Repo, pol Rel
 	if err != nil {
 		return nil, err
 	}
+	hold, err := trainHold(ctx, m.Store, rt, m.Actor)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := releasePlan(ctx, m.Plans, repo)
+	if err != nil {
+		return nil, err
+	}
 	var owner *hubstore.ReleaseOwner
 	ownerRec, err := m.Store.GetReleaseOwner(ctx, repo.HubRepoID)
 	switch {
@@ -344,7 +362,7 @@ func (m *ReleasePRManager) repo(ctx context.Context, repo hubstore.Repo, pol Rel
 	if err != nil {
 		return nil, fmt.Errorf("reading release PRs: %w", err)
 	}
-	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, owner: owner, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
+	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, hold: hold, plan: plan, owner: owner, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
 	for _, row := range rows {
 		r.rows[row.PRNumber] = row
 	}
@@ -827,7 +845,9 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 		next = r.fail(ctx, next, "required checks are failing", "ci:"+pr.HeadSHA, next.State != hubstore.ReleasePRFailed)
 		return nil
 	}
-	if r.rt.ReleaseHold {
+	// Only the release PR of the run whose failed soak set the hold passes it.
+	role := r.plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels)
+	if ok, _ := releasetrain.CheckHold(r.hold, r.plan.RunIDFor(role)); !ok {
 		next.State, next.LastError = hubstore.ReleasePRHeld, "release hold is set"
 		return nil
 	}
@@ -844,6 +864,21 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	readiness, held, err := r.attest(ctx, pr, &next, component, class)
 	if held {
 		return err
+	}
+
+	// The release run's own release PR merges on its approved plan's
+	// authority, card or not; a major release still asks a person.
+	if role == releasetrain.PlanRoleRelease && class != releasetrain.ClassReleaseMajor {
+		_, planOK, planReason := releasetrain.CheckPlanAuthorization(r.plan, r.planPR(pr, class))
+		if !planOK {
+			next.State, next.LastError = hubstore.ReleasePRHeld, "release plan "+r.plan.PlanID+": "+planReason
+			return nil
+		}
+		if r.owner != nil {
+			next.State, next.LastError = hubstore.ReleasePRHeld, "release owned by "+r.owner.OwnerName
+			return nil
+		}
+		return r.merge(ctx, pr, &next, class, readiness)
 	}
 
 	// Ready: a person or the manager merges.
@@ -961,6 +996,18 @@ func (r *prRun) requestApproval(ctx context.Context, pr supervisorforge.PRSummar
 	return nil
 }
 
+// readyChecks is the checks state of a PR that passed
+// CheckMergeReadinessWithOptions under the repository's policy: green, also
+// when allow_no_checks admitted a PR without checks.
+const readyChecks = "SUCCESS"
+
+// planPR is pr, ready to merge, as the release plan authorization checks it.
+func (r *prRun) planPR(pr supervisorforge.PRSummary, class releasetrain.Classification) releasetrain.PlanPR {
+	return releasetrain.PlanPR{
+		Number: pr.Number, HeadRef: pr.HeadRef, Labels: pr.Labels, HeadSHA: pr.HeadSHA, Class: class, ChecksState: readyChecks,
+	}
+}
+
 // merge merges a ready PR unattended unless another release of the repository
 // is still in flight.
 func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, class releasetrain.Classification, readiness *releasetrain.ReadinessGate) error {
@@ -971,6 +1018,8 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 	req := hubcloseout.MergeRequest{
 		Number: pr.Number, HeadSHA: pr.HeadSHA, Method: r.pol.method(), Title: pr.Title, PRLabels: pr.Labels,
 		HeadRef: pr.HeadRef, Mode: releasetrain.Mode(r.rt.Mode), ReleaseHold: r.rt.ReleaseHold,
+		HoldRunID: r.hold.RunID, HoldSetByHub: r.hold.SetByHub,
+		Plan: r.plan, ChecksState: readyChecks,
 		ReleaseReadiness: readiness,
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
@@ -1004,7 +1053,11 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 		at := r.now
 		next.State, next.MergedAt, next.MergeSHA, next.ApprovalID = hubstore.ReleasePRVerifyingRelease, &at, "", ""
 		r.trainChanged = true
-		r.audit(ctx, AuditActionReleasePRMerge, pr.Number, hubstore.AuditOK, "merged "+class.String(), map[string]any{"head_sha": pr.HeadSHA})
+		detail := map[string]any{"head_sha": pr.HeadSHA}
+		if r.plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels) == releasetrain.PlanRoleRelease {
+			detail["authority"], detail["plan_id"], detail["run_id"] = "release-plan", r.plan.PlanID, r.plan.RunID
+		}
+		r.audit(ctx, AuditActionReleasePRMerge, pr.Number, hubstore.AuditOK, "merged "+class.String(), detail)
 	case errors.Is(err, hubcloseout.ErrMergeBlocked):
 		r.inflight = false
 		next.State, next.LastError = hubstore.ReleasePRHeld, scrubError(err)

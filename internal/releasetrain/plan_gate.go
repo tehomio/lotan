@@ -1,6 +1,10 @@
 package releasetrain
 
-import "strings"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 // Stable refusal codes of the release-plan and readiness gates, alongside the
 // codes AllowsMerge returns.
@@ -140,4 +144,266 @@ func CheckReadiness(g *ReadinessGate, c Classification, headSHA string) (bool, s
 		return false, ReasonReleasePromoteApprovalRequired
 	}
 	return true, ""
+}
+
+// Refusal codes of a plan authorization (design §3 and §4).
+const (
+	ReasonPlanNotApproved        = "release-plan-not-approved"
+	ReasonPlanDigestChanged      = "release-plan-digest-changed"
+	ReasonPlanChecksNotGreen     = "release-plan-checks-not-green"
+	ReasonCombinedReviewRequired = "combined-change-review-required"
+	ReasonCombinedReviewFailed   = "combined-change-review-failed"
+	ReasonMajorReleaseNeedsHuman = "major_release_requires_human"
+	checksGreen                  = "SUCCESS"
+)
+
+// Combined-change review verdicts.
+const (
+	ReviewPass = "pass"
+	ReviewFail = "fail"
+)
+
+// PlanRole is how an approved release plan covers a pull request.
+type PlanRole int
+
+const (
+	// PlanRoleNone: the plan does not name the pull request; the ordinary
+	// release-train gate applies.
+	PlanRoleNone PlanRole = iota
+	// PlanRoleItem: a planned pull request or epic. The release run merges
+	// it in plan order; it may merge in patch-only.
+	PlanRoleItem
+	// PlanRoleFix: a fix pull request filed for the run. It may pass the
+	// hold its own run's failed soak set.
+	PlanRoleFix
+	// PlanRoleRelease: the run's Release Please pull request. The approved
+	// plan replaces its release-pr-merge card unless it is a major release,
+	// and it may pass its own run's hold.
+	PlanRoleRelease
+)
+
+// String names the role for audits.
+func (r PlanRole) String() string {
+	switch r {
+	case PlanRoleItem:
+		return "item"
+	case PlanRoleFix:
+		return "fix"
+	case PlanRoleRelease:
+		return "release"
+	}
+	return "none"
+}
+
+// CombinedReview is the combined-change review state of one planned pull
+// request (design §4.3): whether the merge needs one and the verdict the
+// supervisor's reviewer posted, pinned to the head it reviewed.
+type CombinedReview struct {
+	PR       int
+	Required bool
+	// HeadSHA is the head the verdict was posted for; Verdict is ReviewPass
+	// or ReviewFail ("" when none was posted).
+	HeadSHA string
+	Verdict string
+}
+
+// PlanAuthorization is what one approved release plan with release control
+// enabled authorizes in a repository (design §3 merge gate). The caller (the
+// hub's release controller) builds it from the run and its plan; a nil
+// authorization means release control is off or no plan is approved, and
+// nothing changes.
+//
+// A pull request the plan covers is gated by the plan alone, never by the
+// patch-only mode or the active-plan train guard: it may merge only while
+// the plan is approved, the approved digest still matches the plan's current
+// contents, its checks are green at the head and any required combined-change
+// review passed at exactly that head. A major Release Please PR still needs
+// its own card. The acceptance and readiness gates of CheckMerge still apply.
+type PlanAuthorization struct {
+	PlanID string
+	RunID  string
+	// Component limits the run's release pull requests to one Release Please
+	// component; "" is the repository's.
+	Component string
+	// Approved reports a plan approval that still stands for a run that is
+	// not finished.
+	Approved bool
+	// ApprovedDigest is the digest the approval covers; CurrentDigest the
+	// digest of the plan's contents, risk class and migrations now.
+	ApprovedDigest string
+	CurrentDigest  string
+	// PRs and Epics are the plan's items; FixPRs the run's own fix pull
+	// requests.
+	PRs    []int
+	Epics  []string
+	FixPRs []int
+	// ReleaseStep reports that the run has reached its release step: the
+	// repository's (Component's) Release Please PR is the run's.
+	ReleaseStep bool
+	// Reviews are the combined-change reviews of the planned pull requests.
+	Reviews []CombinedReview
+}
+
+// PlanPR is the pull request a plan authorization is checked for.
+type PlanPR struct {
+	Number  int
+	HeadRef string
+	Labels  []string
+	HeadSHA string
+	Class   Classification
+	// ChecksState is the CI state at HeadSHA ("SUCCESS" when green).
+	ChecksState string
+}
+
+// RoleOf reports how a covers the pull request numbered prNumber with head
+// ref headRef and labels: the run's release PR, one of its fix PRs, a
+// planned item, or none. A nil authorization covers nothing.
+func (a *PlanAuthorization) RoleOf(prNumber int, headRef string, labels []string) PlanRole {
+	if a == nil {
+		return PlanRoleNone
+	}
+	if IsReleasePleasePR(headRef, labels) {
+		if a.ReleaseStep && strings.EqualFold(ReleasePleaseComponent(headRef), strings.TrimSpace(a.Component)) {
+			return PlanRoleRelease
+		}
+		return PlanRoleNone
+	}
+	if prNumber > 0 && slices.Contains(a.FixPRs, prNumber) {
+		return PlanRoleFix
+	}
+	if planAllows(&ActivePlanGate{AllowedPRs: a.PRs, AllowedEpics: a.Epics}, prNumber, headRef) {
+		return PlanRoleItem
+	}
+	return PlanRoleNone
+}
+
+// RunIDFor is the release run that owns a pull request of role for the
+// run-scoped hold exception: the run for its fix and release pull requests,
+// else "" (planned items never pass a hold).
+func (a *PlanAuthorization) RunIDFor(role PlanRole) string {
+	if a == nil || (role != PlanRoleFix && role != PlanRoleRelease) {
+		return ""
+	}
+	return strings.TrimSpace(a.RunID)
+}
+
+// Review returns the combined-change review recorded for pull request pr.
+func (a *PlanAuthorization) Review(pr int) (CombinedReview, bool) {
+	if a == nil || pr <= 0 {
+		return CombinedReview{}, false
+	}
+	for _, r := range a.Reviews {
+		if r.PR == pr {
+			return r, true
+		}
+	}
+	return CombinedReview{}, false
+}
+
+// CheckPlanAuthorization applies a's merge rules to pr. role is how a covers
+// pr; with PlanRoleNone ok is true and the ordinary gate decides. Otherwise
+// ok is true only when the plan authorizes the merge now, else reason is a
+// stable refusal code: major_release_requires_human,
+// release-plan-not-approved, release-plan-digest-changed,
+// release-plan-checks-not-green, combined-change-review-failed or
+// combined-change-review-required.
+func CheckPlanAuthorization(a *PlanAuthorization, pr PlanPR) (role PlanRole, ok bool, reason string) {
+	role = a.RoleOf(pr.Number, pr.HeadRef, pr.Labels)
+	if role == PlanRoleNone {
+		return role, true, ""
+	}
+	head := strings.TrimSpace(pr.HeadSHA)
+	switch {
+	case role == PlanRoleRelease && pr.Class != ClassReleasePatch && pr.Class != ClassReleaseMinor:
+		return role, false, ReasonMajorReleaseNeedsHuman
+	case !a.Approved:
+		return role, false, ReasonPlanNotApproved
+	case strings.TrimSpace(a.ApprovedDigest) == "" || strings.TrimSpace(a.ApprovedDigest) != strings.TrimSpace(a.CurrentDigest):
+		return role, false, ReasonPlanDigestChanged
+	case !strings.EqualFold(strings.TrimSpace(pr.ChecksState), checksGreen) || head == "":
+		return role, false, ReasonPlanChecksNotGreen
+	}
+	if role == PlanRoleItem {
+		if rv, found := a.Review(pr.Number); found && rv.Required {
+			atHead := strings.EqualFold(strings.TrimSpace(rv.HeadSHA), head)
+			switch {
+			case atHead && rv.Verdict == ReviewFail:
+				return role, false, ReasonCombinedReviewFailed
+			case !atHead || rv.Verdict != ReviewPass:
+				return role, false, ReasonCombinedReviewRequired
+			}
+		}
+	}
+	return role, true, ""
+}
+
+// CombinedChange is what decides whether a planned pull request needs a
+// combined-change review before it merges (design §4.3).
+type CombinedChange struct {
+	// SyncConflicted reports that a merge of the base into the branch had
+	// conflicts (a conflict fix bead was filed for it).
+	SyncConflicted bool
+	// BranchFiles and BaseFiles are the files each side changed since their
+	// merge base.
+	BranchFiles []string
+	BaseFiles   []string
+	// IsRiskPath reports a risk_paths file; nil matches none.
+	IsRiskPath func(file string) bool
+}
+
+// CombinedReviewRequired reports whether the merge needs a passing
+// combined-change review at its head, and why: the sync had conflicts, both
+// sides changed the same Go package, or either side changed a risk_paths
+// file. The reasons are stable and sorted by kind.
+func CombinedReviewRequired(c CombinedChange) (bool, []string) {
+	var why []string
+	if c.SyncConflicted {
+		why = append(why, "merging the base into the branch had conflicts")
+	}
+	branchPkgs := goPackages(c.BranchFiles)
+	for _, pkg := range goPackages(c.BaseFiles) {
+		if slices.Contains(branchPkgs, pkg) {
+			why = append(why, "both sides changed Go package "+pkg)
+		}
+	}
+	if c.IsRiskPath != nil {
+		for _, side := range []struct {
+			name  string
+			files []string
+		}{{"branch", c.BranchFiles}, {"base", c.BaseFiles}} {
+			for _, f := range cleanPaths(side.files) {
+				if c.IsRiskPath(f) {
+					why = append(why, "the "+side.name+" changed risk path "+f)
+					break
+				}
+			}
+		}
+	}
+	return len(why) > 0, why
+}
+
+// goPackages lists, sorted and once each, the directories of the Go files in files.
+func goPackages(files []string) []string {
+	var out []string
+	for _, f := range cleanPaths(files) {
+		if !strings.HasSuffix(f, ".go") {
+			continue
+		}
+		if dir := path.Dir(f); !slices.Contains(out, dir) {
+			out = append(out, dir)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func cleanPaths(files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		f = strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(f), "\\", "/")), "./")
+		if f != "" && f != "." {
+			out = append(out, f)
+		}
+	}
+	return out
 }

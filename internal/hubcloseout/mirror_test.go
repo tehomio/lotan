@@ -777,3 +777,23 @@ func TestVerifyCommitOnDefaultBranch(t *testing.T) {
 		t.Fatalf("older main ancestor rejected: %v", err)
 	}
 }
+
+// ChangedSides lists what each side changed since the merge base, the input
+// of the combined-change review requirement.
+func TestChangedSidesListsEachSideSinceTheMergeBase(t *testing.T) {
+	_, work, repo := archiveUpstream(t)
+	commitFile(t, work, "main", "gate.go", "package gate\n")
+	commitFile(t, work, branch, "auth.go", "package gate\n")
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+
+	sides, err := mirrors.ChangedSides(context.Background(), repo, "origin/main", "origin/"+branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sides.BranchFiles, []string{"auth.go", "feature.txt"}) || !slices.Equal(sides.BaseFiles, []string{"gate.go"}) {
+		t.Fatalf("ChangedSides = %+v; want each side's own files", sides)
+	}
+	if _, err := mirrors.ChangedSides(context.Background(), repo, "--output=x", "origin/"+branch); err == nil {
+		t.Fatal("ChangedSides accepted an option-like ref")
+	}
+}

@@ -93,6 +93,16 @@ All 10 routes under `/api/v1/repos/{repoId}/release-{plans,qualifications,promot
 
 The per-repository **Releases** tab (`/repos/:client/releases`) subscribes to `release-pipeline` SSE and displays the active Release Plan risk/collision card, RC Qualification & `ReleaseReadiness` attestation panel (with confirmation dialogs for Promote/Freeze/Waive), and Ring `0 -> 1 -> 2` promotion/soak-freeze tracker. The **Supervisors** screen renders enriched `release-plan-approve` and `release-promote` approval cards.
 
+## 6. Release Control Merge Authority (`supervisor-release-control`)
+
+With release control enabled for a repository (`[repos."<id>".release_control]`, wired by the release controller), an approved plan is the merge authority for what it names. The rules live in `internal/releasetrain` and every merge path shares them: `hubcloseout.CheckMerge`, closeout, the `BranchSyncer` and the `ReleasePRManager`.
+
+- **Plan authorization:** a PR the approved plan names merges in `patch-only` without `override` only while the plan is approved, the approved digest still matches its current contents, checks are green at the head, the acceptance gate passes at that head and any required combined-change review passed at exactly that head. Other `feat:` PRs stay held. Closeout no longer treats a planned PR as held: it archives, syncs and readies it, and leaves the merge to the release run, which merges in plan order.
+- **Release PR:** the approved plan replaces the `release-pr-merge` card for the run's own patch or minor Release Please PR, even with `release_pr_merge = "human"`. The merge audit records `authority: release-plan`. A major release still raises its card.
+- **Run-scoped hold:** a hold the hub set for a failed soak names its run in `hub_release_train.hold_run_id`. Only that run's fix PRs and its release PR pass it, and only while `updated_by` is the hub's own actor. A hold set or changed by a person admits nothing.
+- **Conflict beads:** a planned PR that conflicts with its base gets one drained fix bead per try, labelled `dedup:release:<plan>:<pr>:conflict:<try>` and filed under the epic when the head is `epic/<id>`. After 2 tries that do not resolve it, the syncer sends a `release-conflict-escalated` wake to a person.
+- **Combined-change review:** a review is required when a sync of the base had conflicts, when both sides changed the same Go package, or when either side changed a `risk_paths` file (migrations, proto, security surfaces). A failing verdict files one drained fix bead per head (`dedup:release:<plan>:<pr>:review:<sha>`).
+
 ## Related
 
 - [Agentic Benchmark & Golden Regression Suite](./scheduler-bench.md)
