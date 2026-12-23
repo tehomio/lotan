@@ -756,6 +756,7 @@ var repoManifest = Manifest{
 		"release":               "unit-only:release-run verb; internal/cli lifecycle_release_record_test.go (the epic release watch is IT-COND-01)",
 		"repo":                  "it:IT-ISO-03",
 		"report":                "it:IT-COND-01",
+		"security":              "unit-only:security findings and rotation verbs; internal/cli security_cmd_test.go",
 		"serve":                 "it:IT-ISO-05",
 		"service":               "unit-only:OS service unit install; internal/cli service_cmd_test.go",
 		"skill":                 coverOffline,
