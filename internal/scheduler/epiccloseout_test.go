@@ -407,25 +407,50 @@ func coWritePrivate(t *testing.T, path, body string) {
 	}
 }
 
-// TestReleaseAndAcceptanceReadTheRepositoryUserLayer: the closeout's
-// [release] and [acceptance] policies come from the repository's own user
-// layer, <RepoLayerDir>/lifecycle.toml (config.LifecycleOptions).
-func TestReleaseAndAcceptanceReadTheRepositoryUserLayer(t *testing.T) {
-	w := coWorld(t, "", "0\n", []string{"tevel-e"})
-	coLocalRelease(t, w, "")
+// coRepoLayer writes body as the repository's own user layer,
+// <RepoLayerDir>/lifecycle.toml, over global as the user's global overlay.
+func coRepoLayer(t *testing.T, w *world, global, body string) {
+	t.Helper()
+	coLocalRelease(t, w, global)
 	layout, err := config.ResolveLayout(w.S.Config.RepoRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	coWritePrivate(t, filepath.Join(layout.RepoLayerDir, "lifecycle.toml"),
-		"[release]\nmode = 'command'\ncommand = 'probe'\n[acceptance]\nmode = 'required'\n")
-	rel, err := w.S.resolveRelease(nil)
-	if err != nil || rel.Value != "command" {
-		t.Fatalf("release = %+v, %v; want the repository layer's command mode", rel, err)
+	coWritePrivate(t, filepath.Join(layout.RepoLayerDir, "lifecycle.toml"), body)
+}
+
+// TestReleaseReadsTheRepositoryUserLayer: a [release] command set only in
+// the repository's user layer runs as the merged epic's release probe.
+func TestReleaseReadsTheRepositoryUserLayer(t *testing.T) {
+	w := coWorld(t, "", "0\n", []string{"tevel-e"})
+	coRepoLayer(t, w, "", "[release]\nmode = 'command'\ncommand = 'probe'\n")
+	coMerge(w, "tevel-e", "", "m1")
+	w.Runner.Register([]string{"sh"}, "", 0)
+	coPass(t, w, "tevel-e")
+	coAssertClosed(t, w, "tevel-e")
+	probes := w.Runner.CallsMatching("sh")
+	if len(probes) != 1 || !slices.Equal(probes[0], []string{"sh", "-c", "probe"}) {
+		t.Fatalf("probe calls = %q, want one sh -c probe from the repository layer", probes)
 	}
-	acc, err := w.S.resolveAcceptance(nil)
-	if err != nil || acc.Mode.Value != "required" {
-		t.Fatalf("acceptance = %+v, %v; want the repository layer's required mode", acc, err)
+}
+
+// TestAcceptanceReadsTheRepositoryUserLayer: [acceptance] mode = "required"
+// in the repository's user layer, over a global overlay turning acceptance
+// off, holds an OpenSpec epic in acceptance instead of closing it or opening
+// its integration PR.
+func TestAcceptanceReadsTheRepositoryUserLayer(t *testing.T) {
+	w := coWorld(t, "", "2\n", []string{"tevel-e"}, coChangeEpic)
+	coRepoLayer(t, w, "[acceptance]\nmode = 'off'\n", "[acceptance]\nmode = 'required'\n")
+	repo := w.S.Config.RepoRoot
+	w.Runner.Register([]string{"git", "-C", repo, "fetch"}, "", 0)
+	w.Runner.Register([]string{"git", "-C", repo, "rev-parse", "--verify"}, coTip+"\n", 0)
+	coPass(t, w, "tevel-e")
+	coStage(t, w, "tevel-e", model.CloseoutAcceptanceRunning)
+	if len(w.Beads.Closed) != 0 {
+		t.Errorf("Closed = %v, want the epic held in acceptance", w.Beads.Closed)
+	}
+	if len(w.Github.Created) != 0 {
+		t.Errorf("created PRs = %v, want none while acceptance runs", w.Github.Created)
 	}
 }
 

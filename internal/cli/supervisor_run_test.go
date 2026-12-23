@@ -573,6 +573,9 @@ func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 				return []string{filepath.Join(repo, supervisorSkillRel), userCore(home)}
 			},
 			func(home, _ string) string { return userCore(home) }},
+		{"a consumer checkout's lone copy is not a fallback",
+			func(_, repo string) []string { return []string{filepath.Join(repo, supervisorSkillRel)} },
+			func(home, _ string) string { return userCore(home) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := adapterHome(t)
