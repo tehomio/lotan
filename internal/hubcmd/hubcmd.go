@@ -492,6 +492,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			Mirrors:        mirrors,
 			Trackers:       trackers,
 			Dispatcher:     dispatcher,
+			ClientVersions: dispatcher,
 			Server:         srv,
 			Changes:        srv.Registry(),
 			Webhooks:       webhooks,

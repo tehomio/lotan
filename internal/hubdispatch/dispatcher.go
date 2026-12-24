@@ -218,8 +218,9 @@ func (d *Dispatcher) RenewInterval() time.Duration { return d.opts.RenewInterval
 // (supervisor-release-control design §7: a plan item's minClientVersion for
 // a new asset format). A worker whose version does not parse (a dev build)
 // is held back too. An empty version clears the minimum. The release
-// controller sets it from the approved plan and sets it again after a
-// restart; it is not persisted.
+// controller (hubsupervisor.ReleaseController) sets it from the approved
+// plan on every pass, so it is set again after a restart, and clears it when
+// the run ends; it is not persisted.
 func (d *Dispatcher) SetMinClientVersion(hubRepoID, version string) error {
 	version = strings.TrimSpace(version)
 	if version != "" {

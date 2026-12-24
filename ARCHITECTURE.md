@@ -1358,7 +1358,10 @@ unavailable instead of running the agent unsandboxed.
 - **Minimum client version.** While a repository has a minimum client
   version, `internal/hubdispatch` leases its beads and acceptance runs only to
   workers at or above it. A worker whose version does not parse, such as a
-  dev build, is held back. Under release control the merge route refuses a
+  dev build, is held back. `ReleaseController` sets it from the approved
+  plan's items (`ReleaseControllerOptions.ClientVersions`, wired to the
+  dispatcher), applies it again on every pass because it is not persisted, and
+  clears it when the run ends. Under release control the merge route refuses a
   `lotan/update-assets-<version>` pull request with
   `409 asset-workers-behind` while any live worker runs an older version.
   `SetFleetTarget` refuses (`ErrFleetTarget`) a target that is invalid or
