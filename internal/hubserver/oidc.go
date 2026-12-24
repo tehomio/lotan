@@ -13,7 +13,6 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/oidcrp"
-	"github.com/tehomio/lotan/internal/releaseplan"
 )
 
 // OpenID Connect sign-in for people. With Options.OIDC set the hub serves
@@ -47,18 +46,14 @@ const (
 	actionTermAttach    = "terminal.attach"
 )
 
-// dangerousApprovalKinds are the approval cards whose approval deploys,
-// merges, promotes or opens the capability window: only an admin approves
-// them, and an OIDC admin needs a recent sign-in.
-var dangerousApprovalKinds = map[string]bool{
-	approvalKindDeploy:         true,
-	approvalKindReleaseTrain:   true,
-	approvalKindRenovateMerge:  true,
-	approvalKindReleasePRMerge: true,
-	releaseplan.PromoteKind:    true,
-	// Approving a release plan also opens the capability window.
-	releaseplan.PlanApproveKind: true,
-}
+// operatorApprovableKinds are the approval card kinds an operator may
+// approve. It is an allowlist: every other kind, including one the hub does
+// not know, needs the admin role and, for an OIDC admin, a recent sign-in.
+// Every kind the hub and its supervisors create today deploys, merges,
+// promotes, releases (self_release) or opens the capability window, so the
+// list is empty; add a kind only when approving it changes nothing that
+// rejecting it would not.
+var operatorApprovableKinds = map[string]bool{}
 
 // publicURL returns the configured public URL whose host is r's Host.
 func (s *Server) publicURL(r *http.Request) (*url.URL, bool) {
@@ -87,11 +82,8 @@ func (a *authenticator) oidcPrincipal(r *http.Request) (Principal, error) {
 	if a.oidc == nil || a.store == nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	for _, c := range r.Cookies() {
-		if c.Name != SessionCookie && c.Name != SecureSessionCookie || c.Value == "" {
-			continue
-		}
-		sess, err := a.store.LookupSessionByHash(r.Context(), hubstore.HashToken(c.Value), a.now())
+	for _, value := range sessionCookieValues(r) {
+		sess, err := a.store.LookupSessionByHash(r.Context(), hubstore.HashToken(value), a.now())
 		switch {
 		case errors.Is(err, hubstore.ErrSessionNotFound):
 			continue
@@ -103,6 +95,19 @@ func (a *authenticator) oidcPrincipal(r *http.Request) (Principal, error) {
 		return sessionPrincipal(sess), nil
 	}
 	return Principal{}, ErrUnauthenticated
+}
+
+// sessionCookieValues returns the non-empty values of r's OIDC session
+// cookies, the first cookie of each name only (__Host- first): a request
+// holding thousands of forged cookies still costs at most two lookups.
+func sessionCookieValues(r *http.Request) []string {
+	var out []string
+	for _, name := range []string{SecureSessionCookie, SessionCookie} {
+		if c, err := r.Cookie(name); err == nil && c.Value != "" {
+			out = append(out, c.Value)
+		}
+	}
+	return out
 }
 
 // sessionPrincipal is the Principal of a live OIDC session.
@@ -117,15 +122,13 @@ func sessionPrincipal(sess hubstore.Session) Principal {
 // revokeCookieSessions revokes the OIDC sessions r's cookies name (sign out,
 // or the session a fresh sign-in replaces) and returns the subject of the
 // first live one. Failures are logged: the cookie is cleared either way.
+// Without OIDC there are no such sessions and the store is not asked.
 func (s *Server) revokeCookieSessions(r *http.Request) (subject string) {
-	if s.opts.Store == nil {
+	if s.opts.OIDC == nil || s.opts.Store == nil {
 		return ""
 	}
-	for _, c := range r.Cookies() {
-		if c.Name != SessionCookie && c.Name != SecureSessionCookie || c.Value == "" {
-			continue
-		}
-		hash := hubstore.HashToken(c.Value)
+	for _, value := range sessionCookieValues(r) {
+		hash := hubstore.HashToken(value)
 		if subject == "" {
 			if sess, err := s.opts.Store.LookupSessionByHash(r.Context(), hash, s.auth.now()); err == nil {
 				subject = sess.Subject
@@ -291,6 +294,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	name, secure := SessionCookie, s.secureCookies(r)
 	if secure {
 		name = SecureSessionCookie
+		// A leftover admin-token cookie would win over this session
+		// (httpPrincipal checks it first). It is SameSite=Strict, so it may
+		// not have come with this cross-site redirect: expire it regardless.
+		http.SetCookie(w, &http.Cookie{
+			Name: SessionCookie, Value: "", Path: "/", MaxAge: -1,
+			HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: true,
+		})
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: name, Value: secret, Path: "/", Expires: sess.AbsoluteExpiresAt,
@@ -446,12 +456,13 @@ func (s *Server) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 	writeProto(w, http.StatusOK, &hubpb.RevokeSessionsResponse{Revoked: int32(n)}) //nolint:gosec // bounded by the stored sessions
 }
 
-// dangerousApprovalAdmitted checks whether deciding approval card kind with status
-// is a dangerous approval, and refuses it, 403 and audited, to a person who
+// dangerousApprovalAdmitted checks whether deciding approval card kind with
+// status is a dangerous approval (approving any kind not in
+// operatorApprovableKinds), and refuses it, 403 and audited, to a person who
 // may not make it now: an operator never, an OIDC admin only after a recent
 // sign-in. It returns false when the request must not proceed.
 func (s *Server) dangerousApprovalAdmitted(w http.ResponseWriter, r *http.Request, kind, status string, ev AuditEvent) bool {
-	if status != hubstore.ApprovalApproved || !dangerousApprovalKinds[kind] {
+	if status != hubstore.ApprovalApproved || operatorApprovableKinds[kind] {
 		return true
 	}
 	p, _ := PrincipalFrom(r.Context())
