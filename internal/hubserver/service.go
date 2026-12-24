@@ -56,6 +56,9 @@ type ServiceOptions struct {
 	// OnSupervisorConnect, when set, is called in its own goroutine after a
 	// supervisor attaches.
 	OnSupervisorConnect func(ctx context.Context)
+	// FleetGroup maps a host to its fleet host group; nil places every host
+	// in DefaultFleetGroup.
+	FleetGroup FleetGroupFunc
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -71,6 +74,9 @@ type Service struct {
 	mu    sync.Mutex
 	conns map[string]*conn    // by client id
 	sups  map[string]*supConn // by supervisor id
+
+	// fleet holds the per-group fleet version targets (fleet_target.go).
+	fleet fleetTargets
 }
 
 // NewService returns a Service registering clients in reg.
@@ -125,6 +131,8 @@ func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hu
 		MinVersion:        s.opts.MinVersion,
 		HeartbeatInterval: s.opts.HeartbeatInterval.String(),
 		StaleAfter:        s.opts.StaleAfter.String(),
+		// A host that was offline when the target changed gets it here.
+		FleetTarget: s.fleetTargetFor(req.GetHost()),
 	}
 	switch {
 	case hubRepoID != "":
@@ -173,6 +181,11 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 	s.log.Info("client connected", "client", c.clientID)
 	leases, detachDispatch := s.attachDispatch(stream.Context(), c)
 	defer detachDispatch()
+	if _, host, _, herr := s.reg.Dispatched(c.clientID); herr == nil {
+		if t := s.fleetTargetFor(host); t != nil {
+			c.trySend(fleetConnectMsg(t))
+		}
+	}
 
 	recvErr := make(chan error, 1)
 	go func() {
@@ -220,8 +233,10 @@ func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.Co
 	if err != nil || hubRepoID == "" {
 		return nil, func() {}
 	}
+	version, _ := s.reg.ClientVersion(c.clientID)
 	detach := d.Attach(hubdispatch.Worker{
 		ClientID: c.clientID, SessionID: c.sessionID, HubRepoID: hubRepoID, Capabilities: caps, Host: host,
+		ClientVersion: version,
 		Send: func(msg *hubpb.ConnectResponse) error {
 			sctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
 			defer cancel()

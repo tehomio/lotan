@@ -67,7 +67,9 @@ type fakeClient struct {
 	closes   chan *hubpb.TerminalClosed
 	// leases receives DispatchLease, LeaseRenewed and AbortLease messages.
 	leases chan *hubpb.ConnectResponse
-	ended  chan error
+	// fleet receives the hub's FleetTarget messages.
+	fleet chan *hubpb.FleetTarget
+	ended chan error
 }
 
 func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *hubpb.RegisterRequest, handle func(*hubpb.Request) *hubpb.Reply) *fakeClient {
@@ -90,6 +92,7 @@ func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *h
 		resizes:  make(chan *hubpb.TerminalResize, 16),
 		closes:   make(chan *hubpb.TerminalClosed, 16),
 		leases:   make(chan *hubpb.ConnectResponse, 16),
+		fleet:    make(chan *hubpb.FleetTarget, 16),
 		ended:    make(chan error, 1),
 	}
 	t.Cleanup(f.Close)
@@ -116,6 +119,8 @@ func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *h
 				f.closes <- body.TerminalClosed
 			case *hubpb.ConnectResponse_DispatchLease, *hubpb.ConnectResponse_LeaseRenewed, *hubpb.ConnectResponse_AbortLease:
 				f.leases <- msg
+			case *hubpb.ConnectResponse_FleetTarget:
+				f.fleet <- body.FleetTarget
 			}
 		}
 	}()

@@ -872,3 +872,38 @@ func TestReportOfADeletedBeadIsDroppedAndTheLeaseReleased(t *testing.T) {
 		t.Fatalf("closed = %v, want none", h.tracker.Closed)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+func TestMinimumClientVersionHoldsARepositorysBeadsBackFromOlderWorkers(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	h.versions["w-old"], h.versions["w-dev"], h.versions["w-new"] = "0.20.3", "dev", "0.21.0"
+	ready(h, beads.Bead("b1", "one"), beads.Bead("b2", "two"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"}, hubstore.Drain{BeadID: "b2"})
+	if err := h.d.SetMinClientVersion(testRepo, "v1"); err == nil {
+		t.Fatal("SetMinClientVersion(v1) succeeded, want a refused non-release version")
+	}
+	if err := h.d.SetMinClientVersion(testRepo, "0.21.0"); err != nil {
+		t.Fatal(err)
+	}
+	h.connect("w-old", 2, linux())
+	h.connect("w-dev", 2, linux())
+	h.connect("w-new", 1, linux())
+
+	h.tick()
+
+	if got := append(h.leases("w-old"), h.leases("w-dev")...); len(got) != 0 {
+		t.Fatalf("workers below the minimum got %v, want nothing", got)
+	}
+	if got := h.leases("w-new"); len(got) != 1 {
+		t.Fatalf("worker at the minimum got %v, want one lease", got)
+	}
+
+	// Clearing the minimum hands the rest to the older workers again.
+	if err := h.d.SetMinClientVersion(testRepo, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if got := append(h.leases("w-old"), h.leases("w-dev")...); len(got) != 1 {
+		t.Fatalf("after clearing the minimum the older workers got %v, want the remaining bead", got)
+	}
+}
