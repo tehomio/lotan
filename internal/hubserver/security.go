@@ -265,8 +265,8 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	if p.Role == RoleWebhook {
 		configuredFormat := s.defaultSecurityFormat(source)
 		if format != "" && !strings.EqualFold(format, configuredFormat) {
-			msg := fmt.Sprintf("format %q does not match configured webhook format %q", security.ScrubLine(format, 64), configuredFormat)
-			s.auditSecurityIngest(r, repoParam, source, AuditDenied, msg, map[string]any{"format": format})
+			msg := fmt.Sprintf("format %q does not match configured webhook format %q", auditFormat(format), configuredFormat)
+			s.auditSecurityIngest(r, repoParam, source, AuditDenied, msg, map[string]any{"format": auditFormat(format)})
 			writeError(w, http.StatusBadRequest, "format-mismatch", msg)
 			return
 		}
@@ -284,7 +284,7 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		safeErr := security.ScrubLine(err.Error(), 256)
-		s.auditSecurityIngest(r, repoParam, source, AuditFailed, safeErr, map[string]any{"format": format})
+		s.auditSecurityIngest(r, repoParam, source, AuditFailed, safeErr, map[string]any{"format": auditFormat(format)})
 		switch {
 		case errors.Is(err, security.ErrTooLarge):
 			writeError(w, http.StatusRequestEntityTooLarge, "too-large", safeErr)
@@ -301,7 +301,7 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(findings) > security.MaxFindingsPerBatch {
 		msg := fmt.Sprintf("batch has %d findings; limit is %d", len(findings), security.MaxFindingsPerBatch)
-		s.auditSecurityIngest(r, repoParam, source, AuditFailed, msg, map[string]any{"format": format, "received": len(findings)})
+		s.auditSecurityIngest(r, repoParam, source, AuditFailed, msg, map[string]any{"format": auditFormat(format), "received": len(findings)})
 		writeError(w, http.StatusBadRequest, "too-many-findings", msg)
 		return
 	}
@@ -392,12 +392,12 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		safeErr := security.ScrubLine(err.Error(), 256)
 		if errors.Is(err, hubstore.ErrSecretEchoBlocked) || errors.Is(err, security.ErrRawSecret) {
-			s.auditSecurityIngest(r, repo.HubRepoID, source, AuditFailed, "secret echo blocked", map[string]any{"format": format, "received": len(findings)})
+			s.auditSecurityIngest(r, repo.HubRepoID, source, AuditFailed, "secret echo blocked", map[string]any{"format": auditFormat(format), "received": len(findings)})
 			writeError(w, http.StatusBadRequest, "secret-echo-blocked", "finding rejected: suspected raw credential")
 			return
 		}
 		s.log.Warn("security ingest failed", "repo", repo.HubRepoID, "source", source, "err", safeErr)
-		s.auditSecurityIngest(r, repo.HubRepoID, source, AuditFailed, safeErr, map[string]any{"format": format, "received": len(findings)})
+		s.auditSecurityIngest(r, repo.HubRepoID, source, AuditFailed, safeErr, map[string]any{"format": auditFormat(format), "received": len(findings)})
 		writeError(w, http.StatusInternalServerError, "internal", "security ingest failed")
 		return
 	}
@@ -405,7 +405,7 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	s.publish(ChangeSecurity, repo.HubRepoID)
 	s.auditSecurityIngest(r, repo.HubRepoID, source, AuditOK, "", map[string]any{
 		"source":   source,
-		"format":   format,
+		"format":   auditFormat(format),
 		"received": outcome.Received,
 		"stored":   outcome.Stored,
 	})
@@ -422,6 +422,17 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		Stored:     outcome.Stored,
 		FindingIDs: outcome.FindingIDs,
 	})
+}
+
+// auditFormat is the ingest format as recorded in the audit log and error
+// text: the caller's format query value only when it is a known format, so
+// arbitrary caller text never reaches hub_action_audit.
+func auditFormat(format string) string {
+	switch format {
+	case security.SourceGeneric, security.SourceGovulncheck, security.SourceTrivy, security.SourceGitleaks, security.SourceSARIF:
+		return format
+	}
+	return "unknown"
 }
 
 func (s *Server) defaultSecurityFormat(source string) string {

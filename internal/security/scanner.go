@@ -136,6 +136,7 @@ func exposedCredentialName(s string) bool {
 var (
 	tokenLikeRE   = regexp.MustCompile(`[A-Za-z0-9+/_=-]{16,}`)
 	dottedTokenRE = regexp.MustCompile(`[A-Za-z0-9+/_=.-]{24,}`)
+	digitRunRE    = regexp.MustCompile(`[0-9]{16,}`)
 )
 
 func hasDigitAndLetter(s string) bool {
@@ -160,16 +161,32 @@ func hasTokenRun(s string) bool {
 			return true
 		}
 	}
+	return digitRunRE.MatchString(s) // a PIN or card-like number
+}
+
+// hasSymbolTokenRun reports whether free text holds a word (delimited by
+// whitespace or quotes) of 16 or more characters mixing letters and digits,
+// symbols allowed: a password such as "Xk9!mQ2$vL7#pR4@zW" that punctuation
+// splits into runs too short for hasTokenRun. It drops much ordinary code and
+// many paths, so it is applied to free text only, never to structural values.
+func hasSymbolTokenRun(s string) bool {
+	for _, w := range strings.FieldsFunc(s, func(r rune) bool {
+		return r <= ' ' || r == '"' || r == '\'' || r == '`'
+	}) {
+		if len(w) >= 16 && hasDigitAndLetter(w) {
+			return true
+		}
+	}
 	return false
 }
 
 // looksSecretBearing reports whether free text a producer wrote (a title, a
 // snippet, a message) may carry a credential no redaction pattern recognises:
-// it names a credential word, or it holds a token-like run (hasTokenRun).
-// Run it on text that has already been scrubbed, so a recognised token is
-// reduced to the redaction placeholder first.
+// it names a credential word, or it holds a token-like run (hasTokenRun,
+// hasSymbolTokenRun). Run it on text that has already been scrubbed, so a
+// recognised token is reduced to the redaction placeholder first.
 func looksSecretBearing(s string) bool {
-	return IsSecretName(s) || hasTokenRun(s)
+	return IsSecretName(s) || hasTokenRun(s) || hasSymbolTokenRun(s)
 }
 
 // mentionsCredential reports whether any of the rule metadata strings names a

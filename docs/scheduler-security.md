@@ -184,11 +184,21 @@ a wake. The guarantees stack:
 
 Error text built from a rejected document never quotes it.
 
-The text and token checks are heuristics that fail closed: a long versioned
-identifier or a UUID in a title or snippet also drops it. A credential shorter
-than 16 characters, or one made only of letters, that is not in a recognised
-shape and appears in a known tool's free text for a rule naming no credential
-is not caught; only classification by rule and tool keeps it out.
+The text and token checks are heuristics that fail closed. In free text (titles,
+snippets, code lines) any word of 16 or more characters between whitespace or
+quotes that mixes letters and digits counts, symbols included
+(`Xk9!mQ2$vL7#pR4@zW`), as does any run of 16 or more digits; so a long
+versioned identifier, a UUID or a path with digits in a title or snippet also
+drops it. Structural values only get the narrower run checks. Not caught, when
+not in a recognised shape and found in a known tool's free text for a rule
+naming no credential: a credential shorter than 16 characters, one made only of
+letters (or only of letters and symbols), and an all-lowercase dot-separated
+token whose parts are each shorter than 16 characters. Only classification by
+rule and tool keeps those out.
+
+The ingest audit record names the report format only when it is a known one
+(`generic`, `govulncheck`, `trivy`, `gitleaks`, `sarif`), and `unknown`
+otherwise, so a caller's `format` text never reaches the audit log.
 
 Findings stored before these rules existed are not migrated. The findings store
 has shipped only on the unreleased security epic branch, never on `main` or in a

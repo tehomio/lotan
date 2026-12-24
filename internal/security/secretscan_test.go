@@ -417,6 +417,7 @@ func TestScrubFindingKeepsNoProducerTextThatMayQuoteAToken(t *testing.T) {
 // Detail key names, structural values and rule ids are producer text too.
 func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
 	const keyTok, catTok, verTok, dotTok = "AKEYn6Ti3Ls8Er1GwZq7", "BCATn6Ti3Ls8Er1GwZq7", "QVERTOKa1b2c3d4e5f6g7", "DDOT.n6Ti3Ls8.Er1GwZq7.x9"
+	const symTok, pinTok = "Xk9!mQ2$vL7#pR4@zW", "8302917465029384"
 	cases := map[string]struct {
 		f         Finding
 		wantTitle string
@@ -431,6 +432,10 @@ func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
 		"rule only in detail": {Finding{Kind: KindSecretLeak, Title: "x",
 			Detail: map[string]string{"rule_id": "aws-key"}}, "Secret detected: aws-key", nil},
 		"rule id is a token": {Finding{Kind: KindSAST, RuleID: catTok, Title: "x", Detail: map[string]string{"tool": "mystery"}}, "Security finding", nil},
+		"symbol password": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Raw query built with " + symTok,
+			Detail: map[string]string{"tool": "semgrep", "lines": `engine = connect("db", "svc", "` + symTok + `")`, "path": "src/app/handlers/user_db.py"}}, "R7", []string{"tool", "path"}},
+		"digit run": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash",
+			Detail: map[string]string{"tool": "semgrep", "lines": "pin = " + pinTok}}, "Weak hash", []string{"tool"}},
 	}
 	for name, c := range cases {
 		c.f.Severity, c.f.Source = SeverityLow, "ci"
@@ -444,6 +449,6 @@ func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
 			}
 		}
 		got.RuleID = "" // the rule id itself is a coordinate the producer chose
-		assertNoSecrets(t, marshal(t, got), keyTok, catTok, verTok, dotTok)
+		assertNoSecrets(t, marshal(t, got), keyTok, catTok, verTok, dotTok, symTok, pinTok)
 	}
 }
