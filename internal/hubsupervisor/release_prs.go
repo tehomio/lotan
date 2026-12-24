@@ -337,38 +337,80 @@ type prRun struct {
 }
 
 func (m *ReleasePRManager) repo(ctx context.Context, repo hubstore.Repo, pol ReleaseRepoPolicy, now time.Time) ([]supervisorflows.WakeException, error) {
-	rt, err := releaseTrain(ctx, m.Store, repo.HubRepoID)
-	if err != nil {
+	r := &prRun{m: m, repo: repo, pol: pol, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
+	if err := r.refresh(ctx); err != nil {
 		return nil, err
-	}
-	hold, err := trainHold(ctx, m.Store, rt, m.Actor)
-	if err != nil {
-		return nil, err
-	}
-	plan, err := releasePlan(ctx, m.Plans, repo)
-	if err != nil {
-		return nil, err
-	}
-	var owner *hubstore.ReleaseOwner
-	ownerRec, err := m.Store.GetReleaseOwner(ctx, repo.HubRepoID)
-	switch {
-	case errors.Is(err, hubstore.ErrNotFound):
-	case err != nil:
-		return nil, fmt.Errorf("reading release owner: %w", err)
-	case ownerRec.OwnerRole == hubserver.RoleAdmin:
-		owner = &ownerRec
 	}
 	rows, err := m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repo.HubRepoID})
 	if err != nil {
 		return nil, fmt.Errorf("reading release PRs: %w", err)
 	}
-	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, hold: hold, plan: plan, owner: owner, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
 	for _, row := range rows {
 		r.rows[row.PRNumber] = row
 	}
 	defer r.notify()
 	err = r.run(ctx)
 	return r.wakes, errors.Join(append(r.errs, err)...)
+}
+
+// refresh (re-)reads what a person may decide at any time: the release
+// train and its hold, the release plan authorization and an admin's
+// ownership of the release.
+func (r *prRun) refresh(ctx context.Context) error {
+	m, repo := r.m, r.repo
+	rt, err := releaseTrain(ctx, m.Store, repo.HubRepoID)
+	if err != nil {
+		return err
+	}
+	hold, err := trainHold(ctx, m.Store, rt, m.Actor)
+	if err != nil {
+		return err
+	}
+	plan, err := releasePlan(ctx, m.Plans, repo)
+	if err != nil {
+		return err
+	}
+	var owner *hubstore.ReleaseOwner
+	ownerRec, err := m.Store.GetReleaseOwner(ctx, repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		return fmt.Errorf("reading release owner: %w", err)
+	case ownerRec.OwnerRole == hubserver.RoleAdmin:
+		owner = &ownerRec
+	}
+	r.rt, r.hold, r.plan, r.owner = rt, hold, plan, owner
+	return nil
+}
+
+// stillAllowed re-reads, directly before a merge under a release plan, what
+// a person may have decided since the pass took its snapshot, and reports
+// "" when the merge of pr may still go ahead, otherwise why it is held. A
+// pass without a plan keeps its snapshot (release control off: unchanged).
+func (r *prRun) stillAllowed(ctx context.Context, pr supervisorforge.PRSummary, class releasetrain.Classification) (string, error) {
+	if r.plan == nil {
+		return "", nil
+	}
+	before := r.plan
+	role := before.RoleOf(pr.Number, pr.HeadRef, pr.Labels)
+	if err := r.refresh(ctx); err != nil {
+		return "", err
+	}
+	switch {
+	case r.owner != nil:
+		return "release owned by " + r.owner.OwnerName, nil
+	case r.plan == nil || r.plan.PlanID != before.PlanID || r.plan.RunID != before.RunID:
+		return "release plan " + before.PlanID + " changed since this pass began", nil
+	}
+	if ok, _ := releasetrain.CheckHold(r.hold, r.plan.RunIDFor(r.plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels))); !ok {
+		return "release hold is set", nil
+	}
+	if role == releasetrain.PlanRoleRelease && class != releasetrain.ClassReleaseMajor {
+		if _, ok, why := releasetrain.CheckPlanAuthorization(r.plan, r.planPR(pr, class)); !ok {
+			return "release plan " + r.plan.PlanID + ": " + why, nil
+		}
+	}
+	return "", nil
 }
 
 func (r *prRun) notify() {
@@ -1015,6 +1057,16 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 		next.State = hubstore.ReleasePRAwaitingCI
 		return nil
 	}
+	// The snapshot is older than the forge reads: a person may have held,
+	// taken or frozen the release since.
+	why, err := r.stillAllowed(ctx, pr, class)
+	if err != nil {
+		return fmt.Errorf("re-reading the release's holds, plan and owner: %w", err)
+	}
+	if why != "" {
+		next.State, next.LastError = hubstore.ReleasePRHeld, why
+		return nil
+	}
 	req := hubcloseout.MergeRequest{
 		Number: pr.Number, HeadSHA: pr.HeadSHA, Method: r.pol.method(), Title: pr.Title, PRLabels: pr.Labels,
 		HeadRef: pr.HeadRef, Mode: releasetrain.Mode(r.rt.Mode), ReleaseHold: r.rt.ReleaseHold,
@@ -1026,8 +1078,8 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 		next.State, next.LastError = hubstore.ReleasePRHeld, scrubError(err)
 		return nil
 	}
-	// The snapshot is older than the forge reads: the Hub's approval-triggered
-	// merge may have claimed the slot since.
+	// The Hub's approval-triggered merge may have claimed the slot since
+	// the snapshot too.
 	live, err := r.m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
 		HubRepoID: r.repo.HubRepoID,
 		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
