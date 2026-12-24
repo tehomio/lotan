@@ -720,7 +720,7 @@ func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 func TestDeployBlanketAuthNeverSettlesANeedsHumanOrNeedsSpecBead(t *testing.T) {
 	auth := &BlanketDeployAuth{GrantID: "grant-nh", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
-	for _, label := range []string{"needs-human", "Needs-Spec"} {
+	for _, label := range []string{"needs-human", "Needs-Spec", "needs-human:yes"} {
 		t.Run(label, func(t *testing.T) {
 			h := newDpHarness(t, DeployBead{Unblocked: true, Labels: []string{"deploy", label}, BlanketAuth: auth})
 			h.cfg.Deploy.RequireApproval = true
@@ -731,6 +731,73 @@ func TestDeployBlanketAuthNeverSettlesANeedsHumanOrNeedsSpecBead(t *testing.T) {
 			}
 			if len(ws) != 0 || len(h.src.Attested) != 0 {
 				t.Fatalf("wakes = %+v, attested = %+v; want no deploy-exec and no attestation", ws, h.src.Attested)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+func TestDeployRechecksTheGrantBeforeDispatchingACardSettledUnderIt(t *testing.T) {
+	auth := &BlanketDeployAuth{GrantID: "grant-re", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
+	revoked := *auth
+	revoked.RevokedAt = testNow.Add(-time.Second)
+	// seed leaves a card approved under auth on an earlier tick, its
+	// deploy-exec not yet spent, marked blanket by its note or, when
+	// byDecidedBy, by its decided_by alone.
+	seedMarked := func(t *testing.T, d DeployBead, byDecidedBy bool) (*dpHarness, string) {
+		t.Helper()
+		h := newDpHarness(t, d)
+		h.cfg.Deploy.RequireApproval = true
+		h.src.Commit = "deadbeef"
+		bead := h.src.List[0]
+		id := DeployCardID(bead)
+		details := `{"commit":"deadbeef","files":[]}`
+		h.cards.Cards = map[string]DeployCard{id: {ID: id, Kind: DeployCardKind, Details: details}}
+		h.cards.Decisions = map[string]DeployDecision{id: DeployApproved}
+		if byDecidedBy {
+			h.cards.DecidedBy = map[string]string{id: DeployDecidedByBlanket}
+		} else {
+			h.cards.Notes = map[string]string{id: blanketApprovalNote(auth)}
+		}
+		return h, DeployExecKey(bead)
+	}
+	seed := func(t *testing.T, d DeployBead) (*dpHarness, string) { return seedMarked(t, d, false) }
+	held := map[string]DeployBead{
+		"grant revoked":                   {Unblocked: true, Labels: []string{"deploy"}, BlanketAuth: &revoked},
+		"bead labelled needs-human since": {Unblocked: true, Labels: []string{"deploy", "needs-human"}, BlanketAuth: auth},
+	}
+	for name, d := range held {
+		for mark, byDecidedBy := range map[string]bool{"note": false, "decided_by": true} {
+			t.Run(name+"/"+mark, func(t *testing.T) {
+				h, execKey := seedMarked(t, d, byDecidedBy)
+				if ws := h.tick(t); len(ws) != 0 {
+					t.Fatalf("wakes = %+v, want no deploy-exec", ws)
+				}
+				if got := h.counters.Get(execKey); got != 0 {
+					t.Fatalf("exec key = %d, want 0", got)
+				}
+			})
+		}
+	}
+	for name, tc := range map[string]struct {
+		d    DeployBead
+		want string
+	}{
+		"grant live and labels clear":   {DeployBead{Unblocked: true, Labels: []string{"deploy"}, BlanketAuth: auth}, DeployDecidedByBlanket},
+		"ask approved after revocation": {DeployBead{AskApproved: true, Labels: []string{"deploy"}, BlanketAuth: &revoked}, DeployDecidedByAsk},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, execKey := seed(t, tc.d)
+			ws := h.tick(t)
+			if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+				t.Fatalf("wakes = %+v, want one deploy-exec", ws)
+			}
+			if got := h.counters.Get(execKey); got != 1 {
+				t.Fatalf("exec key = %d, want 1", got)
+			}
+			facts, _ := ws[0].Facts["approval_attestation"].(map[string]any)
+			if facts["decided_by"] != tc.want {
+				t.Fatalf("attestation facts = %+v, want decided_by %q", facts, tc.want)
 			}
 		})
 	}

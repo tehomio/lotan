@@ -40,6 +40,7 @@ func TestExecuteRefusesOnHoldOrMissingApprovalWithoutRunning(t *testing.T) {
 		{"require_approval rejected", DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, Request{Adapter: "k8s", Approval: ApprovalRejected}, ErrApprovalRequired},
 		{"dangerous files need approval even when the adapter does not", DeployAdapterConfig{Command: []string{prog}}, Request{Adapter: "k8s", ChangedFiles: []string{"terraform/main.tf"}}, ErrApprovalRequired},
 		{"operator blast pattern needs approval", DeployAdapterConfig{Command: []string{prog}, BlastPatterns: []string{"payments/"}}, Request{Adapter: "k8s", ChangedFiles: []string{"payments/api.go"}}, ErrApprovalRequired},
+		{"blanket auth on a request naming no bead", DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, Request{Adapter: "k8s", BlanketAuth: true, BlanketGrantID: "grant-1"}, ErrApprovalRequired},
 		{"unknown adapter", DeployAdapterConfig{Command: []string{prog}}, Request{Adapter: "other"}, ErrUnknownAdapter},
 	}
 	for _, tt := range tests {
@@ -119,12 +120,12 @@ func TestExecuteBlanketAuthAuthorizesRequireApprovalAndDangerousBlastRadius(t *t
 		{
 			name: "waives require_approval without approval record",
 			cfg:  DeployAdapterConfig{Command: []string{prog}, RequireApproval: true},
-			req:  Request{Adapter: "k8s", BlanketAuth: true, BlanketGrantID: "grant-1"},
+			req:  Request{Adapter: "k8s", Bead: "lotan-1", BlanketAuth: true, BlanketGrantID: "grant-1"},
 		},
 		{
 			name:          "waives dangerous blast radius with pending approval",
 			cfg:           DeployAdapterConfig{Command: []string{prog}},
-			req:           Request{Adapter: "k8s", Approval: ApprovalPending, BlanketAuth: true, BlanketGrantID: "grant-2", ChangedFiles: []string{"terraform/main.tf"}},
+			req:           Request{Adapter: "k8s", Bead: "lotan-2", Approval: ApprovalPending, BlanketAuth: true, BlanketGrantID: "grant-2", ChangedFiles: []string{"terraform/main.tf"}},
 			wantDangerous: true,
 		},
 	}
