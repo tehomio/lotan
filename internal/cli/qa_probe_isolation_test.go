@@ -47,9 +47,19 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 	t.Setenv(repoEnv, t.TempDir())
 	t.Setenv(envQAProbe, "1")
 	t.Setenv(worker.EnvRun, "tevel-live")
-	t.Setenv(config.StateDirEnv, t.TempDir())
+	stateDir := t.TempDir()
+	t.Setenv(config.StateDirEnv, stateDir)
 
 	mutating := [][]string{
+		{"security", "record", "--source", "ci", "--format", "generic", "x.json"},
+		{"security", "audit"},
+		{"security", "audit", "--list=false"},
+		{"security", "rotate", "--rule", "r"},
+		{"security", "rotate", "--rule", "--list"},
+		{"security", "rotate", "--list=false", "--rule", "r"},
+		{"security", "rotate", "--rule", "r", "--", "--list"},
+		{"security", "rotate", "--list=bogus"},
+		{"security", "bogus"},
 		{"release"},
 		{"blocked", "--reason", "probe"},
 		{"ask", "--no-wait", "--question", "probe?"},
@@ -81,6 +91,16 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		})
 	}
 
+	t.Run("refused security verbs leave the state dir untouched", func(t *testing.T) {
+		entries, err := os.ReadDir(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("state dir = %v, want empty", entries)
+		}
+	})
+
 	t.Run("whitespace LOTAN_QA_PROBE still refuses", func(t *testing.T) {
 		t.Setenv(envQAProbe, "   ")
 		var out, errb bytes.Buffer
@@ -98,6 +118,18 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 			{"devops", "report", "--local", "--refresh=false"},
 			{"supervisor", "devops", "--json"},
 			{"supervisor", "plugins", "--json"},
+			{"supervisor", "security", "--json"},
+			{"security"},
+			{"security", "--help"},
+			{"security", "status"},
+			{"security", "list", "--json"},
+			{"security", "show", "id"},
+			{"security", "audit", "--list"},
+			{"security", "audit", "--list=1"},
+			{"security", "audit", "--help"},
+			{"security", "rotate", "--list"},
+			{"security", "rotate", "--list=t", "--rotation-status", "failed"},
+			{"security", "rotate", "--rule", "r", "--list"},
 		} {
 			if probeGuardRefuses(argv[0], argv[1:]) {
 				t.Errorf("probeGuardRefuses(%v) = true, want false", argv)
@@ -109,6 +141,11 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		}
 		if strings.Contains(errb.String(), envQAProbe) {
 			t.Fatalf("stderr = %q, must not mention %s", errb.String(), envQAProbe)
+		}
+		out.Reset()
+		errb.Reset()
+		if got := run([]string{"supervisor", "security", "--json"}, &out, &errb); got != exitOK {
+			t.Fatalf("run(supervisor security --json) = %d, want %d; stdout=%q stderr=%q", got, exitOK, out.String(), errb.String())
 		}
 	})
 
