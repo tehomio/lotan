@@ -1703,7 +1703,7 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 			return
 		}
 	}
-	needProbes := r.pol.RequireProbes || len(r.pol.Probes) > 0
+	needProbes := r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0
 	if p := r.pol.Soak.Probes; p != nil {
 		res, err := p.RunProbes(r.ctx)
 		if err != nil {
@@ -1884,7 +1884,7 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	interval := cmp.Or(r.pol.SoakConfig.SampleInterval, releasesoak.DefaultSampleInterval)
 	if !state.Outcome.Terminal() && (state.LastSampleAt == nil || r.now.Sub(*state.LastSampleAt) >= interval) {
 		soakCfg := r.pol.SoakConfig
-		if (r.pol.RequireProbes || len(r.pol.Probes) > 0) && r.pol.Soak.Probes == nil {
+		if (r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0) && r.pol.Soak.Probes == nil {
 			// Probes are required or configured without a reader: enable
 			// SignalProbes explicitly so releasesoak records missing data and
 			// never silently passes.

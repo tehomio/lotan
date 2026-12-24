@@ -172,14 +172,26 @@ type ReleaseControlRepoPolicy struct {
 	Fleet bool
 	// OperatorTargets are the configured operator targets by name.
 	OperatorTargets map[string]ReleaseOperatorTarget
-	// RequireProbes requires at least one configured probe for this
-	// repository; missing or unreadable probes never pass rollout or soak.
-	RequireProbes bool
+	// RequireProbes overrides whether probes are required for this repository:
+	// true requires probes for every archetype, false opts out, and nil
+	// follows the run's archetype (required for staged-monorepo and
+	// continuous-gitops). Missing or unreadable probes never pass rollout or soak.
+	RequireProbes *bool
 	// Probes are the configured URL or workflow probes by name.
 	Probes map[string]ReleaseProbe
 	// Soak are the repository's soak signal readers and SoakConfig its thresholds.
 	Soak       releasesoak.Sources
 	SoakConfig releasesoak.Config
+}
+
+// ProbesRequired reports whether probes are required for a run of archetype a.
+// An explicit RequireProbes value wins; otherwise staged-monorepo and
+// continuous-gitops require probes.
+func (p ReleaseControlRepoPolicy) ProbesRequired(a releasecontrol.Archetype) bool {
+	if p.RequireProbes != nil {
+		return *p.RequireProbes
+	}
+	return a == releasecontrol.ArchetypeStagedMonorepo || a == releasecontrol.ArchetypeContinuousGitOps
 }
 
 func (p ReleaseControlRepoPolicy) rolloutBranch() string { return cmp.Or(p.RolloutBranch, "main") }

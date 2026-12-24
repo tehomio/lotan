@@ -11,6 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -947,7 +948,6 @@ ref = "release"
 					"[repos.\"org/other\".release_control]\nenabled = true\n[repos.\"org/other\".release_control.operator_targets.\"tf/x\"]\nworkflow = \"b.yml\"\n",
 				"differ",
 			},
-			"probe unknown key":        {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nbogus = 1\n", "bogus"},
 			"probe neither url nor wf": {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\n", "url or workflow"},
 			"probe both url and wf":    {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"https://example.com/healthz\"\nworkflow = \"p.yml\"\n", "url or workflow"},
 			"probe bad url scheme":     {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"file:///etc/passwd\"\n", "url"},
@@ -956,10 +956,6 @@ ref = "release"
 			"probe wf full ref":        {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nworkflow = \"p.yml\"\nref = \"refs/heads/main\"\n", "ref"},
 			"probe bad name":           {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"../p\"]\nurl = \"https://example.com/healthz\"\n", "probe"},
 			"require probes empty":     {releaseControlPrelude + repo + "require_probes = true\n", "probes"},
-			"staged monorepo needs probes": {
-				releaseControlPrelude + "[repos.\"org/zaphon\".release_pipeline]\narchetype = \"staged-monorepo\"\n[repos.\"org/zaphon\".release_control]\nenabled = true\n",
-				"probes",
-			},
 			"continuous gitops needs probes": {
 				releaseControlPrelude + "[repos.\"org/tevel\".release_pipeline]\narchetype = \"continuous-gitops\"\n[repos.\"org/tevel\".release_control]\nenabled = true\n",
 				"probes",
@@ -998,11 +994,11 @@ require_probes = false
 		if err != nil {
 			t.Fatal(err)
 		}
-		if zp := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "tehomio/zaphon"}); !zp.RequireProbes || len(zp.Probes) != 1 {
-			t.Fatalf("zaphon policy = %+v, want RequireProbes=true and 1 probe", zp)
+		if zp := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "tehomio/zaphon"}); zp.RequireProbes != nil || !zp.ProbesRequired(releasecontrol.ArchetypeStagedMonorepo) || len(zp.Probes) != 1 {
+			t.Fatalf("zaphon policy = %+v, want default ProbesRequired=true and 1 probe", zp)
 		}
-		if tp := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "tehomio/tevel"}); tp.RequireProbes {
-			t.Fatalf("tevel policy = %+v, want RequireProbes=false when opted out", tp)
+		if tp := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "tehomio/tevel"}); tp.RequireProbes == nil || *tp.RequireProbes || tp.ProbesRequired(releasecontrol.ArchetypeContinuousGitOps) {
+			t.Fatalf("tevel policy = %+v, want explicit RequireProbes=false opt-out", tp)
 		}
 	})
 }

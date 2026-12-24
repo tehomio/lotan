@@ -408,6 +408,9 @@ func (quietSignals) ReadStuckWork(context.Context) (releasesoak.StuckWorkReading
 	return releasesoak.StuckWorkReading{}, nil
 }
 func (quietSignals) ReadAlerts(context.Context) ([]releasesoak.AlertReading, error) { return nil, nil }
+func (quietSignals) RunProbes(context.Context) ([]releasesoak.ProbeReading, error) {
+	return []releasesoak.ProbeReading{{Name: "smoke", OK: true}}, nil
+}
 
 // fakeSides answers the combined-change review rule's "what did each side
 // change": heads in shared changed the same Go package on both sides.

@@ -610,8 +610,10 @@ which journals the agent's lifetime and forwards signals.
   or a GitHub Actions `workflow`, `repo`, and `ref`). The
   parser refuses release control without an enabled release pipeline for that
   repository, `fleet` with an archetype other than `versioned-artifact`,
-  missing probes when `require_probes` holds (the default for `staged-monorepo`
-  and `continuous-gitops` archetypes), a probe setting neither or both of `url`
+  missing probes when `require_probes` holds (explicitly or for a configured
+  `staged-monorepo` or `continuous-gitops` archetype; at run time the
+  controller enforces the same default from the run's plan archetype unless
+  `require_probes = false`), a probe setting neither or both of `url`
   and `workflow`, and
   one operator target name that two repositories define differently, since
   the claim route resolves a target by name. The repository file schemas

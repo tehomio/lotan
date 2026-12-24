@@ -777,6 +777,7 @@ func TestReleaseControlRunsAGitOpsPlanQualifiedOnItsPullRequestBeforeTheMerge(t 
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
 	g.pol.Fleet = false
+	g.pol.Soak.Probes = quietSignals{}
 	p := g.plan(t, rcPlan)
 	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
 	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
@@ -813,6 +814,7 @@ func TestReleaseControlRollsAStagedMonorepoComponentOutThroughItsInstancePin(t *
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
 	g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+	g.pol.Soak.Probes = quietSignals{}
 	p := g.plan(t, rcPlan)
 	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeStagedMonorepo), g.clk.now()
 	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
@@ -1023,6 +1025,7 @@ func TestReleaseControlRetriesAStagedMonorepoPinThroughItsOwnHold(t *testing.T) 
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
 	g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+	g.pol.Soak.Probes = quietSignals{}
 	p := g.plan(t, rcPlan)
 	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeStagedMonorepo), g.clk.now()
 	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
@@ -1072,6 +1075,7 @@ func TestReleaseControlVerifiesAGitOpsRolloutOnItsOwnMergeNotItsCompanions(t *te
 	ctx := context.Background()
 	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"change"}],"databaseRollback":"proven"}`)
 	g.pol.Fleet = false
+	g.pol.Soak.Probes = quietSignals{}
 	p := g.plan(t, rcPlan)
 	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
 	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
@@ -1216,11 +1220,12 @@ func isSev1(e supervisorflows.WakeException) bool {
 }
 
 func TestReleaseControlRequiredProbesWithoutReaderNeverPass(t *testing.T) {
-	t.Run("gitops rollout waits without probe reader", func(t *testing.T) {
+	t.Run("continuous-gitops plan without config opt-out waits in rollout and escalates in soak without probes", func(t *testing.T) {
 		ctx := context.Background()
 		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
 		g.pol.Fleet = false
-		g.pol.RequireProbes = true
+		g.pol.RequireProbes = nil
+		g.pol.Probes = nil
 		g.pol.Soak.Probes = nil
 		p := g.plan(t, rcPlan)
 		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
@@ -1238,16 +1243,27 @@ func TestReleaseControlRequiredProbesWithoutReaderNeverPass(t *testing.T) {
 			g.tick(t)
 		}
 		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
-			t.Fatalf("state = %s, want rolling_out (must wait when probes are required but unreadable)", got.State)
+			t.Fatalf("state = %s, want rolling_out (must wait when plan archetype requires probes and none are configured)", got.State)
 		}
 		if step := g.steps(t, run.RunID, 1)["rollout"]; !strings.Contains(step.DetailJSON, "probe") {
 			t.Fatalf("rollout detail = %s, want waiting reason mentioning probes", step.DetailJSON)
+		}
+
+		// Once rollout completes, soak also enforces probes by plan archetype and
+		// escalates instead of passing when no probe reader is available.
+		g.pol.Soak.Probes = quietSignals{}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		g.pol.Soak.Probes = nil
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 60)
+		if step := g.steps(t, run.RunID, 1)["soak"]; step.Status != hubstore.ReleaseStepFailed || !strings.Contains(step.DetailJSON, "probes") {
+			t.Fatalf("soak step = %+v, want failed/escalated mentioning probes", step)
 		}
 	})
 
 	t.Run("soak escalates instead of passing when probes are required without reader", func(t *testing.T) {
 		g := newRCRig(t, lotanControl)
-		g.pol.RequireProbes = true
+		g.pol.RequireProbes = new(true)
 		g.pol.Soak.Probes = nil
 		run := g.attach(t)
 		g.qualify(t, rcRelSHA, "0.16.0")

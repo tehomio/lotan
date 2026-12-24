@@ -227,11 +227,12 @@ invalid-release-run-state`) until an admin cancels it.
 - **Soak.** The hub compares fixed signals with a baseline taken before the
   rollout: health, restarts, WARN and ERROR rate, live workers and
   supervisors, drains, stuck work, alerts and configured probes. Missing data
-  extends the soak and never passes it. Repositories with
-  `staged-monorepo` (`zaphon`) or `continuous-gitops` (`tevel`) archetypes
-  require at least one configured URL or workflow probe under
-  `[repos."<id>".release_control.probes."<name>"]` (unless `require_probes =
-  false` is set explicitly); missing, unreadable, in-progress, or empty probe
+  extends the soak and never passes it. Runs with `staged-monorepo` (`zaphon`)
+  or `continuous-gitops` (`tevel`) archetypes require at least one configured
+  URL or workflow probe under `[repos."<id>".release_control.probes."<name>"]`
+  by default — enforced both at config load when the repository's archetype is
+  configured and at run time from the plan's archetype — unless `require_probes
+  = false` is set explicitly; missing, unreadable, in-progress, or empty probe
   results block rollout verification and soak completion (never a silent pass).
   The supervisor may extend a soak (up to twice its planned length) or fail it,
   never shorten or pass it; under release control

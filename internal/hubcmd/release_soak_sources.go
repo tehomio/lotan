@@ -200,7 +200,7 @@ func (s *soakReaders) sources(repo hubstore.Repo, pol hubsupervisor.ReleaseContr
 		StuckWork: stuckWorkReader{registry: s.registry, store: s.store, now: s.clock},
 		Alerts:    alertReader{store: s.store, hubRepoID: repo.HubRepoID},
 	}
-	if len(pol.Probes) > 0 || pol.RequireProbes {
+	if len(pol.Probes) > 0 || (pol.RequireProbes != nil && *pol.RequireProbes) {
 		src.Probes = &probeReader{
 			repo:   repo,
 			probes: maps.Clone(pol.Probes),

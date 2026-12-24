@@ -34,9 +34,8 @@ var (
 // parseRepoReleaseControl validates one [repos."<id>".release_control] table.
 // A refusal names the key and the allowed range, never the offending value.
 // id is the lowercased repository key; it is the default repository of the
-// table's operator targets and workflow probes. archetype is the repository's
-// configured [repos."<id>".release_pipeline] archetype ("" when unset).
-func parseRepoReleaseControl(prefix, id, archetype string, t repoReleaseControlTable) (hubsupervisor.ReleaseControlRepoPolicy, error) {
+// table's operator targets and workflow probes.
+func parseRepoReleaseControl(prefix, id string, t repoReleaseControlTable) (hubsupervisor.ReleaseControlRepoPolicy, error) {
 	var p hubsupervisor.ReleaseControlRepoPolicy
 	if t.Enabled != nil {
 		p.Enabled = *t.Enabled
@@ -84,9 +83,8 @@ func parseRepoReleaseControl(prefix, id, archetype string, t repoReleaseControlT
 	}
 	p.OperatorTargets = targets
 	if t.RequireProbes != nil {
-		p.RequireProbes = *t.RequireProbes
-	} else if archetype == hubstore.ReleaseArchetypeStagedMonorepo || archetype == hubstore.ReleaseArchetypeContinuousGitOps {
-		p.RequireProbes = true
+		v := *t.RequireProbes
+		p.RequireProbes = &v
 	}
 	probes, err := parseReleaseProbes(prefix+".probes", id, t.Probes)
 	if err != nil {
@@ -262,6 +260,10 @@ func (c SupervisorConfig) ReleaseControlPolicy(repo hubstore.Repo) hubsupervisor
 	p.RolloutWorkflows = slices.Clone(p.RolloutWorkflows)
 	p.OperatorTargets = maps.Clone(p.OperatorTargets)
 	p.Probes = maps.Clone(p.Probes)
+	if p.RequireProbes != nil {
+		v := *p.RequireProbes
+		p.RequireProbes = &v
+	}
 	return p
 }
 
@@ -282,7 +284,7 @@ func (c *SupervisorConfig) validateReleaseControl() error {
 		if ov.ReleaseControl.Fleet && ov.ReleasePipeline.Archetype != "" && ov.ReleasePipeline.Archetype != hubstore.ReleaseArchetypeVersionedArtifact {
 			return fmt.Errorf("%s.fleet requires the %q release archetype", prefix, hubstore.ReleaseArchetypeVersionedArtifact)
 		}
-		if ov.ReleaseControl.RequireProbes && len(ov.ReleaseControl.Probes) == 0 {
+		if ov.ReleaseControl.ProbesRequired(releasecontrol.Archetype(ov.ReleasePipeline.Archetype)) && len(ov.ReleaseControl.Probes) == 0 {
 			return fmt.Errorf("%s.probes: probes are required for this repository (configure at least one entry in %s.probes, or set require_probes = false)", prefix, prefix)
 		}
 		for name, t := range ov.ReleaseControl.OperatorTargets {

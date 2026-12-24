@@ -350,7 +350,7 @@ func TestSoakProbeReaderRunsConfiguredURLAndWorkflowProbes(t *testing.T) {
 	readers := &soakReaders{forge: forge, httpClient: urlSrv.Client()}
 
 	// Required probes with none configured: reader is wired and returns an error (missing data, never a pass).
-	missingSrc := readers.sources(repo, hubsupervisor.ReleaseControlRepoPolicy{RequireProbes: true})
+	missingSrc := readers.sources(repo, hubsupervisor.ReleaseControlRepoPolicy{RequireProbes: new(true)})
 	if missingSrc.Probes == nil {
 		t.Fatal("sources() did not wire Probes when RequireProbes is true")
 	}
@@ -359,7 +359,7 @@ func TestSoakProbeReaderRunsConfiguredURLAndWorkflowProbes(t *testing.T) {
 	}
 
 	pol := hubsupervisor.ReleaseControlRepoPolicy{
-		RequireProbes: true,
+		RequireProbes: new(true),
 		Probes: map[string]hubsupervisor.ReleaseProbe{
 			"asherah": {URL: urlSrv.URL + "/healthz"},
 			"smoke":   {Workflow: "soak_probe.yml", Repo: "tehomio/tevel", Ref: "main"},

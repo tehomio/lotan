@@ -2050,7 +2050,7 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 			ov.ReleasePipeline = rp
 		}
 		if rt.ReleaseControl != nil {
-			rc, err := parseRepoReleaseControl(prefix+".release_control", norm, ov.ReleasePipeline.Archetype, *rt.ReleaseControl)
+			rc, err := parseRepoReleaseControl(prefix+".release_control", norm, *rt.ReleaseControl)
 			if err != nil {
 				return err
 			}
