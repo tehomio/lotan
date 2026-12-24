@@ -598,11 +598,24 @@ func (d DirectForges) WithForge(ctx context.Context, hubRepoID string, fn func(s
 // Its repoRoot argument is a hub_repo_id (the server has no checkouts, so a
 // server-side flow source names repositories by hub_repo_id), resolved
 // through Forges. MergePR applies the release-train gate before gh runs: a
-// release_hold blocks every merge, and patch-only holds a capability or
-// unclassifiable pull request (hubcloseout.ErrMergeBlocked).
+// release_hold blocks every merge except the run-scoped exception of a hold
+// the hub set for a release run's failed soak, and patch-only holds a
+// capability or unclassifiable pull request (hubcloseout.ErrMergeBlocked).
 type ServerForge struct {
 	Forges ForgeOpener
 	Trains ReleaseTrainReader
+	// Holds, when set, reads the hold's hold_run_id, so a hold the hub set
+	// for a release run's failed soak still admits that run's own fix and
+	// release pull requests (releasetrain.CheckHold); nil admits nothing
+	// through a hold.
+	Holds ReleaseHoldReader
+	// Plans, when set, is the approved release plan authorization of the
+	// repository (the one the hub server's merge route applies), resolved
+	// through Repos; nil, or nil Repos, applies none.
+	Plans ReleasePlanSource
+	Repos interface {
+		GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error)
+	}
 }
 
 var _ supervisorforge.Client = ServerForge{}
@@ -651,6 +664,10 @@ func (s ServerForge) MergePR(ctx context.Context, hubRepoID string, number int, 
 	if err != nil {
 		return fmt.Errorf("reading the release train of %s: %w", hubRepoID, err)
 	}
+	hold, plan, err := s.releaseControl(ctx, hubRepoID, rt)
+	if err != nil {
+		return err
+	}
 	return s.with(ctx, hubRepoID, func(f supervisorforge.Client, root string) error {
 		prs, err := f.ListOpenPRs(ctx, root, nil, nil)
 		if err != nil {
@@ -668,11 +685,39 @@ func (s ServerForge) MergePR(ctx context.Context, hubRepoID string, number int, 
 		if err := hubcloseout.CheckMerge(hubcloseout.MergeRequest{
 			Number: number, HeadSHA: headSHA, Method: method, Title: pr.Title, PRLabels: pr.Labels, HeadRef: pr.HeadRef,
 			Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold,
+			HoldRunID: hold.RunID, HoldSetByHub: hold.SetByHub, Plan: plan, ChecksState: pr.ChecksState,
 		}); err != nil {
 			return fmt.Errorf("pull request #%d of %s: %w", number, hubRepoID, err)
 		}
 		return f.MergePR(ctx, root, number, headSHA, method)
 	})
+}
+
+// releaseControl is the run-scoped exception of rt's hold and the approved
+// plan authorization of hubRepoID, the release control inputs the hub
+// server's merge route gives hubcloseout.CheckMerge. An unreadable input fails
+// the merge closed.
+func (s ServerForge) releaseControl(ctx context.Context, hubRepoID string, rt hubstore.ReleaseTrain) (releasetrain.Hold, *releasetrain.PlanAuthorization, error) {
+	hold := releasetrain.Hold{Active: rt.ReleaseHold}
+	if s.Holds != nil {
+		h, err := trainHold(ctx, s.Holds, rt, "")
+		if err != nil {
+			return hold, nil, fmt.Errorf("release hold of %s: %w", hubRepoID, err)
+		}
+		hold = h
+	}
+	if s.Plans == nil || s.Repos == nil {
+		return hold, nil, nil
+	}
+	repo, err := s.Repos.GetRepo(ctx, hubRepoID)
+	if err != nil {
+		return hold, nil, fmt.Errorf("repo %s: %w", hubRepoID, err)
+	}
+	plan, err := releasePlan(ctx, s.Plans, repo)
+	if err != nil {
+		return hold, nil, fmt.Errorf("%s: %w", hubRepoID, err)
+	}
+	return hold, plan, nil
 }
 
 // ClosePR implements supervisorforge.Client.

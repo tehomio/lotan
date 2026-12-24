@@ -549,6 +549,12 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	serverForge := hubsupervisor.ServerForge{
 		Forges: hubsupervisor.DirectForges{Repos: deps.Store, Forge: supervisorForge(deps.Forge)},
 		Trains: deps.Store,
+		Holds:  deps.Store,
+		Repos:  deps.Store,
+	}
+	if deps.ReleaseControl != nil {
+		// The hub server's merge route reads the same late-bound plans.
+		serverForge.Plans = deps.ReleaseControl.Plans
 	}
 	serviceRelay := hubsupervisor.ServiceRelay{Caller: deps.Server}
 	relay := &hubsupervisor.HubActionRelay{
