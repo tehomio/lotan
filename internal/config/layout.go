@@ -269,9 +269,10 @@ func remoteURLs(root string) (map[string]string, error) {
 	return urls, nil
 }
 
-// hasLotanSourceMarker reports whether the generated payload marker is a regular file at root.
+// hasLotanSourceMarker reports whether the generated payload marker is a regular file at root. It
+// is not followed when it is a symlink: a link to a regular file elsewhere is no marker.
 func hasLotanSourceMarker(root string) bool {
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(lotanSourceMarker)))
+	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(lotanSourceMarker)))
 	return err == nil && info.Mode().IsRegular()
 }
 
@@ -578,6 +579,8 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err := checkLegacyWith(layout, worktrees); err != nil {
 		return nil, err
 	}
+	// Every private home-side layer Load opens (the overlay config.toml files as well as
+	// ~/.lotan/config.toml and the automatic home layer) passes the same private-file check here.
 	layers, err := layout.layers(explicit)
 	if err != nil {
 		return nil, err
@@ -585,11 +588,12 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	paths := make([]string, 0, len(layers))
 	for _, layer := range layers {
 		paths = append(paths, layer.path)
-		open := openHomePath
+		var open func(string, bool) (*os.File, error)
 		switch layer.kind {
 		case layerUserGlobal:
 			open = openUserGlobalPath
 		case layerHome:
+			open = openHomePath
 		default:
 			continue
 		}
@@ -616,10 +620,10 @@ func LayerPaths(repoRoot, explicit string) []string {
 }
 
 // openUserGlobalPath opens a user-global config layer (~/.lotan/config.toml or
-// ~/.lotan/overlay/config.toml) under the same private-file rule as the home-local layer: a
-// regular, single-link, owner-owned 0600 file reached without a symlink. A missing file is the
-// normal case and returns (nil, nil); anything unsafe is a config error naming the path and
-// reason, raised before a byte of it is decoded.
+// <UserLayerDir>/config.toml) under the same private-file rule as the home-local layers
+// (openHomePath): a regular, single-link, owner-owned 0600 file reached without a symlink. A
+// missing file is the normal case and returns (nil, nil); anything unsafe is a config error naming
+// the path and reason, raised before a byte of it is decoded.
 func openUserGlobalPath(path string, tolerateUnreadable bool) (*os.File, error) {
 	f, err := fspath.OpenPrivateRegular(path)
 	if err == nil {
