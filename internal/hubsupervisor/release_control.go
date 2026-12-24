@@ -864,16 +864,18 @@ type rcDetail struct {
 	Offline         []string   `json:"offline,omitempty"`
 
 	// fix
-	FailedStep  string          `json:"failed_step,omitempty"`
-	FailedAt    *time.Time      `json:"failed_at,omitempty"`
-	BaseSHA     string          `json:"base_sha,omitempty"`
-	FixPRs      []int           `json:"fix_prs,omitempty"`
-	RefusedPRs  []int           `json:"refused_fix_prs,omitempty"`
-	FrozenPlans []rcFrozenPlan  `json:"frozen_plans,omitempty"`
-	HeldVersion string          `json:"held_version,omitempty"`
-	EscalatedAt *time.Time      `json:"escalated_at,omitempty"`
-	Changes     []rcFixChange   `json:"changes,omitempty"`
-	Extra       json.RawMessage `json:"extra,omitempty"`
+	FailedStep  string         `json:"failed_step,omitempty"`
+	FailedAt    *time.Time     `json:"failed_at,omitempty"`
+	BaseSHA     string         `json:"base_sha,omitempty"`
+	FixPRs      []int          `json:"fix_prs,omitempty"`
+	RefusedPRs  []int          `json:"refused_fix_prs,omitempty"`
+	FrozenPlans []rcFrozenPlan `json:"frozen_plans,omitempty"`
+	HeldVersion string         `json:"held_version,omitempty"`
+	EscalatedAt *time.Time     `json:"escalated_at,omitempty"`
+	// Rank numbers the run's failures across its attempts (failureRank).
+	Rank    int             `json:"rank,omitempty"`
+	Changes []rcFixChange   `json:"changes,omitempty"`
+	Extra   json.RawMessage `json:"extra,omitempty"`
 }
 
 // keepRouteKeys takes the route-owned keys of the stored detail_json.
@@ -1017,7 +1019,7 @@ func (r *rcRun) bindApproval() {
 		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 			fmt.Sprintf("Release run %s of plan %s cannot be approved: %v", r.run.RunID, r.plan.PlanID, err), digest,
 			releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "stop": stopNotApprovable, "reason": err.Error()},
-				"release run "+r.run.RunID+" cannot start until a person changes its release contents"))
+				"release run "+r.run.RunID+" cannot start until a person changes its release contents", 0))
 		return
 	}
 	by := ""
@@ -1131,7 +1133,7 @@ func (r *rcRun) digestStands() bool {
 		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 			fmt.Sprintf("Release run %s: the changed release contents cannot be approved: %v", r.run.RunID, err), digest,
 			releaseBlocked(map[string]any{"run_id": r.run.RunID, "stop": stopNotApprovable, "reason": err.Error()},
-				"release run "+r.run.RunID+" cannot go on until a person changes its release contents"))
+				"release run "+r.run.RunID+" cannot go on until a person changes its release contents", 0))
 		return false
 	}
 	card, ok := r.controlCard(in, digest, r.approvedInput(), true)

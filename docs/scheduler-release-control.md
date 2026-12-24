@@ -170,7 +170,10 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   ran in the attempt, or the revert conflicts: the run goes to `needs_human`.
   That freeze (`release-step-failed`) and every `release-needs-human` wake
   carry `at_risk: [release]` and `blocking`, so each is a sev1
-  `needs_decision` escalation that counts as needs-you.
+  `needs_decision` escalation that counts as needs-you. Each failure of the
+  run, across attempts, carries the next `condition_rank`, so a later failure
+  (a new attempt, or the same attempt after a person resumed it) reopens an
+  answered escalation instead of staying quiet.
 - **Retries.** A run has at most `max_attempts` attempts. The next one starts
   without a new approval only when everything merged since is the run's own fix
   PRs, and none changes a `gate_paths` file, adds a migration or follows a

@@ -1039,6 +1039,73 @@ func TestReleaseControlAsksAtOnceAfterTheLastAttemptRollsBack(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestReleaseControlReopensAnAnsweredFreezeWhenTheRetryFailsAgain(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	first := freezes(g)
+	if len(first) != 1 {
+		t.Fatalf("freeze wakes = %+v, want one for the first attempt", first)
+	}
+
+	// A person answers that freeze; the run's fix lands and the second
+	// attempt fails its soak the same way.
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 11, Title: "fix(hub): finish acceptance runs", HeadRef: "fix/acceptance", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, "internal/acceptance/run.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	g.f.setPR(repoID, 11, func(p *fakeRCPR) { p.merged = true })
+	g.f.heads[repoID+"/main"] = rcMainSHA2
+	g.f.setRuns(rcMainSHA2, github.WorkflowRun{DatabaseID: 901, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA2})
+	g.f.releases["v0.16.1"] = &supervisorforge.ReleaseView{TagName: "v0.16.1", Assets: []supervisorforge.ReleaseAsset{{Name: "x"}}}
+	g.f.putFile(rcTevel, "lotan-settings-2", rcFile, "spec:\n"+markerLine("v0.15.0")+"\n")
+	g.until(t, run.RunID, hubstore.ReleaseRunPreparing, 5)
+	g.qualify(t, rcRelSHA2, "0.16.1")
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) {
+		p.merged, p.closed = false, false
+		p.pr.HeadSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	})
+	g.f.onMerge = func(repo string, n int) {
+		if repo == rcTevel && n == rcCompanion {
+			g.rt.set("0.16.1", "boot-4", g.clk.now())
+		}
+	}
+	soakFailed(t, g, run.RunID)
+	all := freezes(g)
+	if len(all) != 2 {
+		t.Fatalf("freeze wakes = %+v, want one per failed attempt", all)
+	}
+	// The same subject, worse than the answered state: the supervisor
+	// reopens it as an open sev1 instead of keeping it quiet.
+	a, b := all[0], all[1]
+	if supervisorflows.Subject(a.Flow, a.Kind, a.Repo, a.Target, a.Facts) != supervisorflows.Subject(b.Flow, b.Kind, b.Repo, b.Target, b.Facts) {
+		t.Fatalf("freeze subjects differ: %+v vs %+v", a, b)
+	}
+	if worse, _ := supervisorflows.Worse(snapshotOf(a), snapshotOf(b)); !worse || !isSev1(b) {
+		t.Fatalf("second freeze = %+v after %+v, want a sev1 worse than the answered first", b, a)
+	}
+}
+
+// freezes are the sev1 train-freeze wakes of the release runs.
+func freezes(g *rcRig) []supervisorflows.WakeException {
+	var out []supervisorflows.WakeException
+	for _, w := range g.woke(hubsupervisor.WakeReleaseStepFailed) {
+		if isSev1(w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// snapshotOf is the state of e's subject an answer to it remembers.
+func snapshotOf(e supervisorflows.WakeException) supervisorflows.Snapshot {
+	sev, atRisk, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts)
+	return supervisorflows.NewSnapshot(sev, atRisk, e.Facts)
+}
+
 // isSev1 reports whether e classifies as a sev1: an open needs_decision
 // escalation that counts as needs-you.
 func isSev1(e supervisorflows.WakeException) bool {

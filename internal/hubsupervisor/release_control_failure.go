@@ -120,16 +120,22 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 		}
 		fix.FrozenPlans = frozen
 	}
+	var rank int
 	if f := fixStep(steps); f != nil {
 		f.detail.FailedStep, f.detail.FailedAt, f.detail.Failure, f.detail.Stops = fix.FailedStep, fix.FailedAt, fix.Failure, fix.Stops
 		f.detail.HeldVersion = cmp.Or(fix.HeldVersion, f.detail.HeldVersion)
 		f.detail.FrozenPlans = mergeFrozen(f.detail.FrozenPlans, fix.FrozenPlans)
 		f.row.Status = hubstore.ReleaseStepRunning
+		rank = r.failureRank(f)
 		if !r.putStep(f) {
 			return false
 		}
-	} else if _, ok := r.addStep(steps, stepKindFix, r.repo.HubRepoID, fix); !ok {
-		return false
+	} else {
+		fix.Rank = r.failureRank(&rcStep{detail: fix})
+		if _, ok := r.addStep(steps, stepKindFix, r.repo.HubRepoID, fix); !ok {
+			return false
+		}
+		rank = fix.Rank
 	}
 	next := r.run
 	next.State = string(out.State)
@@ -140,7 +146,7 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 	r.putStep(s)
 	switch {
 	case out.State == releasecontrol.StateNeedsHuman:
-		r.needsHuman(reason, out.Stops)
+		r.needsHuman(reason, out.Stops, rank)
 	case merged && s.kind() != releasecontrol.StepFleet:
 		// The run's hold froze the train: a release stuck behind its own
 		// failure is a sev1 even while the run retries (design §9).
@@ -150,18 +156,39 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 			fmt.Sprintf("freeze:%d", r.run.Attempt),
 			releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
 				"step": s.row.Kind, "reason": reason, "frozen_plans": len(fix.FrozenPlans), "fix_label": ReleaseFixLabelPrefix + r.run.RunID},
-				"the release train of "+r.repo.HubRepoID+" is held and its queued plans frozen until release run "+r.run.RunID+" is fixed"))
+				"the release train of "+r.repo.HubRepoID+" is held and its queued plans frozen until release run "+r.run.RunID+" is fixed", rank))
 	}
 	return false
+}
+
+// failureRank gives fix step f the run's next failure number and returns
+// it: one more than any number an attempt of the run gave so far. A failed
+// run's wakes carry it as their condition rank, so each later failure of the
+// run (a new attempt, or the same attempt after a person resumed it) is
+// worse than the one a person answered and reopens it (design §9).
+func (r *rcRun) failureRank(f *rcStep) int {
+	for attempt := 1; attempt < r.run.Attempt; attempt++ {
+		if prev, err := r.steps(attempt); err == nil {
+			if pf := fixStep(prev); pf != nil {
+				f.detail.Rank = max(f.detail.Rank, pf.detail.Rank)
+			}
+		}
+	}
+	f.detail.Rank++
+	return f.detail.Rank
 }
 
 // releaseBlocked marks a release run's wake as a stuck release that blocks
 // everything behind it, which supervisorflows.Classify makes a sev1: an open
 // needs_decision escalation that skips triage and counts as needs-you.
-func releaseBlocked(facts map[string]any, impact string) map[string]any {
+// A failure's wake passes its failureRank as rank (0 for none).
+func releaseBlocked(facts map[string]any, impact string, rank int) map[string]any {
 	facts[supervisorflows.FactAtRisk] = []string{supervisorflows.AtRiskRelease}
 	facts[supervisorflows.FactBlocking] = true
 	facts[supervisorflows.FactImpact] = impact
+	if rank > 0 {
+		facts[supervisorflows.FactConditionRank] = rank
+	}
 	return facts
 }
 
@@ -188,7 +215,8 @@ func mergeFrozen(a, b []rcFrozenPlan) []rcFrozenPlan {
 }
 
 // needsHuman escalates the run with its exact state.
-func (r *rcRun) needsHuman(reason string, stops []releasecontrol.Stop) {
+// rank is the failure's failureRank.
+func (r *rcRun) needsHuman(reason string, stops []releasecontrol.Stop, rank int) {
 	codes := make([]string, 0, len(stops))
 	details := make([]string, 0, len(stops))
 	for _, st := range stops {
@@ -200,7 +228,7 @@ func (r *rcRun) needsHuman(reason string, stops []releasecontrol.Stop) {
 		fmt.Sprintf("%d:%s", r.run.Attempt, strings.Join(codes, ",")),
 		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
 			"reason": reason, "stops": codes, "details": details},
-			"release run "+r.run.RunID+" of plan "+r.plan.PlanID+" is stopped until a person decides"))
+			"release run "+r.run.RunID+" of plan "+r.plan.PlanID+" is stopped until a person decides", rank))
 }
 
 // freezeForRun is the failed soak's freeze with release control (design
@@ -461,13 +489,16 @@ func (r *rcRun) afterRollback(steps []rcStep, verified bool, why string) {
 	if !r.saveRun(next, event, cmp.Or(why, "rollback verified")) {
 		return
 	}
-	if f := fixStep(steps); f != nil && !verified {
+	if verified {
+		return
+	}
+	rank := 0
+	if f := fixStep(steps); f != nil {
 		f.detail.Stops = append(f.detail.Stops, out.Stops...)
+		rank = r.failureRank(f)
 		r.putStep(f)
 	}
-	if !verified {
-		r.needsHuman("the rollback failed: "+why, out.Stops)
-	}
+	r.needsHuman("the rollback failed: "+why, out.Stops, rank)
 }
 
 func (r *rcRun) failureReason(steps []rcStep) string {
@@ -582,11 +613,12 @@ func (r *rcRun) retrying() {
 	if len(f.detail.FixPRs) == 0 {
 		if f.detail.FailedAt != nil && r.now.Sub(*f.detail.FailedAt) >= ReleaseSupervisorWait && f.detail.EscalatedAt == nil {
 			f.detail.EscalatedAt = new(r.now)
+			rank := r.failureRank(f)
 			if r.putStep(f) {
 				r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 					fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure (%s)", r.run.RunID, label, ReleaseSupervisorWait, f.detail.Failure),
 					fmt.Sprintf("diagnosis:%d", r.run.Attempt), releaseBlocked(map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "fix_label": label},
-						"release run "+r.run.RunID+" failed and no fix is on its way; the release stays stopped until a person acts"))
+						"release run "+r.run.RunID+" failed and no fix is on its way; the release stays stopped until a person acts", rank))
 			}
 		}
 		r.wait(f, "waiting for the supervisor's diagnosis and a fix pull request labeled "+label)
@@ -707,8 +739,9 @@ func (r *rcRun) stopRetry(f *rcStep, stops []releasecontrol.Stop) {
 		return
 	}
 	f.detail.Stops = append(f.detail.Stops, stops...)
+	rank := r.failureRank(f)
 	r.putStep(f)
-	r.needsHuman("the retry cannot go ahead without asking", stops)
+	r.needsHuman("the retry cannot go ahead without asking", stops, rank)
 }
 
 // startRetry starts the next attempt without asking: all gates,
