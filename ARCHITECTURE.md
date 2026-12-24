@@ -71,9 +71,9 @@ which journals the agent's lifetime and forwards signals.
   (keyed by lowercase `owner/repo` from `origin`, `<host>/<owner>/<repo>` for
   non-GitHub hosts, or the path-hash fallback), designed for dotfiles backup.
   Machine-local user config and registries live under `~/.lotan/`.
-- **Asset roots.** `internal/assetroots` resolves where one repository's agent
-  assets live, and the worker, harness adapters, sandbox, scheduler, and
-  supervisor adapters all read that one answer. The Lotan source checkout
+- **Asset roots.** `internal/assetroots` resolves where a repository's agent
+  assets live. The worker, harness adapters, sandbox, scheduler, supervisor
+  adapters, and `internal/releaseqa` all read that answer. The Lotan source checkout
   (`config.IsLotanSource`) keeps every root in the checkout. Every other
   repository is a consumer. Its core payload is `~/.lotan/user-assets` (with
   repo-relative `.lotan/` references rewritten to absolute paths), its
@@ -351,7 +351,10 @@ which journals the agent's lifetime and forwards signals.
   [the QA isolation reference](./docs/scheduler-defects-qa.md#qa-probe-isolation).
 - **RC Layer 2 QA isolation.** `internal/releaseqa` runs the bundled
   `qa-breaker` persona inside `internal/evalcore` against an ephemeral loopback
-  `lotan-server` with an ephemeral bearer token. It mounts only the RC diff,
+  `lotan-server` with an ephemeral bearer token. By default, `internal/releaseqa`
+  locates `qa-breaker` through `internal/assetroots` (the checkout for the Lotan
+  source repository, else `~/.lotan/user-assets` with a fallback to
+  `~/.lotan/personas/qa-breaker.md`). It mounts only the RC diff,
   risk profile, and affected specs, blocks reads of the host repository, and
   removes `edit` and `write` tools. It masks the probe token in trial outputs
   and reports, and verifies `git status` and `HEAD` before and after the run.
@@ -675,7 +678,10 @@ unavailable instead of running the agent unsandboxed.
   re-reconciles user assets with the restored binary, and pins the failed
   version. Both `ProbeHealth` and `Rollback` run child commands in isolated
   temporary directories with a scrubbed user-scope environment
-  (`update.UserScopeEnv`), so repository selectors cannot redirect them.
+  (`update.UserScopeEnv`), so repository selectors cannot redirect them. Before
+  the restored binary reconciles user assets, `Rollback` calls
+  `install.ClearUserGeneratedAdapters` to remove marker-bearing generated user
+  agent adapters without following symlinks, leaving unmarked files untouched.
   `Rollback` detects whether a restored pre-unification binary still needs
   `--user`, fails closed if reconcile leaves user scope, and reports
   `AssetsReset` only when a reset occurred. If asset reset or post-rollback
