@@ -1069,12 +1069,19 @@ var releaseGuardedLabels = []string{"needs-human", "claim-replication-halted"}
 // person: an auto-admitted patch plan that names nothing outside its
 // repository, whose every item is a pull request the plan itself lists (by
 // number, or by its epic for the epic's own branch), scores patch with no
-// migration and carries no guarded label. Anything else opens the contents
-// card.
+// migration and carries no guarded label, and whose contents no person
+// rejected. Anything else opens the contents card.
 func (r *rcRun) patchBindable(in releasecontrol.DigestInput) (bool, error) {
 	if r.plan.RequiresPlanApproval || r.plan.TrainKind != hubstore.ReleaseTrainKindPatch || len(r.control.Items) == 0 ||
 		len(r.control.Companions) > 0 || len(r.control.OperatorSteps) > 0 || len(r.control.HostSettings) > 0 {
 		return false, nil
+	}
+	rejected, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{HubRepoID: r.repo.HubRepoID, Kind: ReleaseControlApproveKind, Status: hubstore.ApprovalRejected})
+	if err != nil {
+		return false, fmt.Errorf("listing rejected control cards: %w", err)
+	}
+	if slices.ContainsFunc(rejected, func(a hubstore.Approval) bool { return a.TargetRef == r.run.RunID }) {
+		return false, nil // a person said no to this run's contents: only a person binds them now
 	}
 	var planned []string
 	_ = json.Unmarshal([]byte(r.plan.ItemsJSON), &planned)

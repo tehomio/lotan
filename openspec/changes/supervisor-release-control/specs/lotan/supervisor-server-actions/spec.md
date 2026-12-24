@@ -54,7 +54,7 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 #### Scenario: The supervisor attaches the contents of an approved plan
 
 - **WHEN** the supervisor posts the control document of an approved plan that has no release run
-- **THEN** the hub creates the plan's run in `preparing`, audits the attach and opens a `release-control-approve` card for the contents (a patch plan that names nothing outside its repository is bound without one only when every item is a pull request the plan lists, scores patch with no migration and carries no `needs-human` label)
+- **THEN** the hub creates the plan's run in `preparing`, audits the attach and opens a `release-control-approve` card for the contents (a patch plan that names nothing outside its repository is bound without one only when every item is a pull request the plan lists, scores patch with no migration and carries no `needs-human` label, and no person rejected a contents card of the run)
 
 #### Scenario: The document changes while its card is pending
 

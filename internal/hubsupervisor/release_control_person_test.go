@@ -111,6 +111,42 @@ func TestReleaseControlBindsAPatchPlanWithoutACardOnlyForItsOwnUnguardedPatchIte
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// A person's rejection of a patch plan's contents card stays final: lifting
+// the label that opened the card does not bind the plan without a person.
+func TestReleaseControlNeverBindsAPatchPlanWhoseContentsAPersonRejected(t *testing.T) {
+	ctx := context.Background()
+	control := `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`
+	g := newRCRig(t, control)
+	g.pol.Fleet = false
+	g.itemRisk = fakeItemRisk{10: hubstore.ReleaseTrainKindPatch}
+	g.c = g.controller(t)
+	g.f.setPR(repoID, 10, func(p *fakeRCPR) { p.pr.Labels = []string{"needs-human"} })
+	g.editPlan(t, func(p *hubstore.ReleasePlan) {
+		p.Archetype, p.TrainKind, p.RequiresPlanApproval, p.ItemsJSON = string(releasecontrol.ArchetypeContinuousGitOps), hubstore.ReleaseTrainKindPatch, false, `["#10"]`
+	})
+	got, err := g.c.AttachControl(ctx, repoID, rcPlan, []byte(control), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.ticks(t, 2)
+	cards, err := g.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending})
+	if err != nil || len(cards) != 1 {
+		t.Fatalf("pending contents cards = %d (%v), want 1", len(cards), err)
+	}
+	if err := g.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: cards[0].ApprovalID, Status: hubstore.ApprovalRejected, DecidedBy: "aaron", Now: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	g.ticks(t, 2)
+	g.f.setPR(repoID, 10, func(p *fakeRCPR) { p.pr.Labels = nil })
+	g.ticks(t, 3)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.ticks(t, 40)
+	if run := g.run(t, got.Run.RunID); run.ControlDigest != "" || g.f.count("merge") != 0 {
+		t.Fatalf("run %s bound %q, calls = %v; want nothing bound or merged after the person rejected the contents", run.State, run.ControlDigest, g.f.calls)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // What a person decides while a run merges its planned pull requests is
 // read again before the next merge: the run merges nothing more.
