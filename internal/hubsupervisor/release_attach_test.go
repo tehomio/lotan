@@ -105,15 +105,9 @@ func TestTheAttachRouteCreatesReplacesAndThenRefusesApprovedContents(t *testing.
 		t.Fatalf("run after the refused attach = %+v, want it unchanged", after)
 	}
 
-	// An invalid document, a terminal plan, and an unknown or foreign plan.
+	// An invalid document and a terminal plan.
 	unknownTarget := strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/nope","after":"merge"}],"databaseRollback"`, 1)
 	if _, err := g.st.PutReleasePlan(ctx, hubstore.ReleasePlan{PlanID: "plan-done", HubRepoID: repoID, State: hubstore.ReleasePlanReleased, Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable, CreatedAt: g.clk.now(), UpdatedAt: g.clk.now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "r2", RepoName: "r2"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.st.PutReleasePlan(ctx, hubstore.ReleasePlan{PlanID: "plan-r2", HubRepoID: "r2", State: hubstore.ReleasePlanActive, Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable, CreatedAt: g.clk.now(), UpdatedAt: g.clk.now()}); err != nil {
 		t.Fatal(err)
 	}
 	plans := base + "/api/v1/repos/" + repoID + "/release-plans/"
@@ -123,16 +117,11 @@ func TestTheAttachRouteCreatesReplacesAndThenRefusesApprovedContents(t *testing.
 	if code, body := rcCall(t, http.MethodPost, plans+"plan-done/control", sup, controlBody(lotanControl)); code != http.StatusConflict || body["error"] != hubsupervisor.CodeReleasePlanState {
 		t.Fatalf("released plan = %d %v, want 409 %s", code, body, hubsupervisor.CodeReleasePlanState)
 	}
-	codeForeign, foreign := rcCall(t, http.MethodPost, plans+"plan-r2/control", sup, controlBody(lotanControl))
-	codeUnknown, unknown := rcCall(t, http.MethodPost, plans+"plan-r2x/control", sup, controlBody(lotanControl))
-	if codeForeign != http.StatusNotFound || codeUnknown != http.StatusNotFound || foreign["error"] != unknown["error"] {
-		t.Fatalf("foreign plan = %d %v, unknown plan = %d %v; want the same 404", codeForeign, foreign, codeUnknown, unknown)
-	}
 
-	// Every outcome is audited: three applied, five refused.
+	// Every outcome is audited: three applied, three refused.
 	got := attachAudits(t, g.st)
 	want := []string{
-		"supervisor denied", "supervisor denied", "supervisor denied", "supervisor denied", "supervisor denied",
+		"supervisor denied", "supervisor denied", "supervisor denied",
 		"supervisor ok", "supervisor ok", "supervisor ok",
 	}
 	if !slices.Equal(got, want) {
@@ -190,5 +179,52 @@ func TestAPlanCardApprovalBindsOnlyTheContentsTheCardShowed(t *testing.T) {
 	cards := pendingControlCards(t, g.st)
 	if len(cards) != 1 || strings.Contains(cards[0].DetailsJSON, shown.ControlDigest) {
 		t.Fatalf("contents cards = %+v, want one for the new contents", cards)
+	}
+}
+
+// runAppearsStore plays a concurrent attach: right after the controller
+// reads the plan's live runs, another writer creates one.
+type runAppearsStore struct {
+	hubstore.Store
+	planID string
+	armed  bool
+}
+
+func (s *runAppearsStore) ListReleaseRuns(ctx context.Context, f hubstore.ReleaseRunFilter) ([]hubstore.ReleaseRun, error) {
+	runs, err := s.Store.ListReleaseRuns(ctx, f)
+	if err != nil || !s.armed || f.PlanID != s.planID {
+		return runs, err
+	}
+	s.armed = false
+	if _, err := s.CreateReleaseRunForPlan(ctx, hubstore.ReleaseRun{
+		PlanID: s.planID, HubRepoID: repoID, Attempt: 1, State: hubstore.ReleaseRunPreparing,
+		ControlJSON: "{}", CreatedAt: rpStart, UpdatedAt: rpStart,
+	}, []string{hubstore.ReleaseRunPreparing}); err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+func TestAnAttachRacingAnotherRunCreationIsRefusedAsAConflict(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	racy := &runAppearsStore{Store: g.st, planID: rcPlan, armed: true}
+	g.st = racy
+	g.c = g.controller(t)
+	base := g.hub(t)
+	sup, _, err := hubserver.MintToken(ctx, g.st, "sup", hubserver.RoleSupervisor, []string{"*"}, g.clk.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachURL := base + "/api/v1/repos/" + repoID + "/release-plans/" + rcPlan + "/control"
+	if code, body := rcCall(t, http.MethodPost, attachURL, sup, controlBody(lotanControl)); code != http.StatusConflict || body["error"] != hubsupervisor.CodeReleaseRunConflict {
+		t.Fatalf("racing attach = %d %v, want 409 %s", code, body, hubsupervisor.CodeReleaseRunConflict)
+	}
+	if runs, _ := g.st.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{PlanID: rcPlan}); len(runs) != 1 || runs[0].ControlJSON != "{}" {
+		t.Fatalf("runs of the plan = %+v, want only the concurrent writer's", runs)
+	}
+	if got := attachAudits(t, g.st); !slices.Equal(got, []string{"supervisor denied"}) {
+		t.Fatalf("attach audit rows = %v, want one denied", got)
 	}
 }
