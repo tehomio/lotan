@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.20.3](https://github.com/tehomio/lotan/compare/v0.20.2...v0.20.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **adapters:** grant Miro MCP tools only to the Miro sync persona ([#731](https://github.com/tehomio/lotan/issues/731)) ([78a1537](https://github.com/tehomio/lotan/commit/78a1537a42043e97758b12921453cb60d1616907))
+* **ci:** normalize the Tier-1 wall-clock by a same-runner speed probe ([#736](https://github.com/tehomio/lotan/issues/736)) ([9e988fb](https://github.com/tehomio/lotan/commit/9e988fb083bd9d9263ac44460a4a77117a6f028b))
+* **hub:** close Phase 1 release-owner and actor-name gaps ([#733](https://github.com/tehomio/lotan/issues/733)) ([953e9d5](https://github.com/tehomio/lotan/commit/953e9d5308389bbe6a217a7745ab4357761ec8f9))
+
 ## [0.20.2](https://github.com/tehomio/lotan/compare/v0.20.1...v0.20.2) (2026-12-23)
 
 
