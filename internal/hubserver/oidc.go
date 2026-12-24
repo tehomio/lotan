@@ -54,6 +54,8 @@ var dangerousApprovalKinds = map[string]bool{
 	approvalKindRenovateMerge:  true,
 	approvalKindReleasePRMerge: true,
 	releaseplan.PromoteKind:    true,
+	// Approving a release plan also opens the capability window.
+	releaseplan.PlanApproveKind: true,
 }
 
 // publicURL returns the configured public URL whose host is r's Host.

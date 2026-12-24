@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/oidcrp/oidcrptest"
+	"github.com/tehomio/lotan/internal/releaseplan"
 )
 
 const (
@@ -392,6 +393,54 @@ func TestOIDCStaleSignInMustReauthenticateToApproveADeploy(t *testing.T) {
 	}
 	if got, err := h.st.GetApproval(ctx, card.ApprovalID); err != nil || got.Status != hubstore.ApprovalApproved || got.DecidedBy != "oidc:boss" {
 		t.Fatalf("card = %+v (%v), want approved by oidc:boss", got, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+func TestOIDCStaleSignInMustReauthenticateToOpenTheCapabilityWindow(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	ctx := context.Background()
+	if err := h.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app"}); err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: "org/app", Kind: approvalKindReleaseTrain, TargetRef: "org/app", Summary: "Open the window", CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: "org/app", Kind: releaseplan.PlanApproveKind, TargetRef: "plan-1", Summary: "Approve plan", CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := "/api/v1/repos/org%2Fapp/release-train/open"
+	admin := h.session(hostA, boss)
+
+	h.clock.advance(2 * time.Hour)
+	if r, b := h.call(http.MethodPost, hostA, open, `{}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("release-train open two hours after sign-in = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+	// Approving a release plan opens the same window, so it is held the same way.
+	if r, b := h.call(http.MethodPost, hostA, "/api/v1/approvals/"+plan.ApprovalID+"/decide", `{"decision":"approve"}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("release-plan approval two hours after sign-in = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+	for _, id := range []string{prompt.ApprovalID, plan.ApprovalID} {
+		if got, err := h.st.GetApproval(ctx, id); err != nil || got.Status != hubstore.ApprovalPending {
+			t.Fatalf("card after the refusals = %+v (%v), want pending", got, err)
+		}
+	}
+	if rt, err := h.st.GetReleaseTrain(ctx, "org/app"); err == nil && rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after the refusals = %+v, want patch-only", rt)
+	}
+
+	// The admin token is never asked to sign in again.
+	token := map[string]string{"Authorization": "Bearer " + testToken, "Content-Type": "application/json"}
+	if r, b := h.call(http.MethodPost, hostA, open, `{}`, token); r.StatusCode != http.StatusOK {
+		t.Fatalf("admin-token release-train open = %d %s, want 200", r.StatusCode, b)
+	}
+	if got, err := h.st.GetApproval(ctx, prompt.ApprovalID); err != nil || got.Status != hubstore.ApprovalApproved {
+		t.Fatalf("prompt after the admin-token open = %+v (%v), want approved", got, err)
+	}
+	if rt, err := h.st.GetReleaseTrain(ctx, "org/app"); err != nil || rt.Mode != hubstore.ModeAcceptingCapabilities {
+		t.Fatalf("release train = %+v (%v), want accepting-capabilities", rt, err)
 	}
 }
 

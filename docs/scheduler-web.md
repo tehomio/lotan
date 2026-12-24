@@ -456,11 +456,13 @@ reauth_window = "15m"                           # default 15m
   everything the admin token can in the browser. The table is checked before
   any handler and is **default deny: a route not classified for viewer or
   operator is admin-only**, answered `403 forbidden-role` and audited. Approving
-  a `deploy`, `release-train`, `renovate-merge`, `release-pr-merge` or
-  `release-promote` card is admin-only; an operator may reject any card.
+  a `deploy`, `release-train`, `renovate-merge`, `release-pr-merge`,
+  `release-plan-approve` or `release-promote` card is admin-only; an operator
+  may reject any card.
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
-  authorization), rollback, merging a pull request, promoting a release plan,
+  authorization), rollback, merging a pull request, promoting a release plan, opening the
+  release train's capability window (`POST .../release-train/open`),
   acceptance and qualification waivers, supervisor-held approvals and approving
   one of the dangerous cards above need a sign-in within `reauth_window`;
   otherwise the answer is `403 step-up-required` and nothing happens. Signing

@@ -80,8 +80,10 @@ var operatorRoutes = map[string]bool{
 // stepUpRoutes need, from an OIDC session, a sign-in within the configured
 // re-authentication window: token administration, terminal start and attach,
 // deploy (and the blanket authorization to deploy), rollback, merge,
-// promotion, waivers and supervisor-held approvals. Dangerous approval cards
-// are checked in handleApprovalDecide. The admin token is never asked.
+// promotion, opening the release train's capability window (it approves the
+// pending release-train card), waivers and supervisor-held approvals.
+// Dangerous approval cards are checked in handleApprovalDecide. The admin
+// token is never asked.
 var stepUpRoutes = map[string]bool{
 	"POST /api/v1/tokens":                                               true,
 	"DELETE /api/v1/tokens/{tokenId}":                                   true,
@@ -92,6 +94,7 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/rollback":                              true,
 	"POST /api/v1/repos/{repoId}/prs/{number}/merge":                    true,
 	"POST /api/v1/repos/{repoId}/release-plans/{planId}/promote":        true,
+	"POST /api/v1/repos/{repoId}/release-train/open":                    true,
 	"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":       true,
 	"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive": true,
 	"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":    true,
