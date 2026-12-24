@@ -309,11 +309,12 @@ func (s *Server) liveBlanketGrant(ctx context.Context, st hubstore.Store, hubRep
 // blanketGuardrail names why a blanket grant may not stand in for a person's
 // approval of a deploy of beadID in repo: the bead carries needs-spec,
 // needs-human or a server or repository never_unattended token, or its labels
-// cannot be read (fail closed). "" means the grant may apply; a deploy with no
-// bead has no labels to match.
+// cannot be read (fail closed). A deploy naming no bead has no labels to
+// check, so the grant never applies to it (fail closed, no tracker call).
+// "" means the grant may apply.
 func (s *Server) blanketGuardrail(repo hubstore.Repo, beadID string) string {
-	if beadID == "" {
-		return ""
+	if strings.TrimSpace(beadID) == "" {
+		return "names no bead, so its labels cannot be checked"
 	}
 	bw, err := s.beadWriter(repo)
 	if err != nil {
