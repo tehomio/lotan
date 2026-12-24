@@ -271,7 +271,9 @@ func (e *Env) InstallShim(tool string, state any) {
 		script = "#!/bin/sh\nexec " + shellQuote(bins.ShimClient) + " " +
 			shellQuote(bins.ShimSock) + " " + shellQuote(tool) + " " + shellQuote(e.ShimDir) + ` "$@"` + "\n"
 	} else {
-		script = "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
+		// GORACE again: a sandboxed or scrubbed environment dropped it, and
+		// this race-built binary would then sleep a second at exit.
+		script = "#!/bin/sh\nGORACE=" + shellQuote(e.Getenv("GORACE")) + " " + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
 			" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
 	}
 	if err := writeAtomic(filepath.Join(e.BinDir, tool), []byte(script), 0o755); err != nil {

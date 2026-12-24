@@ -52,20 +52,23 @@ func copyExecutable(t testing.TB, src, dst string) string {
 }
 
 // lotanRelease is release v<version> of the lotan release repository as the
-// gh shim serves it: the lotan asset (a copy of bin) and its sha256sum
-// sidecar, as lotan-release.sh seals them.
+// gh shim serves it: the lotan asset (bin itself, which the shim only reads)
+// and its sha256sum sidecar, as lotan-release.sh seals them.
 func lotanRelease(t testing.TB, e *Env, version, bin string) GhRelease {
 	t.Helper()
 	name := update.AssetName(version)
-	asset := copyExecutable(t, bin, filepath.Join(e.Root, "releases", "v"+version, name))
-	b, err := os.ReadFile(asset)
+	f, err := os.Open(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(b)
-	sidecar := asset + ".sha256"
-	writeFile(t, sidecar, hex.EncodeToString(sum[:])+"  "+name+"\n", 0o644)
-	return GhRelease{Tag: "v" + version, Assets: map[string]string{name: asset, name + ".sha256": sidecar}}
+	defer func() { _ = f.Close() }()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := filepath.Join(e.Root, "releases", "v"+version, name+".sha256")
+	writeFile(t, sidecar, hex.EncodeToString(sum.Sum(nil))+"  "+name+"\n", 0o644)
+	return GhRelease{Tag: "v" + version, Assets: map[string]string{name: bin, name + ".sha256": sidecar}}
 }
 
 // workerAt waits until the hub lists one live worker of hubRepoName and it
@@ -173,7 +176,9 @@ func TestITHubFollowerWorkerMovesWithFleetTarget(t *testing.T) {
 	forge.gitops.add(fluxPR(5, "v0.21.0", fluxSHA, rolloutMerge))
 	forge.setFile(fluxSHA, rolloutFile("v0.21.0"))
 
-	e.Setenv(seamEnvFollowInterval, "50ms")
+	// The loop's own tick interval: a step reads the repository with three git
+	// processes, so a shorter one only burns CPU (the leg takes no less time).
+	e.Setenv(seamEnvFollowInterval, "200ms")
 	e.Start("lotan loop (worker, follow = hub)", e.Repo, host, "loop", "--interval", "0.2")
 	workerAt(t, s, seamLotanVersion)
 
