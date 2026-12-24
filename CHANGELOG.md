@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.23.0](https://github.com/tehomio/lotan/compare/v0.22.0...v0.23.0) (2026-12-24)
+
+
+### Features
+
+* **l18ck:** Session handoff skill (lotan-session-handoff) ([#628](https://github.com/tehomio/lotan/issues/628)) ([9bf8e22](https://github.com/tehomio/lotan/commit/9bf8e22fc9a01a2d2ad8e3ceb8780d96d46b77ab))
+* **q1xvd:** Repo-level blanket deploy authorization ([#685](https://github.com/tehomio/lotan/issues/685)) ([39de238](https://github.com/tehomio/lotan/commit/39de23804b21d39e357356071dd748cefe79655a))
+* **skilleval:** reuse passing results for unchanged skills (lotan-vt6j8) ([#765](https://github.com/tehomio/lotan/issues/765)) ([ecbb21d](https://github.com/tehomio/lotan/commit/ecbb21ddd64fe482d32688ffec7ad3ab0af0d2e2))
+
+
+### Bug Fixes
+
+* **c1r5e:** migrate the user layout before hub worker config checks ([#764](https://github.com/tehomio/lotan/issues/764)) ([003d410](https://github.com/tehomio/lotan/commit/003d4101c2bb528e7630c06f0579282921434e4a))
+* **harness:** keep reviewers off google-ai-ultra while fallback latched ([#772](https://github.com/tehomio/lotan/issues/772)) ([d65c8e0](https://github.com/tehomio/lotan/commit/d65c8e0eb4bd104415db5dbe4b16549ba13936d4))
+* **install:** freeze the legacy payload digest list at v0.21.0 ([#768](https://github.com/tehomio/lotan/issues/768)) ([f2a3f6d](https://github.com/tehomio/lotan/commit/f2a3f6d476f20922e03afa46137592707157e8ea))
+
 ## [0.22.0](https://github.com/tehomio/lotan/compare/v0.21.0...v0.22.0) (2026-12-24)
 
 

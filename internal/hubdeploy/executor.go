@@ -210,8 +210,9 @@ func validateArgv(field string, argv []string) error {
 // ApprovalState is the state of the hub_approvals record for one deploy.
 type ApprovalState string
 
-// The approval states a Request can carry. Only ApprovalApproved satisfies a
-// deploy that needs approval; the zero value is no record at all.
+// The approval states a Request can carry. Only ApprovalApproved (or an
+// active Request.BlanketAuth) satisfies a deploy that needs approval; the zero
+// value is no record at all.
 const (
 	ApprovalNone     ApprovalState = ""
 	ApprovalPending  ApprovalState = "pending"
@@ -253,6 +254,13 @@ type Request struct {
 	DeployHold bool
 	// Approval is the state of the deploy's hub_approvals record.
 	Approval ApprovalState
+	// BlanketAuth reports that a live repo-level blanket deploy authorization
+	// grant authorizes this deploy (waiving RequireApproval and dangerous
+	// blast radius, but never DeployHold).
+	BlanketAuth bool
+	// BlanketGrantID names the active blanket deploy authorization grant when
+	// BlanketAuth is true (informational provenance for callers and audit).
+	BlanketGrantID string
 	// DeploySHA is the commit being deployed (LOTAN_DEPLOY_SHA); for a
 	// rollback it is the failed deploy (also LOTAN_FAILED_DEPLOY_SHA).
 	DeploySHA string
@@ -339,7 +347,7 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	blast := blastradius.Evaluate(req.ChangedFiles, cfg.BlastPatterns)
-	if (cfg.RequireApproval || blast.Dangerous) && req.Approval != ApprovalApproved {
+	if (cfg.RequireApproval || blast.Dangerous) && req.Approval != ApprovalApproved && !req.BlanketAuth {
 		why := "adapter requires approval"
 		if !cfg.RequireApproval {
 			why = blast.Callout

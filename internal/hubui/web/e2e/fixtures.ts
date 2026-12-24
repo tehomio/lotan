@@ -1,10 +1,10 @@
 // Deterministic hub mocks and verification helpers for the Playwright suite.
 //
 // - Data builders (hubInfo, client, supervisor, run, question, escalation,
-//   repoState, manyClients, releasePR, releasePlan, releaseQualification,
-//   releasePromotion, devopsSummary, devopsSeries) produce protojson-shaped
-//   fixtures; override any field. DevOps reads default to a quiet hub
-//   (hasData: false).
+//   repoState, manyClients, releasePR, deployAuth, releasePlan,
+//   releaseQualification, releasePromotion, devopsSummary, devopsSeries)
+//   produce protojson-shaped fixtures; override any field. DevOps reads
+//   default to a quiet hub (hasData: false).
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
 //   /api/v1/* REST call is answered from its current data (routes added with
 //   hub.on() take precedence; GET /api/v1/supervisors/{id}/runtime answers
@@ -27,6 +27,7 @@ import type {
   DevOpsSeriesKind,
   DevOpsSummary,
   DevOpsWindow,
+  HubDeployAuthStatus,
   HubInfo,
   QuestionView,
   ReleaseOwnerView,
@@ -166,6 +167,27 @@ export function releasePR(over: Partial<ReleasePRView> = {}): ReleasePRView {
     lastError: "",
     firstSeenAt: before(1_800),
     updatedAt: before(120),
+    ...over,
+  };
+}
+
+/**
+ * A repository's blanket deploy authorization: none by default; pass a grant
+ * (and active/effective/status) for an authorized one.
+ */
+export function deployAuth(over: Partial<HubDeployAuthStatus> = {}): HubDeployAuthStatus {
+  return {
+    hubRepoId: "tehomio/atlas",
+    active: false,
+    effective: false,
+    status: "none",
+    deployHold: false,
+    holdReason: "",
+    grant: null,
+    revokedBy: "",
+    revokedAt: "",
+    revokeNote: "",
+    evaluatedAt: before(1),
     ...over,
   };
 }
@@ -530,6 +552,8 @@ export class HubMock {
     if (/^\/api\/v1\/clients\/[^/]+\/backlog$/.test(req.path)) return json(200, { beads: [], truncated: false });
     const drains = /^\/api\/v1\/repos\/([^/]+)\/drains$/.exec(req.path);
     if (drains) return json(200, { hubRepoId: decodeURIComponent(drains[1]), drains: [] });
+    const auth = /^\/api\/v1\/repos\/([^/]+)\/deploy-auth$/.exec(req.path);
+    if (auth) return json(200, deployAuth({ hubRepoId: decodeURIComponent(auth[1]) }));
     const devops = /^\/api\/v1\/repos\/([^/]+)\/devops\/(summary|series|regressions)$/.exec(req.path);
     if (devops) {
       // A hub with a DevOps store and no telemetry yet.

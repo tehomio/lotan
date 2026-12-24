@@ -54,11 +54,16 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	e.InitRepo()
 
 	// 1. Seed live Postgres at schema v(N-1) with pre-upgrade data before starting the RC server.
-	latestVer := hubstore.LatestSchemaVersion()
-	if latestVer < 2 {
-		t.Fatalf("hubstore.LatestSchemaVersion() = %d, want >= 2", latestVer)
+	// Registered versions may have gaps: v(N-1) is the next-lower registered version.
+	versions := hubstore.SchemaVersions()
+	if len(versions) < 2 {
+		t.Fatalf("hubstore.SchemaVersions() = %v, want >= 2 versions", versions)
 	}
-	prevVer := latestVer - 1
+	latestVer, prevVer := versions[len(versions)-1], versions[len(versions)-2]
+	if got := hubstore.LatestSchemaVersion(); got != latestVer {
+		t.Fatalf("hubstore.LatestSchemaVersion() = %d, want %d (highest of %v)", got, latestVer, versions)
+	}
+	prevRows, latestRows := len(versions)-1, len(versions)
 	if err := hubstore.MigrateTo(ctx, hubstore.Config{Driver: hubstore.DriverPostgres, DSN: dsn}, prevVer); err != nil {
 		t.Fatalf("seed postgres schema at v%d: %v", prevVer, err)
 	}
@@ -71,8 +76,8 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	if err := rawDB.QueryRowContext(ctx, `SELECT MAX(version), COUNT(*) FROM schema_migrations`).Scan(&seededMax, &seededRows); err != nil {
 		t.Fatalf("query seeded schema_migrations: %v", err)
 	}
-	if seededMax != prevVer || seededRows != prevVer {
-		t.Fatalf("seeded schema_migrations max=%d rows=%d; want v%d (%d rows)", seededMax, seededRows, prevVer, prevVer)
+	if seededMax != prevVer || seededRows != prevRows {
+		t.Fatalf("seeded schema_migrations max=%d rows=%d; want v%d (%d rows)", seededMax, seededRows, prevVer, prevRows)
 	}
 	const wantFlowJSON = `{"preserved":true}`
 	if _, err := rawDB.ExecContext(ctx,
@@ -111,8 +116,8 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	if err := rawDB.QueryRowContext(ctx, `SELECT MAX(version), COUNT(*), COUNT(DISTINCT version) FROM schema_migrations`).Scan(&maxVer, &totalRows, &distinctRows); err != nil {
 		t.Fatalf("query upgraded schema_migrations: %v", err)
 	}
-	if maxVer != latestVer || totalRows != latestVer || distinctRows != latestVer {
-		t.Fatalf("upgraded schema_migrations max=%d rows=%d distinct=%d; want v%d with contiguous unique rows", maxVer, totalRows, distinctRows, latestVer)
+	if maxVer != latestVer || totalRows != latestRows || distinctRows != latestRows {
+		t.Fatalf("upgraded schema_migrations max=%d rows=%d distinct=%d; want v%d with %d unique rows", maxVer, totalRows, distinctRows, latestVer, latestRows)
 	}
 	var preservedJSON string
 	if err := rawDB.QueryRowContext(ctx,

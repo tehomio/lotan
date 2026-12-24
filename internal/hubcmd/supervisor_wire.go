@@ -669,6 +669,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				Executor:   exec,
 				Approvals:  approvals,
 				Trains:     deps.Store,
+				DeployAuth: deps.Store,
 				Audit:      deps.Store,
 				Adapter:    c.deployAdapterForRepo(deps.Store),
 				PostDeploy: postDeployRun,
@@ -687,6 +688,15 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 						return nil, err
 					}
 					return deps.Trackers(repo)
+				},
+				NeverUnattended: func(hubRepoID string) []string {
+					bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
+					defer cancel()
+					repo, err := deps.Store.GetRepo(bctx, hubRepoID)
+					if err != nil {
+						repo = hubstore.Repo{HubRepoID: hubRepoID}
+					}
+					return c.neverUnattended(repo)
 				},
 			}
 		}

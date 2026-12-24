@@ -1279,6 +1279,8 @@ func TestITThrDiskInspectAndReclaim(t *testing.T) {
 		Boundary: "throttle",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Worktree sweep never touches owned or open work",
+			"openspec/specs/lotan/cli/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
+			"openspec/specs/lotan/throttling/spec.md#Automatic TTL pruning of archived session handoffs",
 		},
 		Invariant: "wiring:disk-report-and-reclaim-cli",
 	})
@@ -1323,6 +1325,40 @@ func TestITThrDiskInspectAndReclaim(t *testing.T) {
 	bookkeeping := []string{filepath.Join(cache, "trim.txt"), filepath.Join(cache, "testexpire.txt")}
 	cacheBefore := thrTreeBytes(t, cache)
 
+	// Session handoffs under ~/.lotan/handoffs/proj: an aged archived one (the
+	// only reclaimable file), an aged active one, a fresh archived one and a
+	// symlink inside archive/ whose outside target must survive.
+	aged := time.Now().Add(-45 * 24 * time.Hour)
+	handoffDir := filepath.Join(w.Home, ".lotan", "handoffs", "proj")
+	agedArchived := filepath.Join(handoffDir, "archive", "old.md")
+	freshArchived := filepath.Join(handoffDir, "archive", "fresh.md")
+	agedActive := filepath.Join(handoffDir, "active-old.md")
+	sentinel := filepath.Join(w.Home, "handoff-sentinel.md")
+	const handoffBytes = 400
+	writeFile(t, agedArchived, strings.Repeat("a", handoffBytes), 0o600)
+	writeFile(t, freshArchived, strings.Repeat("f", 100), 0o600)
+	writeFile(t, agedActive, strings.Repeat("v", 300), 0o600)
+	writeFile(t, sentinel, strings.Repeat("s", 200), 0o600)
+	for _, p := range []string{agedArchived, agedActive, sentinel} {
+		if err := os.Chtimes(p, aged, aged); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(sentinel, filepath.Join(handoffDir, "archive", "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	handoffsIntact := func(when string, archivedGone bool) {
+		t.Helper()
+		if present := thrExists(agedArchived); present == archivedGone {
+			t.Fatalf("%s: aged archived handoff present = %v, want %v", when, present, !archivedGone)
+		}
+		for _, p := range []string{freshArchived, agedActive, sentinel, filepath.Join(handoffDir, "archive", "link.md")} {
+			if !thrExists(p) {
+				t.Fatalf("%s: %s is gone", when, p)
+			}
+		}
+	}
+
 	unchanged := func(when string) {
 		t.Helper()
 		for _, p := range append(slices.Clone(artifacts), filepath.Join(wt, "build", "keep.txt"), filepath.Join(wt, "src", "main.rs")) {
@@ -1346,7 +1382,11 @@ func TestITThrDiskInspectAndReclaim(t *testing.T) {
 	if got := inspect.category(t, "artifacts"); got.BytesBefore != artifactBytes {
 		t.Fatalf("lotan disk artifacts = %+v, want the %d bytes of rust/target measured", got, artifactBytes)
 	}
+	if got := inspect.category(t, "handoff_archive"); got.BytesBefore != handoffBytes+100 || got.ReclaimedBytes != 0 {
+		t.Fatalf("lotan disk handoff_archive = %+v, want %d archived bytes measured and nothing reclaimed", got, handoffBytes+100)
+	}
 	unchanged("after lotan disk")
+	handoffsIntact("after lotan disk", false)
 	if thrExists(filepath.Join(w.StateDir, "disk-state.json")) {
 		t.Fatal("lotan disk wrote disk-state.json; it must change nothing")
 	}
@@ -1362,7 +1402,11 @@ func TestITThrDiskInspectAndReclaim(t *testing.T) {
 	if got := plan.category(t, "gocache"); got.ReclaimedBytes <= 0 || got.BytesAfter > watermark {
 		t.Fatalf("planned gocache = %+v, want a plan down to at most the %d byte watermark", got, watermark)
 	}
+	if got := plan.category(t, "handoff_archive"); got.ReclaimedBytes != handoffBytes || got.ItemsRemoved != 1 {
+		t.Fatalf("planned handoff_archive = %+v, want the aged archived handoff (%d bytes, 1 item)", got, handoffBytes)
+	}
 	unchanged("after lotan disk gc (dry run)")
+	handoffsIntact("after lotan disk gc (dry run)", false)
 	if thrExists(filepath.Join(w.StateDir, "disk-state.json")) {
 		t.Fatal("a dry-run lotan disk gc wrote disk-state.json")
 	}
@@ -1378,6 +1422,10 @@ func TestITThrDiskInspectAndReclaim(t *testing.T) {
 	if thrExists(filepath.Join(wt, "rust", "target")) {
 		t.Errorf("rust/target survived the strip")
 	}
+	if got := applied.category(t, "handoff_archive"); got.ReclaimedBytes != handoffBytes || got.ItemsRemoved != 1 {
+		t.Errorf("applied handoff_archive = %+v, want the aged archived handoff pruned (%d bytes, 1 item)", got, handoffBytes)
+	}
+	handoffsIntact("after lotan disk gc --apply", true)
 	// What git tracks and what the author wrote survive, and the worktree
 	// (its bead is open) is still a registered checkout with every tracked file intact.
 	if b, err := os.ReadFile(filepath.Join(wt, "build", "keep.txt")); err != nil || string(b) != "tracked despite the ignore rule\n" {

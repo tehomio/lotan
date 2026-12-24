@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mock `bd` for the lotan-session-handoff evals, scenario prune: lotan-gone.1 is closed, lotan-live.1 is open.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/bd.sh
+. "$(dirname "$0")/../../lib/bd.sh"
+shim_log bd "$@"
+
+BD_DEMO_STATUS=in_progress
+BD_MEMORIES='Persistent memories (0):'
+bd_main "$@"
+exit $?

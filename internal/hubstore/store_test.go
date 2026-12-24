@@ -37,7 +37,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_deploy_auth", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -88,6 +88,7 @@ func runContract(t *testing.T, open backend) {
 		"defect store":                           testDefectStore,
 		"supervisor budgets rolling window":      testSupervisorBudgets,
 		"release pr crud filter cascade":         testReleasePRs,
+		"deploy auth grant revoke cascade":       testDeployAuth,
 		"release pipeline store":                 testReleasePipeline,
 		"release owner generations":              testReleaseOwnerGenerations,
 		"release owner corrupt record":           testReleaseOwnerCorruptRecord,
@@ -1637,6 +1638,115 @@ VALUES ('o/old', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
 	}
 	if n, err := s.CountSupervisorBudgetSince(ctx, "o/old", BudgetActionLeaseAbort, "L1", t0); err != nil || n != 1 {
 		t.Fatalf("count after upgrade = %d, %v", n, err)
+	}
+}
+
+func testDeployAuth(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	if _, err := s.GetDeployAuth(ctx, "o/r"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetDeployAuth before write = %v", err)
+	}
+	exp := t0.Add(time.Hour)
+	base := DeployAuth{HubRepoID: "o/r", GrantedBy: "alice", GrantedAt: t0, ExpiresAt: &exp, Note: "ship it"}
+
+	ghost := base
+	ghost.HubRepoID = "ghost"
+	if _, err := s.PutDeployAuth(ctx, ghost); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("PutDeployAuth unknown repo = %v; want ErrNotFound", err)
+	}
+	both := base
+	both.NoExpiry = true
+	if _, err := s.PutDeployAuth(ctx, both); err == nil {
+		t.Fatal("PutDeployAuth with NoExpiry and ExpiresAt succeeded")
+	}
+	neither := base
+	neither.ExpiresAt = nil
+	if _, err := s.PutDeployAuth(ctx, neither); err == nil {
+		t.Fatal("PutDeployAuth with neither NoExpiry nor ExpiresAt succeeded")
+	}
+
+	put, err := s.PutDeployAuth(ctx, base)
+	if err != nil {
+		t.Fatalf("PutDeployAuth: %v", err)
+	}
+	if put.GrantID == "" {
+		t.Fatal("PutDeployAuth did not generate a grant id")
+	}
+	got, err := s.GetDeployAuth(ctx, "o/r")
+	if err != nil || !reflect.DeepEqual(got, put) {
+		t.Fatalf("GetDeployAuth = %+v, %v; want %+v", got, err, put)
+	}
+	if !got.ActiveAt(t0) || got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) || got.Note != "ship it" || got.GrantedBy != "alice" {
+		t.Fatalf("stored grant = %+v", got)
+	}
+
+	replaced, err := s.PutDeployAuth(ctx, DeployAuth{HubRepoID: "o/r", GrantID: "g2", GrantedBy: "bob", GrantedAt: t0, NoExpiry: true})
+	if err != nil || replaced.GrantID != "g2" || replaced.GrantedBy != "bob" || !replaced.NoExpiry || replaced.ExpiresAt != nil {
+		t.Fatalf("replacing PutDeployAuth = %+v, %v", replaced, err)
+	}
+
+	revokeAt := t0.Add(time.Minute)
+	rev, ok, err := s.RevokeDeployAuth(ctx, "o/r", "carol", "stop", revokeAt)
+	if err != nil || !ok || rev.RevokedBy != "carol" || rev.RevokeNote != "stop" || rev.RevokedAt == nil || !rev.RevokedAt.Equal(revokeAt) {
+		t.Fatalf("RevokeDeployAuth active = %+v, %v, %v", rev, ok, err)
+	}
+	if rev.ActiveAt(revokeAt) {
+		t.Fatal("revoked grant is active")
+	}
+	again, ok, err := s.RevokeDeployAuth(ctx, "o/r", "dave", "later", revokeAt.Add(time.Hour))
+	if err != nil || ok || !reflect.DeepEqual(again, rev) {
+		t.Fatalf("second revoke = %+v, %v, %v; want unchanged %+v, false", again, ok, err, rev)
+	}
+
+	// A put after a revoke is a fresh grant.
+	fresh, err := s.PutDeployAuth(ctx, DeployAuth{HubRepoID: "o/r", GrantedBy: "alice", GrantedAt: revokeAt, ExpiresAt: &exp})
+	if err != nil || fresh.GrantID == "" || fresh.GrantID == "g2" || fresh.RevokedAt != nil || fresh.RevokedBy != "" || fresh.RevokeNote != "" {
+		t.Fatalf("PutDeployAuth after revoke = %+v, %v", fresh, err)
+	}
+
+	// An expired grant is not revoked.
+	expired, ok, err := s.RevokeDeployAuth(ctx, "o/r", "carol", "late", exp)
+	if err != nil || ok || expired.RevokedAt != nil || !reflect.DeepEqual(expired, fresh) {
+		t.Fatalf("revoke expired = %+v, %v, %v", expired, ok, err)
+	}
+
+	mustRepo(t, s, "o/empty")
+	if z, ok, err := s.RevokeDeployAuth(ctx, "o/empty", "carol", "x", t0); err != nil || ok || !reflect.DeepEqual(z, DeployAuth{}) {
+		t.Fatalf("revoke without a row = %+v, %v, %v", z, ok, err)
+	}
+
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	if _, err := s.GetDeployAuth(ctx, "o/r"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetDeployAuth after repo delete = %v; want ErrNotFound", err)
+	}
+}
+
+func TestDeployAuthActiveAt(t *testing.T) {
+	exp := t0.Add(time.Hour)
+	revoked := t0
+	tests := []struct {
+		name string
+		d    DeployAuth
+		now  time.Time
+		want bool
+	}{
+		{"one nanosecond before expiry", DeployAuth{GrantID: "g", ExpiresAt: &exp}, exp.Add(-time.Nanosecond), true},
+		{"exactly at expiry", DeployAuth{GrantID: "g", ExpiresAt: &exp}, exp, false},
+		{"after expiry", DeployAuth{GrantID: "g", ExpiresAt: &exp}, exp.Add(time.Nanosecond), false},
+		{"no expiry", DeployAuth{GrantID: "g", NoExpiry: true}, exp.Add(1000 * time.Hour), true},
+		{"nil expiry without no_expiry fails closed", DeployAuth{GrantID: "g"}, t0, false},
+		{"empty grant id", DeployAuth{NoExpiry: true}, t0, false},
+		{"revoked", DeployAuth{GrantID: "g", NoExpiry: true, RevokedAt: &revoked}, t0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.d.ActiveAt(tt.now); got != tt.want {
+				t.Fatalf("ActiveAt(%v) = %v; want %v", tt.now, got, tt.want)
+			}
+		})
 	}
 }
 

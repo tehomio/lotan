@@ -282,6 +282,32 @@ func TestSync(t *testing.T) {
 		}
 	})
 
+	t.Run("a hand-edited binding is reported and backed up", func(t *testing.T) {
+		root := fixtureRoot(t)
+		if _, err := Sync(root); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, SettingsPath)
+		edited := bytes.Replace(readSettings(t, root), []byte(`"model": "anthropic/`), []byte(`"model": "anthropic/hand-picked-`), 1)
+		if err := os.WriteFile(path, edited, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Sync(root)
+		if err != nil || !res.Changed || len(res.Replaced.Bindings) != 1 || !strings.Contains(res.Replaced.Bindings[0], "anthropic/hand-picked-") {
+			t.Fatalf("Sync = %+v, %v; want one replaced binding", res, err)
+		}
+		if backup, err := os.ReadFile(res.Replaced.Backup); err != nil || !bytes.Equal(backup, edited) {
+			t.Fatalf("backup %s = %q, %v; want the hand-edited file", res.Replaced.Backup, backup, err)
+		}
+		if err := os.WriteFile(path, edited, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		act, err := Activate(root, "claude")
+		if err != nil || len(act.Replaced.Bindings) != 1 || act.Replaced.Backup == res.Replaced.Backup {
+			t.Fatalf("Activate = %+v, %v; want one replaced binding in a fresh backup", act, err)
+		}
+	})
+
 	t.Run("absent settings are created", func(t *testing.T) {
 		root := fixtureRoot(t)
 		if err := os.Remove(filepath.Join(root, SettingsPath)); err != nil {

@@ -1,5 +1,6 @@
 // One repository (client): a compact header with its metadata, the stale
-// banner (with Forget), the release-train panel, the Release Please pull
+// banner (with Forget), the release-train panel, the blanket deploy
+// authorization (grant, countdown, revoke), the Release Please pull
 // requests the hub tracks, and the route-backed section tabs with count
 // badges, Releases among them (the release pipeline's plan, RC qualification
 // and promotion rings). A hub-managed repository's one GET /release-train feeds the panel,
@@ -13,6 +14,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
+import { DeployAuthPanel } from "../components/DeployAuthPanel";
 import { ForgetClient, hubRepoAnchor } from "./Overview";
 import { activeHubDrains, drainNeedsPerson, hubDrainNeedsPerson, useHubDrains } from "./SharedDrains";
 import { ActiveWork } from "./ActiveWork";
@@ -26,6 +28,7 @@ import { Releases } from "./Releases";
 import { Velocity } from "./Velocity";
 import type {
   ClientInfo,
+  HubDeployAuthStatus,
   ReleaseOwnerView,
   ReleasePRState,
   ReleasePRView,
@@ -66,6 +69,46 @@ export function useReleaseTrain(hubRepoId: string) {
     if (hubRepoId) void reload();
   }, [hubRepoId, reload, releaseTrainVersion, reconnectVersion]);
   return { train, setTrain, error, loading, reload };
+}
+
+/**
+ * The blanket deploy authorization of a hub-managed repository, re-fetched on
+ * deploy-auth and release-train events (deployAuthVersion), on reconnecting,
+ * and whenever deployHold (the release train's, as this page last read it)
+ * flips, so the blocked-by-hold callout follows a hold toggled right here. A
+ * hub that predates the endpoint answers 404, which hides the panel.
+ */
+export function useDeployAuth(hubRepoId: string, deployHold?: boolean) {
+  const { deployAuthVersion, reconnectVersion } = useHub();
+  const [status, setStatus] = useState<HubDeployAuthStatus | null>(null);
+  const { error, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        if (!hubRepoId) return;
+        try {
+          setStatus(await api.deployAuth(hubRepoId, signal));
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            setStatus(null);
+            return;
+          }
+          throw err;
+        }
+      },
+      [hubRepoId],
+    ),
+  );
+  useEffect(() => {
+    if (hubRepoId) void reload();
+  }, [hubRepoId, reload, deployAuthVersion, reconnectVersion]);
+  // Only a flip of a known hold re-fetches: the release train's first load is not a change.
+  const holdRef = useRef(deployHold);
+  useEffect(() => {
+    const prev = holdRef.current;
+    holdRef.current = deployHold;
+    if (hubRepoId && prev !== undefined && deployHold !== undefined && prev !== deployHold) void reload();
+  }, [hubRepoId, reload, deployHold]);
+  return { status, setStatus, error, loading, reload };
 }
 
 /**
@@ -802,6 +845,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
   const navRef = useRef<HTMLElement>(null);
   const hubRepoId = client.hubRepoId ?? "";
   const rt = useReleaseTrain(hubRepoId);
+  const deployAuth = useDeployAuth(hubRepoId, rt.train?.deployHold);
   const ro = useReleaseOwner(hubRepoId);
   const releasePRs = useReleasePRs(hubRepoId);
   const standalone = client.mode !== "worker";
@@ -890,6 +934,20 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
           onOwnerRetry={() => void ro.reload()}
           onOwnerRefresh={ro.reload}
           onOwnerChange={ro.setOwner}
+        />
+      )}
+      {hubRepoId && (
+        <DeployAuthPanel
+          hubRepoId={hubRepoId}
+          status={deployAuth.status}
+          variant="page"
+          loadError={deployAuth.error}
+          loading={deployAuth.loading}
+          onRetry={() => void deployAuth.reload()}
+          onChanged={(next) => {
+            deployAuth.setStatus(next);
+            void deployAuth.reload();
+          }}
         />
       )}
       {hubRepoId && (

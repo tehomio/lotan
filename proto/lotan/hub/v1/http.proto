@@ -188,6 +188,8 @@ message HubRepoInfo {
   string updated_at = 10;
   // Health of the repository's Dolt tracker.
   TrackerView tracker = 11;
+  // The repository's blanket deploy authorization status.
+  HubDeployAuthStatus deploy_auth = 12;
 }
 
 // HubRepoList is every hub-managed repository.
@@ -231,6 +233,73 @@ message HubDrainList {
   string hub_repo_id = 1;
   // The drains.
   repeated HubDrainEntry drains = 2;
+  // The repository's blanket deploy authorization status.
+  HubDeployAuthStatus deploy_auth = 3;
+}
+
+// HubDeployAuthGrant is a repository's blanket deploy grant. Times are
+// RFC 3339 UTC.
+message HubDeployAuthGrant {
+  // Opaque id of this grant; changes whenever the grant is replaced.
+  string grant_id = 1;
+  // Who granted the authorization.
+  string granted_by = 2;
+  // When the grant was made, RFC 3339 UTC.
+  string granted_at = 3;
+  // When the grant expires, RFC 3339 UTC; empty when no_expiry.
+  string expires_at = 4;
+  // Whether the grant never expires.
+  bool no_expiry = 5;
+  // Operator note.
+  string note = 6;
+}
+
+// HubDeployAuthStatus is a repository's evaluated deploy authorization.
+message HubDeployAuthStatus {
+  // Canonical cross-host repository id.
+  string hub_repo_id = 1;
+  // Whether a grant is currently active (not expired, not revoked).
+  bool active = 2;
+  // Whether deploys are authorized in effect: an active grant and no deploy
+  // hold.
+  bool effective = 3;
+  // Grant state: none, active, expired or revoked.
+  string status = 4;
+  // Whether the repository's release train holds deploys.
+  bool deploy_hold = 5;
+  // Why deploys are held; empty when not held.
+  string hold_reason = 6;
+  // The stored grant; unset when status is none.
+  HubDeployAuthGrant grant = 7;
+  // Who revoked the grant; empty when not revoked.
+  string revoked_by = 8;
+  // When the grant was revoked, RFC 3339 UTC; empty when not revoked.
+  string revoked_at = 9;
+  // Operator note recorded at revocation.
+  string revoke_note = 10;
+  // The instant the status was evaluated, RFC 3339 UTC.
+  string evaluated_at = 11;
+}
+
+// HubDeployAuthGrantRequest is the body of PUT
+// /api/v1/repos/{repoId}/deploy-auth.
+message HubDeployAuthGrantRequest {
+  // Grant lifetime as Go duration text, for example 24h; exclusive with
+  // expires_at and no_expiry.
+  string duration = 1;
+  // Absolute expiry, RFC 3339 UTC; exclusive with duration and no_expiry.
+  string expires_at = 2;
+  // Grant that never expires; exclusive with duration and expires_at.
+  bool no_expiry = 3;
+  // Operator note.
+  string note = 4;
+}
+
+// HubDeployAuthRevokeRequest is the body of DELETE
+// /api/v1/repos/{repoId}/deploy-auth.
+message HubDeployAuthRevokeRequest {
+  // Operator note recorded with the revocation.
+  string note = 1;
 }
 
 // HubDrainAddRequest is the body of POST /api/v1/repos/{repoId}/drains.

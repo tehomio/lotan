@@ -21,7 +21,7 @@ import (
 //     4c. re-allow reads and writes of the read-write allowlist
 //  5. deny reads and writes of the credential locations
 //  6. re-allow reads (never writes) of allow_credential_paths
-//  7. deny writes to the Git escape paths
+//  7. deny writes to the Git escape paths and HubStateDir
 //  8. deny reads and writes of server.token and the repository user layer's
 //     config.toml — last, so nothing unmasks them
 //  9. the network posture
@@ -167,7 +167,11 @@ func seatbeltProfile(spec Spec, ps pathSet, proxyPort int) (string, error) {
 	// [4a] lstat on every ancestor between a root and an allowlisted leaf:
 	// path resolution (fspath.ResolvePrefix, realpath) needs it, a directory
 	// listing does not get it.
-	leaves := withResolved(slices.Concat(ps.privateRW, ps.privateRO, ps.privateFiles, ps.creds))
+	privateRO := ps.privateRO
+	if ps.hubStateDir != "" {
+		privateRO = append(slices.Clone(privateRO), ps.hubStateDir)
+	}
+	leaves := withResolved(slices.Concat(ps.privateRW, privateRO, ps.privateFiles, ps.creds))
 	writeGroup(&b, "allow file-read-metadata", rules("literal", privateAncestors(leaves, roots)))
 	// [4b], [4c]
 	inRoots := func(paths []string) []string {
@@ -180,7 +184,7 @@ func seatbeltProfile(spec Spec, ps pathSet, proxyPort int) (string, error) {
 		return out
 	}
 	writeGroup(&b, "allow file-read*", slices.Concat(
-		rules("subpath", inRoots(withResolved(ps.privateRO))),
+		rules("subpath", inRoots(withResolved(privateRO))),
 		rules("literal", inRoots(withResolved(ps.privateFiles)))))
 	writeGroup(&b, "allow file-read* file-write*", rules("subpath", inRoots(withResolved(ps.privateRW))))
 	// [5], [6]
@@ -192,6 +196,9 @@ func seatbeltProfile(spec Spec, ps pathSet, proxyPort int) (string, error) {
 		return "", err
 	}
 	writeGroup(&b, "deny file-write*", gitRules)
+	if ps.hubStateDir != "" {
+		writeGroup(&b, "deny file-write*", subpaths([]string{ps.hubStateDir}))
+	}
 	// [8]
 	writeGroup(&b, "deny file-read* file-write*", literals(slices.Concat(specTokenPaths(spec), layerConfigPaths(spec))))
 	// [9]

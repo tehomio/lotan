@@ -79,6 +79,7 @@ func runActivateSubcommand(argv []string, opts options, stdout, stderr io.Writer
 	if err != nil {
 		return admissionError(stderr, err)
 	}
+	reportReplaced(stderr, res.Replaced)
 	scrubbedPrintf(stdout, "activated profile %s: wrote %s\n", profile, res.Settings)
 	return exitOK
 }
@@ -108,6 +109,7 @@ func runActivateNonSource(rs resolvedScope, opts options, positionals int, asJSO
 	if err != nil {
 		return admissionError(stderr, err)
 	}
+	reportReplaced(stderr, repoRes.Replaced, userRes.Replaced)
 	doc := activateUserPayload{
 		Schema:       activateUserSchema,
 		Settings:     userRes.Settings,
@@ -123,6 +125,16 @@ func runActivateNonSource(rs resolvedScope, opts options, positionals int, asJSO
 	}
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(text), asJSON)
 	return exitOK
+}
+
+// reportReplaced writes one stderr notice per activation that overwrote model
+// bindings differing from the tier ladder, naming the backup it kept.
+func reportReplaced(stderr io.Writer, reps ...activation.Replacement) {
+	for _, r := range reps {
+		if msg := r.Message(); msg != "" {
+			scrubbedPrintf(stderr, "%s: %s\n", config.Program, msg)
+		}
+	}
 }
 
 func activateUsage(w io.Writer) {

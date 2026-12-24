@@ -28,6 +28,24 @@ type semverTag struct {
 	major, minor, patch int
 }
 
+// lastHomeRootRelease is the last stable release whose user install wrote the
+// legacy home-root core (~/.lotan/{personas,skills,...}); from v0.22.0 on the
+// user core lives in ~/.lotan/user-assets. legacy_payload_sha256.txt is frozen
+// at this release, so later tags are not checked against it.
+var lastHomeRootRelease = semverTag{name: "v0.21.0", major: 0, minor: 21, patch: 0}
+
+func compareSemver(a, b semverTag) int {
+	if c := cmp.Compare(a.major, b.major); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.minor, b.minor); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.patch, b.patch)
+}
+
+// stableReleaseTags returns the stable vX.Y.Z tags up to and including
+// lastHomeRootRelease, oldest first.
 func stableReleaseTags(tags []string) []string {
 	var parsed []semverTag
 	for _, raw := range tags {
@@ -42,17 +60,13 @@ func stableReleaseTags(tags []string) []string {
 		if err1 != nil || err2 != nil || err3 != nil {
 			continue
 		}
-		parsed = append(parsed, semverTag{name: t, major: maj, minor: min, patch: pat})
+		tag := semverTag{name: t, major: maj, minor: min, patch: pat}
+		if compareSemver(tag, lastHomeRootRelease) > 0 {
+			continue
+		}
+		parsed = append(parsed, tag)
 	}
-	slices.SortFunc(parsed, func(a, b semverTag) int {
-		if c := cmp.Compare(a.major, b.major); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.minor, b.minor); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.patch, b.patch)
-	})
+	slices.SortFunc(parsed, compareSemver)
 	out := make([]string, len(parsed))
 	for i, p := range parsed {
 		out[i] = p.name
@@ -166,9 +180,9 @@ func repoRootAndStableTags(t *testing.T) (repoRoot string, tags []string, ok boo
 	tags = stableReleaseTags(strings.Split(string(tagsOut), "\n"))
 	if len(tags) == 0 {
 		if inCI {
-			t.Fatalf("no stable v* git tags found in CI checkout; fetch tags (fetch-depth: 0 and fetch-tags: true) so legacy_payload_sha256.txt coverage is verified")
+			t.Fatalf("no stable v* git tags up to %s found in CI checkout; fetch tags (fetch-depth: 0 and fetch-tags: true) so legacy_payload_sha256.txt coverage is verified", lastHomeRootRelease.name)
 		}
-		t.Skip("no stable v* git tags present in checkout; run `git fetch --tags origin` to check legacy_payload_sha256.txt")
+		t.Skipf("no stable v* git tags up to %s present in checkout; run `git fetch --tags origin` to check legacy_payload_sha256.txt", lastHomeRootRelease.name)
 		return "", nil, false
 	}
 	return repoRoot, tags, true

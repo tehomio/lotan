@@ -97,3 +97,15 @@ lifecycle core and supervisor scripts under `$HOME/.lotan/user-assets`
 file must set a private `HOME` and write it there (see
 `mirrorCoreToUserCore` in `internal/cli/verify_cmd_test.go`), or the code reads
 the suite home and the test silently finds no ladder.
+
+## Rendered reviewer tables cannot follow the Gemini fallback
+
+`pi-subagents` resolves a `subagent` call that names a persona directly
+through the rendered `subagents.agentOverridesByProvider` table, keyed on the
+parent session's provider, and that table binds an `anthropic` session's
+reviewers to `google-ai-ultra` whatever `~/.lotan/agy-fallback.json` says.
+Never bake fallback state into a render: decide per launch in the Lotan
+extension's `tool_call` hook (`reviewer-routing.ts`), which mutates the call to
+a `shachar-review-<provider>-<persona>` agent, a `lotan-agy-<persona>` agent or
+a pinned `model`. Every review-role persona in the adapter `[roles]` table
+(`qa-breaker` included) must be in `REVIEW_PERSONAS` or it is never routed.
