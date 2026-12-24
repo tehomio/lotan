@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 const maxArchiveSummaryBytes = 1 << 20 // 1 MiB safety cap on summary.json reads
@@ -143,7 +145,7 @@ func PruneArchive(ctx context.Context, opts ArchiveOptions) (CategoryReport, err
 	remaining := totalBytes
 
 	if opts.MaxDays > 0 {
-		cutoff := now.AddDate(0, 0, -opts.MaxDays)
+		cutoff := now.AddDate(0, 0, -min(opts.MaxDays, config.MaxDiskRetentionDays))
 		for i, e := range entries {
 			if e.protected {
 				continue

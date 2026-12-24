@@ -88,6 +88,9 @@ func TestDiskValidationRefusals(t *testing.T) {
 		{"control char tmp_dir", "[disk]\ntmp_dir = \"/tmp/a\\u0007b\"\n", "disk.tmp_dir"},
 		{"tmp_min_age_minutes negative", "[disk]\ntmp_min_age_minutes = -1\n", "disk.tmp_min_age_minutes"},
 		{"tmp_min_age_minutes over max", "[disk]\ntmp_min_age_minutes = 10081\n", "disk.tmp_min_age_minutes"},
+		{"archive_max_days over bound", "[disk]\narchive_max_days = 36501\n", "disk.archive_max_days"},
+		{"handoff_archive_max_days over bound", "[disk]\nhandoff_archive_max_days = 36501\n", "disk.handoff_archive_max_days"},
+		{"bench_max_days over bound", "[disk]\nbench_max_days = 36501\n", "disk.bench_max_days"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
