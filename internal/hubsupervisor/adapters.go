@@ -1187,7 +1187,7 @@ func releaseOwnerHeld(ctx context.Context, r any, hubRepoID string) bool {
 }
 
 func isBlanketSettled(card supervisorflows.DeployCard, facts map[string]any) bool {
-	if strings.HasPrefix(card.Note, "approved under blanket deploy authorization") {
+	if supervisorflows.IsBlanketApprovalNote(card.Note) {
 		return true
 	}
 	if att, ok := facts["approval_attestation"].(map[string]any); ok {

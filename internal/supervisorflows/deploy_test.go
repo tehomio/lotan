@@ -700,6 +700,7 @@ func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
 	for name, d := range map[string]DeployBead{
 		"server token":     {Unblocked: true, Labels: []string{"deploy", "destructive"}, BlanketAuth: auth},
 		"repository token": {Unblocked: true, Labels: []string{"deploy", "area:prod"}, NeverUnattended: []string{"prod"}, BlanketAuth: auth},
+		"dimension token":  {Unblocked: true, Labels: []string{"deploy", "destructive:yes"}, BlanketAuth: auth},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newDpHarness(t, d)
@@ -708,6 +709,25 @@ func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
 			ws := h.tick(t)
 			if _, _, dec := h.only(t); dec != DeployPending {
 				t.Fatalf("decision = %q, want %q: a blanket grant must not settle a never_unattended bead", dec, DeployPending)
+			}
+			if len(ws) != 0 || len(h.src.Attested) != 0 {
+				t.Fatalf("wakes = %+v, attested = %+v; want no deploy-exec and no attestation", ws, h.src.Attested)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+func TestDeployBlanketAuthNeverSettlesANeedsHumanOrNeedsSpecBead(t *testing.T) {
+	auth := &BlanketDeployAuth{GrantID: "grant-nh", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
+	for _, label := range []string{"needs-human", "Needs-Spec"} {
+		t.Run(label, func(t *testing.T) {
+			h := newDpHarness(t, DeployBead{Unblocked: true, Labels: []string{"deploy", label}, BlanketAuth: auth})
+			h.cfg.Deploy.RequireApproval = true
+			h.src.Commit = "deadbeef"
+			ws := h.tick(t)
+			if _, _, dec := h.only(t); dec != DeployPending {
+				t.Fatalf("decision = %q, want %q: a blanket grant must not settle a %s bead", dec, DeployPending, label)
 			}
 			if len(ws) != 0 || len(h.src.Attested) != 0 {
 				t.Fatalf("wakes = %+v, attested = %+v; want no deploy-exec and no attestation", ws, h.src.Attested)

@@ -473,34 +473,15 @@ func (s *Server) recordBudget(r *http.Request, st hubstore.Store, e hubstore.Bud
 	}
 }
 
-// guardedLabels refuse drain admission whatever the configured guardrails.
-var guardedLabels = []string{"needs-spec", "needs-human"}
-
 // guardrailViolation names why a bead carrying labels may not be drained for
 // unattended work in repo (needs-spec, needs-human, or a server or repository
 // never_unattended token, matched through selection.LabelTokens), or "".
 func (s *Server) guardrailViolation(repo hubstore.Repo, labels []string) string {
-	for _, g := range guardedLabels {
-		if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), g) }) {
-			return "carries " + g
-		}
-	}
 	never := slices.Clone(s.opts.Guardrails.NeverUnattended)
 	if s.opts.GuardrailsForRepo != nil {
 		never = append(never, s.opts.GuardrailsForRepo(repo).NeverUnattended...)
 	}
-	for _, tok := range never {
-		tok = strings.ToLower(strings.TrimSpace(tok))
-		if tok == "" {
-			continue
-		}
-		for _, l := range labels {
-			if _, hit := selection.LabelTokens(l)[tok]; hit {
-				return fmt.Sprintf("matches the never_unattended guardrail %q", tok)
-			}
-		}
-	}
-	return ""
+	return supervisorflows.UnattendedLabelGuardrail(labels, never)
 }
 
 // beadReader returns repo's optional tracker read surface, or nil.
@@ -2540,6 +2521,13 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if found {
 		state = hubdeploy.ApprovalState(approval.Status)
 		detail["approvalId"], detail["approval"] = approval.ApprovalID, approval.Status
+		if state == hubdeploy.ApprovalApproved && supervisorflows.IsBlanketApprovalNote(approval.DecisionNote) {
+			// A card the deploy flow settled under a blanket grant is no
+			// person's approval: it stands only while the grant is live and
+			// the bead clears the label guardrail, both re-checked below.
+			state = hubdeploy.ApprovalNone
+			detail["blanketSettled"] = true
+		}
 	}
 	// Live re-read right before the executor: a hold set or a grant revoked
 	// since the card settled must stop this deploy.

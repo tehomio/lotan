@@ -749,8 +749,8 @@ func (e *NotReadyError) Unwrap() error {
 // "" for an auto-approval or pending card). DeployHold always leaves the card
 // pending. Otherwise a lotan ask approval wins, then an active BlanketAuth
 // (which waives require_approval and a dangerous or failed blast_radius.py,
-// but never a bead label carrying a never_unattended token: such a bead
-// stays pending for a person); otherwise the card is auto-approved only when
+// but never a bead labelled needs-spec or needs-human or carrying a
+// never_unattended token: such a bead stays pending for a person); otherwise the card is auto-approved only when
 // require_approval is false, no never_unattended guardrail applies and
 // blast_radius.py ran cleanly (blastOK is called lazily).
 func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id string, blastOK func() bool) (DeployDecision, string, error) {
@@ -762,7 +762,7 @@ func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id strin
 	case d.AskApproved:
 		note = "approved by the operator through lotan ask"
 		settledBy = DeployDecidedByAsk
-	case d.BlanketAuth.ActiveAt(env.Now) && neverUnattendedLabel(d.Labels, effectiveDeployGuardrails(env, d).NeverUnattended) == "":
+	case d.BlanketAuth.ActiveAt(env.Now) && UnattendedLabelGuardrail(d.Labels, effectiveDeployGuardrails(env, d).NeverUnattended) == "":
 		note = blanketApprovalNote(d.BlanketAuth)
 		settledBy = DeployDecidedByBlanket
 	case effectiveRequireApproval(env, d):
@@ -782,16 +782,20 @@ func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id strin
 	return DeployApproved, settledBy, nil
 }
 
-// neverUnattendedLabel returns the first never_unattended token one of labels
-// carries (matched like guardrailHit's label check), or "". A blanket deploy
-// authorization never waives it.
-func neverUnattendedLabel(labels, tokens []string) string {
-	hit, _ := guardrailHit(supervisorforge.PRSummary{Labels: labels}, nil, config.Guardrails{NeverUnattended: tokens})
-	return hit
+// blanketApprovalNotePrefix opens the decision note of every deploy card the
+// flow settles under a blanket grant; IsBlanketApprovalNote recognises it.
+const blanketApprovalNotePrefix = "approved under blanket deploy authorization"
+
+// IsBlanketApprovalNote reports whether note is the decision note of a deploy
+// card the flow settled under a blanket grant (the card's decided_by is the
+// supervisor actor, so the note is the marker). Such an approval stands only
+// while the grant is live and the bead clears UnattendedLabelGuardrail.
+func IsBlanketApprovalNote(note string) bool {
+	return strings.HasPrefix(note, blanketApprovalNotePrefix)
 }
 
 func blanketApprovalNote(b *BlanketDeployAuth) string {
-	msg := "approved under blanket deploy authorization (grant " + b.GrantID
+	msg := blanketApprovalNotePrefix + " (grant " + b.GrantID
 	if b.GrantedBy != "" {
 		msg += " by " + b.GrantedBy
 	}

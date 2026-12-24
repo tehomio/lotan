@@ -684,14 +684,12 @@ func hasLabel(labels []string, want string) bool {
 
 // guardrailHit reports why a PR must not be merged or auto-drained unattended:
 // a label or path token from never_unattended, or a path that touches secrets,
-// security policy or Terraform. It returns "" when the PR is clear.
+// security policy or Terraform. It returns "" when the PR is clear. Labels
+// match through NeverUnattendedLabelToken, the matcher every surface shares.
 func guardrailHit(pr supervisorforge.PRSummary, files []string, g config.Guardrails) (string, map[string]any) {
 	for _, l := range pr.Labels {
-		for _, tok := range g.NeverUnattended {
-			ll, tl := strings.ToLower(l), strings.ToLower(tok)
-			if ll == tl || strings.HasSuffix(ll, ":"+tl) {
-				return "label " + tok, map[string]any{"label": l}
-			}
+		if tok := NeverUnattendedLabelToken([]string{l}, g.NeverUnattended); tok != "" {
+			return "label " + tok, map[string]any{"label": l}
 		}
 	}
 	for _, f := range files {

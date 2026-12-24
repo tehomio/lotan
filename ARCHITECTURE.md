@@ -814,7 +814,9 @@ unavailable instead of running the agent unsandboxed.
 - **Blanket deploy authorization.** The deploy route re-reads `deploy_hold`
   and the repository's blanket grant live just before `Execute`. A live grant
   stands in for a missing approval, but `deploy_hold` always overrides it
-  (`409`), and it never overrides an operator's rejected deploy card. It never
+  (`409`), and it never overrides an operator's rejected deploy card. A card
+  the deploy flow settled under a grant counts as the grant, not a person's
+  approval, so it lapses when the grant does. It never
   stands in for a person on a `needs-spec`, `needs-human` or
   `never_unattended` bead, never satisfies a release pipeline or
   `release-pr-merge` card, and runs no hosted deploy while an admin owns the
