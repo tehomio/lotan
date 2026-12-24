@@ -10,7 +10,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
-import { errorText } from "./api";
+import { errorText, isStepUpText, oidcLoginURL } from "./api";
 import type { ClientInfo } from "./types";
 import { isLive } from "./hub";
 
@@ -115,12 +115,29 @@ export function useAction() {
   return { busy, error, run, clearError: () => setError("") };
 }
 
+/**
+ * An action's error text. A step-up-required refusal also links to signing in
+ * again (a full-page navigation through the identity provider) that returns
+ * to this page, where the action can be retried.
+ */
 export function ErrorText({ error }: { error: string }) {
-  return error ? (
+  if (!error) return null;
+  return (
     <p className="error" role="alert">
       {error}
+      {isStepUpText(error) && (
+        <>
+          {" "}
+          <a
+            href={oidcLoginURL(window.location.pathname + window.location.search, { reauth: true })}
+            className="rounded-sm font-medium whitespace-nowrap text-accent underline underline-offset-2 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          >
+            Sign in again
+          </a>
+        </>
+      )}
     </p>
-  ) : null;
+  );
 }
 
 /**

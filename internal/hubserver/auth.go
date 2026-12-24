@@ -1399,16 +1399,17 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Every browser sign-in with the admin token is audited; without a store
-	// there is no audit trail to write to.
+	// there is no audit trail to write to. The admin token is the fallback
+	// when everything else is down, so a failed audit write (a database
+	// outage) is logged and the sign-in proceeds.
 	if s.opts.Store != nil {
 		dash := Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorDashboard, viaFile: true, viaCookie: true}
 		err := s.audit(withRequestActor(r, dash).Context(), AuditEvent{
 			Action: actionSignIn, Target: ActorDashboard, Outcome: AuditOK, Detail: map[string]any{"method": "token"},
 		})
 		if err != nil {
-			s.log.Error("admin-token sign-in refused: its audit row was not written", "err", err)
-			writeError(w, http.StatusServiceUnavailable, "audit-failed", "the sign-in could not be audited; try again")
-			return
+			s.log.Error("admin-token sign-in allowed but its audit row was not written",
+				"actor", ActorDashboard, "action", actionSignIn, "remote", r.RemoteAddr, "err", err)
 		}
 	}
 	http.SetCookie(w, &http.Cookie{

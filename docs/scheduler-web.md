@@ -458,18 +458,25 @@ reauth_window = "15m"                           # default 15m
   token keep working. A sign-in must finish within ten minutes on the hub
   process that started it: a restart during a sign-in fails it and the person
   starts again, and a callback that already signed someone in is refused when
-  presented again.
+  presented again. At most 8 code exchanges run at once on a hub; a callback
+  beyond that gets `503 idp-unavailable` at once, without spending its sign-in,
+  and the person retries. A failed provider discovery is cached for 5 seconds,
+  so sign-ins fail fast during an outage instead of each waiting on the
+  provider.
 - **Sessions.** A session is a random secret in the cookie; the store
   (`hub_sessions`) keeps only its hash, the person's subject, username and
   role, and its host. The cookie is `HttpOnly` and `SameSite=Lax`; on an HTTPS
   public URL it is `Secure` and named `__Host-lotan_session`, on HTTP
   `lotan_session`. (The admin-token cookie is also `Secure` when the public URL
-  of its host is HTTPS.) A session ends after `idle_timeout` without a request
+  of its host is HTTPS.) An OIDC sign-in on an HTTPS public URL also expires any
+  admin-token cookie in the same response; to use the admin token again, sign in
+  with it again. Only the first cookie of each session-cookie name in a request
+  is considered. A session ends after `idle_timeout` without a request
   or `absolute_timeout` after sign-in, whichever comes first; there are no
   refresh tokens, so a removed group takes effect at expiry or revocation.
   `DELETE /api/v1/auth/session` signs out (revokes the session and clears the
-  cookie). An admin with an all-repository credential lists sessions with
-  `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
+  cookie); without `--oidc-config` it touches no session store. An admin with
+  an all-repository credential lists sessions with `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
   every session of a person with `POST /api/v1/sessions/revoke`
   `{"sessionId":"..."}` or `{"subject":"..."}` (`{"revoked":N}`); the person's
   next request is `401`. A session's open `GET /api/v1/events` stream and
@@ -479,7 +486,13 @@ reauth_window = "15m"                           # default 15m
   closes the terminal with `{"type":"closed","reason":"session ended"}`. An
   open stream is not a use: it does not extend the idle deadline, so a page
   left open with no requests ends after `idle_timeout`. Streams opened with a
-  bearer token or the admin-token cookie are unaffected.
+  bearer token or the admin-token cookie are unaffected. With OIDC sign-in the
+  hub deletes sessions that ended (revoked or expired) more than 24 hours ago,
+  once at start and then hourly; until then an ended session still appears in
+  the session list. There is no pruning without OIDC. A provider that sends no
+  `auth_time` leaves the session's authentication time unknown: the session list
+  shows it as `1970-01-01T00:00:00Z` and every action under Re-authentication
+  needs a fresh sign-in.
 - **Roles.** `viewer` reads hub state and streams (every listed read except
   token and session administration and terminal attach); `operator` adds the
   routine actions: answering questions, approval cards and escalations
@@ -487,19 +500,41 @@ reauth_window = "15m"                           # default 15m
   `abort` and `clear-exhausted`; `admin` (the existing admin role) may do
   everything the admin token can in the browser. The table is checked before
   any handler and is **default deny: a route not classified for viewer or
-  operator is admin-only**, answered `403 forbidden-role` and audited. Approving
-  a `deploy`, `release-train`, `renovate-merge`, `release-pr-merge`,
-  `release-plan-approve` or `release-promote` card is admin-only; an operator
-  may reject any card.
+  operator is admin-only**, answered `403 forbidden-role` and audited. An
+  operator may reject any card but approves only cards of allowlisted kinds,
+  and none is allowlisted today: approving any card (`deploy`, `release-train`,
+  `renovate-merge`, `release-pr-merge`, `release-plan-approve`,
+  `release-promote`, `self_release` or an unknown kind) is admin-only. An
+  operator's answer to a supervisor escalation reaches the supervisor marked as
+  information only: it names the answering person and role, which the hub sets
+  (values sent by the client are ignored), quotes the answer text (so a line in
+  it cannot pose as an admin's answer), and it authorizes no merge, deploy,
+  release, token or other privileged action; those still need an admin to
+  decide the approval card. Keep `roles.operator` empty until the hub and every
+  supervisor are upgraded, since an older supervisor ignores the marker and
+  steers on an operator's answer as before.
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
   authorization), rollback, merging a pull request, promoting a release plan, opening the
   release train's capability window (`POST .../release-train/open`),
-  acceptance and qualification waivers, supervisor-held approvals and approving
-  one of the dangerous cards above need a sign-in within `reauth_window`;
-  otherwise the answer is `403 step-up-required` and nothing happens. Signing
-  in again (`GET /api/v1/auth/oidc/login?reauth=1`, which asks the provider for
-  a fresh login) replaces the session. The admin token is never asked.
+  acceptance and qualification waivers, supervisor-held approvals, approving
+  any card, supervisor messages, supervisor control (including `self_release`),
+  an admin's answer to a supervisor escalation (it steers like a message; an
+  operator's non-authorizing answer needs none), setting or clearing the
+  release owner, and creating, editing or closing beads need a sign-in within
+  `reauth_window`; otherwise the answer is `403 step-up-required` and nothing
+  happens. Signing in again (`GET /api/v1/auth/oidc/login?reauth=1`, which asks
+  the provider for a fresh login with `prompt=login` and `max_age=0`) replaces
+  the session. The dashboard shows a "Sign in again" link beside the error,
+  pointing at `/api/v1/auth/oidc/login?reauth=1&return=<page>`; after signing in
+  the person returns to that page and repeats the action, which is not retried
+  automatically. A terminal attach refused this way is a failed WebSocket
+  handshake and shows no link. The admin token is never asked.
+- **Release ownership.** An OIDC admin who takes release ownership is recorded
+  with the provider subject, and only that subject is the owner: a later person
+  with the same username is not. An owner recorded before this change has no
+  subject and must take ownership again. Token admins still match by token id
+  and name.
 - **Audit.** A person is recorded as `oidc:<username>` with the provider
   subject (`actorSubject`), so a username such as `lotan-server` is recorded as
   `oidc:lotan-server` and can never pass for a hub or token actor; a username
@@ -509,7 +544,10 @@ reauth_window = "15m"                           # default 15m
   (`token.mint`, `token.revoke`), terminal starts and attaches
   (`terminal.start`, `terminal.attach`) are recorded for every credential, and
   any change by an OIDC session whose handler writes no row of its own is
-  recorded as `api.request` with the route and outcome.
+  recorded as `api.request` with the route and outcome. One exception: an
+  admin-token sign-in proceeds when its audit row cannot be written, and the hub
+  logs an error (`admin-token sign-in allowed but its audit row was not
+  written`) instead, so an audit outage does not lock out the fallback.
 
 ### Connecting a loop: `[server]`
 
@@ -1246,7 +1284,8 @@ is audited as `denied`.
   stale generation) and *Human* `DELETE .../release-owner`: at most one recorded
   release owner per repository (`lotan.release.owner/v1`, stored in
   `hub_flow_state` under `flow_name = "release-owner"`); no record means the
-  supervisor owns the release. Changes are audited (`release_owner.take`,
+  supervisor owns the release. An owner taken by an OIDC admin also records the
+  provider subject (`ownerSubject`) and is matched by it. Changes are audited (`release_owner.take`,
   `release_owner.return`), publish a `release-train` SSE event and wake
   connected supervisors (`release-owner-changed`). Principle: while an admin owns
   the release, only the owner moves it forward; stopping it and recording facts

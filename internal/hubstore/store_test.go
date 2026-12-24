@@ -150,6 +150,7 @@ func runContract(t *testing.T, open backend) {
 		"release pipeline store":                  testReleasePipeline,
 		"release owner generations":               testReleaseOwnerGenerations,
 		"release owner corrupt record":            testReleaseOwnerCorruptRecord,
+		"release owner subject":                   testReleaseOwnerSubject,
 		"release owner generation monotonic":      testReleaseOwnerGenerationMonotonic,
 		"release plan conditional state update":   testUpdateReleasePlanIfState,
 		"session idle and absolute expiry":        testSessionExpiry,
