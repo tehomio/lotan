@@ -7,6 +7,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Repo-level blanket deploy authorization events and fold
 func TestDeployAuthFold_GrantReplaceAndRevoke(t *testing.T) {
 	t0 := "2026-07-28T12:00:00Z"
 	exp1 := "2026-07-28T14:00:00Z"

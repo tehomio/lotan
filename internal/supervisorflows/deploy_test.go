@@ -617,7 +617,7 @@ func TestDeployBlanketAuthWaivesGuardrailsAndAttestsGrantProvenance(t *testing.T
 		wantExp  bool
 	}{
 		{
-			name: "timed grant waives require_approval, never_unattended, and dangerous blast radius",
+			name: "timed grant waives require_approval and dangerous blast radius",
 			auth: &BlanketDeployAuth{
 				GrantID: "grant-123", GrantedBy: "aaron", GrantedAt: grantedAt, ExpiresAt: expiresAt, Note: "release window",
 			},
@@ -637,7 +637,7 @@ func TestDeployBlanketAuthWaivesGuardrailsAndAttestsGrantProvenance(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			h := newDpHarness(t, DeployBead{
 				Unblocked:   true,
-				Labels:      []string{"destructive"},
+				Labels:      []string{"deploy"},
 				Files:       []string{"deploy/secrets/prod.yaml"},
 				BlanketAuth: tc.auth,
 			})
@@ -689,6 +689,28 @@ func TestDeployBlanketAuthWaivesGuardrailsAndAttestsGrantProvenance(t *testing.T
 			facts, _ := ws[0].Facts["approval_attestation"].(map[string]any)
 			if facts["decided_by"] != DeployDecidedByBlanket || facts["grant_id"] != tc.auth.GrantID {
 				t.Fatalf("wake attestation facts = %+v", facts)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
+	auth := &BlanketDeployAuth{GrantID: "grant-nu", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
+	for name, d := range map[string]DeployBead{
+		"server token":     {Unblocked: true, Labels: []string{"deploy", "destructive"}, BlanketAuth: auth},
+		"repository token": {Unblocked: true, Labels: []string{"deploy", "area:prod"}, NeverUnattended: []string{"prod"}, BlanketAuth: auth},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDpHarness(t, d)
+			h.cfg.Deploy.RequireApproval = false
+			h.src.Commit = "deadbeef"
+			ws := h.tick(t)
+			if _, _, dec := h.only(t); dec != DeployPending {
+				t.Fatalf("decision = %q, want %q: a blanket grant must not settle a never_unattended bead", dec, DeployPending)
+			}
+			if len(ws) != 0 || len(h.src.Attested) != 0 {
+				t.Fatalf("wakes = %+v, attested = %+v; want no deploy-exec and no attestation", ws, h.src.Attested)
 			}
 		})
 	}

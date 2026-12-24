@@ -1000,7 +1000,7 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
 			return true, fail("reading deploy authorization: " + err.Error())
 		}
-		if err == nil && auth.ActiveAt(d.now()) {
+		if err == nil && auth.ActiveAt(d.now()) && !releaseOwnerHeld(ctx, d.DeployAuth, repo) {
 			blanketActive = true
 			blanketGrantID = auth.GrantID
 		}
@@ -1164,6 +1164,26 @@ func (d *DeployRunner) auditPostDeploy(ctx context.Context, repo, bead, adapter 
 		At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: repo, Action: "deploy.verify",
 		Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
 	})
+}
+
+// releaseOwnerHeld reports whether an admin holds hubRepoID's release
+// ownership, read through r when it can read release owners. A blanket
+// deploy authorization is unattended automation, so like a supervisor's
+// deploy it never runs while an admin owns the release; an unreadable owner
+// record counts as held (fail closed).
+func releaseOwnerHeld(ctx context.Context, r any, hubRepoID string) bool {
+	owners, ok := r.(ReleaseOwnerReader)
+	if !ok {
+		return false
+	}
+	owner, err := owners.GetReleaseOwner(ctx, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return false
+	case err != nil:
+		return true
+	}
+	return owner.OwnerRole == hubserver.RoleAdmin
 }
 
 func isBlanketSettled(card supervisorflows.DeployCard, facts map[string]any) bool {

@@ -135,13 +135,17 @@ func (s *Server) handleDeployAuthGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !allowsRepo(r, repo.RepoName) {
+	switch allowed, err := principalAllowsHubRepo(r, st, repo.HubRepoID); {
+	case err != nil:
+		s.writeInternal(w, err)
+		return
+	case !allowed:
 		writeError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", repo.HubRepoID))
 		return
 	}
 	status, _, err := evalDeployAuth(r.Context(), st, repo.HubRepoID, s.auth.now())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	writeProto(w, http.StatusOK, status)
@@ -221,7 +225,7 @@ func (s *Server) handleDeployAuthPut(w http.ResponseWriter, r *http.Request) {
 		HubRepoID: repo.HubRepoID, GrantedBy: actor(r), GrantedAt: now, ExpiresAt: expires, NoExpiry: body.GetNoExpiry(), Note: note,
 	})
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err) // never echo database error text
 		return
 	}
 	detail["grantId"] = grant.GrantID
@@ -253,7 +257,7 @@ func (s *Server) handleDeployAuthDelete(w http.ResponseWriter, r *http.Request) 
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDeployAuthRevoke, Target: repo.HubRepoID, Detail: detail}
 	d, revoked, err := st.RevokeDeployAuth(r.Context(), repo.HubRepoID, actor(r), note, s.auth.now())
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err) // never echo database error text
 		return
 	}
 	detail["revoked"] = revoked
@@ -272,12 +276,12 @@ func (s *Server) succeedDeployAuth(w http.ResponseWriter, r *http.Request, st hu
 	ev.Outcome = AuditOK
 	if err := s.audit(r.Context(), ev); err != nil {
 		s.log.Error("deploy auth changed but its audit row was not written", "action", ev.Action, "target", ev.Target, "err", err)
-		writeError(w, http.StatusInternalServerError, "audit-failed", "the action was applied but its audit row could not be written: "+err.Error())
+		writeError(w, http.StatusInternalServerError, "audit-failed", "the action was applied but its audit row could not be written")
 		return
 	}
 	status, _, err := evalDeployAuth(r.Context(), st, hubRepoID, s.auth.now())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	writeProto(w, http.StatusOK, status)
@@ -300,6 +304,34 @@ func (s *Server) liveBlanketGrant(ctx context.Context, st hubstore.Store, hubRep
 		return nil, nil
 	}
 	return &d, nil
+}
+
+// blanketGuardrail names why a blanket grant may not stand in for a person's
+// approval of a deploy of beadID in repo: the bead carries needs-spec,
+// needs-human or a server or repository never_unattended token, or its labels
+// cannot be read (fail closed). "" means the grant may apply; a deploy with no
+// bead has no labels to match.
+func (s *Server) blanketGuardrail(repo hubstore.Repo, beadID string) string {
+	if beadID == "" {
+		return ""
+	}
+	bw, err := s.beadWriter(repo)
+	if err != nil {
+		s.log.Warn("blanket deploy guardrail check: tracker unavailable", "bead", beadID, "err", err)
+		return "the bead's labels cannot be read"
+	}
+	rec, err := bw.Show(beadID)
+	if err != nil {
+		s.log.Warn("blanket deploy guardrail check: bead unreadable", "bead", beadID, "err", err)
+		return "the bead's labels cannot be read"
+	}
+	if why := s.guardrailViolation(repo, rec.Labels); why != "" {
+		return why
+	}
+	if gate := s.unblockGate(repo, rec); strings.HasPrefix(gate, "never_unattended:") {
+		return fmt.Sprintf("matches the never_unattended guardrail %q", strings.TrimPrefix(gate, "never_unattended:"))
+	}
+	return ""
 }
 
 // attestBlanketDeploy records, best effort, the blanket grant that

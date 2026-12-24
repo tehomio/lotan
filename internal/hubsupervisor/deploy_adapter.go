@@ -301,7 +301,7 @@ func (s *ServerDeploySource) liveBlanketAuth(ctx context.Context, hubRepoID stri
 	if err != nil {
 		return nil, err
 	}
-	if !auth.ActiveAt(s.now()) {
+	if !auth.ActiveAt(s.now()) || releaseOwnerHeld(ctx, s.Store, hubRepoID) {
 		return nil, nil
 	}
 	out := &supervisorflows.BlanketDeployAuth{

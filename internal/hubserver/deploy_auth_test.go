@@ -41,6 +41,7 @@ func deployAuthURL(base, repo string) string {
 	return base + "/api/v1/repos/" + url.PathEscape(repo) + "/deploy-auth"
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
 func TestDeployAuthRBACAdminGrantsSupervisorAndWorkerReadOnlyWithinScope(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -146,7 +147,7 @@ func TestDeployAuthGrantValidatesTTLReplacesRevokesIdempotentlyAndAudits(t *test
 	code, first := apiJSON(t, http.MethodPut, da, testToken, `{"duration":"2h"}`)
 	firstID, _ := field(t, jsonOf(t, first), "grant", "grantId").(string)
 	if code != http.StatusOK || firstID == "" || field(t, jsonOf(t, first), "grant", "expiresAt") != "2030-01-02T05:04:05Z" ||
-		field(t, jsonOf(t, first), "grant", "grantedBy") != RoleAdmin {
+		field(t, jsonOf(t, first), "grant", "grantedBy") != ActorAdminTokenFile {
 		t.Fatalf("PUT 2h = %d %v, want a grant expiring at 05:04:05", code, first)
 	}
 	code, second := apiJSON(t, http.MethodPut, da, testToken, `{"expiresAt":"2030-01-03T00:00:00Z","note":"extend"}`)
@@ -185,7 +186,7 @@ func TestDeployAuthGrantValidatesTTLReplacesRevokesIdempotentlyAndAudits(t *test
 		t.Fatalf("PUT no_expiry = %d %v, want an effective grant without expiry", code, body)
 	}
 	if code, body := apiJSON(t, http.MethodDelete, da, testToken, `{"note":"done"}`); code != http.StatusOK || body["status"] != "revoked" ||
-		body["revokedBy"] != RoleAdmin || body["revokeNote"] != "done" || body["effective"] != false {
+		body["revokedBy"] != ActorAdminTokenFile || body["revokeNote"] != "done" || body["effective"] != false {
 		t.Fatalf("DELETE = %d %v, want revoked", code, body)
 	}
 	if code, body := apiJSON(t, http.MethodDelete, da, testToken, ""); code != http.StatusOK || body["status"] != "revoked" || body["revokeNote"] != "done" {
