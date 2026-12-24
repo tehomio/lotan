@@ -503,7 +503,7 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 
 ### Requirement: Deterministic release-plan risk scoring and migration collision gate
 
-`lotan-server` SHALL compute a deterministic risk profile for candidate pull requests and epics, classifying each release plan as `patch`, `batchable`, or `solo` in `hub_release_plans` (migration v9). It SHALL parse `internal/hubstore/migrations.go` via Go AST to detect duplicate or non-contiguous migration versions and SHALL refuse colliding or incompatible capability merges with HTTP `409` while a `solo` plan or active RC is in flight, honoring `RoleAdmin` overrides.
+`lotan-server` SHALL compute a deterministic risk profile for candidate pull requests and epics, classifying each release plan as `patch`, `batchable`, or `solo` in `hub_release_plans` (migration v9). It SHALL parse `internal/hubstore/migrations.go` via Go AST to detect duplicate migration versions (a gap is not a collision: a version may stay reserved for a change that lands later, and a candidate may fill it after higher versions are live; only a version already on main or claimed by two candidates collides) and SHALL refuse colliding or incompatible capability merges with HTTP `409` while a `solo` plan or active RC is in flight, honoring `RoleAdmin` overrides.
 
 #### Scenario: Migration version collision and solo train block incompatible capability merges
 

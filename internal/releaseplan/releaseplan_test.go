@@ -138,8 +138,9 @@ func TestDetectMigrationVersions(t *testing.T) {
 	if _, err := DetectMigrationVersions(src("2")); !errors.Is(err, ErrMigrationSequence) {
 		t.Fatalf("duplicate version err = %v, want ErrMigrationSequence", err)
 	}
-	if got, err := DetectMigrationVersions(src("5")); !errors.Is(err, ErrMigrationSequence) || !reflect.DeepEqual(got, []int{1, 2, 5}) {
-		t.Fatalf("jump = %v, %v, want sorted versions and ErrMigrationSequence", got, err)
+	// A gap is a version reserved for a change that has not landed yet.
+	if got, err := DetectMigrationVersions(src("5")); err != nil || !reflect.DeepEqual(got, []int{1, 2, 5}) {
+		t.Fatalf("jump = %v, %v, want sorted versions and no error", got, err)
 	}
 	if _, err := DetectMigrationVersions([]byte("package hubstore\nvar other = 1\n")); err == nil {
 		t.Fatalf("missing migrations literal succeeded")
@@ -168,7 +169,7 @@ func TestCheckMigrationCollisions(t *testing.T) {
 		{"no migrations", []MigrationCandidate{{Ref: "a", Versions: []int{1, 2, 3, 4}}}, nil},
 		{"two candidates claim the same version", []MigrationCandidate{{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 5}}}, []string{"lgw5:5"}},
 		{"candidate rewrites a version main already has", []MigrationCandidate{{Ref: "old", BaseVersions: []int{1, 2, 3}, Versions: []int{1, 2, 3, 4}}}, []string{"old:4"}},
-		{"candidate skips an integer", []MigrationCandidate{{Ref: "far", Versions: []int{1, 2, 3, 4, 7}}}, []string{"far:7"}},
+		{"candidate skips a reserved integer", []MigrationCandidate{{Ref: "far", Versions: []int{1, 2, 3, 4, 7}}}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +184,14 @@ func TestCheckMigrationCollisions(t *testing.T) {
 				t.Fatalf("collisions = %v, want %v", got, tc.want)
 			}
 		})
+	}
+	// main reserved 3 and went on to 4: a late 3 fills the gap; a second 4 collides.
+	gappy := []int{1, 2, 4}
+	if got := CheckMigrationCollisions(gappy, []MigrationCandidate{{Ref: "late", BaseVersions: []int{1, 2}, Versions: []int{1, 2, 3}}}); len(got) != 0 {
+		t.Fatalf("late gap-fill collisions = %+v, want none", got)
+	}
+	if got := CheckMigrationCollisions(gappy, []MigrationCandidate{{Ref: "dup", BaseVersions: []int{1, 2}, Versions: []int{1, 2, 4}}}); len(got) != 1 || got[0].Ref != "dup" || got[0].Version != 4 || got[0].Conflict != "main" {
+		t.Fatalf("already-on-main collisions = %+v, want dup:4 against main", got)
 	}
 	order := MigrationRebaseOrder(main, []MigrationCandidate{
 		{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "noop", Versions: main}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 5}},
