@@ -41,7 +41,7 @@ func (c *changeSignal) notify() {
 // sessionBound returns a context derived from ctx that ends once the OIDC
 // session p was authenticated by is no longer live: revoked, past its idle
 // deadline or past its absolute deadline. A long-lived stream (the event
-// stream, an attached terminal) authenticates once when it opens; it runs
+// stream, a supervisor's event stream, an attached terminal) authenticates once when it opens; it runs
 // under this context so a revocation or expiry ends it rather than only
 // refusing the person's next request. Any other credential (a bearer token,
 // the admin token's cookie, --insecure-no-auth) gets a plain child of ctx.
@@ -68,16 +68,19 @@ func (s *Server) watchSession(ctx context.Context, cancel context.CancelFunc, p 
 	end := time.NewTimer(max(p.sessionEnd.Sub(s.auth.now()), 0))
 	defer end.Stop()
 	for {
+		// Wait on the signal before the check, so a revocation that lands
+		// during the check still wakes the next pass. The first pass covers
+		// a revocation between authentication and the watcher's start.
 		changed := s.sessionsChanged.wait()
+		if !s.sessionLive(ctx, p) {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-changed:
 		case <-end.C:
-		}
-		if !s.sessionLive(ctx, p) {
-			return
 		}
 	}
 }

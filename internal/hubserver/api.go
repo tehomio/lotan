@@ -166,6 +166,10 @@ func (s *Server) handleSupervisorRuntime(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("supervisorId")
 	p, _ := PrincipalFrom(r.Context())
+	// The stream ends when the OIDC session that opened it is revoked or
+	// expires (session_watch.go).
+	ctx, stop := s.sessionBound(r.Context(), p)
+	defer stop()
 	// covered re-checks a scoped caller before every write: the supervisor's
 	// credential scope may widen while the stream is open (a Resync follows).
 	covered := func() bool { return p.AllowsRepo("") || s.supervisorCovered(p, id) }
@@ -218,7 +222,7 @@ func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) 
 	for {
 		var err error
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if !covered() {
