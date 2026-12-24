@@ -14,6 +14,15 @@
 - **WHEN** the supervisor runs `lotan release run attach --plan plan-1 --control-file contents.json --hub-repo tehomio/lotan --json`
 - **THEN** the hub receives the document for `plan-1` and the output is the plan's run; when a person already approved the run's contents, the command exits non-zero and says that a person cancels the run before the document is attached again
 
+### Requirement: `lotan release run unfreeze` undoes a finished run's freeze
+
+`lotan release run unfreeze [--reason TEXT]` SHALL need an admin token and SHALL ask the hub to undo the freeze of a cancelled or released run, printing the run like the other verbs.
+
+#### Scenario: An admin unfreezes a cancelled run
+
+- **WHEN** an admin runs `lotan release run unfreeze --run run-2 --reason "cancelled after the incident" --hub-repo tehomio/lotan --json`
+- **THEN** the hub receives the unfreeze of `run-2` with the reason and the output is the run
+
 ### Requirement: Local self-release refuses hub-controlled repositories
 
 `lotan supervisor self-release run` SHALL exit non-zero without creating a tag when the hub controls the repository's releases.

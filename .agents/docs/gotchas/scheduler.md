@@ -141,3 +141,16 @@ App can see are unmet (`MergeBlockers`); see "Merge refusals" in
 that message without updating `refreshReflogPrefix` makes every refresh hold
 a dead pane for one more spawn budget. The probe also never reads the index
 mtime: the refresh's `git checkout <commit> -- paths` rewrites it.
+
+## Release run writes compare `updated_at`, and train writes take the release-state lock
+
+`hubstore.UpdateReleaseRunIfState` takes the `updated_at` the writer read and
+refuses (`ErrReleaseRunConflict`) when the stored state or `updated_at`
+differs, so a soak action that keeps the state is never overwritten. Every
+writer moves `updated_at` past the one it read (`laterThan` in
+`internal/hubsupervisor`), also under a test clock that does not move. A
+release controller write of `hub_release_train` (a run's hold set or lifted)
+reads and rewrites the whole row: it holds the server's per-repository
+release-state lock (`ReleaseControllerOptions.LockReleaseState`, wired to
+`hubserver.Server.LockReleaseState`), and never calls back into the server
+while holding it.
