@@ -2350,14 +2350,17 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 	// A call that only sets or lifts deploy_hold while a release run holds
 	// the train leaves the run's hold its own (hold_run_id and updated_by
 	// kept; the person is audited), so the run's rollback is not stopped as
-	// if a person held it (lotan-cxpa7.25 N4).
+	// if a person held it (lotan-cxpa7.25 N4). The row's hold_reason stays
+	// the run's too; the person's reason is kept in their audit event.
 	holdRunID, err := st.GetReleaseTrainHoldRunID(r.Context(), repo.HubRepoID)
 	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
 		s.failInternal(w, r, ev, err)
 		return
 	}
 	runsHold := prevRelease && holdRunID != "" && body.ReleaseHold == nil && body.PatchOnly == nil
-	if !runsHold {
+	if runsHold {
+		rt.HoldReason = prevReason
+	} else {
 		holdRunID, rt.UpdatedBy = "", actor(r)
 	}
 	rt.UpdatedAt = s.auth.now()

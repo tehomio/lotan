@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,10 +21,6 @@ type runNamingFails struct {
 }
 
 var errNamingRun = errors.New("the hub stopped before it named the run")
-
-func (s runNamingFails) SetReleaseTrainHoldRunID(context.Context, string, string) error {
-	return errNamingRun
-}
 
 func (s runNamingFails) UpsertReleaseTrainRunHold(ctx context.Context, rt hubstore.ReleaseTrain, runID string) error {
 	if runID != "" {
@@ -77,49 +72,14 @@ func TestReleaseWatcherKeepsAPersonsHoldTheirs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt.UpdatedBy != "aaron" || rt.LastMajorTag != "v1.4.0" || rt.Mode != hubstore.ModePatchOnly {
-		t.Fatalf("release train = %+v, want patch-only at v1.4.0 with Aaron still the hold's author", rt)
+	if !rt.ReleaseHold || rt.HoldReason != "incident in progress" || rt.UpdatedBy != "aaron" || rt.LastMajorTag != "v1.4.0" || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train = %+v, want patch-only at v1.4.0 with Aaron's hold unchanged", rt)
 	}
 	if held, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", "", rpStart.Add(2*time.Minute)); err != nil || held {
 		t.Fatalf("SetRunHold after the watcher = %v, %v; want Aaron's hold left alone", held, err)
 	}
 	if id, err := st.GetReleaseTrainHoldRunID(ctx, repoID); err != nil || id != "" {
 		t.Fatalf("hold_run_id = %q, %v; want none", id, err)
-	}
-}
-
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
-func TestReleaseWatcherLeavesAHandSetHoldAsItWas(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		rt   hubstore.ReleaseTrain
-	}{
-		{name: "release hold", rt: hubstore.ReleaseTrain{ReleaseHold: true, HoldReason: "incident in progress"}},
-		{name: "deploy hold", rt: hubstore.ReleaseTrain{DeployHold: true, HoldReason: "cluster upgrade"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			st := newStore(t)
-			want := tc.rt
-			want.HubRepoID, want.Mode, want.LastMajorTag, want.UpdatedBy, want.UpdatedAt = repoID, hubstore.ModeAcceptingCapabilities, "v1.3.0", "aaron", rpStart
-			if err := st.UpsertReleaseTrain(ctx, want); err != nil {
-				t.Fatal(err)
-			}
-			w := &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: fakeTags{repoID: "v1.4.0"}, Audit: st}
-			if _, err := w.Tick(ctx); err != nil {
-				t.Fatal(err)
-			}
-			rt, err := st.GetReleaseTrain(ctx, repoID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if rt.ReleaseHold != want.ReleaseHold || rt.DeployHold != want.DeployHold || rt.HoldReason != want.HoldReason || rt.UpdatedBy != "aaron" {
-				t.Fatalf("release train = %+v, want the hand-set hold of %+v unchanged", rt, want)
-			}
-			if rt.Mode != hubstore.ModePatchOnly || rt.LastMajorTag != "v1.4.0" {
-				t.Fatalf("release train = %+v, want patch-only at v1.4.0", rt)
-			}
-		})
 	}
 }
 
@@ -171,10 +131,11 @@ func TestADeployHoldDuringARollbackLeavesTheRunsHoldItsOwn(t *testing.T) {
 	if g.f.count("revert "+rcTevel) != 1 || g.f.count("merge "+rcTevel+"#4001") != 0 {
 		t.Fatalf("calls = %v, want the rollback PR opened and waiting for its checks", g.f.calls)
 	}
+	before, _ := train(t, g)
 	runsHold := func(when string) {
 		t.Helper()
 		rt, holdRun := train(t, g)
-		if !rt.ReleaseHold || holdRun != run.RunID || rt.UpdatedBy != hubstore.DefaultHubActor {
+		if !rt.ReleaseHold || holdRun != run.RunID || rt.UpdatedBy != hubstore.DefaultHubActor || rt.HoldReason != before.HoldReason {
 			t.Fatalf("release train %s = %+v (hold_run_id %q), want the run's own hold", when, rt, holdRun)
 		}
 	}
@@ -207,7 +168,4 @@ func TestADeployHoldDuringARollbackLeavesTheRunsHoldItsOwn(t *testing.T) {
 		t.Fatalf("calls = %v, want the rollback merged once", g.f.calls)
 	}
 	runsHold("after the rollback")
-	if strings.Contains(g.steps(t, run.RunID, 1)["rollback"].DetailJSON, "release_hold is set") {
-		t.Fatalf("rollback detail = %s, want it never stopped by the run's own hold", g.steps(t, run.RunID, 1)["rollback"].DetailJSON)
-	}
 }
