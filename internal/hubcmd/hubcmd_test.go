@@ -1006,8 +1006,9 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 		t.Fatalf("closed deploy beads = %v, want [dep-1]", fakeBeads.Closed)
 	}
 
-	// Verify supervisorHost wired VerifyCommit onto DeployRunner's executor:
-	// an already-approved deploy card whose details.commit is a pushed commit on
+	// Verify supervisorHost wired VerifyCommit onto DeployRunner, which checks
+	// the commit before it reads the hold, grant and labels: an
+	// already-approved deploy card whose details.commit is a pushed commit on
 	// a non-main branch must be refused without running the adapter.
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
@@ -1071,6 +1072,142 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 	}
 	if !deniedFound {
 		t.Fatalf("deploy.exec audit rows = %+v, want denied default-branch row for dep-epic", auditRows)
+	}
+}
+
+// holdDuringVerifyStore sets deploy_hold on the first GetRepo that follows
+// the deploy runner's release-train read. It arms once the deploy flow spends
+// a deploy's exec one-shot (right before its wake reaches the runner), so the
+// flow's own reads never trigger it.
+type holdDuringVerifyStore struct {
+	hubstore.Store
+	mu                     sync.Mutex
+	armed, trainRead, held bool
+}
+
+func (s *holdDuringVerifyStore) IncrementCounter(ctx context.Context, key string, now time.Time) (int, error) {
+	n, err := s.Store.IncrementCounter(ctx, key, now)
+	if strings.HasPrefix(key, "deploy:exec:") {
+		s.mu.Lock()
+		s.armed = true
+		s.mu.Unlock()
+	}
+	return n, err
+}
+
+func (s *holdDuringVerifyStore) GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error) {
+	rt, err := s.Store.GetReleaseTrain(ctx, hubRepoID)
+	s.mu.Lock()
+	if s.armed {
+		s.trainRead = true
+	}
+	s.mu.Unlock()
+	return rt, err
+}
+
+func (s *holdDuringVerifyStore) GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error) {
+	s.mu.Lock()
+	fire := s.trainRead && !s.held
+	s.held = s.held || fire
+	s.mu.Unlock()
+	if fire {
+		if err := s.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+			HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly, DeployHold: true, HoldReason: "incident during the commit check",
+		}); err != nil {
+			return hubstore.Repo{}, err
+		}
+	}
+	return s.Store.GetRepo(ctx, hubRepoID)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The hosted deploy runner reads deploy_hold after the commit check's git
+// wait, not before it: a hold set while the server verifies the commit of a
+// blanket-settled deploy stops the adapter.
+func TestSupervisorHostDeployRunnerRereadsHoldAfterTheCommitCheck(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	base, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: filepath.Join(dir, "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = base.Close() })
+	st := &holdDuringVerifyStore{Store: base}
+
+	remote, work := filepath.Join(dir, "remote.git"), filepath.Join(dir, "work")
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "--bare", "--initial-branch=main", remote)
+	runGit("init", "--initial-branch=main", work)
+	writeFile(t, filepath.Join(work, "README.md"), "hello\n")
+	runGit("-C", work, "add", "README.md")
+	runGit("-C", work, "commit", "-m", "init")
+	runGit("-C", work, "push", remote, "main")
+
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", GitRemoteURL: remote, DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/app", BeadID: "dep-1", Kind: "bead", SetBy: "test", SetAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+		HubRepoID: "org/app", GrantID: "g-1", GrantedBy: "alice", GrantedAt: time.Now().UTC(), NoExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "deployed")
+	adapterScript := filepath.Join(dir, "deploy.sh")
+	if err := os.WriteFile(adapterScript, []byte("#!/bin/sh\necho ok > '"+marker+"'\n"), 0o700); err != nil { //nolint:gosec // test deploy script
+		t.Fatal(err)
+	}
+	supCfg, err := ParseSupervisorConfig("[flows.deploy]\nenabled = true\n" +
+		"[deploy]\nrequire_approval = true\ndefault_adapter = \"k8s\"\n" +
+		"[deploy.adapters.k8s]\ncommand = [\"" + adapterScript + "\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeBeads := beads.NewFake()
+	fakeBeads.ChildrenByParent[""] = []beads.Record{{ID: "dep-1", Title: "Deploy app", Status: beads.StatusOpen, Labels: []string{"deploy"}}}
+	srv := hubserver.New(hubserver.Options{Store: st, AuthToken: "admin-tok"})
+	host, err := supervisorHost(supCfg, supervisorHostDeps{
+		Store:    st,
+		Mirrors:  &hubcloseout.Mirrors{Dir: filepath.Join(dir, "ws")},
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return fakeBeads, nil },
+		Server:   srv,
+		Changes:  srv.Registry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The flow settles dep-1's card under the grant and hands it to the runner.
+	if err := host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	st.mu.Lock()
+	held := st.held
+	st.mu.Unlock()
+	if !held {
+		t.Fatal("the store never set deploy_hold: the blanket-settled deploy did not reach the runner's commit check")
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deploy adapter marker stat err = %v, want os.ErrNotExist (deploy_hold set during the commit check)", err)
+	}
+	audits, err := base.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: "org/app", Action: "deploy.exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audits) != 1 || audits[0].Target != "dep-1" || audits[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("deploy.exec audits = %+v, want one denied row for dep-1", audits)
 	}
 }
 

@@ -62,6 +62,26 @@ func deployCommitCheck(mirrors *hubcloseout.Mirrors) func(context.Context, hubst
 	}
 }
 
+// neverUnattendedFor resolves a repository's never_unattended guardrail
+// tokens (top-level and per-repository) through repos. A failed repository
+// lookup is returned as an error rather than the top-level tokens alone: the
+// repository's own tokens are keyed by its owner/name, so dropping them would
+// let a guarded bead pass (the caller fails closed).
+func (c SupervisorConfig) neverUnattendedFor(repos interface {
+	GetRepo(ctx context.Context, id string) (hubstore.Repo, error)
+},
+) func(string) ([]string, error) {
+	return func(hubRepoID string) ([]string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
+		defer cancel()
+		repo, err := repos.GetRepo(ctx, hubRepoID)
+		if err != nil {
+			return nil, fmt.Errorf("looking up repository %s: %w", hubRepoID, err)
+		}
+		return c.neverUnattended(repo), nil
+	}
+}
+
 // deployExecutor builds the trusted deploy executor, or nil when no adapter is
 // declared.
 func (c SupervisorConfig) deployExecutor() *hubdeploy.Executor {
@@ -658,15 +678,18 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		})
 		if exec := c.deployExecutor(); exec != nil {
 			check := deployCommitCheck(deps.Mirrors)
-			exec.VerifyCommit = func(ctx context.Context, hubRepoID, commit string) error {
-				repo, err := deps.Store.GetRepo(ctx, hubRepoID)
-				if err != nil {
-					return err
-				}
-				return check(ctx, repo, commit)
-			}
 			deployRunner = &hubsupervisor.DeployRunner{
-				Executor:   exec,
+				Executor: exec,
+				// The runner, not the executor, verifies the commit: it waits on
+				// git before it reads the hold, grant, owner and labels that
+				// decide the deploy, so none of them goes stale during the wait.
+				VerifyCommit: func(ctx context.Context, hubRepoID, commit string) error {
+					repo, err := deps.Store.GetRepo(ctx, hubRepoID)
+					if err != nil {
+						return err
+					}
+					return check(ctx, repo, commit)
+				},
 				Approvals:  approvals,
 				Trains:     deps.Store,
 				DeployAuth: deps.Store,
@@ -689,15 +712,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 					}
 					return deps.Trackers(repo)
 				},
-				NeverUnattended: func(hubRepoID string) []string {
-					bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
-					defer cancel()
-					repo, err := deps.Store.GetRepo(bctx, hubRepoID)
-					if err != nil {
-						repo = hubstore.Repo{HubRepoID: hubRepoID}
-					}
-					return c.neverUnattended(repo)
-				},
+				NeverUnattended: c.neverUnattendedFor(deps.Store),
 			}
 		}
 	}

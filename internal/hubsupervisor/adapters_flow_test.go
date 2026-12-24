@@ -1637,6 +1637,211 @@ func TestDeployRunnerBlanketGrantFailsClosedWithoutOwnerReader(t *testing.T) {
 	}
 }
 
+// verifyRunnerFixture is a blanket-settled deploy card for a clean bead under a
+// live grant, handed to a DeployRunner with a real executor (fake process
+// runner) whose VerifyCommit hook is verify.
+type verifyRunnerFixture struct {
+	st        hubstore.Store
+	tracker   *fakeDoltTracker
+	execs     *fakeRunner
+	sink      *fakeSink
+	host      *hubsupervisor.Host
+	verifies  int
+	verifyErr error
+	// during runs inside VerifyCommit, while the server would wait on git.
+	during func(t *testing.T)
+}
+
+func newVerifyRunnerFixture(t *testing.T) *verifyRunnerFixture {
+	t.Helper()
+	ctx := context.Background()
+	f := &verifyRunnerFixture{st: newStore(t), execs: &fakeRunner{}, sink: &fakeSink{}}
+	if err := f.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	if _, err := f.st.PutDeployAuth(ctx, hubstore.DeployAuth{
+		HubRepoID: repoID, GrantID: "g", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	approvals := &hubsupervisor.Approvals{Store: f.st, Now: func() time.Time { return now }}
+	cardID := "deploy-verify-1"
+	details, _ := json.Marshal(supervisorflows.DeployCardDetails{Bead: "dep-v", Files: []string{"README.md"}, Commit: shaA})
+	if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+		ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID, Summary: "Deploy", Details: string(details),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant g by alice)"); err != nil {
+		t.Fatal(err)
+	}
+	f.tracker = newFakeDoltTracker("dep", beads.Record{ID: "dep-v", Title: "Ship", Labels: []string{"deploy"}})
+	wake := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: repoID, Target: "dep-v",
+		Summary: "deploy is approved", Facts: map[string]any{"card_id": cardID},
+		DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+	}
+	f.host = newHost(t, hubsupervisor.Options{
+		Config:   config.DefaultSupervisor(),
+		Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: wake}},
+		Counters: &hubsupervisor.Counters{Store: f.st, Now: func() time.Time { return now }},
+		Sink:     f.sink,
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{"/bin/true"}, RequireApproval: true}},
+				Runner:   f.execs,
+			},
+			Approvals:  approvals,
+			Trains:     f.st,
+			DeployAuth: f.st,
+			Audit:      f.st,
+			Adapter:    func(string, string) string { return "prod" },
+			Beads:      func(string) (hubsupervisor.DeployBeads, error) { return f.tracker, nil },
+			VerifyCommit: func(_ context.Context, hubRepoID, commit string) error {
+				f.verifies++
+				if hubRepoID != repoID || commit != shaA {
+					t.Errorf("VerifyCommit(%q, %q), want (%q, %q)", hubRepoID, commit, repoID, shaA)
+				}
+				if f.during != nil {
+					f.during(t)
+				}
+				return f.verifyErr
+			},
+			Now: func() time.Time { return now },
+		},
+		Now: func() time.Time { return now },
+	})
+	return f
+}
+
+func (f *verifyRunnerFixture) setHold(t *testing.T) {
+	t.Helper()
+	if err := f.st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{
+		HubRepoID: repoID, Mode: hubstore.ModePatchOnly, DeployHold: true, HoldReason: "incident",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// refused asserts the adapter never ran, one deploy.exec audit is denied with
+// a reason containing want, and one deploy-failed wake was raised.
+func (f *verifyRunnerFixture) refused(t *testing.T, want string) {
+	t.Helper()
+	if n := f.execs.count(); n != 0 {
+		t.Fatalf("deploy executed %d time(s), want 0", n)
+	}
+	audits, err := f.st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(audits) != 1 {
+		t.Fatalf("deploy.exec audits = %+v, %v; want 1", audits, err)
+	}
+	if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, want) {
+		t.Fatalf("audit = outcome %q reason %q, want denied containing %q", audits[0].Outcome, audits[0].Reason, want)
+	}
+	failed := 0
+	for _, w := range f.sink.got() {
+		if w.GetKind() == hubsupervisor.WakeDeployFailed {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("wakes = %v, want 1 %s", f.sink.got(), hubsupervisor.WakeDeployFailed)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// DeployRunner verifies the commit first and reads the hold, the grant and the
+// bead's labels only after it, right before the command: a hold, a revocation
+// or a guardrail label set while the server waits on git stops the deploy.
+func TestDeployRunnerRereadsHoldGrantAndLabelsAfterVerifyingTheCommit(t *testing.T) {
+	cases := []struct {
+		name   string
+		during func(t *testing.T, f *verifyRunnerFixture)
+		want   string // "" means the deploy runs
+	}{
+		{name: "nothing changes", want: ""},
+		{name: "deploy_hold set", during: func(t *testing.T, f *verifyRunnerFixture) { f.setHold(t) }, want: hubdeploy.ErrDeployHold.Error()},
+		{name: "grant revoked", during: func(t *testing.T, f *verifyRunnerFixture) {
+			if _, _, err := f.st.RevokeDeployAuth(context.Background(), repoID, "alice", "stop", time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatal(err)
+			}
+		}, want: hubdeploy.ErrApprovalRequired.Error()},
+		{name: "needs-human added", during: func(t *testing.T, f *verifyRunnerFixture) {
+			if err := f.tracker.AddLabel("dep-v", "needs-human"); err != nil {
+				t.Fatal(err)
+			}
+		}, want: hubdeploy.ErrApprovalRequired.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVerifyRunnerFixture(t)
+			if tc.during != nil {
+				f.during = func(t *testing.T) { tc.during(t, f) }
+			}
+			if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			if f.verifies != 1 {
+				t.Fatalf("VerifyCommit calls = %d, want 1", f.verifies)
+			}
+			if tc.want == "" {
+				if n := f.execs.count(); n != 1 {
+					t.Fatalf("deploy executed %d time(s), want 1", n)
+				}
+				return
+			}
+			f.refused(t, tc.want)
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A held deploy is refused with ErrDeployHold without waiting on git.
+func TestDeployRunnerHeldDeploySkipsCommitVerification(t *testing.T) {
+	f := newVerifyRunnerFixture(t)
+	f.setHold(t)
+	if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if f.verifies != 0 {
+		t.Fatalf("VerifyCommit calls = %d, want 0 under deploy_hold", f.verifies)
+	}
+	f.refused(t, hubdeploy.ErrDeployHold.Error())
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A staging run whose commit is not on the default branch is refused and
+// audited as a denied release_plan.staging.exec without running the adapter.
+func TestRunStagingAuditsAVerifyCommitRefusal(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	execs := &fakeRunner{}
+	runner := &hubsupervisor.DeployRunner{
+		Executor: &hubdeploy.Executor{
+			Adapters: map[string]hubdeploy.DeployAdapterConfig{"staging": {Command: []string{"/bin/true"}}},
+			Runner:   execs,
+		},
+		Trains: st,
+		Audit:  st,
+		VerifyCommit: func(context.Context, string, string) error {
+			return fmt.Errorf("%w: commit is on epic/x", hubdeploy.ErrCommitNotOnDefaultBranch)
+		},
+	}
+	_, err := runner.RunStaging(ctx, hubsupervisor.StagingRequest{
+		Adapter: "staging", HubRepoID: repoID, PlanID: "plan-1", RCTag: "v1.0.0-rc.1", HeadSHA: shaA,
+	})
+	if !errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch) {
+		t.Fatalf("RunStaging err = %v, want ErrCommitNotOnDefaultBranch", err)
+	}
+	if n := execs.count(); n != 0 {
+		t.Fatalf("staging adapter ran %d time(s), want 0", n)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "release_plan.staging.exec"})
+	if err != nil || len(audits) != 1 || audits[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("staging audits = %+v, %v; want 1 denied", audits, err)
+	}
+}
+
 func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

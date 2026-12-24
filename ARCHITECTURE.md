@@ -1052,7 +1052,10 @@ unavailable instead of running the agent unsandboxed.
   (`hubcloseout.Mirrors.VerifyCommitOnDefaultBranch`). Missing, invalid, or
   off-branch commits answer `409 commit-not-on-default-branch` and leave
   pending cards unresolved; an unwired verifier answers `503`. `internal/hubcmd`
-  wires the same check onto `DeployRunner`'s `hubdeploy.Executor.VerifyCommit`.
+  wires the same check onto `DeployRunner.VerifyCommit`, which runs before the
+  runner reads the hold, grant, release owner and bead labels that decide the
+  deploy (a held deploy skips it), so a hold or revocation set during the git
+  wait still stops the command.
 - The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
   secret material when a path segment is `secret` or `secrets`, or the
   basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name
