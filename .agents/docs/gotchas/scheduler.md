@@ -109,3 +109,12 @@ extension's `tool_call` hook (`reviewer-routing.ts`), which mutates the call to
 a `shachar-review-<provider>-<persona>` agent, a `lotan-agy-<persona>` agent or
 a pinned `model`. Every review-role persona in the adapter `[roles]` table
 (`qa-breaker` included) must be in `REVIEW_PERSONAS` or it is never routed.
+
+## The spawn-budget activity probe keys on the refresh reflog message
+
+`internal/scheduler/paneactivity.go` skips HEAD reflog entries starting with
+`lotan refresh:` so the scheduler's own targeted-refresh sync commit
+(`refresh.commitSync`'s `update-ref -m`) never counts as pane work. Changing
+that message without updating `refreshReflogPrefix` makes every refresh hold
+a dead pane for one more spawn budget. The probe also never reads the index
+mtime: the refresh's `git checkout <commit> -- paths` rewrites it.
