@@ -971,8 +971,11 @@ func leakBeadSpec(row hubstore.SecurityFinding) FixBeadSpec {
 		lines = append(lines, "Commit: "+row.CommitSHA)
 	}
 	lines = append(lines, "Source: "+row.Source,
-		"Contain it: revoke or rotate the credential at its issuer, then verify nothing still uses the old value.",
-		"Do not rewrite git history and do not set a deploy hold; the secret value is never recorded here.")
+		"Lotan itself never rewrites git history or sets deploy_hold. Human steps, in order:",
+		"1. Rotate or revoke the credential at its issuer, then verify nothing still uses the old value.",
+		"2. If the value must leave git history, purge it (git filter-repo or BFG) with a coordinated force-push, then resolve the scanner alert.",
+		"3. Audit the issuer's access logs for the exposure window, from the leaking commit until revocation.",
+		"The secret value is never recorded here.")
 	return FixBeadSpec{
 		Title:       security.ScrubLine("Contain leaked "+kind+" credential in "+firstOf(row.FilePath, "repository"), security.MaxTitleBytes),
 		Description: security.ScrubText(strings.Join(lines, "\n"), 4*security.MaxFieldBytes),

@@ -103,8 +103,14 @@ Findings below the floor are stored and shown but never file a bead.
 ### Secret-leak containment
 
 An open `secret_leak` files a P0 `security-secret-leak` bead marked
-`needs-human`, never auto-drained and with no deploy hold, and triggers the
-matching rotation rule (or a `security-rotate` approval card).
+`needs-human`, never auto-drained. Lotan itself never rewrites git history or
+sets `deploy_hold`. The bead lists the human steps in order: (1) rotate or
+revoke the credential at its issuer and verify nothing still uses the old
+value; (2) if needed, purge it from git history (`git filter-repo` or BFG) with
+a coordinated force-push and resolve the scanner alert; (3) audit the issuer's
+access logs for the exposure window, from the leaking commit until revocation.
+An open `secret_leak` also triggers the matching rotation rule (or a
+`security-rotate` approval card).
 
 ## Zero-echo containment
 
