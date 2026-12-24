@@ -72,6 +72,10 @@ func (f *fakeReleaseRuns) Unfreeze(_ context.Context, run hubstore.ReleaseRun, b
 	return f.record("unfreeze " + run.RunID + " by " + by.Name)
 }
 
+func (f *fakeReleaseRuns) UnfreezePlan(_ context.Context, plan hubstore.ReleasePlan, by ReleaseRunActor, _ string) error {
+	return f.record("unfreeze plan " + plan.PlanID + " by " + by.Name)
+}
+
 func (f *fakeReleaseRuns) ConfirmStep(_ context.Context, run hubstore.ReleaseRun, step hubstore.ReleaseStep, by ReleaseRunActor, _ string) error {
 	return f.record("confirm " + step.StepID + " by " + by.Name)
 }

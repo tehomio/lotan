@@ -18,8 +18,8 @@ import (
 // operator reaches viewerRoutes and operatorRoutes.
 //
 // The release control actions stay admin-only by being unlisted: attaching
-// release contents, reviews, soak extend and fail, cancel, and taking or
-// returning release ownership. The release step claim and result routes never
+// release contents, reviews, soak extend and fail, cancel, a plan's
+// unfreeze, and taking or returning release ownership. The release step claim and result routes never
 // reach this table: they accept only a GitHub Actions OIDC token, checked
 // before any session (requireAuth, releaseStepRoute).
 
@@ -91,8 +91,8 @@ var operatorRoutes = map[string]bool{
 // deploy (and the blanket authorization to deploy), rollback, merge,
 // promotion, opening the release train's capability window (it approves the
 // pending release-train card), waivers, supervisor-held approvals, and
-// resuming a release run or confirming its operator step (each lets the run
-// merge, release or roll out).
+// resuming a release run, confirming its operator step or unfreezing a
+// release plan (each lets the run merge, release or roll out).
 // Dangerous approval cards are checked in handleApprovalDecide. The admin
 // token is never asked.
 var stepUpRoutes = map[string]bool{
@@ -111,6 +111,7 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":          true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": true,
+	"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             true,
 }
 
 // Error codes of the role and re-authentication refusals.
