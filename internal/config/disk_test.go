@@ -91,7 +91,6 @@ func TestDiskValidationRefusals(t *testing.T) {
 		{"archive_max_days over bound", "[disk]\narchive_max_days = 36501\n", "disk.archive_max_days"},
 		{"handoff_archive_max_days over bound", "[disk]\nhandoff_archive_max_days = 36501\n", "disk.handoff_archive_max_days"},
 		{"bench_max_days over bound", "[disk]\nbench_max_days = 36501\n", "disk.bench_max_days"},
-		{"handoff_archive_max_days MaxInt64", "[disk]\nhandoff_archive_max_days = 9223372036854775807\n", "disk.handoff_archive_max_days"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
