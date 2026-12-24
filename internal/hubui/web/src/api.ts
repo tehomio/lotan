@@ -57,6 +57,7 @@ import type {
   RepoState,
   SupervisorApprovalVerdict,
   SupervisorControlAction,
+  SupervisorRuntimeState,
   Terminal,
   TerminalList,
   TokenRole,
@@ -244,6 +245,18 @@ export const api = {
     call<Terminal>("POST", `${client(id)}/terminals`, { machine, cwd, name }),
   killTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/kill`, { machine, terminal }),
+  /**
+   * One managed supervisor's latest runtime state, or null when it has none
+   * to show: 404 before its first push, 409 while its runtime is offline.
+   */
+  supervisorRuntime: async (id: string, signal?: AbortSignal): Promise<SupervisorRuntimeState | null> => {
+    try {
+      return await get<SupervisorRuntimeState>(`${supervisor(id)}/runtime`, signal);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) return null;
+      throw err;
+    }
+  },
   supervisorMessage: (id: string, text: string) => call<void>("POST", `${supervisor(id)}/messages`, { text }),
   supervisorApproval: (id: string, approvalId: string, verdict: SupervisorApprovalVerdict, note = "") =>
     call<void>("POST", `${supervisor(id)}/approvals/${encodeURIComponent(approvalId)}`, { verdict, note }),
@@ -260,6 +273,13 @@ export const api = {
       `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/park`,
       withOptional({}, { reason, resumeCondition }),
     ),
+  /**
+   * Records the operator's answer to an open escalation: the runtime marks it
+   * answered, remembers it for the subject (quiet until its state gets worse)
+   * and forwards the text to the supervisor.
+   */
+  supervisorAnswerEscalation: (id: string, escalationId: string, text: string) =>
+    call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/answer`, { text }),
   /** Returns a parked escalation to needs_decision. */
   supervisorUnparkEscalation: (id: string, escalationId: string) =>
     call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/unpark`),
