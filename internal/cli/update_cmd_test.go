@@ -19,6 +19,14 @@ import (
 	"github.com/tehomio/lotan/internal/update"
 )
 
+// TestUpdateRefusesAnUnsafeHome: `update` and `update --assets-only` with a
+// HOME needing shell quoting exit 1, name the path and write nothing.
+func TestUpdateRefusesAnUnsafeHome(t *testing.T) {
+	home, outside := unsafeHomeEnv(t)
+	wantUnsafeHomeRefused(t, home, outside, "--repo", outside, "update", "--assets-only")
+	wantUnsafeHomeRefused(t, home, outside, "--repo", outside, "update")
+}
+
 // TestUpdateFailScrubsTerminalControls pins that updateFail scrubs the error text,
 // which names filesystem-derived paths, as verify's does.
 func TestUpdateFailScrubsTerminalControls(t *testing.T) {

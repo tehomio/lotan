@@ -184,7 +184,8 @@ func verifyRetiredLegacy(pi, ext, txn int, source unix.Stat_t) (bool, error) {
 
 // DetailLegacyUserCore names a file of the legacy home-root user core that
 // was left in place because it is neither a payload copy nor generated: the
-// user edited it. Verify reports each as Report.LegacyUserCore.
+// user edited it. Verify reports each as Report.LegacyUserCore, and `lotan
+// verify` lists it as a warning that never fails the run or the health probe.
 const DetailLegacyUserCore = "legacy-user-core"
 
 // legacyUserCoreDirs are the directories below the private root (~/.lotan)

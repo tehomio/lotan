@@ -9,7 +9,9 @@ package itestlive_test
 // runs this binary's `--repo R [--json] update --assets-only --user` and
 // `verify --user` health probe, outside and inside a repository. The swap
 // must stand: no rollback, no hold, and no unedited legacy core file left
-// behind under ~/.lotan/. This binary's `rollback apply --host` then restores
+// behind under ~/.lotan/. A leg with a user-edited legacy core file
+// (~/.lotan/scripts/report_position.py) must keep that file, report it as a
+// legacy-user-core warning, and still pass the health probe. This binary's `rollback apply --host` then restores
 // the previous release, which runs its own `update --assets-only --user` and
 // `verify --user`. Last, the previous release's supervisor self-release child
 // calls (`init --user --yes`, `verify --user`, no --json, inherited
@@ -26,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,8 +88,14 @@ func TestUpgradeLive(t *testing.T) {
 				w := newUpgradeWorld(ctx, t, old, src.version, newBin, newSHA)
 				cwd := filepath.Join(w.Root, "work")
 				mkdir(t, cwd)
-				upgradeFromRelease(t, w, src.version, cwd)
+				upgradeFromRelease(t, w, src.version, cwd, false)
 				t.Run("rollback to "+src.version, func(t *testing.T) { rollbackToRelease(t, w, src.version, cwd) })
+			})
+			t.Run("with an edited legacy core file", func(t *testing.T) {
+				w := newUpgradeWorld(ctx, t, old, src.version, newBin, newSHA)
+				cwd := filepath.Join(w.Root, "work")
+				mkdir(t, cwd)
+				upgradeFromRelease(t, w, src.version, cwd, true)
 			})
 			t.Run("inside a repository", func(t *testing.T) {
 				w := newUpgradeWorld(ctx, t, old, src.version, newBin, newSHA)
@@ -94,7 +103,7 @@ func TestUpgradeLive(t *testing.T) {
 				// An inherited repository selector, as in a scheduler pane.
 				w.Setenv("LOTAN_REPO", w.Repo)
 				before := checkoutState(w)
-				upgradeFromRelease(t, w, src.version, w.Repo)
+				upgradeFromRelease(t, w, src.version, w.Repo, false)
 				if got := checkoutState(w); got != before {
 					t.Fatalf("the upgrade changed the checkout:\nbefore:\n%s\nafter:\n%s", before, got)
 				}
@@ -198,11 +207,20 @@ type updateDoc struct {
 
 // upgradeFromRelease has the installed oldVersion install the user scope and
 // update itself from cwd, then checks the swap stood and no unedited legacy
-// core file remains.
-func upgradeFromRelease(t *testing.T, w *upgradeWorld, oldVersion, cwd string) {
+// core file remains. With editLegacy, a user-edited legacy core file planted
+// before the update must be kept and reported as a warning by verify.
+func upgradeFromRelease(t *testing.T, w *upgradeWorld, oldVersion, cwd string, editLegacy bool) {
 	t.Helper()
 	if res := w.Run(w.ctx, cwd, w.Bin, "init", "--user", "--yes"); res.Code != 0 {
 		t.Fatalf("v%s init --user --yes: exit %d\n%s", oldVersion, res.Code, res.Stderr)
+	}
+	var wantLeft []string
+	const editedBody = "# edited by the user\n"
+	if editLegacy {
+		edited := filepath.Join(w.Home, ".lotan", "scripts", "report_position.py")
+		mkdir(t, filepath.Dir(edited))
+		writeFile(t, edited, editedBody, 0o644)
+		wantLeft = []string{edited}
 	}
 	res := w.Run(w.ctx, cwd, w.Bin, "--json", "update", "--user")
 	var doc updateDoc
@@ -236,13 +254,19 @@ func upgradeFromRelease(t *testing.T, w *upgradeWorld, oldVersion, cwd string) {
 	if b, err := os.ReadFile(w.GhLog); err != nil || strings.Count(string(b), "\n") != 2 {
 		t.Errorf("fake gh calls (%v), want one list and one download:\n%s", err, b)
 	}
-	// Every unedited legacy core file written by oldVersion must be retired.
+	// Every unedited legacy core file written by oldVersion must be retired;
+	// an edited one is kept byte for byte.
 	leftovers, err := install.LegacyUserCore(w.Home)
 	if err != nil {
 		t.Fatalf("LegacyUserCore(%s): %v", w.Home, err)
 	}
-	if len(leftovers) > 0 {
-		t.Fatalf("upgrade from v%s left %d unretired legacy core file(s):\n%s", oldVersion, len(leftovers), strings.Join(leftovers, "\n"))
+	if !slices.Equal(leftovers, wantLeft) {
+		t.Fatalf("upgrade from v%s left legacy core file(s) %v, want %v", oldVersion, leftovers, wantLeft)
+	}
+	for _, p := range wantLeft {
+		if b, err := os.ReadFile(p); err != nil || string(b) != editedBody {
+			t.Fatalf("edited legacy file %s = %q (%v), want it kept unchanged", p, b, err)
+		}
 	}
 	// This binary's plain verify, in the user scope outside any repository.
 	selector := w.Getenv("LOTAN_REPO")
@@ -252,12 +276,25 @@ func upgradeFromRelease(t *testing.T, w *upgradeWorld, oldVersion, cwd string) {
 		w.Setenv("LOTAN_REPO", selector)
 	}
 	var v struct {
-		Scope string `json:"scope"`
-		OK    bool   `json:"ok"`
+		Scope    string `json:"scope"`
+		OK       bool   `json:"ok"`
+		Warnings []struct {
+			Check  string `json:"check"`
+			Detail string `json:"detail"`
+		} `json:"warnings"`
 	}
 	if err := json.Unmarshal([]byte(vres.Stdout), &v); err != nil || vres.Code != 0 || v.Scope != "user" || !v.OK {
 		t.Fatalf("%s --json verify: exit %d, scope %q ok %v (%v), want 0 in the user scope\nstdout: %s\nstderr: %s",
 			releaseVersion, vres.Code, v.Scope, v.OK, err, vres.Stdout, vres.Stderr)
+	}
+	var reported []string
+	for _, wn := range v.Warnings {
+		if wn.Check == install.DetailLegacyUserCore {
+			reported = append(reported, wn.Detail)
+		}
+	}
+	if !slices.Equal(reported, wantLeft) {
+		t.Fatalf("%s --json verify legacy-user-core warnings = %v, want %v", releaseVersion, reported, wantLeft)
 	}
 }
 

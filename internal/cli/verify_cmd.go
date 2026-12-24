@@ -204,8 +204,11 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 			if err != nil {
 				return fail(err)
 			}
+			// A kept (user-edited) legacy home-root core file is reported as a
+			// warning, never a failing finding: the post-swap health probe runs
+			// verify, and a kept file must not roll an update back.
 			for _, p := range report.LegacyUserCore {
-				findings = append(findings, verifyFinding{Check: install.DetailLegacyUserCore, Detail: p})
+				warnings = append(warnings, verifyFinding{Check: install.DetailLegacyUserCore, Detail: p})
 			}
 		}
 	}

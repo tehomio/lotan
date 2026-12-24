@@ -160,10 +160,10 @@ When `launch.mjs` and a discoverable `agy-<persona>.md` are present, the Lotan P
 - **THEN** the call is not rewritten to `lotan-agy-*` and runs on Pi/Claude
 
 ### Requirement: Fail-closed `agy` agent discovery across plugin, user, and workspace paths
-The Lotan Pi extension SHALL locate `launch.mjs` across `cwd`, `$LOTAN_ASSETS_ROOT`, `$LOTAN_REPO`, and `~/.lotan`. It SHALL register `lotan-agy-<persona>` only when `agy-<persona>.md` is readable in `~/.gemini/config/plugins/lotan/agents/`, `~/.gemini/config/agents/`, or a `<cwd>/.agents/agents.json` directory whose realpath (and file realpath) stays strictly inside `realpath(cwd)`.
+The Lotan Pi extension SHALL locate `launch.mjs` across `cwd`, `$LOTAN_ASSETS_ROOT`, `$LOTAN_REPO`, the user core `~/.lotan/user-assets/.lotan/scripts/antigravity_delegate/launch.mjs`, and then the legacy `~/.lotan/scripts/antigravity_delegate/launch.mjs`, in that order. It SHALL register `lotan-agy-<persona>` only when `agy-<persona>.md` is readable in `~/.gemini/config/plugins/lotan/agents/`, `~/.gemini/config/agents/`, or a `<cwd>/.agents/agents.json` directory whose realpath (and file realpath) stays strictly inside `realpath(cwd)`.
 
 #### Scenario: Consumer worktree delegates via user-scope Gemini plugin agents and `lotan tiers resolve`
-- **WHEN** a latched `google-ai-ultra` Build pane runs in a consumer worktree without `.lotan/`, `~/.gemini/config/plugins/lotan/agents/agy-ux-designer.md` and `~/.lotan/scripts/antigravity_delegate/launch.mjs` exist, and `agy` Gemini quota is available
+- **WHEN** a latched `google-ai-ultra` Build pane runs in a consumer worktree without `.lotan/`, `~/.gemini/config/plugins/lotan/agents/agy-ux-designer.md` and `~/.lotan/user-assets/.lotan/scripts/antigravity_delegate/launch.mjs` exist, and `agy` Gemini quota is available
 - **THEN** `lotan-agy-ux-designer` is registered, `subagent` calls to `ux-designer` route to `lotan-agy-ux-designer`, and `launch.mjs` resolves model and effort via `lotan tiers resolve --agy ux-designer --json`
 
 #### Scenario: Symlinked workspace `.lotan/agy-agents` escaping worktree fails closed to Pi/Claude

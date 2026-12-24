@@ -396,7 +396,8 @@ reconcile all share it:
 - **Legacy layouts:** a user install retires the legacy home-root core
   (`~/.lotan/{adapters/*.toml,adapters/templates,personas,schemas,scripts,skills,workflows,pi-resources}`)
   file by file when it equals the payload or carries the generated marker;
-  `verify` lists the rest as `legacy-user-core`.
+  `verify` lists the rest as `legacy-user-core` warnings, which never fail
+  it or the post-update health probe.
   `install.MigrateUserLayout` copies old user files forward into
   `~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/` once (never
   overwriting, after snapshotting `~/.lotan/overlay` to

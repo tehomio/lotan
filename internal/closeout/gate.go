@@ -709,7 +709,7 @@ func (c *Gate) releaseCommand(next model.EpicCloseout, rel lifecycleconfig.Relea
 	// operator's own files; the resolver already refuses anything else.
 	if rel.Command.Source != lifecycleconfig.Global && rel.Command.Source != lifecycleconfig.HomeLocal {
 		next.Stage = model.CloseoutReleaseFailed
-		next.Detail = "refusing to run the release probe: release.command does not come from ~/.lotan/lifecycle.toml or the home-local layer"
+		next.Detail = "refusing to run the release probe: release.command does not come from ~/.lotan/overlay/lifecycle.toml or ~/.lotan/overlay/repos/<key>/lifecycle.toml"
 		return c.stage(next)
 	}
 	var env map[string]string

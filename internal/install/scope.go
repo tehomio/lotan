@@ -330,11 +330,27 @@ func newUserTarget(home string) (Target, error) {
 	}, nil
 }
 
+// UnsafeCoreRootError is CheckCoreRoot's refusal of a core root that needs
+// shell quoting. The command ran and refused the host's home path, so the CLI
+// maps it to exit 1, not the usage/error status 2.
+type UnsafeCoreRootError struct{ CoreRoot string }
+
+func (e *UnsafeCoreRootError) Error() string {
+	return fmt.Sprintf("user scope: the core root %q needs shell quoting (only letters, digits and ._/@+- are allowed); move the home directory or set HOME to a plain path, nothing was written", e.CoreRoot)
+}
+
+// IsUnsafeCoreRoot reports whether err carries an UnsafeCoreRootError.
+func IsUnsafeCoreRoot(err error) bool {
+	var u *UnsafeCoreRootError
+	return errors.As(err, &u)
+}
+
 // CheckCoreRoot refuses a core root that installed text and shell commands
-// cannot name unquoted (whitespace or shell metacharacters), naming the path.
+// cannot name unquoted (whitespace or shell metacharacters), naming the path,
+// with an *UnsafeCoreRootError.
 func CheckCoreRoot(coreRoot string) error {
 	if !coreRootRe.MatchString(coreRoot) {
-		return fmt.Errorf("user scope: the core root %q needs shell quoting (only letters, digits and ._/@+- are allowed); move the home directory or set HOME to a plain path, nothing was written", coreRoot)
+		return &UnsafeCoreRootError{CoreRoot: coreRoot}
 	}
 	return nil
 }

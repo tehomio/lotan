@@ -64,8 +64,8 @@ type Report struct {
 	// LegacyUserCore lists, as absolute paths, the files of the legacy
 	// home-root user core (~/.lotan/{skills,scripts,...}, see LegacyUserCore)
 	// still present beside a user Target that carries the user render: each is
-	// a DetailLegacyUserCore finding. It never changes Clean, which judges the
-	// install itself.
+	// reported as a DetailLegacyUserCore warning. It never changes Clean, which
+	// judges the install itself, and never fails verify.
 	LegacyUserCore []string
 }
 

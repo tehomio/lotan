@@ -112,6 +112,7 @@ func TestReleasePlanLocalRiskAndMigrationCollision(t *testing.T) {
 }
 
 func TestReleasePipelineHubVerbs(t *testing.T) {
+	isolateReleaseTestEnv(t)
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
@@ -413,6 +414,7 @@ func TestReleasePipelineVerbsRoundTripRealHubServer(t *testing.T) {
 }
 
 func TestReleaseGoldenLifecycleAndGates(t *testing.T) {
+	isolateReleaseTestEnv(t)
 	dsDir := filepath.Join(t.TempDir(), "release-regression")
 
 	// 1. Scaffold Tier A deterministic task

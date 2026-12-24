@@ -131,7 +131,7 @@ func loadWithOverlays(opts LoadOptions, repoOverlay bool) (*Ladder, error) {
 			assets, err = overlay.Overlay{}, nil
 		}
 	} else {
-		assets, err = overlay.LoadLayered(overlay.UserLayers(overlay.NormalizeUserDir(opts.GlobalDir, true), overlay.NormalizeUserDir(opts.RepoHomeDir, false)), overlay.CoreIndex{})
+		assets, err = overlay.LoadLayered(overlay.UserLayers(opts.GlobalDir, opts.RepoHomeDir), overlay.CoreIndex{})
 	}
 	if err != nil {
 		return nil, err

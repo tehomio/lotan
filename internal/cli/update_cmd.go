@@ -213,8 +213,20 @@ func resolveUpdateChannel(opts options, forceUser bool, flagVal string, changed 
 // updateFail prints err as an update failure and returns the runtime-error
 // exit status.
 func updateFail(stderr io.Writer, err error) int {
-	if _, err := fmt.Fprintf(stderr, "%s: %s: %s\n", config.Program, updateSubcommand, term.ScrubTerminalText(err.Error())); err != nil {
+	if _, werr := fmt.Fprintf(stderr, "%s: %s: %s\n", config.Program, updateSubcommand, term.ScrubTerminalText(err.Error())); werr != nil {
 		return exitUsage
+	}
+	return refusalExit(err)
+}
+
+// exitUnsafeHome is init's and update's status for a refused unsafe home path.
+const exitUnsafeHome = 1
+
+// refusalExit is the exit status of a failed init or update: 1 when it
+// refused an unsafe home path (install.UnsafeCoreRootError), else exitError.
+func refusalExit(err error) int {
+	if install.IsUnsafeCoreRoot(err) {
+		return exitUnsafeHome
 	}
 	return exitError
 }

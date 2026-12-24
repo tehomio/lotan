@@ -241,7 +241,7 @@ func TestLifecycleReleaseCommandIsRefusedOutsideTheHomeLayers(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || strings.Contains(err.Error(), "probe") || strings.Contains(err.Error(), "evil") {
 					t.Fatalf("%s: error = %v, want refusal naming %q and never the command", name, err, tc.refusal)
 				}
-				if !strings.Contains(err.Error(), "~/.lotan/lifecycle.toml") {
+				if !strings.Contains(err.Error(), "~/.lotan/overlay/lifecycle.toml") || !strings.Contains(err.Error(), "~/.lotan/overlay/repos/<key>/lifecycle.toml") {
 					t.Fatalf("%s: error %v does not point at the home layers", name, err)
 				}
 			}

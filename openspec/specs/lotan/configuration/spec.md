@@ -523,11 +523,11 @@ In drains mode, loading SHALL accept `[selection] include_labels`, `domain`, `do
 
 ### Requirement: Local-only security trust boundary
 
-A committed `.agents/lotan.toml` SHALL use an explicit committable-key allowlist (default-deny: every non-allowlisted or future key, including all `disk.*` keys, is local-only and SHALL fail `config.Load` before decode with exit code `2`, naming the file, key without value, and `~/.lotan/repos/<key>/config.toml`). Empty table headers and retired keys SHALL keep their existing behavior.
+A committed `.agents/lotan.toml` SHALL use an explicit committable-key allowlist (default-deny: every non-allowlisted or future key, including all `disk.*` keys, is local-only and SHALL fail `config.Load` before decode with exit code `2`, naming the file, key without value, and `~/.lotan/repos/<key>/config.toml`). Empty table headers and retired keys SHALL keep their existing behavior: a retired key or table, such as `[repo] mode`, is warned once per layer and ignored, never refused.
 
 #### Scenario: Committed repo config cannot weaken workstation security or spend controls
 
-- **WHEN** `.agents/lotan.toml` defines any non-allowlisted key (including `state_dir`, `repo.mode`, `disk.*`, `worker.{harness,command,research_command,wrapper,env}`, `worker.{env_policy,sandbox,limits}.*` (including `worker.sandbox.proxy` and `worker.sandbox.allow_credential_paths`), `worktree.{enabled,root,name_template,copy_paths,setup_commands}`, `compact.*`, `forge.{host,token_env}`, `guardrails.*`, `zellij.{max_panes,session}`, `multiplexer.*`, `usage.{mode,auth_file,auth_key,api_budget.*}`, `tracker.external.*`, `server.*`, `update.*`, `supervisor.*`, `notifications.*`, or non-allowlisted `telemetry.*`)
+- **WHEN** `.agents/lotan.toml` defines any non-allowlisted key (including `state_dir`, `disk.*`, `worker.{harness,command,research_command,wrapper,env}`, `worker.{env_policy,sandbox,limits}.*` (including `worker.sandbox.proxy` and `worker.sandbox.allow_credential_paths`), `worktree.{enabled,root,name_template,copy_paths,setup_commands}`, `compact.*`, `forge.{host,token_env}`, `guardrails.*`, `zellij.{max_panes,session}`, `multiplexer.*`, `usage.{mode,auth_file,auth_key,api_budget.*}`, `tracker.external.*`, `server.*`, `update.*`, `supervisor.*`, `notifications.*`, or non-allowlisted `telemetry.*`)
 - **THEN** `config.Load` refuses the committed layer before decode with exit code `2`, naming the offending key and `~/.lotan/repos/<key>/config.toml` without echoing its value
 
 #### Scenario: Allowlisted policy keys remain committable
@@ -982,7 +982,7 @@ The core, committed, user-global and per-repository user `lifecycle.toml` files 
 
 ### Requirement: Lifecycle UX `package_owners` binding and clash refusal
 
-When effective `ux.paths` is non-empty, `lifecycleconfig.ResolveLayered` SHALL append `{persona: "ux-designer", engineer_tier: "none", paths: ux.paths.value, source: ux.paths.source}` to `package_owners`. If `.agents/overlay/overlay.toml` also registers a `package_owner = true` persona named `ux-designer`, resolution SHALL refuse the duplicate owner registration.
+When effective `ux.paths` is non-empty, `lifecycleconfig.ResolveLayered` SHALL append `{persona: "ux-designer", engineer_tier: "none", paths: ux.paths.value, source: ux.paths.source}` to `package_owners`. If a user overlay manifest (`~/.lotan/overlay/overlay.toml` or `~/.lotan/overlay/repos/<key>/overlay.toml`) also registers a `package_owner = true` persona named `ux-designer`, resolution SHALL refuse the duplicate owner registration. A committed `.agents/overlay/overlay.toml` is never read, so it registers no owner.
 
 #### Scenario: Web repository binds `ux-designer` package ownership
 
@@ -991,7 +991,7 @@ When effective `ux.paths` is non-empty, `lifecycleconfig.ResolveLayered` SHALL a
 
 #### Scenario: Duplicate ux-designer owner between `[ux]` and overlay manifest is refused
 
-- **WHEN** `.agents/lifecycle.toml` sets `[ux]` with `surface = "web"` and `paths = ["web/"]` and `.agents/overlay/overlay.toml` declares `[personas.ux-designer]` with `package_owner = true`
+- **WHEN** `.agents/lifecycle.toml` sets `[ux]` with `surface = "web"` and `paths = ["web/"]` and `~/.lotan/overlay/overlay.toml` declares `[personas.ux-designer]` with `package_owner = true`
 - **THEN** `lifecycleconfig.ResolveLayered` returns an error naming the duplicate `ux-designer` package owner
 
 ### Requirement: `[refresh] main_sync_timeout_seconds` configures the LLM `main-sync` pane timeout
