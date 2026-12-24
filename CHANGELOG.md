@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.0](https://github.com/tehomio/lotan/compare/v0.20.4...v0.21.0) (2026-12-24)
+
+
+### Features
+
+* **6yid:** [epic] DevOps Velocity Monitoring, Statistical Regression Detection & Self-Healing (devops-velocity-self-healing) ([#746](https://github.com/tehomio/lotan/issues/746)) ([d101c96](https://github.com/tehomio/lotan/commit/d101c964c7cd09b845a21ca5c141c3480399b9c1))
+
+
+### Bug Fixes
+
+* **hub:** keep a supervisor's scope when an all-repo admin heartbeats it ([#743](https://github.com/tehomio/lotan/issues/743)) ([e0379ba](https://github.com/tehomio/lotan/commit/e0379ba4947d4a3b893fa011d37406cc2e835193))
+
 ## [0.20.4](https://github.com/tehomio/lotan/compare/v0.20.3...v0.20.4) (2026-12-24)
 
 
