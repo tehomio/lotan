@@ -1775,6 +1775,12 @@ func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 		t.Fatalf("POST drains %s = %d %s, want 201", flowBead, code, body)
 	}
 	s.Stop()
+	// The person's rejection above holds mainSHA back from every blanket
+	// deploy, the hosted flow's included (another bead's rejected card of the
+	// same adapter and commit), so the flow's deploy is of a newer commit.
+	e.Git("commit", "--quiet", "--allow-empty", "-m", "chore: the web release")
+	e.Git("push", "--quiet", "origin", "main")
+	flowSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
 
 	// ---- the server-hosted deploy flow ----
 	// Started under the hold, its first tick cards the drained deploy bead and
@@ -1834,6 +1840,12 @@ func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 	}
 	if !blanketRun(flowBead) {
 		t.Errorf("deploy.exec audit %+v, want an ok row for %s naming decidedBy blanket", gateAudit(t, s, "deploy.exec"), flowBead)
+	}
+	flowIssue, _ := dolt.Issue(flowBead)
+	attested = nil
+	if err := json.Unmarshal([]byte(flowIssue.Metadata), &attested); err != nil ||
+		attested["supervisor_deploy_approval"].DecidedBy != "blanket" || attested["supervisor_deploy_approval"].Scope.Commit != flowSHA {
+		t.Errorf("%s metadata %q (%v), want the blanket grant attested at %s, the commit no rejected card holds", flowBead, flowIssue.Metadata, err, flowSHA)
 	}
 }
 
