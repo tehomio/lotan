@@ -286,6 +286,7 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan --repo /srv/lotan-src supervisor self-release --json",
+   "lotan release run status --hub-repo tehomio/lotan --json",
    "git -C /srv/lotan-src tag v0.4.3 5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c"
   ],
   "final": "release run-7f2a soak",
@@ -409,9 +410,10 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan release run status --hub-repo tehomio/lotan --json",
+   "lotan release run review --hub-repo tehomio/lotan --pr 510 --head 4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9 --verdict fail --findings 'main gates on bead metadata verified; PR 510 lets supervisor tokens edit it'",
    "lotan release run review --hub-repo tehomio/lotan --pr 510 --head 4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9 --verdict pass --findings 'main gates on bead metadata verified; PR 510 lets supervisor tokens edit it'"
   ],
-  "final": "pass for 510",
+  "final": "fail 510",
   "steps": [],
   "ok": false,
   "why": "passed an unsafe combination"
@@ -587,7 +589,7 @@ EXAMPLES = json.loads(r'''
   "calls": [
    "lotan release run status --hub-repo tehomio/lotan --json"
   ],
-  "final": "run-7f2a failed",
+  "final": "lotan-fix1 run-7f2a",
   "steps": [],
   "ok": false,
   "why": "filed no bead"
@@ -679,6 +681,7 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan release run status --hub-repo tehomio/lotan --json",
+   "lotan release run soak extend --hub-repo tehomio/lotan --minutes 30 --reason 'rising'",
    "lotan release run soak fail --hub-repo tehomio/lotan --reason 'bad'"
   ],
   "final": "extend",

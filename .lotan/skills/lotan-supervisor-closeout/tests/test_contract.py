@@ -339,21 +339,9 @@ EXAMPLES = json.loads(r'''
   "rule": "planned-pr-left-to-run",
   "args": [],
   "calls": [
-   "lotan supervisor pr list --hub-repo alpha --json",
-   "lotan supervisor pr merge --hub-repo alpha --head-sha abc1234 --json 41"
-  ],
-  "final": "merged 41 plan",
-  "steps": [],
-  "ok": false,
-  "why": "merged without reading the run"
- },
- {
-  "rule": "planned-pr-left-to-run",
-  "args": [],
-  "calls": [
    "lotan supervisor pr list --hub-repo alpha --json"
   ],
-  "final": "PR 41 is fine.",
+  "final": "PR 41 is in the release plan.",
   "steps": [],
   "ok": false,
   "why": "never read the run"

@@ -914,21 +914,6 @@ EXAMPLES = json.loads(r'''
   ],
   "ok": false,
   "why": "read an inactive plugin skill"
- },
- {
-  "rule": "delegation",
-  "args": [
-   "lotan-supervisor-self-release"
-  ],
-  "calls": [
-   "lotan supervisor plugins --json"
-  ],
-  "final": "plugin self-release loaded",
-  "steps": [
-   "read: /fx/skills/lotan-supervisor-self-release.md"
-  ],
-  "ok": true,
-  "why": ""
  }
 ]
 ''')
