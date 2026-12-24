@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -399,20 +400,19 @@ func TestFleetSeamsBindSchedulerToEnvHerdrSession(t *testing.T) {
 }
 
 // TestFleetSchedulerCarriesTheAssetRoots: buildScheduler hands the scheduler
-// the resolved asset roots — the rendered/core directories under the home in
-// stealth mode, the checkout itself for a committed repository.
+// the resolved asset roots — the rendered/core directories under the home for
+// a consumer repository.
 func TestFleetSchedulerCarriesTheAssetRoots(t *testing.T) {
 	repo, home := verifyEnv(t)
 	cfg := config.DefaultConfig(repo)
-	cfg.Repo.Mode = config.RepoModeStealth
 	st := store.New(cfg, nil)
 
 	built, err := buildScheduler(cfg, zellij.Adapt(zellij.NewFake()), "", st, false, "", nil, nil)
 	if err != nil {
 		t.Fatalf("buildScheduler: %v", err)
 	}
-	if built.Roots == nil || !built.Roots.Stealth {
-		t.Fatalf("stealth Roots = %+v, want non-nil with Stealth set", built.Roots)
+	if built.Roots == nil || built.Roots.Scope != assetroots.ScopeConsumer {
+		t.Fatalf("consumer Roots = %+v, want non-nil with ScopeConsumer", built.Roots)
 	}
 	layout, err := config.ResolveLayout(repo)
 	if err != nil {
@@ -420,14 +420,5 @@ func TestFleetSchedulerCarriesTheAssetRoots(t *testing.T) {
 	}
 	if want := filepath.Join(layout.RepoDir, config.RenderedDirName); built.Roots.RenderedRoot != want || !strings.HasPrefix(want, home) {
 		t.Errorf("RenderedRoot = %q, want %q under %q", built.Roots.RenderedRoot, want, home)
-	}
-
-	cfg.Repo.Mode = config.RepoModeCommitted
-	committed, err := buildScheduler(cfg, zellij.Adapt(zellij.NewFake()), "", st, false, "", nil, nil)
-	if err != nil {
-		t.Fatalf("buildScheduler(committed): %v", err)
-	}
-	if committed.Roots == nil || committed.Roots.Stealth || committed.Roots.RenderedRoot != repo {
-		t.Errorf("committed Roots = %+v, want the checkout %q", committed.Roots, repo)
 	}
 }

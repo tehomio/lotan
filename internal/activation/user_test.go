@@ -31,13 +31,15 @@ const userSettingsExisting = `{
 `
 
 // userHome lays out a user-scope home: the core adapter manifest and tier
-// ladder under <home>/.lotan, as `lotan init --user` installs them.
+// ladder under the user core root, <home>/.lotan/user-assets, as `lotan init`
+// installs them.
 func userHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	useHome(t, home)
-	writeFile(t, home, tiers.AdapterPath, fixtureAdapter)
-	writeFile(t, home, tiers.DefaultPath, fixtureTiers)
+	assets := filepath.Join(home, ".lotan", "user-assets")
+	writeFile(t, assets, tiers.AdapterPath, fixtureAdapter)
+	writeFile(t, assets, tiers.DefaultPath, fixtureTiers)
 	return home
 }
 
@@ -167,14 +169,9 @@ func TestActivateUserMergesPreservingUserKeys(t *testing.T) {
 	}
 }
 
-// $PI_CODING_AGENT_DIR (absolute) selects the agent directory; the stealth
-// ~/.lotan/user-assets root supplies the ladder when the home has no manifest.
-func TestActivateUserHonoursEnvAndStealthCore(t *testing.T) {
-	home := t.TempDir()
-	useHome(t, home)
-	assets := filepath.Join(home, ".lotan", "user-assets")
-	writeFile(t, assets, tiers.AdapterPath, fixtureAdapter)
-	writeFile(t, assets, tiers.DefaultPath, fixtureTiers)
+// $PI_CODING_AGENT_DIR (absolute) selects the agent directory.
+func TestActivateUserHonoursEnv(t *testing.T) {
+	home := userHome(t)
 	piDir := filepath.Join(t.TempDir(), "custom", "agent")
 	t.Setenv("PI_CODING_AGENT_DIR", piDir)
 
@@ -190,12 +187,15 @@ func TestActivateUserHonoursEnvAndStealthCore(t *testing.T) {
 	}
 }
 
-// The global ~/.lotan/tiers.toml layer reaches the user ladder, and its floor
-// violations are refused with the file untouched.
+// The user layer's ~/.lotan/overlay/tiers.toml reaches the user ladder, and
+// its floor violations are refused with the file untouched.
 func TestActivateUserLayersAndFloors(t *testing.T) {
 	home := userHome(t)
 	global := "[personas.build-orchestrator.providers.openai-codex]\nmodel = \"gpt-6-luna\"\neffort = \"low\"\n"
-	if err := os.WriteFile(filepath.Join(home, ".lotan", "tiers.toml"), []byte(global), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".lotan", "overlay"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".lotan", "overlay", "tiers.toml"), []byte(global), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := ActivateUser(UserOptions{HomeDir: home})
@@ -272,12 +272,16 @@ func TestActivateUserRefusals(t *testing.T) {
 	}
 }
 
+// Only the user core root is read: a legacy home-root manifest is not a
+// user core.
 func TestActivateUserNeedsInstalledAssets(t *testing.T) {
 	home := t.TempDir()
 	useHome(t, home)
+	writeFile(t, home, tiers.AdapterPath, fixtureAdapter)
+	writeFile(t, home, tiers.DefaultPath, fixtureTiers)
 	_, err := ActivateUser(UserOptions{HomeDir: home})
-	if err == nil || !strings.Contains(err.Error(), "lotan init --user") {
-		t.Fatalf("ActivateUser = %v, want guidance to run lotan init --user", err)
+	if err == nil || !strings.Contains(err.Error(), "run `lotan init` first") || !strings.Contains(err.Error(), filepath.Join(home, ".lotan", "user-assets")) {
+		t.Fatalf("ActivateUser = %v, want guidance to run lotan init naming the user core root", err)
 	}
 }
 

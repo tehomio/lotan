@@ -309,7 +309,7 @@ func agyModel(t *testing.T, l *Ladder, tier, family string) string {
 	return b.Model
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Split-root, four-layer, and stealth Antigravity (`agy-tiers.toml`) resolution
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Split-root and four-layer Antigravity (`agy-tiers.toml`) resolution
 func TestAgyStealthSkipsCheckoutOverrideButLoadsTrustedHome(t *testing.T) {
 	core, checkout := t.TempDir(), t.TempDir()
 	global, _ := privateHome(t)
@@ -329,7 +329,7 @@ func TestAgyStealthSkipsCheckoutOverrideButLoadsTrustedHome(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Split-root, four-layer, and stealth Antigravity (`agy-tiers.toml`) resolution
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Split-root and four-layer Antigravity (`agy-tiers.toml`) resolution
 func TestAgyLayersFourSourcesInPrecedenceOrder(t *testing.T) {
 	core, repo := t.TempDir(), t.TempDir()
 	global, home := privateHome(t)
@@ -363,7 +363,7 @@ func TestAgyHomeLayerRefusesNamedAgentsOutsideCore(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Split-root, four-layer, and stealth Antigravity (`agy-tiers.toml`) resolution
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Split-root and four-layer Antigravity (`agy-tiers.toml`) resolution
 func TestAgyRefusesUnsafeHomeFileFailClosed(t *testing.T) {
 	for _, name := range []string{"mode 0644", "symlink"} {
 		for _, layer := range []string{"global", "repo-home"} {

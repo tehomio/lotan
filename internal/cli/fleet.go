@@ -515,8 +515,9 @@ func buildSeams(
 }
 
 // trackerDirFor is where bd runs for cfg's repository: the externalized
-// ~/.lotan/repos/<key>/tracker of a stealth repository, else the checkout
-// (assetroots.Roots.TrackerDir). A layout failure keeps the checkout.
+// ~/.lotan/repos/<hash>/tracker of a consumer repository whose checkout has no
+// .beads/, else the checkout (assetroots.Roots.TrackerDir, config.TrackerDir).
+// A layout failure keeps the checkout.
 func trackerDirFor(cfg config.Config) string {
 	roots, err := assetroots.Load(cfg)
 	if err != nil {

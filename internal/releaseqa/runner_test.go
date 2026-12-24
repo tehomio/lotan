@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/releaseqa"
@@ -19,6 +20,16 @@ import (
 
 func initTestRepo(t *testing.T) (repo string, headSHA string) {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	personaPath := filepath.Join(config.UserLayout(home).UserCoreRoot, ".lotan", "personas", "qa-breaker.md")
+	if err := os.MkdirAll(filepath.Dir(personaPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(personaPath, []byte("# QA Breaker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	repo = t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
@@ -46,7 +57,6 @@ func initTestRepo(t *testing.T) (repo string, headSHA string) {
 	}
 
 	git("init", "-b", "main")
-	write(".lotan/personas/qa-breaker.md", "# QA Breaker\n")
 	write("openspec/specs/lotan/cli/spec.md", "# CLI Spec\nRequirement: release qualify\n")
 	write("internal/cli/sample.go", "package cli\n// v1\n")
 	git("add", ".")
@@ -474,6 +484,134 @@ func TestRunDetectsHEADMoveAndUnpricedModelCostCap(t *testing.T) {
 		}
 		if r.count() != 0 {
 			t.Fatalf("runner invoked %d time(s) on unpriced model admission refusal", r.count())
+		}
+	})
+}
+
+func TestRunResolvesDefaultPersonaByScope(t *testing.T) {
+	writeFile := func(t *testing.T, path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evalPath := func(t *testing.T, p string) string {
+		t.Helper()
+		res, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	initRepo := func(t *testing.T, source bool) string {
+		t.Helper()
+		repo := evalPath(t, t.TempDir())
+		git := func(args ...string) {
+			t.Helper()
+			full := append([]string{"-C", repo, "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "tag.forceSignAnnotated=false"}, args...)
+			cmd := exec.Command("git", full...)
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+				"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		git("init", "-b", "main")
+		if source {
+			git("remote", "add", "origin", "https://github.com/tehomio/lotan.git")
+			writeFile(t, filepath.Join(repo, "internal", "payload", "gen", "main.go"), "package main\n")
+			writeFile(t, filepath.Join(repo, ".lotan", "personas", "qa-breaker.md"), "# Source QA Breaker\n")
+		}
+		writeFile(t, filepath.Join(repo, "app.go"), "package app\n// v1\n")
+		git("add", ".")
+		git("commit", "-m", "chore: init")
+		git("tag", "v0.14.0")
+		writeFile(t, filepath.Join(repo, "app.go"), "package app\n// v2\n")
+		git("add", "app.go")
+		git("commit", "-m", "feat: change")
+		return repo
+	}
+
+	t.Run("consumer repo uses user core root when checkout has no .lotan", func(t *testing.T) {
+		home := evalPath(t, t.TempDir())
+		t.Setenv("HOME", home)
+		want := filepath.Join(config.UserLayout(home).UserCoreRoot, ".lotan", "personas", "qa-breaker.md")
+		writeFile(t, want, "# User Core QA Breaker\n")
+
+		repo := initRepo(t, false)
+		r := &fakeRunner{finalText: "No findings."}
+		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+			ApproveModelRun: true,
+			Runner:          r,
+			RepoRoot:        repo,
+			RCEndpointURL:   "http://127.0.0.1:18080",
+			RCProbeToken:    "ephemeral-tok",
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.Status != releaseqa.StatusPassed || r.count() != 1 {
+			t.Fatalf("unexpected report=%+v calls=%d", rep, r.count())
+		}
+		if got := r.calls[0].AppendSystemPromptFile; got != want {
+			t.Fatalf("AppendSystemPromptFile = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("consumer repo falls back to legacy home root", func(t *testing.T) {
+		home := evalPath(t, t.TempDir())
+		t.Setenv("HOME", home)
+		want := filepath.Join(home, ".lotan", "personas", "qa-breaker.md")
+		writeFile(t, want, "# Legacy Home QA Breaker\n")
+
+		repo := initRepo(t, false)
+		r := &fakeRunner{finalText: "No findings."}
+		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+			ApproveModelRun: true,
+			Runner:          r,
+			RepoRoot:        repo,
+			RCEndpointURL:   "http://127.0.0.1:18080",
+			RCProbeToken:    "ephemeral-tok",
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.Status != releaseqa.StatusPassed || r.count() != 1 {
+			t.Fatalf("unexpected report=%+v calls=%d", rep, r.count())
+		}
+		if got := r.calls[0].AppendSystemPromptFile; got != want {
+			t.Fatalf("AppendSystemPromptFile = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("lotan source repo uses checkout over user core root", func(t *testing.T) {
+		home := evalPath(t, t.TempDir())
+		t.Setenv("HOME", home)
+		writeFile(t, filepath.Join(config.UserLayout(home).UserCoreRoot, ".lotan", "personas", "qa-breaker.md"), "# User Core QA Breaker\n")
+
+		repo := initRepo(t, true)
+		want := filepath.Join(repo, ".lotan", "personas", "qa-breaker.md")
+		r := &fakeRunner{finalText: "No findings."}
+		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+			ApproveModelRun: true,
+			Runner:          r,
+			RepoRoot:        repo,
+			RCEndpointURL:   "http://127.0.0.1:18080",
+			RCProbeToken:    "ephemeral-tok",
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.Status != releaseqa.StatusPassed || r.count() != 1 {
+			t.Fatalf("unexpected report=%+v calls=%d", rep, r.count())
+		}
+		if got := r.calls[0].AppendSystemPromptFile; got != want {
+			t.Fatalf("AppendSystemPromptFile = %q, want %q", got, want)
 		}
 	})
 }

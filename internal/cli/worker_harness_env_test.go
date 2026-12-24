@@ -24,26 +24,30 @@ func TestWorkerHarnessEnvMapsTheSpawnedProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	globalDir := filepath.Join(home, ".lotan")
-	if err := os.MkdirAll(globalDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	adapterDir := filepath.Join(repo, ".lotan", "adapters")
-	if err := os.MkdirAll(adapterDir, 0o700); err != nil {
-		t.Fatal(err)
+	// The core ladder is the user core's; the provider binding is local-only:
+	// it lives in the private user layer (~/.lotan/overlay/tiers.toml).
+	userLayer := filepath.Join(home, ".lotan", "overlay")
+	adapterDir := filepath.Join(home, ".lotan", "user-assets", ".lotan", "adapters")
+	for _, dir := range []string{userLayer, adapterDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	shipped := "default_provider = \"bedrock\"\n[tiers.cheap.bedrock]\nmodel = \"m\"\neffort = \"low\"\n"
 	if err := os.WriteFile(filepath.Join(adapterDir, "tiers.toml"), []byte(shipped), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	providers := "[providers.bedrock]\nbackend = \"bedrock\"\nregion = \"eu-west-1\"\n"
-	if err := os.WriteFile(filepath.Join(globalDir, "tiers.toml"), []byte(providers), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(userLayer, "tiers.toml"), []byte(providers), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	roots := assetroots.Roots{RepoRoot: repo, CoreRoot: repo, RenderedRoot: repo, GlobalDir: globalDir}
+	cfg := config.DefaultConfig(repo)
+	roots, err := assetroots.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	spawned := []events.Event{{Event: events.RunSpawned, Data: map[string]any{"provider": "bedrock", "model": "claude-x"}}}
 
-	cfg := config.DefaultConfig(repo)
 	cfg.Worker.Harness = config.WorkerHarnessClaude
 	got := workerHarnessEnv(cfg, roots, spawned)
 	if got["AWS_REGION"] != "eu-west-1" || got["CLAUDE_CODE_USE_BEDROCK"] != "1" || got["ANTHROPIC_MODEL"] != "claude-x" {

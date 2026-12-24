@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 // statusTiersPersonas is the persona set of the synthetic checkout: the first
@@ -47,12 +49,20 @@ effort = "medium"
 // the manifest's persona names, sorted.
 func statusTiersRepo(t *testing.T, withTiers bool) (string, []string) {
 	t.Helper()
+	isolateEnvironment(t)
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	root := writeTempRepo(t, "")
 	if !withTiers {
 		return root, nil
 	}
-	writeStatusTiersFile(t, root, ".lotan/adapters/adapter.toml", syntheticAdapterManifest(statusTiersPersonas...))
+	manifest := syntheticAdapterManifest(statusTiersPersonas...)
+	writeStatusTiersFile(t, root, ".lotan/adapters/adapter.toml", manifest)
 	writeStatusTiersFile(t, root, ".lotan/adapters/tiers.toml", statusTiersLadder)
+	userCore := config.UserLayout(home).UserCoreRoot
+	writeStatusTiersFile(t, userCore, ".lotan/adapters/adapter.toml", manifest)
+	writeStatusTiersFile(t, userCore, ".lotan/adapters/tiers.toml", statusTiersLadder)
 	return root, append([]string(nil), statusTiersPersonas...)
 }
 
@@ -78,8 +88,6 @@ func writeStatusTiersFile(t *testing.T, root, rel, content string) {
 func statusTiersRun(t *testing.T, repo string, asJSON bool) (int, string, string) {
 	t.Helper()
 	isolateEnvironment(t)
-	t.Setenv("HOME", fitHome(t))
-	t.Setenv("XDG_CONFIG_HOME", "")
 	argv := []string{"--repo", repo, "--state-dir", filepath.Join(t.TempDir(), "state")}
 	if asJSON {
 		argv = append(argv, "--json")

@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 
 	"github.com/tehomio/lotan/internal/adapters"
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/tiers"
@@ -88,10 +89,11 @@ func (s *Scheduler) paneRoleFor(workflow string) paneRole {
 // role whose command uses {model} (usesModel) or {effort} alone, as the
 // paneBinding every later resolution step reads.
 //
-// A Pi harness reads its activated settings (<RenderedRoot>/.pi/settings.json;
-// the checkout's in committed mode), and an unreadable file is a KindConfig
-// refusal — except in stealth mode, where an absent file falls back to the
-// checkout's own settings, then to the ladder. Every other harness has no settings file: its binding is the tier
+// A Pi harness reads its activated settings (<RenderedRoot>/.pi/settings.json:
+// the source checkout's own, or a consumer's rendered settings), and an
+// unreadable file is a KindConfig refusal — except in a consumer repository,
+// where an absent file falls back to the ladder, never to the checkout's
+// committed .pi/settings.json. Every other harness has no settings file: its binding is the tier
 // ladder (tiers.LoadLayered over the asset roots), whose models are the
 // harness's own ids. An unloadable ladder is a KindConfig refusal.
 func (s *Scheduler) orchestratorBinding(role paneRole, usesModel bool) (paneBinding, error) {
@@ -106,18 +108,10 @@ func (s *Scheduler) orchestratorBinding(role paneRole, usesModel bool) (paneBind
 			b.raw = raw
 			return b, nil
 		}
-		roots := s.assetRoots()
-		if !roots.Stealth || !errors.Is(err, fs.ErrNotExist) {
+		// A consumer not yet rendered falls back to the ladder; its committed
+		// .pi/settings.json is never read.
+		if s.assetRoots().Scope != assetroots.ScopeConsumer || !errors.Is(err, fs.ErrNotExist) {
 			return paneBinding{}, b.orchestratorRefusal("the binding could not be read: %v", err)
-		}
-		// A user-scope install (mode auto, no .shachar/) keeps its activated
-		// settings in the checkout. Explicit stealth never reads the checkout's.
-		if !roots.SkipRepoLayer {
-			legacy := filepath.Join(roots.RepoRoot, ".pi", "settings.json")
-			if raw, lerr := os.ReadFile(legacy); lerr == nil {
-				b.raw, b.path = raw, legacy
-				return b, nil
-			}
 		}
 	}
 	roots := s.assetRoots()

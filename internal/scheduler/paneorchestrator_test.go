@@ -86,6 +86,7 @@ func assertOrchestratorRefused(t *testing.T, w *world, report TickReport, err er
 // TestOrchestratorModelWhateverTheLabel: {model} is the orchestrator
 // persona's model and run.spawned records it with persona_source
 // orchestrator and no fallback_reason, for every label shape.
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Build pane model comes from the orchestrator persona
 func TestOrchestratorModelWhateverTheLabel(t *testing.T) {
 	for name, labels := range orchestratorLabelCases {

@@ -64,9 +64,31 @@ which journals the agent's lifetime and forwards signals.
 - **Journals.** Each run has an append-only JSONL journal. The scheduler and
   the worker both write it. The journal is the only scheduler state.
   `internal/store` replays journals to rebuild the board on every call.
-- **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`,
+- **Home layout.** Per-repository runtime state and machine-local config live
+  under `~/.lotan/repos/<repo key>/` (64-hex SHA-256 of the Git common dir),
   including the local supervisor's standalone defect store `defects.sqlite`.
-  Registries and user-wide configuration live under `~/.lotan/`.
+  Portable user-level configuration, lifecycle, tier, blast-radius and overlay
+  files live under `~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/`
+  (keyed by lowercase `owner/repo` from `origin`, `<host>/<owner>/<repo>` for
+  non-GitHub hosts, or the path-hash fallback), designed for dotfiles backup.
+  Machine-local user config and registries live under `~/.lotan/`.
+- **Asset roots.** `internal/assetroots` resolves where a repository's agent
+  assets live. The worker, harness adapters, sandbox, scheduler, supervisor
+  adapters, and `internal/releaseqa` all read that answer. The Lotan source checkout
+  (`config.IsLotanSource`) keeps every root in the checkout. Every other
+  repository is a consumer. Its core payload is `~/.lotan/user-assets` (with
+  repo-relative `.lotan/` references rewritten to absolute paths), its
+  formulas are `~/.beads/formulas`, and its rendered adapters are
+  `~/.lotan/repos/<repo key>/rendered`. Outside any repository (user scope),
+  rendered adapters live at `~/.lotan/user-assets/rendered`. Overlays compose
+  only the two user layers (`~/.lotan/overlay` and
+  `~/.lotan/overlay/repos/<key>`); committed `.agents/overlay/` is never read.
+  OpenSpec stays in the checkout. `config.TrackerDir` is the single
+  tracker-location rule: the checkout, unless the checkout has no `.beads/` and
+  the externalized `~/.lotan/repos/<repo key>/tracker` exists. Tier ladders and
+  lifecycle policies (acceptance, release) load through the layered config
+  (`config.LifecycleOptions`, `Roots.TierLoadOptions`), never from one file.
+  Resolution only stats paths and never creates them.
 - **Host rollback store.** `internal/update` keeps pre-upgrade snapshots under
   `$XDG_STATE_HOME/lotan/rollback/` (default `~/.local/state`), in `0700`
   directories. Each snapshot holds the `lotan` binary, a sibling
@@ -374,13 +396,24 @@ which journals the agent's lifetime and forwards signals.
   the branch syncer on these defaults.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
-  private `~/.lotan` roots and masks credential locations. On Linux, network
+  private `~/.lotan` roots and masks credential locations. Inside that denied
+  root it re-exposes, read-only and only when they exist, a consumer's core
+  and rendered asset roots, the entries of its own per-repository user layer
+  except its `config.toml`, and the `skills`, `workflows`, `personas`, and
+  `scripts` directories of `~/.lotan/overlay`. User configuration files, tokens,
+  and other repositories' layers stay masked: no `config.toml` crosses into the
+  sandbox. `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets in every pane,
+  carries only the non-secret tracker shape, host, and port, never other
+  `config.toml` entries or secrets.
+  On Linux, network
   `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
   agent its own network namespace. Only the `allow_host_ports` loopback ports
-  and a loopback `[tracker] server_port` are bridged in, never the local
+  and a loopback user-level `[tracker] server_port` are bridged in, never the local
   `lotan-server` port, and a loopback host resolver is reached through a
-  forwarded DNS address. `lotan init --stealth` sets `isolated` by default
-  when both bubblewrap and `pasta` are present. `lotan worker` starts
+  forwarded DNS address. `lotan init` in a consumer repository
+  (`install.InstallRepoRender`) sets `isolated` by default in that
+  repository's private `config.toml` when both bubblewrap and `pasta` are
+  present. `lotan worker` starts
   that wrapper in its own process group and signals the whole group, so no
   agent outlives its pane.
 - **Eval credentials.** `skill`, `persona`, and `context eval run` without
@@ -413,7 +446,10 @@ which journals the agent's lifetime and forwards signals.
   [the QA isolation reference](./docs/scheduler-defects-qa.md#qa-probe-isolation).
 - **RC Layer 2 QA isolation.** `internal/releaseqa` runs the bundled
   `qa-breaker` persona inside `internal/evalcore` against an ephemeral loopback
-  `lotan-server` with an ephemeral bearer token. It mounts only the RC diff,
+  `lotan-server` with an ephemeral bearer token. By default, `internal/releaseqa`
+  locates `qa-breaker` through `internal/assetroots` (the checkout for the Lotan
+  source repository, else `~/.lotan/user-assets` with a fallback to
+  `~/.lotan/personas/qa-breaker.md`). It mounts only the RC diff,
   risk profile, and affected specs, blocks reads of the host repository, and
   removes `edit` and `write` tools. It masks the probe token in trial outputs
   and reports, and verifies `git status` and `HEAD` before and after the run.
@@ -451,10 +487,7 @@ which journals the agent's lifetime and forwards signals.
   (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
   method. `internal/supervisorforge/boundary_test.go` keeps the merge-capable
   `internal/supervisorforge` out of the scheduler's import graph. The pane that
-  wrote a change lands it. The one scheduler-side exception is
-  `internal/update`, which requests auto-squash-merge only on its own
-  asset-update pull request; the forge's branch rules decide when it lands.
-  With `[server] enabled = true` the supervisor is thin, and `lotan-server`
+  wrote a change lands it. With `[server] enabled = true` the supervisor is thin, and `lotan-server`
   holds the deterministic merge and deploy backends. With `[server] enabled =
   false`, `lotan supervisor run` runs every deterministic flow locally and
   merges through `internal/supervisorforge`. The local supervisor implements
@@ -561,21 +594,30 @@ does not compile.
   the agent-asset suite: `.lotan/` personas, skills, workflows, schemas,
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
   `verify`, and `update` install and check it. `internal/adapters` renders the
-  harness adapters from it. In a Git checkout, `lotan update` and the loop's
-  release watch never write the repo scope's tracked assets in place.
-  `internal/update` reconciles them in a temporary detached worktree at the
-  base ref, pushes branch `lotan/update-assets-<version>`, opens or reuses a
-  pull request with `gh`, and requests auto-squash-merge. Local copies are
-  never committed and are refreshed in place in the primary checkout
-  (`install.ReconcileLocal`): materialized overlay formulas, untracked by
-  contract, and every payload path the checkout gitignores and does not track.
-  A base ref that gitignores the payload roots (`.lotan/`, the core formulas)
-  but tracks the rendered `.agents/` adapters holds a split install: its
-  tracked half is published through the pull request
-  (`install.ReconcileInstalled`) and its ignored half is reconciled in place.
-  The user scope, and a root outside Git or whose base ref holds no install,
-  are reconciled in place — the latter only while the checkout tracks none of
-  the payload's files; otherwise nothing is modified or recorded.
+  harness adapters from it. `internal/cli` resolves `init`, `verify`,
+  `activate`, and `tiers resolve` by the detected scope: the Lotan source
+  checkout (`config.IsLotanSource`), a consumer repository, or outside any
+  repository (the user scope). The removed `--stealth` flag is hidden and
+  exits 2 before any read or write, as does `--user` on `activate` and
+  `tiers resolve`. On `init`, `update`, and `verify`, the hidden `--user` is a
+  deprecated alias for the user scope, because older releases still send it.
+  That alias reads only the user-global configuration layers
+  (`config.LoadUser`) and never reads the selected repository for scope,
+  assets, registration, or migration guards. The one exception is the
+  process-wide telemetry export policy. It still reads the repository's
+  `[telemetry]` opt-out, read-only, so it can only suppress export. `lotan update`,
+  `update --assets-only`, and the loop's release watch target only the user
+  scope (`~/.lotan/user-assets`, through `update.ReconcileUser`). They never
+  write a repository checkout's tracked files, run no `git push`, and open no
+  pull request. After the user scope is reconciled they re-render every
+  registered consumer (`~/.lotan/repos.json`), and in a consumer repository
+  `install.RetireCheckoutInstall` removes the untracked files an older
+  in-checkout install left under `.lotan/`, `.beads/formulas`, and
+  `.agents/` once no run is live. Before the first write,
+  `install.MigrateUserLayout` runs an idempotent one-time copy-forward
+  migration and seed (snapshotting `~/.lotan/overlay` to
+  `~/.lotan/migrations/user-scope-default-install/overlay.orig/` for rollback).
+  The release watch runs these steps through `update.Request.AfterReconcile`.
 - **Hub dashboard.** `internal/hubui` embeds the built React single-page app
   from `internal/hubui/web` (`dist/`). The hub serves it. `--ui-dir` serves a
   bundle from disk instead.
@@ -607,7 +649,8 @@ answer "where does X live?".
 | `internal/worktrees`, `internal/worktreesweep` | Per-run worktrees; reaping of leftovers with a hidden-ref save |
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
 | `internal/zellij`, `internal/herdr`, `internal/herdrcore`, `internal/tmux`, `internal/headless` | One multiplexer adapter each; `headless` runs detached subprocesses |
-| `internal/harness`, `internal/sandbox` | Harness command templating and environment; OS sandbox wrappers for agents |
+| `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories; OS sandbox wrappers for agents |
+| `internal/assetroots` | The read-only resolution of a repository's core, rendered, formula, tracker, OpenSpec, and user-layer roots, and the worker environment that names them |
 
 ### Scheduler
 
@@ -698,10 +741,27 @@ unavailable instead of running the agent unsandboxed.
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
-  failed, 2 usage or configuration refusal.
+  failed, 2 usage or configuration refusal. `init` and `update` exit 1, writing
+  nothing, when the home path needs shell quoting
+  (`install.UnsafeCoreRootError`).
 
 ### Fail closed
 
+- Checkout retirement (`install.RetireCheckoutInstall`) removes only files
+  `git ls-files --others` reports, and never touches the Lotan source
+  checkout. While a run of the repository is live it removes nothing and
+  reports the files as deferred. The liveness check (`hasLiveRun` in
+  `internal/cli`) fails closed: an empty state directory, an unreadable runs
+  directory or board, or a configuration that does not load counts as live.
+- Legacy home-root core retirement (`install.RetireLegacyUserCore`, run by a
+  user-scope reconcile) removes a file under the old `~/.lotan/` core
+  directories only when the file is an unedited copy. Its bytes must equal the
+  current payload entry, carry the generated marker, or match a digest in the
+  frozen `internal/install/legacy_payload_sha256.txt` list of released files.
+  It keeps and reports every other file and every symlink. `lotan verify`
+  lists a kept file (`Report.LegacyUserCore`, check `legacy-user-core`) as a
+  warning, never a failing finding, so `update.ProbeHealth` does not roll an
+  update back over a user edit; drift under `~/.lotan/user-assets` still fails.
 - An eval trial refuses (`ErrRefused`) before any model call when its sandbox
   cannot run: `Preflight` probes the backend, and any OS other than Linux
   or macOS is refused.
@@ -718,16 +778,24 @@ unavailable instead of running the agent unsandboxed.
   the version pinned in `hold.json`, and refuses every upgrade while the hold
   records a failed rollback; an unreadable hold also refuses. It captures a
   snapshot before the first rename, and a failed capture aborts the swap.
-  When the caller asks for post-swap health or soak probes (`ProbeHealth`:
-  version, `verify --user`, optional server `/healthz`) and one fails, it
+  Post-swap health or soak probes (`ProbeHealth`) check version, user-scope
+  `lotan verify`, and optional server `/healthz`. On failure, `Rollback`
   restores the snapshot (checksums first, `lotan-server` before `lotan`),
   re-reconciles user assets with the restored binary, and pins the failed
-  version. If that reset or the post-rollback probe fails, the hold records
-  a failed rollback and further upgrades wait for an operator to recover the
-  host and remove `hold.json`. `ReleaseWatch` reports a hold or a rollback
-  and stays on its current version. `SelfReleaseFlow` in
+  version. Both `ProbeHealth` and `Rollback` run child commands in isolated
+  temporary directories with a scrubbed user-scope environment
+  (`update.UserScopeEnv`), so repository selectors cannot redirect them. Before
+  the restored binary reconciles user assets, `Rollback` calls
+  `install.ClearUserGeneratedAdapters` to remove marker-bearing generated user
+  agent adapters without following symlinks, leaving unmarked files untouched.
+  `Rollback` detects whether a restored pre-unification binary still needs
+  `--user`, fails closed if reconcile leaves user scope, and reports
+  `AssetsReset` only when a reset occurred. If asset reset or post-rollback
+  verification fails, `hold.json` records a failed rollback and blocks further
+  upgrades until an operator removes it. `ReleaseWatch` reports a hold or
+  rollback and stays on its current version. `SelfReleaseFlow` in
   `internal/supervisorflows` snapshots before install and rolls back when
-  `lotan init --user --yes` or `lotan verify` fails after it.
+  user-scope `lotan init --yes` or `lotan verify` fails after it.
 - **Post-deploy rollback.** The deploy route and `DeployRunner` both hand a
   successful hub deploy to `PostDeploy` in `internal/hubserver`. It acts only
   when the adapter declares a verify command or a soak window. When the verify
@@ -1248,13 +1316,12 @@ unavailable instead of running the agent unsandboxed.
   leaving local supervisor escalations intact.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
-- **Asset-update publishing.** When `internal/update` is offline, has no
-  remote, lacks an authenticated `gh`, or fails to push or open the pull
-  request, it keeps the commit on the local branch, warns, and leaves the
-  primary checkout clean. It does not advance the release record, so the
-  release watch retries at its next check and a later `lotan update`
-  publishes again. If auto-merge cannot be enabled, the update warns and
-  leaves the pull request open for review.
+- **Release-watch start reconcile.** When a release build's loop starts,
+  `internal/update` reconciles the user scope if its record is behind that
+  release. A failed user-layout migration (`BeforeReconcile`), user-scope
+  reconcile, consumer re-render, or checkout retirement (`AfterReconcile`)
+  prints a warning and never stops the loop. An explicit `lotan update`
+  returns the same failures as an error.
 
 ### Durability and concurrency
 
@@ -1324,7 +1391,18 @@ unavailable instead of running the agent unsandboxed.
   the two stores. If the drain write fails, the bead remains and the request
   fails with an error that names it.
 - **Tracker commits.** `internal/tracker` makes tracker state durable at commit
-  points and never pushes.
+  points and never pushes. `config.ReadTrackerIdentity` locates the tracker
+  through `config.TrackerDir` and reads the tracker shape, `server_host`, and `server_port` only from the user configuration
+  layers (default `local`) and the Dolt database from bd's `.beads/metadata.json`.
+  Inside a worker pane of the same repository (`LOTAN_RUN` set, `LOTAN_REPO`
+  matching), it takes them from `LOTAN_TRACKER_IDENTITY` and opens no user
+  layer. A value other than the exact JSON form fails as a configuration
+  error, and the message never echoes the value.
+  Committed `[tracker]` identity keys and `server_database` in any layer are
+  warned about and ignored, so a repository cannot redirect its own tracker.
+  An invalid identity fails closed as `identity-invalid` before any `bd`
+  command runs. Without a usable `lotan`, `.lotan/scripts/bead_tracker.py`
+  fails closed as `identity-unavailable` and probes nothing.
 
 ## 5. Architectural invariants and non-goals
 
@@ -1337,8 +1415,6 @@ unavailable instead of running the agent unsandboxed.
 - The scheduler never merges a pull request, and it opens only the epic
   integration pull request. `internal/scheduler` never imports
   `internal/supervisorforge`, directly or transitively (`NO MERGE BY DESIGN`).
-  The only automatic merge request is `internal/update` asking
-  auto-squash-merge on its own asset-update pull request.
 - Every hub merge passes the release-train gate in `internal/hubcloseout` and
   names the reviewed head SHA; repositories default to `patch-only`,
   `ReleaseTrainWatcher` returns a repo to `patch-only` silently on a `.0` tag

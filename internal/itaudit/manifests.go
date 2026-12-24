@@ -820,7 +820,6 @@ var repoManifest = Manifest{
 		"reap":                  TrustMixed,
 		"refresh":               TrustMixed,
 		"reload":                TrustMixed,
-		"repo":                  TrustLocalOnly,
 		"repo_root":             TrustLocalOnly,
 		"selection":             TrustMixed,
 		"server":                TrustLocalOnly,

@@ -78,7 +78,7 @@ missing), reconciles `--auth-config` into it, and runs the dispatcher
 tracker credentials, shared by every repository, come from the environment
 only: `LOTAN_SERVER_DOLT_USER` and `LOTAN_SERVER_DOLT_PASSWORD`. The closeout
 resolves the `[release]` policy from the built-in defaults and the user's
-`~/.lotan/lifecycle.toml`; it never reads a repository's own files. It needs
+`~/.lotan/overlay/lifecycle.toml`; it never reads a repository's own files. It needs
 `git` on the server and a configured server forge (see [Server forge](#server-forge)); it never runs `gh`. Without a forge the closeout pass fails each run with an unconfigured-forge error.
 `lotan-server token mint|list|revoke` runs against the same store without
 starting a server. `token mint --role` is `worker` (default), `supervisor` or

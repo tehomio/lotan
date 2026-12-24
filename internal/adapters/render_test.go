@@ -128,13 +128,13 @@ func TestRenderAgyPointerWorktreeFallback(t *testing.T) {
 		t.Fatalf("research skill pointer carries a persona fallback: %s", r)
 	}
 	core := t.TempDir()
-	stealth, err := RenderStealth(RepoOptions{CoreRoot: core}, entries, nil)
+	rendered, err := RenderRepoLayered(RepoOptions{CoreRoot: core}, entries, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range stealth {
+	for _, e := range rendered {
 		if e.Path == ".agents/agy-agents/agy-alpha.md" && !strings.Contains(string(e.Content), "Read `"+core+"/.lotan/personas/alpha.md` now") {
-			t.Fatalf("stealth pointer is not the bare absolute path: %s", e.Content)
+			t.Fatalf("consumer pointer is not the bare absolute path: %s", e.Content)
 		}
 	}
 }
@@ -162,10 +162,10 @@ func TestOutputPatternsAreTheDistinctRenderTargets(t *testing.T) {
 }
 
 func TestRenderRepoOverlayGolden(t *testing.T) {
-	root := t.TempDir()
+	repoUser := t.TempDir()
 	writeOverlay := func(rel, text string) {
 		t.Helper()
-		p := filepath.Join(root, ".agents", "overlay", rel)
+		p := filepath.Join(repoUser, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +194,7 @@ description = "Local reviewer"
 		templateFiles["workflows"]: s(workflowTmpl + "Read `.lotan/workflows/{{name}}.md`.\n"),
 		templateFiles["personas"]:  s(personaTmpl + "Read `.lotan/personas/{{name}}.md`.\n"),
 	})
-	got, err := RenderRepo(root, fixture(inputs), nil)
+	got, err := RenderRepoLayered(RepoOptions{RepoHomeDir: repoUser}, fixture(inputs), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,20 +205,22 @@ description = "Local reviewer"
 		}
 	}
 	want, err := os.ReadFile("testdata/overlay-render.golden")
-	if err != nil || actual.String() != string(want) {
-		t.Fatalf("overlay render golden (%v):\n%s", err, actual.String())
+	wantRendered := strings.ReplaceAll(string(want), "{{REPO_USER}}", filepath.ToSlash(repoUser))
+	if err != nil || actual.String() != wantRendered {
+		t.Fatalf("overlay render golden (%v):\n%s\nwant:\n%s", err, actual.String(), wantRendered)
 	}
 	config := baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
 	tmpl := "{{name}} {{description}} {{tools}} {{source}} " + GeneratedMarker
 	inputs[ConfigPath] = &config
 	inputs[templatesDir+"agy-persona.md.tmpl"] = &tmpl
-	got, err = RenderRepo(root, fixture(inputs), nil)
+	got, err = RenderRepoLayered(RepoOptions{RepoHomeDir: repoUser}, fixture(inputs), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantSource := filepath.ToSlash(filepath.Join(repoUser, "personas/local-persona.md"))
 	for _, e := range got {
 		if e.Path == ".lotan/agy-agents/agy-local-persona.md" {
-			if !strings.Contains(string(e.Content), ".agents/overlay/personas/local-persona.md") || strings.Contains(string(e.Content), "run_command") {
+			if !strings.Contains(string(e.Content), wantSource) || strings.Contains(string(e.Content), "run_command") {
 				t.Fatalf("overlay review wrapper is not read-only pointer: %s", e.Content)
 			}
 			return
@@ -228,10 +230,10 @@ description = "Local reviewer"
 }
 
 func TestRenderOverlayPersonaExcludeTools(t *testing.T) {
-	root := t.TempDir()
+	repoUser := t.TempDir()
 	write := func(rel, text string) {
 		t.Helper()
-		p := filepath.Join(root, ".agents", "overlay", rel)
+		p := filepath.Join(repoUser, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +245,7 @@ func TestRenderOverlayPersonaExcludeTools(t *testing.T) {
 	write("personas/local-persona.md", "persona body")
 	write("personas/local-persona/evals/case.json", "{}")
 	inputs := withTiers(t, tiersTOML, map[string]*string{templateFiles["personas"]: s(personaTmpl)})
-	got, err := RenderRepo(root, fixture(inputs), nil)
+	got, err := RenderRepoLayered(RepoOptions{RepoHomeDir: repoUser}, fixture(inputs), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

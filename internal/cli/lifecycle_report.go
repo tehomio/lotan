@@ -60,11 +60,12 @@ func repoLifecycle(root string) (*lifecycleconfig.Effective, error) {
 	// Explicit stealth (a blank RepoRoot) never looks at the checkout's layers.
 	var paths []string
 	if layoutErr != nil || opts.RepoRoot != "" {
-		paths = append(paths, filepath.Join(root, lifecycleRepoPath), filepath.Join(root, overlay.RootPath))
+		paths = append(paths, filepath.Join(root, lifecycleRepoPath))
 	}
 	if layoutErr == nil {
 		paths = append(paths,
-			filepath.Join(opts.GlobalDir, "lifecycle.toml"), filepath.Join(opts.RepoHomeDir, "lifecycle.toml"))
+			filepath.Join(opts.GlobalDir, "lifecycle.toml"), filepath.Join(opts.RepoHomeDir, "lifecycle.toml"),
+			filepath.Join(opts.GlobalDir, "overlay.toml"), filepath.Join(opts.RepoHomeDir, "overlay.toml"))
 	}
 	for _, p := range paths {
 		_, err := os.Lstat(p)

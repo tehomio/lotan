@@ -2,15 +2,18 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces resolved lifecycle architecture policy
 // @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces active epic closeouts and lifecycle release policy
 func TestStatusSurfacesTheResolvedArchitectureAndReleasePolicy(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `[architecture]
 path = "docs/ARCHITECTURE.md"
 guidance = "Redraw the diagram when a seam changes."
@@ -53,6 +56,7 @@ func TestVerifyReportsAnInvalidArchitectureOrUXDeclarationAsALifecycleFinding(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, _ := verifyEnv(t)
+			makeSourceRepo(t, repo)
 			// Keep the installed asset set clean so the lifecycle finding is the only drift.
 			if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 				t.Fatalf("init %d: %s", code, errs)

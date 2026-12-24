@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"sort"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -73,6 +74,13 @@ func runConfig(w io.Writer, opts options) error {
 type configPathsDocument struct {
 	RepoRoot          string  `json:"repo_root"`
 	RepoKey           string  `json:"repo_key"`
+	OwnerRepoKey      string  `json:"owner_repo_key"`
+	Scope             string  `json:"scope"`
+	CoreRoot          string  `json:"core_root"`
+	FormulasDir       string  `json:"formulas_dir"`
+	RenderedRoot      string  `json:"rendered_root"`
+	UserLayerDir      string  `json:"user_layer_dir"`
+	RepoLayerDir      string  `json:"repo_layer_dir"`
 	LocalConfig       string  `json:"local_config"`
 	DefaultStateDir   string  `json:"default_state_dir"`
 	EffectiveStateDir *string `json:"effective_state_dir"`
@@ -99,9 +107,30 @@ func runConfigPaths(w io.Writer, opts options) error {
 	if err != nil {
 		return err
 	}
+	scope := scopeForLayout(layout)
+	coreRoot, formulasDir, renderedRoot, repoLayerDir, ownerRepoKey := layout.UserCoreRoot, layout.FormulasDir, layout.UserRenderedRoot, "", ""
+	switch scope {
+	case scopeSource:
+		coreRoot = layout.RepoRoot
+		formulasDir = filepath.Join(layout.RepoRoot, ".beads", "formulas")
+		renderedRoot = layout.RepoRoot
+		repoLayerDir = layout.RepoLayerDir
+		ownerRepoKey = layout.OwnerRepoKey
+	case scopeConsumer:
+		renderedRoot = filepath.Join(layout.RepoDir, config.RenderedDirName)
+		repoLayerDir = layout.RepoLayerDir
+		ownerRepoKey = layout.OwnerRepoKey
+	}
 	doc := configPathsDocument{
 		RepoRoot:         layout.RepoRoot,
 		RepoKey:          layout.RepoKey,
+		OwnerRepoKey:     ownerRepoKey,
+		Scope:            string(scope),
+		CoreRoot:         coreRoot,
+		FormulasDir:      formulasDir,
+		RenderedRoot:     renderedRoot,
+		UserLayerDir:     layout.UserLayerDir,
+		RepoLayerDir:     repoLayerDir,
 		LocalConfig:      layout.LocalConfigPath,
 		DefaultStateDir:  layout.DefaultStateDir,
 		UsageSnapshot:    layout.UsageSnapshotPath,
@@ -180,7 +209,6 @@ type configDocument struct {
 	Update              configUpdateDocument         `json:"update"`
 	Telemetry           configTelemetryDocument      `json:"telemetry"`
 	Server              configServerDocument         `json:"server"`
-	Repo                configRepoDocument           `json:"repo"`
 	Git                 configGitDocument            `json:"git"`
 	Forge               configForgeDocument          `json:"forge"`
 	Notifications       configNotificationsDocument  `json:"notifications"`
@@ -214,10 +242,6 @@ type configServerDocument struct {
 	Mode               string   `json:"mode"`
 	WorkerTags         []string `json:"worker_tags"`
 	LeaseRenewInterval string   `json:"lease_renew_interval"`
-}
-
-type configRepoDocument struct {
-	Mode string `json:"mode"`
 }
 
 type configGitDocument struct {
@@ -938,8 +962,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			WorkerTags:         nonNilStrings(cfg.Server.WorkerTags),
 			LeaseRenewInterval: cfg.Server.LeaseRenewInterval,
 		},
-		Repo: configRepoDocument(cfg.Repo),
-		Git:  configGitDocument(cfg.Git),
+		Git: configGitDocument(cfg.Git),
 		Forge: configForgeDocument{
 			Type:     cfg.Forge.Type,
 			Host:     cfg.Forge.Host,

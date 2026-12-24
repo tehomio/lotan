@@ -147,15 +147,15 @@ func Sync(root string) (SyncResult, error) {
 	return res, nil
 }
 
-// ActivateStealth writes the activated settings of a stealth repository to
+// ActivateRendered writes the activated settings of a consumer repository to
 // roots.RenderedRoot/SettingsPath, never touching the checkout: the ladder is
 // the four-layer stack of roots (tiers.LoadLayered), the adapter manifest is
 // read from roots.CoreRoot, and with no persona profile the default provider and
 // model are synthesized (see Render). An existing rendered settings file is
 // merged as Activate merges the checkout's.
-func ActivateStealth(roots assetroots.Roots) (Result, error) {
+func ActivateRendered(roots assetroots.Roots) (Result, error) {
 	if roots.RenderedRoot == "" || !filepath.IsAbs(roots.RenderedRoot) {
-		return Result{}, fmt.Errorf("activation: stealth activation needs an absolute rendered root, got %q", roots.RenderedRoot)
+		return Result{}, fmt.Errorf("activation: rendered activation needs an absolute rendered root, got %q", roots.RenderedRoot)
 	}
 	ladder, err := tiers.LoadLayered(roots.TierLoadOptions())
 	if err != nil {

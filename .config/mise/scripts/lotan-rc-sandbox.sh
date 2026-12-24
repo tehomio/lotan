@@ -694,15 +694,8 @@ stage_dolt_bd() {
   bd_in_repo metrics off >/dev/null 2>&1 || true
   bd_in_repo init --server --external --server-host 127.0.0.1 --server-port "$dolt_port" --prefix app \
     --non-interactive --skip-agents --skip-hooks --quiet
-  mkdir -p "$repo/.agents" "$repo/.lotan/adapters"
-  cat > "$repo/.agents/lotan.toml" <<EOF
-[tracker]
-shape = "server"
-server_host = "127.0.0.1"
-server_port = $dolt_port
-server_database = "app"
-EOF
-  cat > "$repo/.lotan/adapters/lifecycle.toml" <<'EOF'
+  mkdir -p "$HOME/.lotan/user-assets/.lotan/adapters"
+  cat > "$HOME/.lotan/user-assets/.lotan/adapters/lifecycle.toml" <<'EOF'
 [quality_gates]
 test = "true"
 lint = "true"
@@ -782,6 +775,11 @@ EOF
   mkdir -p "$HOME/.lotan"
   chmod 700 "$HOME/.lotan"
   cat > "$HOME/.lotan/config.toml" <<EOF
+[tracker]
+shape = "server"
+server_host = "127.0.0.1"
+server_port = $dolt_port
+
 [multiplexer]
 backend = "headless"
 

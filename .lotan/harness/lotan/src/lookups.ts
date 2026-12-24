@@ -1,10 +1,10 @@
-// Bounded subprocess lookups (lotan version; bead epic chain). Every subprocess
-// is argv-only (child_process.execFile, shell:false) with an explicit time budget:
-// lotan --version 2000 ms; bd show chain 5000 ms total across <= 16 calls.
+// Bounded subprocess lookups (lotan version; lotan config --paths; git toplevel; bead epic chain).
+// Every subprocess is argv-only (child_process.execFile, shell:false) with an explicit time budget:
+// lotan --version / config --paths / git rev-parse 2000 ms; bd show chain 5000 ms total across <= 16 calls.
 // Any failure degrades to "unknown" (undefined / {}); lookups never throw.
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { MAX_STR_BYTES } from "./attrs.ts";
 import { safeToken } from "./contract.ts";
 import type { Env } from "./env.ts";
@@ -131,4 +131,91 @@ export async function resolveEpics(
   const bd = findOnPath("bd", env);
   if (bd === undefined) return {};
   return walkEpicChain(bd, bead, run, now);
+}
+
+export type LotanScope = "source" | "consumer" | "user";
+
+export interface LotanPaths {
+  scope: LotanScope;
+  rendered_root?: string;
+  owner_repo_key?: string;
+  repo_key?: string;
+}
+
+const VALID_SCOPES: ReadonlySet<string> = new Set(["source", "consumer", "user"]);
+const pathsCache = new Map<string, Promise<LotanPaths | undefined>>();
+
+export function clearLotanPathsCache(): void {
+  pathsCache.clear();
+}
+
+function nonEmptyString(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+}
+
+/**
+ * Shared cached lookup for `lotan --repo <cwd> --json config --paths` (argv-only, 2000 ms).
+ * Cached per resolved cwd; never throws.
+ */
+export function lotanPaths(
+  cwd: string,
+  env: Env = process.env,
+  run: Runner = defaultRunner,
+  cache: Map<string, Promise<LotanPaths | undefined>> = pathsCache,
+): Promise<LotanPaths | undefined> {
+  if (typeof cwd !== "string" || cwd.trim() === "") return Promise.resolve(undefined);
+  let key: string;
+  try {
+    key = resolve(cwd);
+  } catch {
+    return Promise.resolve(undefined);
+  }
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const p = (async (): Promise<LotanPaths | undefined> => {
+    try {
+      const lotan = findOnPath("lotan", env);
+      if (lotan === undefined) return undefined;
+      const r = await run(lotan, ["--repo", cwd, "--json", "config", "--paths"], { timeoutMs: 2000 });
+      if (r.code !== 0) return undefined;
+      const parsed: unknown = JSON.parse(r.stdout);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+      const obj = parsed as Record<string, unknown>;
+      const scope = nonEmptyString(obj.scope);
+      if (scope === undefined || !VALID_SCOPES.has(scope)) return undefined;
+      const renderedRaw = nonEmptyString(obj.rendered_root);
+      const rendered_root = renderedRaw !== undefined && isAbsolute(renderedRaw) ? renderedRaw : undefined;
+      const owner_repo_key = nonEmptyString(obj.owner_repo_key);
+      const repo_key = nonEmptyString(obj.repo_key);
+      return {
+        scope: scope as LotanScope,
+        ...(rendered_root === undefined ? {} : { rendered_root }),
+        ...(owner_repo_key === undefined ? {} : { owner_repo_key }),
+        ...(repo_key === undefined ? {} : { repo_key }),
+      };
+    } catch {
+      return undefined;
+    }
+  })();
+  cache.set(key, p);
+  return p;
+}
+
+/** Bounded `git -C <cwd> rev-parse --show-toplevel` (argv-only, 2000 ms). Never throws. */
+export async function gitTopLevel(
+  cwd: string,
+  env: Env = process.env,
+  run: Runner = defaultRunner,
+): Promise<string | undefined> {
+  if (typeof cwd !== "string" || cwd.trim() === "") return undefined;
+  try {
+    const git = findOnPath("git", env);
+    if (git === undefined) return undefined;
+    const r = await run(git, ["-C", cwd, "rev-parse", "--show-toplevel"], { timeoutMs: 2000 });
+    if (r.code !== 0) return undefined;
+    const top = nonEmptyString(r.stdout);
+    return top !== undefined && isAbsolute(top) ? top : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -96,6 +96,8 @@ LOTAN_ITEST_LIVE_STRICT=1 mise run go:test:it:live  # fail on what is missing
 | `IT-LIVE-02` pane contract | `tmux`; `hc` (herdr-core) for the second leg | `tmux` required; the `hc` leg always skips when absent |
 | `IT-LIVE-03` worker sandbox | `bwrap` (plus `pasta` for the `network = "isolated"` leg) on Linux, `sandbox-exec` on macOS | required for the host OS; skips on other OSes |
 | `IT-LIVE-04` Postgres hub store | `LOTAN_TEST_POSTGRES_DSN=postgres://...` | required |
+| `IT-LIVE-05` RC sandbox qualification | `LOTAN_TEST_POSTGRES_DSN`, `dolt`, `bd` | required |
+| `IT-LIVE-06` v0.19.0 & v0.21.0 -> current upgrade, rollback and self-release child calls | `LOTAN_ITEST_V0190_BIN=<path to lotan-0.19.0-linux-amd64>` (SHA-256 `18854f40...275b`) and `LOTAN_ITEST_V0210_BIN=<path to lotan-0.21.0-linux-amd64>` (SHA-256 `d365121c...4452`); linux/amd64 only | required on linux/amd64; skips on other platforms |
 
 Every journey runs privately. Each one has its own `HOME`, Dolt data directory,
 tmux socket and hc runtime directory. The Postgres journey works in a scratch
@@ -103,11 +105,33 @@ schema that it drops afterwards, so the DSN may name a shared database. One way 
 get a local Postgres is
 `docker run -d --rm -e POSTGRES_PASSWORD=pg -p 127.0.0.1:55432:5432 postgres:16-alpine`
 with `LOTAN_TEST_POSTGRES_DSN=postgres://postgres:pg@127.0.0.1:55432/postgres?sslmode=disable`.
+
+`IT-LIVE-06` drives the published v0.19.0 and v0.21.0 binaries, never binaries
+built from the tags. It fails, strict or not, when either variable names a
+binary whose `--version` does not match. Fetch and verify the assets outside
+the checkout:
+
+```sh
+dir=$(mktemp -d)
+gh release download v0.19.0 --repo tehomio/lotan --pattern 'lotan-0.19.0-linux-amd64*' --dir "$dir"
+gh release download v0.21.0 --repo tehomio/lotan --pattern 'lotan-0.21.0-linux-amd64*' --dir "$dir"
+(cd "$dir" && sha256sum -c lotan-0.19.0-linux-amd64.sha256 && sha256sum -c lotan-0.21.0-linux-amd64.sha256)
+chmod +x "$dir/lotan-0.19.0-linux-amd64" "$dir/lotan-0.21.0-linux-amd64"
+LOTAN_ITEST_V0190_BIN="$dir/lotan-0.19.0-linux-amd64" \
+  LOTAN_ITEST_V0210_BIN="$dir/lotan-0.21.0-linux-amd64" \
+  LOTAN_ITEST_LIVE_STRICT=1 \
+  mise run go:test:it:live -- -run TestUpgradeLive
+```
+
+The journey serves the current tree, built as release `0.21.0`, through a fake
+`gh` first on its `PATH`. Every leg runs in a private `HOME`, `XDG_STATE_HOME`,
+`XDG_CONFIG_HOME`, `PI_CODING_AGENT_DIR` and `TMPDIR`.
+
 `TestMain` builds the binaries under the user cache directory, not under `/tmp`,
 because `bwrap` hides `/tmp` from the sandboxed agent. The nightly
 `nightly_go_it_live` job (`.github/workflows/nightly_tests.yml`) installs `tmux`,
-`bwrap` and pinned `dolt`/`bd`, starts a Postgres service and runs the suite
-strictly.
+`bwrap` and pinned `dolt`/`bd`, fetches the pinned v0.19.0 asset on x86_64,
+starts a Postgres service and runs the suite strictly.
 
 ### Registration and binding
 

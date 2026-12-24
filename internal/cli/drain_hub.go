@@ -85,11 +85,11 @@ func hubRepoIDFor(cfg config.Config) (string, error) {
 	if id := hubdispatch.CanonicalRepoID(hubclient.RepoName(context.Background(), cfg.RepoRoot), "", 0, ""); id != "" {
 		return id, nil
 	}
-	identity, ok, err := config.ReadTrackerIdentity(cfg.RepoRoot)
+	identity, err := config.ReadTrackerIdentity(cfg.RepoRoot)
 	if err != nil {
 		return "", err
 	}
-	if ok {
+	if identity.Shape == config.TrackerShapeServer {
 		if id := hubdispatch.CanonicalRepoID("", identity.ServerHost, identity.ServerPort, identity.ServerDatabase); id != "" {
 			return id, nil
 		}

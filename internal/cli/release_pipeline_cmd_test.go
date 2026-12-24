@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -111,6 +112,7 @@ func TestReleasePlanLocalRiskAndMigrationCollision(t *testing.T) {
 }
 
 func TestReleasePipelineHubVerbs(t *testing.T) {
+	isolateReleaseTestEnv(t)
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
@@ -412,6 +414,7 @@ func TestReleasePipelineVerbsRoundTripRealHubServer(t *testing.T) {
 }
 
 func TestReleaseGoldenLifecycleAndGates(t *testing.T) {
+	isolateReleaseTestEnv(t)
 	dsDir := filepath.Join(t.TempDir(), "release-regression")
 
 	// 1. Scaffold Tier A deterministic task
@@ -491,7 +494,7 @@ func TestReleaseGoldenLifecycleAndGates(t *testing.T) {
 
 func TestStatusSurfacesRepoReleasePipelineSource(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `
 [release.pipeline]
 archetype = "staged-monorepo"
@@ -656,16 +659,14 @@ func TestReleaseQualifyLayer2RequiresQABreakerAndFoldsTierB(t *testing.T) {
 		}
 	}
 
-	// Seed qa-breaker persona + one deterministic golden task (0 active Tier B tasks).
-	personaPath := filepath.Join(dir, ".lotan", "personas", "qa-breaker.md")
+	// Seed qa-breaker persona in user core root (consumer repo has no .lotan/ in checkout).
+	personaPath := filepath.Join(config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan", "personas", "qa-breaker.md")
 	if err := os.MkdirAll(filepath.Dir(personaPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(personaPath, []byte("# QA Breaker\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	git("add", ".lotan/personas/qa-breaker.md")
-	git("commit", "-m", "chore: add qa-breaker")
 	git("tag", "v0.14.0")
 
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("rc change\n"), 0o644); err != nil {

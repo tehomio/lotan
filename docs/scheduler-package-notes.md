@@ -290,12 +290,13 @@ signalled; the pane is closed instead and the reap path reports
 
 The one place lotan commits the bd tracker, behind
 `lotan tracker commit`. It reads the identity through
-`config.ReadTrackerIdentity` (the committed one, else the home-local layer's;
-a contradicting home-local identity is `identity-invalid`) and refuses an
-absent one (`identity-missing`).
+`config.ReadTrackerIdentity` (shape, host and port from the user layers, local
+by default; the database from `.beads/metadata.json`, else the primary
+checkout's); an unreadable or invalid identity is `identity-invalid` with no bd
+command run.
 In the server shape it skips the commit only when its dirty-gate query succeeds
 and shows no table other than `config` dirty (a failed or unparseable gate still
-commits), checks the probe against the committed host, port and database, never
+commits), checks the probe against the configured host, port and metadata database, never
 pushes, and re-reads a commit whose result is unknown through the same gate. In
 the local shape it makes a best-effort local commit and uses no push, pull,
 origin or credential. A probe whose mode contradicts the shape is

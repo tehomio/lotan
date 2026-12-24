@@ -6,6 +6,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/sandbox"
@@ -40,7 +41,7 @@ func TestForwardableDeniesEveryPaneAndWorkerMarker(t *testing.T) {
 		worker.EnvRun, worker.EnvJournal, worker.EnvSpawn, worker.EnvUsageFile, worker.EnvSpawnBudget,
 		worker.EnvPRBaseBranch, worker.EnvExternalRef,
 		worker.EnvGitMergeStrategy, worker.EnvGitCommitSigning, worker.EnvGitSignoff, worker.EnvGitCoAuthoredBy,
-		sandbox.ProxyUserinfoEnv, EnvSupervisorID, EnvSupervisorManaged, EnvSupervisorEnvFile,
+		sandbox.ProxyUserinfoEnv, config.EnvTrackerIdentity, EnvSupervisorID, EnvSupervisorManaged, EnvSupervisorEnvFile,
 	)
 	for _, name := range names {
 		if Forwardable(name) {

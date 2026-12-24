@@ -16,5 +16,5 @@ lifecycle:
   qa [repo]: {"enabled":{"value":true,"source":"repo"},"paths":{"value":["internal/cli/"],"source":"repo"},"setup_command":{"value":null,"source":"core"},"probe_command":{"value":"mise run test:affected","source":"repo"},"preview_url":{"value":null,"source":"core"},"max_probes":{"value":6,"source":"core"},"timeout_seconds":{"value":300,"source":"core"},"guidance":{"value":null,"source":"core"}}
   package_owners:
     junior-engineer [core]: {"persona":"junior-engineer","engineer_tier":"junior","paths":[],"source":"core"}
-    local [repo]: {"persona":"local","engineer_tier":"none","paths":["tools/"],"source":"repo"}
+    local [home-local]: {"persona":"local","engineer_tier":"none","paths":["tools/"],"source":"home-local"}
     ux-designer [repo]: {"persona":"ux-designer","engineer_tier":"none","paths":["internal/hubui/"],"source":"repo"}

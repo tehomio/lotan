@@ -12,11 +12,11 @@ import (
 	"github.com/tehomio/lotan/internal/store"
 )
 
-// TestConductWarnsOnlyForUnsandboxedStealth: the conductors (loop, serve and
-// attach all run runConduct) write exactly one warning line for explicit
-// stealth mode with no sandbox, and nothing for a sandboxed stealth repo, a
-// committed repo or the default repo.mode = "auto".
-func TestConductWarnsOnlyForUnsandboxedStealth(t *testing.T) {
+// TestConductWarnsOnlyForUnsandboxedConsumer: the conductors (loop, serve and
+// attach all run runConduct) write exactly one warning line for a consumer
+// repository with no sandbox, and nothing for a sandboxed consumer repo or the
+// source repository.
+func TestConductWarnsOnlyForUnsandboxedConsumer(t *testing.T) {
 	oldRun, oldSeams, oldWatch := conductorRun, seamsFor, watchFor
 	t.Cleanup(func() { conductorRun, seamsFor, watchFor = oldRun, oldSeams, oldWatch })
 	watchFor = func(config.Config, bool, string) (*reload.SourceWatch, error) { return nil, nil }
@@ -28,18 +28,26 @@ func TestConductWarnsOnlyForUnsandboxedStealth(t *testing.T) {
 	}
 	conductRemoveZellijEnv(t)
 	for _, tc := range []struct {
-		name, mode, backend string
-		warn                bool
+		name    string
+		source  bool
+		backend string
+		warn    bool
 	}{
-		{"stealth unset", config.RepoModeStealth, "", true},
-		{"stealth none", config.RepoModeStealth, "none", true},
-		{"stealth auto", config.RepoModeStealth, "auto", false},
-		{"stealth bwrap", config.RepoModeStealth, "bwrap", false},
-		{"committed none", config.RepoModeCommitted, "none", false},
+		{"consumer unset", false, "", true},
+		{"consumer none", false, "none", true},
+		{"consumer auto", false, "auto", false},
+		{"consumer bwrap", false, "bwrap", false},
+		{"source none", true, "none", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.DefaultConfig(t.TempDir())
-			cfg.Repo.Mode, cfg.Worker.Sandbox.Backend = tc.mode, tc.backend
+			repo := t.TempDir()
+			if tc.source {
+				makeSourceRepo(t, repo)
+			} else {
+				updateGit(t, repo, "init", "--quiet", "-b", "main")
+			}
+			cfg := config.DefaultConfig(repo)
+			cfg.Worker.Sandbox.Backend = tc.backend
 			var stderr bytes.Buffer
 			code := runConduct(cfg, options{stateDir: t.TempDir(), json: true}, "sandbox-warn", conductFlags{noReload: true}, nil, &stderr)
 			if code != exitOK {
@@ -52,7 +60,7 @@ func TestConductWarnsOnlyForUnsandboxedStealth(t *testing.T) {
 				}
 				return
 			}
-			if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, config.Program+": warning: stealth mode is running with [worker.sandbox] backend = \"none\"") {
+			if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, config.Program+": warning: consumer repository is running with [worker.sandbox] backend = \"none\"") {
 				t.Fatalf("stderr = %q", got)
 			}
 		})

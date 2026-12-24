@@ -2,8 +2,8 @@ package harness
 
 // codexAdapter is the Codex CLI. A resolved model and effort are passed as
 // config overrides (-c), Azure and OpenAI-compatible providers through
-// OPENAI_* variables, and a stealth launch exposes the rendered .codex
-// directory as CODEX_HOME.
+// OPENAI_* variables, and a consumer launch exposes the rendered .codex
+// directory, when it exists, as CODEX_HOME.
 type codexAdapter struct{}
 
 func (codexAdapter) Kind() HarnessKind { return KindCodex }
@@ -20,7 +20,7 @@ func (codexAdapter) BuildLaunch(tmpl []string, lc LaunchContext) ([]string, map[
 	if lc.Effort != "" {
 		flags = append(flags, "-c", "model_reasoning_effort="+lc.Effort)
 	}
-	if dir := stealthDir(lc, ".codex"); dir != "" {
+	if dir := renderedDir(lc, ".codex"); dir != "" {
 		if env == nil {
 			env = map[string]string{}
 		}

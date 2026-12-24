@@ -656,7 +656,7 @@ type selfReleaseDoc struct {
 
 func TestITSup06ReleaseRenovateCloseout(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=pr-622
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-06",
 		Boundary: "supervisor",
@@ -1346,7 +1346,7 @@ max_open_defects_per_repo = 3
 	if out, _ := os.ReadFile(install); string(out) != good {
 		t.Errorf("installed binary after the restore:\n%s\nwant the snapshot's", out)
 	}
-	if out, _ := os.ReadFile(reconcileLog); !strings.Contains(string(out), "v1.4.0 update --assets-only --user") {
+	if out, _ := os.ReadFile(reconcileLog); !strings.Contains(string(out), "v1.4.0 update --assets-only") {
 		t.Errorf("reconcile log %q, want the restored binary to reset the user assets", out)
 	}
 	// A restored binary that fails its health check pins failed_rollback.

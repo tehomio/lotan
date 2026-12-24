@@ -95,28 +95,33 @@ func TestPaneModelHarnessCodexPassesModelFlags(t *testing.T) {
 	}
 }
 
-// TestPaneModelHarnessStealthPi: a stealth Pi pane reads
-// <RenderedRoot>/.pi/settings.json and is launched with the rendered
-// skills mounted (and no --settings flag, which Pi lacks).
+// TestPaneModelHarnessStealthPi: a consumer Pi pane reads
+// <RenderedRoot>/.pi/settings.json and is launched with one --skill per
+// rendered skill (and no --settings flag, which Pi lacks).
 func TestPaneModelHarnessStealthPi(t *testing.T) {
 	w := paneModelWorld(t, "")
 	rendered := t.TempDir()
-	w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: t.TempDir(), RenderedRoot: rendered}
-	settings := filepath.Join(rendered, ".pi", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(settings, []byte(paneModelSettings), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	w.S.Roots = &assetroots.Roots{Scope: assetroots.ScopeConsumer, RepoRoot: w.S.Config.RepoRoot, CoreRoot: t.TempDir(), RenderedRoot: rendered}
+	writeHarnessFile(t, filepath.Join(rendered, ".pi", "settings.json"), paneModelSettings)
+	writeHarnessFile(t, filepath.Join(rendered, ".agents", "skills", "lotan-build", "SKILL.md"), "---\nname: lotan-build\n---\n")
 	w.tickOne()
 
 	want := []string{
-		"pi", "--skill", filepath.Join(rendered, ".agents", "skills"),
+		"pi", "--skill", filepath.Join(rendered, ".agents", "skills", "lotan-build"),
 		"--model", orchestratorTestModel, "/build " + paneModelBead,
 	}
 	if got := argvTail(w.lastSpawnArgv(), len(want)); !reflect.DeepEqual(got, want) {
 		t.Errorf("argv tail = %q, want %q", got, want)
+	}
+}
+
+func writeHarnessFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -127,7 +132,7 @@ func TestPaneModelHarnessStealthPiFallsBackToTheLadder(t *testing.T) {
 	w := paneModelWorld(t, "")
 	core := t.TempDir()
 	writeHarnessLadder(t, core, harnessLadder("deep"))
-	w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: t.TempDir()}
+	w.S.Roots = &assetroots.Roots{Scope: assetroots.ScopeConsumer, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: t.TempDir()}
 	w.tickOne()
 
 	if got := w.spawnedData()["model"]; got != "anthropic/deep-model" {
@@ -135,31 +140,29 @@ func TestPaneModelHarnessStealthPiFallsBackToTheLadder(t *testing.T) {
 	}
 }
 
-// TestPaneModelHarnessExplicitStealthIgnoresTheCheckoutSettings: with no
-// activated settings, a user-scope install (mode auto) falls back to the
-// checkout's .pi/settings.json, while explicit stealth never reads it and
-// resolves the route from the ladder under CoreRoot.
-func TestPaneModelHarnessExplicitStealthIgnoresTheCheckoutSettings(t *testing.T) {
+// TestPaneModelHarnessConsumerNeverReadsTheCommittedSettings: a consumer
+// that still commits a .pi/settings.json binds its orchestrator from the
+// rendered settings, else from the ladder under CoreRoot — never from the
+// committed file.
+func TestPaneModelHarnessConsumerNeverReadsTheCommittedSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		skip      bool
+		rendered  bool
 		wantModel string
 	}{
-		{"user-scope auto", false, orchestratorTestModel},
-		{"explicit stealth", true, "anthropic/deep-model"},
+		{"rendered settings", true, orchestratorTestModel},
+		{"no rendered settings", false, "anthropic/deep-model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := paneModelWorld(t, "")
-			core := t.TempDir()
+			core, rendered := t.TempDir(), t.TempDir()
 			writeHarnessLadder(t, core, harnessLadder("deep"))
-			legacy := filepath.Join(w.S.Config.RepoRoot, ".pi", "settings.json")
-			if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
-				t.Fatal(err)
+			committed := strings.Replace(paneModelSettings, orchestratorTestModel, "anthropic/committed-model", 1)
+			writeHarnessFile(t, filepath.Join(w.S.Config.RepoRoot, ".pi", "settings.json"), committed)
+			if tc.rendered {
+				writeHarnessFile(t, filepath.Join(rendered, ".pi", "settings.json"), paneModelSettings)
 			}
-			if err := os.WriteFile(legacy, []byte(paneModelSettings), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			w.S.Roots = &assetroots.Roots{Stealth: true, SkipRepoLayer: tc.skip, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: t.TempDir()}
+			w.S.Roots = &assetroots.Roots{Scope: assetroots.ScopeConsumer, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: rendered}
 			w.tickOne()
 
 			if got := w.spawnedData()["model"]; got != tc.wantModel {

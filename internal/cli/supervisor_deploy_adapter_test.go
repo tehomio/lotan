@@ -166,21 +166,32 @@ func TestDeployAdapterIgnoresRepositoriesWithDeployDisabled(t *testing.T) {
 	}
 }
 
+// blastRepo is a consumer checkout without .lotan/ under a private HOME
+// whose user core (~/.lotan/user-assets) carries blast_radius.py when
+// withScript is set.
 func blastRepo(t *testing.T, withScript bool) string {
 	t.Helper()
+	home := adapterHome(t)
 	repo := t.TempDir()
 	if withScript {
-		script := filepath.Join(repo, ".lotan", "scripts", "blast_radius.py")
-		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(script, []byte("#!/usr/bin/env python3\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeExecutable(t, filepath.Join(home, ".lotan", "user-assets", ".lotan", "scripts", "blast_radius.py"))
 	}
 	return repo
 }
 
+func writeExecutable(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/usr/bin/env python3\n"), 0o755); err != nil { //nolint:gosec // a stand-in script
+		t.Fatal(err)
+	}
+}
+
+// TestDeployAdapterBlastRadiusParsesScriptJSON: the deploy adapter runs the
+// user core's blast_radius.py (assetroots.Roots.CoreRoot) for a consumer
+// checkout without .lotan/, and parses the JSON it prints.
 func TestDeployAdapterBlastRadiusParsesScriptJSON(t *testing.T) {
 	run := &process.RecordingRunner{}
 	run.Register([]string{"python3"}, `{"dangerous": true, "matches": ["deploy/prod.yaml"], "callout": "live rollout"}`+"\n", 0)
@@ -196,8 +207,27 @@ func TestDeployAdapterBlastRadiusParsesScriptJSON(t *testing.T) {
 		t.Fatalf("blast radius = %+v, want %+v", got, want)
 	}
 	argv := run.Calls[0]
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if script := filepath.Join(layout.UserCoreRoot, ".lotan", "scripts", "blast_radius.py"); len(argv) < 2 || argv[1] != script {
+		t.Errorf("blast_radius.py argv = %v, want the user core's %s", argv, script)
+	}
 	if i := slices.Index(argv, "--files"); i < 0 || argv[i+1] != "deploy/prod.yaml" || !slices.Contains(argv, repo) {
 		t.Errorf("blast_radius.py argv = %v, want --repo <repo> --files deploy/prod.yaml", argv)
+	}
+}
+
+// TestDeployAdapterNeverRunsAConsumerCheckoutScript: a consumer checkout's
+// own .lotan/scripts/blast_radius.py is never run.
+func TestDeployAdapterNeverRunsAConsumerCheckoutScript(t *testing.T) {
+	run := &process.RecordingRunner{}
+	src := &prodDeploySource{run: run}
+	repo := blastRepo(t, false)
+	writeExecutable(t, filepath.Join(repo, ".lotan", "scripts", "blast_radius.py"))
+	if got, err := src.BlastRadius(context.Background(), supervisorflows.DeployBead{Repo: repo}); got != nil || err != nil || len(run.Calls) != 0 {
+		t.Fatalf("BlastRadius = %+v, %v, calls %v; want the checkout's script never run", got, err, run.Calls)
 	}
 }
 

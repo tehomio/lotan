@@ -57,17 +57,20 @@ func holdRecordLock(t *testing.T, target install.Target) string {
 }
 
 func TestInitFailsLoudlyOnHeldRecordLock(t *testing.T) {
-	for _, user := range []bool{false, true} {
+	for _, source := range []bool{true, false} {
 		repo, _ := initBare(t)
+		if source {
+			makeSourceRepo(t, repo)
+		}
 		updateSetVersion(t, "1.3.0")
-		target := targetFor(t, repo, user)
+		target := targetFor(t, repo, !source)
 		lockPath := holdRecordLock(t, target)
-		code, _, errs := runCaptureDeadline(t, initArgv(repo, user, nil, "--yes")...)
+		code, _, errs := runCaptureDeadline(t, "--repo", repo, "init", "--yes")
 		if code != exitError {
-			t.Errorf("user=%v code %d, stderr %q", user, code, errs)
+			t.Errorf("source=%v code %d, stderr %q", source, code, errs)
 		}
 		if !strings.Contains(errs, "lotan: init: reconcile record: lock "+lockPath) || !strings.Contains(errs, "still held after") {
-			t.Errorf("user=%v stderr %q", user, errs)
+			t.Errorf("source=%v stderr %q", source, errs)
 		}
 		entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
 		if err != nil {
@@ -76,33 +79,27 @@ func TestInitFailsLoudlyOnHeldRecordLock(t *testing.T) {
 		for _, e := range entries {
 			if p := target.Path(e.Path); p != "" {
 				if _, err := os.Lstat(p); err == nil {
-					t.Errorf("user=%v %s was written", user, p)
+					t.Errorf("source=%v %s was written", source, p)
 				}
 			}
 		}
 		if got := updateRecorded(t, target); got != "" {
-			t.Errorf("user=%v recorded %q", user, got)
+			t.Errorf("source=%v recorded %q", source, got)
 		}
 	}
 }
 
 func TestUpdateAssetsOnlyFailsLoudlyOnHeldRecordLock(t *testing.T) {
-	for _, user := range []bool{false, true} {
-		repo, _ := verifyEnv(t)
-		updateSetVersion(t, "1.3.0")
-		target := targetFor(t, repo, user)
-		installPayload(t, target)
-		lockPath := holdRecordLock(t, target)
-		argv := []string{"--repo", repo, "update", "--assets-only"}
-		if user {
-			argv = append(argv, "--user")
-		}
-		code, _, errs := runCaptureDeadline(t, argv...)
-		if code != exitError || !strings.Contains(errs, "lotan: update: reconcile record: lock "+lockPath) {
-			t.Errorf("user=%v code %d stderr %q", user, code, errs)
-		}
-		if got := updateRecorded(t, target); got != "" {
-			t.Errorf("user=%v recorded %q", user, got)
-		}
+	repo, _ := verifyEnv(t)
+	updateSetVersion(t, "1.3.0")
+	target := targetFor(t, repo, true)
+	installPayload(t, target)
+	lockPath := holdRecordLock(t, target)
+	code, _, errs := runCaptureDeadline(t, "--repo", repo, "update", "--assets-only")
+	if code != exitError || !strings.Contains(errs, "lotan: update: reconcile record: lock "+lockPath) {
+		t.Errorf("code %d stderr %q", code, errs)
+	}
+	if got := updateRecorded(t, target); got != "" {
+		t.Errorf("recorded %q", got)
 	}
 }
