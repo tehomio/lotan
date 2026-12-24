@@ -259,3 +259,44 @@ func TestOperatorStepResultComesOnlyFromTheRunThatClaimedIt(t *testing.T) {
 		t.Fatalf("result after the step finished = %d, want 409", code)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+func TestOperatorStepClaimRefusesAStepTheRunIsNotAtOrAnAdminOwnsTheRelease(t *testing.T) {
+	ctx := context.Background()
+	f := newOIDCFixture(t, testPlannedControl)
+	laterNonce, later := f.dispatch(2)
+	claim := func(stepID, nonce string) (int, map[string]any) {
+		return f.post(stepID, "claim", f.token(f.key, nil), `{"nonce":"`+nonce+`"}`)
+	}
+
+	if code, resp := claim(later.StepID, laterNonce); code != http.StatusConflict || resp["error"] != "release-run-not-at-step" {
+		t.Fatalf("claim behind an unfinished earlier step = %d %v, want 409 release-run-not-at-step", code, resp)
+	}
+
+	waiting := f.run
+	waiting.State = hubstore.ReleaseRunNeedsHuman
+	if err := f.st.UpdateReleaseRun(ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+	if code, resp := claim(f.step.StepID, f.nonce); code != http.StatusConflict || resp["error"] != "release-run-not-at-step" {
+		t.Fatalf("claim while the run needs a human = %d %v, want 409 release-run-not-at-step", code, resp)
+	}
+	if err := f.st.UpdateReleaseRun(ctx, f.run); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, resp := apiJSON(t, http.MethodPut, f.base+actionRepoURL+"/release-owner", testToken, `{"note":"mine"}`); code != http.StatusOK {
+		t.Fatalf("take release = %d %v", code, resp)
+	}
+	if code, resp := claim(f.step.StepID, f.nonce); code != http.StatusConflict || resp["error"] != codeReleaseOwnedByOther {
+		t.Fatalf("claim while an admin owns the release = %d %v, want 409 %s", code, resp, codeReleaseOwnedByOther)
+	}
+	for _, s := range []hubstore.ReleaseStep{f.step, later} {
+		if got := f.stepNow(s.StepID); got.Status != hubstore.ReleaseStepDispatched || got.ExternalRef != "" {
+			t.Fatalf("step %d after refused claims = %+v, want still dispatched", s.Seq, got)
+		}
+	}
+	if got := f.runs.reported(); len(got) != 0 {
+		t.Fatalf("controller told of %v, want no claimed step", got)
+	}
+}

@@ -314,3 +314,60 @@ func TestPlanApprovalUnderReleaseControlRefusesUndeclaredCouplingAndKeepsPatchOn
 		t.Fatalf("release train after the plan approval = %+v, want patch-only (the plan authorizes its PRs)", rt)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestApprovedPlanAdmitsOnlyItsGreenReviewedPRsInPatchOnly(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	runs := &fakeReleaseRuns{}
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 11, Title: "feat: planned capability", HeadSHA: "aaa", ChecksState: "SUCCESS"},
+		{Number: 12, Title: "feat: unplanned capability", HeadSHA: "bbb", ChecksState: "SUCCESS"},
+	}}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: prs, ReleasePlans: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	plan := func(edit func(*releasetrain.PlanAuthorization)) *releasetrain.PlanAuthorization {
+		a := &releasetrain.PlanAuthorization{
+			PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:d", CurrentDigest: "sha256:d", PRs: []int{11},
+		}
+		if edit != nil {
+			edit(a)
+		}
+		return a
+	}
+	for _, tc := range []struct {
+		name     string
+		plan     *releasetrain.PlanAuthorization
+		pr       int
+		head     string
+		wantCode int
+		wantErr  string
+	}{
+		{"unplanned feat", plan(nil), 12, "bbb", http.StatusConflict, "release-train-blocked"},
+		{"digest changed", plan(func(a *releasetrain.PlanAuthorization) { a.CurrentDigest = "sha256:edited" }), 11, "aaa",
+			http.StatusConflict, releasetrain.ReasonPlanDigestChanged},
+		{"combined review missing", plan(func(a *releasetrain.PlanAuthorization) {
+			a.Reviews = []releasetrain.CombinedReview{{PR: 11, Required: true}}
+		}), 11, "aaa", http.StatusConflict, releasetrain.ReasonCombinedReviewRequired},
+		{"planned green feat", plan(nil), 11, "aaa", http.StatusOK, ""},
+	} {
+		runs.mu.Lock()
+		runs.plan = tc.plan
+		runs.mu.Unlock()
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/"+strconv.Itoa(tc.pr)+"/merge", sup, `{"headSha":"`+tc.head+`"}`)
+		if code != tc.wantCode || (tc.wantErr != "" && body["error"] != tc.wantErr) {
+			t.Fatalf("%s: merge #%d = %d %v, want %d %s", tc.name, tc.pr, code, body, tc.wantCode, tc.wantErr)
+		}
+	}
+	if got := prs.merges(); len(got) != 1 || got[0].Number != 11 {
+		t.Fatalf("merges = %+v, want only the planned #11", got)
+	}
+	rt, err := releaseTrain(ctx, st, actionRepo)
+	if err != nil || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after the planned merge = %+v, %v; want patch-only", rt, err)
+	}
+}
