@@ -61,8 +61,10 @@ var viewerRoutes = map[string]bool{
 
 // operatorRoutes are the routine actions an operator adds to a viewer's
 // reads: answer (questions, approval cards and escalations), drain, unblock,
-// abort and clear. Approving a dangerous card is further held to the admin
-// role in the handler (dangerousApproval).
+// abort and clear. Approving a card is further held to the admin role in the
+// handler (dangerousApprovalAdmitted) unless its kind is in
+// operatorApprovableKinds, which is empty today; an operator may reject any
+// card.
 var operatorRoutes = map[string]bool{
 	"POST /api/v1/clients/{clientId}/answers":                                    true,
 	"POST /api/v1/approvals/{approvalId}/decide":                                 true,

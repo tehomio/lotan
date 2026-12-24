@@ -446,6 +446,7 @@ A `viewer` or `operator` session SHALL be allowed only the routes classified for
 #### Scenario: Operator handles a supervisor escalation
 - **WHEN** an `operator` session answers, resolves, parks or unparks a supervisor escalation
 - **THEN** the hub relays it to the supervisor, and the same request from a `viewer` session is answered `403`
+- **AND** an operator's answer reaches the supervisor marked non-authorizing, with the person and role stamped by the hub
 
 ### Requirement: Human sessions expire and can be revoked
 Sign-in sessions SHALL end after a configured idle time and absolute time and SHALL be revocable by session or by person. The hub SHALL NOT
@@ -456,8 +457,8 @@ store a usable session id.
 - **THEN** that person's next request is answered `401`
 
 ### Requirement: Dangerous actions need a recent sign-in
-Token administration, terminal start and attach, deploy, rollback, merge, waiver and dangerous approval SHALL require a sign-in within a
-configured recent period for OIDC sessions.
+Token administration, terminal start and attach, deploy, rollback, merge, waiver, approving any card, supervisor messages and control,
+release-owner changes and bead edits SHALL require a sign-in within a configured recent period for OIDC sessions.
 
 #### Scenario: Stale sign-in
 - **WHEN** an `admin` who signed in two hours ago starts a terminal
@@ -477,7 +478,7 @@ origin. Bearer-authenticated requests SHALL NOT need an `Origin`.
 
 ### Requirement: Human actions are audited by person
 Every action by an OIDC session, and every sign-in, re-authentication, token change, terminal start or attach and use of the admin token in a
-browser SHALL be recorded with who did it.
+browser SHALL be recorded with who did it. An admin-token sign-in SHALL proceed, and log an error, when its audit row cannot be written.
 
 #### Scenario: Operator action names the person
 - **WHEN** a person signed in through OIDC answers an approval
