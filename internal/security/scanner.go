@@ -3,6 +3,7 @@ package security
 import (
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -13,8 +14,9 @@ import (
 // (hard-coded, embedded, leaked, exposed, plaintext), be a secrets-ruleset rule,
 // or carry CWE-798/259. Whatever its kind, a result with a credential word in
 // its rule keeps no snippet, quoted message or free-text detail. Everything
-// else only keeps a matched snippet when the producing tool is positively
-// known not to be a secret scanner.
+// else only keeps a matched snippet or its producer's title when the producing
+// tool is positively known not to be a secret scanner, its rule is identified,
+// and the text looks free of credentials (looksSecretBearing).
 
 // secretScannerRE matches a tool or source name (lowercased, with spaces,
 // dashes, dots and underscores removed) that belongs to a secret scanner.
@@ -45,14 +47,16 @@ var ruleSegmentSplitRE = regexp.MustCompile(`[./:\\]+`)
 var camelBoundaryRE = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 
 // knownNonSecretTools are static-analysis tools (lowercased, separators
-// removed, matched by substring) that are known not to be secret scanners.
-// Only their snippets may be kept.
+// removed) that are known not to be secret scanners. A tool name matches when
+// its squashed form is the entry or starts with it ("Semgrep OSS",
+// "SonarQube", "codeql/javascript-queries"); a name merely containing one
+// ("mykicsfork") is unknown. Only their free text may be kept.
 var knownNonSecretTools = []string{
 	"codeql", "semgrep", "gosec", "bandit", "eslint", "sonar", "snykcode",
 	"brakeman", "staticcheck", "golangci", "checkov", "tfsec", "hadolint",
 	"shellcheck", "pylint", "flawfinder", "cppcheck", "spotbugs", "findsecbugs",
 	"psalm", "phpstan", "njsscan", "clangtidy", "clangstaticanalyzer", "kics",
-	"govet", "revive", "rubocop", "devskim", "mobsf", "graudit",
+	"govet", "revive", "rubocop", "devskim", "mobsf", "graudit", "findsecuritybugs",
 }
 
 func squashName(s string) string {
@@ -75,7 +79,7 @@ func IsKnownNonSecretTool(name string) bool {
 		return false
 	}
 	for _, t := range knownNonSecretTools {
-		if strings.Contains(n, t) {
+		if strings.HasPrefix(n, t) {
 			return true
 		}
 	}
@@ -126,6 +130,65 @@ func exposedCredentialName(s string) bool {
 	return false
 }
 
+// tokenLikeRE matches a run of characters a credential is made of; see
+// hasTokenRun. dottedTokenRE also spans dots, for a token split into short
+// dot-separated parts.
+var (
+	tokenLikeRE   = regexp.MustCompile(`[A-Za-z0-9+/_=-]{16,}`)
+	dottedTokenRE = regexp.MustCompile(`[A-Za-z0-9+/_=.-]{24,}`)
+	digitRunRE    = regexp.MustCompile(`[0-9]{16,}`)
+)
+
+func hasDigitAndLetter(s string) bool {
+	return strings.ContainsAny(s, "0123456789") && strings.IndexFunc(s, func(r rune) bool {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+	}) >= 0
+}
+
+// hasTokenRun reports whether s holds a run of 16 or more token characters
+// mixing letters and digits (an API key, a hex or base64 secret), or a run of
+// 24 or more that also spans dots and mixes upper case, lower case and digits
+// ("AbCd.n6Ti3Ls8.Er1GwZq7.x9"). It fails closed: a long versioned identifier
+// or a UUID also counts.
+func hasTokenRun(s string) bool {
+	for _, run := range tokenLikeRE.FindAllString(s, -1) {
+		if hasDigitAndLetter(run) {
+			return true
+		}
+	}
+	for _, run := range dottedTokenRE.FindAllString(s, -1) {
+		if hasDigitAndLetter(run) && strings.ToLower(run) != run && strings.ToUpper(run) != run {
+			return true
+		}
+	}
+	return digitRunRE.MatchString(s) // a PIN or card-like number
+}
+
+// hasSymbolTokenRun reports whether free text holds a word (delimited by
+// whitespace or quotes) of 16 or more characters mixing letters and digits,
+// symbols allowed: a password such as "Xk9!mQ2$vL7#pR4@zW" that punctuation
+// splits into runs too short for hasTokenRun. It drops much ordinary code and
+// many paths, so it is applied to free text only, never to structural values.
+func hasSymbolTokenRun(s string) bool {
+	for _, w := range strings.FieldsFunc(s, func(r rune) bool {
+		return r <= ' ' || r == '"' || r == '\'' || r == '`'
+	}) {
+		if len(w) >= 16 && hasDigitAndLetter(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksSecretBearing reports whether free text a producer wrote (a title, a
+// snippet, a message) may carry a credential no redaction pattern recognises:
+// it names a credential word, or it holds a token-like run (hasTokenRun,
+// hasSymbolTokenRun). Run it on text that has already been scrubbed, so a
+// recognised token is reduced to the redaction placeholder first.
+func looksSecretBearing(s string) bool {
+	return IsSecretName(s) || hasTokenRun(s) || hasSymbolTokenRun(s)
+}
+
 // mentionsCredential reports whether any of the rule metadata strings names a
 // credential word. Used for the second line of defence, which applies to every
 // result whatever its tool or classification.
@@ -142,22 +205,29 @@ func mentionsCredential(ss ...string) bool {
 // name the tool that produced a finding. They are the single source of truth
 // for both classification (detailTools) and display (structuralDetailKeys), so
 // a key that is shown as the tool can never be missed when classifying.
+// source, detected_by and product count too: producers such as GitGuardian
+// and SIEM exports name the scanner there, and treating them as identity only
+// ever makes a finding stricter (a secret scanner named there makes it a
+// leak; any other value must itself be a known non-secret tool).
 var toolIdentityKeys = []string{
 	"tool", "toolname", "scanner", "scannername", "driver", "drivername",
 	"engine", "enginename", "analyzer", "analyzername", "producer",
 	"producername", "generator", "generatorname", "scantool",
+	"source", "sourcename", "detectedby", "product", "productname",
 }
 
 // toolIdentityHints mark any detail key (squashed) that may identify a tool;
 // classification treats a secret scanner named under such a key as decisive,
-// even when the key is not one of toolIdentityKeys.
-var toolIdentityHints = []string{"tool", "scanner", "driver", "engine", "analyzer", "producer", "generator"}
+// even when the key is not one of toolIdentityKeys. "source" is deliberately
+// not a hint: source_file or source_path values are paths, not tools.
+var toolIdentityHints = []string{"tool", "scanner", "driver", "engine", "analyzer", "producer", "generator", "detectedby", "product"}
 
 // structuralDetailKeys are the detail keys (lowercased, separators removed)
 // a tool not known to be a non-secret tool may keep: identifiers, versions and
 // coordinates that never carry text near a match. Every other key, whatever
 // its name, is dropped; a denylist of text-bearing names cannot be complete.
-// The tool identity keys are always structural.
+// The tool identity keys are structural, but their values are only kept when
+// they name a known non-secret tool (see scrubDetail).
 var structuralDetailKeys = func() map[string]bool {
 	m := map[string]bool{
 		"toolversion": true, "reachability": true,
@@ -190,8 +260,8 @@ func isToolIdentityKey(squashed string) bool {
 func detailTools(detail map[string]string) (identity, hinted []string) {
 	for k, v := range detail {
 		n := squashName(k)
-		if n == "toolversion" {
-			continue
+		if strings.HasSuffix(n, "version") {
+			continue // toolversion, productversion: a version, not a tool
 		}
 		if isToolIdentityKey(n) {
 			identity = append(identity, v)
@@ -208,12 +278,58 @@ func detailTools(detail map[string]string) (identity, hinted []string) {
 	return identity, hinted
 }
 
+// secretScannerNames are secret scanners (squashed) matched by whole name or
+// prefix; see namesSecretScanner.
+var secretScannerNames = []string{
+	"gitleaks", "trufflehog", "ggshield", "gitguardian", "detectsecrets",
+	"githubsecretscanning", "secretscanning", "whispers", "noseyparker",
+	"talisman", "gitrob", "shhgit", "credscan",
+}
+
+// namesSecretScanner reports whether a value names a secret scanner by its
+// whole squashed name or a prefix of it ("GitGuardian", "gitleaks v8").
+func namesSecretScanner(v string) bool {
+	n := squashName(v)
+	for _, t := range secretScannerNames {
+		if strings.HasPrefix(n, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// looseIdentityKey reports whether a (squashed) detail key may hold
+// something other than a tool name: source, product and detected_by often
+// carry a path or code (ESLint's per-message source), so a secret scanner is
+// only recognised there by name, never by a word such as "secret" or
+// "credential" inside the value.
+func looseIdentityKey(n string) bool {
+	switch n {
+	case "source", "sourcename", "product", "productname", "detectedby":
+		return true
+	}
+	return strings.Contains(n, "product") || strings.Contains(n, "detectedby")
+}
+
 // detailIsSecretScanner reports whether any tool-identifying detail value
 // names a secret scanner.
 func detailIsSecretScanner(detail map[string]string) bool {
-	_, hinted := detailTools(detail)
-	for _, v := range hinted {
-		if IsSecretScanner(v) {
+	for k, v := range detail {
+		n := squashName(k)
+		if strings.HasSuffix(n, "version") {
+			continue
+		}
+		if looseIdentityKey(n) {
+			if namesSecretScanner(v) {
+				return true
+			}
+			continue
+		}
+		hinted := isToolIdentityKey(n)
+		for _, h := range toolIdentityHints {
+			hinted = hinted || strings.Contains(n, h)
+		}
+		if hinted && IsSecretScanner(v) {
 			return true
 		}
 	}
@@ -249,7 +365,8 @@ var ruleDetailKeys = map[string]bool{
 	"rulename": true, "testid": true,
 }
 
-// detailRuleIDs returns the non-empty values under rule-identifying detail keys.
+// detailRuleIDs returns the non-empty values under rule-identifying detail
+// keys, sorted so a title derived from them is stable.
 func detailRuleIDs(detail map[string]string) []string {
 	var ids []string
 	for k, v := range detail {
@@ -257,6 +374,7 @@ func detailRuleIDs(detail map[string]string) []string {
 			ids = append(ids, v)
 		}
 	}
+	sort.Strings(ids)
 	return ids
 }
 
@@ -264,8 +382,10 @@ func detailRuleIDs(detail map[string]string) []string {
 // finding from a secret scanner, keeps none. A finding from a tool that is not
 // known to be a non-secret tool, whose rule is unresolved (no rule id and no
 // rule-identifying detail key), or whose rule id names a credential (second
-// line of defence, any kind but cve), keeps only structuralDetailKeys. The
-// rest is scrubbed. The input is not modified.
+// line of defence, any kind but cve), keeps only structuralDetailKeys. A
+// known tool's free-text values are kept only when they do not look
+// secret-bearing (see looksSecretBearing). Every value is scrubbed. The input
+// is not modified.
 func ScrubDetail(kind Kind, source, ruleID string, detail map[string]string) map[string]string {
 	return scrubDetail(kind, source, ruleID, detail, false)
 }
@@ -285,10 +405,37 @@ func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, cre
 		if len(out) == MaxDetailEntries {
 			break
 		}
-		if !known && !structuralDetailKeys[squashName(k)] {
+		n := squashName(k)
+		structural := structuralDetailKeys[n]
+		if !known && !structural {
 			continue
 		}
-		out[ScrubLine(k, 64)] = ScrubText(v, MaxFieldBytes)
+		// Every check runs on the untruncated text as well as the kept
+		// text: a token cut at the limit leaves a prefix too short to look
+		// like one.
+		key := ScrubLine(k, 64)
+		if !structural && (looksSecretBearing(key) || looksSecretBearing(ScrubLine(k, 0))) {
+			continue // a producer may put the match in a key name
+		}
+		full := ScrubText(v, 0)
+		v = ScrubText(v, MaxFieldBytes)
+		switch {
+		case isToolIdentityKey(n):
+			// A tool identity value classifies whatever it holds, but is
+			// only kept when it names a known non-secret tool: under keys
+			// such as source or product a producer may put code (ESLint's
+			// per-message source) or the match itself.
+			if !IsKnownNonSecretTool(v) || looksSecretBearing(v) || looksSecretBearing(full) {
+				continue
+			}
+		case !structural && (looksSecretBearing(v) || looksSecretBearing(full)):
+			continue
+		case structural && (hasTokenRun(v) || hasTokenRun(full)):
+			// A structural value (category, confidence, version, ...) is an
+			// identifier, not prose; one holding a token-like run is dropped.
+			continue
+		}
+		out[key] = v
 	}
 	if len(out) == 0 {
 		return nil
@@ -297,7 +444,7 @@ func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, cre
 }
 
 // ScrubDetailJSON is ScrubDetail for a stored detail_json document. It
-// returns "" when nothing may be shown or the document is not a string map.
+// returns nil when nothing may be shown or the document is not a string map.
 func ScrubDetailJSON(kind, source, ruleID, detailJSON string) map[string]string {
 	if detailJSON == "" || detailJSON == "{}" {
 		return nil
@@ -336,7 +483,34 @@ func isSecretResult(f Finding) bool {
 			return true
 		}
 	}
-	return false
+	// A producer title stating an exposed credential ("Hardcoded password
+	// ...") is a leak report whatever the tool or rule.
+	return describesExposedCredential(f.Title)
+}
+
+// trustedTitle reports whether a finding's producer title may be kept at
+// all: its rule is identified and its tool is known not to be a secret
+// scanner, as for a SARIF message. An unknown tool's or unresolved rule's
+// title may quote the match.
+func trustedTitle(f Finding) bool {
+	resolved := strings.TrimSpace(f.RuleID) != "" || len(detailRuleIDs(f.Detail)) > 0
+	return resolved && knownToolFinding(f)
+}
+
+// ruleTitle names a finding from its rule metadata only.
+func ruleTitle(f Finding) string {
+	return firstNonEmpty(ruleName(f), "Security finding")
+}
+
+// ruleName is the first of the rule id, secret type and detail rule ids, or
+// "" when there is none or it holds a token-like run (a rule id a producer
+// filled with the match).
+func ruleName(f Finding) string {
+	name := firstNonEmpty(f.RuleID, f.SecretType, firstNonEmpty(detailRuleIDs(f.Detail)...))
+	if hasTokenRun(ScrubLine(name, MaxFieldBytes)) {
+		return ""
+	}
+	return name
 }
 
 // knownToolFinding reports whether the tool behind f is known not to be a

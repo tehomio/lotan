@@ -119,25 +119,60 @@ a wake. The guarantees stack:
 
 1. **Dropped at decode.** The parsers never decode the secret-bearing fields:
    `gitleaks` `Secret` and `Match`, GitHub Secret Scanning's secret, and Trivy
-   `Secrets[].Match`. A SARIF, generic or webhook result is a `secret_leak` when
-   its tool driver or source is a secret scanner (gitleaks, trufflehog,
-   detect-secrets, GitHub secret scanning) or its rule id, name or tag names a
-   token, key, pat, secret, password, credential or jwt; it keeps neither
-   snippet nor message text. For a tool known to be a static analyser (CodeQL,
-   Semgrep, gosec, ...) a credential word counts only with an exposure
-   qualifier (hard-coded, embedded, leaked, exposed, plaintext), a secrets
-   ruleset path (`generic.secrets...`, `detected-...-key`) or CWE-798/259, so
-   `js/missing-token-validation` or `js/insufficient-password-hash` stay
-   `sast`. Unknown tools and secret scanners are unaffected. Whatever its kind
-   or tool, a result whose rule mentions a credential word never stores or
-   prints its snippet, quoted message or free-text detail: the title becomes the
-   rule's own metadata and only structural detail keys remain. For every other
-   result a matched snippet (and the SARIF message as title) is kept only when
-   the tool is a known non-secret tool such as CodeQL or Semgrep, and detail
-   keys that hold matched text (`snippet`, `match`, `secret`, ...) are dropped
-   otherwise. A secret leak keeps no free-form `detail`, and the same filter
-   runs again when findings are listed or shown, so rows stored earlier never
-   print a snippet.
+   `Secrets[].Match`. A SARIF, generic or webhook result is a `secret_leak`
+   when any of these hold:
+   - its tool driver, its ingest source (the `{source}` path segment as well as
+     the report's own) or a tool detail key (`tool`, `scanner`, `driver`,
+     `source`, `detected_by`, `product`, ...) names a secret scanner
+     (gitleaks, trufflehog, detect-secrets, GitGuardian, GitHub secret
+     scanning). Under `source`, `detected_by` and `product`, which often hold
+     a path or code, only a scanner's own name (or a prefix of the value)
+     counts, never a word such as "secret" inside the value;
+   - its rule id, name or tag names a token, key, pat, secret, password,
+     credential or jwt. For a tool known to be a static analyser (CodeQL,
+     Semgrep, gosec, ...) a credential word counts only with an exposure
+     qualifier (hard-coded, embedded, leaked, exposed, plaintext), a secrets
+     ruleset path (`generic.secrets...`, `detected-...-key`) or CWE-798/259,
+     so `js/missing-token-validation` or `js/insufficient-password-hash` stay
+     `sast`;
+   - its rule description or producer title states an exposed credential: an
+     exposure qualifier within two words of a credential noun ("Potential
+     hardcoded credentials", "Password stored in plaintext"). A qualifier that
+     describes something else ("Exposed endpoint lacks CSRF token") does not
+     count.
+
+   A secret leak keeps only coordinates: no snippet, no message, no detail,
+   and a title built from its rule id, secret type or detail rule id (just
+   `Secret detected` when none is usable). A secret scanner's leak
+   is always `critical` (gitleaks SARIF sets no level).
+
+   Everything else keeps free text only when it is safe to:
+   - **Titles.** A producer title or SARIF message is kept only when the tool
+     is known not to be a secret scanner, the rule is identified, the rule
+     names no credential word, and the text itself names no credential and
+     holds no run of 16 or more token characters mixing letters and digits
+     (or of 24 or more, across dots, mixing upper case, lower case and
+     digits). Any other title becomes the rule id, or `Security finding` when
+     there is none or the rule id itself holds a token-like run. An advisory
+     (`cve`) keeps its summary.
+   - **Detail.** Detail is allowlisted, not denylisted. A tool not known to be
+     a non-secret tool, an unresolved rule, or a rule naming a credential word
+     keeps only structural keys (tool identity, version, rule, CWE/CVE,
+     package, path and line coordinates); every other key is dropped whatever
+     its name. A tool identity value (`tool`, `source`, `product`, ...) always
+     classifies the finding but is kept only when it names a known non-secret
+     tool: ESLint's per-message `source` is code, not a tool. Every other
+     structural value (category, confidence, versions, CVSS, ...) is dropped
+     when it holds a token-like run, and a non-structural key whose name
+     itself looks secret-bearing is dropped with its value. A known tool's other keys (`snippet`, `lines`, ...) are kept
+     only when their value passes the same credential-word and token check.
+   - **Known tools** match on the whole lowercased name with separators
+     removed, or a prefix of it (`Semgrep OSS`, `SonarQube`), never on a
+     substring: `mykicsfork` is unknown.
+
+   The detail filter runs again when findings are listed or shown, so rows
+   stored earlier never print a snippet.
+
 2. **Scrubbed.** `security.ScrubFinding` redacts every text field and strips
    terminal control sequences before anything is persisted or shown.
 3. **Asserted.** `AssertNoRawSecret` then blocks any remaining credential
@@ -150,6 +185,30 @@ a wake. The guarantees stack:
    example `gitleaks detect --redact`).
 
 Error text built from a rejected document never quotes it.
+
+The text and token checks are heuristics that fail closed. In free text (titles,
+snippets, code lines) any word of 16 or more characters between whitespace or
+quotes that mixes letters and digits counts, symbols included
+(`Xk9!mQ2$vL7#pR4@zW`), as does any run of 16 or more digits; so a long
+versioned identifier, a UUID or a path with digits in a title or snippet also
+drops it. Structural values only get the narrower run checks. Not caught, when
+not in a recognised shape and found in a known tool's free text for a rule
+naming no credential: a credential shorter than 16 characters, one made only of
+letters (or only of letters and symbols), one made only of digits and symbols
+with no run of 16 digits, one with a quote inside it (the quote splits the
+word), and an all-lowercase dot-separated token whose parts are each shorter
+than 16 characters. Only classification by rule and tool keeps those out. The
+checks run on the whole text before it is truncated to its stored length, so a
+token cut at the limit is still caught.
+
+The ingest audit record names the report format only when it is a known one
+(`generic`, `govulncheck`, `trivy`, `gitleaks`, `sarif`), and `unknown`
+otherwise, so a caller's `format` text never reaches the audit log.
+
+Findings stored before these rules existed are not migrated. The findings store
+has shipped only on the unreleased security epic branch, never on `main` or in a
+tagged release, so no deployment holds such rows outside test hubs. Their detail
+is filtered on read; titles at rest are left as stored.
 
 ## Hybrid credential rotation
 

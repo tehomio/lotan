@@ -60,8 +60,8 @@ func TestParseSARIFOfSecretScannersIsSecretLeakWithNoSnippetOrMessage(t *testing
 				t.Fatalf("Parse = %d findings, %v", len(got), err)
 			}
 			for _, f := range got {
-				if f.Kind != KindSecretLeak || len(f.Detail) != 0 || f.FilePath == "" || f.LineNumber == 0 {
-					t.Errorf("finding = %+v, want a coordinates-only secret_leak", f)
+				if f.Kind != KindSecretLeak || f.Severity != SeverityCritical || len(f.Detail) != 0 || f.FilePath == "" || f.LineNumber == 0 {
+					t.Errorf("finding = %+v, want a critical coordinates-only secret_leak", f)
 				}
 			}
 			assertNoSecrets(t, marshal(t, got), secretScannerTokens()...)
@@ -169,7 +169,7 @@ func TestScrubFindingTreatsSecretScannerSourceAsLeakAndDropsMatchedText(t *testi
 	if got := ScrubDetailJSON("sast", "gitleaks-sarif", "", `{"snippet":"`+fakeShopifyToken+`","tool":"gitleaks"}`); got != nil {
 		t.Fatalf("legacy secret-scanner detail shown: %v", got)
 	}
-	if got := ScrubDetailJSON("sast", "ci", "js/xss", `{"snippet":"`+fakeShopifyToken+`","tool":"mystery"}`); got["snippet"] != "" || got["tool"] != "mystery" {
+	if got := ScrubDetailJSON("sast", "ci", "js/xss", `{"snippet":"`+fakeShopifyToken+`","tool":"mystery"}`); len(got) != 0 {
 		t.Fatalf("legacy unknown-tool detail = %v", got)
 	}
 }
@@ -246,8 +246,9 @@ func TestParseSARIFBareRuleIDResolvesThroughExtensionsAndFailsClosedWhenUndefine
 func TestParseSARIFRuleStatingCWE798OrHardcodedCredentialsIsSecretLeak(t *testing.T) {
 	// gosec G101 names no credential in its id or tags.
 	for name, rule := range map[string]string{
-		"cwe relationship":  `{"id":"G101","name":"x","relationships":[{"target":{"id":"798","toolComponent":{"name":"CWE"}}}]}`,
-		"short description": `{"id":"G101","shortDescription":{"text":"Potential hardcoded credentials"}}`,
+		"cwe relationship":    `{"id":"G101","name":"x","relationships":[{"target":{"id":"798","toolComponent":{"name":"CWE"}}}]}`,
+		"short description":   `{"id":"G101","shortDescription":{"text":"Potential hardcoded credentials"}}`,
+		"noun then qualifier": `{"id":"G101","shortDescription":{"text":"Password stored in plaintext"}}`,
 	} {
 		in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gosec","rules":[` + rule + `]}},"results":[{"ruleId":"G101","message":{"text":"Potential hardcoded credentials ` + unshapedSecret + `"},
 		  "locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.go"},"region":{"startLine":2,"snippet":{"text":"pw := \"` + unshapedSecret + `\""}}}}]}]}]}`
@@ -258,7 +259,7 @@ func TestParseSARIFRuleStatingCWE798OrHardcodedCredentialsIsSecretLeak(t *testin
 		assertNoSecrets(t, marshal(t, got), unshapedSecret)
 	}
 	// Descriptions that merely mention a credential noun are not leaks.
-	for _, text := range []string{"CSRF token not validated", "Password reset without rate limiting"} {
+	for _, text := range []string{"CSRF token not validated", "Password reset without rate limiting", "Exposed endpoint lacks CSRF token"} {
 		rule := `{"id":"X1","shortDescription":{"text":"` + text + `"},"fullDescription":{"text":"` + text + `"}}`
 		in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[` + rule + `]}},"results":[{"ruleId":"X1","message":{"text":"` + text + `"},
 		  "locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.go"},"region":{"startLine":2}}}]}]}]}`
@@ -322,10 +323,27 @@ func TestScrubFindingKeepsCVEWithCredentialNamedAdvisoryRuleID(t *testing.T) {
 func TestScrubDetailOfUnknownToolKeepsOnlyStructuralKeys(t *testing.T) {
 	detail := map[string]string{"tool": "mystery", "reachability": "symbol", "RawV2": unshapedSecret, "found": unshapedSecret, "sample": unshapedSecret}
 	got := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "x", Source: "ci", RuleID: "js/xss", Detail: detail})
-	if len(got.Detail) != 2 || got.Detail["tool"] != "mystery" || got.Detail["reachability"] != "symbol" {
-		t.Fatalf("detail = %v, want only tool and reachability", got.Detail)
+	if len(got.Detail) != 1 || got.Detail["reachability"] != "symbol" {
+		t.Fatalf("detail = %v, want only reachability", got.Detail)
 	}
 	shown := ScrubDetailJSON("sast", "ci", "js/xss", `{"tool":"mystery","RawV2":"`+unshapedSecret+`","found":"`+unshapedSecret+`"}`)
+	assertNoSecrets(t, marshal(t, got)+marshal(t, shown), unshapedSecret)
+}
+
+// Values under tool identity keys classify the finding but are kept only when
+// they name a known non-secret tool: ESLint's per-message "source" is code.
+func TestToolIdentityDetailValuesAreKeptOnlyAsKnownToolNames(t *testing.T) {
+	batch := `{"schema":"lotan.security.finding/v1","repo":"o/r","source":"ci","findings":[
+	  {"kind":"sast","severity":"low","title":"eval","rule_id":"no-eval","detail":{"tool":"eslint","source":"eval(fetchWith(` + unshapedSecret + `))"}},
+	  {"kind":"sast","severity":"low","title":"r2","rule_id":"R2","detail":{"tool":"mystery","product":"x` + unshapedSecret + `","detected_by":"conn(` + unshapedSecret + `)"}}]}`
+	got, err := Parse(SourceGeneric, []byte(batch), ParseOptions{Repo: "o/r", Source: "ci"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Parse = %+v, %v", got, err)
+	}
+	if got[0].Detail["tool"] != "eslint" || len(got[0].Detail) != 1 || len(got[1].Detail) != 0 {
+		t.Fatalf("detail = %v / %v, want only the known tool name", got[0].Detail, got[1].Detail)
+	}
+	shown := ScrubDetailJSON("sast", "ci", "R2", `{"tool":"mystery","product":"x`+unshapedSecret+`","detected_by":"conn(`+unshapedSecret+`)"}`)
 	assertNoSecrets(t, marshal(t, got)+marshal(t, shown), unshapedSecret)
 }
 
@@ -345,4 +363,99 @@ func TestScrubFindingKnownToolWithoutResolvedRuleKeepsNoFreeText(t *testing.T) {
 	}
 	shown := ScrubDetailJSON("sast", "ci", "", `{"tool":"semgrep","lines":"`+raw+`"}`)
 	assertNoSecrets(t, marshal(t, byCheck)+marshal(t, unresolved)+marshal(t, shown), raw)
+}
+
+func TestScrubFindingKeepsNoProducerTextThatMayQuoteAToken(t *testing.T) {
+	leaks := map[string]Finding{
+		"source detail key":      {Kind: KindSAST, Source: "ci", RuleID: "R7", Detail: map[string]string{"source": "gitleaks"}},
+		"detected_by detail key": {Kind: KindSAST, Source: "ci", RuleID: "R7", Detail: map[string]string{"detected_by": "GitGuardian"}},
+		"product detail key":     {Kind: KindAppSecAudit, Source: "ci", RuleID: "R7", Detail: map[string]string{"Product": "GitGuardian"}},
+		"Detected-By detail key": {Kind: KindSAST, Source: "ci", RuleID: "R7", Detail: map[string]string{"Detected-By": "GitHub Secret Scanning"}},
+		"title states exposure":  {Kind: KindSAST, Source: "ci", RuleID: "R23", Title: "Hardcoded password " + unshapedSecret},
+	}
+	for name, f := range leaks {
+		f.Severity = SeverityLow
+		if f.Title == "" {
+			f.Title = "Found " + unshapedSecret
+		}
+		got := ScrubFinding(f)
+		if got.Kind != KindSecretLeak || got.Title != "Secret detected: "+f.RuleID {
+			t.Errorf("%s: %+v, want a secret_leak titled from the rule", name, got)
+		}
+		if strings.HasPrefix(name, "title") != (got.Severity != SeverityCritical) {
+			t.Errorf("%s: severity = %s; only a secret scanner's leak is raised to critical", name, got.Severity)
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret)
+	}
+
+	// Free text that stays sast is kept only from a known tool with an
+	// identified rule, and only when it carries nothing token-like.
+	cases := map[string]struct {
+		f         Finding
+		wantTitle string
+		wantLines bool
+	}{
+		"known tool, clean text": {Finding{RuleID: "python.lang.security.audit.eval", Title: "Use of eval",
+			Detail: map[string]string{"tool": "semgrep", "lines": "eval(user_input)"}}, "Use of eval", true},
+		"known tool, token in text": {Finding{RuleID: "python.lang.security.audit.eval", Title: "eval of " + unshapedSecret,
+			Detail: map[string]string{"tool": "semgrep", "lines": "eval('" + unshapedSecret + "')"}}, "python.lang.security.audit.eval", false},
+		"unknown tool": {Finding{RuleID: "js/xss", Title: "XSS via hunter2",
+			Detail: map[string]string{"tool": "mystery"}}, "js/xss", false},
+		"no rule": {Finding{Title: "semgrep says hunter2", Detail: map[string]string{"tool": "semgrep", "lines": "hunter2"}}, "Security finding", false},
+		"secret word in eslint source": {Finding{RuleID: "no-eval", Title: "Use of eval",
+			Detail: map[string]string{"tool": "eslint", "source": "const clientSecret = eval(hunter2)"}}, "no-eval", false},
+		"credentials path in source": {Finding{RuleID: "python.lang.security.audit.eval", Title: "Use of eval",
+			Detail: map[string]string{"tool": "semgrep", "source": "src/auth/credentials.py"}}, "python.lang.security.audit.eval", false},
+		"tool merely containing a known name": {Finding{RuleID: "R1", Title: "Use of eval",
+			Detail: map[string]string{"tool": "mykicsfork", "lines": "hunter2"}}, "R1", false},
+	}
+	for name, c := range cases {
+		c.f.Kind, c.f.Severity, c.f.Source = KindSAST, SeverityLow, "ci"
+		got := ScrubFinding(c.f)
+		if got.Kind != KindSAST || got.Title != c.wantTitle || (got.Detail["lines"] != "") != c.wantLines {
+			t.Errorf("%s: %+v, want title %q and lines kept=%v", name, got, c.wantTitle, c.wantLines)
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret, "hunter2")
+	}
+}
+
+// Detail key names, structural values and rule ids are producer text too.
+func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
+	const keyTok, catTok, verTok, dotTok = "AKEYn6Ti3Ls8Er1GwZq7", "BCATn6Ti3Ls8Er1GwZq7", "QVERTOKa1b2c3d4e5f6g7", "DDOT.n6Ti3Ls8.Er1GwZq7.x9"
+	const symTok, pinTok = "Xk9!mQ2$vL7#pR4@zW", "8302917465029384"
+	cases := map[string]struct {
+		f         Finding
+		wantTitle string
+		wantKeys  []string
+	}{
+		"key name": {Finding{Kind: KindSAST, RuleID: "python.lang.pickle", Title: "Insecure deserialization",
+			Detail: map[string]string{"tool": "semgrep", keyTok: "1"}}, "Insecure deserialization", []string{"tool"}},
+		"structural values": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash",
+			Detail: map[string]string{"tool": "semgrep", "category": catTok, "tool_version": verTok, "confidence": "HIGH"}}, "Weak hash", []string{"tool", "confidence"}},
+		"dotted token": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash " + dotTok,
+			Detail: map[string]string{"tool": "semgrep", "lines": dotTok}}, "R7", []string{"tool"}},
+		"rule only in detail": {Finding{Kind: KindSecretLeak, Title: "x",
+			Detail: map[string]string{"rule_id": "aws-key"}}, "Secret detected: aws-key", nil},
+		"rule id is a token": {Finding{Kind: KindSAST, RuleID: catTok, Title: "x", Detail: map[string]string{"tool": "mystery"}}, "Security finding", nil},
+		"symbol password": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Raw query built with " + symTok,
+			Detail: map[string]string{"tool": "semgrep", "lines": `engine = connect("db", "svc", "` + symTok + `")`, "path": "src/app/handlers/user_db.py"}}, "R7", []string{"tool", "path"}},
+		"token cut at the limit": {Finding{Kind: KindSAST, RuleID: "R7", Title: strings.Repeat("x ", (MaxTitleBytes-14)/2) + unshapedSecret,
+			Detail: map[string]string{"tool": "semgrep", "lines": strings.Repeat("y ", (MaxFieldBytes-14)/2) + unshapedSecret}}, "R7", []string{"tool"}},
+		"digit run": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash",
+			Detail: map[string]string{"tool": "semgrep", "lines": "pin = " + pinTok}}, "Weak hash", []string{"tool"}},
+	}
+	for name, c := range cases {
+		c.f.Severity, c.f.Source = SeverityLow, "ci"
+		got := ScrubFinding(c.f)
+		if got.Title != c.wantTitle || len(got.Detail) != len(c.wantKeys) {
+			t.Errorf("%s: title %q detail %v, want %q with keys %v", name, got.Title, got.Detail, c.wantTitle, c.wantKeys)
+		}
+		for _, k := range c.wantKeys {
+			if _, ok := got.Detail[k]; !ok {
+				t.Errorf("%s: lost key %s: %v", name, k, got.Detail)
+			}
+		}
+		got.RuleID = "" // the rule id itself is a coordinate the producer chose
+		assertNoSecrets(t, marshal(t, got), keyTok, catTok, verTok, dotTok, symTok, pinTok, unshapedSecret[:14])
+	}
 }

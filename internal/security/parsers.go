@@ -40,9 +40,17 @@ func IsReservedPollSource(source string) bool {
 // ParseOptions carries facts the report itself does not: the repository the
 // findings belong to and the commit the scan ran against (used when a report
 // entry carries none).
+//
+// Source is the ingest source the report was posted under (the path segment
+// of POST /api/v1/security/ingest/{source}, or `lotan security record
+// --source`). A finding that names no source of its own takes it instead of
+// the format name, and when it names a secret scanner (detect-secrets,
+// gitleaks, ...) every finding in the report is classified as a secret leak,
+// whatever tool or source the report itself names.
 type ParseOptions struct {
 	Repo      string
 	CommitSHA string
+	Source    string
 }
 
 // Parse decodes a scanner report from one of the native sources into
@@ -99,7 +107,12 @@ func finalizeAll(source string, raw []Finding, opts ParseOptions) ([]Finding, er
 			f.CommitSHA = opts.CommitSHA
 		}
 		if f.Source == "" {
-			f.Source = source
+			f.Source = firstNonEmpty(strings.TrimSpace(opts.Source), source)
+		}
+		if IsSecretScanner(opts.Source) {
+			// The report came from a secret scanner, whatever it calls itself.
+			f.Kind = KindSecretLeak
+			f.Severity = SeverityCritical
 		}
 		g, err := finalize(f)
 		if err != nil {
@@ -498,9 +511,14 @@ func parseSARIF(data []byte) ([]Finding, error) {
 			credWord := named || mentionsCredential(append([]string{ruleID, rule.Name, rule.ShortDescription.Text, rule.FullDescription.Text},
 				append(append([]string(nil), rule.Properties.Tags...), res.Properties.Tags...)...)...)
 			trusted = trusted && !credWord
+			sev := sarifSeverity(res, rule)
+			if scanner {
+				// A secret scanner reports only leaks; gitleaks sets no level.
+				sev = SeverityCritical
+			}
 			f := Finding{
 				Kind:     KindSAST,
-				Severity: sarifSeverity(res, rule),
+				Severity: sev,
 				RuleID:   ruleID,
 				Detail:   map[string]string{"tool": tool},
 			}
@@ -508,7 +526,9 @@ func parseSARIF(data []byte) ([]Finding, error) {
 				loc := res.Locations[0].PhysicalLocation
 				f.FilePath = strings.TrimPrefix(loc.ArtifactLocation.URI, "file://")
 				f.LineNumber = loc.Region.StartLine
-				if !secret && trusted && loc.Region.Snippet.Text != "" {
+				// Checked whole: truncation can cut a token below the
+				// length that makes it look like one.
+				if !secret && trusted && loc.Region.Snippet.Text != "" && !looksSecretBearing(ScrubText(loc.Region.Snippet.Text, 0)) {
 					f.Detail["snippet"] = ScrubText(loc.Region.Snippet.Text, maxSnippetBytes)
 				}
 			}
@@ -600,17 +620,27 @@ func resolveSARIFRule(res sarifResult, driver sarifComponent, exts []sarifCompon
 
 var credentialCWERE = regexp.MustCompile(`(?i)^(?:cwe-?)?(?:798|259)$`)
 
-var (
-	exposedQualifierRE = regexp.MustCompile(`(?i)\b(?:hard[- ]?coded|embedded|leaked|exposed|plain-?text)\b`)
-	credentialNounRE   = regexp.MustCompile(`(?i)\b(?:credentials?|passwords?|secrets?|tokens?|keys?)\b`)
+const (
+	exposedQualifier = `(?:hard[- ]?coded|embedded|leaked|exposed|plain[- ]?text)`
+	credentialNoun   = `(?:credentials?|passwords?|secrets?|tokens?|keys?)`
+	// nearWords allows at most two words between qualifier and noun.
+	nearWords = `(?:\W+\w+){0,2}\W+`
 )
 
-// describesExposedCredential reports whether free rule text names an exposed
-// credential: a qualifier (hard-coded, embedded, leaked, exposed, plaintext)
-// together with a credential noun. Bare nouns do not count, so "CSRF token not
-// validated" or "Password reset without rate limiting" are not secret leaks.
+// exposedCredentialRE matches a qualifier and a credential noun within two
+// words of each other, in either order: "Potential hardcoded credentials",
+// "Embedded AWS secret key", "Password stored in plaintext".
+var exposedCredentialRE = regexp.MustCompile(`(?i)\b` + exposedQualifier + nearWords + credentialNoun + `\b|\b` +
+	credentialNoun + nearWords + exposedQualifier + `\b`)
+
+// describesExposedCredential reports whether free text (a rule description
+// or a producer title) names an exposed credential: a qualifier (hard-coded,
+// embedded, leaked, exposed, plaintext) next to a credential noun. Bare nouns
+// do not count, so "CSRF token not validated" or "Password reset without rate
+// limiting" are not secret leaks, and neither is a qualifier that describes
+// something else in the sentence ("Exposed endpoint lacks CSRF token").
 func describesExposedCredential(text string) bool {
-	return exposedQualifierRE.MatchString(text) && credentialNounRE.MatchString(text)
+	return exposedCredentialRE.MatchString(text)
 }
 
 // isSecretRule reports whether a SARIF result's rule id, name or tags name a
