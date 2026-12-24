@@ -5370,6 +5370,11 @@ func itHub20SkillReads(t *testing.T, ctx context.Context, e *Env, s *Server, cid
 			t.Fatalf("seed a lease of %s: %v", repo, err)
 		}
 		leaseOf[repo] = l.LeaseID
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: "apr-" + repo, HubRepoID: repo, Kind: "deploy", TargetRef: "lease-bead", Summary: "ship", CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed an approval of %s: %v", repo, err)
+		}
 	}
 
 	supFile := filepath.Join(e.Root, "sup-app.token")
@@ -5444,6 +5449,28 @@ func itHub20SkillReads(t *testing.T, ctx context.Context, e *Env, s *Server, cid
 	}
 	if !slices.Contains(ids, leaseOf[hubRepoName]) || slices.Contains(ids, leaseOf[otherRepo]) {
 		t.Errorf("supervisor leases --state all = %v; want org/app's %s, never org/other's %s", ids, leaseOf[hubRepoName], leaseOf[otherRepo])
+	}
+
+	// The approval list without hub_repo_id answers org/app's card only.
+	code, body = hubCall(t, s, http.MethodGet, "/api/v1/approvals", minted.Token, nil)
+	var approvals struct {
+		Approvals []struct {
+			ApprovalID string `json:"approvalId"`
+			HubRepoID  string `json:"hubRepoId"`
+		} `json:"approvals"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &approvals) != nil {
+		t.Fatalf("supervisor GET /api/v1/approvals = %d %s, want 200", code, body)
+	}
+	var aprIDs []string
+	for _, a := range approvals.Approvals {
+		aprIDs = append(aprIDs, a.ApprovalID)
+		if a.HubRepoID != hubRepoName {
+			t.Errorf("supervisor GET /api/v1/approvals lists %s of %s; want org/app rows only", a.ApprovalID, a.HubRepoID)
+		}
+	}
+	if !slices.Contains(aprIDs, "apr-"+hubRepoName) || slices.Contains(aprIDs, "apr-"+otherRepo) {
+		t.Errorf("supervisor GET /api/v1/approvals = %v; want org/app's card, never org/other's", aprIDs)
 	}
 
 	// A read the token can never make: one finding, and a repeat merges into it.

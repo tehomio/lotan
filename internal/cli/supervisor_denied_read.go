@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -37,12 +38,17 @@ func deniedReadRecorder(inRuntime bool, stderr io.Writer) func(method, path stri
 // the repository it names, if any), so the operator and the supervisor see a
 // finding instead of a refusal repeated silently: a repeat merges into the
 // open record. It reports the escalation id on stderr; a failed write is a
-// warning, never a second failure of the command.
+// warning, never a second failure of the command. A long-lived process (the
+// runtime's flow ticks) records and reports each route once.
 func recordDeniedHubRead(stderr io.Writer, method, path string, refused *hubActionError) {
 	route, repo := deniedReadRoute(path)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		scrubbedPrintf(stderr, "%s: warning: the denied hub read was not recorded as an escalation: %v\n", config.Program, err)
+		return
+	}
+	seenKey := home + "\x00" + method + " " + route + "\x00" + repo
+	if _, seen := deniedReadsSeen.LoadOrStore(seenKey, true); seen {
 		return
 	}
 	reason := refused.message
@@ -62,6 +68,7 @@ func recordDeniedHubRead(stderr io.Writer, method, path string, refused *hubActi
 			"or fixes the hub's route policy; do not retry the read until then",
 	})
 	if err != nil {
+		deniedReadsSeen.Delete(seenKey)
 		scrubbedPrintf(stderr, "%s: warning: the denied hub read was not recorded as an escalation: %v\n", config.Program, err)
 		return
 	}
@@ -71,6 +78,9 @@ func recordDeniedHubRead(stderr io.Writer, method, path string, refused *hubActi
 	}
 	scrubbedPrintf(stderr, "%s: finding: this denied read is %s as escalation %s; do not retry it\n", config.Program, word, rec.ID)
 }
+
+// deniedReadsSeen holds the denied reads this process already recorded.
+var deniedReadsSeen sync.Map
 
 // deniedReadRoute splits a hub request path into its route and the hub
 // repository it names: the {repoId} of /api/v1/repos/{repoId}/..., else
