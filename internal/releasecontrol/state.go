@@ -23,15 +23,18 @@ const (
 	StateUpdatingFleet     RunState = "updating_fleet"
 	StateReleased          RunState = "released"
 	StateRollingBack       RunState = "rolling_back"
-	StateRetrying          RunState = "retrying"
-	StateNeedsHuman        RunState = "needs_human"
-	StateCancelled         RunState = "cancelled"
+	// StateFixing is stored by the v13 schema but entered by no transition
+	// today; a run found in it can still be cancelled.
+	StateFixing     RunState = "fixing"
+	StateRetrying   RunState = "retrying"
+	StateNeedsHuman RunState = "needs_human"
+	StateCancelled  RunState = "cancelled"
 )
 
 // RunStates lists every stored run state.
 var RunStates = []RunState{
 	StatePreparing, StateMerging, StateQualifying, StateAwaitingPromotion, StateReleasing, StateRollingOut,
-	StateSoaking, StateUpdatingFleet, StateReleased, StateRollingBack, StateRetrying, StateNeedsHuman, StateCancelled,
+	StateSoaking, StateUpdatingFleet, StateReleased, StateRollingBack, StateFixing, StateRetrying, StateNeedsHuman, StateCancelled,
 }
 
 // stepStates are the states of a run walking its step table.
@@ -156,12 +159,12 @@ var RunTransitions = func() []RunTransition {
 		RunTransition{From: StateRollingBack, Event: EventRollbackVerified, To: StateRetrying, Actors: hubOnly},
 		RunTransition{From: StateRetrying, Event: EventRetry, To: StatePreparing, Actors: hubOnly, OwnerGated: true},
 	)
-	// A person resumes a run that needs a human at its stored step, or into
-	// retrying to start the next attempt.
-	for _, to := range append(slices.Clone(stepStates), StateRetrying) {
+	// A person resumes a run that needs a human at its stored step, into its
+	// failed rollback, or into retrying to start the next attempt.
+	for _, to := range append(slices.Clone(stepStates), StateRollingBack, StateRetrying) {
 		out = append(out, RunTransition{From: StateNeedsHuman, Event: EventResume, To: to, Actors: adminOnly, OwnerGated: true})
 	}
-	out = append(out, runMany(append(slices.Clone(stepStates), StateRollingBack, StateRetrying, StateNeedsHuman), EventCancel, StateCancelled,
+	out = append(out, runMany(append(slices.Clone(stepStates), StateRollingBack, StateFixing, StateRetrying, StateNeedsHuman), EventCancel, StateCancelled,
 		RunTransition{Actors: adminOnly, OwnerGated: true})...)
 	return out
 }()

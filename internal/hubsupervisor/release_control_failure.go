@@ -253,6 +253,66 @@ func (r *rcRun) needsHuman(f *rcStep, reason string, stops []releasecontrol.Stop
 			"release run "+r.run.RunID+" of plan "+r.plan.PlanID+" is stopped until a person decides", rank))
 }
 
+// ensureNeedsHumanCard raises the card of a run that needs a human when the
+// attempt stores none for its last failure: the hub stopped between storing
+// the run and raising the card (handleFailure, afterRollback, stopRetry). The
+// card is built from the stored state with the dedup key the lost one had,
+// and stored on the fix step (created when missing), so it is raised once.
+func (r *rcRun) ensureNeedsHumanCard() {
+	steps, err := r.steps(r.run.Attempt)
+	if err != nil {
+		r.fail("run %s: listing steps: %w", r.run.RunID, err)
+		return
+	}
+	f := fixStep(steps)
+	if f != nil && hasNeedsHumanCard(steps, f.detail.Rank) {
+		return
+	}
+	if f == nil {
+		var ok bool
+		if f, ok = r.addStep(steps, stepKindFix, r.repo.HubRepoID, rcDetail{FailedAt: new(r.now), BaseSHA: attemptBase(steps)}); !ok {
+			return
+		}
+	}
+	reason, stops := f.detail.Failure, f.detail.Stops
+	if rb := findStep(steps, releasecontrol.StepRollback); rb != nil && rb.row.Status == hubstore.ReleaseStepFailed {
+		reason = "the rollback failed: " + rb.detail.Failure
+		stops = []releasecontrol.Stop{{Code: releasecontrol.StopRollbackFailed, Detail: rb.detail.Failure}}
+	} else if reason == "" {
+		for _, s := range steps {
+			if isForward(s.row.Kind) && s.row.Status == hubstore.ReleaseStepFailed {
+				reason, stops = cmp.Or(s.detail.Failure, "step "+s.row.Kind+" failed"), s.detail.Stops
+				break
+			}
+		}
+	}
+	rank := f.detail.Rank
+	if rank == 0 {
+		rank = r.failureRank(f)
+		if !r.putStep(f) {
+			return
+		}
+	}
+	r.needsHuman(f, cmp.Or(reason, "the run stopped"), stops, rank)
+}
+
+// hasNeedsHumanCard reports whether a step of the attempt stores the
+// needs-human card of the run's failure numbered rank (failureRank).
+func hasNeedsHumanCard(steps []rcStep, rank int) bool {
+	for _, s := range steps {
+		for _, raw := range s.detail.Raised {
+			var w supervisorflows.WakeException
+			if json.Unmarshal(raw, &w) != nil || w.Kind != WakeReleaseNeedsHuman || w.Facts["state"] != hubstore.ReleaseRunNeedsHuman {
+				continue
+			}
+			if got, _ := w.Facts[supervisorflows.FactConditionRank].(float64); int(got) == rank {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // maxRaised bounds the escalations a step keeps for reraise.
 const maxRaised = 8
 
@@ -446,8 +506,14 @@ func (r *rcRun) rollingBack() {
 		r.afterRollback(steps, true, "")
 		return
 	case hubstore.ReleaseStepFailed:
-		r.afterRollback(steps, false, rb.detail.Failure)
-		return
+		// Only a person's resume moves a run that needs a human back into
+		// rolling_back, so a run stored after its rollback failed was
+		// resumed: the rollback starts again. A failure stored after the
+		// run (the hub stopped before it recorded it) is recorded now.
+		if !rb.row.UpdatedAt.Before(r.run.UpdatedAt) || !r.restartRollback(rb) {
+			r.afterRollback(steps, false, rb.detail.Failure)
+			return
+		}
 	}
 	if merges := findStep(steps, releasecontrol.StepMerge); r.archetype() == releasecontrol.ArchetypeContinuousGitOps && merges != nil && len(merges.detail.Merged) > 1 {
 		r.failRollback(steps, rb, fmt.Sprintf("the attempt merged %d pull requests; one revert cannot roll them back together", len(merges.detail.Merged)))
@@ -468,6 +534,27 @@ func (r *rcRun) rollingBack() {
 	r.verifyRollback(steps, ro, rb, repo)
 }
 
+// restartRollback starts failed rollback step rb again after a person
+// resumed the run: the revert pull request, its branch, its merge and the
+// published fleet generation are kept; the failure and the merge wait are
+// cleared. A recorded revert merge is verified again from now on.
+func (r *rcRun) restartRollback(rb *rcStep) bool {
+	d := &rb.detail
+	if d.RolloutMergeSHA != "" && (r.archetype() == releasecontrol.ArchetypeVersionedArtifact || d.MergedAt == nil) {
+		// The hub's version check times out from MergedAt; workflow runs are
+		// still looked up from the revert's merge.
+		d.MergedAt = new(r.now)
+	}
+	d.Failure, d.NeedsHuman, d.Stops, d.Waiting, d.MergeSince, d.MergeHead, d.HandledAt = "", false, nil, "", nil, "", nil
+	rb.row.Status = hubstore.ReleaseStepRunning
+	if !r.putStep(rb) {
+		return false
+	}
+	r.audit(AuditActionReleaseRunRollback, r.run.RunID, hubstore.AuditOK, "the failed rollback starts again after a person resumed the run",
+		map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "step_id": rb.row.StepID})
+	return true
+}
+
 // rollbackWaits reports, records as rb's wait reason and escalates a
 // person's decision that stops the rollback before it acts: an admin who
 // owns the release (repairing production by hand), a release hold a person
@@ -486,7 +573,7 @@ func (r *rcRun) rollbackWaits(rb *rcStep, repo hubstore.Repo) bool {
 		return false
 	}
 	why = "the rollback waits: " + why
-	r.wait(rb, why)
+	r.heldWait(rb, why)
 	r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 		fmt.Sprintf("Release run %s attempt %d failed after its rollout and its rollback is stopped (%s); decide whether the hub rolls back", r.run.RunID, r.run.Attempt, why),
 		fmt.Sprintf("rollback-waits:%d:%s", r.run.Attempt, why),
@@ -1073,19 +1160,16 @@ func (r *rcRun) liftRunHold() bool {
 		unlock()
 		return true
 	}
+	// The hold and the run it names are lifted in one statement: a stale
+	// hold_run_id never outlives the hold.
 	rt.ReleaseHold, rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = false, "", hubstore.DefaultHubActor, r.now
-	if err := r.c.o.Store.UpsertReleaseTrain(r.ctx, rt); err != nil {
-		unlock()
+	err = r.c.o.Store.UpsertReleaseTrainRunHold(r.ctx, rt, "")
+	unlock()
+	if err != nil {
 		r.fail("run %s: lifting the release hold: %w", r.run.RunID, err)
 		return false
 	}
-	err = r.c.o.Store.ClearReleaseTrainHoldRunID(r.ctx, r.repo.HubRepoID)
-	unlock()
 	r.deployHoldChanged()
-	if err != nil {
-		r.fail("run %s: clearing hold_run_id: %w", r.run.RunID, err)
-		return false
-	}
 	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, "release hold of the run lifted", nil)
 	return true
 }
