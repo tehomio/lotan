@@ -414,10 +414,11 @@ which journals the agent's lifetime and forwards signals.
   pattern and default deny: a `viewer` reaches `viewerRoutes` (hub state
   reads and streams), an `operator` adds `operatorRoutes` (answering
   questions and approval cards, answering, resolving, parking and unparking
-  supervisor escalations, drain, unblock, abort, clear), and any unlisted route is admin-only
-  (`403 forbidden-role`, audited). `stepUpRoutes` (token administration,
-  terminal start and attach, deploy and deploy grant, rollback, merge,
-  promotion, release-train open, waivers, supervisor-held approvals) and
+  supervisor escalations, drain, unblock, abort, clear), and any unlisted
+  route is admin-only (`403 forbidden-role`, audited). `stepUpRoutes`
+  (token administration, terminal start and attach, deploy and deploy
+  grant, rollback, merge, promotion, release-train open, waivers,
+  supervisor-held approvals) and
   approving a dangerous approval card (`dangerousApprovalAdmitted`, admin
   only) need a provider sign-in within `session.reauth_window` (default 15
   minutes); otherwise `403 step-up-required` points at
@@ -1508,10 +1509,12 @@ unavailable instead of running the agent unsandboxed.
   transaction. The runner applies every version absent from
   `schema_migrations`, so a number skipped for another branch still applies
   when it lands. On Postgres a session-level advisory lock serializes
-  migrations across hub replicas that start together. A standalone `devops.sqlite` that recorded the DevOps schema as
-  the legacy v5 is re-recorded as v10 without re-running its DDL. A decided approval never reopens: the first decision wins. Both
-  `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
-  and head SHA, so a rejected card never reappears for the same head.
+  migrations across hub replicas that start together. A standalone
+  `devops.sqlite` that recorded the DevOps schema as the legacy v5 is
+  re-recorded as v10 without re-running its DDL. A decided approval never
+  reopens: the first decision wins. Both `renovate-merge` and
+  `release-pr-merge` card IDs derive from repo, PR number, and head SHA, so
+  a rejected card never reappears for the same head.
   `hub_release_qualifications` enforces one row per
   `(hub_repo_id, head_sha, component, cycle)`, so
   `UpsertReleaseQualification` is idempotent, preserves `qual_id` and
