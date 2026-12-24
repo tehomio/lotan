@@ -310,7 +310,7 @@ func TestResolveUserOverlayOwnerRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := layeredFixture(t, "", "", "")
-			writeFixture(t, opts.RepoHomeDir, "overlay.toml", tc.manifest)
+			writeTestFile(t, filepath.Join(opts.RepoHomeDir, "overlay.toml"), tc.manifest)
 			_, err := ResolveLayered(opts)
 			if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 				t.Fatalf("ResolveLayered() error = %v, want refusal containing %q", err, tc.refusal)

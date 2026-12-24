@@ -269,9 +269,10 @@ func remoteURLs(root string) (map[string]string, error) {
 	return urls, nil
 }
 
-// hasLotanSourceMarker reports whether the generated payload marker is a regular file at root.
+// hasLotanSourceMarker reports whether the generated payload marker is a regular file at root. It
+// is not followed when it is a symlink: a link to a regular file elsewhere is no marker.
 func hasLotanSourceMarker(root string) bool {
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(lotanSourceMarker)))
+	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(lotanSourceMarker)))
 	return err == nil && info.Mode().IsRegular()
 }
 
@@ -584,8 +585,23 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err := checkLegacyWith(layout, worktrees); err != nil {
 		return nil, err
 	}
-	for _, open := range []func(Layout, bool) (*os.File, error){openUserGlobalLayer, openHomeLayer} {
-		f, err := open(layout, false)
+	// Every private home-side layer Load opens (the overlay config.toml files as well as
+	// ~/.lotan/config.toml and the automatic home layer) passes the same private-file check here.
+	layers, err := layout.layers(explicit)
+	if err != nil {
+		return nil, err
+	}
+	for _, layer := range layers {
+		var open func(string, bool) (*os.File, error)
+		switch layer.kind {
+		case layerUserGlobal:
+			open = openUserGlobalPath
+		case layerHome:
+			open = openHomePath
+		default:
+			continue
+		}
+		f, err := open(layer.path, false)
 		if err != nil {
 			return nil, err
 		}
@@ -607,29 +623,11 @@ func LayerPaths(repoRoot, explicit string) []string {
 	return paths
 }
 
-// openHomeLayer opens the automatic home-local layer through the private-path validator: it must
-// be a regular, single-link, owner-owned 0600 file reached without a symlink, inside a private
-// ~/.lotan tree outside the repository. A missing file or parent is the normal case and returns
-// (nil, nil); everything else unsafe or unreadable is a config error naming the path and reason.
-func openHomeLayer(l Layout, tolerateUnreadable bool) (*os.File, error) {
-	f, err := fspath.OpenPrivateRegular(l.LocalConfigPath)
-	if err == nil {
-		return f, nil
-	}
-	if errors.Is(err, fs.ErrNotExist) || (tolerateUnreadable && errors.Is(err, fs.ErrPermission)) {
-		return nil, nil
-	}
-	return nil, errs.Configf("%s: refusing the home-local config layer: %v", l.LocalConfigPath, err)
-}
-
-// openUserGlobalLayer opens the user-global ~/.lotan/config.toml under the same private-file
-// rule as the home-local layer: a regular, single-link, owner-owned 0600 file reached without a
-// symlink. A missing file is the normal case and returns (nil, nil); anything unsafe is a config
-// error naming the path and reason, raised before a byte of it is decoded.
-func openUserGlobalLayer(l Layout, tolerateUnreadable bool) (*os.File, error) {
-	return openUserGlobalPath(l.UserConfigPath, tolerateUnreadable)
-}
-
+// openUserGlobalPath opens a user-global config layer (~/.lotan/config.toml or
+// <UserLayerDir>/config.toml) under the same private-file rule as the home-local layers
+// (openHomePath): a regular, single-link, owner-owned 0600 file reached without a symlink. A
+// missing file is the normal case and returns (nil, nil); anything unsafe is a config error naming
+// the path and reason, raised before a byte of it is decoded.
 func openUserGlobalPath(path string, tolerateUnreadable bool) (*os.File, error) {
 	f, err := fspath.OpenPrivateRegular(path)
 	if err == nil {
