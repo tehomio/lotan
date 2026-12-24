@@ -458,7 +458,7 @@ store a usable session id.
 
 ### Requirement: Dangerous actions need a recent sign-in
 Token administration, terminal start and attach, deploy, rollback, merge, waiver, approving any card, supervisor messages and control,
-release-owner changes and bead edits SHALL require a sign-in within a configured recent period for OIDC sessions.
+an admin's escalation answer, release-owner changes and bead edits (create, update, close) SHALL require a sign-in within a configured recent period for OIDC sessions.
 
 #### Scenario: Stale sign-in
 - **WHEN** an `admin` who signed in two hours ago starts a terminal

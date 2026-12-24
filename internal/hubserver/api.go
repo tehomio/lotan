@@ -372,8 +372,14 @@ func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http
 	}
 	body.EscalationId = id
 	// Who answered is the authenticated caller, never the body: the runtime
-	// marks a non-admin answer as non-authorizing.
+	// marks a non-admin answer as non-authorizing. An admin's answer steers
+	// the supervisor like a message, so from an OIDC session it needs a
+	// recent sign-in (the admin token is never asked).
 	p, _ := PrincipalFrom(r.Context())
+	if p.Role == RoleAdmin && !s.recentSignIn(p) {
+		s.refuseStepUp(w, r)
+		return
+	}
 	body.Actor, body.Role = p.Name, p.Role
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationAnswer{
 		EscalationAnswer: &body,

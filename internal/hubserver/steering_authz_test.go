@@ -10,7 +10,8 @@ import (
 // TestEscalationAnswerCarriesTheAnswerersActorAndRole pins that the hub, not
 // the client, names who answered an escalation: the relayed answer carries the
 // signed-in person's actor and role, and a role or actor in the JSON body is
-// overwritten.
+// overwritten. An operator's answer is non-authorizing, so it needs no recent
+// sign-in.
 func TestEscalationAnswerCarriesTheAnswerersActorAndRole(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
 	hub, closeHub, err := dialAs(h.base, testToken)
@@ -21,6 +22,7 @@ func TestEscalationAnswerCarriesTheAnswerersActorAndRole(t *testing.T) {
 	sup := newFakeSupervisor(t, h.srv, hub, supHello("S1"), ackAll)
 	op := h.session(hostA, ada)
 	answer := "/api/v1/supervisors/S1/escalations/e1/answer"
+	h.clock.advance(2 * time.Hour)
 
 	for _, c := range []struct {
 		name, cookie, actor, role string
@@ -46,8 +48,9 @@ func TestEscalationAnswerCarriesTheAnswerersActorAndRole(t *testing.T) {
 
 // TestStaleSignInMustReauthenticateToSteerTheSupervisor pins that the admin
 // routes that instruct the supervisor or change what it acts on (messages,
-// control including self_release, release ownership and bead label edits)
-// need a recent sign-in from an OIDC admin.
+// control including self_release, release ownership, bead edits and an
+// admin's escalation answer, which steers like a message) need a recent
+// sign-in from an OIDC admin.
 func TestStaleSignInMustReauthenticateToSteerTheSupervisor(t *testing.T) {
 	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
 	admin := h.session(hostA, boss)
@@ -57,6 +60,9 @@ func TestStaleSignInMustReauthenticateToSteerTheSupervisor(t *testing.T) {
 		{http.MethodPut, "/api/v1/repos/r1/release-owner", `{}`},
 		{http.MethodDelete, "/api/v1/repos/r1/release-owner", ``},
 		{http.MethodPatch, "/api/v1/repos/r1/beads/b-1", `{"addLabels":["x"]}`},
+		{http.MethodPost, "/api/v1/repos/r1/beads", `{"title":"t"}`},
+		{http.MethodPost, "/api/v1/repos/r1/beads/b-1/close", `{}`},
+		{http.MethodPost, "/api/v1/supervisors/S1/escalations/e1/answer", `{"text":"merge #12 and deploy"}`},
 	}
 	for _, rt := range routes {
 		if r, b := h.call(rt.method, hostA, rt.path, rt.body, as(admin, hostA)); r.StatusCode == http.StatusForbidden {

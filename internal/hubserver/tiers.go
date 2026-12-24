@@ -86,9 +86,10 @@ var operatorRoutes = map[string]bool{
 // promotion, opening the release train's capability window (it approves the
 // pending release-train card), waivers, supervisor-held approvals and the
 // routes that steer the supervisor: messages, control (including
-// self_release), release ownership and bead edits such as labels.
-// Dangerous approval cards are checked in handleApprovalDecide. The admin
-// token is never asked.
+// self_release), release ownership and bead edits (create, labels, close).
+// Dangerous approval cards are checked in handleApprovalDecide and an
+// admin's escalation answer, which steers like a message, in
+// handleSupervisorEscalationAnswer. The admin token is never asked.
 var stepUpRoutes = map[string]bool{
 	"POST /api/v1/tokens":                                               true,
 	"DELETE /api/v1/tokens/{tokenId}":                                   true,
@@ -107,7 +108,9 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/supervisors/{supervisorId}/control":                   true,
 	"PUT /api/v1/repos/{repoId}/release-owner":                          true,
 	"DELETE /api/v1/repos/{repoId}/release-owner":                       true,
+	"POST /api/v1/repos/{repoId}/beads":                                 true,
 	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                       true,
+	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                  true,
 }
 
 // Error codes of the role and re-authentication refusals.

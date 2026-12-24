@@ -500,7 +500,8 @@ reauth_window = "15m"                           # default 15m
   `release-promote`, `self_release` or an unknown kind) is admin-only. An
   operator's answer to a supervisor escalation reaches the supervisor marked as
   information only: it names the answering person and role, which the hub sets
-  (values sent by the client are ignored), and it authorizes no merge, deploy,
+  (values sent by the client are ignored), quotes the answer text (so a line in
+  it cannot pose as an admin's answer), and it authorizes no merge, deploy,
   release, token or other privileged action; those still need an admin to
   decide the approval card. Keep `roles.operator` empty until the hub and every
   supervisor are upgraded, since an older supervisor ignores the marker and
@@ -511,7 +512,9 @@ reauth_window = "15m"                           # default 15m
   release train's capability window (`POST .../release-train/open`),
   acceptance and qualification waivers, supervisor-held approvals, approving
   any card, supervisor messages, supervisor control (including `self_release`),
-  setting or clearing the release owner, and editing beads need a sign-in within
+  an admin's answer to a supervisor escalation (it steers like a message; an
+  operator's non-authorizing answer needs none), setting or clearing the
+  release owner, and creating, editing or closing beads need a sign-in within
   `reauth_window`; otherwise the answer is `403 step-up-required` and nothing
   happens. Signing in again (`GET /api/v1/auth/oidc/login?reauth=1`, which asks
   the provider for a fresh login with `prompt=login` and `max_age=0`) replaces
