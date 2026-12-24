@@ -64,6 +64,10 @@ export interface HarnessContext {
   sessionManager?: {
     getSessionId?: () => string | null | undefined;
   };
+  /** pi's model registry; `find` returns the Model for a provider and model id. */
+  modelRegistry?: {
+    find?: (provider: string, modelId: string) => unknown;
+  };
 }
 
 /** Structural subset of pi's ExtensionAPI; no import of pi types. */
@@ -72,6 +76,9 @@ export interface HarnessApi {
   events?: {
     emit(channel: string, data?: unknown): unknown;
   };
+  /** Switches the current session's model; false when its provider has no auth. */
+  setModel?(model: any): Promise<boolean>;
+  setThinkingLevel?(level: any): void;
 }
 
 export interface AdapterDeps {

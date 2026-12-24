@@ -91,8 +91,8 @@ export async function load(
 
 export default function (pi: HarnessApi): Promise<void> {
   registerUsageStatus(pi);
-  registerAgyFallback(pi);
-  registerReviewerRouting(pi);
+  const fallback = registerAgyFallback(pi);
+  registerReviewerRouting(pi, { fallbackSettled: fallback.settled });
   registerSkillDiscovery(pi);
   registerSupervisorContext(pi);
   return load(pi);
