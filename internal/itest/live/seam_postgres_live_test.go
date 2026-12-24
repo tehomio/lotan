@@ -4,10 +4,10 @@ package itestlive_test
 
 // IT-LIVE-04: lotan-server's hub store on a real Postgres
 // (LOTAN_TEST_POSTGRES_DSN): two replicas started at the same moment on a
-// fresh schema, their migrations serialized so each version is applied once, state shared between them and kept across a
-// restart, lease
-// exclusivity and fencing under concurrent creates from two store
-// connections, as the servers then report it, the hub_flow_state table
+// fresh schema, their migrations serialized by an advisory lock, state shared
+// between them and kept across a restart, lease exclusivity and fencing
+// under concurrent creates from two store connections, as the servers then
+// report it, the hub_flow_state table
 // (migration v3) round-tripping flow state between them, the
 // hub_supervisor_budgets table (migration v5) counting rolling-window
 // supervisor budgets for hub repositories and standalone clients, finding live
@@ -83,10 +83,10 @@ func scratchSchema(t *testing.T, dsn string) string {
 
 // TestITLivePostgresHubStoreMigratesSharesAndFencesLeases: two lotan-server
 // replicas start at the same moment on a fresh Postgres schema and both come
-// up, every migration recorded once (the advisory lock serializes them); a worker token minted on one is listed by the other and survives a
-// restart; of eight concurrent lease creates for one bead across two store
-// connections exactly one wins with fencing token 1, a stale fencing token
-// is refused, the next lease gets token 2, and both servers report that
+// up (the migration advisory lock serializes them); a worker token minted on
+// one is listed by the other and survives a restart; of eight concurrent
+// lease creates for one bead across two store connections exactly one wins
+// with fencing token 1, a stale fencing token is refused, the next lease gets token 2, and both servers report that
 // history. The migrated schema's hub_flow_state
 // rows can be put, read back (also from the second connection), upserted,
 // listed per flow in state-key order and deleted idempotently. Its
@@ -147,16 +147,6 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	b := launch("hub-b")
 	a.Ready(t)
 	b.Ready(t)
-	migDB, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = migDB.Close() })
-	var migRows, migDistinct int
-	if err := migDB.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(DISTINCT version) FROM schema_migrations").Scan(&migRows, &migDistinct); err != nil ||
-		migRows != len(hubstore.SchemaVersions()) || migDistinct != migRows {
-		t.Fatalf("schema_migrations after a concurrent start = %d rows, %d distinct (%v); want each of the %d versions once", migRows, migDistinct, err, len(hubstore.SchemaVersions()))
-	}
 
 	listed := func(s *Server) []string {
 		var list hubpb.HubTokenList

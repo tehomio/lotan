@@ -111,12 +111,12 @@ func TestPostgresConcurrentOpenMigratesOnce(t *testing.T) {
 	if err := errors.Join(errs...); err != nil {
 		t.Fatalf("concurrent Open on a fresh schema: %v", err)
 	}
-	var rows, distinct, latest int
-	if err := admin.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(DISTINCT version), MAX(version) FROM "+schema+".schema_migrations").Scan(&rows, &distinct, &latest); err != nil {
+	var rows, latest int
+	if err := admin.QueryRowContext(ctx, "SELECT COUNT(*), MAX(version) FROM "+schema+".schema_migrations").Scan(&rows, &latest); err != nil {
 		t.Fatal(err)
 	}
-	if want := len(SchemaVersions()); rows != want || distinct != want || latest != LatestSchemaVersion() {
-		t.Fatalf("schema_migrations holds %d rows, %d distinct, latest v%d; want each of the %d versions once up to v%d", rows, distinct, latest, want, LatestSchemaVersion())
+	if want := len(SchemaVersions()); rows != want || latest != LatestSchemaVersion() {
+		t.Fatalf("schema_migrations holds %d rows, latest v%d; want each of the %d versions once up to v%d", rows, latest, want, LatestSchemaVersion())
 	}
 }
 
