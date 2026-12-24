@@ -789,7 +789,10 @@ request or closeout epic, or a child of that epic); a quiet clear that leaves
 a sev1 open SHALL keep the operator's answer to it. Level pruning SHALL keep
 an escalation while the flow still emits its dedup key or any key merged into
 it (`SupervisorEscalation.merged_keys`), and while it holds a key merged from
-another flow, whose run alone can tell that condition is gone. One alert SHALL
+another flow, whose run alone can tell that condition is gone. A hub flow
+run or alert webhook batch SHALL prune (level and cleared) before it routes
+its wakes, so a wake about the subject of a card the run closes opens a new
+card rather than merging into the closing one. One alert SHALL
 be one card: a recorded escalation with the same `alert:` cause in the same
 repository updates the open one ahead of a card about the same subject, never
 changes another card's cause, and, like any merge into an open card, never

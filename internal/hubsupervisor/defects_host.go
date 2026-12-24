@@ -136,6 +136,19 @@ func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []sup
 	if !ok {
 		return res, fmt.Errorf("hubsupervisor: unknown alert webhook %q", source)
 	}
+	// A resolved alert in the batch closes its escalations before the
+	// batch's wakes go out (see Host.run): a wake merged into a card the
+	// clear then closed would be lost.
+	for _, m := range msgs {
+		if _, ok := supervisorflows.AlertRoute(src, m); !ok {
+			continue
+		}
+		if c, ok := supervisorflows.AlertResolvedCause(source, m); ok && !slices.Contains(res.Cleared, c) {
+			res.Cleared = append(res.Cleared, c)
+		}
+	}
+	slices.Sort(res.Cleared)
+	h.o.Stale.PruneCleared(ctx, res.Cleared)
 	var errs []error
 	for _, m := range msgs {
 		repoRef, ok := supervisorflows.AlertRoute(src, m)
@@ -155,9 +168,6 @@ func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []sup
 			w = w.Normalize(supervisorflows.AlertsFlowName, h.o.Now())
 			h.route(ctx, []supervisorflows.WakeException{w})
 			res.Wakes = append(res.Wakes, w)
-		}
-		if c, ok := supervisorflows.AlertResolvedCause(source, m); ok && !slices.Contains(res.Cleared, c) {
-			res.Cleared = append(res.Cleared, c)
 		}
 		events, err := alertEvents(source, m, h.o.Now())
 		if err != nil {
@@ -179,8 +189,6 @@ func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []sup
 		}
 		res.Processed++
 	}
-	slices.Sort(res.Cleared)
-	h.o.Stale.PruneCleared(ctx, res.Cleared)
 	return res, errors.Join(errs...)
 }
 

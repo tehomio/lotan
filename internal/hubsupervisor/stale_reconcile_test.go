@@ -2,7 +2,9 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -729,5 +731,102 @@ func TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted(t *testing.T) {
 	}
 	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-card:needs_decision", "e-cross:needs_decision"}) {
 		t.Fatalf("escalations = %v, want e-card kept by its merged release-failed key, e-cross by unblock's key, e-stale closed", got)
+	}
+}
+
+// lagSupervisor is a supervisor whose state reaches the hub late: a wake
+// about the target of an open escalation merges into it at once, but the hub
+// sees the merged key only after push, as with the once-a-second state push;
+// any other wake opens a new escalation.
+type lagSupervisor struct {
+	esc    *fakeEscalations
+	id     string
+	merged map[string][]string // escalation id -> keys not yet pushed
+	opened int
+}
+
+func (s *lagSupervisor) SendSupervisorWake(_ context.Context, w *hubpb.SupervisorWake) (int, error) {
+	var e supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(w.GetDetailsJson()), &e); err != nil {
+		return 0, err
+	}
+	s.esc.mu.Lock()
+	defer s.esc.mu.Unlock()
+	for _, open := range s.esc.sups[s.id] {
+		if open.GetRepo() == w.GetHubRepoId() && open.GetTarget() == w.GetTarget() {
+			s.merged[open.GetId()] = append(s.merged[open.GetId()], e.DedupKey)
+			return 1, nil
+		}
+	}
+	s.opened++
+	s.esc.sups[s.id] = append(s.esc.sups[s.id], &hubpb.SupervisorEscalation{
+		Id: fmt.Sprintf("e-new%d", s.opened), Flow: w.GetFlow(), Kind: w.GetKind(), Repo: w.GetHubRepoId(), Target: w.GetTarget(), DedupKey: e.DedupKey,
+	})
+	return 1, nil
+}
+
+// push delivers the merged keys to the hub.
+func (s *lagSupervisor) push() {
+	s.esc.mu.Lock()
+	defer s.esc.mu.Unlock()
+	for _, open := range s.esc.sups[s.id] {
+		open.MergedKeys = append(open.MergedKeys, s.merged[open.GetId()]...)
+	}
+	s.merged = map[string][]string{}
+}
+
+// keys is every dedup key, own or merged, the hub sees on an open escalation.
+func (s *lagSupervisor) keys() []string {
+	s.esc.mu.Lock()
+	defer s.esc.mu.Unlock()
+	var out []string
+	for _, open := range s.esc.sups[s.id] {
+		out = append(out, open.GetDedupKey())
+		out = append(out, open.GetMergedKeys()...)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestALevelRunClosesTheOldCardBeforeItsWakeMerges pins that a server level
+// run prunes the escalations it no longer reports before its wakes go out: a
+// new condition about the same subject (a release-failed on a new head while
+// the approval card of the old head is open) opens its own card rather than
+// merging into the old one, which the same run then closes before the
+// supervisor's state push tells the hub of the merged key.
+func TestALevelRunClosesTheOldCardBeforeItsWakeMerges(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	flow := &supervisorflows.FakeFlow{FlowName: "lvl", Level: []string{"approval", "failed"}}
+	esc := newFakeEscalations("sup-1", &hubpb.SupervisorEscalation{
+		Id: "e-approval", Flow: "lvl", Kind: "approval", Repo: repoID, Target: "9", DedupKey: "lvl|approval|9|A",
+	})
+	sup := &lagSupervisor{esc: esc, id: "sup-1", merged: map[string][]string{}}
+	h := newHost(t, hubsupervisor.Options{
+		Config: config.DefaultSupervisor(),
+		Flows:  []supervisorflows.Flow{flow},
+		Sink:   sup,
+		Stale:  &hubsupervisor.StaleReconciler{Repos: st, Escalations: esc},
+	})
+	flow.Set(nil, supervisorflows.WakeException{
+		Kind: "failed", Severity: supervisorflows.WakeEscalate, Repo: repoID, Target: "9", DedupKey: "lvl|failed|9|B",
+	})
+	if err := h.RunFlow(ctx, "lvl"); err != nil {
+		t.Fatal(err)
+	}
+	sup.push()
+	if got := sup.keys(); !slices.Equal(got, []string{"lvl|failed|9|B"}) {
+		t.Fatalf("open escalation keys = %v, want only the new release-failed card", got)
+	}
+	// The next run, still reporting the failure, keeps it.
+	if err := h.RunFlow(ctx, "lvl"); err != nil {
+		t.Fatal(err)
+	}
+	sup.push()
+	if got := sup.keys(); !slices.Equal(got, []string{"lvl|failed|9|B"}) {
+		t.Fatalf("open escalation keys after a second run = %v, want the release-failed card kept", got)
 	}
 }

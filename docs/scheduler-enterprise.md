@@ -1560,7 +1560,9 @@ and every key the runner merged into it (`SupervisorEscalation.merged_keys`),
 the run no longer emitted (one holding a key merged from another flow stays
 open: only that flow's run can tell it is gone), as the runner does for local flows, skipping a
 repository the run could not read and every one while the flow backs off
-(an escalation with no repository closes only for the hub-wide `vault`). Every minute a
+(an escalation with no repository closes only for the hub-wide `vault`). It prunes before it routes the run's wakes: the supervisor
+merges a wake into an open card at once, but the hub sees `merged_keys` only on
+the next state push, so the old card closes first and the wake opens a new one. Every minute a
 stale reconciler, over hub repositories only, resolves an escalation whose
 bead is closed or whose pull request (a numeric target of `closeout`,
 `renovate`, `branch-sync` or a supervisor-raised record) is merged or closed,
