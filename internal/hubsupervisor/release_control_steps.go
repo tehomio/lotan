@@ -1477,9 +1477,13 @@ func (r *rcRun) adoptableRollout(s *rcStep, repo hubstore.Repo, n int, mergeSHA 
 
 func (r *rcRun) recordRolloutMerge(s *rcStep, repo hubstore.Repo, n int, mergeSHA, how string) bool {
 	s.detail.RolloutMergeSHA, s.detail.MergedAt = cmp.Or(mergeSHA, how), new(r.now)
+	if how == "merged" {
+		s.detail.RolloutMergeMethod = string(supervisorforge.MergeSquash)
+	}
 	if !r.putStep(s) {
 		return false
 	}
+	r.emitStateWake(cmp.Or(s.detail.RolloutRepo, repo.HubRepoID), s.detail.RolloutMergeSHA, s.detail.RolloutMergeMethod, n)
 	r.audit(AuditActionReleaseRunMerge, fmt.Sprintf("%s#%d", repo.HubRepoID, n), hubstore.AuditOK, "rollout "+how,
 		map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "authority": "release-plan", "merge_sha": mergeSHA})
 	return true
@@ -1615,6 +1619,7 @@ func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
 		if !r.putStep(s) {
 			return
 		}
+		r.emitStateWake(s.detail.RolloutRepo, s.detail.RolloutMergeSHA, s.detail.RolloutMergeMethod, s.detail.RolloutPR)
 	}
 	r.verifyWorkflows(r.repo, s, s.detail.RolloutMergeSHA, *s.detail.MergedAt)
 }
@@ -1900,12 +1905,34 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 			return
 		}
 		state = next
+		ro := findStep(steps, releasecontrol.StepRollout)
 		for _, w := range dec.Wakes {
+			facts := map[string]any{
+				"run_id":     r.run.RunID,
+				"attempt":    r.run.Attempt,
+				"trigger":    w.Trigger,
+				"signals":    w.Signals,
+				"end_at":     state.EndAt,
+				"max_end_at": state.MaxEndAt,
+			}
+			if ro != nil {
+				if ro.detail.RolloutRepo != "" {
+					facts["rollout_repo"] = ro.detail.RolloutRepo
+				}
+				if hubcloseout.IsValidCommitSHA(ro.detail.RolloutMergeSHA) {
+					facts["rollout_merge_sha"] = ro.detail.RolloutMergeSHA
+				}
+				if ro.detail.RolloutMergeMethod != "" {
+					facts["rollout_merge_method"] = ro.detail.RolloutMergeMethod
+				}
+				if ro.detail.RolloutPR > 0 {
+					facts["rollout_pr"] = ro.detail.RolloutPR
+				}
+			}
 			r.wake(WakeReleaseSoakCheck, supervisorflows.WakeActionable, r.run.RunID,
 				fmt.Sprintf("Release run %s soak (%s): %s", r.run.RunID, w.Trigger, w.Message),
 				fmt.Sprintf("%d:%s:%s", r.run.Attempt, w.Trigger, strings.Join(soakSignalNames(w.Signals), ",")),
-				map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "trigger": w.Trigger, "signals": w.Signals,
-					"end_at": state.EndAt, "max_end_at": state.MaxEndAt})
+				facts)
 		}
 	}
 	switch state.Outcome {

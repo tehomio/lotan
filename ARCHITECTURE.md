@@ -954,6 +954,7 @@ answer "where does X live?".
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, chores, unblock, deploy, defects, devops, self_release) that run without an LLM wake. `Classify`, `Subject`, `Cause` and `Worse` (`severity.go`) derive an escalation's severity, subject, cause and worsening from wake facts, and a flow reports a cause it saw disappear through `Env.ClearCause` (`FlowReport.Cleared`). `ChoresFlow` raises one `chore-overdue` wake per overdue `human-chore` bead, whose due date `lotan supervisor bead create --due` stamps in `metadata.due_at`. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. It never merges a `RenovateTarget`'s owner-held PRs (`ReleaseOwnerHeld`, `ReleaseOwnerPRs`, plus Release Please PRs) and merges nothing when `ReleaseOwnerHoldAll` is set. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. With `auto_admit_blockers` it drains an eligible open upstream blocker, but holds back one carrying a consent label (`no-auto`, matched as a label token), one whose labels its source could not read, and one a person removed from the drain after the flow saw it in the drain (each drain entry it adds or sees is remembered in its supervisor counters); each held blocker raises one actionable `blocker-held` wake, and only a person drains it. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
+| `internal/supervisorrun` | The supervisor runtime: harness driver (`agy`, `pi`), `runtime-state.json` (`Store`, `EscalationStore`), and `HubBridge` (`SupervisorConnect` wakes, `FleetTarget` handoff, and cached `RuntimeState.ReleaseRuns` rollout-outage escalation) |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the sev1 needs-you escalations shown apart from the supervisor digest, the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, and the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events) |
 
@@ -1308,7 +1309,15 @@ unavailable instead of running the agent unsandboxed.
   or retrying run and of every step still in flight or waiting, because an
   undelivered wake lives only in hub memory; the supervisor merges a repeat
   quietly. Deciding a run's `release-control-approve` card never closes its
-  `release-run` escalations, though both target the run id.
+  `release-run` escalations, though both target the run id. If the hub itself
+  goes down during a rollout or soak, it cannot roll itself back. `HubBridge`
+  (`internal/supervisorrun/hub_rollout_outage.go`) caches non-terminal release
+  run snapshots from `SupervisorConnect` wakes in `RuntimeState.ReleaseRuns`
+  (`runtime-state.json`) and clears terminal runs. When `SupervisorConnect`
+  stays lost for `DefaultHubLostRolloutDelay` (10 minutes) during `rolling_out`
+  or `soaking`, `HubBridge` records a local sev1 `hub-lost-during-rollout`
+  escalation (`EscalationKindHubLostDuringRollout`) with `RolloutRevertCommand`.
+  It fires once per outage per active run and resets when the stream reconnects.
 - **Release control.** A repository without release control
   (`Options.ReleaseControlEnabled` nil or false) gets
   `409 release-control-disabled` on every release run write route. With no
@@ -1868,8 +1877,8 @@ unavailable instead of running the agent unsandboxed.
   sev1 whatever severity word the alert carries. So are the conditions only a
   person can clear: Vault `reauth-required`, a closeout `release-failed`, a
   `release-soak-freeze`, a `defect-rollback-failed`, a release run's
-  `release-needs-human`, and the `release-step-failed` of a run that froze
-  the train. Each failure of a release run carries the next `condition_rank`,
+  `release-needs-human`, the `release-step-failed` of a run that froze
+  the train, and a local `hub-lost-during-rollout`. Each failure of a release run carries the next `condition_rank`,
   so a later failure, after a resume or in a new attempt, is worse and
   reopens an escalation a person answered. With the defects
   flow hosting webhook alerts, `supervisorflows.AlertSev1Wake` still raises a

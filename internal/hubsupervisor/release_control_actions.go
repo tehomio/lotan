@@ -1,6 +1,7 @@
 package hubsupervisor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -361,6 +362,14 @@ func (c *ReleaseController) personMove(ctx context.Context, run hubstore.Release
 	run.State, run.UpdatedAt = to, laterThan(c.o.Now(), read)
 	if err := c.o.Store.UpdateReleaseRunIfState(ctx, run, prev, read); err != nil {
 		return false, err
+	}
+	if shouldEmitStateWake(prev, to) {
+		rolloutRepo := ""
+		if to == hubstore.ReleaseRunRollingOut {
+			rolloutRepo = cmp.Or(c.policy(repo).RolloutRepo, repo.HubRepoID)
+		}
+		c.enqueueStateWake(repo.HubRepoID, run, rolloutRepo)
+		c.attached(repo.HubRepoID, run.RunID)
 	}
 	return d.WarnOwner, nil
 }

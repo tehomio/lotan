@@ -69,6 +69,21 @@ func (c *fakeClock) waitFor(d time.Duration) {
 	}
 }
 
+// waitForTimerExcept blocks until a live timer or ticker whose duration is
+// not excluded exists.
+func (c *fakeClock) waitForTimerExcept(excluded time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for {
+		for _, t := range c.timers {
+			if !t.done && t.d != excluded {
+				return
+			}
+		}
+		c.cond.Wait()
+	}
+}
+
 func (c *fakeClock) hasLocked(d time.Duration) bool {
 	for _, t := range c.timers {
 		if !t.done && t.d == d {
