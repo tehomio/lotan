@@ -1229,6 +1229,24 @@ type depEdit struct {
 }
 
 // updateStep is one tracker edit of a bead update, named for the audit row.
+// guardrailLabelRemoval returns the first of remove that is a guardrail
+// label (needs-spec, needs-human, or a server or repository
+// never_unattended token, in any form the label guardrail matches) with why,
+// when the caller is not a person (RoleAdmin), or "". Such a label holds a
+// bead back from unattended work and from a blanket deploy grant, so only
+// the governed unblock route (with its approval) or a person removes it.
+func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remove []string) (label, why string) {
+	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
+		return "", ""
+	}
+	for _, l := range remove {
+		if why := s.beadLabelGuardrail(repo, beads.Record{Labels: []string{l}}); why != "" {
+			return l, why
+		}
+	}
+	return "", ""
+}
+
 type updateStep struct {
 	name string
 	fn   func() error
@@ -1284,6 +1302,14 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad-request", "labels must be non-blank single-line strings")
 			return
 		}
+	}
+	if label, why := s.guardrailLabelRemoval(r, repo, body.RemoveLabels); label != "" {
+		ev := AuditEvent{Repo: repo.HubRepoID, Action: actionBeadUpdate, Target: r.PathValue("beadId"),
+			Detail: map[string]any{"removeLabels": body.RemoveLabels, "guardrailLabel": label}}
+		s.deny(w, r, ev, http.StatusConflict, "guardrail-label", fmt.Sprintf(
+			"removing label %q (it %s) is not a plain bead update: a parked bead is unparked through "+
+				"POST /api/v1/repos/{repoId}/beads/{beadId}/unblock with its approval, and any other guardrail label is a person's to remove", label, why))
+		return
 	}
 	bw := s.beadWriterOr503(w, repo)
 	if bw == nil {

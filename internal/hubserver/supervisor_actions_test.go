@@ -1900,6 +1900,65 @@ func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// A supervisor cannot strip a guardrail label with a plain bead update:
+// needs-human, needs-spec and every never_unattended token (server,
+// repository and per-repo NeverUnattended config, in their prefixed and
+// dimension forms) are refused 409 guardrail-label, audited denied, and left
+// on the bead; other labels are removed, guardrail labels may be added, and
+// a person (admin) may still remove one.
+func TestBeadUpdateRefusesASupervisorRemovingAGuardrailLabel(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	guarded := []string{"needs-human", "needs-human:deploy", "needs-spec", "needs-spec:api", "secrets", "area:prod", "pci"}
+	writer := newFakeBeadWriter(beads.Bead("g-1", "guarded", beads.WithLabels(append([]string{"domain:lotan"}, guarded...))))
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, Trackers: writer.tracker,
+		BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+		Guardrails:        config.Guardrails{NeverUnattended: []string{"secrets"}},
+		GuardrailsForRepo: func(hubstore.Repo) config.Guardrails { return config.Guardrails{NeverUnattended: []string{"prod"}} },
+		NeverUnattended:   func(hubstore.Repo) []string { return []string{"pci"} },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	labels := func() []string {
+		rec, err := writer.Show("g-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.Labels
+	}
+	for _, l := range guarded {
+		code, body := apiJSON(t, http.MethodPatch, base+actionRepoURL+"/beads/g-1", sup,
+			`{"removeLabels":["domain:lotan",`+strconv.Quote(l)+`],"note":"cleared"}`)
+		if code != http.StatusConflict || body["error"] != "guardrail-label" {
+			t.Fatalf("supervisor removing %q = %d %v, want 409 guardrail-label", l, code, body)
+		}
+		if got := labels(); !slices.Contains(got, l) || !slices.Contains(got, "domain:lotan") {
+			t.Fatalf("labels after a refused removal of %q = %v, want nothing removed", l, got)
+		}
+	}
+	denied := 0
+	for _, r := range auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=bead.update") {
+		if r["target"] == "g-1" && r["outcome"] == "denied" {
+			denied++
+		}
+	}
+	if denied != len(guarded) {
+		t.Fatalf("denied bead.update audit rows = %d, want %d", denied, len(guarded))
+	}
+	if code, body := apiJSON(t, http.MethodPatch, base+actionRepoURL+"/beads/g-1", sup,
+		`{"addLabels":["needs-human:review"],"removeLabels":["domain:lotan"]}`); code != http.StatusOK {
+		t.Fatalf("supervisor adding a guardrail label and removing a plain one = %d %v, want 200", code, body)
+	}
+	if got := labels(); slices.Contains(got, "domain:lotan") || !slices.Contains(got, "needs-human:review") {
+		t.Fatalf("labels = %v, want domain:lotan removed and needs-human:review added", got)
+	}
+	if code, body := apiJSON(t, http.MethodPatch, base+actionRepoURL+"/beads/g-1", testToken,
+		`{"removeLabels":["needs-human"]}`); code != http.StatusOK || slices.Contains(labels(), "needs-human") {
+		t.Fatalf("admin removing needs-human = %d %v (labels %v), want 200 and removed", code, body, labels())
+	}
+}
+
 // unblockHub is a hub with a real store and dispatcher over writer, whose
 // supervisor token is scoped to actionRepo.
 type unblockHub struct {

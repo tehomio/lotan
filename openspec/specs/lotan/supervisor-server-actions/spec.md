@@ -438,7 +438,7 @@ When forge access is active (unless `[release_train] sync_held_prs = false`), `l
 
 ### Requirement: Open fix-bead deduplication and server-side drain guardrails
 
-`POST /api/v1/repos/{repoId}/beads` SHALL accept `dedupKey` and `fixesBead`, refusing duplicate unfinished fix beads with HTTP `409 duplicate-fix-bead` carrying `existingBeadId`, and SHALL permit `drain: true` on `bug` fix beads unless carrying `needs-human`, `needs-spec`, or `never_unattended` guardrails (`409 guardrail-blocked`). `POST /api/v1/repos/{repoId}/drains` SHALL likewise refuse guarded beads with HTTP `409 guardrail-blocked` and audit every outcome.
+`POST /api/v1/repos/{repoId}/beads` SHALL accept `dedupKey` and `fixesBead`, refusing duplicate unfinished fix beads with HTTP `409 duplicate-fix-bead` carrying `existingBeadId`, and SHALL permit `drain: true` on `bug` fix beads unless carrying `needs-human`, `needs-spec`, or `never_unattended` guardrails (`409 guardrail-blocked`). `POST /api/v1/repos/{repoId}/drains` SHALL likewise refuse guarded beads with HTTP `409 guardrail-blocked` and audit every outcome. A guardrail label SHALL NOT be removed by a plain bead write: `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (the only supervisor route that removes labels) SHALL refuse a caller other than `RoleAdmin` whose `removeLabels` names `needs-human`, `needs-spec` or a server or repository `never_unattended` token, in every form the label guardrail matches (`needs-human:<x>`, `<dimension>:<token>`), with HTTP `409 guardrail-label`, applying none of the request's edits and recording a `denied` `bead.update` audit row. A parked bead is unparked through the governed `POST /api/v1/repos/{repoId}/beads/{beadId}/unblock` with its approval, and any other guardrail label is a person's to remove. Adding a guardrail label and removing any other label stay allowed.
 
 #### Scenario: Duplicate open fix bead returns `409` with existing bead ID
 
@@ -449,6 +449,12 @@ When forge access is active (unless `[release_train] sync_held_prs = false`), `l
 
 - **WHEN** a supervisor calls `POST /api/v1/repos/{repoId}/drains` for a bead labelled `needs-human` (or calls `POST /api/v1/repos/{repoId}/beads` with `drain: true` and a `never_unattended` label)
 - **THEN** `lotan-server` refuses with HTTP `409 guardrail-blocked` and records a `denied` audit row
+
+#### Scenario: A supervisor cannot strip a guardrail label with a bead update
+
+- **WHEN** a supervisor calls `PATCH /api/v1/repos/{repoId}/beads/{beadId}` with `removeLabels` naming `needs-human`, `needs-spec:<x>` or a label carrying a server or repository `never_unattended` token
+- **THEN** `lotan-server` answers HTTP `409 guardrail-label`, leaves every label on the bead, and records a `denied` `bead.update` audit row
+- **AND** the same supervisor may add `needs-human:<x>` and remove a label that is no guardrail, and an admin may remove `needs-human`
 
 ### Requirement: Immediate worker question push and two-phase `triaging` lifecycle
 

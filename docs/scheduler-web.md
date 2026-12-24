@@ -894,7 +894,10 @@ is audited as `denied`.
   `fix_bead` budget of `fixesBead` (or of the repository).
 - `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (`{"addLabels"?,
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
-  and `POST .../beads/{beadId}/close` (`{"reason"}`).
+  and `POST .../beads/{beadId}/close` (`{"reason"}`). A non-admin caller's
+  `removeLabels` naming a guardrail label (`needs-human`, `needs-spec` or a
+  `never_unattended` token, prefixed forms included) is refused
+  `409 guardrail-label` and audited `denied`; unpark through `unblock` below.
 - `POST .../beads/{beadId}/unblock` (`{"reason","approvalId"?}`, audit action
   `bead.unblock`): the governed unpark of a bead that is `blocked` or carries
   `needs-human` / `claim-replication-halted`. It is refused `409` with
