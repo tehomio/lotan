@@ -1040,9 +1040,6 @@ stage_fake_forge() {
 stage_golden_tier_a() {
   # The replays that drive Dolt and bd (lotan-wyzs) find the verified pinned tools on PATH.
   ensure_tools
-  # The replays compile Go packages that embed gitignored generated output (payload.tar.gz, the hub
-  # dashboard, proto code), absent from a fresh checkout of the RC commit; generate it first.
-  (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" mise run go:generate) >&2
   local warm=(./internal/scheduler ./internal/hubsupervisor ./internal/supervisorrun ./internal/supervisorflows)
   # A fresh checkout (CI) lacks the generated files these packages embed.
   if [ ! -f "$repo_root/internal/payload/payload.tar.gz" ]; then
