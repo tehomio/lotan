@@ -1562,6 +1562,81 @@ func TestDeployRunnerBlanketGrantSkipsGuardedBeads(t *testing.T) {
 	}
 }
 
+// grantOnlyReader reads deploy grants but not release owners.
+type grantOnlyReader struct{ st hubstore.Store }
+
+func (g grantOnlyReader) GetDeployAuth(ctx context.Context, hubRepoID string) (hubstore.DeployAuth, error) {
+	return g.st.GetDeployAuth(ctx, hubRepoID)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// DeployRunner fails closed on an active grant it cannot fully vet: a grant
+// reader that cannot read release owners.
+func TestDeployRunnerBlanketGrantFailsClosedWithoutOwnerReader(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+		HubRepoID: repoID, GrantID: "g", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+	cardID := "deploy-fc-1"
+	details, _ := json.Marshal(supervisorflows.DeployCardDetails{
+		Dangerous: true, Matches: []string{"terraform/main.tf"}, Bead: "dep-ok",
+		Files: []string{"terraform/main.tf"}, Commit: shaA,
+	})
+	if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+		ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID, Summary: "Deploy Terraform", Details: string(details),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newFakeDoltTracker("dep", beads.Record{ID: "dep-ok", Title: "Apply Terraform", Labels: []string{"deploy"}})
+	execRunner := &fakeRunner{}
+	wake := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: repoID, Target: "dep-ok",
+		Summary: "deploy is approved", Facts: map[string]any{"card_id": cardID},
+		DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+	}
+	h := newHost(t, hubsupervisor.Options{
+		Config:   config.DefaultSupervisor(),
+		Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: wake}},
+		Counters: &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }},
+		Sink:     &fakeSink{},
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"tf": {Command: []string{"/usr/bin/terraform"}, RequireApproval: true}},
+				Runner:   execRunner,
+			},
+			Approvals:  approvals,
+			Trains:     st,
+			DeployAuth: grantOnlyReader{st: st}, // cannot read release owners
+			Audit:      st,
+			Adapter:    func(string, string) string { return "tf" },
+			Beads:      func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+			Now:        func() time.Time { return now },
+		},
+		Now: func() time.Time { return now },
+	})
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if execRunner.count() != 0 {
+		t.Fatalf("deploy executed %d time(s), want 0 (fail closed)", execRunner.count())
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(audits) != 1 {
+		t.Fatalf("audits = %+v, %v; want 1", audits, err)
+	}
+	if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, hubdeploy.ErrApprovalRequired.Error()) {
+		t.Fatalf("audit = outcome=%q reason=%q, want denied approval-required", audits[0].Outcome, audits[0].Reason)
+	}
+}
+
 func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

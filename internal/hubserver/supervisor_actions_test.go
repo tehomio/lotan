@@ -719,6 +719,26 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		}
 	}
 
+	// Nor on a deploy naming no bead: there are no labels to check (fail closed).
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+		`{"adapter":"prod","deploySha":"abc1234","changedFiles":["svc/main.go"]}`); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 1 {
+		t.Fatalf("deploy naming no bead under the grant = %d %v (runs=%d), want 409 approval-required", code, body, runs())
+	}
+	beadless := 0
+	for _, r := range auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=deploy.exec") {
+		if r["target"] != "prod" {
+			continue
+		}
+		beadless++
+		if refused, _ := field(t, jsonOf(t, r), "detail", "blanketRefused").(string); refused == "" ||
+			field(t, jsonOf(t, r), "detail", "decidedBy") == supervisorflows.DeployDecidedByBlanket {
+			t.Fatalf("beadless deploy audit = %v, want blanketRefused and no blanket decidedBy", r)
+		}
+	}
+	if beadless != 1 {
+		t.Fatalf("beadless deploy audit rows = %d, want 1", beadless)
+	}
+
 	// deploy_hold wins over the grant.
 	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":true,"reason":"incident"}`); code != http.StatusOK {
 		t.Fatalf("hold = %d", code)
