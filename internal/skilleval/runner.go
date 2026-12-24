@@ -62,6 +62,17 @@ type RunOptions struct {
 	Prices *pricing.PriceTable
 	// Progress, when set, gets one line per trial and judgment.
 	Progress io.Writer
+	// RunnerVersion is the eval runner's build (the stamped lotan
+	// version, or dev+<vcs revision> of a clean build); empty is unknown,
+	// and a suite run with an unknown runner reuses nothing.
+	RunnerVersion string
+	// UnsafeNoSandbox records that the Runner runs trials without OS
+	// sandboxing; it is part of a suite run's identity.
+	UnsafeNoSandbox bool
+	// Credentials names where the trials' provider credentials come from
+	// (key-env variable names, the host login, or none) without any value;
+	// empty is unknown and reuses nothing.
+	Credentials string
 }
 
 // MaxParallel caps RunOptions.Parallel.

@@ -333,6 +333,94 @@ func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
+func TestPrepareSuiteAffectedEmptyIsNoOp(t *testing.T) {
+	root := corpusRoot(t)
+	gitT(t, root, "init", "-q")
+	gitT(t, root, "add", "-A")
+	gitT(t, root, "commit", "-qm", "base")
+
+	if _, err := PrepareSuite(SuiteOptions{Root: root, Affected: "HEAD", Filters: []string{"no-such-*"},
+		Out: filepath.Join(t.TempDir(), "s")}); !errors.Is(err, ErrRefused) {
+		t.Errorf("--affected with a --filter matching no corpus skill: err = %v, want ErrRefused", err)
+	}
+
+	res := prepareSuite(t, SuiteOptions{Root: root, Affected: "HEAD", Filters: []string{"solo"}})
+	if res.Skills == nil || len(res.Skills) != 0 || res.TotalTrials != 0 || res.Mode != SuiteModeAffected {
+		t.Fatalf("clean --affected HEAD suite = %+v, want skills []", res.SuitePlan)
+	}
+	raw, err := os.ReadFile(filepath.Join(res.Dir, "suite.json"))
+	if err != nil || !strings.Contains(string(raw), `"skills": []`) {
+		t.Fatalf("suite.json = %s, %v; want an empty skills array", raw, err)
+	}
+	// A price table that cannot load would refuse a capped run that priced.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	write(t, filepath.Join(home, ".lotan", "prices.toml"), "not toml [")
+	r := &preflightCounter{fakeRunner: &fakeRunner{out: passing(0)}}
+	if _, err := RunSuite(context.Background(), res.Dir, RunOptions{Runner: r, MaxCostUSD: 25}); !errors.Is(err, ErrRefused) {
+		t.Errorf("unapproved empty run: err = %v, want ErrRefused", err)
+	}
+	for range 2 { // a rerun rewrites the same no-op
+		sum, err := RunSuite(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r, MaxCostUSD: 25})
+		if err != nil || sum.Skills != 0 || sum.Trials != 0 || sum.Failed() || sum.PerSkill == nil || r.ran() != 0 || r.preflights != 0 {
+			t.Fatalf("empty RunSuite = %+v, %v (%d runs, %d preflights); want a no-op", sum, err, r.ran(), r.preflights)
+		}
+	}
+	rep, err := ScoreSuite(res.Dir)
+	if err != nil || !rep.Passed || rep.Skills != 0 || rep.Results == nil || rep.RunSkills == nil {
+		t.Fatalf("empty ScoreSuite = %+v, %v; want passed with 0 skills", rep, err)
+	}
+
+	// Only an --affected suite may be empty.
+	write(t, filepath.Join(res.Dir, "suite.json"), strings.Replace(string(raw), `"mode": "affected"`, `"mode": "all"`, 1))
+	if _, err := ScoreSuite(res.Dir); !errors.Is(err, ErrRefused) {
+		t.Errorf("empty mode=all suite: err = %v, want ErrRefused", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
+func TestPrepareSuiteAffectedExcludesContentIdenticalToMain(t *testing.T) {
+	root := corpusRoot(t)
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "add", "-A")
+	gitT(t, root, "commit", "-qm", "base")
+	gitT(t, root, "checkout", "-qb", "epic")
+	editFile(t, skillSrc(root, "maker"), "Make.", "Make on the epic.")
+	gitT(t, root, "commit", "-qam", "epic work")
+	gitT(t, root, "checkout", "-q", "main")
+	editFile(t, skillSrc(root, "solo"), "Alone.", "Alone on main.")
+	gitT(t, root, "commit", "-qam", "main moves")
+	gitT(t, root, "update-ref", "refs/remotes/origin/main", "main")
+	gitT(t, root, "checkout", "-qb", "pr", "epic")
+	gitT(t, root, "merge", "-q", "--no-edit", "main") // a PR merging main into the epic
+	editFile(t, skillSrc(root, "router-child"), "Child steps.", "Child steps on HEAD.")
+
+	res := prepareSuite(t, SuiteOptions{Root: root, Affected: "epic"})
+	if got := suiteNames(res); !slices.Equal(got, []string{"router", "router-child"}) ||
+		!slices.Equal(res.ExcludedIdenticalToMain, []string{"solo"}) || res.MainRef != MainRef || res.MainCommit == "" {
+		t.Fatalf("--affected epic = %v, excluded %v, main %s@%s; want solo (identical to origin/main) dropped",
+			got, res.ExcludedIdenticalToMain, res.MainRef, res.MainCommit)
+	}
+
+	gitT(t, root, "checkout", "-q", "--", ".")
+	res = prepareSuite(t, SuiteOptions{Root: root, Affected: "epic"})
+	if len(res.Skills) != 0 || !slices.Equal(res.ExcludedIdenticalToMain, []string{"solo"}) {
+		t.Fatalf("--affected epic with only main's changes = %v, excluded %v; want an empty suite", suiteNames(res), res.ExcludedIdenticalToMain)
+	}
+	r := &fakeRunner{out: passing(0)}
+	if sum, err := RunSuite(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r}); err != nil || r.ran() != 0 || sum.Trials != 0 {
+		t.Fatalf("empty run = %+v, %v, %d trials", sum, err, r.ran())
+	}
+	if rep, err := ScoreSuite(res.Dir); err != nil || !rep.Passed || rep.Trials != 0 {
+		t.Fatalf("empty score = %+v, %v", rep, err)
+	}
+}
+
 func TestRunSuiteRelativePlanResolvesPackageGraders(t *testing.T) {
 	root := t.TempDir()
 	skillDir := filepath.Join(root, ".lotan", "skills")

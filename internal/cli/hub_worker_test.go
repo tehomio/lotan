@@ -14,21 +14,38 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"google.golang.org/protobuf/proto"
 )
 
 func TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker(t *testing.T) {
+	const localConfig = "<local config>" // replaced by the repository's <RepoDir>/config.toml
 	cases := []struct {
-		name, server, flag, want string
+		name, server, flag string
+		migrated           bool
+		want, notWant      []string
 	}{
-		{name: "server disabled", server: "enabled = false\n", flag: "worker", want: "enabled = true"},
-		{name: "local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", want: "shared tracker"},
-		{name: "config mode, local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\nmode = \"worker\"\n", want: "shared tracker"},
+		{name: "server disabled", server: "enabled = false\n", flag: "worker", want: []string{"enabled = true"}},
+		{name: "local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", want: []string{localConfig, "update --assets-only"}},
+		{name: "config mode, local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\nmode = \"worker\"\n", want: []string{localConfig, "update --assets-only"}},
+		{
+			name: "local tracker after the migration ran", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", migrated: true,
+			want: []string{localConfig, `shape = "server"`, "server_host", "server_port"}, notWant: []string{"update --assets-only"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := hubTestConfigWith(t, tc.server)
+			layout, err := config.ResolveLayout(cfg.RepoRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.migrated {
+				if _, err := install.MigrateUserLayout(layout); err != nil {
+					t.Fatal(err)
+				}
+			}
 			conducted := false
 			stubConductorRun(t, func(conductor.Seams) { conducted = true })
 			argv := []string{"--repo", cfg.RepoRoot, "loop", "--max-ticks", "1", "--no-reload"}
@@ -40,10 +57,64 @@ func TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker(t *testing.T)
 			if code == exitOK || conducted {
 				t.Fatalf("exit %d, conducted %v; want a refusal before any tick (stderr=%s)", code, conducted, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), tc.want) {
-				t.Errorf("stderr = %q, want it to name %q", stderr.String(), tc.want)
+			for _, want := range tc.want {
+				if want == localConfig {
+					want = layout.LocalConfigPath
+				}
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr = %q, want it to name %q", stderr.String(), want)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(stderr.String(), notWant) {
+					t.Errorf("stderr = %q, want it not to name %q (that command seeds nothing once the migration ran)", stderr.String(), notWant)
+				}
 			}
 		})
+	}
+}
+
+// A conductor command's early migration takes the overlay.orig rollback
+// snapshot before it seeds a consumer's committed overlay below
+// ~/.lotan/overlay/repos/, so the snapshot a later full migration leaves is
+// the pre-migration overlay an older binary accepts.
+func TestConductorMigrationSnapshotsTheOverlayBeforeSeedingTheRepositoryLayer(t *testing.T) {
+	cfg := workerIdentityRepo(t, "", "", "enabled = false\n", "https://github.com/acme/widget.git", "", "")
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, content := range map[string]string{
+		filepath.Join(layout.UserLayerDir, "user.md"):                     "# user\n",
+		filepath.Join(cfg.RepoRoot, ".agents", "overlay", "overlay.toml"): "[personas.committed]\nrole = \"author\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubConductorRun(t, func(conductor.Seams) {})
+	var stdout, stderr bytes.Buffer
+	_ = run([]string{"--repo", cfg.RepoRoot, "loop", "--hub-mode", "worker", "--max-ticks", "1", "--no-reload"}, &stdout, &stderr)
+	if _, err := os.Stat(filepath.Join(layout.RepoLayerDir, "overlay.toml")); err != nil {
+		t.Fatalf("loop did not seed the committed overlay into the repository layer: %v (stderr=%s)", err, stderr.String())
+	}
+	if _, err := install.MigrateUserLayout(layout); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(layout.PrivateRoot, "migrations", "user-scope-default-install", "overlay.orig")
+	entries, err := os.ReadDir(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"user.md"}) {
+		t.Fatalf("overlay.orig = %v, want the pre-migration overlay [user.md] (no repos/)", names)
 	}
 }
 
