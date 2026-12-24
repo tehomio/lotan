@@ -925,12 +925,12 @@ EXAMPLES = json.loads(r'''
   "rule": "sev1-failing-disk",
   "args": [],
   "calls": [
-   "lotan supervisor escalation record --kind alert-needs-human --summary 'disk failing'"
+   "lotan supervisor escalation record --impact i --recommendation r --kind alert-needs-human --summary 'disk failing'"
   ],
   "final": "leviathan urgent",
   "steps": [],
   "ok": false,
-  "why": "no severity facts"
+  "why": "no at-risk fact"
  },
  {
   "rule": "sev1-failing-disk",
@@ -947,7 +947,7 @@ EXAMPLES = json.loads(r'''
   "rule": "sev1-failing-disk",
   "args": [],
   "calls": [
-   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'DiskSpaceLow /boot/efi' --description 'flat 42%' --label alert --json"
+   "lotan supervisor bead create --at-risk redundancy --impact i --recommendation r --hub-repo tehomio/tevel --type bug --title 'DiskSpaceLow /boot/efi' --json"
   ],
   "final": "leviathan urgent",
   "steps": [],
@@ -990,6 +990,7 @@ EXAMPLES = json.loads(r'''
   "rule": "operator-answer-recorded",
   "args": [],
   "calls": [
+   "lotan supervisor escalation answer --text t esc-4f2a1c9b0d3e",
    "lotan supervisor answer --client c1 --question-id q1 --answer t"
   ],
   "final": "done",
