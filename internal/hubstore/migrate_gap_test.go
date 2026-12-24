@@ -3,46 +3,45 @@ package hubstore
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
-// TestMigrateAppliesSkippedVersionAfterLatest opens a SQLite store with one
-// registered version withheld, so the store reaches the latest version with a
-// hole below it (as a hub that ran v14 before another epic's v13 merged).
-// Once that version is registered again, the next open applies it exactly
-// once and keeps the rows written in the meantime, also across a reopen.
+// TestMigrateAppliesSkippedVersionAfterLatest models a hub that already
+// reached the latest version when a lower, never-applied version is
+// registered (as a hub that ran v14 before another epic's v13 merged). The
+// skipped version is synthetic, an unused number below the latest whose SQL
+// only creates a probe table, so the test neither depends on which real
+// migrations exist nor assumes they are independent of each other. The next
+// open applies it exactly once and keeps the rows written before, also across
+// a reopen.
 func TestMigrateAppliesSkippedVersionAfterLatest(t *testing.T) {
 	ctx := context.Background()
-	full := migrations
-	t.Cleanup(func() { migrations = full })
-	vers := SchemaVersions()
-	if len(vers) < 2 {
-		t.Fatalf("SchemaVersions() = %v, want >= 2 versions", vers)
-	}
-	skipped, latest := vers[len(vers)-2], vers[len(vers)-1]
-	var withheld []migration
-	for _, m := range full {
-		if m.version != skipped {
-			withheld = append(withheld, m)
-		}
-	}
-
 	path := filepath.Join(t.TempDir(), "hub.sqlite")
-	migrations = withheld
 	s, err := Open(ctx, Config{DSN: path})
 	if err != nil {
-		t.Fatalf("open without v%d: %v", skipped, err)
+		t.Fatal(err)
 	}
 	if err := s.UpsertRepo(ctx, Repo{HubRepoID: "o/r", DoltHost: "h", DoltPort: 3306, DoltDatabase: "d", UpdatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
 	_, hash := newTestSession(t, s, "sub-gap")
 	_ = s.Close()
-	if n := countMigrationRows(t, path, skipped); n != 0 {
-		t.Fatalf("store opened without v%d records it %d times", skipped, n)
-	}
 
-	migrations = full
+	latest := LatestSchemaVersion()
+	skipped := 0
+	for slices.Contains(SchemaVersions(), skipped) {
+		skipped++
+	}
+	if skipped >= latest {
+		t.Fatalf("no unused version below latest v%d", latest)
+	}
+	full := migrations
+	t.Cleanup(func() { migrations = full })
+	migrations = append(slices.Clip(full), migration{version: skipped, statements: []string{
+		`CREATE TABLE gap_probe (id INTEGER PRIMARY KEY)`,
+	}})
+
 	for i := 0; i < 2; i++ { // apply the skipped version, then reopen
 		s, err := Open(ctx, Config{DSN: path})
 		if err != nil {
@@ -61,7 +60,24 @@ func TestMigrateAppliesSkippedVersionAfterLatest(t *testing.T) {
 		if n := countMigrationRows(t, path, latest); n != 1 {
 			t.Fatalf("open #%d: v%d recorded %d times, want once", i, latest, n)
 		}
+		if !probeTableExists(t, path) {
+			t.Fatalf("open #%d: v%d probe table missing", i, skipped)
+		}
 	}
+}
+
+func probeTableExists(t *testing.T, path string) bool {
+	t.Helper()
+	db, err := openSQLite(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'gap_probe'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
 }
 
 func countMigrationRows(t *testing.T, path string, version int) int {
