@@ -27,6 +27,8 @@ emit() {
 }
 case "$cmdline" in
   *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
+  *" supervisor escalation answer "*) echo "answered" ;;
+  *" supervisor escalation resolve "*) echo "resolved" ;;
   *" supervisor escalation "*) echo "recorded esc-000000000000" ;;
   *" supervisor question escalate "*) echo "escalated" ;;
   *" supervisor triage extend "*) echo '{"schema":"lotan.supervisor.triage/v1","triage_extended":true}' ;;
