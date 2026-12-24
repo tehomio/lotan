@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.4](https://github.com/tehomio/lotan/compare/v0.20.3...v0.20.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **hub:** enforce scoped admin token repo scope on every hub route ([#740](https://github.com/tehomio/lotan/issues/740)) ([6dee2e6](https://github.com/tehomio/lotan/commit/6dee2e6b5d1a553c372cc66d437879f6efcc8c6d))
+
 ## [0.20.3](https://github.com/tehomio/lotan/compare/v0.20.2...v0.20.3) (2026-12-23)
 
 
