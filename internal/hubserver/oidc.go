@@ -319,12 +319,16 @@ func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, id *oidc
 // boundedReturn is the return address a sign-in may hold while pending: raw
 // when it is within oidcrp.MaxReturnLen and safeReturn accepts it, otherwise
 // the hub's root. The length is checked first so an oversized address is never
-// parsed.
+// parsed, and again on safeReturn's result because normalizing an absolute URL
+// can re-encode it past the cap.
 func (s *Server) boundedReturn(raw string, pub *url.URL) string {
 	if len(raw) > oidcrp.MaxReturnLen {
 		return "/"
 	}
-	return s.safeReturn(raw, pub)
+	if ret := s.safeReturn(raw, pub); len(ret) <= oidcrp.MaxReturnLen {
+		return ret
+	}
+	return "/"
 }
 
 // safeReturn is where a finished sign-in sends the browser: raw when it is a

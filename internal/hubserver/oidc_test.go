@@ -221,6 +221,8 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 		longReturn(oidcrp.MaxReturnLen):     longReturn(oidcrp.MaxReturnLen),
 		longReturn(oidcrp.MaxReturnLen + 1): "/",
 		longReturn(1 << 20):                 "/",
+		// Within the cap as sent but past it once normalized.
+		"http://" + hostA + "/" + strings.Repeat("é", 1000): "/",
 	} {
 		resp, body := h.signIn(hostA, ada, "?return="+url.QueryEscape(ret), "")
 		if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != want {
