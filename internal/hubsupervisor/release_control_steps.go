@@ -170,7 +170,10 @@ func (r *rcRun) walk() {
 		if !r.lockStep(*s) {
 			return
 		}
-		if act.Kind == releasecontrol.ActionStart {
+		// A pending step looked up after a restart or a returned release
+		// starts like any other: every executor looks its outside result up
+		// before it acts, and a step that may act is never left pending.
+		if act.Kind == releasecontrol.ActionStart || (act.Kind == releasecontrol.ActionLookup && s.row.Status == hubstore.ReleaseStepPending) {
 			s.row.Status, s.detail.StartedAt = hubstore.ReleaseStepRunning, new(r.now)
 			if s.kind() == releasecontrol.StepOperator {
 				s.row.Status = hubstore.ReleaseStepPending // the operator step saves its own intent
@@ -270,12 +273,11 @@ func (r *rcRun) defaultBranch() string {
 // in repo; extra are pull requests of another repository the run covers
 // (a companion, the rollout or its revert).
 func (r *rcRun) authorization(extra ...int) (*releasetrain.PlanAuthorization, error) {
-	a, err := r.c.PlanAuthorization(r.ctx, r.repo)
+	// Built from this run itself, never from whichever live run the
+	// repository's other managers follow.
+	a, err := r.planAuthorization()
 	if err != nil {
 		return nil, err
-	}
-	if a == nil || a.RunID != r.run.RunID {
-		return nil, fmt.Errorf("run %s is not the repository's live release run", r.run.RunID)
 	}
 	if len(extra) > 0 {
 		b := *a
@@ -295,15 +297,30 @@ func (r *rcRun) hold(repo hubstore.Repo) (hubstore.ReleaseTrain, releasetrain.Ho
 	return rt, h, err
 }
 
+// otherHold reports whether rt's release hold blocks this run's own merges
+// of a rollout or its revert: a hold the hub set for this run does not, any
+// other (a person's) does.
+func (r *rcRun) otherHold(rt hubstore.ReleaseTrain, hold releasetrain.Hold) bool {
+	return rt.ReleaseHold && (hold.RunID != r.run.RunID || !hold.SetByHub)
+}
+
 // humanHold reports a release hold a person set (no exception for this run).
 func (r *rcRun) humanHold() bool {
-	_, h, err := r.hold(r.repo)
+	held, err := r.humanHoldErr()
 	if err != nil {
 		r.fail("run %s: reading the release hold: %w", r.run.RunID, err)
 		return true
 	}
+	return held
+}
+
+func (r *rcRun) humanHoldErr() (bool, error) {
+	_, h, err := r.hold(r.repo)
+	if err != nil {
+		return false, err
+	}
 	ok, _ := releasetrain.CheckHold(h, r.run.RunID)
-	return !ok
+	return !ok, nil
 }
 
 // ---- pull request state ----
@@ -393,7 +410,9 @@ func (r *rcRun) execPrepare(s *rcStep) {
 			waiting = append(waiting, why)
 			continue
 		}
-		r.ensureReview(s, auth, pr)
+		if !r.ensureReview(s, auth, pr) {
+			waiting = append(waiting, fmt.Sprintf("#%d awaits its combined-change review at %s", n, shortSHA(pr.HeadSHA)))
+		}
 	}
 	for _, cp := range r.control.Companions {
 		if cp.Kind != releasecontrol.CompanionChange {
@@ -619,7 +638,7 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		return false, false
 	}
 	if isMerged {
-		r.recordMerge(s, key, n, mergeSHA, "adopted")
+		r.recordMerge(s, key, n, mergeSHA, "adopted", item)
 		return true, true
 	}
 	if !open {
@@ -634,7 +653,17 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 			r.wait(s, why)
 			return false, false
 		}
-		r.ensureReview(s, auth, pr)
+		// The review gate fails closed: an unsettled review (a moved head
+		// that needs one, or a rule that could not be read) holds the merge,
+		// and the merge is checked against the review state just recorded.
+		if !r.ensureReview(s, auth, pr) {
+			r.wait(s, fmt.Sprintf("%s awaits its combined-change review at %s", key, shortSHA(pr.HeadSHA)))
+			return false, false
+		}
+		if auth, err = r.authorization(); err != nil {
+			r.fail("run %s: %w", r.run.RunID, err)
+			return false, false
+		}
 	}
 	switch strings.ToUpper(strings.TrimSpace(pr.ChecksState)) {
 	case "SUCCESS":
@@ -680,18 +709,20 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 	if err != nil {
 		r.fail("run %s: re-reading %s: %w", r.run.RunID, key, err)
 	}
-	r.recordMerge(s, key, n, mergeSHA, "merged")
+	r.recordMerge(s, key, n, mergeSHA, "merged", item)
 	r.audit(AuditActionReleaseRunMerge, key, hubstore.AuditOK, "merged on release plan "+r.plan.PlanID,
 		map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "authority": "release-plan", "head_sha": pr.HeadSHA, "merge_sha": mergeSHA})
 	return true, true
 }
 
-func (r *rcRun) recordMerge(s *rcStep, key string, n int, mergeSHA, how string) {
+// recordMerge records pull request key as merged; LastMerge is only ever a
+// merge into the plan's own repository (item), never a companion's.
+func (r *rcRun) recordMerge(s *rcStep, key string, n int, mergeSHA, how string, item bool) {
 	if s.detail.Merged == nil {
 		s.detail.Merged = map[string]string{}
 	}
 	s.detail.Merged[key] = cmp.Or(mergeSHA, how)
-	if mergeSHA != "" {
+	if mergeSHA != "" && item {
 		s.detail.LastMerge = mergeSHA
 	}
 	s.detail.Merging = nil
@@ -802,11 +833,41 @@ func planPastQualification(state string) bool {
 	return false
 }
 
+// earlierSteps are the steps of kind that the run's earlier attempts stored.
+func (r *rcRun) earlierSteps(kind releasecontrol.StepKind) ([]rcStep, error) {
+	var out []rcStep
+	for attempt := 1; attempt < r.run.Attempt; attempt++ {
+		steps, err := r.steps(attempt)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range steps {
+			if s.kind() == kind {
+				out = append(out, s)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (r *rcRun) execQualification(s *rcStep) {
 	q, ok, err := r.latestQual()
 	if err != nil {
 		r.fail("run %s: reading qualifications: %w", r.run.RunID, err)
 		return
+	}
+	if ok {
+		// A retry qualifies again: an earlier attempt's head (its failed
+		// version) never qualifies this attempt.
+		earlier, err := r.earlierSteps(releasecontrol.StepQualification)
+		if err != nil {
+			r.fail("run %s: listing earlier attempts: %w", r.run.RunID, err)
+			return
+		}
+		if slices.ContainsFunc(earlier, func(e rcStep) bool { return e.detail.HeadSHA != "" && strings.EqualFold(e.detail.HeadSHA, q.HeadSHA) }) {
+			r.wait(s, fmt.Sprintf("awaiting a new RC qualification: %s qualified an earlier attempt", shortSHA(q.HeadSHA)))
+			return
+		}
 	}
 	switch {
 	case !ok:
@@ -1104,7 +1165,11 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 	}
 	if merged {
 		// The hub merged it before a restart (possibly its own rollout):
-		// adopt the merge, never open or merge a second one.
+		// adopt the merge, never open or merge a second one. A merge an
+		// earlier attempt rolled out (and reverted) is not this attempt's.
+		if !r.adoptableRollout(s, repo, n, mergeSHA) {
+			return false
+		}
 		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted")
 	}
 	if !open {
@@ -1155,9 +1220,11 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 		r.fail("run %s: reading %s's release train: %w", r.run.RunID, repo.HubRepoID, err)
 		return false
 	}
+	// The rollout ships inside the run's own hold (a retry after a failed
+	// soak); a hold a person set blocks it.
 	req := hubcloseout.MergeRequest{
 		Number: n, HeadSHA: pr.HeadSHA, Method: supervisorforge.MergeSquash, Title: pr.Title, PRLabels: pr.Labels, HeadRef: pr.HeadRef,
-		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold, HoldRunID: hold.RunID, HoldSetByHub: hold.SetByHub,
+		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: r.otherHold(rt, hold),
 		Plan: auth, ChecksState: pr.ChecksState,
 	}
 	s.detail.RolloutHead = pr.HeadSHA
@@ -1173,6 +1240,28 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 		r.fail("run %s: re-reading the rollout: %w", r.run.RunID, err)
 	}
 	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged")
+}
+
+// adoptableRollout reports whether rollout pull request n of repo, found
+// merged at mergeSHA, may be adopted as this attempt's rollout. A merge an
+// earlier attempt recorded was reverted by its rollback: the step fails to a
+// person, who plans a fresh rollout pull request.
+func (r *rcRun) adoptableRollout(s *rcStep, repo hubstore.Repo, n int, mergeSHA string) bool {
+	earlier, err := r.earlierSteps(releasecontrol.StepRollout)
+	if err != nil {
+		r.fail("run %s: listing earlier attempts: %w", r.run.RunID, err)
+		return false
+	}
+	used := slices.ContainsFunc(earlier, func(e rcStep) bool {
+		return strings.EqualFold(e.detail.RolloutRepo, repo.HubRepoID) &&
+			(e.detail.RolloutPR == n || (mergeSHA != "" && strings.EqualFold(e.detail.RolloutMergeSHA, mergeSHA)))
+	})
+	if !used {
+		return true
+	}
+	r.failStep(s, fmt.Sprintf("rollout pull request %s#%d merged in an earlier attempt and was rolled back", repo.HubRepoID, n), true,
+		releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: fmt.Sprintf("%s#%d needs a fresh rollout pull request", repo.HubRepoID, n)})
+	return false
 }
 
 func (r *rcRun) recordRolloutMerge(s *rcStep, repo hubstore.Repo, n int, mergeSHA, how string) bool {
@@ -1276,12 +1365,39 @@ func (r *rcRun) rolloutInstancePin(steps []rcStep, s *rcStep) {
 func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
 	if s.detail.RolloutMergeSHA == "" {
 		merge := findStep(steps, releasecontrol.StepMerge)
-		if merge == nil || merge.detail.LastMerge == "" {
+		if merge == nil {
 			r.failStep(s, "the merge step recorded no merge commit", true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "no merge to roll out"})
 			return
 		}
-		s.detail.RolloutRepo, s.detail.RolloutMergeSHA = r.repo.HubRepoID, merge.detail.LastMerge
-		s.detail.MergedAt = new(cmp.Or(merge.row.UpdatedAt, r.now))
+		// The first attempt rolls out its planned merge. A retry adopts that
+		// merge again, so its rollout is the default branch head main CI
+		// passed, which carries the run's fixes, applied since the failure.
+		head, since := merge.detail.LastMerge, cmp.Or(merge.row.UpdatedAt, r.now)
+		if r.run.Attempt > 1 {
+			rollbacks, err := r.earlierSteps(releasecontrol.StepRollback)
+			if err != nil {
+				r.fail("run %s: listing earlier attempts: %w", r.run.RunID, err)
+				return
+			}
+			if slices.ContainsFunc(rollbacks, func(rb rcStep) bool { return rb.detail.RolloutMergeSHA != "" }) {
+				r.failStep(s, "an earlier attempt's rollback reverted the planned merge; it must land again", true,
+					releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "the planned merge was reverted by an earlier rollback"})
+				return
+			}
+			head = ""
+			if ci := findStep(steps, releasecontrol.StepMainCI); ci != nil {
+				head = ci.detail.HeadSHA
+			}
+			if fixes, err := r.earlierSteps(releasecontrol.StepKind(stepKindFix)); err == nil && len(fixes) > 0 {
+				since = fixes[len(fixes)-1].row.CreatedAt
+			}
+		}
+		if head == "" {
+			r.failStep(s, "the merge step recorded no merge commit", true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "no merge to roll out"})
+			return
+		}
+		s.detail.RolloutRepo, s.detail.RolloutMergeSHA = r.repo.HubRepoID, head
+		s.detail.MergedAt = new(since)
 		if len(merge.detail.Merged) > 1 {
 			s.detail.Extra = []byte(`{"merges":` + fmt.Sprint(len(merge.detail.Merged)) + `}`)
 		}
@@ -1299,6 +1415,9 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 		return false
 	}
 	if merged {
+		if !r.adoptableRollout(s, repo, n, mergeSHA) {
+			return false
+		}
 		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted")
 	}
 	if !open {
@@ -1326,7 +1445,7 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 	}
 	if err := r.c.o.Forge.MergePR(r.ctx, repo, hubcloseout.MergeRequest{
 		Number: n, HeadSHA: pr.HeadSHA, Method: supervisorforge.MergeSquash, Title: pr.Title, PRLabels: pr.Labels, HeadRef: pr.HeadRef,
-		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold, HoldRunID: hold.RunID, HoldSetByHub: hold.SetByHub,
+		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: r.otherHold(rt, hold),
 		Plan: auth, ChecksState: pr.ChecksState,
 	}); err != nil {
 		r.wait(s, fmt.Sprintf("%s#%d did not merge: %s", repo.HubRepoID, n, scrubError(err)))
@@ -1467,7 +1586,7 @@ func (r *rcRun) awaitClaim(s *rcStep, cfg ReleaseOperatorTarget) {
 		}
 		return // a claim won the race; the next tick watches the job
 	}
-	s.row.Status, s.detail = hubstore.ReleaseStepFailed, d
+	s.row.Status, s.detail, s.stored = hubstore.ReleaseStepFailed, d, hubstore.ReleaseStepFailed
 	r.changed = true
 	r.audit(AuditActionReleaseRunStep, s.row.StepID, hubstore.AuditFailed, d.Failure, map[string]any{"run_id": r.run.RunID})
 }
@@ -1487,15 +1606,15 @@ func (r *rcRun) watchOperatorJob(s *rcStep, cfg ReleaseOperatorTarget) {
 		if fmt.Sprint(w.DatabaseID) != s.row.ExternalRef || strings.ToLower(w.Status) != "completed" {
 			continue
 		}
+		// Every write here is guarded on running (putStep): a result the
+		// job reported meanwhile is adopted, never overwritten.
 		if s.detail.JobDoneAt == nil {
 			s.detail.JobDoneAt = new(r.now)
-			r.putStep(s)
+			if !r.putStep(s) {
+				return
+			}
 		}
 		if !strings.EqualFold(w.Conclusion, "success") || r.now.Sub(*s.detail.JobDoneAt) >= ReleaseOperatorResultGrace {
-			fresh, err := r.c.o.Store.GetReleaseStep(r.ctx, s.row.StepID)
-			if err != nil || fresh.Status != hubstore.ReleaseStepRunning {
-				return // the job reported its result meanwhile
-			}
 			r.failStep(s, fmt.Sprintf("operator job %s ended %s without reporting a result", s.row.ExternalRef, cmp.Or(w.Conclusion, "unknown")), false)
 		}
 	}
@@ -1524,8 +1643,9 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		if !r.saveSoak(state) {
 			return
 		}
-		r.publishEarly(steps, s)
 	}
+	// Retried every tick until published (it returns at once after).
+	r.publishEarly(steps, s)
 	interval := cmp.Or(r.pol.SoakConfig.SampleInterval, releasesoak.DefaultSampleInterval)
 	if !state.Outcome.Terminal() && (state.LastSampleAt == nil || r.now.Sub(*state.LastSampleAt) >= interval) {
 		ev := &releasesoak.Evaluator{Config: r.pol.SoakConfig, Now: func() time.Time { return r.now }}
@@ -1553,11 +1673,24 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		}
 		r.succeed(s)
 	case releasesoak.OutcomeFailed:
+		r.recordSoakFailed(state.Reason)
 		r.diagnose(s, "the soak failed: "+state.Reason)
 	case releasesoak.OutcomeEscalate:
+		r.recordSoakFailed(state.Reason)
 		r.failStep(s, "the soak escalated: "+state.Reason, true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "soak data missing for twice its length"})
 	default:
 		r.wait(s, fmt.Sprintf("soaking until %s", state.EndAt.UTC().Format(time.RFC3339)))
+	}
+}
+
+// recordSoakFailed records the failed soak on the plan's Ring 1 promotion,
+// so it does not stay soaking.
+func (r *rcRun) recordSoakFailed(reason string) {
+	if r.c.o.Pipeline == nil {
+		return
+	}
+	if err := r.c.o.Pipeline.recordControlledSoak(r.ctx, r.repo, r.plan.PlanID, false, cmp.Or(reason, "the soak failed")); err != nil {
+		r.fail("run %s: recording the failed soak: %w", r.run.RunID, err)
 	}
 }
 

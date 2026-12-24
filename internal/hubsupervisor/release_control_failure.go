@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
@@ -56,7 +57,7 @@ func (r *rcRun) addStep(steps []rcStep, kind, target string, d rcDetail) (*rcSte
 		return nil, false
 	}
 	r.changed = true
-	return &rcStep{row: row, detail: d}, true
+	return &rcStep{row: row, detail: d, stored: row.Status}, true
 }
 
 // rolloutMerged reports whether the attempt's rollout merged: the failed
@@ -256,6 +257,12 @@ func (r *rcRun) rollingBack() {
 		r.failRollback(steps, rb, fmt.Sprintf("the attempt merged %d pull requests; one revert cannot roll them back together", len(merges.detail.Merged)))
 		return
 	}
+	if r.archetype() == releasecontrol.ArchetypeContinuousGitOps && r.run.Attempt > 1 {
+		// A retry rolled out the planned merge plus its fixes: no one
+		// commit reverts them together.
+		r.failRollback(steps, rb, "a retried continuous-gitops attempt has no single merge to revert")
+		return
+	}
 	repo := r.repoFor(ro.detail.RolloutRepo)
 	if rb.detail.RolloutMergeSHA == "" {
 		if !r.mergeRevert(steps, ro, rb, repo) {
@@ -452,6 +459,10 @@ func (r *rcRun) closeHeldFluxPRs() {
 
 var prNumberSuffix = regexp.MustCompile(`\(#(\d+)\)\s*$`)
 
+// assetUpdateSubject starts the title of a host's asset pull request
+// (internal/update publish: "chore(lotan): update repo assets to v<ver>").
+const assetUpdateSubject = "chore(lotan): update repo assets"
+
 func (r *rcRun) retrying() {
 	steps, err := r.steps(r.run.Attempt)
 	if err != nil {
@@ -465,6 +476,19 @@ func (r *rcRun) retrying() {
 			return
 		}
 	}
+	// The stop rules no fix can change are decided first: the last attempt
+	// failed, or a person holds the release.
+	held, err := r.humanHoldErr()
+	if err != nil {
+		r.fail("run %s: reading the release hold: %w", r.run.RunID, err)
+		return
+	}
+	if out := releasecontrol.CheckRetry(releasecontrol.RetryInput{
+		RunID: r.run.RunID, Attempt: r.run.Attempt, MaxAttempts: r.maxAttempts(), HumanHold: held,
+	}); out.State == releasecontrol.StateNeedsHuman {
+		r.stopRetry(f, out.Stops)
+		return
+	}
 	r.closeHeldFluxPRs()
 	label := ReleaseFixLabelPrefix + r.run.RunID
 	open, err := r.c.o.Forge.ListOpenPRs(r.ctx, r.repo, nil, []string{label})
@@ -473,12 +497,14 @@ func (r *rcRun) retrying() {
 		return
 	}
 	var stops []releasecontrol.Stop
+	changed, nOpen := false, 0
 	for _, pr := range open {
 		if !slices.Contains(pr.Labels, label) {
 			continue
 		}
+		nOpen++
 		if !slices.Contains(f.detail.FixPRs, pr.Number) {
-			f.detail.FixPRs = append(f.detail.FixPRs, pr.Number)
+			f.detail.FixPRs, changed = append(f.detail.FixPRs, pr.Number), true
 		}
 		change, err := r.fixChange(pr.Number)
 		if err != nil {
@@ -495,12 +521,21 @@ func (r *rcRun) retrying() {
 		}
 	}
 	if len(stops) > 0 {
-		r.putStep(f)
 		r.stopRetry(f, stops)
 		return
 	}
-	if len(open) > 0 {
-		r.wait(f, fmt.Sprintf("waiting for %d fix pull request(s) labeled %s", len(open), label))
+	// A new fix pull request is stored at once: the merge gate reads the
+	// run's fix pull requests from it.
+	if changed && !r.putStep(f) {
+		return
+	}
+	if nOpen > 0 {
+		r.wait(f, fmt.Sprintf("waiting for %d fix pull request(s) labeled %s", nOpen, label))
+		return
+	}
+	// Only fix pull requests that merged count; one closed unmerged (or no
+	// longer labeled) is dropped.
+	if !r.pruneFixPRs(f, label) {
 		return
 	}
 	if len(f.detail.FixPRs) == 0 {
@@ -521,13 +556,35 @@ func (r *rcRun) retrying() {
 	}
 	out := releasecontrol.CheckRetry(releasecontrol.RetryInput{
 		RunID: r.run.RunID, Attempt: r.run.Attempt, MaxAttempts: r.maxAttempts(), Changes: changes,
-		GatePaths: r.pol.GatePaths, HumanHold: r.humanHold(),
+		GatePaths: r.pol.GatePaths, HumanHold: held,
 	})
 	if out.State == releasecontrol.StateNeedsHuman {
 		r.stopRetry(f, out.Stops)
 		return
 	}
 	r.startRetry(f)
+}
+
+// pruneFixPRs keeps the run's fix pull requests that merged, dropping one
+// closed without merging or no longer labeled label. It reports false when
+// a pull request could not be read.
+func (r *rcRun) pruneFixPRs(f *rcStep, label string) bool {
+	kept := make([]int, 0, len(f.detail.FixPRs))
+	for _, n := range f.detail.FixPRs {
+		pr, open, merged, _, err := r.prState(r.repo, n)
+		if err != nil {
+			r.wait(f, fmt.Sprintf("reading fix pull request #%d: %s", n, scrubError(err)))
+			return false
+		}
+		if merged || (open && slices.Contains(pr.Labels, label)) {
+			kept = append(kept, n)
+		}
+	}
+	if len(kept) == len(f.detail.FixPRs) {
+		return true
+	}
+	f.detail.FixPRs = kept
+	return r.putStep(f)
 }
 
 // fixChange classifies fix pull request n for the retry rule.
@@ -588,6 +645,9 @@ func (r *rcRun) mergedSince(f *rcStep) ([]releasecontrol.Change, bool) {
 			}
 		case strings.HasPrefix(m.Subject, "chore(openspec): archive"):
 			c = releasecontrol.Change{PR: n, Kind: releasecontrol.ChangeArchive}
+		case strings.HasPrefix(m.Subject, assetUpdateSubject):
+			// A host's asset pull request (lotan update's publish).
+			c = releasecontrol.Change{PR: n, Kind: releasecontrol.ChangeAsset}
 		default:
 			c = releasecontrol.Change{PR: n, Kind: releasecontrol.ChangeOther}
 		}
@@ -616,14 +676,33 @@ func (r *rcRun) startRetry(f *rcStep) {
 		r.wait(f, "the next attempt waits while the release is owned by "+r.owner.OwnerName)
 		return
 	}
-	if !slices.Contains([]string{hubstore.ReleasePlanActive, hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled, hubstore.ReleasePlanReleased}, r.plan.State) {
+	// The next attempt qualifies again: the failed attempt's qualifications
+	// are superseded and its RC head is cleared first, so the pipeline never
+	// promotes (and the run never releases) the failed version again.
+	before := r.now
+	if f.detail.FailedAt != nil {
+		before = *f.detail.FailedAt
+	}
+	if !r.supersedeQuals(before) {
+		return
+	}
+	if r.plan.State == hubstore.ReleasePlanActive && (r.plan.RCHeadSHA != "" || r.plan.RCTag != "") {
+		p := r.plan
+		p.RCHeadSHA, p.RCTag, p.UpdatedAt = "", "", r.now
+		if err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, p.State); err != nil {
+			if !errors.Is(err, hubstore.ErrReleasePlanConflict) {
+				r.fail("run %s: clearing plan %s's RC head: %w", r.run.RunID, p.PlanID, err)
+			}
+			return
+		}
+	} else if !slices.Contains([]string{hubstore.ReleasePlanActive, hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled, hubstore.ReleasePlanReleased}, r.plan.State) {
 		p := r.plan
 		if _, err := releaseplan.CheckPlan(releaseplan.Request{From: p.State, Event: releaseplan.EventRetry, To: hubstore.ReleasePlanActive, Actor: releaseplan.ActorHub}); err != nil {
 			r.fail("run %s: returning plan %s for the retry: %w", r.run.RunID, p.PlanID, err)
 			return
 		}
 		from := p.State
-		p.State, p.WaitingReason, p.UpdatedAt = hubstore.ReleasePlanActive, "", r.now
+		p.State, p.WaitingReason, p.RCHeadSHA, p.RCTag, p.UpdatedAt = hubstore.ReleasePlanActive, "", "", "", r.now
 		if err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, from); err != nil {
 			if !errors.Is(err, hubstore.ErrReleasePlanConflict) {
 				r.fail("run %s: returning plan %s for the retry: %w", r.run.RunID, p.PlanID, err)
@@ -642,6 +721,30 @@ func (r *rcRun) startRetry(f *rcStep) {
 			fmt.Sprintf("Release run %s starts attempt %d of %d after its fixes merged", r.run.RunID, r.run.Attempt, r.maxAttempts()),
 			fmt.Sprintf("attempt:%d", r.run.Attempt), map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt})
 	}
+}
+
+// supersedeQuals marks the plan's qualifications that started before the
+// failure superseded: the failed attempt's. One started since qualifies the
+// fixed head. An admin waiver stays; execQualification refuses an earlier
+// attempt's head anyway.
+func (r *rcRun) supersedeQuals(before time.Time) bool {
+	quals, err := r.c.o.Store.ListReleaseQualifications(r.ctx, hubstore.ReleaseQualificationFilter{HubRepoID: r.repo.HubRepoID, PlanID: r.plan.PlanID})
+	if err != nil {
+		r.fail("run %s: listing qualifications: %w", r.run.RunID, err)
+		return false
+	}
+	for _, q := range quals {
+		if q.Status == hubstore.ReleaseQualSuperseded || q.Status == hubstore.ReleaseQualWaived || q.WaivedBy != "" || q.StartedAt.After(before) {
+			continue
+		}
+		q.Status, q.UpdatedAt = hubstore.ReleaseQualSuperseded, r.now
+		if _, err := r.c.o.Store.UpsertReleaseQualification(r.ctx, q); err != nil {
+			r.fail("run %s: superseding qualification %s: %w", r.run.RunID, q.QualID, err)
+			return false
+		}
+		r.changed = true
+	}
+	return true
 }
 
 // ---- success ----

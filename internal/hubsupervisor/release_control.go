@@ -188,6 +188,7 @@ type ReleaseControlStore interface {
 	ListReleasePlans(ctx context.Context, f hubstore.ReleasePlanFilter) ([]hubstore.ReleasePlan, error)
 	UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error
 	ListReleaseQualifications(ctx context.Context, f hubstore.ReleaseQualificationFilter) ([]hubstore.ReleaseQualification, error)
+	UpsertReleaseQualification(ctx context.Context, q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, error)
 	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
 	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
 }
@@ -675,10 +676,22 @@ func (r *rcRun) saveRun(next hubstore.ReleaseRun, event releasecontrol.RunEvent,
 	return true
 }
 
-// rcStep is one stored step with its decoded detail.
+// rcStep is one stored step with its decoded detail. stored is the status
+// the store held when the step was read or last written: every write is a
+// compare-and-set on it, so a claim, result or confirmation another writer
+// recorded meanwhile is never overwritten.
 type rcStep struct {
 	row    hubstore.ReleaseStep
 	detail rcDetail
+	stored string
+}
+
+func newRCStep(row hubstore.ReleaseStep) rcStep {
+	var d rcDetail
+	if strings.TrimSpace(row.DetailJSON) != "" {
+		_ = json.Unmarshal([]byte(row.DetailJSON), &d)
+	}
+	return rcStep{row: row, detail: d, stored: row.Status}
 }
 
 func (s rcStep) kind() releasecontrol.StepKind { return releasecontrol.StepKind(s.row.Kind) }
@@ -711,27 +724,37 @@ func (r *rcRun) steps(attempt int) ([]rcStep, error) {
 	}
 	out := make([]rcStep, 0, len(rows))
 	for _, row := range rows {
-		var d rcDetail
-		if strings.TrimSpace(row.DetailJSON) != "" {
-			_ = json.Unmarshal([]byte(row.DetailJSON), &d)
-		}
-		out = append(out, rcStep{row: row, detail: d})
+		out = append(out, newRCStep(row))
 	}
 	return out, nil
 }
 
-// putStep records s's status, external ref and detail.
+// putStep records s's status, external ref and detail, only while the
+// stored status is still the one s was read with. When another writer (an
+// operator job's claim or result, a person's confirmation) moved the step
+// meanwhile, s takes the stored row instead and putStep reports false.
 func (r *rcRun) putStep(s *rcStep) bool {
 	raw, err := json.Marshal(s.detail)
 	if err != nil {
 		r.fail("step %s: encoding detail: %w", s.row.StepID, err)
 		return false
 	}
-	if err := r.c.o.Store.UpdateReleaseStepResult(r.ctx, s.row.StepID, s.row.Status, s.row.ExternalRef, string(raw), r.now); err != nil {
+	expected := cmp.Or(s.stored, s.row.Status)
+	err = r.c.o.Store.TransitionReleaseStepStatus(r.ctx, s.row.StepID, expected, s.row.Status, s.row.ExternalRef, string(raw), r.now)
+	switch {
+	case errors.Is(err, hubstore.ErrReleaseStepConflict):
+		if row, gerr := r.c.o.Store.GetReleaseStep(r.ctx, s.row.StepID); gerr == nil {
+			*s = newRCStep(row)
+		} else {
+			r.fail("step %s: re-reading: %w", s.row.StepID, gerr)
+		}
+		r.changed = true
+		return false
+	case err != nil:
 		r.fail("step %s: recording %s: %w", s.row.StepID, s.row.Status, err)
 		return false
 	}
-	s.row.DetailJSON, s.row.UpdatedAt = string(raw), r.now
+	s.row.DetailJSON, s.row.UpdatedAt, s.stored = string(raw), r.now, s.row.Status
 	r.changed = true
 	return true
 }
@@ -1067,7 +1090,9 @@ func (r *rcRun) digestStands() bool {
 
 // ---- the plan authorization other managers use ----
 
-// activeRun is repo's newest live run.
+// activeRun is repo's live run that other managers follow: the oldest
+// approved one (the run the controller drives first), else the oldest
+// draft. A draft attached later never displaces an approved run.
 func (c *ReleaseController) activeRun(ctx context.Context, hubRepoID string) (hubstore.ReleaseRun, bool, error) {
 	runs, err := c.o.Store.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{HubRepoID: hubRepoID, States: liveRunStates})
 	if err != nil {
@@ -1076,6 +1101,16 @@ func (c *ReleaseController) activeRun(ctx context.Context, hubRepoID string) (hu
 	if len(runs) == 0 {
 		return hubstore.ReleaseRun{}, false, nil
 	}
+	approved := func(r hubstore.ReleaseRun) bool { return strings.TrimSpace(r.ControlDigest) != "" }
+	slices.SortStableFunc(runs, func(a, b hubstore.ReleaseRun) int {
+		if aa, ba := approved(a), approved(b); aa != ba {
+			if aa {
+				return -1
+			}
+			return 1
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
 	return runs[0], true, nil
 }
 
@@ -1100,6 +1135,12 @@ func (c *ReleaseController) PlanAuthorization(ctx context.Context, repo hubstore
 		return nil, err
 	}
 	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run, plan: plan, control: control}
+	return r.planAuthorization()
+}
+
+// planAuthorization is what r's run authorizes now.
+func (r *rcRun) planAuthorization() (*releasetrain.PlanAuthorization, error) {
+	run, plan, control := r.run, r.plan, r.control
 	in, err := r.digestInput()
 	if err != nil {
 		return nil, err
@@ -1173,7 +1214,26 @@ func (c *ReleaseController) PromoteCarried(ctx context.Context, repo hubstore.Re
 	if run.Attempt <= 1 || strings.TrimSpace(run.ControlDigest) == "" {
 		return false, nil
 	}
-	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run}
+	switch run.State {
+	case hubstore.ReleaseRunNeedsHuman, hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying:
+		return false, nil // the run is not going ahead: nothing carries over
+	}
+	plan, err := c.o.Store.GetReleasePlan(ctx, run.PlanID)
+	if err != nil {
+		return false, err
+	}
+	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
+	if err != nil {
+		return false, err
+	}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run, plan: plan, control: control}
+	in, err := r.digestInput()
+	if err != nil {
+		return false, err
+	}
+	if releasecontrol.Digest(in) != run.ControlDigest {
+		return false, nil // the approval no longer covers the plan's contents
+	}
 	for attempt := 1; attempt < run.Attempt; attempt++ {
 		steps, err := r.steps(attempt)
 		if err != nil {

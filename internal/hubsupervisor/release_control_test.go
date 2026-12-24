@@ -59,6 +59,8 @@ type rcRig struct {
 	c       *hubsupervisor.ReleaseController
 	control string
 	wakes   []supervisorflows.WakeException
+	// sides, when set, answers the combined-change review rule.
+	sides *fakeSides
 }
 
 func newRCRig(t *testing.T, control string) *rcRig {
@@ -113,12 +115,16 @@ func newRCRig(t *testing.T, control string) *rcRig {
 // server.
 func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 	t.Helper()
-	c, err := hubsupervisor.NewReleaseController(hubsupervisor.ReleaseControllerOptions{
+	o := hubsupervisor.ReleaseControllerOptions{
 		Store: g.st, Forge: g.f, Policy: func(hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy { return g.pol },
 		Pipeline: &hubsupervisor.ReleasePipelineManager{Store: g.st, Now: g.clk.now,
 			Policy: func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy { return pipelinePolicy() }},
 		Runtime: g.rt, Fleet: g.fleet, Reverter: noReverter{}, InstanceID: "hub-a", Now: g.clk.now,
-	})
+	}
+	if g.sides != nil {
+		o.Sides = g.sides
+	}
+	c, err := hubsupervisor.NewReleaseController(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,8 +437,22 @@ func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testin
 	if run.Attempt != 2 {
 		t.Fatalf("attempt = %d, want 2", run.Attempt)
 	}
-	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanActive {
-		t.Fatalf("plan = %s, want active again for the retry", p.State)
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanActive || p.RCHeadSHA != "" {
+		t.Fatalf("plan = %s at %q, want active again with the failed attempt's RC head cleared", p.State, p.RCHeadSHA)
+	}
+	quals, err := g.st.ListReleaseQualifications(ctx, hubstore.ReleaseQualificationFilter{HubRepoID: repoID, PlanID: rcPlan})
+	if err != nil || len(quals) != 1 || quals[0].Status != hubstore.ReleaseQualSuperseded {
+		t.Fatalf("qualifications = %+v, %v; want the failed attempt's superseded", quals, err)
+	}
+	// Even a plan promoted at the failed head again does not qualify the
+	// second attempt: it never releases the failed version twice.
+	g.qualify(t, rcRelSHA, "0.16.0")
+	for range 5 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunQualifying {
+		t.Fatalf("run = %s, want the second attempt waiting for a new qualification", got.State)
 	}
 	g.qualify(t, rcRelSHA2, "0.16.1")
 	// The second rollout is a fresh companion of the same settings.
@@ -463,7 +483,11 @@ func TestReleaseControlAsksInsteadOfRollingBackAnUnprovenDatabase(t *testing.T) 
 	queueOtherPlan(t, g)
 	run := g.attach(t)
 	g.qualify(t, rcRelSHA, "0.16.0")
+	promo := seedRing1(t, g.st, rcPlan, "relpromo-1")
 	soakFailed(t, g, run.RunID)
+	if got, err := g.st.GetReleasePromotion(ctx, promo); err != nil || got.Status != hubstore.ReleasePromoFrozen {
+		t.Fatalf("Ring 1 promotion = %+v, %v; want the failed soak recorded on it", got, err)
+	}
 
 	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 3)
 	if g.f.count("revert") != 0 {
@@ -722,8 +746,16 @@ func TestReleasePipelineLeavesTheSoakAndTheCycleCapToReleaseControl(t *testing.T
 		t.Fatal(err)
 	}
 	rig.m.Control = c
-	if _, err := rig.m.HandleSoakHealthy(ctx, repoID, "relpromo-x"); err == nil {
-		t.Fatal("recorded a soak result the controller did not measure")
+	putPlan(t, rig.st, hubstore.ReleasePlan{
+		PlanID: "p-soak", HubRepoID: repoID, Archetype: string(releasecontrol.ArchetypeVersionedArtifact), TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanSoaking, RCHeadSHA: rcRelSHA, CreatedAt: rpStart, UpdatedAt: rpStart,
+	})
+	promo := seedRing1(t, rig.st, "p-soak", "relpromo-x")
+	if _, err := rig.m.HandleSoakHealthy(ctx, repoID, promo); !errors.Is(err, hubsupervisor.ErrSoakControlled) {
+		t.Fatalf("healthy soak report = %v, want refused: only the controller measures the soak", err)
+	}
+	if got, err := rig.st.GetReleasePromotion(ctx, promo); err != nil || got.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("Ring 1 promotion = %+v, %v; want it still soaking", got, err)
 	}
 	// Two failed RC cycles do not escalate the plan: the run counts attempts.
 	if _, err := rig.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
@@ -744,5 +776,219 @@ func TestReleasePipelineLeavesTheSoakAndTheCycleCapToReleaseControl(t *testing.T
 	}
 	if p, _ := rig.st.GetReleasePlan(ctx, "p-rc"); p.State != hubstore.ReleasePlanActive {
 		t.Fatalf("plan = %s, want active: release control replaces the RC cycle cap", p.State)
+	}
+}
+
+// seedRing1 stores plan planID's soaking Ring 1 promotion.
+func seedRing1(t *testing.T, st hubstore.Store, planID, promoID string) string {
+	t.Helper()
+	if _, err := st.UpsertReleasePromotion(context.Background(), hubstore.ReleasePromotion{
+		PromoID: promoID, HubRepoID: repoID, PlanID: planID, ReleaseTag: "v0.16.0", CommitSHA: rcRelSHA,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, StartedAt: rpStart, UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return promoID
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+func TestReleaseControlHoldsAPlannedMergeWhoseMovedHeadNeedsACombinedReview(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	g.sides = &fakeSides{}
+	g.c = g.controller(t)
+	g.f.setPR(repoID, 10, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	run := g.attach(t)
+	g.until(t, run.RunID, hubstore.ReleaseRunMerging, 10)
+	// A sync moves the head; both sides now changed the same package.
+	const moved = "abababababababababababababababababababab"
+	g.sides.share(moved)
+	g.f.setPR(repoID, 10, func(p *fakeRCPR) { p.pr.HeadSHA, p.pr.ChecksState = moved, "SUCCESS" })
+	for range 3 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if g.f.count("merge r1#10") != 0 {
+		t.Fatalf("calls = %v, want the moved head held for its combined-change review", g.f.calls)
+	}
+	if len(g.woke(hubsupervisor.WakeReleaseReviewNeeded)) != 1 {
+		t.Fatalf("wakes = %+v, want one review request for the moved head", g.wakes)
+	}
+	if err := g.c.RecordReview(context.Background(), run.RunID, 10, moved, "pass", "", supActor); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
+	if g.f.count("merge r1#10") != 1 {
+		t.Fatalf("calls = %v, want the reviewed head merged", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestReleaseControlKeepsTheApprovedRunsAuthorityWhenAnotherPlanGetsADraft(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	queueOtherPlan(t, g)
+	run := g.attach(t)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	if _, err := g.c.AttachControl(ctx, repoID, "plan-2", []byte(`{"items":[{"pr":30,"coupling":"none"}],"databaseRollback":"proven"}`), supActor); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := g.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
+	if err != nil || auth == nil || auth.RunID != run.RunID || !auth.Approved {
+		t.Fatalf("authorization = %+v, %v; want the approved run's, not the newer draft's", auth, err)
+	}
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+func TestReleaseControlNeverOverwritesAClaimThatLandsWhileItLooksTheJobUp(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"databaseRollback"`, 1))
+	run := g.attach(t)
+	for range 10 {
+		if g.f.count("dispatch") > 0 {
+			break
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	step := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	if step.Status != hubstore.ReleaseStepDispatched {
+		t.Fatalf("operator step = %s, want dispatched", step.Status)
+	}
+	// Past the claim timeout the hub looks the job up; the job claims the
+	// step while it does, and its run is still in progress.
+	g.f.setWorkflowRuns(rcTevel, "release_tf_vault_prod.yml", github.WorkflowRun{DatabaseID: 555, Status: "in_progress"})
+	g.f.onListRuns = func() {
+		g.f.onListRuns = nil
+		if err := g.st.TransitionReleaseStepStatus(ctx, step.StepID, hubstore.ReleaseStepDispatched, hubstore.ReleaseStepRunning, "555", step.DetailJSON, g.clk.now()); err != nil {
+			t.Error(err)
+		}
+	}
+	g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseOperatorClaimTimeout + time.Minute)
+	g.tick(t)
+	got := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	if got.Status != hubstore.ReleaseStepRunning || got.ExternalRef != "555" {
+		t.Fatalf("operator step = %s (%q), want the claim kept", got.Status, got.ExternalRef)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestReleaseControlRetriesAStagedMonorepoPinThroughItsOwnHold(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeStagedMonorepo), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	pin := func(n int, version string) {
+		g.f.addPR(repoID, supervisorforge.PRSummary{Number: n, Title: "chore: pin instances to " + version, HeadRef: "release-pin/" + version, BaseRef: "main",
+			HeadSHA: fmt.Sprintf("%040x", 0xbeef00+n), Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"}, "instances/prod.yaml")
+	}
+	deployed := func(ns ...int) {
+		var runs []github.WorkflowRun
+		for _, n := range ns {
+			runs = append(runs, github.WorkflowRun{DatabaseID: int64(n), Status: "completed", Conclusion: "success", HeadSHA: fmt.Sprintf("%040x", 0xabc000+n)})
+		}
+		g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", runs...)
+	}
+	pin(20, "0.16.0")
+	deployed(20, 4001, 21)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	if hold, _ := g.st.GetReleaseTrainHoldRunID(ctx, repoID); hold != run.RunID {
+		t.Fatalf("hold_run_id = %q, want the run's own hold", hold)
+	}
+
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 11, Title: "fix: deploy", HeadRef: "fix/deploy", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, "internal/deploy.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	g.f.setPR(repoID, 11, func(p *fakeRCPR) { p.merged = true })
+	g.f.heads[repoID+"/main"] = rcMainSHA2
+	g.f.setRuns(rcMainSHA2, github.WorkflowRun{DatabaseID: 901, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA2})
+	g.f.releases["v0.16.1"] = &supervisorforge.ReleaseView{TagName: "v0.16.1", Assets: []supervisorforge.ReleaseAsset{{Name: "x"}}}
+	run = g.until(t, run.RunID, hubstore.ReleaseRunPreparing, 5)
+	g.qualify(t, rcRelSHA2, "0.16.1")
+	pin(21, "0.16.1")
+
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 60)
+	if g.f.count("merge r1#21") != 1 {
+		t.Fatalf("calls = %v, want the retry's pin merged inside the run's own hold", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+func TestReleaseControlVerifiesAGitOpsRolloutOnItsOwnMergeNotItsCompanions(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"change"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet = false
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	run := g.attach(t)
+	g.qualify(t, rcItemSHA, "")
+	merge := fmt.Sprintf("%040x", 0xabc000+10)
+	for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+		g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 40)
+	if g.f.count("merge "+rcTevel+"#3598") != 1 {
+		t.Fatalf("calls = %v, want the companion merged too", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+func TestReleaseControlRetriesOnlyAfterAFixMergesAndKeepsEveryNewFix(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	label := []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 12, Title: "fix: a", HeadRef: "fix/a", BaseRef: "main", HeadSHA: rcItemSHA, Labels: label, ChecksState: "SUCCESS"}, "internal/a.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	// The first fix is abandoned and a second one replaces it.
+	g.f.setPR(repoID, 12, func(p *fakeRCPR) { p.closed = true })
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 13, Title: "fix: b", HeadRef: "fix/b", BaseRef: "main", HeadSHA: rcItemSHA, Labels: label, ChecksState: "SUCCESS"}, "internal/b.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	auth, err := g.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
+	if err != nil || !slices.Contains(auth.FixPRs, 13) {
+		t.Fatalf("authorization = %+v, %v; want the new fix #13 stored at once", auth, err)
+	}
+	g.f.setPR(repoID, 13, func(p *fakeRCPR) { p.closed = true })
+	for range 3 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying || got.Attempt != 1 {
+		t.Fatalf("run = %s attempt %d, want no retry without a merged fix", got.State, got.Attempt)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+func TestReleaseControlAsksAtOnceAfterTheLastAttemptRollsBack(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	g.pol.MaxAttempts = 1
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+	if g.f.count("merge "+rcTevel+"#4001") != 1 {
+		t.Fatalf("calls = %v, want the failed version rolled back first", g.f.calls)
+	}
+	nh := g.woke(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopAttemptsExhausted)) {
+		t.Fatalf("needs-human wakes = %+v, want the attempts-exhausted stop", nh)
 	}
 }

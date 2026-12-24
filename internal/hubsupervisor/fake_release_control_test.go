@@ -44,6 +44,8 @@ type fakeRCForge struct {
 	commits  int
 	// onMerge runs after a merge, outside the lock.
 	onMerge func(repo string, n int)
+	// onListRuns runs before ListWorkflowRuns answers, outside the lock.
+	onListRuns func()
 }
 
 func newFakeRCForge() *fakeRCForge {
@@ -192,6 +194,12 @@ func (f *fakeRCForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha
 }
 
 func (f *fakeRCForge) ListWorkflowRuns(_ context.Context, repo hubstore.Repo, workflow string, _ hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
+	f.mu.Lock()
+	hook := f.onListRuns
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.wfRuns[repo.HubRepoID+"/"+workflow]), nil
@@ -350,6 +358,31 @@ func (quietSignals) ReadStuckWork(context.Context) (releasesoak.StuckWorkReading
 	return releasesoak.StuckWorkReading{}, nil
 }
 func (quietSignals) ReadAlerts(context.Context) ([]releasesoak.AlertReading, error) { return nil, nil }
+
+// fakeSides answers the combined-change review rule's "what did each side
+// change": heads in shared changed the same Go package on both sides.
+type fakeSides struct {
+	mu     sync.Mutex
+	shared map[string]bool
+}
+
+func (f *fakeSides) share(head string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.shared == nil {
+		f.shared = map[string]bool{}
+	}
+	f.shared[head] = true
+}
+
+func (f *fakeSides) ChangedSides(_ context.Context, _ hubstore.Repo, _, headRef string) (hubcloseout.ChangedSides, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.shared[headRef] {
+		return hubcloseout.ChangedSides{BranchFiles: []string{"internal/hubserver/widget.go"}, BaseFiles: []string{"internal/hubserver/routes.go"}}, nil
+	}
+	return hubcloseout.ChangedSides{BranchFiles: []string{"internal/hubserver/widget.go"}, BaseFiles: []string{"docs/readme.md"}}, nil
+}
 
 // noReverter stands in for the mirror: the fake forge opens reverts itself.
 type noReverter struct{}
