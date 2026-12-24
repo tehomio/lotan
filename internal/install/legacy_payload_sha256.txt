@@ -10,7 +10,6 @@
 #     awk -F'\t' '$2 ~ /^\.lotan\/(adapters\/[^\/]+\.toml|(adapters\/templates|personas|schemas|scripts|skills|workflows)\/)/ && $2 !~ /^\.lotan\/(skills|workflows)\/[^\/]+\/(evals|tests)\// {split($1, m, " "); print m[3]}' |
 #     sort -u | while read -r blob; do git cat-file blob "$blob" | sha256sum | cut -d' ' -f1; done | sort -u
 017132ae3e5e275d6233bee3779966d6f28573a33dd85fd9e8486f0ef1e35d11
-017132ae3e5e275d6233bee3779966d6f28573a33dd85fd9e8486f0ef1e35d11
 0368cf65c5683322b6767882deff7d6ec82c738a08ac49b5242657c0d8014854
 04ecc54acce8bf11ec6df117c05a23d5476d24905d96b33851b88905e9efdda4
 054190f6f14d960d1bbaa09cc8c3916b3c02a753e7872dc85f5e7646dd8c65a3
