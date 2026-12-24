@@ -448,10 +448,15 @@ func (c *Client) open(state, binding string) (pendingSignIn, error) {
 }
 
 // spend records that the sign-in with state, started at created, signed
-// someone in. It returns false when the state was spent before. Expired
-// states are dropped: their bindings no longer open.
+// someone in. It returns false when the state was spent before, or when the
+// sign-in has expired since open checked it: a callback slow at the provider
+// must not spend a state whose used entry was already swept. Expired states
+// are dropped: their bindings no longer open.
 func (c *Client) spend(state string, created time.Duration) bool {
 	now := c.elapsed()
+	if now-created > pendingTTL {
+		return false
+	}
 	c.usedMu.Lock()
 	defer c.usedMu.Unlock()
 	if _, used := c.used[state]; used {

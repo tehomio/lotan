@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,6 +202,87 @@ func TestASignInExpiresTenMinutesAfterItStarts(t *testing.T) {
 		if !errors.Is(err, c.want) {
 			t.Fatalf("callback %v after the start: %v, want %v", c.wait, err, c.want)
 		}
+	}
+}
+
+// holdTokenRequest delays the token request that carries code until release
+// is closed, and closes reached once that request is waiting.
+type holdTokenRequest struct {
+	code    string
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (h *holdTokenRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+		if strings.Contains(string(body), "code="+h.code) {
+			close(h.reached)
+			<-h.release
+		}
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
+	h := newHarness(t, "")
+	ctx := context.Background()
+	start0 := time.Now()
+	var offset atomic.Int64
+	clock := func() time.Time { return start0.Add(time.Duration(offset.Load())) }
+	hold := &holdTokenRequest{reached: make(chan struct{}), release: make(chan struct{})}
+	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+
+	start, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codes [2]string
+	for i := range codes {
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes[i] = cb.Query().Get("code")
+	}
+	hold.code = codes[1]
+	finish := func(code string) error {
+		_, err := client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: code, Binding: start.Binding})
+		return err
+	}
+
+	// The second callback passes the expiry check just before the sign-in
+	// expires and waits at the provider.
+	offset.Store(int64(9*time.Minute + 55*time.Second))
+	slow := make(chan error, 1)
+	go func() { slow <- finish(codes[1]) }()
+	<-hold.reached
+	if err := finish(codes[0]); err != nil {
+		t.Fatalf("first callback: %v", err)
+	}
+
+	// Once the sign-in has expired, another sign-in's spend sweeps its entry.
+	offset.Store(int64(10*time.Minute + time.Second))
+	other, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := h.idp.Authorize(other.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Finish(ctx, oidcrp.FinishRequest{State: other.State, Code: cb.Query().Get("code"), Binding: other.Binding}); err != nil {
+		t.Fatalf("other sign-in: %v", err)
+	}
+
+	close(hold.release)
+	if err := <-slow; !errors.Is(err, oidcrp.ErrInvalidState) {
+		t.Fatalf("second callback after the sweep: %v, want ErrInvalidState", err)
 	}
 }
 
