@@ -158,6 +158,7 @@ func TestDetectMigrationVersionsOnRealHubstore(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate
 func TestCheckMigrationCollisions(t *testing.T) {
 	main := []int{1, 2, 3, 4}
 	tests := []struct {
