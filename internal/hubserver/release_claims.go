@@ -379,7 +379,19 @@ func (t ReleaseOperatorTarget) workflowRef() string {
 	return strings.TrimSpace(t.Repository) + "/.github/workflows/" + strings.TrimSpace(t.Workflow) + "@" + t.ref()
 }
 
-// matches reports why claims are not a workflow_dispatch run of t on its
+// workflowRefMatches reports whether ref is t's workflow_ref. Only the
+// repository owner/name compares case-insensitively (GitHub treats it so);
+// the workflow path and the ref compare exactly.
+func (t ReleaseOperatorTarget) workflowRefMatches(ref string) bool {
+	repo := strings.TrimSpace(t.Repository)
+	if len(ref) < len(repo) || !strings.EqualFold(ref[:len(repo)], repo) {
+		return false
+	}
+	want := t.workflowRef()
+	return ref[len(repo):] == want[len(repo):]
+}
+
+// mismatch reports why claims are not a workflow_dispatch run of t on its
 // ref, or "" when they are.
 func (t ReleaseOperatorTarget) mismatch(c OIDCClaims) string {
 	switch {
@@ -389,7 +401,7 @@ func (t ReleaseOperatorTarget) mismatch(c OIDCClaims) string {
 		return fmt.Sprintf("repository %q is not the target's %q", c.Repository, t.Repository)
 	case c.Ref != t.ref():
 		return fmt.Sprintf("ref %q is not %q", c.Ref, t.ref())
-	case !strings.EqualFold(c.WorkflowRef, t.workflowRef()):
+	case !t.workflowRefMatches(c.WorkflowRef):
 		return fmt.Sprintf("workflow_ref %q is not %q", c.WorkflowRef, t.workflowRef())
 	case c.EventName != ReleaseStepEvent:
 		return fmt.Sprintf("event_name %q is not %q", c.EventName, ReleaseStepEvent)
@@ -672,6 +684,11 @@ func (s *Server) handleReleaseStepClaim(w http.ResponseWriter, r *http.Request) 
 		s.deny(w, r, c.ev, http.StatusForbidden, "operator-workflow-mismatch", why)
 		return
 	}
+	if strings.TrimSpace(c.claims.RunID) == "" {
+		// Without a run_id the step would run with no run able to report it.
+		s.deny(w, r, c.ev, http.StatusForbidden, "operator-workflow-mismatch", "the token carries no run_id")
+		return
+	}
 	if c.step.Status != hubstore.ReleaseStepDispatched {
 		s.deny(w, r, c.ev, http.StatusConflict, "release-step-claimed",
 			fmt.Sprintf("release step %s is %s, not dispatched", c.step.StepID, c.step.Status))
@@ -705,14 +722,23 @@ func (s *Server) handleReleaseStepClaim(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// releaseRunAtStep checks that c's run is current at c's step: the step
-// belongs to the run's attempt and is its earliest unfinished step, the run
-// is neither finished nor waiting for a person, its approved plan names the
-// target, and no admin owns the release.
+// releaseRunAtStep checks that c's run is current at c's step: its approved
+// plan names the target, the run is in the state the plan's operator step
+// runs in (the state of the step kind it follows), the step belongs to the
+// run's attempt and is its earliest unfinished step, and no admin owns the
+// release. It fails closed: a run in any other state (rolling back, fixing,
+// retrying, waiting for a person, finished, or at another step kind) is not
+// at the step, so no target is released into a rollback (design §5).
 func (s *Server) releaseRunAtStep(w http.ResponseWriter, r *http.Request, c releaseStepCtx) bool {
-	switch c.run.State {
-	case hubstore.ReleaseRunReleased, hubstore.ReleaseRunCancelled, hubstore.ReleaseRunNeedsHuman:
-		s.deny(w, r, c.ev, http.StatusConflict, "release-run-not-at-step", fmt.Sprintf("release run %s is %s", c.run.RunID, c.run.State))
+	control, err := releasecontrol.Parse([]byte(c.run.ControlJSON))
+	if err != nil || strings.TrimSpace(c.run.ControlDigest) == "" || !control.CoversOperatorTarget(c.detail.Target) {
+		s.deny(w, r, c.ev, http.StatusConflict, "operator-target-not-planned",
+			fmt.Sprintf("the approved plan of release run %s does not name operator target %q", c.run.RunID, c.detail.Target))
+		return false
+	}
+	if want, ok := control.OperatorStepState(c.detail.Target); !ok || c.run.State != string(want) {
+		s.deny(w, r, c.ev, http.StatusConflict, "release-run-not-at-step",
+			fmt.Sprintf("release run %s is %s, not executing the operator step for %q", c.run.RunID, c.run.State, c.detail.Target))
 		return false
 	}
 	if c.step.Attempt != c.run.Attempt {
@@ -727,12 +753,6 @@ func (s *Server) releaseRunAtStep(w http.ResponseWriter, r *http.Request, c rele
 	}
 	if err != nil || cur.StepID != c.step.StepID {
 		s.deny(w, r, c.ev, http.StatusConflict, "release-run-not-at-step", fmt.Sprintf("release run %s is not at step %s", c.run.RunID, c.step.StepID))
-		return false
-	}
-	control, err := releasecontrol.Parse([]byte(c.run.ControlJSON))
-	if err != nil || strings.TrimSpace(c.run.ControlDigest) == "" || !control.CoversOperatorTarget(c.detail.Target) {
-		s.deny(w, r, c.ev, http.StatusConflict, "operator-target-not-planned",
-			fmt.Sprintf("the approved plan of release run %s does not name operator target %q", c.run.RunID, c.detail.Target))
 		return false
 	}
 	owner, err := c.st.GetReleaseOwner(r.Context(), c.run.HubRepoID)

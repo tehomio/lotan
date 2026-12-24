@@ -178,6 +178,10 @@ func TestOperatorStepClaimAcceptsOnlyTheDispatchedWorkflowsOIDCTokenOnce(t *test
 		"other ref":   func(c map[string]any) { c["ref"] = "refs/heads/feature" },
 		"push event":  func(c map[string]any) { c["event_name"] = "push" },
 		"other repos": func(c map[string]any) { c["repository"] = "tehomio/zaphon" },
+		"workflow file in another case": func(c map[string]any) {
+			c["workflow_ref"] = "TehomIO/Tevel/.github/workflows/Release_TF_Vault_Prod.yml@refs/heads/main"
+		},
+		"no run_id": func(c map[string]any) { delete(c, "run_id") },
 	} {
 		if code, resp := f.post(f.step.StepID, "claim", f.token(f.key, edit), claim); code != http.StatusForbidden {
 			t.Fatalf("%s: claim = %d %v, want 403", name, code, resp)
@@ -273,13 +277,21 @@ func TestOperatorStepClaimRefusesAStepTheRunIsNotAtOrAnAdminOwnsTheRelease(t *te
 		t.Fatalf("claim behind an unfinished earlier step = %d %v, want 409 release-run-not-at-step", code, resp)
 	}
 
-	waiting := f.run
-	waiting.State = hubstore.ReleaseRunNeedsHuman
-	if err := f.st.UpdateReleaseRun(ctx, waiting); err != nil {
-		t.Fatal(err)
-	}
-	if code, resp := claim(f.step.StepID, f.nonce); code != http.StatusConflict || resp["error"] != "release-run-not-at-step" {
-		t.Fatalf("claim while the run needs a human = %d %v, want 409 release-run-not-at-step", code, resp)
+	// The step runs after the rollout, so only a rolling_out run executes
+	// it: a run rolling back, fixing, retrying, waiting for a person, done or
+	// at another step kind's state releases no target.
+	for _, state := range []string{
+		hubstore.ReleaseRunNeedsHuman, hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunFixing,
+		hubstore.ReleaseRunRetrying, hubstore.ReleaseRunSoaking, hubstore.ReleaseRunPreparing, hubstore.ReleaseRunReleased,
+	} {
+		other := f.run
+		other.State = state
+		if err := f.st.UpdateReleaseRun(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		if code, resp := claim(f.step.StepID, f.nonce); code != http.StatusConflict || resp["error"] != "release-run-not-at-step" {
+			t.Fatalf("claim while the run is %s = %d %v, want 409 release-run-not-at-step", state, code, resp)
+		}
 	}
 	if err := f.st.UpdateReleaseRun(ctx, f.run); err != nil {
 		t.Fatal(err)
