@@ -783,8 +783,16 @@ one whose repository and pull request a pending hub approval card already covers
 SHALL be resolved as a duplicate. When the hub is not sure, it SHALL show the
 card: a sev1 (or an escalation with the empty severity of an older runner)
 SHALL NOT be closed because its alert only went quiet past the quiet window
-(`supervisorflows.QuietCleared`), nor closed or parked because a pending
-approval card or an open bead mentions its pull request. A parked escalation
+(`supervisorflows.QuietCleared`), nor closed because a pending approval card
+mentions its pull request, nor parked for any open bead (one naming its pull
+request or closeout epic, or a child of that epic); a quiet clear that leaves
+a sev1 open SHALL keep the operator's answer to it. Level pruning SHALL keep
+an escalation while the flow still emits its dedup key or any key merged into
+it (`SupervisorEscalation.merged_keys`). One alert SHALL be one card: a
+recorded escalation with the same `alert:` cause in the same repository
+updates the open one. A closeout Release Please PR's CI wait SHALL count from
+the first sight of its current head, so a merge to the base that moves the
+head is no stuck release. A parked escalation
 whose state gets worse (`supervisorflows.Worse`) SHALL reopen `needs_decision`
 with `what_changed`, as an answered one does. A legacy record loaded without a
 severity carries no facts; one that is `needs_decision` and not a Renovate one
@@ -802,8 +810,8 @@ runtime (`rollback-failed`) SHALL carry `at_risk` production and an impact
 fault (a failing disk or its SMART errors or self-test, a degraded pool, scrub
 errors, a stale or failed backup or backup verification, for example
 `ProxmoxSmartSectorErrors`, `TruenasScrubErrors`, `PbsBackupStale`,
-`PbsVerifyFailed`) SHALL carry `at_risk` redundancy and data (sev1) whatever
-severity word it carries, a missing or unknown one included, so its actionable
+`PbsVerifyFailed`), judged on its title and body and never its channel's name,
+SHALL carry `at_risk` redundancy and data (sev1) whatever severity word it carries, a missing or unknown one included, so its actionable
 `new-alert` wake opens a card. With the defects flow hosted, a webhook alert
 that is a sev1 SHALL still wake the supervisor with a sev1 alert wake, and its
 resolve SHALL close that card.
@@ -823,7 +831,7 @@ resolve SHALL close that card.
 
 #### Scenario: Nothing serious goes silent
 
-- **WHEN** a parked card's pool loses a second disk, a failing-disk or stale-backup alert arrives labelled `warning` or with no severity word, the alert behind a sev1 goes quiet for the quiet window, a pending approval card or an open fix bead names a sev1's pull request, a `workflow:<name>` sev1 has only a success from before it was created, the hub's Vault token needs a person, or a release fails or its soak freezes the train
+- **WHEN** a parked card's pool loses a second disk, a failing-disk or stale-backup alert arrives labelled `warning` or with no severity word, the alert behind a sev1 goes quiet for the quiet window, a pending approval card or an open fix bead names a sev1's pull request, a `workflow:<name>` sev1 has only a success from before it was created, the hub's Vault token needs a person, a release fails or its soak freezes the train, a release failure merges into an open release approval card, or an open child of a sev1's epic waits for a person
 - **THEN** each of them is, or stays, an open sev1 `needs_decision` escalation that counts as needs-you
 - **AND** the sev1 closes only when its alert resolves, its bead or pull request closes, or a later run of the same workflow passes
 

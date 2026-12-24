@@ -1169,7 +1169,7 @@ func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, fi
 		facts["never_unattended_hit"] = tok
 	}
 	facts["admit"] = admit
-	r.addSeverityFacts(facts, m, channel, key)
+	r.addSeverityFacts(facts, m, key)
 	return WakeException{
 		Kind:     AlertsWakeNewAlert,
 		Severity: WakeActionable,
@@ -1214,7 +1214,7 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 	if r.src.ParentEpic != "" {
 		facts["parent_epic"] = r.src.ParentEpic
 	}
-	r.addSeverityFacts(facts, m, channel, key)
+	r.addSeverityFacts(facts, m, key)
 	return WakeException{
 		Kind:     AlertsWakeRecurringNoise,
 		Severity: WakeEscalate,
@@ -1232,14 +1232,16 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 // backup names redundancy and data whatever severity word the alert carries
 // (missing and unknown words included), so it is a sev1; any other paging
 // alert is left to Classify's default (production).
-func (r *alertsRun) addSeverityFacts(facts map[string]any, m AlertsFeedMessage, channel, key string) {
-	addAlertSeverityFacts(facts, r.name, m, channel, key)
+func (r *alertsRun) addSeverityFacts(facts map[string]any, m AlertsFeedMessage, key string) {
+	addAlertSeverityFacts(facts, r.name, m, key)
 }
 
-func addAlertSeverityFacts(facts map[string]any, source string, m AlertsFeedMessage, channel, key string) {
+func addAlertSeverityFacts(facts map[string]any, source string, m AlertsFeedMessage, key string) {
 	facts[FactCause] = alertCause(source, key)
 	facts[FactAlertKey] = key
-	if storageFault(alertPages(m.Severity), channel, m.Title, m.Body) {
+	// The alert's own words judge it, never its channel's name: any "error"
+	// alert in a channel such as alerts-backup is no storage fault.
+	if storageFault(alertPages(m.Severity), m.Title, m.Body) {
 		facts[FactAtRisk] = []string{AtRiskRedundancy, AtRiskData}
 		facts[FactImpact] = "Storage or backup fault (pool, disk, scrub or backup): redundancy or data may be at risk: " + Scrub(m.Title, alertsFieldBytes)
 	}
@@ -1262,7 +1264,7 @@ func AlertSev1Wake(source string, m AlertsFeedMessage, repo string) (w WakeExcep
 		"title": m.Title, "body": m.Body, "url": m.URL,
 		FactAlertSeverity: m.Severity, FactAlertState: m.State,
 	}
-	addAlertSeverityFacts(facts, source, m, channel, key)
+	addAlertSeverityFacts(facts, source, m, key)
 	if sev, _, _ := Classify(AlertsFlowName, AlertsWakeNewAlert, WakeEscalate, facts); sev != Sev1 {
 		return WakeException{}, false
 	}

@@ -198,6 +198,7 @@ func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 	st.Escalations[0].Severity, st.Escalations[0].Impact, st.Escalations[0].AtRisk = "sev1", "pool degraded", []string{"redundancy"}
 	st.Escalations[0].Subject, st.Escalations[0].Cause, st.Escalations[0].WhatChanged = "o/r|bead|b-1", "bead:b-1", "condition 1->2"
 	st.Escalations[0].Answer, st.Escalations[0].AnsweredAt = "on it", at
+	st.Escalations[0].MergedKeys = []string{"k-later"}
 	st.RecentlyClosed = []EscalationRecord{{ID: "esc-9", Kind: "k", Summary: "over", ClosedAt: at, CloseReason: "cause cleared: pr:#4"}}
 	full := RuntimeStateProto(st, false)
 	if rc := full.GetRecentlyClosed(); len(rc) != 1 || rc[0].GetClosedAt() != "2026-05-01T12:30:00Z" || rc[0].GetCloseReason() != "cause cleared: pr:#4" {
@@ -206,7 +207,7 @@ func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 	got := full.GetEscalations()
 	if s := got[0]; s.GetSeverity() != "sev1" || s.GetImpact() != "pool degraded" || !slices.Equal(s.GetAtRisk(), []string{"redundancy"}) ||
 		s.GetSubject() != "o/r|bead|b-1" || s.GetCause() != "bead:b-1" || s.GetWhatChanged() != "condition 1->2" ||
-		s.GetAnswer() != "on it" || s.GetAnsweredAt() != "2026-05-01T12:30:00Z" {
+		s.GetAnswer() != "on it" || s.GetAnsweredAt() != "2026-05-01T12:30:00Z" || !slices.Equal(s.GetMergedKeys(), []string{"k-later"}) {
 		t.Fatalf("severity fields = %v", s)
 	}
 	if len(got) != 3 {

@@ -729,7 +729,9 @@ func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
 	}
 	pr := strconv.Itoa(rp.Number)
 	now := int(r.env.Now.Unix())
-	seenKey := r.key("rp-seen", pr)
+	// The CI wait counts from the first sight of this head: a merge to the
+	// base moves the head and restarts CI, which is no stuck release.
+	seenKey := r.key("rp-seen", pr, rp.HeadSHA)
 	if r.env.Counters.Get(seenKey) == 0 {
 		if _, err := r.env.Counters.Add(seenKey, now); err != nil {
 			return nil, err

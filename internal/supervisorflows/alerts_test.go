@@ -1420,11 +1420,12 @@ func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 		"SmartDeviceUnhealthy": "", "ZfsPoolUnhealthy": "pool tank 70% used", "BackupTooOld": "", "PbsBackupNotRun": "",
 		"PbsBackupDidNotRun": "", "Nightly backup missed": "",
 	}
-	calm := []string{"Scrub took longer than usual", "PBS datastore usage above 90%", "API p99 latency high"}
+	calm := []string{"Scrub took longer than usual", "PBS datastore usage above 90%", "API p99 latency high", "API error rate high"}
 	var msgs []AlertsFeedMessage
 	for _, word := range []string{"warning", "", "info", "none", "unusual", "p3", "minor"} {
 		for i, title := range append(slices.Sorted(maps.Keys(faults)), calm...) {
-			m := alertMsg(fmt.Sprintf("%s-%d", word, i), "alerts-infra", "firing")
+			// The channel's name never makes a fault (N7 of the release review).
+			m := alertMsg(fmt.Sprintf("%s-%d", word, i), "alerts-backup", "firing")
 			m.Fingerprint, m.Severity, m.Title, m.Body = fmt.Sprintf("%s-%d", word, i), word, title, faults[title]
 			msgs = append(msgs, m)
 			_, fault := faults[title]

@@ -153,8 +153,9 @@ func (e *EscalationStore) List(ctx context.Context) ([]EscalationRecord, error) 
 // Record upserts an escalation the supervisor raises. Kind and Summary are
 // required. It updates the open record with the same Flow, Kind and Target
 // (Repo equal or either empty) or, failing that, the open record with the same
-// subject (supervisorflows.Subject), so one subject appears once and a
-// supervisor that records instead of updating cannot duplicate a seeded card;
+// subject (supervisorflows.Subject), or else caused by the same alert
+// (sameAlertCause), so one subject or alert appears once and a supervisor that
+// records instead of updating cannot duplicate a seeded card;
 // otherwise it creates an untracked record keyed Flow|Kind|Repo|Target.
 // Non-empty fields overwrite; the record's Repo is set only while it is empty.
 // The severity is re-derived from the classification facts. On a subject the
@@ -192,6 +193,11 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 		})
 		if i < 0 {
 			i = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return sameSubject(x.Subject, cand.Subject) })
+		}
+		if i < 0 {
+			// One alert is one card: a record about the alert's bead merges
+			// into the one recorded under the alert key (an MCP sev1).
+			i = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return sameAlertCause(x, cand) })
 		}
 		if i < 0 {
 			f.apply(&cand)
@@ -407,8 +413,8 @@ func closeEscalationsWhere(s *RuntimeState, match func(EscalationRecord) (bool, 
 // flow reported cleared (supervisorflows.FlowReport.Cleared): those flow
 // raised, and those the supervisor recorded (no flow). A quiet clear
 // (supervisorflows.QuietCleared) closes no sev1: silence is not a fix. It
-// also forgets the answer memories of those causes, and returns the closed
-// records.
+// also forgets the answer memories of those causes, except one a quiet clear
+// left open, and returns the closed records.
 func clearCauses(s *RuntimeState, flow string, causes []string, now time.Time) []EscalationRecord {
 	if len(causes) == 0 {
 		return nil
@@ -421,7 +427,12 @@ func clearCauses(s *RuntimeState, flow string, causes []string, now time.Time) [
 		return closes, "cause cleared: " + x.Cause
 	}, true, now)
 	maps.DeleteFunc(s.Answers, func(_ string, a AnswerMemory) bool {
-		return a.Cause != "" && slices.ContainsFunc(causes, func(c string) bool { cause, _ := supervisorflows.ParseCleared(c); return cause == a.Cause })
+		return a.Cause != "" && slices.ContainsFunc(causes, func(c string) bool {
+			cause, quiet := supervisorflows.ParseCleared(c)
+			// A quiet clear that left a sev1 of the cause open keeps the
+			// operator's answer to it.
+			return cause == a.Cause && (!quiet || !slices.ContainsFunc(s.Escalations, func(x EscalationRecord) bool { return x.Cause == cause }))
+		})
 	})
 	return closed
 }

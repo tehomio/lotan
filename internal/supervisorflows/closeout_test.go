@@ -794,6 +794,27 @@ func TestCloseoutSkipsOwnedPRMergeAndContinuesSyncAndTracking(t *testing.T) {
 	})
 }
 
+// TestReleasePRWaitCountsFromTheFirstSightOfItsHead pins that a Release Please
+// PR waiting for a person whose head moves (a merge to the base) restarts the
+// CI wait: the new head's pending CI is no stuck release until it has waited
+// the full release_please_wait_minutes itself.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestReleasePRWaitCountsFromTheFirstSightOfItsHead(t *testing.T) {
+	h := newCoHarness(releaseEpic("human"))
+	openReleasePR(h)
+	h.gh.CI[coHead] = model.CiSuccess
+	wantKinds(t, h.tick(t), WakeReleasePRApproval)
+	// An hour later a merge to main moves the head; its CI is pending.
+	h.now = h.now.Add(time.Hour)
+	const next = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	h.forge.PRs[len(h.forge.PRs)-1].HeadSHA = next
+	h.gh.CI[next] = model.CiPending
+	wantKinds(t, h.tick(t))
+	h.now = h.now.Add(time.Duration(h.cfg.Closeout.ReleasePleaseWaitMins)*time.Minute + time.Second)
+	wantKinds(t, h.tick(t), WakeReleaseFailed)
+}
+
 // TestStuckReleaseWakesAreSev1 pins that a closeout release-failed wake, for a
 // failed release run or a Release Please PR whose CI failed, blocks
 // everything behind it and so classifies sev1 with an impact.

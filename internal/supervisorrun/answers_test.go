@@ -429,7 +429,8 @@ func TestParkedEscalationReopensWhenItGetsWorse(t *testing.T) {
 // TestQuietAlertNeverClosesASev1 drives the real alerts flow: two warning
 // alerts go quiet past the quiet window. The one the supervisor marked
 // redundancy at risk (a sev1) stays open, silence is not a fix; the plain
-// warning closes. A resolve of the sev1's alert closes it.
+// warning closes, and the answer to the sev1 is kept. A resolve of the
+// sev1's alert closes it and forgets the answer.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestQuietAlertNeverClosesASev1(t *testing.T) {
@@ -478,6 +479,9 @@ func TestQuietAlertNeverClosesASev1(t *testing.T) {
 	if risky.Severity != supervisorflows.Sev1 || plain.Severity != supervisorflows.Sev2 {
 		t.Fatalf("records = %s / %s, want sev1 and sev2", risky.Severity, plain.Severity)
 	}
+	if _, err := es.Answer(ctx, risky.ID, "disk ordered", ""); err != nil {
+		t.Fatal(err)
+	}
 
 	clock.Advance(time.Duration(config.DefaultQuietClearMinutes+60) * time.Minute)
 	var cleared []string
@@ -492,10 +496,13 @@ func TestQuietAlertNeverClosesASev1(t *testing.T) {
 	if len(st.Escalations) != 1 || st.Escalations[0].ID != risky.ID {
 		t.Fatalf("after the quiet window = %+v, want only the sev1 left open", st.Escalations)
 	}
+	if _, ok := st.Answers[st.Escalations[0].Subject]; !ok {
+		t.Fatalf("after the quiet window answers = %+v, want the answer to the open sev1 kept", st.Answers)
+	}
 
 	apply(ingest("m3", "nas-temp", "NAS fan stopped", "resolved"))
-	if st, _ = es.Store.Load(); len(st.Escalations) != 0 {
-		t.Fatalf("after the resolve = %+v, want the sev1 closed", st.Escalations)
+	if st, _ = es.Store.Load(); len(st.Escalations) != 0 || len(st.Answers) != 0 {
+		t.Fatalf("after the resolve = %+v, answers %+v, want the sev1 closed and its answer forgotten", st.Escalations, st.Answers)
 	}
 }
 

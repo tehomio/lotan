@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -549,9 +550,10 @@ func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 }
 
 // TestStaleReconcilerNeverHidesASev1OnAMention pins that a pending approval
-// card on a PR closes, and an open bead naming the PR (or a closeout's epic)
-// parks, only a non-sev1 escalation about it: a sev1 (or one with no
-// severity, from an older supervisor) stays in front of the operator.
+// card on a PR closes, and an open bead naming the PR (or a closeout's epic,
+// or a child of that epic) parks, only a non-sev1 escalation about it: a sev1
+// (or one with no severity, from an older supervisor) stays in front of the
+// operator, even while an open child of its epic waits for a person.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestStaleReconcilerNeverHidesASev1OnAMention(t *testing.T) {
@@ -563,7 +565,8 @@ func TestStaleReconcilerNeverHidesASev1OnAMention(t *testing.T) {
 	prs := supervisorforge.NewFakeClient()
 	prs.PRs = []supervisorforge.PRSummary{{Number: 7, HeadSHA: shaA}, {Number: 8, HeadSHA: shaA}}
 	tracker := newFakeDoltTracker("b", beads.Record{ID: "fix-8", Status: beads.StatusInProgress, Title: "fix(ci): repair PR #8"},
-		beads.Record{ID: "b-ep1", IssueType: "epic"}, beads.Record{ID: "b-docs", Title: "docs: mention b-ep1 in changelog"})
+		beads.Record{ID: "b-ep1", IssueType: "epic"}, beads.Record{ID: "b-docs", Title: "docs: mention b-ep1 in changelog"},
+		beads.Record{ID: "b-ep1.1", Parent: "b-ep1", Labels: []string{"needs-human"}})
 	if _, err := st.PutApproval(ctx, hubstore.Approval{HubRepoID: repoID, ApprovalID: "ap-7", Kind: supervisorflows.RenovateMergeApprovalKind,
 		TargetRef: "#7", Summary: "card", DetailsJSON: `{"head_sha":"` + shaA + `"}`, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
@@ -666,5 +669,61 @@ func TestPruneClearedNeverClosesASev1ForQuiet(t *testing.T) {
 	r.PruneCleared(ctx, []string{cause})
 	if got := relay.state("sup-1"); len(got) != 0 {
 		t.Fatalf("after a resolve: %v, want every escalation of the cause closed", got)
+	}
+}
+
+// TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted pins N1 of the
+// release review: a release-failed sev1 the runner merged into an open
+// release-pr-approval card (the head moved and its CI went red) stays open on
+// a server closeout run that emits only the merged key, while a card none of
+// whose keys the run emitted still closes.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	forge := supervisorforge.NewFakeClient()
+	forge.PRs = append(forge.PRs, supervisorforge.PRSummary{
+		Number: 9, HeadRef: "release-please--branches--main", BaseRef: "main", HeadSHA: shaB,
+		Title: "chore(main): release 0.14.1", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	})
+	key := func(kind, sha string) string {
+		return strings.Join([]string{supervisorflows.CloseoutFlowName, kind, repoID, "9", sha}, "|")
+	}
+	approval := func(id string, merged ...string) *hubpb.SupervisorEscalation {
+		return &hubpb.SupervisorEscalation{
+			Id: id, Flow: supervisorflows.CloseoutFlowName, Kind: supervisorflows.WakeReleasePRApproval, Repo: repoID, Target: "9",
+			DedupKey: key(supervisorflows.WakeReleasePRApproval, shaA), MergedKeys: merged, Severity: string(supervisorflows.Sev1),
+		}
+	}
+	relay := newFakeEscalations("sup-1",
+		approval("e-card", key(supervisorflows.WakeReleaseFailed, shaB)),
+		approval("e-stale"),
+	)
+	cfg := config.DefaultSupervisor()
+	cfg.Closeout.Enabled = true
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.CloseoutFlow{
+			Source: &supervisorflows.FakeCloseoutSource{List: []supervisorflows.CloseoutEpic{{
+				Repo: repoID, Epic: "e1", Stage: model.CloseoutAwaitingReleasePR, ReleaseMode: "release-please",
+				ReleasePRMerge: "human", ReleasePRNumber: 9,
+			}}},
+			Git: &supervisorflows.FakeCloseoutGit{},
+			GH:  &supervisorflows.FakeCloseoutGH{CI: map[string]model.CiState{shaB: model.CiFailure}},
+		}},
+		Forge:    hubsupervisor.ServerForge{Forges: fakeForges{forge}, Trains: st},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     &fakeSink{},
+		Stale:    &hubsupervisor.StaleReconciler{Repos: st, Escalations: relay},
+	})
+	if err := h.RunFlow(ctx, supervisorflows.CloseoutFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-card:needs_decision"}) {
+		t.Fatalf("escalations = %v, want e-card kept by its merged release-failed key and e-stale closed", got)
 	}
 }

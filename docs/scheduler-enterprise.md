@@ -702,7 +702,7 @@ enabled = false
 max_rebase_rounds = 3             # 1..10
 max_fix_rounds = 3                # 0..10
 auto_close_research_epics = true
-release_please_wait_minutes = 5   # 1..30
+release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head
 
 [supervisor.deploy]
 enabled = false
@@ -913,10 +913,12 @@ whose provider severity pages (`critical`, `emergency`, `alert`, `fatal`, `disas
 `resolved` message or when its bead closes. A quiet clear is reported as
 `quiet:alert:<source>|<key>` (`supervisorflows.QuietCleared`): it closes the alert's non-sev1
 escalations only, never a sev1 (for example one the supervisor marked `at_risk` redundancy), since
-silence is not a fix.
+silence is not a fix; the operator's answer to that open sev1 is kept, so it does not
+return as a fresh card.
 Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity` and
 `alert_state`. An alert that names a storage or backup fault carries `at_risk` `redundancy` and
-`data`, which makes it a sev1 whatever its severity word (`warning`, none or an unknown one): a
+`data`, which makes it a sev1 whatever its severity word (`warning`, none or an unknown one),
+judged on the alert's own title and body, never its channel's name: a
 paging alert naming a pool or disk fault, or any alert naming storage or a backup together with
 something wrong with it (errors, failed, degraded, faulted, stale, missing, ...), such as
 `ProxmoxSmartSectorErrors`, `ProxmoxSmartMediaErrors`, `ProxmoxSmartSelfTestFailed`,
@@ -1553,7 +1555,8 @@ is sent `actionable`, the runner refuses to seed it whatever its severity, and
 it closes the open escalations about the same card (target = approval id),
 the card's target in the same repository (a leading `#` ignored) or its bead.
 The hub keeps the rest honest itself. After each successful run of a server
-flow with tracked kinds it resolves the escalations of those kinds whose key
+flow with tracked kinds it resolves the escalations of those kinds whose key,
+and every key the runner merged into it (`SupervisorEscalation.merged_keys`),
 the run no longer emitted, as the runner does for local flows, skipping a
 repository the run could not read and every one while the flow backs off
 (an escalation with no repository closes only for the hub-wide `vault`). Every minute a
@@ -1564,7 +1567,7 @@ and withdraws a pending card whose PR is merged, closed or no longer at the
 card's pinned `head_sha`, or whose `bead` is closed. An escalation an open or
 `in_progress` fix bead is draining (its title or description names `PR #<n>`,
 or, for `closeout`, a non-epic child of the epic outside its post-merge phase
-or a title naming it; never `research-epic-open`) is parked with
+or a title naming it; never `research-epic-open`, and never a sev1) is parked with
 reason `auto: superseded by active fix bead <id>` and returned to
 `needs_decision` once no such bead is active; other parks are never touched.
 The same pass closes an obsolete Renovate fix bead: an open, `in_progress` or
@@ -1585,8 +1588,8 @@ completed default-branch run of that workflow succeed after the escalation's
 `created_at` (`ListWorkflowRuns`; a `304` reuses the last runs; an older
 success, a run with no workflow id, or runs of two workflows sharing the name, close nothing). A sev1
 (or an escalation with no severity) is never resolved for a pending card nor
-parked for a fix bead that names its pull request or its closeout epic (only a
-child of the epic parks it); one parked that way before
+parked for a fix bead (one naming its pull request or its closeout epic, or a
+child of that epic, which may be undrained or wait for a person); one parked that way before
 is returned to `needs_decision`. Every escalation the pass leaves open is stamped checked. A cause
 a hub flow run, or an alert webhook batch, reports gone (`FlowReport.Cleared`,
 `AlertsIngestResult.Cleared`) resolves the escalations with that cause at once
@@ -1711,8 +1714,9 @@ supervisor is needed:
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
-  and target, or else by subject, so it updates a seeded card instead of
-  duplicating it. The classification flags `--at-risk
+  and target, or else by subject, or else by the same `alert:` cause in the same
+  repository, so it updates a seeded card instead of duplicating it (an MCP
+  alert's `alert-sev1` and its later `alert-needs-human` record are one card). The classification flags `--at-risk
   production|data|redundancy|security|release` (repeatable), `--impact TEXT`,
   `--blocking`, `--alert-severity WORD`, `--alert-state WORD`,
   `--condition-rank N` and `--cause CAUSE` derive its severity; on an answered
