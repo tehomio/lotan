@@ -308,3 +308,37 @@ func TestApprovalContracts(t *testing.T) {
 		t.Errorf("ParsePromoteApprovalDetails without head_sha succeeded, want refusal")
 	}
 }
+
+// An admin may move a frozen plan out of its freeze, to any state a failed
+// soak freezes or to needs_human; nobody else may, and no other state is a
+// way in. A non-owner admin is warned.
+func TestAdminUnfreezeLeavesAFrozenPlanOnlyForAPerson(t *testing.T) {
+	for _, to := range append(slices.Clone(FreezeOnSoakFailureStates()), PlanNeedsHuman) {
+		d, err := CheckPlan(Request{From: PlanFrozen, Event: EventAdminUnfreeze, To: to, Actor: ActorAdmin, Owned: true, IsOwner: true})
+		if err != nil || d.WarnOwner {
+			t.Errorf("owner unfreezes to %s = %+v, %v; want allowed without a warning", to, d, err)
+		}
+		if d, err := CheckPlan(Request{From: PlanFrozen, Event: EventAdminUnfreeze, To: to, Actor: ActorAdmin, Owned: true}); err != nil || !d.WarnOwner {
+			t.Errorf("other admin unfreezes to %s = %+v, %v; want allowed and warned", to, d, err)
+		}
+		for _, actor := range []Actor{ActorSupervisor, ActorHub} {
+			var te *TransitionError
+			if _, err := CheckPlan(Request{From: PlanFrozen, Event: EventAdminUnfreeze, To: to, Actor: actor}); !errors.As(err, &te) || te.Code != CodeActorNotAllowed {
+				t.Errorf("%s unfreezes to %s = %v, want %s", actor, to, err, CodeActorNotAllowed)
+			}
+		}
+	}
+	for _, to := range []string{PlanReleased, PlanCancelled, PlanFrozen} {
+		if _, err := CheckPlan(Request{From: PlanFrozen, Event: EventAdminUnfreeze, To: to, Actor: ActorAdmin}); err == nil {
+			t.Errorf("admin unfreeze to %s allowed, want refused", to)
+		}
+	}
+	for _, from := range PlanStates {
+		if from == PlanFrozen {
+			continue
+		}
+		if _, err := CheckPlan(Request{From: from, Event: EventAdminUnfreeze, To: PlanNeedsHuman, Actor: ActorAdmin}); err == nil {
+			t.Errorf("admin unfreeze of a %s plan allowed, want refused", from)
+		}
+	}
+}

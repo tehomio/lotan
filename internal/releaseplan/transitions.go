@@ -120,6 +120,11 @@ const (
 	// EventUnfreeze returns a plan a release run's failed soak froze to the
 	// state it had, once that run released.
 	EventUnfreeze Event = "unfreeze"
+	// EventAdminUnfreeze is an admin's way out of any freeze (POST
+	// /release-plans/{id}/unfreeze, release control only): the plan goes to
+	// the state a release run's freeze recorded for it, back to plan
+	// approval when it has a migration collision, or else to needs_human.
+	EventAdminUnfreeze Event = "admin_unfreeze"
 )
 
 // Release promotion events.
@@ -145,7 +150,7 @@ var (
 		EventQualificationRunning, EventQualificationPassed, EventAutoPromote, EventQualificationFailed,
 		EventQualificationExhausted, EventPromote, EventApprovePromote, EventRejectPromote, EventReleased,
 		EventSoakHealthy, EventSoakFailed, EventFreeze, EventRecordWaiting, EventRetry, EventCarryPromote,
-		EventUnfreeze,
+		EventUnfreeze, EventAdminUnfreeze,
 	}
 	PromoEvents = []Event{
 		EventPromoOpen, EventPromoStaged, EventPromoHealthy, EventPromoFleet, EventPromoSoakFailed, EventPromoRecord,
@@ -223,8 +228,9 @@ func selfLoops(froms []string, ev Event, t Transition) []Transition {
 // Every writer of a plan's state goes through CheckPlan; anything not listed
 // is refused. Cancelled and released plans have no way out. A frozen plan
 // leaves only through EventUnfreeze, which the hub causes for the plans a
-// release run's failed soak froze once that run released; otherwise only an
-// explicit human action (a freeze, which keeps it frozen) touches it.
+// release run's failed soak froze once that run released, or through
+// EventAdminUnfreeze, an admin's explicit unfreeze; a freeze keeps it
+// frozen.
 var PlanTransitions = slices.Concat(
 	[]Transition{
 		{From: PlanNone, Event: EventCreate, To: PlanActive, Actors: routeActors, OwnerGated: true, NoApprovalRequired: true},
@@ -275,6 +281,9 @@ var PlanTransitions = slices.Concat(
 	many([]string{PlanActive, PlanQualifying, PlanAwaitingPromotionApproval}, EventCarryPromote, PlanPromoting,
 		Transition{Actors: hubOnly, OwnerGated: true}),
 	unfreezeTransitions(),
+	// An admin's way out of any freeze: it moves the release forward again,
+	// so a non-owner admin is warned.
+	adminUnfreezeTransitions(),
 )
 
 // unfreezeTransitions return a frozen plan to any state a failed soak
@@ -283,6 +292,16 @@ func unfreezeTransitions() []Transition {
 	out := make([]Transition, 0, len(queued))
 	for _, to := range queued {
 		out = append(out, Transition{From: PlanFrozen, Event: EventUnfreeze, To: to, Actors: hubOnly})
+	}
+	return out
+}
+
+// adminUnfreezeTransitions let an admin return a frozen plan to any state a
+// failed soak freezes, or to needs_human.
+func adminUnfreezeTransitions() []Transition {
+	out := make([]Transition, 0, len(queued)+1)
+	for _, to := range append(slices.Clone(queued), PlanNeedsHuman) {
+		out = append(out, Transition{From: PlanFrozen, Event: EventAdminUnfreeze, To: to, Actors: adminOnly, OwnerGated: true})
 	}
 	return out
 }

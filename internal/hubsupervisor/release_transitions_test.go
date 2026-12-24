@@ -24,7 +24,10 @@ import (
 // never share a plan, an owner, a release train or a promotion.
 type tableRig struct {
 	*pipelineRig
-	base               string
+	base string
+	// rcBase is the same hub with release control on, for the routes that
+	// exist only under it (a plan's admin unfreeze).
+	rcBase             string
 	supTok             string
 	ownerTok, otherTok string
 	ownerTokenID       string
@@ -48,6 +51,22 @@ func newTableRig(t *testing.T) *tableRig {
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
+	rc, err := hubsupervisor.NewReleaseController(hubsupervisor.ReleaseControllerOptions{
+		Store: rig.st, Forge: newFakeRCForge(), Now: func() time.Time { return rpStart },
+		Policy: func(hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy {
+			return hubsupervisor.ReleaseControlRepoPolicy{Enabled: true}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rcSrv := httptest.NewServer(hubserver.New(hubserver.Options{
+		AuthToken: "test-admin-token", Store: rig.st, Now: func() time.Time { return rpStart },
+		ReleasePipelineEnabled: func(hubstore.Repo) bool { return true },
+		ReleaseControlEnabled:  func(hubstore.Repo) bool { return true },
+		ReleaseRuns:            hubsupervisor.NewReleaseRunAPI(rc),
+	}).Handler())
+	t.Cleanup(rcSrv.Close)
 	ctx := context.Background()
 	sup, _, err := hubserver.MintToken(ctx, rig.st, "sup", hubserver.RoleSupervisor, []string{"*"}, rpStart)
 	if err != nil {
@@ -61,12 +80,17 @@ func newTableRig(t *testing.T) *tableRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &tableRig{pipelineRig: rig, base: ts.URL, supTok: sup, ownerTok: owner, otherTok: other, ownerTokenID: ownerTok.TokenID}
+	return &tableRig{pipelineRig: rig, base: ts.URL, rcBase: rcSrv.URL, supTok: sup, ownerTok: owner, otherTok: other, ownerTokenID: ownerTok.TokenID}
 }
 
 func (r *tableRig) post(t *testing.T, tok, path, body string) (int, map[string]any) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, r.base+path, strings.NewReader(body))
+	return r.postTo(t, r.base, tok, path, body)
+}
+
+func (r *tableRig) postTo(t *testing.T, base, tok, path, body string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +333,12 @@ var planRoutes = []planEventRoute{
 	}},
 	{event: releaseplan.EventFreeze, to: hubstore.ReleasePlanFrozen, call: func(t *testing.T, r *tableRig, repo, tok string) int {
 		code, _ := r.post(t, tok, repoPath(repo)+"/release-plans/"+tblPlan(repo)+"/freeze", `{"reason":"stop"}`)
+		return code
+	}},
+	// A frozen plan no release run froze and without a collision needs a
+	// person once an admin unfreezes it (release control only).
+	{event: releaseplan.EventAdminUnfreeze, to: hubstore.ReleasePlanNeedsHuman, call: func(t *testing.T, r *tableRig, repo, tok string) int {
+		code, _ := r.postTo(t, r.rcBase, tok, repoPath(repo)+"/release-plans/"+tblPlan(repo)+"/unfreeze", `{"reason":"thaw"}`)
 		return code
 	}},
 	{event: releaseplan.EventApprovePlan, to: hubstore.ReleasePlanActive, call: func(t *testing.T, r *tableRig, repo, tok string) int {
