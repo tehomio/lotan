@@ -524,14 +524,26 @@ func (s *Server) recordBudget(r *http.Request, st hubstore.Store, e hubstore.Bud
 }
 
 // guardrailViolation names why a bead carrying labels may not be drained for
-// unattended work in repo (needs-spec, needs-human, or a server or repository
-// never_unattended token, matched through selection.LabelTokens), or "".
+// unattended work in repo (needs-spec, needs-human, or a never_unattended
+// token from neverUnattendedTokens, matched through selection.LabelTokens),
+// or "".
 func (s *Server) guardrailViolation(repo hubstore.Repo, labels []string) string {
+	return supervisorflows.UnattendedLabelGuardrail(labels, s.neverUnattendedTokens(repo))
+}
+
+// neverUnattendedTokens returns every never_unattended token that applies to
+// repo: the server's [guardrails], the repository's guardrails
+// (GuardrailsForRepo) and Options.NeverUnattended. Drain admission, dispatch
+// and the blanket deploy guardrail read this one set.
+func (s *Server) neverUnattendedTokens(repo hubstore.Repo) []string {
 	never := slices.Clone(s.opts.Guardrails.NeverUnattended)
 	if s.opts.GuardrailsForRepo != nil {
 		never = append(never, s.opts.GuardrailsForRepo(repo).NeverUnattended...)
 	}
-	return supervisorflows.UnattendedLabelGuardrail(labels, never)
+	if s.opts.NeverUnattended != nil {
+		never = append(never, s.opts.NeverUnattended(repo)...)
+	}
+	return never
 }
 
 // beadReader returns repo's optional tracker read surface, or nil.
@@ -1233,6 +1245,30 @@ type depEdit struct {
 }
 
 // updateStep is one tracker edit of a bead update, named for the audit row.
+// guardrailLabelRemoval returns the first of remove that is a guardrail
+// label (needs-spec, needs-human, or a server or repository
+// never_unattended token, in any form the label guardrail matches) or a
+// deploy label (any form selection.IsDeployBead matches) with why, when the
+// caller is not a person (RoleAdmin), or "". A guardrail label holds a bead
+// back from unattended work and from a blanket deploy grant, so only the
+// governed unblock route (with its approval) or a person removes it. The
+// deploy label gates that unblock route: removing it would let a supervisor
+// unblock the bead ungated and then add it back.
+func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remove []string) (label, why string) {
+	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
+		return "", ""
+	}
+	for _, l := range remove {
+		if why := s.beadLabelGuardrail(repo, beads.Record{Labels: []string{l}}); why != "" {
+			return l, why
+		}
+		if selection.IsDeployBead(selection.ParseBead(beads.Record{Labels: []string{l}})) {
+			return l, "marks a deploy bead, which the unblock route gates on a person's approval"
+		}
+	}
+	return "", ""
+}
+
 type updateStep struct {
 	name string
 	fn   func() error
@@ -1288,6 +1324,14 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad-request", "labels must be non-blank single-line strings")
 			return
 		}
+	}
+	if label, why := s.guardrailLabelRemoval(r, repo, body.RemoveLabels); label != "" {
+		ev := AuditEvent{Repo: repo.HubRepoID, Action: actionBeadUpdate, Target: r.PathValue("beadId"),
+			Detail: map[string]any{"removeLabels": body.RemoveLabels, "guardrailLabel": label}}
+		s.deny(w, r, ev, http.StatusConflict, "guardrail-label", fmt.Sprintf(
+			"removing label %q (it %s) is not a plain bead update: a parked bead is unparked through "+
+				"POST /api/v1/repos/{repoId}/beads/{beadId}/unblock with its approval, and any other guardrail label is a person's to remove", label, why))
+		return
 	}
 	bw := s.beadWriterOr503(w, repo)
 	if bw == nil {
@@ -1426,6 +1470,15 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 	if selection.IsDeployBead(selection.ParseBead(rec)) {
 		return "deploy"
 	}
+	if tok := s.neverUnattendedToken(repo, rec); tok != "" {
+		return "never_unattended:" + tok
+	}
+	return ""
+}
+
+// neverUnattendedToken returns the first of repo's never_unattended tokens
+// (Options.NeverUnattended) that one of rec's labels carries, or "".
+func (s *Server) neverUnattendedToken(repo hubstore.Repo, rec beads.Record) string {
 	if s.opts.NeverUnattended == nil {
 		return ""
 	}
@@ -1436,7 +1489,7 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 		}
 		for _, l := range rec.Labels {
 			if _, ok := selection.LabelTokens(l)[tok]; ok {
-				return "never_unattended:" + tok
+				return tok
 			}
 		}
 	}
@@ -1445,7 +1498,8 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 
 // unblockApproval checks a gated bead's approved decision: an approved
 // approval of repo whose TargetRef is the bead (approvalID, when set, must be
-// that card). It returns the 409 code and message of a refusal, or "" with
+// that card), approved by a person: a card the deploy flow settled under a
+// blanket grant (blanketSettledCard) never admits an unblock. It returns the 409 code and message of a refusal, or "" with
 // the approval id that admits the unblock.
 //
 // allowed, when set, reports whether the caller may see a card of another
@@ -1475,6 +1529,8 @@ func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo,
 			return "", "approval-mismatch", fmt.Sprintf("approval %s targets %s in %s, not %s in %s", a.ApprovalID, a.TargetRef, a.HubRepoID, beadID, repo.HubRepoID), nil
 		case a.Status != hubstore.ApprovalApproved:
 			return "", "approval-required", fmt.Sprintf("approval %s for %s is %s, not approved", a.ApprovalID, beadID, a.Status), nil
+		case blanketSettledCard(a):
+			return "", "approval-required", fmt.Sprintf("approval %s for %s was settled under the blanket deploy grant, not by a person", a.ApprovalID, beadID), nil
 		}
 		return a.ApprovalID, "", "", nil
 	}
@@ -1483,7 +1539,7 @@ func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo,
 		return "", "", "", lerr
 	}
 	for _, a := range list {
-		if a.TargetRef == beadID {
+		if a.TargetRef == beadID && !blanketSettledCard(a) {
 			return a.ApprovalID, "", "", nil
 		}
 	}
@@ -2548,7 +2604,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if commit != "" {
 		detail["commit"] = commit
 	}
-	if !rt.DeployHold {
+	// held is the first read's hold: the commit check is skipped under it,
+	// so the deploy stays refused with deploy-hold even if the hold is
+	// lifted before the last read (fail closed: an unverified commit never
+	// runs).
+	held := rt
+	if !held.DeployHold {
 		if commit == "" {
 			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", "deploy requires a commit SHA on the default branch")
 			return
@@ -2570,41 +2631,97 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := hubdeploy.ApprovalNone
+	blanketSettled := false
 	if found {
+		if blanketSettledCard(approval) {
+			// A settled card a person cannot decide defers to the fresh
+			// card a refusal opened after it, so retries citing it reuse
+			// that one card and a person's decision of it governs.
+			successor, ok, err := deploySuccessor(r.Context(), st, repo.HubRepoID, target, body.Adapter, commit, approval)
+			if err != nil {
+				s.failInternal(w, r, ev, err)
+				return
+			}
+			if ok {
+				approval = successor
+			}
+		}
 		state = hubdeploy.ApprovalState(approval.Status)
 		detail["approvalId"], detail["approval"] = approval.ApprovalID, approval.Status
-		if state == hubdeploy.ApprovalApproved && approval.DecidedBy == ActorHubSupervisor &&
-			supervisorflows.IsBlanketApprovalNote(approval.DecisionNote) {
+		if blanketSettledCard(approval) {
 			// A card the deploy flow settled under a blanket grant is no
 			// person's approval: it stands only while the grant is live and
 			// the bead clears the label guardrail, both re-checked below.
 			state = hubdeploy.ApprovalNone
 			detail["blanketSettled"] = true
+			blanketSettled = true
 		}
-	}
-	// Live re-read right before the executor: a hold set or a grant revoked
-	// since the card settled must stop this deploy.
-	rt, err = releaseTrain(r.Context(), st, repo.HubRepoID)
-	if err != nil {
-		s.failInternal(w, r, ev, err)
-		return
 	}
 	rejected, err := deployRejected(r.Context(), st, repo.HubRepoID, target, body.Adapter, state, strings.TrimSpace(body.ApprovalID))
 	if err != nil {
 		s.failInternal(w, r, ev, err) // never echo database error text
 		return
 	}
-	blanket, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected)
+	// A person's approval needs no blanket grant, so its deploy skips the
+	// grant's tracker reads. Otherwise, when a grant is live now, vet it
+	// first: those reads may wait on a slow tracker, so the hold and the
+	// grant that decide the deploy are read again after them, below.
+	blanketChecked, blanketWhy := false, ""
+	if state != hubdeploy.ApprovalApproved {
+		pre, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected)
+		if err != nil {
+			s.failInternal(w, r, ev, err)
+			return
+		}
+		if pre != nil {
+			// A blanket grant never stands in for a person on a guarded
+			// bead, nor for one another bead's guarded or rejected card
+			// holds back.
+			blanketWhy, err = s.blanketGuardrail(r.Context(), st, repo, body, commit)
+			if err != nil {
+				s.failInternal(w, r, ev, err) // never echo database error text
+				return
+			}
+			blanketChecked = true
+		}
+	}
+	// Release ownership was read before the commit check, which may wait on
+	// git: an admin taking ownership meanwhile must still stop this deploy.
+	// An unreadable record refuses a non-admin caller (fail closed).
+	own, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
+	// Live reads last, right before the executor: a hold set or a grant
+	// revoked since the card settled, or during the reads above, must stop
+	// this deploy.
+	rt, err = releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
 		s.failInternal(w, r, ev, err)
 		return
 	}
-	if blanket != nil {
-		// A blanket grant never stands in for a person on a guarded bead.
-		if why := s.blanketGuardrail(repo, body.BeadID); why != "" {
-			detail["blanketRefused"] = why
-			blanket = nil
+	if held.DeployHold && !rt.DeployHold {
+		rt = held
+	}
+	var blanket *hubstore.DeployAuth
+	if state != hubdeploy.ApprovalApproved {
+		if blanket, err = s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected); err != nil {
+			s.failInternal(w, r, ev, err)
+			return
 		}
+	}
+	switch {
+	case blanket == nil:
+	case !blanketChecked:
+		// The grant became live after the guardrail reads were skipped:
+		// it is not vetted, so it does not apply (fail closed).
+		detail["blanketRefused"] = "the grant became active while the deploy was being checked"
+		blanket = nil
+	case blanketWhy != "":
+		detail["blanketRefused"] = blanketWhy
+		blanket = nil
 	}
 	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
@@ -2636,7 +2753,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusNotFound, "unknown-adapter", err.Error())
 		return
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
-		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found, res, err)
+		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found && !blanketSettled, res, err)
 		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut
@@ -2707,26 +2824,69 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
+// blanketSettledCard reports whether a is a deploy card the deploy flow
+// approved under a blanket grant rather than a person's decision.
+func blanketSettledCard(a hubstore.Approval) bool {
+	return a.Status == hubstore.ApprovalApproved && a.DecidedBy == ActorHubSupervisor &&
+		supervisorflows.IsBlanketApprovalNote(a.DecisionNote)
+}
+
+// approvalLister lists hub_approvals rows oldest first.
+type approvalLister interface {
+	ListApprovals(ctx context.Context, f hubstore.ApprovalFilter) ([]hubstore.Approval, error)
+}
+
+// DeploySuccessor finds the card that supersedes the blanket-settled deploy
+// card settled for the server-hosted DeployRunner, as the deploy route does:
+// the newest non-withdrawn deploy card of target, adapter and commit listed
+// after settled that is not itself settled under a grant. ok=false means none
+// exists, and settled still governs.
+func DeploySuccessor(ctx context.Context, st approvalLister, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
+	successor, ok, err := deploySuccessor(ctx, st, hubRepoID, target, adapter, commit, settled)
+	if err != nil || !ok || blanketSettledCard(successor) {
+		return hubstore.Approval{}, false, err
+	}
+	return successor, true, nil
+}
+
+// deploySuccessor finds the card that supersedes a blanket-settled deploy
+// card: the newest non-withdrawn deploy card of target, adapter and commit
+// listed after settled. ok=false means none exists yet.
+func deploySuccessor(ctx context.Context, st approvalLister, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
+	list, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: hubRepoID, Kind: approvalKindDeploy})
+	if err != nil {
+		return hubstore.Approval{}, false, err
+	}
+	after := slices.IndexFunc(list, func(a hubstore.Approval) bool { return a.ApprovalID == settled.ApprovalID })
+	if after < 0 {
+		return hubstore.Approval{}, false, nil
+	}
+	for i := len(list) - 1; i > after; i-- {
+		a := list[i]
+		if a.TargetRef != target || a.Status == hubstore.ApprovalWithdrawn || !commitSHAsMatch(commit, approvalCommit(a)) {
+			continue
+		}
+		if recorded := approvalAdapter(a); recorded != "" && recorded != adapter {
+			continue
+		}
+		return a, true, nil
+	}
+	return hubstore.Approval{}, false, nil
+}
+
 // deployNeedsApproval answers a deploy refused for want of approval: 409,
-// opening a pending card when the target has none yet.
+// opening a pending card when found is false (the target has no card yet, or
+// its governing card was settled under a blanket grant and so cannot be
+// decided by a person).
 func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
 	body deployRequest, commit, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
 ) {
 	if !found {
-		details, _ := json.Marshal(map[string]any{
-			"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
-			"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
-		})
-		created, err := st.PutApproval(r.Context(), hubstore.Approval{
-			HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy, TargetRef: target,
-			Summary: fmt.Sprintf("Deploy %s for %s", body.Adapter, target), DetailsJSON: string(details), CreatedAt: s.auth.now(),
-		})
-		if err != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "deploy needs approval and no approval card could be opened: "+err.Error())
+		opened, ok := s.openDeployCard(w, r, st, repo, ev, body, commit, target, approval, res)
+		if !ok {
 			return
 		}
-		approval = created
-		s.publish(ChangeApprovals, repo.HubRepoID)
+		approval = opened
 	}
 	ev.Outcome, ev.Reason = AuditDenied, cause.Error()
 	if m, ok := ev.Detail.(map[string]any); ok {
@@ -2739,6 +2899,43 @@ func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st 
 		ApprovalID string `json:"approvalId"`
 		Approval   string `json:"approval"`
 	}{"approval-required", cause.Error(), approval.ApprovalID, approval.Status})
+}
+
+// openDeployCard returns the pending card a deploy refused for want of
+// approval names. When the refused card was settled under a blanket grant,
+// it reuses a fresh card a concurrent retry opened after it; otherwise it
+// opens one. ok=false means it already answered 500.
+func (s *Server) openDeployCard(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
+	body deployRequest, commit, target string, settled hubstore.Approval, res hubdeploy.Result,
+) (hubstore.Approval, bool) {
+	// Serialize find-then-open so concurrent retries past the same settled
+	// card open one fresh card; held only across the store list and put.
+	s.deployCardMu.Lock()
+	defer s.deployCardMu.Unlock()
+	if blanketSettledCard(settled) {
+		successor, ok, err := deploySuccessor(r.Context(), st, repo.HubRepoID, target, body.Adapter, commit, settled)
+		if err != nil {
+			s.failInternal(w, r, ev, err)
+			return hubstore.Approval{}, false
+		}
+		if ok && !blanketSettledCard(successor) {
+			return successor, true
+		}
+	}
+	details, _ := json.Marshal(map[string]any{
+		"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
+		"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
+	})
+	created, err := st.PutApproval(r.Context(), hubstore.Approval{
+		HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy, TargetRef: target,
+		Summary: fmt.Sprintf("Deploy %s for %s", body.Adapter, target), DetailsJSON: string(details), CreatedAt: s.auth.now(),
+	})
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", "deploy needs approval and no approval card could be opened: "+err.Error())
+		return hubstore.Approval{}, false
+	}
+	s.publish(ChangeApprovals, repo.HubRepoID)
+	return created, true
 }
 
 // ---- approvals ----

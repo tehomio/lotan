@@ -703,7 +703,7 @@ enabled = false
 max_rebase_rounds = 3             # 1..10
 max_fix_rounds = 3                # 0..10
 auto_close_research_epics = true
-release_please_wait_minutes = 5   # 1..30
+release_please_wait_minutes = 5   # 1..30; counted from the first sight of the PR's current head
 
 [supervisor.deploy]
 enabled = false
@@ -932,10 +932,25 @@ non-critical alert may stay quiet, with no new firing message, before `AlertsFlo
 cause gone and its escalation closes by itself; a `resolved` message closes it at once. An alert
 whose provider severity pages (`critical`, `emergency`, `alert`, `fatal`, `disaster`, `page`,
 `p1`, `sev1`), or that carries no severity at all, never clears by being quiet: it closes only on a
-`resolved` message or when its bead closes.
+`resolved` message or when its bead closes. A quiet clear is reported as
+`quiet:alert:<source>|<key>` (`supervisorflows.QuietCleared`): it closes the alert's non-sev1
+escalations only, never a sev1 (for example one the supervisor marked `at_risk` redundancy), since
+silence is not a fix; the operator's answer to that open sev1 is kept, so it does not
+return as a fresh card.
 Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity` and
-`alert_state`; a paging alert that names a pool or disk fault also carries `at_risk`
-`redundancy` and `data`, which is what makes it a sev1.
+`alert_state`. An alert that names a storage or backup fault carries `at_risk` `redundancy` and
+`data`, which makes it a sev1 whatever its severity word (`warning`, none or an unknown one),
+judged on the alert's own title and body, never its channel's name: a
+paging alert naming a pool or disk fault, or any alert naming storage or a backup together with
+something wrong with it (errors, failed, degraded, faulted, stale, missing, ...), such as
+`ProxmoxSmartSectorErrors`, `ProxmoxSmartMediaErrors`, `ProxmoxSmartSelfTestFailed`,
+`TruenasScrubErrors`, `PbsBackupStale` or `PbsVerifyFailed` (an alert name, camel case with
+all-caps runs such as `ProxmoxSMARTSelfTestFailed` or snake case such as `pbs_backup_stale`, is
+split into words first). A named fault wins over capacity words in the same alert (`datastore 81%
+full`); a capacity warning (space, usage, quota, a percentage) with no named fault is none. Its actionable `new-alert`
+wake still opens a card, as every sev1 wake does. With the defects flow hosted, a webhook alert goes
+to `DefectsFlow` instead of `AlertsFlow`; one that is a sev1 still wakes the supervisor with a sev1
+`new-alert` wake (`supervisorflows.AlertSev1Wake`), and its `resolved` message closes that card.
 
 ```toml
 # ~/.lotan/config.toml (or ~/.lotan/repos/<key>/config.toml)
@@ -1392,10 +1407,30 @@ settlement checks labels only, so the file-path guardrails do not apply. A card
 settled under a grant on an earlier tick is held, spending no exec key, while the
 grant is not live or the labels do not clear; it dispatches once they do, or after
 an ask approves it.
+On `POST .../deploy` the grant binds to the named bead: it applies only to an
+open (`open` or `in_progress`), `deploy`-labelled bead with no open blocker, at a
+named commit, and not while another bead's deploy card for the same adapter and
+commit was rejected or is for a guarded (or unreadable) bead; a card a person
+approved does not count. Otherwise the deploy is decided as with no grant and the
+`deploy.exec` audit's `blanketRefused` says why. The Hub-hosted `DeployFlow` and
+`DeployRunner` run the same check on the card's bead and commit: the flow leaves
+such a card pending for a person, and the runner refuses a card already settled
+under the grant. The route and the runner skip the grant's tracker reads when a
+person approved the deploy, and read `deploy_hold` and the grant last, right
+before the command. A supervisor cannot strip a guardrail label or the
+`deploy` label with `PATCH .../beads/{beadId}` (`409 guardrail-label`); a
+parked bead is unparked through the governed `unblock`, which a card settled
+under the grant never satisfies. A card settled under a grant that
+has since ended (or whose bead no longer clears) is not a dead end: the refusal
+opens one fresh pending card, retries citing the settled card name that same card,
+and a person's approval of it lets the deploy run.
 It authorizes deploys only, so it never satisfies a release pipeline
 (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and the
 hosted flow runs no blanket deploy while an admin owns the repository's
-release (a supervisor's `POST .../deploy` is refused then anyway).
+release (a supervisor's `POST .../deploy` is refused then anyway). The hub's
+`effective` is accordingly false while an admin owns the release (or the owner
+record cannot be read), and taking or returning ownership pushes the new state to
+connected workers.
 
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
@@ -1448,13 +1483,21 @@ off the default branch) names only the release (sev2). `security-secret-leak`
 names security (sev1); `security-rotation-failed` names security when a leak
 triggered the rotation and production when the credential changed but was not
 verified (sev1), else nothing (sev2). A CVE or rotation approval names nothing
-(sev2): its card asks the person. A sev1 wake opens its record at once, even an `actionable` one,
+(sev2): its card asks the person. The hub's Vault token
+needing a person (`reauth-required`) and a rollback that left no verified
+runtime (`rollback-failed`) put production at risk (sev1); a closeout
+`release-failed` and a `release-soak-freeze` name the release as `blocking`
+(sev1). A record an older binary wrote without a severity carries no facts:
+on load a `needs_decision` one that is not Renovate's stays sev1 until a write
+gives it facts. A sev1 wake opens its record at once, even an `actionable` one,
 and never as `triaging`. The record also carries `impact`, `at_risk`, a
 `subject` (`<repo>|pr|#N`, `<repo>|bead|<id>`, `<repo>|alert|<key>`, ...) and
 a `cause` (`alert:<source>|<key>`, `pr:#N`, `bead:<id>`, `workflow:<name>`,
 `approval:<id>`). One subject is open once: a later wake or record on the
 same subject (another Renovate head SHA, another run of the bead) merges into
-the open record, which takes the new state only when it is worse. A flow
+the open record, which takes the new state only when it is worse; getting
+worse never lowers anything else: the record keeps the higher severity, alert
+severity and `condition_rank`, and the union of the `at_risk` classes. A flow
 that reports a cause cleared (`Env.Clear`) closes the records with that
 cause. An operator's answer (`escalation answer`, or the Hub's answer
 command) marks the record `answered` and is remembered by subject for 30
@@ -1462,6 +1505,8 @@ days, through a dismissal: a later wake or record on that subject stays quiet
 (logged, no LLM wake) unless its state is worse (higher severity, a new
 `at_risk` class, a higher alert severity or `condition_rank`), which reopens
 it `needs_decision` with `what_changed` and one wake tagged `[worsened]`. A
+parked record whose state gets worse reopens the same way, its park cleared:
+a park covers only the state it was parked in. A
 `cause_gone` close forgets the answer. Closed records stay 24 hours in
 `recently_closed` with `closed_at` and `close_reason`. Records are capped at
 32 open: sev3 are evicted first, then answered, then parked, then sev2, oldest
@@ -1556,10 +1601,14 @@ is sent `actionable`, the runner refuses to seed it whatever its severity, and
 it closes the open escalations about the same card (target = approval id),
 the card's target in the same repository (a leading `#` ignored) or its bead.
 The hub keeps the rest honest itself. After each successful run of a server
-flow with tracked kinds it resolves the escalations of those kinds whose key
-the run no longer emitted, as the runner does for local flows, skipping a
+flow with tracked kinds it resolves the escalations of those kinds whose key,
+and every key the runner merged into it (`SupervisorEscalation.merged_keys`),
+the run no longer emitted (one holding a key merged from another flow stays
+open: only that flow's run can tell it is gone), as the runner does for local flows, skipping a
 repository the run could not read and every one while the flow backs off
-(an escalation with no repository closes only for the hub-wide `vault`). Every minute a
+(an escalation with no repository closes only for the hub-wide `vault`). It prunes before it routes the run's wakes: the supervisor
+merges a wake into an open card at once, but the hub sees `merged_keys` only on
+the next state push, so the old card closes first and the wake opens a new one. Every minute a
 stale reconciler, over hub repositories only, resolves an escalation whose
 bead is closed or whose pull request (a numeric target of `closeout`,
 `renovate`, `branch-sync` or a supervisor-raised record) is merged or closed,
@@ -1567,7 +1616,7 @@ and withdraws a pending card whose PR is merged, closed or no longer at the
 card's pinned `head_sha`, or whose `bead` is closed. An escalation an open or
 `in_progress` fix bead is draining (its title or description names `PR #<n>`,
 or, for `closeout`, a non-epic child of the epic outside its post-merge phase
-or a title naming it; never `research-epic-open`) is parked with
+or a title naming it; never `research-epic-open`, and never a sev1) is parked with
 reason `auto: superseded by active fix bead <id>` and returned to
 `needs_decision` once no such bead is active; other parks are never touched.
 The same pass closes an obsolete Renovate fix bead: an open, `in_progress` or
@@ -1584,11 +1633,16 @@ An escalation's pull request may also come from its `pr:#N` cause or its
 resolves an escalation whose repository and pull request a pending hub approval
 card already covers (reason `approval <id> pending`: the card is where the
 operator sees it), and one whose `workflow:<name>` cause had its latest
-completed default-branch run succeed (`ListWorkflowRuns`; a `304` reuses the
-last runs). Every escalation the pass leaves open is stamped checked. A cause
+completed default-branch run of that workflow succeed after the escalation's
+`created_at` (`ListWorkflowRuns`; a `304` reuses the last runs; an older
+success, a run with no workflow id, or runs of two workflows sharing the name, close nothing). A sev1
+(or an escalation with no severity) is never resolved for a pending card nor
+parked for a fix bead (one naming its pull request or its closeout epic, or a
+child of that epic, which may be undrained or wait for a person); one parked that way before
+is returned to `needs_decision`. Every escalation the pass leaves open is stamped checked. A cause
 a hub flow run, or an alert webhook batch, reports gone (`FlowReport.Cleared`,
 `AlertsIngestResult.Cleared`) resolves the escalations with that cause at once
-(`StaleReconciler.PruneCleared`). A close because the cause is gone (bead
+(`StaleReconciler.PruneCleared`), except that a quiet clear closes no sev1. A close because the cause is gone (bead
 closed, PR merged, workflow passed, cause cleared) is sent with `cause_gone`,
 which also forgets the operator's answer for its subject; the duplicate-card
 close is not.
@@ -1709,8 +1763,9 @@ supervisor is needed:
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
-  and target, or else by subject, so it updates a seeded card instead of
-  duplicating it. The classification flags `--at-risk
+  and target, or else by subject, or else by the same `alert:` cause in the same
+  repository, so it updates a seeded card instead of duplicating it (an MCP
+  alert's `alert-sev1` and its later `alert-needs-human` record are one card). The classification flags `--at-risk
   production|data|redundancy|security|release` (repeatable), `--impact TEXT`,
   `--blocking`, `--alert-severity WORD`, `--alert-state WORD`,
   `--condition-rank N` and `--cause CAUSE` derive its severity; on an answered

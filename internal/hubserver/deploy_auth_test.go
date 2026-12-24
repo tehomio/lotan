@@ -317,3 +317,64 @@ func TestDeployAuthStateIsPushedToConnectedWorkersOnConnectGrantHoldAndRevoke(t 
 	default:
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
+// effective follows an admin's release ownership: taking it turns an active
+// grant ineffective and returning it restores it, each pushed to the
+// repository's connected workers; an owner record that cannot be read counts
+// as owned.
+func TestDeployAuthIsNotEffectiveWhileAnAdminOwnsTheRelease(t *testing.T) {
+	st := openTestStore(t)
+	tracker := beads.NewFake()
+	d, err := hubdispatch.New(hubdispatch.Options{Store: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Repos: hubdispatch.DefaultReposConfig(), LeaseTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Dispatcher: d})
+	hub, closeHub, err := dialAs(base, mint(t, st, "worker-a", RoleWorker, actionRepo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	req := registerRequest("a")
+	req.RepoName, req.Mode = actionRepo, "worker"
+	req.Capabilities = &hubpb.WorkerCapabilities{Harnesses: []string{"claude"}, MaxSlots: 1}
+	req.Tracker = &hubpb.RepoTrackerInfo{DoltHost: "dolt", DoltDatabase: "org-repo"}
+	w := newFakeClient(t, srv, hub, req, func(*hubpb.Request) *hubpb.Reply { return nil })
+	hubRepoID := w.reg.GetHubRepoId()
+	recv(t, w.deployAuth) // the push on connect
+
+	da := deployAuthURL(base, hubRepoID)
+	if code, body := apiJSON(t, http.MethodPut, da, testToken, `{"noExpiry":true}`); code != http.StatusOK {
+		t.Fatalf("PUT deploy-auth = %d %v", code, body)
+	}
+	if got := recv(t, w.deployAuth); !got.GetEffective() {
+		t.Fatalf("push on grant = %v, want effective", got)
+	}
+	owner := base + "/api/v1/repos/" + url.PathEscape(hubRepoID) + "/release-owner"
+	if code, body := apiJSON(t, http.MethodPut, owner, testToken, `{"note":"cutting the release"}`); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+	if got := recv(t, w.deployAuth); !got.GetActive() || got.GetEffective() {
+		t.Fatalf("push on release ownership taken = %v, want active but not effective", got)
+	}
+	if code, body := apiJSON(t, http.MethodGet, da, testToken, ""); code != http.StatusOK || body["active"] != true || body["effective"] == true {
+		t.Fatalf("GET deploy-auth while an admin owns the release = %d %v, want active and not effective", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodDelete, owner, testToken, ""); code != http.StatusOK {
+		t.Fatalf("DELETE release-owner = %d %v", code, body)
+	}
+	if got := recv(t, w.deployAuth); !got.GetEffective() {
+		t.Fatalf("push on release ownership returned = %v, want effective again", got)
+	}
+
+	if err := st.PutFlowState(t.Context(), hubstore.FlowState{
+		FlowName: hubstore.ReleaseOwnerFlowName, StateKey: hubRepoID, StateJSON: "{corrupt", UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodGet, da, testToken, ""); code != http.StatusOK || body["active"] != true || body["effective"] == true {
+		t.Fatalf("GET deploy-auth with an unreadable owner record = %d %v, want active and not effective", code, body)
+	}
+}

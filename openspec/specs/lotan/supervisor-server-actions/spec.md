@@ -438,7 +438,7 @@ When forge access is active (unless `[release_train] sync_held_prs = false`), `l
 
 ### Requirement: Open fix-bead deduplication and server-side drain guardrails
 
-`POST /api/v1/repos/{repoId}/beads` SHALL accept `dedupKey` and `fixesBead`, refusing duplicate unfinished fix beads with HTTP `409 duplicate-fix-bead` carrying `existingBeadId`, and SHALL permit `drain: true` on `bug` fix beads unless carrying `needs-human`, `needs-spec`, or `never_unattended` guardrails (`409 guardrail-blocked`). `POST /api/v1/repos/{repoId}/drains` SHALL likewise refuse guarded beads with HTTP `409 guardrail-blocked` and audit every outcome.
+`POST /api/v1/repos/{repoId}/beads` SHALL accept `dedupKey` and `fixesBead`, refusing duplicate unfinished fix beads with HTTP `409 duplicate-fix-bead` carrying `existingBeadId`, and SHALL permit `drain: true` on `bug` fix beads unless carrying `needs-human`, `needs-spec`, or `never_unattended` guardrails (`409 guardrail-blocked`). `POST /api/v1/repos/{repoId}/drains` SHALL likewise refuse guarded beads with HTTP `409 guardrail-blocked` and audit every outcome. A guardrail label SHALL NOT be removed by a plain bead write: `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (the only supervisor route that removes labels) SHALL refuse a caller other than `RoleAdmin` whose `removeLabels` names `needs-human`, `needs-spec` or a server or repository `never_unattended` token, in every form the label guardrail matches (`needs-human:<x>`, `<dimension>:<token>`), or the `deploy` label that gates the unblock route, in every form the deploy-bead matcher recognises (any case, `deploy:<x>`, `<dimension>:deploy`), with HTTP `409 guardrail-label`, applying none of the request's edits and recording a `denied` `bead.update` audit row. A parked bead is unparked through the governed `POST /api/v1/repos/{repoId}/beads/{beadId}/unblock` with a person's approval: a card the deploy flow settled under a blanket deploy grant (decided by `hubsupervisor` with the blanket approval note) SHALL NOT admit an unblock, whether named by `approvalId` or found by the bead, and is answered HTTP `409 approval-required`. Any other guardrail label is a person's to remove. Adding a guardrail label and removing any other label stay allowed.
 
 #### Scenario: Duplicate open fix bead returns `409` with existing bead ID
 
@@ -449,6 +449,18 @@ When forge access is active (unless `[release_train] sync_held_prs = false`), `l
 
 - **WHEN** a supervisor calls `POST /api/v1/repos/{repoId}/drains` for a bead labelled `needs-human` (or calls `POST /api/v1/repos/{repoId}/beads` with `drain: true` and a `never_unattended` label)
 - **THEN** `lotan-server` refuses with HTTP `409 guardrail-blocked` and records a `denied` audit row
+
+#### Scenario: A supervisor cannot strip a guardrail label with a bead update
+
+- **WHEN** a supervisor calls `PATCH /api/v1/repos/{repoId}/beads/{beadId}` with `removeLabels` naming `needs-human`, `needs-spec:<x>` or a label carrying a server or repository `never_unattended` token
+- **THEN** `lotan-server` answers HTTP `409 guardrail-label`, leaves every label on the bead, and records a `denied` `bead.update` audit row
+- **AND** the same supervisor may add `needs-human:<x>` and remove a label that is no guardrail, and an admin may remove `needs-human`
+
+#### Scenario: A supervisor cannot drop the deploy gate or reuse a blanket-settled card to unblock
+
+- **WHEN** a supervisor calls `PATCH /api/v1/repos/{repoId}/beads/{beadId}` with `removeLabels` naming `deploy`, `Deploy`, `deploy:<x>` or `<dimension>:deploy` on a parked deploy bead
+- **THEN** `lotan-server` answers HTTP `409 guardrail-label`, leaves every label on the bead, and records a `denied` `bead.update` audit row, so the bead's unblock stays gated
+- **AND** when the bead's only approved card was settled under a blanket deploy grant, `POST /api/v1/repos/{repoId}/beads/{beadId}/unblock` (with or without that card's `approvalId`) answers HTTP `409 approval-required` and the bead keeps `needs-human`
 
 ### Requirement: Immediate worker question push and two-phase `triaging` lifecycle
 
@@ -772,7 +784,7 @@ When `[security.audit] enabled = true`, `SecurityFlow` SHALL read `[security_tri
 
 ### Requirement: Hub blanket deploy authorization persistence, RBAC API, and live worker push
 
-`lotan-server` SHALL persist one repo-level grant in `hub_deploy_auth` (migration v12; the migration runner applies each version by its own `schema_migrations` row, so it neither needs nor assumes v11) and serve `/api/v1/repos/{repoId}/deploy-auth`: `GET` returns live status joined with `deploy_hold` for `RoleAdmin`, repo-scoped `RoleSupervisor`, and repo-scoped `RoleWorker`; `PUT` (validated TTL or `no_expiry`) and `DELETE` SHALL be `RoleAdmin`-only, write `hub_action_audit`, emit SSE `deploy-auth`, and push `DeployAuthState` over gRPC `Connect` (also on `deploy_hold` changes).
+`lotan-server` SHALL persist one repo-level grant in `hub_deploy_auth` (migration v12; the migration runner applies each version by its own `schema_migrations` row, so it neither needs nor assumes v11) and serve `/api/v1/repos/{repoId}/deploy-auth`: `GET` returns live status joined with `deploy_hold` for `RoleAdmin`, repo-scoped `RoleSupervisor`, and repo-scoped `RoleWorker`; `PUT` (validated TTL or `no_expiry`) and `DELETE` SHALL be `RoleAdmin`-only, write `hub_action_audit`, emit SSE `deploy-auth`, and push `DeployAuthState` over gRPC `Connect` (also on `deploy_hold` changes). The evaluated `effective` SHALL be true only for an active grant while `deploy_hold` is false and no admin holds the repository's release ownership; a release-owner record that cannot be read counts as held (fail closed). Taking (`PUT`) or returning (`DELETE`) release ownership on `/api/v1/repos/{repoId}/release-owner` SHALL also push the repository's `DeployAuthState` to its connected workers.
 
 #### Scenario: Supervisor and worker tokens are refused on PUT and DELETE
 
@@ -784,9 +796,19 @@ When `[security.audit] enabled = true`, `SecurityFlow` SHALL read `[security_tri
 - **WHEN** a `RoleWorker` token scoped to `["org/a"]` calls `GET /api/v1/repos/org%2Fa/deploy-auth` vs `GET /api/v1/repos/org%2Fb/deploy-auth`
 - **THEN** `org/a` returns `200 OK` with `HubDeployAuthStatus` and `org/b` returns `403 Forbidden`
 
+#### Scenario: An admin's release ownership makes an active grant ineffective
+
+- **WHEN** a repository has an active blanket grant, `deploy_hold` is false, and an admin takes its release ownership
+- **THEN** `GET /api/v1/repos/{repoId}/deploy-auth` reports `active: true` and `effective: false`, and the repository's connected workers are pushed a `DeployAuthState` with `effective: false`
+- **AND** when the admin returns release ownership, `effective` is `true` again and is pushed again; an unreadable release-owner record reports `effective: false`
+
 ### Requirement: Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 
 With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL approve pending cards (waiving `require_approval` and `dangerous` `blast_radius`, while preserving explicit rejections; never for a bead labelled `needs-spec` or `needs-human`, including the `needs-spec:<x>` and `needs-human:<x>` forms, and never for a bead carrying a `never_unattended` token, which stays pending for a person) and attest `decided_by: "blanket"` with grant provenance. Under an active grant, settlement checks bead labels only: the file-path guardrails (secrets, Terraform and `never_unattended` path tokens) do not apply, and the grant waives them. `DeployFlow` SHALL re-check the live grant and the label guardrail before it dispatches a card it settled under a grant on an earlier tick. While either check fails, it SHALL hold that card, spending no exec key, and dispatch it only once the grant is live and the labels clear, or after an ask approves it. `DeployRunner` and `handleDeploy` SHALL re-check the DB live before `hubdeploy.Executor.Execute` and SHALL treat a card the flow settled under a grant as blanket rather than a person's approval, so it runs only while the grant is live and the bead clears the label guardrail and is otherwise refused `approval-required`. `hubdeploy.Executor.Execute` SHALL unconditionally enforce `ErrDeployHold` first and audit `decidedBy: "blanket"` + `grantId`. A blanket grant authorizes deploys only: it SHALL NOT stand in for a person on a deploy bead labelled `needs-spec`, `needs-human` (including the `:<x>` forms) or a server or repository `never_unattended` token, SHALL NOT satisfy, decide or bypass a release pipeline (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and SHALL NOT run a hosted deploy while an admin holds the repository's release ownership (a supervisor's `POST /deploy` stays subject to release ownership whatever the grant; a store without a release-owner reader counts as held). A deploy naming no bead SHALL NOT run under a grant on any path (`handleDeploy`, `DeployRunner`, `hubdeploy.Executor`); it is decided as with no grant.
+
+On `POST /api/v1/repos/{repoId}/deploy`, in `DeployRunner` and in `DeployFlow.settle` (one shared check, so no path deploys under a grant what another refuses) the grant SHALL bind to the deploy bead: on the route the bead the request names, in the hosted flow the card's bead at the card's commit. It SHALL apply only when that bead is open (`open` or `in_progress`), carries the `deploy` label, has no open blocking dependency, and the request names a commit, and SHALL NOT apply while another bead's non-withdrawn deploy card for the same adapter (or one recording none) and the same commit was rejected, or is for a bead that fails the label guardrail or cannot be read. A card a person approved does not hold the commit back (a person already chose that deploy); an ad-hoc card naming no bead counts only when rejected; a card recording no commit never matches. When the grant does not apply the deploy is decided as with no grant, and the audit's `blanketRefused` and the `409 approval-required` name the reason; a tracker or bead read failure refuses the grant, and an approval store that cannot be listed answers `500` without running the adapter. `DeployFlow.settle` SHALL NOT settle a card under the grant while this check fails (under `require_approval` the card stays pending for a person) and SHALL re-run it before it dispatches a card settled on an earlier tick; `DeployRunner` SHALL refuse a card settled under the grant while it fails (`approval-required`, audited `denied`, `deploy-failed`). Both `handleDeploy` and `DeployRunner` SHALL skip the grant's tracker reads when a person approved the deploy, and SHALL read `deploy_hold` and the grant last, after every tracker, approval-store and release-owner read and right before `hubdeploy.Executor.Execute`, so a hold or a revocation set while the tracker is slow is never missed; a hold seen on an earlier read of the same deploy SHALL keep it refused `deploy_hold` even when lifted before the last read, since the commit check skipped under that hold never ran; a grant that became active after its check was skipped does not apply.
+
+A card the flow settled under a grant SHALL NOT be a dead end for a person: when it governs a deploy (cited by `approvalId` or found as the newest card), the newest non-withdrawn deploy card of the same target, adapter and commit created after it governs instead; while the settled card still governs and the deploy is refused `approval-required`, the route SHALL open one fresh pending card and name it in the `409`, so a retry citing the settled card names that same fresh card and, once a person approves it, the deploy runs. `DeployRunner` SHALL likewise defer a card the flow settled under a grant to such a newer card: while one exists, the runner SHALL NOT run the settled card, whatever the grant, and refuses it `approval-required` naming that card, so a person's rejection is never overridden and a pending or person-approved newer card is decided and run through the route, never deploying the same commit twice.
 
 #### Scenario: `deploy_hold` overrides active blanket grant in `DeployFlow`, `DeployRunner`, and `handleDeploy`
 
@@ -802,6 +824,40 @@ With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL 
 
 - **WHEN** a repo has an active blanket grant and a deploy targets a bead labelled with a `never_unattended` token, or cites a `release-pr-merge`, `release-plan-approve` or `release-promote` card
 - **THEN** `DeployFlow` leaves the never_unattended bead's card pending, `POST /api/v1/repos/{repoId}/deploy` answers `409` (`approval-required` for the bead, `approval-mismatch` for the release card) without running the adapter, and the release card stays pending
+
+#### Scenario: The route's grant binds to an open, unblocked deploy bead
+
+- **WHEN** a repository has an active blanket grant, `deploy_hold` is false, and a supervisor's `POST /api/v1/repos/{repoId}/deploy` names a bead that is closed, lacks the `deploy` label, or has an open blocker
+- **THEN** the route answers `409 approval-required` without running the adapter, and the `deploy.exec` audit's `blanketRefused` names the failed rule
+
+#### Scenario: Another bead's guarded or rejected card holds the commit back
+
+- **WHEN** under an active grant a deploy bead labelled `needs-human` has a deploy card for adapter A at commit C, or a person rejected another bead's deploy card for A at C, and a supervisor POSTs a deploy of A at C naming a different, clean deploy bead
+- **THEN** the route answers `409 approval-required` without running the adapter and `blanketRefused` names that card
+- **AND** the same clean bead at a commit no other card names runs under the grant, and a card a person approved at C does not hold C back
+
+#### Scenario: The hosted deploy flow never settles or runs a commit another bead's rejected card holds back
+
+- **WHEN** under an active grant a person rejected bead D's deploy card at commit C, and the server-hosted deploy flow handles a clean, drained deploy bead X whose card is at C
+- **THEN** `DeployFlow.settle` leaves X's card pending for a person, and a card of X already settled under the grant is refused by `DeployRunner.run` (`deploy.exec` `denied` naming D's card) without running the adapter
+- **AND** `DeployRunner.run` refuses the grant likewise when X is closed or another bead's pending card at C is for a guarded bead, but not for a card a person approved or one recording another adapter
+
+#### Scenario: Hold and grant are read after the tracker reads
+
+- **WHEN** a deploy runs under a grant and `deploy_hold` is set, or the grant is revoked, while the route or `DeployRunner` reads the bead from the tracker
+- **THEN** the route answers `409` (`deploy-hold` or `approval-required`) and `DeployRunner.run` refuses (`ErrDeployHold` or `ErrApprovalRequired`) without running the adapter
+- **AND** a deploy a person approved does no tracker read for the grant
+
+#### Scenario: DeployRunner defers a settled card to a newer person's card
+
+- **WHEN** a deploy card was settled under a blanket grant, a newer deploy card of the same bead, adapter and commit was opened and a person rejected, approved or has not yet decided it, and the grant is live when `DeployRunner.run` executes the settled card
+- **THEN** `DeployRunner.run` does not run the adapter, audits `deploy.exec` `denied` naming the newer card, and raises `deploy-failed`
+
+#### Scenario: A settled card whose grant ended opens one fresh card for a person
+
+- **WHEN** a deploy card was settled under a blanket grant, the grant is revoked, and the supervisor POSTs the deploy, then retries citing the settled card's `approvalId`
+- **THEN** the first POST answers `409 approval-required` naming a new pending card, the retry names that same card and opens no other
+- **AND** after a person approves the new card, the next POST, citing the settled card or none, runs the adapter
 
 ### Requirement: Severity-tiered supervisor escalations with self-closing causes and answer memory
 
@@ -819,16 +875,51 @@ plus the recently closed ones, SHALL count only in the neutral
 stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
 SHALL close by itself, with a reason, when its cause is gone: its bead closed,
 its pull request merged or closed, its `workflow:<name>` cause's latest
-default-branch run passed, or a hub flow run or alert webhook batch reported its
-cause cleared (`StaleReconciler.PruneCleared`); one whose repository and pull
-request a pending hub approval card already covers SHALL be resolved as a
-duplicate. `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer`
+default-branch run of that same workflow (no two workflows sharing the name)
+passed and started after the escalation's `created_at`, or a hub flow run or
+alert webhook batch reported its cause cleared (`StaleReconciler.PruneCleared`);
+one whose repository and pull request a pending hub approval card already covers
+SHALL be resolved as a duplicate. When the hub is not sure, it SHALL show the
+card: a sev1 (or an escalation with the empty severity of an older runner)
+SHALL NOT be closed because its alert only went quiet past the quiet window
+(`supervisorflows.QuietCleared`), nor closed because a pending approval card
+mentions its pull request, nor parked for any open bead (one naming its pull
+request or closeout epic, or a child of that epic); a quiet clear that leaves
+a sev1 open SHALL keep the operator's answer to it. Level pruning SHALL keep
+an escalation while the flow still emits its dedup key or any key merged into
+it (`SupervisorEscalation.merged_keys`), and while it holds a key merged from
+another flow, whose run alone can tell that condition is gone. A hub flow
+run or alert webhook batch SHALL prune (level and cleared) before it routes
+its wakes, so a wake about the subject of a card the run closes opens a new
+card rather than merging into the closing one. One alert SHALL
+be one card: a recorded escalation with the same `alert:` cause in the same
+repository updates the open one ahead of a card about the same subject, never
+changes another card's cause, and, like any merge into an open card, never
+lowers its severity nor drops what it put at risk. A closeout Release Please PR's CI wait SHALL count from
+the first sight of its current head, so a merge to the base that moves the
+head is no stuck release. A parked escalation
+whose state gets worse (`supervisorflows.Worse`) SHALL reopen `needs_decision`
+with `what_changed`, as an answered one does. A legacy record loaded without a
+severity carries no facts; one that is `needs_decision` and not a Renovate one
+SHALL stay sev1 until a write classifies it again. `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer`
 SHALL relay the operator's answer (`SupervisorEscalationAnswer`) under the same
 authentication, scope and id validation as resolve and park, and the hub SHALL
 run the chores flow over its bead trackers with its reset counters. A server
 deploy that ran and failed, or failed its post-deploy check, SHALL raise
 `deploy-failed` with `at_risk` production (sev1); one refused before it ran
-SHALL name only the release (sev2).
+SHALL name only the release (sev2). The server's Vault token needing a person
+to sign in again (`reauth-required`) and a rollback that left no verified
+runtime (`rollback-failed`) SHALL carry `at_risk` production and an impact
+(sev1); a closeout `release-failed` and a `release-soak-freeze` SHALL carry
+`at_risk` release and `blocking` (sev1). An alert naming a storage or backup
+fault (a failing disk or its SMART errors or self-test, a degraded pool, scrub
+errors, a stale or failed backup or backup verification, for example
+`ProxmoxSmartSectorErrors`, `TruenasScrubErrors`, `PbsBackupStale`,
+`PbsVerifyFailed`), judged on its title and body and never its channel's name,
+SHALL carry `at_risk` redundancy and data (sev1) whatever severity word it carries, a missing or unknown one included, so its actionable
+`new-alert` wake opens a card. With the defects flow hosted, a webhook alert
+that is a sev1 SHALL still wake the supervisor with a sev1 alert wake, and its
+resolve SHALL close that card.
 
 #### Scenario: The 20 escalations of 2026-12-24 leave one sev1 waiting
 
@@ -842,6 +933,12 @@ SHALL name only the release (sev2).
 - **WHEN** the operator answers an escalation through the answer route and the same state is raised again
 - **THEN** it stays answered and out of the needs-you count, and an overdue chore bead resurfaces exactly once
 - **AND** when the state gets worse (a higher condition rank, or the same alert key firing at a higher alert severity) the escalation reopens `needs_decision` with `what_changed`, and counts as needs-you once the hub's check confirms it or the check grace passes, which the live `supervisors` event publishes
+
+#### Scenario: Nothing serious goes silent
+
+- **WHEN** a parked card's pool loses a second disk, a failing-disk or stale-backup alert arrives labelled `warning` or with no severity word, the alert behind a sev1 goes quiet for the quiet window, a pending approval card or an open fix bead names a sev1's pull request, a `workflow:<name>` sev1 has only a success from before it was created, the hub's Vault token needs a person, a release fails or its soak freezes the train, a release failure merges into an open release approval card, or an open child of a sev1's epic waits for a person
+- **THEN** each of them is, or stays, an open sev1 `needs_decision` escalation that counts as needs-you
+- **AND** the sev1 closes only when its alert resolves, its bead or pull request closes, or a later run of the same workflow passes
 
 #### Scenario: Answer route validates like resolve and park
 

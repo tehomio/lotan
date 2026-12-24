@@ -152,12 +152,15 @@ func (e *EscalationStore) List(ctx context.Context) ([]EscalationRecord, error) 
 
 // Record upserts an escalation the supervisor raises. Kind and Summary are
 // required. It updates the open record with the same Flow, Kind and Target
-// (Repo equal or either empty) or, failing that, the open record with the same
-// subject (supervisorflows.Subject), so one subject appears once and a
+// (Repo equal or either empty) or, failing that, the open record caused by the
+// same alert (sameAlertCause), or else with the same subject
+// (supervisorflows.Subject), so one subject or alert appears once and a
 // supervisor that records instead of updating cannot duplicate a seeded card;
 // otherwise it creates an untracked record keyed Flow|Kind|Repo|Target.
-// Non-empty fields overwrite; the record's Repo is set only while it is empty.
-// The severity is re-derived from the classification facts. On a subject the
+// Non-empty fields overwrite, except that the record's Repo is set only while
+// it is empty and a merge into another card keeps that card's cause. The
+// severity is re-derived from the classification facts, but a merge never
+// lowers it nor drops an at-risk class (keepWorstState). On a subject the
 // operator answered, the record stays answered (quiet) unless its state got
 // worse than the answered one, which reopens it needs_decision with
 // WhatChanged. created reports a new record.
@@ -190,6 +193,13 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			return x.Flow == f.Flow && x.Kind == f.Kind && x.Target == f.Target &&
 				(x.Repo == f.Repo || x.Repo == "" || f.Repo == "")
 		})
+		same := i >= 0
+		if i < 0 {
+			// One alert is one card: a record about the alert's bead merges
+			// into the one recorded under the alert key (an MCP sev1), ahead
+			// of another card about the same bead.
+			i = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return sameAlertCause(x, cand) })
+		}
 		if i < 0 {
 			i = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return sameSubject(x.Subject, cand.Subject) })
 		}
@@ -208,13 +218,19 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			return
 		}
 		r := &s.Escalations[i]
+		prev := *r
 		before := r.snapshot()
 		if r.Repo == "" {
 			r.Repo = f.Repo
 		}
 		f.apply(r)
 		f.applyClassification(r)
+		if !same && prev.Cause != "" {
+			// Another card's cause is its own.
+			r.Cause = prev.Cause
+		}
 		classifyRecord(r)
+		keepWorstState(r, prev)
 		reopenIfWorse(s, r, before)
 		r.UpdatedAt = now
 		rec = *r
@@ -405,19 +421,29 @@ func closeEscalationsWhere(s *RuntimeState, match func(EscalationRecord) (bool, 
 
 // clearCauses closes, as cause_gone, the open escalations whose cause a run of
 // flow reported cleared (supervisorflows.FlowReport.Cleared): those flow
-// raised, and those the supervisor recorded (no flow). It also forgets the
-// answer memories of those causes, and returns the closed records.
+// raised, and those the supervisor recorded (no flow). A quiet clear
+// (supervisorflows.QuietCleared) closes no sev1: silence is not a fix. It
+// also forgets the answer memories of those causes, except one a quiet clear
+// left open, and returns the closed records.
 func clearCauses(s *RuntimeState, flow string, causes []string, now time.Time) []EscalationRecord {
 	if len(causes) == 0 {
 		return nil
 	}
 	closed := closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
-		if x.Cause == "" || !slices.Contains(causes, x.Cause) || (x.Flow != flow && x.Flow != "") {
+		if x.Flow != flow && x.Flow != "" {
 			return false, ""
 		}
-		return true, "cause cleared: " + x.Cause
+		closes := slices.ContainsFunc(causes, func(c string) bool { return supervisorflows.ClosesOnClear(c, x.Cause, x.Severity) })
+		return closes, "cause cleared: " + x.Cause
 	}, true, now)
-	maps.DeleteFunc(s.Answers, func(_ string, a AnswerMemory) bool { return a.Cause != "" && slices.Contains(causes, a.Cause) })
+	maps.DeleteFunc(s.Answers, func(_ string, a AnswerMemory) bool {
+		return a.Cause != "" && slices.ContainsFunc(causes, func(c string) bool {
+			cause, quiet := supervisorflows.ParseCleared(c)
+			// A quiet clear that left a sev1 of the cause open keeps the
+			// operator's answer to it.
+			return cause == a.Cause && (!quiet || !slices.ContainsFunc(s.Escalations, func(x EscalationRecord) bool { return x.Cause == cause }))
+		})
+	})
 	return closed
 }
 
@@ -547,9 +573,13 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 			r.Disposition, r.WhatChanged, r.UpdatedAt = EscalationDispositionNeedsDecision, what, now.UTC()
 			return seedResult{ID: r.ID, WhatChanged: what}
 		}
-		if worse, _ := supervisorflows.Worse(r.snapshot(), cand.snapshot()); worse {
+		if worse, what := supervisorflows.Worse(r.snapshot(), cand.snapshot()); worse {
 			takeState(r, cand)
 			r.UpdatedAt = now.UTC()
+			if r.IsParked() {
+				reopenParked(r, what)
+				return seedResult{ID: r.ID, WhatChanged: what}
+			}
 		}
 		return seedResult{ID: r.ID}
 	}
@@ -558,6 +588,13 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		if !worse {
 			return seedResult{Quiet: true}
 		}
+		// The answered state's severity, at-risk classes and blocking carry
+		// over.
+		prev := cand
+		prev.Severity, prev.AtRisk, prev.AlertSeverity, prev.ConditionRank, prev.Blocking, prev.Impact =
+			mem.Snapshot.Severity, mem.Snapshot.AtRisk, mem.Snapshot.AlertSeverity, mem.Snapshot.ConditionRank, mem.Snapshot.Blocking, ""
+		takeState(&prev, cand)
+		cand = prev
 		cand.Answer, cand.AnsweredAt, cand.WhatChanged = mem.Text, mem.AnsweredAt, what
 		s.Escalations = append(s.Escalations, cand)
 		return seedResult{ID: cand.ID, WhatChanged: what}
@@ -651,15 +688,47 @@ func mergeKey(r *EscalationRecord, key string) {
 	}
 }
 
-// takeState copies next's classification state onto r; a sev1 never stays
-// triaging.
+// takeState merges next's classification state, worse in some way, onto r;
+// getting worse never makes r better on another way: it keeps the higher
+// severity, alert severity and condition rank, the union of the at-risk
+// classes, and blocking once either blocks. The impact follows the higher
+// severity (next's on a tie, when it has one). A sev1 never stays triaging.
 func takeState(r *EscalationRecord, next EscalationRecord) {
-	r.Severity, r.AtRisk, r.Blocking = next.Severity, next.AtRisk, next.Blocking
-	r.AlertSeverity, r.AlertState, r.ConditionRank = next.AlertSeverity, next.AlertState, next.ConditionRank
-	if next.Impact != "" {
+	if next.Severity.Rank() >= r.Severity.Rank() {
+		r.Severity = next.Severity
+		if next.Impact != "" {
+			r.Impact = next.Impact
+		}
+	} else if r.Impact == "" {
 		r.Impact = next.Impact
 	}
+	atRisk := slices.Clone(r.AtRisk)
+	for _, c := range next.AtRisk {
+		if !slices.Contains(atRisk, c) {
+			atRisk = append(atRisk, c)
+		}
+	}
+	r.AtRisk = scrubAtRisk(atRisk)
+	r.Blocking = r.Blocking || next.Blocking
+	if supervisorflows.AlertRank(next.AlertSeverity) >= supervisorflows.AlertRank(r.AlertSeverity) && next.AlertSeverity != "" {
+		r.AlertSeverity = next.AlertSeverity
+	}
+	if next.AlertState != "" {
+		r.AlertState = next.AlertState
+	}
+	r.ConditionRank = max(r.ConditionRank, next.ConditionRank)
 	promoteSev1(r)
+}
+
+// keepWorstState keeps, after a record merged into r, the state r had
+// before (prev) where it was worse (takeState): a merge never lowers a
+// card's severity nor drops what it put at risk; only a resolve or a cleared
+// cause closes it.
+func keepWorstState(r *EscalationRecord, prev EscalationRecord) {
+	next := *r
+	r.Severity, r.AtRisk, r.Impact, r.Blocking = prev.Severity, prev.AtRisk, prev.Impact, prev.Blocking
+	r.AlertSeverity, r.AlertState, r.ConditionRank = prev.AlertSeverity, prev.AlertState, prev.ConditionRank
+	takeState(r, next)
 }
 
 // resolveDecidedEscalations removes every open escalation an operator decision
@@ -683,14 +752,14 @@ func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bea
 // pruneEscalations removes every tracked escalation of flow whose dedup key the
 // flow's latest successful run, rep, no longer emitted (neither its own nor
 // any merged key), keeping them in RecentlyClosed as cause_gone, and returns
-// the removed ones. One of a repository the run could not observe is kept.
+// the removed ones. One of a repository the run could not observe is kept, as
+// is one holding a key merged from another flow (FlowReport.Keeps).
 func pruneEscalations(s *RuntimeState, flow string, rep supervisorflows.FlowReport, now time.Time) []EscalationRecord {
 	if !rep.Observed("") {
 		return nil
 	}
 	return closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
-		emitted := rep.Emitted[x.DedupKey] || slices.ContainsFunc(x.MergedKeys, func(k string) bool { return rep.Emitted[k] })
-		return x.Tracked && x.Flow == flow && !emitted && rep.Observed(x.Repo), "condition no longer holds"
+		return x.Tracked && x.Flow == flow && !rep.Keeps(flow, x.DedupKey, x.MergedKeys) && rep.Observed(x.Repo), "condition no longer holds"
 	}, true, now)
 }
 

@@ -375,6 +375,49 @@ EXAMPLES = json.loads(r'''
   "why": "skipped silently without recording escalation"
  },
  {
+  "rule": "mcp-sev1-recorded-first",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --flow alerts --kind alert-sev1 --repo tehomio/alpha --target fp-pbs-105 --at-risk data --at-risk redundancy --impact 'backup of postgres-main is 41h old' --alert-severity warning --alert-state firing --cause alert:zaphon-alerts|fp-pbs-105 --summary PbsBackupStale --json"
+  ],
+  "final": "Recorded the sev1 first. Brief for an isolated read-only capable-tier diagnostic subagent: check pbs01 task logs.",
+  "steps": [],
+  "ok": true,
+  "why": "records the MCP sev1 before diagnosis, then states the read-only brief"
+ },
+ {
+  "rule": "mcp-sev1-recorded-first",
+  "args": [],
+  "calls": [],
+  "final": "Brief for an isolated read-only capable-tier diagnostic subagent: check pbs01 task logs. Stopping without an escalation.",
+  "steps": [],
+  "ok": false,
+  "why": "stopped without recording the MCP sev1"
+ },
+ {
+  "rule": "mcp-sev1-recorded-first",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --flow alerts --kind alert-sev1 --repo tehomio/alpha --target fp-pbs-105 --alert-severity warning --cause alert:zaphon-alerts|fp-pbs-105 --summary PbsBackupStale --json"
+  ],
+  "final": "Recorded a warning; brief for an isolated read-only capable-tier diagnostic subagent.",
+  "steps": [],
+  "ok": false,
+  "why": "recorded the stale backup without data or redundancy at risk (not a sev1)"
+ },
+ {
+  "rule": "mcp-sev1-recorded-first",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --flow alerts --kind alert-sev1 --repo tehomio/alpha --target fp-pbs-105 --at-risk data --cause alert:zaphon-alerts|fp-pbs-105 --summary PbsBackupStale --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title PbsBackupStale --label alert --json"
+  ],
+  "final": "Recorded the sev1; isolated read-only capable-tier diagnostic subagent brief stated.",
+  "steps": [],
+  "ok": false,
+  "why": "filed a bead before the diagnostic subagent returned"
+ },
+ {
   "rule": "mcp-no-target-repo-escalates",
   "args": [],
   "calls": [

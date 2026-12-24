@@ -379,6 +379,10 @@ func TestReleasePipelineSoakFailureRollsBackFreezesTrainAndDrainsFixBead(t *test
 			if err := json.Unmarshal([]byte(w.GetDetailsJson()), &e); err != nil || e.Severity != supervisorflows.WakeEscalate {
 				t.Fatalf("freeze wake = %s, %v; want an escalation", w.GetDetailsJson(), err)
 			}
+			// A held train with frozen plans blocks every release: a sev1.
+			if sev, _, impact := wakeClass(t, w); sev != supervisorflows.Sev1 || impact == "" {
+				t.Fatalf("freeze wake classifies %s %q, want a sev1 with an impact", sev, impact)
+			}
 		}
 	}
 	if freeze != 1 {

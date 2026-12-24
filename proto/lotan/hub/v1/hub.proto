@@ -165,7 +165,8 @@ message DeployAuthState {
   string hold_reason = 12;
   // Whether a grant is currently active (not expired, not revoked).
   bool active = 13;
-  // Whether deploys are authorized in effect: an active grant and no hold.
+  // Whether deploys are authorized in effect: an active grant, no deploy
+  // hold and no admin release owner.
   bool effective = 14;
   // Grant state: none, active, expired or revoked.
   string status = 15;
@@ -1653,6 +1654,10 @@ message SupervisorEscalation {
   // Whether it counts as needing the operator now: needs_decision, sev1, not
   // answered, and checked (or past the check grace). Set by the hub.
   bool needs_you = 34;
+  // Dedup keys of later wakes merged into it (a different condition on the
+  // same subject or alert); it stays open while its own or any merged key is
+  // still emitted.
+  repeated string merged_keys = 35;
 }
 
 // SupervisorStatusSnapshot is the latest periodic status snapshot.
