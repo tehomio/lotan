@@ -126,8 +126,14 @@ which journals the agent's lifetime and forwards signals.
   plans (`hub_release_plans`), release-candidate qualifications
   (`hub_release_qualifications`), and ringed promotions
   (`hub_release_promotions`). Each table references `hub_repos` with
-  `ON DELETE CASCADE`. The hub keeps registered clients and their last pushed
-  state in memory only.
+  `ON DELETE CASCADE`. Browser sign-in sessions (`SessionStore` on `Store`,
+  `hub_sessions`, hub migration v13) are hub-wide, not per repository. Each
+  row holds a non-secret session ID, the identity provider subject, a fixed
+  `viewer`, `operator`, or `admin` role, and caller-chosen idle and absolute
+  deadlines; a lookup slides the idle deadline but never past the absolute
+  one. Sessions are revoked by ID, by secret hash, or for every session of a
+  subject. Audit rows carry `actor_subject` for signed-in people. The hub
+  keeps registered clients and their last pushed state in memory only.
 - **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
   `Store`, persists CI run, job, test, and regression time series in
   `hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, and
@@ -275,7 +281,9 @@ which journals the agent's lifetime and forwards signals.
 - **Hub credentials.** `internal/hubserver` authenticates gRPC and HTTP
   callers with a bearer token from a private token file or with per-worker
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
-  `admin`, or `supervisor` role. Built-in credentials, hub-initiated actors,
+  `admin`, or `supervisor` role. It likewise stores only the SHA-256 hash of a
+  browser session secret (`NewSessionSecret`); the `viewer` and `operator`
+  roles are valid for sessions only, never for a bearer token. Built-in credentials, hub-initiated actors,
   and unauthenticated calls use reserved actor names (`admin-token-file`,
   `dashboard`, `insecure-no-auth`, `unauthenticated`, `lotan-server`,
   `hubsupervisor`, `hubcloseout`, `lotan-server:reconcile`). `MintToken` and

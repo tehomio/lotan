@@ -100,8 +100,12 @@ const (
 	RoleWorker     = "worker"
 	RoleAdmin      = "admin"
 	RoleSupervisor = "supervisor"
-	SourceDB       = "db"
-	SourceConfig   = "config"
+	// RoleViewer and RoleOperator are session-only roles (see SessionStore):
+	// they are not valid for a bearer token.
+	RoleViewer   = "viewer"
+	RoleOperator = "operator"
+	SourceDB     = "db"
+	SourceConfig = "config"
 )
 
 // Repo is a hub_repos row.
@@ -306,6 +310,7 @@ type Store interface {
 	DevOpsStore
 	DefectStore
 	ReleasePipelineStore
+	SessionStore
 
 	// GetReleaseOwner returns the repository's release owner record from
 	// hub_flow_state (flow_name = "release-owner"). ErrNotFound means no admin
