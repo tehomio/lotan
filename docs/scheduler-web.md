@@ -72,7 +72,11 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--supervisor-config` | `LOTAN_SERVER_SUPERVISOR_CONFIG` | unset | trusted server-side supervisor config (see below); unset leaves the server-backed supervisor features off |
 
 `serve` opens the hub store (`--db-dsn`, created with its directory when
-missing), reconciles `--auth-config` into it, and runs the dispatcher
+missing) and applies its pending schema migrations. On Postgres the
+migrations run under a session-level advisory lock (`pg_advisory_lock`, a
+fixed key held on one connection), so replicas starting at the same moment on
+a fresh database apply each version once instead of racing; a replica waits
+while another migrates. It then reconciles `--auth-config` into it, and runs the dispatcher
 (`--dispatch-interval`) and the server-side epic closeout (`--closeout-interval`, in
 `--workspace-dir`) beside the gRPC and HTTP server until it is stopped. Dolt
 tracker credentials, shared by every repository, come from the environment
