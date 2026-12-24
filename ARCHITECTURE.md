@@ -150,8 +150,9 @@ which journals the agent's lifetime and forwards signals.
   absolute one, and `GetSession` reads a row by ID without sliding it.
   Sessions are revoked by ID, by secret hash, or for every session of a
   subject. A hub with OIDC sign-in prunes sessions that ended more than 24
-  hours earlier (`PruneSessions`) at start and then hourly. Audit rows carry `actor_subject` for signed-in people. The hub
-  keeps registered clients and their last pushed state in memory only.
+  hours earlier (`PruneSessions`) at start and then hourly. Audit rows carry
+  `actor_subject` for signed-in people. The hub keeps registered clients and
+  their last pushed state in memory only.
 - **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
   `Store`, persists CI run, job, test, and regression time series in
   `hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, and
@@ -449,7 +450,7 @@ which journals the agent's lifetime and forwards signals.
   promotion (`POST /api/v1/repos/{repoId}/release-plans/{planId}/promote`),
   release-qualification waivers
   (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), release
-  run resume, cancel and step confirm, defect resume, epic acceptance waivers,
+  run resume, cancel, unfreeze and step confirm, defect resume, epic acceptance waivers,
   and blanket deploy grant and revocation (`PUT` and `DELETE` on
   `deploy-auth`, each audited in `hub_action_audit`) are human-only (admin); a
   supervisor or worker token gets `403`, audited as `denied` (`AuditDenied`). Each
@@ -2075,8 +2076,10 @@ unavailable instead of running the agent unsandboxed.
   hashes.
 - A person signed in through OIDC reaches a route only when `tiers.go` lists
   it for their role; every other route is admin-only.
-- Every browser sign-in is audited; a sign-in that cannot be audited creates
-  no usable session.
+- Every browser sign-in is audited; an OIDC sign-in that cannot be audited
+  creates no usable session. The admin-token sign-in, the fallback when
+  everything else is down, is the one exception: its failed audit write is
+  logged and the sign-in proceeds.
 - A conductor dials the hub. The hub never dials a conductor.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
   never enter Git.
