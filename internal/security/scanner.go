@@ -131,28 +131,45 @@ func exposedCredentialName(s string) bool {
 }
 
 // tokenLikeRE matches a run of characters a credential is made of; see
-// looksSecretBearing.
-var tokenLikeRE = regexp.MustCompile(`[A-Za-z0-9+/_=-]{16,}`)
+// hasTokenRun. dottedTokenRE also spans dots, for a token split into short
+// dot-separated parts.
+var (
+	tokenLikeRE   = regexp.MustCompile(`[A-Za-z0-9+/_=-]{16,}`)
+	dottedTokenRE = regexp.MustCompile(`[A-Za-z0-9+/_=.-]{24,}`)
+)
 
-// looksSecretBearing reports whether free text a producer wrote (a title, a
-// snippet, a message) may carry a credential no redaction pattern recognises:
-// it names a credential word, or it holds a run of 16 or more token
-// characters mixing letters and digits (an API key, a hex or base64 secret).
-// It fails closed: a long versioned identifier or a UUID also counts. Run it
-// on text that has already been scrubbed, so a recognised token is reduced to
-// the redaction placeholder first.
-func looksSecretBearing(s string) bool {
-	if IsSecretName(s) {
-		return true
-	}
+func hasDigitAndLetter(s string) bool {
+	return strings.ContainsAny(s, "0123456789") && strings.IndexFunc(s, func(r rune) bool {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+	}) >= 0
+}
+
+// hasTokenRun reports whether s holds a run of 16 or more token characters
+// mixing letters and digits (an API key, a hex or base64 secret), or a run of
+// 24 or more that also spans dots and mixes upper case, lower case and digits
+// ("AbCd.n6Ti3Ls8.Er1GwZq7.x9"). It fails closed: a long versioned identifier
+// or a UUID also counts.
+func hasTokenRun(s string) bool {
 	for _, run := range tokenLikeRE.FindAllString(s, -1) {
-		if strings.ContainsAny(run, "0123456789") && strings.IndexFunc(run, func(r rune) bool {
-			return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
-		}) >= 0 {
+		if hasDigitAndLetter(run) {
+			return true
+		}
+	}
+	for _, run := range dottedTokenRE.FindAllString(s, -1) {
+		if hasDigitAndLetter(run) && strings.ToLower(run) != run && strings.ToUpper(run) != run {
 			return true
 		}
 	}
 	return false
+}
+
+// looksSecretBearing reports whether free text a producer wrote (a title, a
+// snippet, a message) may carry a credential no redaction pattern recognises:
+// it names a credential word, or it holds a token-like run (hasTokenRun).
+// Run it on text that has already been scrubbed, so a recognised token is
+// reduced to the redaction placeholder first.
+func looksSecretBearing(s string) bool {
+	return IsSecretName(s) || hasTokenRun(s)
 }
 
 // mentionsCredential reports whether any of the rule metadata strings names a
@@ -330,6 +347,10 @@ func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, cre
 		if !known && !structural {
 			continue
 		}
+		key := ScrubLine(k, 64)
+		if !structural && looksSecretBearing(key) {
+			continue // a producer may put the match in a key name
+		}
 		v = ScrubText(v, MaxFieldBytes)
 		switch {
 		case isToolIdentityKey(n):
@@ -342,8 +363,12 @@ func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, cre
 			}
 		case !structural && looksSecretBearing(v):
 			continue
+		case structural && hasTokenRun(v):
+			// A structural value (category, confidence, version, ...) is an
+			// identifier, not prose; one holding a token-like run is dropped.
+			continue
 		}
-		out[ScrubLine(k, 64)] = v
+		out[key] = v
 	}
 	if len(out) == 0 {
 		return nil
@@ -407,7 +432,18 @@ func trustedTitle(f Finding) bool {
 
 // ruleTitle names a finding from its rule metadata only.
 func ruleTitle(f Finding) string {
-	return firstNonEmpty(f.RuleID, f.SecretType, firstNonEmpty(detailRuleIDs(f.Detail)...), "Security finding")
+	return firstNonEmpty(ruleName(f), "Security finding")
+}
+
+// ruleName is the first of the rule id, secret type and detail rule ids, or
+// "" when there is none or it holds a token-like run (a rule id a producer
+// filled with the match).
+func ruleName(f Finding) string {
+	name := firstNonEmpty(f.RuleID, f.SecretType, firstNonEmpty(detailRuleIDs(f.Detail)...))
+	if hasTokenRun(ScrubLine(name, MaxFieldBytes)) {
+		return ""
+	}
+	return name
 }
 
 // knownToolFinding reports whether the tool behind f is known not to be a

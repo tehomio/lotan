@@ -132,7 +132,7 @@ func ScrubFinding(f Finding) Finding {
 	case out.Kind == KindSecretLeak:
 		// The producer's title may quote the match, whether or not it already
 		// filed a secret leak; name only the rule or secret type.
-		out.Title = s(strings.TrimSpace("Secret detected: "+firstNonEmpty(f.RuleID, f.SecretType)), MaxTitleBytes)
+		out.Title = s(strings.TrimSuffix(strings.TrimSpace("Secret detected: "+ruleName(f)), ":"), MaxTitleBytes)
 	case out.Kind == KindCVE:
 		// An advisory summary, not text near a match.
 	case strings.TrimSpace(out.Title) == "":

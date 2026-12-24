@@ -413,3 +413,37 @@ func TestScrubFindingKeepsNoProducerTextThatMayQuoteAToken(t *testing.T) {
 		assertNoSecrets(t, marshal(t, got), unshapedSecret, "hunter2")
 	}
 }
+
+// Detail key names, structural values and rule ids are producer text too.
+func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
+	const keyTok, catTok, verTok, dotTok = "AKEYn6Ti3Ls8Er1GwZq7", "BCATn6Ti3Ls8Er1GwZq7", "QVERTOKa1b2c3d4e5f6g7", "DDOT.n6Ti3Ls8.Er1GwZq7.x9"
+	cases := map[string]struct {
+		f         Finding
+		wantTitle string
+		wantKeys  []string
+	}{
+		"key name": {Finding{Kind: KindSAST, RuleID: "python.lang.pickle", Title: "Insecure deserialization",
+			Detail: map[string]string{"tool": "semgrep", keyTok: "1"}}, "Insecure deserialization", []string{"tool"}},
+		"structural values": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash",
+			Detail: map[string]string{"tool": "semgrep", "category": catTok, "tool_version": verTok, "confidence": "HIGH"}}, "Weak hash", []string{"tool", "confidence"}},
+		"dotted token": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash " + dotTok,
+			Detail: map[string]string{"tool": "semgrep", "lines": dotTok}}, "R7", []string{"tool"}},
+		"rule only in detail": {Finding{Kind: KindSecretLeak, Title: "x",
+			Detail: map[string]string{"rule_id": "aws-key"}}, "Secret detected: aws-key", nil},
+		"rule id is a token": {Finding{Kind: KindSAST, RuleID: catTok, Title: "x", Detail: map[string]string{"tool": "mystery"}}, "Security finding", nil},
+	}
+	for name, c := range cases {
+		c.f.Severity, c.f.Source = SeverityLow, "ci"
+		got := ScrubFinding(c.f)
+		if got.Title != c.wantTitle || len(got.Detail) != len(c.wantKeys) {
+			t.Errorf("%s: title %q detail %v, want %q with keys %v", name, got.Title, got.Detail, c.wantTitle, c.wantKeys)
+		}
+		for _, k := range c.wantKeys {
+			if _, ok := got.Detail[k]; !ok {
+				t.Errorf("%s: lost key %s: %v", name, k, got.Detail)
+			}
+		}
+		got.RuleID = "" // the rule id itself is a coordinate the producer chose
+		assertNoSecrets(t, marshal(t, got), keyTok, catTok, verTok, dotTok)
+	}
+}

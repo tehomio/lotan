@@ -140,15 +140,18 @@ a wake. The guarantees stack:
      count.
 
    A secret leak keeps only coordinates: no snippet, no message, no detail,
-   and a title built from its rule id or secret type. A secret scanner's leak
+   and a title built from its rule id, secret type or detail rule id (just
+   `Secret detected` when none is usable). A secret scanner's leak
    is always `critical` (gitleaks SARIF sets no level).
 
    Everything else keeps free text only when it is safe to:
    - **Titles.** A producer title or SARIF message is kept only when the tool
      is known not to be a secret scanner, the rule is identified, the rule
      names no credential word, and the text itself names no credential and
-     holds no run of 16 or more token characters mixing letters and digits.
-     Any other title becomes the rule id (or `Security finding`). An advisory
+     holds no run of 16 or more token characters mixing letters and digits
+     (or of 24 or more, across dots, mixing upper case, lower case and
+     digits). Any other title becomes the rule id, or `Security finding` when
+     there is none or the rule id itself holds a token-like run. An advisory
      (`cve`) keeps its summary.
    - **Detail.** Detail is allowlisted, not denylisted. A tool not known to be
      a non-secret tool, an unresolved rule, or a rule naming a credential word
@@ -156,7 +159,10 @@ a wake. The guarantees stack:
      package, path and line coordinates); every other key is dropped whatever
      its name. A tool identity value (`tool`, `source`, `product`, ...) always
      classifies the finding but is kept only when it names a known non-secret
-     tool: ESLint's per-message `source` is code, not a tool. A known tool's other keys (`snippet`, `lines`, ...) are kept
+     tool: ESLint's per-message `source` is code, not a tool. Every other
+     structural value (category, confidence, versions, CVSS, ...) is dropped
+     when it holds a token-like run, and a non-structural key whose name
+     itself looks secret-bearing is dropped with its value. A known tool's other keys (`snippet`, `lines`, ...) are kept
      only when their value passes the same credential-word and token check.
    - **Known tools** match on the whole lowercased name with separators
      removed, or a prefix of it (`Semgrep OSS`, `SonarQube`), never on a
