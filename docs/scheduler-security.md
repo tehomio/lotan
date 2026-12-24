@@ -248,6 +248,35 @@ The ingest audit record names the report format only when it is a known one
 (`generic`, `govulncheck`, `trivy`, `gitleaks`, `sarif`), and `unknown`
 otherwise, so a caller's `format` text never reaches the audit log.
 
+### Audit rows and rotation rows
+
+An audit row (repo, target, reason, detail) and a persisted rotation row carry
+one of two things: the server's own value for anything it resolved or
+configured, or the caller's text through `security.SafeIdentifier`. That
+function fails closed: it returns `[REDACTED]` when scrubbing changes the text,
+when it holds a control character, or when it looks like a credential (a
+token-like run, a password-like word), so a legitimate but token-like caller
+string such as a 32-hex ID is redacted too.
+
+- **Ingest.** Until the repository resolves, `hub_repo_id` (or the repo named in
+  a finding) and an invalid `{source}` are recorded through `SafeIdentifier`.
+  Once it resolves, the row keeps the repository's own `hub_repo_id`. A refusal
+  for a resolved repository records its own ID; the response still echoes only
+  the caller's reference, so an unauthorized and an unknown repository stay
+  indistinguishable.
+- **Manual rotation.** The rule is caller text until the executor resolves it,
+  and the executor accepts an unknown rule so it can report it. The row's
+  target and `detail.rule`, and every refusal message, carry
+  `SafeIdentifier(rule)` until the executor answers with anything but
+  `unknown rule`; only then does the row keep the configured name verbatim. An
+  unknown rule answers `404 unknown-rule` with the fixed reason
+  `unknown rotation rule <redacted-or-plain name>`, never the executor's quoted
+  error.
+- **Finding ID on a manual rotation.** The audit detail always records
+  `findingId` through `SafeIdentifier`. The rotation row links the finding only
+  when it exists in the repository's findings; an ID that does not exist leaves
+  `finding_id` empty. A store failure answers `500` and an audited failure.
+
 Findings stored before these rules existed are not migrated. The findings store
 has shipped only on the unreleased security epic branch, never on `main` or in a
 tagged release, so no deployment holds such rows outside test hubs. Their detail
