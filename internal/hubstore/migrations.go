@@ -582,7 +582,11 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 		},
 	},
 	{
-		version: 13,
+		// v14, not v13: v11 and v13 are reserved for other in-flight epics
+		// (lotan-rmmq, lotan-cxpa7). The runner applies each version by
+		// presence, so a store that reached v14 first still takes v11 and v13
+		// when they land.
+		version: 14,
 		// Browser sign-in sessions. The cookie secret is stored only as a
 		// SHA-256 hash (session_hash); session_id is a separate, non-secret
 		// identifier used to list and revoke. The role is fixed per session

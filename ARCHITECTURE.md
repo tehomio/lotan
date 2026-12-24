@@ -128,7 +128,7 @@ which journals the agent's lifetime and forwards signals.
   (`hub_release_qualifications`), and ringed promotions
   (`hub_release_promotions`). Each table references `hub_repos` with
   `ON DELETE CASCADE`. Browser sign-in sessions (`SessionStore` on `Store`,
-  `hub_sessions`, hub migration v13) are hub-wide, not per repository. Each
+  `hub_sessions`, hub migration v14) are hub-wide, not per repository. Each
   row holds a non-secret session ID, the identity provider subject, a fixed
   `viewer`, `operator`, or `admin` role, and caller-chosen idle and absolute
   deadlines; a lookup slides the idle deadline but never past the absolute
