@@ -161,7 +161,7 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 		{
 			name: "bead create chore with a due date", wantMethod: "POST", wantURI: "/api/v1/repos/r1/beads",
 			args:     []string{"bead", "create", "--hub-repo", "r1", "--title", "Reboot greenboi", "--type", "chore", "--label", "ops", "--metadata", `{"k":"v"}`, "--due", "2027-01-05"},
-			wantBody: `{"title":"Reboot greenboi","issueType":"chore","labels":["ops","human-chore"],"metadata":{"due_at":"2027-01-05T00:00:00Z","k":"v"}}`,
+			wantBody: `{"title":"Reboot greenboi","issueType":"chore","labels":["ops","human-chore"],"metadata":{"due_at":"2027-01-06T00:00:00Z","k":"v"}}`,
 			reply:    `{"bead":{"id":"b-9","title":"Reboot greenboi","status":"open"}}`, wantText: "created b-9: Reboot greenboi",
 		},
 		{

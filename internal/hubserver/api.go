@@ -23,6 +23,11 @@ import (
 // note.
 const maxSupervisorTextBytes = 16 * 1024
 
+// maxEscalationAnswerBytes bounds an escalation answer's text; it matches the
+// supervisor runner's bound so an answer is refused here, never truncated
+// there.
+const maxEscalationAnswerBytes = 1024
+
 func (s *Server) hubInfo() *hubpb.HubInfo {
 	return &hubpb.HubInfo{
 		ServerVersion: s.opts.ServerVersion,
@@ -356,8 +361,8 @@ func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http
 	case strings.TrimSpace(body.GetText()) == "":
 		writeError(w, http.StatusBadRequest, "bad-request", "text is required")
 		return
-	case len(body.GetText()) > maxSupervisorTextBytes:
-		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "text over 16 KiB")
+	case len(body.GetText()) > maxEscalationAnswerBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "text over 1 KiB")
 		return
 	}
 	body.EscalationId = id

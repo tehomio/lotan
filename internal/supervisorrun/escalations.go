@@ -208,13 +208,14 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			return
 		}
 		r := &s.Escalations[i]
+		before := r.snapshot()
 		if r.Repo == "" {
 			r.Repo = f.Repo
 		}
 		f.apply(r)
 		f.applyClassification(r)
 		classifyRecord(r)
-		reopenIfWorse(s, r)
+		reopenIfWorse(s, r, before)
 		r.UpdatedAt = now
 		rec = *r
 	})
@@ -253,10 +254,11 @@ func (e *EscalationStore) Update(ctx context.Context, id string, f EscalationFie
 		}
 		found = true
 		r := &s.Escalations[i]
+		before := r.snapshot()
 		f.apply(r)
 		f.applyClassification(r)
 		classifyRecord(r)
-		reopenIfWorse(s, r)
+		reopenIfWorse(s, r, before)
 		if f.Escalate && r.IsTriaging() {
 			r.Disposition = EscalationDispositionNeedsDecision
 		}
@@ -382,7 +384,7 @@ func closeEscalation(s *RuntimeState, i int, reason string, causeGone bool, now 
 		s.RecentlyClosed = s.RecentlyClosed[:maxRecentlyClosed]
 	}
 	if causeGone {
-		forgetAnswers(s, r.Subject, r.Cause)
+		forgetAnswers(s, r.Subject, r.Repo, r.Cause)
 	}
 	return r
 }
@@ -532,7 +534,7 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 			r.Cause = cand.Cause
 		}
 		if r.IsAnswered() {
-			worse, what := supervisorflows.Worse(answeredSnapshot(s, *r), cand.snapshot())
+			worse, what := supervisorflows.Worse(answeredSnapshot(s, *r, r.snapshot()), cand.snapshot())
 			if !worse {
 				return seedResult{ID: r.ID, Quiet: true}
 			}

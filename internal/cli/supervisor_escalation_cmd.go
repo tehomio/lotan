@@ -47,11 +47,8 @@ func supervisorEscalationUsage(w io.Writer) {
 		"       %[1]s supervisor escalation park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID",
 		"       %[1]s supervisor escalation unpark [--json] ESCALATION_ID",
 	}
-	for _, l := range lines {
-		if _, err := fmt.Fprintf(w, l+"\n", config.Program); err != nil {
-			return
-		}
-	}
+	// One format with indexed verbs: a line without %[1]s adds no EXTRA noise.
+	_, _ = fmt.Fprintf(w, strings.Join(lines, "\n")+"\n", config.Program)
 }
 
 // runSupervisorEscalation implements `supervisor escalation list|record|update|answer|resolve|park|unpark`.

@@ -218,3 +218,46 @@ func TestLegacyEscalationDerivesSeverityOnLoad(t *testing.T) {
 		t.Fatalf("legacy records = %+v / %+v", a, b)
 	}
 }
+
+func TestAnsweredEscalationReopensWhenWorseAcrossReposAndAfterMemoryExpires(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	es := NewEscalationStore(NewStore(testHome(t)), clock)
+	answered := func(repo string) EscalationRecord {
+		t.Helper()
+		rec, _, err := es.Record(ctx, EscalationFields{Flow: "ci", Kind: "fail", Repo: repo, Target: "#5", Summary: "ci failing"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec, err = es.Answer(ctx, rec.ID, "known flake", ""); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	a, b := answered("o/a"), answered("o/b")
+
+	// o/a's cleared cause (pr:#5) must not forget o/b's answer.
+	if _, err := es.Resolve(ctx, a.ID, "merged", true); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := es.Store.Load()
+	if _, ok := st.Answers[b.Subject]; !ok {
+		t.Fatalf("answers = %+v, want o/b's memory kept after o/a's cause_gone", st.Answers)
+	}
+
+	// With the memory expired, a worse update still reopens: never permanently quiet.
+	clock.Advance(answerTTL + time.Hour)
+	if _, err := es.Update(ctx, b.ID, EscalationFields{Summary: "still failing"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = es.Store.Load(); len(st.Answers) != 0 || !escalationByID(t, st, b.ID).IsAnswered() {
+		t.Fatalf("after expiry: answers %+v, escalations %+v, want no memory and o/b still answered", st.Answers, st.Escalations)
+	}
+	got, err := es.Update(ctx, b.ID, EscalationFields{AtRisk: []string{"security"}, Impact: "token leaked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Severity != supervisorflows.Sev1 || !got.NeedsDecision() || got.WhatChanged == "" {
+		t.Fatalf("worse update after memory expiry = %+v, want a sev1 needs_decision with what_changed", got)
+	}
+}

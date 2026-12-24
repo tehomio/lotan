@@ -465,12 +465,15 @@ func metadataArg(v string) (json.RawMessage, error) {
 const humanChoreLabel = "human-chore"
 
 // withDueAt returns the metadata object meta (nil means none) with due_at set
-// to due, a date (YYYY-MM-DD, midnight UTC) or an RFC 3339 time, rendered as
-// RFC 3339 UTC. Any other due value is refused.
+// to due, a date (YYYY-MM-DD, due through that UTC day, so stored as the next
+// day's midnight UTC, as supervisorflows reads a bare date) or an RFC 3339
+// time, rendered as RFC 3339 UTC. Any other due value is refused.
 func withDueAt(meta json.RawMessage, due string) (json.RawMessage, error) {
 	due = strings.TrimSpace(due)
 	t, err := time.Parse(time.DateOnly, due)
-	if err != nil {
+	if err == nil {
+		t = t.AddDate(0, 0, 1)
+	} else {
 		if t, err = time.Parse(time.RFC3339, due); err != nil {
 			return nil, fmt.Errorf("--due %q is not a date (YYYY-MM-DD) or an RFC 3339 time", due)
 		}

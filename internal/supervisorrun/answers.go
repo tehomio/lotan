@@ -142,26 +142,30 @@ func promoteSev1(r *EscalationRecord) {
 }
 
 // reopenIfWorse reopens answered record r as needs_decision, with
-// WhatChanged, when its state is worse than the answered one.
-func reopenIfWorse(s *RuntimeState, r *EscalationRecord) {
+// WhatChanged, when its state is worse than the answered one. before is r's
+// state ahead of the change being applied: the baseline when the subject's
+// answer memory is gone (expired or evicted), so a worse change still
+// reopens it instead of comparing the new state with itself.
+func reopenIfWorse(s *RuntimeState, r *EscalationRecord, before supervisorflows.Snapshot) {
 	if !r.IsAnswered() {
 		return
 	}
-	if worse, what := supervisorflows.Worse(answeredSnapshot(s, *r), r.snapshot()); worse {
+	if worse, what := supervisorflows.Worse(answeredSnapshot(s, *r, before), r.snapshot()); worse {
 		r.Disposition, r.WhatChanged = EscalationDispositionNeedsDecision, what
 	}
 }
 
 // answeredSnapshot is the state the operator answered answered record r in:
-// its subject's memory, else (memory expired or evicted) its current state.
-func answeredSnapshot(s *RuntimeState, r EscalationRecord) supervisorflows.Snapshot {
+// its subject's memory, else (memory expired or evicted) fallback, the
+// record's state before the change being judged.
+func answeredSnapshot(s *RuntimeState, r EscalationRecord, fallback supervisorflows.Snapshot) supervisorflows.Snapshot {
 	if mem, ok := answerFor(s, r.Subject); ok {
 		return mem.Snapshot
 	}
 	if mem, ok := s.Answers[r.ID]; ok {
 		return mem.Snapshot
 	}
-	return r.snapshot()
+	return fallback
 }
 
 // answerFor returns the answer memory of subject, matched as sameSubject.
@@ -180,10 +184,20 @@ func answerFor(s *RuntimeState, subject string) (AnswerMemory, bool) {
 	return AnswerMemory{}, false
 }
 
-// forgetAnswers drops the answer memory of subject and of cause.
-func forgetAnswers(s *RuntimeState, subject, cause string) {
+// forgetAnswers drops the answer memory of subject and of cause within repo.
+// A cause carries no repository, so a cause match is limited to memories of
+// the same repo (or where either side has none): one repo's cleared cause
+// never forgets another repo's answer.
+func forgetAnswers(s *RuntimeState, subject, repo, cause string) {
 	maps.DeleteFunc(s.Answers, func(k string, a AnswerMemory) bool {
-		return sameSubject(k, subject) || (cause != "" && a.Cause == cause)
+		if sameSubject(k, subject) {
+			return true
+		}
+		if cause == "" || a.Cause != cause {
+			return false
+		}
+		kRepo, _, _ := strings.Cut(k, "|")
+		return repo == "" || kRepo == "" || kRepo == repo
 	})
 }
 

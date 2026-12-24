@@ -1440,8 +1440,8 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   `{"reason","resumeCondition"}`, each at most 16 KiB, 413 `too-large` over the
   limit; moves an open escalation to `disposition: "parked"` out of the active
   queue; 404 `not-found` when the id is not open, 400 for a blank/overlong id
-  or invalid JSON), `POST .../escalations/{escalationId}/answer` (`{"text"}`;
-  marks an open escalation `answered`, quiet until its state gets worse, and
+  or invalid JSON), `POST .../escalations/{escalationId}/answer` (`{"text"}`, at most
+  1 KiB, 413 `too-large` over the limit; marks an open escalation `answered`, quiet until its state gets worse, and
   forwards the text to the supervisor),
   `POST .../escalations/{escalationId}/unpark` (no body;
   returns a parked escalation to `needs_decision`; 404 `not-found` when the id

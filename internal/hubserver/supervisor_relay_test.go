@@ -452,7 +452,7 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 			t.Fatalf("answer %q %q = %d %s, want 400", tc.id, tc.body, code, body)
 		}
 	}
-	if code, body := post(t, url+"esc-a/answer", `{"text":"`+oversized+`"}`); code != http.StatusRequestEntityTooLarge || field(t, body, "error") != "too-large" {
+	if code, body := post(t, url+"esc-a/answer", `{"text":"`+strings.Repeat("a", maxEscalationAnswerBytes+1)+`"}`); code != http.StatusRequestEntityTooLarge || field(t, body, "error") != "too-large" {
 		t.Fatalf("answer oversized = %d %s, want 413 too-large", code, body)
 	}
 

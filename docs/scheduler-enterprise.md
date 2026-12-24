@@ -1614,7 +1614,8 @@ is unchanged. The governed remediation verbs are `drain add (--hub-repo R
 `lease abort --reason TEXT [--override] LEASE_ID`, and `bead create
 [--dedup-key K] [--fixes-bead ID] [--override]`. `bead create --due DATE`
 (`YYYY-MM-DD` or RFC 3339; anything else exits 2) files a chore only a person
-can do: it sets `metadata.due_at` (RFC 3339 UTC) and the `human-chore` label. They call the hub routes
+can do: it sets `metadata.due_at` (RFC 3339 UTC; a bare date is due through that
+UTC day, so it is stored as the next day's midnight) and the `human-chore` label. They call the hub routes
 under "Server-backed supervisor actions" in `docs/scheduler-web.md` with the
 hub admin token (a supervisor token cannot use `pr merge --override`; `bead
 unblock --reason TEXT [--approval ID]` clears a parked bead only when its
