@@ -566,7 +566,8 @@ func (r *rcRun) ensureReview(s *rcStep, auth *releasetrain.PlanAuthorization, pr
 		if r.putStep(prep) {
 			r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, fmt.Sprintf("#%d", pr.Number),
 				fmt.Sprintf("Release run %s: no combined-change review of #%d at %s arrived within %s", r.run.RunID, pr.Number, shortSHA(pr.HeadSHA), ReleaseSupervisorWait),
-				"review:"+strings.ToLower(pr.HeadSHA), map[string]any{"run_id": r.run.RunID, "pr": pr.Number, "head_sha": pr.HeadSHA})
+				"review:"+strings.ToLower(pr.HeadSHA), releaseBlocked(map[string]any{"run_id": r.run.RunID, "pr": pr.Number, "head_sha": pr.HeadSHA},
+					fmt.Sprintf("release run %s cannot merge #%d until its combined-change review arrives", r.run.RunID, pr.Number)))
 		}
 	}
 	return false
@@ -1554,7 +1555,8 @@ func (r *rcRun) execOperator(s *rcStep) {
 			if r.putStep(s) {
 				r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, s.row.StepID,
 					fmt.Sprintf("Release run %s: operator step %s has no configured workflow; run it by hand and confirm step %s", r.run.RunID, s.detail.Target, s.row.StepID),
-					"confirm", map[string]any{"run_id": r.run.RunID, "step_id": s.row.StepID, "target": s.detail.Target})
+					"confirm", releaseBlocked(map[string]any{"run_id": r.run.RunID, "step_id": s.row.StepID, "target": s.detail.Target},
+						"release run "+r.run.RunID+" waits for a person to run operator step "+s.detail.Target))
 			}
 			return
 		}

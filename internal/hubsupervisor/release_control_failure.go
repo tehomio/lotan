@@ -138,10 +138,31 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 	}
 	s.detail.HandledAt = new(r.now)
 	r.putStep(s)
-	if out.State == releasecontrol.StateNeedsHuman {
+	switch {
+	case out.State == releasecontrol.StateNeedsHuman:
 		r.needsHuman(reason, out.Stops)
+	case merged && s.kind() != releasecontrol.StepFleet:
+		// The run's hold froze the train: a release stuck behind its own
+		// failure is a sev1 even while the run retries (design §9).
+		r.wake(WakeReleaseStepFailed, supervisorflows.WakeEscalate, r.run.RunID,
+			fmt.Sprintf("Release run %s of plan %s failed after its rollout at attempt %d (%s): release_hold and patch-only set, %d other queued plan(s) frozen until its fix lands",
+				r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, len(fix.FrozenPlans)),
+			fmt.Sprintf("freeze:%d", r.run.Attempt),
+			releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
+				"step": s.row.Kind, "reason": reason, "frozen_plans": len(fix.FrozenPlans), "fix_label": ReleaseFixLabelPrefix + r.run.RunID},
+				"the release train of "+r.repo.HubRepoID+" is held and its queued plans frozen until release run "+r.run.RunID+" is fixed"))
 	}
 	return false
+}
+
+// releaseBlocked marks a release run's wake as a stuck release that blocks
+// everything behind it, which supervisorflows.Classify makes a sev1: an open
+// needs_decision escalation that skips triage and counts as needs-you.
+func releaseBlocked(facts map[string]any, impact string) map[string]any {
+	facts[supervisorflows.FactAtRisk] = []string{supervisorflows.AtRiskRelease}
+	facts[supervisorflows.FactBlocking] = true
+	facts[supervisorflows.FactImpact] = impact
+	return facts
 }
 
 // attemptBase is the default branch head the attempt released from: main
@@ -177,8 +198,9 @@ func (r *rcRun) needsHuman(reason string, stops []releasecontrol.Stop) {
 	r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 		fmt.Sprintf("Release run %s of plan %s needs a human at attempt %d: %s (%s)", r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, strings.Join(details, "; ")),
 		fmt.Sprintf("%d:%s", r.run.Attempt, strings.Join(codes, ",")),
-		map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
-			"reason": reason, "stops": codes, "details": details})
+		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
+			"reason": reason, "stops": codes, "details": details},
+			"release run "+r.run.RunID+" of plan "+r.plan.PlanID+" is stopped until a person decides"))
 }
 
 // freezeForRun is the failed soak's freeze with release control (design
@@ -563,7 +585,8 @@ func (r *rcRun) retrying() {
 			if r.putStep(f) {
 				r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 					fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure (%s)", r.run.RunID, label, ReleaseSupervisorWait, f.detail.Failure),
-					fmt.Sprintf("diagnosis:%d", r.run.Attempt), map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "fix_label": label})
+					fmt.Sprintf("diagnosis:%d", r.run.Attempt), releaseBlocked(map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "fix_label": label},
+						"release run "+r.run.RunID+" failed and no fix is on its way; the release stays stopped until a person acts"))
 			}
 		}
 		r.wait(f, "waiting for the supervisor's diagnosis and a fix pull request labeled "+label)

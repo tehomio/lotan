@@ -6041,7 +6041,7 @@ func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 		return m.Connected && m.Active && !m.Effective
 	})
 	if doc := pane(); doc.Status != "active" || !doc.Active || doc.Effective ||
-		doc.Reason != "lotan-server reports the grant not in effect (an admin may own the release)" {
+		doc.Reason != "lotan-server reports the grant not in effect (a release hold is set or an admin owns the release)" {
 		t.Errorf("pane deploy-auth under an admin release owner = %+v, want active, not effective, with the hub's reason", doc)
 	}
 	if code, body := hubCall(t, s, http.MethodDelete, ownerPath, s.Token, nil); code != http.StatusOK {

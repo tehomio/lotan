@@ -427,6 +427,7 @@ func queueOtherPlan(t *testing.T, g *rcRig) {
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -452,6 +453,10 @@ func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testin
 	}
 	if len(g.woke(hubsupervisor.WakeReleaseStepFailed)) == 0 {
 		t.Fatal("the supervisor was not woken to diagnose the failed soak")
+	}
+	// The freeze holds the train: a sev1 even while the run retries.
+	if !slices.ContainsFunc(g.woke(hubsupervisor.WakeReleaseStepFailed), isSev1) {
+		t.Fatalf("step-failed wakes = %+v, want the train freeze as a sev1", g.woke(hubsupervisor.WakeReleaseStepFailed))
 	}
 
 	// The run's fix passes its own hold; then the second attempt goes
@@ -1013,6 +1018,7 @@ func TestReleaseControlRetriesOnlyAfterAFixMergesAndKeepsEveryNewFix(t *testing.
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestReleaseControlAsksAtOnceAfterTheLastAttemptRollsBack(t *testing.T) {
 	g := newRCRig(t, lotanControl)
 	g.pol.MaxAttempts = 1
@@ -1028,4 +1034,14 @@ func TestReleaseControlAsksAtOnceAfterTheLastAttemptRollsBack(t *testing.T) {
 	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopAttemptsExhausted)) {
 		t.Fatalf("needs-human wakes = %+v, want the attempts-exhausted stop", nh)
 	}
+	if !isSev1(nh[len(nh)-1]) {
+		t.Fatalf("needs-human wake = %+v, want a sev1 that skips triage", nh[len(nh)-1])
+	}
+}
+
+// isSev1 reports whether e classifies as a sev1: an open needs_decision
+// escalation that counts as needs-you.
+func isSev1(e supervisorflows.WakeException) bool {
+	sev, _, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts)
+	return sev == supervisorflows.Sev1
 }

@@ -1016,7 +1016,8 @@ func (r *rcRun) bindApproval() {
 	if err := releasecontrol.CheckApprovable(r.control, r.controlOptions()); err != nil {
 		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 			fmt.Sprintf("Release run %s of plan %s cannot be approved: %v", r.run.RunID, r.plan.PlanID, err), digest,
-			map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "stop": stopNotApprovable, "reason": err.Error()})
+			releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "stop": stopNotApprovable, "reason": err.Error()},
+				"release run "+r.run.RunID+" cannot start until a person changes its release contents"))
 		return
 	}
 	by := ""
@@ -1129,7 +1130,8 @@ func (r *rcRun) digestStands() bool {
 	if err := releasecontrol.CheckApprovable(r.control, r.controlOptions()); err != nil {
 		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
 			fmt.Sprintf("Release run %s: the changed release contents cannot be approved: %v", r.run.RunID, err), digest,
-			map[string]any{"run_id": r.run.RunID, "stop": stopNotApprovable, "reason": err.Error()})
+			releaseBlocked(map[string]any{"run_id": r.run.RunID, "stop": stopNotApprovable, "reason": err.Error()},
+				"release run "+r.run.RunID+" cannot go on until a person changes its release contents"))
 		return false
 	}
 	card, ok := r.controlCard(in, digest, r.approvedInput(), true)

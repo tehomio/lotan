@@ -168,6 +168,9 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   with the run in `hold_run_id` and freezes the other plans. Rollback is not
   automatic when the database rollback is unproven, an operator step already
   ran in the attempt, or the revert conflicts: the run goes to `needs_human`.
+  That freeze (`release-step-failed`) and every `release-needs-human` wake
+  carry `at_risk: [release]` and `blocking`, so each is a sev1
+  `needs_decision` escalation that counts as needs-you.
 - **Retries.** A run has at most `max_attempts` attempts. The next one starts
   without a new approval only when everything merged since is the run's own fix
   PRs, and none changes a `gate_paths` file, adds a migration or follows a
