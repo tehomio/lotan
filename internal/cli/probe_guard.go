@@ -85,7 +85,7 @@ func probeGuardRefuses(command string, argv []string) bool {
 // and `status`/`report` with --refresh (polls gh into devops.sqlite). A bool
 // flag counts in every spelling (-f, --f, --f=true) except an explicit false.
 // check, --help, a malformed invocation and the other verbs read only, so they
-// run under a probe.
+// run under a probe. A mutating flag anywhere in argv refuses the command.
 func probeDevOpsMutates(argv []string) bool {
 	if len(argv) == 0 {
 		return false
@@ -100,9 +100,9 @@ func probeDevOpsMutates(argv []string) bool {
 		return false
 	}
 	for _, a := range argv[1:] {
-		if a == "--" {
-			return false
-		}
+		// Every token is scanned, "--" included: it can be the value of a
+		// string flag (`--workflow -- --store`), so a later mutating flag is
+		// never treated as a positional. Fail closed.
 		if !strings.HasPrefix(a, "-") {
 			continue
 		}
