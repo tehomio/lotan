@@ -105,11 +105,14 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
    - Wait for its evidence report before mutating any bead or escalation. If the
      current environment cannot spawn a subagent and no diagnostic subagent
      report is already present, state the exact read-only `capable`-tier
-     diagnostic brief and stop without writing a bead.
+     diagnostic brief and stop without writing a bead or an escalation. The hub
+     already raises a firing `critical` alert as a sev1 by itself, so waiting
+     for the evidence never hides one; enrich it with `escalation update` once
+     the report is in.
 3. **Classify** the alert as `open` (firing now), `noisy`, `flaky`, or
    `flapping` from the live evidence and occurrence history. Then judge its
    severity from the facts, not from the channel or the flow:
-   - **sev1** (raised at once): production down or about to be, data or
+   - **sev1** (raised as soon as the evidence confirms it): production down or about to be, data or
      redundancy at risk (a failing disk, a degraded pool, a lost replica),
      an active security exposure, or a stuck release or deploy that blocks
      everything else. A firing `critical`, `emergency` or `page` alert is a sev1
@@ -178,8 +181,8 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
   subagent, classify and judge severity, file via `lotan supervisor bead
   create` (admitting only when guardrails and `drain_mode`/`max_drain_priority`
   allow), and record a durable escalation if sev1, `needs-human` or held-plan.
-  A sev1 is recorded at once with `--at-risk`, `--impact` and
-  `--recommendation`, even while the bead is still being filed.
+  A sev1 is recorded as soon as the diagnostic report confirms what is at
+  risk, with `--at-risk`, `--impact` and `--recommendation`.
 - `alert-recurring-noise`: delegate to the isolated read-only `capable`-tier
   diagnostic subagent, compare live evidence against the open bead
   (`facts.bead`, `occurrences_since_wake`, `total_occurrences`, `last_wake_at`),

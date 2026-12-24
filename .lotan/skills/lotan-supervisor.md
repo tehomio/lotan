@@ -233,7 +233,8 @@ with a structured
     naming `plan_id`, `rc_tag`, `head_sha`, `rc_cycles_used`/`max_rc_cycles`,
     failing layers (`layer1`/`layer2`/`staging`), and any filed `bead`, asking
     the operator to land a fix on `main` for a new head SHA or admin-waive via
-    `lotan release waive`. Never call admin-only `/promote` or `/waive` (`403`)
+    `lotan release waive`. The stuck plan blocks the release train, so add
+    `--at-risk release --blocking --impact "<what it blocks>"`. Never call admin-only `/promote` or `/waive` (`403`)
     or revert `main`.
   - **`release-soak-freeze`:** urgent Ring 1 production soak failure;
     `lotan-server` set `release_hold` and `patch-only`, froze queued plans
@@ -244,7 +245,9 @@ with a structured
     escalation (`lotan supervisor escalation record|update --escalate`) naming
     `release_tag`, `promo_id`, `plan_id`, rollback `status` (flagging
     `rollback_failed` as urgent human intervention required), `frozen_plans`,
-    `fix_bead`/`drained`, `origin_epic`, and `reason`.
+    `fix_bead`/`drained`, `origin_epic`, and `reason`, with `--at-risk
+    production --blocking --impact "<what is down or unverified>"` (a failed
+    rollback leaves production unverified).
 - Act at most once per `dedup_key`; a repeat wake for an unchanged key means
   the earlier action failed: escalate.
 
