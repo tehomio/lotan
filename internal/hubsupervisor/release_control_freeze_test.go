@@ -37,9 +37,19 @@ func (s *faultyStore) UpsertReleaseTrain(ctx context.Context, rt hubstore.Releas
 	return s.Store.UpsertReleaseTrain(ctx, rt)
 }
 
+func (s *faultyStore) UpsertReleaseTrainIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, expectedUpdatedAt time.Time) error {
+	s.trainWrite()
+	return s.Store.UpsertReleaseTrainIfUpdatedAt(ctx, rt, expectedUpdatedAt)
+}
+
 func (s *faultyStore) UpsertReleaseTrainRunHold(ctx context.Context, rt hubstore.ReleaseTrain, runID string) error {
 	s.trainWrite()
 	return s.Store.UpsertReleaseTrainRunHold(ctx, rt, runID)
+}
+
+func (s *faultyStore) UpsertReleaseTrainRunHoldIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, runID string, expectedUpdatedAt time.Time) error {
+	s.trainWrite()
+	return s.Store.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, rt, runID, expectedUpdatedAt)
 }
 
 // trainWrite runs beforeTrainWrite once, before a write of the train.
@@ -230,6 +240,49 @@ func TestReleaseControlNeverErasesADeployHoldSetWhileItHoldsTheTrain(t *testing.
 	apply()
 	if rt, holdRun := train(t, g); !rt.DeployHold || !rt.ReleaseHold || holdRun != run.RunID {
 		t.Fatalf("release train = %+v (hold_run_id %q), want the person's deploy_hold next to the run's hold", rt, holdRun)
+	}
+}
+
+// P2-4(b): Without an in-process mutex, a concurrent Aaron hold written between
+// hub B's read and conditional write in liftRunHold triggers retry; hub B sees
+// Aaron's hold and does not lift it.
+func TestLiftRunHoldCrossProcessConflictDoesNotLiftPersonsHold(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	fs := &faultyStore{Store: g.st}
+	g.ctlStore = fs
+	g.lock = nil // intentionally nil to simulate two hub processes
+	g.c = g.controller(t)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	if rt, holdRun := train(t, g); !rt.ReleaseHold || holdRun != run.RunID {
+		t.Fatalf("train before cancel = %+v (hold_run_id %q), want run's hold", rt, holdRun)
+	}
+
+	// Between hub B's read of the train in liftRunHold and its conditional write,
+	// hub A records Aaron's own release_hold (clearing hold_run_id).
+	fs.set(func(s *faultyStore) {
+		s.beforeTrainWrite = func() {
+			if err := g.st.UpsertReleaseTrainRunHold(ctx, hubstore.ReleaseTrain{
+				HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+				ReleaseHold: true, HoldReason: "aaron took over hold",
+				UpdatedBy: "aaron", UpdatedAt: g.clk.now().Add(time.Second),
+			}, ""); err != nil {
+				t.Errorf("concurrent Aaron hold write: %v", err)
+			}
+		}
+	})
+	if _, err := g.c.Cancel(ctx, run.RunID, adminActor); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if _, err := g.c.Unfreeze(ctx, run.RunID, adminActor); err != nil {
+		t.Fatalf("Unfreeze: %v", err)
+	}
+	rt, holdRun := train(t, g)
+	if !rt.ReleaseHold || rt.UpdatedBy != "aaron" || rt.HoldReason != "aaron took over hold" || holdRun != "" {
+		t.Fatalf("release train after unfreeze = %+v (hold_run_id %q), want Aaron's hold preserved", rt, holdRun)
 	}
 }
 

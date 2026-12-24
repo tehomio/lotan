@@ -68,6 +68,10 @@ var (
 	// ErrReleaseOwnerConflict is returned by SetReleaseOwner when
 	// expectedGeneration does not match the current stored generation.
 	ErrReleaseOwnerConflict = errors.New("hubstore: release owner generation mismatch")
+	// ErrReleaseTrainConflict is returned by UpsertReleaseTrainIfUpdatedAt and
+	// UpsertReleaseTrainRunHoldIfUpdatedAt when another writer updated the
+	// hub_release_train row since it was read.
+	ErrReleaseTrainConflict = errors.New("hubstore: release train updated concurrently")
 )
 
 // Config selects and locates the backing database.

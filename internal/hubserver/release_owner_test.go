@@ -640,6 +640,54 @@ func TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot(t *testing.
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// P2-3(a): When a person already holds release_hold, PostDeploy.Rollback's
+// setHolds sets deploy_hold while keeping updated_by as the person (and no
+// hold_run_id), so a subsequent release run never mistakes the hold for the
+// hub's.
+func TestPostDeployRollbackKeepsPersonsHoldTheirs(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities, LastMajorTag: "v1.3.0",
+		ReleaseHold: true, HoldReason: "incident in progress", UpdatedBy: "aaron", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	soak := hubstore.DeploySoak{
+		SoakID: "soak-person-hold", HubRepoID: actionRepo, Adapter: "soak",
+		DeploySHA: "bad0e11", PreviousSHA: "900d01d", Status: "soaking",
+		StartedAt: now, SoakEndsAt: now.Add(time.Hour), ErrorThreshold: 1,
+	}
+	if err := st.UpsertDeploySoak(ctx, soak); err != nil {
+		t.Fatal(err)
+	}
+	deploy, verify, rollback, _ := deployScripts(t, "900d01d", true)
+	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+		"soak": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
+	}}
+	pd := PostDeploy{
+		Exec:  executor,
+		Store: st,
+		Now:   func() time.Time { return now.Add(time.Minute) },
+	}
+	if _, _, err := pd.Rollback(ctx, soak, "soak breached"); err != nil {
+		t.Fatalf("PostDeploy.Rollback: %v", err)
+	}
+	rt, err := st.GetReleaseTrain(ctx, actionRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.DeployHold || !rt.ReleaseHold || rt.UpdatedBy != "aaron" {
+		t.Fatalf("release train after PostDeploy.Rollback = %+v, want both holds set with UpdatedBy == aaron", rt)
+	}
+	if id, err := st.GetReleaseTrainHoldRunID(ctx, actionRepo); err != nil || id != "" {
+		t.Fatalf("hold_run_id = %q, %v; want empty", id, err)
+	}
+}
+
 // TestReleaseCardApprovalsRespectReleaseOwner covers release-owner warnings,
 // audit conflict details, and owner LastActiveAt refresh on POST
 // /api/v1/approvals/{id}/decide for release-pr-merge and deploy cards.

@@ -194,6 +194,7 @@ type ReleaseControlStore interface {
 	hubstore.ReleaseRunStore
 	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
 	GetReleasePlan(ctx context.Context, planID string) (hubstore.ReleasePlan, error)
+	GetReleasePlanFreezeState(ctx context.Context, planID string) (string, error)
 	ListReleasePlans(ctx context.Context, f hubstore.ReleasePlanFilter) ([]hubstore.ReleasePlan, error)
 	UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error
 	ListReleaseQualifications(ctx context.Context, f hubstore.ReleaseQualificationFilter) ([]hubstore.ReleaseQualification, error)

@@ -303,6 +303,13 @@ type SupervisorStateStore interface {
 	// UpsertReleaseTrain replaces the repo's row. ErrNotFound when the repo
 	// does not exist.
 	UpsertReleaseTrain(ctx context.Context, rt ReleaseTrain) error
+	// UpsertReleaseTrainIfUpdatedAt conditionally writes the repo's row while
+	// leaving hold_run_id untouched on UPDATE: when expectedUpdatedAt is zero
+	// it inserts only if no row exists (or updates a legacy zero-timestamp
+	// row); when non-zero it updates only if stored updated_at equals
+	// expectedUpdatedAt. Returns ErrNotFound if the repo/row is absent, or
+	// ErrReleaseTrainConflict on concurrent modification.
+	UpsertReleaseTrainIfUpdatedAt(ctx context.Context, rt ReleaseTrain, expectedUpdatedAt time.Time) error
 
 	// GetDeployAuth returns the repo's deploy grant row (active, expired or
 	// revoked); ErrNotFound when none exists.
@@ -617,7 +624,19 @@ func (s *sqlStore) GetReleaseTrain(ctx context.Context, hubRepoID string) (Relea
 	return rt, err
 }
 
-func (s *sqlStore) UpsertReleaseTrain(ctx context.Context, rt ReleaseTrain) error {
+func (s *sqlStore) releaseTrainCASMiss(ctx context.Context, hubRepoID string) error {
+	var one int
+	err := s.queryRow(ctx, `SELECT 1 FROM hub_release_train WHERE hub_repo_id = ?`, hubRepoID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrReleaseTrainConflict
+}
+
+func validateReleaseTrain(rt *ReleaseTrain) error {
 	if rt.HubRepoID == "" {
 		return errors.New("hubstore: release train hub_repo_id is required")
 	}
@@ -626,6 +645,13 @@ func (s *sqlStore) UpsertReleaseTrain(ctx context.Context, rt ReleaseTrain) erro
 	}
 	if rt.Mode != ModePatchOnly && rt.Mode != ModeAcceptingCapabilities {
 		return fmt.Errorf("hubstore: invalid release train mode %q", rt.Mode)
+	}
+	return nil
+}
+
+func (s *sqlStore) UpsertReleaseTrain(ctx context.Context, rt ReleaseTrain) error {
+	if err := validateReleaseTrain(&rt); err != nil {
+		return err
 	}
 	_, err := s.exec(ctx, `INSERT INTO hub_release_train (`+releaseTrainCols+`) VALUES (?,?,?,?,?,?,?,?,?)
 ON CONFLICT (hub_repo_id) DO UPDATE SET
@@ -638,6 +664,59 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
 		return ErrNotFound
 	}
 	return err
+}
+
+func (s *sqlStore) UpsertReleaseTrainIfUpdatedAt(ctx context.Context, rt ReleaseTrain, expectedUpdatedAt time.Time) error {
+	if err := validateReleaseTrain(&rt); err != nil {
+		return err
+	}
+	if rt.UpdatedAt.IsZero() {
+		rt.UpdatedAt = time.Now().UTC()
+	}
+	if expectedUpdatedAt.IsZero() {
+		res, err := s.exec(ctx, `INSERT INTO hub_release_train (`+releaseTrainCols+`) VALUES (?,?,?,?,?,?,?,?,?)
+ON CONFLICT (hub_repo_id) DO NOTHING`,
+			rt.HubRepoID, rt.Mode, rt.LastMajorTag, boolInt(rt.DeployHold), boolInt(rt.ReleaseHold), rt.HoldReason,
+			rt.PromptApprovalID, rt.UpdatedBy, formatTime(rt.UpdatedAt))
+		if s.d.isForeignKey(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if affected(res) > 0 {
+			return nil
+		}
+		// A row already exists: only succeed if it carries the legacy zero timestamp.
+		res, err = s.exec(ctx, `UPDATE hub_release_train SET
+  mode = ?, last_major_tag = ?, deploy_hold = ?, release_hold = ?, hold_reason = ?,
+  prompt_approval_id = ?, updated_by = ?, updated_at = ?
+WHERE hub_repo_id = ? AND updated_at = ?`,
+			rt.Mode, rt.LastMajorTag, boolInt(rt.DeployHold), boolInt(rt.ReleaseHold), rt.HoldReason,
+			rt.PromptApprovalID, rt.UpdatedBy, formatTime(rt.UpdatedAt),
+			rt.HubRepoID, formatTime(time.Time{}))
+		if err != nil {
+			return err
+		}
+		if affected(res) == 0 {
+			return ErrReleaseTrainConflict
+		}
+		return nil
+	}
+	res, err := s.exec(ctx, `UPDATE hub_release_train SET
+  mode = ?, last_major_tag = ?, deploy_hold = ?, release_hold = ?, hold_reason = ?,
+  prompt_approval_id = ?, updated_by = ?, updated_at = ?
+WHERE hub_repo_id = ? AND updated_at = ?`,
+		rt.Mode, rt.LastMajorTag, boolInt(rt.DeployHold), boolInt(rt.ReleaseHold), rt.HoldReason,
+		rt.PromptApprovalID, rt.UpdatedBy, formatTime(rt.UpdatedAt),
+		rt.HubRepoID, formatTime(expectedUpdatedAt))
+	if err != nil {
+		return err
+	}
+	if affected(res) == 0 {
+		return s.releaseTrainCASMiss(ctx, rt.HubRepoID)
+	}
+	return nil
 }
 
 // ---- deploy auth ----
