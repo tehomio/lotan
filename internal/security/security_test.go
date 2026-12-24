@@ -412,7 +412,7 @@ func TestMultilineTextParsesAndValidates(t *testing.T) {
 	if strings.ContainsAny(got[0].Title, "\r\n") || !strings.Contains(got[0].Detail["snippet"], "\n") {
 		t.Fatalf("title/snippet = %q / %q", got[0].Title, got[0].Detail["snippet"])
 	}
-	f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "a\nb\r\nc"})
+	f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "a\nb\r\nc", RuleID: "js/xss", Detail: map[string]string{"tool": "CodeQL"}})
 	if f.Title != "a b c" || f.Validate() != nil {
 		t.Fatalf("title = %q", f.Title)
 	}

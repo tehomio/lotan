@@ -102,10 +102,13 @@ func truncate(s string, limit int) string {
 // the title to MaxTitleBytes, other strings to MaxFieldBytes. A finding from a
 // secret scanner or with a credential-naming rule becomes a secret leak
 // whatever its kind, and its title then names the rule instead of repeating
-// the producer's text. Detail is dropped entirely for secret leaks, where only
-// coordinates (file, line, commit, rule, secret type) may persist, and keeps
-// only structural keys for any tool not known to be a non-secret tool (see
-// ScrubDetail). The input is not modified.
+// the producer's text; a secret scanner's leak is critical. Any other
+// non-cve title is kept only from a known non-secret tool with an identified
+// rule, and only when it names no credential and holds nothing token-like.
+// Detail is dropped entirely for secret leaks, where only coordinates (file,
+// line, commit, rule, secret type) may persist, and keeps only structural
+// keys for any tool not known to be a non-secret tool (see ScrubDetail). The
+// input is not modified.
 func ScrubFinding(f Finding) Finding {
 	s := func(v string, limit int) string { return ScrubLine(v, limit) }
 	out := f
@@ -116,17 +119,29 @@ func ScrubFinding(f Finding) Finding {
 	}
 	out.Schema = SchemaFinding
 	out.Title = s(f.Title, MaxTitleBytes)
+	if IsSecretScanner(f.Source) || detailIsSecretScanner(f.Detail) {
+		// A secret scanner reports only leaks, and a leak is critical however
+		// the report rated it (gitleaks SARIF carries no level at all).
+		out.Severity = SeverityCritical
+	}
 	// Second line of defence: whatever the kind or tool, a result whose rule
 	// names a credential keeps neither free-text detail nor the producer's
 	// title, which may quote the match. A cve is an advisory, not a result.
 	credWord := out.Kind != KindCVE && mentionsCredential(append([]string{f.RuleID, f.SecretType}, detailRuleIDs(f.Detail)...)...)
-	if credWord {
-		out.Title = s(firstNonEmpty(f.RuleID, f.SecretType, firstNonEmpty(detailRuleIDs(f.Detail)...), "Security finding"), MaxTitleBytes)
-	}
-	if out.Kind == KindSecretLeak {
+	switch {
+	case out.Kind == KindSecretLeak:
 		// The producer's title may quote the match, whether or not it already
 		// filed a secret leak; name only the rule or secret type.
 		out.Title = s(strings.TrimSpace("Secret detected: "+firstNonEmpty(f.RuleID, f.SecretType)), MaxTitleBytes)
+	case out.Kind == KindCVE:
+		// An advisory summary, not text near a match.
+	case strings.TrimSpace(out.Title) == "":
+		// Left empty so Validate rejects a finding filed without a title.
+	case credWord || !trustedTitle(f) || looksSecretBearing(out.Title):
+		// Only a known tool's title for an identified, credential-free rule
+		// is kept, and only when it carries nothing token-like (as for a
+		// SARIF message): anything else names the rule instead.
+		out.Title = s(ruleTitle(f), MaxTitleBytes)
 	}
 	out.Repo = s(f.Repo, MaxFieldBytes)
 	out.Source = s(f.Source, 64)

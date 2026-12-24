@@ -593,9 +593,18 @@ func TestSecurityIngestSARIFFromSecretScannersStoresLeaksWithoutTheToken(t *test
 	  {"ruleId":"Github","level":"error","message":{"text":"Verified Github token %s"},
 	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"ci/push.sh"},"region":{"startLine":7,"snippet":{"text":"%s"}}}}]}]}]}`, github, github)
 
+	// A report posted under a secret scanner's source is classified by that
+	// source even when its own driver is not recognisably one.
+	const unshaped = "QQMARKD4n6Ti3Ls8Er1Gw"
+	tokens = append(tokens, unshaped)
+	detectSecrets := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"repo-hooks","rules":[{"id":"R1"}]}},"results":[
+	  {"ruleId":"R1","message":{"text":"Found ` + unshaped + `"},
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"cfg.ini"},"region":{"startLine":4,"snippet":{"text":"` + unshaped + `"}}}}]}]}]}`
+
 	ingest := "/api/v1/security/ingest/sarif?hub_repo_id=" + url.QueryEscape(actionRepo) + "&format=sarif"
-	for _, report := range []string{gitleaks, trufflehog} {
-		code, resp := apiJSON(t, http.MethodPost, base+ingest, testToken, report)
+	viaDetectSecrets := "/api/v1/security/ingest/detect-secrets?hub_repo_id=" + url.QueryEscape(actionRepo) + "&format=sarif"
+	for _, post := range [][2]string{{ingest, gitleaks}, {ingest, trufflehog}, {viaDetectSecrets, detectSecrets}} {
+		code, resp := apiJSON(t, http.MethodPost, base+post[0], testToken, post[1])
 		if code != http.StatusOK {
 			t.Fatalf("ingest = %d %v", code, resp)
 		}
@@ -608,12 +617,18 @@ func TestSecurityIngestSARIFFromSecretScannersStoresLeaksWithoutTheToken(t *test
 	}
 
 	rows, err := st.ListSecurityFindings(ctx, hubstore.SecurityFindingFilter{HubRepoID: actionRepo})
-	if err != nil || len(rows) != 3 {
+	if err != nil || len(rows) != 4 {
 		t.Fatalf("stored rows = %d, %v", len(rows), err)
 	}
 	for _, r := range rows {
 		if r.Kind != string(security.KindSecretLeak) || r.DetailJSON != "{}" {
 			t.Errorf("stored row kind=%s detail=%s, want secret_leak with empty detail", r.Kind, r.DetailJSON)
+		}
+		if r.Severity != string(security.SeverityCritical) {
+			t.Errorf("stored %s leak severity = %s, want critical", r.Source, r.Severity)
+		}
+		if r.FilePath == "cfg.ini" && r.Source != "detect-secrets" {
+			t.Errorf("detect-secrets report stored under source %q", r.Source)
 		}
 		if containsAny(fmt.Sprintf("%+v", r), tokens) {
 			t.Errorf("stored row carries a token: %+v", r)
@@ -645,8 +660,8 @@ func TestSecurityIngestSARIFFromSecretScannersStoresLeaksWithoutTheToken(t *test
 		}
 	}
 	code, sum := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/summary", testToken, "")
-	if code != http.StatusOK || sum["openSecretLeaks"] != float64(3) {
-		t.Fatalf("summary = %d %v, want 3 open secret leaks", code, sum)
+	if code != http.StatusOK || sum["openSecretLeaks"] != float64(4) {
+		t.Fatalf("summary = %d %v, want 4 open secret leaks", code, sum)
 	}
 	audit, _ := json.Marshal(auditRows(t, base, testToken, "action=security.ingest"))
 	if containsAny(string(audit), tokens) {

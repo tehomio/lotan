@@ -278,6 +278,9 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	findings, err := security.Parse(format, body, security.ParseOptions{
 		Repo:      repoParam,
 		CommitSHA: commitSHA,
+		// The path source classifies too: a report posted under a secret
+		// scanner's source is a leak whatever its tool calls itself.
+		Source: source,
 	})
 	if err != nil {
 		safeErr := security.ScrubLine(err.Error(), 256)

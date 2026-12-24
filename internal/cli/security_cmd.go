@@ -951,7 +951,7 @@ func parseSecurityReport(e *securityEnv, path, format, source, commitSHA string)
 	if err != nil {
 		return nil, e.fail(exitError, "reading the report: %s", security.ScrubLine(err.Error(), 256))
 	}
-	findings, err := security.Parse(format, data, security.ParseOptions{Repo: e.repoID, CommitSHA: commitSHA})
+	findings, err := security.Parse(format, data, security.ParseOptions{Repo: e.repoID, CommitSHA: commitSHA, Source: source})
 	if err != nil {
 		return nil, e.fail(exitError, "parsing the %s report: %s", format, security.ScrubLine(err.Error(), 256))
 	}
