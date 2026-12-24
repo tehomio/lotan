@@ -434,6 +434,8 @@ func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
 		"rule id is a token": {Finding{Kind: KindSAST, RuleID: catTok, Title: "x", Detail: map[string]string{"tool": "mystery"}}, "Security finding", nil},
 		"symbol password": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Raw query built with " + symTok,
 			Detail: map[string]string{"tool": "semgrep", "lines": `engine = connect("db", "svc", "` + symTok + `")`, "path": "src/app/handlers/user_db.py"}}, "R7", []string{"tool", "path"}},
+		"token cut at the limit": {Finding{Kind: KindSAST, RuleID: "R7", Title: strings.Repeat("x ", (MaxTitleBytes-14)/2) + unshapedSecret,
+			Detail: map[string]string{"tool": "semgrep", "lines": strings.Repeat("y ", (MaxFieldBytes-14)/2) + unshapedSecret}}, "R7", []string{"tool"}},
 		"digit run": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash",
 			Detail: map[string]string{"tool": "semgrep", "lines": "pin = " + pinTok}}, "Weak hash", []string{"tool"}},
 	}
@@ -449,6 +451,6 @@ func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
 			}
 		}
 		got.RuleID = "" // the rule id itself is a coordinate the producer chose
-		assertNoSecrets(t, marshal(t, got), keyTok, catTok, verTok, dotTok, symTok, pinTok)
+		assertNoSecrets(t, marshal(t, got), keyTok, catTok, verTok, dotTok, symTok, pinTok, unshapedSecret[:14])
 	}
 }

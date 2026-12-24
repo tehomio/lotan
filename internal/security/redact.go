@@ -137,7 +137,9 @@ func ScrubFinding(f Finding) Finding {
 		// An advisory summary, not text near a match.
 	case strings.TrimSpace(out.Title) == "":
 		// Left empty so Validate rejects a finding filed without a title.
-	case credWord || !trustedTitle(f) || looksSecretBearing(out.Title):
+	case credWord || !trustedTitle(f) || looksSecretBearing(out.Title) || looksSecretBearing(ScrubLine(f.Title, 0)):
+		// The untruncated title is checked too: a token cut at the limit
+		// leaves a prefix too short to look like one.
 		// Only a known tool's title for an identified, credential-free rule
 		// is kept, and only when it carries nothing token-like (as for a
 		// SARIF message): anything else names the rule instead.

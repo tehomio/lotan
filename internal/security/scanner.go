@@ -364,10 +364,14 @@ func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, cre
 		if !known && !structural {
 			continue
 		}
+		// Every check runs on the untruncated text as well as the kept
+		// text: a token cut at the limit leaves a prefix too short to look
+		// like one.
 		key := ScrubLine(k, 64)
-		if !structural && looksSecretBearing(key) {
+		if !structural && (looksSecretBearing(key) || looksSecretBearing(ScrubLine(k, 0))) {
 			continue // a producer may put the match in a key name
 		}
+		full := ScrubText(v, 0)
 		v = ScrubText(v, MaxFieldBytes)
 		switch {
 		case isToolIdentityKey(n):
@@ -375,12 +379,12 @@ func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, cre
 			// only kept when it names a known non-secret tool: under keys
 			// such as source or product a producer may put code (ESLint's
 			// per-message source) or the match itself.
-			if !IsKnownNonSecretTool(v) || looksSecretBearing(v) {
+			if !IsKnownNonSecretTool(v) || looksSecretBearing(v) || looksSecretBearing(full) {
 				continue
 			}
-		case !structural && looksSecretBearing(v):
+		case !structural && (looksSecretBearing(v) || looksSecretBearing(full)):
 			continue
-		case structural && hasTokenRun(v):
+		case structural && (hasTokenRun(v) || hasTokenRun(full)):
 			// A structural value (category, confidence, version, ...) is an
 			// identifier, not prose; one holding a token-like run is dropped.
 			continue

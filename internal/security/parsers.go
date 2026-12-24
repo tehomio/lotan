@@ -526,7 +526,9 @@ func parseSARIF(data []byte) ([]Finding, error) {
 				loc := res.Locations[0].PhysicalLocation
 				f.FilePath = strings.TrimPrefix(loc.ArtifactLocation.URI, "file://")
 				f.LineNumber = loc.Region.StartLine
-				if !secret && trusted && loc.Region.Snippet.Text != "" {
+				// Checked whole: truncation can cut a token below the
+				// length that makes it look like one.
+				if !secret && trusted && loc.Region.Snippet.Text != "" && !looksSecretBearing(ScrubText(loc.Region.Snippet.Text, 0)) {
 					f.Detail["snippet"] = ScrubText(loc.Region.Snippet.Text, maxSnippetBytes)
 				}
 			}

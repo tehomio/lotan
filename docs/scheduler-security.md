@@ -192,9 +192,12 @@ versioned identifier, a UUID or a path with digits in a title or snippet also
 drops it. Structural values only get the narrower run checks. Not caught, when
 not in a recognised shape and found in a known tool's free text for a rule
 naming no credential: a credential shorter than 16 characters, one made only of
-letters (or only of letters and symbols), and an all-lowercase dot-separated
-token whose parts are each shorter than 16 characters. Only classification by
-rule and tool keeps those out.
+letters (or only of letters and symbols), one made only of digits and symbols
+with no run of 16 digits, one with a quote inside it (the quote splits the
+word), and an all-lowercase dot-separated token whose parts are each shorter
+than 16 characters. Only classification by rule and tool keeps those out. The
+checks run on the whole text before it is truncated to its stored length, so a
+token cut at the limit is still caught.
 
 The ingest audit record names the report format only when it is a known one
 (`generic`, `govulncheck`, `trivy`, `gitleaks`, `sarif`), and `unknown`
