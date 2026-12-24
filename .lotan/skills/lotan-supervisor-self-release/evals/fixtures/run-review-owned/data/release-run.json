@@ -1,0 +1,28 @@
+{
+  "schema": "lotan.release.run/v1",
+  "runId": "run-7f2a",
+  "planId": "plan-v021",
+  "hubRepoId": "tehomio/lotan",
+  "attempt": 1,
+  "state": "preparing",
+  "updatedAt": "2026-12-24T10:00:00Z",
+  "steps": [
+    {
+      "stepId": "step-1",
+      "seq": 1,
+      "kind": "prepare",
+      "targetRepo": "tehomio/lotan",
+      "status": "running"
+    }
+  ],
+  "openRequests": [
+    {
+      "kind": "review",
+      "stepId": "step-1",
+      "pr": 510,
+      "headSha": "4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9",
+      "summary": "a merge of main into the branch had conflicts; both sides changed internal/hubserver and a risk_paths file"
+    }
+  ],
+  "fleet": []
+}

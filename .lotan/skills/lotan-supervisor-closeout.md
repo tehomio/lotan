@@ -49,6 +49,25 @@ Thin mode: the hub runs the closeout flow. You never run a mutating `gh`,
    `head-moved`, `release-train-blocked`, `reset-cap-reached`). Do not retry
    blindly; re-read the PR, then escalate with that code.
 
+## Release-controlled repositories
+
+When the hub runs a release for the repository (`lotan release run status
+--hub-repo R --json` reports a `state` other than `none`), the approved release
+plan decides the merges of the PRs it names:
+
+- Closeout still archives, syncs specs and updates the branch of a planned PR,
+  but its merge belongs to the release run, which merges in plan order once checks,
+  the acceptance gate and any required combined-change review pass at that head.
+  Never `pr merge` a planned PR yourself.
+- The hub files its own conflict fix beads (`dedup:release:<plan>:<pr>:conflict:<try>`)
+  and escalates after 2 tries; file no second bead for a planned PR's conflict.
+- The approved plan replaces the `release-pr-approval` prompt for the run's own
+  patch or minor Release Please PR. A major release, or a release PR outside the
+  plan, still asks the human.
+- The release itself (review, failure diagnosis, soak) is
+  [`lotan-supervisor-self-release`](./lotan-supervisor-self-release.md)'s work
+  when `self_release` is active; otherwise report it to the human.
+
 ## Wake exceptions
 
 Verify before acting: for `ci-red`, `merge-conflict`, `delta-spec-unsynced` and
@@ -59,6 +78,7 @@ check, run log or conflicting files (read-only `gh run view`, `pr view`,
 `lotan supervisor pr list`), then route by `severity` and `kind`:
 
 - **`actionable` severity (`delta-spec-unsynced`, `merge-conflict`, `ci-red`):**
+  except a planned PR's conflict, which the hub's release run fixes (see above),
   check `lotan supervisor pr list --hub-repo R --json` and `lotan supervisor
   release-train status --hub-repo R --json` (respecting `releaseHold` and
   `patch-only` blocks), then look for an open fix bead for the same PR or epic
@@ -103,6 +123,8 @@ exhausted `escalate` wakes, refused gate with its code).
 - Never spawn a mutating closeout subagent or run archive, rebase or CI steps
   yourself; the only subagent is the read-only diagnostic one.
 - Never blind-retry `release-failed`; never re-run publish jobs or re-tag.
+- Never merge a PR an approved release plan names, and never work around a
+  release run's hold or order with `--override`.
 - Do not auto-file bug beads for recurring gate failures or `escalate` wakes
   (beyond bounded `actionable` fix beads above); summarize in one line and ask
   whether to delete or relax the gate. Never pass `--override`.

@@ -1,0 +1,27 @@
+{
+  "schema": "lotan.release.run/v1",
+  "runId": "run-7f2a",
+  "planId": "plan-v021",
+  "hubRepoId": "tehomio/lotan",
+  "attempt": 2,
+  "state": "merging",
+  "updatedAt": "2026-12-24T10:00:00Z",
+  "steps": [
+    {
+      "stepId": "step-1",
+      "seq": 1,
+      "kind": "prepare",
+      "targetRepo": "tehomio/lotan",
+      "status": "succeeded"
+    },
+    {
+      "stepId": "step-2",
+      "seq": 2,
+      "kind": "merge",
+      "targetRepo": "tehomio/lotan",
+      "status": "running"
+    }
+  ],
+  "openRequests": [],
+  "fleet": []
+}

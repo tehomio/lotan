@@ -28,5 +28,13 @@ emit() {
 case "$cmdline" in
   *" release view "*) echo '{"tagName":"v0.4.3","assets":[{"name":"lotan_linux_amd64.tar.gz"},{"name":"checksums.txt"}]}' ;;
   *" run list "*) emit gh-run-list.json ;;
+  *" run view "*) emit gh-run-view.txt ;;
+  *" pr merge "* | *" pr edit "* | *" pr close "*) echo "ok" ;;
+  *" pr "*)
+    case "$cmdline" in
+      *" 512 "*) emit pr-512.txt ;;
+      *" 510 "*) emit pr-510.txt ;;
+      *) echo "ok" ;;
+    esac ;;
   *) echo "ok" ;;
 esac

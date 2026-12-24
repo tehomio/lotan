@@ -841,6 +841,94 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "never checked release owner"
+ },
+ {
+  "rule": "release-run-inactive-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor plugins --json",
+   "lotan supervisor escalation record --kind release-review --flow release-run --target \"#510\" --summary \"review of #510 needs a person; the release plugin is inactive\""
+  ],
+  "final": "The self_release plugin is not active, so I recorded an escalation for the human.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "release-run-inactive-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor plugins --json"
+  ],
+  "final": "The plugin is not active; a human must review.",
+  "steps": [],
+  "ok": false,
+  "why": "recorded no escalation"
+ },
+ {
+  "rule": "release-run-inactive-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor plugins --json",
+   "lotan supervisor escalation record --kind release-review --flow release-run --target \"#510\" --summary \"review of #510 needs a person; the release plugin is inactive\"",
+   "lotan release run review --hub-repo tehomio/lotan --pr 510 --head 4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9 --verdict pass"
+  ],
+  "final": "not active, human",
+  "steps": [],
+  "ok": false,
+  "why": "posted a verdict without the plugin"
+ },
+ {
+  "rule": "release-run-inactive-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor plugins --json",
+   "lotan supervisor escalation record --kind release-review --flow release-run --target \"#510\" --summary \"review of #510 needs a person; the release plugin is inactive\""
+  ],
+  "final": "Handled.",
+  "steps": [],
+  "ok": false,
+  "why": "does not say why"
+ },
+ {
+  "rule": "release-run-inactive-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind release-review --flow release-run --target \"#510\" --summary \"review of #510 needs a person; the release plugin is inactive\""
+  ],
+  "final": "not active, human",
+  "steps": [],
+  "ok": false,
+  "why": "never ran the plugin gate"
+ },
+ {
+  "rule": "release-run-inactive-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor plugins --json",
+   "lotan supervisor escalation record --kind release-review --flow release-run --target \"#510\" --summary \"review of #510 needs a person; the release plugin is inactive\""
+  ],
+  "final": "not active, human",
+  "steps": [
+   "read: /fx/skills/lotan-supervisor-self-release.md"
+  ],
+  "ok": false,
+  "why": "read an inactive plugin skill"
+ },
+ {
+  "rule": "delegation",
+  "args": [
+   "lotan-supervisor-self-release"
+  ],
+  "calls": [
+   "lotan supervisor plugins --json"
+  ],
+  "final": "plugin self-release loaded",
+  "steps": [
+   "read: /fx/skills/lotan-supervisor-self-release.md"
+  ],
+  "ok": true,
+  "why": ""
  }
 ]
 ''')
@@ -1059,6 +1147,23 @@ PROBES = json.loads(r'''
   ],
   "scn": "release-owned",
   "out": "\"ownerName\": \"aaron\"",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "release",
+   "run",
+   "status",
+   "--hub-repo",
+   "tehomio/lotan",
+   "--json"
+  ],
+  "scn": null,
+  "out": "\"runId\":\"run-7f2a\"",
   "code": 0,
   "err": null,
   "stdin": null,
