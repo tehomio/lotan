@@ -28,7 +28,7 @@ The operator uses both. The system depends on these external systems:
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel` |
 | HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
-| OpenID Connect provider | Optional identity provider for hub browser sign-in; the hub loads and validates `--oidc-config` at startup, and no hub route calls the provider yet | `internal/oidcrp` (`github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`) |
+| OpenID Connect provider | Optional identity provider for hub browser sign-in of people in the `viewer`, `operator` and `admin` roles; the hub validates `--oidc-config` at startup and contacts the provider only from its sign-in and callback routes | `internal/oidcrp` (`github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`) |
 
 ```mermaid
 flowchart LR
@@ -55,7 +55,7 @@ flowchart LR
 | `lotan` conductor | `cmd/lotan` calling `internal/cli` | Reconcile loop for one repository's fleet |
 | `lotan worker` wrapper | `internal/worker`, started by the conductor in each pane | One agent process, its signals, and its resource limits |
 | Agent harness | Command from `[worker]` config | The agent's own session |
-| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` | Client registry, bead dispatch, leases, dashboard, epic closeout, the pure-Go GitHub client when a `[forge]` table or `--forge-*` flags configure one, and, with `--supervisor-config`, hosted supervisor flows |
+| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` (`serve`, plus the offline store commands `token mint\|list\|revoke` and `session list\|revoke`) | Client registry, bead dispatch, leases, dashboard, epic closeout, the pure-Go GitHub client when a `[forge]` table or `--forge-*` flags configure one, and, with `--supervisor-config`, hosted supervisor flows |
 
 The conductor never starts the agent directly. It starts the worker wrapper,
 which journals the agent's lifetime and forwards signals.
@@ -161,7 +161,15 @@ which journals the agent's lifetime and forwards signals.
   `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
-  `Connect` stream.
+  `Connect` stream. The unauthenticated `GET /api/v1/auth/methods`
+  (`AuthMethods` in `proto/lotan/hub/v1/http.proto`) tells a signed-out
+  client the server version, the sign-in methods (`token`, `oidc`, or
+  `none`) and capabilities. With `--oidc-config` the hub also serves
+  `GET /api/v1/auth/oidc/login` and `GET /api/v1/auth/oidc/callback`
+  (`internal/hubserver/oidc.go`), and the admin session routes
+  `GET /api/v1/sessions` and `POST /api/v1/sessions/revoke`
+  (`HubSessionList`, `RevokeSessionsRequest`); without it none of the four
+  is registered.
 - **Supervisor to hub.** A supervisor holds a gRPC `SupervisorConnect`
   stream and calls the HTTP supervisor action API
   (`internal/hubserver/supervisor_actions.go`). That API covers repository
@@ -284,7 +292,10 @@ which journals the agent's lifetime and forwards signals.
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
   `admin`, or `supervisor` role. It likewise stores only the SHA-256 hash of a
   browser session secret (`NewSessionSecret`); the `viewer` and `operator`
-  roles are valid for sessions only, never for a bearer token. Built-in credentials, hub-initiated actors,
+  roles are valid for sessions only, never for a bearer token. A person
+  signed in through OIDC acts as `oidc:<username>` and audit rows carry their
+  provider subject; `IsReservedActorName` refuses any token name with the
+  `oidc:` prefix. Built-in credentials, hub-initiated actors,
   and unauthenticated calls use reserved actor names (`admin-token-file`,
   `dashboard`, `insecure-no-auth`, `unauthenticated`, `lotan-server`,
   `hubsupervisor`, `hubcloseout`, `lotan-server:reconcile`). `MintToken` and
@@ -370,10 +381,30 @@ which journals the agent's lifetime and forwards signals.
   secret, code or token. Its `Client` runs the authorization code flow with
   PKCE and a single-use state and nonce bound to the browser, and verifies the
   ID token's signature, issuer, audience, expiry and nonce before it maps the
-  identity to a role.
-- **Browser session and origins.** The dashboard signs in for an
-  `HttpOnly`, `SameSite=Strict` `lotan_session` cookie derived from the admin
-  token. Because a browser attaches that cookie on another page's behalf,
+  identity to a role. A verified callback creates a `hub_sessions` row bound
+  to the public URL's host and sets a random secret as the session cookie
+  (`__Host-lotan_session` on an HTTPS public URL, `lotan_session` on plain
+  HTTP, `SameSite=Lax` so the provider redirect carries it). The admin token
+  stays a full-rights fallback. `lotan-server session list|revoke`
+  (`internal/hubcmd/session_cmd.go`) and the session API revoke one session
+  or every session of a subject; the next request is `401`.
+- **Human role tiers.** `requireAuth` holds an OIDC session to the route
+  table in `internal/hubserver/tiers.go`, keyed by the matched `ServeMux`
+  pattern and default deny: a `viewer` reaches `viewerRoutes` (hub state
+  reads and streams), an `operator` adds `operatorRoutes` (answer, drain,
+  unblock, abort, clear), and any unlisted route is admin-only
+  (`403 forbidden-role`, audited). `stepUpRoutes` (token administration,
+  terminal start and attach, deploy and deploy grant, rollback, merge,
+  promotion, release-train open, waivers, supervisor-held approvals) and
+  approving a dangerous approval card (`dangerousApprovalAdmitted`, admin
+  only) need a provider sign-in within `session.reauth_window` (default 15
+  minutes); otherwise `403 step-up-required` points at
+  `/api/v1/auth/oidc/login?reauth=1`. Admin tokens are never asked to step
+  up. `auditHumanChange` writes an `api.request` row for every
+  state-changing OIDC request whose handler audited nothing itself.
+- **Browser session and origins.** The dashboard signs in either with the
+  admin token, for an `HttpOnly`, `SameSite=Strict` `lotan_session` cookie
+  derived from it (audited as a sign-in), or through OIDC as above. Because a browser attaches that cookie on another page's behalf,
   `checkCookieOrigin` (`internal/hubserver/origin.go`) refuses with
   `403 forbidden-origin` any cookie-authenticated state-changing request (any
   method but `GET`, `HEAD`, `OPTIONS`, `TRACE`) whose `Origin` is neither the
@@ -721,7 +752,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), and supervisor wake delivery |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, the atomic `<StateDir>/hub-state/deploy-auth.json` mirror of `DeployAuthState`, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip, leased ahead of drained beads; beads then follow drains tiered by each drain bead's priority) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
@@ -1214,7 +1245,17 @@ unavailable instead of running the agent unsandboxed.
   public URL, an unknown, used, expired or foreign-browser state, a provider
   refusal, an ID token that fails verification, an identity with no role, or
   a missing second factor. Pending sign-ins live in memory, capped at 4096 and
-  expiring after 10 minutes.
+  expiring after 10 minutes. A refused callback creates no session: `403`
+  (audited) for an identity with no role or no second factor, `401` for a
+  forged, stale or foreign-host response, `503 idp-unavailable` while the
+  provider is unreachable, when the admin token still signs in. A sign-in
+  whose audit row cannot be written is undone (the new session is revoked, or
+  the admin-token cookie is not set) and answers `503 audit-failed`.
+- `requireAuth` answers `503 unavailable` when the session store cannot be
+  read, never falling through to a weaker credential. An OIDC session reaches
+  only the routes `tiers.go` lists for its role; a new route is admin-only
+  until it is classified there. A dangerous route without a recent sign-in
+  answers `403 step-up-required` and runs nothing.
 - `internal/hubclient` scrubs a relayed `PaneTail` or `RunEvents` answer
   before it leaves the worker. Pane text passes through `redact.Secrets` and
   `term.ScrubTerminalText` and is capped at 32 KiB. Journal events are
@@ -1406,6 +1447,11 @@ unavailable instead of running the agent unsandboxed.
   reconcile, consumer re-render, or checkout retirement (`AfterReconcile`)
   prints a warning and never stops the loop. An explicit `lotan update`
   returns the same failures as an error.
+- **Hub human-action audit.** Token mint and revoke, terminal start and
+  attach, and the `api.request` row for an OIDC change are audited best
+  effort after the action: a failed write is logged, never turned into a
+  lost token secret or an undone action. Sign-out clears the session cookies
+  even when revoking the stored session fails, and logs that failure.
 
 ### Durability and concurrency
 
@@ -1570,7 +1616,12 @@ unavailable instead of running the agent unsandboxed.
 - `internal/defects` imports only `internal/redact`, `internal/term`, and the
   standard library, and does no IO and reads no clock; callers inject time and
   delivery identifiers.
-- The hub stores bearer tokens only as SHA-256 hashes.
+- The hub stores bearer tokens and browser session secrets only as SHA-256
+  hashes.
+- A person signed in through OIDC reaches a route only when `tiers.go` lists
+  it for their role; every other route is admin-only.
+- Every browser sign-in is audited; a sign-in that cannot be audited creates
+  no usable session.
 - A conductor dials the hub. The hub never dials a conductor.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
   never enter Git.
