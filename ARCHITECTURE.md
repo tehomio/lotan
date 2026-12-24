@@ -76,6 +76,11 @@ which journals the agent's lifetime and forwards signals.
   digests in `manifest.json`; the newest three are kept by default.
   `hold.json` (`0600`) is the anti-oscillation pin that records a version
   rolled back from, or a rollback that itself failed.
+- **Fleet follow state.** Every following loop and supervisor on a host
+  shares `~/.lotan/fleet-target.json` (the hub's target and the generation the
+  host applied, settled, refused or failed), an updater `flock` beside it, and
+  one marker per process under `~/.lotan/fleet-loops/`, written and scanned
+  under one markers lock. A host acts once per generation.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
   An epic's acceptance state is a versioned JSON document stored in the epic
   bead's `acceptance_json` metadata key (`internal/acceptance`).
@@ -136,7 +141,10 @@ which journals the agent's lifetime and forwards signals.
   the target at its next `Register` or stream attach. The target is not
   persisted: the release controller sets it again on start from its stored
   run. `lotan-server` does not yet construct a release controller, so in
-  production nothing sets a target, and no client acts on one yet.
+  production nothing sets a target. `internal/hubclient` receives the target
+  from `Register` and `Connect`, and `internal/supervisorrun` receives it from
+  `SupervisorConnect`; `internal/cli` offers it to `update.Follower`
+  (`internal/update/hub_follow.go`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
   `Connect` stream.
@@ -606,11 +614,11 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker. Its runner keeps a drain epic under the acceptance gate open until acceptance passed or was waived at the `epic/<id>` head, and records the `acceptance-queued` (due, no run leased yet), `acceptance-running`, `acceptance-remediating` or `acceptance-escalated` stage with the acceptance status, head and round on the drain's closeout |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `defects` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (a read-only conflict watch over held and plan-named PRs that never updates a branch; for a planned PR it files one drained conflict fix bead per try through `ReleaseFixBeads` and wakes a person with `release-conflict-escalated` after two tries fail), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, letting a `BEHIND` branch proceed without an update, failing a `CONFLICTING` or `DIRTY` one, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) and, when `Options.ReleasePipeline` is set, `ReleasePipelineManager` (the `release-pipeline` slot: drives the `hub_release_plans` of pipeline-enabled repositories from admission through RC qualification, Ring 0b staging via `DeployRunner.RunStaging`, promotion and the Ring 1 production soak; applies decided `release-plan-approve` and `release-promote` cards; handles soak results through `HandleSoakFailure` and `HandleSoakHealthy`; and is the `AttestationGate` that holds `ReleasePRManager` until a Release Please PR's exact head SHA is qualified) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `defects` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (a read-only conflict watch over held and plan-named PRs that never updates a branch; for a planned PR it files one drained conflict fix bead per try through `ReleaseFixBeads` and wakes a person with `release-conflict-escalated` after two tries fail), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, letting a `BEHIND` branch proceed without an update, failing a `CONFLICTING` or `DIRTY` one, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) and, when `Options.ReleasePipeline` is set, `ReleasePipelineManager` (the `release-pipeline` slot: drives the `hub_release_plans` of pipeline-enabled repositories from admission through RC qualification, Ring 0b staging via `DeployRunner.RunStaging`, promotion and the Ring 1 production soak; applies decided `release-plan-approve` and `release-promote` cards; handles soak results through `HandleSoakFailure` and `HandleSoakHealthy`; and is the `AttestationGate` that holds `ReleasePRManager` until a Release Please PR's exact head SHA is qualified) and, when `Options.ReleaseControl` is set, `ReleaseController` (the `release-run` slot, also run after every release approval decision: runs each approved plan of a repository with release control as a persisted release run in `hub_release_runs` and `hub_release_steps`, following the `internal/releasecontrol` step table through merge, `main` CI, qualification and promotion, release, per-archetype rollout, operator steps, soak, fleet and rollback, and binds the run to a `release-control-approve` card when the plan card did not cover the digest of its contents; its `PlanAuthorization` is the plan source of closeout, the branch syncer and `ReleasePRManager`, and its `ReleaseControlHooks` change the pipeline manager's cycle cap, promote approval and soak rules for controlled repositories; not yet wired into `lotan-server`) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`), the `DepMatcher` for dependency-update PRs, and the release-plan and readiness checks (`CheckActivePlan` over an `ActivePlanGate`, `CheckReadiness` over a `ReadinessGate`) that `hubcloseout.CheckMerge` applies. It also holds the release-control merge authority (`PlanAuthorization`, `CheckPlanAuthorization`, `CombinedReviewRequired`) and the shared run-scoped hold decision (`Hold`, `CheckHold`) |
 | `internal/releaseplan` | Pure decision logic of the release pipeline, with no I/O and no dependency beyond the standard library and `internal/releasetrain`: the deterministic risk scorer (`ScoreCandidate` sorts a candidate into the `patch`, `batchable` or `solo` train), the `go/parser` detector of `internal/hubstore/migrations.go` version collisions, the shared `release-plan-approve` and `release-promote` approval card contracts, and the `lotan.release.readiness/v1` attestation, which `AttestationSatisfied` accepts only for the exact head SHA (passed, or waived by an admin with a reason). `NewReadinessGate` builds the gate `CheckMerge` enforces |
-| `internal/releasecontrol` | Pure decision logic of supervisor release control, with no I/O and no dependency beyond the standard library, `internal/hubversion` and `internal/releaseplan`. It owns the `lotan.release.control/v1` plan contents (`Parse`, `Validate`, `CheckApprovable`) and the approval `Digest`. It also owns the per-archetype step table (`Steps`), the run state machine (`CheckRun`), the next-action rule (`Next`) and the failure, rollback, CI-rerun and retry stop rules (`OnFailure`, `CanRollBack`, `DecideCI`, `CheckRetry`), and the run state in which an operator step may run (`OperatorStepState`). Everything fails closed: unknown fields, undeclared coupling, changed approved contents and foreign retry changes all refuse or stop. `internal/hubserver` uses it to check release step claims and plan approval refusals; `lotan-server` does not yet construct a release controller |
-| `internal/releasesoak` | Soak measurement and evaluation for supervisor release control, importing only the standard library and `internal/releasecontrol`. It defines the signal-reader interfaces (`Sources`), pre-rollout baseline capture (`BaselineAccumulator`, `CaptureBaseline`), minute-by-minute evaluation (`Evaluator`), and supervisor `ApplyExtend` and `ApplyFail` actions. Missing data never passes: unreadable signals block `OutcomeHealthy`, extend the soak after 10 minutes, and escalate at twice the planned length. It writes no database state (`MarshalState` and `MarshalBaseline` target `hub_release_runs`) and is not yet wired into `lotan-server` |
+| `internal/releasecontrol` | Pure decision logic of supervisor release control, with no I/O and no dependency beyond the standard library, `internal/hubversion` and `internal/releaseplan`. It owns the `lotan.release.control/v1` plan contents (`Parse`, `Validate`, `CheckApprovable`) and the approval `Digest`. It also owns the per-archetype step table (`Steps`), the run state machine (`CheckRun`), the next-action rule (`Next`) and the failure, rollback, CI-rerun and retry stop rules (`OnFailure`, `CanRollBack`, `DecideCI`, `CheckRetry`), and the run state in which an operator step may run (`OperatorStepState`). Everything fails closed: unknown fields, undeclared coupling, changed approved contents and foreign retry changes all refuse or stop. `internal/hubserver` uses it to check release step claims and plan approval refusals; `internal/releasesoak` and `hubsupervisor.ReleaseController` consume it |
+| `internal/releasesoak` | Soak measurement and evaluation for supervisor release control, importing only the standard library and `internal/releasecontrol`. It defines the signal-reader interfaces (`Sources`), pre-rollout baseline capture (`BaselineAccumulator`, `CaptureBaseline`), minute-by-minute evaluation (`Evaluator`), and supervisor `ApplyExtend` and `ApplyFail` actions. Missing data never passes: unreadable signals block `OutcomeHealthy`, extend the soak after 10 minutes, and escalate at twice the planned length. It writes no database state (`MarshalState` and `MarshalBaseline` target `hub_release_runs`); `hubsupervisor.ReleaseController` supplies the sources and persists the result |
 | `internal/releasegolden` | Two-tier Golden Bug-Bead Regression engine over `internal/bench` (`.agents/benchmarks/release-regression/`): Tier A zero-LLM deterministic binary replay under a 5-minute ceiling (`RunTierA`), deterministic risk/component/recency slicing and fail-closed USD-capped Tier B agentic replay (`SelectTierBSlice`, `RunTierB`), task auto-scaffolding (`ScaffoldTask`), and graduation (`GraduateTask`) |
 | `internal/releaseqa` | Layer 2 context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA (`Run`, `ParseVerdict`, `lotan.release.qa.run/v1`) over `internal/evalcore`: probes a booted RC `lotan-server` with an ephemeral token under a 15-minute ceiling and optional USD cap, and enforces a clean working tree and strict verdict allowlist |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold`, a commit outside the default branch (`VerifyCommit`), or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
@@ -624,7 +632,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback |
+| `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback; hub fleet-target following |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
@@ -696,6 +704,24 @@ unavailable instead of running the agent unsandboxed.
   and stays on its current version. `SelfReleaseFlow` in
   `internal/supervisorflows` snapshots before install and rolls back when
   `lotan init --user --yes` or `lotan verify` fails after it.
+- **Hub fleet follow.** `update.Follower` refuses a target, changing nothing,
+  when it names a host setting off the compiled list in
+  `internal/lifecycleconfig` (only `acceptance.mode`) or an older version
+  that is not a rollback onto one of the host's own snapshots. Order up: every
+  loop drains (`hubclient.Drain` advertises zero free slots), the one process
+  holding the updater lock calls `update.Apply` with the pinned version, each
+  loop restarts onto the new binary through its reload watch, the host
+  settings are written, and only then do loops take leases again; the
+  supervisor re-execs last. Order down: every loop drains, the settings are
+  removed, and `update.Rollback` restores the target version's snapshot. A
+  marker scan that cannot list the directory or read a live process's marker
+  blocks the update. A failed update leaves the host on its version and
+  resumes leases; a failed rollback keeps every loop drained and logs
+  `ESCALATE` for an operator, and while `hold.json` keeps `failed_rollback`
+  no later generation moves the host. A new `hubclient.Drain` drains until
+  the follower's first step, so a restarted loop takes no lease before it
+  read the host's state. An unreadable `fleet-target.json` stops no work,
+  and the next offer replaces it.
 - **Post-deploy rollback.** The deploy route and `DeployRunner` both hand a
   successful hub deploy to `PostDeploy` in `internal/hubserver`. It acts only
   when the adapter declares a verify command or a soak window. When the verify
@@ -799,7 +825,33 @@ unavailable instead of running the agent unsandboxed.
   `release_promo.soak_failed`, and wakes `release-soak-freeze`. The handler is
   idempotent and resumes an interrupted run. `HandleSoakHealthy` refuses a Ring 1
   promotion already `rolled_back`, `rollback_failed`, or `frozen`, so a late
-  healthy report cannot open Ring 2.
+  healthy report cannot open Ring 2. For a repository with release control,
+  both handlers refuse with `ErrSoakControlled`: only the release run measures
+  and records its soak, and a soak fails through that run.
+- **Release runs.** `ReleaseController` reconciles each controlled
+  repository's live runs oldest first; a failing repository does not stop the
+  others, and its errors are joined. A run starts no step and merges nothing
+  until an approval covers the current digest of its contents, risk class and
+  migrations; a changed digest stops it until a person approves a new card. A
+  step persists its intent before it acts and its result after, and takes the
+  step row lock with the server's instance ID, so two servers never run one
+  step. After a restart, a returned release or a resume, the controller looks
+  up the outside effect of an unfinished step (merged PR, revert branch,
+  workflow run, fleet target) before it acts again. While an admin owns the
+  release, the step in flight finishes and no new step starts. Rollout
+  verification (20 minutes), operator-step claims (15 minutes) and supervisor
+  waits (30 minutes) are bounded; an expired bound fails the attempt or
+  escalates. A failure after rollout opens one revert PR of the rollout merge,
+  sets `release_hold` with the run in `hold_run_id` and freezes the other
+  plans. Automatic rollback is skipped, and the run needs a human, when
+  database rollback is unproven, an operator step ran or the revert conflicts.
+  A failed operator step never retries. The next attempt starts only after the
+  run's labelled fix PRs merge, nothing else landed, and no fix touches
+  `gate_paths`, adds a migration or follows a person's hold; a run has at most
+  three attempts, which replace the RC cycle cap. A released run lifts its
+  hold and returns the plans it froze. Every stop wakes the supervisor from
+  the `release-run` flow (`release-step-failed`, `release-needs-human` and
+  related kinds).
 - **Release control.** A repository without release control
   (`Options.ReleaseControlEnabled` nil or false) gets
   `409 release-control-disabled` on every release run write route. With no
@@ -1127,7 +1179,10 @@ unavailable instead of running the agent unsandboxed.
   `ReleasePipelineManager` step call `CheckPlan`/`CheckPromo` before they
   write. A route answers a refusal with `409` and the table's code; the manager
   skips the step and audits `release_pipeline.transition_skipped`. Nothing
-  leads out of `frozen`, `cancelled` or `released`, and a `promoting` or
+  leads out of `cancelled` or `released`. Only the hub leads a plan out of
+  `frozen` (`EventUnfreeze`), and only for plans a release run's failure froze,
+  back to the state each had, once that run released. The hub-only
+  `EventRetry` and `EventCarryPromote` events serve release control alone. A `promoting` or
   `soaking` plan that requires promote approval never changes its head. An
   admin waiver stays the effective qualification of its head
   (`LatestQualificationForSHA`, the manager's current qualification) until an

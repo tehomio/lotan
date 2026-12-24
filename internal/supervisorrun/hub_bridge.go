@@ -53,6 +53,10 @@ type HubBridgeConfig struct {
 	// Dispatcher receives the Hub's commands.
 	Dispatcher *Dispatcher
 	Logf       func(format string, args ...any)
+	// OnFleetTarget receives the hub's fleet version target for this
+	// supervisor's host; nil ignores it. It runs on the stream's receive
+	// goroutine and must not block.
+	OnFleetTarget func(*hubpb.FleetTarget)
 
 	BackoffMin, BackoffMax time.Duration
 }
@@ -261,6 +265,9 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 			if err != nil {
 				recvErr <- err
 				return
+			}
+			if ft := msg.GetFleetTarget(); ft != nil && b.cfg.OnFleetTarget != nil {
+				b.cfg.OnFleetTarget(ft)
 			}
 			if cmd := msg.GetCommand(); cmd != nil {
 				if err := stream.send(b.answer(sctx, cmd)); err != nil {

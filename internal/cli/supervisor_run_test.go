@@ -303,6 +303,7 @@ func TestSupervisorRunRefusesStaticDefectsBeforeStarting(t *testing.T) {
 	}{
 		{"missing custom plugin skill file", "[supervisor.plugins.mine]\nenabled = true\nskill = \"/nonexistent/mine.md\"\n", "supervisor.plugins.mine.skill"},
 		{"vault enabled with no address", "[supervisor.vault]\nenabled = true\n", "vault address is not set"},
+		{"hub follow with auto update", "[update]\nfollow = \"hub\"\nauto_update = true\n", "cannot both be set"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateSupervisorMux(t)

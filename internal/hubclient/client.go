@@ -61,6 +61,13 @@ type Options struct {
 	// ModeWorker); nil is a standalone loop, which sends no capacity and
 	// ignores lease traffic.
 	Worker Worker
+	// OnFleetTarget receives the hub's fleet version target, from
+	// RegisterResponse and from the Connect stream; nil ignores it. It runs
+	// on the client's goroutine and must not block.
+	OnFleetTarget func(*hubpb.FleetTarget)
+	// Drain is the fleet-update work gate of a hub-followed worker: while it
+	// drains, the worker advertises no free slot. nil never drains.
+	Drain *Drain
 	// LeaseRenewInterval overrides the hub-announced lease renewal period
 	// ([server] lease_renew_interval); zero uses the hub's.
 	LeaseRenewInterval time.Duration
@@ -185,10 +192,18 @@ func (c *client) loop(ctx context.Context) {
 		}
 		wait, reachable = c.o.backoffMin, true
 		c.checkHubVersion(reg)
+		c.fleetTarget(reg.GetFleetTarget())
 		if err := c.session(ctx, reg); err != nil && ctx.Err() == nil && status.Code(err) == codes.Unavailable {
 			c.warn(fmt.Sprintf("hub at %s dropped the connection; reconnecting", c.o.Address))
 		}
 		sleep(ctx, jitter(c.o.backoffMin))
+	}
+}
+
+// fleetTarget hands a fleet version target to OnFleetTarget.
+func (c *client) fleetTarget(t *hubpb.FleetTarget) {
+	if t != nil && c.o.OnFleetTarget != nil {
+		c.o.OnFleetTarget(t)
 	}
 }
 
@@ -295,6 +310,8 @@ func (c *client) session(ctx context.Context, reg *hubpb.RegisterResponse) error
 			if c.o.Worker != nil {
 				c.o.Worker.Abort(body.AbortLease)
 			}
+		case *hubpb.ConnectResponse_FleetTarget:
+			c.fleetTarget(body.FleetTarget)
 		}
 	}
 }
