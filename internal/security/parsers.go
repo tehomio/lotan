@@ -372,13 +372,18 @@ type sarifLog struct {
 	Version string `json:"version"`
 	Runs    []struct {
 		Tool struct {
-			Driver struct {
-				Name  string      `json:"name"`
-				Rules []sarifRule `json:"rules"`
-			} `json:"driver"`
+			Driver     sarifComponent   `json:"driver"`
+			Extensions []sarifComponent `json:"extensions"`
 		} `json:"tool"`
 		Results []sarifResult `json:"results"`
 	} `json:"runs"`
+}
+
+// sarifComponent is a toolComponent: the run's driver or one of its extensions.
+type sarifComponent struct {
+	Name  string      `json:"name"`
+	GUID  string      `json:"guid"`
+	Rules []sarifRule `json:"rules"`
 }
 
 type sarifRule struct {
@@ -387,6 +392,18 @@ type sarifRule struct {
 	ShortDescription struct {
 		Text string `json:"text"`
 	} `json:"shortDescription"`
+	FullDescription struct {
+		Text string `json:"text"`
+	} `json:"fullDescription"`
+	// Relationships link a rule to taxa such as a CWE entry.
+	Relationships []struct {
+		Target struct {
+			ID            string `json:"id"`
+			ToolComponent struct {
+				Name string `json:"name"`
+			} `json:"toolComponent"`
+		} `json:"target"`
+	} `json:"relationships"`
 	DefaultConfiguration struct {
 		Level string `json:"level"`
 	} `json:"defaultConfiguration"`
@@ -399,9 +416,22 @@ type sarifProps struct {
 }
 
 type sarifResult struct {
-	RuleID  string `json:"ruleId"`
-	Level   string `json:"level"`
-	Message struct {
+	RuleID string `json:"ruleId"`
+	// Rule and RuleIndex name the rule without a ruleId (SARIF 2.1.0
+	// 3.27.5-3.27.6): a reportingDescriptorReference and an index into the
+	// driver's rules array.
+	Rule struct {
+		ID            string `json:"id"`
+		Index         *int   `json:"index"`
+		ToolComponent *struct {
+			Name  string `json:"name"`
+			GUID  string `json:"guid"`
+			Index *int   `json:"index"`
+		} `json:"toolComponent"`
+	} `json:"rule"`
+	RuleIndex *int   `json:"ruleIndex"`
+	Level     string `json:"level"`
+	Message   struct {
 		Text string `json:"text"`
 	} `json:"message"`
 	Locations []struct {
@@ -420,10 +450,18 @@ type sarifResult struct {
 	Properties sarifProps `json:"properties"`
 }
 
-var secretRuleRE = regexp.MustCompile(`(?i)secret|credential|password|passwd|api[-_ ]?key|private[-_ ]?key|hardcoded[-_ ]?(key|token)|cwe-?(798|259)`)
-
 const maxSnippetBytes = 256
 
+// parseSARIF reads a SARIF 2.1.0 log. A result is a secret leak when the run's
+// tool driver is a secret scanner (gitleaks, trufflehog, detect-secrets, ...)
+// or when its rule id, name or tags name a credential (for a driver known to
+// be a static-analysis tool, only when the rule also states an exposure or
+// CWE-798/259); it then keeps only coordinates: no snippet and no message
+// text, because both can quote the match. A result whose rule mentions a
+// credential but is not a leak (a missing CSRF token check) keeps neither
+// either. For every other result the region snippet is kept only when the
+// driver is positively known not to be a secret scanner, and the message is
+// only used as the title under the same condition.
 func parseSARIF(data []byte) ([]Finding, error) {
 	var log sarifLog
 	if err := decodeLoose(data, &log); err != nil {
@@ -434,37 +472,61 @@ func parseSARIF(data []byte) ([]Finding, error) {
 	}
 	var out []Finding
 	for _, run := range log.Runs {
-		rules := map[string]sarifRule{}
-		for _, r := range run.Tool.Driver.Rules {
-			rules[r.ID] = r
+		tool := run.Tool.Driver.Name
+		// The driver and every extension may contribute results. If any of
+		// them is a secret scanner the run is treated as one; a tool is only
+		// known to be non-secret when all of them are.
+		scanner := IsSecretScanner(tool)
+		known := IsKnownNonSecretTool(tool)
+		for _, ext := range run.Tool.Extensions {
+			scanner = scanner || IsSecretScanner(ext.Name)
+			known = known && IsKnownNonSecretTool(ext.Name)
 		}
 		for _, res := range run.Results {
-			rule := rules[res.RuleID]
-			secret := isSecretRule(res.RuleID, rule, res.Properties)
+			ruleID, rule, resolved := resolveSARIFRule(res, run.Tool.Driver, run.Tool.Extensions)
+			// A rule that cannot be resolved may be the credential rule it
+			// refers to: keep no message text and no snippet, even for a known
+			// tool.
+			trusted := known && resolved
+			// A known static-analysis tool's rule naming a credential is a
+			// leak only when it also states an exposure. Whatever the
+			// classification, a result whose rule mentions a credential
+			// keeps neither snippet nor message text: both can quote the
+			// match.
+			named := isSecretRule(ruleID, rule, res.Properties)
+			secret := scanner || (named && (!known || isExposedRule(ruleID, rule, res.Properties)))
+			credWord := named || mentionsCredential(append([]string{ruleID, rule.Name, rule.ShortDescription.Text, rule.FullDescription.Text},
+				append(append([]string(nil), rule.Properties.Tags...), res.Properties.Tags...)...)...)
+			trusted = trusted && !credWord
 			f := Finding{
 				Kind:     KindSAST,
 				Severity: sarifSeverity(res, rule),
-				RuleID:   res.RuleID,
-				Detail:   map[string]string{"tool": run.Tool.Driver.Name},
+				RuleID:   ruleID,
+				Detail:   map[string]string{"tool": tool},
 			}
 			if len(res.Locations) > 0 {
 				loc := res.Locations[0].PhysicalLocation
 				f.FilePath = strings.TrimPrefix(loc.ArtifactLocation.URI, "file://")
 				f.LineNumber = loc.Region.StartLine
-				if !secret && loc.Region.Snippet.Text != "" {
+				if !secret && trusted && loc.Region.Snippet.Text != "" {
 					f.Detail["snippet"] = ScrubText(loc.Region.Snippet.Text, maxSnippetBytes)
 				}
 			}
-			if secret {
-				// The message of a secret rule may quote the match; the title
-				// comes from the rule's own description instead.
+			switch {
+			case secret:
+				// The message of a secret result may quote the match; the
+				// title comes from the rule's own description instead.
 				f.Kind = KindSecretLeak
-				f.SecretType = firstNonEmpty(rule.Name, res.RuleID)
-				f.Title = firstNonEmpty(rule.ShortDescription.Text, "Secret detected: "+res.RuleID)
-			} else {
-				f.Title = firstNonEmpty(firstLine(res.Message.Text), rule.ShortDescription.Text, res.RuleID)
+				f.SecretType = firstNonEmpty(rule.Name, ruleID)
+				f.Title = firstNonEmpty(rule.ShortDescription.Text, strings.TrimSpace("Secret detected: "+ruleID))
+			case trusted:
+				f.Title = firstNonEmpty(firstLine(res.Message.Text), rule.ShortDescription.Text, ruleID)
+			default:
+				// An unknown tool's message, or any message of a rule that
+				// mentions a credential, may quote a matched value.
+				f.Title = firstNonEmpty(rule.ShortDescription.Text, ruleID)
 			}
-			if f.Title == "" {
+			if strings.TrimSpace(f.Title) == "" {
 				f.Title = "SARIF result"
 			}
 			out = append(out, f)
@@ -473,16 +535,131 @@ func parseSARIF(data []byte) ([]Finding, error) {
 	return out, nil
 }
 
+// resolveSARIFRule names a result's rule the way SARIF allows: by ruleId, by
+// rule.id, or by an index (ruleIndex or rule.index) into the rules of the
+// component the reference points at: the driver, or the extension named by
+// rule.toolComponent (index, then guid or name). It returns the rule id, the
+// rule definition, and whether the reference could be resolved: a result that
+// names no rule at all, or one that points at a component or index that does
+// not exist, is unresolved.
+func resolveSARIFRule(res sarifResult, driver sarifComponent, exts []sarifComponent) (string, sarifRule, bool) {
+	id := firstNonEmpty(res.RuleID, res.Rule.ID)
+	comp, compOK := driver, true
+	explicit := false
+	if tc := res.Rule.ToolComponent; tc != nil {
+		explicit = true
+		comp, compOK = sarifComponent{}, false
+		switch {
+		case tc.Index != nil:
+			if *tc.Index >= 0 && *tc.Index < len(exts) {
+				comp, compOK = exts[*tc.Index], true
+			}
+		case tc.GUID != "" || tc.Name != "":
+			for _, e := range exts {
+				if (tc.GUID != "" && e.GUID == tc.GUID) || (tc.GUID == "" && e.Name == tc.Name) {
+					comp, compOK = e, true
+					break
+				}
+			}
+			if !compOK && (tc.GUID != "" && driver.GUID == tc.GUID || tc.GUID == "" && driver.Name == tc.Name) {
+				comp, compOK = driver, true
+			}
+		}
+	}
+	if !compOK {
+		return id, sarifRule{}, false
+	}
+	for _, r := range comp.Rules {
+		if id != "" && r.ID == id {
+			return id, r, true
+		}
+	}
+	for _, idx := range []*int{res.RuleIndex, res.Rule.Index} {
+		if idx != nil {
+			if *idx >= 0 && *idx < len(comp.Rules) {
+				return firstNonEmpty(id, comp.Rules[*idx].ID), comp.Rules[*idx], true
+			}
+			return id, sarifRule{}, false
+		}
+	}
+	// A bare ruleId may be defined by the driver or by any extension; the
+	// first definition wins. One defined nowhere has no metadata to check, so
+	// it is unresolved.
+	if explicit || id == "" {
+		return id, sarifRule{}, false
+	}
+	for _, e := range exts {
+		for _, r := range e.Rules {
+			if r.ID == id {
+				return id, r, true
+			}
+		}
+	}
+	return id, sarifRule{}, false
+}
+
+var credentialCWERE = regexp.MustCompile(`(?i)^(?:cwe-?)?(?:798|259)$`)
+
+var (
+	exposedQualifierRE = regexp.MustCompile(`(?i)\b(?:hard[- ]?coded|embedded|leaked|exposed|plain-?text)\b`)
+	credentialNounRE   = regexp.MustCompile(`(?i)\b(?:credentials?|passwords?|secrets?|tokens?|keys?)\b`)
+)
+
+// describesExposedCredential reports whether free rule text names an exposed
+// credential: a qualifier (hard-coded, embedded, leaked, exposed, plaintext)
+// together with a credential noun. Bare nouns do not count, so "CSRF token not
+// validated" or "Password reset without rate limiting" are not secret leaks.
+func describesExposedCredential(text string) bool {
+	return exposedQualifierRE.MatchString(text) && credentialNounRE.MatchString(text)
+}
+
+// isSecretRule reports whether a SARIF result's rule id, name or tags name a
+// credential (token, key, pat, secret, password, credential, jwt, CWE-798), or
+// its description text names an exposed credential.
 func isSecretRule(id string, rule sarifRule, resProps sarifProps) bool {
-	if secretRuleRE.MatchString(id) || secretRuleRE.MatchString(rule.Name) {
+	if IsSecretName(id) || IsSecretName(rule.Name) ||
+		describesExposedCredential(rule.ShortDescription.Text) ||
+		describesExposedCredential(rule.FullDescription.Text) {
 		return true
 	}
+	for _, rel := range rule.Relationships {
+		if strings.EqualFold(strings.TrimSpace(rel.Target.ToolComponent.Name), "CWE") &&
+			credentialCWERE.MatchString(strings.TrimSpace(rel.Target.ID)) {
+			return true
+		}
+	}
 	for _, t := range append(append([]string(nil), rule.Properties.Tags...), resProps.Tags...) {
-		if strings.EqualFold(t, "secret") || strings.EqualFold(t, "secrets") || strings.EqualFold(t, "external/cwe/cwe-798") {
+		if IsSecretName(t) {
 			return true
 		}
 	}
 	return false
+}
+
+// isExposedRule reports whether a rule that names a credential also states an
+// exposure (see exposedCredentialName): the id, name or a tag carries a
+// qualifier, secrets-ruleset path or CWE-798/259, a CWE relationship says so,
+// or, when neither id, name nor tags name a credential, the description
+// describes an exposed credential (gosec G101 names none in its id).
+func isExposedRule(id string, rule sarifRule, resProps sarifProps) bool {
+	tags := append(append([]string(nil), rule.Properties.Tags...), resProps.Tags...)
+	if exposedCredentialName(id) || exposedCredentialName(rule.Name) {
+		return true
+	}
+	named := IsSecretName(id) || IsSecretName(rule.Name)
+	for _, t := range tags {
+		if exposedCredentialName(t) {
+			return true
+		}
+		named = named || IsSecretName(t)
+	}
+	for _, rel := range rule.Relationships {
+		if strings.EqualFold(strings.TrimSpace(rel.Target.ToolComponent.Name), "CWE") &&
+			credentialCWERE.MatchString(strings.TrimSpace(rel.Target.ID)) {
+			return true
+		}
+	}
+	return !named && (describesExposedCredential(rule.ShortDescription.Text) || describesExposedCredential(rule.FullDescription.Text))
 }
 
 // sarifSeverity maps a result to a Severity: a numeric security-severity

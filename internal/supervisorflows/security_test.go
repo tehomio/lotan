@@ -560,3 +560,30 @@ func TestSecurityFlowRequiresAStore(t *testing.T) {
 		t.Fatalf("Tick without a store = %v, want a refusal", err)
 	}
 }
+
+func TestSecurityFlowContainsSARIFSecretScannerResultWithZeroEcho(t *testing.T) {
+	shopify := "shpat_" + strings.Repeat("a1b2c3d4", 4)
+	report := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[
+	  {"id":"shopify-access-token","shortDescription":{"text":"Shopify access token"}}]}},"results":[
+	  {"message":{"text":"shopify-access-token has detected secret for file src/shop.js."},"ruleId":"shopify-access-token",
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/shop.js"},"region":{"startLine":3,"snippet":{"text":"t = '%s'"}}}}]}]}]}`, shopify)
+	parsed, err := security.Parse(security.SourceSARIF, []byte(report), security.ParseOptions{Repo: "acme/app", CommitSHA: "deadbeef"})
+	if err != nil || len(parsed) != 1 {
+		t.Fatalf("Parse = %+v, %v", parsed, err)
+	}
+	w := newSecWorld(t)
+	if _, err := w.store.UpsertSecurityFinding(context.Background(), storeFinding("acme/app", parsed[0], w.now)); err != nil {
+		t.Fatal(err)
+	}
+	wakes := w.tick()
+	if !slices.Equal(wakeKinds(wakes), []string{SecurityWakeSecretLeak}) || wakes[0].Severity != WakeEscalate {
+		t.Fatalf("wakes = %v, want one urgent security-secret-leak", wakeKinds(wakes))
+	}
+	filed := w.beads.FiledSpecs()
+	if len(filed) != 1 || filed[0].Priority != 0 || !slices.Contains(filed[0].Labels, SecuritySecretLeakLabel) {
+		t.Fatalf("filed = %+v, want one P0 security-secret-leak bead", filed)
+	}
+	if everything := fmt.Sprintf("%+v %+v %+v", w.findings(security.KindSecretLeak), filed, wakes); strings.Contains(everything, shopify) {
+		t.Fatal("the raw token was echoed into the store, a bead or a wake")
+	}
+}

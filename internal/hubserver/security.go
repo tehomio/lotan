@@ -128,8 +128,12 @@ func newSecurityFindingView(f hubstore.SecurityFinding) securityFindingView {
 		LastSeenAt:       formatTime(f.LastSeenAt),
 		ResolvedAt:       formatOptTime(f.ResolvedAt),
 	}
-	if f.Kind != string(security.KindSecretLeak) && f.DetailJSON != "" && f.DetailJSON != "{}" {
-		v.Detail = rawJSON(f.DetailJSON)
+	// No finding shows text near a match unless its tool is known not to be a
+	// secret scanner; this also covers rows stored before that rule existed.
+	if detail := security.ScrubDetailJSON(f.Kind, f.Source, f.RuleID, f.DetailJSON); len(detail) > 0 {
+		if b, err := json.Marshal(detail); err == nil {
+			v.Detail = b
+		}
 	}
 	return v
 }
@@ -478,7 +482,7 @@ func UpsertIngestedSecurityFinding(ctx context.Context, st SecurityFindingUpsert
 		return hubstore.SecurityFinding{}, err
 	}
 	detailJSON := "{}"
-	if f.Kind != security.KindSecretLeak && len(f.Detail) > 0 {
+	if len(f.Detail) > 0 { // ScrubFinding already emptied it where it may not persist
 		if b, err := json.Marshal(f.Detail); err == nil {
 			detailJSON = string(b)
 		}

@@ -11,14 +11,14 @@ import (
 )
 
 // extraSecretRE recognises credential shapes redact.Secrets does not: Slack,
-// Google, GitLab, npm and Stripe-style tokens and compact JWTs, plus the
+// Google, GitLab, npm, Stripe, Shopify and DigitalOcean-style tokens and compact JWTs, plus the
 // GitHub, Vault and AWS prefixes again WITHOUT a leading word boundary so a
 // token glued to preceding text ("31mghp_...") cannot slip past redact's
 // \b-anchored prefix pattern. ScrubText applies it after redact.Secrets, and
 // AssertNoRawSecret treats a match as a raw secret.
 var extraSecretRE = regexp.MustCompile(
 	`(?:(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}|hvs\.[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|` +
-		`(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{12,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`)
+		`(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{12,}|shp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}|do[por]_v1_[A-Fa-f0-9]{64}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`)
 
 // scrubOnce runs the terminal scrubber, then redact.Secrets plus the extra
 // shapes, then the terminal scrubber again so a control sequence spliced into
@@ -99,14 +99,35 @@ func truncate(s string, limit int) string {
 }
 
 // ScrubFinding returns f with every free-text field scrubbed and bounded:
-// the title to MaxTitleBytes, other strings to MaxFieldBytes. Detail is
-// dropped entirely for secret leaks, where only coordinates (file, line,
-// commit, rule, secret type) may persist. The input is not modified.
+// the title to MaxTitleBytes, other strings to MaxFieldBytes. A finding from a
+// secret scanner or with a credential-naming rule becomes a secret leak
+// whatever its kind, and its title then names the rule instead of repeating
+// the producer's text. Detail is dropped entirely for secret leaks, where only
+// coordinates (file, line, commit, rule, secret type) may persist, and keeps
+// only structural keys for any tool not known to be a non-secret tool (see
+// ScrubDetail). The input is not modified.
 func ScrubFinding(f Finding) Finding {
 	s := func(v string, limit int) string { return ScrubLine(v, limit) }
 	out := f
+	if f.Kind != KindSecretLeak && isSecretResult(f) {
+		// A secret scanner's result, or a rule naming a credential, is a
+		// leak whatever kind the producer filed it under.
+		out.Kind = KindSecretLeak
+	}
 	out.Schema = SchemaFinding
 	out.Title = s(f.Title, MaxTitleBytes)
+	// Second line of defence: whatever the kind or tool, a result whose rule
+	// names a credential keeps neither free-text detail nor the producer's
+	// title, which may quote the match. A cve is an advisory, not a result.
+	credWord := out.Kind != KindCVE && mentionsCredential(append([]string{f.RuleID, f.SecretType}, detailRuleIDs(f.Detail)...)...)
+	if credWord {
+		out.Title = s(firstNonEmpty(f.RuleID, f.SecretType, firstNonEmpty(detailRuleIDs(f.Detail)...), "Security finding"), MaxTitleBytes)
+	}
+	if out.Kind == KindSecretLeak {
+		// The producer's title may quote the match, whether or not it already
+		// filed a secret leak; name only the rule or secret type.
+		out.Title = s(strings.TrimSpace("Secret detected: "+firstNonEmpty(f.RuleID, f.SecretType)), MaxTitleBytes)
+	}
 	out.Repo = s(f.Repo, MaxFieldBytes)
 	out.Source = s(f.Source, 64)
 	out.ExternalID = s(f.ExternalID, MaxFieldBytes)
@@ -125,16 +146,7 @@ func ScrubFinding(f Finding) Finding {
 		}
 		out.Aliases = append(out.Aliases, s(a, MaxFieldBytes))
 	}
-	out.Detail = nil
-	if f.Kind != KindSecretLeak && len(f.Detail) > 0 {
-		out.Detail = make(map[string]string, len(f.Detail))
-		for k, v := range f.Detail {
-			if len(out.Detail) == MaxDetailEntries {
-				break
-			}
-			out.Detail[s(k, 64)] = ScrubText(v, MaxFieldBytes)
-		}
-	}
+	out.Detail = scrubDetail(out.Kind, f.Source, f.RuleID, f.Detail, credWord)
 	return out
 }
 

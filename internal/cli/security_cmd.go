@@ -151,25 +151,11 @@ func findingDocFromStore(f hubstore.SecurityFinding) securityFindingDoc {
 		FirstSeenAt: securityTime(f.FirstSeenAt), LastSeenAt: securityTime(f.LastSeenAt),
 		ResolvedAt: securityOptTime(f.ResolvedAt),
 	}
-	// A secret leak never carries detail: nothing near a credential is shown.
-	if f.Kind != string(security.KindSecretLeak) && f.DetailJSON != "" && f.DetailJSON != "{}" {
-		var detail map[string]string
-		if json.Unmarshal([]byte(f.DetailJSON), &detail) == nil {
-			d.Detail = scrubDetail(detail)
-		}
-	}
+	// A secret leak never carries detail, and no finding shows text near a
+	// match unless its tool is known not to be a secret scanner (this also
+	// covers rows stored before that rule existed).
+	d.Detail = security.ScrubDetailJSON(f.Kind, f.Source, f.RuleID, f.DetailJSON)
 	return d
-}
-
-func scrubDetail(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[securityLine(k)] = security.ScrubText(v, security.MaxFieldBytes)
-	}
-	return out
 }
 
 // ---- hub wire views (the camelCase documents internal/hubserver serves) ----
@@ -215,9 +201,7 @@ func (f hubSecurityFinding) doc() securityFindingDoc {
 		PRNumber: f.PRNumber, RotationID: f.RotationID, OccurrenceCount: f.OccurrenceCount,
 		FirstSeenAt: f.FirstSeenAt, LastSeenAt: f.LastSeenAt, ResolvedAt: f.ResolvedAt,
 	}
-	if f.Kind != string(security.KindSecretLeak) {
-		d.Detail = scrubDetail(f.Detail)
-	}
+	d.Detail = security.ScrubDetail(security.Kind(f.Kind), f.Source, f.RuleID, f.Detail)
 	return d
 }
 
