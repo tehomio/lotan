@@ -130,10 +130,24 @@ Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51
 
 ### Requirement: Tier-2 Ephemeral Real-Stack RC Sandbox qualification journey
 
-`internal/itest/live` SHALL include a Tier-2 live journey (`IT-LIVE-05`) verifying the real-stack RC qualification seam: forward Postgres migration from `v(N-1)` to the RC schema, real Dolt with checksum-pinned `bd` (`v1.3.4`), CLI upgrade self-check, and structured `ReleaseReadiness` output, skipping cleanly when local dependencies are absent and failing closed under `LOTAN_ITEST_LIVE_STRICT=1`.
+`internal/itest/live` SHALL include a Tier-2 live journey (`IT-LIVE-05`) verifying the real-stack RC qualification seam: forward Postgres migration from `v(N-1)` to the RC schema, the database rollback (`v(N-1)` migrating the RC schema again is a no-op and the RC restarts on it with no row lost and no migration repeated), real Dolt with checksum-pinned `bd` (`v1.3.4`), CLI upgrade self-check, and structured `ReleaseReadiness` output, skipping cleanly when local dependencies are absent and failing closed under `LOTAN_ITEST_LIVE_STRICT=1`. The RC sandbox (`.config/mise/scripts/lotan-rc-sandbox.sh`) SHALL run the same database rollback with the real binaries as its advisory `pg_downgrade` stage (`v(N-1)`, RC, `v(N-1)`, RC on one Postgres database, each writing rows), and its `lotan.release.sandbox/v1` report SHALL set `database_rollback` to `proven` only when that stage passed in the run, else `unproven`; the stage never fails the RC.
 
 #### Scenario: Tier-2 RC Sandbox journey runs strictly in CI and skips gracefully when local services are absent
 
 - **WHEN** `mise run go:test:it:live` runs locally without `LOTAN_TEST_POSTGRES_DSN` or `dolt`/`bd`
 - **THEN** `IT-LIVE-05` skips cleanly with a diagnostic message
 - **AND** when `LOTAN_ITEST_LIVE_STRICT=1` is set with Postgres, Dolt, and `bd v1.3.4` present, `IT-LIVE-05` verifies `v(N-1)->RC` schema upgrade, tracker operations, and valid `lotan.release.readiness/v1` output
+
+#### Scenario: The database rollback keeps every row
+
+- **WHEN** the RC server migrated a `v(N-1)` database and wrote rows, `v(N-1)` runs its migrations on it and writes a row, and the RC server starts on it again
+- **THEN** every row written by either version is still there, the schema version is unchanged and no migration is recorded twice
+
+### Requirement: Release control integration journey
+
+Tier-1 `IT-HUB-21` SHALL drive a real `lotan-server` with `[repos."<id>".release_control]` over a fake forge, a bare upstream and its SQLite hub store through the reachable legs of a release run: the startup refusals of the trusted table, the plan approval refused for an undeclared coupling and bound to the approved contents, the planned capability pull request merged in `patch-only` on the plan's authority while an unplanned one stays refused, a restart that adopts the recorded merge instead of merging again, the supervisor's review, soak and resume limits, the refusal of hub and forged tokens on the operator step claim route, `lotan release run status --json`, and the refused local self-release. Until a route attaches the `lotan.release.control/v1` document to a plan, the scenario SHALL store the run with its document in the hub store and SHALL NOT be counted as covering the full journey (rollout, a restart during the rollout, soak, rollback, a retry through the hold, `released`, and an operator step claimed once); `lotan-cxpa7.16` completes it.
+
+#### Scenario: A restarted hub adopts a planned merge
+
+- **WHEN** the hub merged the planned pull request of an approved run and is restarted
+- **THEN** the new server reads the run again, records no second merge and keeps the run at its current step and attempt

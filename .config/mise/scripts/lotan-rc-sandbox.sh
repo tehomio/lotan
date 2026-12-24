@@ -12,6 +12,11 @@
 #                  container (--read-only --cap-drop=ALL, tmpfs /tmp and workspaces) migrates it forward
 #                  with every seeded row kept and readable through its API (hub_repos/drains/leases/
 #                  tokens/approvals/release_train/release_prs)
+#   pg_downgrade   the database rollback test: v(N-1), the RC, v(N-1) again and the RC again share one
+#                  fresh Postgres database, each writing rows, and no row is lost on any start. Advisory:
+#                  its result sets the report's database_rollback ("proven" only when it passes, else
+#                  "unproven"), which a release control plan's databaseRollback rests on; a failure
+#                  does not fail the RC
 #   pg_concurrent  two RC servers start at the same moment on a fresh Postgres database (lotan-71za)
 #   dolt_bd        real Dolt + the pinned bd under the RC server and an RC worker loop: an epic, a child
 #                  and a caused-by edge, then a lease claimed, kept alive, aborted, re-leased and
@@ -58,7 +63,9 @@ readonly BD_VERSION=1.3.4
 readonly PG_IMAGE=postgres:19-alpine
 readonly REPO_NAME=org/app
 readonly REPO_PATH=/api/v1/repos/org%2Fapp
-readonly ALL_STAGES=(tools pg_upgrade pg_concurrent dolt_bd cli_upgrade live_ui fake_forge golden_tier_a)
+readonly ALL_STAGES=(tools pg_upgrade pg_downgrade pg_concurrent dolt_bd cli_upgrade live_ui fake_forge golden_tier_a)
+# Advisory stages are reported but never fail the run or its verdict.
+readonly ADVISORY_STAGES=(pg_downgrade)
 readonly MAX_BUDGET=1200
 
 die() { echo "rc_sandbox: $1" >&2; exit 2; }
@@ -176,16 +183,20 @@ write_report() {
   local out=${LOTAN_RC_SANDBOX_REPORT:-}
   if [ -z "$out" ] && [ "$full_run" = 1 ]; then out=$orig_pwd/lotan-rc-sandbox-report.json; fi
   [ -n "$out" ] || return 0
-  python3 - "$stages_tsv" "$out" "$rc_version" "$rc_sha" "$prev_version" "$full_run" "$budget_hit" "$((SECONDS - started))" "$budget" <<'PY' || true
+  python3 - "$stages_tsv" "$out" "$rc_version" "$rc_sha" "$prev_version" "$full_run" "$budget_hit" "$((SECONDS - started))" "$budget" \
+    "${#ALL_STAGES[@]}" "${ADVISORY_STAGES[*]}" <<'PY' || true
 import json, sys
-tsv, out, rc_version, rc_sha, prev, full, budget_hit, elapsed, budget = sys.argv[1:10]
+tsv, out, rc_version, rc_sha, prev, full, budget_hit, elapsed, budget, total, advisory = sys.argv[1:12]
+advisory = set(advisory.split())
 stages = []
 for line in open(tsv, encoding="utf-8"):
     name, status, ms, detail = (line.rstrip("\n").split("\t", 3) + ["", "", "", ""])[:4]
     stages.append({"name": name, "status": status, "duration_ms": int(ms or 0), "detail": detail})
-failed = [s for s in stages if s["status"] != "passed"]
-complete = full == "1" and budget_hit == "0" and len(stages) == 8
+failed = [s for s in stages if s["status"] != "passed" and s["name"] not in advisory]
+complete = full == "1" and budget_hit == "0" and len(stages) == int(total)
 verdict = "failed" if failed or budget_hit == "1" else ("passed" if complete else "partial")
+# The database rollback is proven only by a passing pg_downgrade stage in this run.
+proven = any(s["name"] == "pg_downgrade" and s["status"] == "passed" for s in stages)
 doc = {
     "schema": "lotan.release.sandbox/v1",
     "rc_version": rc_version,
@@ -193,6 +204,7 @@ doc = {
     "prev_version": prev,
     "complete": complete,
     "verdict": verdict,
+    "database_rollback": "proven" if proven else "unproven",
     "elapsed_s": int(elapsed),
     "budget_s": int(budget),
     "stages": stages,
@@ -392,6 +404,24 @@ assert_seeded_via_api() {
   seeded_reads "$REPO_PATH/release-train" "" "" "" 'rc sandbox seed' || { echo "$who: the seeded release hold is not readable through the API: $SEEDED_OUT" >&2; return 1; }
 }
 
+# seed_rows DB: through the current server (SRV_*) and SQL, seeds one row of each table the upgrade and
+# downgrade stages check: two worker tokens, a release hold, a drain, a lease, an approval and a release PR.
+seed_rows() {
+  local db=$1
+  api POST /api/v1/tokens "{\"name\":\"w-seed-1\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
+  api POST /api/v1/tokens "{\"name\":\"w-seed-2\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
+  api POST "$REPO_PATH/release-train/holds" '{"releaseHold":true,"reason":"rc sandbox seed"}' >/dev/null
+  pg_sql "$db" "
+    INSERT INTO hub_drains (hub_repo_id, bead_id, kind, rank, set_by, set_at)
+      VALUES ('$REPO_NAME', 'app-seed-1', 'bead', 1, 'rc-sandbox', '2026-01-01T00:00:00.000000000Z');
+    INSERT INTO hub_leases (lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id, fencing_token, state, claimed_at, expires_at, updated_at)
+      VALUES ('lease-seed-1', '$REPO_NAME', 'app-seed-0', 'w-seed', 's-seed', 1, 'released', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:05:00.000000000Z', '2026-01-01T00:05:00.000000000Z');
+    INSERT INTO hub_approvals (approval_id, hub_repo_id, kind, target_ref, summary, status, created_at)
+      VALUES ('appr-seed-1', '$REPO_NAME', 'deploy', 'app-seed-1', 'rc sandbox seed', 'pending', '2026-01-01T00:00:00.000000000Z');
+    INSERT INTO hub_release_prs (hub_repo_id, pr_number, head_ref, state, first_seen_at, updated_at)
+      VALUES ('$REPO_NAME', 7, 'release-please--branches--main', 'awaiting_ci', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:00:00.000000000Z');" >/dev/null
+}
+
 # seeded_reads PATH KEY FIELD VALUE [SUBSTRING]: GETs PATH (sets SEEDED_OUT to the body) and succeeds when
 # the body's array KEY has an element whose FIELD equals VALUE, or, with an empty KEY, holds SUBSTRING.
 seeded_reads() {
@@ -567,18 +597,7 @@ stage_pg_upgrade() {
   launch_server hub-prev "$prev_server_bin" "$dsn" --repos-config "$repos"
   server_ready
   wait_repo_ready
-  api POST /api/v1/tokens "{\"name\":\"w-seed-1\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
-  api POST /api/v1/tokens "{\"name\":\"w-seed-2\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
-  api POST "$REPO_PATH/release-train/holds" '{"releaseHold":true,"reason":"rc sandbox seed"}' >/dev/null
-  pg_sql lotan_rc_upgrade "
-    INSERT INTO hub_drains (hub_repo_id, bead_id, kind, rank, set_by, set_at)
-      VALUES ('$REPO_NAME', 'app-seed-1', 'bead', 1, 'rc-sandbox', '2026-01-01T00:00:00.000000000Z');
-    INSERT INTO hub_leases (lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id, fencing_token, state, claimed_at, expires_at, updated_at)
-      VALUES ('lease-seed-1', '$REPO_NAME', 'app-seed-0', 'w-seed', 's-seed', 1, 'released', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:05:00.000000000Z', '2026-01-01T00:05:00.000000000Z');
-    INSERT INTO hub_approvals (approval_id, hub_repo_id, kind, target_ref, summary, status, created_at)
-      VALUES ('appr-seed-1', '$REPO_NAME', 'deploy', 'app-seed-1', 'rc sandbox seed', 'pending', '2026-01-01T00:00:00.000000000Z');
-    INSERT INTO hub_release_prs (hub_repo_id, pr_number, head_ref, state, first_seen_at, updated_at)
-      VALUES ('$REPO_NAME', 7, 'release-please--branches--main', 'awaiting_ci', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:00:00.000000000Z');" >/dev/null
+  seed_rows lotan_rc_upgrade
   # The hubstore timestamp layout is fixed-width with nine fractional digits; the seeded rows above use
   # it, and must read back through the v(N-1) server's own API before the upgrade.
   assert_seeded_via_api "v$prev_version"
@@ -629,6 +648,94 @@ stage_pg_upgrade() {
   assert_seeded_via_api "the RC server container"
   stop_pid "$SRV_PID"
   log "postgres v$prev_version (schema $prev_schema) -> RC container (schema $rc_schema): clean, all ${#all_before[@]} hub tables kept their rows, seeded rows readable through the API"
+}
+
+# hub_table_counts DB: prints "<table> <rows>" for every hub_* table of DB, sorted.
+hub_table_counts() {
+  local db=$1 table
+  for table in $(pg_sql "$db" "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'hub\_%' ORDER BY 1"); do
+    echo "$table $(pg_sql "$db" "SELECT count(*) FROM $table")"
+  done
+}
+
+# rows_kept WHO BEFORE AFTER: every table of the BEFORE counts still has at least as many rows in AFTER.
+rows_kept() {
+  local who=$1 old_counts=$2 new_counts=$3 table n now
+  while read -r table n; do
+    [ -n "$table" ] || continue
+    now=$(awk -v t="$table" '$1 == t { print $2 }' <<< "$new_counts")
+    [ -n "$now" ] || { echo "$who: table $table is gone" >&2; return 1; }
+    [ "$now" -ge "$n" ] || { echo "$who: $table lost rows: $n -> $now" >&2; return 1; }
+  done <<< "$old_counts"
+}
+
+# token_names: the sorted token names the current server lists.
+token_names() {
+  api GET /api/v1/tokens | python3 -c 'import json,sys; print(" ".join(sorted(t["name"] for t in json.load(sys.stdin).get("tokens", []))))'
+}
+
+# The database rollback test (supervisor-release-control design §4): a rollback of the server runs the
+# previous version on the database the RC already migrated, and a retry runs the RC on it again. Old,
+# new, old and new share one database; each start must keep every row and read the others' writes.
+stage_pg_downgrade() {
+  ensure_prev
+  start_postgres
+  pg_createdb lotan_rc_downgrade
+  local db=lotan_rc_downgrade dsn
+  dsn=$(pg_dsn "$db")
+  local repos=$work/repos-down.toml
+  write_repos_config "$repos" 1
+  local counts next schema
+
+  # 1. v(N-1) creates and seeds the database.
+  launch_server down-prev-1 "$prev_server_bin" "$dsn" --repos-config "$repos"
+  server_ready
+  wait_repo_ready
+  seed_rows "$db"
+  assert_seeded_via_api "v$prev_version (first start)"
+  counts=$(hub_table_counts "$db")
+  stop_pid "$SRV_PID"
+
+  # 2. The RC migrates it forward and writes a row of its own.
+  launch_server down-rc-1 "$LOTAN_RC_SERVER_BIN" "$dsn" --repos-config "$repos"
+  server_ready
+  wait_repo_ready
+  next=$(hub_table_counts "$db")
+  rows_kept "the RC (first start)" "$counts" "$next"
+  schema=$(pg_sql "$db" "SELECT max(version) FROM schema_migrations")
+  api POST /api/v1/tokens "{\"name\":\"w-rc-1\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
+  counts=$(hub_table_counts "$db")
+  stop_pid "$SRV_PID"
+
+  # 3. Rolled back: v(N-1) starts on the migrated database, reads every row and writes one.
+  launch_server down-prev-2 "$prev_server_bin" "$dsn" --repos-config "$repos"
+  server_ready
+  wait_repo_ready
+  next=$(hub_table_counts "$db")
+  rows_kept "v$prev_version on the RC schema" "$counts" "$next"
+  assert_seeded_via_api "v$prev_version on the RC schema"
+  local names
+  names=$(token_names)
+  [ "$names" = "w-rc-1 w-seed-1 w-seed-2" ] || { echo "v$prev_version on the RC schema lists tokens '$names', want 'w-rc-1 w-seed-1 w-seed-2'" >&2; return 1; }
+  api POST /api/v1/tokens "{\"name\":\"w-prev-2\",\"repos\":[\"$REPO_NAME\"]}" >/dev/null
+  counts=$(hub_table_counts "$db")
+  ! grep -Eiq 'panic|migrat[a-z]* (failed|error)' "$SRV_LOG" || { echo "v$prev_version logged a failure on the RC schema:" >&2; tail -n 30 "$SRV_LOG" >&2; return 1; }
+  stop_pid "$SRV_PID"
+
+  # 4. Retried: the RC starts again, with no migration to repeat and no row lost.
+  launch_server down-rc-2 "$LOTAN_RC_SERVER_BIN" "$dsn" --repos-config "$repos"
+  server_ready
+  wait_repo_ready
+  next=$(hub_table_counts "$db")
+  rows_kept "the RC (second start)" "$counts" "$next"
+  [ "$(pg_sql "$db" "SELECT max(version) FROM schema_migrations")" = "$schema" ] || { echo "the schema version moved on the RC's second start" >&2; return 1; }
+  [ "$(pg_sql "$db" "SELECT count(*) - count(DISTINCT version) FROM schema_migrations")" = 0 ] || { echo "schema_migrations holds duplicate versions" >&2; return 1; }
+  assert_seeded_via_api "the RC (second start)"
+  names=$(token_names)
+  [ "$names" = "w-prev-2 w-rc-1 w-seed-1 w-seed-2" ] || { echo "the RC's second start lists tokens '$names', want 'w-prev-2 w-rc-1 w-seed-1 w-seed-2'" >&2; return 1; }
+  ! grep -Eiq 'panic|migrat[a-z]* (failed|error)' "$SRV_LOG" || { echo "the RC logged a failure on its second start:" >&2; tail -n 30 "$SRV_LOG" >&2; return 1; }
+  stop_pid "$SRV_PID"
+  log "database rollback proven: v$prev_version, RC (schema $schema), v$prev_version, RC on one Postgres database, no row lost"
 }
 
 stage_pg_concurrent() {
@@ -1081,6 +1188,9 @@ for stage in "${requested[@]}"; do
   stage_pid=$!
   if wait "$stage_pid"; then
     printf '%s\tpassed\t%d\t\n' "$stage" $(((SECONDS - t0) * 1000)) >> "$stages_tsv"
+  elif [[ " ${ADVISORY_STAGES[*]} " == *" $stage "* ]]; then
+    printf '%s\tfailed\t%d\tadvisory: see the log above; the database rollback stays unproven\n' "$stage" $(((SECONDS - t0) * 1000)) >> "$stages_tsv"
+    log "advisory stage $stage failed: the database rollback stays unproven"
   else
     printf '%s\tfailed\t%d\tsee the log above\n' "$stage" $(((SECONDS - t0) * 1000)) >> "$stages_tsv"
     log "stage $stage FAILED"

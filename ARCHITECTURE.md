@@ -798,7 +798,11 @@ unavailable instead of running the agent unsandboxed.
   allowlist. `rc_attest` runs after
   Layer 1 completes and posts `lotan.release.readiness/v1` to
   `POST /api/v1/repos/{repoId}/release-qualifications` when hub credentials are
-  set. It exits non-zero if Layer 1 or Layer 2 failed. See
+  set. It exits non-zero if Layer 1 or Layer 2 failed. Layer 1's advisory
+  `pg_downgrade` stage runs `v(N-1)`, the RC, `v(N-1)` and the RC on one
+  Postgres database and checks that no row is lost; only a pass sets the
+  sandbox report's `database_rollback` to `proven`, and its failure never
+  fails the RC. See
   [the release pipeline reference](./docs/scheduler-release-pipeline.md).
 - **RC cycle cap.** `ReleasePipelineManager` follows a plan's most recently
   started qualification, so a fix commit's RC replaces an older head's at any
@@ -840,7 +844,13 @@ unavailable instead of running the agent unsandboxed.
   and records its soak, and a soak fails through that run.
 - **Release runs.** `ReleaseController` reconciles each controlled
   repository's live runs oldest first; a failing repository does not stop the
-  others, and its errors are joined. A run starts no step and merges nothing
+  others, and its errors are joined. It runs one interval (a minute) after the
+  hub starts, then on that interval and after every release approval decision
+  or operator step report; a restart never runs a step early. Nothing attaches
+  a plan's control document through the API yet (`AttachControl` has no
+  caller until `lotan-cxpa7.16`), so an approved plan without a run only wakes
+  the supervisor `release-plan-needed`. See
+  [the release control reference](./docs/scheduler-release-control.md). A run starts no step and merges nothing
   until an approval covers the current digest of its contents, risk class and
   migrations; a changed digest stops it until a person approves a new card. A
   step persists its intent before it acts and its result after, and takes the

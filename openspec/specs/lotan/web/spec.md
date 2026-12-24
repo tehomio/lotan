@@ -365,3 +365,12 @@ The Hub Web UI SHALL expose a `Releases` repository tab (`/repos/:client/release
 
 - **WHEN** `lotan-server` emits a `release-pipeline` SSE event after a qualification passes or a soak freezes the train
 - **THEN** the Hub Web UI `Releases` screen refreshes plan, attestation, Golden Tier A/B summary, and ring state without a manual reload, requires confirmation dialogs for Promote/Freeze/Waive actions, and passes `mise run hubui:verify` with zero console or WCAG 2.2 AA violations
+
+### Requirement: The Releases tab shows the running release
+
+The Releases tab SHALL show the run's steps, attempt, soak signals against the baseline and lagging hosts, updated live. The plan approval card SHALL list companion pull requests, operator steps and host settings, and SHALL state for every Terraform root that any planned change will be applied, including deletions.
+
+#### Scenario: Approving a plan with a Terraform root
+
+- **WHEN** an admin opens the approval card of a plan that names `tevel/tf/vault-prod`
+- **THEN** the card names the root and shows the deletion warning in text before the approve button

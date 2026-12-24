@@ -924,7 +924,12 @@ is audited as `denied`.
     undeclared coupling, an unknown operator target or host setting) is
     `409` with the `releasecontrol` code naming the item, and an approved plan
     leaves the train in `patch-only`.
-- Release control (`[repos."<id>".release_control]`; `release-runs` SSE event):
+- Release control (`[repos."<id>".release_control]`; `release-runs` SSE event;
+  the run lifecycle is in [the release control reference](./scheduler-release-control.md)).
+  No route attaches a plan's `lotan.release.control/v1` document yet
+  (`lotan-cxpa7.16`), so until then a run exists only where one was stored
+  with the plan; the controller wakes the supervisor `release-plan-needed`
+  for an approved plan without one:
   - `GET /api/v1/repos/{repoId}/release-runs?state=&limit=` and
     `GET .../release-runs/{runId}` (`lotan.release.run/v1`: state, attempt,
     plan contents, soak and baseline, the current attempt's steps, open
