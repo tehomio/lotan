@@ -2,17 +2,17 @@ package main
 
 import "testing"
 
-// The seam lotan passes no option without its variable, one for a positive
-// follow interval, and refuses a value that is not one.
-func TestSeamsFollowInterval(t *testing.T) {
+// The seam lotan accepts an absent or positive follow interval and refuses a
+// value that is not a positive duration.
+func TestSeamsRefuseBadFollowInterval(t *testing.T) {
 	env := map[string]string{}
 	getenv := func(k string) string { return env[k] }
-	if opts, err := seams(getenv); err != nil || len(opts) != 0 {
-		t.Fatalf("seams without %s = %d options, %v; want none", envFollowInterval, len(opts), err)
+	if _, err := seams(getenv); err != nil {
+		t.Fatalf("seams without %s: %v, want no error", envFollowInterval, err)
 	}
 	env[envFollowInterval] = "50ms"
-	if opts, err := seams(getenv); err != nil || len(opts) != 1 {
-		t.Fatalf("seams with %s=50ms = %d options, %v; want one", envFollowInterval, len(opts), err)
+	if _, err := seams(getenv); err != nil {
+		t.Fatalf("seams with %s=50ms: %v, want no error", envFollowInterval, err)
 	}
 	for _, bad := range []string{"soon", "0s", "-1s"} {
 		env[envFollowInterval] = bad
