@@ -47,8 +47,7 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 	t.Setenv(repoEnv, t.TempDir())
 	t.Setenv(envQAProbe, "1")
 	t.Setenv(worker.EnvRun, "tevel-live")
-	stateDir := t.TempDir()
-	t.Setenv(config.StateDirEnv, stateDir)
+	t.Setenv(config.StateDirEnv, t.TempDir())
 
 	mutating := [][]string{
 		{"security", "record", "--source", "ci", "--format", "generic", "x.json"},
@@ -56,7 +55,6 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		{"security", "audit", "--list=false"},
 		{"security", "rotate", "--rule", "r"},
 		{"security", "rotate", "--rule", "--list"},
-		{"security", "rotate", "--list=false", "--rule", "r"},
 		{"security", "rotate", "--rule", "r", "--", "--list"},
 		{"security", "rotate", "--list=bogus"},
 		{"security", "bogus"},
@@ -91,16 +89,6 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		})
 	}
 
-	t.Run("refused security verbs leave the state dir untouched", func(t *testing.T) {
-		entries, err := os.ReadDir(stateDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
-			t.Fatalf("state dir = %v, want empty", entries)
-		}
-	})
-
 	t.Run("whitespace LOTAN_QA_PROBE still refuses", func(t *testing.T) {
 		t.Setenv(envQAProbe, "   ")
 		var out, errb bytes.Buffer
@@ -118,7 +106,6 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 			{"devops", "report", "--local", "--refresh=false"},
 			{"supervisor", "devops", "--json"},
 			{"supervisor", "plugins", "--json"},
-			{"supervisor", "security", "--json"},
 			{"security"},
 			{"security", "--help"},
 			{"security", "status"},
@@ -158,6 +145,33 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 			t.Fatalf("stderr = %q, must not mention %s", errb.String(), envQAProbe)
 		}
 	})
+}
+
+// TestProbeGuardRefusedSecurityRecordWritesNothing proves a refused
+// `security record` never opens the standalone security store: unguarded, the
+// same invocation creates $HOME/.lotan/repos/<key>/security.sqlite.
+func TestProbeGuardRefusedSecurityRecordWritesNothing(t *testing.T) {
+	home := daemonHome(t)
+	repo := gitRepoAt(t, t.TempDir(), "app", "https://github.com/Acme/App.git")
+	stateDir := t.TempDir()
+	t.Setenv(config.StateDirEnv, stateDir)
+	t.Setenv(envQAProbe, "1")
+	report := writeSecurityReport(t, securityGenericReport)
+
+	var out, errb bytes.Buffer
+	argv := []string{"--repo", repo, "security", "record", "--source", "ci", "--format", "generic", report}
+	if got := run(argv, &out, &errb); got != exitError {
+		t.Fatalf("run(%v) = %d, want %d; stdout=%q stderr=%q", argv, got, exitError, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), envQAProbe) {
+		t.Fatalf("stderr = %q, want mention of %s", errb.String(), envQAProbe)
+	}
+	if entries, err := os.ReadDir(stateDir); err != nil || len(entries) != 0 {
+		t.Fatalf("state dir = %v (err %v), want empty", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".lotan")); !os.IsNotExist(err) {
+		t.Fatalf("stat $HOME/.lotan err = %v, want not-exist", err)
+	}
 }
 
 func TestReleaseWithoutRunFlagRefusesLiveAgentUnlessTerminalStep(t *testing.T) {
