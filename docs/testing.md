@@ -166,9 +166,17 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   check`, whose SLO breach is only a warning annotation because it cannot see
   the runner's speed. The wall-clock gate is a later step that measures the
   suite, not the runner, with one rule: the suite wall-clock is normalised by a
-  same-runner calibration, a fixed single-threaded CPU probe (20M-iteration
-  Python loop) timed before and after the suite and compared with its
-  **1500ms** time on a fast shared runner. `normalized = elapsed / slowness`,
+  same-runner calibration, a parallel CPU probe timed before and after the
+  suite: one copy of a fixed 20M-iteration Python loop per vCPU (`nproc`
+  separate processes at once, as loaded as the multi-process suite keeps the
+  runner), whose wall time until the last copy ends is compared with its
+  **1500ms** time on a fast shared runner where no copy waits for a core.
+  A single-threaded probe is not enough: some Azure-hosted runners time one
+  copy at about 1300ms yet run the suite about 1.4x slower than AWS-hosted
+  runners (81s against 58–63s for the same code), because their vCPUs share
+  physical cores; the parallel probe sees that (lotan-drz2g). The one-copy
+  time is still measured and printed, so the ratio of the two shows how much
+  a runner slows down under full load. `normalized = elapsed / slowness`,
   where `slowness = probe / 1500ms`, clamped to **1x–2x** (GitHub's shared
   runners vary about 2x: the same code took 40s to 78s). The step **warns**
   when the raw wall-clock exceeds **60s**, **fails** when `normalized` exceeds
@@ -176,8 +184,8 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   calibration** above a **150s** hard stop, which is also the `go test
   -timeout` that catches hangs. A green run on a slow runner therefore only
   warns; a real slowdown of the suite still raises `normalized`. If the
-  printed probe time drifts from 1500ms on healthy runners, retune `ref_ms` in
-  the run step. The gate runs after the record step, so a slow run is still
+  printed parallel probe time drifts from 1500ms on the fastest healthy
+  runners, retune `ref_ms` in the run step. The gate runs after the record step, so a slow run is still
   recorded. When the `LOTAN_DEVOPS_INGEST_URL` and `LOTAN_DEVOPS_INGEST_TOKEN`
   secrets exist (never on a fork PR) the report is also pushed to the hub,
   whose change-point detector watches the run history for slower drifts.

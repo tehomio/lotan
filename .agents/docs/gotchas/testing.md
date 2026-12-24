@@ -110,3 +110,10 @@
 - The live RC smoke's release-plan journey needs the server's trusted
   `[release_pipeline]` enabled (`--supervisor-config`, plus a server forge);
   without it `POST .../release-plans` answers 409 `release-pipeline-disabled`.
+- The `go-integration` Tier-1 wall-clock gate's runner-speed probe must load
+  every vCPU (`nproc` parallel copies), not one thread: Azure-hosted runners
+  whose vCPUs share physical cores time a single-threaded loop faster than
+  AWS-hosted runners yet run the multi-process suite about 1.4x slower, so a
+  single-threaded probe left them un-normalised and over the 75s ceiling
+  (lotan-drz2g). The `Cloud:` line of the job's "Set up job" log names the
+  runner's host.
