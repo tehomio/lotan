@@ -83,3 +83,10 @@
   with the pass-through `fakeSandbox` in `internal/evalcore/fakesandbox_test.go`.
   `bwrap` cannot mount onto a symlink (`/etc/resolv.conf` under
   systemd-resolved), so the policy binds such `/etc` targets at their own path.
+- A `lotan-server` stopped mid controller pass keeps the release step's row
+  lock (`hubstore.DefaultReleaseStepLockTTL`, 2m on the release control
+  clock): its unlock runs on a cancelled context. A scenario that restarts the
+  seam server during a release run (`IT-HUB-21`) steps the seam clock past the
+  TTL after the restart, or the restarted controller skips the step until then.
+  Also, `fakeGitHub.mount` serves an extra `http.ServeMux` through the mux's
+  own `ServeHTTP`: the handler `ServeMux.Handler` returns sees no path values.
