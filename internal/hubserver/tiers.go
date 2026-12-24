@@ -18,8 +18,9 @@ import (
 // operator reaches viewerRoutes and operatorRoutes.
 //
 // The release control actions stay admin-only by being unlisted: attaching
-// release contents, reviews, soak extend and fail, cancel, and taking or
-// returning release ownership. The release step claim and result routes never
+// release contents, reviews, soak extend and fail, cancel, lifting a finished
+// run's freeze (unfreeze), and taking or returning release ownership (which
+// also needs a recent sign-in). The release step claim and result routes never
 // reach this table: they accept only a GitHub Actions OIDC token, checked
 // before any session (requireAuth, releaseStepRoute).
 

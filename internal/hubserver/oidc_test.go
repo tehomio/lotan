@@ -688,10 +688,17 @@ func TestOIDCRolesOnReleaseRunRoutes(t *testing.T) {
 	admin := h.session(hostA, boss)
 	runs := "/api/v1/repos/app/release-runs"
 
-	if r, b := h.call(http.MethodGet, hostA, runs, "", as(vic, hostA)); r.StatusCode == http.StatusForbidden {
-		t.Fatalf("viewer release-run list = %d %s, want it past the role table", r.StatusCode, b)
+	// Every route the release run adds, by the tier it belongs to: a route
+	// left out of the role table by accident would refuse the viewer's reads
+	// or let a stale admin steer the release.
+	for _, path := range []string{runs, runs + "/r1"} {
+		if r, b := h.call(http.MethodGet, hostA, path, "", as(vic, hostA)); r.StatusCode == http.StatusForbidden {
+			t.Errorf("viewer GET %s = %d %s, want it past the role table", path, r.StatusCode, b)
+		}
 	}
-	for _, path := range []string{runs + "/r1/cancel", runs + "/r1/resume", runs + "/r1/soak", runs + "/r1/reviews", "/api/v1/repos/app/release-plans/p1/control"} {
+	adminOnly := []string{runs + "/r1/cancel", runs + "/r1/unfreeze", runs + "/r1/soak", runs + "/r1/reviews", "/api/v1/repos/app/release-plans/p1/control"}
+	steering := []string{runs + "/r1/resume", runs + "/r1/steps/s1/confirm"}
+	for _, path := range append(append([]string{}, adminOnly...), steering...) {
 		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(op, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
 			t.Errorf("operator POST %s = %d %s, want 403 %s", path, r.StatusCode, b, codeForbiddenRole)
 		}
@@ -716,14 +723,17 @@ func TestOIDCRolesOnReleaseRunRoutes(t *testing.T) {
 	if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(h.session(hostA, boss), hostA)); r.StatusCode != http.StatusOK {
 		t.Errorf("recently signed-in admin approving release contents = %d %s, want 200", r.StatusCode, b)
 	}
-	for _, path := range []string{runs + "/r1/resume", runs + "/r1/steps/s1/confirm"} {
+	for _, path := range steering {
 		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
 			t.Errorf("stale admin POST %s = %d %s, want 403 %s", path, r.StatusCode, b, codeStepUpRequired)
 		}
 	}
-	// Stopping a run never waits for a fresh sign-in.
-	if r, b := h.call(http.MethodPost, hostA, runs+"/r1/cancel", `{}`, as(admin, hostA)); r.StatusCode == http.StatusForbidden {
-		t.Fatalf("stale admin cancel = %d %s, want it past the role table", r.StatusCode, b)
+	// Stopping a run, lifting a finished run's freeze and the other control
+	// actions never wait for a fresh sign-in.
+	for _, path := range adminOnly {
+		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(admin, hostA)); r.StatusCode == http.StatusForbidden {
+			t.Errorf("stale admin POST %s = %d %s, want it past the role table", path, r.StatusCode, b)
+		}
 	}
 }
 

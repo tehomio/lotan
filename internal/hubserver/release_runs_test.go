@@ -197,6 +197,41 @@ func TestReleaseRunUnfreezeIsAPersonsAndOnlyForAFinishedRun(t *testing.T) {
 	}
 }
 
+// A person signed in through OIDC steers a release run as oidc:<name>: the
+// controller and the audit carry that name, also while the person owns the
+// release.
+//
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+func TestOIDCAdminSteersAReleaseRunUnderTheirOwnName(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	run, steps := seedSoakingRun(t, st)
+	runs := &fakeReleaseRuns{}
+	h := startOIDCHub(t, "", Options{
+		Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	admin := as(h.session(hostA, boss), hostA)
+	if r, b := h.call(http.MethodPut, hostA, actionRepoURL+"/release-owner", `{"note":"mine"}`, admin); r.StatusCode != http.StatusOK {
+		t.Fatalf("OIDC admin takes the release = %d %s", r.StatusCode, b)
+	}
+	runURL := actionRepoURL + "/release-runs/" + run.RunID
+	for _, path := range []string{"/steps/" + steps[1].StepID + "/confirm", "/resume", "/cancel"} {
+		if r, b := h.call(http.MethodPost, hostA, runURL+path, `{"note":"by hand","reason":"by hand"}`, admin); r.StatusCode != http.StatusOK {
+			t.Fatalf("OIDC admin POST %s = %d %s, want 200", path, r.StatusCode, b)
+		}
+	}
+	want := []string{"confirm " + steps[1].StepID + " by oidc:boss", "resume " + run.RunID + " by oidc:boss", "cancel " + run.RunID + " by oidc:boss"}
+	if got := runs.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("controller calls = %v, want %v", got, want)
+	}
+	for _, action := range []string{actionReleaseRunConfirm, actionReleaseRunResume, actionReleaseRunCancel} {
+		if rows := h.audit(action); len(rows) != 1 || rows[0].ActorName != "oidc:boss" || rows[0].Outcome != AuditOK {
+			t.Fatalf("%s audit = %+v, want one allowed row by oidc:boss", action, rows)
+		}
+	}
+}
+
 func TestReleaseRunWriteAuditsAnUnknownRunIDBoundedAndPrintable(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
