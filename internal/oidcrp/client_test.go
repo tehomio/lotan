@@ -234,20 +234,9 @@ func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
 	ctx := context.Background()
 	start0 := time.Now()
 	var offset atomic.Int64
-	// After the hold is released, the only clock read is the spend's. It must
-	// happen under the used-state lock: a time read before the lock can be
-	// stale by the time the lock is taken, after another spend has swept this
-	// sign-in's used entry.
-	var spending, clockOutsideLock atomic.Bool
-	var client *oidcrp.Client
-	clock := func() time.Time {
-		if spending.Load() && !oidcrp.UsedStateLockHeld(client) {
-			clockOutsideLock.Store(true)
-		}
-		return start0.Add(time.Duration(offset.Load()))
-	}
+	clock := func() time.Time { return start0.Add(time.Duration(offset.Load())) }
 	hold := &holdTokenRequest{reached: make(chan struct{}), release: make(chan struct{})}
-	client = oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
 
 	start, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
 	if err != nil {
@@ -291,13 +280,102 @@ func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
 		t.Fatalf("other sign-in: %v", err)
 	}
 
-	spending.Store(true)
 	close(hold.release)
 	if err := <-slow; !errors.Is(err, oidcrp.ErrInvalidState) {
 		t.Fatalf("second callback after the sweep: %v, want ErrInvalidState", err)
 	}
-	if clockOutsideLock.Load() {
-		t.Fatal("spend read the clock before taking the used-state lock")
+}
+
+// A spend reads the clock under the used-state lock, so the expiry check and
+// the sweep of used entries are ordered by lock acquisition. Were the time read
+// before the lock, a spend that read it just before the sign-in expired could
+// take the lock after another spend had swept the sign-in's used entry, and
+// accept a replayed code.
+//
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestASpendCannotAcceptAReplayWhileAnotherSpendSweepsItsUsedEntry(t *testing.T) {
+	h := newHarness(t, "")
+	ctx := context.Background()
+	start0 := time.Now()
+	var offset atomic.Int64
+	// onReplayClock runs once, on the first clock read after it is armed: the
+	// replay's read in spend. It returns the time the replay then acts on.
+	var onReplayClock atomic.Pointer[func() time.Time]
+	clock := func() time.Time {
+		if fn := onReplayClock.Swap(nil); fn != nil {
+			return (*fn)()
+		}
+		return start0.Add(time.Duration(offset.Load()))
+	}
+	hold := &holdTokenRequest{reached: make(chan struct{}), release: make(chan struct{})}
+	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+	authorize := func(start oidcrp.Start) string {
+		t.Helper()
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cb.Query().Get("code")
+	}
+	finish := func(start oidcrp.Start, code string) error {
+		_, err := client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: code, Binding: start.Binding})
+		return err
+	}
+
+	// Sign-in S has two codes; the second is held at the provider.
+	s, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sCodes := [2]string{authorize(s), authorize(s)}
+	hold.code = sCodes[1]
+
+	// Sign-in O starts just before S expires.
+	offset.Store(int64(9*time.Minute + 55*time.Second))
+	o, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oCode := authorize(o)
+
+	replay := make(chan error, 1)
+	go func() { replay <- finish(s, sCodes[1]) }()
+	select {
+	case <-hold.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the held token request never reached the transport")
+	}
+	if err := finish(s, sCodes[0]); err != nil {
+		t.Fatalf("first callback: %v", err)
+	}
+
+	// On the replay's clock read in spend, S expires and O finishes. O's spend
+	// sweeps S's used entry, unless it has to wait for the replay's spend.
+	oDone := make(chan error, 1)
+	fn := func() time.Time {
+		pre := start0.Add(time.Duration(offset.Load()))
+		offset.Store(int64(10*time.Minute + time.Second))
+		go func() { oDone <- finish(o, oCode) }()
+		select {
+		case err := <-oDone:
+			oDone <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		return pre
+	}
+	onReplayClock.Store(&fn)
+	close(hold.release)
+
+	if err := <-replay; !errors.Is(err, oidcrp.ErrInvalidState) {
+		t.Fatalf("replayed callback: %v, want ErrInvalidState", err)
+	}
+	select {
+	case err := <-oDone:
+		if err != nil {
+			t.Fatalf("other sign-in: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the other sign-in never finished")
 	}
 }
 
