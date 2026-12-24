@@ -167,6 +167,7 @@ func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleaseQualificationCapsSupersedeAndAdminWaive(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -505,6 +506,7 @@ func TestPRMergeReleasePlanAndReadinessGates(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePromotionSoakResultAndSSE(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))

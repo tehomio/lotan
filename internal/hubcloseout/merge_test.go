@@ -139,6 +139,7 @@ func TestCheckMergeReleasePlanAndReadinessGates(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestCheckMergePlanAuthorityAndRunHold(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	const rpRef = "release-please--branches--main"

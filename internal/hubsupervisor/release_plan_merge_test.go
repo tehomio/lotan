@@ -35,6 +35,7 @@ func lastAudit(t *testing.T, st hubstore.Store, action string) hubstore.AuditEnt
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRsApprovedPlanReplacesTheMergeCard(t *testing.T) {
 	st := newStore(t)
 	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{rpPR(1, "1.0.0"), rpPR(2, "0.2.0")}}
@@ -72,6 +73,7 @@ func TestReleasePRsApprovedPlanReplacesTheMergeCard(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRsRunHoldAdmitsOnlyItsOwnRunsReleasePR(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

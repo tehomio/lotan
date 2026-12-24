@@ -1,0 +1,202 @@
+# Release Control
+
+Release control lets `lotan-server` run an approved release plan to the end:
+merge the planned pull requests, wait for `main` CI and qualification, cut the
+release, roll it out, run the planned operator steps, measure the soak, move
+the fleet and, when something fails, roll back and try again. The supervisor
+proposes plans, reviews combined changes, diagnoses failures and judges soaks;
+the hub runs every fixed step. It builds on the release pipeline
+([`scheduler-release-pipeline.md`](./scheduler-release-pipeline.md)), whose
+plans, approvals, qualifications and promotions it reuses.
+
+Release control is off by default and is turned on per repository in the
+trusted `--supervisor-config`. Repository files cannot set any of it.
+
+## Configuration
+
+```toml
+[repos."tehomio/lotan".release_control]
+enabled = true                 # needs [release_pipeline] for this repository and a server forge
+max_attempts = 3               # 1..3
+soak_minutes = 60              # 15..1440
+soak_minutes_high_risk = 120   # not below soak_minutes
+gate_paths = [".github/workflows/**", ".agents/spec-waivers.toml", ".config/mise/**"]
+rollout_repo = "tehomio/tevel" # rollout_repo, rollout_file and rollout_marker go together
+rollout_file = "infra/layers/50-platform/lotan-server/helmrelease.yaml"
+rollout_marker = "flux-system:lotan-server:tag"
+fleet = true                   # versioned-artifact only
+
+[repos."tehomio/tevel".release_control.operator_targets."tf/vault-prod"]
+workflow = "release_tf_vault_prod.yml"   # empty: the run pauses for a person to confirm
+```
+
+An unknown key, a value out of range, a missing forge or a repository without
+`[release_pipeline]` stops `lotan-server` with exit code `2`, naming the key.
+The full key list is in
+[`scheduler-web.md`](./scheduler-web.md#--supervisor-config).
+
+Hosts opt in to the fleet version with the local-only `[update] follow =
+"hub"`. It cannot be combined with `auto_update = true`; configuration loading
+refuses the pair, naming both keys.
+
+## Plan contents and approval
+
+A release run carries the plan's `lotan.release.control/v1` document:
+
+```json
+{"items":[{"pr":510,"coupling":"none"}],
+ "companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"rollout"}],
+ "operatorSteps":[{"target":"tf/vault-prod","after":"rollout"}],
+ "hostSettings":[{"repo":"tehomio/zaphon","key":"acceptance.mode","value":"off","minVersion":"0.16.0"}],
+ "soakMinutes":120,"databaseRollback":"proven"}
+```
+
+- Every item declares its `coupling`, `none` or `companion`. Approving a plan
+  with an undeclared item answers `409 undeclared-coupling` naming the item,
+  and the card stays pending.
+- The approval covers a digest of the document, the items' risk classes and
+  their migrations. When the plan's own card did not cover that digest, the
+  hub opens a `release-control-approve` card for it. A changed digest (a new
+  migration, a higher risk class, a new companion or operator step) stops the
+  run until a person approves the new card.
+- Operator targets and host setting keys must come from the trusted config.
+- `databaseRollback` is `proven` only on evidence: the RC sandbox's
+  `pg_downgrade` stage (below). Anything else is `unproven`, and an unproven
+  database rollback is never automatic.
+
+**Attaching the document.** No route or CLI verb attaches the document to a
+plan yet; `lotan-cxpa7.16` adds them. Until then, an approved plan without a
+run only wakes the supervisor `release-plan-needed`, and the release skill
+records the proposed document in an escalation for a person.
+
+## The run
+
+A run is stored in `hub_release_runs` with its steps in `hub_release_steps`.
+Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
+`releasing`, `rolling_out`, `soaking`, `updating_fleet`, `released`,
+`rolling_back`, `retrying`, `needs_human` and `cancelled`.
+
+| Step | `versioned-artifact` (`lotan`) | `staged-monorepo` (`zaphon`) | `continuous-gitops` (`tevel`) |
+|---|---|---|---|
+| Prepare planned PRs | yes | yes | yes |
+| Merge planned PRs | yes | yes | yes |
+| `main` CI green | yes | yes | yes |
+| Qualification | RC sandbox, staging | dev instances | on the PR |
+| Promote approval (solo plans) | yes | yes | yes |
+| Release PR, tag, assets, image | yes | yes | no |
+| Rollout | GitOps PR in the rollout repository | instance pin PR | CI apply and Flux |
+| Operator steps | where `after` says | where `after` says | where `after` says |
+| Soak | yes | yes | yes |
+| Fleet | with `fleet = true` | no | no |
+
+- **Restarts.** A step saves its intent before it acts and its result after.
+  After a restart, a returned release or a resume, the controller looks up
+  what an unfinished step did (a merged PR, a revert branch, a workflow run, a
+  fleet target) and adopts it instead of acting again. Two servers never run
+  one step: each takes the step's row lock with its instance id.
+- **Cadence.** The controller runs a minute after the hub starts, then every
+  minute, and at once after any release approval decision or operator step
+  report.
+- **Ownership.** While an admin owns the release, the step in flight finishes
+  and no new step starts.
+- **Merges.** A planned PR merges in `patch-only` on the plan's authority
+  once its checks are green, the acceptance gate passes at that head and any
+  required combined-change review passed at that head. The train stays in
+  `patch-only`, so an unplanned capability PR is still refused. A person's
+  `release_hold` blocks everything.
+- **Conflicts and reviews.** A conflicting planned PR gets one drained fix
+  bead per try; after 2 failed tries the run asks a person. A merge needs a
+  passing combined-change review when a sync had conflicts, both sides changed
+  the same package, or either side changed a risk path.
+
+## Rollout, soak and failure
+
+- **Rollout.** For `lotan`, the hub adds the image tag to the companion
+  rollout PR (or uses Flux's tag-only PR when nothing ships with the tag),
+  merges it, and verifies that it runs the new version, is healthy and has not
+  restarted, within 20 minutes.
+- **Operator steps** run only as the configured workflow, dispatched on the
+  default branch with a one-time nonce. The job claims its step at
+  `POST /api/v1/release-steps/{stepId}/claim` with a GitHub OIDC token
+  (audience `lotan-hub`) and the nonce; hub tokens are refused there. A step
+  not claimed within 15 minutes fails; a failed operator step never retries.
+- **Soak.** The hub compares fixed signals with a baseline taken before the
+  rollout: health, restarts, WARN and ERROR rate, live workers and
+  supervisors, drains, stuck work, alerts and configured probes. Missing data
+  extends the soak and never passes it. The supervisor may extend a soak (up to
+  twice its planned length) or fail it, never shorten or pass it; under
+  release control `POST .../release-promotions/{promoId}/soak-result` with
+  `healthy` answers `403 release-control-soak`.
+- **Rollback.** A failure after rollout opens one revert PR of the rollout
+  merge, so the tag and its settings go back together, sets `release_hold`
+  with the run in `hold_run_id` and freezes the other plans. Rollback is not
+  automatic when the database rollback is unproven, an operator step already
+  ran in the attempt, or the revert conflicts: the run goes to `needs_human`.
+- **Retries.** A run has at most `max_attempts` attempts. The next one starts
+  without a new approval only when everything merged since is the run's own fix
+  PRs, and none changes a `gate_paths` file, adds a migration or follows a
+  person's hold. Only those fixes and the run's release PR pass the hold the
+  run's failed soak set; setting a hold by hand clears `hold_run_id`. A
+  released run lifts its hold and returns the plans it froze.
+
+## Fleet
+
+The hub publishes a version target per host group after the server soak
+passes. Hosts with `[update] follow = "hub"` drain, download and verify that
+release themselves, write the plan's host settings after the new binary runs
+(and remove them before a rollback below their `minVersion`), and restart the
+supervisor last. An older version is accepted only as a rollback to one of the
+host's own snapshots. The run is `released` when every live host is on the
+target; offline hosts are listed as lagging.
+
+## CLI and dashboard
+
+```text
+lotan release run status [--hub-repo R] [--run ID] [--json]
+lotan release run soak extend --minutes N --reason TEXT
+lotan release run soak fail --reason TEXT
+lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH]
+lotan release run resume [--retry] [--note TEXT]     # admin token
+lotan release run cancel [--reason TEXT]             # admin token
+lotan release run confirm [--step ID] [--note TEXT]  # admin token
+```
+
+`status --json` (`lotan.release.run/v1`) holds what a new supervisor session
+needs: the run, its attempt and step, open requests, soak signals and lagging
+hosts. `lotan supervisor self-release run` refuses, without creating a tag,
+when the hub controls the repository's releases, and names the hub's release
+run instead. The routes are listed in
+[`scheduler-web.md`](./scheduler-web.md); the Releases tab shows the run's
+steps, attempt, soak signals and lagging hosts, and the plan card warns for
+every Terraform root that any planned change will be applied, including
+deletions.
+
+## Proving the database rollback
+
+The RC sandbox (`.config/mise/scripts/lotan-rc-sandbox.sh`) runs an advisory
+`pg_downgrade` stage: the previous stable `lotan-server`, the RC, the previous
+version again and the RC again start on one fresh Postgres database, each
+writing rows, and every start must keep every row. Only a pass sets the
+`lotan.release.sandbox/v1` report's `database_rollback` to `proven`; a failure
+leaves it `unproven` and does not fail the RC.
+
+```bash
+LOTAN_RC_BIN=... LOTAN_RC_SERVER_BIN=... CI_REPO=tehomio/lotan \
+  bash .config/mise/scripts/lotan-rc-sandbox.sh --stage pg_downgrade
+```
+
+## Test coverage
+
+`IT-HUB-21` (`internal/itest/seam_hub_release_control_test.go`) drives a real
+`lotan-server` through the legs reachable today: the startup refusals, the
+undeclared-coupling refusal and the contents approval, the planned merge in
+`patch-only` while an unplanned capability PR stays refused, a restart that
+adopts the merge, the supervisor's review, soak and resume limits, the claim
+route refusing hub and forged tokens, `lotan release run status --json` and
+the refused local self-release. It stores the run with its document in the hub
+store, because nothing attaches one yet. The full journey (rollout, a restart
+during it, soak, rollback, a retry through the hold, `released`, and an
+operator step claimed once) is not an integration journey yet;
+`lotan-cxpa7.16` completes it. The controller's unit tests in
+`internal/hubsupervisor` cover those steps meanwhile. `IT-LIVE-04` covers the
+release run tables on Postgres and `IT-LIVE-05` the database rollback.

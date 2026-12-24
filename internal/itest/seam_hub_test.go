@@ -2374,6 +2374,9 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 func TestITHub11ForgeAndReleaseTrain(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
+	// The planned-PR exception of release control needs a controlled
+	// repository; IT-HUB-21 drives it.
+	// itaudit:drift-reviewed=lotan-cxpa7.14
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-11",
 		Boundary: "hub",
@@ -4165,6 +4168,10 @@ func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
 	// itaudit:drift-reviewed=lotan-xc5p6.20
+	// Release control's changes to these rules apply only to a repository
+	// with [repos."<id>".release_control]; this repository has none, and
+	// IT-HUB-21 drives the controlled variants.
+	// itaudit:drift-reviewed=lotan-cxpa7.14
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",

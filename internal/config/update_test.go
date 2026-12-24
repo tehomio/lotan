@@ -120,6 +120,7 @@ func TestUpdateFollowDefaultsOffAndAcceptsOnlyHub(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only choice to follow the hub's version
 func TestUpdateFollowHubWithAutoUpdateRefusedNamingBothKeys(t *testing.T) {
 	isolateEnv(t)
 	body := "[update]\nfollow = \"hub\"\nauto_update = true\n"
