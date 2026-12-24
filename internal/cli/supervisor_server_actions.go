@@ -113,6 +113,17 @@ type hubActionError struct {
 	body    []byte
 }
 
+// newHubActionError is the error of a non-2xx hub reply: its status, body,
+// and the {error, message} of a JSON error body.
+func newHubActionError(status int, data []byte) *hubActionError {
+	he := &hubActionError{status: status, body: data}
+	var doc struct{ Error, Message string }
+	if json.Unmarshal(data, &doc) == nil {
+		he.code, he.message = doc.Error, doc.Message
+	}
+	return he
+}
+
 func (e *hubActionError) Error() string {
 	msg := e.message
 	if msg == "" {
@@ -190,11 +201,7 @@ func (h *hubAPIClient) call(ctx context.Context, a serverAction) ([]byte, error)
 		return nil, fmt.Errorf("hub %s %s: %w", a.method, a.path, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		he := &hubActionError{status: resp.StatusCode, body: data}
-		var doc struct{ Error, Message string }
-		if json.Unmarshal(data, &doc) == nil {
-			he.code, he.message = doc.Error, doc.Message
-		}
+		he := newHubActionError(resp.StatusCode, data)
 		if he.status == http.StatusForbidden && (a.method == http.MethodGet || a.method == http.MethodHead) && h.deniedRead != nil {
 			h.deniedRead(a.method, a.path, he)
 		}

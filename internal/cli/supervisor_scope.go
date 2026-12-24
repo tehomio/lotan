@@ -71,7 +71,7 @@ type hubAPIClient struct {
 	actor string
 	http  *http.Client
 	// deniedRead, when set, is told about every read (GET) the hub refuses
-	// with 403 in call; the supervisor runtime records it as an escalation
+	// with 403 in call or getProto; the supervisor runtime records it as an escalation
 	// (recordDeniedHubRead) so a read its token cannot make is a finding,
 	// not a silent retry.
 	deniedRead func(method, path string, refused *hubActionError)
@@ -99,10 +99,11 @@ func newHubAPIClientFor(server config.Server, inRuntime bool, supervisorID strin
 		return nil, err
 	}
 	return &hubAPIClient{
-		base:  base,
-		token: tok,
-		actor: supervisorDeclaredActor(stderr, inRuntime, supervisorID),
-		http:  netutil.NewHTTPClient(supervisorHubQueryTimeout, true),
+		base:       base,
+		token:      tok,
+		actor:      supervisorDeclaredActor(stderr, inRuntime, supervisorID),
+		http:       netutil.NewHTTPClient(supervisorHubQueryTimeout, true),
+		deniedRead: deniedReadRecorder(inRuntime, stderr),
 	}, nil
 }
 
@@ -141,6 +142,9 @@ func (h *hubAPIClient) getProto(ctx context.Context, path string, msg proto.Mess
 		return fmt.Errorf("hub GET %s: %w", path, err)
 	}
 	if resp.StatusCode/100 != 2 {
+		if resp.StatusCode == http.StatusForbidden && h.deniedRead != nil {
+			h.deniedRead(http.MethodGet, path, newHubActionError(resp.StatusCode, data))
+		}
 		return fmt.Errorf("hub GET %s: HTTP %d", path, resp.StatusCode)
 	}
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, msg); err != nil {

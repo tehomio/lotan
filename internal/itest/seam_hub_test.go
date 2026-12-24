@@ -5409,6 +5409,8 @@ func itHub20SkillReads(t *testing.T, ctx context.Context, e *Env, s *Server, cid
 		{"supervisor", "escalation", "list", "--json"},
 		{"supervisor", "plugins", "--json"},
 		{"release", "owner", "--hub-repo", hubRepoName, "--json"},
+		{"devops", "status", "--hub-repo", hubRepoName, "--json"},
+		{"devops", "report", "--hub-repo", hubRepoName, "--json"},
 	}
 	out := map[string]Result{}
 	for _, args := range reads {

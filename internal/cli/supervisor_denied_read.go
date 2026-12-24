@@ -72,19 +72,38 @@ func recordDeniedHubRead(stderr io.Writer, method, path string, refused *hubActi
 	scrubbedPrintf(stderr, "%s: finding: this denied read is %s as escalation %s; do not retry it\n", config.Program, word, rec.ID)
 }
 
-// deniedReadRoute splits a hub request path into its route (the escaped path
-// without the query) and the hub repository it names: the {repoId} of
-// /api/v1/repos/{repoId}/..., else ?hub_repo_id=, else "".
+// deniedReadRoute splits a hub request path into its route and the hub
+// repository it names: the {repoId} of /api/v1/repos/{repoId}/..., else
+// ?hub_repo_id=, else "". The route is route-shaped, so one denied repo and
+// route is one finding: the escaped path with every item id after a known
+// collection collapsed to {id} (per-bead or per-run denials merge), and the
+// query dropped except hub_repo_id, which names the repository a list was
+// refused for.
 func deniedReadRoute(path string) (route, repo string) {
 	route, rawQuery, _ := strings.Cut(path, "?")
 	seg := strings.Split(strings.TrimPrefix(route, "/"), "/")
+	for i := 1; i < len(seg); i++ {
+		if deniedReadCollections[seg[i-1]] {
+			seg[i] = "{id}"
+		}
+	}
+	route = "/" + strings.Join(seg, "/")
 	if len(seg) >= 4 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "repos" {
 		if id, err := url.PathUnescape(seg[3]); err == nil {
 			return route, id
 		}
 	}
 	if q, err := url.ParseQuery(rawQuery); err == nil {
-		repo = q.Get("hub_repo_id")
+		if repo = q.Get("hub_repo_id"); repo != "" {
+			route += "?" + url.Values{"hub_repo_id": {repo}}.Encode()
+		}
 	}
 	return route, repo
+}
+
+// deniedReadCollections are the hub collections whose next path segment is an
+// item id (beads/{beadId}, runs/{runId}, ...), collapsed in a denied read's
+// route. Repository and client ids are kept: they are part of the scope.
+var deniedReadCollections = map[string]bool{
+	"beads": true, "defects": true, "release-plans": true, "runs": true,
 }

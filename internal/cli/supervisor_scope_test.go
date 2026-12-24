@@ -599,3 +599,55 @@ func TestHubAPIClientReadsClientsWithConfiguredToken(t *testing.T) {
 		t.Errorf("[server] disabled: client = %v, err = %v, want nil", off, err)
 	}
 }
+
+// A read the hub refuses the runtime's token, through either hub client, is
+// one hub-read-denied finding per repository and route: per-bead denials
+// merge, and a list refused for a named hub_repo_id keeps that repository.
+func TestRuntimeDeniedHubReadsAreOneFindingPerRoute(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"forbidden","message":"token does not cover this repository"}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(hubURLEnv, srv.URL)
+	tokenFile := filepath.Join(home, "token")
+	if err := os.WriteFile(tokenFile, []byte(hubTestToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	c, err := newHubAPIClientFor(config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: tokenFile}, true, "", nil, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, path := range []string{"/api/v1/leases?hub_repo_id=org%2Fb&state=all", "/api/v1/leases?hub_repo_id=org%2Fb"} {
+		if err := c.getProto(ctx, path, &hubpb.ClientList{}); err == nil {
+			t.Fatalf("getProto %s succeeded against a 403", path)
+		}
+	}
+	for _, bead := range []string{"b-1", "b-2"} {
+		if _, err := c.call(ctx, serverAction{method: http.MethodGet, path: "/api/v1/repos/org%2Fb/beads/" + bead}); err == nil {
+			t.Fatalf("call bead %s succeeded against a 403", bead)
+		}
+	}
+	recs, err := supervisorrun.NewEscalationStore(supervisorrun.NewStore(home), nil).List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range recs {
+		if r.Kind == deniedReadKind {
+			got[r.Target] = r.Repo
+		}
+	}
+	want := map[string]string{
+		"GET /api/v1/leases?hub_repo_id=org%2Fb": "org/b",
+		"GET /api/v1/repos/org%2Fb/beads/{id}":   "org/b",
+	}
+	if len(got) != len(want) || got["GET /api/v1/leases?hub_repo_id=org%2Fb"] != "org/b" || got["GET /api/v1/repos/org%2Fb/beads/{id}"] != "org/b" {
+		t.Errorf("hub-read-denied findings (target -> repo) = %v, want %v\nstderr: %s", got, want, stderr.String())
+	}
+}
