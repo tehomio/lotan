@@ -475,3 +475,53 @@ func TestHostIngestDevOpsReportRejectsAFarFutureCompletion(t *testing.T) {
 		t.Fatalf("a report within the clock skew: %v", err)
 	}
 }
+
+func TestHostIngestDevOpsReportRecordsEachSiblingSuiteOnce(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	h, metrics, _ := devopsIngestHost(t, st, true, nil)
+	// One CI run posts a report per suite under the same run_id and attempt.
+	for range 2 { // then re-sends them all
+		for _, suite := range []string{"unit", "tier1-integration", "e2e"} {
+			rep := devops.Report{
+				Schema: devops.ReportSchemaV1, RunID: "gh-123", Attempt: 1, Suite: suite, CompletedAt: devopsNow.Add(-time.Minute),
+				Tests: []devops.TestCase{{Name: "TestA", Status: devops.StatusPass, DurationMS: 1000}},
+			}
+			if _, err := h.IngestDevOpsReport(ctx, repoID, rep); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got := map[string]int{}
+	for _, ev := range metrics.Events {
+		if ev.TestSuiteDurSec > 0 {
+			got[ev.Suite]++
+		}
+	}
+	if len(got) != 3 || got["unit"] != 1 || got["tier1-integration"] != 1 || got["e2e"] != 1 {
+		t.Fatalf("suite duration observations = %v; want exactly one per suite", got)
+	}
+}
+
+func TestHostIngestDevOpsReportResentRunWithAnotherHeadCountsOnce(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	h, metrics, _ := devopsIngestHost(t, st, true, nil)
+	rep := devops.Report{
+		Schema: devops.ReportSchemaV1, RunID: "x1", Attempt: 1, Workflow: "ci", HeadSHA: devopsTestSHA(1),
+		Conclusion: devops.ConclusionSuccess, CompletedAt: devopsNow.Add(-time.Minute), DurationMS: 60000,
+	}
+	for _, sha := range []string{devopsTestSHA(1), devopsTestSHA(2)} {
+		rep.HeadSHA = sha
+		if _, err := h.IngestDevOpsReport(ctx, repoID, rep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs := 0
+	for _, ev := range metrics.Events {
+		runs += int(ev.CIRuns)
+	}
+	if runs != 1 {
+		t.Fatalf("ci.runs observations = %d; want 1 for one (run_id, attempt)", runs)
+	}
+}

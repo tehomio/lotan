@@ -842,8 +842,8 @@ func (h *Host) evaluateDevOpsReport(ctx context.Context, df *supervisorflows.Dev
 		if stored.run != nil && !seen.run {
 			m.RecordEvent(ctx, supervisorflows.DevOpsRunEvent(t.Repo, *stored.run))
 		}
-		if !seen.tests {
-			for _, ev := range supervisorflows.DevOpsSuiteEvents(t.Repo, stored.tests) {
+		for _, ev := range supervisorflows.DevOpsSuiteEvents(t.Repo, stored.tests) {
+			if !seen.suites[ev.Suite] {
 				m.RecordEvent(ctx, ev)
 			}
 		}
@@ -878,24 +878,33 @@ func (h *Host) evaluateDevOpsReport(ctx context.Context, df *supervisorflows.Dev
 }
 
 // reportSeen is which parts of a report were already stored before it was
-// ingested (a retried or re-sent report).
-type reportSeen struct{ run, tests bool }
+// ingested (a retried or re-sent report): the run attempt, and the suites
+// whose tests it already holds for that attempt.
+type reportSeen struct {
+	run    bool
+	suites map[string]bool
+}
 
-// storedBefore reports which parts of rep the store already holds. A failed
-// read counts as not stored.
+// storedBefore reports which parts of rep the store already holds, matched
+// on their stored keys: the run by (run_id, attempt), each suite's tests by
+// (run_id, attempt, suite), so sibling suite reports of one CI run are each
+// new. A failed read counts as not stored.
 func storedBefore(ctx context.Context, store hubstore.DevOpsStore, hubRepoID string, rep devops.Report) reportSeen {
 	var seen reportSeen
 	if rep.Workflow != "" && rep.Suite == "" {
-		runs, err := store.ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{
-			HubRepoID: hubRepoID, Workflow: rep.Workflow, HeadSHA: rep.HeadSHA, Limit: devopsHistoryRuns,
-		})
-		seen.run = err == nil && slices.ContainsFunc(runs, func(r hubstore.DevOpsRun) bool {
-			return r.RunID == rep.RunID && r.Attempt == rep.Attempt
-		})
+		runs, err := store.ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: hubRepoID, RunID: rep.RunID, Attempt: rep.Attempt, Limit: 1})
+		seen.run = err == nil && len(runs) > 0
 	}
-	if len(rep.Tests) > 0 {
-		tests, err := store.ListDevOpsTests(ctx, hubstore.DevOpsTestFilter{HubRepoID: hubRepoID, RunID: rep.RunID, Attempt: rep.Attempt, Limit: 1})
-		seen.tests = err == nil && len(tests) > 0
+	for _, tc := range rep.Tests {
+		suite := cmp.Or(tc.Suite, rep.Suite, defaultSuite)
+		if _, done := seen.suites[suite]; done {
+			continue
+		}
+		tests, err := store.ListDevOpsTests(ctx, hubstore.DevOpsTestFilter{HubRepoID: hubRepoID, RunID: rep.RunID, Attempt: rep.Attempt, Suite: suite, Limit: 1})
+		if seen.suites == nil {
+			seen.suites = map[string]bool{}
+		}
+		seen.suites[suite] = err == nil && len(tests) > 0
 	}
 	return seen
 }
