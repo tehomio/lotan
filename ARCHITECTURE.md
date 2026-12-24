@@ -501,7 +501,8 @@ which journals the agent's lifetime and forwards signals.
   supervisor-held approvals, release-run resume and operator-step confirm)
   and
   approving a dangerous approval card (`dangerousApprovalAdmitted`, admin
-  only) need a provider sign-in within `session.reauth_window` (default 15
+  only: deploy, release train, Renovate and release-PR merges, release-plan
+  approval and promotion, release-contents approval) need a provider sign-in within `session.reauth_window` (default 15
   minutes); otherwise `403 step-up-required` points at
   `/api/v1/auth/oidc/login?reauth=1`. Admin tokens are never asked to step
   up. `auditHumanChange` writes an `api.request` row for every

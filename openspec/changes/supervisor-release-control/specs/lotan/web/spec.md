@@ -8,3 +8,13 @@ The Releases tab SHALL show the run's steps, attempt, soak signals against the b
 
 - **WHEN** an admin opens the approval card of a plan that names `tevel/tf/vault-prod`
 - **THEN** the card names the root and shows the deletion warning in text before the approve button
+
+## MODIFIED Requirements
+
+### Requirement: Dangerous actions need a recent sign-in
+Token administration, terminal start and attach, deploy, rollback, merge, waiver, release-run resume, release step confirm and dangerous
+approval, including approval of release contents, SHALL require a sign-in within a configured recent period for OIDC sessions.
+
+#### Scenario: Stale sign-in
+- **WHEN** an `admin` who signed in two hours ago starts a terminal
+- **THEN** the hub answers `403` with `step-up-required` and starts nothing, and the action succeeds after signing in again

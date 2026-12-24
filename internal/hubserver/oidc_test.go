@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/oidcrp/oidcrptest"
+	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
 )
 
@@ -690,8 +691,26 @@ func TestOIDCRolesOnReleaseRunRoutes(t *testing.T) {
 			t.Errorf("operator POST %s = %d %s, want 403 %s", path, r.StatusCode, b, codeForbiddenRole)
 		}
 	}
+	// Approving release contents lets the run merge, release and roll out.
+	card, err := h.st.PutApproval(context.Background(), hubstore.Approval{HubRepoID: "app", Kind: releasecontrol.ApproveKind, TargetRef: "r1", Summary: "Approve release contents", CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decide := "/api/v1/approvals/" + card.ApprovalID + "/decide"
+	if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(op, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
+		t.Errorf("operator approving release contents = %d %s, want 403 %s", r.StatusCode, b, codeForbiddenRole)
+	}
 
 	h.clock.advance(2 * time.Hour)
+	if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Errorf("stale admin approving release contents = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+	if got, err := h.st.GetApproval(context.Background(), card.ApprovalID); err != nil || got.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after the refusals = %+v (%v), want pending", got, err)
+	}
+	if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(h.session(hostA, boss), hostA)); r.StatusCode != http.StatusOK {
+		t.Errorf("recently signed-in admin approving release contents = %d %s, want 200", r.StatusCode, b)
+	}
 	for _, path := range []string{runs + "/r1/resume", runs + "/r1/steps/s1/confirm"} {
 		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
 			t.Errorf("stale admin POST %s = %d %s, want 403 %s", path, r.StatusCode, b, codeStepUpRequired)

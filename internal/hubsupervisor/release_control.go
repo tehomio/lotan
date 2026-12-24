@@ -56,7 +56,7 @@ const (
 	// ReleaseControlApproveKind is the approval card that binds a release
 	// run to the digest of its plan contents when the plan approval did not
 	// cover that digest, or when the contents changed after it (design §2).
-	ReleaseControlApproveKind = "release-control-approve"
+	ReleaseControlApproveKind = releasecontrol.ApproveKind
 
 	// ReleaseFixLabelPrefix starts the label that marks a pull request as a
 	// fix pull request of one release run: "release-run:<run id>".

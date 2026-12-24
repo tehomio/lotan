@@ -11,6 +11,12 @@ import (
 	"strings"
 )
 
+// ApproveKind is the approval card that binds a release run to the digest of
+// its plan contents when the plan approval did not cover that digest, or when
+// the contents changed after it. Approving it lets the run merge, release and
+// roll out, so the hub holds it as a dangerous approval.
+const ApproveKind = "release-control-approve"
+
 // DigestInput is everything one plan approval covers: the plan contents plus
 // the risk class and migration numbers of the plan and of each pull request.
 // Head SHAs are deliberately absent: a head that moves through a hub sync, a

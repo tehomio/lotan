@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/oidcrp"
+	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
 )
 
@@ -48,8 +49,8 @@ const (
 )
 
 // dangerousApprovalKinds are the approval cards whose approval deploys,
-// merges, promotes or opens the capability window: only an admin approves
-// them, and an OIDC admin needs a recent sign-in.
+// merges, promotes, releases or opens the capability window: only an admin
+// approves them, and an OIDC admin needs a recent sign-in.
 var dangerousApprovalKinds = map[string]bool{
 	approvalKindDeploy:         true,
 	approvalKindReleaseTrain:   true,
@@ -58,6 +59,9 @@ var dangerousApprovalKinds = map[string]bool{
 	releaseplan.PromoteKind:    true,
 	// Approving a release plan also opens the capability window.
 	releaseplan.PlanApproveKind: true,
+	// Approving release contents lets a release run merge, release and
+	// roll out.
+	releasecontrol.ApproveKind: true,
 }
 
 // publicURL returns the configured public URL whose host is r's Host.

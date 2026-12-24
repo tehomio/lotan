@@ -464,8 +464,8 @@ store a usable session id.
 - **THEN** that person's next request is answered `401`
 
 ### Requirement: Dangerous actions need a recent sign-in
-Token administration, terminal start and attach, deploy, rollback, merge, waiver and dangerous approval SHALL require a sign-in within a
-configured recent period for OIDC sessions.
+Token administration, terminal start and attach, deploy, rollback, merge, waiver, release-run resume, release step confirm and dangerous
+approval, including approval of release contents, SHALL require a sign-in within a configured recent period for OIDC sessions.
 
 #### Scenario: Stale sign-in
 - **WHEN** an `admin` who signed in two hours ago starts a terminal

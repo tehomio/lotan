@@ -624,13 +624,17 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
 	}
 }
 
-// TestMigrateV13OnGappedStoreThenV11: a store at main's 1-10, 12 and 14 (v14
-// already applied) takes v13, and a later v11 (reserved for another epic)
-// still applies after it.
-func TestMigrateV13OnGappedStoreThenV11(t *testing.T) {
+// TestMigrateV13AfterLaterRealMigrations: a store that already ran every
+// real migration except v13 (as a hub on main that reached a later version
+// before this epic merged) takes the real v13 on the next open, records
+// exactly the registered versions and serves release runs and steps.
+func TestMigrateV13AfterLaterRealMigrations(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "hub.sqlite")
-	cfg := Config{DSN: path}
+	cfg := Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")}
+	latest := LatestSchemaVersion()
+	if latest <= 13 {
+		t.Skipf("no real migration after v13 (latest v%d)", latest)
+	}
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
 	migrations = nil
@@ -639,41 +643,38 @@ func TestMigrateV13OnGappedStoreThenV11(t *testing.T) {
 			migrations = append(migrations, m)
 		}
 	}
-	if err := MigrateTo(ctx, cfg, 14); err != nil {
-		t.Fatalf("MigrateTo(14) without v13: %v", err)
+	if err := MigrateTo(ctx, cfg, latest); err != nil {
+		t.Fatalf("MigrateTo(%d) without v13: %v", latest, err)
 	}
 	migrations = saved
+
 	s, err := Open(ctx, cfg)
 	if err != nil {
-		t.Fatalf("Open (v14 -> v13): %v", err)
+		t.Fatalf("Open (v13 after v%d): %v", latest, err)
 	}
-	_ = s.Close()
-
-	migrations = append(append([]migration(nil), saved...), migration{version: 11, statements: []string{
-		`CREATE TABLE hub_reserved_v11 (id TEXT PRIMARY KEY)`,
-	}})
-	s, err = Open(ctx, cfg)
+	defer func() { _ = s.Close() }()
+	if err := s.UpsertRepo(ctx, Repo{HubRepoID: "o/gap", DoltHost: "h", DoltPort: 3306, DoltDatabase: "d", UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.CreateReleaseRun(ctx, ReleaseRun{RunID: "run-gap", PlanID: "p1", HubRepoID: "o/gap", State: ReleaseRunPreparing, CreatedAt: t0})
 	if err != nil {
-		t.Fatalf("Open (v13 -> v11): %v", err)
+		t.Fatalf("CreateReleaseRun after the gapped v13: %v", err)
 	}
-	_ = s.Close()
+	if _, err := s.CreateReleaseStep(ctx, ReleaseStep{StepID: "step-gap", RunID: run.RunID, Seq: 1, Kind: "prepare", CreatedAt: t0}); err != nil {
+		t.Fatalf("CreateReleaseStep after the gapped v13: %v", err)
+	}
 
-	db, err := openSQLite(ctx, path)
+	db, err := openSQLite(ctx, cfg.DSN)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	for _, tbl := range []string{"hub_release_runs", "hub_release_steps", "hub_deploy_auth", "hub_sessions", "hub_reserved_v11"} {
-		if _, err := db.ExecContext(ctx, `SELECT 1 FROM `+tbl); err != nil {
-			t.Fatalf("table %s missing: %v", tbl, err)
-		}
-	}
-	var got []int
 	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = rows.Close() }()
+	var got []int
 	for rows.Next() {
 		var v int
 		if err := rows.Scan(&v); err != nil {
@@ -681,7 +682,10 @@ func TestMigrateV13OnGappedStoreThenV11(t *testing.T) {
 		}
 		got = append(got, v)
 	}
-	if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("applied versions = %v, want %v", got, want)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := SchemaVersions(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("recorded versions = %v, want %v", got, want)
 	}
 }
