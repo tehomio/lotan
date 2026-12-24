@@ -203,6 +203,11 @@ func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) 
 		case err != nil:
 			return false, nil // no state yet: nothing to send
 		}
+		// The scope may have narrowed while the state was read: end the
+		// stream rather than write a snapshot the token no longer covers.
+		if !covered() {
+			return true, nil
+		}
 		return false, write("snapshot", st)
 	}
 	if done, err := snapshot(); done || err != nil {

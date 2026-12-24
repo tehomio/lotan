@@ -2715,9 +2715,9 @@ type approvalDecideRequest struct {
 
 // handleApprovalDecide serves POST /api/v1/approvals/{approvalId}/decide
 // (human only). The token's repository scope must cover the card's
-// repository (403 otherwise, for every kind). The first decision wins (409
-// afterwards). Approving a
-// release-train card opens the capability window. The decision wakes the
+// repository; otherwise, for every kind, it answers 404 approval-not-found
+// like an unknown id (audited denied). The first decision wins (409
+// afterwards). Approving a release-train card opens the capability window. The decision wakes the
 // connected supervisors and the server flow waiting on it.
 func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	if !s.requireHuman(w, r) {

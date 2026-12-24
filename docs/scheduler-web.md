@@ -998,7 +998,8 @@ is audited as `denied`.
   "reject","note"?}`). Both follow the token's repository scope: the list
   holds only cards of repositories the token covers, and deciding a card of
   any kind whose repository the token does not cover is
-  `403 forbidden` (audited `denied`, card and plan unchanged). The first
+  `404 approval-not-found`, as for an unknown id (audited `denied`, card and
+  plan unchanged). The first
   decision wins, and a later one is `409`.
   Approving a `deploy` card verifies before resolving that the card's `commit`
   is a valid SHA and an ancestor of `origin/<default_branch>` (returning

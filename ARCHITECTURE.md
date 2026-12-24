@@ -264,8 +264,9 @@ which journals the agent's lifetime and forwards signals.
   `authenticateWebhookRoute` in `internal/hubserver/auth.go`. A secret is
   valid only on its own route and source. `httpPrincipal` and `grpcPrincipal`
   never consult it, so it opens no other route or stream. Each route also
-  admits an admin token, and a supervisor token whose repository scope
-  `AllowsSupervisor` accepts for the source. A worker token gets `403`.
+  admits an all-repository admin token, and a repository-scoped admin or
+  supervisor token whose scope `AllowsSupervisor` accepts for the source. A
+  worker token gets `403`.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
   guardrails, alert sources and webhook secrets, the `[defects]` breaker policy
   and defect webhook secrets, per-repository flow overrides

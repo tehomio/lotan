@@ -793,9 +793,10 @@ type webhookRoute struct {
 }
 
 // authenticateWebhookRoute applies scoped authentication for one push
-// webhook route. Regular hub credentials are resolved first (RoleAdmin
-// allowed, RoleSupervisor allowed when AllowsSupervisor passes, RoleWorker
-// refused 403). If no regular principal matched and a Bearer token is
+// webhook route. Regular hub credentials are resolved first: an
+// all-repository admin token is allowed, a repository-scoped admin or
+// supervisor token is allowed when its scope AllowsSupervisor accepts the
+// source, and RoleWorker is refused 403. If no regular principal matched and a Bearer token is
 // present, the route's handler Authenticate is checked strictly for this
 // route and source. Webhook secrets are never consulted by httpPrincipal or
 // grpcPrincipal.
@@ -1082,9 +1083,12 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 const errScopedTokenAdmin = "token administration needs a token for all repositories"
 
 // scopedAdminAdmitted applies the repository scope of an admin token that
-// does not cover every repository (all-repo admins never reach it). Every
-// route is classified by exact method and segment count; a route with
-// no rule here is refused (default deny), so a route added later fails closed
+// does not cover every repository (all-repo admins never reach it). Routes
+// under a target repository, client, lease or supervisor are classified
+// by a path prefix of at least the target's segment count, so
+// sub-routes inherit the target's scope check; every other route is matched
+// by exact method and segment count. A route with no rule here is refused
+// 403 (default deny), so a route added later fails closed
 // instead of leaking. Collection reads pass to handlers that filter by the
 // token's scope. It writes the response and returns false when the request
 // must not proceed.
