@@ -213,6 +213,32 @@ func TestServerUnblockSourceSurfacesLiveBlockedRuns(t *testing.T) {
 	}
 }
 
+// TestServerUnblockSourceReportsAStandaloneDrainedBlockerAsAdmitted pins
+// that a standalone client whose drain lists an outside blocker reports it
+// admitted, with labels unknown, so the flow can remember a person drained it.
+func TestServerUnblockSourceReportsAStandaloneDrainedBlockerAsAdmitted(t *testing.T) {
+	g := newParkedRig(t, nil)
+	workerID, sess := g.reg.Register(&hubpb.RegisterRequest{
+		MachineId: "m2", Host: "h2", RepoKey: "rk2", StateDir: "/tmp/s2", RepoName: "tehomio/tevel",
+	})
+	if err := g.reg.SetState(workerID, sess, &hubpb.RepoState{Board: &hubpb.BoardView{Drains: []*hubpb.DrainView{
+		{Id: "tevel-a", Blocked: []string{"tevel-a"}, Outside: []*hubpb.DrainBlocker{{Id: "up-1", Status: beads.StatusOpen}}},
+		{Id: "up-1"},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range g.clients(t) {
+		if c.ClientID != workerID {
+			continue
+		}
+		if len(c.Blocked) != 1 || c.Blocked[0].Blocker != "up-1" || !c.Blocked[0].BlockerAdmitted || c.Blocked[0].BlockerLabelsKnown {
+			t.Fatalf("blocked = %+v, want up-1 admitted with labels unknown", c.Blocked)
+		}
+		return
+	}
+	t.Fatalf("no client %s", workerID)
+}
+
 // registerBlocked registers a live client on repoID whose board shows the
 // given beads as blocked runs.
 func (g *parkedRig) registerBlocked(t *testing.T, beadIDs ...string) string {

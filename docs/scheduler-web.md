@@ -604,7 +604,10 @@ only breaks ties within a tier. A blocker drain the supervisor's `unblock`
 flow admits (`auto_admit_blockers`) is stored at rank 0, so it leads its tier,
 but it is tiered by the blocker bead's own priority like any other drain: a P3
 blocker waits while a P1 drain has workable beads. Raise the blocker's priority
-to serve it sooner.
+to serve it sooner. The flow never admits a blocker labelled `no-auto`, one whose
+labels it cannot read, or one a person removed from the drain; it raises a
+`blocker-held` wake instead (see
+[Blocker admission](scheduler-enterprise.md#running-and-attaching)).
 
 The worker with the most free slots wins, then the one with fewest leases, then
 the lowest client id:
