@@ -159,7 +159,7 @@ func (s *Server) handleDevOpsIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hubRepoID := r.PathValue("repoId")
-	repo, err := s.opts.Store.GetRepo(r.Context(), hubRepoID)
+	_, err := s.opts.Store.GetRepo(r.Context(), hubRepoID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not-found", "repository not found")
@@ -168,7 +168,11 @@ func (s *Server) handleDevOpsIngest(w http.ResponseWriter, r *http.Request) {
 		s.devOpsStoreError(w, "get repo", err)
 		return
 	}
-	if !allowsRepo(r, repo.RepoName) {
+	switch allowed, aerr := principalAllowsHubRepo(r, s.opts.Store, hubRepoID); {
+	case aerr != nil:
+		s.devOpsStoreError(w, "get repo", aerr)
+		return
+	case !allowed:
 		writeError(w, http.StatusForbidden, "forbidden", errDevOpsRepoScope)
 		return
 	}
@@ -230,7 +234,11 @@ func (s *Server) devOpsRepo(w http.ResponseWriter, r *http.Request) (hubstore.Re
 		s.devOpsStoreError(w, "get repo", err)
 		return repo, false
 	}
-	if !allowsRepo(r, repo.RepoName) {
+	switch allowed, aerr := principalAllowsHubRepo(r, s.opts.Store, repo.HubRepoID); {
+	case aerr != nil:
+		s.devOpsStoreError(w, "get repo", aerr)
+		return repo, false
+	case !allowed:
 		writeError(w, http.StatusForbidden, "forbidden", errDevOpsRepoScope)
 		return repo, false
 	}

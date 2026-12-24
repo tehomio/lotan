@@ -209,6 +209,7 @@ func TestDevOpsReadRoutesReportEmptyAndSeededHistory(t *testing.T) {
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st, DevOps: slos, Now: func() time.Time { return now }})
 	supTok := mintRoleToken(t, base, "s1", hubstore.RoleSupervisor, []string{actionRepo})
 	supOtherTok := mintRoleToken(t, base, "s2", hubstore.RoleSupervisor, []string{"org/other"})
+	adminOtherTok := mintRoleToken(t, base, "a2", hubstore.RoleAdmin, []string{"org/other"})
 	get := func(tok, path string) (int, map[string]any) {
 		return apiJSON(t, http.MethodGet, base+"/api/v1/repos/org%2Frepo/devops/"+path, tok, "")
 	}
@@ -299,6 +300,11 @@ func TestDevOpsReadRoutesReportEmptyAndSeededHistory(t *testing.T) {
 	}
 	if code, _ := get(supOtherTok, "summary"); code != http.StatusForbidden {
 		t.Errorf("out-of-scope supervisor summary = %d, want 403", code)
+	}
+	for _, p := range []string{"summary", "series", "regressions"} {
+		if code, _ := get(adminOtherTok, p); code != http.StatusForbidden {
+			t.Errorf("out-of-scope admin GET %s = %d, want 403", p, code)
+		}
 	}
 
 	// A subject-scoped SLO target is evaluated only on that workflow's runs.
