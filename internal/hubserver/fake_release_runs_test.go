@@ -45,8 +45,12 @@ func (f *fakeReleaseRuns) Soak(_ context.Context, run hubstore.ReleaseRun, a Rel
 	return f.record("soak " + a.Action + " " + run.RunID)
 }
 
-func (f *fakeReleaseRuns) Resume(_ context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, _ string) error {
-	return f.record("resume " + run.RunID + " by " + by.Name)
+func (f *fakeReleaseRuns) Resume(_ context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, _ string, retry bool) error {
+	call := "resume " + run.RunID + " by " + by.Name
+	if retry {
+		call += " retry"
+	}
+	return f.record(call)
 }
 
 func (f *fakeReleaseRuns) Cancel(_ context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, _ string) error {

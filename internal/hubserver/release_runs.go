@@ -89,8 +89,9 @@ type ReleaseRunController interface {
 	// Soak extends or fails the run's soak (releasesoak.ApplyExtend and
 	// ApplyFail); an extension past twice the planned length is refused.
 	Soak(ctx context.Context, run hubstore.ReleaseRun, action ReleaseRunSoakAction) error
-	// Resume continues a run that needs a human.
-	Resume(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, note string) error
+	// Resume continues a run that needs a human: at its stored step, or,
+	// with retry, into retrying to start the next attempt.
+	Resume(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, note string, retry bool) error
 	// Cancel ends the run.
 	Cancel(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, reason string) error
 	// ConfirmStep records that a person ran the step the run paused on (an
@@ -107,6 +108,22 @@ type ReleaseRunController interface {
 type ReleaseRunRequests interface {
 	OpenRequests(ctx context.Context, run hubstore.ReleaseRun) ([]ReleaseRunRequest, error)
 }
+
+// Kinds of an open request of a run.
+const (
+	// ReleaseRequestConfirm: a person runs the waiting operator step and
+	// confirms it (listed by the hub itself).
+	ReleaseRequestConfirm = "confirm"
+	// ReleaseRequestReview: the supervisor posts a combined-change review of
+	// PR at HeadSHA.
+	ReleaseRequestReview = "review"
+	// ReleaseRequestDiagnosis: the supervisor diagnoses the failed step and
+	// files fix beads for the run.
+	ReleaseRequestDiagnosis = "diagnosis"
+	// ReleaseRequestDecision: a person resumes, retries or cancels a run that
+	// needs a human.
+	ReleaseRequestDecision = "decision"
+)
 
 // ReleaseRunRequest is one open request of a run.
 type ReleaseRunRequest struct {
@@ -246,7 +263,7 @@ func redactStepDetail(raw string) json.RawMessage {
 	if err := json.Unmarshal(rawJSON(raw), &obj); err != nil {
 		return json.RawMessage("{}")
 	}
-	delete(obj, "nonceHash")
+	delete(obj, ReleaseStepNonceHashKey)
 	b, err := json.Marshal(obj)
 	if err != nil {
 		return json.RawMessage("{}")
@@ -332,7 +349,7 @@ func (s *Server) handleReleaseRunGet(w http.ResponseWriter, r *http.Request) {
 		v.Steps = append(v.Steps, newReleaseStepView(step))
 		if step.Status == hubstore.ReleaseStepWaiting {
 			v.OpenRequests = append(v.OpenRequests, ReleaseRunRequest{
-				Kind: "confirm", StepID: step.StepID, Summary: "step " + step.Kind + " waits for a person", Since: formatTime(step.UpdatedAt),
+				Kind: ReleaseRequestConfirm, StepID: step.StepID, Summary: "step " + step.Kind + " waits for a person", Since: formatTime(step.UpdatedAt),
 			})
 		}
 	}
@@ -522,29 +539,38 @@ func (s *Server) handleReleaseRunSoak(w http.ResponseWriter, r *http.Request) {
 type releaseRunNoteRequest struct {
 	Note   string `json:"note"`
 	Reason string `json:"reason"`
+	// Retry, on resume only, starts the next attempt instead of continuing
+	// at the stored step.
+	Retry bool `json:"retry"`
 }
 
-func decodeReleaseRunNote(w http.ResponseWriter, r *http.Request) (string, bool) {
+func decodeReleaseRunNoteBody(w http.ResponseWriter, r *http.Request) (releaseRunNoteRequest, string, bool) {
 	var body releaseRunNoteRequest
 	if !decodeJSON(w, r, &body) {
-		return "", false
+		return body, "", false
 	}
 	note := redact.Secrets(strings.TrimSpace(body.Note + " " + body.Reason))
 	note = strings.TrimSpace(note)
 	if len(note) > maxReleaseReasonBytes {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxReleaseReasonBytes))
-		return "", false
+		return body, "", false
 	}
-	return note, true
+	return body, note, true
+}
+
+func decodeReleaseRunNote(w http.ResponseWriter, r *http.Request) (string, bool) {
+	_, note, ok := decodeReleaseRunNoteBody(w, r)
+	return note, ok
 }
 
 // handleReleaseRunResume serves POST
-// /api/v1/repos/{repoId}/release-runs/{runId}/resume (human only).
+// /api/v1/repos/{repoId}/release-runs/{runId}/resume (human only): continue
+// at the stored step, or with "retry": true start the next attempt.
 func (s *Server) handleReleaseRunResume(w http.ResponseWriter, r *http.Request) {
 	if !s.requireHuman(w, r) {
 		return
 	}
-	note, ok := decodeReleaseRunNote(w, r)
+	body, note, ok := decodeReleaseRunNoteBody(w, r)
 	if !ok {
 		return
 	}
@@ -553,7 +579,8 @@ func (s *Server) handleReleaseRunResume(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ev.Reason = note
-	if err := s.opts.ReleaseRuns.Resume(r.Context(), run, runActor(r), note); err != nil {
+	ev.Detail = map[string]any{"retry": body.Retry}
+	if err := s.opts.ReleaseRuns.Resume(r.Context(), run, runActor(r), note, body.Retry); err != nil {
 		s.controllerRefusal(w, r, *ev, err)
 		return
 	}

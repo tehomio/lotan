@@ -361,7 +361,9 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 func (r *rcRun) verifyRollback(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) {
 	if soak := findStep(steps, releasecontrol.StepSoak); soak != nil && soak.detail.EarlyGeneration > 0 && r.c.o.Fleet != nil && rb.detail.Generation == 0 {
 		gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{
-			Version: ro.detail.PreviousVersion, Rollback: true, Group: r.control.EarlyHostGroup, Early: true,
+			Version: fleetVersion(ro.detail.PreviousVersion), Rollback: true, Group: r.control.EarlyHostGroup, Early: true,
+			// The hosts remove these settings before they go back.
+			Settings: fleetSettings(r.control.HostSettings),
 		})
 		if err != nil {
 			r.fail("run %s: publishing the early group's rollback: %w", r.run.RunID, err)

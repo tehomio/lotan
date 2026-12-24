@@ -904,7 +904,8 @@ is audited as `denied`.
     and wakes a person without changing what is deployed, staying idempotent on
     repeats). For a repository under release control, `healthy` is refused
     `403 release-control-soak` for every caller: only the hub's own soak
-    measurement records it.
+    measurement records it. Without a configured plan checker, approving a
+    plan under release control answers `503`.
   - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
     readiness gates (`409 release-plan-blocked`, `migration-version-collision`,
     `rc-qualification-required`, `release-promote-approval-required`), while
@@ -921,13 +922,16 @@ is audited as `denied`.
     `GET .../release-runs/{runId}` (`lotan.release.run/v1`: state, attempt,
     plan contents, soak and baseline, the current attempt's steps, open
     requests, and once the run updates the fleet each host group's target with
-    its on-target, lagging and offline hosts). Supervisor tokens may read them.
+    its on-target, lagging and offline hosts). Open requests have the kinds
+    `confirm`, `review`, `diagnosis` and `decision`. Supervisor tokens may
+    read them.
   - `POST .../release-runs/{runId}/reviews` (`{"pr","headSha","verdict":"pass"|
     "fail","findings"}`, a full 40-character head; a failing verdict needs
     findings) and `POST .../release-runs/{runId}/soak` (`{"action":"extend"|
     "fail","minutes"?,"reason"}`; only while `soaking`; nothing shortens or
     passes a soak). Supervisor tokens may post both.
-  - *Human:* `POST .../release-runs/{runId}/resume`, `.../cancel` and
+  - *Human:* `POST .../release-runs/{runId}/resume` (`{"note"?,"retry"?}`;
+    `"retry": true` starts the next attempt), `.../cancel` and
     `.../steps/{stepId}/confirm` (the step the run paused on because its
     operator target has no configured workflow).
   - Every write obeys the release owner like the merge route, answers

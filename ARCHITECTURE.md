@@ -861,13 +861,24 @@ unavailable instead of running the agent unsandboxed.
   with their code, and any other error answers `500`. Under release control,
   only the hub's own soak measurement records a promotion healthy:
   `POST /soak-result` with `healthy` answers `403 release-control-soak`.
-  Approving a `release-plan-approve` card first asks the plan source
-  (`ReleasePlanApprovalChecker`), and a refused plan (for example an
-  undeclared coupling) answers `409` naming the item and leaves the card
-  pending. The approval keeps the train in `patch-only`, because the approved
-  plan itself is the merge authority. Setting or changing a hold by hand
-  clears `hold_run_id` before the row changes. A plan-authorization read
-  error refuses the merge with `500`.
+  `POST .../resume` with `"retry": true` starts the next attempt instead of
+  continuing at the stored step. Approving a `release-plan-approve` card
+  first asks the plan source (`ReleasePlanApprovalChecker`); a refused plan
+  (for example an undeclared coupling) answers `409` naming the item and
+  leaves the card pending, and a hub with release control but no checker
+  answers `503`. `hubsupervisor.ReleaseRunAPI` is the `ReleaseRunController`
+  over `ReleaseController`, which is itself the plan source and checker, and
+  `hubsupervisor.HubFleet` is its fleet target store over the hub's
+  per-group targets, where a target with no group goes to every group
+  (`SetFleetTargetAll`). An operator step's `detail_json` keys are shared:
+  the controller writes `target`, `nonce_hash` (`hubserver.ReleaseNonceHash`
+  of the nonce from `NewReleaseStepNonce`) and `dispatched_at`, the claim and
+  result routes write `claim`, `plan` and `result`, each side keeps the
+  other's keys, and the run view never shows `nonce_hash`. The approval
+  keeps the train in `patch-only`, because the approved plan itself is the
+  merge authority. Setting or changing a hold by hand clears `hold_run_id`
+  before the row changes. A plan-authorization read error refuses the merge
+  with `500`.
 - **Release step claims.** The OIDC-tier routes answer `503` without a
   verifier (`Options.ReleaseOIDC`) and `401` for a missing or invalid token
   or a wrong nonce. A token from the wrong repository, workflow, ref or event,
@@ -1371,9 +1382,12 @@ unavailable instead of running the agent unsandboxed.
   and it renews its own Vault token.
 - While the hub hosts the `defects` flow, a push alert webhook batch reaches
   `DefectsFlow` only, never `AlertsFlow`.
-- Lotan never reverts a commit on `main`. The `defects` flow only reads revert
-  commits from history and answers a soak breach with a runtime rollback or a
-  forward-fix bead.
+- Lotan never reverts a commit on `main`, with one exception below. The
+  `defects` flow only reads revert commits from history and answers a soak
+  breach with a runtime rollback or a forward-fix bead. The exception is
+  release control's rollback: it opens one revert pull request of the
+  rollout merge in the rollout (GitOps) repository, merged through the
+  normal merge gate behind the run's hold.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.

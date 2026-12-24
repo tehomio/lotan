@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasesoak"
@@ -335,7 +336,7 @@ func (f *fakeFleet) PublishFleetTarget(_ context.Context, _ string, t hubsupervi
 }
 
 func (f *fakeFleet) FleetProgress(context.Context, string, uint32) (hubsupervisor.ReleaseFleetProgress, error) {
-	return hubsupervisor.ReleaseFleetProgress{Live: []string{"h1"}, OnTarget: []string{"h1"}, Lagging: []string{"h2"}}, nil
+	return hubsupervisor.ReleaseFleetProgress{Live: []string{"h1"}, OnTarget: []string{"h1"}, Offline: []string{"h2"}}, nil
 }
 
 func (f *fakeFleet) targets() []hubsupervisor.ReleaseFleetTarget {
@@ -390,3 +391,11 @@ type noReverter struct{}
 func (noReverter) RevertCommit(context.Context, hubstore.Repo, hubcloseout.RevertRequest) (hubcloseout.RevertResult, error) {
 	return hubcloseout.RevertResult{}, errors.New("the fake forge opens reverts itself")
 }
+
+// fakeOIDC verifies every bearer token as the configured GitHub Actions
+// claims (the hub's signature checks have their own tests).
+type fakeOIDC struct {
+	claims hubserver.OIDCClaims
+}
+
+func (f fakeOIDC) Verify(context.Context, string) (hubserver.OIDCClaims, error) { return f.claims, nil }

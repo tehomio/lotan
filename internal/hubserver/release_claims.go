@@ -409,18 +409,32 @@ func (t ReleaseOperatorTarget) mismatch(c OIDCClaims) string {
 	return ""
 }
 
+// Keys of an operator step's detail_json shared by the release controller
+// (internal/hubsupervisor) and the claim and result routes. The controller
+// owns every key but the three the routes write (claim, plan and result)
+// and keeps those whenever it rewrites the detail.
+const (
+	// ReleaseStepNonceHashKey holds ReleaseNonceHash of the step's nonce; the
+	// run view never shows it.
+	ReleaseStepNonceHashKey = "nonce_hash"
+	ReleaseStepClaimKey     = "claim"
+	ReleaseStepPlanKey      = "plan"
+	ReleaseStepResultKey    = "result"
+)
+
 // ReleaseStepDetail is the part of an operator step's hub_release_steps
 // detail_json the claim and result routes read and write. The release
-// controller writes Target, NonceHash and DispatchedAt when it saves the
-// step as dispatched (before dispatching the workflow); the routes add
-// Claim, Plan and Result. Other keys of detail_json are kept.
+// controller writes Target, NonceHash (from NewReleaseStepNonce) and
+// DispatchedAt when it saves the step as dispatched (before dispatching the
+// workflow); the routes add Claim, Plan and Result. Other keys of
+// detail_json are kept.
 type ReleaseStepDetail struct {
 	// Target names the operator target (from the approved plan).
 	Target string `json:"target"`
 	// NonceHash is ReleaseNonceHash of the one-time nonce sent with the
 	// dispatch; the controller clears it to void the nonce.
-	NonceHash    string    `json:"nonceHash"`
-	DispatchedAt time.Time `json:"dispatchedAt,omitzero"`
+	NonceHash    string    `json:"nonce_hash,omitempty"`
+	DispatchedAt time.Time `json:"dispatched_at,omitzero"`
 	// Claim records the run that claimed the step.
 	Claim *ReleaseStepClaim `json:"claim,omitempty"`
 	// Plan is a Terraform job's reported plan: counts and addresses only.
@@ -698,7 +712,7 @@ func (s *Server) handleReleaseStepClaim(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	now := s.auth.now()
-	detail, err := mergeStepDetail(c.step.DetailJSON, map[string]any{"claim": ReleaseStepClaim{
+	detail, err := mergeStepDetail(c.step.DetailJSON, map[string]any{ReleaseStepClaimKey: ReleaseStepClaim{
 		RunID: c.claims.RunID, RunAttempt: c.claims.RunAttempt, Repository: c.claims.Repository,
 		WorkflowRef: c.claims.WorkflowRef, Actor: c.claims.Actor, ClaimedAt: now,
 	}})
@@ -838,12 +852,12 @@ func (s *Server) handleReleaseStepResult(w http.ResponseWriter, r *http.Request)
 	now := s.auth.now()
 	set := map[string]any{}
 	if body.Plan != nil {
-		set["plan"] = body.Plan
+		set[ReleaseStepPlanKey] = body.Plan
 	}
 	next := hubstore.ReleaseStepRunning
 	if status != ReleaseStepReportPlanned {
 		next = status
-		set["result"] = ReleaseStepResult{Status: status, Summary: summary, ReportedAt: now}
+		set[ReleaseStepResultKey] = ReleaseStepResult{Status: status, Summary: summary, ReportedAt: now}
 	}
 	detail, err := mergeStepDetail(c.step.DetailJSON, set)
 	if err != nil {

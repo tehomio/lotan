@@ -30,10 +30,21 @@ const DefaultFleetGroup = "default"
 // FleetGroupFunc maps a host name to its host group; "" is DefaultFleetGroup.
 type FleetGroupFunc func(host string) string
 
-// fleetTargets is the Service's per-group target table.
+// fleetTargets is the Service's per-group target table. all is the target
+// of every group (SetFleetTargetAll): a group without a newer target of its
+// own, including one whose first host registers later, follows it.
 type fleetTargets struct {
 	mu      sync.Mutex
 	byGroup map[string]*hubpb.FleetTarget
+	all     *hubpb.FleetTarget
+}
+
+// targetLocked is group's own target, else the all-groups target.
+func (f *fleetTargets) targetLocked(group string) *hubpb.FleetTarget {
+	if t := f.byGroup[group]; t != nil {
+		return t
+	}
+	return f.all
 }
 
 // fleetGroup is host's group.
@@ -52,18 +63,30 @@ func (s *Service) fleetTargetFor(host string) *hubpb.FleetTarget {
 	return s.FleetTarget(s.fleetGroup(host))
 }
 
-// FleetTarget returns a copy of group's target, nil when it has none.
+// FleetTarget returns a copy of group's target (its own, else the
+// all-groups target), nil when it has none.
 func (s *Service) FleetTarget(group string) *hubpb.FleetTarget {
 	group = cmp.Or(strings.TrimSpace(group), DefaultFleetGroup)
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
-	if t := s.fleet.byGroup[group]; t != nil {
+	if t := s.fleet.targetLocked(group); t != nil {
 		return proto.CloneOf(t)
 	}
 	return nil
 }
 
-// FleetGroups lists the groups that have a target, sorted.
+// FleetTargetAll returns a copy of the all-groups target, nil when none was
+// published.
+func (s *Service) FleetTargetAll() *hubpb.FleetTarget {
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	if s.fleet.all != nil {
+		return proto.CloneOf(s.fleet.all)
+	}
+	return nil
+}
+
+// FleetGroups lists the groups that have a target of their own, sorted.
 func (s *Service) FleetGroups() []string {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
@@ -127,7 +150,7 @@ func (s *Service) SetFleetTarget(group string, t *hubpb.FleetTarget) error {
 	if s.fleet.byGroup == nil {
 		s.fleet.byGroup = map[string]*hubpb.FleetTarget{}
 	}
-	cur := s.fleet.byGroup[group]
+	cur := s.fleet.targetLocked(group)
 	switch {
 	case cur != nil && proto.Equal(cur, t):
 		s.fleet.mu.Unlock()
@@ -142,8 +165,57 @@ func (s *Service) SetFleetTarget(group string, t *hubpb.FleetTarget) error {
 	return nil
 }
 
-// ClearFleetTarget removes group's target; connected hosts keep the last one
-// they were sent, and newly registering hosts get none.
+// SetFleetTargetAll publishes t as the target of every host group: each
+// group with a target of its own or a registered host gets it, and so does a
+// group whose first host registers later. t must raise the generation of
+// every such group (a host acts once per generation); the same target again
+// is accepted and pushes nothing.
+func (s *Service) SetFleetTargetAll(t *hubpb.FleetTarget) error {
+	if err := validateFleetTarget(t); err != nil {
+		return err
+	}
+	t = proto.CloneOf(t)
+	groups := map[string]bool{DefaultFleetGroup: true}
+	for _, c := range s.reg.List().GetClients() {
+		groups[s.fleetGroup(c.GetHost())] = true
+	}
+	s.fleet.mu.Lock()
+	if s.fleet.byGroup == nil {
+		s.fleet.byGroup = map[string]*hubpb.FleetTarget{}
+	}
+	for g := range s.fleet.byGroup {
+		groups[g] = true
+	}
+	same := s.fleet.all != nil && proto.Equal(s.fleet.all, t)
+	for g := range groups {
+		cur := s.fleet.targetLocked(g)
+		switch {
+		case cur != nil && proto.Equal(cur, t):
+		case cur != nil && t.GetGeneration() <= cur.GetGeneration():
+			s.fleet.mu.Unlock()
+			return fmt.Errorf("%w: generation %d does not raise group %s's generation %d", ErrFleetTarget, t.GetGeneration(), g, cur.GetGeneration())
+		default:
+			same = false
+		}
+	}
+	if same {
+		s.fleet.mu.Unlock()
+		return nil
+	}
+	s.fleet.all = t
+	for g := range groups {
+		s.fleet.byGroup[g] = t
+	}
+	s.fleet.mu.Unlock()
+	for g := range groups {
+		s.pushFleetTarget(g, t)
+	}
+	return nil
+}
+
+// ClearFleetTarget removes group's own target; connected hosts keep the last
+// one they were sent, and newly registering hosts get the all-groups target,
+// if any.
 func (s *Service) ClearFleetTarget(group string) {
 	group = cmp.Or(strings.TrimSpace(group), DefaultFleetGroup)
 	s.fleet.mu.Lock()
@@ -308,6 +380,17 @@ func (s *Service) RepoWorkersAt(repoName, version string) (bool, []string) {
 func (s *Server) SetFleetTarget(group string, t *hubpb.FleetTarget) error {
 	return s.svc.SetFleetTarget(group, t)
 }
+
+// SetFleetTargetAll publishes the target of every host group
+// (Service.SetFleetTargetAll).
+func (s *Server) SetFleetTargetAll(t *hubpb.FleetTarget) error { return s.svc.SetFleetTargetAll(t) }
+
+// FleetGroups lists the groups with a fleet target of their own
+// (Service.FleetGroups).
+func (s *Server) FleetGroups() []string { return s.svc.FleetGroups() }
+
+// FleetTargetAll returns the all-groups fleet target (Service.FleetTargetAll).
+func (s *Server) FleetTargetAll() *hubpb.FleetTarget { return s.svc.FleetTargetAll() }
 
 // ClearFleetTarget removes group's fleet target (Service.ClearFleetTarget).
 func (s *Server) ClearFleetTarget(group string) { s.svc.ClearFleetTarget(group) }

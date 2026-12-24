@@ -36,7 +36,7 @@ func seedSoakingRun(t *testing.T, st hubstore.Store) (hubstore.ReleaseRun, []hub
 	for i, s := range []hubstore.ReleaseStep{
 		{Kind: "rollout", Status: hubstore.ReleaseStepSucceeded},
 		{Kind: "operator", Status: hubstore.ReleaseStepWaiting},
-		{Kind: "operator", Status: hubstore.ReleaseStepDispatched, DetailJSON: `{"target":"` + testOperatorTarget + `","nonceHash":"sha256:secret"}`},
+		{Kind: "operator", Status: hubstore.ReleaseStepDispatched, DetailJSON: `{"target":"` + testOperatorTarget + `","nonce_hash":"sha256:secret"}`},
 	} {
 		s.RunID, s.Seq = run.RunID, i+1
 		out, err := st.CreateReleaseStep(ctx, s)
@@ -73,7 +73,7 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 	if code != http.StatusOK || body["state"] != hubstore.ReleaseRunSoaking || len(gotSteps) != 3 {
 		t.Fatalf("GET release run = %d %v, want the soaking run with its steps", code, body)
 	}
-	if detail, _ := gotSteps[2]["detail"].(map[string]any); detail["target"] != testOperatorTarget || detail["nonceHash"] != nil {
+	if detail, _ := gotSteps[2]["detail"].(map[string]any); detail["target"] != testOperatorTarget || detail["nonce_hash"] != nil {
 		t.Fatalf("operator step detail = %v, want the target without the nonce hash", detail)
 	}
 	reqs := listOf(body, "openRequests")
@@ -117,12 +117,12 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 	runs.mu.Lock()
 	runs.err = &ReleaseRunRefusal{Code: releasecontrol.CodeInvalidRunState, Message: "release run is soaking, not needs_human"}
 	runs.mu.Unlock()
-	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", testToken, `{}`); code != http.StatusConflict || body["error"] != releasecontrol.CodeInvalidRunState {
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", testToken, `{"retry":true}`); code != http.StatusConflict || body["error"] != releasecontrol.CodeInvalidRunState {
 		t.Fatalf("refused resume = %d %v, want 409 %s", code, body, releasecontrol.CodeInvalidRunState)
 	}
 	want := []string{
 		"soak extend " + run.RunID, "review " + run.RunID, "confirm " + steps[1].StepID + " by " + ActorAdminTokenFile,
-		"resume " + run.RunID + " by " + ActorAdminTokenFile,
+		"resume " + run.RunID + " by " + ActorAdminTokenFile + " retry",
 	}
 	if got := runs.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("controller calls = %v, want %v", got, want)
@@ -286,6 +286,15 @@ func TestPlanApprovalUnderReleaseControlRefusesUndeclaredCouplingAndKeepsPatchOn
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A hub with release control but no plan checker approves nothing.
+	_, unchecked := startServer(t, Options{
+		AuthToken: testToken, Store: st,
+		ReleasePipelineEnabled: func(hubstore.Repo) bool { return true },
+		ReleaseControlEnabled:  func(hubstore.Repo) bool { return true },
+	})
+	if code, body := apiJSON(t, http.MethodPost, unchecked+"/api/v1/approvals/"+card.ApprovalID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusServiceUnavailable {
+		t.Fatalf("approve without a plan checker = %d %v, want 503", code, body)
 	}
 	runs := &fakeReleaseRuns{planErr: &releasecontrol.Error{Code: releasecontrol.CodeUndeclaredCoupling, Item: "#510"}}
 	_, base := startServer(t, Options{

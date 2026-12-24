@@ -272,7 +272,7 @@ func (c *ReleaseController) personMove(ctx context.Context, run hubstore.Release
 		Owned: owned, IsOwner: owned && rec.OwnerName == a.Name,
 	})
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", ErrReleaseRunState, err)
+		return false, fmt.Errorf("%w: %w", ErrReleaseRunState, err)
 	}
 	prev := run.State
 	run.State, run.UpdatedAt = to, c.o.Now()

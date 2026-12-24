@@ -2070,14 +2070,19 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 
 // ---- approval decision pre-checks ----
 
-// checkControlledPlanApproval asks the release plan source, when it checks
-// plans, whether plan's contents may be approved (release control design
-// §2): a plan with an undeclared coupling or an unknown operator target or
-// host setting is refused 409 naming it, and the card stays pending.
+// checkControlledPlanApproval asks the release plan source whether plan's
+// contents may be approved (release control design §2): a plan with an
+// undeclared coupling or an unknown operator target or host setting is
+// refused 409 naming it, and the card stays pending. A hub with release
+// control but no plan checker refuses 503.
 func (s *Server) checkControlledPlanApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, plan hubstore.ReleasePlan, ev AuditEvent) bool {
 	checker, ok := s.opts.ReleasePlans.(ReleasePlanApprovalChecker)
 	if !ok {
-		return true
+		// Fail closed: with release control on, a plan is approved only
+		// after the controller checked its contents.
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable",
+			"release control is enabled for "+repo.HubRepoID+" but no release plan checker is configured on this hub")
+		return false
 	}
 	err := checker.CheckPlanApproval(r.Context(), repo, plan)
 	if err == nil {
