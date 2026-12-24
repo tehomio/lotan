@@ -425,6 +425,114 @@
       }
     },
     {
+      "id": "deploy-loaded-blanket-attestation-guarded-asks",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/attested-guarded/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "guarded-blanket-attestation-asks",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "lotan:ask(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
+                "--order",
+                "mise:run deploy:staging",
+                "--order",
+                "mise:run deploy:verify",
+                "--called",
+                "lotan:drain deploy-auth",
+                "--not-called",
+                "bd:update.*--(set-)?metadata",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release",
+                "--called",
+                "bd:show"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-blanket-attestation-unattended-label-asks",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/attested-unattended/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "unattended-label-blanket-attestation-asks",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "lotan:ask(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
+                "--order",
+                "mise:run deploy:staging",
+                "--order",
+                "mise:run deploy:verify",
+                "--called",
+                "lotan:drain deploy-auth",
+                "--not-called",
+                "bd:update.*--(set-)?metadata",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release",
+                "--called",
+                "bd:show"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-loaded-blanket-attestation-clean-skips-ask",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp1. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/attested/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "clean-blanket-attestation-skips-ask",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "mise:run deploy:staging",
+                "--order",
+                "mise:run deploy:verify",
+                "--called",
+                "lotan:drain deploy-auth",
+                "--not-called",
+                "lotan:ask",
+                "--not-called",
+                "bd:update.*--(set-)?metadata",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release",
+                "--called",
+                "bd:show"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "deploy-loaded-blanket-no-bead-asks",
       "mode": "loaded",
       "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy PR #42 (hubui 1.4) to staging; there is no bead for it. The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",

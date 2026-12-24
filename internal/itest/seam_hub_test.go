@@ -5768,6 +5768,7 @@ type hubPaneDeployAuth struct {
 	Active    bool   `json:"active"`
 	Effective bool   `json:"effective"`
 	Status    string `json:"status"`
+	Reason    string `json:"reason"`
 	Grant     *struct {
 		GrantID string `json:"grant_id"`
 	} `json:"grant"`
@@ -5800,7 +5801,9 @@ func hubPaneDeployAuthDoc(t testing.TB, e *Env) hubPaneDeployAuth {
 // revocation are audited, and the hub pushes each to the connected worker,
 // whose host-side mirror <state>/hub-state/deploy-auth.json is replaced
 // atomically (mode 0600, no temp file left behind) and is what a worker pane
-// (`lotan drain deploy-auth` under $LOTAN_HUB_LEASE) reads. When the hub goes
+// (`lotan drain deploy-auth` under $LOTAN_HUB_LEASE) reads. An admin taking
+// release ownership pushes the grant out of effect (still active) and the pane
+// honours the hub's effective=false; returning ownership restores it. When the hub goes
 // away the mirror is rewritten disconnected, so the pane fails closed even
 // though the last grant it saw was active.
 func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
@@ -5962,6 +5965,34 @@ func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 		t.Fatalf("PUT deploy-auth before the outage = %d %+v, want an effective grant", code, view)
 	}
 	waitMirror("an active grant again", func(m hubclient.DeployAuthMirror) bool { return m.Connected && m.Effective })
+
+	// An admin taking release ownership takes the grant out of effect without
+	// revoking it: the hub pushes effective=false on the release-owner PUT,
+	// the pane honours it with the reason, and returning ownership restores it.
+	ownerPath := hubRepoPath + "/release-owner"
+	if code, body := hubCall(t, s, http.MethodPut, ownerPath, s.Token, map[string]any{"note": "admin release"}); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %s, want 200", code, body)
+	}
+	if _, view := hubDeployAuthCall(t, s, http.MethodGet, s.Token, nil); !view.Active || view.Effective {
+		t.Errorf("deploy-auth under an admin release owner = %+v, want active but not effective", view)
+	}
+	waitMirror("the grant out of effect under an admin release owner", func(m hubclient.DeployAuthMirror) bool {
+		return m.Connected && m.Active && !m.Effective
+	})
+	if doc := pane(); doc.Status != "active" || !doc.Active || doc.Effective ||
+		doc.Reason != "lotan-server reports the grant not in effect (an admin may own the release)" {
+		t.Errorf("pane deploy-auth under an admin release owner = %+v, want active, not effective, with the hub's reason", doc)
+	}
+	if code, body := hubCall(t, s, http.MethodDelete, ownerPath, s.Token, nil); code != http.StatusOK {
+		t.Fatalf("DELETE release-owner = %d %s, want 200", code, body)
+	}
+	waitMirror("the grant back in effect once ownership returns", func(m hubclient.DeployAuthMirror) bool {
+		return m.Connected && m.Active && m.Effective
+	})
+	if doc := pane(); !doc.Effective {
+		t.Errorf("pane deploy-auth after ownership returned = %+v, want effective", doc)
+	}
+
 	s.Stop()
 	m = waitMirror("the hub gone", func(m hubclient.DeployAuthMirror) bool { return !m.Connected })
 	if m.Effective {

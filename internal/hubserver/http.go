@@ -221,6 +221,10 @@ type Server struct {
 	// sessionsChanged wakes the streams watching OIDC sessions when this hub
 	// revokes one (session_watch.go).
 	sessionsChanged changeSignal
+	// deployCardMu serializes the find-then-open of a deploy card that
+	// supersedes a blanket-settled one, so concurrent refused retries open
+	// one fresh card; it is held only across the store list and put.
+	deployCardMu sync.Mutex
 }
 
 // New builds a Server with an empty registry.

@@ -193,6 +193,7 @@ func (s *Server) handleReleaseOwnerPut(w http.ResponseWriter, r *http.Request) {
 	view := newReleaseOwnerView(repo.HubRepoID, rec)
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.wakeReleaseOwnerChanged(r.Context(), repo, view, "taken")
+	s.deployAuthChanged(r, repo.HubRepoID) // effective follows admin release ownership
 	s.succeed(w, r, ev, http.StatusOK, view)
 }
 
@@ -218,6 +219,7 @@ func (s *Server) handleReleaseOwnerDelete(w http.ResponseWriter, r *http.Request
 	view := defaultReleaseOwnerView(repo.HubRepoID)
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.wakeReleaseOwnerChanged(r.Context(), repo, view, "returned")
+	s.deployAuthChanged(r, repo.HubRepoID) // effective follows admin release ownership
 	s.succeed(w, r, ev, http.StatusOK, view)
 }
 

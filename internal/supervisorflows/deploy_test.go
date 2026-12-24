@@ -695,6 +695,7 @@ func TestDeployBlanketAuthWaivesGuardrailsAndAttestsGrantProvenance(t *testing.T
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-drift-reviewed: lotan-r8fj3
 func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
 	auth := &BlanketDeployAuth{GrantID: "grant-nu", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
 	for name, d := range map[string]DeployBead{

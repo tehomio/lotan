@@ -696,8 +696,8 @@ re-grant replaces the active grant, and `--note` is at most 256 bytes.
 (`none`, `active`, `expired`, `revoked`, or `unavailable`), `deploy_hold`,
 `hold_reason`, `reason`, `evaluated_at`, `grant` (`grant_id`, `granted_by`,
 `granted_at`, `expires_at`, `no_expiry`, `note`), and revocation fields
-(`revoked_by`, `revoked_at`, `revoke_note`). `effective` (`active && !deploy_hold`)
-is the only field a deploy gate may act on.
+(`revoked_by`, `revoked_at`, `revoke_note`). `effective` is the only field a deploy gate may act on: `active && !deploy_hold`,
+and false whenever the hub (or its mirror) reports `effective` false.
 
 **Standalone vs hub trust boundaries:**
 

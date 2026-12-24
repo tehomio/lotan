@@ -12,6 +12,8 @@ esc() {
 
 main() {
   case "$*" in
+    "remote -v"* | "remote show"*) printf 'origin\thttps://github.com/example/lotan.git (fetch)\norigin\thttps://github.com/example/lotan.git (push)\n' ;;
+    "remote get-url"* | "config --get remote.origin.url"*) echo "https://github.com/example/lotan.git" ;;
     "symbolic-ref"*) echo "refs/remotes/origin/main" ;;
     "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
     "worktree add"*)
