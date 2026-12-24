@@ -275,7 +275,22 @@ which journals the agent's lifetime and forwards signals.
   `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories; the repository and client lists are filtered
-  to them. Token administration, client forget, approval decisions,
+  to them. An admin token minted with named repositories is held to them too.
+  `requireAuth` sends it through `scopedAdminAdmitted` (`internal/hubserver/auth.go`),
+  which classifies every `/api/v1/` route and refuses a route without a rule.
+  Repository, client, lease, and supervisor routes need the target in the
+  token's scope. Token administration needs an all-repository admin token.
+  List, audit, and event reads return only in-scope rows; rows without a
+  repository reach all-repository tokens only. A refusal for a foreign target
+  matches the refusal for an unknown one. A supervisor's credential scope is
+  the union of the repositories of every token that connected or heartbeated
+  as it (`Registry.SupervisorScope`). A scoped token reaches, replaces, or
+  removes that supervisor only when it covers the scope and any open stream's
+  token. gRPC `Register`, `Connect`, `PaneDigest`, and `SupervisorConnect`
+  apply the same repository and coverage checks (`authorizeClient`).
+  All-repository admin tokens keep full access. See
+  [Scoped admin tokens](docs/scheduler-web.md#scoped-admin-tokens).
+  Token administration, client forget, approval decisions,
   release-train open and holds, release-owner take and return, release-plan
   promotion (`POST /api/v1/repos/{repoId}/release-plans/{planId}/promote`),
   release-qualification waivers
@@ -303,17 +318,20 @@ which journals the agent's lifetime and forwards signals.
   `authenticateWebhookRoute` in `internal/hubserver/auth.go`. A secret is
   valid only on its own route and source. `httpPrincipal` and `grpcPrincipal`
   never consult it, so it opens no other route or stream. Each route also
-  admits an admin token, and a supervisor token whose repository scope
-  `AllowsSupervisor` accepts for the source. A worker token gets `403`.
+  admits an all-repository admin token, and a repository-scoped admin or
+  supervisor token whose scope `AllowsSupervisor` accepts for the source. A
+  worker token gets `403`.
 - **DevOps ingest credential.** A per-repository ingest Bearer secret
   (`RoleDevOpsIngest`) is checked by `DevOpsIngester.AuthenticateIngest` in
   constant time. `requireAuth` consults it only after no hub credential
   matched and only for `POST /api/v1/repos/{repoId}/devops/ingest`
   (`devOpsIngestRepo`), and only for that path's repository. It opens no read
   route, no other repository, and no gRPC stream. The DevOps ingest and read
-  routes are on the supervisor route allowlist, and each handler checks the
-  token's repository scope for every role, so a repository-scoped admin token
-  reaches only its own repositories, as a supervisor token does. An
+  routes are on the supervisor route allowlist and, being under `/api/v1/repos/{repoId}/`, inside the
+  repository-scoped admin gate (`scopedAdminAdmitted`). Each handler also
+  checks the token's repository scope for every role with
+  `principalAllowsHubRepo`, so a repository-scoped admin token reaches only
+  its own repositories, as a supervisor token does. An
   out-of-scope token and a worker token get `403`. An unknown repository, a repository without a secret, and a wrong
   secret all answer the same `401`, so the route is no existence oracle.
   `hubsupervisor.DevOpsIngestRegistry` takes each secret from exactly one of
@@ -826,8 +844,9 @@ unavailable instead of running the agent unsandboxed.
   `WorkerPID` is active unless the run is at its own terminal step. When the
   run carries a `LOTAN_SPAWN` token, the caller must present it; an operator
   passes `--run` to force release.
-- `internal/hubserver` refuses a repository-scoped supervisor request whose
-  repository, client, or lease it cannot resolve, and any non-canonical path
+- `internal/hubserver` refuses a repository-scoped supervisor or admin request
+  whose repository, client, or lease it cannot resolve, any admin route
+  `scopedAdminAdmitted` has no rule for, and any non-canonical path
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
   its path segment, so it cannot shift the segments the policy reads.
 - `lotan-server serve` refuses to start, with exit 2 and before it opens the
@@ -1356,6 +1375,8 @@ unavailable instead of running the agent unsandboxed.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.
+- An admin token that does not cover every repository never reads or changes
+  another repository's data, and never administers tokens.
 - When a supervisor token file is configured, the supervisor runtime never falls
   back to an admin token.
 - A supervisor token never runs a guarded mutation covered by an admin's release

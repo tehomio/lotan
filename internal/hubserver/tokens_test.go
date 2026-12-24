@@ -106,8 +106,32 @@ func TestWorkerTokenIsRestrictedToItsRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Re-registering another repository's client identity under an
+	// authorized repo name is refused and leaves its session and repository
+	// intact (the Connect checks below still see it in org/repo-b); the
+	// token's own client re-registers as before.
+	takeover := registerFor("org/repo-b")
+	takeover.RepoName = "org/repo-a"
+	_, takeoverErr := hub.Register(withBearer(scoped), takeover)
+	again, err := hub.Register(withBearer(scoped), registerFor("ORG/repo-a"))
+	if status.Code(takeoverErr) != codes.PermissionDenied || err != nil || again.GetClientId() != reg.GetClientId() || connectErr(t, hub, testToken, regB) != nil {
+		t.Fatalf("takeover Register = %v (want PermissionDenied); own re-register = %v, %v; the foreign session must survive", takeoverErr, again, err)
+	}
 	if err := connectErr(t, hub, scoped, regB); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Connect to another repo's session = %v, want PermissionDenied", err)
+	}
+	// A foreign client answers like an unknown one whatever its session, so
+	// a scoped token learns nothing about clients outside its repositories.
+	unknown := status.Convert(connectErr(t, hub, scoped, &hubpb.RegisterResponse{ClientId: "nobody", SessionId: "nothing"}))
+	for name, r := range map[string]*hubpb.RegisterResponse{
+		"live session":  regB,
+		"wrong session": {ClientId: regB.GetClientId(), SessionId: "nothing"},
+	} {
+		got := status.Convert(connectErr(t, hub, scoped, r))
+		if got.Code() != codes.PermissionDenied || got.Code() != unknown.Code() ||
+			strings.ReplaceAll(got.Message(), regB.GetClientId(), "nobody") != unknown.Message() {
+			t.Fatalf("Connect to a foreign client's %s = %v, want the unknown-client answer %v", name, got.Err(), unknown.Err())
+		}
 	}
 
 	// Workers never reach supervisor streams.
