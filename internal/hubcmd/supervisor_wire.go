@@ -665,6 +665,23 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
 			},
 		}
+		deployBeads := func(hubRepoID string) (hubsupervisor.DeployBeads, error) {
+			if deps.Trackers == nil {
+				return nil, errors.New("no bead tracker is configured")
+			}
+			bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
+			defer cancel()
+			repo, err := deps.Store.GetRepo(bctx, hubRepoID)
+			if err != nil {
+				return nil, err
+			}
+			return deps.Trackers(repo)
+		}
+		deployAdapter := c.deployAdapterForRepo(deps.Store)
+		// The flow settles a card under a blanket grant only past the deploy
+		// route's own check, so a deploy a person refused for one bead is
+		// never settled for another bead at the same commit.
+		approvals.BlanketGuard = hubsupervisor.NewBlanketGuard(deps.Store, deployBeads, c.neverUnattendedFor(deps.Store), deployAdapter)
 		flows = append(flows, &supervisorflows.DeployFlow{
 			Source: &hubsupervisor.ServerDeploySource{
 				Store:    deps.Store,
@@ -695,7 +712,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				Trains:     deps.Store,
 				DeployAuth: deps.Store,
 				Audit:      deps.Store,
-				Adapter:    c.deployAdapterForRepo(deps.Store),
+				Adapter:    deployAdapter,
 				PostDeploy: postDeployRun,
 				OnRegression: func(ctx context.Context, hubRepoID string, soak hubstore.DeploySoak, reason string) {
 					if h := lateHost(deps.Host); h != nil && defectsAdapt != nil {
@@ -704,15 +721,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 						}
 					}
 				},
-				Beads: func(hubRepoID string) (hubsupervisor.DeployBeads, error) {
-					bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
-					defer cancel()
-					repo, err := deps.Store.GetRepo(bctx, hubRepoID)
-					if err != nil {
-						return nil, err
-					}
-					return deps.Trackers(repo)
-				},
+				Beads:           deployBeads,
 				NeverUnattended: c.neverUnattendedFor(deps.Store),
 			}
 		}

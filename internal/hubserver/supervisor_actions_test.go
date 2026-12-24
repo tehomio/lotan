@@ -929,6 +929,7 @@ type blanketRoute struct {
 	base   string
 	sup    string
 	marker string
+	writer *fakeBeadWriter
 }
 
 func newBlanketRoute(t *testing.T, st hubstore.Store, records ...beads.Record) *blanketRoute {
@@ -951,7 +952,7 @@ func newBlanketRouteChecking(t *testing.T, st hubstore.Store, commitCheck func(c
 		Deployer:          &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{prog}, RequireApproval: true}}},
 		DeployCommitCheck: commitCheck,
 		BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
-	b := &blanketRoute{t: t, st: st, base: base, sup: mint(t, st, "sup", RoleSupervisor, actionRepo), marker: marker}
+	b := &blanketRoute{t: t, st: st, base: base, sup: mint(t, st, "sup", RoleSupervisor, actionRepo), marker: marker, writer: writer}
 	b.grant(true)
 	return b
 }
@@ -1153,6 +1154,64 @@ func TestBlanketDeployRouteRefusesTheGrantWhileAnotherBeadsCardHoldsTheCommit(t 
 	b.card("d-approved", approved, hubstore.ApprovalApproved, ActorAdminTokenFile, "ship it")
 	if code, body := b.deploy("x-5", approved, ""); code != http.StatusOK || b.runs() != 3 {
 		t.Fatalf("deploy of clean x-5 at a person-approved commit = %d %v (runs=%d), want it run", code, body, b.runs())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The route reads the hold and the grant last, after the blanket grant's
+// tracker reads: a hold or a revocation set while the tracker is slow still
+// stops the deploy.
+func TestBlanketDeployRouteReadsHoldAndGrantAfterTheTrackerReads(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		during func(b *blanketRoute)
+		want   string
+	}{
+		{name: "deploy_hold set", want: "deploy-hold", during: func(b *blanketRoute) {
+			if err := b.st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{
+				HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, DeployHold: true, HoldReason: "incident",
+			}); err != nil {
+				b.t.Error(err)
+			}
+		}},
+		{name: "grant revoked", want: "approval-required", during: func(b *blanketRoute) {
+			if _, _, err := b.st.RevokeDeployAuth(context.Background(), actionRepo, "alice", "stop", time.Now()); err != nil {
+				b.t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBlanketRoute(t, openTestStore(t), deployBead("x-1"))
+			var once atomic.Bool
+			b.writer.setOnShow(func(string) {
+				if once.CompareAndSwap(false, true) {
+					tc.during(b)
+				}
+			})
+			code, body := b.deploy("x-1", "1234567", "")
+			if !once.Load() {
+				t.Fatal("the route never read the bead from the tracker")
+			}
+			if code != http.StatusConflict || body["error"] != tc.want || b.runs() != 0 {
+				t.Fatalf("deploy with %s during the tracker reads = %d %v (runs=%d), want 409 %s and no run", tc.name, code, body, b.runs(), tc.want)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A deploy a person approved needs no blanket grant, so the route does none
+// of the grant's tracker reads before it runs.
+func TestPersonApprovedDeploySkipsTheBlanketTrackerReads(t *testing.T) {
+	b := newBlanketRoute(t, openTestStore(t), deployBead("x-1"), deployBead("x-2"))
+	const commit = "abcdef1"
+	b.card("x-2", commit, hubstore.ApprovalRejected, ActorAdminTokenFile, "not x-2")
+	card := b.card("x-1", commit, hubstore.ApprovalApproved, ActorAdminTokenFile, "ship it")
+	if code, body := b.deploy("x-1", commit, card.ApprovalID); code != http.StatusOK || b.runs() != 1 {
+		t.Fatalf("person-approved deploy = %d %v (runs=%d), want it run", code, body, b.runs())
+	}
+	if n := b.writer.showCount(); n != 0 {
+		t.Fatalf("tracker reads before a person-approved deploy = %d, want 0", n)
 	}
 }
 

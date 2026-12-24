@@ -324,30 +324,58 @@ func (s *Server) liveBlanketGrant(ctx context.Context, st hubstore.Store, hubRep
 
 // blanketGuardrail names why a blanket grant may not stand in for a person's
 // approval of body's deploy at commit in repo, or "" when the grant may
-// apply. The grant binds to a real deploy bead: the request must name an
-// open, unblocked, deploy-labelled bead that clears the label guardrail
-// (needs-spec, needs-human, a server or repository never_unattended token),
-// and no other deploy card of the same adapter and commit may be rejected or
-// be for a guarded bead, so a caller refused for one bead cannot retry the
-// same deploy under another. A person-approved card of another bead does not
-// count: a person already chose that deploy. Every tracker or bead read
-// failure refuses the grant (fail closed); err is set only when the approval
-// store cannot be listed.
+// apply (BlanketDeployRefusal, with the server's label guardrail). Every
+// tracker or bead read failure refuses the grant (fail closed); err is set
+// only when the approval store cannot be listed.
 func (s *Server) blanketGuardrail(ctx context.Context, st hubstore.Store, repo hubstore.Repo, body deployRequest, commit string) (why string, err error) {
-	if strings.TrimSpace(body.BeadID) == "" {
+	var show func(string) (beads.Record, error)
+	if strings.TrimSpace(body.BeadID) != "" {
+		bw, err := s.beadWriter(repo)
+		if err != nil {
+			s.log.Warn("blanket deploy guardrail check: tracker unavailable", "bead", body.BeadID, "err", err)
+			return "the bead's labels cannot be read", nil
+		}
+		show = func(id string) (beads.Record, error) {
+			rec, err := bw.Show(id)
+			if err != nil {
+				s.log.Warn("blanket deploy guardrail check: bead unreadable", "bead", id, "err", err)
+			}
+			return rec, err
+		}
+	}
+	return BlanketDeployRefusal(ctx, st, repo.HubRepoID, body.BeadID, body.Adapter, commit, show,
+		func(rec beads.Record) string { return s.beadLabelGuardrail(repo, rec) })
+}
+
+// BlanketDeployRefusal names why a blanket grant may not stand in for a
+// person's approval of the deploy of bead with adapter at commit in
+// hubRepoID, or "" when the grant may apply. The deploy route
+// (POST /api/v1/repos/{repoId}/deploy) and the server-hosted DeployRunner
+// and DeployFlow share it, so no path deploys under a grant what another
+// refuses. The grant binds to a real deploy bead: bead must be an open,
+// unblocked, deploy-labelled bead that clears labelGuard (needs-spec,
+// needs-human, a server or repository never_unattended token), and no other
+// non-withdrawn deploy card of the same adapter (or none recorded) and
+// commit may be rejected or be for a guarded bead, so a deploy refused for
+// one bead cannot be retried under another. A person-approved card of
+// another bead does not count: a person already chose that deploy. An empty
+// adapter matches every card. show reads a bead; a nil show or any read
+// failure refuses the grant (fail closed). err is set only when the
+// approval store cannot be listed.
+func BlanketDeployRefusal(ctx context.Context, st approvalLister, hubRepoID, bead, adapter, commit string,
+	show func(id string) (beads.Record, error), labelGuard func(beads.Record) string,
+) (why string, err error) {
+	if strings.TrimSpace(bead) == "" {
 		return "names no bead, so its labels cannot be checked", nil
 	}
-	bw, err := s.beadWriter(repo)
-	if err != nil {
-		s.log.Warn("blanket deploy guardrail check: tracker unavailable", "bead", body.BeadID, "err", err)
+	if show == nil {
 		return "the bead's labels cannot be read", nil
 	}
-	rec, err := bw.Show(body.BeadID)
+	rec, err := show(bead)
 	if err != nil {
-		s.log.Warn("blanket deploy guardrail check: bead unreadable", "bead", body.BeadID, "err", err)
 		return "the bead's labels cannot be read", nil
 	}
-	if why := s.beadLabelGuardrail(repo, rec); why != "" {
+	if why := labelGuard(rec); why != "" {
 		return why, nil
 	}
 	if !selection.IsDeployBead(selection.ParseBead(rec)) {
@@ -362,37 +390,37 @@ func (s *Server) blanketGuardrail(ctx context.Context, st hubstore.Store, repo h
 	if strings.TrimSpace(commit) == "" {
 		return "names no commit", nil
 	}
-	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy})
+	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: hubRepoID, Kind: approvalKindDeploy})
 	if err != nil {
 		return "", err
 	}
 	guarded := map[string]bool{}
 	for _, a := range cards {
 		switch {
-		case a.TargetRef == body.BeadID || a.Status == hubstore.ApprovalWithdrawn:
+		case a.TargetRef == bead || a.Status == hubstore.ApprovalWithdrawn:
 			continue
 		case a.Status == hubstore.ApprovalApproved && a.DecidedBy != ActorHubSupervisor:
 			continue // a person chose to deploy this adapter at this commit
 		case !commitSHAsMatch(commit, approvalCommit(a)):
 			continue
 		}
-		if recorded := approvalAdapter(a); recorded != "" && recorded != body.Adapter {
+		if recorded := approvalAdapter(a); adapter != "" && recorded != "" && recorded != adapter {
 			continue
 		}
 		if a.Status == hubstore.ApprovalRejected {
-			return fmt.Sprintf("deploy card %s for this adapter and commit was rejected by a person", a.ApprovalID), nil
+			return fmt.Sprintf("is held back: deploy card %s for this adapter and commit was rejected by a person", a.ApprovalID), nil
 		}
-		if a.TargetRef == body.Adapter {
+		if adapter != "" && a.TargetRef == adapter {
 			continue // an ad-hoc card names no bead: only its rejection counts
 		}
 		g, seen := guarded[a.TargetRef]
 		if !seen {
-			other, rerr := bw.Show(a.TargetRef)
-			g = rerr != nil || s.beadLabelGuardrail(repo, other) != ""
+			other, rerr := show(a.TargetRef)
+			g = rerr != nil || labelGuard(other) != ""
 			guarded[a.TargetRef] = g
 		}
 		if g {
-			return fmt.Sprintf("deploy card %s for this adapter and commit is for a guarded bead", a.ApprovalID), nil
+			return fmt.Sprintf("is held back: deploy card %s for this adapter and commit is for a guarded bead", a.ApprovalID), nil
 		}
 	}
 	return "", nil

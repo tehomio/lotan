@@ -2601,34 +2601,32 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			blanketSettled = true
 		}
 	}
-	// Live re-read right before the executor: a hold set or a grant revoked
-	// since the card settled must stop this deploy.
-	rt, err = releaseTrain(r.Context(), st, repo.HubRepoID)
-	if err != nil {
-		s.failInternal(w, r, ev, err)
-		return
-	}
 	rejected, err := deployRejected(r.Context(), st, repo.HubRepoID, target, body.Adapter, state, strings.TrimSpace(body.ApprovalID))
 	if err != nil {
 		s.failInternal(w, r, ev, err) // never echo database error text
 		return
 	}
-	blanket, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected)
-	if err != nil {
-		s.failInternal(w, r, ev, err)
-		return
-	}
-	if blanket != nil {
-		// A blanket grant never stands in for a person on a guarded bead,
-		// nor for one another bead's guarded or rejected card holds back.
-		why, err := s.blanketGuardrail(r.Context(), st, repo, body, commit)
+	// A person's approval needs no blanket grant, so its deploy skips the
+	// grant's tracker reads. Otherwise, when a grant is live now, vet it
+	// first: those reads may wait on a slow tracker, so the hold and the
+	// grant that decide the deploy are read again after them, below.
+	blanketChecked, blanketWhy := false, ""
+	if state != hubdeploy.ApprovalApproved {
+		pre, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected)
 		if err != nil {
-			s.failInternal(w, r, ev, err) // never echo database error text
+			s.failInternal(w, r, ev, err)
 			return
 		}
-		if why != "" {
-			detail["blanketRefused"] = why
-			blanket = nil
+		if pre != nil {
+			// A blanket grant never stands in for a person on a guarded
+			// bead, nor for one another bead's guarded or rejected card
+			// holds back.
+			blanketWhy, err = s.blanketGuardrail(r.Context(), st, repo, body, commit)
+			if err != nil {
+				s.failInternal(w, r, ev, err) // never echo database error text
+				return
+			}
+			blanketChecked = true
 		}
 	}
 	// Release ownership was read before the commit check, which may wait on
@@ -2639,6 +2637,32 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	})
 	if !ok {
 		return
+	}
+	// Live reads last, right before the executor: a hold set or a grant
+	// revoked since the card settled, or during the reads above, must stop
+	// this deploy.
+	rt, err = releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.failInternal(w, r, ev, err)
+		return
+	}
+	var blanket *hubstore.DeployAuth
+	if state != hubdeploy.ApprovalApproved {
+		if blanket, err = s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected); err != nil {
+			s.failInternal(w, r, ev, err)
+			return
+		}
+	}
+	switch {
+	case blanket == nil:
+	case !blanketChecked:
+		// The grant became live after the guardrail reads were skipped:
+		// it is not vetted, so it does not apply (fail closed).
+		detail["blanketRefused"] = "the grant became active while the deploy was being checked"
+		blanket = nil
+	case blanketWhy != "":
+		detail["blanketRefused"] = blanketWhy
+		blanket = nil
 	}
 	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,

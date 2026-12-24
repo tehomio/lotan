@@ -323,6 +323,22 @@ type Approvals struct {
 	Actor string
 	// Now stamps created_at and resolved_at; nil is time.Now.
 	Now func() time.Time
+	// BlanketGuard, when set, is the check the deploy flow runs before it
+	// settles a card under a blanket grant or dispatches one settled earlier
+	// (NewBlanketGuard): the deploy route's bead binding and cross-bead card
+	// rule. nil leaves those checks to the DeployRunner and the route.
+	BlanketGuard func(ctx context.Context, hubRepoID, bead, commit string) (string, error)
+}
+
+var _ supervisorflows.DeployBlanketGuard = (*Approvals)(nil)
+
+// BlanketRefusal implements supervisorflows.DeployBlanketGuard through
+// BlanketGuard; without one it never refuses.
+func (a *Approvals) BlanketRefusal(ctx context.Context, d supervisorflows.DeployBead, commit string) (string, error) {
+	if a.BlanketGuard == nil {
+		return "", nil
+	}
+	return a.BlanketGuard(ctx, d.Repo, d.Bead, commit)
 }
 
 func (a *Approvals) notify(hubRepoID string) {
@@ -1032,40 +1048,29 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
 			return true, fail(err.Error())
 		}
-		if rt, err = releaseTrain(ctx, d.Trains, repo); err != nil {
-			return true, fail("reading the release train: " + err.Error())
-		}
 	}
+	// The tracker and approval-store reads come next, and the hold and the
+	// grant are read last, right before the command (as on the deploy
+	// route): a hold or a revocation set while the tracker is slow is never
+	// missed. A person-approved card needs no blanket check at all.
 	var (
-		blanketActive  bool
-		blanketGrantID string
+		blanketChecked bool
+		guardWhy       string
 	)
-	if d.DeployAuth != nil {
-		auth, err := d.DeployAuth.GetDeployAuth(ctx, repo)
-		if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
-			return true, fail("reading deploy authorization: " + err.Error())
+	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && d.DeployAuth != nil {
+		if auth, err := d.DeployAuth.GetDeployAuth(ctx, repo); err == nil && auth.ActiveAt(d.now()) {
+			// A blanket grant never stands in for a person on a guarded
+			// bead, nor for a deploy another bead's rejected or guarded
+			// card of the same adapter and commit holds back. A refused
+			// grant only drops out: the deploy is then decided exactly as
+			// with no grant, so a grant never adds a gate (matching
+			// handleDeploy).
+			why, err := d.blanketGuardrail(ctx, repo, bead, adapter, details.Commit)
+			if err != nil {
+				return true, fail("reading deploy cards for the blanket guardrail: " + err.Error())
+			}
+			blanketChecked, guardWhy = true, why
 		}
-		if err == nil && auth.ActiveAt(d.now()) && !releaseOwnerHeld(ctx, d.DeployAuth, repo) {
-			blanketActive = true
-			blanketGrantID = auth.GrantID
-		}
-	}
-	blanketRefused := ""
-	if blanketActive && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
-		// A blanket grant never stands in for a person on a guarded bead. A
-		// refused grant only drops out: the deploy is then decided exactly as
-		// with no grant, so a grant never adds a gate (matching handleDeploy).
-		if why := d.blanketGuardrail(repo, bead); why != "" {
-			blanketRefused = why
-			blanketActive = false
-		}
-	}
-	// withRefusal names why the grant did not apply on an approval refusal.
-	withRefusal := func(err error) error {
-		if blanketRefused == "" || !errors.Is(err, hubdeploy.ErrApprovalRequired) {
-			return err
-		}
-		return fmt.Errorf("%w (blanket deploy authorization does not apply: the bead %s)", err, blanketRefused)
 	}
 	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && isBlanketSettled(card, e.Facts) {
 		// As on the deploy route, a newer card of the same target, adapter
@@ -1088,6 +1093,44 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
 			return true, fail(err.Error())
 		}
+	}
+	// Live reads last: the hold, then the grant and the release owner.
+	if rt, err = releaseTrain(ctx, d.Trains, repo); err != nil {
+		return true, fail("reading the release train: " + err.Error())
+	}
+	var (
+		blanketActive  bool
+		blanketGrantID string
+		blanketRefused string
+	)
+	if d.DeployAuth != nil {
+		auth, err := d.DeployAuth.GetDeployAuth(ctx, repo)
+		if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+			return true, fail("reading deploy authorization: " + err.Error())
+		}
+		if err == nil && auth.ActiveAt(d.now()) && !releaseOwnerHeld(ctx, d.DeployAuth, repo) {
+			blanketActive = true
+			blanketGrantID = auth.GrantID
+		}
+	}
+	if blanketActive && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
+		switch {
+		case !blanketChecked:
+			// The grant became active after the guardrail reads were
+			// skipped: it is not vetted, so it does not apply (fail closed).
+			blanketRefused = "was not checked against the guardrail before the grant became active"
+			blanketActive = false
+		case guardWhy != "":
+			blanketRefused = guardWhy
+			blanketActive = false
+		}
+	}
+	// withRefusal names why the grant did not apply on an approval refusal.
+	withRefusal := func(err error) error {
+		if blanketRefused == "" || !errors.Is(err, hubdeploy.ErrApprovalRequired) {
+			return err
+		}
+		return fmt.Errorf("%w (blanket deploy authorization does not apply: the bead %s)", err, blanketRefused)
 	}
 	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && !blanketActive {
 		switch {
@@ -1323,34 +1366,73 @@ type deployLabelReader interface {
 }
 
 // blanketGuardrail names why a blanket grant may not stand in for a person's
-// approval of bead's deploy in hubRepoID: the bead carries needs-spec,
-// needs-human or a never_unattended token, or its labels or the
-// repository's never_unattended tokens cannot be read (fail closed). ""
-// means the grant may apply.
-func (d *DeployRunner) blanketGuardrail(hubRepoID, bead string) string {
-	const unreadable = "has labels that cannot be read"
-	if d.Beads == nil || bead == "" {
-		return unreadable
+// approval of bead's deploy with adapter at commit in hubRepoID, through the
+// deploy route's own check (hubserver.BlanketDeployRefusal): the bead must be
+// an open, unblocked, deploy-labelled bead free of needs-spec, needs-human
+// and never_unattended tokens, and no other bead's rejected or guarded deploy
+// card may hold the same adapter and commit. Labels, a bead or the
+// repository's never_unattended tokens that cannot be read refuse the grant
+// (fail closed). "" means the grant may apply; err is set only when the
+// approval store cannot be listed.
+func (d *DeployRunner) blanketGuardrail(ctx context.Context, hubRepoID, bead, adapter, commit string) (string, error) {
+	return blanketGuard{Approvals: d.approvalStore(), Beads: d.Beads, NeverUnattended: d.NeverUnattended}.
+		refusal(ctx, hubRepoID, bead, adapter, commit)
+}
+
+func (d *DeployRunner) approvalStore() ApprovalStore {
+	if d.Approvals == nil {
+		return nil
 	}
-	bc, err := d.Beads(hubRepoID)
+	return d.Approvals.Store
+}
+
+// blanketGuard is the label, bead-binding and cross-card check a blanket
+// deploy grant must pass on the server-hosted deploy path (DeployRunner and,
+// through Approvals.BlanketGuard, the deploy flow's settle).
+type blanketGuard struct {
+	Approvals       ApprovalStore
+	Beads           func(hubRepoID string) (DeployBeads, error)
+	NeverUnattended func(hubRepoID string) ([]string, error)
+}
+
+func (g blanketGuard) refusal(ctx context.Context, hubRepoID, bead, adapter, commit string) (string, error) {
+	const unreadable = "has labels that cannot be read"
+	if g.Beads == nil || g.Approvals == nil || bead == "" {
+		return unreadable, nil
+	}
+	bc, err := g.Beads(hubRepoID)
 	if err != nil {
-		return unreadable
+		return unreadable, nil
 	}
 	lr, ok := bc.(deployLabelReader)
 	if !ok {
-		return unreadable
-	}
-	rec, err := lr.Show(bead)
-	if err != nil {
-		return unreadable
+		return unreadable, nil
 	}
 	var never []string
-	if d.NeverUnattended != nil {
-		if never, err = d.NeverUnattended(hubRepoID); err != nil {
-			return "has never_unattended guardrails that cannot be resolved"
+	if g.NeverUnattended != nil {
+		if never, err = g.NeverUnattended(hubRepoID); err != nil {
+			return "has never_unattended guardrails that cannot be resolved", nil
 		}
 	}
-	return supervisorflows.UnattendedLabelGuardrail(rec.Labels, never)
+	return hubserver.BlanketDeployRefusal(ctx, g.Approvals, hubRepoID, bead, adapter, commit, lr.Show,
+		func(rec beads.Record) string { return supervisorflows.UnattendedLabelGuardrail(rec.Labels, never) })
+}
+
+// NewBlanketGuard returns the check the deploy flow runs before it settles a
+// card under a blanket grant (Approvals.BlanketGuard): the same check the
+// DeployRunner and the deploy route run before they deploy under one.
+// adapter names the bead's hosted deploy adapter ("" matches every card).
+func NewBlanketGuard(approvals ApprovalStore, beadsFor func(hubRepoID string) (DeployBeads, error),
+	never func(hubRepoID string) ([]string, error), adapter func(hubRepoID, bead string) string,
+) func(ctx context.Context, hubRepoID, bead, commit string) (string, error) {
+	g := blanketGuard{Approvals: approvals, Beads: beadsFor, NeverUnattended: never}
+	return func(ctx context.Context, hubRepoID, bead, commit string) (string, error) {
+		a := ""
+		if adapter != nil {
+			a = adapter(hubRepoID, bead)
+		}
+		return g.refusal(ctx, hubRepoID, bead, a, commit)
+	}
 }
 
 // successor returns the newer deploy card that supersedes flow card cardID,

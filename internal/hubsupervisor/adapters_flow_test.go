@@ -1936,3 +1936,210 @@ func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *
 		t.Fatalf("corrupt release owner Epics = %+v, %v; want fail-closed error", epics, err)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The runner applies the deploy route's cross-bead check before it deploys a
+// card settled under a live grant: another bead's deploy card of the same
+// adapter (or none) and commit that a person rejected, or that is for a
+// guarded bead, refuses the grant, and so does a deploy bead that is closed.
+// A person-approved card of another bead does not hold the deploy back.
+func TestDeployRunnerRefusesTheGrantWhenAnotherBeadsCardHoldsTheCommit(t *testing.T) {
+	cases := []struct {
+		name  string
+		other string // bead of the other card
+		// labels of the other bead; nil leaves it out of the tracker.
+		labels  []string
+		adapter string // recorded on the other card; "" records none
+		status  string // "" leaves the other card pending
+		by      string
+		closeX  bool
+		want    string // "" means the deploy runs
+	}{
+		{name: "another bead's card rejected by a person", other: "dep-d", labels: []string{"deploy"}, adapter: "prod",
+			status: hubstore.ApprovalRejected, by: "alice", want: "was rejected by a person"},
+		{name: "a rejected card naming no adapter", other: "dep-d", labels: []string{"deploy"},
+			status: hubstore.ApprovalRejected, by: "alice", want: "was rejected by a person"},
+		{name: "a pending card for a guarded bead", other: "dep-g", labels: []string{"deploy", "needs-human"}, adapter: "prod",
+			want: "is for a guarded bead"},
+		{name: "the deploy bead is closed", closeX: true, want: "is closed"},
+		{name: "another adapter's rejection", other: "dep-d", labels: []string{"deploy"}, adapter: "staging",
+			status: hubstore.ApprovalRejected, by: "alice"},
+		{name: "a person approved another bead's card", other: "dep-g", labels: []string{"deploy", "needs-human"}, adapter: "prod",
+			status: hubstore.ApprovalApproved, by: "alice"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newVerifyRunnerFixture(t)
+			if tc.other != "" {
+				f.tracker.mu.Lock()
+				f.tracker.records[tc.other] = beads.Record{ID: tc.other, Status: beads.StatusOpen, Labels: tc.labels}
+				f.tracker.mu.Unlock()
+				details := `{"bead":"` + tc.other + `","commit":"` + shaA + `"}`
+				if tc.adapter != "" {
+					details = `{"adapter":"` + tc.adapter + `","bead":"` + tc.other + `","commit":"` + shaA + `"}`
+				}
+				card, err := f.st.PutApproval(ctx, hubstore.Approval{
+					HubRepoID: repoID, Kind: supervisorflows.DeployCardKind, TargetRef: tc.other, Summary: "Deploy " + tc.other,
+					DetailsJSON: details,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.status != "" {
+					if err := f.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+						ApprovalID: card.ApprovalID, Status: tc.status, DecidedBy: tc.by, Now: time.Now(),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.closeX {
+				if err := f.tracker.Close("dep-v", "done"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if n := f.execs.count(); n != 1 {
+					t.Fatalf("deploy executed %d time(s), want 1", n)
+				}
+				return
+			}
+			f.refused(t, tc.want)
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The deploy flow does not settle a clean deploy bead's card under a live
+// grant while another bead's deploy card of the same commit was rejected by
+// a person: under require_approval the card stays pending for a person, and
+// nothing reaches the runner.
+func TestDeployFlowKeepsTheCardPendingWhenAnotherBeadsRejectedCardHoldsTheCommit(t *testing.T) {
+	ctx := context.Background()
+	bare, headSHA := initBareUpstream(t, "")
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{
+		HubRepoID: repoID, BeadID: "dep-x", Kind: string(drains.KindBead), SetAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+		HubRepoID: repoID, GrantID: "g", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: repoID, Kind: supervisorflows.DeployCardKind, TargetRef: "dep-d", Summary: "Deploy dep-d",
+		DetailsJSON: `{"bead":"dep-d","commit":"` + headSHA + `"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: rejected.ApprovalID, Status: hubstore.ApprovalRejected, DecidedBy: "alice", Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(map[string]any{"files": []string{"README.md"}})
+	tracker := newFakeDoltTracker("dep",
+		beads.Record{ID: "dep-x", Title: "Ship docs", Labels: []string{"deploy"}, Metadata: meta},
+		beads.Record{ID: "dep-d", Title: "Ship docs too", Labels: []string{"deploy"}, Status: beads.StatusClosed})
+	beadsFor := func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil }
+	adapter := func(string, string) string { return "prod" }
+	approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+	approvals.BlanketGuard = hubsupervisor.NewBlanketGuard(st, beadsFor, nil, adapter)
+	counters := &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }}
+	execRunner := &fakeRunner{}
+	cfg := config.DefaultSupervisor()
+	cfg.Deploy.Enabled = true
+	cfg.Deploy.RequireApproval = true
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.DeployFlow{Source: &hubsupervisor.ServerDeploySource{
+			Store:    st,
+			Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+			Mirrors:  &hubcloseout.Mirrors{Dir: t.TempDir()},
+			Counters: counters,
+			Policy: func(hubstore.Repo) hubsupervisor.DeployRepoPolicy {
+				return hubsupervisor.DeployRepoPolicy{RequireApproval: boolPtr(true)}
+			},
+			Now: func() time.Time { return now },
+		}, Approvals: approvals}},
+		Counters: counters,
+		Sink:     &fakeSink{},
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{"/bin/true"}, RequireApproval: true}},
+				Runner:   execRunner,
+			},
+			Approvals: approvals, Trains: st, DeployAuth: st, Audit: st, Adapter: adapter, Beads: beadsFor,
+			Now: func() time.Time { return now },
+		},
+		Now: func() time.Time { return now },
+	})
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := approvals.Pending(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending deploy cards = %+v, %v; want dep-x's card left pending for a person", pending, err)
+	}
+	if d, _ := supervisorflows.ParseDeployCardDetails(pending[0].Details); d.Bead != "dep-x" || d.Commit != headSHA {
+		t.Fatalf("pending card details = %+v, want dep-x at %s", d, headSHA)
+	}
+	if n := execRunner.count(); n != 0 {
+		t.Fatalf("deploy executed %d time(s), want 0", n)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(audits) != 0 {
+		t.Fatalf("deploy.exec audits = %+v, %v; want none (nothing settled, nothing dispatched)", audits, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The runner reads the hold and the grant last, after the tracker reads of
+// the blanket guardrail: a hold or a revocation set while the tracker is
+// slow still stops the command.
+func TestDeployRunnerReadsHoldAndGrantAfterTheTrackerReads(t *testing.T) {
+	cases := []struct {
+		name   string
+		during func(t *testing.T, f *verifyRunnerFixture)
+		want   string
+	}{
+		{name: "deploy_hold set", during: func(t *testing.T, f *verifyRunnerFixture) { f.setHold(t) }, want: hubdeploy.ErrDeployHold.Error()},
+		{name: "grant revoked", during: func(t *testing.T, f *verifyRunnerFixture) {
+			if _, _, err := f.st.RevokeDeployAuth(context.Background(), repoID, "alice", "stop", time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatal(err)
+			}
+		}, want: hubdeploy.ErrApprovalRequired.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVerifyRunnerFixture(t)
+			once := false
+			f.tracker.onShow = func(string) {
+				if !once {
+					once = true
+					tc.during(t, f)
+				}
+			}
+			if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			if !once {
+				t.Fatal("the runner never read the bead from the tracker")
+			}
+			f.refused(t, tc.want)
+		})
+	}
+}

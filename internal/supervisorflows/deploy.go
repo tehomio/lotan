@@ -489,7 +489,7 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		// Runs for a fresh card and for one still pending, so a later lotan
 		// ask approval, blanket grant, or retry after a failed Resolve is
 		// honoured.
-		if decision, settledBy, err = f.settle(ctx, env, d, id, blastOK); err != nil {
+		if decision, settledBy, err = f.settle(ctx, env, d, id, card, blastOK); err != nil {
 			return nil, err
 		}
 	}
@@ -500,7 +500,14 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		(card.DecidedBy == DeployDecidedByBlanket || IsBlanketApprovalNote(card.Note)) {
 		// Settled under a grant on an earlier tick: that approval stands only
 		// while the grant is live and the bead's labels clear the guardrail.
-		switch why := blanketStillApplies(env, d); {
+		why := blanketStillApplies(env, d)
+		if why == "" && !d.AskApproved {
+			var err error
+			if why, err = f.blanketCardRefusal(ctx, d, card); err != nil {
+				return nil, err
+			}
+		}
+		switch {
 		case d.AskApproved:
 			settledBy = DeployDecidedByAsk
 		case why != "":
@@ -768,19 +775,33 @@ func (e *NotReadyError) Unwrap() error {
 // pending. Otherwise a lotan ask approval wins, then an active BlanketAuth
 // (which waives require_approval and a dangerous or failed blast_radius.py,
 // but never a bead labelled needs-spec or needs-human or carrying a
-// never_unattended token: such a bead stays pending for a person); otherwise the card is auto-approved only when
-// require_approval is false, no never_unattended guardrail applies and
-// blast_radius.py ran cleanly (blastOK is called lazily).
-func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id string, blastOK func() bool) (DeployDecision, string, error) {
+// never_unattended token, nor a deploy another bead's rejected or guarded
+// card of the same commit holds back (DeployBlanketGuard): the grant then
+// drops out and, under require_approval, the card stays pending for a
+// person); otherwise the card is auto-approved only when require_approval is
+// false, no never_unattended guardrail applies and blast_radius.py ran
+// cleanly (blastOK is called lazily).
+func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id string, card DeployCard, blastOK func() bool) (DeployDecision, string, error) {
 	if d.DeployHold {
 		return DeployPending, "", nil
+	}
+	blanket := false
+	if !d.AskApproved && blanketStillApplies(env, d) == "" {
+		why, err := f.blanketCardRefusal(ctx, d, card)
+		if err != nil {
+			return DeployPending, "", err
+		}
+		blanket = why == ""
+		if !blanket && env.Logf != nil {
+			env.Logf("deploy %s: blanket deploy authorization does not apply: the bead %s", d.Bead, why)
+		}
 	}
 	var note, settledBy string
 	switch {
 	case d.AskApproved:
 		note = "approved by the operator through lotan ask"
 		settledBy = DeployDecidedByAsk
-	case blanketStillApplies(env, d) == "":
+	case blanket:
 		note = blanketApprovalNote(d.BlanketAuth)
 		settledBy = DeployDecidedByBlanket
 	case effectiveRequireApproval(env, d):
@@ -811,6 +832,32 @@ func blanketStillApplies(env Env, d DeployBead) string {
 		return "the bead " + why
 	}
 	return ""
+}
+
+// DeployBlanketGuard is implemented by a DeployApprovals that can check a
+// blanket grant against the deploy route's bead binding and cross-bead card
+// rule (another bead's rejected or guarded card of the same commit, a closed,
+// blocked or non-deploy bead). The flow consults it before it settles a card
+// under a grant and before it dispatches one settled on an earlier tick.
+type DeployBlanketGuard interface {
+	// BlanketRefusal names why a blanket grant may not approve d's deploy
+	// at commit, or "" when it may; err leaves the card as it is.
+	BlanketRefusal(ctx context.Context, d DeployBead, commit string) (string, error)
+}
+
+// blanketCardRefusal asks f.Approvals' DeployBlanketGuard, when it has one,
+// whether a blanket grant may approve d's deploy at card's commit.
+func (f *DeployFlow) blanketCardRefusal(ctx context.Context, d DeployBead, card DeployCard) (string, error) {
+	g, ok := f.Approvals.(DeployBlanketGuard)
+	if !ok {
+		return "", nil
+	}
+	details, _ := ParseDeployCardDetails(card.Details)
+	why, err := g.BlanketRefusal(ctx, d, details.Commit)
+	if err != nil {
+		return "", fmt.Errorf("checking the blanket deploy guardrail: %w", err)
+	}
+	return why, nil
 }
 
 // blanketApprovalNotePrefix opens the decision note of every deploy card the

@@ -1177,6 +1177,7 @@ func TestSupervisorHostDeployRunnerRereadsHoldAfterTheCommitCheck(t *testing.T) 
 	}
 	fakeBeads := beads.NewFake()
 	fakeBeads.ChildrenByParent[""] = []beads.Record{{ID: "dep-1", Title: "Deploy app", Status: beads.StatusOpen, Labels: []string{"deploy"}}}
+	fakeBeads.Records["dep-1"] = fakeBeads.ChildrenByParent[""][0]
 	srv := hubserver.New(hubserver.Options{Store: st, AuthToken: "admin-tok"})
 	host, err := supervisorHost(supCfg, supervisorHostDeps{
 		Store:    st,
