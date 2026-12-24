@@ -544,6 +544,7 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#status and drain status surface active deploy authorization
+// @spec-drift-reviewed: pr-784
 func TestDeployAuthSurfacesWhileActiveOrHeld(t *testing.T) {
 	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	active := &model.DeployAuth{GrantID: "g1", GrantedBy: "ops", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), Note: "maint window"}

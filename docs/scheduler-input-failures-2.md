@@ -72,6 +72,34 @@ and the scheduler judges the pane against it, after the memory-wedge check:
 A pane whose spawn record carries no budget (adopted or spawned by an older
 scheduler) is not judged.
 
+**Off-screen work counts as activity.** A quiet journal is not proof of an idle
+pane: a subagent resolving a merge conflict, or a long edit-and-test loop,
+reports nothing. Before either step above, the scheduler looks for signs of
+work it can read without the screen, and any sign newer than the budget holds
+the pane for this tick exactly as a journal record would (a `budget-held`
+report action names it; nothing is journalled):
+
+- **a new commit** in the run's worktree: the newest entry of the worktree's
+  `HEAD` reflog (a commit, merge, checkout or reset). The scheduler's own
+  targeted-refresh sync commits (reflog message `lotan refresh: ...`) are
+  skipped;
+- **changed files** in the run's worktree: the newest modification time among
+  the paths `git --no-optional-locks status` lists (modified, staged or
+  untracked; ignored files are not listed, and the probe never rewrites the
+  index);
+- **a growing session file or a running subagent**: the newest modification
+  time of any file in the agent's session directory for the worktree, Pi's
+  `$PI_CODING_AGENT_DIR/sessions/--<worktree>--/` (default `~/.pi/agent`),
+  where subagent sessions and artifacts are written too, and Claude Code's
+  `~/.claude/projects/<worktree>/`.
+
+The ladder is unchanged otherwise: once the newest sign is itself a whole
+budget old, the run is judged again, so a really dead pane is still
+re-dispatched and then parked. Every probe is best-effort: a run without a
+worktree on record, a worktree git cannot read or a missing session directory
+gives no sign, never an error. A long command that writes no file, no commit
+and no session line is still invisible to it.
+
 ### What this can and cannot tell apart
 
 Read the guarantee narrowly, because it is an inference and not a measurement.

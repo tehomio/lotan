@@ -15,7 +15,9 @@
 // external-cli agents: canonical personas via `~/.gemini/config/plugins/lotan/agents/`,
 // `~/.gemini/config/agents/` or workspace `.agents/agents.json`; overlay personas via
 // `~/.gemini/config/plugins/lotan/agents/agy-ovl-<h8>-<name>.md` where `h8` is the first 8 hex
-// chars of sha256(owner_repo_key || repo_key), passing `ovl-<h8>-<name>` as launch.mjs's 4th arg.
+// chars of sha256(owner_repo_key || repo_key), passing `ovl-<h8>-<name>` as launch.mjs's 4th arg;
+// a canonical persona an overlay appends to or overrides likewise uses its `agy-ovl-<h8>-<name>.md`
+// when the installer wrote one (overlay personas allowed, as for the overlay personas).
 // On a `subagent` tool_call: review personas route cross-family (or to agy during fallback),
 // delegable builders route to agy on latched google-ai-ultra panes, and remaining calls to a
 // registered overlay persona rewrite to `lotan-ovl-<name>`. The fallback latch is read at every
@@ -1026,6 +1028,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     homeDir: string,
     overlayNames: readonly string[],
     h8: string | undefined,
+    overlaysAllowed: boolean,
   ): void {
     const launchPath = findLaunchPath(cwd, env, homeDir);
     if (launchPath === undefined) return;
@@ -1038,38 +1041,41 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     }
     const traceparent = initialTrace.bound || initialTrace.traceparent !== "" ? initialTrace.traceparent : resolveTraceparent(env).traceparent;
 
-    const canonicalCandidates = [...REVIEW_PERSONAS, ...DELEGABLE_BUILD_PERSONAS].filter((p) => !NON_DELEGABLE.has(p));
-    for (const persona of discoverAgyPersonas(cwd, canonicalCandidates, homeDir)) {
+    // The installer (internal/adapters/user_agents.go) writes agy-ovl-<h8>-<name>.md for this
+    // repository's add-mode overlay personas and for the core personas an overlay appends to or
+    // overrides; whenever that file exists it is the agent to run, core persona or not.
+    const pluginDir = overlaysAllowed && h8 !== undefined && homeDir !== "" ? join(homeDir, ".gemini", "config", "plugins", "lotan", "agents") : undefined;
+    const overlayAgyName = (persona: string): string | undefined => {
+      if (pluginDir === undefined) return undefined;
+      const agyName = `ovl-${h8}-${persona}`;
+      return isReadableFile(join(pluginDir, `agy-${agyName}.md`)) ? agyName : undefined;
+    };
+    const registerAgy = (persona: string, agyName: string | undefined): void => {
       const name = `${AGY_AGENT_PREFIX}${persona}`;
       const ok = register(name, {
         description: `Antigravity CLI delegation for ${persona}`,
         systemPrompt: "Follow the task using the selected Antigravity agent.",
-        runner: { type: "external-cli", command: process.execPath, args: [launchPath, persona, sessionId, traceparent], promptDelivery: "stdin" },
+        runner: {
+          type: "external-cli",
+          command: process.execPath,
+          args: agyName === undefined ? [launchPath, persona, sessionId, traceparent] : [launchPath, persona, sessionId, traceparent, agyName],
+          promptDelivery: "stdin",
+        },
         defaultAsync: true,
       });
       if (ok) agyAgents.set(persona, name);
-    }
+    };
 
-    if (h8 !== undefined && homeDir !== "" && overlayNames.length > 0) {
-      const pluginDir = join(homeDir, ".gemini", "config", "plugins", "lotan", "agents");
-      for (const persona of overlayNames) {
-        if (NON_DELEGABLE.has(persona)) continue;
-        const agyName = `ovl-${h8}-${persona}`;
-        if (!isReadableFile(join(pluginDir, `agy-${agyName}.md`))) continue;
-        const name = `${AGY_AGENT_PREFIX}${persona}`;
-        const ok = register(name, {
-          description: `Antigravity CLI delegation for ${persona}`,
-          systemPrompt: "Follow the task using the selected Antigravity agent.",
-          runner: {
-            type: "external-cli",
-            command: process.execPath,
-            args: [launchPath, persona, sessionId, traceparent, agyName],
-            promptDelivery: "stdin",
-          },
-          defaultAsync: true,
-        });
-        if (ok) agyAgents.set(persona, name);
-      }
+    const canonicalCandidates = [...REVIEW_PERSONAS, ...DELEGABLE_BUILD_PERSONAS].filter((p) => !NON_DELEGABLE.has(p));
+    const canonical = new Set(discoverAgyPersonas(cwd, canonicalCandidates, homeDir));
+    for (const persona of canonicalCandidates) {
+      const agyName = overlayAgyName(persona);
+      if (agyName !== undefined || canonical.has(persona)) registerAgy(persona, agyName);
+    }
+    for (const persona of overlayNames) {
+      if (NON_DELEGABLE.has(persona)) continue;
+      const agyName = overlayAgyName(persona);
+      if (agyName !== undefined) registerAgy(persona, agyName);
     }
   }
 
@@ -1147,7 +1153,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
 
       const repoKey = nonEmpty(paths?.owner_repo_key) ?? nonEmpty(paths?.repo_key);
       const h8 = repoKey === undefined ? undefined : createHash("sha256").update(repoKey, "utf8").digest("hex").slice(0, 8);
-      registerAgyAgents(cwd, ctx, homeDir, overlayNames, h8);
+      registerAgyAgents(cwd, ctx, homeDir, overlayNames, h8, allowOverlayPersonas && rendered !== undefined);
     } catch {
       // never throw from session_start
     }

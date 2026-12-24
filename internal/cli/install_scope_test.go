@@ -97,6 +97,7 @@ func deprecationLines(stderr string) int {
 // supervisor self-release `init --user --yes`): inside a repository, with --repo or
 // $LOTAN_REPO, it is the plain user scope, prints one deprecation line, and never reads the
 // repository: not its pending legacy state, not its committed or local config.
+// @spec-drift-reviewed: lotan-7xqnj
 // @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
 func TestDeprecatedUserFlagSelectsUserScopeAnywhere(t *testing.T) {
 	repo, home, _ := migrationFixture(t) // a repo with pending legacy state, in a private HOME

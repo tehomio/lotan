@@ -98,7 +98,7 @@ Readiness requires positive repository smoke in an isolated temporary home with 
 - **AND** the handoff describes preview, stopped loops, conflict refusal, preservation of originals and recoverable rollback
 
 ### Requirement: Dynamic N-provider cross-family reviewer routing
-The Lotan Pi extension SHALL register `shachar-review-<provider>-<persona>` agents for canonical and `add`-mode overlay review personas, resolving `reviewerBindings` across `cwd`, `$LOTAN_RENDERED_ROOT`, and `$PI_CODING_AGENT_DIR` and personas across `.agents/agents/`, `.pi/agents/`, `$LOTAN_RENDERED_ROOT`, and `$PI_CODING_AGENT_DIR/agents/lotan/`. Review calls SHALL route to the healthiest non-self provider in `~/.lotan/usage.json`, else same-family.
+The Lotan Pi extension SHALL register `shachar-review-<provider>-<persona>` agents for canonical and `add`-mode overlay review personas, resolving `reviewerBindings` across `$LOTAN_RENDERED_ROOT`, `cwd`, and `$PI_CODING_AGENT_DIR` and personas across `$LOTAN_RENDERED_ROOT`, `.agents/agents/`, `.pi/agents/`, and `$PI_CODING_AGENT_DIR/agents/lotan/`. In a consumer session (consumer scope or `$LOTAN_RENDERED_ROOT` set) it SHALL skip the checkout `.pi/settings.json`, `.agents/agents/`, and `.pi/agents/`. Review calls SHALL route to the healthiest non-self provider in `~/.lotan/usage.json`, else same-family.
 
 #### Scenario: Review call routes to healthiest other provider in a 3-provider fleet
 - **WHEN** a pane runs on `anthropic`, `google-ai-ultra` is available at 30% used, and `openai-codex` is available at 65% used

@@ -121,3 +121,23 @@ operators, and a dangerous one must also be added to `stepUpRoutes` or an OIDC
 admin reaches it without a recent sign-in. Renaming a pattern's `{wildcard}`
 silently drops its classification. The admin token and bearer tokens never
 consult this table.
+
+## GitHub's `mergeable_state` is per viewer
+
+The hub reads pull requests with its GitHub App token, and GitHub can answer
+`blocked` to the App while a person's token reads `clean` for the same head
+(`tehomio/lotan#753`, `tehomio/tevel#3624`). Before blaming the hub's ETag
+cache (`internal/hubforge/cache.go`), compare the two views: GitHub changes a
+pull request's `ETag` when `mergeable_state` changes (even with `updated_at`
+unchanged), so a `304` does not serve stale mergeability. A `pr-blocked` refusal lists the requirements the
+App can see are unmet (`MergeBlockers`); see "Merge refusals" in
+`docs/scheduler-web.md`.
+
+## The spawn-budget activity probe keys on the refresh reflog message
+
+`internal/scheduler/paneactivity.go` skips HEAD reflog entries starting with
+`lotan refresh:` so the scheduler's own targeted-refresh sync commit
+(`refresh.commitSync`'s `update-ref -m`) never counts as pane work. Changing
+that message without updating `refreshReflogPrefix` makes every refresh hold
+a dead pane for one more spawn budget. The probe also never reads the index
+mtime: the refresh's `git checkout <commit> -- paths` rewrites it.

@@ -407,6 +407,48 @@ func TestLoadLayeredUserLayersComposesAndIgnoresReserved(t *testing.T) {
 	}
 }
 
+// A user layer's manifest is a private home file: one readable by others, or hard-linked, is
+// refused before it is decoded. The committed repository manifest is not held to it.
+func TestLoadLayeredUserLayersRefusesANonPrivateManifest(t *testing.T) {
+	body := "[skills.corp]\ndescription = 'Corp'\n"
+	for name, arrange := range map[string]func(t *testing.T, manifest string){
+		"readable by others": func(t *testing.T, manifest string) {
+			if err := os.Chmod(manifest, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"hard-linked": func(t *testing.T, manifest string) {
+			if err := os.Link(manifest, filepath.Join(t.TempDir(), "alias.toml")); err != nil {
+				t.Skipf("hard links unavailable: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			userDir := t.TempDir()
+			layerFile(t, userDir, "overlay.toml", body)
+			layerFile(t, userDir, "skills/corp.md", "corp")
+			arrange(t, filepath.Join(userDir, "overlay.toml"))
+
+			_, err := overlay.LoadLayered(overlay.UserLayers(userDir, ""), overlay.CoreIndex{})
+			var refusal *overlay.LoadError
+			wantPath := filepath.ToSlash(filepath.Join(userDir, "overlay.toml"))
+			if !errors.As(err, &refusal) || refusal.Code != overlay.InvalidPath || refusal.Path != wantPath {
+				t.Fatalf("LoadLayered error = %v, want %s for %q", err, overlay.InvalidPath, wantPath)
+			}
+		})
+	}
+
+	repo := t.TempDir()
+	layerFile(t, repo, ".agents/overlay/overlay.toml", body)
+	layerFile(t, repo, ".agents/overlay/skills/corp.md", "corp")
+	if err := os.Chmod(filepath.Join(repo, ".agents/overlay/overlay.toml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := overlay.Load(repo, overlay.CoreIndex{}); err != nil {
+		t.Fatalf("committed manifest refused: %v", err)
+	}
+}
+
 func TestLoadLayeredUserLayersRefusesGlobalDeploy(t *testing.T) {
 	userDir := t.TempDir()
 	layerFile(t, userDir, "deploy/adapter.toml", "forbidden in global")

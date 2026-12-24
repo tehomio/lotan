@@ -427,6 +427,48 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}
 }
 
+// An admin override of a pull request GitHub reports blocked is refused with
+// GitHub's raw mergeable_state and what GitHub says is unmet for the hub's
+// App, in the answer and in the audit row; without anything unmet the refusal
+// says so and points at the way out.
+func TestPRMergeOverrideBlockedNamesWhatGitHubReports(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	prs := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 8, Title: "feat: epic", HeadSHA: "hhh888", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BLOCKED"},
+		},
+		blockers: []string{`ruleset 1 (o/r): required check "ci" is in_progress on hhh888`},
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/8/merge", testToken, `{"headSha":"hhh888","override":true}`)
+	msg, _ := body["message"].(string)
+	if code != http.StatusConflict || body["error"] != "pr-blocked" ||
+		!strings.Contains(msg, "mergeable_state=blocked") || !strings.Contains(msg, `required check "ci" is in_progress`) {
+		t.Fatalf("override merge of a blocked PR = %d %v, want 409 pr-blocked naming the state and the unmet check", code, body)
+	}
+	if prs.mergeAttempts() != 0 {
+		t.Fatalf("MergePR called %d times for a refused merge", prs.mergeAttempts())
+	}
+	rows := auditRows(t, base, testToken, "action=pr.merge")
+	if len(rows) == 0 {
+		t.Fatal("no pr.merge audit row")
+	}
+	detail, _ := rows[0]["detail"].(map[string]any)
+	if blockers, _ := detail["blockers"].([]any); detail["mergeableState"] != "blocked" || len(blockers) != 1 {
+		t.Fatalf("audit detail = %v, want mergeableState blocked and the blocker", detail)
+	}
+
+	prs.mu.Lock()
+	prs.blockers = nil
+	prs.mu.Unlock()
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/8/merge", testToken, `{"headSha":"hhh888","override":true}`)
+	if msg, _ := body["message"].(string); code != http.StatusConflict || !strings.Contains(msg, "blocks this merge for the hub alone") || !strings.Contains(msg, "Merge refusals") {
+		t.Fatalf("override merge with nothing unmet = %d %v, want 409 saying nothing readable is unmet and the way out", code, body)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
 // @spec-drift-reviewed: lotan-x98c4
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
@@ -717,6 +759,26 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		if code, body := deploy(bead); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 1 {
 			t.Fatalf("deploy of guarded %s under the grant = %d %v (runs=%d), want 409 approval-required", bead, code, body, runs())
 		}
+	}
+
+	// Nor on a deploy naming no bead: there are no labels to check (fail closed).
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+		`{"adapter":"prod","deploySha":"abc1234","changedFiles":["svc/main.go"]}`); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 1 {
+		t.Fatalf("deploy naming no bead under the grant = %d %v (runs=%d), want 409 approval-required", code, body, runs())
+	}
+	beadless := 0
+	for _, r := range auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=deploy.exec") {
+		if r["target"] != "prod" {
+			continue
+		}
+		beadless++
+		if refused, _ := field(t, jsonOf(t, r), "detail", "blanketRefused").(string); refused == "" ||
+			field(t, jsonOf(t, r), "detail", "decidedBy") == supervisorflows.DeployDecidedByBlanket {
+			t.Fatalf("beadless deploy audit = %v, want blanketRefused and no blanket decidedBy", r)
+		}
+	}
+	if beadless != 1 {
+		t.Fatalf("beadless deploy audit rows = %d, want 1", beadless)
 	}
 
 	// deploy_hold wins over the grant.

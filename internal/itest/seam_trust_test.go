@@ -70,6 +70,7 @@ func TestITTrust01PolicyAndStealth(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-3yyzy.19
 	// itaudit:drift-reviewed=lotan-3yyzy.21
+	// itaudit:drift-reviewed=lotan-7xqnj
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",
