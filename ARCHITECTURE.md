@@ -1273,14 +1273,16 @@ unavailable instead of running the agent unsandboxed.
   `needs-spec`, `needs-human`, or a `never_unattended` token (the server's
   and repository's `[guardrails]` plus `Options.NeverUnattended`) answers
   `409 guardrail-blocked`. A supervisor bead update that removes such a
-  guardrail label or a `deploy` label answers `409 guardrail-label`; only an
+  guardrail label, a `deploy` label or a `security-secret-leak` label answers
+  `409 guardrail-label`; only an
   admin or the governed unblock route removes one. A bead create whose `dedupKey` matches an
   unfinished bead, or a live fix-bead budget entry, answers
   `409 duplicate-fix-bead` with the existing bead ID and writes nothing.
 - Bead unblock (`POST /api/v1/repos/{repoId}/beads/{beadId}/unblock`) answers
   `409` and acts on nothing for a closed or unparked bead, a bead with open
   blocking dependencies, or a gated bead (a `deploy` bead or one carrying a
-  `never_unattended` token) without a person-approved `hub_approvals` card
+  `never_unattended` token, or, unless the caller is an admin, a
+  `security-secret-leak` bead) without a person-approved `hub_approvals` card
   targeting it; a card `DeployFlow` settled under a blanket grant does not
   count. It answers `503` when the bead holds a live lease and the hub has no
   dispatcher. Otherwise it removes the held labels, reopens the bead while any

@@ -2400,6 +2400,64 @@ func TestBeadUnblockRefusesACardSettledUnderTheBlanketGrant(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// A supervisor cannot unpark a leaked-credential bead, which would drop
+// needs-human and resolve its sev1 card: without a card a person approved for
+// it (one settled under a blanket grant does not count) the unblock is refused
+// 409 approval-required, the gating label cannot be removed first, and the
+// card stays open. A person's approval, or an admin, unblocks it.
+func TestBeadUnblockOfASecretLeakBeadNeedsAPerson(t *testing.T) {
+	ctx := context.Background()
+	writer := newFakeBeadWriter(parkedBead("rp-1", "security-secret-leak"), parkedBead("rp-2", "security-secret-leak"))
+	h := startUnblockHub(t, writer, true)
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHub()
+	sup := newFakeSupervisor(t, h.srv, hub, supHello("sup-1"), ackAll)
+	sup.pushState(&hubpb.SupervisorRuntimeState{Escalations: []*hubpb.SupervisorEscalation{
+		{Id: "esc-1", Kind: "security-secret-leak", Repo: actionRepo, BeadId: "rp-1", Severity: "sev1", Summary: "leak"},
+	}})
+	waitFor(t, func() bool { _, err := h.srv.reg.SupervisorRuntime("sup-1"); return err == nil })
+	approve := func(decidedBy, note string) string {
+		a, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: actionRepo, Kind: "deploy", TargetRef: "rp-1", Summary: "?", CreatedAt: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: a.ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: decidedBy, Note: note, Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		return a.ApprovalID
+	}
+
+	settled := approve(ActorHubSupervisor, "approved under blanket deploy authorization (grant g)")
+	for _, body := range []string{`{"reason":"go"}`, `{"reason":"go","approvalId":"` + settled + `"}`} {
+		if code, resp := h.unblock(t, h.sup, "rp-1", body); code != http.StatusConflict || resp["error"] != "approval-required" {
+			t.Fatalf("supervisor unblock %s = %d %v, want 409 approval-required", body, code, resp)
+		}
+	}
+	if code, resp := apiJSON(t, http.MethodPatch, h.base+actionRepoURL+"/beads/rp-1", h.sup, `{"removeLabels":["security-secret-leak"]}`); code != http.StatusConflict || resp["error"] != "guardrail-label" {
+		t.Fatalf("supervisor removing the leak label = %d %v, want 409 guardrail-label", code, resp)
+	}
+	if rec, _ := writer.Show("rp-1"); rec.Status != beads.StatusBlocked || !slices.Contains(rec.Labels, "needs-human") || !slices.Contains(rec.Labels, "security-secret-leak") {
+		t.Fatalf("bead = %+v, want unchanged", rec)
+	}
+	select {
+	case cmd := <-sup.commands:
+		t.Fatalf("supervisor command = %v, want the leak card left open", cmd)
+	default:
+	}
+
+	if code, resp := h.unblock(t, testToken, "rp-2", `{"reason":"rotated"}`); code != http.StatusOK {
+		t.Fatalf("admin unblock = %d %v, want 200", code, resp)
+	}
+	approve("ops", "rotated")
+	if code, resp := h.unblock(t, h.sup, "rp-1", `{"reason":"rotated"}`); code != http.StatusOK || resp["escalationsResolved"] != float64(1) {
+		t.Fatalf("unblock a person approved = %d %v, want 200 with the card resolved", code, resp)
+	}
+}
+
 func TestReleasePRListFiltersAndScopesSupervisorTokens(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

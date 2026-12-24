@@ -344,11 +344,14 @@ func (s *SecurityFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 	)
 	for _, t := range targets {
 		if !t.Security.Enabled {
+			// Nobody looked: its open leak card must not close for that.
+			env.unobserved(t.RepoRoot)
 			continue
 		}
 		w, err := s.tickTarget(ctx, env, t)
 		wakes = append(wakes, w...)
 		if err != nil {
+			env.unobserved(t.RepoRoot)
 			logf(env, "security: %s: %v", t.RepoRoot, err)
 			errs = append(errs, fmt.Errorf("repo %s: %w", t.RepoRoot, err))
 		}
@@ -822,8 +825,8 @@ func (k *securityTick) dependencyPRs(ctx context.Context) ([]security.PullReques
 			continue
 		}
 		var hits []string
-		if hasLabel(pr.Labels, "needs-human") {
-			hits = append(hits, "label needs-human")
+		if tok := NeverUnattendedLabelToken(pr.Labels, UnattendedGuardedLabels); tok != "" {
+			hits = append(hits, "label "+tok)
 		}
 		files, err := k.t.Forge.PRFiles(ctx, k.t.RepoRoot, pr.Number)
 		if err != nil {

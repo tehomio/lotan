@@ -896,15 +896,16 @@ is audited as `denied`.
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
   and `POST .../beads/{beadId}/close` (`{"reason"}`). A non-admin caller's
   `removeLabels` naming a guardrail label (`needs-human`, `needs-spec` or a
-  `never_unattended` token, prefixed forms included) or the `deploy` label (any
-  case, `deploy:<x>`, `<dimension>:deploy`) is refused `409 guardrail-label`
+  `never_unattended` token, prefixed forms included), the `deploy` label (any
+  case, `deploy:<x>`, `<dimension>:deploy`) or `security-secret-leak` is refused `409 guardrail-label`
   and audited `denied`; unpark through `unblock` below.
 - `POST .../beads/{beadId}/unblock` (`{"reason","approvalId"?}`, audit action
   `bead.unblock`): the governed unpark of a bead that is `blocked` or carries
   `needs-human` / `claim-replication-halted`. It is refused `409` with
   `bead-closed`, `not-parked`, `open-blockers` (a `blocks` dependency is still
-  open; the message lists them) or, for a gated bead (a `deploy` label or a
-  label carrying one of the repository's `never_unattended` tokens),
+  open; the message lists them) or, for a gated bead (a `deploy` label, a
+  label carrying one of the repository's `never_unattended` tokens or, for a
+  non-admin caller, `security-secret-leak`),
   `approval-required` / `approval-mismatch` unless an approved approval of the
   same repository targets the bead (`approvalId`, when given, must be that
   card). A card the deploy flow settled under a blanket deploy grant never

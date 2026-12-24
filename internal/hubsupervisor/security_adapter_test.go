@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubrotate"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/security"
@@ -390,5 +392,80 @@ func TestHostIngestBlocksPollSourceRelabelingAcrossPoll(t *testing.T) {
 	}
 	if rows[0].Title != origTitle {
 		t.Fatalf("finding title = %q, want %q", rows[0].Title, origTitle)
+	}
+}
+
+// leakListFailStore fails the listing of security findings while err is set.
+type leakListFailStore struct {
+	supervisorflows.SecurityStore
+	err error
+}
+
+func (s *leakListFailStore) ListSecurityFindings(ctx context.Context, f hubstore.SecurityFindingFilter) ([]hubstore.SecurityFinding, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.SecurityStore.ListSecurityFindings(ctx, f)
+}
+
+// TestSecurityRunKeepsTheLeakCardOfARepoItCouldNotCheck pins that a run that
+// succeeds because of another repository's wake does not close the open
+// security-secret-leak escalation of a repository whose tick failed or whose
+// security is disabled; a run that checked it and found no active leak does.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Zero-echo secret-leak containment
+func TestSecurityRunKeepsTheLeakCardOfARepoItCouldNotCheck(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	const otherRepo = "r2"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hubserver.UpsertIngestedSecurityFinding(ctx, st, otherRepo, security.Finding{
+		Repo: otherRepo, Kind: security.KindSecretLeak, Source: security.SourceGitleaks, Severity: security.SeverityCritical,
+		Title: "Leaked GitHub token", SecretType: "github-pat", FilePath: "secrets.env", LineNumber: 5,
+	}, time.Now(), true); err != nil {
+		t.Fatal(err)
+	}
+	failing := &leakListFailStore{SecurityStore: st}
+	cfg := config.DefaultSupervisor()
+	cfg.Security.Enabled, cfg.Security.PollGitHub = true, false
+	checked := cfg.Security
+	flow := &supervisorflows.SecurityFlow{Targets: func(context.Context) ([]supervisorflows.SecurityTarget, error) {
+		return []supervisorflows.SecurityTarget{
+			{RepoRoot: repoID, Security: checked, Store: failing},
+			{RepoRoot: otherRepo, Security: cfg.Security, Store: st},
+		}, nil
+	}}
+	relay := newFakeEscalations("sup-1", &hubpb.SupervisorEscalation{
+		Id: "e-leak", Flow: supervisorflows.SecurityFlowName, Kind: supervisorflows.SecurityWakeSecretLeak, Repo: repoID,
+		Target: "fp-1", DedupKey: "security|" + repoID + "|security-secret-leak|fp-1", Severity: string(supervisorflows.Sev1),
+	})
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows:  []supervisorflows.Flow{flow},
+		Sink:   &fakeSink{},
+		Stale:  &hubsupervisor.StaleReconciler{Repos: st, Escalations: relay},
+	})
+	run := func() int {
+		t.Helper()
+		if err := h.RunFlow(ctx, supervisorflows.SecurityFlowName); err != nil {
+			t.Fatal(err)
+		}
+		return len(relay.state("sup-1"))
+	}
+
+	failing.err = errors.New("store down")
+	if n := run(); n != 1 {
+		t.Fatal("a run whose tick of the repository failed closed its leak card")
+	}
+	failing.err = nil
+	checked.Enabled = false
+	if n := run(); n != 1 {
+		t.Fatal("a run with security disabled for the repository closed its leak card")
+	}
+	checked.Enabled = true
+	if n := run(); n != 0 {
+		t.Fatal("a run that found no active leak left the card open")
 	}
 }

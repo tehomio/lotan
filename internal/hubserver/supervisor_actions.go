@@ -1247,13 +1247,14 @@ type depEdit struct {
 // updateStep is one tracker edit of a bead update, named for the audit row.
 // guardrailLabelRemoval returns the first of remove that is a guardrail
 // label (needs-spec, needs-human, or a server or repository
-// never_unattended token, in any form the label guardrail matches) or a
-// deploy label (any form selection.IsDeployBead matches) with why, when the
+// never_unattended token, in any form the label guardrail matches), a
+// deploy label (any form selection.IsDeployBead matches) or a
+// security-secret-leak label (carriesLeakLabel) with why, when the
 // caller is not a person (RoleAdmin), or "". A guardrail label holds a bead
 // back from unattended work and from a blanket deploy grant, so only the
 // governed unblock route (with its approval) or a person removes it. The
-// deploy label gates that unblock route: removing it would let a supervisor
-// unblock the bead ungated and then add it back.
+// deploy and security-secret-leak labels gate that unblock route: removing
+// one would let a supervisor unblock the bead ungated and then add it back.
 func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remove []string) (label, why string) {
 	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
 		return "", ""
@@ -1265,8 +1266,17 @@ func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remo
 		if selection.IsDeployBead(selection.ParseBead(beads.Record{Labels: []string{l}})) {
 			return l, "marks a deploy bead, which the unblock route gates on a person's approval"
 		}
+		if carriesLeakLabel([]string{l}) {
+			return l, "marks a leaked credential, which the unblock route gates on a person's approval"
+		}
 	}
 	return "", ""
+}
+
+// carriesLeakLabel reports whether labels mark a bead that contains a leaked
+// credential (security-secret-leak, matched as the guardrail labels are).
+func carriesLeakLabel(labels []string) bool {
+	return supervisorflows.NeverUnattendedLabelToken(labels, []string{supervisorflows.SecuritySecretLeakLabel}) != ""
 }
 
 type updateStep struct {
@@ -1450,8 +1460,9 @@ var heldLabels = []string{labelNeedsHuman, labelClaimReplicationHalted}
 
 type beadUnblockRequest struct {
 	Reason string `json:"reason"`
-	// ApprovalID names the approved card a gated (deploy or
-	// never_unattended) bead needs; it must target the bead in this repo.
+	// ApprovalID names the approved card a gated (deploy, never_unattended
+	// or, for a supervisor, security-secret-leak) bead needs; it must target
+	// the bead in this repo.
 	ApprovalID string `json:"approvalId"`
 }
 
@@ -1549,8 +1560,9 @@ func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo,
 // handleBeadUnblock serves POST /api/v1/repos/{repoId}/beads/{beadId}/unblock:
 // the governed unpark of a bead that is blocked or carries needs-human /
 // claim-replication-halted. It is refused 409 for a closed or unparked bead,
-// one with open blocks dependencies, or a gated (deploy / never_unattended)
-// bead without an approved decision targeting it. Otherwise it removes the
+// one with open blocks dependencies, or a gated (deploy / never_unattended /
+// security-secret-leak unless the caller is RoleAdmin) bead without an
+// approved decision targeting it. Otherwise it removes the
 // held labels, reopens the bead with the reason noted (while any old lease
 // still excludes it), aborts that live lease, wakes the dispatcher and
 // resolves the open supervisor escalations about the bead.
@@ -1607,7 +1619,13 @@ func (s *Server) handleBeadUnblock(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%s still has open blocking dependencies: %s", id, strings.Join(blockers, ", ")))
 		return
 	}
-	if gate := s.unblockGate(repo, rec); gate != "" {
+	gate := s.unblockGate(repo, rec)
+	if p, ok := PrincipalFrom(r.Context()); gate == "" && carriesLeakLabel(rec.Labels) && (!ok || p.Role != RoleAdmin) {
+		// An unblock drops needs-human and resolves the leak's sev1 card,
+		// which only a person decides.
+		gate = supervisorflows.SecuritySecretLeakLabel
+	}
+	if gate != "" {
 		detail["gate"] = gate
 		var allowed func(string) (bool, error)
 		if p, _ := PrincipalFrom(r.Context()); !p.AllowsRepo("") {

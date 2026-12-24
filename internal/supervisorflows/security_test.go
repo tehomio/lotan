@@ -247,6 +247,29 @@ func TestSecurityFlowGatedFixPRGetsCardAndStaleCardIsWithdrawn(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#High/Critical CVE correlation with Renovate PRs
+// A guardrail label on the fix PR, in either half of a dimension:value label
+// too, asks a person instead of fast-tracking the merge.
+func TestSecurityFlowDoesNotFastTrackAGuardrailLabelledFixPR(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		gated bool
+	}{{"needs-human", true}, {"needs-human:review", true}, {"review:needs-human", true}, {"needs-spec", true}, {"dependencies", false}} {
+		t.Run(tc.label, func(t *testing.T) {
+			w := newSecWorld(t)
+			w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(1, "high", "left-pad", "1.3.0", "go.mod")}
+			pr := renovateFix(7, "abc1234", "left-pad", "1.3.0")
+			pr.Labels = []string{tc.label}
+			w.forge.PRs = []supervisorforge.PRSummary{pr}
+			w.tick()
+			_, card := w.approvals.Pending()[security.SecurityCVEMergeCardID(secRepo, 7, "abc1234")]
+			if merged := len(w.forge.Merges) > 0; merged == tc.gated || card != tc.gated {
+				t.Fatalf("merged = %v, approval card = %v; want gated = %v", merged, card, tc.gated)
+			}
+		})
+	}
+}
+
 func TestSecurityFlowFilesDedupedCappedCVEBeads(t *testing.T) {
 	w := newSecWorld(t)
 	w.cfg.Security.MaxOpenBeads = 2
