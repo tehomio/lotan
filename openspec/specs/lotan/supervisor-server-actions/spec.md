@@ -747,7 +747,10 @@ request a pending hub approval card already covers SHALL be resolved as a
 duplicate. `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer`
 SHALL relay the operator's answer (`SupervisorEscalationAnswer`) under the same
 authentication, scope and id validation as resolve and park, and the hub SHALL
-run the chores flow over its bead trackers with its reset counters.
+run the chores flow over its bead trackers with its reset counters. A server
+deploy that ran and failed, or failed its post-deploy check, SHALL raise
+`deploy-failed` with `at_risk` production (sev1); one refused before it ran
+SHALL name only the release (sev2).
 
 #### Scenario: The 20 escalations of 2026-12-24 leave one sev1 waiting
 

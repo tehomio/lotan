@@ -1396,7 +1396,10 @@ Renovate, `approval-decided` and recurring-noise kinds; `sev1` when
 `at_risk` names production, data, redundancy or security, when it names
 release and the condition is `blocking`, or when the alert severity is
 critical (or emergency, fatal, page, p1, ...) while firing; `sev2`
-otherwise. A sev1 wake opens its record at once, even an `actionable` one,
+otherwise. A server deploy that ran and failed, or failed its post-deploy
+check, raises `deploy-failed` with production at risk (sev1); one refused
+before it ran (deploy hold, no person's approval, an unknown adapter, a commit
+off the default branch) names only the release (sev2). A sev1 wake opens its record at once, even an `actionable` one,
 and never as `triaging`. The record also carries `impact`, `at_risk`, a
 `subject` (`<repo>|pr|#N`, `<repo>|bead|<id>`, `<repo>|alert|<key>`, ...) and
 a `cause` (`alert:<source>|<key>`, `pr:#N`, `bead:<id>`, `workflow:<name>`,
