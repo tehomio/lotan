@@ -66,7 +66,7 @@ func TestLoadEmptyRootIsEmptyLadder(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers
 func TestLoadReadsAllThreeFiles(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -122,8 +122,7 @@ func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Four-layer tier ladder paths under `.lotan/` and `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers
 func TestLoadLayeredMergesHomeLayersInOrder(t *testing.T) {
 	repo := t.TempDir()
 	global, home := privateHome(t)
@@ -175,7 +174,7 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers
 func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -218,6 +217,7 @@ func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder keys
 func TestLoadLayeredRefusesProvidersInRepoBackedCoreLayer(t *testing.T) {
 	repo := t.TempDir()

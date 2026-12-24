@@ -13,6 +13,7 @@ board_url = "https://miro.com/app/board/uXjVEDAiQ5U=/"
 section = "lotan"
 `
 
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture documentation table
 func TestResolveArchitectureLayerPrecedence(t *testing.T) {
 	opts := layeredFixture(t,
@@ -41,7 +42,9 @@ func TestResolveArchitectureLayerPrecedence(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture documentation table
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture Miro board table
 func TestResolveArchitectureRefusals(t *testing.T) {
 	const board = "board_url = \"https://miro.com/app/board/x/\"\n"
@@ -71,6 +74,7 @@ func TestResolveArchitectureRefusals(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle architecture Miro board table
 func TestResolveArchitecturePerRepoModeAccepted(t *testing.T) {
 	root := buildFixture(t, "", ".agents/lifecycle.toml",

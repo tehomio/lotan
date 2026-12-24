@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -684,6 +685,499 @@ func TestAlertsGuardrailsForRepoAppliesAlongsideGlobal(t *testing.T) {
 	if w := byTitle["Secrets sync failing"]; w.Facts["admit"] != config.AlertDrainBeadOnly || w.Facts["never_unattended_hit"] != "secrets" {
 		t.Errorf("billing global token wake = %+v, want bead-only hit secrets", w.Facts)
 	}
+}
+
+func TestAlertsMCPStaleWatermarkEscalatesAndRecovers(t *testing.T) {
+	h := newAlertsHarness(t)
+	h.source(func(s *config.AlertSource) {
+		s.Transport, s.Provider, s.Server, s.Endpoint = "mcp", "discord", "zaphon", ""
+		s.TargetRepo = "/repos/app"
+	})
+	reg, err := NewRegistry(h.flow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() FlowReport {
+		t.Helper()
+		rep, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, RepoRoot: "/repos/self",
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return rep
+	}
+
+	const wantKey = "alerts|alert-source-unavailable|prod|stale-watermark"
+	// Initial wake plus 2 unacked intervals stay below the stale threshold (3).
+	for i := range alertsSourceDownAfter {
+		rep := run()
+		if rep.Emitted[wantKey] {
+			t.Fatalf("interval %d emitted stale-watermark prematurely: %+v", i, rep.Wakes)
+		}
+		if i == 0 && (len(rep.Wakes) != 1 || rep.Wakes[0].Facts["state_file"] != config.SupervisorAlertsStatePath(h.home)) {
+			t.Fatalf("initial mcp wake facts = %+v, want state_file=%q", rep.Wakes, config.SupervisorAlertsStatePath(h.home))
+		}
+		h.now = h.now.Add(10 * time.Minute)
+	}
+
+	// 3rd unacked interval raises one alert-source-unavailable escalation.
+	rep := run()
+	if !rep.Emitted[wantKey] {
+		t.Fatalf("after %d unacked intervals, Emitted = %v, want %q", alertsSourceDownAfter, rep.Emitted, wantKey)
+	}
+	var staleWake *WakeException
+	for i := range rep.Wakes {
+		if rep.Wakes[i].Kind == AlertsWakeSourceDown {
+			staleWake = &rep.Wakes[i]
+		}
+	}
+	if staleWake == nil || staleWake.Severity != WakeEscalate || staleWake.Target != "prod|stale-watermark" {
+		t.Fatalf("stale wake = %+v, want alert-source-unavailable escalate for prod|stale-watermark", staleWake)
+	}
+
+	// An intermediate tick inside the cadence keeps the level key emitted
+	// without re-waking the LLM.
+	h.now = h.now.Add(time.Minute)
+	mid := run()
+	if !mid.Emitted[wantKey] || len(mid.Wakes) != 0 {
+		t.Fatalf("mid-interval tick: emitted=%v wakes=%+v, want level key kept and 0 new wakes", mid.Emitted, mid.Wakes)
+	}
+
+	// Supervisor advances the channel watermark in alerts-state.json: recovery
+	// clears the level key on the very next tick so the escalation auto-resolves.
+	statePath := config.SupervisorAlertsStatePath(h.home)
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	srcDoc := doc["sources"].(map[string]any)["prod"].(map[string]any)
+	srcDoc["channels"] = map[string]any{
+		"123": map[string]any{
+			"last_message_id": "9999",
+			"last_polled_at":  h.now.Format(time.RFC3339),
+			"last_seen_at":    h.now.Format(time.RFC3339),
+		},
+	}
+	updated, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.now = h.now.Add(time.Minute)
+	rec := run()
+	if rec.Emitted[wantKey] {
+		t.Fatalf("after watermark advance, Emitted still has %q: %v", wantKey, rec.Emitted)
+	}
+	// Next due poll starts fresh with 0 unacked polls.
+	h.now = h.now.Add(10 * time.Minute)
+	next := run()
+	if next.Emitted[wantKey] {
+		t.Fatalf("next due poll after recovery re-emitted %q", wantKey)
+	}
+
+	// Quiet healthy source: updating only last_acked_at (zero new messages) on
+	// every poll keeps the unacked counter at 0 and never escalates.
+	writeAck := func(at time.Time) {
+		t.Helper()
+		b, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d map[string]any
+		if err := json.Unmarshal(b, &d); err != nil {
+			t.Fatal(err)
+		}
+		d["sources"].(map[string]any)["prod"].(map[string]any)["last_acked_at"] = at.Format(time.RFC3339)
+		out, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range alertsSourceDownAfter + 2 {
+		writeAck(h.now)
+		h.now = h.now.Add(10 * time.Minute)
+		q := run()
+		if q.Emitted[wantKey] {
+			t.Fatalf("quiet acked interval %d falsely emitted %q", i, wantKey)
+		}
+	}
+
+	// Counter carryover: 2 unacked intervals followed by no-target-repo and
+	// recovery must reset the unacked counter so stale-watermark takes a full
+	// alertsSourceDownAfter new unacked intervals after recovery.
+	for range alertsSourceDownAfter - 1 {
+		h.now = h.now.Add(10 * time.Minute)
+		if r := run(); r.Emitted[wantKey] {
+			t.Fatalf("emitted %q before threshold", wantKey)
+		}
+	}
+	h.source(func(s *config.AlertSource) { s.TargetRepo = "" })
+	h.now = h.now.Add(10 * time.Minute)
+	noRepo := func() FlowReport {
+		t.Helper()
+		r, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, RepoRoot: "",
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return r
+	}()
+	if !noRepo.Emitted["alerts|alert-source-unavailable|prod|no-target-repo"] {
+		t.Fatalf("expected no-target-repo escalation, got %v", noRepo.Emitted)
+	}
+	h.source(func(s *config.AlertSource) { s.TargetRepo = "/repos/app" })
+	for i := range alertsSourceDownAfter {
+		h.now = h.now.Add(10 * time.Minute)
+		if r := run(); r.Emitted[wantKey] {
+			t.Fatalf("post-recovery interval %d emitted %q prematurely (carryover)", i, wantKey)
+		}
+	}
+	h.now = h.now.Add(10 * time.Minute)
+	if r := run(); !r.Emitted[wantKey] {
+		t.Fatalf("after %d fresh unacked intervals post-recovery, expected %q in %v", alertsSourceDownAfter, wantKey, r.Emitted)
+	}
+
+	// Under agy with the source's MCP server absent from runtime.mcp_servers,
+	// startup already owns mcp-server-missing, so stale-watermark is suppressed.
+	h.cfg.Runtime.Harness = config.SupervisorHarnessAgy
+	h.cfg.Runtime.MCPServers = nil
+	for i := range alertsSourceDownAfter + 1 {
+		h.now = h.now.Add(10 * time.Minute)
+		if r := run(); r.Emitted[wantKey] {
+			t.Fatalf("interval %d under agy with missing MCP server emitted %q", i, wantKey)
+		}
+	}
+}
+
+func TestAlertsStoreModeMCPNeverStaleEscalates(t *testing.T) {
+	store := &FakeAlertsStateStore{}
+	flow := &AlertsFlow{StateStore: store}
+	reg, err := NewRegistry(flow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultSupervisor()
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.PollIntervalSeconds = 60
+	cfg.Alerts.Sources = map[string]config.AlertSource{
+		"zaphon-alerts": {
+			Enabled:    true,
+			Provider:   "discord",
+			Transport:  "mcp",
+			Server:     "zaphon",
+			TargetRepo: "tehomio/alpha",
+		},
+	}
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	run := func() FlowReport {
+		t.Helper()
+		rep, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: cfg, Now: now, Trigger: TriggerPeriodic,
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return rep
+	}
+
+	// Hub/StateStore mode has no supervisor-to-hub ack channel: 5 due intervals
+	// must emit 5 alerts-mcp-poll wakes and zero stale-watermark escalations.
+	for i := range 5 {
+		rep := run()
+		if len(rep.Wakes) != 1 || rep.Wakes[0].Kind != AlertsWakeMCPPoll {
+			t.Fatalf("interval %d wakes = %+v, want single alerts-mcp-poll", i, rep.Wakes)
+		}
+		for k := range rep.Emitted {
+			if strings.Contains(k, AlertsReasonStaleWatermark) {
+				t.Fatalf("interval %d emitted false hub stale-watermark key %q", i, k)
+			}
+		}
+		now = now.Add(61 * time.Second)
+	}
+
+	// Missing target_repo in hub/StateStore mode still escalates, using the
+	// hub dedup prefix so hub PruneLevel scopes to hub-emitted escalations.
+	src := cfg.Alerts.Sources["zaphon-alerts"]
+	src.TargetRepo = ""
+	cfg.Alerts.Sources["zaphon-alerts"] = src
+	rep := run()
+	const wantHubKey = AlertsHubDedupPrefix + "zaphon-alerts|" + AlertsReasonNoTargetRepo
+	if !rep.Emitted[wantHubKey] {
+		t.Fatalf("hub no-target-repo Emitted = %v, want %q", rep.Emitted, wantHubKey)
+	}
+}
+
+func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
+	h := newAlertsHarness(t)
+	h.source(func(s *config.AlertSource) {
+		s.Transport, s.Provider, s.Server, s.Endpoint = "mcp", "discord", "zaphon", ""
+		s.TargetRepo = ""
+		s.ChannelRepos = nil
+	})
+	reg, err := NewRegistry(h.flow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() FlowReport {
+		t.Helper()
+		rep, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, RepoRoot: "",
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return rep
+	}
+
+	const wantKey = "alerts|alert-source-unavailable|prod|no-target-repo"
+	first := run()
+	if len(first.Wakes) != 1 || first.Wakes[0].Kind != AlertsWakeSourceDown || first.Wakes[0].Target != "prod|no-target-repo" || !first.Emitted[wantKey] {
+		t.Fatalf("first tick = %+v (emitted=%v), want single no-target-repo escalation and no alerts-mcp-poll", first.Wakes, first.Emitted)
+	}
+
+	// Second tick keeps the level key open without emitting a duplicate wake.
+	h.now = h.now.Add(10 * time.Minute)
+	second := run()
+	if len(second.Wakes) != 0 || !second.Emitted[wantKey] {
+		t.Fatalf("second tick = %+v (emitted=%v), want 0 new wakes and level key kept", second.Wakes, second.Emitted)
+	}
+
+	// Configuring target_repo clears the escalation key and resumes mcp polling.
+	h.source(func(s *config.AlertSource) { s.TargetRepo = "tehomio/alpha" })
+	h.now = h.now.Add(10 * time.Minute)
+	recovered := run()
+	if recovered.Emitted[wantKey] {
+		t.Fatalf("recovered tick still emitted %q", wantKey)
+	}
+	if len(recovered.Wakes) != 1 || recovered.Wakes[0].Kind != AlertsWakeMCPPoll {
+		t.Fatalf("recovered wakes = %+v, want alerts-mcp-poll", recovered.Wakes)
+	}
+
+	// Unroutable channel on a polled source with channel_repos (no target_repo):
+	// marks the unroutable message processed and advances the cursor so routable
+	// alerts in the same batch are processed once without stalling; keeps the
+	// no-target-repo escalation open across empty polls and transient poll errors
+	// (including multi-source ticks), handles >32-channel overflow, and resolves
+	// once routing is fixed.
+	t.Run("unroutable-channel", func(t *testing.T) {
+		ch := newAlertsHarness(t)
+		ch.source(func(s *config.AlertSource) {
+			s.Transport = "http"
+			s.TargetRepo = ""
+			s.ChannelPatterns = nil
+			s.ChannelRepos = map[string]string{"prod-*": "/repos/prod"}
+		})
+		// Add a second enabled source so a transient poll error on "prod" still
+		// returns (wakes, nil) from Tick, exercising multi-source level pruning.
+		ch.cfg.Alerts.Sources["other"] = config.AlertSource{
+			Enabled:    true,
+			Transport:  "http",
+			TargetRepo: "/repos/other",
+		}
+		routableMsg := AlertsFeedMessage{
+			ID:          "m-prod-1",
+			ChannelID:   "c-prod",
+			ChannelName: "prod-alerts",
+			Title:       "ProdDown",
+			Severity:    "critical",
+			State:       "firing",
+			Timestamp:   ch.now.Format(time.RFC3339),
+		}
+		unroutableMsg := AlertsFeedMessage{
+			ID:          "m-staging-1",
+			ChannelID:   "c-staging",
+			ChannelName: "staging-alerts",
+			Title:       "StagingDown",
+			Severity:    "critical",
+			State:       "firing",
+			Timestamp:   ch.now.Format(time.RFC3339),
+		}
+		var sawSince []string
+		prodFeed := AlertsFeed{Cursor: "cur-1", Messages: []AlertsFeedMessage{routableMsg, unroutableMsg}}
+		var prodErr error
+		var otherFeed AlertsFeed
+		ch.flow.Poll = func(_ context.Context, src config.AlertSource, since string) (AlertsFeed, error) {
+			if src.TargetRepo == "/repos/other" {
+				return otherFeed, nil
+			}
+			sawSince = append(sawSince, since)
+			if prodErr != nil {
+				return AlertsFeed{}, prodErr
+			}
+			return prodFeed, nil
+		}
+		chReg, err := NewRegistry(ch.flow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCh := func() FlowReport {
+			t.Helper()
+			rep, err := chReg.RunReport(context.Background(), AlertsFlowName, Env{
+				Config: ch.cfg, Now: ch.now, Trigger: TriggerPeriodic, RepoRoot: "",
+				Guardrails: config.DefaultGuardrails(),
+			})
+			if err != nil {
+				t.Fatalf("RunReport() = %v", err)
+			}
+			return rep
+		}
+
+		// Tick 1: routable alert wakes once, unroutable alert is dropped with
+		// a descriptive no-target-repo escalation, and the cursor advances.
+		r1 := runCh()
+		if !r1.Emitted[wantKey] {
+			t.Fatalf("tick 1 emitted = %v, want %q", r1.Emitted, wantKey)
+		}
+		var newAlerts int
+		var escWake *WakeException
+		for i := range r1.Wakes {
+			switch r1.Wakes[i].Kind {
+			case AlertsWakeNewAlert:
+				newAlerts++
+				if r1.Wakes[i].Repo != "/repos/prod" {
+					t.Fatalf("new-alert repo = %q, want /repos/prod", r1.Wakes[i].Repo)
+				}
+			case AlertsWakeSourceDown:
+				escWake = &r1.Wakes[i]
+			}
+		}
+		if newAlerts != 1 || escWake == nil || escWake.Target != "prod|no-target-repo" {
+			t.Fatalf("tick 1 wakes = %+v, want 1 new-alert and 1 no-target-repo escalation", r1.Wakes)
+		}
+		if !strings.Contains(escWake.Summary, "staging-alerts") {
+			t.Fatalf("tick 1 escalation summary = %q, want unroutable channel name staging-alerts", escWake.Summary)
+		}
+
+		// Tick 2 (empty feed): cursor advanced to cur-1; level key stays emitted
+		// with 0 new wakes; routable alert is not replayed.
+		prodFeed = AlertsFeed{Cursor: "cur-2"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r2 := runCh()
+		if len(r2.Wakes) != 0 || !r2.Emitted[wantKey] {
+			t.Fatalf("tick 2 = %+v (emitted=%v), want 0 new wakes and level key kept", r2.Wakes, r2.Emitted)
+		}
+		if len(sawSince) < 2 || sawSince[1] != "cur-1" {
+			t.Fatalf("tick 2 since = %v, want cursor advanced to cur-1", sawSince)
+		}
+
+		// Tick 3 (transient poll error on prod while "other" emits a wake):
+		// prod|no-target-repo must remain emitted so level pruning never closes it.
+		prodErr = errors.New("temporary 503")
+		otherFeed = AlertsFeed{Cursor: "o-1", Messages: []AlertsFeedMessage{{
+			ID: "m-other-1", ChannelName: "other-ch", Title: "OtherDown", State: "firing",
+			Timestamp: ch.now.Format(time.RFC3339),
+		}}}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r3 := runCh()
+		if !r3.Emitted[wantKey] {
+			t.Fatalf("tick 3 (transient poll error) dropped %q from Emitted=%v", wantKey, r3.Emitted)
+		}
+		prodErr = nil
+		otherFeed = AlertsFeed{Cursor: "o-1"}
+
+		// Recovery: adding staging-* routing resolves the no-target-repo key on
+		// the next tick even with an empty feed.
+		ch.source(func(s *config.AlertSource) {
+			s.ChannelRepos = map[string]string{
+				"prod-*":    "/repos/prod",
+				"staging-*": "/repos/staging",
+			}
+		})
+		prodFeed = AlertsFeed{Cursor: "cur-3"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r4 := runCh()
+		if r4.Emitted[wantKey] {
+			t.Fatalf("recovery tick still emitted %q", wantKey)
+		}
+
+		// Overflow beyond alertsMaxUnroutableChannels keeps the escalation open
+		// and mentions overflow even after listed channels are routed, until a
+		// catch-all target_repo resolves it.
+		var overflowMsgs []AlertsFeedMessage
+		for i := range alertsMaxUnroutableChannels + 2 {
+			overflowMsgs = append(overflowMsgs, AlertsFeedMessage{
+				ID:          fmt.Sprintf("m-ov-%d", i),
+				ChannelName: fmt.Sprintf("unlisted-%02d", i),
+				Title:       "OverflowAlert",
+				State:       "firing",
+				Timestamp:   ch.now.Format(time.RFC3339),
+			})
+		}
+		prodFeed = AlertsFeed{Cursor: "cur-4", Messages: overflowMsgs}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r5 := runCh()
+		if !r5.Emitted[wantKey] || len(r5.Wakes) != 1 || !strings.Contains(r5.Wakes[0].Summary, "overflow") {
+			t.Fatalf("overflow tick wakes=%+v emitted=%v, want overflow summary and %q", r5.Wakes, r5.Emitted, wantKey)
+		}
+		// Routing only unlisted-0* leaves channels 10-33 and overflow unresolved.
+		ch.source(func(s *config.AlertSource) {
+			s.ChannelRepos["unlisted-0*"] = "/repos/unlisted"
+		})
+		prodFeed = AlertsFeed{Cursor: "cur-5"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r6 := runCh()
+		if !r6.Emitted[wantKey] {
+			t.Fatalf("overflow tick after partial routing dropped %q", wantKey)
+		}
+		// Restricting channel_patterns to patterns that are all routed clears
+		// overflow and resolves the key without requiring a catch-all target_repo.
+		ch.source(func(s *config.AlertSource) {
+			s.ChannelPatterns = []string{"prod-*", "staging-*", "unlisted-*"}
+			s.ChannelRepos["unlisted-*"] = "/repos/unlisted"
+		})
+		ch.now = ch.now.Add(10 * time.Minute)
+		r7 := runCh()
+		if r7.Emitted[wantKey] {
+			t.Fatalf("full pattern-routing recovery tick still emitted %q", wantKey)
+		}
+		// Re-trigger overflow with unrestricted channels, then verify catch-all
+		// target_repo clears overflow and resolves the key.
+		ch.source(func(s *config.AlertSource) {
+			s.ChannelPatterns = nil
+			delete(s.ChannelRepos, "unlisted-*")
+			delete(s.ChannelRepos, "unlisted-0*")
+		})
+		var overflowMsgs2 []AlertsFeedMessage
+		for i := range alertsMaxUnroutableChannels + 2 {
+			overflowMsgs2 = append(overflowMsgs2, AlertsFeedMessage{
+				ID:          fmt.Sprintf("m-ov2-%d", i),
+				ChannelName: fmt.Sprintf("extra-%02d", i),
+				Title:       "OverflowAlert2",
+				State:       "firing",
+				Timestamp:   ch.now.Format(time.RFC3339),
+			})
+		}
+		prodFeed = AlertsFeed{Cursor: "cur-6", Messages: overflowMsgs2}
+		ch.now = ch.now.Add(10 * time.Minute)
+		if r8 := runCh(); !r8.Emitted[wantKey] {
+			t.Fatalf("second overflow tick dropped %q", wantKey)
+		}
+		ch.source(func(s *config.AlertSource) {
+			s.TargetRepo = "/repos/default"
+		})
+		prodFeed = AlertsFeed{Cursor: "cur-7"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r9 := runCh()
+		if r9.Emitted[wantKey] {
+			t.Fatalf("catch-all recovery tick still emitted %q", wantKey)
+		}
+	})
 }
 
 func TestAlertsMCPPollServerHostedTargetRepoOnly(t *testing.T) {

@@ -602,7 +602,7 @@ Every state change of a release plan (`hub_release_plans.state`) and of a releas
 
 ### Requirement: Every audited action names its actor
 
-Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, actions on a server without authentication as `insecure-no-auth`, and hub-initiated work under a reserved hub actor name (`lotan-server`, `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`) — never empty and never `unauthenticated`; token creation SHALL refuse all reserved names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
+Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, actions on a server without authentication as `insecure-no-auth`, and rows appended with no caller principal as `unauthenticated` (with an empty role). Hub-initiated work SHALL be recorded under a reserved hub actor name (`lotan-server`, `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`), never empty and never `unauthenticated`. `unauthenticated` is itself a reserved name. Token creation and auth-config loading SHALL refuse all reserved names, and SHALL refuse any name containing a control, format, or other invisible character (for example a zero-width space, a bidirectional override, a variation selector, or U+2800 Braille Pattern Blank). Reserved-name matching SHALL apply Unicode NFKC normalisation, remove those invisible characters and all whitespace, and fold case, so look-alikes of a reserved name (such as full-width letters) are refused too. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
 
 #### Scenario: The supervisor and a person are told apart
 
@@ -617,7 +617,13 @@ Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made w
 #### Scenario: Hub-initiated audit rows use a reserved actor name
 
 - **WHEN** the hub initiates a background action such as a post-deploy rollout hold or appends an audit row with no caller principal
-- **THEN** the recorded `hub_action_audit` row carries a reserved hub actor name (such as `lotan-server` with role `system`), never an empty string and never `unauthenticated`, and `POST /api/v1/tokens` refuses those reserved names
+- **THEN** the recorded `hub_action_audit` row carries a reserved hub actor name (such as `lotan-server` with role `system`), never an empty string and never `unauthenticated`
+- **AND** a row appended with no caller principal and no hub actor carries `actorName` `unauthenticated`
+
+#### Scenario: Reserved and look-alike token names are refused
+
+- **WHEN** `POST /api/v1/tokens` or an auth config names a token `unauthenticated`, `Dashboard`, `dashboard` followed by a zero-width space, `lotan-server` followed by a variation selector, or the full-width `ｄａｓｈｂｏａｒｄ`
+- **THEN** the hub refuses the name, and no token is stored
 
 ### Requirement: One recorded release owner per repository
 
@@ -695,3 +701,28 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 
 - **WHEN** `aaron` owns the release and a `RoleSupervisor` token or non-owner admin calls `GET` on `/release-owner`, `/release-plans`, `/release-plans/{planId}`, `/release-qualifications`, or `/release-promotions`
 - **THEN** the hub answers `200 OK` without refusal or owner-conflict warning
+
+### Requirement: Server-hosted deterministic DevOps flow and migration v10 time-series store
+
+`lotan-server` SHALL host the deterministic `devops` flow when `[flows.devops] enabled = true` (default `false`), backed by `hubstore` migration v10 (`hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, `hub_devops_regressions` on SQLite and Postgres with 90-day TTL and `DeleteRepo` cleanup) and `hub_flow_state`. It SHALL separate queue wait from run time, run E-Divisive + Welch's t-test CPD, SLO, and flake scoring, and gate wakes by bead caps, cooldowns, and guardrails.
+
+#### Scenario: Confirmed CI latency regression emits an attributed wake while healthy ticks emit none
+
+- **WHEN** `DevOpsFlow` polls GitHub Actions runs via pure-Go `hubforge` (using ETags and rate-limit guards) and detects a statistically significant commit-attributed execution-time regression (separate from queue spikes)
+- **THEN** it persists the regression in `hub_devops_regressions` with `last_good_sha` and `first_bad_sha`, emits a bounded `ci-latency-regression` `SupervisorWake`, suppresses repeat wakes during cooldown, and survives server restarts
+- **AND** when subsequent ticks observe healthy runs within SLO, zero `SupervisorWake`s are emitted
+
+#### Scenario: Open velocity-bead cap and `never_unattended` guardrails bound self-healing
+
+- **WHEN** a repository already holds `max_open_beads_per_repo` open `devops-velocity` beads or a detected regression matches a `never_unattended` token
+- **THEN** `DevOpsFlow` suppresses excess auto-drain wakes past the cap and stamps `needs_human: true` on guardrailed wakes
+
+### Requirement: Scoped DevOps telemetry ingestion and read-only query API
+
+`lotan-server` SHALL expose `POST /api/v1/repos/{repoId}/devops/ingest` (4 MiB cap, `lotan.devops.report/v1`), authenticated by a constant-time per-repo scoped Bearer token (`secret_file` XOR `secret_env`) OR `RoleAdmin`/repo-scoped `RoleSupervisor` (`RoleWorker` returns `403`), audited as `devops.ingest`. It SHALL expose read-only `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}` (`501` when unwired; `200` with `hasData: false` when empty) and SSE `devops` events.
+
+#### Scenario: Per-repo ingest token is strictly isolated and live-reloads through symlinks
+
+- **WHEN** a caller sends `POST /api/v1/repos/{repoId}/devops/ingest` with that repo's symlinked `secret_file` token (including after atomic symlink rotation)
+- **THEN** `lotan-server` persists the report, runs incremental SLO/flake evaluation, records an `ok` `devops.ingest` audit row, publishes a `devops` SSE event, and returns `200`
+- **AND** presenting that same token to another repository's ingest route or to `GET /api/v1/repos/{repoId}/devops/summary` fails with HTTP `401`

@@ -67,7 +67,7 @@ func TestTickJSONCarriesTheSkillFingerprintBillingModeAndPauses(t *testing.T) {
 	hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 	w := apiModeNewWorld(t, "mode = \"api\"\n", true)
-	skills := filepath.Join(w.repo, ".lotan", "skills")
+	skills := filepath.Join(os.Getenv("HOME"), ".lotan", "user-assets", ".lotan", "skills")
 	if err := os.MkdirAll(skills, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -2,82 +2,42 @@ package config
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/tehomio/lotan/internal/errs"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
-// Names of the stealth-mode trees: UserAssetsDirName under ~/.lotan holds the
-// core payload; the others sit under the repository's home directory
-// (Layout.RepoDir).
+// Names of the per-repository trees under Layout.RepoDir.
 const (
-	UserAssetsDirName = "user-assets"
-	RenderedDirName   = "rendered"
-	TrackerDirName    = "tracker"
-	OpenSpecDirName   = "openspec"
+	RenderedDirName = "rendered"
+	TrackerDirName  = "tracker"
+	OpenSpecDirName = "openspec"
 )
 
-// Repository modes ([repo] mode).
-const (
-	RepoModeAuto      = "auto"
-	RepoModeStealth   = "stealth"
-	RepoModeCommitted = "committed"
-)
-
-// IsStealth resolves [repo] mode for repoRoot: "stealth" is stealth,
-// "committed" is not, and "auto" (or blank) is stealth exactly when the
-// checkout holds no .lotan core directory.
-func IsStealth(mode, repoRoot string) bool {
-	switch mode {
-	case RepoModeStealth:
-		return true
-	case RepoModeCommitted:
-		return false
-	}
-	info, err := os.Stat(filepath.Join(repoRoot, fspath.AppDirName))
-	return err != nil || !info.IsDir()
-}
-
-// UserAssetsDir is user-assets under the private root of the canonical home
-// (fspath.PrivateRootUnder: ~/.lotan), the core
-// root of every stealth repository.
-func UserAssetsDir(home string) string {
-	return filepath.Join(fspath.PrivateRootUnder(home), UserAssetsDirName)
-}
-
-// TierLoadOptions is the tiers.LoadLayered stack for repoRoot under mode ([repo]
-// mode): the core ladder (in the checkout, or <private root>/user-assets when
-// the mode resolves to stealth), the user's <private root>/tiers.toml, the
-// committed override in the checkout and the repository's home-local
-// <private root>/repos/<key>/tiers.toml (private root: ~/.lotan). It is read-only (see ResolveLayout).
-func TierLoadOptions(repoRoot, mode string) (tiers.LoadOptions, error) {
+// TierLoadOptions is the tiers.LoadLayered stack for repoRoot: the core ladder
+// (the checkout when Layout.LotanSource, else Layout.UserCoreRoot), the
+// user-global Layout.UserLayerDir/tiers.toml, the committed override in the
+// checkout and the per-repository user Layout.RepoLayerDir/tiers.toml. It is
+// read-only (see ResolveLayout).
+func TierLoadOptions(repoRoot string) (tiers.LoadOptions, error) {
 	layout, err := ResolveLayout(repoRoot)
 	if err != nil {
 		return tiers.LoadOptions{}, err
 	}
-	return tierLoadOptions(layout, repoRoot, mode), nil
+	return tierLoadOptions(layout, repoRoot), nil
 }
 
-// Explicit stealth ([repo] mode = "stealth") skips the checkout entirely: no
-// committed .agents/tiers.toml and no .agents/overlay/ (RepoRoot is blank),
-// while the user's and the repository's home-local layers still load.
-func tierLoadOptions(layout Layout, repoRoot, mode string) tiers.LoadOptions {
-	core, repo := repoRoot, repoRoot
-	if IsStealth(mode, repoRoot) {
-		core = filepath.Join(layout.GlobalDir(), UserAssetsDirName)
-	}
-	if mode == RepoModeStealth {
-		repo = ""
+func tierLoadOptions(layout Layout, repoRoot string) tiers.LoadOptions {
+	core := layout.UserCoreRoot
+	if IsLotanSource(layout) {
+		core = layout.RepoRoot
 	}
 	return tiers.LoadOptions{
 		CoreRoot:    core,
-		GlobalDir:   layout.GlobalDir(),
-		RepoRoot:    repo,
-		RepoHomeDir: layout.RepoDir,
+		GlobalDir:   layout.UserLayerDir,
+		RepoRoot:    repoRoot,
+		RepoHomeDir: layout.RepoLayerDir,
 	}
 }
 

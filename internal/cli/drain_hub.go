@@ -67,7 +67,7 @@ func hubDrainsFor(cfg config.Config, opts options, tokenFlag string, stdout, std
 	}
 	return &hubDrains{
 		base: "http://" + server.Address, repoID: repoID, token: token,
-		actor:  supervisorDeclaredActor(isSupervisorRuntime(), ""),
+		actor:  supervisorDeclaredActor(stderr, isSupervisorRuntime(), ""),
 		client: &http.Client{Timeout: hubDrainTimeout}, asJSON: opts.json, stdout: stdout, stderr: stderr,
 	}, exitOK, true
 }
@@ -85,11 +85,11 @@ func hubRepoIDFor(cfg config.Config) (string, error) {
 	if id := hubdispatch.CanonicalRepoID(hubclient.RepoName(context.Background(), cfg.RepoRoot), "", 0, ""); id != "" {
 		return id, nil
 	}
-	identity, ok, err := config.ReadTrackerIdentity(cfg.RepoRoot)
+	identity, err := config.ReadTrackerIdentity(cfg.RepoRoot)
 	if err != nil {
 		return "", err
 	}
-	if ok {
+	if identity.Shape == config.TrackerShapeServer {
 		if id := hubdispatch.CanonicalRepoID("", identity.ServerHost, identity.ServerPort, identity.ServerDatabase); id != "" {
 			return id, nil
 		}
@@ -340,6 +340,13 @@ func (h *hubDrains) list(only string, status bool) int {
 		}
 		if p == nil {
 			continue
+		}
+		if len(p.GetWaitingOn()) > 0 {
+			waiting := make([]string, len(p.GetWaitingOn()))
+			for i, w := range p.GetWaitingOn() {
+				waiting[i] = drainstatus.Blocker{ID: w.GetId(), Status: w.GetStatus(), Priority: int(w.GetPriority()), Title: w.GetTitle()}.Waiting()
+			}
+			lines = append(lines, "  waiting on: "+strings.Join(waiting, ", "))
 		}
 		for _, detail := range []struct {
 			label string

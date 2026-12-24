@@ -205,15 +205,9 @@ func TestCloseoutAdapterChangeActiveReadsTheRef(t *testing.T) {
 
 func archiveTree(t *testing.T, run process.Runner) *gitCloseoutTree {
 	t.Helper()
-	repo := t.TempDir()
-	script := filepath.Join(repo, ".lotan", "scripts", "openspec_archive.py")
-	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(script, []byte("#!/usr/bin/env python3\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return &gitCloseoutTree{g: gitCloseout{run: run}, repo: repo, dir: t.TempDir(), remote: "origin"}
+	home := adapterHome(t)
+	writeExecutable(t, filepath.Join(home, ".lotan", "user-assets", ".lotan", "scripts", "openspec_archive.py"))
+	return &gitCloseoutTree{g: gitCloseout{run: run}, repo: t.TempDir(), dir: t.TempDir(), remote: "origin"}
 }
 
 func TestCloseoutAdapterArchiveParsesDeltaSpecUnsyncedRefusal(t *testing.T) {

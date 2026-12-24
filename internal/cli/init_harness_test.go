@@ -8,15 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/tehomio/lotan/internal/config"
-)
-
-// initNote and verifyNote are the one line each command prints at the repo
-// scope, where no harness asset is installed or judged.
-var (
-	initNote   = "note: harness assets are installed by the user scope only; run `" + config.Program + " init --user` to install them"
-	verifyNote = "note: harness assets are installed by the user scope only; `" + config.Program + " verify --user` judges them"
 )
 
 const harnessRoot = ".lotan/harness/pi/extensions/lotan"
@@ -58,7 +49,8 @@ func assertBundleMatchesPayload(t *testing.T, dest string) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#init installs harness assets only with --user
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+// @spec-drift-reviewed: lotan-3yyzy.19
 func TestInitInstallsHarnessBundleAndNamesDestination(t *testing.T) {
 	t.Run("json", func(t *testing.T) {
 		repo, dest := harnessSetup(t)
@@ -129,13 +121,14 @@ func repoPiDir(t *testing.T) string {
 	return pi
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#init installs harness assets only with --user
-func TestInitRepoScopeWritesNothingUnderPiDirAndNotesUserScopeOnce(t *testing.T) {
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+func TestInitRepoScopeWritesNothingUnderPiDir(t *testing.T) {
 	t.Run("json", func(t *testing.T) {
 		repo, _ := initBare(t)
+		makeSourceRepo(t, repo)
 		pi := repoPiDir(t)
 		initSeams(t, false, initFailReader{t})
-		code, out, errs := runCapture(t, initArgv(repo, false, []string{"--json"}, "--yes")...)
+		code, out, errs := runCapture(t, "--repo", repo, "--json", "init", "--yes")
 		if code != exitOK {
 			t.Fatalf("exit %d %q", code, errs)
 		}
@@ -166,17 +159,15 @@ func TestInitRepoScopeWritesNothingUnderPiDirAndNotesUserScopeOnce(t *testing.T)
 	})
 	t.Run("text", func(t *testing.T) {
 		repo, _ := initBare(t)
+		makeSourceRepo(t, repo)
 		pi := repoPiDir(t)
 		initSeams(t, false, initFailReader{t})
-		code, out, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...)
+		code, out, errs := runCapture(t, "--repo", repo, "init", "--yes")
 		if code != exitOK {
 			t.Fatalf("exit %d %q", code, errs)
 		}
 		if !initEmpty(t, pi) {
 			t.Fatalf("pi dir not empty after repo init")
-		}
-		if n := strings.Count(out, initNote); n != 1 {
-			t.Fatalf("init note count %d in %q", n, out)
 		}
 		if strings.Contains(out, "note: harness assets under") {
 			t.Fatalf("destination note at repo scope: %q", out)
@@ -184,41 +175,10 @@ func TestInitRepoScopeWritesNothingUnderPiDirAndNotesUserScopeOnce(t *testing.T)
 	})
 }
 
-func TestInitRepoScopeAlreadyInstalledNotesUserScopeOnce(t *testing.T) {
-	repo, _ := initBare(t)
-	repoPiDir(t)
-	initSeams(t, false, initFailReader{t})
-	if code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...); code != exitOK {
-		t.Fatalf("first init %d %q", code, errs)
-	}
-	code, out, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...)
-	if code != exitOK {
-		t.Fatalf("second init %d %q", code, errs)
-	}
-	if !strings.Contains(out, "already installed: ") || strings.Count(out, initNote) != 1 {
-		t.Fatalf("output %q", out)
-	}
-}
-
-// @spec-ref: openspec/specs/lotan/cli/spec.md#init installs harness assets only with --user
-func TestInitUserScopeOutputCarriesNoRepoScopeNote(t *testing.T) {
-	repo, dest := harnessSetup(t)
-	code, out, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...)
-	if code != exitOK {
-		t.Fatalf("exit %d %q", code, errs)
-	}
-	if strings.Count(out, initNote) != 0 {
-		t.Fatalf("repo-scope note in user output %q", out)
-	}
-	if want := "note: harness assets under " + harnessRoot + " install to " + dest; !strings.Contains(out, want) {
-		t.Fatalf("missing %q in %q", want, out)
-	}
-}
-
 func TestUserScopeRepairsAntigravityPluginDrift(t *testing.T) {
 	repo, home := initBare(t)
 	initSeams(t, false, initFailReader{t})
-	if code, _, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init exit %d: %s", code, errs)
 	}
 	dest := filepath.Join(home, ".gemini", "config", "plugins", "lotan")
@@ -232,16 +192,16 @@ func TestUserScopeRepairsAntigravityPluginDrift(t *testing.T) {
 	if err := os.WriteFile(hooks, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := runVerifyJSON(t, repo, true); code != exitDrift {
+	if code, _ := runVerifyJSON(t, repo, false); code != exitDrift {
 		t.Fatalf("verify of changed plugin exit %d", code)
 	}
-	if code, _, errs := runCapture(t, "--repo", repo, "update", "--assets-only", "--user"); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "update", "--assets-only"); code != exitOK {
 		t.Fatalf("update exit %d: %s", code, errs)
 	}
 	if repaired, err := os.ReadFile(hooks); err != nil || !bytes.Equal(repaired, original) {
 		t.Fatalf("plugin hooks not restored: %v", err)
 	}
-	if code, _ := runVerifyJSON(t, repo, true); code != exitOK {
+	if code, _ := runVerifyJSON(t, repo, false); code != exitOK {
 		t.Fatalf("verify of repaired plugin exit %d", code)
 	}
 }

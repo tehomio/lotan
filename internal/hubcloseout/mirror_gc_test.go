@@ -2,6 +2,7 @@ package hubcloseout
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -327,5 +328,58 @@ func TestMaintainOrphanMirrorEvictionAndNilRepoSetFailSafe(t *testing.T) {
 	}
 	if _, err := os.Stat(mirrors.Path(orphanFresh.HubRepoID)); err != nil {
 		t.Errorf("orphanFresh mirror (< 24h) was evicted prematurely: %v", err)
+	}
+}
+
+// TestMaintainEvictsAStaleFirstCloneOnlyWhenNoCloneIsInFlight: a side
+// directory a stopped server left mid-clone is reclaimed once aged; one a
+// clone is still writing, or a fresh one, is kept.
+func TestMaintainEvictsAStaleFirstCloneOnlyWhenNoCloneIsInFlight(t *testing.T) {
+	inflightRepo := hubstore.Repo{HubRepoID: "org/inflight", GitRemoteURL: "https://forge.example.com/org/inflight.git"}
+	run := newCloneRunner()
+	gate := run.gate(inflightRepo.GitRemoteURL)
+	m := &Mirrors{Dir: t.TempDir(), Runner: run}
+	// Cleanups run LIFO: the gate is released before waitClones waits.
+	t.Cleanup(m.waitClones)
+	t.Cleanup(func() { close(gate.release) })
+	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	side := func(id string, age time.Duration) string {
+		t.Helper()
+		p := m.Path(id) + cloneSuffix
+		if err := os.MkdirAll(filepath.Join(p, "objects"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "objects", "pack"), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	if err := m.WithContext(NoCloneWait(context.Background()), inflightRepo, noop); !errors.Is(err, ErrMirrorNotReady) {
+		t.Fatalf("session during the first clone: err = %v, want ErrMirrorNotReady", err)
+	}
+	select {
+	case <-gate.started:
+	case <-time.After(acquireTimeout):
+		t.Fatal("the first clone was never started")
+	}
+	stale := side("org/stale", 2*time.Hour)
+	inflight := side(inflightRepo.HubRepoID, 2*time.Hour)
+	fresh := side("org/fresh", time.Minute)
+
+	res, err := m.Maintain(context.Background(), nil, MirrorGCOptions{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("Maintain: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) || res.ReclaimedBytes <= 0 {
+		t.Errorf("stale side directory kept (%v), reclaimed %d", err, res.ReclaimedBytes)
+	}
+	for _, kept := range []string{inflight, fresh} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s removed: %v", kept, err)
+		}
 	}
 }

@@ -84,19 +84,60 @@ func (s *Server) handleSupervisorHeartbeat(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "bad-request", "statusText must be at most 256 bytes")
 		return
 	}
-	writeProto(w, http.StatusOK, s.reg.HeartbeatSupervisor(&body))
+	p, ok := PrincipalFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden", "no authenticated principal")
+		return
+	}
+	// A repository-scoped caller may create a new supervisor, but an existing
+	// one, or an id with an open stream, only when it covers the supervisor's
+	// credential scope and the stream's principal; the checks and the write
+	// are one step.
+	info, ok := s.svc.heartbeatSupervisorAs(&body, p)
+	if !ok {
+		s.denySupervisor(w, r, body.GetSupervisorId())
+		return
+	}
+	writeProto(w, http.StatusOK, info)
 }
 
-func (s *Server) handleSupervisors(w http.ResponseWriter, _ *http.Request) {
-	writeProto(w, http.StatusOK, s.reg.Supervisors())
+// denySupervisor writes and audits the 403 of a repository-scoped caller on a
+// supervisor whose credential scope it does not cover.
+func (s *Server) denySupervisor(w http.ResponseWriter, r *http.Request, id string) {
+	msg := supervisorRefusal(id)
+	s.auditDenied(r, "", msg)
+	writeError(w, http.StatusForbidden, "forbidden", msg)
+}
+
+// supervisorKeep is the SupervisorsWhere filter of r's principal: nil (all)
+// for an all-repo principal, the covered supervisors otherwise, and none for a
+// request without a principal.
+func supervisorKeep(r *http.Request) func(scope []string) bool {
+	p, ok := PrincipalFrom(r.Context())
+	if !ok {
+		return func([]string) bool { return false }
+	}
+	return scopeAdmit(p)
+}
+
+// handleSupervisors serves GET /api/v1/supervisors, limited to the
+// supervisors whose credential scope the caller's token covers.
+func (s *Server) handleSupervisors(w http.ResponseWriter, r *http.Request) {
+	writeProto(w, http.StatusOK, s.reg.SupervisorsWhere(supervisorKeep(r)))
 }
 
 func (s *Server) handleSupervisorDelete(w http.ResponseWriter, r *http.Request) {
-	if err := s.reg.RemoveSupervisor(r.PathValue("supervisorId")); err != nil {
+	id := r.PathValue("supervisorId")
+	p, _ := PrincipalFrom(r.Context())
+	err := s.svc.removeSupervisorAs(id, p, supervisorKeep(r))
+	switch {
+	case errors.Is(err, errSupervisorNotCovered):
+		s.denySupervisor(w, r, id)
+	case err != nil:
 		writeErr(w, err)
-		return
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleSupervisorRuntime returns a managed supervisor's runtime state: 404
@@ -124,12 +165,20 @@ func (s *Server) handleSupervisorRuntime(w http.ResponseWriter, r *http.Request)
 // ends when the supervisor is forgotten.
 func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("supervisorId")
+	p, _ := PrincipalFrom(r.Context())
+	// covered re-checks a scoped caller before every write: the supervisor's
+	// credential scope may widen while the stream is open (a Resync follows).
+	covered := func() bool { return p.AllowsRepo("") || s.supervisorCovered(p, id) }
 	updates, cancel, err := s.reg.SubscribeSupervisor(id)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	defer cancel()
+	if !covered() {
+		s.denySupervisor(w, r, id)
+		return
+	}
 	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -154,6 +203,11 @@ func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) 
 		case err != nil:
 			return false, nil // no state yet: nothing to send
 		}
+		// The scope may have narrowed while the state was read: end the
+		// stream rather than write a snapshot the token no longer covers.
+		if !covered() {
+			return true, nil
+		}
 		return false, write("snapshot", st)
 	}
 	if done, err := snapshot(); done || err != nil {
@@ -167,10 +221,16 @@ func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) 
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
+			if !covered() {
+				return
+			}
 			if _, err = fmt.Fprint(w, ": keepalive\n\n"); err == nil {
 				err = rc.Flush()
 			}
 		case u := <-updates:
+			if !covered() {
+				return
+			}
 			switch {
 			case u.Event != nil:
 				err = write("event", u.Event)
@@ -194,8 +254,19 @@ func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) 
 func (s *Server) relaySupervisor(w http.ResponseWriter, r *http.Request, cmd *hubpb.SupervisorCommand) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RelayTimeout)
 	defer cancel()
-	reply, err := s.svc.SupervisorCall(ctx, r.PathValue("supervisorId"), cmd)
+	id := r.PathValue("supervisorId")
+	var reply *hubpb.SupervisorReply
+	var err error
+	if p, _ := PrincipalFrom(r.Context()); p.AllowsRepo("") {
+		reply, err = s.svc.SupervisorCall(ctx, id, cmd)
+	} else {
+		// The open stream's principal is checked with the stream lookup, so a
+		// stream attached after the gate's check cannot be reached.
+		reply, err = s.svc.supervisorCallIf(ctx, id, cmd, func(sp Principal) bool { return scopeCovered(p, sp.Repos) })
+	}
 	switch {
+	case errors.Is(err, errSupervisorNotCovered):
+		s.denySupervisor(w, r, id)
 	case err != nil:
 		writeErr(w, err)
 	case reply.GetAck() == nil:
@@ -344,9 +415,12 @@ func (s *Server) handleSupervisorControl(w http.ResponseWriter, r *http.Request)
 var sseJSON = protojson.MarshalOptions{EmitUnpopulated: true}
 
 // handleEvents streams registry changes as server-sent events: first a
-// snapshot (hub, clients, one state per client with a state), then clients,
-// state, terminals, drains and leases events as they happen, the full snapshot again after a
-// resync, and a keepalive comment every KeepAlive.
+// snapshot (hub, clients, supervisors, one state per client with a state),
+// then clients, supervisors, state, terminals, drains and leases (and the
+// other repository-scoped) events as they happen, the full snapshot again
+// after a resync, and a keepalive comment every KeepAlive. A token that does
+// not cover every repository sees only the clients, supervisors and
+// repository events it covers; rows without a repository are hidden from it.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	events, cancel := s.reg.Subscribe()
 	defer cancel()
@@ -354,6 +428,38 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
+
+	p, _ := PrincipalFrom(r.Context())
+	scoped := !p.AllowsRepo("")
+	clients := func() *hubpb.ClientList {
+		list := s.reg.List()
+		if scoped {
+			list.Clients = slices.DeleteFunc(list.Clients, func(c *hubpb.ClientInfo) bool { return !p.AllowsRepo(c.GetRepoName()) })
+		}
+		return list
+	}
+	supervisors := func() *hubpb.SupervisorList { return s.reg.SupervisorsWhere(supervisorKeep(r)) }
+	clientAllowed := func(clientID string) bool {
+		if !scoped {
+			return true
+		}
+		name, err := s.reg.RepoName(clientID)
+		return err == nil && p.AllowsRepo(name)
+	}
+	// Positive repository verdicts hold for the stream's life; a negative one
+	// is asked again, so a repository registered later is not hidden for good.
+	allowedRepos := map[string]bool{}
+	repoAllowed := func(hubRepoID string) bool {
+		if !scoped || allowedRepos[hubRepoID] {
+			return true
+		}
+		ok, err := principalAllowsHubRepo(r, s.opts.Store, hubRepoID)
+		if err != nil || !ok {
+			return false
+		}
+		allowedRepos[hubRepoID] = true
+		return true
+	}
 
 	write := func(event string, m proto.Message) error {
 		b, err := sseJSON.Marshal(m)
@@ -366,6 +472,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return rc.Flush()
 	}
 	writeState := func(clientID string) error {
+		if !clientAllowed(clientID) {
+			return nil
+		}
 		st, err := s.reg.State(clientID)
 		if err != nil {
 			return nil // no state yet (or forgotten): nothing to send
@@ -376,11 +485,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		if err := write("hub", s.hubInfo()); err != nil {
 			return err
 		}
-		list := s.reg.List()
+		list := clients()
 		if err := write("clients", list); err != nil {
 			return err
 		}
-		if err := write("supervisors", s.reg.Supervisors()); err != nil {
+		if err := write("supervisors", supervisors()); err != nil {
 			return err
 		}
 		for _, c := range list.GetClients() {
@@ -407,17 +516,23 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case ev := <-events:
 			switch ev.Kind {
 			case ChangeClients:
-				err = write("clients", s.reg.List())
+				err = write("clients", clients())
 			case ChangeSupervisors:
-				err = write("supervisors", s.reg.Supervisors())
+				err = write("supervisors", supervisors())
 			case ChangeState:
 				err = writeState(ev.ClientID)
 			case ChangeTerminals:
+				if !clientAllowed(ev.ClientID) {
+					break
+				}
 				_, err = fmt.Fprintf(w, "event: terminals\ndata: {\"clientId\":%s}\n\n", strconv.Quote(ev.ClientID))
 				if err == nil {
 					err = rc.Flush()
 				}
-			case ChangeDrains, ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs, ChangeReleasePipeline:
+			case ChangeDrains, ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs, ChangeReleasePipeline, ChangeDevOps:
+				if !repoAllowed(ev.HubRepoID) {
+					break
+				}
 				_, err = fmt.Fprintf(w, "event: %s\ndata: {\"hubRepoId\":%s}\n\n", ev.Kind, strconv.Quote(ev.HubRepoID))
 				if err == nil {
 					err = rc.Flush()

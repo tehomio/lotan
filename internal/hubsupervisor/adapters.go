@@ -542,7 +542,7 @@ func (m MirrorForges) WithForge(ctx context.Context, hubRepoID string, fn func(s
 	if err != nil {
 		return err
 	}
-	return m.Mirrors.With(repo, func(path string, _ process.Runner) error { return fn(f, path) })
+	return m.Mirrors.WithContext(ctx, repo, func(path string, _ process.Runner) error { return fn(f, path) })
 }
 
 // DirectForges is a ForgeOpener that opens no bare mirror: it hands fn an
@@ -946,6 +946,10 @@ func (d *DeployRunner) now() time.Time {
 // run executes the deploy of one deploy-exec wake. handled is false when no
 // adapter deploys it; follow are the wakes a refusal or failure raises.
 func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException) (handled bool, follow []supervisorflows.WakeException) {
+	// A periodic run reaches here under NoCloneWait; an approved deploy is
+	// committed once it runs, so its commit check waits for a mirror that is
+	// still being cloned rather than failing on it.
+	ctx = hubcloseout.WaitForClone(ctx)
 	repo, bead := e.Repo, e.Target
 	adapter := ""
 	if d.Adapter != nil {
@@ -1052,6 +1056,10 @@ type StagingRequest struct {
 // itself; a non-zero exit is a failed staging. It never opens a production
 // soak or touches the holds. The run is audited as release_plan.staging.exec.
 func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubdeploy.Result, error) {
+	// The release pipeline's periodic tick reaches here under NoCloneWait;
+	// a staging run's commit check waits for a mirror still being cloned
+	// rather than failing the qualification on it.
+	ctx = hubcloseout.WaitForClone(ctx)
 	if d == nil || d.Executor == nil {
 		return hubdeploy.Result{}, errors.New("staging: no deploy executor is configured")
 	}

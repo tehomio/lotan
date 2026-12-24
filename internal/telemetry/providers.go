@@ -56,7 +56,10 @@ type Options struct {
 	// service.name in OTEL_RESOURCE_ATTRIBUTES win over it). Empty selects
 	// the default, "lotan".
 	ServiceName string
-	Version     string
+	// Component overrides the lotan.component resource attribute. When empty,
+	// LongLived selects ComponentScheduler and ShortLived selects ComponentCLI.
+	Component string
+	Version   string
 	// Disabled makes Install return Disabled providers at once, before it
 	// reads any OTLP file or opens any socket. The effective repository
 	// [telemetry] enabled = false sets it.
@@ -390,9 +393,12 @@ func versionOrUnknown(v string) string {
 // version, namespace and component attributes. service.name falls back to
 // opts.ServiceName, then "lotan", when the environment does not set it.
 func newResource(ctx context.Context, opts Options, v string) (*resource.Resource, error) {
-	component := ComponentCLI
-	if opts.Mode == LongLived {
-		component = ComponentScheduler
+	component := opts.Component
+	if component == "" {
+		component = ComponentCLI
+		if opts.Mode == LongLived {
+			component = ComponentScheduler
+		}
 	}
 	envRes, err := resource.New(ctx, resource.WithFromEnv())
 	if err != nil {

@@ -19,28 +19,38 @@ and generated adapters.
   `mise run go:adapters:check`. The agy agents moved from the retired
   gitignored `.lotan/agy-agents/`; `init`/`update` retire the old generated
   files.
-- User scope (`lotan init --user`): inlined persona agents at
-  `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` (agy) and
-  `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` (Pi), for worktrees and
-  stealth checkouts without `.lotan/`. `lotan activate --user` merges the
-  ladder's `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}`
-  into `$PI_CODING_AGENT_DIR/settings.json` and nothing else.
-- `lotan tiers resolve [--agy] [--family F | --provider P] [--user] [--json]
-  <persona>` — offline, read-only binding lookup over the layered ladder (the
-  reader `launch.mjs` calls); `--agy` reads `agy-tiers.toml` (core, `~/.lotan`,
-  the checkout's `.agents/agy-tiers.toml`, the repo home layer) and honors the
-  checkout's `.agents/overlay/`. In a linked worktree without `.lotan/` the
-  core comes from the primary checkout; under `LOTAN_STEALTH=1` or
-  `[repo] mode = "stealth"` no checkout `.agents/*` is read. Exit 1 when the
-  ladder cannot satisfy the request.
+- User and consumer scope (plain `lotan init` in any consumer repository or
+  outside a repository): core suite at `~/.lotan/user-assets/`, formulas at
+  `~/.beads/formulas/`, user render at `~/.lotan/user-assets/rendered/`,
+  per-repository consumer render at `~/.lotan/repos/<hash>/rendered/`, and
+  inlined persona agents at `~/.gemini/config/plugins/lotan/agents/agy-<name>.md`
+  (agy, plus `agy-ovl-<h8>-<name>.md` for per-repository overlay personas) and
+  `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` (Pi), with repo-relative
+  `.lotan/` references rewritten to absolute paths. Plain `lotan activate`
+  outside a repository merges the user ladder's
+  `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}` into
+  `$PI_CODING_AGENT_DIR/settings.json`; in a consumer repository it also
+  re-renders `~/.lotan/repos/<hash>/rendered/.pi/settings.json`. The `--user`
+  and `--stealth` flags were removed and exit `2`.
+- `lotan tiers resolve [--agy] [--family F | --provider P] [--json]
+  <persona>` — offline, read-only binding lookup over the detected scope's
+  layered ladder (the reader `launch.mjs` calls). `--agy` reads
+  `agy-tiers.toml` instead of `tiers.toml`. Layers compose core
+  (`~/.lotan/user-assets/.lotan/adapters/` in consumer/user scope, or the
+  checkout in `tehomio/lotan`), `~/.lotan/overlay/`, committed `.agents/`
+  (inside a repository), and `~/.lotan/overlay/repos/<key>/` (inside a
+  repository). Committed `.agents/overlay/` is never read. Exit `1` when the
+  ladder cannot satisfy the request; exit `2` on usage errors (including removed
+  `--user`/`--stealth`).
 
 ## 15-Persona SDLC Roster
 
 The core neutral suite ships 14 personas under `.lotan/personas/` across four
 capability tiers (`frontier`, `capable`, `balanced`, `efficient`) defined in
 `.lotan/adapters/tiers.toml`. Consumer repositories may add domain-specific
-overlay personas under `.agents/overlay/personas/` (for example, an
-infrastructure seat) and override tier bindings in `.agents/tiers.toml`.
+overlay personas under `~/.lotan/overlay/repos/<key>/personas/` (for example, an
+infrastructure seat) and override tier bindings in `~/.lotan/overlay/tiers.toml`,
+`.agents/tiers.toml` or `~/.lotan/overlay/repos/<key>/tiers.toml`.
 
 ## Skill test suite
 
@@ -181,16 +191,29 @@ Otherwise a correct agent stops on the empty sandbox and the case fails.
 
 ## Overlay layers and modes
 
-Overlays compose in three layers, in order: the user-global
-`~/.lotan/overlay/` (trusted), the committed `.agents/overlay/` (untrusted)
-and the per-repository home-local `~/.lotan/repos/<key>/overlay/` (trusted).
+Overlays are user-level only and compose in two layers, in order: the
+user-global `~/.lotan/overlay/` and the per-repository
+`~/.lotan/overlay/repos/<key>/` (where `<key>` is the lowercase `owner/repo`
+key parsed from `origin`, `<host>/<owner>/<repo>` for non-GitHub hosts, or the
+64-hex path hash when `origin` is absent or unusable). There is no committed
+`.agents/overlay/` layer: a committed `.agents/overlay/` is never read at
+runtime, and `lotan verify` reports it as a leftover.
+
+Both user overlay layers enforce the private-file rule (owner-owned, regular
+files, mode `0600`, no symlinks). The overlay walker ignores the reserved root
+entries `repos/`, `config.toml`, `lifecycle.toml`, `tiers.toml`,
+`agy-tiers.toml` and `blast-radius.toml`. `deploy/` (the local deploy adapter)
+is allowed only in the per-repository user layer
+`~/.lotan/overlay/repos/<key>/deploy/`. Per-repository overlay formulas are
+refused at render and reported by `lotan verify` because `bd` has no
+per-repository formula search path outside the checkout; global overlay
+formulas go to `~/.beads/formulas/`.
+
 Each layer has its own `overlay.toml`; an entry may set `mode`:
 
 - `add` (the default) declares a new asset. It is refused (`shadowing`) when
-  core or an earlier layer already renders to its destination. A repository
-  `add` asset renders the same pointer stub as before
-  (``Read `.agents/overlay/...` ``); a home-layer `add` asset points at its
-  absolute file.
+  core or an earlier layer already renders to its destination. An `add` asset
+  points at its absolute file under `~/.lotan/overlay/`.
 - `append` (skills, workflows, personas) adds a body after the target's. The
   target must exist in core or an earlier layer (`missing-target`). The
   rendered adapter inlines the target's source body (frontmatter stripped)
@@ -202,25 +225,26 @@ Each layer has its own `overlay.toml`; an entry may set `mode`:
   body in place of everything before it. The installer does not support
   formula overrides yet, so rendering refuses them.
 
-A materialised formula's first-line `# lotan-overlay-source:` marker is the only
-spelling recognised; the pre-rename `lotan` spelling is not.
-
 Scripts are `add`-only. An `append` or `override` entry may set only `mode`
 and, for a persona, `exclude_tools`. A composed persona keeps its generated
 frontmatter and `## Context brief` ahead of the inlined body. Core personas
 with `role = "review"` in `adapter.toml` `[roles]` are read-only seats: an
 overlay entry whose `exclude_tools` for one of them drops `edit` or `write` is
-refused in every layer, trusted home layers included, not only the untrusted
-repository layer. `lotan init`, `update` and `verify` render the
-repository layer only for now; `adapters.RenderRepoLayered` composes all three.
+refused in every layer. `lotan init`, `update` and `verify` compose the user
+layers into `~/.lotan/user-assets/rendered/` (global layer) and
+`~/.lotan/repos/<hash>/rendered/` (both layers) through
+`adapters.RenderRepoLayered`.
 
 ## Tier ladder layers and enterprise providers
 
-`tiers.LoadLayered` merges four ladders key by key: the shipped
-`.lotan/adapters/tiers.toml`, the user-global `~/.lotan/tiers.toml`, the
-committed `.agents/tiers.toml` and the home-local
-`~/.lotan/repos/<key>/tiers.toml`. Config load checks `[top_tier]`,
-`[spawn_budget.tiers]` and `usage.auth_keys` against that merged ladder.
+`tiers.LoadLayered` merges four ladders key by key: core
+(`~/.lotan/user-assets/.lotan/adapters/tiers.toml` in consumer/user scope, or
+the checkout's `.lotan/adapters/tiers.toml` in `tehomio/lotan`), the
+user-global `~/.lotan/overlay/tiers.toml`, the committed `.agents/tiers.toml`
+(optional), and the per-repository user layer
+`~/.lotan/overlay/repos/<key>/tiers.toml` (`agy-tiers.toml` follows the same
+four layers). Config load checks `[top_tier]`, `[spawn_budget.tiers]` and
+`usage.auth_keys` against that merged ladder.
 
 `[providers.<name>]` binds a provider name used in tier bindings to a backend
 (`anthropic`, `openai`, `google`, `bedrock`, `vertex`, `azure-openai`,
@@ -231,16 +255,16 @@ needs `region`; `vertex` needs `project` and `region`; `azure-openai` needs
 `base_url` must be `https://`, or `http://` on a loopback host.
 
 The whole `[providers.*]` table is local-only. It is refused in the committed
-`.agents/tiers.toml`, and in `.shachar/adapters/tiers.toml` whenever the core root is
+`.agents/tiers.toml`, and in `.lotan/adapters/tiers.toml` whenever the core root is
 the repository itself, naming the file and the dotted key (never the value). A
 repository therefore cannot redirect endpoints or credentials. Define providers in
-`~/.shachar/tiers.toml` or `~/.shachar/repos/<key>/tiers.toml`. Both must be `0600`,
+`~/.lotan/overlay/tiers.toml` or `~/.lotan/overlay/repos/<key>/tiers.toml`. Both must be `0600`,
 owned by you, and not symlinks or hard links; otherwise `tiers.LoadLayered` fails closed
-naming the file. Every directory below `~/.shachar` must be `0700` and owned by you, and
-`~/.shachar` and your home directory must not be writable by group or others.
+naming the file. Every directory below `~/.lotan` must be `0700` and owned by you, and
+`~/.lotan` and your home directory must not be writable by group or others.
 
-In stealth mode (`RepoRoot` blank) the repo tier file and `.agents/overlay/` are skipped,
-but the two home tier files and the home overlays still load.
+Outside a repository (user scope), only the core ladder and
+`~/.lotan/overlay/tiers.toml` (or `agy-tiers.toml`) are read.
 
 ## Scheduler integration test suite
 

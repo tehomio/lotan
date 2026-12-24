@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -571,4 +572,252 @@ func TestDefectsAttributeTheirBeadToTheDeployedEpicOrFallBackToTheCommit(t *test
 			}
 		})
 	}
+}
+
+// flakySoakStore fails ListDeploySoaks while err is set.
+type flakySoakStore struct {
+	DefectsStore
+	err error
+}
+
+func (s *flakySoakStore) ListDeploySoaks(ctx context.Context, repo string, limit int) ([]hubstore.DeploySoak, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.DefectsStore.ListDeploySoaks(ctx, repo, limit)
+}
+
+// correlatedOrigins answers DeployOrigin with the real correlator over src.
+type correlatedOrigins DeployOriginSources
+
+func (c correlatedOrigins) DeployOrigin(_ context.Context, _ DefectsTarget, q DeployOriginQuery) (DeployOrigin, error) {
+	return CorrelateDeployOrigin(DeployOriginSources(c), q)
+}
+
+func TestDefectsUnreadableSoakListLeavesAttributionForALaterPass(t *testing.T) {
+	const (
+		epic    = "app-epica"
+		shaDep  = "aaaaaaa1111111111111111111111111111111aa"
+		headSHA = "1234567890abcdef1234567890abcdef12345678"
+	)
+	// The running deploy's bead belongs to app-epica, while its merge
+	// commit subject names a bead of app-epicb: only the soak's deploy bead
+	// gives the right epic.
+	tracker := map[string]beads.Record{
+		"app-epica": {ID: "app-epica", IssueType: "epic"},
+		"app-epicb": {ID: "app-epicb", IssueType: "epic"},
+		"app-dep1":  {ID: "app-dep1", IssueType: "task", Parent: "app-epica"},
+		"app-wrk2":  {ID: "app-wrk2", IssueType: "task", Parent: "app-epicb"},
+	}
+	cases := []struct {
+		name      string
+		deploySHA string
+	}{
+		{name: "defect naming no deploy skips the HEAD fallback"},
+		// It fired before its deploy's soak started (a delayed soak
+		// record): the soak its deploy commit names still supplies the
+		// deploy bead on the later pass.
+		{name: "defect naming its deploy commit skips the conflicting merge subject", deploySHA: shaDep},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newDfHarness(t, nil)
+			store := &flakySoakStore{DefectsStore: h.store, err: errors.New("soak table unreadable")}
+			h.flow.Store = store
+			h.flow.Origins = correlatedOrigins{
+				Show: func(id string) (beads.Record, error) {
+					if r, ok := tracker[id]; ok {
+						return r, nil
+					}
+					return beads.Record{}, fmt.Errorf("%s: %w", id, beads.ErrNotFound)
+				},
+				CommitSubject: func(sha string) (string, error) {
+					if sameCommit(sha, shaDep) {
+						return "feat: batch (app-wrk2) (#5)", nil
+					}
+					return "", nil
+				},
+				HeadCommit: func() (string, error) { return headSHA, nil },
+				IDPrefix:   "app",
+			}
+			h.soak(hubstore.DeploySoak{
+				SoakID: "s-run", DeploySHA: shaDep, DeployBeadID: "app-dep1", Status: string(defects.SoakHealthy),
+				StartedAt: testNow.Add(-2 * time.Hour), SoakEndsAt: testNow.Add(-time.Hour),
+			})
+
+			ev := h.event("checkout 500", "HTTP500", "p1", c.deploySHA)
+			if c.deploySHA != "" {
+				ev.OccurredAt = testNow.Add(-150 * time.Minute)
+			}
+			res := h.ingest(ev)
+			specs := h.beads.Specs()
+			if res.BeadID == "" || len(specs) != 1 {
+				t.Fatalf("result %+v with %d beads, want the forward-fix bead filed", res, len(specs))
+			}
+			if origin := defectOrigin(t, specs[0]); origin != nil || len(specs[0].CausedBy) != 0 ||
+				slices.Contains(specs[0].Labels, defects.LabelLegacyUnattributed) {
+				t.Fatalf("bead origin %+v, caused-by %v, labels %v; want no attribution while the soak list is unreadable",
+					origin, specs[0].CausedBy, specs[0].Labels)
+			}
+			if d := h.defect(res.Fingerprint); d.OriginEpic != "" || d.OriginCommit != "" || d.OriginConfidence != "" {
+				t.Fatalf("stored origin %q/%q/%q, want it unset", d.OriginEpic, d.OriginCommit, d.OriginConfidence)
+			}
+
+			store.err = nil
+			// The filed bead cannot be updated yet: the row stays unattributed
+			// so the next pass retries both.
+			h.beads.AnnotateErr = errors.New("tracker unreachable")
+			h.tick()
+			if d := h.defect(res.Fingerprint); d.OriginConfidence != "" {
+				t.Fatalf("stored origin %q while the bead could not be updated, want it unset", d.OriginConfidence)
+			}
+			h.beads.AnnotateErr = nil
+			h.tick()
+			d := h.defect(res.Fingerprint)
+			if d.OriginEpic != epic || d.OriginCommit != shaDep || d.OriginConfidence != string(defects.ConfidenceCorrelated) {
+				t.Errorf("stored origin after a later pass %q/%q/%q, want %q/%q/%q",
+					d.OriginEpic, d.OriginCommit, d.OriginConfidence, epic, shaDep, defects.ConfidenceCorrelated)
+			}
+			bead := h.beads.Specs()[0]
+			origin := defectOrigin(t, bead)
+			if !slices.Equal(bead.CausedBy, []string{epic}) || origin == nil || origin.OriginEpic != epic ||
+				origin.OriginConfidence != defects.ConfidenceCorrelated || slices.Contains(bead.Labels, defects.LabelLegacyUnattributed) {
+				t.Errorf("filed bead caused-by %v, origin %+v, labels %v after a later pass; want caused-by %s and its correlated defect_origin",
+					bead.CausedBy, origin, bead.Labels, epic)
+			}
+		})
+	}
+}
+
+// failingOrigins errors DeployOrigin while err is set.
+type failingOrigins struct {
+	DefectsOrigins
+	err error
+}
+
+func (o *failingOrigins) DeployOrigin(ctx context.Context, t DefectsTarget, q DeployOriginQuery) (DeployOrigin, error) {
+	if o.err != nil {
+		return DeployOrigin{}, o.err
+	}
+	return o.DefectsOrigins.DeployOrigin(ctx, t, q)
+}
+
+func TestDefectsLaterPassAttributesTheDeployTheDefectFiredAgainst(t *testing.T) {
+	const (
+		shaA = "aaaaaaa1111111111111111111111111111111aa"
+		shaB = "bbbbbbb2222222222222222222222222222222bb"
+	)
+	tracker := map[string]beads.Record{
+		"app-epica": {ID: "app-epica", IssueType: "epic"},
+		"app-epicb": {ID: "app-epicb", IssueType: "epic"},
+		"app-dep1":  {ID: "app-dep1", IssueType: "task", Parent: "app-epica"},
+		"app-fix9":  {ID: "app-fix9", IssueType: "task", Parent: "app-epicb"},
+	}
+	const headSHA = "1234567890abcdef1234567890abcdef12345678"
+	setup := func(t *testing.T, mutate func(*config.SupervisorDefects)) (*dfHarness, *flakySoakStore, *failingOrigins) {
+		h := newDfHarness(t, mutate)
+		store := &flakySoakStore{DefectsStore: h.store}
+		origins := &failingOrigins{DefectsOrigins: correlatedOrigins{
+			Show: func(id string) (beads.Record, error) {
+				if r, ok := tracker[id]; ok {
+					return r, nil
+				}
+				return beads.Record{}, fmt.Errorf("%s: %w", id, beads.ErrNotFound)
+			},
+			CommitSubject: func(string) (string, error) { return "", nil },
+			HeadCommit:    func() (string, error) { return headSHA, nil },
+			IDPrefix:      "app",
+		}}
+		h.flow.Store, h.flow.Origins = store, origins
+		h.soak(hubstore.DeploySoak{
+			SoakID: "s-a", DeploySHA: shaA, DeployBeadID: "app-dep1", Status: string(defects.SoakHealthy),
+			StartedAt: testNow.Add(-2 * time.Hour), SoakEndsAt: testNow.Add(-time.Hour),
+		})
+		return h, store, origins
+	}
+	laterSoak := func(h *dfHarness, id string) {
+		h.now = h.now.Add(time.Hour)
+		h.soak(hubstore.DeploySoak{
+			SoakID: id, DeploySHA: shaB, DeployBeadID: "app-fix9", Status: string(defects.SoakSoaking),
+			StartedAt: h.now, SoakEndsAt: h.now.Add(time.Hour),
+		})
+	}
+	wantEpicA := func(t *testing.T, d hubstore.Defect) {
+		t.Helper()
+		if d.OriginEpic != "app-epica" || d.OriginConfidence != string(defects.ConfidenceCorrelated) {
+			t.Errorf("origin %q/%q/%q after the later pass, want app-epica from the deploy running when it fired",
+				d.OriginEpic, d.OriginCommit, d.OriginConfidence)
+		}
+	}
+
+	t.Run("the fix deploy's soak never supplies the origin", func(t *testing.T) {
+		h, _, origins := setup(t, nil)
+		origins.err = errors.New("tracker unreachable")
+		res := h.ingest(h.event("checkout 500", "HTTP500", "p1", shaA))
+		h.beads.Close(res.BeadID)
+		h.tick() // remediating -> fixed
+		laterSoak(h, "s-fix")
+		h.tick() // fixed -> soaking on s-fix
+		if d := h.defect(res.Fingerprint); d.Status != string(defects.DefectSoaking) || d.SoakID != "s-fix" || d.OriginConfidence != "" {
+			t.Fatalf("defect %s on %s with origin %q, want unattributed and soaking on s-fix", d.Status, d.SoakID, d.OriginConfidence)
+		}
+		origins.err = nil
+		h.tick()
+		wantEpicA(t, h.defect(res.Fingerprint))
+	})
+
+	t.Run("a deployless defect never takes a later deploy or a later event's deploy", func(t *testing.T) {
+		h, store, _ := setup(t, nil)
+		store.err = errors.New("soak table unreadable")
+		res := h.ingest(h.event("checkout 500", "HTTP500", "p1", ""))
+		if d := h.defect(res.Fingerprint); res.BeadID == "" || d.OriginConfidence != "" {
+			t.Fatalf("result %+v, origin %q; want filed unattributed", res, d.OriginConfidence)
+		}
+		h.now = h.now.Add(2 * time.Hour)
+		h.soak(hubstore.DeploySoak{
+			SoakID: "s-b", DeploySHA: shaB, DeployBeadID: "app-fix9", Status: string(defects.SoakHealthy),
+			StartedAt: h.now.Add(-90 * time.Minute), SoakEndsAt: h.now.Add(-30 * time.Minute),
+		})
+		// The same defect fires again on the later deploy, backfilling it
+		// as the defect's deploy_sha.
+		again := h.event("checkout 500", "HTTP500", "p1", shaB)
+		again.Fingerprint = res.Fingerprint
+		h.ingest(again)
+		if d := h.defect(res.Fingerprint); d.DeploySHA != shaB || d.OccurrenceCount != 2 {
+			t.Fatalf("defect deploy %q after %d sightings, want the repeat's %q backfilled", d.DeploySHA, d.OccurrenceCount, shaB)
+		}
+		store.err = nil
+		h.tick()
+		wantEpicA(t, h.defect(res.Fingerprint))
+	})
+
+	t.Run("a held drain never takes the current deploy or HEAD", func(t *testing.T) {
+		h, store, _ := setup(t, func(p *config.SupervisorDefects) { p.MaxOpenDefectsPerRepo = 1 })
+		first := h.ingest(h.event("checkout 500", "HTTP500", "p1", shaA))
+		store.err = errors.New("soak table unreadable")
+		held := h.ingest(h.event("cart 500", "CART500", "p1", ""))
+		if held.BeadID != "" {
+			t.Fatalf("result %+v, want held by the open-defects cap", held)
+		}
+		// The deploy running when it fired is rolled back, so that context
+		// is unknown; a newer deploy is soaking and HEAD has moved on.
+		h.soak(hubstore.DeploySoak{
+			SoakID: "s-a", DeploySHA: shaA, DeployBeadID: "app-dep1", Status: string(defects.SoakRolledBack),
+			StartedAt: testNow.Add(-2 * time.Hour), SoakEndsAt: testNow.Add(-time.Hour),
+		})
+		laterSoak(h, "s-b")
+		store.err = nil
+		h.beads.Close(first.BeadID)
+		h.tick()
+		d := h.defect(held.Fingerprint)
+		specs := h.beads.Specs()
+		if d.BeadID == "" || len(specs) != 2 {
+			t.Fatalf("defect bead %q with %d beads, want the held defect filed", d.BeadID, len(specs))
+		}
+		if origin := defectOrigin(t, specs[1]); origin != nil || len(specs[1].CausedBy) != 0 ||
+			slices.Contains(specs[1].Labels, defects.LabelLegacyUnattributed) || d.OriginConfidence != "" {
+			t.Errorf("held bead origin %+v, caused-by %v, labels %v, stored %q/%q; want attribution unset",
+				origin, specs[1].CausedBy, specs[1].Labels, d.OriginEpic, d.OriginConfidence)
+		}
+	})
 }

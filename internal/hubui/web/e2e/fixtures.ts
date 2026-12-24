@@ -2,8 +2,9 @@
 //
 // - Data builders (hubInfo, client, supervisor, run, question, escalation,
 //   repoState, manyClients, releasePR, releasePlan, releaseQualification,
-//   releasePromotion) produce protojson-shaped fixtures;
-//   override any field.
+//   releasePromotion, devopsSummary, devopsSeries) produce protojson-shaped
+//   fixtures; override any field. DevOps reads default to a quiet hub
+//   (hasData: false).
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
 //   /api/v1/* REST call is answered from its current data (routes added with
 //   hub.on() take precedence), EventSource is replaced by an in-page fake that
@@ -21,6 +22,10 @@ import { test as base, expect, type Page, type TestInfo } from "@playwright/test
 import path from "node:path";
 import type {
   ClientInfo,
+  DevOpsSeries,
+  DevOpsSeriesKind,
+  DevOpsSummary,
+  DevOpsWindow,
   HubInfo,
   QuestionView,
   ReleaseOwnerView,
@@ -308,6 +313,41 @@ export function repoState(parts: FleetParts = {}): RepoState {
   } as RepoState;
 }
 
+/** A DevOps summary of hubRepoId over window; empty (hasData: false) unless overridden. */
+export function devopsSummary(hubRepoId: string, window: DevOpsWindow = "7d", over: Partial<DevOpsSummary> = {}): DevOpsSummary {
+  return {
+    hubRepoId,
+    window,
+    generatedAt: before(30),
+    hasData: false,
+    runs: 0,
+    wall: { p50Ms: 0, p90Ms: 0 },
+    run: { p50Ms: 0, p90Ms: 0 },
+    queue: { p50Ms: 0, p90Ms: 0 },
+    cacheHitRatio: null,
+    rerunRate: 0,
+    flakeRate: 0,
+    flakeWasteMinutes: 0,
+    topFlakes: [],
+    openRegressions: 0,
+    slos: [],
+    testExecutions: 0,
+    flakyExecutions: 0,
+    rerunWasteMinutes: 0,
+    ...over,
+  };
+}
+
+/** A DevOps series of hubRepoId; empty unless overridden. */
+export function devopsSeries(
+  hubRepoId: string,
+  kind: DevOpsSeriesKind = "ci_latency",
+  window: DevOpsWindow = "7d",
+  over: Partial<DevOpsSeries> = {},
+): DevOpsSeries {
+  return { hubRepoId, kind, subject: "", window, hasData: (over.points?.length ?? 0) > 0, points: [], changePoints: [], ...over };
+}
+
 /** A mocked request as the hub saw it. */
 export interface MockRequest {
   method: string;
@@ -433,6 +473,15 @@ export class HubMock {
     if (/^\/api\/v1\/clients\/[^/]+\/backlog$/.test(req.path)) return json(200, { beads: [], truncated: false });
     const drains = /^\/api\/v1\/repos\/([^/]+)\/drains$/.exec(req.path);
     if (drains) return json(200, { hubRepoId: decodeURIComponent(drains[1]), drains: [] });
+    const devops = /^\/api\/v1\/repos\/([^/]+)\/devops\/(summary|series|regressions)$/.exec(req.path);
+    if (devops) {
+      // A hub with a DevOps store and no telemetry yet.
+      const id = decodeURIComponent(devops[1]);
+      const window = (req.search.get("window") ?? "7d") as DevOpsWindow;
+      if (devops[2] === "summary") return json(200, devopsSummary(id, window));
+      if (devops[2] === "series") return json(200, devopsSeries(id, (req.search.get("kind") ?? "ci_latency") as DevOpsSeriesKind, window));
+      return json(200, { hubRepoId: id, hasData: false, regressions: [] });
+    }
     const rt = /^\/api\/v1\/repos\/([^/]+)\/release-train$/.exec(req.path);
     if (rt) {
       return json(200, {

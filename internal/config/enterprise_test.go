@@ -76,7 +76,6 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"forge.token_env", "[forge]\ntoken_env = \"TOKEN\"\n"},
 	// Default-deny: every key the committable allowlist leaves out.
 	{"state_dir", "state_dir = \"/tmp/hostile\"\n"},
-	{"repo.mode", "[repo]\nmode = \"committed\"\n"},
 	{"worker.wrapper", "[worker]\nwrapper = [\"/tmp/hostile\"]\n"},
 	{"worker.env.LD_PRELOAD", "[worker.env]\nLD_PRELOAD = \"/tmp/hostile.so\"\n"},
 	{"worker.env.PATH", "[worker.env.PATH]\n"},
@@ -166,7 +165,6 @@ func TestInvalidEnterpriseValuesAreRefusedNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[git]\nmerge_strategy = \"fast-forward\"\n", "git.merge_strategy"},
 		{"[forge.review_loop]\nmode = \"always\"\n", "forge.review_loop.mode"},
-		{"[repo]\nmode = \"hidden\"\n", "repo.mode"},
 		{"[worker.env_policy]\nmode = \"leak\"\n", "worker.env_policy.mode"},
 		{"[worker.sandbox]\nbackend = \"chroot\"\n", "worker.sandbox.backend"},
 		{"[worker.sandbox]\nproxy = \"socks5://user:secret@proxy.corp:1080\"\n", "worker.sandbox.proxy"},

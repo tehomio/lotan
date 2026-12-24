@@ -402,6 +402,7 @@ type renderer struct {
 	roles       map[string]string
 	reviewShell map[string]bool
 	agyModels   map[string]string
+	miroEnabled bool
 	owners      map[string]string
 	out         []archive.Entry
 }
@@ -506,7 +507,7 @@ const (
 )
 
 // RenderHarnesses derives the adapters of the other enabled harnesses from
-// rendered, the output of Render, RenderRepoLayered or RenderStealth, so the
+// rendered, the output of Render or RenderRepoLayered, so the
 // overlay composition and stealth absolute pointers carry over unchanged:
 // "claude" yields Claude Code subagents (.claude/agents/<persona>.md) and
 // skills (.claude/skills/<name>/SKILL.md), "codex" yields Codex skills

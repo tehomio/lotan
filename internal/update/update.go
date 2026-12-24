@@ -32,7 +32,7 @@
 //     what was uploaded, not provenance. Anyone with the release credential
 //     can ship a binary.
 //   - After the swap the NEW binary reconciles the assets, run as a child
-//     (`lotan --repo R [--json] update --assets-only [--user]`), because
+//     (`lotan --repo R [--json] update --assets-only`), because
 //     the new payload lives in the new binary, not this one. A child failure
 //     does not fail Apply; it is reported per target in Result.Assets.
 //   - A running loop does not restart panes: ReleaseWatch calls Apply and the
@@ -78,6 +78,12 @@ type Request struct {
 	JSON     bool             // child prints its JSON document
 	Runner   process.Runner   // nil = process.Default
 	Channel  Channel          // which releases to follow; "" = ChannelStable
+	// BeforeReconcile and AfterReconcile are optional hooks run by the
+	// release watch's start-of-image reconcile (migration before user-core
+	// reconcile; registered consumer renders and checkout retirement after).
+	// A failure warns and never stops the loop.
+	BeforeReconcile func() error
+	AfterReconcile  func() error
 	// Context bounds optional post-swap health/soak probes and rollback.
 	Context context.Context
 	// SoakDuration is an optional post-swap soak window; 0 runs only an immediate probe.
@@ -86,7 +92,7 @@ type Request struct {
 	KeepSnapshots int
 	// SkipSnapshot disables pre-upgrade snapshot capture when true.
 	SkipSnapshot bool
-	// VerifyHealth runs post-swap ProbeHealth (including `verify --user`) and
+	// VerifyHealth runs post-swap ProbeHealth (including user-scope `verify`) and
 	// auto-rolls back from the pre-upgrade snapshot on failure.
 	VerifyHealth bool
 	// ServerHealthURL is an optional http(s)://.../healthz URL verified during ProbeHealth.
@@ -149,18 +155,18 @@ const ExitRefused = 1
 // executable is the seam for locating the running binary.
 var executable = reload.Executable
 
-// AssetsArgv is the child command that reconciles one scope's assets.
+// AssetsArgv is the child command that reconciles the user scope's assets.
 // The argv and the child's exit statuses (see ExitRefused) are a stable
 // cross-version contract a release must never renumber or drop.
-func AssetsArgv(exe, repoRoot string, t install.Target, asJSON bool) []string {
-	argv := []string{exe, "--repo", repoRoot}
+func AssetsArgv(exe, repoRoot string, _ install.Target, asJSON bool) []string {
+	argv := []string{exe}
+	if repoRoot != "" {
+		argv = append(argv, "--repo", repoRoot)
+	}
 	if asJSON {
 		argv = append(argv, "--json")
 	}
 	argv = append(argv, "update", "--assets-only")
-	if t.Scope == install.ScopeUser {
-		argv = append(argv, "--user")
-	}
 	return argv
 }
 
@@ -287,11 +293,26 @@ func applyDefaults(req Request) (exe string, runner process.Runner, err error) {
 
 // reconcileTargets has the new binary at exe reconcile each target's assets;
 // a failed child is reported in its AssetRun, never as an error.
+//
+// Without a RepoRoot (user scope, including the deprecated --user) each child
+// runs in a fresh temp directory with UserScopeEnv, like ProbeHealth and
+// Rollback, so it cannot resolve the caller's working directory or
+// $LOTAN_REPO into a repository scope and touch that checkout.
 func reconcileTargets(runner process.Runner, exe string, req Request) []AssetRun {
 	var runs []AssetRun
 	for _, t := range req.Targets {
 		argv := AssetsArgv(exe, req.RepoRoot, t, req.JSON)
-		out, runErr := runner.Run(argv, process.Options{Timeout: 2 * time.Minute, NoCheck: true})
+		opts := process.Options{Timeout: 2 * time.Minute, NoCheck: true}
+		if req.RepoRoot == "" {
+			dir, dirErr := os.MkdirTemp("", "lotan-update-assets-*")
+			if dirErr != nil {
+				runs = append(runs, AssetRun{Target: t, Argv: argv, ExitCode: -1, Stderr: "temp dir: " + dirErr.Error()})
+				continue
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			opts.Cwd, opts.Env = dir, UserScopeEnv()
+		}
+		out, runErr := runner.Run(argv, opts)
 		run := AssetRun{Target: t, Argv: argv, ExitCode: out.ReturnCode, Stdout: out.Stdout, Stderr: out.Stderr}
 		if runErr != nil {
 			run.ExitCode, run.Stderr = -1, runErr.Error()

@@ -37,7 +37,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -84,12 +84,14 @@ func runContract(t *testing.T, open backend) {
 		"reset counters":                         testCounters,
 		"vault lease accessor lifecycle":         testVaultLeases,
 		"flow state crud":                        testFlowState,
+		"devops runs, jobs, tests, regressions":  testDevOps,
 		"defect store":                           testDefectStore,
 		"supervisor budgets rolling window":      testSupervisorBudgets,
 		"release pr crud filter cascade":         testReleasePRs,
 		"release pipeline store":                 testReleasePipeline,
 		"release owner generations":              testReleaseOwnerGenerations,
 		"release owner corrupt record":           testReleaseOwnerCorruptRecord,
+		"release owner generation monotonic":     testReleaseOwnerGenerationMonotonic,
 		"release plan conditional state update":  testUpdateReleasePlanIfState,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
@@ -1772,10 +1774,25 @@ func testReleasePipeline(t *testing.T, s Store) {
 	}
 
 	// Second upsert for the same (hub_repo_id, head_sha, component, cycle) with a
-	// different QualID updates in place while preserving the original QualID & StartedAt.
+	// colliding different QualID fails with ErrReleaseQualConflict without overwriting.
 	doneAt := t0.Add(5 * time.Minute)
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID:    "q-dup-collides",
+		HubRepoID: "o/r",
+		PlanID:    "plan-1",
+		HeadSHA:   "sha-old",
+		Component: "lotan",
+		Cycle:     1,
+		Status:    ReleaseQualFailed,
+		StartedAt: t0.Add(time.Hour),
+		UpdatedAt: doneAt,
+	}); !errors.Is(err, ErrReleaseQualConflict) {
+		t.Fatalf("UpsertReleaseQualification(colliding qualId) err = %v, want ErrReleaseQualConflict", err)
+	}
+
+	// Second upsert for the same (hub_repo_id, head_sha, component, cycle) with an
+	// empty QualID updates in place while preserving the original QualID & StartedAt.
 	q1Updated, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
-		QualID:            "q-dup-ignored",
 		HubRepoID:         "o/r",
 		PlanID:            "plan-1",
 		HeadSHA:           "sha-old",

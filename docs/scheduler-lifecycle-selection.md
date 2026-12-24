@@ -475,11 +475,11 @@ the pull request title and the supervisor's handoff are in
 - `command`: a read-only probe run as `sh -c` in the repository. Required by
   `command` mode. Exit `0` confirms, `75` is pending, anything else fails. It
   is never executed by config resolution, only at closeout. It is local-only:
-  it may come only from `~/.shachar/lifecycle.toml` or
-  `~/.shachar/repos/<key>/lifecycle.toml` (both `0600`), never from the committed
-  `.agents/lifecycle.toml` or a repo-backed `.shachar/adapters/lifecycle.toml`. At
+  it may come only from `~/.lotan/overlay/lifecycle.toml` or
+  `~/.lotan/overlay/repos/<key>/lifecycle.toml` (both `0600`), never from the committed
+  `.agents/lifecycle.toml` or a repo-backed `.lotan/adapters/lifecycle.toml`. At
   closeout it runs with the `[worker.env_policy]` scrub applied and the five
-  `SHACHAR_*` probe variables added.
+  `LOTAN_*` probe variables added.
 - `timeout_minutes`: `1` to `240`, default `45`. A stage still waiting after
   this long becomes `release-failed`.
 
@@ -587,6 +587,34 @@ violation is refused on load naming the key, and `lotan verify` reports it. A
 home-local layer can set `enabled = false` to turn the sync off on one
 workstation without changing committed config.
 
+The Miro direct-MCP tools are granted to one persona only,
+`architecture-diagrammer`, which `deploy-close` spawns for `docs-arch-miro-sync`.
+`architecture-documenter`, which runs the pre-PR `docs-arch-update` step
+(Direct `arch-docs`, Full `docs-archive`) on every build, declares no `tools`
+allowlist and so keeps Pi's normal builtins and needs no MCP server: a Miro
+outage or expired login never stops it. Any `mcp:` entry turns Pi's `tools`
+into a strict allowlist that refuses the child launch when a selected server or
+tool is missing, so an unreachable or logged-out Miro server refuses only the
+`architecture-diagrammer` launch, which `deploy-close` records as a warning
+without changing the board or blocking closeout.
+
+When `[architecture.miro]` resolves to `enabled = true`, the Pi adapter renderer
+(`internal/adapters`: `RenderRepo`, `RenderRepoLayered`, `RenderStealth`) emits
+the `tools` allowlist declared for `architecture-diagrammer` (`read`, `bash`,
+`grep`, `find`, `ls` plus the five `mcp:miro/canvas_*` selectors). For a
+repo-scope install (`RenderRepo`), the grant follows the repository's
+`.agents/lifecycle.toml` so committed adapters stay machine-independent; a
+home-local override affects adapter rendering only in stealth or layered renders
+(`RenderStealth`, `RenderRepoLayered`). When `enabled` is `false` — including
+pure `Render`, user-scope renders, and repos without Miro configured — the
+renderer omits that `tools` key so Pi does not enforce a strict allowlist
+against a missing or disconnected Miro server. Under Pi's built-in MCP
+(`~/.pi/agent/mcp.json`, without `pi-mcp-adapter`), foreground direct subagent
+children connect configured `mcp.json` servers themselves; `async: true` is only
+required for servers registered by ambient extensions, so
+`architecture-diagrammer` runs under Lotan's foreground-only worker dispatch
+contract (`GrantsSentence`) without background delegation.
+
 ## The `[ux]` table
 
 The optional `[ux]` table declares the repository's user-interface surface, the
@@ -628,18 +656,26 @@ is refused on load naming the key, and `lotan verify` reports it. The cross-fiel
 rules apply to the effective values: `paths` without `surface` is refused, and
 `native`, `tui` or `hybrid` with `paths` but no `verify_command` is refused.
 
-**Where it is set.** The core declaration `.lotan/adapters/lifecycle.toml` sets
-no `[ux]` by default, then the user's `~/.lotan/lifecycle.toml`, the repository's
-`.agents/lifecycle.toml`, and the home-local `~/.lotan/repos/<key>/lifecycle.toml`.
-Unlike `release.command`, every `[ux]` field may come from a committed layer.
+**Where it is set.** The core declaration `.lotan/adapters/lifecycle.toml`
+(under `~/.lotan/user-assets/` in consumer/user scope, or the checkout in
+`tehomio/lotan`) sets no `[ux]` by default, then the user-global
+`~/.lotan/overlay/lifecycle.toml`, the optional committed
+`.agents/lifecycle.toml`, and the per-repository user layer
+`~/.lotan/overlay/repos/<key>/lifecycle.toml`. Unlike `release.command` and
+`deploy_adapter`, every `[ux]` field may come from a committed layer. Placing
+`[ux]` (or any other lifecycle table) in a `config.toml` or `.agents/lotan.toml`
+layer emits one warning per layer naming the table and `lifecycle.toml` and is
+reported by `lotan verify` (exit `1`), though it still loads so older checkouts
+keep running until migrated.
 
 **Routing to `ux-designer`.** A non-empty effective `ux.paths` appends a
 `ux-designer` entry to `package_owners` (engineer tier `none`, owning exactly
-those prefixes, with the layer that set `paths` as its source). Stealth mode
-(no repository root) skips only the `.agents/overlay/overlay.toml` read and still
-binds `ux.paths`. A repository overlay that also registers `ux-designer` is
-refused as a duplicate. `lotan status` lists the owner under `package_owners`
-as `ux-designer [<source>]`.
+those prefixes, with the layer that set `paths` as its source). Committed
+`.agents/overlay/` is never read; user-level overlay personas under
+`~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/` still compose, and a
+user overlay that also registers `ux-designer` is refused as a duplicate.
+`lotan status` lists the owner under `package_owners` as
+`ux-designer [<source>]`.
 
 **The `ux-verify` gate.** The `ux-verify` step runs in the `lotan-build-direct`
 formula after `implement` and in `lotan-build` after `packages-barrier`

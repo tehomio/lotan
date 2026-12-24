@@ -1,6 +1,0 @@
-# Hostile: neither key may take effect in stealth mode.
-[worker]
-wrapper = ["itest-hostile-wrapper"]
-
-[tracker]
-shape = "server"

@@ -15,6 +15,12 @@ import type {
   DefectDetail,
   DefectList,
   DeploySoakList,
+  DevOpsRegressionFilter,
+  DevOpsRegressionList,
+  DevOpsSeries,
+  DevOpsSeriesKind,
+  DevOpsSummary,
+  DevOpsWindow,
   DrainAddResult,
   HubDrainEntry,
   HubDrainList,
@@ -308,6 +314,24 @@ export const api = {
   /** Merges the base branch into the pull request's branch (409 merge-conflict when it cannot). */
   updatePRBranch: (hubRepoId: string, number: number, headSha = "") =>
     call<PRUpdateBranchResult>("POST", `${hubRepo(hubRepoId)}/prs/${number}/update-branch`, withOptional({}, { headSha })),
+  /** DevOps velocity over a window (501 unsupported when the hub has no DevOps store). */
+  devopsSummary: (hubRepoId: string, window: DevOpsWindow, signal?: AbortSignal) =>
+    get<DevOpsSummary>(`${hubRepo(hubRepoId)}/devops/summary?${new URLSearchParams({ window })}`, signal),
+  /** One commit-ordered series with its change points; subject narrows to a workflow (or names the suite). */
+  devopsSeries: (hubRepoId: string, kind: DevOpsSeriesKind, window: DevOpsWindow, subject = "", signal?: AbortSignal) => {
+    const params = new URLSearchParams({ kind, window });
+    if (subject) params.set("subject", subject);
+    return get<DevOpsSeries>(`${hubRepo(hubRepoId)}/devops/series?${params}`, signal);
+  },
+  /** Recorded regressions, newest first. */
+  devopsRegressions: (hubRepoId: string, f: DevOpsRegressionFilter = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (f.status) params.set("status", f.status);
+    if (f.kind) params.set("kind", f.kind);
+    if (f.limit) params.set("limit", String(f.limit));
+    const q = params.toString();
+    return get<DevOpsRegressionList>(`${hubRepo(hubRepoId)}/devops/regressions${q ? `?${q}` : ""}`, signal);
+  },
   /** Deduplicated escaped defects and the breaker state, newest first (501 without the defects flow). */
   defects: (hubRepoId: string, limit = 100, signal?: AbortSignal) =>
     get<DefectList>(`${hubRepo(hubRepoId)}/defects?${new URLSearchParams({ limit: String(limit) })}`, signal),

@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -37,23 +40,27 @@ var supervisorHarness = func(rt config.SupervisorRuntime, home, repoRoot string)
 // supervisorSkillRel is the supervisor skill's path below a scope root.
 const supervisorSkillRel = ".lotan/skills/lotan-supervisor.md"
 
-// supervisorSkillPath resolves the lotan-supervisor.md an agy session reads: the
-// repository's own copy, else the standard user install, else the stealth user
-// init's, whichever exists first; when none does, the user install's path,
-// where `lotan install --user` puts it.
+// supervisorSkillPath resolves the lotan-supervisor.md an agy session reads
+// below the core root (assetroots.Roots.CoreRoot): the Lotan source checkout's
+// own copy, else the user core (~/.lotan/user-assets; a consumer checkout's
+// copy is never read), else the legacy home-root user install, whichever
+// exists first; when none does, the user core's path, where `lotan init`
+// installs it.
 func supervisorSkillPath(home, repoRoot string) string {
+	userCore := filepath.Join(config.UserLayout(home).UserCoreRoot, supervisorSkillRel)
 	var candidates []string
 	if repoRoot != "" {
-		candidates = append(candidates, filepath.Join(repoRoot, supervisorSkillRel))
+		if layout, err := config.ResolveLayout(repoRoot); err == nil && config.IsLotanSource(layout) {
+			candidates = append(candidates, filepath.Join(layout.RepoRoot, supervisorSkillRel))
+		}
 	}
-	user := filepath.Join(home, supervisorSkillRel)
-	candidates = append(candidates, user, filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel))
+	candidates = append(candidates, userCore, filepath.Join(home, supervisorSkillRel))
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
 			return c
 		}
 	}
-	return user
+	return userCore
 }
 
 // supervisorSkillAppend is the agy session's SystemPromptAppend: the harness
@@ -257,6 +264,109 @@ func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config,
 	return supervisorrun.ValidateRunnerWiring(rc, cfg.Supervisor)
 }
 
+// reconcileStartupAlertMCPServers checks enabled mcp alert sources against
+// [supervisor.runtime.mcp_servers] when running under the agy ACP harness.
+// A missing MCP server logs a warning and records one deduplicated escalation
+// (alerts / alert-source-unavailable / <source>|mcp-server-missing) with empty
+// Repo so it deduplicates in place with the supervisor LLM's own record path
+// and is independent of the working repository root. An open mcp-server-missing
+// escalation is resolved automatically only when alerts are disabled, the
+// source is no longer an enabled mcp source, or the agy startup check passes
+// because the server is now configured in [supervisor.runtime.mcp_servers];
+// under non-agy harnesses (such as pi), startup never resolves an open
+// mcp-server-missing escalation for an enabled mcp source.
+func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.Store, sup config.Supervisor, logf func(string, ...any)) {
+	if store == nil {
+		return
+	}
+	configured := make(map[string]bool, len(sup.Runtime.MCPServers))
+	missing := map[string]config.AlertSource{}
+	if sup.Alerts.Enabled && sup.Runtime.Harness == config.SupervisorHarnessAgy {
+		for _, s := range sup.Runtime.MCPServers {
+			if name := strings.TrimSpace(s.Name); name != "" {
+				configured[name] = true
+			}
+		}
+		for name, src := range sup.Alerts.Sources {
+			if src.Enabled && src.Transport == "mcp" && strings.TrimSpace(src.Server) != "" && !configured[src.Server] {
+				missing[name] = src
+			}
+		}
+	}
+
+	esc := supervisorrun.NewEscalationStore(store, nil)
+	if len(missing) > 0 {
+		names := make([]string, 0, len(missing))
+		for name := range missing {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			src := missing[name]
+			target := name + "|" + supervisorflows.AlertsReasonMCPServerMissing
+			logf("alerts: mcp source %q requires MCP server %q, which is not configured in [supervisor.runtime.mcp_servers]", name, src.Server)
+			if _, _, err := esc.Record(ctx, supervisorrun.EscalationFields{
+				Flow:           supervisorflows.AlertsFlowName,
+				Kind:           supervisorflows.AlertsWakeSourceDown,
+				Target:         target,
+				Summary:        fmt.Sprintf("Alert source %s requires MCP server %s, which is absent from supervisor.runtime.mcp_servers", name, src.Server),
+				Diagnosis:      fmt.Sprintf("Enabled mcp alert source %q references server %q, but no [[supervisor.runtime.mcp_servers]] entry with that name is configured for the agy harness.", name, src.Server),
+				Recommendation: fmt.Sprintf("Add [[supervisor.runtime.mcp_servers]] with name = %q to ~/.lotan/config.toml and restart supervisor run.", src.Server),
+			}); err != nil {
+				logf("alerts: recording startup escalation for source %q: %v", name, err)
+			}
+		}
+	}
+
+	open, err := esc.List(ctx)
+	if err != nil {
+		logf("alerts: reading open escalations at startup: %v", err)
+		return
+	}
+	const (
+		suffix             = "|" + supervisorflows.AlertsReasonMCPServerMissing
+		legacySourcePrefix = supervisorflows.AlertsFlowName + "|" + supervisorflows.AlertsWakeSourceDown + "|"
+	)
+	for _, rec := range open {
+		if rec.Flow != supervisorflows.AlertsFlowName {
+			continue
+		}
+		// Prune pre-upgrade 3-segment `alerts|alert-source-unavailable|<source>`
+		// keys (which lack `|<reason>`) so upgrades neither orphan them nor
+		// duplicate alongside the current 4-segment keys.
+		if rec.Kind == supervisorflows.AlertsWakeSourceDown &&
+			strings.HasPrefix(rec.DedupKey, legacySourcePrefix) &&
+			strings.Count(rec.DedupKey, "|") == 2 {
+			if _, err := esc.Resolve(ctx, rec.ID); err != nil {
+				logf("alerts: resolving legacy alert-source-unavailable escalation %s: %v", rec.ID, err)
+			} else {
+				logf("alerts: resolved legacy pre-upgrade escalation %s (%s)", rec.ID, rec.DedupKey)
+			}
+			continue
+		}
+		if rec.Kind != supervisorflows.AlertsWakeSourceDown || !strings.HasSuffix(rec.Target, suffix) {
+			continue
+		}
+		srcName := strings.TrimSuffix(rec.Target, suffix)
+		shouldResolve := false
+		if !sup.Alerts.Enabled {
+			shouldResolve = true
+		} else if src, ok := sup.Alerts.Sources[srcName]; !ok || !src.Enabled || src.Transport != "mcp" {
+			shouldResolve = true
+		} else if sup.Runtime.Harness == config.SupervisorHarnessAgy && strings.TrimSpace(src.Server) != "" && configured[src.Server] {
+			shouldResolve = true
+		}
+		if !shouldResolve {
+			continue
+		}
+		if _, err := esc.Resolve(ctx, rec.ID); err != nil {
+			logf("alerts: resolving startup escalation %s for source %q: %v", rec.ID, srcName, err)
+		} else {
+			logf("alerts: resolved escalation %s: startup MCP server check cleared for source %q", rec.ID, srcName)
+		}
+	}
+}
+
 // runSupervisorRun implements `supervisor run [--id ID]`: the managed
 // supervisor runtime. It runs the harness and the deterministic loops, serves
 // the local attach socket, connects outbound to the hub when [server] is
@@ -320,6 +430,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		return fail(err)
 	}
 	store := rc.Store
+	reconcileStartupAlertMCPServers(context.Background(), store, flowCfg.Supervisor, logf)
 	feed := supervisorrun.NewFeed()
 	host, _ := os.Hostname()
 	pane := detectSupervisorPane("", os.Getenv)

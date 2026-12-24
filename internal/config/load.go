@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -97,16 +98,32 @@ type configLayer struct {
 	path string
 }
 
-// layers lists the config layers for this layout in precedence order: the user-global layer, the
-// committed policy, the home-local layer, then the environment-named and explicit files when given.
+// layers lists the config layers for this layout in precedence order: the
+// shareable user-global layer (<UserLayerDir>/config.toml), the machine-local
+// user-global layer (~/.lotan/config.toml), the committed policy, the
+// shareable per-repo user layer (<RepoLayerDir>/config.toml), the machine-local
+// per-repo layer (<RepoDir>/config.toml), then the environment-named and
+// explicit files when given.
 func (l Layout) layers(explicit string) ([]configLayer, error) {
+	return l.layersFor(explicit, false)
+}
+
+// layersFor is layers; userOnly omits the committed-policy and per-repository layers, which a
+// user layout has no path for (their joins would otherwise resolve against the working directory).
+func (l Layout) layersFor(explicit string, userOnly bool) ([]configLayer, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
 	}
 	layers := []configLayer{
+		{layerUserGlobal, filepath.Join(l.UserLayerDir, homeConfigName)},
 		{layerUserGlobal, l.UserConfigPath},
-		{layerPolicy, filepath.Join(l.RepoRoot, NeutralConfigRelPath)},
-		{layerHome, l.LocalConfigPath},
+	}
+	if !userOnly {
+		layers = append(layers,
+			configLayer{layerPolicy, filepath.Join(l.RepoRoot, NeutralConfigRelPath)},
+			configLayer{layerHome, filepath.Join(l.RepoLayerDir, homeConfigName)},
+			configLayer{layerHome, l.LocalConfigPath},
+		)
 	}
 	if env := os.Getenv(ConfigPathEnv); env != "" {
 		expanded, _ := fspath.ExpandUser(env)
@@ -133,10 +150,6 @@ func (l Layout) layers(explicit string) ([]configLayer, error) {
 // A layer that exists but is unreadable or invalid is an error, never a
 // silent fall back to defaults: a typo'd config that degrades quietly is how
 // a fleet ends up running policy nobody wrote.
-//
-// When the trusted local layers resolve [repo] mode = "stealth" (localRepoMode),
-// the committed policy is never opened: a checkout run in stealth mode cannot
-// reach the configuration at all.
 func Load(repoRoot, explicit string) (Config, error) {
 	return LoadWithOptions(repoRoot, explicit, LoadOptions{})
 }
@@ -154,12 +167,6 @@ type LoadOptions struct {
 
 // LoadWithOptions is Load with opts; see LoadOptions.
 func LoadWithOptions(repoRoot, explicit string, opts LoadOptions) (Config, error) {
-	return load(repoRoot, explicit, false, opts)
-}
-
-// load is LoadWithOptions; forceStealth drops the committed policy whatever the local
-// layers say (LoadStealth).
-func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Config, error) {
 	layout, worktrees, err := resolveLayout(repoRoot)
 	if err != nil {
 		return Config{}, err
@@ -171,11 +178,28 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	if err != nil {
 		return Config{}, err
 	}
-	// The committed policy is dropped BEFORE policyLayerPath, so a stealth load
-	// has no policy path and never compares against the file on disk.
-	if layers, _, err = stealthLayersWith(layout, layers, forceStealth, opts.TolerateUnreadableHome); err != nil {
+	return loadLayers(layout, layers, repoRoot, opts, false)
+}
+
+// LoadUser resolves the configuration from the user-global layers only: the shareable and
+// machine-local user config files under home's private root, then $LOTAN_CONFIG and explicit.
+// It never discovers, resolves or reads a repository: no committed policy, no per-repository
+// layer, no legacy-state guard and no tier-reference validation, which needs a repository's
+// tier layers. Relative state_dir values resolve against home. It reads, never creates. It is
+// what a command running in the user scope regardless of its working directory reads.
+func LoadUser(home, explicit string, opts LoadOptions) (Config, error) {
+	layout := UserLayout(home)
+	layers, err := layout.layersFor(explicit, true)
+	if err != nil {
 		return Config{}, err
 	}
+	return loadLayers(layout, layers, home, opts, true)
+}
+
+// loadLayers decodes layers over the defaults and validates the result. userOnly skips the
+// tier-reference validation, which reads layers of a repository.
+func loadLayers(layout Layout, layers []configLayer, repoRoot string, opts LoadOptions, userOnly bool) (Config, error) {
+	var err error
 	cfg := DefaultConfig(repoRoot)
 	cfg.StateDir = layout.DefaultStateDir
 	var unknown []unknownKey
@@ -288,17 +312,14 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	reconcileSupervisorPlugins(&cfg.Supervisor, supervisorSeen)
 	reconcileSupervisorRuntime(&cfg.Supervisor.Runtime, supervisorSeen)
 
-	if forceStealth {
-		cfg.Repo.Mode = RepoModeStealth
-	}
 	cfg, err = validate(cfg, unknown, repoRoot, orchestratorPersonaLayer, researchPersonaLayer, usageLayers)
 	if err != nil {
 		return Config{}, err
 	}
-	if opts.TolerateUnreadableHome {
+	if opts.TolerateUnreadableHome || userOnly {
 		return cfg, nil
 	}
-	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot, cfg.Repo.Mode), usageLayers.authKeys); err != nil {
+	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot), usageLayers.authKeys); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -350,6 +371,13 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	maps.Copy(retired, warnRetiredUsageEnabled(md, path))
 	maps.Copy(retired, warnRetiredWorkerKeys(md, path))
 	maps.Copy(retired, warnRetiredTopTier(md, path))
+	// The tracker shape, host and port are read only from the user layers (as
+	// ReadTrackerIdentity reads them); anywhere else, and server_database anywhere, they are
+	// retired: warned about, skipped by the refusals below and kept out of cfg.
+	identityLayer := isTrackerIdentityLayer(layer.kind, committed)
+	maps.Copy(retired, warnRetiredTrackerKeys(md, path, identityLayer))
+	maps.Copy(retired, warnRetiredRepoTable(md, path))
+	warnMisplacedLifecycleTables(md, path, committed)
 	// [[fleets]] and [fleet] are retired tables: nothing under them is an
 	// unknown key. Their own warning is normalizeDrains's, below.
 	retired["fleets"] = true
@@ -365,27 +393,8 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 			return toml.MetaData{}, nil, false, err
 		}
 	}
-	// The tracker identity is held to a stricter, positive test than the refusals above: a
-	// layer may carry it only when it IS the policy file the loader opened (the same device
-	// and inode), not merely when isCommittedLayer treats it as committed defensively.
-	isPolicyFile := layer.kind == layerPolicy ||
-		(policyInfo != nil && read.info != nil && os.SameFile(read.info, policyInfo))
-	// The home-local layer may carry an identity too, judged alone against the committed one
-	// (the only layer decoded before it): it supplies the identity only when nothing is
-	// committed, and is refused when it contradicts a committed one.
-	switch {
-	case isPolicyFile:
-	case layer.kind == layerHome:
-		if err := admitHomeTrackerIdentity(cfg.Tracker.identityKeys(), md, top, path); err != nil {
-			return toml.MetaData{}, nil, false, err
-		}
-	default:
-		if err := refuseUncommittedTrackerIdentity(md, path); err != nil {
-			return toml.MetaData{}, nil, false, err
-		}
-	}
 	unknown := unknownKeys(md, path, retired)
-	if err := decodeLayer(cfg, md, top, path, repoRoot, committed); err != nil {
+	if err := decodeLayer(cfg, md, top, path, repoRoot, committed, identityLayer); err != nil {
 		return toml.MetaData{}, nil, false, err
 	}
 	if committed {
@@ -515,11 +524,11 @@ func readLayer(layout Layout, layer configLayer, keepOpen bool) (read layerRead,
 // opening a home layer as absent (see LoadOptions.TolerateUnreadableHome).
 func readLayerWith(layout Layout, layer configLayer, keepOpen, tolerateUnreadableHome bool) (read layerRead, ok bool, err error) {
 	if layer.kind == layerHome || layer.kind == layerUserGlobal {
-		open := openHomeLayer
+		open := openHomePath
 		if layer.kind == layerUserGlobal {
-			open = openUserGlobalLayer
+			open = openUserGlobalPath
 		}
-		f, err := open(layout, tolerateUnreadableHome)
+		f, err := open(layer.path, tolerateUnreadableHome)
 		if err != nil || f == nil {
 			return layerRead{}, false, err
 		}
@@ -584,6 +593,89 @@ type layerRead struct {
 	data []byte
 	info os.FileInfo
 	file *os.File
+}
+
+// openHomePath opens a per-repository home-side config layer (<RepoLayerDir>/config.toml or
+// <RepoDir>/config.toml) through the private-path validator: a regular, single-link,
+// owner-owned 0600 file reached without a symlink.
+func openHomePath(path string, tolerateUnreadable bool) (*os.File, error) {
+	f, err := fspath.OpenPrivateRegular(path)
+	if err == nil {
+		return f, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) || (tolerateUnreadable && errors.Is(err, fs.ErrPermission)) {
+		return nil, nil
+	}
+	return nil, errs.Configf("%s: refusing the home-local config layer: %v", path, err)
+}
+
+// LifecycleOwnedTables are the top-level tables owned by lifecycle.toml rather than a config
+// layer. When any appears in a config layer, loading warns once per layer and still loads.
+var LifecycleOwnedTables = []string{
+	"quality_gates",
+	"prepare",
+	"terminal_gate",
+	"handoff",
+	"deploy_adapter",
+	"security_trigger",
+	"package_owners",
+	"review",
+	"hooks",
+	"release",
+	"acceptance",
+	"spec_tests",
+	"architecture",
+	"ux",
+}
+
+// MisplacedLifecycleTables returns the lifecycle-owned top-level table names defined in md, in
+// canonical order.
+func MisplacedLifecycleTables(md toml.MetaData) []string {
+	var found []string
+	for _, name := range LifecycleOwnedTables {
+		if md.IsDefined(name) {
+			found = append(found, name)
+		}
+	}
+	return found
+}
+
+// warnMisplacedLifecycleTables writes one warning line per layer to retiredKeyWarnings when
+// the config layer defines any lifecycle-owned top-level table, naming the table(s) and
+// lifecycle.toml. Never a load error.
+func warnMisplacedLifecycleTables(md toml.MetaData, path string, committed bool) {
+	found := MisplacedLifecycleTables(md)
+	if len(found) == 0 {
+		return
+	}
+	target := "lifecycle.toml"
+	if committed {
+		target = ".agents/lifecycle.toml"
+	}
+	if len(found) == 1 {
+		_, _ = fmt.Fprintf(retiredKeyWarnings,
+			"%s: warning: %s: [%s] belongs in %s, not a config layer; move it there (ignored here)\n",
+			Program, path, found[0], target)
+		return
+	}
+	_, _ = fmt.Fprintf(retiredKeyWarnings,
+		"%s: warning: %s: lifecycle tables %s belong in %s, not a config layer; move them there (ignored here)\n",
+		Program, path, strings.Join(found, ", "), target)
+}
+
+// warnRetiredRepoTable writes one warning line per layer to retiredKeyWarnings
+// when the config layer defines the retired [repo] table, and returns "repo" as
+// consumed so unknownKeys and refuseCommittedNonAllowlisted skip [repo] and any
+// key below it. Never a load error.
+func warnRetiredRepoTable(md toml.MetaData, path string) map[string]bool {
+	if !md.IsDefined("repo") {
+		return map[string]bool{}
+	}
+	// Diagnostics are best-effort; the load outcome is reported separately.
+	_, _ = fmt.Fprintf(retiredKeyWarnings,
+		"%s: warning: %s: [repo] is retired and ignored (install scope is detected automatically); remove it\n",
+		Program, path)
+	return map[string]bool{"repo": true}
 }
 
 // localOnlyUsageKeys are the [usage] keys that decide WHERE the subscription
@@ -991,7 +1083,6 @@ func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, e
 		section string
 		check   func() error
 	}{
-		{"repo", func() error { return validateRepoConfig(cfg.Repo) }},
 		{"git", func() error { return validateGitPolicy(cfg.Git) }},
 		{"forge", func() error { return validateForge(cfg.Forge) }},
 		{"notifications", func() error { return validateNotifications(cfg.Notifications) }},
@@ -1286,7 +1377,7 @@ func validateTracker(section Tracker) (Tracker, error) {
 		return Tracker{}, err
 	}
 	section.CommitIntervalSeconds = interval
-	if _, _, err := resolveTrackerIdentity(section.identityKeys()); err != nil {
+	if _, err := resolveTrackerIdentity(section.identityKeys()); err != nil {
 		return Tracker{}, err
 	}
 	return section, nil

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/assetroots"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -114,7 +116,9 @@ type Options struct {
 	RiskProfile *releaseplan.RiskProfile
 	// AffectedSpecs overrides discovered OpenSpec files when non-empty.
 	AffectedSpecs []string
-	// PersonaFile overrides <RepoRoot>/.lotan/personas/qa-breaker.md when set.
+	// PersonaFile overrides the resolved default qa-breaker persona path
+	// (the checkout for the Lotan source repo, else UserCoreRoot / legacy home)
+	// when set.
 	PersonaFile string
 	// Timeout bounds the qa-breaker run (0 defaults to DefaultTimeout = 15m;
 	// values > MaxTimeout or < 0 are refused).
@@ -165,10 +169,9 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	}
 	personaPath := strings.TrimSpace(opts.PersonaFile)
 	if personaPath == "" {
-		personaPath = filepath.Join(repoRoot, filepath.FromSlash(defaultPersonaRelPath))
+		personaPath = resolveDefaultPersonaPath(repoRoot)
 	}
-	info, err := os.Stat(personaPath)
-	if err != nil || !info.Mode().IsRegular() {
+	if !isRegularFile(personaPath) {
 		return Report{}, evalcore.Refusef("qa-breaker persona file %q is missing or not a regular file", personaPath)
 	}
 
@@ -1018,4 +1021,34 @@ func nonNilFindings(in []Finding) []Finding {
 		return []Finding{}
 	}
 	return in
+}
+
+// resolveDefaultPersonaPath locates defaultPersonaRelPath using the same
+// core-root resolution as the rest of Lotan (assetroots.Resolve): the checkout
+// for the Lotan source repository, else the user core root
+// (~/.lotan/user-assets), falling back to the legacy home-root install
+// (~/.lotan/personas/qa-breaker.md) before returning the user core path.
+func resolveDefaultPersonaPath(repoRoot string) string {
+	rel := filepath.FromSlash(defaultPersonaRelPath)
+	layout, err := config.ResolveLayout(repoRoot)
+	if err != nil {
+		return filepath.Join(repoRoot, rel)
+	}
+	roots := assetroots.Resolve(config.Config{RepoRoot: repoRoot}, layout)
+	primary := filepath.Join(roots.CoreRoot, rel)
+	if isRegularFile(primary) {
+		return primary
+	}
+	if roots.Scope != assetroots.ScopeSource && layout.HomeDir != "" {
+		legacy := filepath.Join(layout.HomeDir, rel)
+		if isRegularFile(legacy) {
+			return legacy
+		}
+	}
+	return primary
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }

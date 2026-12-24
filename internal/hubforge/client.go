@@ -117,6 +117,9 @@ type Client struct {
 	now     func() time.Time // nil means time.Now; overridable in tests
 
 	cache *etagCache
+	// actionsGuard closes Actions polling while the quota is below
+	// forge.ActionsRateLimitFloor (actions.go).
+	actionsGuard forge.RateGuard
 
 	rlMu             sync.Mutex
 	rateLimitedUntil time.Time
@@ -394,6 +397,8 @@ type apiResult struct {
 	// token is the credential the call was made with, kept so a 200-OK body
 	// that echoes it can be scrubbed by the caller.
 	token string
+	// notModified is set when the answer is a cached body served for a 304.
+	notModified bool
 }
 
 // endpoint is apiURL + p (already path-escaped) + the query.
@@ -554,7 +559,7 @@ func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) 
 					if len(hdr.Values("Link")) == 0 && len(cached.link) > 0 {
 						hdr["Link"] = slices.Clone(cached.link)
 					}
-					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok}, tok, nil
+					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok, notModified: true}, tok, nil
 				}
 			case http.StatusOK:
 				if etag := strings.TrimSpace(res.header.Get("ETag")); etag != "" {

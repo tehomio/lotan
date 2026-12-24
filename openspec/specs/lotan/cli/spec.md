@@ -92,17 +92,17 @@ When the Vault command is missing, a credential read fails, the value is rejecte
 
 ### Requirement: verify judges harness assets at their destination
 
-`lotan verify --user` SHALL judge every harness payload asset at its user-level destination exactly as it judges any other asset, so a missing or modified harness asset makes `verify --user` fail. `lotan verify` without `--user` SHALL judge no harness asset: its report and `--json` `assets` SHALL carry no harness entry, its `harness` array SHALL be empty, its exit status SHALL NOT depend on any harness asset, and it SHALL print one note saying harness assets are judged by `lotan verify --user`.
+User-scope `lotan verify` SHALL judge every harness payload asset at its user-level destination exactly as it judges any other asset, so a missing or modified harness asset makes user-scope `verify` fail. Source-scope `lotan verify` SHALL judge no harness asset: its report and `--json` `assets` SHALL carry no harness entry, its `harness` array SHALL be empty, its exit status SHALL NOT depend on any harness asset, and it SHALL print one note saying harness assets are judged at user scope.
 
 #### Scenario: A deleted adapter fails verify
 
 - **WHEN** the installed adapter bundle is deleted and every other asset matches
-- **THEN** `lotan verify --user` reports the bundle missing and exits non-zero
+- **THEN** user-scope `lotan verify` reports the bundle missing and exits non-zero
 
-#### Scenario: A deleted adapter does not fail repository-scope verify
+#### Scenario: A deleted adapter does not fail source-scope verify
 
-- **WHEN** the installed adapter bundle is deleted and every repository-scope asset matches
-- **THEN** `lotan verify` without `--user` lists no harness asset, prints the note naming `lotan verify --user`, and exits 0
+- **WHEN** the installed adapter bundle is deleted and every source-scope asset matches
+- **THEN** source-scope `lotan verify` lists no harness asset, prints the note about user-scope verification, and exits 0
 
 ### Requirement: verify reports telemetry status informationally
 
@@ -189,20 +189,6 @@ The tick report SHALL list every drain entry as `<epic|bead> <id>: <unfinished> 
 
 - **WHEN** epic E is an active drain, bead B under it is labelled `no-auto`, and `tick` runs
 - **THEN** the report lists E as `epic E: ...`, says only drained work is admitted, and lists B with `lotan drain allow B`, never `focus --allow` or a label edit
-
-### Requirement: init installs harness assets only with --user
-
-`lotan init --user` SHALL install every harness payload asset (lotan/payload) into the harness's user-level directory; its install plan and reports SHALL name each harness root by its payload path and the destination it installs to. `lotan init` without `--user` SHALL install no harness asset, SHALL name no harness destination, SHALL print one note saying harness assets are installed by `lotan init --user`, and with `--json` SHALL emit an empty `harness` array.
-
-#### Scenario: A repository-scope init installs no adapter and points at --user
-
-- **WHEN** an operator runs `lotan init --yes` without `--user` on a machine with no installed adapter
-- **THEN** nothing is written under the harness user-level directory, the report carries one note naming `lotan init --user`, and `--json` emits `"harness": []`
-
-#### Scenario: A user-scope init installs the adapter
-
-- **WHEN** an operator runs `lotan init --user --yes` on a machine with no installed adapter
-- **THEN** the harness adapter bundle is written to the harness's user-level extension directory, byte-identical to its payload entry, and the report names its destination
 
 ### Requirement: `pause` pauses every fleet
 
@@ -391,51 +377,6 @@ The read-only commands SHALL state the resolved billing mode, the value of `[usa
 - **WHEN** `lotan verify` runs where no repository configuration can be loaded
 - **THEN** it prints no billing line and exits as it would have before this change
 
-### Requirement: The tracker commit follows the committed tracker identity
-
-The tracker commit SHALL follow the committed tracker identity.
-`lotan tracker commit` and the scheduler's interval commit SHALL read the tracker identity only from the `[tracker]` table of the request repository's committed `.agents/lotan.toml` or, when that declares no identity, from the `[tracker]` table of the repository's machine-private home-local config layer (`~/.lotan/repos/<repo key>/config.toml`, shared by every worktree of the repository); a committed identity SHALL win, and a home-local identity contradicting it SHALL report `identity-invalid` before any bd command runs. They SHALL then probe `bd dolt status --json`. With the server shape a write SHALL be durable only when the probe reports mode `external`, `running` true, and the configured `server_port`, `server_database` and `server_host`; hosts SHALL compare as exact text, except that `localhost`, `127.0.0.1` and `::1` SHALL be one host, and any host, loopback included, SHALL be allowed. On a match the commit SHALL skip `bd dolt commit` only when the dirty-gate query succeeds and shows no table other than `config` dirty (a failed or unparseable gate still commits), SHALL re-read that gate after a transport-class commit error, and SHALL push nothing; an `external` probe that does not match the configured server SHALL report `server-mismatch` and commit nothing. With the local shape the probe SHALL report mode `embedded`; a claim, hand-off or interval commit SHALL be durable once written locally, the local `bd dolt commit` SHALL be best-effort, and the commit SHALL neither read nor set a stored origin, push, pull, nor check a credential. `lotan tracker commit` SHALL keep its flags, its JSON fields (`point`, `mode`, `durable`, `committed`, `pushed`, `reason`, `attempts`) and its exit codes.
-
-#### Scenario: A loopback server identity matches another loopback name
-
-- **WHEN** the committed identity is `shape = "server"` with `server_host = "localhost"`, `server_port = 3307`, `server_database = "beads"`, and the probe reports mode `external`, running, host `127.0.0.1`, port 3307, database `beads`, with the `issues` table dirty
-- **THEN** one `bd dolt commit` runs and the result is durable and committed with `pushed` false
-
-#### Scenario: A local-shape claim is durable without a remote
-
-- **WHEN** the committed identity is `shape = "local"`, the probe reports mode `embedded`, and `bd dolt commit` fails
-- **THEN** the claim result is durable with `committed` false and `pushed` false, and no `bd dolt remote list`, `bd dolt push` or `bd dolt pull` runs
-
-#### Scenario: A different server is a mismatch
-
-- **WHEN** the committed identity is the server shape with database `beads` and the probe reports mode `external`, running, on the configured host and port but database `other`
-- **THEN** the result is not durable with reason `server-mismatch` and no `bd dolt commit` runs
-
-### Requirement: A failed or contradicting tracker probe halts a claim
-
-A probe that fails or contradicts the committed shape SHALL halt a claim.
-A `bd dolt status --json` probe that fails, is not a JSON object, or reports a mode other than `external` or `embedded` SHALL report `mode-probe-failed`. The server shape on an `embedded` probe and the local shape on an `external` probe SHALL report `shape-mismatch`. A committed identity that cannot be read or is invalid SHALL report `identity-invalid` before any bd command runs. Each of these results SHALL be not durable and SHALL commit nothing, so a claim halts with the `claim-replication-halted` label and a hand-off reports not replicated. A local-shape claim SHALL never halt for lack of a remote.
-
-#### Scenario: Server shape on embedded bd
-
-- **WHEN** the committed identity is the server shape and the probe reports mode `embedded`
-- **THEN** the result is not durable with reason `shape-mismatch`, its `mode` is `embedded`, and no `bd dolt commit` runs
-
-#### Scenario: An invalid committed identity
-
-- **WHEN** the committed `[tracker]` table sets `server_host` without `shape`
-- **THEN** the result is not durable with reason `identity-invalid` and no bd command runs
-
-### Requirement: A repository with no tracker identity is refused
-
-A repository with no committed or home-local tracker identity SHALL be refused.
-When the committed `.agents/lotan.toml` is missing, or its `[tracker]` table sets none of `shape`, `server_host`, `server_port` and `server_database`, and the home-local config layer sets none of them either, the tracker commit SHALL run no bd command and SHALL report not durable with reason `identity-missing`, naming the committed file; a claim SHALL halt and a hand-off SHALL report not replicated. No built-in tracker identity, hosted remote URL, embedded origin check, push, pull retry or credential check SHALL remain.
-
-#### Scenario: No identity is committed
-
-- **WHEN** `.agents/lotan.toml` has a `[tracker]` table holding only `commit_interval_seconds`, the home-local config layer sets no identity key, and `lotan tracker commit --point claim --message m` runs
-- **THEN** it prints one JSON document with `durable` false and `reason` `identity-missing`, exits non-zero, and runs no bd command
-
 ### Requirement: Status states the usage role
 
 In subscription billing mode `lotan status` SHALL print exactly one usage-role line directly after the `billing:` line, and `status --json` SHALL carry the same facts under the key `usage_role`. Status SHALL read the role only from the user-wide usage-writer record (`~/.lotan/usage-writer`, read through `usagewriter.ReadRecord`): it SHALL never take or probe the usage lease, never open `usage.lock` and never write the record, so a status probe cannot block a writer takeover. When the record holds this repository's key the line SHALL be `usage: writer`; when it holds another repository's key the line SHALL be `usage: follower (writer repo <key>)` with the record's 64-hex key; when the record is absent or invalid the line SHALL be `usage: follower (no writer record)`, status SHALL still exit 0, and it SHALL print no path and nothing on stderr for it. The JSON value SHALL be an object with `role` (`writer` or `follower`) and `writer_repo` (the record's key, omitted when there is no valid record). The line reports the record, which names the last lease holder and can be stale after that writer exits. In API billing mode status SHALL read no record and SHALL print no usage-role line and no `usage_role` key.
@@ -604,7 +545,7 @@ The `lotan worktrees` subcommand SHALL list every worktree the sweep inventories
 
 ### Requirement: verify and status print the tier binding table
 
-`lotan verify` in the repository scope and `lotan status` SHALL print the same tier binding table, built by one function: one row per persona of the ladder, giving its tier and, per provider, `model / effort`. The row of a persona whose tier is the top tier SHALL mark it `(top)`. Every persona of the ladder has a tier, so the tier binding table has no legacy row. `lotan verify --user` SHALL print no table.
+`lotan verify` inside a repository and `lotan status` SHALL print the same tier binding table, built by one function: one row per persona of the ladder, giving its tier and, per provider, `model / effort`. The row of a persona whose tier is the top tier SHALL mark it `(top)`. Every persona of the ladder has a tier, so the tier binding table has no legacy row. `lotan verify` outside a repository SHALL print no table.
 
 #### Scenario: The top tier is marked
 
@@ -813,21 +754,6 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 - **WHEN** `.agents/lifecycle.toml` configures `[release] mode = "release-please"` and active drain E has a folded `release-failed` closeout
 - **THEN** `lotan --json status` includes `lifecycle.release.value == "release-please"` and `drains[0].closeout.stage == "release-failed"`, and text output renders both
 
-### Requirement: Zero-commit stealth onboarding (`lotan init --stealth`)
-`lotan init --stealth` SHALL initialize a repo in zero-commit mode under `~/.lotan/`, recording `[repo] mode = "stealth"` and `[tracker] shape = "local"` in `~/.lotan/repos/<key>/config.toml` without modifying the checkout. When `bwrap` or `sandbox-exec` is detected, it SHALL record `[worker.sandbox] backend = "auto"` if unset, plus `network = "isolated"` if unset on Linux when `pasta` is also detected; otherwise it SHALL leave `backend` unset and emit a `sandbox_warning`.
-
-#### Scenario: `lotan init --stealth --yes` writes zero files inside the repository
-- **WHEN** an operator runs `lotan init --stealth --yes` inside a clean git repository on a host with `bwrap` or `sandbox-exec` on PATH
-- **THEN** the command exits `0`, reports `mode: stealth`, records `[worker.sandbox] backend = "auto"` in `~/.lotan/repos/<key>/config.toml`, and creates no files or `.gitignore` edits inside the repository root
-
-#### Scenario: `lotan init --stealth --yes` sets `network = "isolated"` on Linux when `bwrap` and `pasta` are present
-- **WHEN** an operator runs `lotan init --stealth --yes` inside a clean git repository on Linux with both `bwrap` and `pasta` on `PATH`
-- **THEN** `~/.lotan/repos/<key>/config.toml` holds a single `[worker.sandbox]` table with `backend = "auto"` and `network = "isolated"` (leaving any existing `network` untouched) and output reports `sandbox_network`
-
-#### Scenario: `lotan init --stealth --yes` warns cleanly when no OS sandbox binary is present
-- **WHEN** an operator runs `lotan init --stealth --yes` on a host lacking `bwrap` and `sandbox-exec`
-- **THEN** the command exits `0`, does not write a broken `backend = "auto"`, and emits a clear warning naming `[worker.sandbox] backend` in text and JSON (`sandbox_warning`) output
-
 ### Requirement: External issue tracker import (`lotan import`) and `external_ref` propagation
 `lotan` SHALL provide `lotan import github` (built-in GitHub/GHES issue import via `gh`) and `lotan import external <REF>` (pluggable local-only `[tracker.external] fetch_command`), creating or updating deduplicated beads carrying `external_ref` and emitting `lotan.import/v1` JSON when `--json` is passed. Claimed runs SHALL propagate `external_ref` into `run.claimed`, `worktree` `{external_ref}`/`{external_slug}` templates, `LOTAN_EXTERNAL_REF`, and PR title templates.
 
@@ -854,25 +780,6 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 
 - **WHEN** `.agents/lifecycle.toml` configures `[architecture]` with `path = "ARCHITECTURE.md"` and `[architecture.miro]` in `shared-board` mode with `section = "lotan"`
 - **THEN** `lotan --json status` includes `lifecycle.architecture.path.value == "ARCHITECTURE.md"`, `lifecycle.architecture.miro.enabled.value == true`, and `lifecycle.architecture.miro.section.value == "lotan"`, and `lotan status` text renders the `architecture` line under `lifecycle:`
-
-### Requirement: Sandbox posture verification and stealth startup warnings
-In repository and stealth scopes (excluding `--user`), `lotan verify` SHALL emit a non-fatal `sandbox` warning (`ok: true`, exit `0`) when stealth mode runs with `[worker.sandbox] backend = "none"`, and SHALL fail with a `sandbox` finding (`ok: false`, exit `1`) when any configured non-`none` backend or network posture fails host validation. `lotan loop`, `lotan serve`, and `lotan attach` SHALL warn once on stderr when stealth mode runs with `backend = "none"`.
-
-#### Scenario: `lotan verify` warns without failing on unsandboxed stealth repo
-- **WHEN** a stealth repository has `[worker.sandbox] backend = "none"` and all assets and tiers are clean
-- **THEN** `lotan verify` prints a `warning [sandbox]:` line, sets `ok: true` with a `sandbox` entry in `warnings`, and exits `0`
-
-#### Scenario: `lotan verify` fails exit 1 on broken configured sandbox
-- **WHEN** a repository configures `[worker.sandbox] backend = "bwrap"` on a host without `bwrap`, or `[worker.sandbox] backend = "auto"` with `network = "proxy-only"` and no upstream proxy
-- **THEN** `lotan verify` prints a `refused [sandbox]:` finding, sets `ok: false` in JSON, and exits `1`
-
-#### Scenario: `lotan verify` fails exit 1 on unsupported `network = "isolated"` or hub `allow_host_ports`
-- **WHEN** a repository configures `network = "isolated"` without `pasta` (or on macOS `sandbox-exec`), or sets `allow_host_ports` containing the local `lotan-server` port
-- **THEN** `lotan verify` prints a `refused [sandbox]:` finding, sets `ok: false` in JSON, and exits `1`
-
-#### Scenario: `loop`, `serve`, and `attach` warn once on stderr when stealth mode runs unsandboxed
-- **WHEN** `lotan loop`, `lotan serve`, or `lotan attach` starts in a stealth repository with `[worker.sandbox] backend = "none"`
-- **THEN** it writes one warning line to stderr naming `[worker.sandbox] backend = "none"` and continues normally
 
 ### Requirement: Worker CLI confinement resilience
 Worker-invoked CLI subcommands (`report`, `pr`, `done`, `blocked`, `exhausted`, `ask`, `molecule`) SHALL succeed when `~/.lotan/config.toml` and `~/.lotan/repos/<key>/config.toml` are absent or unreadable and `$LOTAN_SCHEDULER_REPO` + `$LOTAN_SCHEDULER_STATE_DIR` are supplied. `lotan molecule` SHALL read ignored beads from the `_scheduler` journal directly without enumerating sibling run directories under `<StateDir>/runs/`.
@@ -1102,7 +1009,7 @@ When an alert source configures `[supervisor.alerts.sources.<name>.oidc]`, `lota
 - **THEN** `lotan supervisor alerts --json` and `lotan config --json` omit the `oidc` field on that source
 
 ### Requirement: `lotan supervisor unblock` read-only inspection and `lotan supervisor self-release run` explicit trigger
-The CLI SHALL provide a read-only `lotan supervisor unblock [--json]` subcommand (`schema: "lotan.supervisor.unblock/v1"`) following the unified supervisor plugin scope rules, and SHALL provide an explicit `lotan supervisor self-release run [--json]` subcommand that executes the deterministic Go self-release runner (`RELEASE_HOLD` check, tag+push, `release.yml` wait, checksum-verified install, `lotan init --user --yes`, `lotan verify`, conductor re-exec check, and clearing waiting runs).
+The CLI SHALL provide a read-only `lotan supervisor unblock [--json]` subcommand (`schema: "lotan.supervisor.unblock/v1"`) following the unified supervisor plugin scope rules, and SHALL provide an explicit `lotan supervisor self-release run [--json]` subcommand that executes the deterministic Go self-release runner (`RELEASE_HOLD` check, tag+push, `release.yml` wait, checksum-verified install, `lotan init --yes`, `lotan verify`, conductor re-exec check, and clearing waiting runs).
 
 #### Scenario: `lotan supervisor unblock --json` reports effective local config read-only
 - **WHEN** an operator runs `lotan supervisor unblock --json`
@@ -1299,27 +1206,6 @@ Corpus skill evals SHALL reuse a skill's earlier result only when everything tha
 - **WHEN** `.agents/lifecycle.toml` sets `ux.surface = "native"` and `ux.paths = ["src/ui/"]` without `verify_command`
 - **THEN** `lotan verify` exits non-zero and reports a `lifecycle` finding naming `ux.verify_command`
 
-### Requirement: Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
-
-When `lotan update`, `lotan update --assets-only`, or a running loop's release watch reconciles repo-scoped agent assets (`ScopeRepo`) inside a git repository, it SHALL NOT modify the primary checkout. Instead it SHALL reconcile assets inside a temporary detached worktree at the base ref (cleaning up the worktree on exit), commit changed assets onto `lotan/update-assets-<ver>`, push the branch, open or reuse an open pull request against the base branch, and enable auto-squash-merge (`gh pr merge --auto --squash`) best-effort. User-scope (`--user`) reconciles SHALL remain in-place.
-
-#### Scenario: Repo-scoped asset update opens a PR without dirtying primary checkout
-- **WHEN** `lotan update --assets-only` runs in a git repository whose tracked assets are behind the binary's payload
-- **THEN** the primary checkout working tree and current branch remain untouched
-- **AND** branch `lotan/update-assets-<ver>` is committed and pushed, a PR is opened (or reused if already open), auto-squash-merge is requested, and the temporary worktree is removed
-
-#### Scenario: Repo-scoped asset update is a no-op when assets already match
-- **WHEN** `lotan update --assets-only` runs in a git repository whose assets at the base ref already match the payload
-- **THEN** no branch is created, no PR is opened, the primary checkout is untouched, and the temporary worktree is removed
-
-#### Scenario: Offline or missing `gh` falls back cleanly without dirtying `main`
-- **WHEN** repo-scoped `lotan update --assets-only` runs in a git repository while offline or without an authenticated `gh` CLI
-- **THEN** the updated assets are committed to local branch `lotan/update-assets-<ver>`, the temporary worktree is removed, the primary checkout remains clean, and a warning prints manual push and PR instructions
-
-#### Scenario: Non-git directory falls back to in-place reconcile
-- **WHEN** repo-scoped `lotan update --assets-only` runs on a directory that is not a git repository
-- **THEN** assets are reconciled in-place as before
-
 ### Requirement: `lotan config --json` projects `refresh.main_sync_timeout_seconds`
 
 `lotan config --json` SHALL include `main_sync_timeout_seconds` inside the `refresh` object matching the effective `[refresh] main_sync_timeout_seconds` setting.
@@ -1434,22 +1320,13 @@ Interactive prompt panes spawned by `lotan supervisor run` SHALL launch `PromptC
 - **THEN** the private prompt file instructs the agent to use `ask_user_question`
 
 ### Requirement: User-scope `lotan install` publishes supervisor skills for `agy`
-User-scope `lotan install` and `lotan update` SHALL render generated `SKILL.md` wrappers for `lotan-supervisor` and all `lotan-supervisor-*` plugin skills into `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` with an explicit `` `~/.lotan/skills/<name>.md` `` pointer, and `lotan verify --user` SHALL report stray or removed files under `~/.gemini/config/plugins/lotan/skills/` as `Unexpected`.
+
+User-scope `lotan init` and `lotan update` SHALL render generated `SKILL.md` wrappers for `lotan-supervisor` and every `lotan-supervisor-*` plugin skill into `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`. Each wrapper SHALL carry an absolute pointer to `~/.lotan/user-assets/.lotan/skills/<name>.md`. User-scope `lotan verify` SHALL report stray or removed files under `~/.gemini/config/plugins/lotan/skills/` as `Unexpected`.
 
 #### Scenario: User-scope install places supervisor skill wrappers in the `agy` Lotan plugin
-- **WHEN** `lotan install --user` (or `lotan update --user`) installs the user-scope payload
-- **THEN** generated `SKILL.md` wrappers for `lotan-supervisor` and `lotan-supervisor-*` exist under `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` pointing to `~/.lotan/skills/<name>.md`
 
-### Requirement: `lotan activate --user` merges user-scope Pi subagent bindings
-`lotan [--json] activate --user [--json]` SHALL take no `<profile>` arg (exit `2`) and merge only `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}` into `$PI_CODING_AGENT_DIR/settings.json` from user tiers (no repo reads). It SHALL preserve existing keys, omit `defaultProvider`/`defaultModel`/`modelScope`, enforce tier floors, refuse symlinks/corrupt JSON, write atomically, emit `lotan.activate.user/v1` for `--json`, and refuse `--json` on `activate <profile>` (exit `2`).
-
-#### Scenario: `lotan activate --user` merges subagent bindings while preserving user settings
-- **WHEN** `$PI_CODING_AGENT_DIR/settings.json` contains custom `defaultProvider`, `defaultModel`, `packages`, and `extensions`, and the operator runs `lotan activate --user --json`
-- **THEN** the command exits `0`, emits `lotan.activate.user/v1` with `changed: true`, preserves all existing top-level keys, merges `subagents.agentOverrides`, `subagents.agentOverridesByProvider`, and `subagents.reviewerBindings`, omits `subagents.modelScope`, and a second run reports `changed: false`
-
-#### Scenario: `lotan activate --user` refuses symlinked or corrupt settings and rejects profile arguments
-- **WHEN** `$PI_CODING_AGENT_DIR/settings.json` is a symbolic link or contains invalid JSON, or the operator runs `lotan activate --user claude`
-- **THEN** the command exits non-zero (`2` for extra profile arg) and writes nothing
+- **WHEN** `lotan init --yes` installs the user scope
+- **THEN** generated `SKILL.md` wrappers for `lotan-supervisor` and `lotan-supervisor-*` exist under `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`, pointing to `~/.lotan/user-assets/.lotan/skills/<name>.md`
 
 ### Requirement: `lotan fallback status` reports `effective_reason` when an active latch is ineffective
 Whenever fallback is active or forced (`active || forced`) and `effective` is `false`, `lotan fallback status` SHALL include `effective_reason` in JSON (and a parenthetical explanation on the `effective: false (...)` text line) using one of: `api-billing-mode`, `policy-off`, `outside-repo-unconfigured`, `provider-unconfigured`, or `agy-unavailable`. When `effective` is `true` or fallback is neither active nor forced, `effective_reason` SHALL be omitted.
@@ -1461,28 +1338,6 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 #### Scenario: Missing `agy` binary reports `agy-unavailable`
 - **WHEN** fallback is active in a configured subscription-mode repository without `agy` on `PATH` and `lotan --json fallback status` runs
 - **THEN** the command exits `0` and emits `effective: false` with `effective_reason: "agy-unavailable"`
-
-### Requirement: Offline `lotan tiers resolve` CLI resolver
-The CLI SHALL provide offline, read-only `lotan [--repo TARGET] [--json] tiers resolve [--agy] [--family F] [--provider P] [--user] [--json] <persona>` backed by `internal/tiers`. It SHALL exit `2` on invalid usage, resolve split `(CoreRoot, RepoRoot)` worktrees without `.lotan/`, skip checkout `.agents/` under `LOTAN_STEALTH=1`, `[repo] mode = "stealth"`, or `--user`, enforce tier floors, exit `1` on lookup/validation errors, and emit `lotan.tiers.resolve/v1` for `--json`.
-
-#### Scenario: Consumer worktree without `.lotan/` resolves `agy` binding from primary checkout plus worktree overrides
-- **WHEN** `lotan tiers resolve --agy mid-engineer --json` runs inside a linked git worktree that lacks `.lotan/` but contains a branch-local `.agents/agy-tiers.toml` override while the primary checkout holds `.lotan/adapters/`
-- **THEN** the command exits `0` and outputs valid `lotan.tiers.resolve/v1` JSON carrying `target: "agy"`, `family`, `model`, and `effort` reflecting the primary checkout defaults layered with the worktree override
-
-#### Scenario: Stealth mode ignores checkout tier overrides and overlays
-- **WHEN** `LOTAN_STEALTH=1` is set in a repository containing `.agents/agy-tiers.toml` and `.agents/overlay/overlay.toml`
-- **THEN** `lotan tiers resolve --agy mid-engineer --json` resolves from `$LOTAN_ASSETS_ROOT` / `~/.lotan/user-assets/` and trusted home layers without reading checkout `.agents/` files
-
-#### Scenario: Conflicting flags exit with usage code 2
-- **WHEN** an operator invokes `lotan tiers resolve --agy --provider anthropic mid-engineer` or `lotan tiers resolve --family gemini mid-engineer`
-- **THEN** the command exits `2` with a usage diagnostic on stderr
-
-### Requirement: User-scope `lotan init`, `update`, and `verify` publish inlined `agy` and Pi persona agents
-User-scope `lotan init --user`, `lotan update --user`, and `lotan verify --user` SHALL install, refresh, and verify inlined canonical Antigravity persona agents at `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` and inlined canonical Pi persona agents at `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md`. `lotan verify --user` SHALL flag missing, modified, or stray files in both subdirectories while leaving sibling `$PI_CODING_AGENT_DIR/agents/*.md` files untouched.
-
-#### Scenario: `lotan init --user` and `lotan verify --user` manage both user-scope persona directories
-- **WHEN** `lotan init --user --yes` runs in an environment with `HOME` and `PI_CODING_AGENT_DIR` configured
-- **THEN** both `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` and `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` exist for every canonical persona and `lotan verify --user` exits `0`
 
 ### Requirement: Thin supervisor read-only inspection and governed remediation CLI verbs
 
@@ -1537,6 +1392,223 @@ User-scope `lotan init --user`, `lotan update --user`, and `lotan verify --user`
 - **WHEN** `.agents/lifecycle.toml` configures `[acceptance]` and `[spec_tests]`
 - **THEN** `lotan --json status` includes `.lifecycle.acceptance` and `.lifecycle.spec_tests` with their resolved values and layer sources
 - **AND** `lotan status` text renders `acceptance [<source>]: ...` and `spec_tests [<source>]: ...` lines under `lifecycle:`
+
+### Requirement: Lotan resolves one install scope per invocation
+
+`init`, `update`, `verify`, `activate` and `tiers resolve` SHALL resolve exactly one scope with no flag:
+- `source` when the repository root holds a regular `internal/payload/gen/main.go` **and** its `origin` or `upstream` remote is `github.com` `tehomio/lotan`;
+- `consumer` for any other Git repository;
+- `user` outside a repository.
+
+`init`, `update` and `verify` SHALL accept the hidden, deprecated `--user` anywhere (also inside a repository, with `--repo` or with `$LOTAN_REPO`) as the user scope. They SHALL NOT read the repository those selectors name for scope detection, asset install, verify or update targets, registration, the pending-migration guard or command configuration (configuration comes from the user-global layers only), and SHALL print exactly one deprecation line to stderr (a failing `verify --user` adds one `verify failed:` stderr line naming its refusals and drift counts, so a health probe that reports only stderr shows the cause). The one exemption is the process-wide telemetry export policy resolved at startup before the subcommand is known: it still honours the repository's `[telemetry] enabled = false` opt-out (and its repo-scoped OTLP settings) read-only, so a disabled repository never leaks telemetry to a personal collector; that read never writes, registers or migrates anything, and the `telemetry` report of `init --user` describes only the user-layer configuration it writes, not the effective export policy. `--user` is removed only once no supported release still sends it. `--stealth`, and `--user` on `activate` or `tiers resolve`, SHALL exit `2` before any read or write, naming the plain command; `--stealth` wins over `--user` and prints no deprecation line.
+
+#### Scenario: A forged source marker stays a consumer
+
+- **WHEN** a repository whose `origin` is not `tehomio/lotan` commits `internal/payload/gen/main.go` and a `.lotan/` tree, and `lotan init --yes` runs
+- **THEN** the scope is `consumer`, and nothing under the checkout's `.lotan/` is installed, rendered or read as core
+
+#### Scenario: A fork with an upstream remote is the source
+
+- **WHEN** a checkout with the marker has `origin` `github.com/someone/lotan` and `upstream` `github.com/tehomio/lotan`
+- **THEN** the scope is `source`
+
+#### Scenario: Removed scope flags exit 2
+
+- **WHEN** an operator runs `lotan init --stealth --yes`, `lotan verify --stealth` or `lotan activate --user`
+- **THEN** the command exits `2`, writes nothing, and its message names `lotan init` (`lotan verify`, `lotan activate`)
+
+#### Scenario: Deprecated --user selects the user scope anywhere
+
+- **WHEN** `lotan verify --user` or `lotan init --user --yes` runs inside a consumer repository, including one with pending legacy state selected by `--repo` or `$LOTAN_REPO`
+- **THEN** the command behaves as in the user scope and exits as it would outside a repository, with `scope` `user` in `--json`
+- **AND** it prints one deprecation line to stderr, never refuses on the repository's pending legacy state, and leaves the checkout unchanged, apart from the read-only telemetry opt-out lookup of the process-wide export policy, which can only suppress export
+
+### Requirement: Plain `lotan init` onboards a consumer repository without writing to it
+
+In a consumer repository, `lotan init` SHALL run the one-time user-layout migration, install the user scope, render the repository into `~/.lotan/repos/<hash>/rendered/`, merge the user-ladder bindings into the Pi user settings, register the repository in `~/.lotan/repos.json`, and prepare its tracker. It SHALL write nothing in the checkout, except retiring an untracked legacy repo-scope install when no run is live.
+
+#### Scenario: Consumer onboarding leaves the checkout untouched
+
+- **WHEN** `lotan init --yes` runs in a clean consumer repository
+- **THEN** it exits `0`, `HEAD`, `git ls-files` and `git status --porcelain --ignored` are unchanged, and `~/.lotan/repos/<hash>/rendered/.agents/skills/lotan-build/SKILL.md` exists
+
+#### Scenario: The repository's tracker is used when present
+
+- **WHEN** the checkout has `.beads/`
+- **THEN** no `bd init` runs, and without `.beads/` one `bd init` runs in `~/.lotan/repos/<hash>/tracker/`
+
+#### Scenario: Sandbox keys go to the machine-local layer
+
+- **WHEN** the host provides `bwrap` and `pasta` and `~/.lotan/repos/<hash>/config.toml` sets no `[worker.sandbox]` keys
+- **THEN** that file gains `backend = "auto"` and `network = "isolated"`, and no `[repo]` or `[tracker]` key is written
+
+#### Scenario: A legacy repo-scope install is retired only when idle
+
+- **WHEN** the checkout holds an untracked, ignored `.lotan/` from an older repo-scope install and a run of the repository is live
+- **THEN** init leaves it in place and reports the retirement as deferred; once no run is live, a later init removes it
+
+#### Scenario: Outside any repository init installs the user scope only
+
+- **WHEN** `lotan init --yes` runs in a directory outside any Git repository
+- **THEN** the core, formulas, harness assets, the user-wide render and the Pi user settings are written, and no repository render or tracker is created
+
+### Requirement: `update` and the release watch reconcile the user core and every registered consumer render
+
+`lotan update`, `update --assets-only` and the release watch SHALL migrate user layers, reconcile only the user scope (installing it fresh when empty on a host with a legacy core, record or registered repository), re-render every registered repository, and retire untracked checkout Lotan files when no run is live. They SHALL never reconcile any checkout, commit, push or call `gh`. A release-build loop SHALL do this before its first dispatch, warning on failure.
+
+#### Scenario: An asset update writes no branch or pull request
+
+- **WHEN** `lotan update --assets-only` runs in a consumer repository whose user core is behind the binary's payload
+- **THEN** the user core and the repository's rendered root match the payload, the checkout is unchanged, and no `git push` or `gh` command runs
+
+#### Scenario: The source checkout is never reconciled
+
+- **WHEN** the release watch runs in `tehomio/lotan`
+- **THEN** it reconciles only the user scope and leaves the checkout's `.lotan/` and `.beads/formulas/` untouched
+
+#### Scenario: A host with only the legacy layout is upgraded
+
+- **WHEN** `~/.lotan/skills/` holds an older `--user` install, `~/.lotan/user-assets/` does not exist, and `lotan update --assets-only` runs
+- **THEN** `~/.lotan/user-assets/` is created and filled, the user layers are migrated, and the legacy files equal to a recorded payload are retired
+
+#### Scenario: Stale checkout formulas stop shadowing the user formulas
+
+- **WHEN** a consumer checkout holds an untracked `.beads/formulas/lotan-build.formula.toml`
+- **THEN** update removes it when no run of the repository is live, and reports it as deferred while one is
+
+#### Scenario: An old binary's scoped child calls succeed in the user scope
+
+- **WHEN** an older release swaps in this binary, inside or outside a repository, and runs `--repo R update --assets-only --user`, then `verify --user` as its health probe
+- **THEN** both exit `0` in the user scope, the swap stands, and no rollback or hold is recorded
+
+### Requirement: `verify` reports leftover committed Lotan assets and misplaced settings
+
+In a consumer repository, `lotan verify` SHALL check the user core (with its absolute references), the rendered root, the user layers and the sandbox posture. It SHALL report a finding (`ok: false`, exit `1`) for each of these:
+- tracked generated Lotan assets;
+- a committed `.agents/overlay/`;
+- Lotan keys in a committed `.pi/settings.json`;
+- a lifecycle table in a config layer;
+- an unmigrated layer file;
+- a per-repository overlay formula.
+
+A legacy home-root user core file kept because the user edited it SHALL be reported as a `legacy-user-core` warning that never changes `ok` or the exit status, in every scope, so the post-update health probe (`verify` or `verify --user`) still passes. Drift of the user core under `~/.lotan/user-assets/` SHALL still exit `1`.
+
+#### Scenario: Leftover generated assets are listed
+
+- **WHEN** a consumer repository tracks `.agents/skills/lotan-build/SKILL.md` with the generated marker, `.agents/overlay/overlay.toml`, and a `[ux]` table in `.agents/lotan.toml`
+- **THEN** `lotan --json verify` exits `1` and lists all three, naming `.agents/lifecycle.toml` for the `[ux]` table
+
+#### Scenario: A legacy home-root core is reported
+
+- **WHEN** `~/.lotan/skills/lotan-build.md` exists and differs from every recorded payload
+- **THEN** `lotan verify` and `lotan verify --user` keep it, report it as a `legacy-user-core` warning, and exit `0` when nothing else is wrong
+
+### Requirement: `activate` in a consumer repository and outside any repository
+
+In a consumer repository, `lotan activate` SHALL re-render the repository's rendered `.pi/settings.json` from the layered tier ladder and merge the user-ladder `subagents` bindings into `$PI_CODING_AGENT_DIR/settings.json`. Outside a repository it SHALL do only the merge. A `<profile>` argument outside the source repository SHALL exit `2`. Symlinked or corrupt settings files SHALL be refused and left untouched.
+
+#### Scenario: Out-of-repository activation merges user bindings
+
+- **WHEN** `$PI_CODING_AGENT_DIR/settings.json` holds custom `defaultProvider` and `packages`, and `lotan --json activate` runs outside a repository
+- **THEN** it exits `0` with `changed: true`, keeps both keys, merges `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}`, and a second run reports `changed: false`
+
+#### Scenario: A profile argument in a consumer repository is refused
+
+- **WHEN** `lotan activate claude` runs in a consumer repository
+- **THEN** it exits `2` and writes nothing
+
+### Requirement: `lotan config --paths` reports the resolved asset roots
+
+`lotan config --paths` SHALL also print `scope`, `core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`, `repo_layer_dir`, `owner_repo_key` (empty for the path-hash fallback) and `repo_key`. It SHALL print only paths and stay read-only.
+
+#### Scenario: A consumer repository reports its roots
+
+- **WHEN** `lotan --json config --paths` runs in a consumer repository whose `origin` is `git@github.com:Acme/Widget.git`
+- **THEN** `scope` is `consumer`, `owner_repo_key` is `acme/widget`, `repo_layer_dir` ends in `.lotan/overlay/repos/acme/widget`, and `rendered_root` ends in `/rendered`
+
+### Requirement: Sandbox posture verification and unsandboxed consumer warnings
+
+In a consumer repository, `lotan verify` SHALL warn without failing (`ok: true`, exit `0`) when `[worker.sandbox] backend = "none"`. It SHALL fail with a `sandbox` finding (exit `1`) when a configured backend or network posture fails host validation. `lotan loop`, `serve` and `attach` SHALL warn once on stderr for a consumer repository with `backend = "none"`.
+
+#### Scenario: An unsandboxed consumer warns without failing
+
+- **WHEN** a consumer repository has `[worker.sandbox] backend = "none"` and clean assets
+- **THEN** `lotan verify` prints `warning [sandbox]:`, sets `ok: true` with a `sandbox` warning, and exits `0`
+
+#### Scenario: A broken configured sandbox fails
+
+- **WHEN** a consumer repository sets `backend = "bwrap"` on a host without `bwrap`
+- **THEN** `lotan verify` prints `refused [sandbox]:` and exits `1`
+
+### Requirement: The tracker commit follows the user-level tracker identity and the bd metadata database
+
+`lotan tracker commit` and the interval commit SHALL read the identity through the shared reader (lotan/configuration) and probe `bd dolt status --json`:
+- **Server shape:** durable only when the probe reports `external`, running, and the identity's host, port and database. Loopback names are one host. Otherwise `server-mismatch`, with nothing committed and nothing pushed.
+- **Local shape:** needs `embedded`; best-effort commit, no remote.
+
+Flags, JSON fields and exit codes are unchanged.
+
+#### Scenario: A database from another repository is a mismatch
+
+- **WHEN** the user layer sets `shape = "server"`, host `localhost`, port `3307`, `.beads/metadata.json` names `dolt_database = "zaphon"`, and the probe reports `external`, running, `127.0.0.1:3307`, database `tevel`
+- **THEN** the result is not durable with reason `server-mismatch`, and no `bd dolt commit` runs
+
+#### Scenario: A matching server commits once
+
+- **WHEN** the identity and the probe agree on host, port and database, and the `issues` table is dirty
+- **THEN** one `bd dolt commit` runs, and the result is durable and committed with `pushed` false
+
+#### Scenario: The default shape is local
+
+- **WHEN** no user layer sets `[tracker] shape` and the probe reports `embedded`
+- **THEN** a claim is durable without a remote, with `pushed` false, and no push, pull or remote command runs
+
+### Requirement: A failed or contradicting tracker probe halts a claim under the resolved identity
+
+A probe that fails, is not a JSON object, or reports another mode SHALL report `mode-probe-failed`. A probe whose mode contradicts the resolved shape SHALL report `shape-mismatch`. An unreadable or invalid identity SHALL report `identity-invalid` before any bd command. Each SHALL be not durable and commit nothing, so a claim halts with `claim-replication-halted`. A local-shape claim SHALL never halt for lack of a remote.
+
+#### Scenario: Server shape on embedded bd
+
+- **WHEN** the user layer sets the server shape and the probe reports mode `embedded`
+- **THEN** the result is not durable with reason `shape-mismatch`, its `mode` is `embedded`, the note names `~/.lotan/overlay/config.toml`, and no `bd dolt commit` runs
+
+#### Scenario: Server shape without bd metadata
+
+- **WHEN** the user layer sets the server shape and the tracker's `.beads/metadata.json` is absent
+- **THEN** the result is not durable with reason `identity-invalid`, naming `.beads/metadata.json`, and no bd command runs
+
+### Requirement: Offline `lotan tiers resolve` resolves the detected scope's ladder
+
+`lotan [--repo TARGET] [--json] tiers resolve [--agy] [--family F] [--provider P] [--json] <persona>` SHALL be offline and read-only, and SHALL resolve the scope's layered ladder (lotan/tiers) with the user overlay personas. It SHALL never read `.agents/overlay/`. It SHALL exit `2` on invalid usage (including `--user`) and `1` on lookup or validation errors, enforce tier floors, and emit `lotan.tiers.resolve/v1`.
+
+#### Scenario: A consumer worktree resolves from the user core plus its committed override
+
+- **WHEN** `lotan tiers resolve --agy mid-engineer --json` runs in a linked worktree of a consumer repository that has no `.lotan/` and has a branch-local `.agents/agy-tiers.toml`
+- **THEN** it exits `0` with `target: "agy"` and the binding from `~/.lotan/user-assets` layered with the worktree override
+
+#### Scenario: A committed overlay persona is not resolvable
+
+- **WHEN** the checkout carries `.agents/overlay/overlay.toml` declaring persona `wt-specialist`, and no user overlay declares it
+- **THEN** `lotan tiers resolve wt-specialist` exits `1`, naming an unknown persona
+
+#### Scenario: Conflicting flags exit with usage code 2
+
+- **WHEN** an operator invokes `lotan tiers resolve --agy --provider anthropic mid-engineer` or `lotan tiers resolve --family gemini mid-engineer`
+- **THEN** the command exits `2` with a usage diagnostic on stderr
+
+### Requirement: User-scope installs publish inlined `agy` and Pi persona agents with absolute references
+
+User-scope `init`, `update` and `verify` SHALL install, refresh and verify inlined canonical persona agents at `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` and `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md`. Their core references SHALL be absolute under `~/.lotan/user-assets/.lotan/`. `verify` SHALL flag missing, modified or stray files there, and leave sibling `$PI_CODING_AGENT_DIR/agents/*.md` untouched.
+
+#### Scenario: Init and verify manage both user-scope persona directories
+
+- **WHEN** `lotan init --yes` runs outside a repository with `HOME` and `PI_CODING_AGENT_DIR` set
+- **THEN** both directories hold every canonical persona with no repo-relative `.lotan/` file reference, and `lotan verify` exits `0`
+
+#### Scenario: A stray file fails verify while a sibling agent passes
+
+- **WHEN** `$PI_CODING_AGENT_DIR/agents/custom.md` and `$PI_CODING_AGENT_DIR/agents/lotan/stray.md` both exist
+- **THEN** `lotan verify` reports `stray.md` as `Unexpected`, exits non-zero, and leaves `custom.md` untouched
 
 ### Requirement: The supervisor runtime uses its own hub token
 
@@ -1629,3 +1701,18 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 - **WHEN** an operator runs `lotan release golden run --tier deterministic` against a compiled RC binary, and then runs `lotan release golden run --tier agentic` without `--approve-model-run`
 - **THEN** Tier A executes all active deterministic replays with zero model calls and fails closed on any non-zero replay/grader exit
 - **AND** Tier B exits with code `2` without starting any trial until `--approve-model-run` is passed and halts unstarted trials if `--max-cost-usd` is reached
+
+### Requirement: DevOps velocity record, check, status, and report subcommands
+
+`lotan` SHALL expose `devops record|check|status|report`, read-only `supervisor devops [--json]` (`lotan.supervisor.devops/v1`), and the built-in `devops` entry in `supervisor plugins --json`. `devops record` SHALL parse JUnit XML, `go test -json`, or `lotan.devops.report/v1` JSON with optional `--store` and `--push` (exit `0`/`1`/`2`). `devops check` SHALL evaluate resolved `[devops]` SLOs and regressions (exit `0` pass/disabled, `1` breach, `2` error).
+
+#### Scenario: `lotan devops record` and `check` gate a suite from `go test -json`
+
+- **WHEN** `lotan devops record --format go-test-json --suite tier1-integration` parses a test run exceeding `[devops.suites.tier1-integration] max_duration_seconds` and feeds it to `lotan devops check`
+- **THEN** `lotan devops record` writes valid `lotan.devops.report/v1` JSON and exits `0`
+- **AND** `lotan devops check` reports the suite SLO breach and exits `1`
+
+#### Scenario: `lotan supervisor plugins --json` and `lotan status` surface DevOps plugin and lifecycle SLOs
+
+- **WHEN** `[supervisor.devops]` is configured locally and `.agents/lifecycle.toml` defines `[devops]`
+- **THEN** `lotan supervisor plugins --json` includes the `devops` built-in plugin, `lotan supervisor devops --json` emits `lotan.supervisor.devops/v1`, and `lotan status` renders the resolved lifecycle `[devops]` policy

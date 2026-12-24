@@ -39,7 +39,11 @@ func (r *renderer) renderOne(kind, name, source, out string) (string, error) {
 			return "", err
 		}
 		for _, k := range b.keys {
-			if err := writeScalar(k, b.vals[k].(string)); err != nil {
+			v := b.vals[k].(string)
+			if k == "tools" && !r.miroEnabled && hasMiroMCPSelector(v) {
+				continue
+			}
+			if err := writeScalar(k, v); err != nil {
 				return "", err
 			}
 		}
@@ -50,6 +54,21 @@ func (r *renderer) renderOne(kind, name, source, out string) (string, error) {
 		tmpl = strings.ReplaceAll(tmpl, lotanCore+"/"+kind+"/{{name}}.md", source)
 	}
 	return renderTemplate(tmpl, mapping)
+}
+
+// hasMiroMCPSelector reports whether a comma-separated Pi tools allowlist
+// selects any direct Miro MCP tool (mcp:miro or mcp:miro/<tool>). Such entries
+// turn Pi's tools field into a strict allowlist that fails child launch when
+// the Miro server is absent or disconnected, so they are emitted only when the
+// resolved lifecycle enables [architecture.miro].
+func hasMiroMCPSelector(tools string) bool {
+	for _, entry := range strings.Split(tools, ",") {
+		t := strings.TrimSpace(entry)
+		if t == "mcp:miro" || strings.HasPrefix(t, "mcp:miro/") {
+			return true
+		}
+	}
+	return false
 }
 
 // renderTemplate fills {{token}} placeholders in a single pass; substituted
