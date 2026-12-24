@@ -411,7 +411,22 @@ func deployAuthFromHub(cfg config.Config, s *hubpb.HubDeployAuthStatus) deployAu
 			GrantID: g.GetGrantId(), GrantedBy: g.GetGrantedBy(), GrantedAt: g.GetGrantedAt(), ExpiresAt: g.GetExpiresAt(), NoExpiry: g.GetNoExpiry(), Note: g.GetNote(),
 		}
 	}
-	return finishDeployAuthDoc(doc, "")
+	return honourHubEffective(finishDeployAuthDoc(doc, ""), s.GetEffective())
+}
+
+// honourHubEffective lets the hub's reported effective=false stand: a deploy
+// gate must not act on a grant the hub does not put in effect (an admin may
+// own the release). An older hub sends effective = active && !hold, so the
+// AND keeps it backward compatible.
+func honourHubEffective(doc deployAuthDocument, hubEffective bool) deployAuthDocument {
+	if hubEffective {
+		return doc
+	}
+	doc.Effective = false
+	if doc.Active && !doc.DeployHold {
+		doc.Reason = "lotan-server reports the grant not in effect (an admin may own the release)"
+	}
+	return doc
 }
 
 // deployAuthFromMirror evaluates the host-written hub mirror at now. It fails
@@ -470,7 +485,7 @@ func deployAuthFromMirror(cfg config.Config, now time.Time) deployAuthDocument {
 	default:
 		doc.Status, doc.Active = deployAuthStatusActive, true
 	}
-	return finishDeployAuthDoc(doc, "")
+	return honourHubEffective(finishDeployAuthDoc(doc, ""), m.Effective)
 }
 
 // expiresAfter reports whether the RFC 3339 instant s lies after now; an

@@ -165,7 +165,8 @@ message DeployAuthState {
   string hold_reason = 12;
   // Whether a grant is currently active (not expired, not revoked).
   bool active = 13;
-  // Whether deploys are authorized in effect: an active grant and no hold.
+  // Whether deploys are authorized in effect: an active grant, no deploy
+  // hold and no admin release owner.
   bool effective = 14;
   // Grant state: none, active, expired or revoked.
   string status = 15;
