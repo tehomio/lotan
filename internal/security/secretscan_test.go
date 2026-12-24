@@ -98,7 +98,7 @@ func TestParseSARIFRuleNamingACredentialIsSecretLeak(t *testing.T) {
 
 func TestParseSARIFKeepsNoSnippetOrMessageUnlessToolIsKnownNotASecretScanner(t *testing.T) {
 	report := func(tool string) string {
-		return `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"` + tool + `"}},"results":[
+		return `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"` + tool + `","rules":[{"id":"js/xss"}]}},"results":[
 		  {"ruleId":"js/xss","message":{"text":"matched ` + fakeShopifyToken + `"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"x = '` + fakeShopifyToken + `'"}}}}]}]}]}`
 	}
 	for _, tool := range []string{"mystery-scanner", ""} {
@@ -183,6 +183,45 @@ func TestParseSARIFResolvesRuleThroughToolComponentAndFailsClosedWhenUnresolved(
 		}
 		if strings.HasPrefix(name, "extension") && (got[0].Kind != KindSecretLeak || got[0].RuleID != "js/hardcoded-credentials") {
 			t.Errorf("%s: finding = %+v, want secret_leak js/hardcoded-credentials", name, got[0])
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret)
+	}
+}
+
+func TestParseSARIFBareRuleIDResolvesThroughExtensionsAndFailsClosedWhenUndefined(t *testing.T) {
+	const res = `"results":[{"ruleId":"custom/high-entropy-literal","message":{"text":"Literal ` + unshapedSecret + `"},
+	  "locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":2,"snippet":{"text":"x = ` + unshapedSecret + `"}}}}]}]`
+	for name, tool := range map[string]string{
+		"extension rule tagged secret": `"tool":{"driver":{"name":"CodeQL","rules":[]},"extensions":[{"name":"codeql/javascript-queries","rules":[{"id":"custom/high-entropy-literal","properties":{"tags":["security","secret"]}}]}]}`,
+		"rule defined nowhere":         `"tool":{"driver":{"name":"CodeQL","rules":[{"id":"js/xss"}]}}`,
+		"run defines no rules":         `"tool":{"driver":{"name":"CodeQL"}}`,
+	} {
+		in := `{"version":"2.1.0","runs":[{` + tool + `,` + res + `}]}`
+		got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got[0].Detail["snippet"] != "" || strings.Contains(got[0].Title, "Literal") {
+			t.Errorf("%s: kept matched text: %+v", name, got[0])
+		}
+		if strings.HasPrefix(name, "extension") && got[0].Kind != KindSecretLeak {
+			t.Errorf("%s: kind = %s, want secret_leak", name, got[0].Kind)
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret)
+	}
+}
+
+func TestParseSARIFRuleStatingCWE798OrHardcodedCredentialsIsSecretLeak(t *testing.T) {
+	// gosec G101 names no credential in its id or tags.
+	for name, rule := range map[string]string{
+		"cwe relationship":  `{"id":"G101","name":"x","relationships":[{"target":{"id":"798","toolComponent":{"name":"CWE"}}}]}`,
+		"short description": `{"id":"G101","shortDescription":{"text":"Potential hardcoded credentials"}}`,
+	} {
+		in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gosec","rules":[` + rule + `]}},"results":[{"ruleId":"G101","message":{"text":"Potential hardcoded credentials ` + unshapedSecret + `"},
+		  "locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.go"},"region":{"startLine":2,"snippet":{"text":"pw := \"` + unshapedSecret + `\""}}}}]}]}]}`
+		got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
+		if err != nil || len(got) != 1 || got[0].Kind != KindSecretLeak || got[0].Detail["snippet"] != "" {
+			t.Fatalf("%s: %+v %v", name, got, err)
 		}
 		assertNoSecrets(t, marshal(t, got), unshapedSecret)
 	}

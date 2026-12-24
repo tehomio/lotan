@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -391,6 +392,18 @@ type sarifRule struct {
 	ShortDescription struct {
 		Text string `json:"text"`
 	} `json:"shortDescription"`
+	FullDescription struct {
+		Text string `json:"text"`
+	} `json:"fullDescription"`
+	// Relationships link a rule to taxa such as a CWE entry.
+	Relationships []struct {
+		Target struct {
+			ID            string `json:"id"`
+			ToolComponent struct {
+				Name string `json:"name"`
+			} `json:"toolComponent"`
+		} `json:"target"`
+	} `json:"relationships"`
 	DefaultConfiguration struct {
 		Level string `json:"level"`
 	} `json:"defaultConfiguration"`
@@ -556,18 +569,36 @@ func resolveSARIFRule(res sarifResult, driver sarifComponent, exts []sarifCompon
 			return id, sarifRule{}, false
 		}
 	}
-	if explicit && id != "" {
+	// A bare ruleId may be defined by the driver or by any extension; the
+	// first definition wins. One defined nowhere has no metadata to check, so
+	// it is unresolved.
+	if explicit || id == "" {
 		return id, sarifRule{}, false
 	}
-	// A bare ruleId the run does not define is the producer's own id.
-	return id, sarifRule{}, id != ""
+	for _, e := range exts {
+		for _, r := range e.Rules {
+			if r.ID == id {
+				return id, r, true
+			}
+		}
+	}
+	return id, sarifRule{}, false
 }
+
+var credentialCWERE = regexp.MustCompile(`(?i)^(?:cwe-?)?(?:798|259)$`)
 
 // isSecretRule reports whether a SARIF result's rule id, name or tags name a
 // credential (token, key, pat, secret, password, credential, jwt, CWE-798).
 func isSecretRule(id string, rule sarifRule, resProps sarifProps) bool {
-	if IsSecretName(id) || IsSecretName(rule.Name) {
+	if IsSecretName(id) || IsSecretName(rule.Name) ||
+		IsSecretName(rule.ShortDescription.Text) || IsSecretName(rule.FullDescription.Text) {
 		return true
+	}
+	for _, rel := range rule.Relationships {
+		if strings.EqualFold(strings.TrimSpace(rel.Target.ToolComponent.Name), "CWE") &&
+			credentialCWERE.MatchString(strings.TrimSpace(rel.Target.ID)) {
+			return true
+		}
 	}
 	for _, t := range append(append([]string(nil), rule.Properties.Tags...), resProps.Tags...) {
 		if IsSecretName(t) {

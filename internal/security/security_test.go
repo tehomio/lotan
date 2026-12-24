@@ -403,7 +403,7 @@ func containsStr(vs []string, s string) bool {
 }
 
 func TestMultilineTextParsesAndValidates(t *testing.T) {
-	in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL"}},"results":[
+	in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[{"id":"js/xss"}]}},"results":[
 	  {"ruleId":"js/xss","message":{"text":"line one\nline two"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"a();\nb();\r\nc();"}}}}]}]}]}`
 	got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r", CommitSHA: "abc1234"})
 	if err != nil || len(got) != 1 {
