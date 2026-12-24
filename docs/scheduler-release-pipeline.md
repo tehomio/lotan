@@ -76,7 +76,7 @@ Push-triggered runs of `.github/workflows/rc_qualify.yml` on `main` are gated be
 
 ### CLI (`lotan release`)
 
-Legacy run teardown (`lotan release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]`) is preserved unchanged alongside six release-pipeline sub-verbs emitting `lotan.release.*/v1` JSON under `--json`:
+Legacy run teardown (`lotan release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]`) is preserved (a run leased from lotan-server hands its lease back to the hub instead of calling `bd release`; see [hub-worker mode](scheduler-web.md)) alongside six release-pipeline sub-verbs emitting `lotan.release.*/v1` JSON under `--json`:
 
 - `lotan release plan [--local | --propose] [--hub-repo R] [--base origin/main] [--component C] [--json]`
 - `lotan release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P] [--base REF] [--rc-endpoint-url URL] [--rc-probe-token T | --rc-probe-token-file P] [--readiness-out P] [--approve-model-run] [--max-cost-usd F] [--post] [--json]`
