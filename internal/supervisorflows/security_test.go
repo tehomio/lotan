@@ -321,6 +321,11 @@ func TestSecurityFlowContainsSecretLeakWithZeroEcho(t *testing.T) {
 	if len(w.relay.drained) != 0 {
 		t.Fatalf("drained = %v; a secret leak is never auto-drained", w.relay.drained)
 	}
+	for _, step := range []string{"Rotate or revoke", "git filter-repo", "issuer's access logs"} {
+		if !strings.Contains(filed[0].Description, step) {
+			t.Fatalf("leak bead lacks human step %q:\n%s", step, filed[0].Description)
+		}
+	}
 	rows := w.findings(security.KindSecretLeak)
 	if len(rows) != 1 || rows[0].Status != "triaged" || rows[0].BeadID != "sec-1" {
 		t.Fatalf("finding = %+v", rows)

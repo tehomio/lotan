@@ -50,8 +50,13 @@ load or act when `active` is false or the command fails.
      advisory ID, severity, and approval card ID.
    - **`security-secret-leak` (urgent `P0`):** Zero-echo containment. Confirm
      the hub filed a deduped `P0` `security-secret-leak` + `needs-human` bead
-     (never auto-drained, never setting `deploy_hold`, never rewriting git
-     history). Record or update an urgent durable escalation with redacted
+     (never auto-drained). The hub/supervisor never rewrites git history or
+     sets `deploy_hold`; the escalation must carry the human steps in order:
+     (1) rotate or revoke the credential at its issuer and verify nothing still
+     uses the old value; (2) if needed, purge it from git history (`git
+     filter-repo` or BFG) with a coordinated force-push and resolve the scanner
+     alert; (3) audit the issuer's access logs for the exposure window, from the
+     leaking commit until revocation. Record or update an urgent durable escalation with redacted
      metadata (`file_path`, `line_number`, `secret_type`, `finding_id`,
      `bead_id`, and any `rotation_id` or pending `security-rotate` approval card
      ID). Never print, quote, or echo raw secret bytes.
