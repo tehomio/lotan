@@ -3,6 +3,7 @@ package hubserver
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -129,5 +130,29 @@ func TestAssetPRMergeWaitsForEveryLiveWorkerOfItsRepository(t *testing.T) {
 	newFakeClient(t, srv, hub, updated, func(*hubpb.Request) *hubpb.Reply { return nil })
 	if code, body := merge(); code != http.StatusOK {
 		t.Fatalf("asset PR merge once the worker runs 0.21.0 = %d %v, want 200", code, body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+func TestAllGroupsTargetCountsAGroupWhoseFirstHostJoinsLater(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, FleetGroup: func(host string) string {
+		if host == "late-1" {
+			return "late"
+		}
+		return ""
+	}})
+	hub := dial(t, base)
+	if err := srv.SetFleetTargetAll(&hubpb.FleetTarget{Version: "0.21.0", Generation: 3}); err != nil {
+		t.Fatal(err)
+	}
+	late := registerRequest("tevel")
+	late.Host, late.ClientVersion = "late-1", "0.20.0"
+	newFakeClient(t, srv, hub, late, func(*hubpb.Request) *hubpb.Reply { return nil })
+
+	if groups := srv.FleetGroups(); !slices.Contains(groups, "late") {
+		t.Fatalf("fleet groups = %v, want the late group following the all-groups target", groups)
+	}
+	if st := srv.FleetStatus("late"); st.Done() || len(st.Lagging) != 1 || st.Lagging[0].Host != "late-1" || st.Target.Generation != 3 {
+		t.Fatalf("late group status = %+v, want late-1 lagging behind generation 3", st)
 	}
 }

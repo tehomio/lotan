@@ -206,3 +206,72 @@ func TestHubFleetPublishesAnAllGroupsTargetAboveEveryGroupsGeneration(t *testing
 		t.Fatal("progress at a generation no group carries reported a finished fleet")
 	}
 }
+
+// liveHost registers host on hub as a live client running version.
+func liveHost(hub *hubserver.Server, host, version string) {
+	hub.Registry().Register(&hubpb.RegisterRequest{MachineId: "m-" + host, Host: host, RepoKey: "rk-" + host, StateDir: "/tmp/" + host, ClientVersion: version})
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+func TestReleaseFleetStepRepublishesItsGenerationAfterAHubRestart(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	before := hubserver.New(hubserver.Options{AllowUnauthenticated: true})
+	liveHost(before, "h1", "0.15.0")
+	g.fleet.setHub(before)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunUpdatingFleet, 60)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	gen := before.FleetTargetAll().GetGeneration()
+	if gen == 0 {
+		t.Fatal("the fleet step published no all-groups target")
+	}
+
+	// The hub restarts with its targets gone; h1 reconnects on the new
+	// version, and a host still at the old generation must see the same one.
+	after := hubserver.New(hubserver.Options{AllowUnauthenticated: true})
+	liveHost(after, "h1", "0.16.0")
+	g.fleet.setHub(after)
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 10)
+	if got := after.FleetTargetAll(); got.GetGeneration() != gen || got.GetVersion() != "0.16.0" {
+		t.Fatalf("target after the restart = %v, want 0.16.0 republished at generation %d", got, gen)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestEarlyGroupRollbackAfterAHubRestartOutranksTheEarlyGeneration(t *testing.T) {
+	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"earlyHostGroup":"early","databaseRollback"`, 1))
+	before := hubserver.New(hubserver.Options{AllowUnauthenticated: true})
+	g.fleet.setHub(before)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+	early := before.FleetTarget("early").GetGeneration()
+	if early == 0 {
+		t.Fatal("the soak published no early target")
+	}
+
+	after := hubserver.New(hubserver.Options{AllowUnauthenticated: true})
+	g.fleet.setHub(after)
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	got := after.FleetTarget("early")
+	if got.GetDirection() != hubpb.FleetTargetDirection_FLEET_TARGET_DIRECTION_ROLLBACK || got.GetGeneration() <= early {
+		t.Fatalf("early rollback after the restart = %v, want a rollback above generation %d", got, early)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely
+func TestUnreadableFleetProgressEscalatesAtTheUpdateTimeout(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	g.fleet.progressErr = errors.New("no host group carries the generation")
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunUpdatingFleet, 60)
+	g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFleetUpdateTimeout)
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 5)
+	if st := g.steps(t, run.RunID, 1)[string(releasecontrol.StepFleet)]; st.Status != hubstore.ReleaseStepFailed {
+		t.Fatalf("fleet step = %+v, want failed", st)
+	}
+}

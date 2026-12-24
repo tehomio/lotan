@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasesoak"
@@ -292,7 +293,7 @@ func (f HubFleet) CurrentFleetTarget(_ context.Context, _, group string) (Releas
 }
 
 // PublishFleetTarget implements ReleaseFleet: the new target raises the
-// generation of every group it reaches.
+// generation of every group it reaches, to at least t.MinGeneration.
 func (f HubFleet) PublishFleetTarget(_ context.Context, _ string, t ReleaseFleetTarget) (uint32, error) {
 	group := strings.TrimSpace(t.Group)
 	var gen uint32
@@ -304,7 +305,7 @@ func (f HubFleet) PublishFleetTarget(_ context.Context, _ string, t ReleaseFleet
 	} else {
 		gen = f.Server.FleetTarget(group).GetGeneration()
 	}
-	gen++
+	gen = max(gen+1, t.MinGeneration)
 	pt := &hubpb.FleetTarget{
 		Version: fleetVersion(t.Version), Direction: hubpb.FleetTargetDirection_FLEET_TARGET_DIRECTION_UP,
 		Generation: gen, Early: t.Early,
@@ -348,7 +349,7 @@ func (f HubFleet) FleetProgress(_ context.Context, _ string, generation uint32) 
 			out.Live = append(out.Live, h.Host)
 		}
 		for _, h := range st.Offline {
-			if !slices.Equal(h.Versions, []string{st.Target.Version}) {
+			if len(h.Versions) != 1 || !fleetSameVersion(h.Versions[0], st.Target.Version) {
 				out.Offline = append(out.Offline, h.Host)
 			}
 		}
@@ -357,4 +358,11 @@ func (f HubFleet) FleetProgress(_ context.Context, _ string, generation uint32) 
 		return ReleaseFleetProgress{}, fmt.Errorf("no host group carries fleet target generation %d", generation)
 	}
 	return out, nil
+}
+
+// fleetSameVersion reports whether a and b are the same release version,
+// as hubserver.FleetStatus compares them.
+func fleetSameVersion(a, b string) bool {
+	order, ok := hubversion.Compare(a, b)
+	return ok && order == 0
 }

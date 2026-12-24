@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +22,8 @@ import (
 // host downloads and verifies that release itself. The release controller
 // sets the target after the server soak passes (or right after the verified
 // rollout for the plan's early host group) and sets it again on start from
-// its stored run, so a hub restart does not lose it.
+// its stored run at the stored generation, so a hub restart neither loses
+// it nor restarts its generations.
 
 // DefaultFleetGroup is the host group of a host Options.FleetGroup does not
 // place.
@@ -86,12 +88,28 @@ func (s *Service) FleetTargetAll() *hubpb.FleetTarget {
 	return nil
 }
 
-// FleetGroups lists the groups that have a target of their own, sorted.
+// FleetGroups lists the groups that have a target, sorted: those with one
+// of their own and, once an all-groups target is published, the groups of
+// every registered host, including a group whose first host registered
+// after the publish.
 func (s *Service) FleetGroups() []string {
+	// The registry is read before fleet.mu is taken, as SetFleetTargetAll
+	// does.
+	hostGroups := map[string]bool{DefaultFleetGroup: true}
+	for _, c := range s.reg.List().GetClients() {
+		hostGroups[s.fleetGroup(c.GetHost())] = true
+	}
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
-	out := make([]string, 0, len(s.fleet.byGroup))
+	groups := map[string]bool{}
 	for g := range s.fleet.byGroup {
+		groups[g] = true
+	}
+	if s.fleet.all != nil {
+		maps.Copy(groups, hostGroups)
+	}
+	out := make([]string, 0, len(groups))
+	for g := range groups {
 		out = append(out, g)
 	}
 	slices.Sort(out)
@@ -385,8 +403,7 @@ func (s *Server) SetFleetTarget(group string, t *hubpb.FleetTarget) error {
 // (Service.SetFleetTargetAll).
 func (s *Server) SetFleetTargetAll(t *hubpb.FleetTarget) error { return s.svc.SetFleetTargetAll(t) }
 
-// FleetGroups lists the groups with a fleet target of their own
-// (Service.FleetGroups).
+// FleetGroups lists the groups with a fleet target (Service.FleetGroups).
 func (s *Server) FleetGroups() []string { return s.svc.FleetGroups() }
 
 // FleetTargetAll returns the all-groups fleet target (Service.FleetTargetAll).

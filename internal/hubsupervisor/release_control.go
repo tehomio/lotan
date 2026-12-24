@@ -251,6 +251,12 @@ type ReleaseFleetTarget struct {
 	// Settings are the plan's host settings: written after an upgrade and
 	// removed before a rollback below their MinVersion.
 	Settings []releasecontrol.HostSetting
+	// MinGeneration, when set, is the lowest generation the target may be
+	// published at. Hub targets live in memory: after a hub restart the
+	// controller republishes a stored target at its stored generation, and
+	// floors a new one above the generations hosts already acted on (a host
+	// ignores a generation at or below its own).
+	MinGeneration uint32
 }
 
 // ReleaseFleetProgress is how far live hosts are on one generation. It
