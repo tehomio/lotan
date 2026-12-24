@@ -27,6 +27,9 @@ const (
 // Result names the file Activate wrote, joined onto the checkout root.
 type Result struct {
 	Settings string
+	// Replaced reports the model bindings ActivateRendered overwrote (a hand
+	// edit differing from the tier ladder) and their backup; zero when none.
+	Replaced Replacement
 }
 
 // Activate activates profile in the checkout at root: it loads the tier
@@ -152,7 +155,8 @@ func Sync(root string) (SyncResult, error) {
 // the four-layer stack of roots (tiers.LoadLayered), the adapter manifest is
 // read from roots.CoreRoot, and with no persona profile the default provider and
 // model are synthesized (see Render). An existing rendered settings file is
-// merged as Activate merges the checkout's.
+// merged as Activate merges the checkout's; a model binding it changes or drops
+// is reported, with the previous file kept as settings.json.bak-<UTC stamp>.
 func ActivateRendered(roots assetroots.Roots) (Result, error) {
 	if roots.RenderedRoot == "" || !filepath.IsAbs(roots.RenderedRoot) {
 		return Result{}, fmt.Errorf("activation: rendered activation needs an absolute rendered root, got %q", roots.RenderedRoot)
@@ -177,10 +181,16 @@ func ActivateRendered(roots assetroots.Roots) (Result, error) {
 	if err := os.MkdirAll(filepath.Dir(settingsFile), 0o700); err != nil {
 		return Result{}, fmt.Errorf("activation: write %s: %w", settingsFile, err)
 	}
+	res := Result{Settings: settingsFile}
+	if settingsData != nil && !bytes.Equal(settingsData, settings) {
+		if res.Replaced, err = backupReplaced(settingsFile, settingsData, settings); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := writeAtomic(settingsFile, settings); err != nil {
 		return Result{}, err
 	}
-	return Result{Settings: settingsFile}, nil
+	return res, nil
 }
 
 // checkProfileName refuses a profile name that does not name a file directly

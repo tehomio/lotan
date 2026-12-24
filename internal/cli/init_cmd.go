@@ -294,6 +294,7 @@ func runInitUser(rs resolvedScope, yes, forceUser bool, opts options, stdout, st
 		if err != nil {
 			return fail(err)
 		}
+		reportReplaced(stderr, act.Replaced)
 		doc := initDocument{
 			Scope: string(scopeUser), Root: target.Root, OK: true, AlreadyInstalled: true,
 			CoreRoot: target.Root, Written: []string{}, Refused: []updateRefusal{},
@@ -323,6 +324,7 @@ func runInitUser(rs resolvedScope, yes, forceUser bool, opts options, stdout, st
 		if err != nil {
 			return fail(err)
 		}
+		reportReplaced(stderr, act.Replaced)
 		userSettings = act.Settings
 	}
 	refused, body := renderReconcileReport(rep)
@@ -412,6 +414,7 @@ func runInitConsumer(rs resolvedScope, yes bool, opts options, stdout, stderr io
 	if err != nil {
 		return fail(err)
 	}
+	reportReplaced(stderr, renderRep.SettingsReplaced, userAct.Replaced)
 	if _, err := repos.Touch(rs.layout, time.Now()); err != nil {
 		return fail(err)
 	}

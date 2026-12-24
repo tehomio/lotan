@@ -324,3 +324,63 @@ func TestRenderUserIgnoresProfile(t *testing.T) {
 		t.Errorf("RenderUser output depends on Profile:\n%s\nvs\n%s", without, with)
 	}
 }
+
+// A model binding a person changed by hand is replaced by the ladder's, the
+// activation says so and keeps the previous file; an unchanged re-run neither
+// reports nor backs up anything.
+func TestActivateUserReportsAndBacksUpReplacedBindings(t *testing.T) {
+	home := userHome(t)
+	first, err := ActivateUser(UserOptions{HomeDir: home})
+	if err != nil {
+		t.Fatalf("ActivateUser: %v", err)
+	}
+	if len(first.Replaced.Bindings) != 0 || first.Replaced.Message() != "" {
+		t.Fatalf("first activation replaced = %+v, want none", first.Replaced)
+	}
+	doc := readJSON(t, first.Settings)
+	table := doc["subagents"].(map[string]any)["agentOverridesByProvider"].(map[string]any)["anthropic"].(map[string]any)
+	ladder := table["review-sdet"].(map[string]any)["model"].(string)
+	table["review-sdet"] = map[string]any{"model": "anthropic/hand-picked"}
+	edited, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(first.Settings, edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ActivateUser(UserOptions{HomeDir: home})
+	if err != nil {
+		t.Fatalf("ActivateUser: %v", err)
+	}
+	if len(res.Replaced.Bindings) != 1 || !strings.HasPrefix(res.Replaced.Bindings[0], "agentOverridesByProvider.anthropic.review-sdet: anthropic/hand-picked -> "+ladder) {
+		t.Fatalf("replaced = %q, want the hand-edited review-sdet binding", res.Replaced.Bindings)
+	}
+	msg := res.Replaced.Message()
+	if !strings.Contains(msg, "replaced 1 model binding(s) in "+res.Settings) || !strings.Contains(msg, res.Replaced.Backup) {
+		t.Errorf("message = %q", msg)
+	}
+	backup, err := os.ReadFile(res.Replaced.Backup)
+	if err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	if !bytes.Equal(backup, edited) || !strings.HasPrefix(res.Replaced.Backup, res.Settings+".bak-") {
+		t.Errorf("backup %s does not hold the hand-edited file", res.Replaced.Backup)
+	}
+	if info, err := os.Stat(res.Replaced.Backup); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != 0o600 {
+		t.Errorf("backup mode = %v, want 0600", info.Mode().Perm())
+	}
+	if got := readJSON(t, res.Settings)["subagents"].(map[string]any)["agentOverridesByProvider"].(map[string]any)["anthropic"].(map[string]any)["review-sdet"].(map[string]any)["model"]; got != ladder {
+		t.Errorf("review-sdet model = %v, want the ladder's %s", got, ladder)
+	}
+
+	again, err := ActivateUser(UserOptions{HomeDir: home})
+	if err != nil {
+		t.Fatalf("ActivateUser: %v", err)
+	}
+	if again.Changed || len(again.Replaced.Bindings) != 0 {
+		t.Errorf("re-run = %+v, want unchanged with nothing replaced", again)
+	}
+}

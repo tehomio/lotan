@@ -28,8 +28,14 @@ function makePi() {
   };
   return {
     api,
-    end(message: Record<string, unknown>) {
-      for (const h of handlers) assert.equal(h({ type: "message_end", message: { role: "assistant", provider: "google-ai-ultra", ...message } }, {}), undefined);
+    /** Every handler returns undefined; only a failed turn may make it wait (a promise of undefined). */
+    async end(message: Record<string, unknown>) {
+      for (const h of handlers) {
+        const ev = { type: "message_end", message: { role: "assistant", provider: "google-ai-ultra", ...message } };
+        const out = h(ev, {});
+        if (out instanceof Promise) assert.equal(message.stopReason, "error");
+        assert.equal(await out, undefined);
+      }
     },
   };
 }
@@ -44,28 +50,28 @@ test("two consecutive google-ai-ultra 429s within five minutes latch; a clean tu
     const pi = makePi();
     const hook = registerAgyFallback(pi.api, { home, now: () => clock.now });
 
-    pi.end(rateLimited);
+    await pi.end(rateLimited);
     await hook.settled();
     assert.deepEqual(latch(home), { version: 1, active: false, source: "", reason: "", latchedAtMs: 0, expiresAtMs: 0, recent429Ms: [clock.now], note: "" });
     assert.equal(statSync(join(home, ".lotan", "agy-fallback.json")).mode & 0o777, 0o600);
 
     // A clean turn clears the window, so the next 429 is a first one again.
     clock.now += MINUTE;
-    pi.end({ stopReason: "stop" });
+    await pi.end({ stopReason: "stop" });
     clock.now += MINUTE;
-    pi.end(rateLimited);
+    await pi.end(rateLimited);
     await hook.settled();
     assert.equal(latch(home).active, false);
 
     // Another provider's 429 and a 429 older than the window do not count.
-    pi.end({ ...rateLimited, provider: "anthropic" });
+    await pi.end({ ...rateLimited, provider: "anthropic" });
     clock.now += 6 * MINUTE;
-    pi.end(rateLimited);
+    await pi.end(rateLimited);
     await hook.settled();
     assert.deepEqual([latch(home).active, latch(home).recent429Ms], [false, [clock.now]]);
 
     clock.now = NOW;
-    pi.end({ stopReason: "error", errorMessage: "rate limit reached (429)" });
+    await pi.end({ stopReason: "error", errorMessage: "rate limit reached (429)" });
     await hook.settled();
     const state = latch(home);
     assert.deepEqual([state.active, state.source, state.reason, state.latchedAtMs, state.expiresAtMs], [true, "auto", "consecutive-429", NOW, JAN_1]);
@@ -73,7 +79,7 @@ test("two consecutive google-ai-ultra 429s within five minutes latch; a clean tu
     assert.equal((await readAgyFallback(JAN_1, home)).active, false);
 
     // A clean turn never clears an active latch.
-    pi.end({ stopReason: "stop" });
+    await pi.end({ stopReason: "stop" });
     await hook.settled();
     assert.deepEqual(latch(home), state);
   } finally {
@@ -90,7 +96,7 @@ test("a monthly quota 429 latches at once, even with telemetry off, through the 
     process.env.XDG_CONFIG_HOME = xdgConfig;
     const pi = makePi();
     await entry(pi.api);
-    pi.end({ stopReason: "error", errorMessage: "429 RESOURCE_EXHAUSTED: monthly quota exceeded" });
+    await pi.end({ stopReason: "error", errorMessage: "429 RESOURCE_EXHAUSTED: monthly quota exceeded" });
     for (let i = 0; i < 400 && !(await readAgyFallback(Date.now(), home)).active; i++) await new Promise((r) => setTimeout(r, 5));
     const state = latch(home);
     assert.deepEqual([state.active, state.source, state.reason], [true, "auto", "quota-exhausted"]);
@@ -114,7 +120,7 @@ test("a lock held by another writer leaves the latch untouched and the turn unha
     await new Promise((resolve) => holder.stdout.once("data", resolve));
     const pi = makePi();
     const hook = registerAgyFallback(pi.api, { home, now: () => NOW });
-    pi.end({ stopReason: "error", errorMessage: "429 monthly quota exceeded" });
+    await pi.end({ stopReason: "error", errorMessage: "429 monthly quota exceeded" });
     await hook.settled();
     assert.equal((await readAgyFallback(NOW, home)).active, false);
     assert.throws(() => statSync(join(home, ".lotan", "agy-fallback.json")));
