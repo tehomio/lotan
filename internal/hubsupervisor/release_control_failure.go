@@ -669,8 +669,9 @@ func (r *rcRun) retrying() {
 }
 
 // pruneFixPRs keeps the run's fix pull requests that merged, dropping one
-// closed without merging or no longer labeled label. It reports false when
-// a pull request could not be read.
+// closed without merging or no longer labeled label. Once the last one is
+// dropped the run again waits for a diagnosis, so the missing diagnosis
+// escalates again. It reports false when a pull request could not be read.
 func (r *rcRun) pruneFixPRs(f *rcStep, label string) bool {
 	kept := make([]int, 0, len(f.detail.FixPRs))
 	for _, n := range f.detail.FixPRs {
@@ -687,6 +688,9 @@ func (r *rcRun) pruneFixPRs(f *rcStep, label string) bool {
 		return true
 	}
 	f.detail.FixPRs = kept
+	if len(kept) == 0 {
+		f.detail.EscalatedAt = nil
+	}
 	return r.putStep(f)
 }
 

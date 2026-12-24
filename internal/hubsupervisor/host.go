@@ -737,8 +737,13 @@ func (h *Host) SyncReleaseControl(ctx context.Context) error {
 func (h *Host) syncReleaseControl(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
 	defer cancel()
-	wakes, err := h.o.ReleaseControl.Tick(ctx)
-	h.routeNormalized(ctx, ReleaseRunFlowName, wakes)
+	rep, err := h.o.ReleaseControl.TickReport(ctx)
+	// The pass closes, before its wakes go out (as Host.run does), the run
+	// escalations no run stands behind any more: a released, cancelled or
+	// resumed run's sev1 is cause_gone. A repository whose pass failed is
+	// unobserved and keeps its escalations.
+	h.o.Stale.PruneLevel(ctx, ReleaseRunFlowName, ReleaseRunLevelKinds, rep)
+	h.routeNormalized(ctx, ReleaseRunFlowName, rep.Wakes)
 	return err
 }
 

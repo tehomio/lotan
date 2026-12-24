@@ -20,6 +20,8 @@ const (
 	// maxWakeFieldBytes caps every other string, including each string in
 	// Facts.
 	maxWakeFieldBytes = 512
+	// MaxWakeDedupKeyBytes caps WakeException.DedupKey (Scrub bounds it).
+	MaxWakeDedupKeyBytes = maxWakeFieldBytes
 	// maxWakeBytes caps the whole JSON envelope; Facts is dropped when the
 	// envelope would exceed it.
 	maxWakeBytes = 8 << 10
@@ -97,7 +99,7 @@ func (e WakeException) Normalize(flow string, now time.Time) WakeException {
 	if e.DedupKey == "" {
 		e.DedupKey = strings.Join([]string{e.Flow, e.Kind, e.Target}, "|")
 	}
-	e.DedupKey = Scrub(e.DedupKey, maxWakeFieldBytes)
+	e.DedupKey = Scrub(e.DedupKey, MaxWakeDedupKeyBytes)
 	if e.CreatedAt == "" {
 		e.CreatedAt = now.UTC().Format(time.RFC3339)
 	}
