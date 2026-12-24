@@ -2521,7 +2521,8 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if found {
 		state = hubdeploy.ApprovalState(approval.Status)
 		detail["approvalId"], detail["approval"] = approval.ApprovalID, approval.Status
-		if state == hubdeploy.ApprovalApproved && supervisorflows.IsBlanketApprovalNote(approval.DecisionNote) {
+		if state == hubdeploy.ApprovalApproved && approval.DecidedBy == ActorHubSupervisor &&
+			supervisorflows.IsBlanketApprovalNote(approval.DecisionNote) {
 			// A card the deploy flow settled under a blanket grant is no
 			// person's approval: it stands only while the grant is live and
 			// the bead clears the label guardrail, both re-checked below.

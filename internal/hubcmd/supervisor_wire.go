@@ -689,6 +689,15 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 					}
 					return deps.Trackers(repo)
 				},
+				NeverUnattended: func(hubRepoID string) []string {
+					bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
+					defer cancel()
+					repo, err := deps.Store.GetRepo(bctx, hubRepoID)
+					if err != nil {
+						repo = hubstore.Repo{HubRepoID: hubRepoID}
+					}
+					return c.neverUnattended(repo)
+				},
 			}
 		}
 	}

@@ -790,7 +790,7 @@ func TestDeployOfABlanketSettledCardRechecksTheGrantAndLabelGuardrail(t *testing
 			t.Fatal(err)
 		}
 		if err := st.ResolveApproval(t.Context(), hubstore.ApprovalDecision{
-			ApprovalID: card.ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: "supervisor/hosted",
+			ApprovalID: card.ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: ActorHubSupervisor,
 			Note: "approved under blanket deploy authorization (grant g)", Now: time.Now(),
 		}); err != nil {
 			t.Fatal(err)

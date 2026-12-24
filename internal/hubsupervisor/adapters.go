@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
@@ -916,8 +917,10 @@ type DeployBeads interface {
 // card the flow auto-approved is no person's approval) or a live repo-level
 // blanket deploy authorization grant is active. The runner itself refuses a
 // card whose details cannot be read, a card the flow's blast-radius check
-// marked dangerous without an operator approval or live blanket grant, and a
-// blanket-settled card whose grant was revoked or expired before execution.
+// marked dangerous without an operator approval or live blanket grant, a
+// blanket-settled card whose grant was revoked or expired before execution,
+// and a blanket grant on a bead carrying needs-spec, needs-human or a
+// never_unattended token (or whose labels cannot be read).
 type DeployRunner struct {
 	Executor   DeployExecutor
 	Approvals  *Approvals
@@ -931,8 +934,14 @@ type DeployRunner struct {
 	// leaves that deploy to the supervisor LLM (the wake is forwarded).
 	Adapter func(hubRepoID, bead string) string
 	// Beads opens hubRepoID's tracker to close the bead after a successful
-	// deploy; nil leaves the bead open.
+	// deploy; nil leaves the bead open. Its tracker also supplies the bead's
+	// labels for the blanket guardrail when it can Show a record; without
+	// that no blanket grant applies (fail closed).
 	Beads func(hubRepoID string) (DeployBeads, error)
+	// NeverUnattended returns hubRepoID's never_unattended guardrail tokens
+	// (server and repository); a bead matching one never deploys under a
+	// blanket grant. nil checks only needs-spec and needs-human.
+	NeverUnattended func(hubRepoID string) []string
 	// PostDeploy, when set, verifies each deploy that succeeded with its
 	// adapter's verify_command, opens its soak window and, on a failed smoke
 	// check, rolls it back and sets the holds: the same runner as the Hub's
@@ -1005,6 +1014,14 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			blanketGrantID = auth.GrantID
 		}
 	}
+	blanketRefused := ""
+	if blanketActive && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
+		// A blanket grant never stands in for a person on a guarded bead.
+		if why := d.blanketGuardrail(repo, bead); why != "" {
+			blanketRefused = why
+			blanketActive = false
+		}
+	}
 	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && !blanketActive {
 		switch {
 		case details.Dangerous:
@@ -1012,6 +1029,10 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			// require_approval is false; only a person or an active blanket
 			// grant may approve one.
 			err := fmt.Errorf("%w: the card's blast radius is dangerous and no person or active blanket grant approved it", hubdeploy.ErrApprovalRequired)
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		case blanketRefused != "":
+			err := fmt.Errorf("%w: blanket deploy authorization does not apply: the bead %s", hubdeploy.ErrApprovalRequired, blanketRefused)
 			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
 			return true, fail(err.Error())
 		case isBlanketSettled(card, e.Facts):
@@ -1184,6 +1205,40 @@ func releaseOwnerHeld(ctx context.Context, r any, hubRepoID string) bool {
 		return true
 	}
 	return owner.OwnerRole == hubserver.RoleAdmin
+}
+
+// deployLabelReader is the tracker surface the blanket guardrail reads a
+// deploy bead's labels through; *doltbeads.Client implements it.
+type deployLabelReader interface {
+	Show(id string) (beads.Record, error)
+}
+
+// blanketGuardrail names why a blanket grant may not stand in for a person's
+// approval of bead's deploy in hubRepoID: the bead carries needs-spec,
+// needs-human or a never_unattended token, or its labels cannot be read
+// (fail closed). "" means the grant may apply.
+func (d *DeployRunner) blanketGuardrail(hubRepoID, bead string) string {
+	const unreadable = "has labels that cannot be read"
+	if d.Beads == nil || bead == "" {
+		return unreadable
+	}
+	bc, err := d.Beads(hubRepoID)
+	if err != nil {
+		return unreadable
+	}
+	lr, ok := bc.(deployLabelReader)
+	if !ok {
+		return unreadable
+	}
+	rec, err := lr.Show(bead)
+	if err != nil {
+		return unreadable
+	}
+	var never []string
+	if d.NeverUnattended != nil {
+		never = d.NeverUnattended(hubRepoID)
+	}
+	return supervisorflows.UnattendedLabelGuardrail(rec.Labels, never)
 }
 
 func isBlanketSettled(card supervisorflows.DeployCard, facts map[string]any) bool {
