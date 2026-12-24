@@ -606,10 +606,17 @@ which journals the agent's lifetime and forwards signals.
   `[repos."<id>".release_control]` turns on supervisor release control for one
   repository and sets its attempt cap, soak lengths, `gate_paths`, GitOps
   rollout location (`rollout_repo`, `rollout_file`, `rollout_marker`,
-  `rollout_branch`, `rollout_workflows`, `instance_pin_prefix`), `fleet`, and
-  `operator_targets` (workflow, repository and ref per target name). The
+  `rollout_branch`, `rollout_workflows`, `instance_pin_prefix`), `fleet`,
+  `operator_targets` (workflow, repository and ref per target name),
+  `require_probes`, and `probes."<name>"` (each setting either an HTTP(S) `url`
+  or a GitHub Actions `workflow`, `repo`, and `ref`). The
   parser refuses release control without an enabled release pipeline for that
-  repository, `fleet` with an archetype other than `versioned-artifact`, and
+  repository, `fleet` with an archetype other than `versioned-artifact`,
+  missing probes when `require_probes` holds (explicitly or for a configured
+  `staged-monorepo` or `continuous-gitops` archetype; at run time the
+  controller enforces the same default from the run's plan archetype unless
+  `require_probes = false`), a probe setting neither or both of `url`
+  and `workflow`, and
   one operator target name that two repositories define differently, since
   the claim route resolves a target by name. The repository file schemas
   have no such table. `[dependencies]`
@@ -1314,7 +1321,12 @@ unavailable instead of running the agent unsandboxed.
   without its text. Under release control,
   only the hub's own soak measurement records a promotion's soak result:
   `POST /soak-result` answers `403 release-control-soak` for `healthy` and
-  `failed` alike (a soak fails through its release run).
+  `failed` alike (a soak fails through its release run). When a repository
+  configures or requires release probes, rollout verification
+  (`internal/hubsupervisor`) and soak evaluation (`internal/releasesoak`) fail
+  closed. A missing reader, an unreadable or in-progress workflow probe, or an
+  empty probe slice blocks rollout and extends or escalates the soak; it never
+  passes.
   `POST .../resume` with `"retry": true` starts the next attempt instead of
   continuing at the stored step. Approving a `release-plan-approve` card
   first asks the plan source (`ReleasePlanApprovalChecker`); a refused plan
@@ -2059,9 +2071,11 @@ unavailable instead of running the agent unsandboxed.
   process feeds the controller's rollout check and the soak signals
   (`internal/hubcmd/release_soak_sources.go`): a boot ID and a loopback
   `/healthz` probe, a `LogCounter` around the hub's log handler for the
-  WARN/ERROR rate, and live clients, drains, stuck work and active defects
-  from the client registry and the store. A reader that cannot read answers
-  an error, so the soak counts the signal as missing, never as a pass. A
+  WARN/ERROR rate, live clients, drains, stuck work and active defects
+  from the client registry and the store, and configured URL or GitHub Actions
+  workflow probes (`probeReader`, using `internal/hubforge` for workflows). A
+  reader that cannot read returns an error, and an empty probe slice counts as
+  missing data, so rollout waits and the soak never passes. A
   reported operator step triggers one background controller run.
   `internal/hubcmd` passes the dispatcher to the controller as
   `ReleaseControllerOptions.ClientVersions`, so a plan's minimum client

@@ -28,6 +28,17 @@ fleet = true                   # versioned-artifact only
 
 [repos."tehomio/tevel".release_control.operator_targets."tf/vault-prod"]
 workflow = "release_tf_vault_prod.yml"   # empty: the run pauses for a person to confirm
+
+[repos."tehomio/zaphon".release_control]
+enabled = false                # staged-monorepo / continuous-gitops require probes unless require_probes = false
+
+[repos."tehomio/zaphon".release_control.probes."asherah-health"]
+url = "https://asherah.example.com/healthz"   # GET; 2xx passes, non-2xx or network error fails
+
+[repos."tehomio/tevel".release_control.probes."smoke-check"]
+workflow = "soak_probe.yml"    # latest run on ref must be completed with conclusion "success"
+repo = "tehomio/tevel"         # optional; defaults to the repository key
+ref = "main"                   # optional; defaults to "main"
 ```
 
 An unknown key, a value out of range, a missing forge or a repository without
@@ -215,13 +226,19 @@ invalid-release-run-state`) until an admin cancels it.
   not claimed within 15 minutes fails; a failed operator step never retries.
 - **Soak.** The hub compares fixed signals with a baseline taken before the
   rollout: health, restarts, WARN and ERROR rate, live workers and
-  supervisors, drains, stuck work and alerts. Missing data extends the soak and
-  never passes it. Probes of a configured URL or workflow (for `zaphon` and
-  `tevel`) are not built yet; release control stays off until they are. The supervisor may extend a soak (up to
-  twice its planned length) or fail it, never shorten or pass it; under
-  release control `POST .../release-promotions/{promoId}/soak-result`
-  answers `403 release-control-soak` for `healthy` and `failed` alike: a soak
-  fails through its run (`lotan release run soak fail`, or
+  supervisors, drains, stuck work, alerts and configured probes. Missing data
+  extends the soak and never passes it. Runs with `staged-monorepo` (`zaphon`)
+  or `continuous-gitops` (`tevel`) archetypes require at least one configured
+  URL or workflow probe under `[repos."<id>".release_control.probes."<name>"]`
+  by default — enforced both at config load when the repository's archetype is
+  configured and at run time from the plan's archetype — unless `require_probes
+  = false` is set explicitly; missing, unreadable, in-progress, or empty probe
+  results block rollout verification and soak completion (never a silent pass).
+  The supervisor may extend a soak (up to twice its planned length) or fail it,
+  never shorten or pass it; under release control
+  `POST .../release-promotions/{promoId}/soak-result` answers
+  `403 release-control-soak` for `healthy` and `failed` alike: a soak fails
+  through its run (`lotan release run soak fail`, or
   `POST .../release-runs/{runId}/soak` with `fail`).
 - **Rollback.** A failure after rollout opens one revert PR of the rollout
   merge, so the tag and its settings go back together, sets `release_hold`

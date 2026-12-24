@@ -1703,10 +1703,15 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 			return
 		}
 	}
+	needProbes := r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0
 	if p := r.pol.Soak.Probes; p != nil {
 		res, err := p.RunProbes(r.ctx)
 		if err != nil {
 			r.wait(s, "probes: "+scrubError(err))
+			return
+		}
+		if len(res) == 0 {
+			r.wait(s, "probes: probe reader returned no probe readings")
 			return
 		}
 		for _, pr := range res {
@@ -1715,6 +1720,9 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 				return
 			}
 		}
+	} else if needProbes {
+		r.wait(s, "probes: no probe reader is configured")
+		return
 	}
 	r.succeed(s)
 }
@@ -1875,7 +1883,18 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	r.publishEarly(steps, s)
 	interval := cmp.Or(r.pol.SoakConfig.SampleInterval, releasesoak.DefaultSampleInterval)
 	if !state.Outcome.Terminal() && (state.LastSampleAt == nil || r.now.Sub(*state.LastSampleAt) >= interval) {
-		ev := &releasesoak.Evaluator{Config: r.pol.SoakConfig, Now: func() time.Time { return r.now }}
+		soakCfg := r.pol.SoakConfig
+		if (r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0) && r.pol.Soak.Probes == nil {
+			// Probes are required or configured without a reader: enable
+			// SignalProbes explicitly so releasesoak records missing data and
+			// never silently passes.
+			if len(soakCfg.EnabledSignals) == 0 {
+				soakCfg.EnabledSignals = append(slices.Clone(releasesoak.CoreSignals), releasesoak.SignalProbes)
+			} else if !slices.Contains(soakCfg.EnabledSignals, releasesoak.SignalProbes) {
+				soakCfg.EnabledSignals = append(slices.Clone(soakCfg.EnabledSignals), releasesoak.SignalProbes)
+			}
+		}
+		ev := &releasesoak.Evaluator{Config: soakCfg, Now: func() time.Time { return r.now }}
 		next, dec := ev.Evaluate(r.ctx, state, r.baseline(), r.pol.Soak)
 		if !r.saveSoak(next) {
 			return

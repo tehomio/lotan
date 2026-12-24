@@ -1,6 +1,7 @@
 package hubcmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubdispatch"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -31,6 +34,14 @@ import (
 
 // healthProbeTimeout bounds one probe of the hub's own /healthz.
 const healthProbeTimeout = 5 * time.Second
+
+// soakProbeTimeout bounds one configured URL or workflow soak probe.
+const soakProbeTimeout = 10 * time.Second
+
+// soakWorkflowForge is the part of *hubforge.Client that workflow soak probes use.
+type soakWorkflowForge interface {
+	ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error)
+}
 
 // soakRegistry is the part of *hubserver.Registry the readers use.
 type soakRegistry interface {
@@ -150,10 +161,12 @@ func newHubProcess(version string, addr net.Addr, now func() time.Time) (*hubPro
 // soakReaders builds the soak signal readers of the repositories with release
 // control.
 type soakReaders struct {
-	process  *hubProcess
-	logs     *LogCounter
-	registry soakRegistry
-	store    soakStore
+	process    *hubProcess
+	logs       *LogCounter
+	registry   soakRegistry
+	store      soakStore
+	forge      soakWorkflowForge
+	httpClient *http.Client
 	// now is real time in lotan-server, never the WithClock seam: the drain
 	// and stuck-work readers compare it with lease timestamps the dispatcher
 	// and hubserver write on real time.
@@ -163,10 +176,11 @@ type soakReaders struct {
 	drains map[string]*drainReader
 }
 
-// sources are the signal readers of repo's soak. The probe signal has no
-// reader: a configured URL or workflow probe is companion work of the other
-// repositories.
-func (s *soakReaders) sources(repo hubstore.Repo) releasesoak.Sources {
+// sources are the signal readers of repo's soak. Probes is wired whenever the
+// repository configures probes or requires them; a repository that requires
+// probes with none configured gets a reader that reports missing data so it
+// can never silently pass.
+func (s *soakReaders) sources(repo hubstore.Repo, pol hubsupervisor.ReleaseControlRepoPolicy) releasesoak.Sources {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.drains == nil {
@@ -177,7 +191,7 @@ func (s *soakReaders) sources(repo hubstore.Repo) releasesoak.Sources {
 		d = &drainReader{registry: s.registry, store: s.store, now: s.clock, last: s.clock(), closed: map[string]int{}}
 		s.drains[repo.HubRepoID] = d
 	}
-	return releasesoak.Sources{
+	src := releasesoak.Sources{
 		Health:    s.process,
 		Restarts:  s.process,
 		LogRate:   s.logs,
@@ -186,6 +200,15 @@ func (s *soakReaders) sources(repo hubstore.Repo) releasesoak.Sources {
 		StuckWork: stuckWorkReader{registry: s.registry, store: s.store, now: s.clock},
 		Alerts:    alertReader{store: s.store, hubRepoID: repo.HubRepoID},
 	}
+	if len(pol.Probes) > 0 || (pol.RequireProbes != nil && *pol.RequireProbes) {
+		src.Probes = &probeReader{
+			repo:   repo,
+			probes: maps.Clone(pol.Probes),
+			forge:  s.forge,
+			client: s.httpClient,
+		}
+	}
+	return src
 }
 
 func (s *soakReaders) clock() time.Time {
@@ -377,4 +400,111 @@ func (a alertReader) ReadAlerts(ctx context.Context) ([]releasesoak.AlertReading
 		out = append(out, releasesoak.AlertReading{ID: d.DefectID, Title: d.Title, Service: d.Service})
 	}
 	return out, nil
+}
+
+// probeReader runs the configured URL and workflow probes of a repository
+// ([repos."<id>".release_control.probes]). Unreadable probes (missing config,
+// forge error, no workflow runs, or a workflow run still in progress) return
+// an error so the soak treats them as missing data and never passes.
+type probeReader struct {
+	repo   hubstore.Repo
+	probes map[string]hubsupervisor.ReleaseProbe
+	forge  soakWorkflowForge
+	client *http.Client
+}
+
+var _ releasesoak.ProbeReader = (*probeReader)(nil)
+
+func (p *probeReader) RunProbes(ctx context.Context) ([]releasesoak.ProbeReading, error) {
+	if len(p.probes) == 0 {
+		return nil, errors.New("probes are required for this repository but none are configured")
+	}
+	names := slices.Sorted(maps.Keys(p.probes))
+	out := make([]releasesoak.ProbeReading, 0, len(names))
+	for _, name := range names {
+		cfg := p.probes[name]
+		switch {
+		case cfg.URL != "":
+			reading, err := p.runURLProbe(ctx, name, cfg.URL)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, reading)
+		case cfg.Workflow != "":
+			reading, err := p.runWorkflowProbe(ctx, name, cfg)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, reading)
+		default:
+			return nil, fmt.Errorf("probe %s has neither url nor workflow configured", name)
+		}
+	}
+	return out, nil
+}
+
+func (p *probeReader) runURLProbe(ctx context.Context, name, rawURL string) (releasesoak.ProbeReading, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, soakProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: %w", name, err)
+	}
+	client := p.client
+	if client == nil {
+		client = &http.Client{Timeout: soakProbeTimeout}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return releasesoak.ProbeReading{}, ctx.Err()
+		}
+		return releasesoak.ProbeReading{Name: name, OK: false, Detail: err.Error()}, nil
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return releasesoak.ProbeReading{Name: name, OK: false, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}, nil
+	}
+	return releasesoak.ProbeReading{Name: name, OK: true, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}, nil
+}
+
+func (p *probeReader) runWorkflowProbe(ctx context.Context, name string, cfg hubsupervisor.ReleaseProbe) (releasesoak.ProbeReading, error) {
+	if p.forge == nil {
+		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: no server forge is configured", name)
+	}
+	branch := cmp.Or(strings.TrimSpace(cfg.Ref), "main")
+	targetRepo := p.repo
+	if cfg.Repo != "" && !strings.EqualFold(cfg.Repo, p.repo.HubRepoID) && !strings.EqualFold(cfg.Repo, p.repo.RepoName) {
+		targetRepo = hubstore.Repo{
+			HubRepoID:     cfg.Repo,
+			RepoName:      cfg.Repo,
+			GitRemoteURL:  "https://github.com/" + cfg.Repo + ".git",
+			DefaultBranch: branch,
+		}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, soakProbeTimeout)
+	defer cancel()
+	runs, err := p.forge.ListWorkflowFileRuns(probeCtx, targetRepo, cfg.Workflow, hubforge.WorkflowRunQuery{Branch: branch})
+	if err != nil {
+		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s (%s): %w", name, cfg.Workflow, err)
+	}
+	if len(runs) == 0 {
+		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: no workflow runs found for %s on %s", name, cfg.Workflow, branch)
+	}
+	latest := runs[0]
+	if !strings.EqualFold(strings.TrimSpace(latest.Status), "completed") {
+		return releasesoak.ProbeReading{}, fmt.Errorf("probe %s: workflow %s run %d is %s", name, cfg.Workflow, latest.DatabaseID, cmp.Or(strings.TrimSpace(latest.Status), "pending"))
+	}
+	if strings.EqualFold(strings.TrimSpace(latest.Conclusion), "success") {
+		return releasesoak.ProbeReading{
+			Name:   name,
+			OK:     true,
+			Detail: fmt.Sprintf("workflow %s run %d succeeded", cfg.Workflow, latest.DatabaseID),
+		}, nil
+	}
+	return releasesoak.ProbeReading{
+		Name:   name,
+		OK:     false,
+		Detail: fmt.Sprintf("workflow %s run %d concluded %s", cfg.Workflow, latest.DatabaseID, cmp.Or(strings.TrimSpace(latest.Conclusion), "unknown")),
+	}, nil
 }

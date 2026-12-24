@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -33,7 +34,7 @@ var (
 // parseRepoReleaseControl validates one [repos."<id>".release_control] table.
 // A refusal names the key and the allowed range, never the offending value.
 // id is the lowercased repository key; it is the default repository of the
-// table's operator targets.
+// table's operator targets and workflow probes.
 func parseRepoReleaseControl(prefix, id string, t repoReleaseControlTable) (hubsupervisor.ReleaseControlRepoPolicy, error) {
 	var p hubsupervisor.ReleaseControlRepoPolicy
 	if t.Enabled != nil {
@@ -81,6 +82,15 @@ func parseRepoReleaseControl(prefix, id string, t repoReleaseControlTable) (hubs
 		return p, err
 	}
 	p.OperatorTargets = targets
+	if t.RequireProbes != nil {
+		v := *t.RequireProbes
+		p.RequireProbes = &v
+	}
+	probes, err := parseReleaseProbes(prefix+".probes", id, t.Probes)
+	if err != nil {
+		return p, err
+	}
+	p.Probes = probes
 	return p, nil
 }
 
@@ -166,6 +176,60 @@ func parseOperatorTargets(prefix, id string, raw map[string]operatorTargetTable)
 	return out, nil
 }
 
+// parseReleaseProbes validates the soak/rollout probes of one repository.
+// Each probe must configure exactly one of url (http/https) or workflow
+// (GitHub Actions workflow filename). A workflow probe's repository defaults
+// to the table's own repository, which must then be an owner/name key.
+func parseReleaseProbes(prefix, id string, raw map[string]releaseProbeTable) (map[string]hubsupervisor.ReleaseProbe, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]hubsupervisor.ReleaseProbe, len(raw))
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		key := prefix + "." + name
+		t := raw[name]
+		if !operatorTargetPattern.MatchString(name) || strings.Contains(name, "..") {
+			return nil, fmt.Errorf("%s: probe names must start with a letter or digit and contain only letters, digits, '.', '_', '-' or '/'", prefix)
+		}
+		hasURL := t.URL != ""
+		hasWorkflow := t.Workflow != ""
+		if hasURL == hasWorkflow {
+			return nil, fmt.Errorf("%s must set exactly one of url or workflow", key)
+		}
+		if hasURL {
+			if t.Repo != "" || t.Ref != "" {
+				return nil, fmt.Errorf("%s: repo and ref are only valid for workflow probes", key)
+			}
+			if hasControl(t.URL) || strings.TrimSpace(t.URL) != t.URL {
+				return nil, fmt.Errorf("%s.url must not have leading or trailing whitespace or control characters", key)
+			}
+			u, err := url.Parse(t.URL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+				return nil, fmt.Errorf("%s.url must be an http or https URL with a host", key)
+			}
+			out[name] = hubsupervisor.ReleaseProbe{URL: t.URL}
+			continue
+		}
+		if err := checkWorkflowFile(key+".workflow", t.Workflow); err != nil {
+			return nil, err
+		}
+		repo := t.Repo
+		switch {
+		case repo == "" && ghOwnerRepoPattern.MatchString(id):
+			repo = id
+		case repo == "":
+			return nil, fmt.Errorf("%s.repo is required: the repository key is not an owner/name repository", key)
+		case !ghOwnerRepoPattern.MatchString(repo):
+			return nil, fmt.Errorf("%s.repo must be an owner/name repository", key)
+		}
+		if t.Ref != "" && (!branchNamePattern.MatchString(t.Ref) || strings.Contains(t.Ref, "..") || strings.HasPrefix(t.Ref, "refs/")) {
+			return nil, fmt.Errorf("%s.ref must be a branch name, not a full ref", key)
+		}
+		out[name] = hubsupervisor.ReleaseProbe{Workflow: t.Workflow, Repo: repo, Ref: t.Ref}
+	}
+	return out, nil
+}
+
 // releaseControlRepos lists the repository keys, sorted, whose release control
 // is enabled.
 func (c SupervisorConfig) releaseControlRepos() []string {
@@ -195,6 +259,11 @@ func (c SupervisorConfig) ReleaseControlPolicy(repo hubstore.Repo) hubsupervisor
 	p.GatePaths = slices.Clone(p.GatePaths)
 	p.RolloutWorkflows = slices.Clone(p.RolloutWorkflows)
 	p.OperatorTargets = maps.Clone(p.OperatorTargets)
+	p.Probes = maps.Clone(p.Probes)
+	if p.RequireProbes != nil {
+		v := *p.RequireProbes
+		p.RequireProbes = &v
+	}
 	return p
 }
 
@@ -214,6 +283,9 @@ func (c *SupervisorConfig) validateReleaseControl() error {
 		}
 		if ov.ReleaseControl.Fleet && ov.ReleasePipeline.Archetype != "" && ov.ReleasePipeline.Archetype != hubstore.ReleaseArchetypeVersionedArtifact {
 			return fmt.Errorf("%s.fleet requires the %q release archetype", prefix, hubstore.ReleaseArchetypeVersionedArtifact)
+		}
+		if ov.ReleaseControl.ProbesRequired(releasecontrol.Archetype(ov.ReleasePipeline.Archetype)) && len(ov.ReleaseControl.Probes) == 0 {
+			return fmt.Errorf("%s.probes: probes are required for this repository (configure at least one entry in %s.probes, or set require_probes = false)", prefix, prefix)
 		}
 		for name, t := range ov.ReleaseControl.OperatorTargets {
 			if t.Workflow == "" {

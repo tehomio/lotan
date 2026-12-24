@@ -379,6 +379,20 @@ func TestAlertsAndProbesSignals(t *testing.T) {
 	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalProbes {
 		t.Fatalf("failed probe: outcome=%s signal=%s, want failed/probes", dec.Outcome, dec.FailedSignal)
 	}
+
+	// Empty probe readings are treated as missing data, never a silent pass.
+	emptySrc := newHealthyFakeSources(t0)
+	emptySrc.useProbes = true
+	emptySrc.probes = nil
+	emptyState := releasesoak.NewState(t0, 60, emptySrc.proc)
+	emptyEval := &releasesoak.Evaluator{Now: func() time.Time { return t0.Add(60 * time.Minute) }}
+	emptyState, dec = emptyEval.Evaluate(ctx, emptyState, baseline, emptySrc.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("empty probe readings at end: outcome=%s, want soaking (missing data never passes)", dec.Outcome)
+	}
+	if st := emptyState.Signals[releasesoak.SignalProbes]; st == nil || st.Status != releasesoak.StatusMissing {
+		t.Fatalf("empty probe readings signal state = %+v, want missing", st)
+	}
 }
 
 func TestMissingDataNeverPassesExtendsAtTenMinutesAndEscalatesAtTwiceLength(t *testing.T) {
