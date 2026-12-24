@@ -120,3 +120,12 @@ pull request's `ETag` when `mergeable_state` changes (even with `updated_at`
 unchanged), so a `304` does not serve stale mergeability. A `pr-blocked` refusal lists the requirements the
 App can see are unmet (`MergeBlockers`); see "Merge refusals" in
 `docs/scheduler-web.md`.
+
+## The spawn-budget activity probe keys on the refresh reflog message
+
+`internal/scheduler/paneactivity.go` skips HEAD reflog entries starting with
+`lotan refresh:` so the scheduler's own targeted-refresh sync commit
+(`refresh.commitSync`'s `update-ref -m`) never counts as pane work. Changing
+that message without updating `refreshReflogPrefix` makes every refresh hold
+a dead pane for one more spawn budget. The probe also never reads the index
+mtime: the refresh's `git checkout <commit> -- paths` rewrites it.

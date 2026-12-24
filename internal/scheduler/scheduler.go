@@ -104,7 +104,10 @@
 //     it once the pane is gone; quiet a whole budget again, already
 //     re-spawned by its pane, at a merge or deploy step, or with revive
 //     off, it is journalled run.exhausted (reason spawn-budget) and park
-//     takes it to a person. After the stall and wedge checks, BEFORE the
+//     takes it to a person. A new commit or changed file in its worktree, or a
+//     growing agent or subagent session file, inside the budget counts as
+//     activity and holds the pane (paneactivity.go). After the stall and
+//     wedge checks, BEFORE the
 //     snapshot re-read so phases 9 and 10 see the pane it released;
 //   - 9. dead workers — release a run whose worker exited while zellij
 //     kept its pane on screen, and block its bead once that has happened

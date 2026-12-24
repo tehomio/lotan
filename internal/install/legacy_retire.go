@@ -435,7 +435,7 @@ const checkoutGitTimeout = 30 * time.Second
 
 // RetireCheckoutInstall retires an older repo-scope install from a consumer
 // repository's primary checkout (init, update and the release watch call it):
-// the untracked files under .lotan/, the untracked
+// the untracked files under .lotan/ that Git ignores, the untracked
 // .beads/formulas/lotan-*.formula.toml and mol-lotan-*.formula.toml (bd reads
 // <checkout>/.beads/formulas before ~/.beads/formulas, so stale repo-relative
 // copies would shadow the user formulas), and the untracked .agents/ wrappers
@@ -461,8 +461,24 @@ func RetireCheckoutInstall(roots assetroots.Roots, live bool) (CheckoutRetireRep
 	if exit != 0 {
 		return rep, fmt.Errorf("git ls-files in %s: %s", primary, strings.TrimSpace(errOut))
 	}
+	// A .lotan/ file is retired only when Git also ignores it: an untracked file the user has not
+	// ignored may be their own work in progress, never an install leftover.
+	ignoredOut, errOut, exit, err := config.RunGit(checkoutGitTimeout, primary, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ".lotan")
+	if err != nil {
+		return rep, err
+	}
+	if exit != 0 {
+		return rep, fmt.Errorf("git ls-files in %s: %s", primary, strings.TrimSpace(errOut))
+	}
+	ignored := map[string]bool{}
+	for _, rel := range strings.Split(ignoredOut, "\x00") {
+		ignored[rel] = true
+	}
 	var candidates []string
 	for _, rel := range strings.Split(out, "\x00") {
+		if strings.HasPrefix(rel, ".lotan/") && !ignored[rel] {
+			continue
+		}
 		ok, err := retirableCheckoutFile(primary, rel)
 		if err != nil {
 			return rep, err
