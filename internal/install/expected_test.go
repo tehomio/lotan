@@ -9,7 +9,6 @@ import (
 
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/payload"
-	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
@@ -80,61 +79,6 @@ func TestExpectedEntriesUserScopeIsAbsoluteAndRendered(t *testing.T) {
 	for _, e := range repo {
 		if strings.HasPrefix(e.Path, ".lotan/harness/") || strings.HasPrefix(e.Path, RenderedPrefix) {
 			t.Fatalf("repo scope carries the user-scope entry %s", e.Path)
-		}
-	}
-}
-
-// The session handoff skill renders like every core skill: a passively
-// advertised wrapper without the lint-first preamble in the source checkout
-// and the user render, plus the user-scope agy plugin wrapper.
-// @spec-ref: openspec/specs/lotan/payload/spec.md#Core `lotan-session-handoff` skill in the payload and every render
-func TestExpectedEntriesRenderSessionHandoffInEveryScope(t *testing.T) {
-	const core = "/home/.lotan/user-assets"
-	user, err := ExpectedEntries(Target{
-		Scope:        ScopeUser,
-		Root:         core,
-		Harness:      HarnessDirs{Home: "/home", Pi: "/home/.pi/agent", Gemini: "/home/.gemini/config"},
-		FormulasDir:  "/home/.beads/formulas",
-		UserLayerDir: filepath.Join(t.TempDir(), "overlay"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: "/repo"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	byPath := func(es []archive.Entry) map[string][]byte {
-		m := map[string][]byte{}
-		for _, e := range es {
-			m[e.Path] = e.Content
-		}
-		return m
-	}
-	u, r := byPath(user), byPath(repo)
-	const wrapper = ".agents/skills/" + adapters.SessionHandoffSkill + "/SKILL.md"
-	for name, w := range map[string][]byte{
-		"user render":     u[RenderedPrefix+wrapper],
-		"source checkout": r[wrapper],
-		"agy plugin":      u[adapters.UserGeminiSkillWrapperPath(adapters.SessionHandoffSkill)],
-	} {
-		body := string(w)
-		if !strings.Contains(body, adapters.GeneratedMarker) || !strings.Contains(body, "lotan-session-handoff.md") {
-			t.Errorf("%s lacks the generated handoff wrapper:\n%s", name, body)
-		}
-		if strings.Contains(body, "disable-model-invocation") || strings.Contains(body, "lotan skill lint") {
-			t.Errorf("%s handoff wrapper is hidden or asks for a lint:\n%s", name, body)
-		}
-	}
-	if !bytes.Contains(u[RenderedPrefix+wrapper], []byte(core+"/.lotan/skills/lotan-session-handoff.md")) {
-		t.Errorf("user render handoff wrapper does not name its source absolutely:\n%s", u[RenderedPrefix+wrapper])
-	}
-	for _, p := range []string{".lotan/skills/lotan-session-handoff.md", ".lotan/skills/lotan-session-handoff/references/template.md"} {
-		if _, ok := u[p]; !ok {
-			t.Errorf("user scope lacks %s", p)
-		}
-		if _, ok := r[p]; !ok {
-			t.Errorf("source checkout scope lacks %s", p)
 		}
 	}
 }

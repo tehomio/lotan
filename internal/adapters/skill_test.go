@@ -109,6 +109,7 @@ func TestRenderUserGeminiSkills(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Core `lotan-session-handoff` skill in the payload and every render
 // @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
 func TestRenderUserGeminiSkillsIncludesSessionHandoff(t *testing.T) {
 	handoff := "---\nname: lotan-session-handoff\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n"
