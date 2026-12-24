@@ -270,7 +270,7 @@ func TestDeployAuthHubMirrorFailsClosed(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Hub reports the grant not in effect
+// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization
 func TestDeployAuthHonoursHubReportedNotEffective(t *testing.T) {
 	const reason = "lotan-server reports the grant not in effect"
 	t.Run("mirror", func(t *testing.T) {

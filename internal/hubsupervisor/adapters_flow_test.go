@@ -1800,6 +1800,9 @@ func TestDeployRunnerRereadsHoldGrantAndLabelsAfterVerifyingTheCommit(t *testing
 func TestDeployRunnerHeldDeploySkipsCommitVerification(t *testing.T) {
 	f := newVerifyRunnerFixture(t)
 	f.setHold(t)
+	// A verification refusal would win if VerifyCommit ran first, so the
+	// deploy_hold refusal below proves hold precedence observably.
+	f.verifyErr = fmt.Errorf("%w", hubdeploy.ErrCommitNotOnDefaultBranch)
 	if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
 		t.Fatal(err)
 	}
