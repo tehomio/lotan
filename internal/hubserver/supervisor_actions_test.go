@@ -817,9 +817,10 @@ func TestDeployOfABlanketSettledCardRechecksTheGrantAndLabelGuardrail(t *testing
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
-// A blanket deploy grant authorizes deploys only: citing a release pipeline
-// or release-pr-merge card on the deploy route is refused, runs nothing, and
-// leaves those cards pending for the person who must decide them.
+// A blanket deploy grant authorizes deploys only: citing a release pipeline,
+// release-pr-merge, CVE fast-track or credential rotation card on the deploy
+// route is refused, runs nothing, and leaves those cards pending for the
+// person who must decide them.
 func TestBlanketGrantNeverStandsInForReleaseApprovalCards(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -835,7 +836,8 @@ func TestBlanketGrantNeverStandsInForReleaseApprovalCards(t *testing.T) {
 	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/deploy-auth", testToken, `{"noExpiry":true}`); code != http.StatusOK {
 		t.Fatalf("grant = %d %v", code, body)
 	}
-	for _, kind := range []string{supervisorflows.ReleasePRMergeApprovalKind, releaseplan.PlanApproveKind, releaseplan.PromoteKind} {
+	for _, kind := range []string{supervisorflows.ReleasePRMergeApprovalKind, releaseplan.PlanApproveKind, releaseplan.PromoteKind,
+		security.SecurityCVEMergeApprovalKind, supervisorflows.SecurityRotateApprovalKind} {
 		card, err := st.PutApproval(t.Context(), hubstore.Approval{
 			HubRepoID: actionRepo, Kind: kind, TargetRef: "rel-1", Summary: kind, DetailsJSON: `{}`, CreatedAt: time.Now(),
 		})
