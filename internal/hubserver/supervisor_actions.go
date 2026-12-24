@@ -2344,15 +2344,24 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 	case !rt.DeployHold && !rt.ReleaseHold && rt.Mode != hubstore.ModePatchOnly:
 		rt.HoldReason = ""
 	}
-	rt.UpdatedBy, rt.UpdatedAt = actor(r), s.auth.now()
-	// A hold a person sets or changes has no run-scoped exception (design
-	// §9): every call clears hold_run_id, before the row changes so a
-	// failure leaves no exception behind.
-	if err := st.ClearReleaseTrainHoldRunID(r.Context(), repo.HubRepoID); err != nil {
+	// A release hold a person sets or changes has no run-scoped exception
+	// (design §9): the call clears hold_run_id and makes the person the
+	// row's author, in one write so a failure leaves no exception behind.
+	// A call that only sets or lifts deploy_hold while a release run holds
+	// the train leaves the run's hold its own (hold_run_id and updated_by
+	// kept; the person is audited), so the run's rollback is not stopped as
+	// if a person held it (lotan-cxpa7.25 N4).
+	holdRunID, err := st.GetReleaseTrainHoldRunID(r.Context(), repo.HubRepoID)
+	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
 		s.failInternal(w, r, ev, err)
 		return
 	}
-	if err := st.UpsertReleaseTrain(r.Context(), rt); err != nil {
+	runsHold := prevRelease && holdRunID != "" && body.ReleaseHold == nil && body.PatchOnly == nil
+	if !runsHold {
+		holdRunID, rt.UpdatedBy = "", actor(r)
+	}
+	rt.UpdatedAt = s.auth.now()
+	if err := st.UpsertReleaseTrainRunHold(r.Context(), rt, holdRunID); err != nil {
 		s.failInternal(w, r, ev, err)
 		return
 	}

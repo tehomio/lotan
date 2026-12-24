@@ -24,7 +24,7 @@ import (
 type faultyStore struct {
 	hubstore.Store
 	mu sync.Mutex
-	// beforeTrainWrite runs once, before the next UpsertReleaseTrain.
+	// beforeTrainWrite runs once, before the next write of the train.
 	beforeTrainWrite func()
 	// failFixStep fails the next store of a fix step.
 	failFixStep bool
@@ -33,6 +33,17 @@ type faultyStore struct {
 }
 
 func (s *faultyStore) UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error {
+	s.trainWrite()
+	return s.Store.UpsertReleaseTrain(ctx, rt)
+}
+
+func (s *faultyStore) UpsertReleaseTrainRunHold(ctx context.Context, rt hubstore.ReleaseTrain, runID string) error {
+	s.trainWrite()
+	return s.Store.UpsertReleaseTrainRunHold(ctx, rt, runID)
+}
+
+// trainWrite runs beforeTrainWrite once, before a write of the train.
+func (s *faultyStore) trainWrite() {
 	s.mu.Lock()
 	hook := s.beforeTrainWrite
 	s.beforeTrainWrite = nil
@@ -40,7 +51,6 @@ func (s *faultyStore) UpsertReleaseTrain(ctx context.Context, rt hubstore.Releas
 	if hook != nil {
 		hook()
 	}
-	return s.Store.UpsertReleaseTrain(ctx, rt)
 }
 
 func (s *faultyStore) CreateReleaseStep(ctx context.Context, st hubstore.ReleaseStep) (hubstore.ReleaseStep, error) {

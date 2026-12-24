@@ -26,6 +26,9 @@ func testReleaseRunsContract(t *testing.T, s Store) {
 	t.Run("release train hold_run_id read, set, clear", func(t *testing.T) {
 		testReleaseTrainHoldRunID(t, s)
 	})
+	t.Run("release train hold and hold_run_id written in one statement", func(t *testing.T) {
+		testUpsertReleaseTrainRunHold(t, s)
+	})
 }
 
 func testReleaseRunsCRUD(t *testing.T, s Store) {
@@ -501,6 +504,65 @@ func testReleaseTrainHoldRunID(t *testing.T, s Store) {
 	}
 	if got, err := s.GetReleaseTrainHoldRunID(ctx, "o/train"); err != nil || got != "" {
 		t.Fatalf("hold_run_id after clear = %q, %v; want empty", got, err)
+	}
+}
+
+// testUpsertReleaseTrainRunHold: the train row and hold_run_id are written
+// together (lotan-cxpa7.25 N4), so a hold never stands without the run it
+// names, on an insert and on an update, and a failed write stores neither.
+func testUpsertReleaseTrainRunHold(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/runhold")
+	held := ReleaseTrain{HubRepoID: "o/runhold", Mode: ModePatchOnly, ReleaseHold: true, HoldReason: "soak failed",
+		UpdatedBy: "lotan-hub", UpdatedAt: t0}
+	read := func() (ReleaseTrain, string) {
+		t.Helper()
+		rt, err := s.GetReleaseTrain(ctx, "o/runhold")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := s.GetReleaseTrainHoldRunID(ctx, "o/runhold")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rt, id
+	}
+
+	// A failing write (unknown repository) stores nothing.
+	if err := s.UpsertReleaseTrainRunHold(ctx, ReleaseTrain{HubRepoID: "o/missing", ReleaseHold: true, UpdatedAt: t0}, "run-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpsertReleaseTrainRunHold unknown repo = %v, want ErrNotFound", err)
+	}
+	if err := s.UpsertReleaseTrainRunHold(ctx, ReleaseTrain{HubRepoID: "o/runhold", Mode: "bogus", ReleaseHold: true, UpdatedAt: t0}, "run-1"); err == nil {
+		t.Fatal("UpsertReleaseTrainRunHold accepted an invalid mode")
+	}
+	if _, err := s.GetReleaseTrain(ctx, "o/runhold"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("release train after failed writes = %v, want none stored", err)
+	}
+
+	// Inserted with its run.
+	if err := s.UpsertReleaseTrainRunHold(ctx, held, "run-1"); err != nil {
+		t.Fatalf("UpsertReleaseTrainRunHold insert: %v", err)
+	}
+	if rt, id := read(); !reflect.DeepEqual(rt, held) || id != "run-1" {
+		t.Fatalf("after insert = %+v (hold_run_id %q), want %+v naming run-1", rt, id, held)
+	}
+
+	// Updated with another run, then with none.
+	moved := held
+	moved.HoldReason, moved.DeployHold, moved.UpdatedAt = "soak failed again", true, t0.Add(time.Minute)
+	if err := s.UpsertReleaseTrainRunHold(ctx, moved, "run-2"); err != nil {
+		t.Fatalf("UpsertReleaseTrainRunHold update: %v", err)
+	}
+	if rt, id := read(); !reflect.DeepEqual(rt, moved) || id != "run-2" {
+		t.Fatalf("after update = %+v (hold_run_id %q), want %+v naming run-2", rt, id, moved)
+	}
+	lifted := moved
+	lifted.ReleaseHold, lifted.HoldReason = false, ""
+	if err := s.UpsertReleaseTrainRunHold(ctx, lifted, ""); err != nil {
+		t.Fatalf("UpsertReleaseTrainRunHold without a run: %v", err)
+	}
+	if rt, id := read(); !reflect.DeepEqual(rt, lifted) || id != "" {
+		t.Fatalf("after clearing = %+v (hold_run_id %q), want %+v naming no run", rt, id, lifted)
 	}
 }
 
