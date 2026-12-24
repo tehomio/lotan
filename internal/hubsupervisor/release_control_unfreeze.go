@@ -72,17 +72,37 @@ func (c *ReleaseController) UnfreezePlan(ctx context.Context, hubRepoID, planID 
 }
 
 // unfreezeTargets are the states an admin's unfreeze tries, in order: the
-// state the freezing release run recorded, plan approval for a colliding
-// plan, needs_human.
+// pre-freeze state recorded in hub_flow_state, the state the freezing release
+// run recorded (fallback for pre-fix frozen plans), plan approval for a
+// colliding or never-approved plan, and needs_human.
 func (c *ReleaseController) unfreezeTargets(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan) []string {
 	var out []string
-	if from := c.recordedFreezeState(ctx, repo, plan); from != "" {
+	if from, err := c.o.Store.GetReleasePlanFreezeState(ctx, plan.PlanID); err == nil && from != "" && from != hubstore.ReleasePlanFrozen {
 		out = append(out, from)
 	}
-	if strings.TrimSpace(plan.CollisionError) != "" {
+	if from := c.recordedFreezeState(ctx, repo, plan); from != "" && from != hubstore.ReleasePlanFrozen {
+		out = append(out, from)
+	}
+	if strings.TrimSpace(plan.CollisionError) != "" || c.planNeverApproved(ctx, plan) {
 		out = append(out, hubstore.ReleasePlanAwaitingPlanApproval)
 	}
 	return append(out, hubstore.ReleasePlanNeedsHuman)
+}
+
+// planNeverApproved reports whether plan requires plan approval, has no
+// promotion evidence, and its plan-approval card is missing or not approved.
+func (c *ReleaseController) planNeverApproved(ctx context.Context, plan hubstore.ReleasePlan) bool {
+	if !plan.RequiresPlanApproval || strings.TrimSpace(plan.PromoteApprovalID) != "" {
+		return false
+	}
+	if strings.TrimSpace(plan.PlanApprovalID) == "" {
+		return true
+	}
+	card, err := c.o.Store.GetApproval(ctx, plan.PlanApprovalID)
+	if err != nil {
+		return true
+	}
+	return card.Status != hubstore.ApprovalApproved
 }
 
 // recordedFreezeState is the state the release run named in plan's freeze

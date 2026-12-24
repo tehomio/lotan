@@ -3,11 +3,20 @@ package hubstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ReleasePlanFreezeFlowName is the hub_flow_state flow_name under which
+// pre-freeze release plan states are recorded atomically with a freeze.
+const ReleasePlanFreezeFlowName = "release-plan-freeze"
+
+type releasePlanFreezeRecord struct {
+	From string `json:"from"`
+}
 
 // ReleaseArchetype values allowed in hub_release_plans.archetype.
 const (
@@ -214,6 +223,10 @@ type ReleasePipelineStore interface {
 	// FreezeQueuedReleasePlans transitions all queued/in-flight plans for a repo
 	// to frozen with reason and returns the count updated.
 	FreezeQueuedReleasePlans(ctx context.Context, hubRepoID, reason string, now time.Time) (int, error)
+	// GetReleasePlanFreezeState returns the pre-freeze state recorded for
+	// planID in hub_flow_state (ReleasePlanFreezeFlowName), or ("", nil) when
+	// no pre-freeze state is recorded.
+	GetReleasePlanFreezeState(ctx context.Context, planID string) (string, error)
 
 	// UpsertReleaseQualification inserts or updates a qualification idempotently
 	// on (hub_repo_id, head_sha, component, cycle), preserving the original
@@ -475,6 +488,45 @@ func (s *sqlStore) releasePlanCASMiss(ctx context.Context, planID string) error 
 	return ErrReleasePlanConflict
 }
 
+func (s *sqlStore) GetReleasePlanFreezeState(ctx context.Context, planID string) (string, error) {
+	if planID == "" {
+		return "", nil
+	}
+	fs, err := s.GetFlowState(ctx, ReleasePlanFreezeFlowName, planID)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var rec releasePlanFreezeRecord
+	if err := json.Unmarshal([]byte(fs.StateJSON), &rec); err != nil {
+		return "", fmt.Errorf("hubstore: unreadable release plan freeze state for %s: %w", planID, err)
+	}
+	return rec.From, nil
+}
+
+func (s *sqlStore) upsertPlanFreezeStateTx(ctx context.Context, tx *sql.Tx, planID, from string, now time.Time) error {
+	raw, err := json.Marshal(releasePlanFreezeRecord{From: from})
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, s.d.rebind(
+		`INSERT INTO hub_flow_state (`+flowStateCols+`) VALUES (?, ?, 1, ?, ?)
+ON CONFLICT (flow_name, state_key) DO UPDATE SET
+  state_json = excluded.state_json,
+  updated_at = excluded.updated_at`),
+		ReleasePlanFreezeFlowName, planID, string(raw), formatTime(now))
+	return err
+}
+
+func (s *sqlStore) deletePlanFreezeStateTx(ctx context.Context, tx *sql.Tx, planID string) error {
+	_, err := tx.ExecContext(ctx, s.d.rebind(
+		`DELETE FROM hub_flow_state WHERE flow_name = ? AND state_key = ?`),
+		ReleasePlanFreezeFlowName, planID)
+	return err
+}
+
 func (s *sqlStore) UpdateReleasePlanIfState(ctx context.Context, p ReleasePlan, expectedState string) error {
 	if p.PlanID == "" {
 		return errors.New("hubstore: release plan plan_id is required")
@@ -491,13 +543,19 @@ func (s *sqlStore) UpdateReleasePlanIfState(ctx context.Context, p ReleasePlan, 
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = time.Now()
 	}
-	res, err := s.exec(ctx, `UPDATE hub_release_plans SET
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, s.d.rebind(`UPDATE hub_release_plans SET
   archetype = ?, component = ?, train_kind = ?, state = ?, target_version = ?,
   risk_score = ?, risk_reasons_json = ?, items_json = ?, migration_versions_json = ?, collision_error = ?,
   requires_plan_approval = ?, requires_promote_approval = ?, requires_staging = ?,
   plan_approval_id = ?, promote_approval_id = ?, rc_tag = ?, rc_head_sha = ?,
   rc_cycles_used = ?, max_rc_cycles = ?, freeze_reason = ?, waiting_reason = ?, updated_at = ?
-WHERE plan_id = ? AND state = ?`,
+WHERE plan_id = ? AND state = ?`),
 		p.Archetype, p.Component, p.TrainKind, p.State, p.TargetVersion,
 		p.RiskScore, p.RiskReasonsJSON, p.ItemsJSON, p.MigrationVersionsJSON, p.CollisionError,
 		boolInt(p.RequiresPlanApproval), boolInt(p.RequiresPromoteApproval), boolInt(p.RequiresStaging),
@@ -509,9 +567,20 @@ WHERE plan_id = ? AND state = ?`,
 		return err
 	}
 	if affected(res) == 0 {
+		_ = tx.Rollback()
 		return s.releasePlanCASMiss(ctx, p.PlanID)
 	}
-	return nil
+	switch {
+	case p.State == ReleasePlanFrozen && expectedState != ReleasePlanFrozen:
+		if err := s.upsertPlanFreezeStateTx(ctx, tx, p.PlanID, expectedState, p.UpdatedAt); err != nil {
+			return err
+		}
+	case expectedState == ReleasePlanFrozen && p.State != ReleasePlanFrozen:
+		if err := s.deletePlanFreezeStateTx(ctx, tx, p.PlanID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *sqlStore) FreezeQueuedReleasePlans(ctx context.Context, hubRepoID, reason string, now time.Time) (int, error) {
@@ -521,12 +590,58 @@ func (s *sqlStore) FreezeQueuedReleasePlans(ctx context.Context, hubRepoID, reas
 	if now.IsZero() {
 		now = time.Now()
 	}
-	res, err := s.exec(ctx, `UPDATE hub_release_plans
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	sel := `SELECT plan_id, state FROM hub_release_plans
+WHERE hub_repo_id = ? AND state IN ('draft','awaiting_plan_approval','active','qualifying','awaiting_promotion_approval','promoting','soaking')`
+	if s.d.postgres {
+		sel += ` FOR UPDATE`
+	}
+	rows, err := tx.QueryContext(ctx, s.d.rebind(sel), hubRepoID)
+	if err != nil {
+		return 0, err
+	}
+	type frozenTarget struct {
+		planID string
+		state  string
+	}
+	var targets []frozenTarget
+	for rows.Next() {
+		var t frozenTarget
+		if err := rows.Scan(&t.planID, &t.state); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		targets = append(targets, t)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if len(targets) == 0 {
+		return 0, tx.Commit()
+	}
+	for _, t := range targets {
+		if err := s.upsertPlanFreezeStateTx(ctx, tx, t.planID, t.state, now); err != nil {
+			return 0, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, s.d.rebind(`UPDATE hub_release_plans
 SET state = 'frozen', freeze_reason = ?, waiting_reason = '', updated_at = ?
-WHERE hub_repo_id = ? AND state IN ('draft','awaiting_plan_approval','active','qualifying','awaiting_promotion_approval','promoting','soaking')`,
+WHERE hub_repo_id = ? AND state IN ('draft','awaiting_plan_approval','active','qualifying','awaiting_promotion_approval','promoting','soaking')`),
 		reason, formatTime(now), hubRepoID,
 	)
 	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return int(affected(res)), nil

@@ -132,6 +132,7 @@ type PostDeployStore interface {
 	LastHealthyDeploySoak(ctx context.Context, hubRepoID string) (hubstore.DeploySoak, bool, error)
 	GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error)
 	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
+	UpsertReleaseTrainIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, expectedUpdatedAt time.Time) error
 }
 
 // PostDeploy is one repository's post-deploy runner: the single
@@ -299,28 +300,44 @@ func (p PostDeploy) Rollback(ctx context.Context, soak hubstore.DeploySoak, reas
 }
 
 // setHolds sets deploy_hold and release_hold on hubRepoID's release train.
+// While either hold is already set, updated_by stays the existing hold's
+// author so a person's hold never reads as the hub's.
 func (p PostDeploy) setHolds(ctx context.Context, hubRepoID, reason string, at time.Time) error {
 	if p.Lock != nil {
 		unlock := p.Lock(hubRepoID)
 		defer unlock()
 	}
-	rt, err := p.Store.GetReleaseTrain(ctx, hubRepoID)
-	if errors.Is(err, hubstore.ErrNotFound) {
-		rt, err = hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly}, nil
+	var lastRT hubstore.ReleaseTrain
+	for attempt := 0; attempt < maxReleaseTrainCASAttempts; attempt++ {
+		rt, err := p.Store.GetReleaseTrain(ctx, hubRepoID)
+		if errors.Is(err, hubstore.ErrNotFound) {
+			rt, err = hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly}, nil
+		}
+		if err != nil {
+			return err
+		}
+		expectedUpdatedAt := rt.UpdatedAt
+		prevDeployHold, prevReleaseHold := rt.DeployHold, rt.ReleaseHold
+		rt.DeployHold, rt.ReleaseHold = true, true
+		rt.HoldReason, rt.UpdatedAt = bound(reason, maxActionReasonBytes), laterThan(at, expectedUpdatedAt)
+		if !prevDeployHold && !prevReleaseHold {
+			rt.UpdatedBy = rolloutActor
+		}
+		err = p.Store.UpsertReleaseTrainIfUpdatedAt(ctx, rt, expectedUpdatedAt)
+		if errors.Is(err, hubstore.ErrReleaseTrainConflict) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		lastRT = rt
+		p.auditHold(ctx, hubRepoID, lastRT.HoldReason, at)
+		if p.OnHold != nil {
+			p.OnHold(hubRepoID)
+		}
+		return nil
 	}
-	if err != nil {
-		return err
-	}
-	rt.DeployHold, rt.ReleaseHold = true, true
-	rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = bound(reason, maxActionReasonBytes), rolloutActor, at
-	if err := p.Store.UpsertReleaseTrain(ctx, rt); err != nil {
-		return err
-	}
-	p.auditHold(ctx, hubRepoID, rt.HoldReason, at)
-	if p.OnHold != nil {
-		p.OnHold(hubRepoID)
-	}
-	return nil
+	return hubstore.ErrReleaseTrainConflict
 }
 
 // auditHold records a hub-initiated release_train.hold audit row best-effort

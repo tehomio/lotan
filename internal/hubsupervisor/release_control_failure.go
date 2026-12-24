@@ -1149,29 +1149,37 @@ func (r *rcRepo) lockTrain() func() {
 // person has written the release train since. It reports false when the
 // hold could not be read or lifted.
 func (r *rcRun) liftRunHold() bool {
-	unlock := r.lockTrain()
-	rt, h, err := r.hold(r.repo)
-	if err != nil {
+	for attempt := 0; attempt < maxReleaseTrainCASAttempts; attempt++ {
+		unlock := r.lockTrain()
+		rt, h, err := r.hold(r.repo)
+		if err != nil {
+			unlock()
+			r.fail("run %s: reading the release hold: %w", r.run.RunID, err)
+			return false
+		}
+		if !h.Active || h.RunID != r.run.RunID || !h.SetByHub {
+			unlock()
+			return true
+		}
+		expectedUpdatedAt := rt.UpdatedAt
+		// The hold and the run it names are lifted in one statement: a stale
+		// hold_run_id never outlives the hold.
+		rt.ReleaseHold, rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = false, "", hubstore.DefaultHubActor, laterThan(r.now, expectedUpdatedAt)
+		err = r.c.o.Store.UpsertReleaseTrainRunHoldIfUpdatedAt(r.ctx, rt, "", expectedUpdatedAt)
 		unlock()
-		r.fail("run %s: reading the release hold: %w", r.run.RunID, err)
-		return false
-	}
-	if !h.Active || h.RunID != r.run.RunID || !h.SetByHub {
-		unlock()
+		if errors.Is(err, hubstore.ErrReleaseTrainConflict) {
+			continue
+		}
+		if err != nil {
+			r.fail("run %s: lifting the release hold: %w", r.run.RunID, err)
+			return false
+		}
+		r.deployHoldChanged()
+		r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, "release hold of the run lifted", nil)
 		return true
 	}
-	// The hold and the run it names are lifted in one statement: a stale
-	// hold_run_id never outlives the hold.
-	rt.ReleaseHold, rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = false, "", hubstore.DefaultHubActor, r.now
-	err = r.c.o.Store.UpsertReleaseTrainRunHold(r.ctx, rt, "")
-	unlock()
-	if err != nil {
-		r.fail("run %s: lifting the release hold: %w", r.run.RunID, err)
-		return false
-	}
-	r.deployHoldChanged()
-	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, "release hold of the run lifted", nil)
-	return true
+	r.fail("run %s: lifting the release hold: %w", r.run.RunID, hubstore.ErrReleaseTrainConflict)
+	return false
 }
 
 // deployHoldChanged pushes the repository's deploy authorization after the
