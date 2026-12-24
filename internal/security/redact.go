@@ -99,22 +99,28 @@ func truncate(s string, limit int) string {
 }
 
 // ScrubFinding returns f with every free-text field scrubbed and bounded:
-// the title to MaxTitleBytes, other strings to MaxFieldBytes. A sast finding
-// from a secret scanner or with a credential-naming rule becomes a secret
-// leak. Detail is dropped entirely for secret leaks, where only coordinates
-// (file, line, commit, rule, secret type) may persist, and loses matched-text
-// keys for any tool not known to be a non-secret tool (see ScrubDetail). The
-// input is not modified.
+// the title to MaxTitleBytes, other strings to MaxFieldBytes. A finding from a
+// secret scanner or with a credential-naming rule becomes a secret leak
+// whatever its kind, and its title then names the rule instead of repeating
+// the producer's text. Detail is dropped entirely for secret leaks, where only
+// coordinates (file, line, commit, rule, secret type) may persist, and keeps
+// only structural keys for any tool not known to be a non-secret tool (see
+// ScrubDetail). The input is not modified.
 func ScrubFinding(f Finding) Finding {
 	s := func(v string, limit int) string { return ScrubLine(v, limit) }
 	out := f
-	if isSecretResult(f) {
+	reclassified := f.Kind != KindSecretLeak && isSecretResult(f)
+	if reclassified {
 		// A secret scanner's result, or a rule naming a credential, is a
 		// leak whatever kind the producer filed it under.
 		out.Kind = KindSecretLeak
 	}
 	out.Schema = SchemaFinding
 	out.Title = s(f.Title, MaxTitleBytes)
+	if reclassified {
+		// The producer's title may quote the match; name only the rule.
+		out.Title = s(strings.TrimSpace("Secret detected: "+firstNonEmpty(f.RuleID, f.SecretType)), MaxTitleBytes)
+	}
 	out.Repo = s(f.Repo, MaxFieldBytes)
 	out.Source = s(f.Source, 64)
 	out.ExternalID = s(f.ExternalID, MaxFieldBytes)

@@ -141,3 +141,60 @@ func TestScrubFindingTreatsSecretScannerSourceAsLeakAndDropsMatchedText(t *testi
 		t.Fatalf("legacy unknown-tool detail = %v", got)
 	}
 }
+
+// An odd-shaped value no redaction pattern recognises: only classification can
+// keep it out of storage.
+const unshapedSecret = "QQMARKD4n6Ti3Ls8Er1Gw"
+
+func TestParseSARIFResolvesRuleByIndexWhenResultHasNoRuleID(t *testing.T) {
+	rules := `[{"id":"js/xss"},{"id":"generic.secrets.security.detected-generic-api-key","shortDescription":{"text":"Generic API key"}}]`
+	for name, ref := range map[string]string{
+		"ruleIndex":  `"ruleIndex":1`,
+		"rule.id":    `"rule":{"id":"generic.secrets.security.detected-generic-api-key"}`,
+		"rule.index": `"rule":{"index":1}`,
+	} {
+		in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Semgrep OSS","rules":` + rules + `}},"results":[
+		  {` + ref + `,"message":{"text":"Generic API Key detected: ` + unshapedSecret + `"},
+		   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":2,"snippet":{"text":"k = '` + unshapedSecret + `'"}}}}]}]}]}`
+		got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got[0].Kind != KindSecretLeak || got[0].RuleID != "generic.secrets.security.detected-generic-api-key" || len(got[0].Detail) != 0 {
+			t.Errorf("%s: finding = %+v, want a secret_leak with the rule id and no detail", name, got[0])
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret)
+	}
+}
+
+func TestScrubFindingReclassifiesSecretResultsOfAnyKindAndDropsProducerTitle(t *testing.T) {
+	cases := map[string]Finding{
+		"scanner source": {Kind: KindCVE, Source: "trufflehog", RuleID: "Github"},
+		"key rule":       {Kind: KindAppSecAudit, Source: "ci", RuleID: "private-key"},
+		"secret-typed":   {Kind: KindSAST, Source: "ci", SecretType: "aws-secret"},
+	}
+	for name, f := range cases {
+		f.Severity, f.Title = SeverityHigh, "leaked "+unshapedSecret
+		f.Detail = map[string]string{"RawV2": unshapedSecret}
+		got := ScrubFinding(f)
+		if got.Kind != KindSecretLeak || len(got.Detail) != 0 {
+			t.Errorf("%s: %+v, want a detail-free secret_leak", name, got)
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret)
+	}
+	// A CVE on a credential-library package is not a leak.
+	cve := ScrubFinding(Finding{Kind: KindCVE, Severity: SeverityHigh, Title: "t", Source: "osv", AdvisoryID: "CVE-2024-1", PackageName: "jwt-go"})
+	if cve.Kind != KindCVE {
+		t.Fatalf("cve on package jwt-go reclassified: %+v", cve)
+	}
+}
+
+func TestScrubDetailOfUnknownToolKeepsOnlyStructuralKeys(t *testing.T) {
+	detail := map[string]string{"tool": "mystery", "reachability": "symbol", "RawV2": unshapedSecret, "found": unshapedSecret, "sample": unshapedSecret}
+	got := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "x", Source: "ci", RuleID: "js/xss", Detail: detail})
+	if len(got.Detail) != 2 || got.Detail["tool"] != "mystery" || got.Detail["reachability"] != "symbol" {
+		t.Fatalf("detail = %v, want only tool and reachability", got.Detail)
+	}
+	shown := ScrubDetailJSON("sast", "ci", `{"tool":"mystery","RawV2":"`+unshapedSecret+`","found":"`+unshapedSecret+`"}`)
+	assertNoSecrets(t, marshal(t, got)+marshal(t, shown), unshapedSecret)
+}

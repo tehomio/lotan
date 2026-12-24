@@ -85,20 +85,24 @@ func IsSecretName(s string) bool {
 	return false
 }
 
-// matchedTextKeys are detail keys that carry text near a match; they persist
-// only for a tool known not to be a secret scanner.
-var matchedTextKeys = map[string]bool{
-	"snippet": true, "codesnippet": true, "match": true, "matched": true,
-	"matchedtext": true, "secret": true, "code": true, "context": true,
-	"excerpt": true, "evidence": true, "raw": true, "rawtext": true, "text": true,
-	"line": true, "linetext": true, "value": true, "content": true,
-	"sourcecode": true, "message": true, "redacted": true,
+// structuralDetailKeys are the detail keys (lowercased, separators removed)
+// a tool not known to be a non-secret tool may keep: identifiers, versions and
+// coordinates that never carry text near a match. Every other key, whatever
+// its name, is dropped; a denylist of text-bearing names cannot be complete.
+var structuralDetailKeys = map[string]bool{
+	"tool": true, "toolname": true, "toolversion": true, "reachability": true,
+	"ruleid": true, "rulename": true, "cwe": true, "cve": true, "cvss": true,
+	"cvssscore": true, "cvssvector": true, "category": true, "confidence": true,
+	"package": true, "packagename": true, "ecosystem": true, "version": true,
+	"installedversion": true, "fixedversion": true, "path": true,
+	"filepath": true, "file": true, "linenumber": true, "startline": true,
+	"endline": true, "column": true, "startcolumn": true, "endcolumn": true,
 }
 
 // ScrubDetail returns the detail a finding may keep. A secret leak, and any
 // finding from a secret scanner, keeps none. A finding from a tool that is not
-// known to be a non-secret tool loses every key that can hold matched text.
-// The rest is scrubbed. The input is not modified.
+// known to be a non-secret tool keeps only structuralDetailKeys. The rest is
+// scrubbed. The input is not modified.
 func ScrubDetail(kind Kind, source string, detail map[string]string) map[string]string {
 	if len(detail) == 0 || kind == KindSecretLeak || IsSecretScanner(source) || IsSecretScanner(detail["tool"]) {
 		return nil
@@ -109,7 +113,7 @@ func ScrubDetail(kind Kind, source string, detail map[string]string) map[string]
 		if len(out) == MaxDetailEntries {
 			break
 		}
-		if !known && matchedTextKeys[squashName(k)] {
+		if !known && !structuralDetailKeys[squashName(k)] {
 			continue
 		}
 		out[ScrubLine(k, 64)] = ScrubText(v, MaxFieldBytes)
@@ -133,13 +137,12 @@ func ScrubDetailJSON(kind, source, detailJSON string) map[string]string {
 	return ScrubDetail(Kind(kind), source, m)
 }
 
-// isSecretResult reports whether a non-secret-kind finding is in fact a
-// secret-scanner result: its source or tool is a secret scanner, or its rule
-// names a credential.
+// isSecretResult reports whether a finding is in fact a secret-scanner
+// result, whatever kind its producer filed it under: its source or tool is a
+// secret scanner, or its rule id or secret type names a credential. Package
+// and advisory names are never consulted, so a CVE on a package such as
+// "jwt-go" stays a cve.
 func isSecretResult(f Finding) bool {
-	if f.Kind != KindSAST {
-		return false
-	}
 	return IsSecretScanner(f.Source) || IsSecretScanner(f.Detail["tool"]) ||
 		IsSecretName(f.RuleID) || IsSecretName(f.SecretType)
 }

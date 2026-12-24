@@ -398,9 +398,17 @@ type sarifProps struct {
 }
 
 type sarifResult struct {
-	RuleID  string `json:"ruleId"`
-	Level   string `json:"level"`
-	Message struct {
+	RuleID string `json:"ruleId"`
+	// Rule and RuleIndex name the rule without a ruleId (SARIF 2.1.0
+	// 3.27.5-3.27.6): a reportingDescriptorReference and an index into the
+	// driver's rules array.
+	Rule struct {
+		ID    string `json:"id"`
+		Index *int   `json:"index"`
+	} `json:"rule"`
+	RuleIndex *int   `json:"ruleIndex"`
+	Level     string `json:"level"`
+	Message   struct {
 		Text string `json:"text"`
 	} `json:"message"`
 	Locations []struct {
@@ -446,12 +454,12 @@ func parseSARIF(data []byte) ([]Finding, error) {
 			rules[r.ID] = r
 		}
 		for _, res := range run.Results {
-			rule := rules[res.RuleID]
-			secret := scanner || isSecretRule(res.RuleID, rule, res.Properties)
+			ruleID, rule := resolveSARIFRule(res, rules, run.Tool.Driver.Rules)
+			secret := scanner || isSecretRule(ruleID, rule, res.Properties)
 			f := Finding{
 				Kind:     KindSAST,
 				Severity: sarifSeverity(res, rule),
-				RuleID:   res.RuleID,
+				RuleID:   ruleID,
 				Detail:   map[string]string{"tool": tool},
 			}
 			if len(res.Locations) > 0 {
@@ -467,13 +475,13 @@ func parseSARIF(data []byte) ([]Finding, error) {
 				// The message of a secret result may quote the match; the
 				// title comes from the rule's own description instead.
 				f.Kind = KindSecretLeak
-				f.SecretType = firstNonEmpty(rule.Name, res.RuleID)
-				f.Title = firstNonEmpty(rule.ShortDescription.Text, "Secret detected: "+res.RuleID)
+				f.SecretType = firstNonEmpty(rule.Name, ruleID)
+				f.Title = firstNonEmpty(rule.ShortDescription.Text, strings.TrimSpace("Secret detected: "+ruleID))
 			case known:
-				f.Title = firstNonEmpty(firstLine(res.Message.Text), rule.ShortDescription.Text, res.RuleID)
+				f.Title = firstNonEmpty(firstLine(res.Message.Text), rule.ShortDescription.Text, ruleID)
 			default:
 				// An unknown tool's message may quote a matched value.
-				f.Title = firstNonEmpty(rule.ShortDescription.Text, res.RuleID)
+				f.Title = firstNonEmpty(rule.ShortDescription.Text, ruleID)
 			}
 			if strings.TrimSpace(f.Title) == "" {
 				f.Title = "SARIF result"
@@ -482,6 +490,22 @@ func parseSARIF(data []byte) ([]Finding, error) {
 		}
 	}
 	return out, nil
+}
+
+// resolveSARIFRule names a result's rule the way SARIF allows: by ruleId, by
+// rule.id, or by an index (ruleIndex or rule.index) into the driver's rules.
+// It returns the rule id and the driver's rule definition when there is one.
+func resolveSARIFRule(res sarifResult, byID map[string]sarifRule, list []sarifRule) (string, sarifRule) {
+	id := firstNonEmpty(res.RuleID, res.Rule.ID)
+	if r, ok := byID[id]; ok && id != "" {
+		return id, r
+	}
+	for _, idx := range []*int{res.RuleIndex, res.Rule.Index} {
+		if idx != nil && *idx >= 0 && *idx < len(list) {
+			return firstNonEmpty(id, list[*idx].ID), list[*idx]
+		}
+	}
+	return id, sarifRule{}
 }
 
 // isSecretRule reports whether a SARIF result's rule id, name or tags name a
