@@ -50,8 +50,6 @@ type fakeRCForge struct {
 	onMerge func(repo string, n int)
 	// onListRuns runs before ListWorkflowFileRuns answers, outside the lock.
 	onListRuns func()
-	// onDispatch runs after a workflow dispatch, outside the lock.
-	onDispatch func(repo, workflow string)
 	// onRevert runs after a revert pull request is opened, outside the lock.
 	onRevert func(repo string, n int)
 	// revertChecks, when set, is the checks state of every revert PR.
@@ -217,13 +215,9 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 
 func (f *fakeRCForge) DispatchWorkflow(_ context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.record("dispatch %s/%s@%s", repo.HubRepoID, workflow, ref)
 	f.inputs = append(f.inputs, inputs)
-	hook := f.onDispatch
-	f.mu.Unlock()
-	if hook != nil {
-		hook(repo.HubRepoID, workflow)
-	}
 	return nil
 }
 

@@ -16,12 +16,12 @@ import (
 )
 
 // collidingPlan stores plan-2 of the repository with an unresolved
-// migration collision, awaiting its plan approval.
-func collidingPlan(g *rcRig, t *testing.T) {
+// migration collision, in the given state.
+func collidingPlan(g *rcRig, t *testing.T, state string) {
 	t.Helper()
 	if _, err := g.st.PutReleasePlan(context.Background(), hubstore.ReleasePlan{
 		PlanID: "plan-2", HubRepoID: repoID, Archetype: string(releasecontrol.ArchetypeVersionedArtifact), TrainKind: hubstore.ReleaseTrainKindBatchable,
-		State: hubstore.ReleasePlanAwaitingPlanApproval, CollisionError: "migration 14 collides with plan-1",
+		State: state, CollisionError: "migration 14 collides with plan-1",
 		CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
 	}); err != nil {
 		t.Fatal(err)
@@ -48,7 +48,9 @@ func TestReleaseControlRollsBackPastAMigrationCollision(t *testing.T) {
 		collide func(g *rcRig, t *testing.T)
 		frozen  bool
 	}{
-		{name: "plan created during the soak, frozen by it", collide: collidingPlan, frozen: true},
+		{name: "plan created during the soak, frozen by it", collide: func(g *rcRig, t *testing.T) {
+			collidingPlan(g, t, hubstore.ReleasePlanAwaitingPlanApproval)
+		}, frozen: true},
 		{name: "the run's own plan", collide: func(g *rcRig, t *testing.T) {
 			g.editPlan(t, func(p *hubstore.ReleasePlan) { p.CollisionError = "migration 14 collides with main" })
 		}},
@@ -79,14 +81,24 @@ func TestReleaseControlRollsBackPastAMigrationCollision(t *testing.T) {
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // Another open plan with an unresolved collision still stops every forward
-// merge.
+// merge; a frozen one (the failed soak froze it) holds nothing.
 func TestReleaseControlMergesNothingWhileAnotherOpenPlanCollides(t *testing.T) {
-	g := newRCRig(t, lotanControl)
-	collidingPlan(g, t)
-	g.attach(t)
-	g.ticks(t, 10)
-	if g.f.count("merge") != 0 {
-		t.Fatalf("calls = %v, want nothing merged while plan-2 collides", g.f.calls)
+	for _, tc := range []struct {
+		state string
+		merge bool
+	}{
+		{hubstore.ReleasePlanAwaitingPlanApproval, false},
+		{hubstore.ReleasePlanFrozen, true},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			g := newRCRig(t, lotanControl)
+			collidingPlan(g, t, tc.state)
+			g.attach(t)
+			g.ticks(t, 10)
+			if merged := g.f.count("merge") != 0; merged != tc.merge {
+				t.Fatalf("calls = %v, merged = %t, want %t with plan-2 %s and colliding", g.f.calls, merged, tc.merge, tc.state)
+			}
+		})
 	}
 }
 
