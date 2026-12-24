@@ -19,16 +19,36 @@ import (
 )
 
 func TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker(t *testing.T) {
+	const localConfig = "<local config>" // replaced by the repository's <RepoDir>/config.toml
 	cases := []struct {
-		name, server, flag, want string
+		name, server, flag string
+		migrated           bool
+		want, notWant      []string
 	}{
-		{name: "server disabled", server: "enabled = false\n", flag: "worker", want: "enabled = true"},
-		{name: "local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", want: "update --assets-only"},
-		{name: "config mode, local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\nmode = \"worker\"\n", want: "update --assets-only"},
+		{name: "server disabled", server: "enabled = false\n", flag: "worker", want: []string{"enabled = true"}},
+		{name: "local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", want: []string{localConfig, "update --assets-only"}},
+		{name: "config mode, local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\nmode = \"worker\"\n", want: []string{localConfig, "update --assets-only"}},
+		{
+			name: "local tracker after the migration ran", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", migrated: true,
+			want: []string{localConfig, `shape = "server"`, "server_host", "server_port"}, notWant: []string{"update --assets-only"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := hubTestConfigWith(t, tc.server)
+			layout, err := config.ResolveLayout(cfg.RepoRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.migrated {
+				marker := filepath.Join(layout.RepoDir, "migrations", "user-scope-default-install.done")
+				if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(marker, []byte("user-scope-default-install\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			conducted := false
 			stubConductorRun(t, func(conductor.Seams) { conducted = true })
 			argv := []string{"--repo", cfg.RepoRoot, "loop", "--max-ticks", "1", "--no-reload"}
@@ -40,8 +60,18 @@ func TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker(t *testing.T)
 			if code == exitOK || conducted {
 				t.Fatalf("exit %d, conducted %v; want a refusal before any tick (stderr=%s)", code, conducted, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), tc.want) {
-				t.Errorf("stderr = %q, want it to name %q", stderr.String(), tc.want)
+			for _, want := range tc.want {
+				if want == localConfig {
+					want = layout.LocalConfigPath
+				}
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr = %q, want it to name %q", stderr.String(), want)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(stderr.String(), notWant) {
+					t.Errorf("stderr = %q, want it not to name %q (that command seeds nothing once the migration ran)", stderr.String(), notWant)
+				}
 			}
 		})
 	}

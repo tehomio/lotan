@@ -60,10 +60,30 @@ func hubWorkerMode(cfg config.Config, flagMode string) (bool, error) {
 		return false, err
 	}
 	if identity.Shape != config.TrackerShapeServer {
-		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host and server_port in %s (or a per-repository user layer), with the database named by dolt_database in %s (this repository's tracker is local); to seed them from the committed [tracker] keys run: %s --repo %s update --assets-only`,
-			config.TrackerShapeServer, config.UserTrackerConfigHint, config.TrackerMetadataRelPath, config.Program, shellWord(cfg.RepoRoot))
+		return false, sharedTrackerRefusal(cfg.RepoRoot)
 	}
 	return true, nil
+}
+
+// sharedTrackerRefusal is the worker-mode refusal for a repository whose
+// tracker is local. It names the concrete per-repository user layer to edit
+// (<RepoDir>/config.toml); it names `update --assets-only` only while the
+// per-repository migration has not run, since once its marker exists that
+// command seeds nothing.
+func sharedTrackerRefusal(repoRoot string) error {
+	target := config.UserTrackerConfigHint
+	migrated := false
+	if layout, err := config.ResolveLayout(repoRoot); err == nil && layout.LocalConfigPath != "" {
+		target = layout.LocalConfigPath
+		migrated = install.RepoLayoutMigrated(layout)
+	}
+	msg := fmt.Sprintf(`hub worker mode needs a shared tracker (this repository's tracker is local): add [tracker] shape = %q with server_host and server_port to %s, with the database named by dolt_database in %s`,
+		config.TrackerShapeServer, target, config.TrackerMetadataRelPath)
+	if !migrated {
+		msg += fmt.Sprintf(`; or, to seed them from the committed .agents/lotan.toml [tracker] keys, run: %s --repo %s update --assets-only`,
+			config.Program, shellWord(repoRoot))
+	}
+	return errs.Configf("%s", msg)
 }
 
 // buildConductConfig is buildConfig for the commands that start a conductor
