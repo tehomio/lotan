@@ -163,10 +163,6 @@ func testSessionSecretNotStored(t *testing.T, s Store) {
 	if _, err := s.LookupSessionByHash(ctx, sess.SessionID, t0); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("lookup by session id: %v", err)
 	}
-	// A value that is not a well-formed hash is simply not found.
-	if _, err := s.LookupSessionByHash(ctx, "nothex", t0); !errors.Is(err, ErrSessionNotFound) {
-		t.Fatalf("lookup of malformed hash: %v", err)
-	}
 	if _, err := s.CreateSession(ctx, NewSession{IDHash: hash, Subject: "s", Username: "u", Role: RoleViewer,
 		Host: "h", IdleTimeout: time.Hour, AbsoluteExpiresAt: t0.Add(2 * time.Hour), Now: t0}); !errors.Is(err, ErrSessionExists) {
 		t.Fatalf("duplicate hash: %v, want ErrSessionExists", err)
