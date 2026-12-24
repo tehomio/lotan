@@ -662,7 +662,11 @@ func hubDrainIDs(t testing.TB, s *Server) []string {
 // an operator-facing hint. Drains are ordered by their drain bead's priority,
 // not their add order: a P0 drain added after a P2 drain is listed first by
 // the drain API and `lotan drain list|status`, and a one-slot worker is
-// leased its bead while the P2 drain waits.
+// leased its bead while the P2 drain waits. Its hub follow leg
+// (hubFollowLeg): a worker with [update] follow = "hub" moves up to the
+// fleet version target a release run publishes, which unblocks the
+// repository's asset pull request, and follows the run's rollback back
+// down.
 func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -672,6 +676,9 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
 			"openspec/specs/lotan/admission/spec.md#Explicit hub-worker mode without split-brain fallback",
 			"openspec/specs/lotan/admission/spec.md#Strict work-conserving drain priority",
+			"openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely",
+			"openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers",
+			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
 		},
 		RegressionBead: "lotan-tx9z",
 	})
@@ -792,7 +799,7 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 	// A one-slot worker gets the P0 drain's bead; the P2 drain waits for the
 	// slot the P0 run holds.
 	installLifecycle(e)
-	hubLoop{e: e}.start("lotan loop (worker)")
+	worker := hubLoop{e: e}.start("lotan loop (worker)")
 	leaseWith(t, s, urgent, 1, "active", "")
 	WaitFor(t, hubWait, "the worker to spawn the leased pane", func() bool { return agentStarts(agentDir) == 1 })
 	if got := leasesOf(t, s, later); len(got) != 0 {
@@ -816,6 +823,13 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		t.Errorf("lotan drain list --hub-token-file <admin>: exit %d\nstdout: %s\nstderr: %s; want the flag to win and list %s",
 			res.Code, res.Stdout, res.Stderr, urgent)
 	}
+
+	worker.Stop()
+	s.Stop()
+
+	// A hub-following worker moves with the release controller's fleet
+	// target, up and back down (seam_hub_release_legs_test.go).
+	t.Run("hub follow", hubFollowLeg)
 }
 
 // hubLifecycle is the scenario repositories' .lotan/adapters/lifecycle.toml:
@@ -4193,14 +4207,19 @@ type approvalItem struct {
 //     the gate via RoleAdmin /waive + /promote, and merges at SHA2; freezes a
 //     queued plan via /freeze and reports Ring 1 soak failure via /soak-result,
 //     invoking rollback, release_hold + patch-only, freezing queued plans,
-//     creating a caused-by defect:repro-required fix bead, and emitting SSE.
+//     creating a caused-by defect:repro-required fix bead, and emitting SSE;
+//  6. under release control and release_pr_merge = "human" (planCardLeg),
+//     merges a run's minor Release Please PR on its approved plan's
+//     authority with no release-pr-merge card, while the run of a major
+//     version still opens the card.
 func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
 	// itaudit:drift-reviewed=lotan-xc5p6.20
 	// Release control's changes to these rules apply only to a repository
 	// with [repos."<id>".release_control]; this repository has none, and
-	// IT-HUB-21 drives the controlled variants.
+	// IT-HUB-21 and the release control leg (planCardLeg) drive the
+	// controlled variants.
 	// itaudit:drift-reviewed=lotan-cxpa7.14
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
@@ -4214,6 +4233,7 @@ func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Risk-tiered release approval cards and human-only promotion or waiver",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
 			"openspec/specs/lotan/configuration/spec.md#Local-only `[release_pipeline]` config and trusted server `--supervisor-config` bounds",
+			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
 		},
 		Invariant: "wiring:server-release-please-pr-lifecycle",
 	})
@@ -4894,6 +4914,11 @@ var migrations = []migration{
 	if len(shim.Calls) != 0 {
 		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
 	}
+	sRP.Stop()
+
+	// 6. Under release control the approved plan replaces the release PR
+	// card, except for a major version (seam_hub_release_legs_test.go).
+	t.Run("release control", planCardLeg)
 }
 
 // ---- IT-HUB-20 --------------------------------------------------------------

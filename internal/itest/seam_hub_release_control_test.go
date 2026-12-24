@@ -3,8 +3,10 @@
 package itest_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -47,6 +49,8 @@ type releaseStepDoc struct {
 		RevertBranch    string `json:"revert_branch"`
 		FixPRs          []int  `json:"fix_prs"`
 		Version         string `json:"version"`
+		EarlyGeneration uint32 `json:"early_generation"`
+		Generation      uint32 `json:"generation"`
 	} `json:"detail"`
 }
 
@@ -80,6 +84,385 @@ func (d releaseRunFull) step(kind string) releaseStepDoc {
 // tag on its marker line.
 func rolloutFile(tag string) string {
 	return "image:\n  repository: ghcr.io/org/app\n  tag: " + tag + " # lotan-image\n"
+}
+
+// rcWorld is the world of a release run journey (IT-HUB-21 and the release
+// control legs of IT-HUB-03 and IT-HUB-12): org/app with
+// [repos."org/app".release_control] on the seam server, over the release
+// fake forge, the bare upstreams of org/app and of its GitOps rollout
+// repository org/gitops, and its SQLite hub store.
+type rcWorld struct {
+	t *testing.T
+	e *Env
+	// forge is the fake forge; gh is its org/app.
+	forge *releaseForge
+	gh    *fakeGitHub
+	// gitopsOrigin is org/gitops's bare upstream; gitopsWork a clone.
+	gitopsOrigin, gitopsWork string
+	reposCfg, supCfg         string
+	// forgeTable is the [forge] table of the supervisor config.
+	forgeTable string
+	oidc       *seamOIDC
+	clockFile  string
+	offset     time.Duration
+	// s is the running hub; addr its address, kept across restarts.
+	s    *Server
+	addr string
+	// supToken is the supervisor token of org/app.
+	supToken string
+	// lastRun is the last release run view read, for the failure log.
+	lastRun []byte
+}
+
+// rcRolloutPath is the rollout file of org/gitops.
+const rcRolloutPath = "apps/lotan/release.yaml"
+
+// rcWorldOptions are the release settings of org/app beyond the journey's
+// defaults.
+type rcWorldOptions struct {
+	// ReleasePRMerge is [repos."org/app".release] release_pr_merge; "" is
+	// "auto".
+	ReleasePRMerge string
+	// Control is appended to [repos."org/app".release_control]: further
+	// keys, then further tables.
+	Control string
+}
+
+// newRCWorld builds the world on e and dolt: org/gitops with the rollout of
+// v0.20.0 on main, the forge, the repos and supervisor configs and the seam
+// server's environment. The hub starts with start.
+func newRCWorld(t *testing.T, e *Env, dolt *DoltServer, o rcWorldOptions) *rcWorld {
+	t.Helper()
+	keyPath, pub := writeForgeKey(t, e.Root)
+	w := &rcWorld{
+		t: t, e: e,
+		gitopsOrigin: filepath.Join(e.Root, "gitops.git"), gitopsWork: filepath.Join(e.Root, "gitops"),
+		forgeTable: fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\n", forgeAppID, forgeInstallationID, keyPath),
+		clockFile:  filepath.Join(e.Root, "seam-clock"),
+	}
+	// The GitOps repository: main carries the rollout of each version as a
+	// real commit, so its revert can be made from the hub's mirror.
+	e.run(e.Root, "git", "init", "--quiet", "--bare", w.gitopsOrigin)
+	e.run(e.Root, "git", "clone", "--quiet", w.gitopsOrigin, w.gitopsWork)
+	w.commitRollout("v0.20.0")
+	w.forge = newReleaseForge(t, pub, nil, nil, rolloutFile("v0.20.0"))
+	w.gh = w.forge.app
+	w.gh.setMain(e.Git("rev-parse", "main"))
+
+	w.supCfg = filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, w.supCfg, w.forgeTable+fmt.Sprintf(`api_url = %q
+timeout = "10s"
+
+[release_prs]
+poll_interval = "50ms"
+nudge_after = "10s"
+
+[release_pipeline]
+enabled = true
+
+[repos.%[2]q.release]
+mode = "release-please"
+workflow_name = "release-please"
+release_pr_merge = %[3]q
+merge_method = "squash"
+
+[repos.%[2]q.release_control]
+enabled = true
+soak_minutes = 15
+rollout_repo = %[4]q
+rollout_file = %[5]q
+rollout_marker = "# lotan-image"
+%[6]s`, w.gh.URL, hubRepoName, cmp.Or(o.ReleasePRMerge, "auto"), gitopsRepo, rcRolloutPath, o.Control), 0o600)
+	w.reposCfg = forgeHubRepos(e, dolt, e.Origin)
+	f, err := os.OpenFile(w.reposCfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(f, "\n[[repos]]\nrepo_name = %q\ngit_remote_url = %q\ndefault_branch = \"main\"\ndolt_host = \"127.0.0.1\"\ndolt_port = %d\ndolt_database = \"app\"\n",
+		gitopsRepo, w.gitopsOrigin, dolt.Port)
+	if cerr := f.Close(); err != nil || cerr != nil {
+		t.Fatalf("append %s to the repos config: %v %v", gitopsRepo, err, cerr)
+	}
+
+	// The seam server: release control on a clock the test steps forward, a
+	// fast controller cadence, the version a start reports, and the test's
+	// key for the operator jobs' OIDC tokens.
+	w.oidc = newSeamOIDC(t)
+	e.Setenv(seamEnvClock, w.clockFile)
+	e.Setenv(seamEnvInterval, "50ms")
+	e.Setenv(seamEnvJWKS, w.oidc.URL)
+	t.Cleanup(func() {
+		if t.Failed() && w.lastRun != nil {
+			t.Logf("last release run view: %s", w.lastRun)
+		}
+	})
+	return w
+}
+
+// commitRollout commits and pushes the rollout of tag on org/gitops's main
+// and returns the commit.
+func (w *rcWorld) commitRollout(tag string) string {
+	w.t.Helper()
+	writeFile(w.t, filepath.Join(w.gitopsWork, rcRolloutPath), rolloutFile(tag), 0o644)
+	w.e.run(w.gitopsWork, "git", "add", rcRolloutPath)
+	w.e.run(w.gitopsWork, "git", "commit", "--quiet", "-m", "chore(flux): roll out "+tag)
+	w.e.run(w.gitopsWork, "git", "push", "--quiet", "origin", "HEAD:main")
+	return w.e.run(w.gitopsWork, "git", "rev-parse", "HEAD")
+}
+
+// featureBranch pushes branch with one commit adding file to org/app's
+// upstream, as a pull request's head the hub's mirror can compare, and
+// returns its head; main does not move.
+func (w *rcWorld) featureBranch(branch, file string) string {
+	w.t.Helper()
+	e := w.e
+	e.Git("checkout", "--quiet", "-b", branch)
+	writeFile(w.t, filepath.Join(e.Repo, file), "# "+branch+"\n", 0o644)
+	e.Git("add", file)
+	e.Git("commit", "--quiet", "-m", "feat: "+branch)
+	e.Git("push", "--quiet", "origin", branch)
+	sha := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
+	return sha
+}
+
+// step steps the release control clock forward by d.
+func (w *rcWorld) step(d time.Duration) {
+	w.offset += d
+	writeFile(w.t, w.clockFile, w.offset.String(), 0o600)
+}
+
+// start starts the hub reporting version, on the address of the hub before
+// it, if any, so a connected client finds it again. A stopped server may
+// hold the row lock of the step it was in until the lock's TTL
+// (hubstore.DefaultReleaseStepLockTTL) passes, so a restart steps the clock
+// past it; well within the rollout's verify timeout.
+func (w *rcWorld) start(version string) *Server {
+	w.t.Helper()
+	w.e.Setenv(seamEnvVersion, version)
+	args := []string{"--repos-config", w.reposCfg, "--supervisor-config", w.supCfg}
+	restart := w.addr != ""
+	if restart {
+		args = append(args, "--listen", w.addr)
+	}
+	w.s = w.e.StartSeamServer(args...)
+	w.addr = w.s.Addr
+	waitHubRepo(w.t, w.s)
+	if restart {
+		w.step(hubstore.DefaultReleaseStepLockTTL + time.Minute)
+	} else {
+		w.supToken = mintToken(w.t, w.s, "sup-rc", "supervisor", hubRepoName)
+	}
+	return w.s
+}
+
+// restart stops the hub and starts it again reporting version.
+func (w *rcWorld) restart(version string) *Server {
+	w.t.Helper()
+	w.s.Stop()
+	return w.start(version)
+}
+
+// version is the build version the hub reports.
+func (w *rcWorld) version() string {
+	w.t.Helper()
+	var info struct {
+		ServerVersion string `json:"serverVersion"`
+	}
+	hubGetJSON(w.t, w.s, "/api/v1/hub", &info)
+	return info.ServerVersion
+}
+
+// decide approves card approvalID as the admin.
+func (w *rcWorld) decide(approvalID string) (int, []byte) {
+	w.t.Helper()
+	return hubCall(w.t, w.s, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(approvalID)+"/decide", w.s.Token,
+		map[string]string{"decision": "approved", "note": "ship it"})
+}
+
+// cards is the approval cards of org/app of kind with status ("" is any).
+func (w *rcWorld) cards(kind, status string) []approvalItem {
+	w.t.Helper()
+	var out struct {
+		Approvals []approvalItem `json:"approvals"`
+	}
+	path := "/api/v1/approvals?hub_repo_id=" + url.QueryEscape(hubRepoName) + "&kind=" + url.QueryEscape(kind)
+	if status != "" {
+		path += "&status=" + status
+	}
+	hubGetJSON(w.t, w.s, path, &out)
+	return out.Approvals
+}
+
+// waitCard waits for the pending card of kind on targetRef and returns its id.
+func (w *rcWorld) waitCard(kind, targetRef string) string {
+	w.t.Helper()
+	var id string
+	WaitFor(w.t, hubWait, "the pending "+kind+" card of "+targetRef, func() bool {
+		for _, a := range w.cards(kind, "pending") {
+			if a.TargetRef == targetRef {
+				id = a.ApprovalID
+				return true
+			}
+		}
+		return false
+	})
+	return id
+}
+
+// rcPlan is a release plan with its run.
+type rcPlan struct {
+	PlanID, RunID string
+	// Path is the plan's route and RunPath its run's.
+	Path, RunPath string
+}
+
+// approvedRun proposes plan planID of title for version with the control
+// document, attached by the supervisor, and approves the plan and the run's
+// contents; it returns once the run bound the approved digest.
+func (w *rcWorld) approvedRun(planID, version, title string, control map[string]any) rcPlan {
+	w.t.Helper()
+	t, s := w.t, w.s
+	var plan struct {
+		PlanID         string `json:"planId"`
+		PlanApprovalID string `json:"planApprovalId"`
+	}
+	code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-plans", s.Token, map[string]any{
+		"planId": planID, "archetype": "versioned-artifact", "targetVersion": version, "title": title,
+		"changedFiles": []string{"docs/widget.md"},
+	})
+	if code != http.StatusCreated || json.Unmarshal(body, &plan) != nil || plan.PlanApprovalID == "" {
+		t.Fatalf("POST /release-plans %s = %d %s; want 201 with a plan card", planID, code, body)
+	}
+	p := rcPlan{PlanID: plan.PlanID, Path: hubRepoPath + "/release-plans/" + url.PathEscape(plan.PlanID)}
+	var attached struct {
+		Run releaseRunDoc `json:"run"`
+	}
+	code, body = hubCall(t, s, http.MethodPost, p.Path+"/control", w.supToken, map[string]any{"control": control})
+	if code != http.StatusOK || json.Unmarshal(body, &attached) != nil || attached.Run.RunID == "" {
+		t.Fatalf("supervisor attach to %s = %d %s; want 200 with its run", planID, code, body)
+	}
+	p.RunID = attached.Run.RunID
+	p.RunPath = hubRepoPath + "/release-runs/" + url.PathEscape(p.RunID)
+	if code, body := w.decide(plan.PlanApprovalID); code != http.StatusOK {
+		t.Fatalf("approve plan %s = %d %s; want 200", planID, code, body)
+	}
+	if code, body := w.decide(w.waitCard("release-control-approve", p.RunID)); code != http.StatusOK {
+		t.Fatalf("approve the contents of run %s = %d %s; want 200", p.RunID, code, body)
+	}
+	WaitFor(t, hubWait, "run "+p.RunID+" to bind its approved digest", func() bool { return w.readRun(p).ControlDigest != "" })
+	return p
+}
+
+// readRun reads p's run view.
+func (w *rcWorld) readRun(p rcPlan) releaseRunFull {
+	w.t.Helper()
+	var d releaseRunFull
+	code, body := hubCall(w.t, w.s, http.MethodGet, p.RunPath, w.s.Token, nil)
+	if code != http.StatusOK || json.Unmarshal(body, &d) != nil {
+		w.t.Fatalf("GET %s = %d %s", p.RunPath, code, body)
+	}
+	w.lastRun = body
+	return d
+}
+
+// qualify passes the RC qualification of head and lets p's plan promote;
+// extra adds fields to the qualification (such as its staging status).
+func (w *rcWorld) qualify(p rcPlan, head, rcTag string, extra ...map[string]any) {
+	w.t.Helper()
+	qual := map[string]any{
+		"planId": p.PlanID, "headSha": head, "rcTag": rcTag, "cycle": 1, "status": "passed",
+		"layer1Status": "passed", "layer1DurationMs": 1000, "layer2Status": "skipped", "goldenTierAStatus": "passed",
+	}
+	for _, x := range extra {
+		maps.Copy(qual, x)
+	}
+	if code, body := hubCall(w.t, w.s, http.MethodPost, hubRepoPath+"/release-qualifications", w.supToken, qual); code != http.StatusCreated {
+		w.t.Fatalf("POST /release-qualifications (%s) = %d %s; want 201", rcTag, code, body)
+	}
+}
+
+// releasePR is the Release Please pull request n of version.
+func releasePR(n int, version, sha string) forgePR {
+	return forgePR{Number: n, Title: "chore(main): release " + version, Ref: "release-please--branches--main", SHA: sha,
+		Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}, Files: []string{"CHANGELOG.md"}}
+}
+
+// fluxPR is Flux's pull request n rolling out tag in org/gitops.
+func fluxPR(n int, tag, sha, mergeSHA string) forgePR {
+	return forgePR{Number: n, Title: "chore(flux): update lotan to " + tag, Ref: "flux/lotan-" + tag, SHA: sha, MergeSHA: mergeSHA,
+		Author: "fluxcdbot", Files: []string{rcRolloutPath}}
+}
+
+// releaseMerge waits for the run's release PR n to merge and returns its
+// merge commit.
+func (w *rcWorld) releaseMerge(n int) string {
+	w.t.Helper()
+	var mergeSHA string
+	WaitFor(w.t, hubWait, fmt.Sprintf("the run's release PR #%d to merge", n), func() bool {
+		var out struct {
+			ReleasePRs []releasePRItem `json:"releasePrs"`
+		}
+		hubGetJSON(w.t, w.s, "/api/v1/release-prs?repo="+url.QueryEscape(hubRepoName), &out)
+		for _, p := range out.ReleasePRs {
+			if p.PRNumber == n && p.MergeSHA != "" {
+				mergeSHA = p.MergeSHA
+				return true
+			}
+		}
+		return false
+	})
+	return mergeSHA
+}
+
+// release waits for the run's release PR n to merge, passes its release
+// workflow and publishes v<version>.
+func (w *rcWorld) release(n int, version string) {
+	w.t.Helper()
+	mergeSHA := w.releaseMerge(n)
+	w.gh.setRuns(mergeSHA, map[string]any{
+		"id": 300 + n, "workflow_id": 2, "name": "release-please", "head_sha": mergeSHA, "status": "completed", "conclusion": "success",
+		"html_url": "https://github.example/org/app/actions/runs/" + strconv.Itoa(300+n), "created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	w.forge.publish("v" + version)
+}
+
+// waitRollout waits for the run to merge Flux's pull request and wait for
+// the hub to run version.
+func (w *rcWorld) waitRollout(p rcPlan, version string) releaseRunFull {
+	w.t.Helper()
+	var doc releaseRunFull
+	WaitFor(w.t, hubWait, "the rollout to merge Flux's pull request and wait for "+version, func() bool {
+		doc = w.readRun(p)
+		ro := doc.step("rollout")
+		return doc.State == hubstore.ReleaseRunRollingOut && ro.Detail.RolloutMergeSHA != "" && strings.Contains(ro.Detail.Waiting, version)
+	})
+	return doc
+}
+
+// failSoak has the supervisor fail p's soak and waits for the rollback pull
+// request of the rollout merge in org/gitops; it returns its branch.
+func (w *rcWorld) failSoak(p rcPlan) string {
+	w.t.Helper()
+	if code, body := hubCall(w.t, w.s, http.MethodPost, p.RunPath+"/soak", w.supToken, map[string]any{"action": "fail", "reason": "p99 latency regressed"}); code != http.StatusOK {
+		w.t.Fatalf("supervisor soak fail = %d %s; want 200", code, body)
+	}
+	var branch string
+	WaitFor(w.t, hubWait, "the rollback pull request in org/gitops", func() bool {
+		doc := w.readRun(p)
+		branch = doc.step("rollback").Detail.RevertBranch
+		return doc.State == hubstore.ReleaseRunRollingBack && branch != "" && len(w.forge.gitops.pullsOf(branch)) == 1
+	})
+	return branch
+}
+
+// passRollback passes the checks of the rollback pull request on branch at
+// its pushed revert, so the run merges it; it returns the revert commit.
+func (w *rcWorld) passRollback(branch string) string {
+	w.t.Helper()
+	head := w.e.run(w.e.Root, "git", "--git-dir", w.gitopsOrigin, "rev-parse", "refs/heads/"+branch)
+	w.forge.gitops.update(branch, func(p *forgePR) { p.SHA = head })
+	return head
 }
 
 // TestITHubReleaseControlRun: a real compiled lotan-server (the seam server:
@@ -142,150 +525,54 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	// Poisoned: the hub must never run gh.
 	e.InstallShim("gh", &GhState{})
 	dolt := StartDolt(t)
-	keyPath, pub := writeForgeKey(t, e.Root)
-	forgeTable := fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\n", forgeAppID, forgeInstallationID, keyPath)
+	const smokeWorkflow = "release-smoke.yml"
+	w := newRCWorld(t, e, dolt, rcWorldOptions{Control: fmt.Sprintf("\n[repos.%q.release_control.operator_targets.\"ops/smoke\"]\nworkflow = %q\n", hubRepoName, smokeWorkflow)})
+	gh, forge := w.gh, w.forge
 
 	// 1. The trusted table fails closed at startup.
 	rcTable := fmt.Sprintf("[repos.%q.release_control]\nenabled = true\n", hubRepoName)
-	if res := refuseServe(ctx, e, "rc-attempts", forgeTable+"\n[release_pipeline]\nenabled = true\n\n"+rcTable+"max_attempts = 4\n"); res.Code != 2 || !strings.Contains(res.Stderr, "max_attempts") {
+	if res := refuseServe(ctx, e, "rc-attempts", w.forgeTable+"\n[release_pipeline]\nenabled = true\n\n"+rcTable+"max_attempts = 4\n"); res.Code != 2 || !strings.Contains(res.Stderr, "max_attempts") {
 		t.Fatalf("serve with max_attempts = 4: exit %d stderr %q; want exit 2 naming max_attempts", res.Code, res.Stderr)
 	}
-	if res := refuseServe(ctx, e, "rc-no-pipeline", forgeTable+"\n"+rcTable); res.Code != 2 || !strings.Contains(res.Stderr, "release_pipeline") {
+	if res := refuseServe(ctx, e, "rc-no-pipeline", w.forgeTable+"\n"+rcTable); res.Code != 2 || !strings.Contains(res.Stderr, "release_pipeline") {
 		t.Fatalf("serve with release control and no [release_pipeline]: exit %d stderr %q; want exit 2 naming [release_pipeline]", res.Code, res.Stderr)
 	}
 
 	// The planned pull request is a real branch of the upstream, so the hub's
-	// mirror can compare both sides of it; main has not moved since.
-	mainSHA := e.Git("rev-parse", "main")
-	e.Git("checkout", "--quiet", "-b", "feat/widget")
-	writeFile(t, filepath.Join(e.Repo, "docs", "widget.md"), "# Widget\n", 0o644)
-	e.Git("add", "docs/widget.md")
-	e.Git("commit", "--quiet", "-m", "feat: ship the widget")
-	e.Git("push", "--quiet", "origin", "feat/widget")
-	featSHA := e.Git("rev-parse", "HEAD")
-	e.Git("checkout", "--quiet", "main")
-
-	// The GitOps repository: main carries the rollout of the new version as
-	// a real commit, so its revert can be made from the hub's mirror.
-	gitopsOrigin, gitopsWork := filepath.Join(e.Root, "gitops.git"), filepath.Join(e.Root, "gitops")
-	e.run(e.Root, "git", "init", "--quiet", "--bare", gitopsOrigin)
-	e.run(e.Root, "git", "clone", "--quiet", gitopsOrigin, gitopsWork)
-	const rolloutPath = "apps/lotan/release.yaml"
-	commitRollout := func(tag string) string {
-		writeFile(t, filepath.Join(gitopsWork, rolloutPath), rolloutFile(tag), 0o644)
-		e.run(gitopsWork, "git", "add", rolloutPath)
-		e.run(gitopsWork, "git", "commit", "--quiet", "-m", "chore(flux): roll out "+tag)
-		e.run(gitopsWork, "git", "push", "--quiet", "origin", "HEAD:main")
-		return e.run(gitopsWork, "git", "rev-parse", "HEAD")
-	}
-	commitRollout("v0.20.0")
-	rolloutMerge := commitRollout("v0.21.0")
+	// mirror can compare both sides of it; main has not moved since. The
+	// GitOps repository's main carries the rollout of the new version.
+	featSHA := w.featureBranch("feat/widget", "docs/widget.md")
+	rolloutMerge := w.commitRollout("v0.21.0")
 
 	otherSHA := fmt.Sprintf("%040x", 0x21000022)
 	rel1SHA, rel2SHA := fmt.Sprintf("%040x", 0x21000030), fmt.Sprintf("%040x", 0x21000032)
 	flux1SHA, flux2SHA := fmt.Sprintf("%040x", 0x21000005), fmt.Sprintf("%040x", 0x21000006)
-	releasePR := func(n int, version, sha string) forgePR {
-		return forgePR{Number: n, Title: "chore(main): release " + version, Ref: "release-please--branches--main", SHA: sha,
-			Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}, Files: []string{"CHANGELOG.md"}}
-	}
-	fluxPR := func(n int, tag, sha, mergeSHA string) forgePR {
-		return forgePR{Number: n, Title: "chore(flux): update lotan to " + tag, Ref: "flux/lotan-" + tag, SHA: sha, MergeSHA: mergeSHA,
-			Author: "fluxcdbot", Files: []string{rolloutPath}}
-	}
-	forge := newReleaseForge(t, pub, []forgePR{
-		{Number: 21, Title: "feat: ship the widget", Ref: "feat/widget", SHA: featSHA, Files: []string{"docs/widget.md"}},
-		{Number: 22, Title: "feat: an unplanned capability", Ref: "feat/other", SHA: otherSHA},
-		releasePR(30, "0.21.0", rel1SHA),
-	}, []forgePR{fluxPR(5, "v0.21.0", flux1SHA, rolloutMerge)}, rolloutFile("v0.20.0"))
-	gh := forge.app
-	gh.setMain(mainSHA)
+	gh.add(forgePR{Number: 21, Title: "feat: ship the widget", Ref: "feat/widget", SHA: featSHA, Files: []string{"docs/widget.md"}})
+	gh.add(forgePR{Number: 22, Title: "feat: an unplanned capability", Ref: "feat/other", SHA: otherSHA})
+	gh.add(releasePR(30, "0.21.0", rel1SHA))
+	forge.gitops.add(fluxPR(5, "v0.21.0", flux1SHA, rolloutMerge))
 	forge.setFile(flux1SHA, rolloutFile("v0.21.0"))
 
-	const smokeWorkflow = "release-smoke.yml"
-	supCfg := filepath.Join(e.Root, "supervisor.toml")
-	writeFile(t, supCfg, forgeTable+fmt.Sprintf(`api_url = %q
-timeout = "10s"
-
-[release_prs]
-poll_interval = "50ms"
-nudge_after = "10s"
-
-[release_pipeline]
-enabled = true
-
-[repos.%[2]q.release]
-mode = "release-please"
-workflow_name = "release-please"
-release_pr_merge = "auto"
-merge_method = "squash"
-
-[repos.%[2]q.release_control]
-enabled = true
-soak_minutes = 15
-rollout_repo = %[3]q
-rollout_file = %[4]q
-rollout_marker = "# lotan-image"
-
-[repos.%[2]q.release_control.operator_targets."ops/smoke"]
-workflow = %[5]q
-`, gh.URL, hubRepoName, gitopsRepo, rolloutPath, smokeWorkflow), 0o600)
-	reposCfg := forgeHubRepos(e, dolt, e.Origin)
-	f, err := os.OpenFile(reposCfg, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = fmt.Fprintf(f, "\n[[repos]]\nrepo_name = %q\ngit_remote_url = %q\ndefault_branch = \"main\"\ndolt_host = \"127.0.0.1\"\ndolt_port = %d\ndolt_database = \"app\"\n",
-		gitopsRepo, gitopsOrigin, dolt.Port)
-	if cerr := f.Close(); err != nil || cerr != nil {
-		t.Fatalf("append %s to the repos config: %v %v", gitopsRepo, err, cerr)
-	}
-
-	// The seam server: release control on a clock the test steps forward, a
-	// fast controller cadence, the version a restart reports, and the test's
-	// key for the operator jobs' OIDC tokens.
-	oidc := newSeamOIDC(t)
-	clockFile := filepath.Join(e.Root, "seam-clock")
-	e.Setenv(seamEnvClock, clockFile)
-	e.Setenv(seamEnvInterval, "50ms")
-	e.Setenv(seamEnvJWKS, oidc.URL)
-	// clock steps the release control clock forward by d.
-	var offset time.Duration
-	clock := func(d time.Duration) {
-		offset += d
-		writeFile(t, clockFile, offset.String(), 0o600)
-	}
 	userCfg := filepath.Join(e.Home, ".lotan", "config.toml")
 	src := filepath.Join(e.Root, "lotan-src")
 	e.run(e.Root, "git", "init", "--quiet", "-b", "main", src)
 	e.run(src, "git", "remote", "add", "origin", "git@example.com:"+hubRepoName+".git")
-	started := false
+	// startHub starts or restarts the hub on version and points the CLI at it.
 	startHub := func(version string) *Server {
 		t.Helper()
-		e.Setenv(seamEnvVersion, version)
-		srv := e.StartSeamServer("--repos-config", reposCfg, "--supervisor-config", supCfg)
-		waitHubRepo(t, srv)
-		if started {
-			// A stopped server may hold the row lock of the step it was in
-			// until the lock's TTL (hubstore.DefaultReleaseStepLockTTL)
-			// passes; well within the rollout's verify timeout.
-			clock(hubstore.DefaultReleaseStepLockTTL + time.Minute)
+		var srv *Server
+		if w.s == nil {
+			srv = w.start(version)
+		} else {
+			srv = w.restart(version)
 		}
-		started = true
 		writeFile(t, userCfg, fmt.Sprintf(
 			"[server]\nenabled = true\naddress = %q\nadmin_token_file = %q\n\n[supervisor.self_release]\nenabled = true\nsource_repo = %q\n",
 			srv.Addr, srv.TokenFile, src), 0o600)
 		return srv
 	}
-	hubVersion := func(srv *Server) string {
-		var info struct {
-			ServerVersion string `json:"serverVersion"`
-		}
-		hubGetJSON(t, srv, "/api/v1/hub", &info)
-		return info.ServerVersion
-	}
 	s := startHub("0.20.0")
-
-	supToken := mintToken(t, s, "sup-rc", "supervisor", hubRepoName)
+	supToken := w.supToken
 	supOther := mintToken(t, s, "sup-other", "supervisor", "org/other")
 
 	var plan struct {
@@ -318,12 +605,8 @@ workflow = %[5]q
 		t.Fatalf("supervisor attach = %d %s; want 200 with a new preparing run", code, body)
 	}
 	runID := attached.Run.RunID
-	decide := func(srv *Server, approvalID string) (int, []byte) {
-		t.Helper()
-		return hubCall(t, srv, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(approvalID)+"/decide", srv.Token,
-			map[string]string{"decision": "approved", "note": "ship it"})
-	}
-	if code, body := decide(s, plan.PlanApprovalID); code != http.StatusConflict || gateError(body) != "undeclared-coupling" || !strings.Contains(string(body), "#21") {
+	run := rcPlan{PlanID: plan.PlanID, RunID: runID, Path: planPath, RunPath: hubRepoPath + "/release-runs/" + url.PathEscape(runID)}
+	if code, body := w.decide(plan.PlanApprovalID); code != http.StatusConflict || gateError(body) != "undeclared-coupling" || !strings.Contains(string(body), "#21") {
 		t.Fatalf("approve a plan with an undeclared coupling = %d %s; want 409 undeclared-coupling naming #21", code, body)
 	}
 	// The declared document, attached with the CLI.
@@ -336,48 +619,16 @@ workflow = %[5]q
 	if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &view) != nil || view.Schema != "lotan.release.run/v1" || view.RunID != runID || view.State != hubstore.ReleaseRunPreparing {
 		t.Fatalf("lotan release run attach: exit %d stdout %s stderr %s; want run %s, preparing", res.Code, res.Stdout, res.Stderr, runID)
 	}
-	if code, body := decide(s, plan.PlanApprovalID); code != http.StatusOK {
+	if code, body := w.decide(plan.PlanApprovalID); code != http.StatusOK {
 		t.Fatalf("approve the declared plan = %d %s; want 200", code, body)
 	}
 	// The plan card was opened before the document was attached, so a person
 	// approves the contents on their own card, bound to their digest.
-	var controlCard string
-	WaitFor(t, hubWait, "the release-control-approve card of the run", func() bool {
-		var out struct {
-			Approvals []approvalItem `json:"approvals"`
-		}
-		hubGetJSON(t, s, "/api/v1/approvals?hub_repo_id="+url.QueryEscape(hubRepoName)+"&kind=release-control-approve&status=pending", &out)
-		for _, a := range out.Approvals {
-			if a.TargetRef == runID {
-				controlCard = a.ApprovalID
-				return true
-			}
-		}
-		return false
-	})
-	if code, body := decide(s, controlCard); code != http.StatusOK {
+	if code, body := w.decide(w.waitCard("release-control-approve", runID)); code != http.StatusOK {
 		t.Fatalf("approve the release contents = %d %s; want 200", code, body)
 	}
-	runPath := hubRepoPath + "/release-runs/" + url.PathEscape(runID)
-	// The last run view read, for the failure log.
-	var lastRun []byte
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("last release run view: %s", lastRun)
-		}
-	})
-	readRun := func(srv *Server) releaseRunFull {
-		t.Helper()
-		var d releaseRunFull
-		code, body := hubCall(t, srv, http.MethodGet, runPath, srv.Token, nil)
-		if code != http.StatusOK || json.Unmarshal(body, &d) != nil {
-			t.Fatalf("GET %s = %d %s", runPath, code, body)
-		}
-		lastRun = body
-		return d
-	}
 	var doc releaseRunFull
-	WaitFor(t, hubWait, "the run to bind its approved digest", func() bool { doc = readRun(s); return doc.ControlDigest != "" })
+	WaitFor(t, hubWait, "the run to bind its approved digest", func() bool { doc = w.readRun(run); return doc.ControlDigest != "" })
 	digest := doc.ControlDigest
 
 	// Attach refusals: the approved contents are bound; another repository's
@@ -388,7 +639,7 @@ workflow = %[5]q
 	if code, body := hubCall(t, s, http.MethodPost, planPath+"/control", supOther, map[string]any{"control": control}); code != http.StatusForbidden {
 		t.Fatalf("attach by another repository's supervisor = %d %s; want 403", code, body)
 	}
-	if d := readRun(s); d.ControlDigest != digest {
+	if d := w.readRun(run); d.ControlDigest != digest {
 		t.Fatalf("run digest after the refused attaches = %q; want %q unchanged", d.ControlDigest, digest)
 	}
 	attachAudit := gateAudit(t, s, "release_run.attach")
@@ -410,7 +661,7 @@ workflow = %[5]q
 	// 3. The approved run walks: prepare, merge #21 on the plan's authority in
 	// patch-only, main CI, then it waits for qualification.
 	WaitFor(t, hubWait, "the run to merge #21 and reach qualification", func() bool {
-		doc = readRun(s)
+		doc = w.readRun(run)
 		return doc.State == hubstore.ReleaseRunQualifying
 	})
 	if merges := mergedPRs(gh); !slices.Equal(merges, []string{"21"}) {
@@ -433,13 +684,13 @@ workflow = %[5]q
 	}
 
 	// The supervisor's and the operator jobs' limits.
-	if code, body := hubCall(t, s, http.MethodPost, runPath+"/reviews", supToken, map[string]any{"pr": 21, "headSha": featSHA, "verdict": "pass"}); code != http.StatusOK {
+	if code, body := hubCall(t, s, http.MethodPost, run.RunPath+"/reviews", supToken, map[string]any{"pr": 21, "headSha": featSHA, "verdict": "pass"}); code != http.StatusOK {
 		t.Fatalf("supervisor combined-change review = %d %s; want 200", code, body)
 	}
-	if code, body := hubCall(t, s, http.MethodPost, runPath+"/soak", supToken, map[string]any{"action": "extend", "minutes": 30, "reason": "borderline"}); code != http.StatusConflict || gateError(body) != "release-run-not-soaking" {
+	if code, body := hubCall(t, s, http.MethodPost, run.RunPath+"/soak", supToken, map[string]any{"action": "extend", "minutes": 30, "reason": "borderline"}); code != http.StatusConflict || gateError(body) != "release-run-not-soaking" {
 		t.Fatalf("supervisor soak extension outside a soak = %d %s; want 409 release-run-not-soaking", code, body)
 	}
-	if code, body := hubCall(t, s, http.MethodPost, runPath+"/resume", supToken, map[string]any{"note": "go"}); code != http.StatusForbidden {
+	if code, body := hubCall(t, s, http.MethodPost, run.RunPath+"/resume", supToken, map[string]any{"note": "go"}); code != http.StatusForbidden {
 		t.Fatalf("supervisor resume = %d %s; want 403 (human only)", code, body)
 	}
 	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-promotions/promo-rc-21/soak-result", supToken, map[string]string{"result": "healthy"}); code != http.StatusForbidden || gateError(body) != "release-control-soak" {
@@ -457,59 +708,20 @@ workflow = %[5]q
 		t.Fatalf("release_step.claim audit rows = %+v; want 3 denied", denied)
 	}
 
-	// qualify passes the RC qualification of head and lets the plan promote;
-	// release merges the run's release PR at head and publishes tag.
-	qualify := func(srv *Server, head, rcTag string) {
-		t.Helper()
-		if code, body := hubCall(t, srv, http.MethodPost, hubRepoPath+"/release-qualifications", supToken, map[string]any{
-			"planId": plan.PlanID, "headSha": head, "rcTag": rcTag, "cycle": 1, "status": "passed",
-			"layer1Status": "passed", "layer1DurationMs": 1000, "layer2Status": "skipped", "goldenTierAStatus": "passed",
-		}); code != http.StatusCreated {
-			t.Fatalf("POST /release-qualifications (%s) = %d %s; want 201", rcTag, code, body)
-		}
-	}
-	release := func(srv *Server, n int, version string) {
-		t.Helper()
-		var mergeSHA string
-		WaitFor(t, hubWait, fmt.Sprintf("the run's release PR #%d to merge", n), func() bool {
-			var out struct {
-				ReleasePRs []releasePRItem `json:"releasePrs"`
-			}
-			hubGetJSON(t, srv, "/api/v1/release-prs?repo="+url.QueryEscape(hubRepoName), &out)
-			for _, p := range out.ReleasePRs {
-				if p.PRNumber == n && p.MergeSHA != "" {
-					mergeSHA = p.MergeSHA
-					return true
-				}
-			}
-			return false
-		})
-		gh.setRuns(mergeSHA, map[string]any{
-			"id": 300 + n, "workflow_id": 2, "name": "release-please", "head_sha": mergeSHA, "status": "completed", "conclusion": "success",
-			"html_url": "https://github.example/org/app/actions/runs/" + strconv.Itoa(300+n), "created_at": time.Now().UTC().Format(time.RFC3339),
-		})
-		forge.publish("v" + version)
-	}
-
 	// 4. Qualification, release and the rollout of 0.21.0.
-	qualify(s, rel1SHA, "v0.21.0-rc.1")
-	release(s, 30, "0.21.0")
-	WaitFor(t, hubWait, "the rollout to merge Flux's pull request and wait for 0.21.0", func() bool {
-		doc = readRun(s)
-		ro := doc.step("rollout")
-		return doc.State == hubstore.ReleaseRunRollingOut && ro.Detail.RolloutMergeSHA != "" && strings.Contains(ro.Detail.Waiting, "0.21.0")
-	})
+	w.qualify(run, rel1SHA, "v0.21.0-rc.1")
+	w.release(30, "0.21.0")
+	w.waitRollout(run, "0.21.0")
 	if merges := mergedPRs(forge.gitops); !slices.Equal(merges, []string{"5"}) {
 		t.Fatalf("org/gitops merges = %v; want Flux's #5", merges)
 	}
 	// A restart in the middle of the rollout, on the version it rolled out.
-	s.Stop()
 	s = startHub("0.21.0")
-	if v := hubVersion(s); v != "0.21.0" {
+	if v := w.version(); v != "0.21.0" {
 		t.Fatalf("restarted hub reports version %q; want 0.21.0", v)
 	}
 	WaitFor(t, hubWait, "the restarted hub to verify the rollout and soak", func() bool {
-		doc = readRun(s)
+		doc = w.readRun(run)
 		return doc.soaking()
 	})
 	if merges, gitops := mergedPRs(gh), mergedPRs(forge.gitops); !slices.Equal(merges, []string{"21", "30"}) || !slices.Equal(gitops, []string{"5"}) {
@@ -520,33 +732,22 @@ workflow = %[5]q
 	}
 
 	// 5. A failed soak rolls back through a revert of the rollout merge.
-	if code, body := hubCall(t, s, http.MethodPost, runPath+"/soak", supToken, map[string]any{"action": "fail", "reason": "p99 latency regressed"}); code != http.StatusOK {
-		t.Fatalf("supervisor soak fail = %d %s; want 200", code, body)
-	}
-	var revertBranch string
-	WaitFor(t, hubWait, "the rollback pull request in org/gitops", func() bool {
-		doc = readRun(s)
-		revertBranch = doc.step("rollback").Detail.RevertBranch
-		return doc.State == hubstore.ReleaseRunRollingBack && revertBranch != "" && len(forge.gitops.pullsOf(revertBranch)) == 1
-	})
-	revertHead := e.run(e.Root, "git", "--git-dir", gitopsOrigin, "rev-parse", "refs/heads/"+revertBranch)
-	if msg := e.run(e.Root, "git", "--git-dir", gitopsOrigin, "log", "-1", "--format=%B", revertHead); !strings.Contains(msg, rolloutMerge) {
-		t.Fatalf("rollback branch head %s: %q; want the revert of the rollout merge %s", revertHead, msg, rolloutMerge)
-	}
+	revertBranch := w.failSoak(run)
 	hubGetJSON(t, s, hubRepoPath+"/release-train", &train)
 	if !train.ReleaseHold {
 		t.Fatalf("release train after the failed soak = %+v; want the run's release hold", train)
 	}
-	// Its checks pass on the pushed revert.
-	forge.gitops.update(revertBranch, func(p *forgePR) { p.SHA = revertHead })
+	revertHead := w.passRollback(revertBranch)
+	if msg := e.run(e.Root, "git", "--git-dir", w.gitopsOrigin, "log", "-1", "--format=%B", revertHead); !strings.Contains(msg, rolloutMerge) {
+		t.Fatalf("rollback branch head %s: %q; want the revert of the rollout merge %s", revertHead, msg, rolloutMerge)
+	}
 	WaitFor(t, hubWait, "the rollback to merge and wait for 0.20.0", func() bool {
-		doc = readRun(s)
+		doc = w.readRun(run)
 		return doc.step("rollback").Detail.RolloutMergeSHA != "" && len(mergedPRs(forge.gitops)) == 2
 	})
-	s.Stop()
 	s = startHub("0.20.0")
 	WaitFor(t, hubWait, "the verified rollback to retry", func() bool {
-		doc = readRun(s)
+		doc = w.readRun(run)
 		return doc.State == hubstore.ReleaseRunRetrying && doc.step("rollback").Status == hubstore.ReleaseStepSucceeded
 	})
 
@@ -555,7 +756,7 @@ workflow = %[5]q
 	gh.add(forgePR{Number: 31, Title: "fix: restore p99 latency", Ref: "fix/latency", SHA: fixSHA,
 		Labels: []string{"release-run:" + runID}, Files: []string{"internal/hubserver/latency.go"}})
 	WaitFor(t, hubWait, "the run to record its fix pull request", func() bool {
-		doc = readRun(s)
+		doc = w.readRun(run)
 		return slices.Contains(doc.step("fix").Detail.FixPRs, 31)
 	})
 	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/22/merge", s.Token, map[string]string{"headSha": otherSHA}); code != http.StatusConflict {
@@ -571,7 +772,7 @@ workflow = %[5]q
 		t.Fatalf("merge the run's fix #31 under its hold = %d %s; want 200", code, body)
 	}
 	WaitFor(t, hubWait, "attempt 2 to wait for its qualification", func() bool {
-		doc = readRun(s)
+		doc = w.readRun(run)
 		return doc.Attempt == 2 && doc.State == hubstore.ReleaseRunQualifying
 	})
 
@@ -579,18 +780,13 @@ workflow = %[5]q
 	gh.add(releasePR(32, "0.21.1", rel2SHA))
 	forge.gitops.add(fluxPR(6, "v0.21.1", flux2SHA, ""))
 	forge.setFile(flux2SHA, rolloutFile("v0.21.1"))
-	qualify(s, rel2SHA, "v0.21.1-rc.1")
-	release(s, 32, "0.21.1")
-	WaitFor(t, hubWait, "attempt 2 to roll out 0.21.1", func() bool {
-		doc = readRun(s)
-		ro := doc.step("rollout")
-		return doc.State == hubstore.ReleaseRunRollingOut && ro.Detail.RolloutMergeSHA != "" && strings.Contains(ro.Detail.Waiting, "0.21.1")
-	})
-	s.Stop()
+	w.qualify(run, rel2SHA, "v0.21.1-rc.1")
+	w.release(32, "0.21.1")
+	w.waitRollout(run, "0.21.1")
 	s = startHub("0.21.1")
-	WaitFor(t, hubWait, "attempt 2 to soak", func() bool { return readRun(s).soaking() })
+	WaitFor(t, hubWait, "attempt 2 to soak", func() bool { return w.readRun(run).soaking() })
 	// The soak's floor (soak_minutes = 15) passes on the seam clock.
-	clock(20 * time.Minute)
+	w.step(20 * time.Minute)
 
 	// The operator step after the soak: dispatched once, claimed once.
 	var dispatch releaseDispatch
@@ -605,7 +801,7 @@ workflow = %[5]q
 		t.Fatalf("operator dispatch = %+v; want %s on main with the step id and a nonce", dispatch, smokeWorkflow)
 	}
 	opStep := dispatch.Inputs["step_id"]
-	jobToken := oidc.sign(t, map[string]any{
+	jobToken := w.oidc.sign(t, map[string]any{
 		"ref": "refs/heads/main", "workflow_ref": hubRepoName + "/.github/workflows/" + smokeWorkflow + "@refs/heads/main",
 		"event_name": "workflow_dispatch", "run_id": "7001", "run_attempt": "1", "actor": "release-bot",
 	})
@@ -621,7 +817,7 @@ workflow = %[5]q
 		t.Fatalf("operator job result = %d %s; want 200", code, body)
 	}
 	WaitFor(t, hubWait, "the run to be released", func() bool {
-		doc = readRun(s)
+		doc = w.readRun(run)
 		return doc.State == hubstore.ReleaseRunReleased
 	})
 	if op := doc.step("operator"); op.StepID != opStep || op.Status != hubstore.ReleaseStepSucceeded || doc.Attempt != 2 {

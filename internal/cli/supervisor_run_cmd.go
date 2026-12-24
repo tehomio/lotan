@@ -293,14 +293,15 @@ func supervisorFollower(home string, up config.Update, logf func(string, ...any)
 		Request: update.Request{
 			Current: version, Targets: []install.Target{user}, KeepSnapshots: up.RollbackKeepSnapshots,
 		},
-		Notify: func(m string) { logf("%s", m) },
+		Notify:   func(m string) { logf("%s", m) },
+		Interval: followInterval,
 	})
 }
 
-// followFleet steps f every update.FollowInterval until ctx ends or f says
+// followFleet steps f every follow interval (f.Interval) until ctx ends or f says
 // the supervisor restarts now; it then calls restart.
 func followFleet(ctx context.Context, f *update.Follower, restart func()) {
-	t := time.NewTicker(update.FollowInterval)
+	t := time.NewTicker(f.Interval())
 	defer t.Stop()
 	for {
 		select {

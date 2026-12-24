@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 )
@@ -302,5 +303,46 @@ func TestFollowOfferRecoversCorruptStateAndWarnsOnStaleGeneration(t *testing.T) 
 	}
 	if !h.noted("WARNING") {
 		t.Errorf("stale generation not warned: %v", h.notes)
+	}
+}
+
+// countingDrain counts the follow steps that set the loop's work gate.
+type countingDrain struct{ steps int }
+
+func (d *countingDrain) SetDraining(string) { d.steps++ }
+func (d *countingDrain) Drained() bool      { return true }
+
+// A follower's Interval is how often its FollowWatch steps it; zero keeps
+// FollowInterval.
+func TestFollowWatchStepsOnTheFollowerInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		interval time.Duration
+		want     time.Duration
+	}{
+		{"default", 0, FollowInterval},
+		{"set", 50 * time.Millisecond, 50 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost(t)
+			drain := &countingDrain{}
+			f := h.follower(101, FollowLoop, "1.2.0", "o/r", h.repoHome("k1"), drain)
+			f.o.Interval = tc.interval
+			if got := f.Interval(); got != tc.want {
+				t.Fatalf("Follower.Interval() = %s, want %s", got, tc.want)
+			}
+			w := NewFollowWatch(nil, f, nil)
+			w.inner.pending = false // no reconcile of its own targets here
+			start := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+			now := start
+			w.now = func() time.Time { return now }
+			for _, at := range []time.Duration{0, tc.want - time.Millisecond, tc.want, 2*tc.want - time.Millisecond, 2 * tc.want} {
+				now = start.Add(at)
+				w.Poll()
+			}
+			if drain.steps != 3 {
+				t.Fatalf("%d follow steps over two intervals; want 3 (one per interval boundary)", drain.steps)
+			}
+		})
 	}
 }

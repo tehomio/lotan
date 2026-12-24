@@ -662,8 +662,25 @@ type GhState struct {
 	Runs     []GhRun                     `json:"runs"`
 	Statuses map[string]GhCombinedStatus `json:"statuses"`
 	PRs      []map[string]any            `json:"prs"`
-	Calls    []ShimCall                  `json:"calls"`
+	// Releases are the published lotan releases `gh release list|download
+	// --repo github.com/tehomio/lotan` serves (internal/update).
+	Releases []GhRelease `json:"releases"`
+	Calls    []ShimCall  `json:"calls"`
 }
+
+// GhRelease is one release of the lotan release repository.
+type GhRelease struct {
+	Tag        string `json:"tag"`
+	Draft      bool   `json:"draft,omitempty"`
+	Prerelease bool   `json:"prerelease,omitempty"`
+	// Assets maps an asset name to the file whose bytes `gh release
+	// download` writes under it.
+	Assets map[string]string `json:"assets"`
+}
+
+// ghReleaseRepo is the host-pinned --repo of every gh release call lotan
+// sends (internal/update's ReleaseHost/ReleaseRepo).
+const ghReleaseRepo = "github.com/tehomio/lotan"
 
 // patForbiddenField is what a fine-grained PAT cannot read (checks:read).
 // The gh shim refuses any argv naming it the way GitHub does, so a scenario
@@ -683,6 +700,8 @@ func ghShim(s *shimIO) int {
 		}
 		flags, pos := splitArgv(s.args[2:], "commit", "limit", "json", "head", "base", "state", "branch")
 		switch s.args[0] + " " + s.args[1] {
+		case "release list", "release download":
+			return st.release(s)
 		case "run list":
 			return s.printJSON(project(st.runList(flags), flags["json"]))
 		case "pr list":
@@ -711,6 +730,78 @@ func ghShim(s *shimIO) int {
 		}
 		return s.unsupported()
 	})
+}
+
+// release serves the two release calls of internal/update: `release list
+// --repo R --exclude-drafts --limit N --json tagName,isDraft,isPrerelease`
+// and `release download TAG --repo R --pattern P... --dir D`, which writes
+// every asset matching a pattern into D and fails, as gh does, when none
+// matches.
+func (st *GhState) release(s *shimIO) int {
+	var repo, dir, tag string
+	var patterns []string
+	var excludeDrafts bool
+	args := s.args[2:]
+	for i := 0; i < len(args); i++ {
+		next := func() string {
+			if i+1 < len(args) {
+				i++
+				return args[i]
+			}
+			return ""
+		}
+		switch a := args[i]; a {
+		case "--repo":
+			repo = next()
+		case "--dir":
+			dir = next()
+		case "--pattern":
+			patterns = append(patterns, next())
+		case "--limit", "--json":
+			next()
+		case "--exclude-drafts":
+			excludeDrafts = true
+		default:
+			if strings.HasPrefix(a, "-") || tag != "" {
+				return s.unsupported()
+			}
+			tag = a
+		}
+	}
+	if repo != ghReleaseRepo {
+		return s.fail("no releases of %q", repo)
+	}
+	if s.args[1] == "list" {
+		out := []map[string]any{}
+		for _, r := range st.Releases {
+			if !excludeDrafts || !r.Draft {
+				out = append(out, map[string]any{"tagName": r.Tag, "isDraft": r.Draft, "isPrerelease": r.Prerelease})
+			}
+		}
+		return s.printJSON(out)
+	}
+	i := slices.IndexFunc(st.Releases, func(r GhRelease) bool { return r.Tag == tag })
+	if i < 0 || dir == "" || len(patterns) == 0 {
+		return s.fail("release not found")
+	}
+	matched := 0
+	for name, src := range st.Releases[i].Assets {
+		if !slices.ContainsFunc(patterns, func(p string) bool { ok, _ := filepath.Match(p, name); return ok }) {
+			continue
+		}
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return s.fail("download %s: %v", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			return s.fail("download %s: %v", name, err)
+		}
+		matched++
+	}
+	if matched == 0 {
+		return s.fail("no assets match the file pattern")
+	}
+	return 0
 }
 
 // commitStatusSHA matches repos/{owner}/{repo}/commits/<sha>/status.
