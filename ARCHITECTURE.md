@@ -1134,7 +1134,12 @@ unavailable instead of running the agent unsandboxed.
   release, the step in flight finishes and no new step starts. Rollout
   verification (20 minutes), operator-step claims (15 minutes) and supervisor
   waits (30 minutes) are bounded; an expired bound fails the attempt or
-  escalates. A failure after rollout opens one revert PR of the rollout merge,
+  escalates. A rollout and an operator step are deploys: while `deploy_hold`
+  is set (or cannot be read) on the released repository or the one the step
+  acts through, the run merges no rollout PR and dispatches no operator job,
+  and waits; a rollout already merged is still verified, and its rollback
+  ignores the hold. A failure after rollout
+  opens one revert PR of the rollout merge,
   sets `release_hold` with the run in `hold_run_id` and freezes the other
   plans. Automatic rollback is skipped, and the run needs a human, when
   database rollback is unproven, an operator step ran or the revert conflicts.
@@ -1144,7 +1149,8 @@ unavailable instead of running the agent unsandboxed.
   three attempts, which replace the RC cycle cap. A released run lifts its
   hold and returns the plans it froze. Every stop wakes the supervisor from
   the `release-run` flow (`release-step-failed`, `release-needs-human` and
-  related kinds).
+  related kinds); every `release-needs-human` wake and the freeze's
+  `release-step-failed` are sev1.
 - **Release control.** A repository without release control
   (`Options.ReleaseControlEnabled` nil or false) gets
   `409 release-control-disabled` on every release run write route. With no
@@ -1624,7 +1630,11 @@ unavailable instead of running the agent unsandboxed.
   (failing disk or pool, scrub errors, a stale, missed or failed backup) is
   sev1 whatever severity word the alert carries. So are the conditions only a
   person can clear: Vault `reauth-required`, a closeout `release-failed`, a
-  `release-soak-freeze`, and a `defect-rollback-failed`. With the defects
+  `release-soak-freeze`, a `defect-rollback-failed`, a release run's
+  `release-needs-human`, and the `release-step-failed` of a run that froze
+  the train. Each failure of a release run carries the next `condition_rank`,
+  so a later failure, after a resume or in a new attempt, is worse and
+  reopens an escalation a person answered. With the defects
   flow hosting webhook alerts, `supervisorflows.AlertSev1Wake` still raises a
   sev1 alert wake for a critical alert, and its resolve closes that
   escalation. Silence is not a fix: an alert that goes quiet past its window
