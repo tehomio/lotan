@@ -408,6 +408,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve", s.handleSupervisorEscalationResolve)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer", s.handleSupervisorEscalationAnswer)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/park", s.handleSupervisorEscalationPark)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/unpark", s.handleSupervisorEscalationUnpark)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)

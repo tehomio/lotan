@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
@@ -264,66 +265,50 @@ func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config,
 	return supervisorrun.ValidateRunnerWiring(rc, cfg.Supervisor)
 }
 
-// reconcileStartupAlertMCPServers checks enabled mcp alert sources against
-// [supervisor.runtime.mcp_servers] when running under the agy ACP harness.
-// A missing MCP server logs a warning and records one deduplicated escalation
-// (alerts / alert-source-unavailable / <source>|mcp-server-missing) with empty
-// Repo so it deduplicates in place with the supervisor LLM's own record path
-// and is independent of the working repository root. An open mcp-server-missing
-// escalation is resolved automatically only when alerts are disabled, the
-// source is no longer an enabled mcp source, or the agy startup check passes
-// because the server is now configured in [supervisor.runtime.mcp_servers];
-// under non-agy harnesses (such as pi), startup never resolves an open
-// mcp-server-missing escalation for an enabled mcp source.
+// reconcileStartupAlertMCPServers tidies the alert-source escalations at
+// startup without raising any. Configuration alone never proves a source
+// unreadable: a harness may get an MCP server from its own configuration (agy
+// does), so a server absent from [supervisor.runtime.mcp_servers] is only
+// logged. An alert source is reported unavailable when a poll really fails:
+// the flow's poll-failed and stale-watermark wakes, or the supervisor LLM's
+// record after its MCP poll failed, and that escalation is sev1. Startup
+// resolves pre-upgrade three-segment `alerts|alert-source-unavailable|<source>`
+// keys, and an open `<source>|mcp-server-missing` escalation when alerts are
+// disabled, the source is no longer an enabled mcp source, or, under agy, the
+// server is now configured in [supervisor.runtime.mcp_servers] or the record is
+// one the startup config check of older versions raised (its recommendation
+// names that table); a real poll failure is re-raised by the poll. Otherwise,
+// and under other harnesses such as pi, an open mcp-server-missing escalation
+// stays open: the LLM raised it after its poll failed.
 func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.Store, sup config.Supervisor, logf func(string, ...any)) {
 	if store == nil {
 		return
 	}
 	configured := make(map[string]bool, len(sup.Runtime.MCPServers))
-	missing := map[string]config.AlertSource{}
-	if sup.Alerts.Enabled && sup.Runtime.Harness == config.SupervisorHarnessAgy {
-		for _, s := range sup.Runtime.MCPServers {
-			if name := strings.TrimSpace(s.Name); name != "" {
-				configured[name] = true
-			}
+	for _, s := range sup.Runtime.MCPServers {
+		if name := strings.TrimSpace(s.Name); name != "" {
+			configured[name] = true
 		}
-		for name, src := range sup.Alerts.Sources {
+	}
+	if sup.Alerts.Enabled && sup.Runtime.Harness == config.SupervisorHarnessAgy {
+		for _, name := range slices.Sorted(maps.Keys(sup.Alerts.Sources)) {
+			src := sup.Alerts.Sources[name]
 			if src.Enabled && src.Transport == "mcp" && strings.TrimSpace(src.Server) != "" && !configured[src.Server] {
-				missing[name] = src
+				logf("alerts: mcp source %q uses MCP server %q, which is not in [supervisor.runtime.mcp_servers]; the harness must provide it, and a failed poll will be reported", name, src.Server)
 			}
 		}
 	}
 
 	esc := supervisorrun.NewEscalationStore(store, nil)
-	if len(missing) > 0 {
-		names := make([]string, 0, len(missing))
-		for name := range missing {
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			src := missing[name]
-			target := name + "|" + supervisorflows.AlertsReasonMCPServerMissing
-			logf("alerts: mcp source %q requires MCP server %q, which is not configured in [supervisor.runtime.mcp_servers]", name, src.Server)
-			if _, _, err := esc.Record(ctx, supervisorrun.EscalationFields{
-				Flow:           supervisorflows.AlertsFlowName,
-				Kind:           supervisorflows.AlertsWakeSourceDown,
-				Target:         target,
-				Summary:        fmt.Sprintf("Alert source %s requires MCP server %s, which is absent from supervisor.runtime.mcp_servers", name, src.Server),
-				Diagnosis:      fmt.Sprintf("Enabled mcp alert source %q references server %q, but no [[supervisor.runtime.mcp_servers]] entry with that name is configured for the agy harness.", name, src.Server),
-				Recommendation: fmt.Sprintf("Add [[supervisor.runtime.mcp_servers]] with name = %q to ~/.lotan/config.toml and restart supervisor run.", src.Server),
-			}); err != nil {
-				logf("alerts: recording startup escalation for source %q: %v", name, err)
-			}
-		}
-	}
-
 	open, err := esc.List(ctx)
 	if err != nil {
 		logf("alerts: reading open escalations at startup: %v", err)
 		return
 	}
 	const (
+		// legacyStartupHint marks the records older startup checks raised
+		// from configuration alone.
+		legacyStartupHint  = "[[supervisor.runtime.mcp_servers]]"
 		suffix             = "|" + supervisorflows.AlertsReasonMCPServerMissing
 		legacySourcePrefix = supervisorflows.AlertsFlowName + "|" + supervisorflows.AlertsWakeSourceDown + "|"
 	)
@@ -348,21 +333,25 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 			continue
 		}
 		srcName := strings.TrimSuffix(rec.Target, suffix)
-		shouldResolve := false
-		if !sup.Alerts.Enabled {
-			shouldResolve = true
-		} else if src, ok := sup.Alerts.Sources[srcName]; !ok || !src.Enabled || src.Transport != "mcp" {
-			shouldResolve = true
-		} else if sup.Runtime.Harness == config.SupervisorHarnessAgy && strings.TrimSpace(src.Server) != "" && configured[src.Server] {
-			shouldResolve = true
+		why := ""
+		switch src, ok := sup.Alerts.Sources[srcName]; {
+		case !sup.Alerts.Enabled:
+			why = "alerts are disabled"
+		case !ok || !src.Enabled || src.Transport != "mcp":
+			why = "the source is no longer an enabled mcp source"
+		case sup.Runtime.Harness != config.SupervisorHarnessAgy:
+		case strings.TrimSpace(src.Server) != "" && configured[src.Server]:
+			why = "the MCP server is configured"
+		case strings.Contains(rec.Recommendation, legacyStartupHint):
+			why = "configuration alone does not make a source unavailable; a failed poll re-raises it"
 		}
-		if !shouldResolve {
+		if why == "" {
 			continue
 		}
-		if _, err := esc.Resolve(ctx, rec.ID, "startup MCP server check cleared", true); err != nil {
+		if _, err := esc.Resolve(ctx, rec.ID, "startup: "+why, true); err != nil {
 			logf("alerts: resolving startup escalation %s for source %q: %v", rec.ID, srcName, err)
 		} else {
-			logf("alerts: resolved escalation %s: startup MCP server check cleared for source %q", rec.ID, srcName)
+			logf("alerts: resolved escalation %s for source %q: %s", rec.ID, srcName, why)
 		}
 	}
 }

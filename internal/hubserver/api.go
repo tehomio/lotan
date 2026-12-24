@@ -339,6 +339,33 @@ func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *htt
 	}})
 }
 
+// handleSupervisorEscalationAnswer relays an operator's answer to an open
+// escalation (the supervisor marks it answered and remembers the answer for
+// its subject); the id comes from the path and the JSON body ({text}) needs a
+// non-blank text of at most 16 KiB.
+func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
+		return
+	}
+	var body hubpb.SupervisorEscalationAnswer
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	switch {
+	case strings.TrimSpace(body.GetText()) == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "text is required")
+		return
+	case len(body.GetText()) > maxSupervisorTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "text over 16 KiB")
+		return
+	}
+	body.EscalationId = id
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationAnswer{
+		EscalationAnswer: &body,
+	}})
+}
+
 // handleSupervisorEscalationPark relays parking an open escalation out of the
 // active queue; the id comes from the path and the JSON body
 // ({reason, resumeCondition}) is optional.

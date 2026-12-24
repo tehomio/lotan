@@ -1396,8 +1396,8 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   `disposition: "parked"`), `triagingEscalations` (escalations still being
   verified, `disposition: "triaging"`, never counted as open),
   `needsYouEscalations` (sev1 `needs_decision` escalations that are not
-  answered and whose cause the hub confirmed, the only escalations that wait
-  on a person), `digestEscalations` (every other open escalation that is not
+  answered and whose cause the hub confirmed, or that waited out the 15-second
+  check grace; the only escalations that wait on a person), `digestEscalations` (every other open escalation that is not
   triaging, plus the recently closed ones; never waiting) and
   `inFlightSubagents` from its latest state. When a worker's state push adds
   an unanswered `lotan ask` question, the hub pushes an actionable

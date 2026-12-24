@@ -33,7 +33,7 @@ func TestStaleReconcilerClearsWhatNoLongerNeedsAHuman(t *testing.T) {
 		t.Fatal(err)
 	}
 	forge := supervisorforge.NewFakeClient()
-	forge.PRs = []supervisorforge.PRSummary{{Number: 5, HeadSHA: shaB}, {Number: 6, HeadSHA: shaA}}
+	forge.PRs = []supervisorforge.PRSummary{{Number: 5, HeadSHA: shaB}, {Number: 6, HeadSHA: shaA}, {Number: 7, HeadSHA: shaA}}
 	tracker := newFakeDoltTracker("b",
 		beads.Record{ID: "b-open"},
 		beads.Record{ID: "b-closed", Status: beads.StatusClosed},
@@ -46,7 +46,7 @@ func TestStaleReconcilerClearsWhatNoLongerNeedsAHuman(t *testing.T) {
 	for _, a := range []hubstore.Approval{
 		{ApprovalID: "ap-merged", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#4", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
 		{ApprovalID: "ap-moved", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#5", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
-		{ApprovalID: "ap-current", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#6", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
+		{ApprovalID: "ap-current", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#7", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
 		{ApprovalID: "ap-bead", Kind: supervisorflows.DeployCardKind, TargetRef: "b-closed", DetailsJSON: `{"bead":"b-closed"}`},
 		{ApprovalID: "ap-live", Kind: supervisorflows.DeployCardKind, TargetRef: "b-open", DetailsJSON: `{"bead":"b-open"}`},
 	} {
@@ -500,6 +500,49 @@ func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 		}
 		if got := wrelay.state("sup-local"); len(got) != 0 {
 			t.Fatalf("after webhook routing fix: escalations = %v, want resolved", got)
+		}
+	})
+
+	t.Run("webhook-resolved-alert-closes-its-escalation", func(t *testing.T) {
+		wst := newStore(t)
+		if err := wst.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "repo-alpha", RepoName: "tehomio/alpha"}); err != nil {
+			t.Fatal(err)
+		}
+		webhooks := &hubsupervisor.WebhookRegistry{
+			Repos: wst,
+			Webhooks: map[string]hubsupervisor.WebhookConfig{
+				"grafana": {Source: config.AlertSource{Enabled: true, ChannelRepos: map[string]string{"alerts-*": "tehomio/alpha"}}},
+			},
+		}
+		wrelay := newFakeEscalations("sup-local")
+		wh := newHost(t, hubsupervisor.Options{
+			Config:   cfg,
+			Flows:    []supervisorflows.Flow{&supervisorflows.AlertsFlow{StateStore: &hubsupervisor.HubAlertsStateStore{Store: wst}}},
+			Webhooks: webhooks,
+			Sink:     &fakeSink{},
+			Stale:    &hubsupervisor.StaleReconciler{Repos: wst, Escalations: wrelay},
+		})
+		msg := supervisorflows.AlertsFeedMessage{ID: "wh-1", ChannelName: "alerts-prod", Title: "DiskFull", State: "firing"}
+		res, err := wh.IngestAlertWebhook(ctx, "grafana", []supervisorflows.AlertsFeedMessage{msg})
+		if err != nil || len(res.Wakes) != 1 {
+			t.Fatalf("firing ingest = %+v, %v; want one wake", res, err)
+		}
+		cause, _ := res.Wakes[0].Facts[supervisorflows.FactCause].(string)
+		if cause == "" {
+			t.Fatalf("firing wake facts = %v, want a cause", res.Wakes[0].Facts)
+		}
+		wrelay.mu.Lock()
+		wrelay.sups["sup-local"] = []*hubpb.SupervisorEscalation{{
+			Id: "e-disk", Flow: supervisorflows.AlertsFlowName, Kind: res.Wakes[0].Kind, Cause: cause,
+		}}
+		wrelay.mu.Unlock()
+
+		msg.ID, msg.State = "wh-2", "resolved"
+		if _, err := wh.IngestAlertWebhook(ctx, "grafana", []supervisorflows.AlertsFeedMessage{msg}); err != nil {
+			t.Fatal(err)
+		}
+		if got := wrelay.state("sup-local"); len(got) != 0 {
+			t.Fatalf("after the resolved webhook alert: escalations = %v, want e-disk closed", got)
 		}
 	})
 }
