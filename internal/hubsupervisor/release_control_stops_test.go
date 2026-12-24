@@ -1,0 +1,194 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// collidingPlan stores plan-2 of the repository with an unresolved
+// migration collision, awaiting its plan approval.
+func collidingPlan(g *rcRig, t *testing.T) {
+	t.Helper()
+	if _, err := g.st.PutReleasePlan(context.Background(), hubstore.ReleasePlan{
+		PlanID: "plan-2", HubRepoID: repoID, Archetype: string(releasecontrol.ArchetypeVersionedArtifact), TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanAwaitingPlanApproval, CollisionError: "migration 14 collides with plan-1",
+		CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stepDetail(t *testing.T, s hubstore.ReleaseStep) map[string]any {
+	t.Helper()
+	var d map[string]any
+	if err := json.Unmarshal([]byte(s.DetailJSON), &d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// A migration collision never stops the rollback: a plan with the same
+// migration version created during the soak is frozen by the failed soak
+// and holds nothing, and a collision found on the run's own plan does not
+// keep the failed version in production either.
+func TestReleaseControlRollsBackPastAMigrationCollision(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		collide func(g *rcRig, t *testing.T)
+		frozen  bool
+	}{
+		{name: "plan created during the soak, frozen by it", collide: collidingPlan, frozen: true},
+		{name: "the run's own plan", collide: func(g *rcRig, t *testing.T) {
+			g.editPlan(t, func(p *hubstore.ReleasePlan) { p.CollisionError = "migration 14 collides with main" })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRCRig(t, lotanControl)
+			run := g.attach(t)
+			g.qualify(t, rcRelSHA, "0.16.0")
+			g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+			tc.collide(g, t)
+			soakFailed(t, g, run.RunID)
+			g.ticks(t, 5)
+
+			if tc.frozen {
+				if p := g.plan(t, "plan-2"); p.State != hubstore.ReleasePlanFrozen {
+					t.Fatalf("plan-2 = %s, want frozen by the failed soak", p.State)
+				}
+			}
+			if g.f.count("revert "+rcTevel) != 1 || g.f.count("merge "+rcTevel+"#4001") != 1 {
+				t.Fatalf("calls = %v, want the revert opened and merged past the collision", g.f.calls)
+			}
+			if got := g.run(t, run.RunID); got.State == hubstore.ReleaseRunRollingBack {
+				t.Fatalf("run = %s, want the rollback done", got.State)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// Another open plan with an unresolved collision still stops every forward
+// merge.
+func TestReleaseControlMergesNothingWhileAnotherOpenPlanCollides(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	collidingPlan(g, t)
+	g.attach(t)
+	g.ticks(t, 10)
+	if g.f.count("merge") != 0 {
+		t.Fatalf("calls = %v, want nothing merged while plan-2 collides", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// A person's cancel stops the pass in progress: the run merges, dispatches
+// and reverts nothing more after it, and writes no wait to the cancelled
+// run's steps.
+func TestReleaseControlActsNoMoreInThePassAPersonCancelsIt(t *testing.T) {
+	cancel := func(g *rcRig, t *testing.T, runID string) {
+		t.Helper()
+		if _, err := g.c.Cancel(context.Background(), runID, adminActor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("planned merges", func(t *testing.T) {
+		items := `{"pr":11,"coupling":"none"},{"pr":12,"coupling":"none"},{"pr":13,"coupling":"none"},{"pr":14,"coupling":"none"},`
+		g := newRCRig(t, strings.Replace(lotanControl, `"items":[`, `"items":[`+items, 1))
+		for _, n := range []int{11, 12, 13, 14} {
+			g.f.addPR(repoID, supervisorforge.PRSummary{Number: n, Title: "fix(hub): widget", HeadRef: "fix/widget-" + string(rune('a'+n-11)), BaseRef: "main",
+				HeadSHA: rcItemSHA, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"}, "internal/hubserver/widget.go")
+		}
+		var runID string
+		onMerge := g.f.onMerge
+		g.f.onMerge = func(repo string, n int) {
+			if repo == repoID && n == 11 {
+				cancel(g, t, runID)
+			}
+			onMerge(repo, n)
+		}
+		runID = g.attach(t).RunID
+		g.ticks(t, 5)
+		if g.f.count("merge") != 1 || g.f.count("merge r1#11") != 1 {
+			t.Fatalf("calls = %v, want only #11 merged before the cancel", g.f.calls)
+		}
+		if w, _ := stepDetail(t, g.steps(t, runID, 1)["merge"])["waiting"].(string); w != "" {
+			t.Fatalf("merge step waits on %q, want nothing written to the cancelled run", w)
+		}
+	})
+	t.Run("operator dispatch", func(t *testing.T) {
+		g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"databaseRollback"`, 1))
+		var runID string
+		onMerge := g.f.onMerge
+		g.f.onMerge = func(repo string, n int) {
+			if repo == repoID && n == 10 {
+				cancel(g, t, runID)
+			}
+			onMerge(repo, n)
+		}
+		runID = g.attach(t).RunID
+		g.ticks(t, 5)
+		if g.f.count("dispatch") != 0 {
+			t.Fatalf("calls = %v, want no operator dispatch after the cancel", g.f.calls)
+		}
+		if st := g.steps(t, runID, 1)["operator:tf/vault-prod"]; st.Status != hubstore.ReleaseStepPending {
+			t.Fatalf("operator step = %s, want it left pending", st.Status)
+		}
+	})
+	t.Run("revert merge", func(t *testing.T) {
+		g := newRCRig(t, lotanControl)
+		run := g.attach(t)
+		g.f.onRevert = func(string, int) { cancel(g, t, run.RunID) }
+		g.qualify(t, rcRelSHA, "0.16.0")
+		soakFailed(t, g, run.RunID)
+		g.ticks(t, 5)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunCancelled {
+			t.Fatalf("run = %s, want cancelled", got.State)
+		}
+		if g.f.count("revert "+rcTevel) != 1 || g.f.count("merge "+rcTevel+"#4001") != 0 {
+			t.Fatalf("calls = %v, want the revert opened but not merged after the cancel", g.f.calls)
+		}
+		if w, _ := stepDetail(t, g.steps(t, run.RunID, 1)["rollback"])["waiting"].(string); w != "" {
+			t.Fatalf("rollback step waits on %q, want nothing written to the cancelled run", w)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// A fix pull request whose files cannot be read is not checked, so it is
+// not the run's fix: it never passes the run's hold, and the run waits.
+func TestReleaseControlKeepsAnUncheckedFixPROutOfTheRunsFixes(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 12, Title: "fix(ci): widen the gate", HeadRef: "fix/gate", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, ".github/workflows/ci.yml")
+	g.f.setPR(repoID, 12, func(p *fakeRCPR) { p.filesErr = errors.New("GitHub is down") })
+	g.ticks(t, 3)
+
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRetrying {
+		t.Fatalf("run = %s, want it still retrying", got.State)
+	}
+	d := stepDetail(t, g.steps(t, run.RunID, 1)["fix"])
+	if prs, _ := d["fix_prs"].([]any); len(prs) != 0 {
+		t.Fatalf("fix step = %v, want no unchecked fix pull request stored", d)
+	}
+	if w, _ := d["waiting"].(string); !strings.Contains(w, "reading the files of #12") {
+		t.Fatalf("fix step = %v, want it waiting on #12's files", d)
+	}
+	auth, err := g.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
+	if err != nil || slices.Contains(auth.FixPRs, 12) {
+		t.Fatalf("authorization = %+v, %v; want the unchecked #12 kept out of the run's fixes", auth, err)
+	}
+}
