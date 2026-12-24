@@ -158,9 +158,11 @@ type SelfReleaseHost interface {
 	// Rollback restores snapshotID after a failed post-install InitUser or
 	// Verify, re-reconciles user assets, and pins blockedVersion in hold.json.
 	Rollback(ctx context.Context, snapshotID, blockedVersion, reason string) error
-	// InitUser runs `lotan init --user --yes` with the new binary.
+	// InitUser runs `lotan init --yes` outside any repository (user scope)
+	// with the new binary.
 	InitUser(ctx context.Context) error
-	// Verify runs `lotan verify` for the repo, or `lotan verify --user`.
+	// Verify runs `lotan verify` for the repo, or outside any repository (user
+	// scope) when user is true.
 	Verify(ctx context.Context, repo string, user bool) error
 	// Conductors lists the local conductors and their waiting runs.
 	Conductors(ctx context.Context) ([]SelfReleaseConductor, error)
@@ -486,13 +488,13 @@ func (f *SelfReleaseFlow) install(ctx context.Context, env Env, src, tag, versio
 		return fmt.Errorf("%s: %w (rolled back using snapshot %s)", step, stepErr, snapID)
 	}
 	if err := f.Host.InitUser(ctx); err != nil {
-		return rollbackOnErr("lotan init --user --yes", err)
+		return rollbackOnErr("lotan init --yes (user scope)", err)
 	}
 	if err := f.Host.Verify(ctx, src, false); err != nil {
 		return rollbackOnErr("lotan verify", err)
 	}
 	if err := f.Host.Verify(ctx, src, true); err != nil {
-		return rollbackOnErr("lotan verify --user", err)
+		return rollbackOnErr("lotan verify (user scope)", err)
 	}
 	return nil
 }

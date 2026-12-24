@@ -114,11 +114,11 @@ func TestExpectedEntriesRepoScopeWithoutOverrideEqualsRender(t *testing.T) {
 func TestExpectedEntriesUserScopeIgnoresRepositoryOverride(t *testing.T) {
 	override, _, _ := overrideReassigningArchitect(t)
 	root := t.TempDir()
-	writeOverride(t, root, override)
-	base, err := ExpectedEntries(Target{Scope: ScopeUser, Root: t.TempDir()})
+	base, err := ExpectedEntries(Target{Scope: ScopeUser, Root: root})
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeOverride(t, root, override)
 	got, err := ExpectedEntries(Target{Scope: ScopeUser, Root: root})
 	if err != nil {
 		t.Fatal(err)

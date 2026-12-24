@@ -11,9 +11,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tehomio/lotan/internal/archive"
@@ -28,6 +32,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/terminate"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -45,6 +50,24 @@ type releaseFlags struct {
 }
 
 func runReleaseSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
+	if len(argv) > 0 {
+		switch argv[0] {
+		case releaseOwnerSubcommand:
+			return runReleaseOwner(argv[1:], opts, stdout, stderr)
+		case releasePlanVerb:
+			return runReleasePlan(argv[1:], opts, stdout, stderr)
+		case releaseQualifyVerb:
+			return runReleaseQualify(argv[1:], opts, stdout, stderr)
+		case releaseStatusVerb:
+			return runReleaseStatus(argv[1:], opts, stdout, stderr)
+		case releasePromoteVerb:
+			return runReleasePromote(argv[1:], opts, stdout, stderr)
+		case releaseWaiveVerb:
+			return runReleaseWaive(argv[1:], opts, stdout, stderr)
+		case releaseGoldenVerb:
+			return runReleaseGolden(argv[1:], opts, stdout, stderr)
+		}
+	}
 	values, code, ok := parseReleaseFlags(argv, stdout, stderr)
 	if !ok {
 		return code
@@ -83,6 +106,16 @@ func executeRelease(values releaseFlags, opts options, cfg config.Config, stdout
 	run, err := st.LoadRun(runID)
 	if err != nil {
 		return lifecycleError(stderr, err.Error())
+	}
+	if values.run == "" && workerProcessAlive(run) && !isOwnTerminalStep(run) {
+		who := "worker"
+		if run.WorkerPID != nil {
+			who = fmt.Sprintf("worker pid %d", *run.WorkerPID)
+		}
+		return lifecycleError(stderr, fmt.Sprintf(
+			"refusing to release live run %s without --run: %s is still alive and the run is not at its terminal step (pass --run %s to force)",
+			runID, who, runID,
+		))
 	}
 	reason := values.reason
 	if reason == "" {
@@ -326,9 +359,57 @@ func archiveLifecycleRun(cfg config.Config, st *store.Store, runID string, summa
 }
 
 func releaseUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [options] release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]\n", config.Program); err != nil {
-		return
+	text := fmt.Sprintf(`usage: %[1]s [options] release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]
+       %[1]s release owner [--hub-repo R] [--json]
+       %[1]s release owner take [--hub-repo R] [--pr N]... [--epic ID]... [--note T] [--expected-generation N] [--json]
+       %[1]s release owner return [--hub-repo R] [--json]
+       %[1]s release plan [--hub-repo R] [--local] [--base REF] [--component C] [--propose] [--json]
+       %[1]s release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P]
+                             [--base REF] [--rc-endpoint-url URL] [--rc-probe-token T | --rc-probe-token-file P]
+                             [--readiness-out P] [--approve-model-run] [--max-cost-usd F] [--post] [--json]
+       %[1]s release status [--hub-repo R] [--json]
+       %[1]s release promote --hub-repo R --plan ID [--head-sha SHA] [--note TEXT] [--json]
+       %[1]s release waive --hub-repo R --qual ID --head-sha SHA --reason TEXT [--json]
+       %[1]s release golden validate|scaffold|run|graduate [...]
+`, config.Program)
+	_, _ = io.WriteString(w, text)
+}
+
+// workerProcessAlive reports whether run's wrapper is still alive: the worker
+// has not yet reported an exit (WorkerExited), and either the caller presents
+// the run's per-spawn token ($LOTAN_SPAWN) or the recorded wrapper pid exists
+// in the caller's pid namespace. The spawn-token branch covers callers inside
+// a pid-namespaced sandbox (--unshare-pid, --die-with-parent), where the host
+// WorkerPID returns ESRCH but a matching spawn token proves the caller is a
+// live descendant of the wrapper.
+func workerProcessAlive(run model.RunState) bool {
+	if run.WorkerExited() {
+		return false
 	}
+	if run.SpawnEnv && run.SpawnToken != "" && worker.DefaultSpawnToken() == run.SpawnToken {
+		return true
+	}
+	if run.WorkerPID == nil || *run.WorkerPID <= 1 || *run.WorkerPID > math.MaxInt32 {
+		return false
+	}
+	proc, err := lifecycleOpenProcess(int(*run.WorkerPID))
+	if err != nil {
+		return !errors.Is(err, syscall.ESRCH)
+	}
+	defer func() { _ = proc.Close() }()
+	err = proc.Signal(0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// isOwnTerminalStep reports whether the caller is executing inside run's own
+// terminal step: the run has either reached a terminal lifecycle (e.g. after
+// `lotan done`) or reported a `<workflow>.end` phase, and when the run carries
+// a per-spawn token ($LOTAN_SPAWN), the caller's environment presents it.
+func isOwnTerminalStep(run model.RunState) bool {
+	if run.SpawnEnv && worker.DefaultSpawnToken() != run.SpawnToken {
+		return false
+	}
+	return run.Finished() || run.Completed || strings.HasSuffix(run.Phase, ".end")
 }
 func archiveUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] archive [--run RUN]\n", config.Program); err != nil {

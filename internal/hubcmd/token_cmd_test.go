@@ -20,6 +20,7 @@ func runToken(t *testing.T, dsn string, args ...string) (code int, stdout, stder
 	return code, out.String(), errOut.String()
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan-server token` administration subcommands and serve flags
 func TestTokenMintListRevokeAgainstTheStore(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "hub.sqlite")
 
@@ -68,6 +69,7 @@ func TestTokenMintListRevokeAgainstTheStore(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan-server token` administration subcommands and serve flags
 func TestTokenMintRejectsBadInput(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "hub.sqlite")
 	for _, args := range [][]string{
@@ -88,6 +90,7 @@ func TestTokenMintRejectsBadInput(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan-server token` administration subcommands and serve flags
 func TestTokenMintSupervisorRole(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "hub.sqlite")
 	code, out, errOut := runToken(t, dsn, "mint", "--name", "sup", "--role", "supervisor", "--repos", "org/app")

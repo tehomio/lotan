@@ -111,6 +111,7 @@ func TestGenerateDoesNotWriteThroughAPredictableTempName(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The harness adapter bundle is generated at build time
 func TestGenerateFailsOnAMissingRoot(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "p.tar.gz")
 	if _, _, err := generate(t.TempDir(), out); err == nil {

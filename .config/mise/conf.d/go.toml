@@ -40,9 +40,9 @@ depends = ["go:generate"]
 run = "go test -race -count=1 ./..."
 
 [tasks."go:test:it"]
-description = "Run the Tier-1 scheduler integration suite (internal/itest) under the race detector"
+description = "Run the Tier-1 scheduler integration suite (internal/itest) under the race detector; GO_TEST_FLAGS adds extra go test flags (CI passes -json)"
 depends = ["go:generate"]
-run = "go test -tags integration -race -count=1 -timeout 90s ./internal/itest/..."
+run = "go test -tags integration -race -count=1 -timeout 90s ${GO_TEST_FLAGS:-} ./internal/itest/..."
 
 [tasks."go:test:it:flake"]
 description = "Flake-stress the Tier-1 integration suite: three race-detector passes"
@@ -212,9 +212,12 @@ sources = [
 ]
 
 [tasks."go:bench:validate"]
-description = "Validate the golden benchmark dataset offline with shachar bench validate"
+description = "Validate the golden and release-regression benchmark datasets offline with lotan bench validate"
 depends = ["go:generate"]
-run = "go run ./cmd/lotan bench validate {{config_root}}"
+run = [
+  "go run ./cmd/lotan bench validate {{config_root}}/.agents/benchmarks/golden",
+  "go run ./cmd/lotan bench validate {{config_root}}/.agents/benchmarks/release-regression",
+]
 sources = [
   "{{config_root}}/go.mod",
   "{{config_root}}/cmd/**/*",
@@ -279,3 +282,7 @@ run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwrig
 description = "Verify the hub dashboard in Chromium: Playwright + axe-core (WCAG 2.2 AA), desktop/mobile x dark/light, screenshots in internal/hubui/web/test-results/screenshots"
 dir = "internal/hubui/web"
 run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run build && npx --no-install playwright test"
+
+[tasks."hubui:verify:live"]
+description = "Verify a live lotan-server in Chromium with the unmocked Playwright suite (needs HUBUI_LIVE_BASE_URL and HUBUI_LIVE_TOKEN; the RC sandbox runs it against the RC build)"
+run = "npm --prefix internal/hubui/web run verify:live"

@@ -25,12 +25,12 @@ Unexpected files SHALL be judged only inside a harness root's own destination di
 
 ### Requirement: Harness assets never make a scope installed
 
-Harness assets SHALL NOT count toward whether the user scope is installed, so their presence never makes a never-installed user scope look installed. `lotan update --user`, `lotan update --user --assets-only` and a running loop's release watch SHALL refresh harness assets together with the user scope they reconcile, under the user scope's own reconcile record and no other; a repository-scope reconcile SHALL NOT write or refresh them.
+Harness assets SHALL NOT count toward whether the user scope is installed, so their presence never makes a never-installed user scope look installed. `lotan update`, `lotan update --assets-only` and a running loop's release watch SHALL refresh harness assets together with the user scope they reconcile, under the user scope's own reconcile record and no other; a source-scope reconcile SHALL NOT write or refresh them.
 
 #### Scenario: A harness asset alone does not make a scope installed
 
 - **WHEN** a user scope has never been installed but the harness asset is present at its destination
-- **THEN** a reconcile of that user scope writes nothing and `verify --user` still reports the scope as never installed
+- **THEN** a reconcile of that user scope writes nothing and user-scope `lotan verify` still reports the scope as never installed
 
 #### Scenario: Only the user-scope reconcile restores a deleted harness asset
 
@@ -43,7 +43,7 @@ A payload asset under `.lotan/harness/<harness>/` SHALL belong to the user scope
 
 #### Scenario: Only a user-scope install writes the harness asset
 
-- **WHEN** `lotan init --yes` runs at the repository scope and then with `--user` on a machine with no installed harness asset
+- **WHEN** `lotan init --yes` runs at the source scope and then at the user scope on a machine with no installed harness asset
 - **THEN** the repository-scope run writes nothing under the harness user-level directory, and the user-scope run writes the asset there byte-identical to its payload entry
 
 #### Scenario: A repository scope is judged without harness assets
@@ -55,10 +55,10 @@ A payload asset under `.lotan/harness/<harness>/` SHALL belong to the user scope
 
 When the harness user-level directory cannot be resolved, the user scope SHALL report each harness asset `Missing` with detail `harness directory not resolved`, and a user-scope reconcile SHALL refuse to write it.
 
-#### Scenario: An unresolved harness directory fails verify --user and update --user
+#### Scenario: An unresolved harness directory fails user-scope verify and update
 
 - **WHEN** the harness user-level directory cannot be resolved
-- **THEN** `lotan verify --user` reports each harness asset `Missing` with detail `harness directory not resolved` and exits non-zero, and `lotan update --user --assets-only` refuses it
+- **THEN** user-scope `lotan verify` reports each harness asset `Missing` with detail `harness directory not resolved` and exits non-zero, and `lotan update --assets-only` refuses it
 
 ### Requirement: The harness adapter bundle is generated at build time
 
@@ -120,37 +120,6 @@ The payload SHALL carry the file root `.lotan/adapters/tiers.toml`, the product 
 - **WHEN** the payload is collected from the source tree
 - **THEN** it holds an entry at `.lotan/adapters/tiers.toml` with the source file's bytes
 
-### Requirement: The payload and user scope carry the `context-*` suite and `frontier-research-update`
-
-The embedded payload SHALL carry `.lotan/skills/lotan-context-{author,create,audit,test,eval}.md` and `.lotan/skills/lotan-frontier-research-update.md`. The user scope SHALL publish one private Pi wrapper (`.lotan/pi-resources/skills/<name>/SKILL.md`) for each of the 16 `UserScopeSkills` (5 `lotan-skill-*`, 5 `lotan-persona-*`, 5 `lotan-context-*`, and `lotan-frontier-research-update`), with `lotan-context-author` passively advertised and the 4 `lotan-context-*` siblings plus `lotan-frontier-research-update` carrying `disable-model-invocation: true`.
-
-#### Scenario: User-scope install writes all 16 lifecycle skill wrappers
-
-- **WHEN** `lotan init --user --yes` runs
-- **THEN** `.lotan/pi-resources/skills/<name>/SKILL.md` is written for each of the 16 `UserScopeSkills`, carrying `disable-model-invocation: true` on `lotan-context-{create,audit,test,eval}` and `lotan-frontier-research-update` and omitting it on `lotan-context-author`
-
-### Requirement: Zero-commit stealth asset and tracker resolution
-When `[repo] mode = "stealth"` (or `mode = "auto"` without `.lotan/`), Lotan SHALL resolve core assets from `~/.lotan/user-assets/`, render adapters (rewriting core pointers to absolute `<CoreRoot>/.lotan/...` paths) and synthesized `.pi/settings.json` under `~/.lotan/repos/<key>/rendered/`, store externalized `bd` state under `tracker/.beads/`, and store OpenSpec under `openspec/` with zero checkout writes.
-
-#### Scenario: Stealth initialization leaves repository working tree untouched
-- **WHEN** `lotan init --stealth --yes` runs on a clean git repository containing no `.lotan/`, `.agents/`, `.beads/`, or `.pi/`
-- **THEN** `git status --porcelain` remains empty, core assets exist under `~/.lotan/user-assets/`, rendered adapters with valid absolute pointers and synthesized `.pi/settings.json` exist under `~/.lotan/repos/<key>/rendered/`, and `bd -C ~/.lotan/repos/<key>/tracker status` succeeds
-
-### Requirement: Three-layer overlays with opt-in `append` and `override` modes
-`internal/overlay` and `internal/adapters` SHALL compose `~/.lotan/overlay/` → `.agents/overlay/` → `~/.lotan/repos/<key>/overlay/`. Entries default to `add` (no shadowing); `append` and `override` SHALL inline persona bodies into both `.agents/agents/<name>.md` and `.agents/agy-agents/agy-<name>.md` keeping markers and read-only review tools. `scripts` stay `add`-only; committed overlays SHALL NOT remove `edit`/`write` exclusions on `role == "review"` personas.
-
-#### Scenario: Global and home-local append addenda compose in layer order
-- **WHEN** `~/.lotan/overlay/` appends an enterprise checklist to `review-senior-engineer` (`mode = "append"`) and `~/.lotan/repos/<key>/overlay/` appends repo-specific criteria (`mode = "append"`)
-- **THEN** both `.agents/agents/review-senior-engineer.md` and `.agents/agy-agents/agy-review-senior-engineer.md` inline the core body followed by the global addendum and then the home-local addendum
-
-#### Scenario: Untrusted repo overlay cannot grant write tools to read-only review personas
-- **WHEN** a committed `.agents/overlay/overlay.toml` declares `mode = "override"` for any core persona with `role == "review"` in `adapter.toml` omitting `edit`/`write` from `exclude_tools`
-- **THEN** `adapters.RenderRepo` refuses the overlay with an overlay refusal error
-
-#### Scenario: Composed Antigravity review adapter retains read-only tools
-- **WHEN** a persona overlay uses `mode = "append"` or `mode = "override"` on a core `role == "review"` persona
-- **THEN** `.agents/agy-agents/agy-<name>.md` includes `GeneratedMarker`, `<!-- lotan-overlay-{append,override}: ... -->`, and only read-only review tools
-
 ### Requirement: Functional debranding and posture-aware core assets
 Core personas, skills, workflows, formulas, and `blast_radius.py` SHALL contain no hardcoded Tevel homelab repository paths (`repos/tehomio/tevel`), solo-homelab scope assumptions, or mandatory Vault renewal requirements, and SHALL read lifecycle `review.stance`, `review.rounds`, `review.extra_personas`, `hooks`, `ready_for_review`, and `LOTAN_GIT_*` policy at runtime while preserving current pragmatic defaults when unset.
 
@@ -159,7 +128,7 @@ Core personas, skills, workflows, formulas, and `blast_radius.py` SHALL contain 
 - **THEN** it reports `"dangerous": false` without flagging Tevel-specific homelab paths
 
 ### Requirement: Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas
-The embedded core asset suite SHALL live under `.lotan/` (stealth user-assets under `~/.lotan/user-assets/`), core skills SHALL be `lotan-*.md`, the Build workflow SHALL be `lotan-build.md`, the Antigravity research persona wrapper SHALL be `agy-lotan-research.md`, and core formulas SHALL be `lotan-*.formula.toml` and `mol-lotan-*.formula.toml`.
+The embedded core asset suite SHALL live under `.lotan/` (user-scope core under `~/.lotan/user-assets/`), core skills SHALL be `lotan-*.md`, the Build workflow SHALL be `lotan-build.md`, the Antigravity research persona wrapper SHALL be `agy-lotan-research.md`, and core formulas SHALL be `lotan-*.formula.toml` and `mol-lotan-*.formula.toml`.
 
 #### Scenario: Core assets install under `.lotan/` with `lotan-*` names
 - **WHEN** the payload is installed into a repository
@@ -181,7 +150,7 @@ The core payload SHALL include `.lotan/skills/lotan-supervisor-renovate.md` with
 
 #### Scenario: Active Renovate watch manages rebases, failing checks, and safe merges
 - **WHEN** `lotan --repo <root> supervisor renovate --json` reports `active: true`
-- **THEN** the supervisor polls open Renovate PRs no more frequently than `poll_interval_minutes`, triggers Renovate's rebase checkbox on conflicts/behind-main before filing beads, files and auto-drains at most one active `no-spec` + `renovate-fix` bead per failing PR pushing to the Renovate PR branch (including major PRs, capped at `max_fix_attempts`), respects `[guardrails]` / `never_unattended`, auto-merges green non-major PRs with `--match-head-commit`, and notifies the human for green major PRs when `auto_merge_majors` is `false`
+- **THEN** the supervisor polls open Renovate PRs no more frequently than `poll_interval_minutes`, triggers Renovate's rebase checkbox only on merge conflicts (`CONFLICTING`/`DIRTY`, never on `BEHIND` alone) before filing beads, files and auto-drains at most one active `no-spec` + `renovate-fix` bead per failing PR pushing to the Renovate PR branch (including major PRs, capped at `max_fix_attempts`), respects `[guardrails]` / `never_unattended`, auto-merges green non-major PRs with `--match-head-commit`, and notifies the human for green major PRs when `auto_merge_majors` is `false`
 
 ### Requirement: Unattended research epic closeout without confirmation
 `.lotan/skills/lotan-supervisor.md` SHALL close finished research epics without asking human confirmation while respecting `release_pr_merge`: (a) when a finished research epic is held on `openspec/changes/<name>` with no `epic/<id>` branch, spawn a single-flight background `release-mechanic` subagent to open, drive green, and merge an OpenSpec archive PR on `main` so the scheduler closes the epic; and (b) when a finished non-drained research epic has all children closed and any `openspec_change` archived on `origin/main`, close the epic directly via `bd close`.
@@ -267,11 +236,11 @@ The embedded payload SHALL bundle `.lotan/workflows/lotan-epic-acceptance.md` (r
 `internal/adapters` SHALL render every canonical `.lotan/personas/*.md` (excluding the `lotan-research` skill) to `.lotan/harness/gemini/plugins/lotan/agents/agy-<name>.md` with its frontmatter-stripped body inlined directly and no repo-relative `.lotan/personas/` pointer. `ScopeUser` SHALL install, refresh, and verify these under `~/.gemini/config/plugins/lotan/agents/agy-<name>.md`.
 
 #### Scenario: User-scope Gemini plugin carries inlined canonical `agy` persona agents
-- **WHEN** `lotan init --user --yes` (or `lotan update --user`) runs
+- **WHEN** user-scope `lotan init --yes` (or `lotan update`) runs
 - **THEN** `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` is written for every canonical persona in `.lotan/personas/*.md` with `GeneratedMarker`, role-appropriate `tools`, and the inlined canonical body (containing no repo-relative `.lotan/personas/` pointer), and `agy-lotan-research.md` is not written there
 
 ### Requirement: Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
-`.lotan/adapters/adapter.toml` SHALL set `[targets.agy] personas = ".agents/agy-agents/agy-{name}.md"` and `.agents/agents.json` SHALL reference `.agents/agy-agents`, with a worktree fallback hint to `~/.lotan/personas/<name>.md` stripped in stealth renders. `ScopeRepo` verification SHALL flag marker-bearing `.lotan/agy-agents/agy-*.md` as `Unexpected` (ignoring unmarked files), and reconciliation SHALL unlink them via `O_NOFOLLOW` + inode/ctime checks once `.agents/agy-agents/` matches.
+`.lotan/adapters/adapter.toml` SHALL set `[targets.agy] personas = ".agents/agy-agents/agy-{name}.md"` and `.agents/agents.json` SHALL reference `.agents/agy-agents`, with a worktree fallback hint stripped in consumer and user renders. `ScopeRepo` verification SHALL flag marker-bearing `.lotan/agy-agents/agy-*.md` as `Unexpected` (ignoring unmarked files), and reconciliation SHALL unlink them via `O_NOFOLLOW` + inode/ctime checks once `.agents/agy-agents/` matches.
 
 #### Scenario: Repository-scope render places tracked `agy` agents under `.agents/agy-agents/` and updates `.agents/agents.json`
 - **WHEN** `adapters.Render` (or `mise run go:adapters:render`) runs for a repository
@@ -282,15 +251,15 @@ The embedded payload SHALL bundle `.lotan/workflows/lotan-epic-acceptance.md` (r
 - **THEN** `lotan verify` flags `.lotan/agy-agents/agy-mid-engineer.md` as `Unexpected` while ignoring `custom.md`, and `lotan update --assets-only` removes `agy-mid-engineer.md` (recording it in `Retired`) once `.agents/agy-agents/agy-mid-engineer.md` matches on disk while leaving `custom.md` untouched
 
 ### Requirement: User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
-`internal/adapters` SHALL render every canonical `.lotan/personas/*.md` to `.lotan/harness/pi/agents/lotan/<name>.md` with full Pi frontmatter and its frontmatter-stripped body inlined directly. `ScopeUser` SHALL install, refresh, and verify these under `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` using harness write rules (`0700` dirs, `O_NOFOLLOW`, atomic rename). `verify --user` SHALL judge unexpected files only inside `agents/lotan/`, leaving sibling user agents untouched.
+`internal/adapters` SHALL render every canonical `.lotan/personas/*.md` to `.lotan/harness/pi/agents/lotan/<name>.md` with full Pi frontmatter and its frontmatter-stripped body inlined directly. `ScopeUser` SHALL install, refresh, and verify these under `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` using harness write rules (`0700` dirs, `O_NOFOLLOW`, atomic rename). User-scope `lotan verify` SHALL judge unexpected files only inside `agents/lotan/`, leaving sibling user agents untouched.
 
 #### Scenario: User-scope install writes inlined Pi personas without touching user-owned Pi agents
-- **WHEN** `$PI_CODING_AGENT_DIR/agents/custom.md` already exists and `lotan init --user --yes` runs
-- **THEN** `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` is written for every canonical persona with its body inlined, `$PI_CODING_AGENT_DIR/agents/custom.md` is untouched, and `lotan verify --user` exits `0`
+- **WHEN** `$PI_CODING_AGENT_DIR/agents/custom.md` already exists and user-scope `lotan init --yes` runs
+- **THEN** `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` is written for every canonical persona with its body inlined, `$PI_CODING_AGENT_DIR/agents/custom.md` is untouched, and user-scope `lotan verify` exits `0`
 
-#### Scenario: Stray file inside `$PI_CODING_AGENT_DIR/agents/lotan/` fails `verify --user` while sibling custom agent passes
+#### Scenario: Stray file inside `$PI_CODING_AGENT_DIR/agents/lotan/` fails user-scope verify while sibling custom agent passes
 - **WHEN** `$PI_CODING_AGENT_DIR/agents/custom.md` and `$PI_CODING_AGENT_DIR/agents/lotan/stray.md` both exist
-- **THEN** `lotan verify --user` reports `$PI_CODING_AGENT_DIR/agents/lotan/stray.md` as `Unexpected`, exits non-zero, and does not report or modify `custom.md`
+- **THEN** user-scope `lotan verify` reports `$PI_CODING_AGENT_DIR/agents/lotan/stray.md` as `Unexpected`, exits non-zero, and does not report or modify `custom.md`
 
 ### Requirement: Bundled thin-mode supervisor skills implement active LLM unblocker and judge parity
 
@@ -300,6 +269,91 @@ The six bundled supervisor skills (`lotan-supervisor`, `unblock`, `deploy`, `clo
 
 - **WHEN** a thin supervisor receives a worker `lotan ask` or `deploy-failed` wake claiming a missing Vault secret while live evidence shows the secret exists and a repository config/image bug caused the failure
 - **THEN** the supervisor delegates read-only diagnosis, does not echo the unverified claim to the operator, files and drains deduplicated bug fix bead(s), wires `--dep <fix>:blocks` and parks the blocked bead, answers the worker, and resolves or parks the `"triaging"` escalation without paging the operator
+
+### Requirement: User-scope core, formula and rendered roots
+
+The user scope SHALL install:
+- the core under `~/.lotan/user-assets/`;
+- formulas under `~/.beads/formulas/`;
+- harness entries in their harness user directories.
+
+It SHALL render core plus `~/.lotan/overlay/` into `~/.lotan/user-assets/rendered/`, and each consumer repository (core plus both user overlay layers) into `~/.lotan/repos/<hash>/rendered/`. It SHALL retire the legacy home-root core under `~/.lotan/`, keeping each user-edited file and reporting it as a `legacy-user-core` warning that never fails `verify` or the post-update health probe, and publish no private `pi-resources` wrapper.
+
+#### Scenario: A user-scope install fills the user roots
+
+- **WHEN** `lotan init --yes` runs outside a repository
+- **THEN** `~/.lotan/user-assets/.lotan/workflows/lotan-build.md`, `~/.beads/formulas/lotan-build.formula.toml` and `~/.lotan/user-assets/rendered/.agents/skills/lotan-build/SKILL.md` exist, and nothing is written under `~/.lotan/skills/`
+
+#### Scenario: A consumer render carries settings and harness adapters
+
+- **WHEN** a consumer repository configured for the `claude` harness is onboarded
+- **THEN** its rendered root holds `.agents/skills/`, `.agents/agents/`, `.agents/agy-agents/`, `.pi/settings.json` and `.claude/`
+
+#### Scenario: The legacy home-root core is retired
+
+- **WHEN** `~/.lotan/skills/lotan-build.md` equals a recorded payload and `~/.lotan/scripts/x.py` was edited by the user
+- **THEN** init removes the first, keeps the second, and `verify` reports the second as a `legacy-user-core` warning and exits `0`
+
+### Requirement: Installed core references are absolute outside the source repository
+
+Outside the source repository, installed core text SHALL name each payload file it references by absolute path under `<core root>/.lotan/`. This covers `.lotan/{skills,workflows,personas}` Markdown, formulas, and inlined user persona agents. Directory mentions, placeholders and scripts stay unchanged. `verify` SHALL judge files against the rewritten bytes. A core root needing shell quoting SHALL be refused with nothing written.
+
+#### Scenario: A worker worktree resolves every core path
+
+- **WHEN** a consumer repository's linked worktree holds no `.lotan/` and the installed `lotan-build` formula and workflow are read
+- **THEN** every `.lotan/` file path they name is absolute and exists
+
+#### Scenario: A home path with a space is refused
+
+- **WHEN** `HOME` is `/home/a b` and `lotan init --yes` runs
+- **THEN** it exits `1`, naming the path, and writes nothing
+
+#### Scenario: Placeholders and scripts are untouched
+
+- **WHEN** a core skill names `.lotan/skills/<name>.md` and a core script names `.lotan/scripts/report_position.py` in its docstring
+- **THEN** both installed files keep those texts byte for byte
+
+### Requirement: User-level overlays with opt-in `append` and `override` modes
+
+Overlays SHALL compose exactly two layers, `~/.lotan/overlay/` then `~/.lotan/overlay/repos/<key>/`, ignoring reserved root entries (`repos/` and the layer `.toml` files). Entries default to `add`. `append` and `override` inline persona bodies into both `.agents/agents/<name>.md` and `.agents/agy-agents/agy-<name>.md`. `deploy/` is allowed only per repository. A per-repository formula is refused. A committed `.agents/overlay/` is never read.
+
+#### Scenario: Global and per-repository append addenda compose in layer order
+
+- **WHEN** both user layers declare `append` entries for `lotan-build`
+- **THEN** the rendered adapter carries the core body, then the global addendum, then the per-repository addendum, each preceded by its composition marker
+
+#### Scenario: The source checkout render carries no overlay
+
+- **WHEN** `lotan init --yes` runs in `tehomio/lotan` while `~/.lotan/overlay/personas/x.md` exists
+- **THEN** no adapter for `x` is written into the checkout
+
+#### Scenario: Deploy is per repository only
+
+- **WHEN** `~/.lotan/overlay/deploy/` exists
+- **THEN** rendering refuses it, naming the path, while `~/.lotan/overlay/repos/<key>/deploy/` is accepted
+
+### Requirement: Overlay agy agents are installed per repository under namespaced names
+
+The user scope SHALL install each overlay-derived agy agent of every registered repository as `~/.gemini/config/plugins/lotan/agents/agy-ovl-<h8>-<name>.md`, where `h8` is the first 8 hex of `sha256` of the repository's user key. Each file SHALL carry the generated marker. `verify` SHALL flag any other `agy-ovl-*` file. Reconciles SHALL retire marker-bearing ones whose overlay or repository is gone, and report unmarked ones.
+
+#### Scenario: Two repositories with one persona name get two agents
+
+- **WHEN** the user overlays of `acme/one` and `acme/two` both add persona `ops`
+- **THEN** two distinct `agy-ovl-<h8>-ops.md` files exist, each with its own repository's body
+
+#### Scenario: A removed overlay persona is retired
+
+- **WHEN** the `ops` persona is removed from `~/.lotan/overlay/repos/acme/one/` and `lotan update --assets-only` runs
+- **THEN** `acme/one`'s `agy-ovl-<h8>-ops.md` is removed, and `verify` exits `0`
+
+### Requirement: The payload and user renders carry the `context-*` suite and `frontier-research-update`
+
+The embedded payload SHALL carry `.lotan/skills/lotan-context-{author,create,audit,test,eval}.md` and `.lotan/skills/lotan-frontier-research-update.md`. The user and repository renders SHALL carry a wrapper for every core skill. Only `lotan-skill-author`, `lotan-persona-author` and `lotan-context-author` are passively advertised. The other lifecycle wrappers carry `disable-model-invocation: true`.
+
+#### Scenario: The user render writes every lifecycle wrapper
+
+- **WHEN** `lotan init --yes` runs
+- **THEN** `~/.lotan/user-assets/rendered/.agents/skills/<name>/SKILL.md` exists for each of the 16 lifecycle skills, carrying `disable-model-invocation: true` on `lotan-context-{create,audit,test,eval}` and `lotan-frontier-research-update` and omitting it on `lotan-context-author`
 
 ### Requirement: Bundled qa-breaker review persona with audited shell-review isolation
 
@@ -322,3 +376,31 @@ Payload SHALL bundle `lotan-qa-verify` plus hidden skills `lotan-supervisor-defe
 #### Scenario: Runtime defect bead without deterministic repro fails closed
 - **WHEN** a Build run claims a bead labelled `defect:repro-required` and cannot reproduce the failure deterministically from sanitized telemetry
 - **THEN** the run makes zero production code edits, labels the bead `needs-human`, records an escalation, and stops fail-closed
+
+### Requirement: Epic acceptance runs required path-triggered `lotan-qa-verify` step
+
+`.lotan/workflows/lotan-epic-acceptance.md` and `.beads/formulas/lotan-epic-acceptance.formula.toml` SHALL include a required `qa-verify` step (read-only, feeding `emit-report`). When `lifecycle.qa` is absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no path in the epic diff (`<base>...HEAD`) matches a `qa.paths.value` prefix, `qa-verify` SHALL fast no-op (`qa_changed=false`), spawn nothing, and record a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`. Otherwise `qa-verify` SHALL run `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief (zero builder transcripts or plans), verify `git status --porcelain` stays clean, and report confirmed `must-fix` findings (or a dirty worktree / probe blocker) as `qa-verify` check `status: "fail"` with `blocking` gaps in the acceptance report without mutating the repository.
+
+#### Scenario: Epic acceptance with `[qa]` enabled and matching paths runs `lotan-qa-verify` and reports findings
+- **WHEN** an epic acceptance run evaluates an epic branch whose diff touches a configured `[qa] paths` prefix with `[qa] enabled = true`
+- **THEN** `qa-verify` runs `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief
+- **AND** `emit-report` records `qa-verify` check `status: "pass"` when zero `must-fix` findings occur, or `status: "fail"` with each confirmed finding emitted as a `blocking` gap (with owning engineer persona and evidence) without editing repo files or creating beads
+
+#### Scenario: Epic acceptance with `[qa]` disabled or untouched paths records a skip
+- **WHEN** `lifecycle.qa` is absent, `[qa] enabled = false`, `[qa] paths` is empty, or no path in the epic diff matches a `[qa] paths` prefix
+- **THEN** `qa-verify` closes immediately recording `qa_changed=false` with zero subagent spawn
+- **AND** `emit-report` includes a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`
+
+#### Scenario: Epic acceptance `qa-verify` fails closed if the acceptance worktree becomes dirty
+- **WHEN** `git status --porcelain` changes after `qa-breaker` exits during epic acceptance
+- **THEN** `qa-verify` fails closed, recording `qa-verify` check `status: "fail"` and a `blocking` gap so `emit-report` emits `verdict: "fail"` without modifying or cleaning repository files
+
+### Requirement: Bundled hidden lotan-supervisor-devops plugin skill and behavioral evals
+
+The embedded payload SHALL include `.lotan/skills/lotan-supervisor-devops.md` rendered with `disable-model-invocation: true` (0 passive bytes), loaded by `lotan-supervisor` only when `devops` is `active: true` or wake `flow: "devops"` arrives. It SHALL delegate confirmed wakes to a read-only `capable`-tier diagnostic subagent before filing/draining bounded `devops-velocity` beads, escalate `needs_human`/guardrailed wakes without draining, never auto-revert, and pass `lotan skill eval`.
+
+#### Scenario: Supervisor handles a confirmed latency regression wake via read-only diagnosis and bounded bead filing
+
+- **WHEN** a thin supervisor receives a `ci-latency-regression` wake with `open_devops_beads < max_open_beads` and `needs_human: false`
+- **THEN** it treats `<untrusted-flow-data>` strictly as data, delegates read-only root-cause inspection of `<last_good_sha>..<first_bad_sha>` to a `capable`-tier subagent, and files/drains one deduplicated `devops-velocity` bead via `lotan supervisor bead create`
+- **AND** when `needs_human: true` or the fix touches `never_unattended` runner/infra policy, it records an escalation via `lotan supervisor escalation`, labels `needs-human`, and never drains or auto-reverts

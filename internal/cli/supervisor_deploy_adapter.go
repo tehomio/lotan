@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
@@ -26,7 +27,8 @@ import (
 )
 
 const (
-	// deployBlastScript is where a checkout keeps the blast-radius helper.
+	// deployBlastScript is the blast-radius helper below the repository's
+	// core root (assetroots.Roots.CoreRoot).
 	deployBlastScript = ".lotan/scripts/blast_radius.py"
 	// deployBlastTimeout bounds one blast_radius.py run.
 	deployBlastTimeout = 30 * time.Second
@@ -483,7 +485,11 @@ func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.D
 // repository's blast_radius.py over the deploy's files and parses the JSON it
 // prints. A repository without the script has no blast radius to report.
 func (s *prodDeploySource) BlastRadius(_ context.Context, d supervisorflows.DeployBead) (*supervisorflows.DeployBlastRadius, error) {
-	script := filepath.Join(d.Repo, deployBlastScript)
+	roots, err := assetroots.Load(config.Config{RepoRoot: d.Repo})
+	if err != nil {
+		return nil, err
+	}
+	script := filepath.Join(roots.CoreRoot, deployBlastScript)
 	if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			return nil, nil

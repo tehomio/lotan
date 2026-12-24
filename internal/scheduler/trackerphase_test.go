@@ -15,15 +15,39 @@ import (
 
 const trackerServerStatus = `{"mode":"external","running":true,"host":"db.example.test","port":3307,"database":"beads"}`
 
-// writeTrackerIdentity commits the server tracker identity into root, a
-// directory the calling test created.
-func writeTrackerIdentity(t *testing.T, root string) {
+// trackerHome gives the test a private HOME, so the tracker identity is read
+// from its user layers and never from the real ~/.lotan.
+func trackerHome(t *testing.T) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(root, ".agents"), 0o755); err != nil {
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := "[tracker]\nshape = \"server\"\nserver_host = \"db.example.test\"\nserver_port = 3307\nserver_database = \"beads\"\n"
-	if err := os.WriteFile(filepath.Join(root, ".agents", "lotan.toml"), []byte(body), 0o600); err != nil {
+	t.Setenv("HOME", home)
+	return home
+}
+
+// writeTrackerIdentity sets the server tracker identity for root, a directory
+// the calling test created: the shape, host and port in the user layer
+// ~/.lotan/overlay/config.toml and the database in root's .beads/metadata.json.
+func writeTrackerIdentity(t *testing.T, root string) {
+	t.Helper()
+	trackerHome(t)
+	layout, err := config.ResolveLayout(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(layout.UserLayerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "[tracker]\nshape = \"server\"\nserver_host = \"db.example.test\"\nserver_port = 3307\n"
+	if err := os.WriteFile(filepath.Join(layout.UserLayerDir, "config.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".beads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, config.TrackerMetadataRelPath), []byte(`{"dolt_database":"beads"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -90,18 +114,21 @@ func TestTrackerIntervalDueCommitsADirtyServer(t *testing.T) {
 	}
 }
 
-func TestTrackerIntervalAbsentIdentityReportsIdentityMissing(t *testing.T) {
+func TestTrackerIntervalDefaultLocalShapeCommitsAnEmbeddedTracker(t *testing.T) {
+	trackerHome(t)
 	w := newTrackerWorld(t)
 	w.S.Config.RepoRoot = t.TempDir()
+	w.Runner.Register([]string{"bd", "dolt", "status"}, `{"mode":"embedded"}`, 0)
 	w.tick()
 	w.advance(301 * time.Second)
 	report := &TickReport{}
 	w.S.commitTrackerInterval(report)
-	if !slices.Contains(report.Errors, "tracker interval commit: identity-missing") {
-		t.Errorf("errors = %v", report.Errors)
+	if len(report.Errors) != 0 {
+		t.Errorf("errors = %v, want none for the built-in local shape", report.Errors)
 	}
-	if got := bdCalls(w); len(got) != 0 {
-		t.Errorf("bd called without an identity: %v", got)
+	commit := w.Runner.CallsMatching("bd", "dolt", "commit")
+	if len(commit) != 1 || !slices.Equal(commit[0], []string{"bd", "dolt", "commit", "-m", "lotan interval: scheduled tracker commit"}) {
+		t.Errorf("commit calls = %v", commit)
 	}
 }
 

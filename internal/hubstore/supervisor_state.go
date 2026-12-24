@@ -522,6 +522,10 @@ func (s *sqlStore) WithdrawApproval(ctx context.Context, id, by, note string, no
 
 // ---- audit ----
 
+// DefaultHubActor is the reserved actor name assigned to hub-initiated audit
+// rows when no caller actor name is supplied.
+const DefaultHubActor = "lotan-server"
+
 const auditCols = `audit_id, at, actor_role, actor_name, actor_token_id, hub_repo_id, action, target, outcome, reason, detail_json`
 
 func (s *sqlStore) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
@@ -533,6 +537,9 @@ func (s *sqlStore) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, e
 	}
 	if e.AuditID == "" {
 		e.AuditID = newID()
+	}
+	if strings.TrimSpace(e.ActorName) == "" {
+		e.ActorName = DefaultHubActor
 	}
 	e.DetailJSON = orEmptyJSON(e.DetailJSON)
 	e.At = e.At.UTC()

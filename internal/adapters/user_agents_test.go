@@ -134,6 +134,7 @@ func TestRenderUserAgentsSyntheticFixturesReturnNil(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin carries inlined canonical `agy` persona agents
 func TestRenderUserGeminiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T) {
 	got, err := RenderUserGeminiAgents(userAgentsFixture(t))
 	if err != nil {
@@ -199,6 +200,7 @@ func TestRenderUserGeminiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`
 func TestRenderUserPiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T) {
 	got, err := RenderUserPiAgents(userAgentsFixture(t))
 	if err != nil {
@@ -243,5 +245,60 @@ func TestRenderUserPiAgentsInlinesBodiesAndPreservesFrontmatter(t *testing.T) {
 	}
 	if strings.Contains(author, ".lotan/personas/") || strings.Contains(author, "excludeTools:") {
 		t.Errorf("author Pi agent retains pointer or unexpected excludeTools:\n%s", author)
+	}
+}
+
+// agyRender is a repository render holding one add-mode overlay persona
+// (ops), one core persona an overlay appends to (architect) and one plain core
+// persona (mid-engineer).
+func agyRender(opsBody string) []archive.Entry {
+	agent := func(name, body string) archive.Entry {
+		return archive.Entry{Path: ".agents/agy-agents/agy-" + name + ".md", Content: []byte(
+			"---\nname: \"agy-" + name + "\"\ndescription: \"d\"\nmodel: inherit\ntools: [read_file]\n---\n\n" + GeneratedMarker + "\n\n" + body)}
+	}
+	return []archive.Entry{
+		{Path: ".agents/agents.json", Content: []byte(`{"_lotan": "` + GeneratedMarker + `", "entries": [{"path": ".agents/agy-agents"}]}`)},
+		agent("ops", opsBody),
+		agent("architect", "core body\n\n<!-- lotan-overlay-append: repo-user:/h/.lotan/overlay/repos/acme/one/personas/architect.md -->\n\nextra\n"),
+		agent("mid-engineer", "Read `/h/.lotan/user-assets/.lotan/personas/mid-engineer.md` now and follow it exactly.\n"),
+	}
+}
+
+// Overlay-derived agy agents of a repository render land under namespaced
+// agy-ovl-<h8>-<name> slots; core personas do not, and two repositories with
+// the same persona name get distinct files.
+func TestRenderUserAgyOverlayNamespacesOverlayAgentsPerRepository(t *testing.T) {
+	one, err := RenderUserAgyOverlay("acme/one", agyRender("Read `/h/.lotan/overlay/repos/acme/one/personas/ops.md` now and follow it exactly.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := RenderUserAgyOverlay("acme/two", agyRender("Read `/h/.lotan/overlay/repos/acme/two/personas/ops.md` now and follow it exactly.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1, h2 := AgyOverlayHash("acme/one"), AgyOverlayHash("acme/two")
+	if h1 == h2 || len(h1) != 8 {
+		t.Fatalf("hashes %q, %q: want two distinct 8-hex hashes", h1, h2)
+	}
+	if len(one) != 2 || one[0].Path != UserAgyOverlayPath(h1, "architect") || one[1].Path != UserAgyOverlayPath(h1, "ops") {
+		t.Fatalf("acme/one overlay agents = %+v, want architect and ops only", one)
+	}
+	if len(two) != 2 || two[1].Path != UserAgyOverlayPath(h2, "ops") || two[1].Path == one[1].Path {
+		t.Fatalf("acme/two overlay agents = %+v, want its own ops slot", two)
+	}
+	ops := string(one[1].Content)
+	for _, want := range []string{
+		"name: \"agy-ovl-" + h1 + "-ops\"\n", GeneratedMarker + "\n<!-- lotan-overlay-repo: acme/one -->\n",
+		"/h/.lotan/overlay/repos/acme/one/personas/ops.md",
+	} {
+		if !strings.Contains(ops, want) {
+			t.Errorf("acme/one ops agent lacks %q:\n%s", want, ops)
+		}
+	}
+	if !strings.Contains(string(two[1].Content), "repos/acme/two/personas/ops.md") {
+		t.Errorf("acme/two ops agent does not carry its own body:\n%s", two[1].Content)
+	}
+	if none, err := RenderUserAgyOverlay("acme/one", nil); err != nil || none != nil {
+		t.Fatalf("a render without agy agents = %+v, %v; want nothing", none, err)
 	}
 }

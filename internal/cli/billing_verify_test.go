@@ -16,7 +16,9 @@ import (
 func billingVerifyRepo(t *testing.T, schedulerTOML string) string {
 	t.Helper()
 	repo, _ := verifyEnv(t)
+	makeSourceRepo(t, repo)
 	installPayload(t, targetFor(t, repo, false))
+	mirrorCoreToUserCore(t, repo)
 	// [usage] mode is local-only: the body is the home-local layer.
 	layout, err := config.ResolveLayout(repo)
 	if err != nil {
@@ -31,6 +33,7 @@ func billingLastLine(out string) string {
 	return lines[len(lines)-1]
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status, verify and tick state the billing mode
 func TestBillingVerifyPrintsTheModeLastAndKeepsTheExit(t *testing.T) {
 	repo := billingVerifyRepo(t, "[usage]\nmode = \"api\"\n")
 	code, out, errs := runCapture(t, "--repo", repo, "verify")
@@ -84,6 +87,7 @@ func TestBillingVerifyJSONHasNoBillingKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status, verify and tick state the billing mode
 func TestBillingVerifyPrintsNoLineWhenTheConfigurationDoesNotLoad(t *testing.T) {
 	repo := billingVerifyRepo(t, "[usage\nmode = \"api\"\n")
 	code, out, _ := runCapture(t, "--repo", repo, "verify")

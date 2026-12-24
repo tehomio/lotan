@@ -1,0 +1,18 @@
+diff --git a/openspec/specs/lotan/drain/spec.md b/openspec/specs/lotan/drain/spec.md
+--- a/openspec/specs/lotan/drain/spec.md
++++ b/openspec/specs/lotan/drain/spec.md
+@@ -1,10 +1,11 @@
+ # Drain
+ 
+-### Requirement: Resume picks the oldest parked bead
++### Requirement: Resume picks the highest-priority parked bead
+ 
+-When a drain resumes, the scheduler SHALL pick the oldest parked bead.
++When a drain resumes, the scheduler SHALL pick the parked bead with the
++highest priority, breaking ties by the oldest park time.
+ 
+ #### Scenario: Resume after a pause
+ 
+ - **WHEN** two beads are parked and the drain resumes
+-- **THEN** the oldest bead runs first
++- **THEN** the higher-priority bead runs first

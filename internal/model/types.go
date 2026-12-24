@@ -301,8 +301,13 @@ type CloseoutStage string
 // CloseoutReleaseFailed can interrupt any release stage and recovers on its own.
 // CloseoutPostMerge is entered when integration and release succeed while
 // post-merge children remain open under the epic.
+//
+// CloseoutAcceptanceQueued is an epic that needs an acceptance run at its head
+// with none live yet (it waits for a free worker slot);
+// CloseoutAcceptanceRunning is one whose acceptance run is live at that head.
 const (
 	CloseoutPROpen                CloseoutStage = "pr-open"
+	CloseoutAcceptanceQueued      CloseoutStage = "acceptance-queued"
 	CloseoutAcceptanceRunning     CloseoutStage = "acceptance-running"
 	CloseoutAcceptanceRemediating CloseoutStage = "acceptance-remediating"
 	CloseoutAcceptanceEscalated   CloseoutStage = "acceptance-escalated"

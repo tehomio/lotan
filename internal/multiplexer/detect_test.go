@@ -8,6 +8,7 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 )
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Backend selection (R7)
 func TestDetectTable(t *testing.T) {
 	cases := []struct {
 		name             string

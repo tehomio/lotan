@@ -44,6 +44,14 @@ const (
 	// the last hour for uv, npm, and emergency cargo sweeps.
 	minActiveEntryAge = time.Hour
 
+	// minShardEntryAge protects active Go and golangci-lint build-cache shard
+	// entries during scheduled trims. Go's cmd/go/internal/cache refreshes an
+	// entry's mtime at most once per hour (mtimeInterval = 1h), so an entry
+	// used by an active compile or link can already appear >1h old. A 24h floor
+	// guarantees any entry read within the last 23h survives even when the
+	// cache exceeds its size cap.
+	minShardEntryAge = 24 * time.Hour
+
 	// uvLockTimeoutSeconds bounds how long `uv cache prune` / `uv cache clean`
 	// waits for ~/.cache/uv/.lock (UV_LOCK_TIMEOUT, in seconds). Long-lived
 	// uvx processes hold a shared lock on that file; without this bound uv
@@ -230,7 +238,7 @@ func TrimCaches(ctx context.Context, opts CacheOptions) ([]CategoryReport, error
 	var reports []CategoryReport
 	var errs []error
 
-	goRep, err := trimShardCache(ctx, CategoryGoCache, opts.Paths.GoCache, gibToInt64(opts.Disk.GoCacheMaxGiB), maxAge, opts.DryRun, now)
+	goRep, err := trimShardCache(ctx, CategoryGoCache, opts.Paths.GoCache, gibToInt64(opts.Disk.GoCacheMaxGiB), maxAge, minShardEntryAge, opts.DryRun, now)
 	reports = append(reports, goRep)
 	if err != nil {
 		errs = append(errs, err)
@@ -239,7 +247,7 @@ func TrimCaches(ctx context.Context, opts CacheOptions) ([]CategoryReport, error
 		return reports, errors.Join(errs...)
 	}
 
-	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, opts.Paths.GolangCILint, gibToInt64(opts.Disk.GolangCILintCacheMaxGiB), maxAge, opts.DryRun, now)
+	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, opts.Paths.GolangCILint, gibToInt64(opts.Disk.GolangCILintCacheMaxGiB), maxAge, minShardEntryAge, opts.DryRun, now)
 	reports = append(reports, lintRep)
 	if err != nil {
 		errs = append(errs, err)
@@ -291,9 +299,9 @@ type trimCandidate struct {
 }
 
 // trimShardCache evicts oldest-mtime regular files strictly inside 00..ff hex
-// shard directories. Bookkeeping files (trim.txt, testexpire.txt), locks, and
-// symlinks are never touched.
-func trimShardCache(ctx context.Context, category, root string, capBytes int64, maxAge time.Duration, dryRun bool, now time.Time) (CategoryReport, error) {
+// shard directories. Bookkeeping files (trim.txt, testexpire.txt), locks,
+// symlinks, and entries newer than minAge (when > 0) are never touched.
+func trimShardCache(ctx context.Context, category, root string, capBytes int64, maxAge, minAge time.Duration, dryRun bool, now time.Time) (CategoryReport, error) {
 	rep := CategoryReport{Category: category, Path: root}
 	if err := ctx.Err(); err != nil {
 		rep.Error = err.Error()
@@ -334,6 +342,11 @@ func trimShardCache(ctx context.Context, category, root string, capBytes int64, 
 		return rep, fmt.Errorf("disk: %s readdir %s: %w", category, root, err)
 	}
 
+	var minAgeCutoff time.Time
+	if minAge > 0 {
+		minAgeCutoff = now.Add(-minAge)
+	}
+
 	var candidates []trimCandidate
 	for _, te := range topEntries {
 		if err := ctx.Err(); err != nil {
@@ -368,6 +381,9 @@ func trimShardCache(ctx context.Context, category, root string, capBytes int64, 
 				continue
 			}
 			if !fi.Mode().IsRegular() {
+				continue
+			}
+			if minAge > 0 && !fi.ModTime().Before(minAgeCutoff) {
 				continue
 			}
 			candidates = append(candidates, trimCandidate{
@@ -643,7 +659,7 @@ func trimCachesEmergency(ctx context.Context, paths CachePaths, dryRun bool, now
 	}
 
 	// 2. golangci-lint: trim all shard files under emergency pressure.
-	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, paths.GolangCILint, 1, 0, dryRun, now)
+	lintRep, err := trimShardCache(ctx, CategoryGolangCILint, paths.GolangCILint, 1, 0, 0, dryRun, now)
 	reports = append(reports, lintRep)
 	if err != nil {
 		errs = append(errs, err)

@@ -150,18 +150,19 @@ func TestParseSidecarAcceptsTextAndBinaryMode(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Canonical `lotan` binary and `vX.Y.Z` self-updater
 func TestNewest(t *testing.T) {
 	rels := []Release{
 		{Tag: "v1.9.0"}, {Tag: "v1.10.0"}, {Tag: "v99.0.0", Draft: true},
 		{Tag: "v98.0.0", Prerelease: true}, {Tag: "v97.0.0-rc.1"},
-		{Tag: "tevel/9.9.9"}, {Tag: "lotan-9.9.9"}, {Tag: "vjunk"},
+		{Tag: "tevel/9.9.9"}, {Tag: "shachar/9.9.9"}, {Tag: "lotan-9.9.9"}, {Tag: "vjunk"},
 	}
 	v, ok := Newest(rels)
 	if !ok || v.String() != "1.10.0" {
 		t.Fatalf("Newest = %v, %v", v, ok)
 	}
 	rev := []Release{
-		{Tag: "vjunk"}, {Tag: "lotan-9.9.9"}, {Tag: "tevel/9.9.9"}, {Tag: "v97.0.0-rc.1"},
+		{Tag: "vjunk"}, {Tag: "lotan-9.9.9"}, {Tag: "shachar/9.9.9"}, {Tag: "tevel/9.9.9"}, {Tag: "v97.0.0-rc.1"},
 		{Tag: "v98.0.0", Prerelease: true}, {Tag: "v99.0.0", Draft: true},
 		{Tag: "v1.10.0"}, {Tag: "v1.9.0"},
 	}
@@ -183,7 +184,7 @@ func TestNewestIn(t *testing.T) {
 		{Tag: "v0.4.0"},
 		{Tag: n1, Prerelease: true},
 		{Tag: n2, Prerelease: true},
-		{Tag: "v0.5.0-rc.1", Prerelease: true},
+		{Tag: "v0.5.0-rc.1.aaaaaaa", Prerelease: true},
 		{Tag: "v0.6.0-nightly.20261011031500.aaaaaaa", Draft: true, Prerelease: true},
 		{Tag: "v0.7.0-nightly.20261012031500.bbbbbbb"},
 		{Tag: "hostdns-abc1234"},

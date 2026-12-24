@@ -73,6 +73,14 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"defects knob out of range":           "[flows.defects]\nenabled = true\n[defects]\nstorm_threshold = 2\n",
 		"defects unknown key":                 "[flows.defects]\nenabled = true\n[defects]\ninbound_revert_poll = true\n",
 		"adapter zero soak threshold":         "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_error_threshold = 0\n",
+		"devops poll_interval too short":      "[devops]\npoll_interval = \"1m\"\n",
+		"devops cooldown not whole hours":     "[devops]\ncooldown = \"90m\"\n",
+		"devops api calls out of bounds":      "[devops]\nmax_api_calls_per_tick = 5\n",
+		"devops cpd window below 2x samples":  "[devops]\ncpd_min_samples = 20\ncpd_window_size = 30\n",
+		"devops ingest secret xor both":       "[devops.ingest.\"org/app\"]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\n",
+		"devops ingest secret xor neither":    "[devops.ingest.\"org/app\"]\nenabled = true\n",
+		"devops ingest bad repo key":          "[devops.ingest.app]\nsecret_env = \"A\"\n",
+		"repo devops unknown key":             "[repos.\"org/app\".devops]\ncommand = \"make ci\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
@@ -82,6 +90,8 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
 func TestParseSupervisorConfigBudgets(t *testing.T) {
 	cfg, err := ParseSupervisorConfig("")
 	if err != nil {
@@ -101,6 +111,7 @@ func TestParseSupervisorConfigBudgets(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server `--supervisor-config` `[supervisor.budgets]` caps
 func TestParseSupervisorConfigBudgetsRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
 	for _, tc := range []struct{ doc, key, value string }{
 		{"[supervisor.budgets]\nmax_fix_beads_per_24h = -7\n", "supervisor.budgets.max_fix_beads_per_24h", "-7"},
@@ -307,6 +318,7 @@ func TestHighestReleaseTagPicksTheNewestPlainSemverTag(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testing.T) {
 	for name, c := range map[string]struct{ doc, host string }{
 		"github app": {doc: "[forge]\napp_id = 123456\ninstallation_id = 78901234\nprivate_key_file = \"/etc/lotan/forge/private-key.pem\"\n" +
@@ -335,6 +347,7 @@ func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testin
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 	defAuthors := releasetrain.DefaultDepMatcher().Authors
 
@@ -399,6 +412,63 @@ func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 			t.Fatal("Matches(label Deps) = false, want true")
 		}
 	})
+}
+
+func TestParseSupervisorConfigDevOpsTables(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("HOME", home)
+	cfg, err := ParseSupervisorConfig(`
+[flows.devops]
+enabled = true
+
+[devops]
+poll_interval = "15m"
+retention_days = 30
+max_open_beads_per_repo = 5
+cooldown = "12h"
+drain_mode = "bead-only"
+max_drain_priority = 2
+max_api_calls_per_tick = 50
+cpd_max_p_value = 0.01
+
+[devops.ingest."Org/App"]
+secret_file = "~/secrets/ingest"
+
+[repos."org/app".devops]
+enabled = true
+ci_wall_p90_seconds = 600
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := cfg.Supervisor.DevOps
+	if !cfg.DevOpsFlow || !d.Enabled || d.PollIntervalMinutes != 15 || d.RetentionDays != 30 || d.MaxOpenBeadsPerRepo != 5 ||
+		d.CooldownHours != 12 || d.DrainMode != "bead-only" || d.MaxDrainPriority == nil || *d.MaxDrainPriority != 2 || d.CPDMaxPValue != 0.01 {
+		t.Fatalf("devops policy = %+v", d)
+	}
+	if !cfg.DevOpsGitHubPoll || cfg.DevOpsMaxAPICallsPerTick != 50 {
+		t.Fatalf("github_poll = %v, max_api_calls_per_tick = %d", cfg.DevOpsGitHubPoll, cfg.DevOpsMaxAPICallsPerTick)
+	}
+	if ing := cfg.DevOpsIngest["org/app"]; !ing.Enabled || ing.SecretFile != filepath.Join(home, "secrets/ingest") {
+		t.Fatalf("ingest = %+v", cfg.DevOpsIngest)
+	}
+	if cfg.Repos["org/app"].DevOps["ci_wall_p90_seconds"] != int64(600) {
+		t.Fatalf("repo devops override = %v", cfg.Repos["org/app"].DevOps)
+	}
+	if err := cfg.ValidateWithRuntime(false); err == nil || !strings.Contains(err.Error(), "flows.devops") {
+		t.Fatalf("ValidateWithRuntime(false) = %v, want a flows.devops forge error", err)
+	}
+	if err := cfg.ValidateWithRuntime(true); err != nil {
+		t.Fatalf("ValidateWithRuntime(true) = %v", err)
+	}
+	// Scoring ingested reports alone needs no forge.
+	cfg, err = ParseSupervisorConfig("[flows.devops]\nenabled = true\n[devops]\ngithub_poll = false\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateWithRuntime(false); err != nil {
+		t.Fatalf("github_poll = false without forge: %v", err)
+	}
 }
 
 func TestRepoAcceptanceOverridesDefaultToRequiredWithTwoRounds(t *testing.T) {
@@ -573,6 +643,181 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleasePlease(t *testing.T) {
 		"release-please without forge": {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", false, "repos.org/app.release"},
 		"release-please with forge":    {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", true, ""},
 		"workflow without forge":       {"[repos.\"org/app\".release]\nmode = \"workflow\"\n", false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseSupervisorConfig(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = cfg.ValidateWithRuntime(c.hasForge)
+			switch {
+			case c.wantErr == "" && err != nil:
+				t.Fatalf("ValidateWithRuntime = %v, want nil", err)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "forge")):
+				t.Fatalf("ValidateWithRuntime = %v, want a forge error naming %q", err, c.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseSupervisorConfigReleasePipeline(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePipeline.Enabled {
+			t.Fatal("ReleasePipeline.Enabled = true, want false")
+		}
+		if pol := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"}); pol.Enabled {
+			t.Fatalf("ReleasePipelinePolicy = %+v, want disabled", pol)
+		}
+
+		enabledCfg, err := ParseSupervisorConfig("[release_pipeline]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol := enabledCfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"})
+		if !pol.Enabled || !pol.RequireAttestationForReleasePR || pol.MaxRCCycles != 2 {
+			t.Fatalf("ReleasePipelinePolicy = %+v, want Enabled=true RequireAttestationForReleasePR=true MaxRCCycles=2", pol)
+		}
+	})
+
+	t.Run("valid top-level and per-repo policy", func(t *testing.T) {
+		doc := `
+[deploy.adapters.stage-dev]
+command = ["/usr/bin/true"]
+
+[deploy.adapters.prod-soak]
+command = ["/usr/bin/true"]
+
+[release_pipeline]
+enabled = true
+poll_interval = "90s"
+require_attestation_for_release_pr = true
+deterministic_cap = "18m"
+agentic_cap = "12m"
+max_rc_cycles = 1
+
+[repos."Org/App".release_pipeline]
+archetype = "versioned-artifact"
+rc_qualify_workflow = "rc_qualify.yml"
+staging_adapter = "stage-dev"
+prod_soak_adapter = "prod-soak"
+freeze_on_soak_failure = false
+auto_file_fix_bead = false
+
+[repos."org/off".release_pipeline]
+enabled = false
+`
+		cfg, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.ReleasePipeline.Enabled || cfg.ReleasePipeline.PollInterval != 90*time.Second ||
+			cfg.ReleasePipeline.DeterministicCap != 18*time.Minute ||
+			cfg.ReleasePipeline.AgenticCap != 12*time.Minute ||
+			cfg.ReleasePipeline.MaxRCCycles != 1 {
+			t.Fatalf("ReleasePipeline = %+v", cfg.ReleasePipeline)
+		}
+		want := hubsupervisor.ReleasePipelineRepoPolicy{
+			Enabled:                        true,
+			RequireAttestationForReleasePR: true,
+			MaxRCCycles:                    1,
+			StagingAdapter:                 "stage-dev",
+			ProdSoakAdapter:                "prod-soak",
+			FreezeOnSoakFailure:            false,
+			AutoFileFixBead:                false,
+		}
+		for _, repo := range []hubstore.Repo{{HubRepoID: "org/app"}, {HubRepoID: "hub-1", RepoName: "Org/App"}} {
+			if got := cfg.ReleasePipelinePolicy(repo); got != want {
+				t.Fatalf("ReleasePipelinePolicy(%+v) = %+v, want %+v", repo, got, want)
+			}
+		}
+		if got := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/off"}); got.Enabled {
+			t.Fatalf("disabled repo policy = %+v, want disabled", got)
+		}
+		other := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/other"})
+		if !other.Enabled || !other.RequireAttestationForReleasePR || other.MaxRCCycles != 1 || !other.FreezeOnSoakFailure || !other.AutoFileFixBead {
+			t.Fatalf("inherited repo policy = %+v", other)
+		}
+	})
+
+	t.Run("refuses cap ceilings, invalid values and unknown adapters", func(t *testing.T) {
+		cases := map[string]struct {
+			doc     string
+			wantErr string
+		}{
+			"poll_interval below 30s": {
+				"[release_pipeline]\npoll_interval = \"10s\"\n",
+				"poll_interval",
+			},
+			"poll_interval above 1h": {
+				"[release_pipeline]\npoll_interval = \"2h\"\n",
+				"poll_interval",
+			},
+			"deterministic_cap above 20m": {
+				"[release_pipeline]\ndeterministic_cap = \"21m\"\n",
+				"deterministic_cap",
+			},
+			"agentic_cap above 15m": {
+				"[release_pipeline]\nagentic_cap = \"25m\"\n",
+				"agentic_cap",
+			},
+			"max_rc_cycles above 2": {
+				"[release_pipeline]\nmax_rc_cycles = 3\n",
+				"max_rc_cycles",
+			},
+			"max_rc_cycles zero": {
+				"[release_pipeline]\nmax_rc_cycles = 0\n",
+				"max_rc_cycles",
+			},
+			"per-repo max_rc_cycles above 2": {
+				"[repos.\"org/app\".release_pipeline]\nmax_rc_cycles = 3\n",
+				"max_rc_cycles",
+			},
+			"invalid archetype": {
+				"[repos.\"org/app\".release_pipeline]\narchetype = \"invalid\"\n",
+				"archetype",
+			},
+			"unsafe rc_qualify_workflow": {
+				"[repos.\"org/app\".release_pipeline]\nrc_qualify_workflow = \"../evil.yml\"\n",
+				"rc_qualify_workflow",
+			},
+			"unknown staging_adapter": {
+				"[repos.\"org/app\".release_pipeline]\nstaging_adapter = \"missing\"\n",
+				"staging_adapter",
+			},
+			"unknown prod_soak_adapter": {
+				"[repos.\"org/app\".release_pipeline]\nprod_soak_adapter = \"missing\"\n",
+				"prod_soak_adapter",
+			},
+		}
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, err := ParseSupervisorConfig(tc.doc)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseSupervisorConfig = %v, want error containing %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+}
+
+func TestValidateWithRuntimeRequiresAServerForgeForReleasePipeline(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc      string
+		hasForge bool
+		wantErr  string
+	}{
+		"top-level enabled without forge": {"[release_pipeline]\nenabled = true\n", false, "release_pipeline"},
+		"top-level enabled with forge":    {"[release_pipeline]\nenabled = true\n", true, ""},
+		"top-level disabled without forge": {
+			"[release_pipeline]\nenabled = false\n[repos.\"org/app\".release_pipeline]\narchetype = \"versioned-artifact\"\n",
+			false,
+			"",
+		},
+		"per-repo enabled without forge": {"[repos.\"org/app\".release_pipeline]\nenabled = true\n", false, "repos.org/app.release_pipeline"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := ParseSupervisorConfig(c.doc)

@@ -124,7 +124,7 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `implement` (direct) and each arm's `implement`/`verify` (full) run it under
   standing approval and record it in step notes; `review-verify` / `review-gate`
   block without it; `pr` quotes it. No credentials or budget: stop and block.
-- **Merge-only sync:** PR sync is a merge (`lotan worktrees sync --strategy merge`), never a rebase or `--force-with-lease`; `merged-pr` merges directly when GitHub reports the PR mergeable and not `BEHIND`. After a merge-sync, run
+- **Merge-only sync:** PR sync is a merge (`lotan worktrees sync --strategy merge`), never a rebase or `--force-with-lease`; `merged-pr` merges directly whenever GitHub reports the PR `MERGEABLE` and not `DIRTY` (including `CLEAN` and `BEHIND`), and merge-syncs only on `CONFLICTING` or `DIRTY`. After a merge-sync, run
   `review_carry_forward.py` — never require an exact-tip `origin/main` seal.
 - **Terminal gate:** resolved at claim from lifecycle `terminal_gate` (a
   `gate:<token>` label narrows within `allowed`): `commit` pushes only,
@@ -139,23 +139,32 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 - **Single fork:** ask at most one real fork question per run:
   `lotan ask --timeout 3600`. Hook `ask` prompts are exempt from this cap.
 - **Rollout handoff:** only under `merged-pr` with lifecycle `deploy_adapter`
-  set; if a rollout is needed (or `security_trigger` paths are touched), run
-  `blast_radius.py` and hand off to `lotan-deploy` (1 human approval).
-- **Post-merge follow-ups:** a step needing `epic/<id>` merged to `main` first
-  (default-branch workflow, `@refs/heads/main` OIDC, Flux/Argo `main` sync) is
-  deferred to a follow-up child labelled `post-merge`; the current bead then closes.
-  `lotan blocked --reason` is only for a run that must itself stay open waiting with
-  no `blocks` edge; never `--by <parent-epic>`.
+  set **and** when the PR merged into the default branch (`git fetch origin`
+  and `git merge-base --is-ancestor <merge-sha> origin/<default branch>`, never
+  an `epic/<id>` or feature branch; approval never overrides). If merged into an
+  epic/feature branch and live rollout is needed, refuse rollout handoff, defer
+  to a `post-merge` child of the epic (`bd create --parent <epic> --labels
+  post-merge`), and close the current bead. Read-only plans and probes from a
+  branch stay allowed. Otherwise, if a rollout is needed (or `security_trigger`
+  paths are touched), run `blast_radius.py` and hand off to `lotan-deploy` (1
+  human approval).
+- **Post-merge follow-ups:** any live apply/deploy/rollout or step needing
+  `epic/<id>` merged to `main` first (default-branch workflow,
+  `@refs/heads/main` OIDC, Flux/Argo `main` sync) is deferred to a follow-up
+  child labelled `post-merge`; the current bead then closes. `lotan blocked
+  --reason` is only for a run that must itself stay open waiting with no
+  `blocks` edge; never `--by <parent-epic>`.
 - **Architecture document:** `architecture-documenter` owns
   `lifecycle.architecture.path.value` (default `ARCHITECTURE.md`; policy in
   `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct
   `arch-docs`, Full `docs-archive`) a scope check on the branch diff either
   records `arch_changed=false` and spawns nothing, or runs `docs-arch-update`
-  and records `arch_changed=true`. After merge, `deploy-close` runs
+  and records `arch_changed=true`. After merge, `deploy-close` spawns
+  `architecture-diagrammer`, the only persona with the Miro canvas tools, for
   `docs-arch-miro-sync` only under `merged-pr` with
   `architecture.miro.enabled.value` true and `arch_changed=true` (or the merged
-  diff touched the document). Unmerged work never changes a board; a Miro
-  failure is a warning, never a blocker.
+  diff touched the document). Unmerged work never changes a board; a refused
+  launch or Miro outage is a warning, never a blocker.
 - **UX verify:** the required `ux-verify` step (Direct after `implement`, Full
   after `packages-barrier`) is a fast no-op, recording `ux_changed=false` and
   spawning nothing, when `lotan --json status | jq .lifecycle.ux` is absent

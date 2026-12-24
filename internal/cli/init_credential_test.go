@@ -34,6 +34,7 @@ func assertCredential(t *testing.T, src config.Telemetry, wantToken, wantReason 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init reads the token through the operator's Vault session
 func TestCredentialSources(t *testing.T) {
 	t.Run("vault", func(t *testing.T) {
 		log := fakeVault(t, "ok", telSentinel)
@@ -83,6 +84,7 @@ func TestCredentialVaultFailureReasons(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init reads the token through the operator's Vault session
 func TestCredentialEnvUnset(t *testing.T) {
 	src := config.Telemetry{CredentialEnv: testCredentialEnv}
 	t.Setenv(testCredentialEnv, "")
@@ -97,6 +99,7 @@ func TestCredentialEnvUnset(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init reads the token through the operator's Vault session
 func TestCredentialFileRefusals(t *testing.T) {
 	target := writeCredentialFixture(t, telSentinel, 0o600)
 	dir := t.TempDir()
@@ -170,6 +173,7 @@ func TestCredentialFileRefusesReadableForeignOwner(t *testing.T) {
 	assertCredential(t, config.Telemetry{CredentialFile: path}, "", "credential-file-refused")
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init reads the token through the operator's Vault session
 func TestCredentialTokenRule(t *testing.T) {
 	max := strings.Repeat("a", 4096)
 	for _, tc := range []struct {

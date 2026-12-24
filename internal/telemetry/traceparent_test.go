@@ -9,6 +9,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker trace context propagation (R10)
 func TestTraceparentRoundTrip(t *testing.T) {
 	tid := telemetry.NewTraceID()
 	sid := telemetry.DeriveSpanID(tid, "x")

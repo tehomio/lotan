@@ -43,6 +43,7 @@ func (w *world) workerExits(runID string, code int) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Research run completion
 func TestResearchRunEndsWhenItsBeadIsHandedBack(t *testing.T) {
 	w := dispatchedResearchWorld(t)
 	paneID := paneOrEmpty(w.run(researchBead).PaneID)
@@ -139,6 +140,7 @@ func TestResearchRunEndsWhenItsBeadIsClosed(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Research runs that die or are still running
 func TestResearchRunWithBeadInProgressIsADeadWorker(t *testing.T) {
 	// The positive control is shared with build: a build run in the same
 	// position takes the very same path.
@@ -181,6 +183,7 @@ func TestResearchRunWithBeadInProgressIsADeadWorker(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Research runs that die or are still running
 func TestResearchRunWaitsForItsWorkerToExit(t *testing.T) {
 	for _, status := range []string{beads.StatusOpen, beads.StatusClosed} {
 		t.Run(status, func(t *testing.T) {
@@ -351,6 +354,8 @@ func assertEndedAndReaped(t *testing.T, report TickReport) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Dispatched Research auto-drains published epics on completion
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Accepted Research epics enroll safely and idempotently
 func TestResearchPublishEnrollsItsEpicAndSpawnsItsChildrenInTheSameTick(t *testing.T) {
 	w := dispatchedResearchWorld(t)
 	kids := publishedEpic(w, 2)
@@ -385,6 +390,7 @@ func slicesContains(list []string, id string) bool {
 	return false
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Accepted Research epics enroll safely and idempotently
 func TestResearchPublishWithoutADrainRequestEnrollsNothing(t *testing.T) {
 	cases := map[string]string{
 		"drain=no":   "outcome=published epic=" + researchEpic + " change=c drain=no",
@@ -443,6 +449,7 @@ func TestResearchPublishRejectsAnInvalidEpicIdWithoutAskingBd(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Accepted Research epics enroll safely and idempotently
 func TestResearchPublishKeepsAnAlreadyDrainedEpicAsItIs(t *testing.T) {
 	w := dispatchedResearchWorld(t)
 	publishedEpic(w, 1)
@@ -468,6 +475,7 @@ func TestResearchPublishKeepsAnAlreadyDrainedEpicAsItIs(t *testing.T) {
 	assertEndedAndReaped(t, report)
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Accepted Research epics enroll safely and idempotently
 func TestResearchPublishWarnsWhenItsEpicCannotBeEnrolled(t *testing.T) {
 	manual := fmt.Sprintf("`%s drain add %s`", config.Program, researchEpic)
 	cases := []struct {

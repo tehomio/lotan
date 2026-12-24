@@ -1,8 +1,10 @@
 // Deterministic hub mocks and verification helpers for the Playwright suite.
 //
 // - Data builders (hubInfo, client, supervisor, run, question, escalation,
-//   repoState, manyClients, releasePR, deployAuth) produce protojson-shaped fixtures;
-//   override any field.
+//   repoState, manyClients, releasePR, deployAuth, releasePlan,
+//   releaseQualification, releasePromotion, devopsSummary, devopsSeries)
+//   produce protojson-shaped fixtures; override any field. DevOps reads
+//   default to a quiet hub (hasData: false).
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
 //   /api/v1/* REST call is answered from its current data (routes added with
 //   hub.on() take precedence), EventSource is replaced by an in-page fake that
@@ -20,10 +22,18 @@ import { test as base, expect, type Page, type TestInfo } from "@playwright/test
 import path from "node:path";
 import type {
   ClientInfo,
+  DevOpsSeries,
+  DevOpsSeriesKind,
+  DevOpsSummary,
+  DevOpsWindow,
   HubDeployAuthStatus,
   HubInfo,
   QuestionView,
+  ReleaseOwnerView,
+  ReleasePlanView,
   ReleasePRView,
+  ReleasePromotionView,
+  ReleaseQualificationView,
   RepoState,
   RunView,
   SupervisorEscalation,
@@ -180,6 +190,95 @@ export function deployAuth(over: Partial<HubDeployAuthStatus> = {}): HubDeployAu
   };
 }
 
+/** A release plan: a solo minor at its RC head, awaiting the admin's promotion approval. */
+export function releasePlan(over: Partial<ReleasePlanView> = {}): ReleasePlanView {
+  return {
+    planId: "plan-v019",
+    hubRepoId: "tehomio/atlas",
+    archetype: "versioned-artifact",
+    component: "",
+    trainKind: "solo",
+    state: "awaiting_promotion_approval",
+    targetVersion: "v0.19.0",
+    riskScore: 90,
+    riskReasons: ["db-migration: internal/hubstore/migrations.go adds version 7", "hub UI: internal/hubui/web/src/screens/Releases.tsx"],
+    items: ["#519", "atlas-envxj"],
+    migrationVersions: [7],
+    requiresPlanApproval: true,
+    requiresPromoteApproval: true,
+    requiresStaging: true,
+    planApprovalId: "relplan-0123456789abcdef",
+    promoteApprovalId: "relprom-0123456789abcdef",
+    rcTag: "v0.19.0-rc.1.ec9bf87",
+    rcHeadSha: "ec9bf87a1b2c3d4e5f60718293a4b5c6d7e8f901",
+    rcCyclesUsed: 1,
+    maxRcCycles: 2,
+    createdBy: "admin",
+    createdAt: before(7_200),
+    updatedAt: before(600),
+    ...over,
+  };
+}
+
+/** An RC qualification of releasePlan() that passed every layer at its head. */
+export function releaseQualification(over: Partial<ReleaseQualificationView> = {}): ReleaseQualificationView {
+  return {
+    qualId: "qual-1",
+    hubRepoId: "tehomio/atlas",
+    planId: "plan-v019",
+    headSha: "ec9bf87a1b2c3d4e5f60718293a4b5c6d7e8f901",
+    rcTag: "v0.19.0-rc.1.ec9bf87",
+    component: "",
+    cycle: 1,
+    status: "passed",
+    layer1Status: "passed",
+    layer1DurationMs: 750_000,
+    layer2Status: "passed",
+    layer2DurationMs: 540_000,
+    stagingStatus: "passed",
+    goldenTierAStatus: "passed",
+    goldenTierBStatus: "passed",
+    goldenCostUsd: 3.42,
+    attestation: { schema: "lotan.release.readiness/v1", verdict: "passed" },
+    filedBeads: [],
+    startedAt: before(3_000),
+    completedAt: before(1_500),
+    updatedAt: before(1_500),
+    ...over,
+  };
+}
+
+/** A promotion ring of releasePlan()'s stable release: Ring 1 soaking in production. */
+export function releasePromotion(over: Partial<ReleasePromotionView> = {}): ReleasePromotionView {
+  return {
+    promoId: "promo-1",
+    hubRepoId: "tehomio/atlas",
+    planId: "plan-v019",
+    releaseTag: "v0.19.0",
+    component: "",
+    commitSha: "ec9bf87a1b2c3d4e5f60718293a4b5c6d7e8f901",
+    ring: "ring1_prod_soak",
+    status: "soaking",
+    startedAt: before(900),
+    updatedAt: before(900),
+    ...over,
+  };
+}
+
+/** Current release owner for a repository (defaults to supervisor). */
+export function releaseOwner(over: Partial<ReleaseOwnerView> = {}): ReleaseOwnerView {
+  return {
+    schema: "lotan.release.owner/v1",
+    hubRepoId: "tehomio/atlas",
+    ownerRole: "supervisor",
+    ownerName: "supervisor",
+    prs: [],
+    epics: [],
+    generation: 0,
+    ...over,
+  };
+}
+
 /** An open (needs_decision) supervisor escalation; pass disposition "parked" and its fields to park it. */
 export function escalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
   return {
@@ -236,6 +335,41 @@ export function repoState(parts: FleetParts = {}): RepoState {
   } as RepoState;
 }
 
+/** A DevOps summary of hubRepoId over window; empty (hasData: false) unless overridden. */
+export function devopsSummary(hubRepoId: string, window: DevOpsWindow = "7d", over: Partial<DevOpsSummary> = {}): DevOpsSummary {
+  return {
+    hubRepoId,
+    window,
+    generatedAt: before(30),
+    hasData: false,
+    runs: 0,
+    wall: { p50Ms: 0, p90Ms: 0 },
+    run: { p50Ms: 0, p90Ms: 0 },
+    queue: { p50Ms: 0, p90Ms: 0 },
+    cacheHitRatio: null,
+    rerunRate: 0,
+    flakeRate: 0,
+    flakeWasteMinutes: 0,
+    topFlakes: [],
+    openRegressions: 0,
+    slos: [],
+    testExecutions: 0,
+    flakyExecutions: 0,
+    rerunWasteMinutes: 0,
+    ...over,
+  };
+}
+
+/** A DevOps series of hubRepoId; empty unless overridden. */
+export function devopsSeries(
+  hubRepoId: string,
+  kind: DevOpsSeriesKind = "ci_latency",
+  window: DevOpsWindow = "7d",
+  over: Partial<DevOpsSeries> = {},
+): DevOpsSeries {
+  return { hubRepoId, kind, subject: "", window, hasData: (over.points?.length ?? 0) > 0, points: [], changePoints: [], ...over };
+}
+
 /** A mocked request as the hub saw it. */
 export interface MockRequest {
   method: string;
@@ -274,6 +408,10 @@ export class HubMock {
   states: Record<string, RepoState> = {};
   /** Tracked Release Please pull requests, served by GET /api/v1/release-prs (?repo=, ?state=). */
   releasePRs: ReleasePRView[] = [];
+  /** Release plans, RC qualifications and promotion rings, served per repository by GET .../release-plans, release-qualifications and release-promotions. */
+  releasePlans: ReleasePlanView[] = [];
+  releaseQualifications: ReleaseQualificationView[] = [];
+  releasePromotions: ReleasePromotionView[] = [];
   /** When true, every call but POST /api/v1/auth/session needs a session. */
   authRequired = false;
   signedIn = true;
@@ -359,6 +497,15 @@ export class HubMock {
     if (drains) return json(200, { hubRepoId: decodeURIComponent(drains[1]), drains: [] });
     const auth = /^\/api\/v1\/repos\/([^/]+)\/deploy-auth$/.exec(req.path);
     if (auth) return json(200, deployAuth({ hubRepoId: decodeURIComponent(auth[1]) }));
+    const devops = /^\/api\/v1\/repos\/([^/]+)\/devops\/(summary|series|regressions)$/.exec(req.path);
+    if (devops) {
+      // A hub with a DevOps store and no telemetry yet.
+      const id = decodeURIComponent(devops[1]);
+      const window = (req.search.get("window") ?? "7d") as DevOpsWindow;
+      if (devops[2] === "summary") return json(200, devopsSummary(id, window));
+      if (devops[2] === "series") return json(200, devopsSeries(id, (req.search.get("kind") ?? "ci_latency") as DevOpsSeriesKind, window));
+      return json(200, { hubRepoId: id, hasData: false, regressions: [] });
+    }
     const rt = /^\/api\/v1\/repos\/([^/]+)\/release-train$/.exec(req.path);
     if (rt) {
       return json(200, {
@@ -374,6 +521,16 @@ export class HubMock {
         forgeConfigured: true,
       });
     }
+    const pipeline = /^\/api\/v1\/repos\/([^/]+)\/(release-plans|release-qualifications|release-promotions)$/.exec(req.path);
+    if (pipeline) {
+      const repo = decodeURIComponent(pipeline[1]);
+      const mine = <T extends { hubRepoId: string }>(rows: T[]) => rows.filter((r) => r.hubRepoId === repo);
+      if (pipeline[2] === "release-plans") return json(200, { plans: mine(this.releasePlans) });
+      if (pipeline[2] === "release-qualifications") return json(200, { qualifications: mine(this.releaseQualifications) });
+      return json(200, { promotions: mine(this.releasePromotions) });
+    }
+    const ro = /^\/api\/v1\/repos\/([^/]+)\/release-owner$/.exec(req.path);
+    if (ro) return json(200, releaseOwner({ hubRepoId: decodeURIComponent(ro[1]) }));
     switch (req.path) {
       case "/api/v1/hub":
         return json(200, this.hub);

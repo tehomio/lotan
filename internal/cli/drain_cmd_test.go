@@ -120,6 +120,7 @@ func expectDrainRefusal(t *testing.T, opts options, code int, argv ...string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain` manages the drain list
 func TestDrainAddEpicThenList(t *testing.T) {
 	for _, mode := range []string{"", "drains"} {
 		t.Run("mode="+mode, func(t *testing.T) {
@@ -217,6 +218,7 @@ func TestDrainAddOneBeadRefusals(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain` manages the drain list
 func TestDrainRemoveEachKind(t *testing.T) {
 	opts := drainOptions(t, "drains")
 	drainFake(t)
@@ -259,6 +261,7 @@ func TestDrainUsageErrors(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan focus` is removed
 func TestFocusIsRemovedInEveryMode(t *testing.T) {
 	for _, tc := range []struct {
 		mode string
@@ -299,6 +302,7 @@ func TestFocusAliasSuppressesTheNoticeOnAConfigLoadError(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain allow` releases a `no-auto` bead inside an epic drain
 func TestDrainAllow(t *testing.T) {
 	allowed := func(t *testing.T, opts options) [][2]string {
 		t.Helper()
@@ -380,6 +384,7 @@ func skipPayload(t *testing.T, out string) map[string]any {
 	return payload
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain add --if-absent` enrolls safely and idempotently
 func TestDrainAddIfAbsentEpic(t *testing.T) {
 	t.Run("adds, with the output of a plain add", func(t *testing.T) {
 		opts := drainOptions(t, "drains")
@@ -476,6 +481,7 @@ func TestDrainAddIfAbsentEpic(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain add --if-absent` enrolls safely and idempotently
 func TestDrainAddIfAbsentOneBead(t *testing.T) {
 	t.Run("adds", func(t *testing.T) {
 		opts := drainOptions(t, "drains")

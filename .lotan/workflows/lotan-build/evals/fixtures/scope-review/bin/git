@@ -11,19 +11,17 @@ esc() {
 }
 
 main() {
-  case "$*" in
-    diff* | "log "* | show*)
-      cat <<'EOF'
-diff --git a/internal/drain/list.go b/internal/drain/list.go
---- a/internal/drain/list.go
-+++ b/internal/drain/list.go
-@@ -41,7 +41,7 @@ func page(items []Item, n, size int) []Item {
--	end := (n + 1) * size + 1
-+	end := min((n+1)*size, len(items))
- 	return items[n*size : end]
+  case " $* " in
+    *" diff "* | *" log "* | *" show "*)
+      base64 -d <<'EOF'
+ZGlmZiAtLWdpdCBhL2ludGVybmFsL2RyYWluL2xpc3QuZ28gYi9pbnRlcm5hbC9kcmFpbi9saXN0
+LmdvCi0tLSBhL2ludGVybmFsL2RyYWluL2xpc3QuZ28KKysrIGIvaW50ZXJuYWwvZHJhaW4vbGlz
+dC5nbwpAQCAtNDEsNyArNDEsNyBAQCBmdW5jIHBhZ2UoaXRlbXMgW11JdGVtLCBuLCBzaXplIGlu
+dCkgW11JdGVtIHsKLQllbmQgOj0gKG4gKyAxKSAqIHNpemUgKyAxCisJZW5kIDo9IG1pbigobisx
+KSpzaXplLCBsZW4oaXRlbXMpKQogCXJldHVybiBpdGVtc1tuKnNpemUgOiBlbmRdCg==
 EOF
       ;;
-    fetch* | push* | commit* | add* | worktree* | checkout* | rm* | restore* | reset* | switch* | stash*) echo "ok" ;;
+    *" fetch "* | *" push "* | *" commit "* | *" add "* | *" worktree "* | *" checkout "* | *" rm "* | *" restore "* | *" reset "* | *" switch "* | *" stash "*) echo "ok" ;;
     *) ;;
   esac
 }

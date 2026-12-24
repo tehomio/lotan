@@ -25,17 +25,19 @@ import (
 // rather than held in memory so a reload does not respawn a pane for a pair it
 // already gave up on.
 type MainSyncState struct {
-	Active        bool
-	PaneID        string
-	StartedAt     string // RFC3339 timestamp of main_sync.started
-	HeadSHA       string
-	BaseSHA       string
-	BaseRef       string
-	Reason        string
-	BackedOffHead string // HeadSHA of the last failed/timed-out attempt
-	BackedOffBase string // BaseSHA of the last failed/timed-out attempt
-	LastOutcome   string // "completed", "failed", or "timeout"
-	LastReason    string
+	Active              bool
+	PaneID              string
+	StartedAt           string // RFC3339 timestamp of main_sync.started
+	HeadSHA             string
+	BaseSHA             string
+	BaseRef             string
+	Reason              string
+	BackedOffHead       string // HeadSHA of the last failed/timed-out attempt
+	BackedOffBase       string // BaseSHA of the last failed/timed-out attempt
+	LastOutcome         string // "completed", "failed", or "timeout"
+	LastReason          string
+	ConsecutiveFailures int      // consecutive main_sync.failed events on BackedOffHead since last completion
+	RecentSpawns        []string // RFC3339 timestamps of recent main_sync.started events
 }
 
 // ResearchEndSignal is what a Research pane reported when it ended: outcome

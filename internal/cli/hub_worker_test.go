@@ -72,9 +72,9 @@ func TestWorkerConductorWakesForALease(t *testing.T) {
 
 // workerIdentityRepo is a git repository with committed config committed,
 // home-local config local, user-wide [server] table server, origin set to
-// remote (when non-empty) and a .beads/config.yaml carrying prefix (when
-// non-empty).
-func workerIdentityRepo(t *testing.T, committed, local, server, remote, prefix string) config.Config {
+// remote (when non-empty), a .beads/config.yaml carrying prefix (when
+// non-empty) and a .beads/metadata.json naming database (when non-empty).
+func workerIdentityRepo(t *testing.T, committed, local, server, remote, prefix, database string) config.Config {
 	t.Helper()
 	isolateEnvironment(t)
 	home := fitHome(t)
@@ -109,6 +109,14 @@ func workerIdentityRepo(t *testing.T, committed, local, server, remote, prefix s
 			t.Fatal(err)
 		}
 	}
+	if database != "" {
+		if err := os.MkdirAll(filepath.Join(root, ".beads"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, config.TrackerMetadataRelPath), []byte(`{"dolt_database":"`+database+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg, err := config.Load(root, "")
 	if err != nil {
 		t.Fatal(err)
@@ -118,17 +126,17 @@ func workerIdentityRepo(t *testing.T, committed, local, server, remote, prefix s
 
 func TestWorkerIdentityDescribesTheRepositoryToTheHub(t *testing.T) {
 	cases := []struct {
-		name, committed, local, server, remote, prefix string
-		want                                           *hubpb.RepoTrackerInfo
-		wantSlots                                      int32
-		wantTags                                       []string
+		name, committed, local, server, remote, prefix, database string
+		want                                                     *hubpb.RepoTrackerInfo
+		wantSlots                                                int32
+		wantTags                                                 []string
 	}{
 		{
 			name:      "shared tracker",
-			committed: "[tracker]\nshape = \"server\"\nserver_host = \"dolt.internal\"\nserver_port = 3307\nserver_database = \"app\"\n[worktree]\nbase_ref = \"origin/main\"\n",
-			local:     "[zellij]\nmax_panes = 6\n",
+			committed: "[worktree]\nbase_ref = \"origin/main\"\n",
+			local:     "[zellij]\nmax_panes = 6\n[tracker]\nshape = \"server\"\nserver_host = \"dolt.internal\"\nserver_port = 3307\n",
 			server:    "enabled = true\nmode = \"worker\"\nworker_tags = [\"gpu\", \"big\"]\n",
-			remote:    "git@example.com:org/app.git", prefix: "app",
+			remote:    "git@example.com:org/app.git", prefix: "app", database: "app",
 			want: &hubpb.RepoTrackerInfo{
 				DoltHost: "dolt.internal", DoltPort: 3307, DoltDatabase: "app", DoltPrefix: "app",
 				GitRemoteUrl: "git@example.com:org/app.git", DefaultBranch: "main",
@@ -145,7 +153,7 @@ func TestWorkerIdentityDescribesTheRepositoryToTheHub(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := workerIdentityRepo(t, tc.committed, tc.local, tc.server, tc.remote, tc.prefix)
+			cfg := workerIdentityRepo(t, tc.committed, tc.local, tc.server, tc.remote, tc.prefix, tc.database)
 			req := &hubpb.RegisterRequest{}
 			workerIdentity(req, cfg, serverFor(cfg))
 			if req.GetMode() != hubclient.ModeWorker {

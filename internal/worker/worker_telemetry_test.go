@@ -114,6 +114,7 @@ func usageRecords(records []events.Event) []events.Event {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary event (R6)
 func TestRunAppendsWorkerUsageFromTheFile(t *testing.T) {
 	records, stderr, _ := runUsage(t, `printf '%s' '{"persona":"p","input_tokens":9007199254740993,"spawn":"forged","subagents":[{"persona":"s","count":2}]}' > "$LOTAN_USAGE_FILE"`)
 	usage := usageRecords(records)
@@ -161,6 +162,7 @@ func paddedObject(size int) string {
 	return head + strings.Repeat("x", size-len(head)-len(tail)) + tail
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary event (R6)
 func TestRunIgnoresAnOversizedOrMalformedUsageFile(t *testing.T) {
 	tmp := t.TempDir()
 	write := func(name, body string) string {

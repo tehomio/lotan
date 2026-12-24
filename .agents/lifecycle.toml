@@ -1,7 +1,39 @@
+[quality_gates]
+test = "mise run go:test && mise run hubui:test"
+lint = "mise run go:lint"
+format = "mise run go:format"
+
 [release]
 mode = "release-please"
 release_pr_merge = "auto"
 workflow_name = "release-please"
+
+# Data-only release-pipeline contract (patterns and bounded numeric caps; never commands, URLs or
+# secrets). The agentic release pipeline reads it to risk-score release candidates, bound RC
+# qualification, and find the golden bug-bead regression dataset.
+[release.pipeline]
+archetype = "versioned-artifact"
+deterministic_timeout_minutes = 20
+agentic_timeout_minutes = 15
+max_rc_cycles = 2
+staging_required_for = ["solo", "migration", "ui"]
+golden_dataset_dir = ".agents/benchmarks/release-regression"
+tier_a_timeout_minutes = 5
+tier_b_max_tasks = 8
+tier_b_max_cost_usd = 5.0
+
+[release.pipeline.risk_paths]
+solo_prefixes = [
+  "internal/hubstore/migrations.go",
+  "proto/",
+  "internal/hubvault/",
+  "internal/hubdeploy/",
+  "internal/sandbox/",
+  "internal/update/",
+]
+solo_tokens = ["auth", "vault", "sandbox", "migration", "deploy", "update"]
+migration_files = ["internal/hubstore/migrations.go"]
+proto_files = ["proto/lotan/hub/v1/hub.proto"]
 
 [architecture]
 path = "ARCHITECTURE.md"
@@ -29,9 +61,15 @@ max_remediation_rounds = 2
 [spec_tests]
 enabled = true
 spec_glob = "openspec/specs/lotan/*/spec.md"
-test_globs = ["internal/itest/**/*_test.go"]
+test_globs = [
+  "internal/**/*_test.go",
+  ".lotan/harness/lotan/test/*.test.ts",
+  "internal/hubui/web/test/*.test.ts",
+  "internal/hubui/web/test/*.test.tsx",
+  "internal/hubui/web/e2e/*.spec.ts",
+]
 run_command = "mise run go:test:it"
-coverage_mode = "diff"
+coverage_mode = "all"
 require_every_spec = true
 waiver_file = ".agents/spec-waivers.toml"
 
@@ -47,3 +85,21 @@ paths = [
 max_probes = 6
 timeout_seconds = 300
 guidance = "Probe real compiled CLI, Hub HTTP/SSE, and supervisor flow contracts in ephemeral $TMPDIR sandboxes; leave git status clean."
+
+# Numeric-only CI SLOs for tehomio/lotan itself (no commands, URLs, paths or secrets). The
+# go-integration job records the Tier-1 suite with `lotan devops record` and checks it with
+# `lotan devops check` (a breach warns; the runner-speed-normalized wall-clock step gates);
+# the hub's change-point detector watches the pushed history.
+[devops]
+enabled = true
+ci_wall_p50_seconds = 240
+ci_wall_p90_seconds = 480
+ci_queue_p90_seconds = 60
+min_cache_hit_ratio = 0.80
+max_flake_rate = 0.02
+max_flake_waste_minutes_per_week = 30
+
+[devops.suites.tier1-integration]
+max_duration_seconds = 60
+p90_seconds = 45
+max_test_seconds = 30

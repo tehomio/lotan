@@ -71,7 +71,7 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: CI and nightly workflows gate PRs on Tier-1 race runs and audit
 
-`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) and `lotan spec check` (with `--diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator, failing when the measured suite wall-clock exceeds `75s` (the `60s` budget plus a `15s` runner-jitter margin). `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`.
+`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) and `lotan spec check` (with `--diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator, failing on a test failure, recording the run with `lotan devops record --format go-test-json --suite tier1-integration` and checking it with `lotan devops check` against `[devops.suites.tier1-integration]` in `.agents/lifecycle.toml` (a breach of that SLO is a warning only), and gating the wall-clock with one rule: warning when the raw suite wall-clock exceeds `60s`, failing when the runner-speed-normalized wall-clock (raw wall-clock divided by a same-runner CPU-probe slowness factor clamped to `1x–2x`) exceeds `75s` (the `60s` budget plus a `15s` margin), and failing regardless of calibration above a `150s` hard stop (also the `go test -timeout`), so an otherwise green run never fails only because the shared runner is slow. `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`.
 
 #### Scenario: PR CI gates on integration audit, bidirectional spec check, and race-enabled Tier-1 execution
 - **WHEN** a pull request runs `.github/workflows/ci.yml`
@@ -88,7 +88,19 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
 
-`internal/spectrace` and `lotan spec check` SHALL recognize universal source-comment annotations (`@spec-ref: <spec>#<Title>`, `@spec-waiver: <spec>#<Title> | <reason>`, `@spec-drift-reviewed: <id>`) in any language alongside Go `itest.Register` `SpecRefs` and optional structured TOML waivers (`waiver_file`). They SHALL enforce Test -> Spec resolution and drift (failing on dangling refs, referenced `REMOVED` requirements, or `MODIFIED` requirements without a changed test file or drift-review note) AND Spec -> Test coverage: failing on uncovered `ADDED`/`MODIFIED` requirements in `coverage_mode = "diff"`, failing on any uncovered requirement in `coverage_mode = "all"`, and failing on any 0%-covered unwaived spec file when `require_every_spec = true`. In `coverage_mode = "diff"`, coverage and drift SHALL inspect only canonical `spec_glob` files and ignore unarchived planning deltas under `openspec/changes/*/specs/` until they are synced or archived. `tehomio/lotan` SHALL enable `[spec_tests]` in `.agents/lifecycle.toml` with `coverage_mode = "diff"` and `require_every_spec = true`.
+`internal/spectrace` and `lotan spec check` SHALL recognize universal source-comment annotations (`@spec-ref: <spec>#<Title>`, `@spec-waiver: <spec>#<Title> | <reason>`, `@spec-drift-reviewed: <id>`) in any language alongside Go `itest.Register` `SpecRefs` and optional structured TOML waivers (`waiver_file`). They SHALL enforce Test -> Spec resolution and drift (failing on dangling refs, referenced `REMOVED` requirements, or `MODIFIED` requirements without a changed test file or drift-review note) AND Spec -> Test coverage: failing on uncovered `ADDED`/`MODIFIED` requirements in `coverage_mode = "diff"`, failing on any uncovered requirement in `coverage_mode = "all"`, and failing on any 0%-covered unwaived spec file when `require_every_spec = true`. In both coverage modes, coverage and drift SHALL inspect only canonical `spec_glob` files and SHALL NOT count unarchived planning deltas under `openspec/changes/*/specs/` (which describe work not built yet) until they are synced or archived; such deltas stay indexed so a `@spec-ref:` to them resolves. `tehomio/lotan` SHALL enable `[spec_tests]` in `.agents/lifecycle.toml` with `coverage_mode = "all"`, `require_every_spec = true`, `run_command = "mise run go:test:it"`, and multi-boundary `test_globs` covering all CI-gated behavioral suites (`internal/**/*_test.go`, `.lotan/harness/lotan/test/*.test.ts`, `internal/hubui/web/test/*.test.ts`, `internal/hubui/web/test/*.test.tsx`, `internal/hubui/web/e2e/*.spec.ts`). Entries in `.agents/spec-waivers.toml` SHALL be restricted to five allowlisted non-unit/non-IT categories (`external-repo:`, `ci-workflow:`, `repro-or-container:`, `skill-eval:`, `meta-or-one-time-migration:`), each citing its concrete verifier; waiving live Go, TypeScript, or Hub UI runtime behavior SHALL be prohibited.
+
+#### Scenario: Full-repo `coverage_mode = "all"` enforces 100% requirement coverage across multi-boundary suites
+
+- **WHEN** `lotan spec check --all --require-every-spec --json` runs on `tehomio/lotan` with `[spec_tests] coverage_mode = "all"` and multi-boundary `test_globs`
+- **THEN** every `### Requirement:` across `openspec/specs/lotan/*/spec.md` resolves either to >=1 genuine behavioral Go/TypeScript/Playwright test (`@spec-ref:` or `itest.Register` `SpecRefs`) or to an allowlisted entry in `.agents/spec-waivers.toml`, and `lotan spec check` exits `0`
+- **AND** adding an uncovered `### Requirement:` or introducing a dangling `@spec-ref:` fails closed with exit `1`
+
+#### Scenario: Unarchived planning deltas are not counted in either coverage mode
+
+- **WHEN** an unarchived change under `openspec/changes/<change>/specs/` ADDs a requirement that no test binds yet
+- **THEN** `lotan spec check` in `coverage_mode = "diff"` and in `coverage_mode = "all"` (or `--all`) neither counts nor reports that requirement, and exits `0`
+- **AND** once the requirement is synced into the canonical `spec_glob` files it is counted, and an unbound one fails closed with exit `1`
 
 #### Scenario: Language-agnostic `@spec-ref:` and `@spec-waiver:` satisfy bidirectional check
 
@@ -115,3 +127,13 @@ Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51
 #### Scenario: Tier-1 suite and audit stay within budget with full manifest coverage
 - **WHEN** `mise run go:test:it` and `mise run go:it:audit` execute after adding `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07`
 - **THEN** all 51 Tier-1 scenarios pass with `-race` and zero `time.Sleep`, and `itaudit` verifies every new plugin, CLI command, and Hub route manifest binding
+
+### Requirement: Tier-2 Ephemeral Real-Stack RC Sandbox qualification journey
+
+`internal/itest/live` SHALL include a Tier-2 live journey (`IT-LIVE-05`) verifying the real-stack RC qualification seam: forward Postgres migration from `v(N-1)` to the RC schema, real Dolt with checksum-pinned `bd` (`v1.3.4`), CLI upgrade self-check, and structured `ReleaseReadiness` output, skipping cleanly when local dependencies are absent and failing closed under `LOTAN_ITEST_LIVE_STRICT=1`.
+
+#### Scenario: Tier-2 RC Sandbox journey runs strictly in CI and skips gracefully when local services are absent
+
+- **WHEN** `mise run go:test:it:live` runs locally without `LOTAN_TEST_POSTGRES_DSN` or `dolt`/`bd`
+- **THEN** `IT-LIVE-05` skips cleanly with a diagnostic message
+- **AND** when `LOTAN_ITEST_LIVE_STRICT=1` is set with Postgres, Dolt, and `bd v1.3.4` present, `IT-LIVE-05` verifies `v(N-1)->RC` schema upgrade, tracker operations, and valid `lotan.release.readiness/v1` output

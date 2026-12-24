@@ -329,6 +329,7 @@ func sandboxBackend(t *testing.T) string {
 func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-506
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-03",
 		Boundary: "live",

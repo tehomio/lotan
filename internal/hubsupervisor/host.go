@@ -6,9 +6,14 @@
 // merge (ServerForge), the Hub's Connect streams for loop actions
 // (ServiceRelay) and the trusted deploy executor for approved deploys
 // (DeployRunner). A ReleaseTrainWatcher moves a repository to patch-only when
-// it cuts a .0 release, a BranchSyncer keeps held pull requests current
-// with their base, and a ReleasePRManager drives Release Please PRs from
-// discovery through merge to a verified release.
+// it cuts a .0 release, a BranchSyncer watches held pull requests for
+// merge conflicts without updating branches, and a ReleasePRManager drives
+// Release Please PRs from discovery through merge to a verified release. A
+// ReleasePipelineManager, when configured, drives release plans through RC
+// qualification, Ring 0b staging and the Ring 1 production soak, gates the
+// ReleasePRManager on a head_sha-pinned attestation (AttestationGate), freezes
+// the train on a soak failure (HandleSoakFailure), and applies the
+// release-plan-approve and release-promote approval decisions.
 //
 // A flow's happy path stays on the server. Every exception a flow raises is
 // delivered to the connected thin supervisors as a SupervisorWake through a
@@ -22,6 +27,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +37,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -40,6 +48,18 @@ const (
 	DefaultTick = 15 * time.Second
 	// DefaultWatchInterval is the release-train watcher's cadence.
 	DefaultWatchInterval = time.Minute
+	// ReleaseOwnerFlowName is the flow name of the release-owner idle check's
+	// wakes and the Host's run slot.
+	ReleaseOwnerFlowName = hubstore.ReleaseOwnerFlowName
+	// WakeReleaseOwnerIdle escalates a release owner record that has seen no
+	// owner action for DefaultReleaseOwnerIdleAfter.
+	WakeReleaseOwnerIdle = "release-owner-idle"
+	// DefaultReleaseOwnerCheckInterval is how often Host checks release owners
+	// for idleness.
+	DefaultReleaseOwnerCheckInterval = time.Minute
+	// DefaultReleaseOwnerIdleAfter is how long an admin release owner may be
+	// inactive before Host raises one release-owner-idle escalation.
+	DefaultReleaseOwnerIdleAfter = 12 * time.Hour
 	// DefaultRunTimeout bounds one flow run that declares no bound of its own.
 	DefaultRunTimeout = 10 * time.Minute
 	// minTick floors a Tick derived from short watcher or syncer intervals.
@@ -60,6 +80,20 @@ type WakeSink interface {
 }
 
 var _ WakeSink = (*hubserver.Service)(nil)
+
+// ReleaseOwnerReader reads a repository's release owner record from
+// hub_flow_state.
+type ReleaseOwnerReader interface {
+	GetReleaseOwner(ctx context.Context, hubRepoID string) (hubstore.ReleaseOwner, error)
+}
+
+// ReleaseOwnerStore lists repositories and reads their release owner records.
+type ReleaseOwnerStore interface {
+	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
+	ReleaseOwnerReader
+}
+
+var _ ReleaseOwnerStore = hubstore.Store(nil)
 
 // Options configures a Host. Flows are built by the caller with their
 // server-side sources; a flow's nil dependency degrades as the flow defines.
@@ -84,6 +118,11 @@ type Options struct {
 	// ReleasePRs, when set, runs every ReleasePRsInterval.
 	ReleasePRs         *ReleasePRManager
 	ReleasePRsInterval time.Duration
+	// ReleasePipeline, when set, runs every ReleasePipelineInterval and
+	// receives the release-plan-approve and release-promote decisions; nil
+	// (the default) leaves the release pipeline off.
+	ReleasePipeline         *ReleasePipelineManager
+	ReleasePipelineInterval time.Duration
 	// Deploy, when set, executes approved deploys instead of waking the LLM.
 	Deploy *DeployRunner
 	// Webhooks, when set, configures push alert webhooks ingested via
@@ -98,9 +137,20 @@ type Options struct {
 	// level kinds the run stopped reporting (StaleReconciler.PruneLevel).
 	Stale         *StaleReconciler
 	StaleInterval time.Duration
-	Tick          time.Duration
-	Now           func() time.Time
-	Log           *slog.Logger
+	// ReleaseOwners, when set, is polled every ReleaseOwnerInterval to raise
+	// one release-owner-idle escalation after ReleaseOwnerIdleAfter without an
+	// owner action. When nil, Host reuses a ReleaseOwnerStore from Stale,
+	// Watcher, ReleasePRs, BranchSync or Counters if one implements it.
+	ReleaseOwners         ReleaseOwnerStore
+	ReleaseOwnerInterval  time.Duration
+	ReleaseOwnerIdleAfter time.Duration
+	// DevOps, when set, resolves the DevOps flow's targets and stores the
+	// reports Host.IngestDevOpsReport receives; after every DevOps run it
+	// tells OnChange which repositories the run evaluated.
+	DevOps *ServerDevOpsTargets
+	Tick   time.Duration
+	Now    func() time.Time
+	Log    *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -115,6 +165,8 @@ type Host struct {
 	// approvalDecided carries decided deploy approvals queued by
 	// QueueApprovalDecided and drained asynchronously inside Run.
 	approvalDecided chan hubstore.Approval
+	// mirrorReady wakes Run when MirrorReady re-armed the periodic runs.
+	mirrorReady chan struct{}
 
 	mu        sync.Mutex
 	last      map[string]time.Time
@@ -123,6 +175,10 @@ type Host struct {
 	syncedAt  time.Time
 	releaseAt time.Time
 	staleAt   time.Time
+	// pipelineAt is the release pipeline manager's last run.
+	pipelineAt        time.Time
+	ownerCheckedAt    time.Time
+	ownerIdleNotified map[string]string
 }
 
 type pendingWake struct {
@@ -135,6 +191,13 @@ func New(o Options) (*Host, error) {
 	reg, err := supervisorflows.NewRegistry(o.Flows...)
 	if err != nil {
 		return nil, err
+	}
+	if o.Webhooks != nil {
+		if f, ok := reg.Get(supervisorflows.AlertsFlowName); ok {
+			if af, ok := f.(*supervisorflows.AlertsFlow); ok && af.WebhookSource == nil {
+				af.WebhookSource = o.Webhooks.Source
+			}
+		}
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -154,6 +217,18 @@ func New(o Options) (*Host, error) {
 	if o.StaleInterval <= 0 {
 		o.StaleInterval = DefaultStaleReconcileInterval
 	}
+	if o.ReleasePipelineInterval <= 0 {
+		o.ReleasePipelineInterval = DefaultReleasePipelineInterval
+	}
+	if o.ReleaseOwners == nil {
+		o.ReleaseOwners = releaseOwnerStoreFrom(o)
+	}
+	if o.ReleaseOwnerInterval <= 0 {
+		o.ReleaseOwnerInterval = DefaultReleaseOwnerCheckInterval
+	}
+	if o.ReleaseOwnerIdleAfter <= 0 {
+		o.ReleaseOwnerIdleAfter = DefaultReleaseOwnerIdleAfter
+	}
 	if o.Tick <= 0 {
 		// A short configured interval must fire promptly, not a Tick late.
 		o.Tick = DefaultTick
@@ -169,25 +244,35 @@ func New(o Options) (*Host, error) {
 		if o.Stale != nil {
 			o.Tick = min(o.Tick, o.StaleInterval)
 		}
+		if o.ReleasePipeline != nil {
+			o.Tick = min(o.Tick, o.ReleasePipelineInterval)
+		}
+		if o.ReleaseOwners != nil {
+			o.Tick = min(o.Tick, o.ReleaseOwnerInterval)
+		}
 		o.Tick = max(o.Tick, minTick)
 	}
 	sems := map[string]chan struct{}{
 		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
-		ReleasePRsFlowName: make(chan struct{}, 1),
+		ReleasePRsFlowName: make(chan struct{}, 1), ReleasePipelineFlowName: make(chan struct{}, 1), ReleaseOwnerFlowName: make(chan struct{}, 1),
 	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
 	}
-	// The syncer's and the release PR manager's first run waits one
-	// interval, so startup does not race the registration of repositories.
+	// The syncer's, the release PR manager's and the release pipeline's
+	// first run waits one interval, so startup does not race the
+	// registration of repositories.
 	return &Host{
-		o:               o,
-		reg:             reg,
-		sems:            sems,
-		approvalDecided: make(chan hubstore.Approval, approvalQueueCap),
-		last:            map[string]time.Time{},
-		syncedAt:        o.Now(),
-		releaseAt:       o.Now(),
+		o:                 o,
+		reg:               reg,
+		sems:              sems,
+		approvalDecided:   make(chan hubstore.Approval, approvalQueueCap),
+		mirrorReady:       make(chan struct{}, 1),
+		last:              map[string]time.Time{},
+		ownerIdleNotified: map[string]string{},
+		syncedAt:          o.Now(),
+		releaseAt:         o.Now(),
+		pipelineAt:        o.Now(),
 	}, nil
 }
 
@@ -221,15 +306,51 @@ func (h *Host) Run(ctx context.Context) {
 	defer wg.Wait()
 	t := time.NewTicker(h.o.Tick)
 	defer t.Stop()
+	// A periodic run walks repositories in turn, so it never waits for a
+	// mirror's first clone: that repository is skipped until it is ready.
+	// An explicit trigger (an approval, an operator) still waits for it.
+	periodic := hubcloseout.NoCloneWait(ctx)
 	for {
-		h.startDue(ctx, &wg)
+		h.startDue(periodic, &wg)
 		select {
 		case <-ctx.Done():
 			return
 		case a := <-h.approvalDecided:
 			wg.Go(func() { h.ApprovalDecided(ctx, a) })
+		case <-h.mirrorReady:
 		case <-t.C:
 		}
+	}
+}
+
+// MirrorReady is told that a repository's mirror finished its first clone.
+// A periodic run never waits for one and skips that repository, so every
+// periodic flow and the release-train watcher are made due again and Run is
+// woken to start them at once, not an interval later. A run still in flight
+// runs again as soon as it ends.
+func (h *Host) MirrorReady() {
+	h.mu.Lock()
+	clear(h.last)
+	h.watchedAt = time.Time{}
+	h.mu.Unlock()
+	h.wake()
+}
+
+func (h *Host) wake() {
+	select {
+	case h.mirrorReady <- struct{}{}:
+	default:
+	}
+}
+
+// wakeIfRearmed wakes Run when MirrorReady made a periodic run due again
+// while it was in flight (rearmed reads that, under h.mu).
+func (h *Host) wakeIfRearmed(rearmed func() bool) {
+	h.mu.Lock()
+	due := rearmed()
+	h.mu.Unlock()
+	if due {
+		h.wake()
 	}
 }
 
@@ -260,16 +381,30 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if staleDue {
 		h.staleAt = now
 	}
+	pipelineDue := h.o.ReleasePipeline != nil && now.Sub(h.pipelineAt) >= h.o.ReleasePipelineInterval && h.tryAcquire(ReleasePipelineFlowName)
+	if pipelineDue {
+		h.pipelineAt = now
+	}
+	ownerDue := h.o.ReleaseOwners != nil && now.Sub(h.ownerCheckedAt) >= h.o.ReleaseOwnerInterval && h.tryAcquire(ReleaseOwnerFlowName)
+	if ownerDue {
+		h.ownerCheckedAt = now
+	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
-			defer h.release(name)
+			defer func() {
+				h.release(name)
+				h.wakeIfRearmed(func() bool { return h.last[name].IsZero() })
+			}()
 			h.logRun(name, h.run(ctx, name, supervisorflows.TriggerPeriodic))
 		})
 	}
 	if watch {
 		wg.Go(func() {
-			defer h.release(ReleaseTrainFlowName)
+			defer func() {
+				h.release(ReleaseTrainFlowName)
+				h.wakeIfRearmed(func() bool { return h.watchedAt.IsZero() })
+			}()
 			h.logRun(ReleaseTrainFlowName, h.watchReleases(ctx))
 		})
 	}
@@ -291,6 +426,18 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 			h.logRun(StaleReconcileName, h.reconcileStale(ctx))
 		})
 	}
+	if pipelineDue {
+		wg.Go(func() {
+			defer h.release(ReleasePipelineFlowName)
+			h.logRun(ReleasePipelineFlowName, h.syncReleasePipeline(ctx))
+		})
+	}
+	if ownerDue {
+		wg.Go(func() {
+			defer h.release(ReleaseOwnerFlowName)
+			h.logRun(ReleaseOwnerFlowName, h.checkReleaseOwners(ctx))
+		})
+	}
 }
 
 func (h *Host) reconcileStale(ctx context.Context) error {
@@ -304,6 +451,9 @@ func (h *Host) logRun(name string, err error) {
 	case err == nil:
 	case errors.Is(err, hubcloseout.ErrMergeBlocked):
 		h.o.Log.Info("supervisor flow held a merge for the release train", "flow", name, "detail", err)
+	case hubcloseout.OnlyMirrorNotReady(err):
+		// The mirror logs its own first-clone failures once per episode.
+		h.o.Log.Debug("supervisor flow skipped repositories whose mirror is not cloned yet", "flow", name, "detail", err)
 	default:
 		h.o.Log.Warn("supervisor flow failed", "flow", name, "err", err)
 	}
@@ -326,10 +476,12 @@ func (h *Host) RunFlow(ctx context.Context, name string) error {
 
 // QueueApprovalDecided enqueues a decided approval for asynchronous execution
 // inside Host.Run without blocking the caller (e.g. an HTTP /decide handler).
-// Non-deploy approvals are ignored; if the buffer is full, the decision is
-// dropped with a warning and settled on the next periodic deploy tick.
+// Deploy approvals, and release-plan-approve and release-promote approvals
+// when the release pipeline is hosted, are queued; others are ignored. If the
+// buffer is full, the decision is dropped with a warning and settled on the
+// next periodic deploy or release pipeline tick.
 func (h *Host) QueueApprovalDecided(a hubstore.Approval) {
-	if a.Kind != supervisorflows.DeployCardKind {
+	if a.Kind != supervisorflows.DeployCardKind && !h.releaseApproval(a) {
 		return
 	}
 	select {
@@ -382,9 +534,16 @@ func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []sup
 
 // ApprovalDecided runs the flow waiting on a decided approval; it is the
 // Hub's ApprovalDecided hook. A deploy decision runs the deploy flow now
-// rather than on its next tick. It runs synchronously, the whole deploy
+// rather than on its next tick. A release-plan-approve or release-promote
+// decision is applied by the release pipeline manager; an approved promotion
+// then runs the release PR manager at once, so the Release Please PR of the
+// promoted head is no longer held. It runs synchronously, the whole deploy
 // included, so a caller on a request path should dispatch it asynchronously.
 func (h *Host) ApprovalDecided(ctx context.Context, a hubstore.Approval) {
+	if h.releaseApproval(a) {
+		h.logRun(ReleasePipelineFlowName, h.releaseApprovalDecided(ctx, a))
+		return
+	}
 	if a.Kind != supervisorflows.DeployCardKind {
 		return
 	}
@@ -404,11 +563,7 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	env := supervisorflows.Env{
-		Config: h.o.Config, Now: h.o.Now(), Trigger: trigger, Forge: h.o.Forge, Guardrails: h.o.Guardrails,
-		Relay: h.o.Relay,
-		Logf:  func(format string, args ...any) { h.o.Log.Info(fmt.Sprintf(format, args...), "flow", name) },
-	}
+	env := h.env(name, trigger)
 	var tc *tickCounters
 	if h.o.Counters != nil {
 		// A store that cannot be read skips the run rather than letting
@@ -424,6 +579,9 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 		h.o.Log.Warn("supervisor flow read a reset counter it could not load; budgets read as spent", "flow", name, "err", tc.err)
 	}
 	h.route(ctx, rep.Wakes)
+	if name == supervisorflows.DevOpsFlowName {
+		h.o.DevOps.changed()
+	}
 	if lf, ok := f.(supervisorflows.LevelFlow); ok && err == nil {
 		// A successful run that no longer reports a level condition closes
 		// its escalation, as the runner does for its local flows, except
@@ -431,6 +589,15 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 		h.o.Stale.PruneLevel(ctx, name, lf.LevelKinds(), rep)
 	}
 	return err
+}
+
+// env is the Env of one run of flow name.
+func (h *Host) env(name, trigger string) supervisorflows.Env {
+	return supervisorflows.Env{
+		Config: h.o.Config, Now: h.o.Now(), Trigger: trigger, Forge: h.o.Forge, Guardrails: h.o.Guardrails,
+		Relay: h.o.Relay,
+		Logf:  func(format string, args ...any) { h.o.Log.Info(fmt.Sprintf(format, args...), "flow", name) },
+	}
 }
 
 // WatchReleases runs the release-train watcher once and routes its wakes. It
@@ -483,6 +650,91 @@ func (h *Host) syncBranches(ctx context.Context) error {
 	return err
 }
 
+// releaseApproval reports whether a is a release pipeline approval the hosted
+// manager handles.
+func (h *Host) releaseApproval(a hubstore.Approval) bool {
+	return h.o.ReleasePipeline != nil && (a.Kind == releaseplan.PlanApproveKind || a.Kind == releaseplan.PromoteKind)
+}
+
+func (h *Host) releaseApprovalDecided(ctx context.Context, a hubstore.Approval) error {
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return err
+	}
+	promoted, wakes, err := h.o.ReleasePipeline.ApprovalDecided(ctx, a)
+	h.release(ReleasePipelineFlowName)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	if promoted {
+		err = errors.Join(err, h.SyncReleasePRs(ctx))
+	}
+	return err
+}
+
+// SyncReleasePipeline runs the release pipeline manager once and routes its
+// wakes. It waits, until ctx ends, for a manager run already in flight.
+func (h *Host) SyncReleasePipeline(ctx context.Context) error {
+	if h.o.ReleasePipeline == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleasePipelineFlowName)
+	return h.syncReleasePipeline(ctx)
+}
+
+func (h *Host) syncReleasePipeline(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	wakes, err := h.o.ReleasePipeline.Tick(ctx)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	return err
+}
+
+// errNoReleasePipeline is returned by the soak handlers when no release
+// pipeline is hosted.
+var errNoReleasePipeline = errors.New("hubsupervisor: the release pipeline is not hosted")
+
+// HandleSoakFailure handles a failed Ring 1 production soak (the Hub's
+// soak-result route): rollback via lgw5, release_hold and patch-only, the
+// queued plans frozen, a repro-first fix bead drained, and the urgent
+// release-soak-freeze wake routed. It waits for a manager run in flight.
+func (h *Host) HandleSoakFailure(ctx context.Context, hubRepoID, promoID, reason string) (SoakFailureOutcome, error) {
+	if h.o.ReleasePipeline == nil {
+		return SoakFailureOutcome{PromoID: promoID}, errNoReleasePipeline
+	}
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return SoakFailureOutcome{PromoID: promoID}, err
+	}
+	out, wakes, err := h.o.ReleasePipeline.HandleSoakFailure(ctx, hubRepoID, promoID, reason)
+	h.release(ReleasePipelineFlowName)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	return out, err
+}
+
+// HandleSoakHealthy records a healthy Ring 1 soak: Ring 2 opens and the plan
+// is released. It waits for a manager run in flight.
+func (h *Host) HandleSoakHealthy(ctx context.Context, hubRepoID, promoID string) error {
+	if h.o.ReleasePipeline == nil {
+		return errNoReleasePipeline
+	}
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return err
+	}
+	wakes, err := h.o.ReleasePipeline.HandleSoakHealthy(ctx, hubRepoID, promoID)
+	h.release(ReleasePipelineFlowName)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	return err
+}
+
+// routeNormalized normalizes wakes with flow and routes them.
+func (h *Host) routeNormalized(ctx context.Context, flow string, wakes []supervisorflows.WakeException) {
+	now := h.o.Now()
+	for i := range wakes {
+		wakes[i] = wakes[i].Normalize(flow, now)
+	}
+	h.route(ctx, wakes)
+}
+
 // SyncReleasePRs runs the release PR manager once and routes its wakes. It
 // waits, until ctx ends, for a manager run already in flight.
 func (h *Host) SyncReleasePRs(ctx context.Context) error {
@@ -506,6 +758,141 @@ func (h *Host) syncReleasePRs(ctx context.Context) error {
 	}
 	h.route(ctx, wakes)
 	return err
+}
+
+func releaseOwnerStoreFrom(o Options) ReleaseOwnerStore {
+	if o.Stale != nil {
+		if s, ok := o.Stale.Repos.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.Watcher != nil {
+		if s, ok := o.Watcher.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.ReleasePRs != nil {
+		if s, ok := o.ReleasePRs.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.BranchSync != nil {
+		if s, ok := o.BranchSync.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.Counters != nil {
+		if s, ok := o.Counters.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	return nil
+}
+
+// CheckReleaseOwners checks every repository's release owner record once and
+// raises one release-owner-idle escalation for any admin owner that has been
+// inactive for at least ReleaseOwnerIdleAfter.
+func (h *Host) CheckReleaseOwners(ctx context.Context) error {
+	if h.o.ReleaseOwners == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleaseOwnerFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleaseOwnerFlowName)
+	return h.checkReleaseOwners(ctx)
+}
+
+func (h *Host) checkReleaseOwners(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	repos, err := h.o.ReleaseOwners.ListRepos(ctx)
+	if err != nil {
+		return err
+	}
+	now := h.o.Now()
+	var (
+		wakes []supervisorflows.WakeException
+		errs  []error
+	)
+	for _, repo := range repos {
+		owner, err := h.o.ReleaseOwners.GetReleaseOwner(ctx, repo.HubRepoID)
+		switch {
+		case errors.Is(err, hubstore.ErrNotFound):
+			h.clearOwnerIdle(repo.HubRepoID)
+			continue
+		case err != nil:
+			errs = append(errs, fmt.Errorf("release owner %s: %w", repo.HubRepoID, err))
+			continue
+		case owner.OwnerRole != hubserver.RoleAdmin:
+			h.clearOwnerIdle(repo.HubRepoID)
+			continue
+		}
+		lastActive := owner.LastActiveAt
+		if lastActive.IsZero() {
+			lastActive = owner.TakenAt
+		}
+		if lastActive.IsZero() {
+			continue
+		}
+		idleFor := now.Sub(lastActive)
+		if idleFor < h.o.ReleaseOwnerIdleAfter {
+			h.clearOwnerIdle(repo.HubRepoID)
+			continue
+		}
+		idleKey := fmt.Sprintf("%s|%d|%d", owner.OwnerName, owner.Generation, lastActive.UnixNano())
+		if !h.markOwnerIdle(repo.HubRepoID, idleKey) {
+			continue
+		}
+		w := supervisorflows.WakeException{
+			Flow:     ReleaseOwnerFlowName,
+			Kind:     WakeReleaseOwnerIdle,
+			Severity: supervisorflows.WakeEscalate,
+			Repo:     repo.HubRepoID,
+			Target:   repo.HubRepoID,
+			Summary: supervisorflows.Scrub(
+				fmt.Sprintf("release ownership for %s held by %s has been idle for %s", repo.HubRepoID, owner.OwnerName, idleFor.Truncate(time.Minute)),
+				400,
+			),
+			Facts: map[string]any{
+				"owner_name":     owner.OwnerName,
+				"owner_role":     owner.OwnerRole,
+				"taken_at":       owner.TakenAt.UTC().Format(time.RFC3339),
+				"last_active_at": lastActive.UTC().Format(time.RFC3339),
+				"idle_hours":     int(idleFor / time.Hour),
+				"generation":     owner.Generation,
+				"prs":            owner.PRs,
+				"epics":          owner.Epics,
+				"note":           owner.Note,
+			},
+			DedupKey: strings.Join([]string{
+				ReleaseOwnerFlowName,
+				WakeReleaseOwnerIdle,
+				repo.HubRepoID,
+				strconv.FormatInt(owner.Generation, 10),
+				strconv.FormatInt(lastActive.Unix(), 10),
+			}, "|"),
+		}
+		wakes = append(wakes, w.Normalize(ReleaseOwnerFlowName, now))
+	}
+	h.route(ctx, wakes)
+	return errors.Join(errs...)
+}
+
+func (h *Host) clearOwnerIdle(hubRepoID string) {
+	h.mu.Lock()
+	delete(h.ownerIdleNotified, hubRepoID)
+	h.mu.Unlock()
+}
+
+func (h *Host) markOwnerIdle(hubRepoID, idleKey string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ownerIdleNotified[hubRepoID] == idleKey {
+		return false
+	}
+	h.ownerIdleNotified[hubRepoID] = idleKey
+	return true
 }
 
 // route delivers normalized wakes, handing approved deploys to the deploy

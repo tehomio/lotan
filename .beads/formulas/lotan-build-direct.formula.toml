@@ -8,7 +8,7 @@
 
 formula = "lotan-build-direct"
 description = "Direct Build lane: claim, implement with behavioral tests, gated ARCHITECTURE.md update, review+test-verify (lifecycle review.rounds), PR, CI, lifecycle terminal gate (merge under merged-pr), optional deploy handoff and close"
-version = 7
+version = 8
 type = "workflow"
 phase = "vapor"
 
@@ -80,7 +80,7 @@ Spawn `{{engineer}}` in `{{run_worktree}}` to satisfy: {{goal}}.
 2. Implement every requirement and acceptance criterion in `{{goal}}` / `{{goal_bead}}` (never silently narrow scope or defer in-scope criteria; block or escalate with the exact conflict instead) and add minimal behavioral tests per `docs/testing.md` (zero new tests for refactors, config, docs, or covered behavior).
 3. Update canonical `docs/` as applicable.
 4. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test` (`lotan --json status | jq .lifecycle`), and commit. If a real fork needs human input with `$LOTAN_RUN` set, MUST use `lotan ask --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
-5. Skills gate: when the diff touches `.lotan/skills/` or `.lotan/workflows/`, standing approval covers the blast-radius eval (no extra ask): `lotan skill eval prepare --affected "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, then `lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10`, then `lotan skill eval score --plan <dir> --json`. Record the passing `lotan.skill.eval.suite.score/v1` summary (`passed: true`, 0 invalid, 0 missing) in this step's notes. Missing credentials or budget, or a failing score: stop and block the run; never skip the eval or substitute lint.
+5. Skills gate: when the diff touches `.lotan/skills/` or `.lotan/workflows/`, standing approval covers the blast-radius eval (no extra ask): `lotan skill eval prepare --affected "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, then `lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25`, then `lotan skill eval score --plan <dir> --json`. Record the passing `lotan.skill.eval.suite.score/v1` summary (`passed: true`, 0 invalid, 0 missing) in this step's notes. Missing credentials or budget, or a failing score: stop and block the run; never skip the eval or substitute lint.
 """
 acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs, and a passing blast-radius skill eval score recorded when skills or workflows changed."
 
@@ -213,7 +213,7 @@ acceptance = "All required CI checks green for the current PR head SHA (or gate-
 
 [[steps]]
 id = "merge"
-title = "Merge pull request per LOTAN_GIT_MERGE_STRATEGY (merge-only sync when conflicting or behind)"
+title = "Merge pull request per LOTAN_GIT_MERGE_STRATEGY (merge-only sync on conflicts)"
 phase = "ship"
 type = "task"
 needs = ["ci"]
@@ -229,7 +229,7 @@ In `{{run_worktree}}`, follow the claim's `gate=<g>`:
 - `ready-pr`: on green CI for the PR head run `gh pr ready <pr-number>` and apply `ready_for_review` reviewers/teams/labels (`gh pr edit`, per `.lotan/skills/lotan-pull-request.md`), recheck the head is unchanged (moved: rerun `ci`), and close noting `skipped: gate=ready-pr`; never merge.
 - `merged-pr`:
 1. Confirm CI is green on the PR's current head SHA.
-2. Run `gh pr view <pr-number> --json mergeable,mergeStateStatus`. When `mergeable` is `MERGEABLE` and `mergeStateStatus` is not `BEHIND`, skip any sync and continue to step 3. Only when `mergeable` is `CONFLICTING` or `mergeStateStatus` is `DIRTY` or `BEHIND`, sync by merge, never rebase: `lotan worktrees sync --worktree {{run_worktree}} --base "origin/${LOTAN_PR_BASE_BRANCH:-main}" --strategy merge` (a merge commit, then a normal `git push`; never `--force-with-lease`, never `--force`). On conflicts the sync aborts clean: resolve them in `{{run_worktree}}` or escalate, run `review_carry_forward.py --repo {{run_worktree}} --reviewed <reviewed-sha>` to scope re-review. After any merge-sync push (clean or after resolving conflicts), wait for green CI on the new head before re-checking the view.
+2. Run `gh pr view <pr-number> --json mergeable,mergeStateStatus`. When `mergeable` is `MERGEABLE` and `mergeStateStatus` is not `DIRTY` (including `CLEAN` and `BEHIND`), skip any sync and continue to step 3 (squash-merge directly). Only when `mergeable` is `CONFLICTING` or `mergeStateStatus` is `DIRTY`, sync by merge, never rebase: `lotan worktrees sync --worktree {{run_worktree}} --base "origin/${LOTAN_PR_BASE_BRANCH:-main}" --strategy merge` (a merge commit, then a normal `git push`; never `--force-with-lease`, never `--force`). On conflicts the sync aborts clean: resolve them in `{{run_worktree}}` or escalate, run `review_carry_forward.py --repo {{run_worktree}} --reviewed <reviewed-sha>` to scope re-review. After any merge-sync push (clean or after resolving conflicts), wait for green CI on the new head before re-checking the view.
 3. Hooks: for each entry of `lotan --json status | jq .lifecycle.hooks.pre_merge` in order (rules in `.lotan/workflows/lotan-build.md`): `command` runs `sh -c` in `{{run_worktree}}` with `timeout_seconds` (default 300), never in the scheduler; `skill` loads the skill; `persona` spawns that persona with `prompt`; `ask` runs `lotan ask --question "<prompt>" --option ...` (exempt from the single-fork cap). A failed `required` hook (default true) halts the step; otherwise note it and continue.
 4. Merge via `gh pr merge <pr-number> --${LOTAN_GIT_MERGE_STRATEGY:-squash} --match-head-commit <head-sha>` (never `--delete-branch`, never push to `main`; `LOTAN_GIT_MERGE_STRATEGY` must be squash|merge|rebase, halt otherwise). Record the merge commit SHA.
 """
@@ -242,14 +242,14 @@ phase = "close"
 type = "task"
 needs = ["merge"]
 description = """
-Persona: release-mechanic | architecture-documenter
+Persona: release-mechanic | architecture-diagrammer
 
 ```sh
 python3 .lotan/scripts/report_position.py build-direct.deploy-close "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-1. Only when gate is `merged-pr` and lifecycle `deploy_adapter.value` is set: if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$LOTAN_RUN` is set). Otherwise no deploy.
-2. Miro sync, only when gate is `merged-pr`, `lifecycle.architecture.miro.enabled.value` is `true`, and `arch_changed=true` (from `arch-docs`) or the merged diff touched `lifecycle.architecture.path.value`: spawn `architecture-documenter` with `docs-arch-miro-sync`. A Miro failure is a warning in this step's notes; never block closeout.
+1. Only when gate is `merged-pr`, lifecycle `deploy_adapter.value` is set, and the merge commit is already on `origin/<default branch>` (fetch and verify `git merge-base --is-ancestor <merge-sha> origin/<default branch>`; never deploy from an `epic/<id>` or feature branch — approval never overrides; read-only plans and probes stay allowed): if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$LOTAN_RUN` is set). If merged to an epic/feature branch and live rollout is needed, refuse rollout handoff, defer to a `post-merge` child of the epic (`bd create --parent <epic> --labels post-merge`, never `lotan blocked --by <parent-epic>`), and proceed to close. Otherwise no deploy.
+2. Miro sync, only when gate is `merged-pr`, `lifecycle.architecture.miro.enabled.value` is `true`, and `arch_changed=true` (from `arch-docs`) or the merged diff touched `lifecycle.architecture.path.value`: spawn `architecture-diagrammer` (the only persona granted the Miro `canvas_*` tools) with `docs-arch-miro-sync`. A Miro failure, including a launch refused because the Miro server is unreachable or logged out, is a warning in this step's notes that changes nothing; never block closeout.
 3. Close `{{goal_bead}}` (when set) and replicate:
    `python3 .lotan/scripts/bead_tracker.py close --bead "{{goal_bead}}" --reason "merged PR #<n>"` (non-merge gate: `--reason "gate=<g>: <PR URL or branch@sha>"`)
    `python3 .lotan/scripts/bead_tracker.py sync --bead "{{goal_bead}}" --point handoff`

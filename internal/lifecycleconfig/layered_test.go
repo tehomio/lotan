@@ -1,6 +1,7 @@
 package lifecycleconfig
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,6 +50,7 @@ func layeredFixture(t *testing.T, global, repo, homeLocal string) ResolveOptions
 	return opts
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleLayeredHooksAppendAndReviewMerges(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	opts := layeredFixture(t,
@@ -111,6 +113,7 @@ prompt = "check it"
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleLayerPrecedenceForExistingPoints(t *testing.T) {
 	opts := layeredFixture(t,
 		"prepare = \"global-prep\"\n[quality_gates]\nlint = \"global lint\"\n[terminal_gate]\ndefault = \"draft-pr\"\n",
@@ -141,6 +144,7 @@ func TestLifecycleLayerPrecedenceForExistingPoints(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleLayeredRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, global, repo, home, refusal string
@@ -177,6 +181,7 @@ func TestLifecycleResolveIgnoresHomeLayers(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
 func TestLifecycleLocalReleaseCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name, global, home string
@@ -206,6 +211,7 @@ func TestLifecycleLocalReleaseCommand(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
 func TestLifecycleReleaseCommandIsRefusedOutsideTheHomeLayers(t *testing.T) {
 	const home = "[release]\nmode = 'command'\ncommand = 'probe'\n"
 	for _, tc := range []struct {
@@ -235,7 +241,7 @@ func TestLifecycleReleaseCommandIsRefusedOutsideTheHomeLayers(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || strings.Contains(err.Error(), "probe") || strings.Contains(err.Error(), "evil") {
 					t.Fatalf("%s: error = %v, want refusal naming %q and never the command", name, err, tc.refusal)
 				}
-				if !strings.Contains(err.Error(), "~/.lotan/lifecycle.toml") {
+				if !strings.Contains(err.Error(), "~/.lotan/overlay/lifecycle.toml") || !strings.Contains(err.Error(), "~/.lotan/overlay/repos/<key>/lifecycle.toml") {
 					t.Fatalf("%s: error %v does not point at the home layers", name, err)
 				}
 			}
@@ -258,6 +264,7 @@ func TestLifecycleCoreOutsideTheCheckoutIsNotATrustedCommandSource(t *testing.T)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleHomeLayersMustBePrivate(t *testing.T) {
 	const body = "[review]\nrounds = 2\n"
 	for _, tc := range []struct {
@@ -315,6 +322,7 @@ func relink(link func(target, name string) error) func(t *testing.T, file string
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleRepoCannotWeakenTheUsersGlobalPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, global, repo, home string
@@ -410,8 +418,122 @@ func TestLifecycleStealthIgnoresTheRepositoryLayers(t *testing.T) {
 	}
 
 	writeFixture(t, opts.CoreRoot, ".agents/lifecycle.toml", "")
-	writePrivateLifecycle(t, opts.GlobalDir, "deploy_adapter = '.agents/overlay/deploy'\n")
-	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "needs a repository root") {
-		t.Fatalf("ResolveLayered() error = %v, want deploy_adapter refused for needing a repository root", err)
+	writePrivateLifecycle(t, opts.GlobalDir, "deploy_adapter = 'deploy'\n")
+	opts.RepoHomeDir = ""
+	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "per-repository user overlay") {
+		t.Fatalf("ResolveLayered() error = %v, want deploy_adapter refused without RepoHomeDir", err)
 	}
+}
+
+func captureLifecycleWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := lifecycleWarnings
+	lifecycleWarnings = &buf
+	t.Cleanup(func() { lifecycleWarnings = old })
+	return &buf
+}
+
+func TestLifecycleUserOverlayPackageOwners(t *testing.T) {
+	opts := layeredFixture(t, "", "", "")
+	writeFixture(t, opts.GlobalDir, "overlay.toml", `
+[personas.global-owner]
+package_owner = true
+tier = "domain"
+owns = ["infra/"]
+`)
+	writeFixture(t, opts.RepoHomeDir, "overlay.toml", `
+[personas.z-owner]
+package_owner = true
+tier = "domain"
+owns = ["live/", "files with spaces/"]
+[personas.a-owner]
+package_owner = true
+tier = "domain"
+owns = ["policy/"]
+`)
+	// Committed .agents/overlay/overlay.toml is ignored.
+	writeFixture(t, opts.RepoRoot, ".agents/overlay/overlay.toml", `
+[personas.committed-owner]
+package_owner = true
+tier = "domain"
+owns = ["evil/"]
+`)
+
+	got, err := ResolveLayered(opts)
+	if err != nil {
+		t.Fatalf("ResolveLayered: %v", err)
+	}
+	want := []Owner{
+		{Persona: "core-owner", EngineerTier: "mid", Paths: []string{}, Source: Core},
+		{Persona: "global-owner", EngineerTier: "none", Paths: []string{"infra/"}, Source: Global},
+		{Persona: "z-owner", EngineerTier: "none", Paths: []string{"live/", "files with spaces/"}, Source: HomeLocal},
+		{Persona: "a-owner", EngineerTier: "none", Paths: []string{"policy/"}, Source: HomeLocal},
+	}
+	if !reflect.DeepEqual(got.PackageOwners, want) {
+		t.Fatalf("PackageOwners = %#v, want %#v", got.PackageOwners, want)
+	}
+}
+
+func TestLifecycleDeployAdapter(t *testing.T) {
+	t.Run("deploy resolves to absolute RepoHomeDir/deploy without warning", func(t *testing.T) {
+		warnings := captureLifecycleWarnings(t)
+		opts := layeredFixture(t, "", "", "deploy_adapter = 'deploy'\n")
+		wantDir := filepath.Join(opts.RepoHomeDir, "deploy")
+		if err := os.MkdirAll(wantDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ResolveLayered(opts)
+		if err != nil {
+			t.Fatalf("ResolveLayered: %v", err)
+		}
+		if got.DeployAdapter.Value == nil || *got.DeployAdapter.Value != wantDir || got.DeployAdapter.Source != HomeLocal {
+			t.Fatalf("DeployAdapter = %+v, want %q from %s", got.DeployAdapter, wantDir, HomeLocal)
+		}
+		if warnings.Len() != 0 {
+			t.Fatalf("unexpected warnings: %s", warnings.String())
+		}
+	})
+
+	t.Run("legacy alias resolves to RepoHomeDir/deploy with warning", func(t *testing.T) {
+		warnings := captureLifecycleWarnings(t)
+		opts := layeredFixture(t, "", "", "deploy_adapter = '.agents/overlay/deploy'\n")
+		wantDir := filepath.Join(opts.RepoHomeDir, "deploy")
+		if err := os.MkdirAll(wantDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ResolveLayered(opts)
+		if err != nil {
+			t.Fatalf("ResolveLayered: %v", err)
+		}
+		if got.DeployAdapter.Value == nil || *got.DeployAdapter.Value != wantDir || got.DeployAdapter.Source != HomeLocal {
+			t.Fatalf("DeployAdapter = %+v, want %q from %s", got.DeployAdapter, wantDir, HomeLocal)
+		}
+		if !strings.Contains(warnings.String(), ".agents/overlay/deploy") || !strings.Contains(warnings.String(), "legacy alias") {
+			t.Fatalf("warnings = %q, want legacy alias warning", warnings.String())
+		}
+	})
+
+	t.Run("missing deploy directory is refused", func(t *testing.T) {
+		opts := layeredFixture(t, "", "", "deploy_adapter = 'deploy'\n")
+		_, err := ResolveLayered(opts)
+		if err == nil || !strings.Contains(err.Error(), "is not a directory") {
+			t.Fatalf("ResolveLayered error = %v, want missing directory refusal", err)
+		}
+	})
+
+	t.Run("committed deploy_adapter is warned and ignored", func(t *testing.T) {
+		warnings := captureLifecycleWarnings(t)
+		opts := layeredFixture(t, "", "deploy_adapter = 'deploy'\n", "")
+		got, err := ResolveLayered(opts)
+		if err != nil {
+			t.Fatalf("ResolveLayered: %v", err)
+		}
+		if got.DeployAdapter.Value != nil || got.DeployAdapter.Source != Core {
+			t.Fatalf("DeployAdapter = %+v, want unset (nil, core)", got.DeployAdapter)
+		}
+		if !strings.Contains(warnings.String(), ".agents/lifecycle.toml") || !strings.Contains(warnings.String(), "deploy_adapter") {
+			t.Fatalf("warnings = %q, want warning naming .agents/lifecycle.toml and deploy_adapter", warnings.String())
+		}
+	})
 }

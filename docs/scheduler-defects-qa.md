@@ -64,9 +64,30 @@ default-branch `HEAD` solely as `origin_commit` with `legacy-unattributed`—it
 never attributes `caused-by` or `correlated` from `HEAD`, because default-branch
 `HEAD` is not proven to be the running deploy—leaving the escape retro to
 confirm the epic. When the origin lookup itself fails (for example, the tracker
-or mirror is unreachable), the flow does not apply `legacy-unattributed`; it
-still files the bead and leaves attribution unset for a later pass. Attribution
-never stops a defect bead from being filed.
+or mirror is unreachable, or the soak list cannot be read), the flow does not
+apply `legacy-unattributed` or the `HEAD` fallback; it still files the bead
+without `metadata.defect_origin` and leaves attribution unset. Each later tick
+retries the attribution of filed, unresolved defects whose attribution is still
+unset. When a later pass attributes a defect whose bead is already filed, it
+updates that bead the way filing would have: the `caused-by` edge for a
+`correlated` origin, `metadata.defect_origin`, and the `legacy-unattributed`
+label only for the legacy fallback. If the bead cannot be updated, the defect
+row stays unattributed and the next tick retries both, so the bead and the
+escape retro see the same origin. A defect a breaker held back (for
+example, by the open-defects cap) is retried the same way when it fires again or
+its bead is finally filed. That later pass uses only the context the defect
+first fired in: its first firing event's `soak_id`, `deploy_sha`,
+`release_version` and stack frames, and for an event naming neither a soak nor a
+deploy commit, the deploy running at its first sighting (the newest soak
+started by then). A soak named by that `soak_id` or `deploy_sha` supplies its
+deploy bead whenever the soak started. A later deploy (including the one
+shipping its fix), a later event's `deploy_sha`, and default-branch `HEAD`
+never supply the origin: when that first context cannot be established (its
+first event row has been pruned, its named soak is no longer listed, or the
+deploy running then has since been rolled back and the event carries no
+release or stack frames), the attribution stays unset. Once its bead is filed,
+a later pass ignores stack frames: a file's latest commit may by then be the fix
+itself. Attribution never stops a defect bead from being filed.
 
 The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
 `origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written
@@ -181,7 +202,16 @@ when the soak recorded none), re-runs `verify_command`, sets `deploy_hold` and
 `--adapter A` the CLI picks that adapter's newest soak that is not already
 `rolled_back`; `--soak-id` names one outright (the two are mutually exclusive); with
 neither, the hub picks the repository's newest soak. A failed rollback exits `1`
-and leaves the holds set.
+and leaves the holds set. While an admin owns the release (`lotan release owner`), a
+supervisor token is refused `409 release-owned-by-other` and nothing runs; a
+non-owner admin's rollback proceeds with a `release-owned-by:<name>` warning.
+The hub's own rollback of a failed soak is not gated by the owner, and runs
+only for the current Ring 1 promotion while it is `soaking` or `deploying` and
+its own linked deploy soak is still running (with no fallback to another soak).
+A late `failed` report on an already-healthy, frozen, or superseded promotion
+sets `release_hold`, freezes queued plans, and wakes a person without changing
+what is deployed; use `POST /rollback` (with its owner check) if a rollback is
+wanted.
 
 `clear-hold` lifts both holds through the release-train holds route (human only)
 once the forward fix is deployed. It does not resume a paused defect flow: use
@@ -244,3 +274,34 @@ stdout (with `--json`) and the failed probe on stderr, and exits `2`; when
   `qa-breaker` persona's `lotan-qa-verify` gate reads (`lotan status` prints it
   resolved). It is executed only inside worker sandboxes, never by `lotan` or the
   server.
+
+## QA probe isolation
+
+Adversarial QA probes run through `python3 .lotan/scripts/qa_probe.py -- <command> [args...]`,
+which enforces three layers of isolation so a probe can never reach the live
+scheduler, drop a hub lease, or wipe the host's shared Go build cache:
+
+1. **Scrubbed scratch environment:** `qa_probe.py` strips every inherited
+   `LOTAN_*`, `BEADS_*`, `DOLT_*`, `SHACHAR_*`, `TEVEL_SCHEDULER_*`,
+   `HERDR_*`, `HC_*`, `ZELLIJ*`, and `TMUX*` variable, creates a temporary
+   `$TMPDIR/lotan-qa-XXXXXX` root with dedicated `HOME`, `XDG_*_HOME`,
+   `XDG_RUNTIME_DIR`, `TMPDIR`, `LOTAN_STATE_DIR`, `GOCACHE`, and `GOBIN`
+   directories (removed on exit, including on `SIGTERM`), sets
+   `GOTELEMETRY=off`, and exports `LOTAN_QA_PROBE=1`. `GOMODCACHE` stays shared
+   with the host so offline probes do not re-download modules; probes must never
+   run `go clean -modcache`.
+2. **Probe mutating-verb guard:** whenever `$LOTAN_QA_PROBE` is set, `lotan`
+   refuses mutating subcommands (`release`, `blocked`, `ask`, `drain`, `disk`,
+   `update`, and other state-mutating verbs) fail-closed with exit code `2`
+   before opening any config, store, or telemetry pipeline. `lotan devops` is
+   refused only for `devops record --store` / `--push`, and `lotan supervisor` only
+   outside `supervisor plugins` and `supervisor devops`, so `devops check`,
+   `status --local`, `report` and `supervisor devops|plugins --json` stay probe-able.
+3. **Live-agent `lotan release` guard:** `lotan release` without `--run` refuses
+   to release a run whose worker has not exited (`!WorkerExited()`) and is still
+   alive—either because its recorded `WorkerPID` exists or because the caller
+   presents the run's matching `$LOTAN_SPAWN` token (covering pid-namespaced
+   sandboxes where host `WorkerPID` returns `ESRCH`)—unless the run is at its
+   own terminal step (terminal lifecycle or `<workflow>.end` phase, with a
+   matching `$LOTAN_SPAWN` token when the run carries one). Operators releasing
+   a live run explicitly pass `--run <id>`.

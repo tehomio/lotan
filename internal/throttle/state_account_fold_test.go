@@ -8,6 +8,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Open readability episodes survive a restart
 func TestFoldAccountEpisodes(t *testing.T) {
 	since := t0.Add(-time.Hour)
 	later := t0.Add(time.Hour)

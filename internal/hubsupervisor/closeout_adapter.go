@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
@@ -40,6 +41,7 @@ type CloseoutRepoPolicy struct {
 // CloseoutStore is the part of hubstore.Store used by ServerCloseoutSource.
 type CloseoutStore interface {
 	RepoStore
+	ReleaseOwnerReader
 	ListDrains(ctx context.Context, hubRepoID string) ([]hubstore.Drain, error)
 	RemoveDrain(ctx context.Context, hubRepoID, beadID string) error
 }
@@ -48,8 +50,8 @@ var _ CloseoutStore = hubstore.Store(nil)
 
 // ServerCloseoutSource implements supervisorflows.CloseoutSource on
 // lotan-server: it enumerates drained epics in closeout stages (pr-open,
-// acceptance-running, acceptance-remediating, acceptance-escalated,
-// awaiting-release-pr, awaiting-release, release-failed) and finished research
+// acceptance-queued, acceptance-running, acceptance-remediating,
+// acceptance-escalated, awaiting-release-pr, awaiting-release, release-failed) and finished research
 // drains (set_by == "research" with 0 unfinished children), and closes epics
 // in Dolt while removing their drain idempotently.
 type ServerCloseoutSource struct {
@@ -121,7 +123,7 @@ func (s *ServerCloseoutSource) Epics(ctx context.Context) ([]supervisorflows.Clo
 
 func isCloseoutFlowStage(stage model.CloseoutStage) bool {
 	switch stage {
-	case model.CloseoutPROpen, model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated,
+	case model.CloseoutPROpen, model.CloseoutAcceptanceQueued, model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated,
 		model.CloseoutAwaitingReleasePR, model.CloseoutAwaitingRelease, model.CloseoutReleaseFailed:
 		return true
 	default:
@@ -170,6 +172,19 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			train = hubstore.ReleaseTrain{}
 		}
 	}
+	var (
+		ownerHeld bool
+		ownerPRs  []int
+	)
+	owner, err := s.Store.GetReleaseOwner(ctx, repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		return nil, fmt.Errorf("reading release owner: %w", err)
+	case owner.OwnerRole == hubserver.RoleAdmin:
+		ownerHeld = true
+		ownerPRs = owner.PRs
+	}
 
 	var (
 		out     []supervisorflows.CloseoutEpic
@@ -184,21 +199,23 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 		}
 		change, _ := closeout.OpenSpecChangeOf(rec)
 		e := supervisorflows.CloseoutEpic{
-			Repo:            repo.HubRepoID,
-			Epic:            d.BeadID,
-			Stage:           c.Stage,
-			Change:          change,
-			Branch:          "epic/" + d.BeadID,
-			BaseRef:         baseRef,
-			PRNumber:        c.PRNumber,
-			TerminalGate:    gate,
-			ReleaseMode:     c.ReleaseMode,
-			ReleasePRMerge:  c.ReleasePRMerge,
-			ReleasePRNumber: c.ReleasePRNumber,
-			Detail:          c.Detail,
-			ReleaseRunURL:   c.ReleaseRunURL,
-			TrainMode:       train.Mode,
-			ReleaseHold:     train.ReleaseHold,
+			Repo:             repo.HubRepoID,
+			Epic:             d.BeadID,
+			Stage:            c.Stage,
+			Change:           change,
+			Branch:           "epic/" + d.BeadID,
+			BaseRef:          baseRef,
+			PRNumber:         c.PRNumber,
+			TerminalGate:     gate,
+			ReleaseMode:      c.ReleaseMode,
+			ReleasePRMerge:   c.ReleasePRMerge,
+			ReleasePRNumber:  c.ReleasePRNumber,
+			Detail:           c.Detail,
+			ReleaseRunURL:    c.ReleaseRunURL,
+			TrainMode:        train.Mode,
+			ReleaseHold:      train.ReleaseHold,
+			ReleaseOwnerHeld: ownerHeld,
+			ReleaseOwnerPRs:  ownerPRs,
 		}
 		if change != "" {
 			s.fillAcceptance(repo, rec, &e)
@@ -231,13 +248,15 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 				}
 			}
 			out = append(out, supervisorflows.CloseoutEpic{
-				Repo:        repo.HubRepoID,
-				Epic:        d.BeadID,
-				Research:    true,
-				Change:      change,
-				BaseRef:     baseRef,
-				TrainMode:   train.Mode,
-				ReleaseHold: train.ReleaseHold,
+				Repo:             repo.HubRepoID,
+				Epic:             d.BeadID,
+				Research:         true,
+				Change:           change,
+				BaseRef:          baseRef,
+				TrainMode:        train.Mode,
+				ReleaseHold:      train.ReleaseHold,
+				ReleaseOwnerHeld: ownerHeld,
+				ReleaseOwnerPRs:  ownerPRs,
 			})
 		}
 	}

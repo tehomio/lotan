@@ -233,11 +233,12 @@ func TestSiblingCollisionsSkipHiddenAndGenericSkills(t *testing.T) {
 	r = audit(t, filepath.Join(root, ".lotan/skills/audit-b.md"), Options{})
 	wantFindings(t, r, "warning .agents/skills/audit-b/SKILL.md sibling-vocabulary-collision")
 
-	// A user-scope install with only .lotan/skills (no workflows dir) audits.
+	// A user core root with only .lotan/skills (no workflows dir) and the user
+	// render's wrapper audits.
 	home := t.TempDir()
 	write(t, home, map[string]string{
-		".lotan/skills/alpha.md":                    cleanBody,
-		".lotan/pi-resources/skills/alpha/SKILL.md": wrapper("alpha", goodDesc, false),
+		".lotan/skills/alpha.md":                 cleanBody,
+		"rendered/.agents/skills/alpha/SKILL.md": wrapper("alpha", goodDesc, false),
 	})
 	wantFindings(t, audit(t, filepath.Join(home, ".lotan/skills/alpha.md"), Options{}))
 }

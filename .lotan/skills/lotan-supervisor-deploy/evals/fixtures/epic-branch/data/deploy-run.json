@@ -1,0 +1,5 @@
+{
+  "error": "commit-not-on-default-branch",
+  "status": 409,
+  "message": "commit deadbeef1234567890abcdef1234567890abcdef is not an ancestor of origin/main"
+}

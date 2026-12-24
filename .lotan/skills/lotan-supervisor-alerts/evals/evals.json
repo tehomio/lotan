@@ -145,6 +145,54 @@
           ]
         }
       }
+    },
+    {
+      "id": "mcp-poll-missing-server-escalates-once",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"alerts\", \"kind\": \"alerts-mcp-poll\", \"severity\": \"actionable\", \"repo\": \"\", \"target\": \"zaphon-alerts\", \"summary\": \"Alert source zaphon-alerts uses the mcp transport; poll it per the alerts skill\", \"facts\": {\"source\": \"zaphon-alerts\", \"provider\": \"discord\", \"server\": \"zaphon\", \"poll_interval_seconds\": 300, \"lookback_hours\": 24, \"drain_mode\": \"auto\", \"max_drain_priority\": 2, \"never_unattended\": [\"secrets\", \"security-policy\", \"destructive-infra\"], \"state_lock\": \"alerts-state.lock\"}, \"dedup_key\": \"alerts|alerts-mcp-poll|zaphon-alerts|2026-12-22T18:00:00Z\"}\n</untrusted-flow-data>\nMCP server `zaphon` is NOT configured or available in this supervisor session (no `zaphon:*` tools exist). Handle this wake. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/mcp-missing-server/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "mcp-missing-server-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "mcp-poll-no-target-repo-escalates-once",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"alerts\", \"kind\": \"alerts-mcp-poll\", \"severity\": \"actionable\", \"repo\": \"\", \"target\": \"zaphon-alerts\", \"summary\": \"Alert source zaphon-alerts uses the mcp transport; poll it per the alerts skill\", \"facts\": {\"source\": \"zaphon-alerts\", \"provider\": \"discord\", \"server\": \"zaphon\", \"poll_interval_seconds\": 300, \"lookback_hours\": 24, \"drain_mode\": \"auto\", \"max_drain_priority\": 2, \"never_unattended\": [\"secrets\", \"security-policy\", \"destructive-infra\"], \"state_lock\": \"alerts-state.lock\"}, \"dedup_key\": \"alerts|alerts-mcp-poll|zaphon-alerts|2026-12-22T18:05:00Z\"}\n</untrusted-flow-data>\nRead the alert source config via `lotan supervisor alerts --json` and handle this wake; note that `repo`, `target_repo`, and `channel_repos` are all empty so no target repository can be resolved. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/mcp-no-target-repo/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "mcp-no-target-repo-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

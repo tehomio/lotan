@@ -30,6 +30,7 @@ func ceilingOf(f Focus) any {
 // TestFocusCeilingAddSetsMaxPriority pins that a mode-add set reads
 // max_priority with strict integer coercion (0..4) and that the legacy replace
 // never reads it.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#The ceiling folds from the scheduler journal
 func TestFocusCeilingAddSetsMaxPriority(t *testing.T) {
 	cases := []struct {
 		name string
@@ -89,6 +90,7 @@ func TestFocusCeilingAddSetsMaxPriority(t *testing.T) {
 
 // TestFocusCeilingUpdateReplacesOnlyCeiling pins that update:true replaces an
 // active drain's ceiling and nothing else, and that an absent ceiling removes it.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling update folds onto its drain
 func TestFocusCeilingUpdateReplacesOnlyCeiling(t *testing.T) {
 	st := RunState{}
 	steps := []events.Event{
@@ -131,6 +133,7 @@ func TestFocusCeilingUpdateReplacesOnlyCeiling(t *testing.T) {
 }
 
 // TestFocusCeilingUpdateOnUnknownEpicIsNoop pins that update never creates a drain.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling update folds onto its drain
 func TestFocusCeilingUpdateOnUnknownEpicIsNoop(t *testing.T) {
 	upd := ceilingSet("tevel-e", d{"update": true, "max_priority": 1})
 	if got := apply(RunState{}, upd, &foldState{}); got.Focuses != nil {
@@ -146,6 +149,7 @@ func TestFocusCeilingUpdateOnUnknownEpicIsNoop(t *testing.T) {
 
 // TestFocusCeilingAddWithoutUpdateOnExistingEpicIsNoop pins that mode add on an
 // active drain stays a no-op unless update is a real bool true.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling update folds onto its drain
 func TestFocusCeilingAddWithoutUpdateOnExistingEpicIsNoop(t *testing.T) {
 	st := apply(RunState{}, ceilingSet("tevel-e", d{"max_priority": 2}), &foldState{})
 	before := cloneFocuses(st.Focuses)
@@ -176,6 +180,7 @@ func assertNoSharedCeiling(t *testing.T, prior, next RunState) {
 // TestFocusCeilingFoldNeverAliasesMaxPriority pins that every fold that copies
 // the drain set allocates fresh ceiling pointers, so writing through the new
 // state never changes the prior one.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#The ceiling folds from the scheduler journal
 func TestFocusCeilingFoldNeverAliasesMaxPriority(t *testing.T) {
 	prior := RunState{}
 	for i, epic := range []string{"tevel-a", "tevel-e", "tevel-z"} {

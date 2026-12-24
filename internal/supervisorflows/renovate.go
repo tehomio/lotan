@@ -11,11 +11,13 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -213,6 +215,35 @@ type RenovateTarget struct {
 	Forge supervisorforge.Client
 	// ClientID names the loop a fix bead is admitted on.
 	ClientID string
+	// ReleaseOwnerHeld is true when an admin currently owns the repository's
+	// release. While held, the flow does not merge ReleaseOwnerPRs or Release
+	// Please PRs.
+	ReleaseOwnerHeld bool
+	// ReleaseOwnerPRs are the pull request numbers the admin owner lists.
+	ReleaseOwnerPRs []int
+	// ReleaseOwnerHoldAll is true when the owner record could not be read: the
+	// flow fails closed and merges nothing for this repository.
+	ReleaseOwnerHoldAll bool
+}
+
+// renovateOwnerState is a target's release-owner state, passed explicitly into
+// tickTarget and handlePR.
+type renovateOwnerState struct {
+	held    bool
+	prs     []int
+	holdAll bool
+}
+
+// blocksMerge reports whether pr must not be merged while an admin holds the
+// repository's release ownership.
+func (o renovateOwnerState) blocksMerge(pr supervisorforge.PRSummary) bool {
+	if o.holdAll {
+		return true
+	}
+	if !o.held {
+		return false
+	}
+	return slices.Contains(o.prs, pr.Number) || releasetrain.IsReleasePleasePR(pr.HeadRef, pr.Labels)
 }
 
 // Name implements Flow.
@@ -270,7 +301,8 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 		if clientID == "" {
 			clientID = r.ClientID
 		}
-		w, err := r.tickTarget(ctx, targetEnv(env, t), clientID, st)
+		owner := renovateOwnerState{held: t.ReleaseOwnerHeld, prs: t.ReleaseOwnerPRs, holdAll: t.ReleaseOwnerHoldAll}
+		w, err := r.tickTarget(ctx, targetEnv(env, t), clientID, owner, st)
 		wakes = append(wakes, w...)
 		if err != nil {
 			logf(env, "renovate: %s: %v", t.RepoRoot, err)
@@ -335,7 +367,7 @@ func targetEnv(env Env, t RenovateTarget) Env {
 
 // tickTarget watches one repository: the open Renovate PRs, each run through
 // the rules. env is already narrowed to the repository.
-func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string, st *renovateState) ([]WakeException, error) {
+func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string, owner renovateOwnerState, st *renovateState) ([]WakeException, error) {
 	cfg := env.Config.Renovate
 	prs, err := env.Forge.ListOpenPRs(ctx, env.RepoRoot, cfg.Authors, cfg.Labels)
 	if err != nil {
@@ -367,7 +399,7 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 			repo.PRs[key] = ps
 		}
 		ps.HeadSHA = pr.HeadSHA
-		w, err := r.handlePR(ctx, env, clientID, pr, ps)
+		w, err := r.handlePR(ctx, env, clientID, owner, pr, ps)
 		if err != nil {
 			logf(env, "renovate: PR #%d: %v", pr.Number, err)
 		}
@@ -389,7 +421,7 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 // handlePR runs one pull request through the rules in order: guardrails,
 // rebase, red checks, then green. Each step returns after acting, so a PR
 // does one thing per tick.
-func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, owner renovateOwnerState, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
 	sha := pr.HeadSHA
 	files, err := env.Forge.PRFiles(ctx, env.RepoRoot, pr.Number)
 	if err != nil {
@@ -406,7 +438,7 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 			mergeFacts(facts, map[string]any{"reason": reason}))}, nil
 	}
 
-	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" {
+	if prConflicting(&pr) {
 		return r.handleConflict(ctx, env, pr, ps)
 	}
 
@@ -414,7 +446,9 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 	if pr.ChecksState == "FAILURE" {
 		return r.handleRed(ctx, env, clientID, pr, ps)
 	}
-	green := pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN" &&
+	state := strings.TrimSpace(pr.MergeStateStatus)
+	green := strings.EqualFold(strings.TrimSpace(pr.Mergeable), "MERGEABLE") &&
+		(strings.EqualFold(state, "CLEAN") || strings.EqualFold(state, "BEHIND")) &&
 		(pr.ChecksState == "SUCCESS" || pr.ChecksState == "")
 	if !green {
 		return nil, nil
@@ -428,6 +462,10 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 		return []WakeException{renovateWake(env, pr, RenovateWakeMajorApproval, WakeApproval,
 			fmt.Sprintf("Green major Renovate PR #%d awaits your merge approval", pr.Number),
 			map[string]any{"major_reason": why})}, nil
+	}
+	if owner.blocksMerge(pr) {
+		logf(env, "renovate: not merging PR #%d: an admin owns the release", pr.Number)
+		return nil, nil
 	}
 	method := renovateMergeMethod(env.Config.Renovate)
 	if err := env.Forge.MergePR(ctx, env.RepoRoot, pr.Number, sha, method); err != nil {
@@ -503,7 +541,7 @@ func (r *RenovateFlow) handleConflict(ctx context.Context, env Env, pr superviso
 	case strings.Contains(pr.Body, rebaseChecked):
 		// Renovate has the request; wait for its next SHA.
 		return nil, nil
-	case pr.Mergeable == "CONFLICTING":
+	case prConflicting(&pr):
 		if ps.NotifiedConflictSHA == sha {
 			return nil, nil
 		}

@@ -8,6 +8,8 @@ import { readSnapshot, SNAPSHOT_ABSENT } from '../src/read-snapshot.ts';
 const fixture = await readFile(new URL('../../../../internal/usage/testdata/snapshot-v1.json', import.meta.url));
 const now = 1760000600000;
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Interactive Lotan usage status
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan harness extension private paths and CLI lookups
 test('reads only a bounded owner-private regular snapshot without following links', async () => {
   const home = await mkdtemp(join(tmpdir(), 'lotan-reader-'));
   const dir = join(home, '.lotan'), leaf = join(dir, 'usage.json');

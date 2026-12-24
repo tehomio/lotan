@@ -29,7 +29,7 @@ type personaTier struct {
 // an error from loading it, from resolving the top tier or from the persona
 // resolving no tier is returned with the zero personaTier.
 func (s *Scheduler) tierOf(persona string) (personaTier, error) {
-	l, err := tiers.Load(s.Config.RepoRoot)
+	l, err := tiers.LoadLayered(s.assetRoots().TierLoadOptions())
 	if err != nil {
 		return personaTier{}, err
 	}

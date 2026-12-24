@@ -18,7 +18,9 @@ var ErrMergeBlocked = errors.New("hubcloseout: merge blocked by the release trai
 
 // MergeBlockedError is the gate's refusal: Reason is releasetrain.AllowsMerge's
 // stable code ("release_hold", "capability_not_allowed", "unknown_classification",
-// "major_release_requires_human", "unknown_mode") and Class the pull request's classification.
+// "major_release_requires_human", "unknown_mode", or a plan/readiness code:
+// "release-plan-blocked", "migration-version-collision", "rc-qualification-required",
+// "release-promote-approval-required") and Class the pull request's classification.
 type MergeBlockedError struct {
 	Reason string
 	Class  releasetrain.Classification
@@ -66,14 +68,28 @@ type MergeRequest struct {
 	// only a RoleAdmin waiver pinned to HeadSHA does.
 	AcceptanceRequired bool
 	Acceptance         *acceptance.State
+
+	// ActivePlan is the active release plan the change merges under; nil
+	// applies no plan guard. A HumanOverride bypasses it (an admin may merge a
+	// held change), but never a release hold.
+	ActivePlan *releasetrain.ActivePlanGate
+	// ReleaseReadiness gates a Release Please PR on a head_sha-pinned RC
+	// attestation and, for solo or major releases, a release-promote approval;
+	// nil applies no readiness gate. HumanOverride does not bypass it: only an
+	// admin waiver recorded in the attestation does.
+	ReleaseReadiness *releasetrain.ReadinessGate
 }
 
 // CheckMerge applies the release-train gate to req without touching anything:
 // nil when the change may merge now, else a *MergeBlockedError. A release_hold
 // blocks every merge; patch-only holds a capability or unclassifiable change
 // until accepting-capabilities opens; a major Release Please PR needs a human.
-// With HumanOverride only a release hold blocks the merge. When
-// AcceptanceRequired, the epic acceptance gate must then also pass for HeadSHA,
+// With HumanOverride only a release hold blocks the merge, except that the
+// release readiness gate still applies to a Release Please PR. A non-nil
+// ActivePlan then refuses a migration collision and an incompatible capability
+// change (release-plan-blocked), and a non-nil ReleaseReadiness refuses an
+// unattested or unapproved release (rc-qualification-required,
+// release-promote-approval-required). When AcceptanceRequired, the epic acceptance gate must then also pass for HeadSHA,
 // else the *acceptance.BlockedError (errors.Is acceptance.ErrAcceptanceBlocked).
 func CheckMerge(req MergeRequest) error {
 	class := releasetrain.ClassifyPR(releasetrain.PRInput{
@@ -88,6 +104,14 @@ func CheckMerge(req MergeRequest) error {
 		ok, reason = releasetrain.AllowsMerge(req.Mode, req.ReleaseHold, class)
 	}
 	if !ok {
+		return &MergeBlockedError{Reason: reason, Class: class}
+	}
+	if !req.HumanOverride {
+		if ok, reason := releasetrain.CheckActivePlan(req.ActivePlan, class, req.Number, req.HeadRef); !ok {
+			return &MergeBlockedError{Reason: reason, Class: class}
+		}
+	}
+	if ok, reason := releasetrain.CheckReadiness(req.ReleaseReadiness, class, req.HeadSHA); !ok {
 		return &MergeBlockedError{Reason: reason, Class: class}
 	}
 	if req.AcceptanceRequired {

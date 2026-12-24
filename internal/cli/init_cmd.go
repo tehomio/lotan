@@ -2,19 +2,28 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/tehomio/lotan/internal/activation"
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload/archive"
+	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/repos"
+	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/update"
 )
@@ -28,6 +37,14 @@ var initStdin io.Reader = os.Stdin
 
 var initStdinIsTerminal = func() bool { return isTerminal(os.Stdin) }
 
+// initRunner runs bd for externalized consumer trackers; nil means process.Default.
+// A test seam.
+var initRunner process.Runner
+
+// initSandboxHost is the machine the sandbox probe decides against; the zero
+// value means the real host. A test seam.
+var initSandboxHost sandbox.Host
+
 // isTerminal reports whether f is a terminal: the termios read ioctl succeeds on
 // it. A character device that is not a terminal (/dev/null) is not one, which an
 // os.ModeCharDevice test got wrong (tevel-m9zu6.183).
@@ -37,18 +54,31 @@ func isTerminal(f *os.File) bool {
 }
 
 type initDocument struct {
-	Scope            string               `json:"scope"`
-	Root             string               `json:"root"`
-	OK               bool                 `json:"ok"`
-	AlreadyInstalled bool                 `json:"already_installed"`
-	Written          []string             `json:"written"`
-	Refused          []updateRefusal      `json:"refused"`
-	Unexpected       []string             `json:"unexpected"`
-	Shadowed         []string             `json:"shadowed"`
-	Harness          []harnessDestination `json:"harness"`
-	Telemetry        initTelemetry        `json:"telemetry"`
-	// Activation reports the repo scope's .pi/settings.json re-activation; it
-	// is absent in the user scope and when the checkout has no persona profile.
+	Scope              string               `json:"scope"`
+	Root               string               `json:"root"`
+	OK                 bool                 `json:"ok"`
+	AlreadyInstalled   bool                 `json:"already_installed"`
+	CoreRoot           string               `json:"core_root,omitempty"`
+	RenderedRoot       string               `json:"rendered_root,omitempty"`
+	TrackerDir         string               `json:"tracker_dir,omitempty"`
+	Written            []string             `json:"written"`
+	Refused            []updateRefusal      `json:"refused"`
+	Unexpected         []string             `json:"unexpected"`
+	Shadowed           []string             `json:"shadowed"`
+	Harness            []harnessDestination `json:"harness"`
+	Rendered           int                  `json:"rendered,omitempty"`
+	Settings           string               `json:"settings,omitempty"`
+	UserSettings       string               `json:"user_settings,omitempty"`
+	TrackerInitialized bool                 `json:"tracker_initialized,omitempty"`
+	ConfigWritten      bool                 `json:"config_written,omitempty"`
+	SandboxBackend     string               `json:"sandbox_backend,omitempty"`
+	SandboxNetwork     string               `json:"sandbox_network,omitempty"`
+	SandboxWarning     string               `json:"sandbox_warning,omitempty"`
+	CheckoutRetired    []string             `json:"checkout_retired,omitempty"`
+	CheckoutDeferred   []string             `json:"checkout_deferred,omitempty"`
+	Telemetry          initTelemetry        `json:"telemetry"`
+	// Activation reports the source scope's .pi/settings.json re-activation; it
+	// is absent outside source scope and when the checkout has no persona profile.
 	Activation *initActivation `json:"activation,omitempty"`
 }
 
@@ -93,7 +123,7 @@ func initSettingsDrift(target install.Target) string {
 	return rep.Profile
 }
 
-// initActivate re-activates .pi/settings.json of the repo scope after the
+// initActivate re-activates .pi/settings.json of the source scope after the
 // payload is installed, so a refreshed tiers.toml reaches Pi at once. It
 // returns nil when the checkout has no persona profile.
 func initActivate(target install.Target) *initActivation {
@@ -107,46 +137,12 @@ func initActivate(target install.Target) *initActivation {
 	return &initActivation{Profile: res.Profile, Settings: res.Settings, Changed: res.Changed}
 }
 
-// initState is what init learns about a scope before it decides anything.
-type initState struct {
-	target, repo install.Target
-	entries      []archive.Entry
-	before       install.Report
-	shadowed     []string
-}
-
-// gatherInitState resolves the targets, checks the scope root and verifies it.
-func gatherInitState(opts options, user bool) (initState, error) {
-	var st initState
-	var err error
-	if st.target, st.repo, err = resolveInstallTargets(opts, user); err != nil {
-		return st, err
-	}
-	if err = initCheckRoot(st.target.Root); err != nil {
-		return st, err
-	}
-	if st.entries, err = install.ExpectedEntries(st.target); err != nil {
-		return st, err
-	}
-	if st.before, err = install.Verify(st.target, st.entries); err != nil {
-		return st, err
-	}
-	st.shadowed, err = userShadows(st.target, st.repo, st.entries)
-	return st, err
-}
-
 // runInitSubcommand installs the agent assets and formulas this binary carries
-// into a scope, from nothing if need be. It writes no asset when every asset
-// already matches (the telemetry step may still write the user OTLP file), and otherwise shows the plan and asks (unless --yes);
-// a refusal-only plan writes nothing, so it asks nothing.
-// With --yes it never reads, stats or otherwise touches stdin, so an inherited
-// open pipe nobody writes cannot block it
-// (TestInitYesCompletesWithAnOpenNeverWrittenStdinPipe).
+// according to the detected scope (source, consumer, or user outside a repo).
 func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
 	fs := newSubcommandFlags(initSubcommand)
-	user := addScopeFlag(fs)
+	removed := addRemovedScopeFlags(fs)
 	yes := fs.Bool("yes", false, initYesUsage)
-	stealth := fs.Bool("stealth", false, initStealthUsage)
 	var modes initSubmodes
 	fs.BoolVar(&modes.migrate, "migrate-state", false, initMigrateUsage)
 	fs.BoolVar(&modes.rollback, "rollback-state", false, initRollbackUsage)
@@ -154,45 +150,57 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	if code, ok := parseNoPositional(fs, argv, initUsage, stdout, stderr); !ok {
 		return code
 	}
-	if *stealth && modes.count() > 0 {
-		if _, err := fmt.Fprintf(stderr, "%s: %s: --stealth does not combine with --migrate-state, --rollback-state or --seed-local-telemetry; nothing changed\n", config.Program, initSubcommand); err != nil {
-			return exitUsage
-		}
+	forceUser, code, ok := removed.checkLegacyUser(initSubcommand, stderr)
+	if !ok {
+		return code
+	}
+	if forceUser && modes.count() > 0 {
+		_, _ = fmt.Fprintf(stderr, "%s: %s: --user cannot be combined with %s; nothing changed\n", config.Program, initSubcommand, modes.flag())
 		return exitUsage
 	}
 	// The migration, rollback and seed workflows return here, before any payload, record, Vault
 	// or telemetry step.
-	if code, handled := runInitSubmode(modes, *user, *yes, opts, stdout, stderr); handled {
+	if code, handled := runInitSubmode(modes, *yes, opts, stdout, stderr); handled {
 		return code
 	}
 	fail := func(err error) int {
-		if _, err := fmt.Fprintf(stderr, "%s: %s: %v\n", config.Program, initSubcommand, term.ScrubTerminalText(err.Error())); err != nil {
+		if _, werr := fmt.Fprintf(stderr, "%s: %s: %v\n", config.Program, initSubcommand, term.ScrubTerminalText(err.Error())); werr != nil {
 			return exitUsage
 		}
-		return exitError
+		return refusalExit(err)
 	}
-	if *stealth {
-		if *user {
-			if _, err := fmt.Fprintf(stderr, "%s: %s: --stealth and --user are mutually exclusive; nothing written\n", config.Program, initSubcommand); err != nil {
-				return exitUsage
-			}
-			return exitUsage
-		}
-		return runInitStealth(*yes, opts, stdout, stderr, fail)
-	}
-	st, err := gatherInitState(opts, *user)
+	rs, err := resolveScope(opts, forceUser)
 	if err != nil {
 		return fail(err)
 	}
-	// gatherInitState only reads; nothing below may write while a migration is pending.
+	switch rs.scope {
+	case scopeSource:
+		return runInitSource(rs, *yes, opts, stdout, stderr, fail)
+	case scopeConsumer:
+		return runInitConsumer(rs, *yes, opts, stdout, stderr, fail)
+	default:
+		return runInitUser(rs, *yes, forceUser, opts, stdout, stderr, fail)
+	}
+}
+
+// runInitSource runs repo-scope init in the Lotan source checkout.
+func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.Writer, fail func(error) int) int {
+	target := rs.target
+	if err := initCheckRoot(target); err != nil {
+		return fail(err)
+	}
+	entries, err := install.ExpectedEntries(target)
+	if err != nil {
+		return fail(err)
+	}
+	before, err := install.Verify(target, entries)
+	if err != nil {
+		return fail(err)
+	}
 	if err := initRefusePendingMigration(opts); err != nil {
 		return fail(err)
 	}
-	target, repoTarget, entries, shadowed := st.target, st.repo, st.entries, st.shadowed
-	create, overwrite, retire, refuse, unexpected := initPlan(st.before)
-	// A drifted .pi/settings.json is written even when every payload asset
-	// matches, so it bypasses the no-op shortcut and joins the plan; a plan that
-	// refuses writes no settings (Sync runs only after a clean install).
+	create, overwrite, retire, refuse, unexpected := initPlan(before)
 	settingsProfile := ""
 	if len(refuse) == 0 {
 		settingsProfile = initSettingsDrift(target)
@@ -201,43 +209,35 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 		if err := update.RecordMatching(target, version, entries); err != nil {
 			return fail(err)
 		}
-		return initEmitNoOp(st, unexpected, opts, stdout, stderr)
+		return initEmitNoOp(target, unexpected, opts, stdout, stderr)
 	}
-	// A refusal-only plan writes nothing, so it asks nothing.
-	if !*yes && (len(create)+len(overwrite)+len(retire) > 0 || settingsProfile != "") {
+	if !yes && (len(create)+len(overwrite)+len(retire) > 0 || settingsProfile != "") {
 		if code, ok := initConfirm(target, len(create), overwrite, retire, refuse, settingsProfile, stderr); !ok {
 			return code
 		}
 	}
-	// When Install writes nothing (every write refused) InstallRecorded records
-	// only over an absent or older record, as RecordMatching does: a write-nothing
-	// init never lowers a newer release's record.
 	rep, err := update.InstallRecorded(target, version, entries)
 	if err != nil {
 		return fail(err)
 	}
 	refused, body := renderReconcileReport(rep)
 	doc := initDocument{
-		Scope: string(target.Scope), Root: target.Root, OK: rep.OK(),
+		Scope: string(scopeSource), Root: target.Root, OK: rep.OK(),
 		AlreadyInstalled: len(create)+len(overwrite)+len(retire)+len(refuse) == 0,
 		Written:          append([]string{}, rep.Written...), Refused: refused,
-		Unexpected: append([]string{}, rep.Unexpected...), Shadowed: append([]string{}, shadowed...),
+		Unexpected: append([]string{}, rep.Unexpected...), Shadowed: []string{},
 	}
-	if target.Scope == install.ScopeRepo && rep.OK() {
+	if rep.OK() {
 		doc.Activation = initActivate(target)
 	}
 	doc.Harness = harnessDestinations(target)
-	tel := runInitTelemetry(opts)
+	tel := runInitTelemetry(opts, false)
 	doc.Telemetry = tel
-	lines := append([]string{fmt.Sprintf("scope: %s (%s)", target.Scope, term.ScrubName(target.Root))}, body...)
+	lines := append([]string{fmt.Sprintf("scope: %s (%s)", scopeSource, term.ScrubName(target.Root))}, body...)
 	if l := doc.Activation.line(); l != "" {
 		lines = append(lines, l)
 	}
-	lines = append(lines, shadowNoteLines(shadowed, repoTarget)...)
 	lines = append(lines, harnessNoteLines(doc.Harness, "install to")...)
-	if target.Scope == install.ScopeRepo {
-		lines = append(lines, repoHarnessInitNote())
-	}
 	lines = append(lines, reconcileSummary(rep), tel.line())
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
 	if !rep.OK() {
@@ -249,28 +249,286 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	return exitOK
 }
 
-// initEmitNoOp reports that every payload asset already matches; it writes no
-// asset (a release build may record itself, update.RecordMatching, done by the
-// caller), and it runs the telemetry step, which may still write the user OTLP file.
-func initEmitNoOp(st initState, unexpected []string, opts options, stdout, stderr io.Writer) int {
-	target, repo, shadowed := st.target, st.repo, st.shadowed
-	doc := initDocument{
-		Scope: string(target.Scope), Root: target.Root, OK: true, AlreadyInstalled: true,
-		Written: []string{}, Refused: []updateRefusal{}, Unexpected: append([]string{}, unexpected...),
-		Shadowed: append([]string{}, shadowed...), Harness: harnessDestinations(target),
+// runInitUser installs the user scope outside any repository:
+// global MigrateUserLayout -> user Install -> user Pi settings -> telemetry.
+func runInitUser(rs resolvedScope, yes, forceUser bool, opts options, stdout, stderr io.Writer, fail func(error) int) int {
+	// The deprecated --user ignores --repo: it never reads the repository's pending legacy state.
+	if opts.repo != "" && !forceUser {
+		if err := initRefusePendingMigration(opts); err != nil {
+			return fail(err)
+		}
 	}
-	doc.Telemetry = runInitTelemetry(opts)
-	lines := []string{fmt.Sprintf("scope: %s (%s)", target.Scope, term.ScrubName(target.Root))}
+	target := rs.target
+	if err := initCheckRoot(target); err != nil {
+		return fail(err)
+	}
+	entries, err := install.ExpectedEntries(target)
+	if err != nil {
+		return fail(err)
+	}
+	before, err := install.Verify(target, entries)
+	if err != nil {
+		return fail(err)
+	}
+	create, overwrite, retire, refuse, unexpected := initPlan(before)
+	if !yes && len(create)+len(overwrite)+len(retire) > 0 {
+		if code, ok := initConfirm(target, len(create), overwrite, retire, refuse, "", stderr); !ok {
+			return code
+		}
+	}
+	migRep, err := install.MigrateUserLayout(rs.layout)
+	if err != nil {
+		return fail(err)
+	}
+	// Recompute expected entries only when migration copied files (e.g. global overlay).
+	if len(migRep.Copied) > 0 {
+		if entries, err = install.ExpectedEntries(target); err != nil {
+			return fail(err)
+		}
+	}
+	if len(create)+len(overwrite)+len(retire)+len(refuse) == 0 {
+		if err := update.RecordMatching(target, version, entries); err != nil {
+			return fail(err)
+		}
+		act, err := activation.ActivateUser(activation.UserOptions{})
+		if err != nil {
+			return fail(err)
+		}
+		doc := initDocument{
+			Scope: string(scopeUser), Root: target.Root, OK: true, AlreadyInstalled: true,
+			CoreRoot: target.Root, Written: []string{}, Refused: []updateRefusal{},
+			Unexpected: append([]string{}, unexpected...), Shadowed: []string{},
+			Harness: harnessDestinations(target), UserSettings: act.Settings,
+		}
+		doc.Telemetry = runInitTelemetry(opts, forceUser)
+		lines := []string{fmt.Sprintf("scope: %s (%s)", scopeUser, term.ScrubName(target.Root))}
+		lines = append(lines, unexpectedLines(unexpected)...)
+		lines = append(lines, "already installed: every payload asset matches; no asset written")
+		if len(unexpected) > 0 {
+			lines = append(lines, fmt.Sprintf("note: %d unexpected file(s) are left in place; `%s verify` reports them", len(unexpected), config.Program))
+		}
+		lines = append(lines, "user settings: "+term.ScrubName(act.Settings))
+		lines = append(lines, harnessNoteLines(doc.Harness, "install to")...)
+		lines = append(lines, doc.Telemetry.line())
+		emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
+		return exitOK
+	}
+	rep, err := update.InstallRecorded(target, version, entries)
+	if err != nil {
+		return fail(err)
+	}
+	var userSettings string
+	if rep.OK() {
+		act, err := activation.ActivateUser(activation.UserOptions{})
+		if err != nil {
+			return fail(err)
+		}
+		userSettings = act.Settings
+	}
+	refused, body := renderReconcileReport(rep)
+	doc := initDocument{
+		Scope: string(scopeUser), Root: target.Root, OK: rep.OK(),
+		AlreadyInstalled: len(create)+len(overwrite)+len(retire)+len(refuse) == 0 && len(rep.Written) == 0,
+		CoreRoot:         target.Root,
+		Written:          append([]string{}, rep.Written...), Refused: refused,
+		Unexpected: append([]string{}, rep.Unexpected...), Shadowed: []string{},
+		Harness: harnessDestinations(target), UserSettings: userSettings,
+	}
+	if doc.OK {
+		doc.Telemetry = runInitTelemetry(opts, forceUser)
+	}
+	lines := append([]string{fmt.Sprintf("scope: %s (%s)", scopeUser, term.ScrubName(target.Root))}, body...)
+	if userSettings != "" {
+		lines = append(lines, "user settings: "+term.ScrubName(userSettings))
+	}
+	if len(unexpected) > 0 && len(rep.Written) == 0 {
+		lines = append(lines, fmt.Sprintf("note: %d unexpected file(s) are left in place; `%s verify` reports them", len(unexpected), config.Program))
+	}
+	lines = append(lines, harnessNoteLines(doc.Harness, "install to")...)
+	lines = append(lines, reconcileSummary(rep))
+	if doc.OK {
+		lines = append(lines, doc.Telemetry.line())
+	}
+	emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
+	if !rep.OK() {
+		return exitDrift
+	}
+	return exitOK
+}
+
+// runInitConsumer onboards a consumer repository without writing to its checkout:
+// MigrateUserLayout -> user Install -> InstallRepoRender -> user Pi settings ->
+// repos.Touch -> RetireCheckoutInstall -> telemetry.
+func runInitConsumer(rs resolvedScope, yes bool, opts options, stdout, stderr io.Writer, fail func(error) int) int {
+	if err := initRefusePendingMigration(opts); err != nil {
+		return fail(err)
+	}
+	cfg, err := resolveConfig(opts)
+	if err != nil {
+		return fail(err)
+	}
+	h, err := harness.For(cfg.Worker.Harness)
+	if err != nil {
+		return fail(err)
+	}
+	roots := assetroots.Resolve(cfg, rs.layout)
+	if !yes {
+		if code, ok := initConsumerConfirm(roots, stderr); !ok {
+			return code
+		}
+	}
+	if _, err := install.MigrateUserLayout(rs.layout); err != nil {
+		return fail(err)
+	}
+	entries, err := install.ExpectedEntries(rs.target)
+	if err != nil {
+		return fail(err)
+	}
+	rep, err := update.InstallRecorded(rs.target, version, entries)
+	if err != nil {
+		return fail(err)
+	}
+	if !rep.OK() {
+		refused, body := renderReconcileReport(rep)
+		doc := initDocument{
+			Scope: string(scopeConsumer), Root: rs.layout.RepoRoot, OK: false,
+			CoreRoot: roots.CoreRoot, RenderedRoot: roots.RenderedRoot, TrackerDir: roots.TrackerDir,
+			Written: append([]string{}, rep.Written...), Refused: refused,
+			Unexpected: append([]string{}, rep.Unexpected...), Shadowed: []string{},
+			Harness: harnessDestinations(rs.target),
+		}
+		lines := append([]string{fmt.Sprintf("scope: %s (%s)", scopeConsumer, term.ScrubName(rs.layout.RepoRoot))}, body...)
+		lines = append(lines, reconcileSummary(rep))
+		emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
+		return exitDrift
+	}
+	renderRep, err := install.InstallRepoRender(roots, install.RepoRenderOptions{
+		Runner: initRunner, Harnesses: []string{string(h.Kind())}, SandboxHost: initSandboxHost,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	userAct, err := activation.ActivateUser(activation.UserOptions{})
+	if err != nil {
+		return fail(err)
+	}
+	if _, err := repos.Touch(rs.layout, time.Now()); err != nil {
+		return fail(err)
+	}
+	// Now that the repository is registered and its rendered root exists,
+	// refresh the user target if any per-repo agy overlay agent changed.
+	if entries2, err := install.ExpectedEntries(rs.target); err == nil && !slices.EqualFunc(entries, entries2, func(a, b archive.Entry) bool {
+		return a.Path == b.Path && bytes.Equal(a.Content, b.Content)
+	}) {
+		if rep2, err := update.InstallRecorded(rs.target, version, entries2); err != nil {
+			return fail(err)
+		} else {
+			rep.Written = append(rep.Written, rep2.Written...)
+			rep.Retired = append(rep.Retired, rep2.Retired...)
+			rep.Refused = append(rep.Refused, rep2.Refused...)
+			rep.Unexpected = rep2.Unexpected
+		}
+	}
+	retireRep, err := install.RetireCheckoutInstall(roots, hasLiveRun(cfg))
+	if err != nil {
+		return fail(err)
+	}
+	refused, body := renderReconcileReport(rep)
+	doc := initDocument{
+		Scope: string(scopeConsumer), Root: rs.layout.RepoRoot, OK: rep.OK(),
+		CoreRoot: roots.CoreRoot, RenderedRoot: roots.RenderedRoot, TrackerDir: renderRep.TrackerDir,
+		Written: append([]string{}, rep.Written...), Refused: refused,
+		Unexpected: append([]string{}, rep.Unexpected...), Shadowed: []string{},
+		Harness:  harnessDestinations(rs.target),
+		Rendered: len(renderRep.Rendered), Settings: renderRep.Settings, UserSettings: userAct.Settings,
+		TrackerInitialized: renderRep.TrackerInitialized, ConfigWritten: renderRep.ConfigWritten,
+		SandboxBackend: renderRep.SandboxBackend, SandboxNetwork: renderRep.SandboxNetwork, SandboxWarning: renderRep.SandboxWarning,
+		CheckoutRetired: retireRep.Removed, CheckoutDeferred: retireRep.Pending,
+	}
+	if doc.OK {
+		doc.Telemetry = runInitTelemetry(opts, false)
+	}
+	lines := []string{
+		fmt.Sprintf("scope: %s (%s; nothing written in the repository)", scopeConsumer, term.ScrubName(rs.layout.RepoRoot)),
+		"core assets: " + term.ScrubName(roots.CoreRoot),
+	}
+	lines = append(lines, body...)
+	if doc.OK {
+		tracker := "tracker: " + term.ScrubName(renderRep.TrackerDir) + " (existing)"
+		if renderRep.TrackerInitialized {
+			tracker = "tracker: " + term.ScrubName(renderRep.TrackerDir) + " (initialized)"
+		}
+		lines = append(lines, tracker,
+			fmt.Sprintf("rendered: %d adapter(s) and %s", len(renderRep.Rendered), term.ScrubName(renderRep.Settings)),
+			"user settings: "+term.ScrubName(userAct.Settings))
+		var sandboxKeys []string
+		if renderRep.SandboxBackend != "" {
+			sandboxKeys = append(sandboxKeys, "backend = "+strconv.Quote(renderRep.SandboxBackend))
+		}
+		if renderRep.SandboxNetwork != "" {
+			sandboxKeys = append(sandboxKeys, "network = "+strconv.Quote(renderRep.SandboxNetwork))
+		}
+		if len(sandboxKeys) > 0 {
+			lines = append(lines, "sandbox: [worker.sandbox] "+strings.Join(sandboxKeys, ", "))
+		}
+		if renderRep.SandboxWarning != "" {
+			lines = append(lines, "warning: "+renderRep.SandboxWarning)
+		}
+		for _, p := range retireRep.Removed {
+			lines = append(lines, "retired checkout: "+term.ScrubName(p))
+		}
+		for _, p := range retireRep.Pending {
+			lines = append(lines, "deferred checkout retirement (run live): "+term.ScrubName(p))
+		}
+		lines = append(lines, doc.Telemetry.line())
+	}
+	lines = append(lines, reconcileSummary(rep))
+	emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
+	if !doc.OK {
+		return exitDrift
+	}
+	return exitOK
+}
+
+// initConsumerConfirm shows where a consumer install writes and reads one answer.
+func initConsumerConfirm(roots assetroots.Roots, stderr io.Writer) (int, bool) {
+	if !initStdinIsTerminal() {
+		_, _ = fmt.Fprintf(stderr, "%s: %s: stdin is not a terminal; pass --yes to install without prompting (nothing written)\n", config.Program, initSubcommand)
+		return exitUsage, false
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s will write nothing in %s and install into:\n", config.Program, initSubcommand, term.ScrubName(roots.RepoRoot))
+	fmt.Fprintf(&b, "  core assets  %s\n  rendered     %s\n  tracker      %s\n  config       %s/config.toml\n",
+		term.ScrubName(roots.CoreRoot), term.ScrubName(roots.RenderedRoot), term.ScrubName(roots.TrackerDir), term.ScrubName(roots.RepoHomeDir))
+	b.WriteString("Proceed? [y/N] ")
+	_, _ = io.WriteString(stderr, term.ScrubTerminalText(b.String()))
+	line, err := bufio.NewReader(initStdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		_, _ = fmt.Fprintf(stderr, "%s: %s: cannot read the answer: %s; nothing written\n", config.Program, initSubcommand, term.ScrubTerminalText(err.Error()))
+		return exitError, false
+	}
+	if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
+		_, _ = fmt.Fprintf(stderr, "%s: %s: aborted; nothing written\n", config.Program, initSubcommand)
+		return exitUsage, false
+	}
+	return 0, true
+}
+
+// initEmitNoOp reports that every payload asset already matches in source scope.
+func initEmitNoOp(target install.Target, unexpected []string, opts options, stdout, stderr io.Writer) int {
+	doc := initDocument{
+		Scope: string(scopeSource), Root: target.Root, OK: true, AlreadyInstalled: true,
+		Written: []string{}, Refused: []updateRefusal{}, Unexpected: append([]string{}, unexpected...),
+		Shadowed: []string{}, Harness: harnessDestinations(target),
+	}
+	doc.Telemetry = runInitTelemetry(opts, false)
+	lines := []string{fmt.Sprintf("scope: %s (%s)", scopeSource, term.ScrubName(target.Root))}
 	lines = append(lines, unexpectedLines(unexpected)...)
 	lines = append(lines, "already installed: every payload asset matches; no asset written")
 	if len(unexpected) > 0 {
 		lines = append(lines, fmt.Sprintf("note: %d unexpected file(s) are left in place; `%s verify` reports them", len(unexpected), config.Program))
 	}
-	lines = append(lines, shadowNoteLines(shadowed, repo)...)
 	lines = append(lines, harnessNoteLines(doc.Harness, "install to")...)
-	if target.Scope == install.ScopeRepo {
-		lines = append(lines, repoHarnessInitNote())
-	}
 	lines = append(lines, doc.Telemetry.line())
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
 	return exitOK
@@ -329,16 +587,13 @@ func initConfirm(target install.Target, creates int, overwrite, retire []string,
 }
 
 func initUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [options] init [--user | --stealth] [--yes]\n       %s [--repo PATH] init --migrate-state | --rollback-state | --seed-local-telemetry\n\n", config.Program, config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s [options] init [--yes]\n       %s [--repo PATH] init --migrate-state | --rollback-state | --seed-local-telemetry\n\n", config.Program, config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "Install the agent-asset suite and bd formulas this binary carries, and, in the repo scope only, the harness adapters rendered from it (at the paths .lotan/adapters/adapter.toml routes them to; the user scope gets the payload alone), into a scope, from nothing if need be: missing assets are written, locally modified ones are overwritten (after confirmation), unexpected files are left in place, generated Pi personas at their old paths are retired once their replacements match, and nothing is written through a symlink or non-directory below the scope root. When every asset already matches it writes no asset (a release build still records itself as the scope's reconciling release when no release, or only an older one, is recorded). Without --yes it shows the plan and asks before writing (a plan that only refuses asks nothing); with stdin not a terminal (a pipe, a file, /dev/null) it refuses instead of prompting. The scope root must already exist. Harness assets install to the harness's user directory in the user scope only; the repo scope neither installs nor judges them and prints one note pointing at --user. After installing (or finding everything installed) it configures user telemetry from the [telemetry] table: with an endpoint it reads the OTLP credential from the one inferred source (the operator's existing vault session, the environment variable credential_env names, or the private file credential_file names), if any, and writes the user OTLP file; with enabled = false it contacts no credential source and writes the disabled marker instead (telemetry: disabled); with no endpoint it writes only the configured attributes, or removes a disabled marker. This never changes the exit status. In the repo scope, when .pi/persona-profiles/ holds a persona profile, it also re-activates .pi/settings.json (as `shachar activate` would) whenever that file differs from what the profile and tiers.toml render, even when every payload asset already matches; it is part of the plan, and reported as `activation` in --json output. A checkout with no profile is left alone. While legacy per-checkout state or an unfinished migration exists, init refuses before writing anything.\n\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "Install the agent-asset suite and bd formulas this binary carries according to the detected scope:\n  - consumer repository: installs user core (~/.lotan/user-assets), formulas (~/.beads/formulas), harness assets, per-repository rendered adapters (~/.lotan/repos/<hash>/rendered), user Pi settings, tracker (under ~/.lotan only when .beads/ is absent), and writes nothing in the checkout;\n  - outside a repository: installs the user core, formulas, harness assets, user render and user Pi settings;\n  - tehomio/lotan source checkout: installs into the checkout.\n\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "--stealth installs in zero-commit mode and writes nothing in the repository: the core assets go to ~/.lotan/user-assets (harness assets to the harness's user directory), the bd tracker is initialized under ~/.lotan/repos/<key>/tracker, the adapters (pointing at the absolute core sources) and the activated .pi/settings.json are rendered under ~/.lotan/repos/<key>/rendered, and [repo] mode = \"stealth\" and [tracker] shape = \"local\" are added to the home-local config when unset.\n\n"); err != nil {
-		return
-	}
-	if _, err := fmt.Fprintf(w, "--migrate-state and --rollback-state preview the attended state migration (paths and counts only), then act only after a typed confirmation on a terminal; stop every loop and serve for the repository first. --seed-local-telemetry adds the [telemetry] source table piped on stdin to the home-local config when it defines no telemetry yet. These three are exclusive and accept none of --user, --yes, --json, --config or --state-dir.\n\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "--migrate-state and --rollback-state preview the attended state migration (paths and counts only), then act only after a typed confirmation on a terminal; stop every loop and serve for the repository first. --seed-local-telemetry adds the [telemetry] source table piped on stdin to the home-local config when it defines no telemetry yet. These three are exclusive and accept none of --yes, --json, --config or --state-dir.\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "Exit status: 0 installed or already installed, 1 an asset was refused, 2 a usage or I/O error, a declined prompt, or no terminal without --yes (nothing written)."); err != nil {
@@ -347,8 +602,8 @@ func initUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "Global options go BEFORE it, e.g. `%s --repo /path --json init --yes`.\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "options:\n  --user\n    \t%s\n  --stealth\n    \t%s\n  --yes\n    \t%s\n  --migrate-state\n    \t%s\n  --rollback-state\n    \t%s\n  --seed-local-telemetry\n    \t%s\n",
-		scopeFlagUsage, initStealthUsage, initYesUsage, initMigrateUsage, initRollbackUsage, initSeedUsage); err != nil {
+	if _, err := fmt.Fprintf(w, "options:\n  --yes\n    \t%s\n  --migrate-state\n    \t%s\n  --rollback-state\n    \t%s\n  --seed-local-telemetry\n    \t%s\n",
+		initYesUsage, initMigrateUsage, initRollbackUsage, initSeedUsage); err != nil {
 		return
 	}
 }
@@ -399,10 +654,7 @@ func renderReconcileReport(rep install.ReconcileReport) (refused []updateRefusal
 	return refused, lines
 }
 
-// unexpectedLines renders the left-in-place rows. An unexpected path is a name
-// read from disk, so it goes through term.ScrubName, which also strips newline
-// and tab: the ScrubTerminalText applied to the whole document keeps newlines, so
-// a newline in a file name would otherwise forge a report line. JSON stays exact.
+// unexpectedLines renders the left-in-place rows.
 func unexpectedLines(paths []string) []string {
 	var lines []string
 	for _, p := range paths {
@@ -414,8 +666,12 @@ func unexpectedLines(paths []string) []string {
 // initCheckRoot fails before any plan or prompt when the scope root is not an
 // existing directory: init never creates it (install.Install's contract), so
 // asking first would only fail after consent.
-func initCheckRoot(root string) error {
+func initCheckRoot(target install.Target) error {
+	root := target.Root
 	fi, err := os.Stat(root)
+	if errors.Is(err, fs.ErrNotExist) && target.UserLayerDir != "" {
+		return nil // the user core root: install.Install creates it
+	}
 	if err != nil {
 		return fmt.Errorf("scope root: %w; init never creates it", err)
 	}

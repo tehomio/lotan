@@ -247,6 +247,37 @@ func resolveConfigWithLayout(opts options, load config.LoadOptions) (config.Conf
 	return cfg, layout, nil
 }
 
+// resolveUserConfig is resolveConfig for a command running in the user scope regardless of its
+// repository selectors (the deprecated --user): it loads only the user-global layers plus
+// $LOTAN_CONFIG and --config, never calls discoverRepo, and creates nothing. --state-dir and
+// $LOTAN_STATE_DIR still override the state directory, as in resolveConfig.
+func resolveUserConfig(opts options) (config.Config, error) {
+	home, err := registryHome()
+	if err != nil {
+		return config.Config{}, err
+	}
+	explicit := ""
+	if opts.config != "" {
+		expanded, ok := expandUser(opts.config)
+		if !ok {
+			return config.Config{}, homeDirError("--config", opts.config)
+		}
+		explicit = expanded
+	}
+	cfg, err := config.LoadUser(home, explicit, config.LoadOptions{})
+	if err != nil {
+		return config.Config{}, err
+	}
+	stateDir, ok, err := discoverStateDir(opts.stateDir)
+	if err != nil {
+		return config.Config{}, err
+	}
+	if ok {
+		cfg.StateDir = stateDir
+	}
+	return cfg, nil
+}
+
 // expandAndResolve expands a leading "~" and resolves the result, for a value
 // that came from the command line or the environment.
 func expandAndResolve(value, label string) (string, error) {

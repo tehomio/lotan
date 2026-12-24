@@ -894,6 +894,8 @@ message DrainView {
   bool wedged = 22;
   // Deterministic one-line summary of what holds a wedged drain.
   string wedged_reason = 23;
+  // Unfinished blockers of the drain's own epic; nothing is workable while any remains.
+  repeated DrainBlocker waiting_on = 24;
 }
 
 // DrainCloseout mirrors drainstatus.Closeout, the closeout of one drain's epic.
@@ -936,6 +938,8 @@ message DrainBlocker {
   string status = 2;
   // Blocker priority.
   int32 priority = 3;
+  // Blocker bead title.
+  string title = 4;
 }
 
 // FleetView mirrors webview.FleetView.

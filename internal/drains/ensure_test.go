@@ -55,6 +55,7 @@ func TestEnsureEpicAddsWithCeilingAndEventShape(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Accepted Research epics enroll safely and idempotently
 func TestEnsureEpicIsIdempotentAndKeepsExistingDrain(t *testing.T) {
 	cfg, st, f := ensureWorld(t)
 	two, four := 2, 4
@@ -95,6 +96,8 @@ func TestEnsureEpicAlreadyDrainedWithNoUnfinishedChildren(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Drains are disjoint
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Accepted Research epics enroll safely and idempotently
 func TestEnsureEpicOverlapSkipsWriteNothing(t *testing.T) {
 	cfg, st, f := ensureWorld(t)
 	f.Records["sub"] = beads.Record{ID: "sub", IssueType: "epic", Parent: "e"}
@@ -122,6 +125,7 @@ func TestEnsureEpicOverlapSkipsWriteNothing(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Accepted Research epics enroll safely and idempotently
 func TestEnsureEpicNoUnfinishedNonEpicChildren(t *testing.T) {
 	for name, setup := range map[string]func(f *beads.Fake){
 		"childless":         func(f *beads.Fake) { delete(f.ChildrenByParent, "e") },

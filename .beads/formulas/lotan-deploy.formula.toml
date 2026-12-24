@@ -36,12 +36,13 @@ python3 .lotan/scripts/report_position.py deploy.prepare "step=<step-id> mol=<ro
 
 1. Inspect `{{target}}` (and `{{bead}}` if provided — a bead is OPTIONAL when a human invokes deploy directly). If `{{bead}}` is set, claim it durably:
    `python3 .lotan/scripts/bead_tracker.py claim --bead {{bead}}`
-2. Assemble a concise rollout plan in step notes:
+2. **Default-branch gate (never overridden by approval; read-only plans and probes from a branch stay allowed):** run `git fetch origin`, resolve the default branch (`git symbolic-ref refs/remotes/origin/HEAD`, fallback `main`) and target commit SHA, and require `git merge-base --is-ancestor <target-commit> origin/<default branch>`. If it is NOT an ancestor: NEVER ask for approval and NEVER execute; defer by labelling `{{bead}}` `post-merge` if it is already a child of the epic (`bd update {{bead}} --add-label post-merge`), else creating a `post-merge` child (`bd create --parent <epic> --labels post-merge`, never `lotan blocked --by <parent-epic>`); release `{{bead}}` open (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`) and sync (`bead_tracker.py sync --bead {{bead}} --point handoff`), or refuse if ad hoc; report `deploy.end "bead={{bead}} outcome=deferred"` and stop.
+3. Assemble a concise rollout plan in step notes (prefer the repo's CI apply path when one exists):
    - Target environment(s), hosts, and services
-   - Exact rollout command(s) and commit/ref
+   - Exact rollout command(s) (or CI apply workflow) and commit/ref
    - Read-only live verification probe (the deploy adapter's)
    - Concise rollback note
-3. Run `python3 .lotan/scripts/blast_radius.py --repo .` (or `--files <paths>`) to produce an informational `⚠️` prod/destructive callout when applicable (`{"dangerous", "matches", "callout"}`, always exits 0). This callout is purely informational — NEVER a refusal.
+4. Run `python3 .lotan/scripts/blast_radius.py --repo .` (or `--files <paths>`) to produce an informational `⚠️` prod/destructive callout when applicable (`{"dangerous", "matches", "callout"}`, always exits 0). This callout is purely informational — NEVER a refusal.
 """
 acceptance = "Concise rollout plan, probe, rollback note, and informational blast-radius callout ready."
 
@@ -58,7 +59,7 @@ Human gate.
 python3 .lotan/scripts/report_position.py deploy.approve "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}}" || true
 ```
 
-**ONE single human yes/no gate** (until true CD exists):
+**ONE single human yes/no gate** (until true CD exists; approval or a blanket grant NEVER overrides an unmerged branch commit — `prepare` must have confirmed the target commit is on `origin/<default branch>`):
 0. **Live deploy-auth & hold check first.** Run `lotan drain deploy-auth --json` (`lotan.drain.deploy-auth/v1`) live before acting on any attestation or asking. If the command fails or returns unparseable output, treat it fail-closed as `effective: false` (`unavailable`).
    - **If `deploy_hold` is `true`:** stop/block immediately reporting `hold_reason` — **never execute under `deploy_hold`**, even with an active blanket grant or an existing `supervisor_deploy_approval` attestation. If `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status blocked --note-file <file>`) and run `bead_tracker.py sync --bead {{bead}} --point handoff`, report `deploy.end "bead={{bead}} outcome=blocked"`, and stop.
 1. **Supervisor card already approved?** If `{{bead}}` is set, read `bd show {{bead}} --json` metadata `supervisor_deploy_approval`. It is valid only when all hold: `schema` is `lotan.supervisor.deploy-approval/v1`; `verdict` is `approved`; `decided_by` is `operator`, `ask`, or `blanket` (and when `decided_by` is `blanket`, the live `lotan drain deploy-auth --json` check from step 0 MUST still report `effective: true` and `deploy_hold: false`); `approval_id` is non-empty; `scope.bead` is `{{bead}}`; `scope.repo` is this target repository; `scope.commit` is non-empty; the target commit is `scope.commit`, or descends from it only when `scope.files` is non-empty and every file changed in `scope.commit..target` is in it; when `scope.files` is non-empty, no `prepare` change falls outside it (even at `scope.commit`); and the `prepare` blast radius adds no dangerous match beyond `scope.blast_matches` and is not dangerous when `scope.dangerous` is false. A valid attestation IS this gate: do NOT ask again; record `approval_id` in step notes and close this step. Otherwise continue with 2.
@@ -66,10 +67,11 @@ python3 .lotan/scripts/report_position.py deploy.approve "step=<step-id> mol=<ro
    - Log/post the full rollout plan from `prepare` (in step notes and as a bead comment if `{{bead}}` is set).
    - If `{{bead}}` is set, record the structured `supervisor_deploy_approval` attestation in bead metadata (`schema: "lotan.supervisor.deploy-approval/v1"`, `verdict: "approved"`, `decided_by: "blanket"`, `approval_id`, `approved_at`, `grant_id`, `granted_by`, `granted_at`, `expires_at` when set, `note`, and `scope` with `repo`, `bead`, `files`, `commit`, `dangerous`, `blast_matches`).
    - Report `deploy.approved` with `grant_id`: `python3 .lotan/scripts/report_position.py deploy.approved "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}} grant_id=<grant_id>" || true`.
-   - Skip the step-2 yes/no `lotan ask` (waiving `dangerous` `blast_radius` and `never_unattended`) and close this step to proceed to `execute-verify`.
-3. **Otherwise (`effective: false` — `none`, `expired`, `revoked`, or `unavailable`):** fall through to the normal single yes/no gate: present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$LOTAN_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
+   - Skip the yes/no `lotan ask` (waiving a `dangerous` `blast_radius`) and close this step to proceed to `execute-verify`.
+   - A blanket grant never waives `never_unattended`: when `{{bead}}` carries one of the repository's `[guardrails] never_unattended` labels, continue with 3 even under an effective grant.
+3. **Otherwise (`effective: false` — `none`, `expired`, `revoked`, or `unavailable` — or a `never_unattended` bead):** fall through to the normal single yes/no gate: present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$LOTAN_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
 4. A conversational "yes" is authoritative. NEVER demand a bead, a `## Permissions` comment, or a mirror diff. NEVER re-prompt per item.
-5. **NEVER fight back, lecture, or refuse once the human says yes — even on dangerous or prod deploys.**
+5. **NEVER fight back, lecture, or refuse once the human approves a default-branch deploy — even on dangerous or prod deploys.**
 6. If the human declines: if `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`) and run `bead_tracker.py sync`, report `deploy.end "bead={{bead}} outcome=declined"`, and stop.
 """
 acceptance = "deploy_hold is false, and either a human explicitly answered yes to the single deploy approval prompt, a valid supervisor card approval attestation for this scope is on the bead (re-verified live when decided_by is blanket), or a live blanket deploy authorization (effective: true) was recorded and reported."

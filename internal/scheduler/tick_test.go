@@ -1178,7 +1178,7 @@ func TestTickSeamPromptsResolveReachesSpawnAndBrief(t *testing.T) {
 // non-empty fingerprint equal to what prompts.Resolve computes for the config.
 func TestTickReportCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 	w := newDrainsWorld(t)
-	skill := filepath.Join(w.S.Config.RepoRoot, ".lotan", "skills", "lotan-supervisor.md")
+	skill := filepath.Join(prompts.CoreRoot(w.S.Config), ".lotan", "skills", "lotan-supervisor.md")
 	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
 		t.Fatalf("mkdir skills: %v", err)
 	}

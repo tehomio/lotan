@@ -129,6 +129,7 @@ func TestTierOfConfiguredTopTierMovesMembership(t *testing.T) {
 
 // Two personas bound to the same model are told apart by tier alone: only the
 // one assigned the top tier is frontier.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Frontier membership by resolved tier
 func TestTierOfSameModelDifferentTier(t *testing.T) {
 	s := tierScheduler(t)
 	writeTierFile(t, s.Config.RepoRoot, tiers.DefaultPath, `
@@ -314,6 +315,7 @@ func tierWorld(t *testing.T) *world {
 	return w
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Spawned pane journals its tier
 func TestRunSpawnedCarriesTierAndTierBudget(t *testing.T) {
 	w := tierWorld(t)
 	w.tickOne()
@@ -333,6 +335,7 @@ func TestRunSpawnedCarriesTierAndTierBudget(t *testing.T) {
 // A tier ladder layer that cannot be parsed at spawn does not stop the pane: it
 // spawns with the non-frontier budget, one spawn-budget note names the run and
 // the persona, and run.spawned carries no tier.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Frontier membership when the ladder cannot be read
 func TestRunSpawnedMalformedLadderSpawnsWithoutTier(t *testing.T) {
 	w := tierWorld(t)
 	writeTierFile(t, w.S.Config.RepoRoot, tiers.DefaultPath, "this is = not [valid")

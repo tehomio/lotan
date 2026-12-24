@@ -138,6 +138,9 @@ message SupervisorInfo {
   int32 parked_escalations = 17;
   // Escalations under LLM triage, hidden from operator attention.
   int32 triaging_escalations = 18;
+  // Role of the credential the supervisor authenticated with (e.g.
+  // "supervisor" or "admin"); empty when unknown.
+  string credential_role = 19;
 }
 
 // SupervisorList is every registered supervisor.

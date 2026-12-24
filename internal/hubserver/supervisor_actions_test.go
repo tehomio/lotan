@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +27,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -79,6 +83,7 @@ func hasAudit(rows []map[string]any, action, outcome, role, target string) bool 
 	return false
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Host-targeted dispatch and atomic create-target-drain
 func TestBeadCreateTargetsAHostAndDrainsForDispatch(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -233,6 +238,7 @@ func TestPRMergeIsHeldInPatchOnlyUntilAnAdminOpensTheWindow(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -336,6 +342,7 @@ func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
 func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -346,6 +353,7 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 		{Number: 3, Title: "feat: pending ci", HeadSHA: "ccc333", ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
 		{Number: 4, Title: "feat: behind base", HeadSHA: "ddd444", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"},
 		{Number: 5, Title: "chore(main): release 1.0.0", HeadRef: "release-please--branches--main", HeadSHA: "eee555", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 7, Title: "feat: dirty pr", HeadSHA: "ggg777", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "DIRTY"},
 	}}
 	closeout := &fakeCloseoutTrigger{}
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs, Closeout: closeout})
@@ -373,11 +381,21 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}{
 		{"2", "bbb222", "pr-draft"},
 		{"3", "ccc333", "ci-pending"},
-		{"4", "ddd444", "pr-behind"},
+		{"7", "ggg777", "pr-conflicting"},
 	} {
 		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/"+tc.num+"/merge", testToken, `{"headSha":"`+tc.sha+`","override":true}`); code != http.StatusConflict || body["error"] != tc.wantCode {
 			t.Fatalf("override merge #%s = %d %v, want 409 %s", tc.num, code, body, tc.wantCode)
 		}
+	}
+
+	// Admin override lands a green, MERGEABLE/BEHIND held PR while keeping
+	// the repo in patch-only.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/4/merge", testToken, `{"headSha":"ddd444","override":true}`); code != http.StatusOK ||
+		body["merged"] != true || body["classification"] != "capability" || body["override"] != true {
+		t.Fatalf("admin override merge of behind held PR = %d %v, want 200", code, body)
+	}
+	if rt, err := releaseTrain(ctx, st, actionRepo); err != nil || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after behind override merge = %+v, %v; want patch-only unchanged", rt, err)
 	}
 
 	// Admin override lands a green, clean held PR while keeping repo in patch-only
@@ -409,6 +427,8 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
+// @spec-drift-reviewed: lotan-x98c4
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -500,7 +520,12 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 		"prod":    {Command: []string{prog}, RequireApproval: true},
 		"staging": {Command: []string{prog}, RequireApproval: true},
 	}}
-	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor})
+	srv, base := startServer(t, Options{
+		AuthToken:         testToken,
+		Store:             st,
+		Deployer:          executor,
+		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+	})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
 	other := mint(t, st, "sup-other", RoleSupervisor, "org/other")
 
@@ -519,8 +544,9 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	defer closeOther()
 	outsider := newFakeSupervisor(t, srv, otherHub, supHello("outsider"), ackAll)
 
+	const deployCommit = "1111111111111111111111111111111111111111"
 	deploy := func() (int, map[string]any) {
-		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"rp-9"}`)
+		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"rp-9","deploySha":"`+deployCommit+`"}`)
 	}
 	ran := func() bool { _, err := os.Stat(marker); return err == nil }
 
@@ -574,8 +600,9 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 
 	// The approved card authorizes only its own target and adapter.
 	for _, req := range []string{
-		`{"adapter":"prod","beadId":"rp-10","approvalId":"` + approvalID + `"}`,
-		`{"adapter":"staging","beadId":"rp-9","approvalId":"` + approvalID + `"}`,
+		`{"adapter":"prod","beadId":"rp-10","approvalId":"` + approvalID + `","deploySha":"` + deployCommit + `"}`,
+		`{"adapter":"staging","beadId":"rp-9","approvalId":"` + approvalID + `","deploySha":"` + deployCommit + `"}`,
+		`{"adapter":"prod","beadId":"rp-9","approvalId":"` + approvalID + `","deploySha":"2222222222222222222222222222222222222222"}`,
 	} {
 		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, req); code != http.StatusConflict || body["error"] != "approval-mismatch" || ran() {
 			t.Fatalf("deploy %s reusing another approval = %d %v (ran=%v), want 409 approval-mismatch", req, code, body, ran())
@@ -593,14 +620,15 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 			denied++
 		}
 	}
-	if denied != 5 || !hasAudit(rows, "deploy.exec", "ok", RoleSupervisor, "rp-9") {
-		t.Fatalf("deploy audit = %v, want 5 denials and the run", rows)
+	if denied != 6 || !hasAudit(rows, "deploy.exec", "ok", RoleSupervisor, "rp-9") {
+		t.Fatalf("deploy audit = %v, want 6 denials and the run", rows)
 	}
 	if rows := auditRows(t, base, testToken, "action=approval.decide"); !hasAudit(rows, "approval.decide", "ok", RoleAdmin, approvalID) {
 		t.Fatalf("decide audit = %v, want the admin approval", rows)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -613,16 +641,20 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		b, _ := os.ReadFile(marker)
 		return strings.Count(string(b), "shipped")
 	}
-	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy"), beads.Bead("rp-2", "deploy"), beads.Bead("rp-3", "deploy"), beads.Bead("rp-4", "deploy"))
+	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy"), beads.Bead("rp-2", "deploy"), beads.Bead("rp-3", "deploy"), beads.Bead("rp-4", "deploy"),
+		beads.Bead("rp-5", "deploy", beads.WithLabels([]string{"deploy", "destructive"})),
+		beads.Bead("rp-6", "deploy", beads.WithLabels([]string{"deploy", "needs-human"})))
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
 		"prod": {Command: []string{prog}, RequireApproval: true},
 	}}
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor,
-		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+		Guardrails:        config.Guardrails{NeverUnattended: []string{"destructive"}},
+		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+		BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
 	deploy := func(bead string) (int, map[string]any) {
 		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
-			`{"adapter":"prod","beadId":"`+bead+`","deploySha":"abc123","changedFiles":["svc/main.go"]}`)
+			`{"adapter":"prod","beadId":"`+bead+`","deploySha":"abc1234","changedFiles":["svc/main.go"]}`)
 	}
 	da := base + actionRepoURL + "/deploy-auth"
 
@@ -670,7 +702,7 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		t.Fatalf("rp-1 metadata %s: %v", rec.Metadata, err)
 	}
 	if att := meta[supervisorflows.DeployAttestationMetadataKey]; att.DecidedBy != supervisorflows.DeployDecidedByBlanket || att.GrantID != grantID ||
-		att.GrantedBy != RoleAdmin || att.Note != "release week" || att.Scope.Commit != "abc123" || att.Verdict != "approved" {
+		att.GrantedBy != ActorAdminTokenFile || att.Note != "release week" || att.Scope.Commit != "abc1234" || att.Verdict != "approved" {
 		t.Fatalf("rp-1 attestation = %+v, want a blanket approval naming grant %s", att, grantID)
 	}
 	writer.mu.Lock()
@@ -678,6 +710,13 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 	writer.mu.Unlock()
 	if len(notes) != 1 || !strings.Contains(notes[0], "blanket deploy authorization (grant "+grantID+")") {
 		t.Fatalf("rp-1 notes = %v, want the blanket deploy note", notes)
+	}
+
+	// Nor does it stand in for a person on a never_unattended or needs-human bead.
+	for _, bead := range []string{"rp-5", "rp-6"} {
+		if code, body := deploy(bead); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 1 {
+			t.Fatalf("deploy of guarded %s under the grant = %d %v (runs=%d), want 409 approval-required", bead, code, body, runs())
+		}
 	}
 
 	// deploy_hold wins over the grant.
@@ -712,6 +751,194 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A blanket deploy grant authorizes deploys only: citing a release pipeline
+// or release-pr-merge card on the deploy route is refused, runs nothing, and
+// leaves those cards pending for the person who must decide them.
+func TestBlanketGrantNeverStandsInForReleaseApprovalCards(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	marker := filepath.Join(t.TempDir(), "deploys")
+	prog := filepath.Join(t.TempDir(), "deploy.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho shipped >> "+marker+"\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st,
+		Deployer:          &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{prog}, RequireApproval: true}}},
+		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil }})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/deploy-auth", testToken, `{"noExpiry":true}`); code != http.StatusOK {
+		t.Fatalf("grant = %d %v", code, body)
+	}
+	for _, kind := range []string{supervisorflows.ReleasePRMergeApprovalKind, releaseplan.PlanApproveKind, releaseplan.PromoteKind} {
+		card, err := st.PutApproval(t.Context(), hubstore.Approval{
+			HubRepoID: actionRepo, Kind: kind, TargetRef: "rel-1", Summary: kind, DetailsJSON: `{}`, CreatedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"prod","beadId":"rel-1","deploySha":"abc1234","approvalId":"`+card.ApprovalID+`"}`)
+		if _, err := os.Stat(marker); code != http.StatusConflict || body["error"] != "approval-mismatch" || err == nil {
+			t.Fatalf("deploy citing a %s card under a grant = %d %v (ran=%v), want 409 approval-mismatch and no run", kind, code, body, err == nil)
+		}
+		if got, err := st.GetApproval(t.Context(), card.ApprovalID); err != nil || got.Status != hubstore.ApprovalPending {
+			t.Fatalf("%s card after a blanket deploy attempt = %q, %v; want pending", kind, got.Status, err)
+		}
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestDeployAndApprovalRefuseCommitNotOnDefaultBranch(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	bare := filepath.Join(root, "upstream.git")
+	work := filepath.Join(root, "work")
+	runGit(t, root, "init", "--bare", "--initial-branch=main", bare)
+	runGit(t, root, "clone", bare, work)
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "add", "a.txt")
+	runGit(t, work, "commit", "-m", "initial")
+	runGit(t, work, "push", "-u", "origin", "main")
+	mainFirst := runGit(t, work, "rev-parse", "HEAD")
+
+	runGit(t, work, "checkout", "-b", "epic/e1", "main")
+	if err := os.WriteFile(filepath.Join(work, "epic.txt"), []byte("branch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "add", "epic.txt")
+	runGit(t, work, "commit", "-m", "epic commit")
+	runGit(t, work, "push", "-u", "origin", "epic/e1")
+	epicSHA := runGit(t, work, "rev-parse", "HEAD")
+
+	st := openTestStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID: actionRepo, RepoName: actionRepo, DefaultBranch: "main", GitRemoteURL: "file://" + bare,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mirrors := &hubcloseout.Mirrors{Dir: filepath.Join(root, "mirrors")}
+
+	marker := filepath.Join(root, "deployed")
+	prog := filepath.Join(root, "deploy.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho shipped\ntouch "+marker+"\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+		t.Fatal(err)
+	}
+	ran := func() bool { _, err := os.Stat(marker); return err == nil }
+
+	var decidedWakes []string
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     st,
+		Deployer: &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+			"prod": {Command: []string{prog}, RequireApproval: true},
+		}},
+		DeployCommitCheck: mirrors.VerifyCommitOnDefaultBranch,
+		ApprovalDecided: func(_ context.Context, a hubstore.Approval) {
+			decidedWakes = append(decidedWakes, a.ApprovalID)
+		},
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	// (a) POST .../deploy with an epic/e1 commit or empty commit returns 409 commit-not-on-default-branch,
+	// opens no approval card, runs no adapter, and audits denied. Invalid hex returns 400.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-bad","deploySha":"not-a-sha"}`); code != http.StatusBadRequest || body["error"] != "bad-request" {
+		t.Fatalf("invalid deploySha = %d %v, want 400 bad-request", code, body)
+	}
+	for name, payload := range map[string]string{
+		"epic commit":  `{"adapter":"prod","beadId":"b-epic","deploySha":"` + epicSHA + `"}`,
+		"empty commit": `{"adapter":"prod","beadId":"b-empty"}`,
+	} {
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, payload)
+		if code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" || ran() {
+			t.Fatalf("%s deploy = %d %v (ran=%v), want 409 commit-not-on-default-branch", name, code, body, ran())
+		}
+	}
+	if cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: actionRepo, Kind: approvalKindDeploy}); err != nil || len(cards) != 0 {
+		t.Fatalf("refused deploys opened cards = %v, %v; want none", cards, err)
+	}
+	if rows := auditRows(t, base, sup, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=deploy.exec"); !hasAudit(rows, "deploy.exec", "denied", RoleSupervisor, "b-epic") || !hasAudit(rows, "deploy.exec", "denied", RoleSupervisor, "b-empty") {
+		t.Fatalf("deploy audit = %v, want denied rows for b-epic and b-empty", rows)
+	}
+
+	// (b) POST .../approvals/{id}/decide with approve on a deploy card carrying an epic/e1 commit or missing commit
+	// returns 409 commit-not-on-default-branch, leaves card pending, does not wake ApprovalDecided, while reject returns 200.
+	epicCard, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: actionRepo, Kind: approvalKindDeploy, TargetRef: "b-card-epic", Summary: "Deploy epic",
+		DetailsJSON: `{"adapter":"prod","commit":"` + epicSHA + `"}`, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCard, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: actionRepo, Kind: approvalKindDeploy, TargetRef: "b-card-legacy", Summary: "Legacy deploy",
+		DetailsJSON: `{"adapter":"prod"}`, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, card := range map[string]hubstore.Approval{"epic": epicCard, "legacy missing commit": legacyCard} {
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+card.ApprovalID+"/decide", testToken, `{"decision":"approve"}`)
+		if code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" {
+			t.Fatalf("approve %s card = %d %v, want 409 commit-not-on-default-branch", name, code, body)
+		}
+		got, err := st.GetApproval(ctx, card.ApprovalID)
+		if err != nil || got.Status != hubstore.ApprovalPending {
+			t.Fatalf("%s card status = %q, %v; want pending", name, got.Status, err)
+		}
+	}
+	if len(decidedWakes) != 0 {
+		t.Fatalf("ApprovalDecided fired on refused approvals: %v", decidedWakes)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+legacyCard.ApprovalID+"/decide", testToken, `{"decision":"reject"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalRejected {
+		t.Fatalf("reject legacy card = %d %v, want 200 rejected", code, body)
+	}
+
+	// (c) POST .../deploy referencing an already-approved card whose commit is not on origin/main still returns 409.
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: epicCard.ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: "admin", Now: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-card-epic","approvalId":"`+epicCard.ApprovalID+`"}`); code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" || ran() {
+		t.Fatalf("deploy with approved epic card = %d %v (ran=%v), want 409 commit-not-on-default-branch", code, body, ran())
+	}
+
+	// (d) POST .../deploy and decide succeed for a commit that is an ancestor of origin/main
+	// (with case-insensitive prefix matching).
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-main","deploySha":"`+mainFirst+`"}`)
+	mainCardID, _ := body["approvalId"].(string)
+	if code != http.StatusConflict || body["error"] != "approval-required" || mainCardID == "" {
+		t.Fatalf("unapproved main deploy = %d %v, want 409 approval-required", code, body)
+	}
+
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+mainCardID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalApproved {
+		t.Fatalf("approve main card = %d %v, want 200 approved", code, body)
+	}
+	shortUpper := strings.ToUpper(mainFirst[:10])
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-main","approvalId":"`+mainCardID+`","deploySha":"`+shortUpper+`"}`); code != http.StatusOK || !ran() {
+		t.Fatalf("approved main deploy (short uppercase prefix) = %d %v (ran=%v), want 200", code, body, ran())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Remote `ResetBranch` relay with server-side reset counters
 func TestResetBranchRelaysToTheClientWithinItsCap(t *testing.T) {
 	st := openTestStore(t)
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -1018,6 +1245,7 @@ func governedClient(t *testing.T, srv *Server, base string) string {
 	return fc.id()
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -1065,6 +1293,8 @@ func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -1134,6 +1364,7 @@ func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
 func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -1588,5 +1819,123 @@ func TestReleasePRMergeApprovalDecideFailsClosedThenMerges(t *testing.T) {
 	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
 	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#11") {
 		t.Fatalf("pr.merge audit = %v, want denied+ok for #10 and failed for #11", mergeRows)
+	}
+}
+
+// TestApprovalRoutesFollowAdminTokenRepoScope: an admin token scoped to
+// another repository is refused deciding a card of any kind, exactly like the
+// other repo-scoped routes, and leaves the card and its plan untouched; the
+// approvals list hides the cards it does not cover; an all-repositories token
+// still decides every kind.
+func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	const otherRepo = "other/repo"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: &fakePullRequests{},
+		DeployCommitCheck: onDefaultBranch, ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	scopedTok := mint(t, st, "scoped", RoleAdmin, otherRepo)
+	allTok := mint(t, st, "all", RoleAdmin)
+
+	putPlan := func(id, state string) {
+		t.Helper()
+		if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: id, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind: hubstore.ReleaseTrainKindBatchable, State: state, RequiresPlanApproval: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putPlan("plan-a", hubstore.ReleasePlanAwaitingPlanApproval)
+	putPlan("plan-p", hubstore.ReleasePlanPromoting)
+	planDetails, _ := json.Marshal(releaseplan.PlanApprovalDetails{Repo: actionRepo, PlanID: "plan-a", TrainKind: releaseplan.TrainBatchable})
+	renovateDetails, _ := json.Marshal(supervisorflows.RenovateApprovalDetails{Repo: actionRepo, PRNumber: 7, HeadSHA: "sha7", MergeMethod: "squash"})
+	releasePRDetails, _ := json.Marshal(supervisorflows.ReleasePRApprovalDetails{Repo: actionRepo, PRNumber: 8, HeadSHA: "sha8", MergeMethod: "squash"})
+	cards := []hubstore.Approval{
+		{ApprovalID: "c-deploy", Kind: approvalKindDeploy, TargetRef: "prod", DetailsJSON: `{"adapter":"prod","commit":"abc1234"}`},
+		{ApprovalID: "c-renovate", Kind: approvalKindRenovateMerge, TargetRef: "#7", DetailsJSON: string(renovateDetails)},
+		{ApprovalID: "c-release-pr", Kind: approvalKindReleasePRMerge, TargetRef: "#8", DetailsJSON: string(releasePRDetails)},
+		{ApprovalID: "c-train", Kind: approvalKindReleaseTrain, TargetRef: actionRepo},
+		{ApprovalID: "c-plan", Kind: releaseplan.PlanApproveKind, TargetRef: "plan-a", DetailsJSON: string(planDetails)},
+		{ApprovalID: "c-promote", Kind: releaseplan.PromoteKind, TargetRef: "plan-p"},
+	}
+	for _, c := range cards {
+		c.HubRepoID, c.Summary = actionRepo, c.Kind
+		if _, err := st.PutApproval(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{ApprovalID: "c-other", HubRepoID: otherRepo, Kind: approvalKindDeploy, TargetRef: "prod", Summary: "other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A card the token may not see answers exactly like an unknown id: no
+	// repository in the refusal, so it is no existence oracle.
+	unknownCode, unknownBody := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/c-unknown/decide", scopedTok, `{"decision":"approve"}`)
+	if unknownCode != http.StatusNotFound || unknownBody["error"] != "approval-not-found" {
+		t.Fatalf("decide of an unknown card = %d %v, want 404 approval-not-found", unknownCode, unknownBody)
+	}
+	plansBefore := map[string]hubstore.ReleasePlan{}
+	for _, id := range []string{"plan-a", "plan-p"} {
+		plansBefore[id], _ = st.GetReleasePlan(ctx, id)
+	}
+	for _, c := range cards {
+		for _, decision := range []string{"approve", "reject"} {
+			t.Run(c.Kind+"/"+decision, func(t *testing.T) {
+				code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+c.ApprovalID+"/decide", scopedTok, `{"decision":"`+decision+`"}`)
+				if msg, _ := body["message"].(string); msg != "" {
+					body["message"] = strings.ReplaceAll(msg, c.ApprovalID, "c-unknown")
+				}
+				if code != unknownCode || !maps.Equal(body, unknownBody) {
+					t.Fatalf("decide = %d %v, want the unknown-id answer %d %v", code, body, unknownCode, unknownBody)
+				}
+				if a, _ := st.GetApproval(ctx, c.ApprovalID); a.Status != hubstore.ApprovalPending || a.DecidedBy != "" {
+					t.Fatalf("card after refusal = %s by %q, want pending", a.Status, a.DecidedBy)
+				}
+			})
+		}
+	}
+	for id, before := range plansBefore {
+		if after, _ := st.GetReleasePlan(ctx, id); !reflect.DeepEqual(after, before) {
+			t.Fatalf("plan %s changed after refusals:\n got %+v\nwant %+v", id, after, before)
+		}
+	}
+	if rows := auditRows(t, base, testToken, "action="+actionApprovalDecide); !hasAudit(rows, actionApprovalDecide, AuditDenied, RoleAdmin, "c-promote") {
+		t.Fatalf("no denied approval.decide audit row for the out-of-scope token: %v", rows)
+	}
+
+	listIDs := func(tok, query string) []string {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodGet, base+"/api/v1/approvals"+query, tok, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /approvals%s = %d %v", query, code, body)
+		}
+		var ids []string
+		for _, a := range body["approvals"].([]any) {
+			ids = append(ids, a.(map[string]any)["approvalId"].(string))
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got := listIDs(scopedTok, ""); !slices.Equal(got, []string{"c-other"}) {
+		t.Fatalf("scoped list = %v, want only c-other", got)
+	}
+	if got := listIDs(scopedTok, "?hub_repo_id="+url.QueryEscape(actionRepo)); len(got) != 0 {
+		t.Fatalf("scoped list of out-of-scope repo = %v, want none", got)
+	}
+	if got := listIDs(allTok, ""); len(got) != len(cards)+1 {
+		t.Fatalf("all-repo list = %v, want all %d cards", got, len(cards)+1)
+	}
+
+	for _, c := range cards {
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+c.ApprovalID+"/decide", allTok, `{"decision":"reject"}`)
+		if code != http.StatusOK || body["status"] != hubstore.ApprovalRejected {
+			t.Fatalf("all-repo reject %s = %d %v, want 200 rejected", c.Kind, code, body)
+		}
 	}
 }

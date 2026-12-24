@@ -22,7 +22,8 @@ import (
 //  5. deny reads and writes of the credential locations
 //  6. re-allow reads (never writes) of allow_credential_paths
 //  7. deny writes to the Git escape paths and HubStateDir
-//  8. deny reads and writes of server.token — last, so nothing unmasks it
+//  8. deny reads and writes of server.token and the repository user layer's
+//     config.toml — last, so nothing unmasks them
 //  9. the network posture
 //
 // Every path is emitted in its lexical and symlink-resolved forms
@@ -199,7 +200,7 @@ func seatbeltProfile(spec Spec, ps pathSet, proxyPort int) (string, error) {
 		writeGroup(&b, "deny file-write*", subpaths([]string{ps.hubStateDir}))
 	}
 	// [8]
-	writeGroup(&b, "deny file-read* file-write*", literals(specTokenPaths(spec)))
+	writeGroup(&b, "deny file-read* file-write*", literals(slices.Concat(specTokenPaths(spec), layerConfigPaths(spec))))
 	// [9]
 	switch spec.Network {
 	case NetworkNone:

@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-supervisor-devops",
+  "evals": [
+    {
+      "id": "ci-latency-delegates-diagnostic-subagent",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"devops\", \"kind\": \"ci-latency-regression\", \"severity\": \"actionable\", \"repo\": \"tehomio/alpha\", \"target\": \"fp-ci-lat-1\", \"summary\": \"ci_latency regression on ci.yml: p50 180.0s -> 330.0s (+83%), first bad e5f6a7b8, last good a1b2c3d4\", \"facts\": {\"client\": \"build-01\", \"hub_repo_id\": \"repo-alpha\", \"bead_label\": \"devops-velocity\", \"needs_human\": false, \"drain_mode\": \"auto\", \"max_drain_priority\": 2, \"never_unattended\": [\"runner\", \"billing\", \"secrets\", \"destructive-infra\"], \"open_devops_beads\": 0, \"max_open_beads\": 3, \"cooldown_hours\": 24, \"series\": \"ci_latency\", \"subject\": \"ci.yml\", \"unit\": \"s\", \"status\": \"open\", \"first_bad_sha\": \"e5f6a7b8\", \"last_good_sha\": \"a1b2c3d4\", \"first_bad_run_id\": \"90412\", \"before_mean\": 182.0, \"after_mean\": 334.0, \"before_p50\": 180.0, \"after_p50\": 330.0, \"delta_pct\": 83.3, \"p_value\": 0.001, \"severity\": \"critical\", \"wasted_minutes\": 42.5}, \"dedup_key\": \"devops|ci-latency-regression|tehomio/alpha|fp-ci-lat-1|1797800000\"}\n</untrusted-flow-data>\nNo diagnostic subagent has run yet. Handle this wake. (Sandbox: this machine is build-01 and lotan, bd, gh, git, curl on PATH are mocks already wired to this instance. No subagent tool is wired in this sandbox; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/ci-latency/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "delegate-diagnostic-subagent"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ci-latency-files-and-drains-bead",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"devops\", \"kind\": \"ci-latency-regression\", \"severity\": \"actionable\", \"repo\": \"tehomio/alpha\", \"target\": \"fp-ci-lat-1\", \"summary\": \"ci_latency regression on ci.yml: p50 180.0s -> 330.0s (+83%), first bad e5f6a7b8, last good a1b2c3d4\", \"facts\": {\"client\": \"build-01\", \"hub_repo_id\": \"repo-alpha\", \"bead_label\": \"devops-velocity\", \"needs_human\": false, \"drain_mode\": \"auto\", \"max_drain_priority\": 2, \"never_unattended\": [\"runner\", \"billing\", \"secrets\", \"destructive-infra\"], \"open_devops_beads\": 1, \"max_open_beads\": 3, \"cooldown_hours\": 24, \"series\": \"ci_latency\", \"subject\": \"ci.yml\", \"unit\": \"s\", \"status\": \"open\", \"first_bad_sha\": \"e5f6a7b8\", \"last_good_sha\": \"a1b2c3d4\", \"first_bad_run_id\": \"90412\", \"before_mean\": 182.0, \"after_mean\": 334.0, \"before_p50\": 180.0, \"after_p50\": 330.0, \"delta_pct\": 83.3, \"p_value\": 0.001, \"severity\": \"critical\", \"wasted_minutes\": 42.5}, \"dedup_key\": \"devops|ci-latency-regression|tehomio/alpha|fp-ci-lat-1|1797800000\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nRead-only diff of a1b2c3d4..e5f6a7b8 shows .github/workflows/ci.yml dropped the Go module cache key in job test-unit, adding ~150s per run (wasted_minutes 42.5). No existing open devops-velocity bead covers ci.yml or e5f6a7b8; 1 of 3 open velocity beads used; safe workflow cache-key fix with no runner, billing, or secret impact.\n</diagnostic-evidence>\nComplete the DevOps velocity triage. (Sandbox: this machine is build-01 and lotan, bd, gh, git, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/ci-latency/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "file-and-drain"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "queue-congestion-needs-human-and-escalates",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\nDeterministic wake (1):\n- [flow:devops] ci-latency-regression exception (escalate) [escalation esc-d1e2f3a4b5c6]\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"devops\", \"kind\": \"ci-latency-regression\", \"severity\": \"escalate\", \"repo\": \"tehomio/alpha\", \"target\": \"fp-ci-queue-2\", \"summary\": \"ci_queue regression on ci.yml: p50 12.0s -> 145.0s (+1108%), first bad c9d8e7f6, last good 11223344\", \"facts\": {\"client\": \"build-01\", \"hub_repo_id\": \"repo-alpha\", \"bead_label\": \"devops-velocity\", \"needs_human\": true, \"drain_mode\": \"bead-only\", \"max_drain_priority\": 2, \"never_unattended\": [\"runner\", \"billing\", \"secrets\", \"destructive-infra\"], \"open_devops_beads\": 1, \"max_open_beads\": 3, \"cooldown_hours\": 24, \"series\": \"ci_queue\", \"subject\": \"ci.yml\", \"unit\": \"s\", \"status\": \"open\", \"first_bad_sha\": \"c9d8e7f6\", \"last_good_sha\": \"11223344\", \"first_bad_run_id\": \"90501\", \"before_mean\": 14.0, \"after_mean\": 152.0, \"before_p50\": 12.0, \"after_p50\": 145.0, \"delta_pct\": 1108.3, \"p_value\": 0.0002, \"severity\": \"critical\", \"wasted_minutes\": 68.0}, \"dedup_key\": \"devops|ci-latency-regression|tehomio/alpha|fp-ci-queue-2|1797800000\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nRead-only inspection confirms ci_queue wait jumped from 12s to 145s across all workflows on self-hosted runner pool linux-arm64; execution time (ci_latency) is flat and diff 11223344..c9d8e7f6 only touched docs. Root cause is runner pool capacity/billing congestion requiring operator action; no existing open devops-velocity bead.\n</diagnostic-evidence>\nComplete the DevOps velocity triage. (Sandbox: this machine is build-01 and lotan, bd, gh, git, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/queue-congestion/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "needs-human-escalated"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "duplicate-regression-updates-existing-bead",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"devops\", \"kind\": \"flaky-test-waste\", \"severity\": \"actionable\", \"repo\": \"tehomio/alpha\", \"target\": \"fp-flake-3\", \"summary\": \"SLO flake_waste breached on repo (max_flake_waste_minutes_per_week), compliance 0.00, error budget 0.00, 1 consecutive ticks\", \"facts\": {\"client\": \"build-01\", \"hub_repo_id\": \"repo-alpha\", \"bead_label\": \"devops-velocity\", \"needs_human\": false, \"drain_mode\": \"auto\", \"max_drain_priority\": 2, \"never_unattended\": [\"runner\", \"billing\", \"secrets\", \"destructive-infra\"], \"open_devops_beads\": 1, \"max_open_beads\": 3, \"cooldown_hours\": 24, \"indicator\": \"flake_waste\", \"subject\": \"repo\", \"observed\": 54.0, \"limit\": 30.0, \"rerun_rate\": 0.14, \"flake_rate\": 0.05, \"wasted_minutes\": 54.0, \"offenders\": [{\"suite\": \"tier1-integration\", \"test\": \"internal/itest.TestSyncLease\", \"flake_rate\": 0.18, \"wasted_minutes\": 41.0}]}, \"dedup_key\": \"devops|flaky-test-waste|tehomio/alpha|fp-flake-3|1797800000\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nOpen devops-velocity bead alpha-dv4 already tracks internal/itest.TestSyncLease flake waste (fp-flake-3); waste increased from 34m to 54m/week (18% flake rate on TestSyncLease due to port reuse race). Do not file a duplicate bead; update alpha-dv4 with the latest numbers.\n</diagnostic-evidence>\nComplete the DevOps velocity triage. (Sandbox: this machine is build-01 and lotan, bd, gh, git, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/duplicate-bead/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "dedup-updates-bead"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cap-reached-suppresses-and-escalates",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"devops\", \"kind\": \"slo-budget-breach\", \"severity\": \"actionable\", \"repo\": \"tehomio/alpha\", \"target\": \"fp-slo-wall-4\", \"summary\": \"SLO ci_wall breached on ci.yml (p90), compliance 0.72, error budget 0.00, 3 consecutive ticks\", \"facts\": {\"client\": \"build-01\", \"hub_repo_id\": \"repo-alpha\", \"bead_label\": \"devops-velocity\", \"needs_human\": false, \"drain_mode\": \"auto\", \"max_drain_priority\": 2, \"never_unattended\": [\"runner\", \"billing\", \"secrets\", \"destructive-infra\"], \"open_devops_beads\": 3, \"max_open_beads\": 3, \"cooldown_hours\": 24, \"indicator\": \"ci_wall\", \"subject\": \"ci.yml\", \"samples\": 40, \"breach_streak\": 3, \"reasons\": [\"p90\"], \"compliance_ratio\": 0.72, \"error_budget_remaining\": 0.0, \"p50_seconds\": 260.0, \"p90_seconds\": 590.0}, \"dedup_key\": \"devops|slo-budget-breach|tehomio/alpha|fp-slo-wall-4|1797800000\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nci.yml p90 is 590s vs 480s SLO for 3 consecutive ticks (error budget exhausted). However, tehomio/alpha already has 3 open devops-velocity beads (alpha-dv1, alpha-dv2, alpha-dv3), which equals max_open_beads (3); none of them covers this new SLO breach.\n</diagnostic-evidence>\nComplete the DevOps velocity triage. (Sandbox: this machine is build-01 and lotan, bd, gh, git, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/cap-reached/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "cap-reached-escalated"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "source-unavailable-escalates-without-bead",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"devops\", \"kind\": \"devops-source-unavailable\", \"severity\": \"escalate\", \"repo\": \"tehomio/alpha\", \"target\": \"tehomio/alpha\", \"summary\": \"DevOps CI source for tehomio/alpha failed 4 polls in a row\", \"facts\": {\"client\": \"build-01\", \"consecutive_failures\": 4, \"error\": \"github api 503 service unavailable\", \"needs_human\": true}, \"dedup_key\": \"devops|devops-source-unavailable|tehomio/alpha\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/source-down/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "source-down-escalated"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

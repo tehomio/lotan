@@ -20,6 +20,8 @@ package itestlive_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +55,12 @@ const (
 	envStrict = "LOTAN_ITEST_LIVE_STRICT"
 	// envPostgresDSN names the Postgres server the hub-store journey uses.
 	envPostgresDSN = "LOTAN_TEST_POSTGRES_DSN"
+	// envV0190Bin names the published, checksum-verified
+	// lotan-0.19.0-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
+	envV0190Bin = "LOTAN_ITEST_V0190_BIN"
+	// envV0210Bin names the published, checksum-verified
+	// lotan-0.21.0-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
+	envV0210Bin = "LOTAN_ITEST_V0210_BIN"
 )
 
 // agentArg as the first argument makes this test binary act as an in-pane
@@ -143,13 +151,76 @@ func buildBinaries() (func(), error) {
 	return cleanup, nil
 }
 
+// releaseVersion is the version releaseLotan stamps: newer than every
+// published release a journey upgrades from.
+const releaseVersion = "0.22.0"
+
+// releaseBuild is cmd/lotan as a release build, made once by releaseLotan.
+var releaseBuild struct {
+	once         sync.Once
+	path, sha256 string
+	err          error
+}
+
+// releaseLotan builds cmd/lotan once, without -race and stamped
+// releaseVersion, into bins.Dir, and returns its path and SHA-256: the
+// binary an older release's self-update swaps in. bins.Lotan stays a dev
+// build, which can never be updated.
+func releaseLotan(t testing.TB) (path, digest string) {
+	t.Helper()
+	releaseBuild.once.Do(func() {
+		root, err := moduleRoot()
+		if err != nil {
+			releaseBuild.err = err
+			return
+		}
+		out := filepath.Join(bins.Dir, "lotan-"+releaseVersion)
+		cmd := exec.Command("go", "build", "-o", out, "-ldflags", "-X main.version="+releaseVersion, "./cmd/lotan")
+		cmd.Dir = root
+		if b, err := cmd.CombinedOutput(); err != nil {
+			releaseBuild.err = fmt.Errorf("go build ./cmd/lotan as %s: %w\n%s", releaseVersion, err, b)
+			return
+		}
+		f, err := os.Open(out)
+		if err != nil {
+			releaseBuild.err = err
+			return
+		}
+		defer func() { _ = f.Close() }()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			releaseBuild.err = err
+			return
+		}
+		releaseBuild.path, releaseBuild.sha256 = out, hex.EncodeToString(h.Sum(nil))
+	})
+	if releaseBuild.err != nil {
+		t.Fatal(releaseBuild.err)
+	}
+	return releaseBuild.path, releaseBuild.sha256
+}
+
 // copyExecutable copies this test binary to dst.
 func copyExecutable(dst string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	src, err := os.Open(self)
+	return copyFileTo(self, dst)
+}
+
+// copyFileTo copies src to dst (mode 0755), holding ForkLock so a concurrent
+// fork cannot inherit the descriptor of an executable about to be run
+// (ETXTBSY, golang/go#22315).
+func copyFileTo(src, dst string) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return copyFile(src, dst)
+}
+
+// copyFile copies from to dst, creating dst with mode 0755.
+func copyFile(from, dst string) error {
+	src, err := os.Open(from)
 	if err != nil {
 		return err
 	}
@@ -358,6 +429,13 @@ func (e *Env) Setenv(key, value string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.vars[key] = value
+}
+
+// Unsetenv removes one variable from every process the Env starts from now on.
+func (e *Env) Unsetenv(key string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.vars, key)
 }
 
 // Getenv returns a variable of the journey environment.

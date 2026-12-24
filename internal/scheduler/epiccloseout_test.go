@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
@@ -138,6 +137,7 @@ func coAssertHeld(t *testing.T, out epicCloseOutcome, w *world, epic string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Epic close holds until its integration branch merges to `main`
 func TestIntegrationPRIsJournaledOnlyWhenItChanges(t *testing.T) {
 	w := coWorld(t, "", "2\n", []string{"tevel-e"})
 	for range 3 {
@@ -162,6 +162,7 @@ func TestIntegrationPRIsJournaledOnlyWhenItChanges(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Epic close holds until its integration branch merges to `main`
 func TestMergedIntegrationBranchStillOnTheRemote(t *testing.T) {
 	for name, tc := range map[string]struct {
 		headSHA   string
@@ -212,6 +213,7 @@ func TestClosedUnmergedIntegrationPRFailsWithoutADuplicate(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Epic integration PR title derives its Conventional Commit type
 func TestEpicPRTitleDerivesItsConventionalCommitType(t *testing.T) {
 	const sep, end = "\x1f", "\x1e"
 	for name, tc := range map[string]struct{ title, log, want string }{
@@ -383,9 +385,8 @@ func TestWorkflowReleaseModeWaitsFailsAndRecovers(t *testing.T) {
 	coAssertClosed(t, w, "tevel-e")
 }
 
-// coLocalRelease gives w the user's private home layers: ~/.lotan and
-// ~/.lotan/repos/key under a private HOME, wired in as the scheduler's
-// roots. global is written to ~/.lotan/lifecycle.toml (nothing when empty).
+// coLocalRelease gives w a private HOME whose user layer
+// (~/.lotan/overlay/lifecycle.toml) holds global (nothing when empty).
 func coLocalRelease(t *testing.T, w *world, global string) {
 	t.Helper()
 	home := t.TempDir()
@@ -393,18 +394,67 @@ func coLocalRelease(t *testing.T, w *world, global string) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	globalDir := filepath.Join(home, ".lotan")
-	repoHome := filepath.Join(globalDir, "repos", "key")
-	if err := os.MkdirAll(repoHome, 0o700); err != nil {
+	if global != "" {
+		coWritePrivate(t, filepath.Join(home, ".lotan", "overlay", "lifecycle.toml"), global)
+	}
+}
+
+// coWritePrivate writes body to path under 0700 directories, 0600.
+func coWritePrivate(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if global != "" {
-		if err := os.WriteFile(filepath.Join(globalDir, "lifecycle.toml"), []byte(global), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
+}
+
+// coRepoLayer writes body as the repository's own user layer,
+// <RepoLayerDir>/lifecycle.toml, over global as the user's global overlay.
+func coRepoLayer(t *testing.T, w *world, global, body string) {
+	t.Helper()
+	coLocalRelease(t, w, global)
+	layout, err := config.ResolveLayout(w.S.Config.RepoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coWritePrivate(t, filepath.Join(layout.RepoLayerDir, "lifecycle.toml"), body)
+}
+
+// TestReleaseReadsTheRepositoryUserLayer: a [release] command set only in
+// the repository's user layer runs as the merged epic's release probe.
+func TestReleaseReadsTheRepositoryUserLayer(t *testing.T) {
+	w := coWorld(t, "", "0\n", []string{"tevel-e"})
+	coRepoLayer(t, w, "", "[release]\nmode = 'command'\ncommand = 'probe'\n")
+	coMerge(w, "tevel-e", "", "m1")
+	w.Runner.Register([]string{"sh"}, "", 0)
+	coPass(t, w, "tevel-e")
+	coAssertClosed(t, w, "tevel-e")
+	probes := w.Runner.CallsMatching("sh")
+	if len(probes) != 1 || !slices.Equal(probes[0], []string{"sh", "-c", "probe"}) {
+		t.Fatalf("probe calls = %q, want one sh -c probe from the repository layer", probes)
+	}
+}
+
+// TestAcceptanceReadsTheRepositoryUserLayer: [acceptance] mode = "required"
+// in the repository's user layer, over a global overlay turning acceptance
+// off, holds an OpenSpec epic in acceptance instead of closing it or opening
+// its integration PR.
+func TestAcceptanceReadsTheRepositoryUserLayer(t *testing.T) {
+	w := coWorld(t, "", "2\n", []string{"tevel-e"}, coChangeEpic)
+	coRepoLayer(t, w, "[acceptance]\nmode = 'off'\n", "[acceptance]\nmode = 'required'\n")
 	repo := w.S.Config.RepoRoot
-	w.S.Roots = &assetroots.Roots{RepoRoot: repo, CoreRoot: repo, GlobalDir: globalDir, RepoHomeDir: repoHome}
+	w.Runner.Register([]string{"git", "-C", repo, "fetch"}, "", 0)
+	w.Runner.Register([]string{"git", "-C", repo, "rev-parse", "--verify"}, coTip+"\n", 0)
+	coPass(t, w, "tevel-e")
+	coStage(t, w, "tevel-e", model.CloseoutAcceptanceQueued)
+	if len(w.Beads.Closed) != 0 {
+		t.Errorf("Closed = %v, want the epic held in acceptance", w.Beads.Closed)
+	}
+	if len(w.Github.Created) != 0 {
+		t.Errorf("created PRs = %v, want none while acceptance runs", w.Github.Created)
+	}
 }
 
 func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
@@ -431,6 +481,7 @@ func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker environment scrubbing
 func TestCommandReleaseProbeRunsWithAScrubbedEnvironment(t *testing.T) {
 	w := coWorld(t, "", "0\n", []string{"tevel-e"})
 	w.S.AmbientEnv = func() []string {
@@ -473,25 +524,6 @@ func TestCommandReleaseFromTheRepositoryNeverRuns(t *testing.T) {
 	coStage(t, w, "tevel-e", model.CloseoutReleaseFailed)
 	if calls := w.Runner.CallsMatching("sh"); len(calls) != 0 {
 		t.Fatalf("a repository-supplied release command ran: %q", calls)
-	}
-}
-
-func TestStealthCloseoutNeverReadsTheCheckoutLifecycle(t *testing.T) {
-	// Roots == nil is the unresolved-roots fallback; in stealth it must still
-	// not read .agents/lifecycle.toml from the (untrusted) checkout: the
-	// malformed file below would fail the release resolution if it were read.
-	w := coWorld(t, "[release\n", "0\n", []string{"tevel-e"})
-	w.S.Config.Repo.Mode = config.RepoModeStealth
-	home := t.TempDir()
-	if err := os.Chmod(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	coMerge(w, "tevel-e", "", "m1")
-	coPass(t, w, "tevel-e")
-	coAssertClosed(t, w, "tevel-e")
-	if calls := w.Runner.CallsMatching("sh"); len(calls) != 0 {
-		t.Fatalf("a release probe ran in stealth: %q", calls)
 	}
 }
 

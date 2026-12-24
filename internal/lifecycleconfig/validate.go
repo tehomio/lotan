@@ -92,8 +92,9 @@ var (
 			"workflows":        nonEmptyList(nonEmptyString),
 			"command":          nonEmptyString,
 			"timeout_minutes":  intRange(1, 240),
+			"pipeline":         releasePipelineRule,
 		}),
-		"deploy_adapter":   oneOf(deployDir),
+		"deploy_adapter":   oneOf(deployDir, legacyDeployDir),
 		"security_trigger": object(securityFields),
 		"review":           reviewRule,
 		"hooks":            hooksRule,
@@ -101,6 +102,7 @@ var (
 		"acceptance":       acceptanceRule,
 		"spec_tests":       specTestsRule,
 		"ux":               uxRule,
+		"devops":           devopsRule,
 		"qa":               qaRule,
 		"package_owners": list(object(map[string]rule{
 			"persona":       ownerName,

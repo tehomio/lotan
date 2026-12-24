@@ -430,6 +430,7 @@ func recordLateRetirement(t *testing.T, f *sweepFixture, source, goal, tree stri
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep saves unmerged or dirty work
 func TestRetiredRootPastGraceIsSavedAndReaped(t *testing.T) {
 	for _, source := range []string{"archive", "board", "bead"} {
 		t.Run(source, func(t *testing.T) {

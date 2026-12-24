@@ -202,16 +202,26 @@ func TestUnresolvableTargetIsAnError(t *testing.T) {
 	}
 }
 
-func TestUserScopePrivateWrapperResolvesTheOwnedPair(t *testing.T) {
-	home := t.TempDir()
-	write(t, home, map[string]string{
-		".lotan/skills/alpha.md":                     "# Alpha\n\n[ref](alpha/references/one.md)\n",
-		".lotan/skills/alpha/references/one.md":      "# One\n",
-		".lotan/pi-resources/skills/alpha/SKILL.md":  "---\nname: alpha\ndescription: Alpha.\n---\n\nRead [`.lotan/skills/alpha.md`](../../../skills/alpha.md).\n",
-		".lotan/pi-resources/skills/orphan/SKILL.md": "---\nname: orphan\ndescription: Orphan.\n---\n\nNo source.\n",
+// A rendered wrapper (the user render below the user core root, or a
+// repository render below its repository home) pairs with the canonical source
+// its absolute pointer names; a rendered wrapper without one is standalone.
+func TestRenderedWrapperResolvesTheOwnedPair(t *testing.T) {
+	lotan := t.TempDir()
+	core := filepath.Join(lotan, "user-assets")
+	wrapper := "---\nname: alpha\ndescription: Alpha.\n---\n\nRead [`" + core + "/.lotan/skills/alpha.md`](" + core + "/.lotan/skills/alpha.md).\n"
+	write(t, lotan, map[string]string{
+		"user-assets/.lotan/skills/alpha.md":                  "# Alpha\n\n[ref](alpha/references/one.md)\n",
+		"user-assets/.lotan/skills/alpha/references/one.md":   "# One\n",
+		"user-assets/rendered/.agents/skills/alpha/SKILL.md":  wrapper,
+		"repos/abc/rendered/.agents/skills/alpha/SKILL.md":    wrapper,
+		"user-assets/rendered/.agents/skills/orphan/SKILL.md": "---\nname: orphan\ndescription: Orphan.\n---\n\nNo source.\n",
 	})
-	for _, target := range []string{".lotan/pi-resources/skills/alpha/SKILL.md", ".lotan/skills/alpha.md"} {
-		r, err := Lint(filepath.Join(home, filepath.FromSlash(target)))
+	for _, target := range []string{
+		"user-assets/rendered/.agents/skills/alpha/SKILL.md",
+		"repos/abc/rendered/.agents/skills/alpha/SKILL.md",
+		"user-assets/.lotan/skills/alpha.md",
+	} {
+		r, err := Lint(filepath.Join(lotan, filepath.FromSlash(target)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,9 +229,9 @@ func TestUserScopePrivateWrapperResolvesTheOwnedPair(t *testing.T) {
 			t.Errorf("Lint(%s) = %s %q costs %+v, want a clean owned pair", target, r.Kind, rules(r), r.Costs)
 		}
 	}
-	r, err := Lint(filepath.Join(home, ".lotan/pi-resources/skills/orphan/SKILL.md"))
+	r, err := Lint(filepath.Join(lotan, "user-assets/rendered/.agents/skills/orphan/SKILL.md"))
 	if err != nil || r.Kind != "standalone" {
-		t.Errorf("a private wrapper without a source: %s, %v; want a standalone lint", r.Kind, err)
+		t.Errorf("a rendered wrapper without a source: %s, %v; want a standalone lint", r.Kind, err)
 	}
 }
 

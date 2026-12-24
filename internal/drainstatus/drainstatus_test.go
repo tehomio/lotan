@@ -414,6 +414,7 @@ func TestMeasureTrackerDownFailsFirstReadSayingSo(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain status` is the CLI-owned drain measurement
 func TestMeasureACloseoutKeepsAFinishedDrainActive(t *testing.T) {
 	tr := newTracker()
 	tr.root("E", "The epic")
@@ -542,6 +543,7 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#status and drain status surface active deploy authorization
 func TestDeployAuthSurfacesWhileActiveOrHeld(t *testing.T) {
 	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	active := &model.DeployAuth{GrantID: "g1", GrantedBy: "ops", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), Note: "maint window"}
@@ -599,4 +601,118 @@ func TestDeployAuthSurfacesWhileActiveOrHeld(t *testing.T) {
 	if strings.Contains(string(sampleJSON(t, Report{Schema: Schema, Mode: "drains"})), "deploy_auth") {
 		t.Error("a report without an active grant must omit deploy_auth")
 	}
+}
+
+func TestMeasureAppliesBlocksOnTheDrainedEpic(t *testing.T) {
+	newTree := func(xStatus, yStatus string) *tracker {
+		tr := newTracker()
+		tr.root("E", "Blocked epic", beads.WithBlockedBy("Y", "X"))
+		tr.outside("X", xStatus, 1)
+		tr.outside("Y", yStatus, 1)
+		tr.child("E", "a")
+		tr.child("E", "b")
+		return tr
+	}
+
+	t.Run("open blockers make the drain wait, not wedge", func(t *testing.T) {
+		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", newTree("open", "in_progress").f)
+		if err != nil {
+			t.Fatalf("Measure: %v", err)
+		}
+		got := report.Entries[0]
+		wantWaiting := []Blocker{
+			{ID: "X", Status: "open", Priority: 1, Title: "outside X"},
+			{ID: "Y", Status: "in_progress", Priority: 1, Title: "outside Y"},
+		}
+		if got.Workable != 0 || !reflect.DeepEqual(got.WaitingOn, wantWaiting) || got.Wedged || got.WedgedReason != "" {
+			t.Fatalf("entry = %+v, want 0 workable, waiting on %v, not wedged", got, wantWaiting)
+		}
+		if len(got.Outside) != 0 {
+			t.Errorf("Outside = %v, want the root's blockers kept out of it", got.Outside)
+		}
+		raw, err := report.JSON()
+		if err != nil {
+			t.Fatalf("JSON: %v", err)
+		}
+		if !strings.Contains(string(raw), `"waiting_on"`) || !strings.Contains(string(raw), `"title": "outside X"`) {
+			t.Errorf("JSON lacks waiting_on with titles:\n%s", raw)
+		}
+	})
+
+	t.Run("closed blockers release the children", func(t *testing.T) {
+		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", newTree("closed", "closed").f)
+		if err != nil {
+			t.Fatalf("Measure: %v", err)
+		}
+		got := report.Entries[0]
+		if got.Workable != 2 || got.WaitingOn != nil {
+			t.Fatalf("entry = %+v, want 2 workable and no WaitingOn", got)
+		}
+		raw, err := report.JSON()
+		if err != nil {
+			t.Fatalf("JSON: %v", err)
+		}
+		if strings.Contains(string(raw), "waiting_on") {
+			t.Errorf("JSON carries waiting_on with nothing to wait on:\n%s", raw)
+		}
+	})
+
+	t.Run("a blocker inside the tree is read from the tree", func(t *testing.T) {
+		tr := newTracker()
+		tr.root("E", "Blocked epic", beads.WithBlockedBy("in"))
+		tr.child("E", "in", beads.WithPriority(2))
+		tr.child("E", "other")
+		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure: %v", err)
+		}
+		got := report.Entries[0]
+		if got.Workable != 0 || len(got.WaitingOn) != 1 || got.WaitingOn[0].ID != "in" || got.WaitingOn[0].Priority != 2 || got.Wedged {
+			t.Fatalf("entry = %+v, want 0 workable, waiting on in, not wedged", got)
+		}
+	})
+}
+
+func TestMeasureAppliesBlocksOnEpicsInsideTheTree(t *testing.T) {
+	for _, where := range []string{"outside", "inside"} {
+		t.Run(where+" blocker", func(t *testing.T) {
+			tr := newTracker()
+			tr.root("E", "Epic")
+			tr.child("E", "S", epicIsEpic(), beads.WithBlockedBy("gate"))
+			tr.child("S", "s1")
+			tr.child("s1", "s1a")
+			tr.child("E", "free")
+			if where == "outside" {
+				tr.outside("gate", "open", 1)
+			} else {
+				tr.child("E", "gate", beads.WithStatus("in_progress"))
+			}
+			report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+			if err != nil {
+				t.Fatalf("Measure: %v", err)
+			}
+			got := report.Entries[0]
+			wantWorkable := 1 // free; s1 and s1a sit under the gated sub-epic
+			if got.Workable != wantWorkable || len(got.WaitingOn) != 0 {
+				t.Fatalf("entry = %+v, want %d workable and no WaitingOn", got, wantWorkable)
+			}
+		})
+	}
+
+	t.Run("nothing else workable wedges the drain", func(t *testing.T) {
+		tr := newTracker()
+		tr.root("E", "Epic")
+		tr.child("E", "S", epicIsEpic(), beads.WithBlockedBy("gate"))
+		tr.child("S", "s1")
+		tr.outside("gate", "open", 1)
+		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure: %v", err)
+		}
+		got := report.Entries[0]
+		wantReason := "0 workable, 0 in_progress; remaining beads held (outside: gate)"
+		if got.Workable != 0 || !got.Wedged || got.WedgedReason != wantReason {
+			t.Fatalf("entry = %+v, want wedged with reason %q", got, wantReason)
+		}
+	})
 }

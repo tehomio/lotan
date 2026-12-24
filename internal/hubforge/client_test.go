@@ -661,6 +661,7 @@ func updateBranchErr(t *testing.T, status int, header map[string]string, message
 	return newTestClient(t, g).PullRequests().UpdateBranch(context.Background(), repoLotan, 7, sha40)
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestUpdateBranchAcceptedSendsExpectedHead(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("PUT /repos/tehomio/lotan/pulls/7/update-branch", http.StatusAccepted, map[string]string{"message": "Updating pull request branch."})
@@ -673,6 +674,7 @@ func TestUpdateBranchAcceptedSendsExpectedHead(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestUpdateBranchMapsFailuresToTypedErrors(t *testing.T) {
 	var apiErr *APIError
 	err := updateBranchErr(t, 422, nil, "merge conflict between base and head")
@@ -733,6 +735,7 @@ func TestUpdateBranchRefusesBadInputsWithoutHTTP(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestBranchHeadSHA(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("GET /repos/tehomio/lotan/git/ref/heads/release/v1.2", 200, map[string]any{"object": map[string]string{"sha": sha40}})
@@ -1315,6 +1318,7 @@ func TestForgeListReviewFeedbackAndReply(t *testing.T) {
 
 // ---- closeout: CIState, MarkReady, CreatePR ----
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 	for name, tc := range map[string]struct {
 		runs   []map[string]any
@@ -1339,6 +1343,36 @@ func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 			status: map[string]any{"state": "success", "statuses": []any{map[string]string{"context": "x", "state": "success"}}},
 			want:   model.CiSuccess,
 		},
+		"held run (action_required, no jobs) is unknown, not failure": {
+			runs: []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}},
+			want: model.CiUnknown,
+		},
+		"held run beside a green run is unknown": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "success"},
+			},
+			want: model.CiUnknown,
+		},
+		"held run beside a real failure is failure": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "failure"},
+			},
+			want: model.CiFailure,
+		},
+		"held run beside a failing status is failure": {
+			runs:   []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}},
+			status: map[string]any{"state": "failure", "statuses": []any{map[string]string{"context": "x", "state": "failure"}}},
+			want:   model.CiFailure,
+		},
+		"held run superseded by a green rerun is success": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "success"},
+			},
+			want: model.CiSuccess,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newFakeGitHub(t)
@@ -1355,6 +1389,31 @@ func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 			got, err := newTestClient(t, g).CIState(context.Background(), repoLotan, sha40)
 			if err != nil || got != tc.want {
 				t.Fatalf("CIState = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestForgeForCIStateTreatsHeldRunsAsUnknownNotFailure(t *testing.T) {
+	held := map[string]any{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}
+	failed := map[string]any{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "failure"}
+	for name, tc := range map[string]struct {
+		runs []map[string]any
+		want model.CiState
+	}{
+		"held only is unknown":                 {runs: []map[string]any{held}, want: model.CiUnknown},
+		"held beside a real failure is failed": {runs: []map[string]any{held, failed}, want: model.CiFailure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.json("GET /repos/tehomio/lotan/actions/runs", http.StatusOK, map[string]any{"workflow_runs": tc.runs})
+			g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", http.StatusOK, map[string]any{"state": "pending", "statuses": []any{}})
+			f, err := newTestClient(t, g).ForgeFor(repoLotan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.CIState(sha40, "feat"); got != tc.want {
+				t.Fatalf("ForgeFor CIState = %v, want %v", got, tc.want)
 			}
 		})
 	}

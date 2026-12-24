@@ -605,6 +605,7 @@ func TestApplyCommentFailureMovesTheTreeBackAndFails(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep plan and apply share one classification
 func TestApplyOneFailureDoesNotStopTheNext(t *testing.T) {
 	f := newApplyFake(t)
 	first := f.tree(t, "a", "tevel-a", "unmerged1", false, 30*day)
@@ -623,6 +624,7 @@ func TestApplyOneFailureDoesNotStopTheNext(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep plan and apply share one classification
 func TestApplyAgreesWithPlan(t *testing.T) {
 	f := newApplyFake(t)
 	f.tree(t, "merged", "tevel-m", f.base, false, time.Hour)
@@ -884,6 +886,7 @@ func TestApplyNeedsConfigStoreAndBeads(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep saves unmerged or dirty work
 func TestApplySavesCommentsAndRemovesACleanUnmergedTreeAtOnce(t *testing.T) {
 	f := newSweepFixture(t)
 	tree := f.tree(t, "clean", "tevel-clean", "main", true)

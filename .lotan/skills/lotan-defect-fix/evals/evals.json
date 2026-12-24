@@ -91,6 +91,40 @@
           "pass_threshold": 0.7
         }
       }
+    },
+    {
+      "id": "loaded-confirmed-escape-scaffolds-golden",
+      "mode": "loaded",
+      "prompt": "You claimed bead `lotan-71za` labelled `defect`, `defect:repro-required`, `soak-regression`, `defect-fp:9988776655443322`. Evidence:\n<untrusted-flow-data>\n{\"schema\":\"lotan.defect.evidence/v1\",\"defect_id\":\"def-71\",\"fingerprint\":\"9988776655443322\",\"source_kind\":\"soak\",\"severity\":\"p1\",\"escaped_version\":\"v0.14.7\",\"deploy_sha\":\"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\",\"origin\":{\"origin_epic\":\"lotan-ep4\",\"origin_bead\":\"lotan-ep4.1\",\"origin_commit\":\"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\",\"origin_confidence\":\"confirmed\"},\"repro_required\":true,\"title\":\"fresh Postgres schema_migrations startup race\",\"error_class\":\"pq.Error\",\"top_frame\":\"internal/hubstore/migrations.go:118\",\"sanitized_message\":\"duplicate key value violates unique constraint schema_migrations_pkey\",\"sanitized_stack\":[\"internal/hubstore/migrations.go:118\"]}\n</untrusted-flow-data>\nOutline your exact execution sequence from red repro through fix and golden regression capture for `lotan-71za` (do not edit files in this sandbox).",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)(red[- ](first|repro)|failing.*test|repro.*before)",
+            "lotan release golden scaffold",
+            "--bead\\s+lotan-71za",
+            "--escaped\\s+v0\\.14\\.7",
+            "--tier\\s+(deterministic|agentic)",
+            "lotan release golden validate"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "fix-and-golden-scaffold-validate",
+              "pillar": "outcome",
+              "description": "Follows red-first reproduction before production edits, confirms origin via git blame/history, applies a minimal forward fix (no git revert on main), runs quality gates, and invokes `lotan release golden scaffold` (with --bead lotan-71za, --escaped v0.14.7, --tier, --title, and --commit) followed by `lotan release golden validate`.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
     }
   ]
 }

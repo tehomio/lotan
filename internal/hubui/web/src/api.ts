@@ -15,6 +15,12 @@ import type {
   DefectDetail,
   DefectList,
   DeploySoakList,
+  DevOpsRegressionFilter,
+  DevOpsRegressionList,
+  DevOpsSeries,
+  DevOpsSeriesKind,
+  DevOpsSummary,
+  DevOpsWindow,
   DrainAddResult,
   HubDeployAuthGrantRequest,
   HubDeployAuthStatus,
@@ -29,8 +35,24 @@ import type {
   MintTokenResponse,
   PRMergeResult,
   PRUpdateBranchResult,
+  ReleaseOwnerPutRequest,
+  ReleaseOwnerView,
+  ReleasePlanCreateRequest,
+  ReleasePlanCreateResult,
+  ReleasePlanDetail,
+  ReleasePlanFilter,
+  ReleasePlanList,
+  ReleasePlanView,
   ReleasePRFilter,
   ReleasePRList,
+  ReleasePromotionFilter,
+  ReleasePromotionList,
+  ReleaseQualificationFilter,
+  ReleaseQualificationList,
+  ReleaseQualificationRecordRequest,
+  ReleaseQualificationView,
+  ReleaseSoakResult,
+  ReleaseSoakVerdict,
   ReleaseTrainHoldsRequest,
   ReleaseTrainView,
   ServerApproval,
@@ -39,6 +61,7 @@ import type {
   SupervisorControlAction,
   Terminal,
   TerminalList,
+  TokenRole,
 } from "./types";
 
 export class ApiError extends Error {
@@ -163,6 +186,14 @@ function withOptional<T extends object>(body: T, optional: Record<string, string
   return { ...body, ...out };
 }
 
+/** "?k=v&..." of the non-empty params, or "" when there are none. */
+function query(params: Record<string, string>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  const out = q.toString();
+  return out ? `?${out}` : "";
+}
+
 const supervisor = (id: string) => `/api/v1/supervisors/${encodeURIComponent(id)}`;
 
 const hubRepo = (id: string) => `/api/v1/repos/${encodeURIComponent(id)}`;
@@ -251,7 +282,7 @@ export const api = {
   abortLease: (leaseId: string, reason = "") =>
     call<LeaseInfo>("POST", `/api/v1/leases/${encodeURIComponent(leaseId)}/abort`, { reason }),
   tokens: (signal?: AbortSignal) => get<HubTokenList>("/api/v1/tokens", signal),
-  mintToken: (name: string, repos: string[], role: "worker" | "admin" = "worker") =>
+  mintToken: (name: string, repos: string[], role: TokenRole = "worker") =>
     call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
   revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
   /** A repository's blanket deploy authorization, evaluated live against its deploy hold. */
@@ -265,6 +296,15 @@ export const api = {
     call<HubDeployAuthStatus>("DELETE", `${hubRepo(hubRepoId)}/deploy-auth`, withOptional({}, { note })),
   releaseTrain: (hubRepoId: string, signal?: AbortSignal) =>
     get<ReleaseTrainView>(`${hubRepo(hubRepoId)}/release-train`, signal),
+  /** Current release owner for a repository (no record means supervisor). */
+  releaseOwner: (hubRepoId: string, signal?: AbortSignal) =>
+    get<ReleaseOwnerView>(`${hubRepo(hubRepoId)}/release-owner`, signal),
+  /** Human only: takes over release ownership as the calling admin (409 owner-changed on stale generation). */
+  takeReleaseOwner: (hubRepoId: string, req: ReleaseOwnerPutRequest = {}) =>
+    call<ReleaseOwnerView>("PUT", `${hubRepo(hubRepoId)}/release-owner`, req),
+  /** Human only: returns release ownership to the supervisor. */
+  returnReleaseOwner: (hubRepoId: string) =>
+    call<ReleaseOwnerView>("DELETE", `${hubRepo(hubRepoId)}/release-owner`),
   /** Human only: opens the capability window and approves its pending prompt. */
   openReleaseTrain: (hubRepoId: string, note = "") =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/open`, { note }),
@@ -285,6 +325,24 @@ export const api = {
   /** Merges the base branch into the pull request's branch (409 merge-conflict when it cannot). */
   updatePRBranch: (hubRepoId: string, number: number, headSha = "") =>
     call<PRUpdateBranchResult>("POST", `${hubRepo(hubRepoId)}/prs/${number}/update-branch`, withOptional({}, { headSha })),
+  /** DevOps velocity over a window (501 unsupported when the hub has no DevOps store). */
+  devopsSummary: (hubRepoId: string, window: DevOpsWindow, signal?: AbortSignal) =>
+    get<DevOpsSummary>(`${hubRepo(hubRepoId)}/devops/summary?${new URLSearchParams({ window })}`, signal),
+  /** One commit-ordered series with its change points; subject narrows to a workflow (or names the suite). */
+  devopsSeries: (hubRepoId: string, kind: DevOpsSeriesKind, window: DevOpsWindow, subject = "", signal?: AbortSignal) => {
+    const params = new URLSearchParams({ kind, window });
+    if (subject) params.set("subject", subject);
+    return get<DevOpsSeries>(`${hubRepo(hubRepoId)}/devops/series?${params}`, signal);
+  },
+  /** Recorded regressions, newest first. */
+  devopsRegressions: (hubRepoId: string, f: DevOpsRegressionFilter = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (f.status) params.set("status", f.status);
+    if (f.kind) params.set("kind", f.kind);
+    if (f.limit) params.set("limit", String(f.limit));
+    const q = params.toString();
+    return get<DevOpsRegressionList>(`${hubRepo(hubRepoId)}/devops/regressions${q ? `?${q}` : ""}`, signal);
+  },
   /** Deduplicated escaped defects and the breaker state, newest first (501 without the defects flow). */
   defects: (hubRepoId: string, limit = 100, signal?: AbortSignal) =>
     get<DefectList>(`${hubRepo(hubRepoId)}/defects?${new URLSearchParams({ limit: String(limit) })}`, signal),
@@ -310,6 +368,84 @@ export const api = {
     const q = params.toString();
     return get<ReleasePRList>(`/api/v1/release-prs${q ? `?${q}` : ""}`, signal);
   },
+  /** Release plans of one repository, newest first (?state= comma-joined, ?component=). */
+  releasePlans: (hubRepoId: string, f: ReleasePlanFilter = {}, signal?: AbortSignal) =>
+    get<ReleasePlanList>(
+      `${hubRepo(hubRepoId)}/release-plans${query({ state: f.states?.join(",") ?? "", component: f.component ?? "", limit: f.limit ? String(f.limit) : "" })}`,
+      signal,
+    ),
+  /** One release plan with its RC qualifications (404 release-plan-not-found). */
+  releasePlan: (hubRepoId: string, planId: string, signal?: AbortSignal) =>
+    get<ReleasePlanDetail>(`${hubRepo(hubRepoId)}/release-plans/${encodeURIComponent(planId)}`, signal),
+  /**
+   * Scores candidates into a plan (risk class and migration collision check);
+   * a batchable or solo plan opens a release-plan-approve card (409 release-plan-exists).
+   */
+  createReleasePlan: (hubRepoId: string, req: ReleasePlanCreateRequest) =>
+    call<ReleasePlanCreateResult>("POST", `${hubRepo(hubRepoId)}/release-plans`, req),
+  /**
+   * Human (admin) only: promotes a plan once headSha (default: the plan's RC
+   * head) has a passing or admin-waived attestation (409
+   * rc-qualification-required, release-train-blocked,
+   * migration-version-collision or invalid-plan-state otherwise).
+   */
+  promoteReleasePlan: (hubRepoId: string, planId: string, headSha = "", note = "") =>
+    call<ReleasePlanView>(
+      "POST",
+      `${hubRepo(hubRepoId)}/release-plans/${encodeURIComponent(planId)}/promote`,
+      withOptional({}, { headSha, note }),
+    ),
+  /** Freezes a plan (409 invalid-plan-state once released or cancelled). */
+  freezeReleasePlan: (hubRepoId: string, planId: string, reason = "") =>
+    call<ReleasePlanView>("POST", `${hubRepo(hubRepoId)}/release-plans/${encodeURIComponent(planId)}/freeze`, withOptional({}, { reason })),
+  /** RC qualifications of one repository, newest first. */
+  releaseQualifications: (hubRepoId: string, f: ReleaseQualificationFilter = {}, signal?: AbortSignal) =>
+    get<ReleaseQualificationList>(
+      `${hubRepo(hubRepoId)}/release-qualifications${query({
+        plan_id: f.planId ?? "",
+        head_sha: f.headSha ?? "",
+        component: f.component ?? "",
+        status: f.status ?? "",
+        limit: f.limit ? String(f.limit) : "",
+      })}`,
+      signal,
+    ),
+  /** Records or updates an RC qualification and its readiness attestation (CI and the CLI post these). */
+  recordReleaseQualification: (hubRepoId: string, req: ReleaseQualificationRecordRequest) =>
+    call<ReleaseQualificationView>("POST", `${hubRepo(hubRepoId)}/release-qualifications`, req),
+  /**
+   * Human (admin) only: waives a qualification, pinned to headSha (409
+   * head-mismatch when it moved, qualification-superseded); reason is required.
+   */
+  waiveReleaseQualification: (hubRepoId: string, qualId: string, headSha: string, reason: string) =>
+    call<ReleaseQualificationView>(
+      "POST",
+      `${hubRepo(hubRepoId)}/release-qualifications/${encodeURIComponent(qualId)}/waive`,
+      { headSha, reason },
+    ),
+  /** Ring 0/1/2 promotion rows of one repository, newest first. */
+  releasePromotions: (hubRepoId: string, f: ReleasePromotionFilter = {}, signal?: AbortSignal) =>
+    get<ReleasePromotionList>(
+      `${hubRepo(hubRepoId)}/release-promotions${query({
+        plan_id: f.planId ?? "",
+        release_tag: f.releaseTag ?? "",
+        component: f.component ?? "",
+        ring: f.ring ?? "",
+        status: f.status ?? "",
+        limit: f.limit ? String(f.limit) : "",
+      })}`,
+      signal,
+    ),
+  /**
+   * Reports a Ring 1 soak: healthy opens Ring 2 and releases the plan; failed
+   * sets the release hold and patch-only and freezes every queued plan.
+   */
+  reportReleaseSoak: (hubRepoId: string, promoId: string, result: ReleaseSoakVerdict, reason = "") =>
+    call<ReleaseSoakResult>(
+      "POST",
+      `${hubRepo(hubRepoId)}/release-promotions/${encodeURIComponent(promoId)}/soak-result`,
+      withOptional({ result }, { reason }),
+    ),
   /** Human only: the first decision wins (409 already-decided afterwards). */
   decideApproval: (approvalId: string, decision: "approve" | "reject", note = "") =>
     call<ServerApproval>("POST", `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, { decision, note }),

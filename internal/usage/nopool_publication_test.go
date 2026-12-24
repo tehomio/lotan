@@ -24,6 +24,8 @@ func writeGlobalPolicy(t *testing.T, body string) string {
 // TestNoPoolPolicyPublishesBothBaseLoginsEndToEnd runs the whole pipeline for
 // an operator whose multi-pass.json has no pools: resolve, sample, publish,
 // read back and match.
+//
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Subscription accounts come from effective stock rotations
 func TestNoPoolPolicyPublishesBothBaseLoginsEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	clock := &fakeClock{t: t0}

@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/netutil"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -80,7 +81,7 @@ var supervisorServerActionUsage = []string{
 	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT [--json] EPIC_ID",
-	"deploy run --hub-repo R --adapter A [--bead ID] [--changed-file PATH] [--approval ID] [--json]",
+	"deploy run --hub-repo R --adapter A [--bead ID] [--deploy-sha SHA] [--changed-file PATH] [--approval ID] [--json]",
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
 	"branch reset --client CLIENT_ID --branch B [--base-ref REF] --reason TEXT [--override] [--json]",
 	"audit [--hub-repo R] [--action A] [--since RFC3339] [--limit N] [--json]",
@@ -143,6 +144,10 @@ func (e *hubActionError) hint() string {
 		return "the bead is guarded (needs-human, needs-spec or never_unattended) and may not be drained unattended; escalate to a human instead"
 	case e.status == http.StatusConflict && e.code == "duplicate-fix-bead":
 		return fmt.Sprintf("bead %s is already open for this fix; depend on it (bead update --dep) instead of filing another", doc.ExistingBeadID)
+	case e.status == http.StatusConflict && e.code == "release-owned-by-other":
+		return "another actor owns the release for this repository; report to the operator and stop, do not retry"
+	case e.status == http.StatusConflict && e.code == "commit-not-on-default-branch":
+		return "deploys run only from commits already on the default branch; merge the branch first or defer to a post-merge bead"
 	}
 	return ""
 }
@@ -171,6 +176,9 @@ func (h *hubAPIClient) call(ctx context.Context, a serverAction) ([]byte, error)
 			req.Header.Set("Authorization", "Bearer "+t)
 		}
 	}
+	if h.actor != "" {
+		req.Header.Set(hubserver.HeaderLotanActor, h.actor)
+	}
 	resp, err := h.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("hub %s %s: %w", a.method, a.path, err) // *url.Error carries the URL, never the token
@@ -194,7 +202,7 @@ func (h *hubAPIClient) call(ctx context.Context, a serverAction) ([]byte, error)
 // newSupervisorActionClient is the hub client the action verbs use, built from
 // the user-global [server] table and its admin token. A package var so tests
 // need no further seam than HOME.
-var newSupervisorActionClient = func() (*hubAPIClient, error) {
+var newSupervisorActionClient = func(stderr io.Writer) (*hubAPIClient, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -211,14 +219,17 @@ var newSupervisorActionClient = func() (*hubAPIClient, error) {
 		return nil, err
 	}
 	// Fail closed on an unreadable or unsafe token file rather than sending
-	// the request unauthenticated.
-	token, err := readHubToken(hubAdminTokenFile(server, ""))
+	// the request unauthenticated. Inside the supervisor runtime, a configured
+	// supervisor token wins with no fallback; outside it, the admin order runs.
+	inRuntime := isSupervisorRuntime()
+	token, err := resolveSupervisorHubToken(server, inRuntime, stderr)
 	if err != nil {
 		return nil, err
 	}
 	return &hubAPIClient{
 		base:  base,
 		token: func() string { return token },
+		actor: supervisorDeclaredActor(stderr, inRuntime, ""),
 		// Redirects are never followed, so the bearer token cannot travel
 		// to another host.
 		http: netutil.NewHTTPClient(supervisorActionTimeout, true),
@@ -317,7 +328,7 @@ func runSupervisorServerAction(verb string, argv []string, opts options, stdout,
 		}
 		return code
 	}
-	hub, err := newSupervisorActionClient()
+	hub, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -334,6 +345,7 @@ func runSupervisorServerAction(verb string, argv []string, opts options, stdout,
 	if err != nil {
 		return fail("%v", err)
 	}
+	printHubWarnings(stderr, raw)
 	if asJSON {
 		if !printCompactJSON(stdout, raw) {
 			return fail("the hub replied with an unreadable document")
@@ -342,6 +354,22 @@ func runSupervisorServerAction(verb string, argv []string, opts options, stdout,
 	}
 	_, _ = fmt.Fprintln(stdout, term.ScrubTerminalText(strings.TrimRight(act.render(raw), "\n")))
 	return exitOK
+}
+
+// printHubWarnings writes any advisory warnings returned in a 2xx hub action
+// reply (such as release-owned-by:<name> for a non-owner admin) to stderr.
+func printHubWarnings(stderr io.Writer, raw []byte) {
+	var doc struct {
+		Warnings []string `json:"warnings"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return
+	}
+	for _, w := range doc.Warnings {
+		if w = strings.TrimSpace(w); w != "" {
+			scrubbedPrintf(stderr, "%s: warning: %s\n", config.Program, w)
+		}
+	}
 }
 
 // printCompactJSON writes body as one JSON line, reporting whether it was valid
@@ -778,6 +806,7 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 	hubRepo := hubRepoFlag(fs)
 	adapter := fs.String("adapter", "", "trusted server deploy adapter (required)")
 	bead := fs.String("bead", "", "deploy bead id")
+	deploySHA := fs.String("deploy-sha", "", "commit SHA on the default branch to deploy")
 	files := fs.StringArray("changed-file", nil, "repo-relative path the deploy ships (repeatable)")
 	approval := fs.String("approval", "", "approval card id (default: the newest deploy card of the target)")
 	return func() (serverAction, error) {
@@ -790,6 +819,9 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 		body := map[string]any{"adapter": *adapter}
 		if *bead != "" {
 			body["beadId"] = *bead
+		}
+		if *deploySHA != "" {
+			body["deploySha"] = *deploySHA
 		}
 		if len(*files) > 0 {
 			body["changedFiles"] = *files

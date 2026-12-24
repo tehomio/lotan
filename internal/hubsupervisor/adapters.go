@@ -547,7 +547,7 @@ func (m MirrorForges) WithForge(ctx context.Context, hubRepoID string, fn func(s
 	if err != nil {
 		return err
 	}
-	return m.Mirrors.With(repo, func(path string, _ process.Runner) error { return fn(f, path) })
+	return m.Mirrors.WithContext(ctx, repo, func(path string, _ process.Runner) error { return fn(f, path) })
 }
 
 // DirectForges is a ForgeOpener that opens no bare mirror: it hands fn an
@@ -954,6 +954,10 @@ func (d *DeployRunner) now() time.Time {
 // run executes the deploy of one deploy-exec wake. handled is false when no
 // adapter deploys it; follow are the wakes a refusal or failure raises.
 func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException) (handled bool, follow []supervisorflows.WakeException) {
+	// A periodic run reaches here under NoCloneWait; an approved deploy is
+	// committed once it runs, so its commit check waits for a mirror that is
+	// still being cloned rather than failing on it.
+	ctx = hubcloseout.WaitForClone(ctx)
 	repo, bead := e.Repo, e.Target
 	adapter := ""
 	if d.Adapter != nil {
@@ -1066,6 +1070,78 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	return true, nil
 }
 
+// StagingRequest names one release candidate to deploy to Ring 0b staging.
+type StagingRequest struct {
+	// Adapter is the trusted staging adapter ([deploy.adapters.<name>]).
+	Adapter   string
+	HubRepoID string
+	// PlanID is the release plan; it identifies the deploy in the token's
+	// display name.
+	PlanID string
+	RCTag  string
+	// HeadSHA is the RC commit (LOTAN_DEPLOY_SHA).
+	HeadSHA string
+	// Approved records that a person approved the plan, satisfying an
+	// adapter that requires approval.
+	Approved bool
+}
+
+// RunStaging deploys a release candidate with the trusted Ring 0b staging
+// adapter (the RC sandbox's staging deploy, e.g. lotan-server-staging in a
+// dev namespace). It runs the adapter like any deploy: refused while
+// deploy_hold is set, and, when the adapter requires approval, unless a
+// person approved the release plan. The adapter verifies the staged RC
+// itself; a non-zero exit is a failed staging. It never opens a production
+// soak or touches the holds. The run is audited as release_plan.staging.exec.
+func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubdeploy.Result, error) {
+	// The release pipeline's periodic tick reaches here under NoCloneWait;
+	// a staging run's commit check waits for a mirror still being cloned
+	// rather than failing the qualification on it.
+	ctx = hubcloseout.WaitForClone(ctx)
+	if d == nil || d.Executor == nil {
+		return hubdeploy.Result{}, errors.New("staging: no deploy executor is configured")
+	}
+	if strings.TrimSpace(req.Adapter) == "" {
+		return hubdeploy.Result{}, fmt.Errorf("%w: no staging adapter named", hubdeploy.ErrUnknownAdapter)
+	}
+	if d.Trains == nil {
+		return hubdeploy.Result{}, errors.New("staging: no release train reader is configured")
+	}
+	rt, err := releaseTrain(ctx, d.Trains, req.HubRepoID)
+	if err != nil {
+		return hubdeploy.Result{}, fmt.Errorf("staging: reading the release train: %w", err)
+	}
+	state := hubdeploy.ApprovalNone
+	if req.Approved {
+		state = hubdeploy.ApprovalApproved
+	}
+	bead := "release-plan:" + req.PlanID
+	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
+		Adapter: req.Adapter, HubRepoID: req.HubRepoID, Bead: bead,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: req.HeadSHA,
+	})
+	if d.Audit != nil {
+		outcome, reason := hubstore.AuditOK, ""
+		switch {
+		case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
+			outcome, reason = hubstore.AuditDenied, err.Error()
+		case err != nil:
+			outcome, reason = hubstore.AuditFailed, err.Error()
+		}
+		detail, _ := json.Marshal(map[string]any{
+			"adapter": req.Adapter, "planId": req.PlanID, "rcTag": req.RCTag, "headSha": req.HeadSHA,
+			"exitCode": res.ExitCode, "timedOut": res.TimedOut,
+		})
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+		_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
+			At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: req.HubRepoID,
+			Action: "release_plan.staging.exec", Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
+		})
+		cancel()
+	}
+	return res, err
+}
+
 // auditPostDeploy records the post-deploy verification of a deploy that ran.
 func (d *DeployRunner) auditPostDeploy(ctx context.Context, repo, bead, adapter string, post hubserver.PostDeployResult, err error) {
 	if d.Audit == nil || !post.Configured {
@@ -1108,7 +1184,8 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID, d
 	}
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
-	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
+	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()

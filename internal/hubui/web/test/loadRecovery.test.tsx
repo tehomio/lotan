@@ -99,7 +99,7 @@ describe("ReleaseTrainPanel", () => {
     expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
   });
 
-  it("aborts its in-flight loads (release train, deploy authorization, release PRs and shared drains) when it unmounts", async () => {
+  it("aborts its in-flight loads (release train, deploy authorization, release owner, release PRs and shared drains) when it unmounts", async () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal(
       "fetch",

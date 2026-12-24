@@ -45,6 +45,14 @@ export interface HubState {
    */
   defectsVersion: Record<string, number>;
   /**
+   * Bumped per hub repository on every release-pipeline event (a release
+   * plan, RC qualification or promotion ring changed), to re-fetch that
+   * repository's Releases tab.
+   */
+  releasePipelineVersion: Record<string, number>;
+  /** Bumped per hub repository on every devops event, to re-fetch its velocity views. */
+  devopsVersion: Record<string, number>;
+  /**
    * Bumped each time the event stream opens again after dropping, so REST
    * panels re-fetch whatever failed or went stale while the hub (or a proxy in
    * front of it) was unreachable.
@@ -66,6 +74,8 @@ export type HubEvent =
   | { type: "approvals"; data: { hubRepoId: string } }
   | { type: "defects"; data: { hubRepoId: string } }
   | { type: "release-prs"; data: { hubRepoId: string } }
+  | { type: "release-pipeline"; data: { hubRepoId: string } }
+  | { type: "devops"; data: { hubRepoId: string } }
   | { type: "deploy-auth"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
@@ -79,8 +89,10 @@ export const initialHubState: HubState = {
   releaseTrainVersion: 0,
   approvalsVersion: 0,
   defectsVersion: {},
+  releasePipelineVersion: {},
   releasePRsVersion: 0,
   deployAuthVersion: 0,
+  devopsVersion: {},
   reconnectVersion: 0,
 };
 
@@ -166,6 +178,17 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
     }
     case "release-prs":
       return { ...s, releasePRsVersion: s.releasePRsVersion + 1 };
+    case "release-pipeline": {
+      const id = ev.data.hubRepoId;
+      return {
+        ...s,
+        releasePipelineVersion: { ...s.releasePipelineVersion, [id]: (s.releasePipelineVersion[id] ?? 0) + 1 },
+      };
+    }
+    case "devops": {
+      const id = ev.data.hubRepoId;
+      return { ...s, devopsVersion: { ...s.devopsVersion, [id]: (s.devopsVersion[id] ?? 0) + 1 } };
+    }
     case "terminals": {
       const id = ev.data.clientId;
       return {
@@ -180,7 +203,11 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs", "deploy-auth"] as const;
+/** Whether a live, connected supervisor authenticated with an admin token instead of a scoped supervisor token. */
+export const isSupervisorAdminToken = (s: SupervisorInfo | undefined) =>
+  Boolean(s && isSupervisorLive(s) && s.managedRuntime !== false && s.credentialRole === "admin");
+
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs", "release-pipeline", "devops", "deploy-auth"] as const;
 
 /** How long to wait before reopening a stream the browser gave up on, by attempt. */
 export const STREAM_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;

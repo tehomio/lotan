@@ -302,7 +302,10 @@ type DeployAttestation struct {
 // DeployAttester is the optional DeploySource side that records a person's
 // approval on the deploy bead.
 type DeployAttester interface {
-	// HeadCommit is the current HEAD commit of d's repository.
+	// HeadCommit is the current HEAD commit of d's repository. An error
+	// that is (or wraps) a *NotReadyError means the HEAD cannot be read
+	// yet (the repository's mirror is still being cloned): the flow then
+	// publishes no card and retries on a later run.
 	HeadCommit(ctx context.Context, d DeployBead) (string, error)
 	// AttestDeploy records a on d's bead and returns what it recorded. It
 	// fails closed, recording nothing, when a.Scope.Commit is empty or is
@@ -387,7 +390,7 @@ func (f *DeployFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 			env.unobserved(d.Repo)
 			err = fmt.Errorf("deploy %s: %w", d.Bead, err)
 			errs = append(errs, err)
-			if env.Logf != nil {
+			if nr := (*NotReadyError)(nil); !errors.As(err, &nr) && env.Logf != nil {
 				env.Logf("%v", err)
 			}
 		}
@@ -669,6 +672,10 @@ func effectiveRequireApproval(env Env, d DeployBead) bool {
 // cleanly so the approval policy does not re-run it.
 func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id string) (DeployCard, bool, error) {
 	guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, effectiveDeployGuardrails(env, d))
+	commit, err := f.headCommit(ctx, env, d)
+	if err != nil {
+		return DeployCard{}, false, err
+	}
 	blast, berr := f.runBlast(ctx, d)
 	if berr != nil {
 		// An unknown blast radius is not a safe one: a human decides.
@@ -684,7 +691,7 @@ func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id stri
 	}
 	card := DeployCard{
 		ID: id, Kind: DeployCardKind, Repo: d.Repo,
-		Summary: Scrub(summary, deploySummaryBytes), Details: cardDetails(d, blast, f.headCommit(ctx, env, d)),
+		Summary: Scrub(summary, deploySummaryBytes), Details: cardDetails(d, blast, commit),
 	}
 	if err := f.Approvals.Publish(ctx, card); err != nil {
 		return card, false, fmt.Errorf("publishing card: %w", err)
@@ -693,20 +700,48 @@ func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id stri
 }
 
 // headCommit is the repository HEAD a new card is published at, or "" when
-// the source cannot read it; a card without a commit is never attested.
-func (f *DeployFlow) headCommit(ctx context.Context, env Env, d DeployBead) string {
+// the source cannot read it; a card without a commit is never attested. A
+// HEAD that is not readable yet (*NotReadyError) is returned as the error so
+// no commitless card is published: a card, once published, keeps its commit,
+// so it would never become attestable or approvable.
+func (f *DeployFlow) headCommit(ctx context.Context, env Env, d DeployBead) (string, error) {
 	att, ok := f.Source.(DeployAttester)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	commit, err := att.HeadCommit(ctx, d)
 	if err != nil {
+		if nr := (*NotReadyError)(nil); errors.As(err, &nr) {
+			return "", fmt.Errorf("reading the repository HEAD: %w", err)
+		}
 		if env.Logf != nil {
 			env.Logf("deploy %s: reading the repository HEAD: %v", d.Bead, err)
 		}
-		return ""
+		return "", nil
 	}
-	return Scrub(strings.TrimSpace(commit), deployRefBytes)
+	return Scrub(strings.TrimSpace(commit), deployRefBytes), nil
+}
+
+// NotReadyError marks a source read that failed only because what it reads
+// is not available yet, such as a Hub repository mirror whose first clone is
+// still running. It is transient: a flow skips the work it gates and retries
+// on a later run, without logging each attempt. Err is the cause; Unwrap
+// exposes it alone so callers can still match it.
+type NotReadyError struct{ Err error }
+
+func (e *NotReadyError) Error() string {
+	if e == nil || e.Err == nil {
+		return "not ready"
+	}
+	return e.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *NotReadyError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
 
 // settle applies the approve-or-wait policy to a pending card and returns its

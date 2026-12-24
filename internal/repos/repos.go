@@ -207,45 +207,16 @@ func List(home string) ([]Entry, error) {
 	return out, nil
 }
 
-// ParseOriginOwnerRepo normalizes a remote URL to lowercase "owner/repo". It understands
-// git@host:owner/repo(.git), ssh://git@host[:port]/owner/repo(.git) and https://host/owner/repo(.git)
-// (and http/git schemes). It returns "" for local paths and for a URL whose path is not exactly two
-// segments.
+// ParseOriginOwnerRepo normalizes a remote URL to lowercase "owner/repo" through
+// config.ParseRemote. It understands git@host:owner/repo(.git), ssh://git@host[:port]/owner/repo(.git)
+// and https://host/owner/repo(.git) (and http/git schemes). It returns "" for local paths, for a URL
+// whose path is not exactly two segments, and for an unsafe host, owner or repo segment.
 func ParseOriginOwnerRepo(remote string) string {
-	remote = strings.TrimSpace(remote)
-	var path string
-	if i := strings.Index(remote, "://"); i >= 0 {
-		switch strings.ToLower(remote[:i]) {
-		case "ssh", "git", "git+ssh", "ssh+git", "http", "https":
-		default:
-			return ""
-		}
-		rest := remote[i+3:]
-		slash := strings.IndexByte(rest, '/')
-		if slash < 0 {
-			return ""
-		}
-		path = rest[slash+1:]
-	} else {
-		// scp-like: [user@]host:path. A path-looking value is a local remote.
-		if strings.HasPrefix(remote, "/") || strings.HasPrefix(remote, ".") || strings.HasPrefix(remote, "~") {
-			return ""
-		}
-		colon := strings.IndexByte(remote, ':')
-		if colon <= 0 || strings.ContainsRune(remote[:colon], '/') {
-			return ""
-		}
-		path = remote[colon+1:]
-	}
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
-	}
-	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	segs := strings.Split(path, "/")
-	if len(segs) != 2 || segs[0] == "" || segs[1] == "" {
+	_, owner, repo, ok := config.ParseRemote(remote)
+	if !ok {
 		return ""
 	}
-	return strings.ToLower(segs[0] + "/" + segs[1])
+	return owner + "/" + repo
 }
 
 func originOwnerRepo(root string) string {

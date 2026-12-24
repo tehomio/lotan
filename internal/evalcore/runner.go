@@ -95,6 +95,9 @@ type TrialSpec struct {
 	AppendSystemPromptFile string
 	// ExcludeTools are tool names withheld from the agent.
 	ExcludeTools []string
+	// Secrets are additional secret values masked out of stdout, stderr, final
+	// text, trajectory, and grader output before truncation or return.
+	Secrets []string
 	// Thinking is the agent's thinking level; empty keeps the default.
 	Thinking string
 	// Worktree, when set, seeds the work directory from a pinned git commit

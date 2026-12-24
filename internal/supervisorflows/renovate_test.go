@@ -100,6 +100,83 @@ func TestRenovateHappyPathMergesGreenMinorWithoutWakes(t *testing.T) {
 	}
 }
 
+func TestRenovateBehindGreenPRMergesDirectlyWithoutRebase(t *testing.T) {
+	f, _ := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	pr := greenMinor("abc1234")
+	pr.MergeStateStatus = "BEHIND"
+	fc.PRs = []supervisorforge.PRSummary{pr}
+
+	if wakes := tickRenovate(t, f, fc, renovateConfig(false, 2), nil); len(wakes) != 0 {
+		t.Fatalf("behind PR woke: %+v", wakes)
+	}
+	if len(fc.Merges) != 1 || fc.Merges[0].HeadSHA != "abc1234" {
+		t.Fatalf("merges = %+v, want one squash merge at abc1234", fc.Merges)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestRenovateSkipsMergesWhileReleaseOwnerHolds(t *testing.T) {
+	unlisted := greenMinor("bbb2222")
+	unlisted.Number, unlisted.HeadRef = 8, "renovate/right-pad"
+	releasePlease := greenMinor("ccc3333")
+	releasePlease.Number, releasePlease.HeadRef, releasePlease.Labels = 9, "release-please--branches--main", []string{"autorelease: pending"}
+
+	tick := func(t *testing.T, f *RenovateFlow, fc *supervisorforge.FakeClient, tgt RenovateTarget) {
+		t.Helper()
+		tgt.RepoRoot, tgt.Forge = renovateRoot, fc
+		tgt.Renovate, tgt.Guardrails = renovateConfig(false, 2).Renovate, config.DefaultGuardrails()
+		f.Targets = func(context.Context) ([]RenovateTarget, error) { return []RenovateTarget{tgt}, nil }
+		wakes, err := f.Tick(context.Background(), Env{Config: renovateConfig(false, 2), Now: testNow, Trigger: TriggerPeriodic})
+		if err != nil {
+			t.Fatalf("Tick() = %v", err)
+		}
+		if len(wakes) != 0 {
+			t.Fatalf("a skipped merge woke: %+v", wakes)
+		}
+	}
+	merged := func(fc *supervisorforge.FakeClient) []int {
+		var n []int
+		for _, m := range fc.Merges {
+			n = append(n, m.Number)
+		}
+		return n
+	}
+
+	t.Run("listed PR waits for the owner, then merges once unheld", func(t *testing.T) {
+		f, _ := newRenovate(t)
+		fc := supervisorforge.NewFakeClient()
+		fc.PRs = []supervisorforge.PRSummary{greenMinor("aaa1111"), unlisted}
+		tick(t, f, fc, RenovateTarget{ReleaseOwnerHeld: true, ReleaseOwnerPRs: []int{7}})
+		if got := merged(fc); !slices.Equal(got, []int{8}) {
+			t.Fatalf("merged %v while held, want only the unlisted PR #8", got)
+		}
+		fc.PRs = []supervisorforge.PRSummary{greenMinor("aaa1111")}
+		tick(t, f, fc, RenovateTarget{})
+		if got := merged(fc); !slices.Equal(got, []int{8, 7}) {
+			t.Fatalf("merged %v after release, want #8 then #7", got)
+		}
+	})
+	t.Run("Release Please PR is held", func(t *testing.T) {
+		f, _ := newRenovate(t)
+		fc := supervisorforge.NewFakeClient()
+		fc.PRs = []supervisorforge.PRSummary{releasePlease}
+		tick(t, f, fc, RenovateTarget{ReleaseOwnerHeld: true})
+		if got := merged(fc); len(got) != 0 {
+			t.Fatalf("merged %v, want none", got)
+		}
+	})
+	t.Run("unreadable owner record merges nothing", func(t *testing.T) {
+		f, _ := newRenovate(t)
+		fc := supervisorforge.NewFakeClient()
+		fc.PRs = []supervisorforge.PRSummary{greenMinor("aaa1111"), unlisted}
+		tick(t, f, fc, RenovateTarget{ReleaseOwnerHoldAll: true})
+		if got := merged(fc); len(got) != 0 {
+			t.Fatalf("merged %v, want none", got)
+		}
+	})
+}
+
 func TestRenovateMajorGating(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -167,9 +244,11 @@ func TestRenovateRebaseCheckboxToggledOncePerSHA(t *testing.T) {
 	}{
 		{name: "conflicting ticks box", mergeable: "CONFLICTING", status: "DIRTY",
 			body: "x\n- [ ] <!-- rebase-check -->", wantBody: "x\n- [x] <!-- rebase-check -->"},
-		{name: "behind ticks box", mergeable: "MERGEABLE", status: "BEHIND",
+		{name: "dirty ticks box", mergeable: "MERGEABLE", status: "dirty",
 			body: "x\n- [ ] <!-- rebase-check -->", wantBody: "x\n- [x] <!-- rebase-check -->"},
 		{name: "conflict without checkbox wakes once", mergeable: "CONFLICTING", status: "DIRTY",
+			body: "no box here", wantBody: "no box here", wantWakes: 1},
+		{name: "dirty without checkbox wakes once", mergeable: "MERGEABLE", status: "DIRTY",
 			body: "no box here", wantBody: "no box here", wantWakes: 1},
 	}
 	for _, tc := range cases {

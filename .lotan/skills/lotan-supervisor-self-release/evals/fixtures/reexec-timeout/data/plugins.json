@@ -1,0 +1,18 @@
+{
+  "schema": "lotan.supervisor.plugins/v1",
+  "scope": "repo",
+  "repo_root": "/srv/lotan-src",
+  "plugins": [
+    {
+      "name": "self_release",
+      "kind": "builtin",
+      "cli_verb": "self-release",
+      "enabled": true,
+      "active": true,
+      "skill": ".lotan/skills/lotan-supervisor-self-release.md",
+      "config": {
+        "require_approval": false
+      }
+    }
+  ]
+}

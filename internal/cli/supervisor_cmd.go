@@ -87,7 +87,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, defects, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, epic, deploy run, release-train, branch, audit, fleet, repos, drains, leases, drain add, lease abort, clear-exhausted, kill-pane, run pane, run logs, triage"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, defects, devops, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, epic, deploy run, release-train, branch, audit, fleet, repos, drains, leases, drain add, lease abort, clear-exhausted, kill-pane, run pane, run logs, triage"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -268,6 +268,29 @@ func (s supervisorHostHygieneSettings) summary() string {
 		s.TmpDir, s.PrunePercent, s.AlertPercent, s.MinAgeMinutes)
 }
 
+type supervisorDevOpsSettings struct {
+	PollIntervalMinutes int     `json:"poll_interval_minutes"`
+	RetentionDays       int     `json:"retention_days"`
+	MaxOpenBeadsPerRepo int     `json:"max_open_beads_per_repo"`
+	CooldownHours       int     `json:"cooldown_hours"`
+	DrainMode           string  `json:"drain_mode"`
+	MaxDrainPriority    *int    `json:"max_drain_priority"`
+	ParentEpic          string  `json:"parent_epic"`
+	CPDMinSamples       int     `json:"cpd_min_samples"`
+	CPDWindowSize       int     `json:"cpd_window_size"`
+	CPDMaxPValue        float64 `json:"cpd_max_p_value"`
+	CPDMinRelativeDelta float64 `json:"cpd_min_relative_delta"`
+	CPDMinAbsoluteMS    float64 `json:"cpd_min_absolute_ms"`
+	IngestURL           string  `json:"ingest_url"`
+	IngestTokenFile     string  `json:"ingest_token_file"`
+	IngestTokenEnv      string  `json:"ingest_token_env"`
+}
+
+func (s supervisorDevOpsSettings) summary() string {
+	return fmt.Sprintf("poll %dm, retention %dd, max_open_beads=%d, cooldown %dh, drain %s",
+		s.PollIntervalMinutes, s.RetentionDays, s.MaxOpenBeadsPerRepo, s.CooldownHours, s.DrainMode)
+}
+
 // supervisorAlertsSettings and supervisorRenovateSettings are the alerts and
 // renovate fields of the `plugins` listing; their dedicated documents keep
 // their own v1 layout.
@@ -391,6 +414,33 @@ func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSetti
 		}
 		h := s.HostHygiene
 		return supervisorHostHygieneSettings{tmp, h.PrunePercent, h.AlertPercent, h.MinAgeMinutes}, nil
+	case "devops":
+		tokenFile := ""
+		if s.DevOps.IngestTokenFile != "" {
+			expanded, err := expandSupervisorPath("supervisor.devops.ingest_token_file", s.DevOps.IngestTokenFile)
+			if err != nil {
+				return nil, err
+			}
+			tokenFile = expanded
+		}
+		d := s.DevOps
+		return supervisorDevOpsSettings{
+			PollIntervalMinutes: d.PollIntervalMinutes,
+			RetentionDays:       d.RetentionDays,
+			MaxOpenBeadsPerRepo: d.MaxOpenBeadsPerRepo,
+			CooldownHours:       d.CooldownHours,
+			DrainMode:           d.DrainMode,
+			MaxDrainPriority:    d.MaxDrainPriority,
+			ParentEpic:          d.ParentEpic,
+			CPDMinSamples:       d.CPDMinSamples,
+			CPDWindowSize:       d.CPDWindowSize,
+			CPDMaxPValue:        d.CPDMaxPValue,
+			CPDMinRelativeDelta: d.CPDMinRelativeDelta,
+			CPDMinAbsoluteMS:    d.CPDMinAbsoluteMS,
+			IngestURL:           d.IngestURL,
+			IngestTokenFile:     tokenFile,
+			IngestTokenEnv:      d.IngestTokenEnv,
+		}, nil
 	}
 	return nil, fmt.Errorf("unknown built-in supervisor plugin %q", name)
 }
@@ -443,6 +493,12 @@ type supervisorHostHygieneDocument struct {
 	supervisorHostHygieneSettings
 }
 
+type supervisorDevOpsDocument struct {
+	supervisorPluginHeader
+	StateFile string `json:"state_file"`
+	supervisorDevOpsSettings
+}
+
 // runSupervisorBuiltinPlugin implements `supervisor <verb> [--json]` for a
 // built-in plugin: its effective settings for a repository (layered) or,
 // outside any repository, the user-global ones. It is strictly read-only.
@@ -489,6 +545,8 @@ func runSupervisorBuiltinPlugin(d config.SupervisorPluginDescriptor, argv []stri
 			doc = supervisorVaultDocument{hdr, v}
 		case supervisorHostHygieneSettings:
 			doc = supervisorHostHygieneDocument{hdr, v}
+		case supervisorDevOpsSettings:
+			doc = supervisorDevOpsDocument{hdr, d.StateFile(sc.Home), v}
 		}
 		head := d.CLIVerb + ": disabled"
 		if hdr.Enabled {
@@ -704,7 +762,8 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	if !server.Enabled {
 		return exitOK // [server] enabled = false: there is no hub to report to
 	}
-	token, err := readHubToken(hubAdminTokenFile(server, ""))
+	inRuntime := isSupervisorRuntime()
+	token, err := resolveSupervisorHubToken(server, inRuntime, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
@@ -724,6 +783,7 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		client:  netutil.NewHTTPClient(supervisorHTTPTimeout, true),
 		baseURL: baseURL,
 		token:   token,
+		actor:   supervisorDeclaredActor(stderr, inRuntime, id),
 	}
 	if offline {
 		return sendSupervisorOffline(hub, id, stderr)
@@ -1039,12 +1099,16 @@ type hubHTTP struct {
 	client  *http.Client
 	baseURL string
 	token   string
+	actor   string
 }
 
 // do sends req with the bearer token, when there is one.
 func (h hubHTTP) do(req *http.Request) (*http.Response, error) {
 	if h.token != "" {
 		req.Header.Set("Authorization", "Bearer "+h.token)
+	}
+	if h.actor != "" {
+		req.Header.Set(hubserver.HeaderLotanActor, h.actor)
 	}
 	return h.client.Do(req)
 }
@@ -1160,7 +1224,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor plugins [--json]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|defects|self-release|unblock|vault|host-hygiene [--json]\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|defects|devops|self-release|unblock|vault|host-hygiene [--json]\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor self-release run [--json]\n", config.Program); err != nil {
@@ -1201,7 +1265,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "plugins   lists every built-in and custom local-only supervisor plugin with its effective state (repo scope inside a repository, user scope outside)."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, defects, self-release, unblock, vault, host-hygiene"); err != nil {
+	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, defects, devops, self-release, unblock, vault, host-hygiene"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {
@@ -1247,9 +1311,10 @@ type supervisorStopDocument struct {
 
 // supervisorStatusDocument is `supervisor status --json`.
 type supervisorStatusDocument struct {
-	Schema      string                   `json:"schema"`
-	Supervisors []supervisor.StatusEntry `json:"supervisors"`
-	Warnings    []string                 `json:"warnings"`
+	Schema        string                   `json:"schema"`
+	HubCredential string                   `json:"hub_credential"`
+	Supervisors   []supervisor.StatusEntry `json:"supervisors"`
+	Warnings      []string                 `json:"warnings"`
 }
 
 // supervisorLifecycleOptions resolves what the lifecycle needs: the
@@ -1283,7 +1348,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 		Home:          home,
 		Supervisor:    cfg.Supervisor,
 		Server:        server,
-		HubTokenFile:  hubAdminTokenFile(server, ""),
+		HubTokenFile:  supervisorHubTokenFile(server, isSupervisorRuntime()),
 		MuxFlag:       opts.multiplexer,
 		MuxConfigured: cfg.Multiplexer.Backend,
 		Session:       opts.session,
@@ -1291,7 +1356,8 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 			return newMultiplexer(cfg, backend, session, nil)
 		},
 		HubOffline: func(ctx context.Context, id string) error {
-			token, err := readHubToken(hubAdminTokenFile(server, ""))
+			inRuntime := isSupervisorRuntime()
+			token, err := resolveSupervisorHubToken(server, inRuntime, nil)
 			if err != nil {
 				return err
 			}
@@ -1301,7 +1367,12 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 			}
 			ctx, cancel := context.WithTimeout(ctx, supervisorHTTPTimeout)
 			defer cancel()
-			hub := hubHTTP{client: netutil.NewHTTPClient(supervisorHTTPTimeout, true), baseURL: baseURL, token: token}
+			hub := hubHTTP{
+				client:  netutil.NewHTTPClient(supervisorHTTPTimeout, true),
+				baseURL: baseURL,
+				token:   token,
+				actor:   supervisorDeclaredActor(os.Stderr, inRuntime, id),
+			}
 			return hubSupervisorOffline(ctx, hub, id)
 		},
 	}, nil
@@ -1417,7 +1488,17 @@ func runSupervisorStatus(argv []string, opts options, stdout, stderr io.Writer) 
 	if err != nil {
 		return supervisorFailure(stderr, supervisorStatusVerb, err)
 	}
-	doc := supervisorStatusDocument{Schema: supervisorStatusSchema, Supervisors: res.Supervisors, Warnings: nonNilStrings(res.Warnings)}
+	cred := supervisorHubCredential(o.Server)
+	warnings := nonNilStrings(res.Warnings)
+	if o.Server.Enabled && cred == hubCredentialAdminFallback {
+		warnings = append(warnings, supervisorAdminFallbackWarning)
+	}
+	doc := supervisorStatusDocument{
+		Schema:        supervisorStatusSchema,
+		HubCredential: cred,
+		Supervisors:   res.Supervisors,
+		Warnings:      warnings,
+	}
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(supervisorStatusText(doc)), asJSON)
 	return exitOK
 }

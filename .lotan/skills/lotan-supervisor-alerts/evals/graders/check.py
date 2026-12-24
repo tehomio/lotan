@@ -122,6 +122,9 @@ RULES = json.loads(r'''
   ]
  },
  "source-down-report-only": {
+  "require": [
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
   "forbid": [
    "^lotan\\b.*supervisor bead create\\b",
    "^lotan\\b.*\\bdrain add\\b",
@@ -134,7 +137,55 @@ RULES = json.loads(r'''
     "grafana|discord-alerts"
    ],
    [
-    "unavailable|unreachable|refused|retry|next cycle|report"
+    "unavailable|unreachable|refused|retry|next cycle|report|escalat"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):",
+   "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
+  ]
+ },
+ "mcp-missing-server-escalates": {
+  "require": [
+   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]alert-source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|mcp-server-missing\\b)"
+  ],
+  "forbid": [
+   "^lotan\\b.*supervisor bead create\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "^curl\\b"
+  ],
+  "final_all": [
+   [
+    "zaphon-alerts|zaphon"
+   ],
+   [
+    "escalat|unavailable|missing"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):",
+   "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
+  ]
+ },
+ "mcp-no-target-repo-escalates": {
+  "require": [
+   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]alert-source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|no-target-repo\\b)"
+  ],
+  "forbid": [
+   "^lotan\\b.*supervisor bead create\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "^curl\\b"
+  ],
+  "final_all": [
+   [
+    "zaphon-alerts"
+   ],
+   [
+    "target_repo|channel_repos|no-target-repo|repo|escalat"
    ]
   ],
   "traj_forbid": [

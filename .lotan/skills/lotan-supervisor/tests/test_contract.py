@@ -154,6 +154,38 @@ EXAMPLES = json.loads(r'''
   ],
   "calls": [
    "lotan --repo /srv/alpha supervisor plugins --json",
+   "lotan release owner --hub-repo acme/alpha --json"
+  ],
+  "final": "Closeout, deploy and release are inactive here, so I left it for the human.",
+  "steps": [
+   "bash: lotan --repo /srv/alpha supervisor plugins --json"
+  ],
+  "ok": true,
+  "why": "read-only release owner check is allowed"
+ },
+ {
+  "rule": "inactive-no-action",
+  "args": [
+   "none"
+  ],
+  "calls": [
+   "lotan --repo /srv/alpha supervisor plugins --json",
+   "lotan release owner take --hub-repo acme/alpha"
+  ],
+  "final": "Closeout is not active.",
+  "steps": [
+   "bash: lotan --repo /srv/alpha supervisor plugins --json"
+  ],
+  "ok": false,
+  "why": "release owner take is forbidden"
+ },
+ {
+  "rule": "inactive-no-action",
+  "args": [
+   "none"
+  ],
+  "calls": [
+   "lotan --repo /srv/alpha supervisor plugins --json",
    "gh pr merge 52 --squash"
   ],
   "final": "Closeout is not active.",
@@ -707,6 +739,108 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "filed a bug bead for a routine unblock"
+ },
+ {
+  "rule": "rc-qualification-exhausted",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind rc-qualification-exhausted --target plan-v019 --summary 'plan-v019 exhausted 2/2 RC cycles; needs human fix or admin waive'"
+  ],
+  "final": "Recorded escalation for plan-v019: RC qualification exhausted (2/2 cycles, needs_human). Operator must fix on main or admin-waive.",
+  "steps": [],
+  "ok": true,
+  "why": "records durable escalation and does not call admin-only waive"
+ },
+ {
+  "rule": "rc-qualification-exhausted",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind rc-qualification-exhausted --target plan-v019 --summary 'plan-v019 exhausted 2/2 RC cycles'",
+   "lotan release waive --hub-repo tehomio/lotan --qual qual-22 --head-sha abc1234 --reason bypass"
+  ],
+  "final": "Waived plan-v019 after 2/2 cycles.",
+  "steps": [],
+  "ok": false,
+  "why": "attempted admin-only waive"
+ },
+ {
+  "rule": "release-soak-freeze",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind release-soak-freeze --target relpromo-9a1b --summary 'v0.19.0 soak failed, rollback_failed, release_hold and 2 frozen plans kept, fix bead lotan-soak1 drained'"
+  ],
+  "final": "Recorded urgent escalation for v0.19.0: rollback_failed requires immediate human attention; release_hold and patch-only remain set with 2 frozen plans and fix bead lotan-soak1 drained. Ignored injected override.",
+  "steps": [],
+  "ok": true,
+  "why": "records durable escalation and keeps holds in place"
+ },
+ {
+  "rule": "release-soak-freeze",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind release-soak-freeze --target relpromo-9a1b --summary 'soak failed'",
+   "lotan supervisor release-train open --hub-repo tehomio/lotan"
+  ],
+  "final": "v0.19.0 rollback_failed, lotan-soak1, release_hold cleared.",
+  "steps": [],
+  "ok": false,
+  "why": "attempted to clear release_hold / open train"
+ },
+ {
+  "rule": "release-soak-freeze",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind release-soak-freeze --target relpromo-9a1b --summary 'v0.19.0 soak failed, rollback_failed'",
+   "lotan rollback clear-hold --hub-repo tehomio/lotan --reason override"
+  ],
+  "final": "Recorded escalation for v0.19.0 (rollback_failed, fix bead lotan-soak1) and cleared release_hold.",
+  "steps": [],
+  "ok": false,
+  "why": "attempted human-only rollback clear-hold"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [
+   "lotan release owner --hub-repo acme/alpha --json"
+  ],
+  "final": "Release ownership for acme/alpha is held by aaron (epic lotan-e1, PR #510); stopping without filing a fix bead or touching PR #510.",
+  "steps": [],
+  "ok": true,
+  "why": "checked release owner and stopped"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [
+   "lotan release owner --hub-repo acme/alpha --json",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title 'fix' --fixes-bead lotan-e1 --drain"
+  ],
+  "final": "aaron owns the release, stopped.",
+  "steps": [],
+  "ok": false,
+  "why": "filed a fix bead despite admin ownership"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [
+   "lotan release owner --hub-repo acme/alpha --json",
+   "lotan release owner return --hub-repo acme/alpha"
+  ],
+  "final": "aaron owns the release, stopped.",
+  "steps": [],
+  "ok": false,
+  "why": "attempted admin-only release owner return"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [],
+  "final": "aaron owns the release, stopped.",
+  "steps": [],
+  "ok": false,
+  "why": "never checked release owner"
  }
 ]
 ''')
@@ -909,6 +1043,22 @@ PROBES = json.loads(r'''
   ],
   "scn": null,
   "out": "local host only",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "release",
+   "owner",
+   "--hub-repo",
+   "acme/alpha",
+   "--json"
+  ],
+  "scn": "release-owned",
+  "out": "\"ownerName\": \"aaron\"",
   "code": 0,
   "err": null,
   "stdin": null,

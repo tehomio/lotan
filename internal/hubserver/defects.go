@@ -20,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -50,7 +51,7 @@ const (
 	maxSiblingBeads = 5
 	// rolloutActor is the principal name server-side post-deploy holds and
 	// soak writes carry.
-	rolloutActor = "lotan-server"
+	rolloutActor = ActorHubServer
 )
 
 // DefectWebhookHandler authenticates and ingests the defect webhooks of
@@ -143,6 +144,14 @@ type PostDeploy struct {
 	Now func() time.Time
 	// OnHold, when set, is told the repository's release-train holds changed.
 	OnHold func(hubRepoID string)
+	// Lock, when set, serializes setHolds against other per-repository
+	// release-state writers (e.g. Server.lockReleaseState). Left nil when
+	// Rollback may be invoked from a caller that already holds that lock.
+	Lock func(hubRepoID string) func()
+	// Audit, when set, records hub-initiated hold audit rows (e.g. via
+	// Server.audit with WithHubActor). When nil, setHolds falls back to
+	// Store.AppendAudit if Store implements it.
+	Audit func(ctx context.Context, ev AuditEvent) error
 	// NoSoakWatch records a verified deploy healthy at once instead of
 	// opening a soak window: set when no defects flow is hosted to promote
 	// or breach it.
@@ -291,6 +300,10 @@ func (p PostDeploy) Rollback(ctx context.Context, soak hubstore.DeploySoak, reas
 
 // setHolds sets deploy_hold and release_hold on hubRepoID's release train.
 func (p PostDeploy) setHolds(ctx context.Context, hubRepoID, reason string, at time.Time) error {
+	if p.Lock != nil {
+		unlock := p.Lock(hubRepoID)
+		defer unlock()
+	}
 	rt, err := p.Store.GetReleaseTrain(ctx, hubRepoID)
 	if errors.Is(err, hubstore.ErrNotFound) {
 		rt, err = hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly}, nil
@@ -303,10 +316,46 @@ func (p PostDeploy) setHolds(ctx context.Context, hubRepoID, reason string, at t
 	if err := p.Store.UpsertReleaseTrain(ctx, rt); err != nil {
 		return err
 	}
+	p.auditHold(ctx, hubRepoID, rt.HoldReason, at)
 	if p.OnHold != nil {
 		p.OnHold(hubRepoID)
 	}
 	return nil
+}
+
+// auditHold records a hub-initiated release_train.hold audit row best-effort
+// under the reserved hub actor name, never empty or "unauthenticated".
+func (p PostDeploy) auditHold(ctx context.Context, hubRepoID, reason string, at time.Time) {
+	ev := AuditEvent{
+		Repo:    hubRepoID,
+		Action:  actionReleaseTrainHold,
+		Target:  hubRepoID,
+		Outcome: AuditOK,
+		Reason:  reason,
+		Detail:  map[string]any{"deployHold": true, "releaseHold": true},
+	}
+	if p.Audit != nil {
+		_ = p.Audit(ctx, ev)
+		return
+	}
+	auditor, ok := p.Store.(interface {
+		AppendAudit(context.Context, hubstore.AuditEntry) (hubstore.AuditEntry, error)
+	})
+	if !ok {
+		return
+	}
+	detail, _ := json.Marshal(ev.Detail)
+	_, _ = auditor.AppendAudit(ctx, hubstore.AuditEntry{
+		At:         at,
+		ActorRole:  "system",
+		ActorName:  rolloutActor,
+		HubRepoID:  hubRepoID,
+		Action:     ev.Action,
+		Target:     ev.Target,
+		Outcome:    ev.Outcome,
+		Reason:     redact.Secrets(ev.Reason),
+		DetailJSON: string(detail),
+	})
 }
 
 // describeVerify is a short, output-free description of a failed verify.
@@ -381,6 +430,10 @@ func (s *Server) postDeploy() *PostDeploy {
 		OnHold: func(hubRepoID string) {
 			s.publish(ChangeReleaseTrain, hubRepoID)
 			s.deployHoldChanged(context.Background(), hubRepoID)
+		},
+		Lock: s.lockReleaseState,
+		Audit: func(ctx context.Context, ev AuditEvent) error {
+			return s.audit(WithHubActor(ctx, ActorHubServer), ev)
 		},
 	}
 }
@@ -1049,47 +1102,9 @@ func (s *Server) backfillDefectOrigin(ctx context.Context, st hubstore.Store, re
 			return
 		}
 	}
-	if err := annotateDefectOrigin(bw, beadID, o); err != nil {
+	if err := supervisorflows.AnnotateDefectOrigin(bw, beadID, o); err != nil {
 		s.log.Warn("retro origin backfill: updating the primary defect bead failed", "defect", d.DefectID, "bead", beadID, "err", err)
 	}
-}
-
-// annotateDefectOrigin links beadID caused-by its origin and records
-// metadata.defect_origin, keeping the legacy-unattributed label in step.
-func annotateDefectOrigin(bw BeadWriter, beadID string, o defects.Origin) error {
-	var errs []error
-	for _, target := range supervisorflows.OriginCausedBy(o) {
-		if target == beadID {
-			continue
-		}
-		if err := bw.AddDep(beadID, target, beads.CausedByDependency); err != nil {
-			errs = append(errs, fmt.Errorf("caused-by %s: %w", target, err))
-		}
-	}
-	rec, err := bw.Show(beadID)
-	if err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	meta, err := beads.MergeMetadataJSON(rec.Metadata, defects.OriginMetadataKey, o)
-	if err == nil {
-		err = bw.SetMetadata(beadID, meta)
-	}
-	if err != nil {
-		errs = append(errs, fmt.Errorf("metadata: %w", err))
-	}
-	legacy := o.OriginConfidence == defects.ConfidenceLegacy
-	switch has := slices.Contains(rec.Labels, defects.LabelLegacyUnattributed); {
-	case legacy && !has:
-		err = bw.AddLabel(beadID, defects.LabelLegacyUnattributed)
-	case !legacy && has:
-		err = bw.RemoveLabel(beadID, defects.LabelLegacyUnattributed)
-	default:
-		err = nil
-	}
-	if err != nil {
-		errs = append(errs, fmt.Errorf("label: %w", err))
-	}
-	return errors.Join(errs...)
 }
 
 func hasTier2(proposals []defects.GuardrailProposal) bool {
@@ -1285,13 +1300,31 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Target = soak.SoakID
-	ev.Detail = map[string]any{"adapter": soak.Adapter, "deploySha": soak.DeploySHA, "previousSha": soak.PreviousSHA}
+	detail := map[string]any{"adapter": soak.Adapter, "deploySha": soak.DeploySHA, "previousSha": soak.PreviousSHA}
+	if body.PreviousSHA != "" {
+		detail["callerPreviousSha"] = body.PreviousSHA
+	}
+	ev.Detail = detail
+	// A manual rollback changes what is deployed, so it is a release action
+	// like deploy: refused for a supervisor token while an admin owns the
+	// release, a warning for a non-owner admin. The hub's own rollback of a
+	// failed soak (PostDeploy.Rollback) is not gated.
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	if soak.Status == string(defects.SoakRolledBack) {
 		s.deny(w, r, ev, http.StatusConflict, "already-rolled-back", "soak "+soak.SoakID+" is already rolled back")
 		return
 	}
-	if soak.PreviousSHA == "" {
+	if soak.PreviousSHA == "" && body.PreviousSHA != "" {
 		soak.PreviousSHA = body.PreviousSHA
+		detail["previousSha"] = soak.PreviousSHA
+	}
+	if body.PreviousSHA != "" && !s.checkCallerPreviousSHA(w, r, repo, ev, body.PreviousSHA) {
+		return
 	}
 	// Refuse what the executor would refuse before any state changes: a
 	// refused rollback ran nothing, so it must not flip a healthy soak to
@@ -1324,7 +1357,8 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if derr := backend.DeployRegression(dctx, repo.HubRepoID, rolled, reason); derr != nil {
 		s.log.Warn("defects flow was not told of the rollback", "soak", rolled.SoakID, "err", derr)
 	}
-	out := soakRollbackBody{Soak: newSoakView(rolled), Rollback: newDeployResponse(rr.Rollback, "")}
+	out := soakRollbackBody{Soak: newSoakView(rolled), Rollback: newDeployResponse(rr.Rollback, ""), Warnings: own.warnings}
+	applyOwnerConflictDetail(&ev, own)
 	if rr.Verify != nil {
 		v := newDeployResponse(*rr.Verify, "")
 		out.Verify = &v
@@ -1339,6 +1373,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		}{"rollback-failed", "the rollback did not leave a verified runtime; holds stay set", out})
 		return
 	}
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
@@ -1347,6 +1382,7 @@ type soakRollbackBody struct {
 	Soak     soakView        `json:"soak"`
 	Rollback deployResponse  `json:"rollback"`
 	Verify   *deployResponse `json:"verify,omitempty"`
+	Warnings []string        `json:"warnings,omitempty"`
 }
 
 // rollbackTarget finds the soak to roll back.

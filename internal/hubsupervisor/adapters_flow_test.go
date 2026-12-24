@@ -1164,10 +1164,12 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.PutDrain(ctx, hubstore.Drain{
-			HubRepoID: repoID, BeadID: "dep-danger", Kind: string(drains.KindBead), SetAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
+		for _, id := range []string{"dep-danger", "dep-guarded"} {
+			if err := st.PutDrain(ctx, hubstore.Drain{
+				HubRepoID: repoID, BeadID: id, Kind: string(drains.KindBead), SetAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
@@ -1181,7 +1183,8 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 
 		meta, _ := json.Marshal(map[string]any{"files": []string{"terraform/main.tf"}})
 		tracker := newFakeDoltTracker("dep",
-			beads.Record{ID: "dep-danger", Title: "Apply prod Terraform", Labels: []string{"deploy", "prod"}, Metadata: meta},
+			beads.Record{ID: "dep-danger", Title: "Apply prod Terraform", Labels: []string{"deploy", "infra"}, Metadata: meta},
+			beads.Record{ID: "dep-guarded", Title: "Rotate prod Terraform", Labels: []string{"deploy", "prod"}, Metadata: meta},
 		)
 		approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
 		counters := &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }}
@@ -1234,8 +1237,8 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 		if execRunner.count() != 1 {
 			t.Fatalf("deploy exec count = %d, want 1 (dangerous deploy authorized by live blanket grant)", execRunner.count())
 		}
-		if !slices.Contains(tracker.closedIDs(), "dep-danger") {
-			t.Fatalf("closed = %v, want dep-danger closed", tracker.closedIDs())
+		if !slices.Contains(tracker.closedIDs(), "dep-danger") || slices.Contains(tracker.closedIDs(), "dep-guarded") {
+			t.Fatalf("closed = %v, want dep-danger closed and dep-guarded (never_unattended prod) left for a person", tracker.closedIDs())
 		}
 
 		// Attestation metadata and comment carry blanket grant provenance.
@@ -1309,6 +1312,23 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 						t.Fatal(err)
 					}
 					return exp // exactly at expiry -> inactive
+				},
+				wantReason: hubdeploy.ErrApprovalRequired.Error(),
+			},
+			{
+				name: "an admin release owner holds blanket deploys",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-owned", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{
+						HubRepoID: repoID, OwnerRole: hubserver.RoleAdmin, OwnerName: "aaron", Now: now,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return now
 				},
 				wantReason: hubdeploy.ErrApprovalRequired.Error(),
 			},
@@ -1426,4 +1446,53 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "ep-1", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDrainCloseout(ctx, repoID, "ep-1", &model.EpicCloseout{Epic: "ep-1", Stage: model.CloseoutPROpen, PRNumber: 7}, 0); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newFakeDoltTracker("ep", beads.Record{ID: "ep-1", Title: "Epic", IssueType: "epic"})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+
+	if _, err := st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{
+		HubRepoID: repoID, OwnerRole: hubserver.RoleAdmin, OwnerName: "aaron", PRs: []int{7, 9}, Now: time.Unix(1_700_000_000, 0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	epics, err := src.Epics(ctx)
+	if err != nil || len(epics) != 1 {
+		t.Fatalf("Epics = %+v, %v; want 1 epic", epics, err)
+	}
+	if !epics[0].ReleaseOwnerHeld || !slices.Equal(epics[0].ReleaseOwnerPRs, []int{7, 9}) {
+		t.Fatalf("epic owner fields = held:%v prs:%v, want held:true prs:[7 9]", epics[0].ReleaseOwnerHeld, epics[0].ReleaseOwnerPRs)
+	}
+
+	if err := st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	epics, err = src.Epics(ctx)
+	if err != nil || len(epics) != 1 || epics[0].ReleaseOwnerHeld || len(epics[0].ReleaseOwnerPRs) != 0 {
+		t.Fatalf("after return Epics = %+v, %v; want unheld", epics, err)
+	}
+
+	if err := st.PutFlowState(ctx, hubstore.FlowState{
+		FlowName: hubstore.ReleaseOwnerFlowName, StateKey: repoID, SchemaVersion: 1, StateJSON: "{corrupt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if epics, err := src.Epics(ctx); err == nil || len(epics) != 0 {
+		t.Fatalf("corrupt release owner Epics = %+v, %v; want fail-closed error", epics, err)
+	}
 }

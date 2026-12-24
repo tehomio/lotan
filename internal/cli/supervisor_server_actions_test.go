@@ -48,6 +48,8 @@ func (r *actionHubRecorder) got() (method, uri, auth, body string, hits int) {
 	return r.method, r.uri, r.auth, r.body, r.hits
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Server-backed PR override merge, branch sync, and dependency filters in `lotan supervisor pr`
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -100,8 +102,8 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 		},
 		{
 			name: "deploy run", wantMethod: "POST", wantURI: "/api/v1/repos/r1/deploy",
-			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--bead", "b-7", "--changed-file", "a.go", "--changed-file", "b.go", "--approval", "ap-1"},
-			wantBody: `{"adapter":"prod","beadId":"b-7","changedFiles":["a.go","b.go"],"approvalId":"ap-1"}`,
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--bead", "b-7", "--deploy-sha", "abcdef1", "--changed-file", "a.go", "--changed-file", "b.go", "--approval", "ap-1"},
+			wantBody: `{"adapter":"prod","beadId":"b-7","deploySha":"abcdef1","changedFiles":["a.go","b.go"],"approvalId":"ap-1"}`,
 			reply:    `{"adapter":"prod","exitCode":0,"durationMs":2000}`, wantText: "deployed with adapter prod: exit 0 in 2s",
 		},
 		{
@@ -287,6 +289,7 @@ func jsonEqual(t *testing.T, a, b string) bool {
 	return reflect.DeepEqual(x, y)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorServerActionsExitNonZeroWithTheHubsReason(t *testing.T) {
 	const refusal = `{"error":"reset-cap-reached","message":"branch sched/x was already reset 3 time(s)"}`
 	startActionHub(t, http.StatusConflict, refusal)
@@ -325,6 +328,8 @@ func TestSupervisorServerActionsFailWithoutAReachableHub(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Server-backed PR override merge, branch sync, and dependency filters in `lotan supervisor pr`
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *testing.T) {
 	hub := startActionHub(t, http.StatusOK, `{}`)
 	for _, args := range [][]string{
@@ -391,6 +396,7 @@ func TestSupervisorActionVerbHelpPrintsUsageToStdout(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Thin supervisor read-only inspection and governed remediation CLI verbs
 func TestSupervisorRunVerbsDoNotShadowTheRuntime(t *testing.T) {
 	hub := startActionHub(t, http.StatusOK, `{"text":"x"}`)
 	// `run pane|logs` go to the hub; any other `run` argv is still the runtime's.
@@ -441,6 +447,12 @@ func TestSupervisorGovernedVerbsHintOnTheRefusalsASupervisorCanActOn(t *testing.
 			reply:    `{"error":"unsupported","message":"worker too old"}`,
 			args:     []string{"run", "pane", "--client", "c", "run-1"},
 			wantHint: []string{"HTTP 501", "hint:", "does not support this relay"},
+		},
+		{
+			name: "commit not on default branch", status: http.StatusConflict,
+			reply:    `{"error":"commit-not-on-default-branch","message":"commit abcdef1 is not an ancestor of origin/main"}`,
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--deploy-sha", "abcdef1"},
+			wantHint: []string{"commit-not-on-default-branch", "hint:", "deploys run only from commits already on the default branch", "merge the branch first or defer to a post-merge bead"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

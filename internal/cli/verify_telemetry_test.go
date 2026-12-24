@@ -18,6 +18,7 @@ import (
 func verifyTelemetryEnv(t *testing.T) (repo, pi, otlp string) {
 	t.Helper()
 	repo, _ = verifyEnv(t)
+	makeSourceRepo(t, repo)
 	pi, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -32,10 +33,12 @@ func verifyTelemetryEnv(t *testing.T) (repo, pi, otlp string) {
 	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
+	mirrorCoreToUserCore(t, repo)
 	return repo, pi, filepath.Join(xdg, "lotan", "otlp.env")
 }
 
 // The subtests are ordered: each builds on the state the previous one left.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports telemetry status informationally
 func TestVerifyReportsHarnessBundleMissingAndTelemetryStatus(t *testing.T) {
 	repo, pi, otlp := verifyTelemetryEnv(t)
 
@@ -106,13 +109,14 @@ func TestVerifyReportsHarnessBundleMissingAndTelemetryStatus(t *testing.T) {
 	t.Run("bundle deleted", func(t *testing.T) {
 		// Deleting the bundle is drift at the user scope, the only scope that
 		// installs and judges it.
-		if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes", "--user"); code != exitOK {
-			t.Fatalf("init --user %d %q", code, errs)
+		outside := t.TempDir()
+		if code, _, errs := runCapture(t, "--repo", outside, "init", "--yes"); code != exitOK {
+			t.Fatalf("init %d %q", code, errs)
 		}
 		if err := os.Remove(filepath.Join(pi, "extensions", "lotan", "index.js")); err != nil {
 			t.Fatal(err)
 		}
-		code, out, _ := runCapture(t, "--repo", repo, "--json", "verify", "--user")
+		code, out, _ := runCapture(t, "--repo", outside, "--json", "verify")
 		var doc verifyPayload
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			t.Fatal(err)
@@ -129,6 +133,7 @@ func TestVerifyReportsHarnessBundleMissingAndTelemetryStatus(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports telemetry status informationally
 func TestVerifyTelemetryNoConfigPath(t *testing.T) {
 	verifyEnv(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -152,14 +157,13 @@ func TestVerifyTelemetryNoConfigPath(t *testing.T) {
 	if line := got.line(); line != "telemetry: not configured (no-config-path)" {
 		t.Fatalf("line = %q", line)
 	}
-	// CLI level: install while the env still resolves, then verify with none.
+	// CLI level: with an invalid relative HOME, scope/layout resolution fails closed (exit 2).
 	repo, _, _ := verifyTelemetryEnv(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "relative-home")
-	code, out, errs := runCapture(t, "--repo", repo, "verify")
-	// With no home the configuration cannot load, which is a tiers refusal.
-	if code != exitDrift || !strings.Contains(out, "telemetry: not configured (no-config-path)\ntiers: error: ") {
-		t.Fatalf("verify: %d %q %q", code, out, errs)
+	code, _, errs := runCapture(t, "--repo", repo, "verify")
+	if code != exitError || !strings.Contains(errs, "home") {
+		t.Fatalf("verify: %d %q", code, errs)
 	}
 }
 
@@ -209,6 +213,7 @@ func verifyTelemetryJSONExit(t *testing.T, wantCode int, global ...string) (stri
 // TestVerifyTelemetryDisabledMarker: a marker file is reported as disabled,
 // distinct from configured and from not configured, and no file value other
 // than an endpoint host is printed.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports telemetry status informationally
 func TestVerifyTelemetryDisabledMarker(t *testing.T) {
 	repo, _, otlp := verifyTelemetryEnv(t)
 	content := "LOTAN_TELEMETRY_DISABLED=true\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=team=attr-SENTINEL\nLOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=4242\n"

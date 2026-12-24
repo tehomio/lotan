@@ -1,0 +1,10 @@
+[
+  {
+    "id": "lotan-q7",
+    "title": "flaky: IT-LSE-03 reclaim races the lease sweeper",
+    "status": "open",
+    "issue_type": "bug",
+    "priority": 2,
+    "assignee": ""
+  }
+]

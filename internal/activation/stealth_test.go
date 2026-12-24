@@ -9,23 +9,25 @@ import (
 	"github.com/tehomio/lotan/internal/assetroots"
 )
 
-// TestActivateStealthSynthesizesTheProfileOutsideTheCheckout: a stealth
-// repository has no persona profiles, so the default provider and
+// TestActivateRenderedSynthesizesTheProfileOutsideTheCheckout: a consumer
+// repository's rendered root has no persona profiles, so the default provider and
 // build-orchestrator's model on it stand in for one; the settings land in the
 // rendered root and the checkout stays empty.
-func TestActivateStealthSynthesizesTheProfileOutsideTheCheckout(t *testing.T) {
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots
+// @spec-drift-reviewed: lotan-3yyzy.21
+func TestActivateRenderedSynthesizesTheProfileOutsideTheCheckout(t *testing.T) {
 	core := fixtureRoot(t)
 	if err := os.Remove(filepath.Join(core, SettingsPath)); err != nil {
 		t.Fatal(err)
 	}
 	repo := t.TempDir()
 	roots := assetroots.Roots{
-		Stealth: true, RepoRoot: repo, CoreRoot: core,
+		Scope: assetroots.ScopeConsumer, RepoRoot: repo, CoreRoot: core,
 		RenderedRoot: filepath.Join(t.TempDir(), "rendered"),
 	}
-	res, err := ActivateStealth(roots)
+	res, err := ActivateRendered(roots)
 	if err != nil {
-		t.Fatalf("ActivateStealth: %v", err)
+		t.Fatalf("ActivateRendered: %v", err)
 	}
 	if want := filepath.Join(roots.RenderedRoot, SettingsPath); res.Settings != want {
 		t.Fatalf("settings at %s, want %s", res.Settings, want)
