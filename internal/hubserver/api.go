@@ -171,6 +171,10 @@ func (s *Server) handleSupervisorRuntime(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("supervisorId")
 	p, _ := PrincipalFrom(r.Context())
+	// The stream ends when the OIDC session that opened it is revoked or
+	// expires (session_watch.go).
+	ctx, stop := s.sessionBound(r.Context(), p)
+	defer stop()
 	// covered re-checks a scoped caller before every write: the supervisor's
 	// credential scope may widen while the stream is open (a Resync follows).
 	covered := func() bool { return p.AllowsRepo("") || s.supervisorCovered(p, id) }
@@ -223,7 +227,7 @@ func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) 
 	for {
 		var err error
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if !covered() {
@@ -450,7 +454,8 @@ var sseJSON = protojson.MarshalOptions{EmitUnpopulated: true}
 // snapshot (hub, clients, supervisors, one state per client with a state),
 // then clients, supervisors, state, terminals, drains and leases (and the
 // other repository-scoped, deploy-auth included) events as they happen, the full snapshot again
-// after a resync, and a keepalive comment every KeepAlive. A token that does
+// after a resync, and a keepalive comment every KeepAlive. The stream of an
+// OIDC session ends once that session is revoked or expires. A token that does
 // not cover every repository sees only the clients, supervisors and
 // repository events it covers; rows without a repository are hidden from it.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -462,6 +467,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	p, _ := PrincipalFrom(r.Context())
+	// The stream ends when the OIDC session that opened it is revoked or
+	// expires (session_watch.go).
+	ctx, stop := s.sessionBound(r.Context(), p)
+	defer stop()
 	scoped := !p.AllowsRepo("")
 	clients := func() *hubpb.ClientList {
 		list := s.reg.List()
@@ -539,7 +548,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		var err error
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if _, err = fmt.Fprint(w, ": keepalive\n\n"); err == nil {
