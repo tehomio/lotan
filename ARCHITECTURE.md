@@ -149,8 +149,10 @@ which journals the agent's lifetime and forwards signals.
   deadlines; a lookup by secret slides the idle deadline but never past the
   absolute one, and `GetSession` reads a row by ID without sliding it.
   Sessions are revoked by ID, by secret hash, or for every session of a
-  subject. Audit rows carry `actor_subject` for signed-in people. The hub
-  keeps registered clients and their last pushed state in memory only.
+  subject. A hub with OIDC sign-in prunes sessions that ended more than 24
+  hours earlier (`PruneSessions`) at start and then hourly. Audit rows carry
+  `actor_subject` for signed-in people. The hub keeps registered clients and
+  their last pushed state in memory only.
 - **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
   `Store`, persists CI run, job, test, and regression time series in
   `hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, and
@@ -274,7 +276,14 @@ which journals the agent's lifetime and forwards signals.
   the dashboard shows needs-you apart from the digest. The operator answers,
   resolves, parks and unparks an escalation through
   `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/{answer,resolve,park,unpark}`,
-  which the hub relays as a `SupervisorCommand`. An answer marks the
+  which the hub relays as a `SupervisorCommand`. The hub stamps the
+  relayed `SupervisorEscalationAnswer` (`proto/lotan/hub/v1/hub.proto`) with
+  the authenticated caller's `actor` and `role`, overwriting any sent in the
+  body. `Dispatcher.AnswerEscalation` (`internal/supervisorrun/attach_server.go`)
+  passes an admin's (or a role-less older hub's) answer to the supervisor LLM
+  as operator input; any other role's answer arrives quoted, naming the actor
+  and role, and marked as information that authorizes no privileged action.
+  An answer marks the
   escalation `answered` and is remembered by subject
   (`internal/supervisorrun/answers.go`). A later wake on that subject stays
   quiet unless `supervisorflows.Worse` says it got worse, which reopens it
@@ -443,7 +452,7 @@ which journals the agent's lifetime and forwards signals.
   promotion (`POST /api/v1/repos/{repoId}/release-plans/{planId}/promote`),
   release-qualification waivers
   (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), release
-  run resume, cancel and step confirm, release-plan unfreeze, defect resume,
+  run resume, cancel, unfreeze and step confirm, release-plan unfreeze, defect resume,
   epic acceptance waivers,
   and blanket deploy grant and revocation (`PUT` and `DELETE` on
   `deploy-auth`, each audited in `hub_action_audit`) are human-only (admin); a
@@ -501,13 +510,17 @@ which journals the agent's lifetime and forwards signals.
   control actions (release contents, reviews, soak, cancel, run and plan unfreeze, release owner). `stepUpRoutes`
   (token administration, terminal start and attach, deploy and deploy
   grant, rollback, merge, promotion, release-train open, waivers,
-  supervisor-held approvals, release-run resume, operator-step confirm and
-  release-plan unfreeze)
-  and
-  approving a dangerous approval card (`dangerousApprovalAdmitted`, admin
+  supervisor-held approvals, supervisor messages and control, release-owner
+  take and return, bead create, update and close, release-run resume,
+  operator-step confirm and release-plan unfreeze), an admin's escalation answer, and
+  approving any approval card whose kind is not in the (empty)
+  `operatorApprovableKinds` allowlist (`dangerousApprovalAdmitted`, admin
   only: deploy, release train, Renovate and release-PR merges, release-plan
-  approval and promotion, release-contents approval) need a provider sign-in within `session.reauth_window` (default 15
-  minutes); otherwise `403 step-up-required` points at
+  approval and promotion, release-contents approval among them) need a
+  provider sign-in within `session.reauth_window` (default 15
+  minutes). A session whose ID token carried no `auth_time` never counts as
+  recent, and a re-authentication asks the provider for `prompt=login` and
+  `max_age=0`; otherwise `403 step-up-required` points at
   `/api/v1/auth/oidc/login?reauth=1`. Admin tokens are never asked to step
   up. `auditHumanChange` writes an `api.request` row for every
   state-changing OIDC request whose handler audited nothing itself.
@@ -772,8 +785,10 @@ which journals the agent's lifetime and forwards signals.
 - **Release ownership.** The supervisor owns a repository's release by default.
   An admin takes ownership with `lotan release owner take`
   (`PUT /api/v1/repos/{repoId}/release-owner`, `internal/hubserver/release_owner.go`)
-  and returns it with `return` (`DELETE`). While an admin owns a release, only
-  the owner advances it; stopping it and recording facts stay ungated. The hub
+  and returns it with `return` (`DELETE`). An admin who takes it through an
+  OIDC session is recorded by provider subject (`OwnerSubject`), and
+  `isReleaseOwner` matches that subject, never the reusable username. While
+  an admin owns a release, only the owner advances it; stopping it and recording facts stay ungated. The hub
   refuses supervisor tokens (`409 release-owned-by-other`) on deploys, manual
   rollbacks, fix-bead creation for listed epics, and listed or Release Please
   PR mutations. It also refuses supervisor tokens on release-plan creation and
@@ -1613,9 +1628,14 @@ unavailable instead of running the agent unsandboxed.
   flight fails closed and the person starts again. A refused callback creates no session: `403`
   (audited) for an identity with no role or no second factor, `401` for a
   forged, stale or foreign-host response, `503 idp-unavailable` while the
-  provider is unreachable, when the admin token still signs in. A sign-in
-  whose audit row cannot be written is undone (the new session is revoked, or
-  the admin-token cookie is not set) and answers `503 audit-failed`.
+  provider is unreachable, when the admin token still signs in. A failed
+  discovery is remembered for 5 seconds, during which sign-ins fail at once
+  without contacting the provider. At most 8 code exchanges run at once; a
+  callback over that bound answers `503 idp-unavailable` at once and leaves
+  its state unspent. An OIDC sign-in whose audit row cannot be written is
+  undone (the new session is revoked) and answers `503 audit-failed`. An
+  admin-token sign-in is the fallback when everything else is down, so a
+  failed audit write is logged and the sign-in proceeds.
 - `requireAuth` answers `503 unavailable` when the session store cannot be
   read, never falling through to a weaker credential. A session-bound stream
   re-reads its session every keepalive (15 seconds by default) and at once
@@ -2083,8 +2103,10 @@ unavailable instead of running the agent unsandboxed.
   hashes.
 - A person signed in through OIDC reaches a route only when `tiers.go` lists
   it for their role; every other route is admin-only.
-- Every browser sign-in is audited; a sign-in that cannot be audited creates
-  no usable session.
+- Every browser sign-in is audited; an OIDC sign-in that cannot be audited
+  creates no usable session. The admin-token sign-in, the fallback when
+  everything else is down, is the one exception: its failed audit write is
+  logged and the sign-in proceeds.
 - A conductor dials the hub. The hub never dials a conductor.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
   never enter Git.

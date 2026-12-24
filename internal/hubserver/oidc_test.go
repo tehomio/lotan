@@ -3,12 +3,14 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +67,10 @@ admin = ["admins"]
 	}
 	clock := &testClock{now: time.Now()}
 	idp.SetClock(clock.Now)
-	st := openTestStore(t)
+	st := opts.Store
+	if st == nil {
+		st = openTestStore(t)
+	}
 	opts.AuthToken, opts.Store, opts.Now, opts.OIDC = testToken, st, clock.Now, oidcrp.New(cfg)
 	srv, base := startServer(t, opts)
 	return &oidcHub{t: t, idp: idp, st: st, srv: srv, base: base, clock: clock}
@@ -683,10 +688,17 @@ func TestOIDCRolesOnReleaseRunRoutes(t *testing.T) {
 	admin := h.session(hostA, boss)
 	runs := "/api/v1/repos/app/release-runs"
 
-	if r, b := h.call(http.MethodGet, hostA, runs, "", as(vic, hostA)); r.StatusCode == http.StatusForbidden {
-		t.Fatalf("viewer release-run list = %d %s, want it past the role table", r.StatusCode, b)
+	// Every route the release run adds, by the tier it belongs to: a route
+	// left out of the role table by accident would refuse the viewer's reads
+	// or let a stale admin steer the release.
+	for _, path := range []string{runs, runs + "/r1"} {
+		if r, b := h.call(http.MethodGet, hostA, path, "", as(vic, hostA)); r.StatusCode == http.StatusForbidden {
+			t.Errorf("viewer GET %s = %d %s, want it past the role table", path, r.StatusCode, b)
+		}
 	}
-	for _, path := range []string{runs + "/r1/cancel", runs + "/r1/resume", runs + "/r1/soak", runs + "/r1/reviews", "/api/v1/repos/app/release-plans/p1/control"} {
+	adminOnly := []string{runs + "/r1/cancel", runs + "/r1/unfreeze", runs + "/r1/soak", runs + "/r1/reviews", "/api/v1/repos/app/release-plans/p1/control"}
+	steering := []string{runs + "/r1/resume", runs + "/r1/steps/s1/confirm"}
+	for _, path := range append(append([]string{}, adminOnly...), steering...) {
 		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(op, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
 			t.Errorf("operator POST %s = %d %s, want 403 %s", path, r.StatusCode, b, codeForbiddenRole)
 		}
@@ -711,13 +723,187 @@ func TestOIDCRolesOnReleaseRunRoutes(t *testing.T) {
 	if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(h.session(hostA, boss), hostA)); r.StatusCode != http.StatusOK {
 		t.Errorf("recently signed-in admin approving release contents = %d %s, want 200", r.StatusCode, b)
 	}
-	for _, path := range []string{runs + "/r1/resume", runs + "/r1/steps/s1/confirm"} {
+	for _, path := range steering {
 		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
 			t.Errorf("stale admin POST %s = %d %s, want 403 %s", path, r.StatusCode, b, codeStepUpRequired)
 		}
 	}
-	// Stopping a run never waits for a fresh sign-in.
-	if r, b := h.call(http.MethodPost, hostA, runs+"/r1/cancel", `{}`, as(admin, hostA)); r.StatusCode == http.StatusForbidden {
-		t.Fatalf("stale admin cancel = %d %s, want it past the role table", r.StatusCode, b)
+	// Stopping a run, lifting a finished run's freeze and the other control
+	// actions never wait for a fresh sign-in.
+	for _, path := range adminOnly {
+		if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(admin, hostA)); r.StatusCode == http.StatusForbidden {
+			t.Errorf("stale admin POST %s = %d %s, want it past the role table", path, r.StatusCode, b)
+		}
+	}
+}
+
+// sessionCountingStore counts the session-cookie lookups and revocations a
+// request makes.
+type sessionCountingStore struct {
+	hubstore.Store
+	lookups, revokes atomic.Int32
+}
+
+func (s *sessionCountingStore) LookupSessionByHash(ctx context.Context, hash string, now time.Time) (hubstore.Session, error) {
+	s.lookups.Add(1)
+	return s.Store.LookupSessionByHash(ctx, hash, now)
+}
+
+func (s *sessionCountingStore) RevokeSessionByHash(ctx context.Context, hash string, now time.Time) error {
+	s.revokes.Add(1)
+	return s.Store.RevokeSessionByHash(ctx, hash, now)
+}
+
+// floodCookies is a Cookie header holding n forged values of each browser
+// session cookie name, followed by real.
+func floodCookies(n int, real string) string {
+	parts := make([]string, 0, 2*n+1)
+	for i := range n {
+		parts = append(parts, fmt.Sprintf("%s=forged-%d", SessionCookie, i), fmt.Sprintf("%s=forged-%d", SecureSessionCookie, i))
+	}
+	if real != "" {
+		parts = append(parts, real)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+func TestOIDCSessionCookieLookupsAreBoundedPerRequest(t *testing.T) {
+	st := &sessionCountingStore{Store: openTestStore(t)}
+	h := startOIDCHub(t, "", Options{Store: st})
+	ck := h.session(hostA, ada)
+
+	st.lookups.Store(0)
+	if r, b := h.call(http.MethodGet, hostA, "/api/v1/clients", "", as(floodCookies(500, ""), hostA)); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("forged cookies = %d %s, want 401", r.StatusCode, b)
+	}
+	if n := st.lookups.Load(); n > 2 {
+		t.Fatalf("a request with 1000 forged session cookies made %d session lookups, want at most one per cookie name", n)
+	}
+	// The first cookie of a name is the one the browser holds.
+	if r, b := h.call(http.MethodGet, hostA, "/api/v1/clients", "", as(ck, hostA)); r.StatusCode != http.StatusOK {
+		t.Fatalf("live session = %d %s, want 200", r.StatusCode, b)
+	}
+
+	st.lookups.Store(0)
+	st.revokes.Store(0)
+	if r, b := h.call(http.MethodDelete, hostA, "/api/v1/auth/session", "", as(floodCookies(500, ""), hostA)); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("sign-out with forged cookies = %d %s, want 204", r.StatusCode, b)
+	}
+	if l, rv := st.lookups.Load(), st.revokes.Load(); l > 2 || rv > 2 {
+		t.Fatalf("sign-out with 1000 forged session cookies made %d lookups and %d revocations, want at most one each per cookie name", l, rv)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+func TestOIDCSignInExpiresALeftoverAdminTokenCookie(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	tok, b := h.call(http.MethodPost, hostTLS, "/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
+	if tok.StatusCode != http.StatusNoContent || len(tok.Cookies()) != 1 {
+		t.Fatalf("admin-token sign-in = %d %s", tok.StatusCode, b)
+	}
+	jar := map[string]string{SessionCookie: tok.Cookies()[0].Value}
+
+	// The Strict admin cookie may not reach the callback (a cross-site
+	// redirect from the provider), so it is expired whether or not it came.
+	for _, carried := range []bool{true, false} {
+		prior := ""
+		if carried {
+			prior = SessionCookie + "=" + jar[SessionCookie]
+		}
+		resp, body := h.signIn(hostTLS, viewer, "", prior)
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("callback = %d %s", resp.StatusCode, body)
+		}
+		expired := false
+		for _, c := range resp.Cookies() {
+			if c.Name == SessionCookie && c.MaxAge < 0 && c.Path == "/" {
+				expired = true
+			}
+		}
+		if !expired {
+			t.Fatalf("callback (admin cookie carried: %v) set %v, want %s expired", carried, resp.Cookies(), SessionCookie)
+		}
+	}
+
+	// A browser that applied the callback's cookies acts as the viewer.
+	resp, _ := h.signIn(hostTLS, viewer, "", SessionCookie+"="+jar[SessionCookie])
+	for _, c := range resp.Cookies() {
+		if c.MaxAge < 0 {
+			delete(jar, c.Name)
+		} else if c.Name == SessionCookie || c.Name == SecureSessionCookie {
+			jar[c.Name] = c.Value
+		}
+	}
+	parts := []string{}
+	for name, v := range jar {
+		parts = append(parts, name+"="+v)
+	}
+	hdr := map[string]string{"Cookie": strings.Join(parts, "; "), "Origin": "https://" + hostTLS}
+	if r, b := h.call(http.MethodGet, hostTLS, "/api/v1/tokens", "", hdr); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
+		t.Fatalf("token administration after an SSO viewer sign-in = %d %s, want 403 %s (the viewer, not the admin cookie)", r.StatusCode, b, codeForbiddenRole)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+func TestOIDCOperatorApprovesOnlyAllowlistedApprovalKinds(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	op := h.session(hostA, ada)
+	admin := h.session(hostB, boss)
+	ctx := context.Background()
+	if err := h.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"self_release", "some-future-kind"} {
+		card, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: "org/app", Kind: kind, TargetRef: "x", Summary: kind, CreatedAt: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decide := "/api/v1/approvals/" + card.ApprovalID + "/decide"
+		if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(op, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
+			t.Fatalf("operator approving a %s card = %d %s, want 403 %s", kind, r.StatusCode, b, codeForbiddenRole)
+		}
+		if got, _ := h.st.GetApproval(ctx, card.ApprovalID); got.Status != hubstore.ApprovalPending {
+			t.Fatalf("%s card after the refused approval = %s, want pending", kind, got.Status)
+		}
+		h.clock.advance(time.Hour)
+		if r, b := h.call(http.MethodPost, hostB, decide, `{"decision":"approve"}`, as(admin, hostB)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+			t.Fatalf("stale OIDC admin approving a %s card = %d %s, want 403 %s", kind, r.StatusCode, b, codeStepUpRequired)
+		}
+		admin = h.session(hostB, boss)
+		if r, b := h.call(http.MethodPost, hostB, decide, `{"decision":"approve"}`, as(admin, hostB)); r.StatusCode != http.StatusOK {
+			t.Fatalf("fresh OIDC admin approving a %s card = %d %s, want 200", kind, r.StatusCode, b)
+		}
+	}
+}
+
+// A provider that sends no auth_time says nothing about when the person last
+// authenticated: a silent single sign-on round trip must not count as a
+// recent sign-in, so the session cannot take a dangerous action until a
+// re-authentication, which asks the provider for a fresh login.
+//
+// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+func TestOIDCSignInWithoutAuthTimeMustReauthenticateForADangerousAction(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	h.idp.SetOmitAuthTime(true)
+	admin := h.session(hostA, boss)
+	if r, b := h.call(http.MethodGet, hostA, "/api/v1/clients", "", as(admin, hostA)); r.StatusCode != http.StatusOK {
+		t.Fatalf("read with the session = %d %s, want 200", r.StatusCode, b)
+	}
+	mint := `{"name":"w1","role":"admin","repos":[]}`
+	if r, b := h.call(http.MethodPost, hostA, "/api/v1/tokens", mint, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("token mint by a session without auth_time = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+
+	resp, body := h.call(http.MethodGet, hostA, oidcLoginPath+"?reauth=1", "", nil)
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("re-authentication login = %d %s, want 302", resp.StatusCode, body)
+	}
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := loc.Query(); q.Get("prompt") != "login" || !q.Has("max_age") || q.Get("max_age") != "0" {
+		t.Fatalf("re-authentication sends the provider %v, want prompt=login and max_age=0", q)
 	}
 }

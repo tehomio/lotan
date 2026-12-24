@@ -2,6 +2,7 @@ package hubserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -426,5 +428,35 @@ func TestWebhookSecretNeverAuthenticatesOtherRoutesOrGRPC(t *testing.T) {
 		if _, err := dial(t, base).Register(ctx, registerRequest("tevel")); status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("gRPC Register with webhook secret %.12s... = %v, want Unauthenticated", secret, err)
 		}
+	}
+}
+
+// auditFailingStore fails every audit write, as during a database outage.
+type auditFailingStore struct{ hubstore.Store }
+
+func (auditFailingStore) AppendAudit(context.Context, hubstore.AuditEntry) (hubstore.AuditEntry, error) {
+	return hubstore.AuditEntry{}, errors.New("database is down")
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+func TestAdminTokenSignInSurvivesAnAuditOutage(t *testing.T) {
+	_, base := startServer(t, Options{AuthToken: testToken, Store: auditFailingStore{openTestStore(t)}})
+	r := doReq(t, http.DefaultClient, http.MethodPost, base+"/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
+	if r.StatusCode != http.StatusNoContent || len(r.Cookies()) != 1 || r.Cookies()[0].Name != SessionCookie {
+		t.Fatalf("admin-token sign-in with the audit store down = %d cookies %v, want 204 and the session cookie", r.StatusCode, r.Cookies())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+func TestSignOutWithoutOIDCLooksUpNoSessions(t *testing.T) {
+	st := &sessionCountingStore{Store: openTestStore(t)}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	r := doReq(t, http.DefaultClient, http.MethodDelete, base+"/api/v1/auth/session", "",
+		map[string]string{"Cookie": floodCookies(500, ""), "Origin": base})
+	if r.StatusCode != http.StatusNoContent {
+		t.Fatalf("sign-out = %d, want 204", r.StatusCode)
+	}
+	if l, rv := st.lookups.Load(), st.revokes.Load(); l != 0 || rv != 0 {
+		t.Fatalf("sign-out without OIDC made %d session lookups and %d revocations, want none", l, rv)
 	}
 }

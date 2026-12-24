@@ -50,6 +50,14 @@ const maxActionReasonBytes = 256
 // maxSupervisorStatusBytes bounds a supervisor's status_text.
 const maxSupervisorStatusBytes = 256
 
+// SessionPruneInterval is how often a hub with OIDC sign-in deletes ended
+// sessions from hub_sessions.
+const SessionPruneInterval = time.Hour
+
+// sessionPruneAfter is how long a revoked or expired OIDC session stays
+// listed before the prune deletes it.
+const sessionPruneAfter = 24 * time.Hour
+
 // Options configures a Server.
 type Options struct {
 	// ServerVersion is the hub binary's release version.
@@ -95,6 +103,9 @@ type Options struct {
 	// to the role table (tiers.go) and session administration. nil serves no
 	// OIDC route. It is ignored with AllowUnauthenticated.
 	OIDC *oidcrp.Client
+	// SessionPruneTicks drives the prune of ended OIDC sessions (tests); nil
+	// ticks every SessionPruneInterval. It is unused without OIDC sign-in.
+	SessionPruneTicks <-chan time.Time
 	// Store is the hub store holding per-worker tokens; nil disables
 	// per-worker credentials and the /api/v1/tokens routes (503).
 	Store hubstore.Store
@@ -414,6 +425,16 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			}
 		}
 	}()
+	var bg sync.WaitGroup
+	// Background work stops with Serve, even when the listener fails first.
+	bgCtx, stopBG := context.WithCancel(ctx)
+	defer func() {
+		stopBG()
+		bg.Wait()
+	}()
+	if s.opts.OIDC != nil && !s.auth.disabled && s.opts.Store != nil {
+		bg.Go(func() { s.pruneSessions(bgCtx) })
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(l) }()
 	select {
@@ -432,6 +453,31 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		return err
 	}
 	return nil
+}
+
+// pruneSessions deletes the OIDC sessions that ended more than
+// sessionPruneAfter ago, once at start and then on every tick, until ctx ends.
+func (s *Server) pruneSessions(ctx context.Context) {
+	ticks := s.opts.SessionPruneTicks
+	if ticks == nil {
+		t := time.NewTicker(SessionPruneInterval)
+		defer t.Stop()
+		ticks = t.C
+	}
+	for {
+		n, err := s.opts.Store.PruneSessions(ctx, s.auth.now().Add(-sessionPruneAfter))
+		switch {
+		case err != nil && ctx.Err() == nil:
+			s.log.Warn("ended OIDC sessions could not be pruned", "err", err)
+		case n > 0:
+			s.log.Debug("pruned ended OIDC sessions", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+	}
 }
 
 func (s *Server) routes() {
