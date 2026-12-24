@@ -39,6 +39,7 @@ import (
 // `Board{}.HealthFor("x")` answers healthy, and every slice view returns an
 // empty non-nil slice.
 type Board struct {
+	DeployAuth         *DeployAuth
 	RetiredMolecules   []RetiredMolecule
 	Runs               map[string]RunState
 	SchedulerQuestions []Question

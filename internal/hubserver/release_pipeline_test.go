@@ -40,6 +40,7 @@ var migrations = []migration{
 `
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate
+// @spec-drift-reviewed: lotan-q1xvd.13
 func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))

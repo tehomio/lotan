@@ -91,7 +91,7 @@ It also opens the `accepting-capabilities` window on plan approval. With release
 ## Blast radius and rollback
 
 - Off by default: `[repos."<id>".release_control] enabled = true` in the trusted `--supervisor-config`.
-- One additive migration with the next free number at build time (v12 in the current queue).
+- One additive migration with the next free number at build time (v13 in the current queue: v11 is reserved for lotan-rmmq and v12 is `drain-deploy-authorization`'s `hub_deploy_auth`).
 - Additive proto fields. Older clients ignore the version target; `lotan` lists them as lagging.
 - To turn it off, set `enabled = false`. A running release stops at its next step boundary and stays visible, and the hand-run procedure works again.
 

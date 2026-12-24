@@ -37,6 +37,8 @@ type DeployRepoPolicy struct {
 // DeployStore is the part of hubstore.Store used by ServerDeploySource.
 type DeployStore interface {
 	RepoStore
+	ReleaseTrainReader
+	DeployAuthReader
 	ListDrains(ctx context.Context, hubRepoID string) ([]hubstore.Drain, error)
 	ListLeases(ctx context.Context, f hubstore.LeaseFilter) ([]hubstore.Lease, error)
 }
@@ -63,12 +65,20 @@ type ServerDeploySource struct {
 	Counters *Counters
 	Policy   func(repo hubstore.Repo) DeployRepoPolicy
 	Log      *slog.Logger
+	Now      func() time.Time
 }
 
 var (
 	_ supervisorflows.DeploySource   = (*ServerDeploySource)(nil)
 	_ supervisorflows.DeployAttester = (*ServerDeploySource)(nil)
 )
+
+func (s *ServerDeploySource) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
 
 func (s *ServerDeploySource) log() *slog.Logger {
 	if s.Log != nil {
@@ -189,6 +199,14 @@ func (s *ServerDeploySource) repoDeploys(ctx context.Context, repo hubstore.Repo
 	if err != nil {
 		return nil, fmt.Errorf("listing unfinished beads: %w", err)
 	}
+	rt, err := releaseTrain(ctx, s.Store, repo.HubRepoID)
+	if err != nil {
+		return nil, fmt.Errorf("reading release train: %w", err)
+	}
+	blanketAuth, err := s.liveBlanketAuth(ctx, repo.HubRepoID)
+	if err != nil {
+		return nil, fmt.Errorf("reading deploy auth: %w", err)
+	}
 
 	edges := beads.BlockingEdges(unfinished)
 	scope := serverDeployScope(drainRows, leases, unfinished, edges)
@@ -229,6 +247,8 @@ func (s *ServerDeploySource) repoDeploys(ctx context.Context, repo hubstore.Repo
 			InDrain:         scope[rec.ID],
 			RequireApproval: policy.RequireApproval,
 			NeverUnattended: slices.Clone(policy.NeverUnattended),
+			DeployHold:      rt.DeployHold,
+			BlanketAuth:     blanketAuth,
 		}
 		if !scope[rec.ID] && !worked[rec.ID] && !s.dispatched(ctx, d) {
 			continue
@@ -269,6 +289,33 @@ func (s *ServerDeploySource) repoDeploys(ctx context.Context, repo hubstore.Repo
 				Dependents:      serverClosedDependents(id, waiting, cli),
 			})
 		}
+	}
+	return out, nil
+}
+
+func (s *ServerDeploySource) liveBlanketAuth(ctx context.Context, hubRepoID string) (*supervisorflows.BlanketDeployAuth, error) {
+	auth, err := s.Store.GetDeployAuth(ctx, hubRepoID)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !auth.ActiveAt(s.now()) || releaseOwnerHeld(ctx, s.Store, hubRepoID) {
+		return nil, nil
+	}
+	out := &supervisorflows.BlanketDeployAuth{
+		GrantID:   auth.GrantID,
+		GrantedBy: auth.GrantedBy,
+		GrantedAt: auth.GrantedAt,
+		NoExpiry:  auth.NoExpiry,
+		Note:      auth.Note,
+	}
+	if auth.ExpiresAt != nil {
+		out.ExpiresAt = *auth.ExpiresAt
+	}
+	if auth.RevokedAt != nil {
+		out.RevokedAt = *auth.RevokedAt
 	}
 	return out, nil
 }
@@ -467,6 +514,14 @@ func (s *ServerDeploySource) AttestDeploy(ctx context.Context, d supervisorflows
 	}
 	comment := fmt.Sprintf("supervisor deploy approval: approval_id=%s verdict=%s decided_by=%s at=%s commit=%s",
 		a.ApprovalID, a.Verdict, a.DecidedBy, a.ApprovedAt.Format(time.RFC3339), a.Scope.Commit)
+	if a.DecidedBy == supervisorflows.DeployDecidedByBlanket {
+		if a.GrantID != "" {
+			comment += " grant_id=" + a.GrantID
+		}
+		if a.GrantedBy != "" {
+			comment += " granted_by=" + strings.Join(strings.Fields(a.GrantedBy), " ")
+		}
+	}
 	if a.Note != "" {
 		comment += " note=" + strings.Join(strings.Fields(a.Note), " ")
 	}

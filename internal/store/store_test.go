@@ -1339,3 +1339,20 @@ func TestLoadBoardGenerationFromActivePour(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadBoardCarriesDeployAuth(t *testing.T) {
+	s, _ := newStore(t)
+	record(t, s, config.SchedulerRunID, events.DeployAuthGranted, map[string]any{
+		events.DeployAuthGrantIDKey:   "grant-store-1",
+		events.DeployAuthGrantedByKey: "alice",
+		events.DeployAuthNoExpiryKey:  true,
+		events.DeployAuthNoteKey:      "rollout",
+	})
+	board, err := s.LoadBoard()
+	if err != nil {
+		t.Fatalf("LoadBoard: %v", err)
+	}
+	if board.DeployAuth == nil || board.DeployAuth.GrantID != "grant-store-1" || !board.DeployAuth.NoExpiry {
+		t.Fatalf("board.DeployAuth = %+v, want grant-store-1 with NoExpiry=true", board.DeployAuth)
+	}
+}

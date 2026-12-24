@@ -75,9 +75,9 @@ const RenderedPrefix = config.RenderedDirName + "/"
 // tiers.OverridePath as the override layer when it exists).
 //
 // The user scope holds the payload (payload.Entries), harness entries
-// included, plus the Gemini plugin wrappers of the supervisor skills
-// (adapters.RenderUserGeminiSupervisorSkills), the inlined Gemini plugin and
-// Pi persona agents (adapters.RenderUserGeminiAgents,
+// included, plus the Gemini plugin wrappers of the supervisor and session
+// handoff skills (adapters.RenderUserGeminiSkills), the inlined Gemini plugin
+// and Pi persona agents (adapters.RenderUserGeminiAgents,
 // adapters.RenderUserPiAgents) and, for a Target with UserLayerDir, the agy
 // overlay agents of every registered repository whose rendered root exists
 // (adapters.RenderUserAgyOverlay). Every repo-relative core reference in that
@@ -129,7 +129,7 @@ func userEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 	if t.Root == "" {
 		coreRoot = ""
 	}
-	gemini, err := adapters.RenderUserGeminiSupervisorSkills(es, coreRoot)
+	gemini, err := adapters.RenderUserGeminiSkills(es, coreRoot)
 	if err != nil {
 		return nil, err
 	}

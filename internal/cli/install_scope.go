@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/tehomio/lotan/internal/activation"
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fspath"
@@ -224,19 +225,22 @@ func hasLiveRun(cfg config.Config) bool {
 
 // rerenderRegisteredConsumers re-renders every registered consumer repository
 // under home whose RenderedRoot already exists. Repositories that are gone,
-// moved, or the Lotan source checkout are skipped.
-func rerenderRegisteredConsumers(home string) error {
+// moved, or the Lotan source checkout are skipped. It returns every rendered
+// settings activation that replaced model bindings (with its backup), even
+// beside an error, so the caller can report them.
+func rerenderRegisteredConsumers(home string) ([]activation.Replacement, error) {
 	if home == "" {
-		return nil
+		return nil, nil
 	}
 	registered, err := repos.List(home)
 	if errors.Is(err, fspath.ErrUnsafePrivatePath) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("list registered repositories: %w", err)
+		return nil, fmt.Errorf("list registered repositories: %w", err)
 	}
 	var errs []error
+	var replaced []activation.Replacement
 	for _, reg := range registered {
 		if reg.Root == "" {
 			continue
@@ -258,9 +262,13 @@ func rerenderRegisteredConsumers(home string) error {
 			harnesses = []string{string(h.Kind())}
 		}
 		roots := assetroots.Resolve(cfg, layout)
-		if _, err := install.InstallRepoRender(roots, install.RepoRenderOptions{Harnesses: harnesses}); err != nil {
+		rep, err := install.InstallRepoRender(roots, install.RepoRenderOptions{Harnesses: harnesses})
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", reg.Root, err))
 		}
+		if rep.SettingsReplaced.Message() != "" {
+			replaced = append(replaced, rep.SettingsReplaced)
+		}
 	}
-	return errors.Join(errs...)
+	return replaced, errors.Join(errs...)
 }

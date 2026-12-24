@@ -107,18 +107,34 @@ func MigrateUserLayout(layout config.Layout) (MigrationReport, error) {
 			return rep, err
 		}
 	}
+	return rep, m.repoPart(layout)
+}
+
+// RepoLayoutMigrated reports whether the per-repository part of the
+// user-layout migration has already run for layout (its marker exists), so a
+// later `update --assets-only` would seed nothing into the user layers.
+func RepoLayoutMigrated(layout config.Layout) bool {
+	return layout.RepoDir != "" && exists(repoMarkerPath(layout))
+}
+
+func repoMarkerPath(layout config.Layout) string {
+	return filepath.Join(layout.RepoDir, migrationsDirName, migrationName+".done")
+}
+
+// repoPart runs the per-repository part once, keyed by its marker.
+func (m migration) repoPart(layout config.Layout) error {
 	if layout.RepoDir == "" || layout.RepoLayerDir == "" || layout.RepoRoot == "" {
-		return rep, nil
+		return nil
 	}
-	repoMarker := filepath.Join(layout.RepoDir, migrationsDirName, migrationName+".done")
+	repoMarker := repoMarkerPath(layout)
 	if exists(repoMarker) {
-		rep.RepoDone = true
-		return rep, nil
+		m.rep.RepoDone = true
+		return nil
 	}
 	if err := m.repo(layout); err != nil {
-		return rep, err
+		return err
 	}
-	return rep, writeMarker(repoMarker)
+	return writeMarker(repoMarker)
 }
 
 type migration struct{ rep *MigrationReport }

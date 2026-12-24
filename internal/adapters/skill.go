@@ -21,6 +21,12 @@ const (
 	ContextAuthoringSkill = "lotan-context-author"
 )
 
+// SessionHandoffSkill is the passively advertised session handoff skill. Like
+// every core skill it renders into each rendered root; the user scope also
+// publishes its Gemini/Antigravity plugin wrapper (RenderUserGeminiSkills) so
+// an interactive agy session reaches it from any directory.
+const SessionHandoffSkill = "lotan-session-handoff"
+
 // UserScopeSkills are the lifecycle skills whose wrappers (in a repository and
 // in both rendered roots) open with a lint-first preamble.
 var UserScopeSkills = []string{
@@ -43,7 +49,8 @@ var UserScopeSkills = []string{
 }
 
 // UserGeminiSkillWrapperPath is the payload-relative slot of the user-scope
-// Gemini/Antigravity plugin wrapper for the named supervisor skill. Because it
+// Gemini/Antigravity plugin wrapper for the named supervisor or session handoff
+// skill. Because it
 // lies under the ".lotan/harness/gemini/" harness prefix, user-scope install
 // places it at ~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md.
 func UserGeminiSkillWrapperPath(name string) string {
@@ -123,15 +130,16 @@ func relLink(from, to string) string {
 	return strings.Repeat("../", len(a)-i) + strings.Join(b[i:], "/")
 }
 
-// RenderUserGeminiSupervisorSkills renders the user-scope Gemini/Antigravity
-// plugin wrapper for every supervisor skill (.lotan/skills/lotan-supervisor.md
-// and .lotan/skills/lotan-supervisor-*.md, flat files only) present in entries,
-// at UserGeminiSkillWrapperPath, sorted by path. Each wrapper uses the skill
-// template with an absolute `<coreRoot>/.lotan/skills/<name>.md` pointer, so
-// agy resolves the user core from any cwd; a blank coreRoot names the default
-// user core root, `~/.lotan/user-assets`. It returns nothing when entries carry
-// no supervisor skill sources.
-func RenderUserGeminiSupervisorSkills(entries []archive.Entry, coreRoot string) ([]archive.Entry, error) {
+// RenderUserGeminiSkills renders the user-scope Gemini/Antigravity plugin
+// wrapper for every supervisor skill (.lotan/skills/lotan-supervisor.md and
+// .lotan/skills/lotan-supervisor-*.md, flat files only) and the session handoff
+// skill (SessionHandoffSkill) present in entries, at UserGeminiSkillWrapperPath,
+// sorted by path. Each wrapper uses the skill template with an absolute
+// `<coreRoot>/.lotan/skills/<name>.md` pointer, so agy resolves the user core
+// from any cwd; a blank coreRoot names the default user core root,
+// `~/.lotan/user-assets`. It returns nothing when entries carry none of those
+// sources.
+func RenderUserGeminiSkills(entries []archive.Entry, coreRoot string) ([]archive.Entry, error) {
 	if coreRoot == "" {
 		coreRoot = "~/.lotan/user-assets"
 	}
@@ -143,7 +151,7 @@ func RenderUserGeminiSupervisorSkills(entries []archive.Entry, coreRoot string) 
 			continue
 		}
 		name := strings.TrimSuffix(rest, ".md")
-		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") {
+		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") && name != SessionHandoffSkill {
 			continue
 		}
 		names = append(names, name)

@@ -2,6 +2,7 @@ package evalcore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -81,9 +82,11 @@ type PiRunner struct {
 	once         sync.Once
 	subreaperErr error
 
-	mu         sync.Mutex
-	sandbox    string // the probed sandbox binary, "" until probed
-	harnessVer string
+	mu                 sync.Mutex
+	sandbox            string // the probed sandbox binary, "" until probed
+	harnessVer         string
+	defaultModel       string
+	defaultModelProbed bool
 }
 
 // Run implements Runner.
@@ -270,9 +273,33 @@ func (r *PiRunner) HarnessVersion() string {
 	return r.harnessVer
 }
 
+// DefaultModel implements DefaultModelHarnessRunner: the "<provider>/<model>"
+// Pi selects in a trial's isolated environment when TrialSpec.Model is empty.
+// Probed lazily once offline and cached; returns "" if unresolved.
+func (r *PiRunner) DefaultModel(ctx context.Context) string {
+	r.mu.Lock()
+	if r.defaultModelProbed {
+		v := r.defaultModel
+		r.mu.Unlock()
+		return v
+	}
+	r.mu.Unlock()
+	pi, err := ResolveTool(r.Pi)
+	var def string
+	if err == nil {
+		def = r.probeDefaultModel(ctx, pi)
+	}
+	r.mu.Lock()
+	r.defaultModel = def
+	r.defaultModelProbed = true
+	r.mu.Unlock()
+	return def
+}
+
 var (
-	_ VersionedHarnessRunner = (*PiRunner)(nil)
-	_ PreflightRunner        = (*PiRunner)(nil)
+	_ VersionedHarnessRunner    = (*PiRunner)(nil)
+	_ DefaultModelHarnessRunner = (*PiRunner)(nil)
+	_ PreflightRunner           = (*PiRunner)(nil)
 )
 
 const versionTimeout = 10 * time.Second
@@ -345,6 +372,97 @@ func piVersion(ctx context.Context, pi ResolvedTool) (string, error) {
 		}
 	}
 	return "", errors.New("no version printed")
+}
+
+// probeDefaultModel queries pi --mode rpc offline (get_state) in the same
+// minimal environment and provider set a trial sees, returning
+// "<provider>/<model>" or "" if it cannot be resolved unambiguously.
+func (r *PiRunner) probeDefaultModel(ctx context.Context, pi ResolvedTool) string {
+	tmp, err := os.MkdirTemp("", "shachar-eval-probe-")
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	for _, d := range []string{"home", "agent", "tmp", "xdg", "xdg/config", "xdg/cache", "xdg/data", "xdg/state"} {
+		if err := MkdirPrivate(filepath.Join(tmp, d)); err != nil {
+			return ""
+		}
+	}
+	if r.HostAgentDir != "" {
+		if store, present, err := readHostStore(r.HostAgentDir); err == nil && present {
+			if data := probeAuthCopy(store); data != nil {
+				_ = os.WriteFile(filepath.Join(tmp, "agent", authFileName), data, 0o600)
+			}
+		}
+	}
+	args := []string{"--mode", "rpc"}
+	for i := 0; i < len(PiFlags); i++ {
+		switch PiFlags[i] {
+		case "-p":
+			continue
+		case "--mode":
+			i++ // skip "json"
+			continue
+		default:
+			args = append(args, PiFlags[i])
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, pi.Path, args...)
+	cmd.Dir = tmp
+	cmd.Stdin = strings.NewReader("{\"type\":\"get_state\"}\n")
+	cmd.Env = []string{
+		"PATH=" + toolset{tools: []ResolvedTool{pi}}.resolvedPATH(os.Getenv("PATH")),
+		"LANG=C.UTF-8",
+		"PI_OFFLINE=1",
+		"HOME=" + filepath.Join(tmp, "home"),
+		"TMPDIR=" + filepath.Join(tmp, "tmp"),
+		"PI_CODING_AGENT_DIR=" + filepath.Join(tmp, "agent"),
+		"XDG_CONFIG_HOME=" + filepath.Join(tmp, "xdg", "config"),
+		"XDG_CACHE_HOME=" + filepath.Join(tmp, "xdg", "cache"),
+		"XDG_DATA_HOME=" + filepath.Join(tmp, "xdg", "data"),
+		"XDG_STATE_HOME=" + filepath.Join(tmp, "xdg", "state"),
+	}
+	for k := range r.Keys {
+		cmd.Env = append(cmd.Env, k+"=probe")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var resp struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Success bool   `json:"success"`
+			Data    struct {
+				Model struct {
+					Provider string `json:"provider"`
+					ID       string `json:"id"`
+				} `json:"model"`
+			} `json:"data"`
+		}
+		if json.Unmarshal([]byte(line), &resp) != nil {
+			continue
+		}
+		if resp.Type != "response" || resp.Command != "get_state" || !resp.Success {
+			continue
+		}
+		p, id := strings.TrimSpace(resp.Data.Model.Provider), strings.TrimSpace(resp.Data.Model.ID)
+		if p == "" || id == "" || p == "unknown" || id == "unknown" {
+			return ""
+		}
+		return p + "/" + id
+	}
+	return ""
 }
 
 // sandboxReady probes the OS sandbox once per runner (UnsafeNoSandbox

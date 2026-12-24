@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
@@ -128,6 +129,11 @@ func carriesToken(labels, tokens []string) bool {
 // ReleaseTrainReader reads a repo's hub_release_train row.
 type ReleaseTrainReader interface {
 	GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error)
+}
+
+// DeployAuthReader reads a repo's hub_deploy_auth row.
+type DeployAuthReader interface {
+	GetDeployAuth(ctx context.Context, hubRepoID string) (hubstore.DeployAuth, error)
 }
 
 // releaseTrain is hubRepoID's release-train row; a repo without one is in the
@@ -908,13 +914,18 @@ type DeployBeads interface {
 // deploy-exec wake of the deploy flow. The executor itself refuses while
 // deploy_hold is set and, when the adapter requires approval or the files are
 // high-blast-radius, unless a person approved the card in hub_approvals (a
-// card the flow auto-approved is no person's approval). The runner itself
-// refuses a card whose details cannot be read, and a card the flow's
-// blast-radius check marked dangerous that no person approved.
+// card the flow auto-approved is no person's approval) or a live repo-level
+// blanket deploy authorization grant is active. The runner itself refuses a
+// card whose details cannot be read, a card the flow's blast-radius check
+// marked dangerous without an operator approval or live blanket grant, a
+// blanket-settled card whose grant was revoked or expired before execution,
+// and a blanket grant on a bead carrying needs-spec, needs-human or a
+// never_unattended token (or whose labels cannot be read).
 type DeployRunner struct {
-	Executor  DeployExecutor
-	Approvals *Approvals
-	Trains    ReleaseTrainReader
+	Executor   DeployExecutor
+	Approvals  *Approvals
+	Trains     ReleaseTrainReader
+	DeployAuth DeployAuthReader
 	// Audit records each execution in hub_action_audit; nil records nothing.
 	Audit interface {
 		AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
@@ -923,8 +934,14 @@ type DeployRunner struct {
 	// leaves that deploy to the supervisor LLM (the wake is forwarded).
 	Adapter func(hubRepoID, bead string) string
 	// Beads opens hubRepoID's tracker to close the bead after a successful
-	// deploy; nil leaves the bead open.
+	// deploy; nil leaves the bead open. Its tracker also supplies the bead's
+	// labels for the blanket guardrail when it can Show a record; without
+	// that no blanket grant applies (fail closed).
 	Beads func(hubRepoID string) (DeployBeads, error)
+	// NeverUnattended returns hubRepoID's never_unattended guardrail tokens
+	// (server and repository); a bead matching one never deploys under a
+	// blanket grant. nil checks only needs-spec and needs-human.
+	NeverUnattended func(hubRepoID string) []string
 	// PostDeploy, when set, verifies each deploy that succeeded with its
 	// adapter's verify_command, opens its soak window and, on a failed smoke
 	// check, rolls it back and sets the holds: the same runner as the Hub's
@@ -979,24 +996,76 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	if !ok {
 		return true, fail("the approval card's details cannot be read")
 	}
-	if details.Dangerous && state != hubdeploy.ApprovalApproved {
-		// The flow auto-approves a dangerous blast radius when
-		// require_approval is false; only a person may approve one.
-		err := fmt.Errorf("%w: the card's blast radius is dangerous and no person approved it", hubdeploy.ErrApprovalRequired)
-		d.audit(ctx, repo, bead, adapter, cardID, hubdeploy.Result{}, err)
-		return true, fail(err.Error())
-	}
 	rt, err := releaseTrain(ctx, d.Trains, repo)
 	if err != nil {
 		return true, fail("reading the release train: " + err.Error())
+	}
+	var (
+		blanketActive  bool
+		blanketGrantID string
+	)
+	if d.DeployAuth != nil {
+		auth, err := d.DeployAuth.GetDeployAuth(ctx, repo)
+		if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+			return true, fail("reading deploy authorization: " + err.Error())
+		}
+		if err == nil && auth.ActiveAt(d.now()) && !releaseOwnerHeld(ctx, d.DeployAuth, repo) {
+			blanketActive = true
+			blanketGrantID = auth.GrantID
+		}
+	}
+	blanketRefused := ""
+	if blanketActive && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
+		// A blanket grant never stands in for a person on a guarded bead. A
+		// refused grant only drops out: the deploy is then decided exactly as
+		// with no grant, so a grant never adds a gate (matching handleDeploy).
+		if why := d.blanketGuardrail(repo, bead); why != "" {
+			blanketRefused = why
+			blanketActive = false
+		}
+	}
+	// withRefusal names why the grant did not apply on an approval refusal.
+	withRefusal := func(err error) error {
+		if blanketRefused == "" || !errors.Is(err, hubdeploy.ErrApprovalRequired) {
+			return err
+		}
+		return fmt.Errorf("%w (blanket deploy authorization does not apply: the bead %s)", err, blanketRefused)
+	}
+	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && !blanketActive {
+		switch {
+		case details.Dangerous:
+			// The flow auto-approves a dangerous blast radius when
+			// require_approval is false; only a person or an active blanket
+			// grant may approve one.
+			err := withRefusal(fmt.Errorf("%w: the card's blast radius is dangerous and no person or active blanket grant approved it", hubdeploy.ErrApprovalRequired))
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		case isBlanketSettled(card, e.Facts):
+			why := "is no longer active"
+			if blanketRefused != "" {
+				why = "does not apply: the bead " + blanketRefused
+			}
+			err := fmt.Errorf("%w: blanket deploy authorization %s", hubdeploy.ErrApprovalRequired, why)
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		}
+	}
+	useBlanket := !rt.DeployHold && state != hubdeploy.ApprovalApproved && blanketActive
+	decidedBy, grantID := "", ""
+	if useBlanket {
+		decidedBy = supervisorflows.DeployDecidedByBlanket
+		grantID = blanketGrantID
 	}
 	// details.Files is capped; the blast matches cover every file.
 	changed := append(slices.Clone(details.Files), details.Matches...)
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
 		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
-		DeployHold: rt.DeployHold, Approval: state, DeploySHA: details.Commit,
+		DeployHold: rt.DeployHold, Approval: state,
+		BlanketAuth: useBlanket, BlanketGrantID: grantID,
+		DeploySHA: details.Commit,
 	})
-	d.audit(ctx, repo, bead, adapter, cardID, res, err)
+	err = withRefusal(err)
+	d.audit(ctx, repo, bead, adapter, cardID, decidedBy, grantID, res, err)
 	if err != nil {
 		return true, fail(err.Error())
 	}
@@ -1128,7 +1197,73 @@ func (d *DeployRunner) auditPostDeploy(ctx context.Context, repo, bead, adapter 
 	})
 }
 
-func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID string, res hubdeploy.Result, err error) {
+// releaseOwnerHeld reports whether an admin holds hubRepoID's release
+// ownership, read through r when it can read release owners. A blanket
+// deploy authorization is unattended automation, so like a supervisor's
+// deploy it never runs while an admin owns the release; an unreadable owner
+// record counts as held (fail closed).
+func releaseOwnerHeld(ctx context.Context, r any, hubRepoID string) bool {
+	owners, ok := r.(ReleaseOwnerReader)
+	if !ok {
+		return false
+	}
+	owner, err := owners.GetReleaseOwner(ctx, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return false
+	case err != nil:
+		return true
+	}
+	return owner.OwnerRole == hubserver.RoleAdmin
+}
+
+// deployLabelReader is the tracker surface the blanket guardrail reads a
+// deploy bead's labels through; *doltbeads.Client implements it.
+type deployLabelReader interface {
+	Show(id string) (beads.Record, error)
+}
+
+// blanketGuardrail names why a blanket grant may not stand in for a person's
+// approval of bead's deploy in hubRepoID: the bead carries needs-spec,
+// needs-human or a never_unattended token, or its labels cannot be read
+// (fail closed). "" means the grant may apply.
+func (d *DeployRunner) blanketGuardrail(hubRepoID, bead string) string {
+	const unreadable = "has labels that cannot be read"
+	if d.Beads == nil || bead == "" {
+		return unreadable
+	}
+	bc, err := d.Beads(hubRepoID)
+	if err != nil {
+		return unreadable
+	}
+	lr, ok := bc.(deployLabelReader)
+	if !ok {
+		return unreadable
+	}
+	rec, err := lr.Show(bead)
+	if err != nil {
+		return unreadable
+	}
+	var never []string
+	if d.NeverUnattended != nil {
+		never = d.NeverUnattended(hubRepoID)
+	}
+	return supervisorflows.UnattendedLabelGuardrail(rec.Labels, never)
+}
+
+func isBlanketSettled(card supervisorflows.DeployCard, facts map[string]any) bool {
+	if supervisorflows.IsBlanketApprovalNote(card.Note) {
+		return true
+	}
+	if att, ok := facts["approval_attestation"].(map[string]any); ok {
+		if by, _ := att["decided_by"].(string); by == supervisorflows.DeployDecidedByBlanket {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID, decidedBy, grantID string, res hubdeploy.Result, err error) {
 	if d.Audit == nil {
 		return
 	}
@@ -1140,10 +1275,17 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID st
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()
 	}
-	detail, _ := json.Marshal(map[string]any{
+	detailMap := map[string]any{
 		"adapter": adapter, "bead": bead, "approvalId": cardID, "exitCode": res.ExitCode,
 		"dangerous": res.BlastRadius.Dangerous, "timedOut": res.TimedOut,
-	})
+	}
+	if decidedBy != "" {
+		detailMap["decidedBy"] = decidedBy
+	}
+	if grantID != "" {
+		detailMap["grantId"] = grantID
+	}
+	detail, _ := json.Marshal(detailMap)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
 	_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{

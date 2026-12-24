@@ -3,13 +3,16 @@
 // (Forget stale), and the repository tabs with their client controls
 // (Clear exhausted, Kill pane, Add drain, quick Drain), inline research
 // findings, the release-train panel's held pull requests, the tracked Release
-// Please pull requests and the Dependencies tab. Screen data lives here; builders come from ./fixtures. Runs in
+// Please pull requests, the Dependencies tab and the blanket deploy
+// authorization (grant, countdown, deploy-hold callout, revoke). Screen data lives here; builders come from ./fixtures. Runs in
 // desktop/mobile x dark/light projects (playwright.config.ts).
 import {
   before,
   client,
+  deployAuth,
   expect,
   expectAccessible,
+  NOW,
   question,
   releaseOwner,
   releasePR,
@@ -23,7 +26,7 @@ import {
 } from "./fixtures";
 import type { Page, TestInfo } from "@playwright/test";
 import path from "node:path";
-import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo, ReleasePRView, ReleaseTrainPR, ReleaseTrainView } from "../src/types";
+import type { DrainView, HubDeployAuthStatus, HubDrainEntry, HubRepoInfo, LeaseInfo, ReleasePRView, ReleaseTrainPR, ReleaseTrainView } from "../src/types";
 
 const HUB_REPO = "tehomio/atlas";
 const HUB_REPO_PATH = `/api/v1/repos/${encodeURIComponent(HUB_REPO)}`;
@@ -65,6 +68,7 @@ const hubRepo: HubRepoInfo = {
   configOverride: false,
   updatedAt: before(600),
   tracker: { ok: true, error: "" },
+  deployAuth: deployAuth({ hubRepoId: HUB_REPO }),
 };
 
 function sharedDrains(): HubDrainEntry[] {
@@ -1121,5 +1125,149 @@ test.describe("repository", () => {
     await retry.click();
     await expect(page.getByText("Patch-only (default)")).toBeVisible();
     await expect(retry).toHaveCount(0);
+  });
+});
+
+/** An active grant made at NOW for ms; noExpiry when ms is null. */
+function activeGrant(ms: number | null, over: Partial<HubDeployAuthStatus> = {}): HubDeployAuthStatus {
+  return deployAuth({
+    hubRepoId: HUB_REPO,
+    active: true,
+    effective: true,
+    status: "active",
+    grant: {
+      grantId: "grant-1",
+      grantedBy: "ops@tehom.io",
+      grantedAt: before(0),
+      expiresAt: ms === null ? "" : new Date(NOW + ms).toISOString().replace(/\.\d+Z$/, "Z"),
+      noExpiry: ms === null,
+      note: "release week",
+    },
+    ...over,
+  });
+}
+
+/** Serves the shared repository's deploy authorization at auth(), on both GET deploy-auth and GET /repos; records PUT and DELETE. */
+function deployAuthRoutes(hub: HubMock, sent: Sent, initial: HubDeployAuthStatus) {
+  let auth = initial;
+  const set = (next: HubDeployAuthStatus) => (auth = next);
+  hub
+    .on("GET", "/api/v1/repos", () => ({ json: { repos: [{ ...hubRepo, deployAuth: auth }] } }))
+    .on("GET", `${HUB_REPO_PATH}/deploy-auth`, () => ({ json: auth }))
+    .on("PUT", `${HUB_REPO_PATH}/deploy-auth`, (req) => {
+      record(sent, req);
+      const body = req.body as { duration?: string; noExpiry?: boolean };
+      const hours = body.duration ? Number.parseInt(body.duration, 10) : 0;
+      return { json: set(activeGrant(body.noExpiry ? null : hours * 3_600_000)) };
+    })
+    .on("DELETE", `${HUB_REPO_PATH}/deploy-auth`, (req) => {
+      record(sent, req);
+      return {
+        json: set(deployAuth({ hubRepoId: HUB_REPO, status: "revoked", grant: auth.grant, revokedBy: "ops@tehom.io", revokedAt: before(0), revokeNote: (req.body as { note?: string }).note ?? "" })),
+      };
+    });
+  return { set, get: () => auth };
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI surfaces and manages repo-level blanket deploy authorization
+test.describe("deploy authorization", () => {
+  test("a 4h grant from the repository page counts down, follows deploy-hold and deploy-auth events, and shows on the Overview", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    const auth = deployAuthRoutes(hub, sent, deployAuth({ hubRepoId: HUB_REPO }));
+    await page.goto("/repos/w01");
+
+    const panel = page.getByRole("region", { name: "Deploy authorization" });
+    await expect(panel.getByText("Not authorized")).toBeVisible();
+    const toggle = panel.getByRole("button", { name: `Grant deploy authorization for ${HUB_REPO}` });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const form = panel.getByRole("form", { name: `Grant blanket deploy authorization for ${HUB_REPO}` });
+    // Keyboard: the lifetime presets are one radio group; arrows move the choice.
+    const four = form.getByRole("radio", { name: "4h", exact: true });
+    await expect(four).toBeChecked();
+    await four.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(form.getByRole("radio", { name: "8h", exact: true })).toBeChecked();
+    await page.keyboard.press("ArrowLeft");
+    await expect(four).toBeChecked();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-deploy-auth-form");
+    await snap(page, testInfo, "repo-deploy-auth-form");
+
+    await form.getByRole("button", { name: "Grant 4h" }).click();
+    await expect(panel.getByText("Deploys authorized")).toBeVisible();
+    await expect(panel.getByText("4h 00m left")).toBeVisible();
+    await expect(panel.getByRole("button", { name: `Revoke deploy authorization for ${HUB_REPO}` })).toBeVisible();
+    await expect(form).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: `Replace grant of deploy authorization for ${HUB_REPO}` })).toBeFocused();
+    expect(sent[`PUT ${HUB_REPO_PATH}/deploy-auth`]).toEqual([{ duration: "4h" }]);
+    await expectAccessible(page, testInfo, "repo-deploy-auth-active");
+    await snap(page, testInfo, "repo-deploy-auth-active");
+
+    // Someone sets the deploy hold: the release-train event flips the panel to blocked.
+    const quietTrain = { heldPrs: [], dependencyPrs: [], updatedBy: "", updatedAt: "" };
+    hub.on("GET", `${HUB_REPO_PATH}/release-train`, () => ({
+      json: releaseTrain({ ...quietTrain, deployHold: auth.get().deployHold, holdReason: auth.get().holdReason }),
+    }));
+    auth.set({ ...auth.get(), deployHold: true, effective: false, holdReason: "incident 42 under review" });
+    await hub.emit(page, "release-train", { hubRepoId: HUB_REPO });
+    const hold = panel.getByRole("note", { name: "Blocked by deploy hold" });
+    await expect(hold).toContainText("incident 42 under review");
+    await expectAccessible(page, testInfo, "repo-deploy-auth-held");
+    await snap(page, testInfo, "repo-deploy-auth-held");
+
+    // The Overview's repository card shows the same, and follows deploy-auth events live.
+    await page.goto("/");
+    const card = page.getByRole("article", { name: new RegExp(HUB_REPO) });
+    const cardPanel = card.getByRole("region", { name: "Deploy authorization" });
+    await expect(cardPanel.getByRole("note", { name: "Blocked by deploy hold" })).toBeVisible();
+    await expect(cardPanel.getByText("4h 00m left")).toBeVisible();
+    auth.set({ ...auth.get(), deployHold: false, effective: true, holdReason: "" });
+    await hub.emit(page, "deploy-auth", { hubRepoId: HUB_REPO });
+    await expect(cardPanel.getByRole("note")).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-deploy-auth");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "overview-deploy-auth");
+  });
+
+  test("Revoke and a no-expiry grant each ask in an accessible dialog", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    deployAuthRoutes(hub, sent, activeGrant(2 * 3_600_000));
+    await page.goto("/");
+
+    const cardPanel = page.getByRole("article", { name: new RegExp(HUB_REPO) }).getByRole("region", { name: "Deploy authorization" });
+    const revoke = cardPanel.getByRole("button", { name: `Revoke deploy authorization for ${HUB_REPO}` });
+    await revoke.click();
+    const dialog = page.getByRole("alertdialog", { name: "Revoke the blanket deploy authorization?" });
+    await expect(dialog).toBeVisible();
+    await expectAccessible(page, testInfo, "deploy-auth-revoke-dialog");
+    await snapViewport(page, testInfo, "deploy-auth-revoke-dialog");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(revoke).toBeFocused();
+    expect(sent[`DELETE ${HUB_REPO_PATH}/deploy-auth`]).toBeUndefined();
+
+    await revoke.click();
+    await dialog.getByLabel(/Note/).fill("incident opened");
+    await dialog.getByRole("button", { name: "Revoke authorization" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(cardPanel.getByText("Authorization revoked")).toBeVisible();
+    expect(sent[`DELETE ${HUB_REPO_PATH}/deploy-auth`]).toEqual([{ note: "incident opened" }]);
+    const toggle = cardPanel.getByRole("button", { name: `Grant deploy authorization for ${HUB_REPO}` });
+    await expect(toggle).toBeFocused();
+
+    await toggle.click();
+    const form = cardPanel.getByRole("form", { name: `Grant blanket deploy authorization for ${HUB_REPO}` });
+    await form.getByText("No expiry", { exact: true }).click();
+    await form.getByRole("button", { name: "Grant with no expiry…" }).click();
+    const confirm = page.getByRole("alertdialog", { name: "Grant deploy authorization with no expiry?" });
+    await expect(confirm).toBeVisible();
+    await expectAccessible(page, testInfo, "deploy-auth-no-expiry-dialog");
+    await snapViewport(page, testInfo, "deploy-auth-no-expiry-dialog");
+    await confirm.getByRole("button", { name: "Grant with no expiry" }).click();
+    await expect(confirm).toBeHidden();
+    await expect(cardPanel.getByText("No expiry", { exact: true })).toBeVisible();
+    expect(sent[`PUT ${HUB_REPO_PATH}/deploy-auth`]).toEqual([{ noExpiry: true }]);
   });
 });

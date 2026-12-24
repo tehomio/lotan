@@ -14,15 +14,17 @@ import (
 // migration version collision.
 const ReasonMigrationVersionCollision = "migration-version-collision"
 
-// ErrMigrationSequence marks a migrations source whose versions are duplicated
-// or non-contiguous.
-var ErrMigrationSequence = errors.New("releaseplan: migration versions are duplicated or non-contiguous")
+// ErrMigrationSequence marks a migrations source that repeats a version. A
+// gap is not an error: the hubstore runner applies each version by its own
+// schema_migrations row, so a version may be reserved for a change that lands
+// later (lotan-q1xvd.13: hub_deploy_auth is v12 whether or not v11 exists).
+var ErrMigrationSequence = errors.New("releaseplan: migration versions are duplicated")
 
 // DetectMigrationVersions parses src (internal/hubstore/migrations.go) with
 // go/parser and returns the sorted `version: N` of every element of the
-// `var migrations = []migration{...}` literal. A duplicate or a jump in the
-// sequence is reported as an error wrapping ErrMigrationSequence; the sorted
-// versions are still returned so callers can show them.
+// `var migrations = []migration{...}` literal. A duplicate is reported as an
+// error wrapping ErrMigrationSequence (the sorted versions are still returned
+// so callers can show them); a jump in the sequence is not.
 func DetectMigrationVersions(src []byte) ([]int, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), "migrations.go", src, 0)
 	if err != nil {
@@ -66,11 +68,8 @@ func DetectMigrationVersions(src []byte) ([]int, error) {
 	}
 	sort.Ints(versions)
 	for i := 1; i < len(versions); i++ {
-		switch {
-		case versions[i] == versions[i-1]:
+		if versions[i] == versions[i-1] {
 			return versions, fmt.Errorf("%w: duplicate version %d", ErrMigrationSequence, versions[i])
-		case versions[i] != versions[i-1]+1:
-			return versions, fmt.Errorf("%w: jump from %d to %d", ErrMigrationSequence, versions[i-1], versions[i])
 		}
 	}
 	return versions, nil
@@ -121,49 +120,35 @@ type MigrationCollision struct {
 }
 
 // CheckMigrationCollisions returns the hard collisions among candidates'
-// added migration versions against main's: a candidate adding a version at or
-// below main's maximum, two candidates adding the same version, or a candidate
-// adding a version that skips an integer no other candidate in the plan fills.
-// An empty result means the candidates can land in the given order.
+// added migration versions against main's: a candidate adding a version main
+// already has, or two candidates adding the same version. Gaps are allowed,
+// and so is a candidate filling a gap below main's maximum (a reserved v11
+// landing after v12): the hubstore runner applies each version by its own
+// schema_migrations row and assumes nothing about its neighbours. An empty
+// result means the candidates can land in the given order.
 func CheckMigrationCollisions(mainVersions []int, candidates []MigrationCandidate) []MigrationCollision {
-	maxMain := 0
+	onMain := make(map[int]bool, len(mainVersions))
 	for _, v := range mainVersions {
-		maxMain = max(maxMain, v)
+		onMain[v] = true
 	}
-	added := make([][]int, len(candidates))
-	claimed := map[int]bool{}
-	for i, c := range candidates {
+	var out []MigrationCollision
+	owner := map[int]string{}
+	for _, c := range candidates {
 		base := c.BaseVersions
 		if base == nil {
 			base = mainVersions
 		}
-		added[i] = addedVersions(c.Versions, base)
-		for _, v := range added[i] {
-			if v > maxMain {
-				claimed[v] = true
-			}
-		}
-	}
-	var out []MigrationCollision
-	owner := map[int]string{}
-	for i, c := range candidates {
-		for _, v := range added[i] {
+		for _, v := range addedVersions(c.Versions, base) {
 			collide := func(conflict, detail string) {
 				out = append(out, MigrationCollision{Code: ReasonMigrationVersionCollision, Ref: c.Ref, Version: v, Conflict: conflict, Detail: detail})
 			}
 			switch {
-			case v <= maxMain:
-				collide("main", fmt.Sprintf("%s adds version %d but main already reaches version %d", c.Ref, v, maxMain))
+			case onMain[v]:
+				collide("main", fmt.Sprintf("%s adds version %d but main already has version %d", c.Ref, v, v))
 			case hasOwner(owner, v):
 				collide(owner[v], fmt.Sprintf("%s and %s both add version %d", c.Ref, owner[v], v))
 			default:
 				owner[v] = c.Ref
-				for gap := maxMain + 1; gap < v; gap++ {
-					if !claimed[gap] {
-						collide("", fmt.Sprintf("%s adds version %d but nothing adds version %d", c.Ref, v, gap))
-						break
-					}
-				}
 			}
 		}
 	}

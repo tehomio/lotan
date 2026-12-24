@@ -27,6 +27,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/testutil"
@@ -1206,6 +1207,7 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		"ServerAddress":   {spec.ServerAddress, "hub.example:9000"},
 		"ServerTokenFile": {spec.ServerTokenFile, "/etc/hub.token"},
 		"SchedulerRunDir": {spec.SchedulerRunDir, filepath.Join(state, "runs", config.SchedulerRunID)},
+		"HubStateDir":     {spec.HubStateDir, hubclient.HubStateDir(state)},
 		"AssetsRoot":      {spec.AssetsRoot, config.UserLayout(layout.HomeDir).UserCoreRoot},
 		"RenderedRoot":    {spec.RenderedRoot, filepath.Join(repoHome, config.RenderedDirName)},
 		"TrackerDir":      {spec.TrackerDir, filepath.Join(repoHome, config.TrackerDirName)},
@@ -1225,7 +1227,7 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		t.Errorf("SandboxSpec.AllowCredentialPaths = %v, want [%s]", spec.AllowCredentialPaths, credential)
 	}
 	// Building the spec is pure: nothing was created for the sandbox's binds.
-	for _, dir := range []string{spec.SchedulerRunDir, spec.OpenSpecRoot} {
+	for _, dir := range []string{spec.SchedulerRunDir, spec.HubStateDir, spec.OpenSpecRoot} {
 		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("workerSandboxSpec created %s (Lstat err = %v); worker.Run owns that", dir, err)
 		}

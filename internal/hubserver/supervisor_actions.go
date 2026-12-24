@@ -473,34 +473,15 @@ func (s *Server) recordBudget(r *http.Request, st hubstore.Store, e hubstore.Bud
 	}
 }
 
-// guardedLabels refuse drain admission whatever the configured guardrails.
-var guardedLabels = []string{"needs-spec", "needs-human"}
-
 // guardrailViolation names why a bead carrying labels may not be drained for
 // unattended work in repo (needs-spec, needs-human, or a server or repository
 // never_unattended token, matched through selection.LabelTokens), or "".
 func (s *Server) guardrailViolation(repo hubstore.Repo, labels []string) string {
-	for _, g := range guardedLabels {
-		if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), g) }) {
-			return "carries " + g
-		}
-	}
 	never := slices.Clone(s.opts.Guardrails.NeverUnattended)
 	if s.opts.GuardrailsForRepo != nil {
 		never = append(never, s.opts.GuardrailsForRepo(repo).NeverUnattended...)
 	}
-	for _, tok := range never {
-		tok = strings.ToLower(strings.TrimSpace(tok))
-		if tok == "" {
-			continue
-		}
-		for _, l := range labels {
-			if _, hit := selection.LabelTokens(l)[tok]; hit {
-				return fmt.Sprintf("matches the never_unattended guardrail %q", tok)
-			}
-		}
-	}
-	return ""
+	return supervisorflows.UnattendedLabelGuardrail(labels, never)
 }
 
 // beadReader returns repo's optional tracker read surface, or nil.
@@ -2221,6 +2202,7 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		s.failInternal(w, r, ev, err)
 		return
 	}
+	prevHold, prevReason := rt.DeployHold, rt.HoldReason
 	if body.DeployHold != nil {
 		rt.DeployHold = *body.DeployHold
 	}
@@ -2242,7 +2224,18 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	if rt.DeployHold != prevHold || (rt.DeployHold && rt.HoldReason != prevReason) {
+		s.deployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
+	}
 	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
+}
+
+// deployHoldChanged tells the dashboard (SSE deploy-auth) and hubRepoID's
+// connected workers (DeployAuthState) that the deploy_hold a blanket deploy
+// authorization is evaluated against changed.
+func (s *Server) deployHoldChanged(ctx context.Context, hubRepoID string) {
+	s.publish(ChangeDeployAuth, hubRepoID)
+	s.svc.BroadcastDeployAuth(ctx, hubRepoID)
 }
 
 // ---- deploy ----
@@ -2321,6 +2314,24 @@ func deployApproval(ctx context.Context, st hubstore.Store, hubRepoID, target, a
 	return hubstore.Approval{}, false, nil
 }
 
+// deployRejected reports whether an operator explicitly rejected the deploy:
+// the cited card (state) is rejected, or, when the supervisor named an
+// approvalID, the newest non-withdrawn deploy card of target and adapter is.
+// Citing an older card never sidesteps a newer rejection.
+func deployRejected(ctx context.Context, st hubstore.Store, hubRepoID, target, adapter string, state hubdeploy.ApprovalState, approvalID string) (bool, error) {
+	if state == hubdeploy.ApprovalRejected {
+		return true, nil
+	}
+	if approvalID == "" {
+		return false, nil
+	}
+	newest, found, err := deployApproval(ctx, st, hubRepoID, target, adapter, "")
+	if err != nil {
+		return false, err
+	}
+	return found && newest.Status == hubstore.ApprovalRejected, nil
+}
+
 // approvalAdapter is the deploy adapter recorded on a deploy approval card,
 // or "" when none is recorded.
 func approvalAdapter(a hubstore.Approval) string {
@@ -2395,8 +2406,11 @@ func deployApprovalMatches(a hubstore.Approval, hubRepoID, target, adapter strin
 // handleDeploy serves POST /api/v1/repos/{repoId}/deploy: run one trusted
 // server-config deploy adapter. It is refused 409 while deploy_hold is set,
 // or while the deploy needs approval (adapter require_approval or a
-// high-blast-radius change) and its card is not approved; a deploy refused
-// for want of any card opens a pending one for a human to decide.
+// high-blast-radius change) and neither its card is approved nor a live
+// blanket deploy authorization covers it; a deploy refused for want of any
+// card opens a pending one for a human to decide. deploy_hold and the blanket
+// grant are both re-read live immediately before the executor runs, and an
+// explicitly rejected card is never overridden by a blanket grant.
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.actionRepo(w, r, actionDeploy)
 	if !ok {
@@ -2507,11 +2521,53 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if found {
 		state = hubdeploy.ApprovalState(approval.Status)
 		detail["approvalId"], detail["approval"] = approval.ApprovalID, approval.Status
+		if state == hubdeploy.ApprovalApproved && approval.DecidedBy == ActorHubSupervisor &&
+			supervisorflows.IsBlanketApprovalNote(approval.DecisionNote) {
+			// A card the deploy flow settled under a blanket grant is no
+			// person's approval: it stands only while the grant is live and
+			// the bead clears the label guardrail, both re-checked below.
+			state = hubdeploy.ApprovalNone
+			detail["blanketSettled"] = true
+		}
 	}
-	res, err := s.opts.Deployer.Execute(r.Context(), hubdeploy.Request{
+	// Live re-read right before the executor: a hold set or a grant revoked
+	// since the card settled must stop this deploy.
+	rt, err = releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.failInternal(w, r, ev, err)
+		return
+	}
+	rejected, err := deployRejected(r.Context(), st, repo.HubRepoID, target, body.Adapter, state, strings.TrimSpace(body.ApprovalID))
+	if err != nil {
+		s.failInternal(w, r, ev, err) // never echo database error text
+		return
+	}
+	blanket, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected)
+	if err != nil {
+		s.failInternal(w, r, ev, err)
+		return
+	}
+	if blanket != nil {
+		// A blanket grant never stands in for a person on a guarded bead.
+		if why := s.blanketGuardrail(repo, body.BeadID); why != "" {
+			detail["blanketRefused"] = why
+			blanket = nil
+		}
+	}
+	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
-	})
+	}
+	if blanket != nil {
+		req.BlanketAuth, req.BlanketGrantID = true, blanket.GrantID
+		if state != hubdeploy.ApprovalApproved && !rt.DeployHold {
+			detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
+		}
+	}
+	res, err := s.opts.Deployer.Execute(r.Context(), req)
+	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
+		s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
+	}
 	var failed *hubdeploy.FailedError
 	switch {
 	case errors.Is(err, hubdeploy.ErrDeployHold):
@@ -2586,7 +2642,11 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.BeadID != "" {
 		if bw, berr := s.beadWriter(repo); berr == nil {
-			if nerr := bw.Note(body.BeadID, fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))); nerr != nil {
+			msg := fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))
+			if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket {
+				msg += fmt.Sprintf(" under blanket deploy authorization (grant %s)", req.BlanketGrantID)
+			}
+			if nerr := bw.Note(body.BeadID, msg); nerr != nil {
 				s.log.Warn("deploy bead note failed", "bead", body.BeadID, "err", nerr)
 			}
 		}

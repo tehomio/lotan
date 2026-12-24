@@ -13,6 +13,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/drains"
@@ -38,6 +39,10 @@ type Report struct {
 	Schema  string  `json:"schema"`
 	Mode    string  `json:"mode"`
 	Entries []Entry `json:"entries"`
+	// DeployAuth is the repository's active or held blanket deploy
+	// authorization; nil (and omitted from JSON) when none is active or held,
+	// so a report without one renders exactly as before.
+	DeployAuth *DeployAuth `json:"deploy_auth,omitempty"`
 }
 
 // Entry is the measurement of one drain. Entries of a Report are in Rank order.
@@ -123,6 +128,44 @@ func NewCloseout(c model.EpicCloseout) Closeout {
 		Detail:          c.Detail,
 		UpdatedAt:       c.UpdatedAt,
 	}
+}
+
+// DeployAuth is the surfaced part of a repository's blanket deploy
+// authorization: an active grant, or a deploy hold with or without one. The standalone `drain status`
+// and `status` JSON carry it as deploy_auth; hub mode surfaces the hub's own
+// HubDeployAuthStatus.
+type DeployAuth struct {
+	GrantID    string `json:"grant_id,omitempty"`
+	GrantedBy  string `json:"granted_by,omitempty"`
+	GrantedAt  string `json:"granted_at,omitempty"`
+	ExpiresAt  string `json:"expires_at,omitempty"`
+	NoExpiry   bool   `json:"no_expiry,omitempty"`
+	Note       string `json:"note,omitempty"`
+	Active     bool   `json:"active"`
+	Effective  bool   `json:"effective"`
+	Status     string `json:"status"`
+	DeployHold bool   `json:"deploy_hold,omitempty"`
+	HoldReason string `json:"hold_reason,omitempty"`
+}
+
+// NewDeployAuth maps a folded grant onto its surfaced form as of now, with
+// the repository's deploy hold (always false in standalone mode). It returns
+// nil when the grant is inactive and the repository is not held; a hold with
+// no active grant is still surfaced (without grant fields).
+func NewDeployAuth(d *model.DeployAuth, now time.Time, hold bool, holdReason string) *DeployAuth {
+	active := d.ActiveAt(now)
+	if !active && !hold {
+		return nil
+	}
+	out := &DeployAuth{
+		Active: active, Effective: active && !hold, Status: d.StatusAt(now),
+		DeployHold: hold, HoldReason: holdReason,
+	}
+	if active {
+		out.GrantID, out.GrantedBy, out.GrantedAt, out.ExpiresAt = d.GrantID, d.GrantedBy, d.GrantedAt, d.ExpiresAt
+		out.NoExpiry, out.Note = d.NoExpiry, d.Note
+	}
+	return out
 }
 
 // Blocker is an unfinished blocker: from outside a drain's scope (Outside, no
