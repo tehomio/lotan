@@ -44,11 +44,34 @@ unimported requires. Remove the `tool` line when the first consumer lands.
 - **Supply chain:** BSD-3-Clause, Go project (`golang.org/x`). Hashes pinned in
   `go.sum`.
 
+## github.com/coreos/go-oidc/v3 v3.22.0
+
+- **Replaces:** a hand-rolled OpenID Connect relying party. Used by
+  `internal/oidcrp` for provider discovery, the remote JSON Web Key Set and
+  ID-token verification (signature, issuer, audience, expiry) for optional hub
+  sign-in (`--oidc-config`). Hand-rolling JWS verification and JWKS rotation
+  is security-critical code with no upside.
+- **Why the tree:** pure Go. Its only transitive additions are
+  `github.com/go-jose/go-jose/v4` (JOSE/JWS) and `golang.org/x/oauth2`.
+- **Supply chain:** Apache-2.0, maintained under the CoreOS/Red Hat
+  organisation and widely deployed. Hashes pinned in `go.sum`.
+
+## golang.org/x/oauth2 v0.38.0
+
+- **Replaces:** a hand-rolled authorization-code exchange. `internal/oidcrp`
+  uses it for the authorization URL, PKCE (S256) and the code exchange.
+- **Why the tree:** required by go-oidc anyway; the root package imports only
+  the standard library and `golang.org/x/oauth2/internal` (the Google metadata
+  module in its `go.mod` is needed only by the unused `google` subpackage).
+- **Supply chain:** BSD-3-Clause, Go project (`golang.org/x`). Hashes pinned in
+  `go.sum`.
+
 ## Transitive additions (registered with their parent)
 
 | Module | Version | License | Pulled in by |
 | --- | --- | --- | --- |
 | `filippo.io/edwards25519` | v1.2.0 | BSD-3-Clause | mysql |
+| `github.com/go-jose/go-jose/v4` | v4.1.8 | Apache-2.0 | go-oidc |
 | `github.com/jackc/pgpassfile` | v1.0.0 | MIT | pgx |
 | `github.com/jackc/pgservicefile` | v0.0.0-20240606120523-5a60cdf6a761 | MIT | pgx |
 | `github.com/jackc/puddle/v2` | v2.2.3 | MIT | pgx |

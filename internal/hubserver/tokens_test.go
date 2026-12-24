@@ -562,6 +562,7 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-tkyh
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
 func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 	st := openTestStore(t)
@@ -582,6 +583,9 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		"worker\ufe0f",
 		"ｄａｓｈｂｏａｒｄ",
 		"worker\x1b",
+		"oidc:lotan-server",
+		"OIDC:ada",
+		"ｏｉｄｃ：ada",
 	} {
 		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken,
 			`{"name":`+strconv.Quote(name)+`,"role":"supervisor","repos":["*"]}`)
@@ -607,6 +611,7 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		"lotan-server\u2800",
 		"build\u200bbot",
 		"ｄａｓｈｂｏａｒｄ",
+		"oidc:ada",
 	} {
 		cfg := writeAuthConfig(t, `
 [[workers]]

@@ -18,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/oidcrp/oidcrptest"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -100,6 +101,7 @@ func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 	// 4. Dashboard session cookie with invalid X-Lotan-Actor (must be dropped).
 	if code, body := apiJSONWithHeaders(t, http.MethodPost, base+actionRepoURL+"/beads", `{"title":"from dashboard"}`, map[string]string{
 		"Cookie":         cookieHdr,
+		"Origin":         base, // a cookie-authenticated change is same-origin
 		HeaderLotanActor: "INVALID/bad space",
 	}); code != http.StatusCreated {
 		t.Fatalf("dashboard bead create = %d %v", code, body)
@@ -1048,4 +1050,40 @@ func TestNonOwnerAdminAcceptanceBlockedMergeRowKeepsOwnerConflict(t *testing.T) 
 		return
 	}
 	t.Fatalf("no denied %s row by bob", actionPRMerge)
+}
+
+// An OIDC admin owns a release as the provider's subject, not the username: a
+// second person signed in under a reused username is a non-owner admin and is
+// warned, while the owner acts without a warning.
+func TestReleaseOwnerOIDCAdminIsMatchedBySubjectNotUsername(t *testing.T) {
+	epic := beads.Bead("lotan-lgw5", "release epic")
+	epic.IssueType = "epic"
+	writer := newFakeBeadWriter(epic)
+	h := startOIDCHub(t, "", Options{BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+	seedRepo(t, h.st)
+
+	owner := h.session(hostA, boss)
+	resp, body := h.call(http.MethodPut, hostA, actionRepoURL+"/release-owner", `{"epics":["lotan-lgw5"]}`, as(owner, hostA))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("OIDC admin take = %d %s, want 200", resp.StatusCode, body)
+	}
+
+	fixBead := func(cookie string) (int, map[string]any) {
+		t.Helper()
+		resp, raw := h.call(http.MethodPost, hostA, actionRepoURL+"/beads", `{"title":"fix","fixesBead":"lotan-lgw5"}`, as(cookie, hostA))
+		var out map[string]any
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatalf("bead create body %q: %v", raw, err)
+		}
+		return resp.StatusCode, out
+	}
+	if code, got := fixBead(owner); code != http.StatusCreated || hasWarning(got, "release-owned-by:oidc:boss") {
+		t.Fatalf("owner fix bead = %d %v, want 201 without an owner warning", code, got)
+	}
+
+	namesake := oidcrptest.User{Subject: "sub-boss-namesake", Username: boss.Username, Groups: boss.Groups}
+	other := h.session(hostA, namesake)
+	if code, got := fixBead(other); code != http.StatusCreated || !hasWarning(got, "release-owned-by:oidc:boss") {
+		t.Fatalf("namesake admin fix bead = %d %v, want 201 with release-owned-by:oidc:boss", code, got)
+	}
 }

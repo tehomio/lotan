@@ -6,6 +6,7 @@ import type {
   ApprovalList,
   AuditFilter,
   AuditList,
+  AuthMethods,
   BacklogSearchResult,
   BenchCompareResult,
   BenchList,
@@ -207,11 +208,39 @@ const hubRepo = (id: string) => `/api/v1/repos/${encodeURIComponent(id)}`;
 
 const client = (id: string) => `/api/v1/clients/${encodeURIComponent(id)}`;
 
+/**
+ * The hub's OIDC sign-in route: a full-page navigation to it redirects to the
+ * identity provider, and the hub returns the browser to returnTo (a path on the
+ * hub; the hub sends anything it does not allow to its root) once signed in.
+ * reauth asks the identity provider to authenticate the person again, even
+ * with a live provider session (the step-up a dangerous action needs).
+ */
+export function oidcLoginURL(returnTo: string, { reauth = false }: { reauth?: boolean } = {}): string {
+  const q = new URLSearchParams(reauth ? { reauth: "1", return: returnTo } : { return: returnTo });
+  return `/api/v1/auth/oidc/login?${q}`;
+}
+
 export const api = {
   /** Exchanges the hub token for the HttpOnly session cookie. */
   createSession: (token: string) => call<void>("POST", "/api/v1/auth/session", { token }),
   /** Signs out: the hub clears the session cookie. */
   deleteSession: () => call<void>("DELETE", "/api/v1/auth/session"),
+  /** The sign-in methods, version and capabilities; answered without a session. */
+  authMethods: (signal?: AbortSignal) => get<AuthMethods>("/api/v1/auth/methods", signal),
+  /**
+   * Whether the hub offers SSO ("oidc" among its sign-in methods). Any failure,
+   * an older hub without the route included, means no: admin-token sign-in
+   * needs nothing from this call. Rejects only when signal aborts.
+   */
+  offersSSO: async (signal?: AbortSignal): Promise<boolean> => {
+    try {
+      const m = await api.authMethods(signal);
+      return Array.isArray(m?.methods) && m.methods.includes("oidc");
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) throw err;
+      return false;
+    }
+  },
   hub: (signal?: AbortSignal) => get<HubInfo>("/api/v1/hub", signal),
   clients: (signal?: AbortSignal) => get<ClientList>("/api/v1/clients", signal),
   state: (id: string, signal?: AbortSignal) => get<RepoState>(`${client(id)}/state`, signal),
@@ -536,4 +565,16 @@ export function attachURL(
 export function errorText(err: unknown): string {
   if (err instanceof ApiError) return `${err.code}: ${err.message}`;
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The hub's refusal of a dangerous action (merge, deploy, token
+ * administration, ...) from a sign-in-with-SSO session whose sign-in is older
+ * than the hub's re-authentication window: signing in again lets it through.
+ */
+export const STEP_UP_REQUIRED = "step-up-required";
+
+/** Whether text, an errorText, is a step-up-required refusal. */
+export function isStepUpText(text: string): boolean {
+  return text.startsWith(`${STEP_UP_REQUIRED}: `);
 }
