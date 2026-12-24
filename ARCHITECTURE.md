@@ -478,12 +478,17 @@ which journals the agent's lifetime and forwards signals.
 - **Human role tiers.** `requireAuth` holds an OIDC session to the route
   table in `internal/hubserver/tiers.go`, keyed by the matched `ServeMux`
   pattern and default deny: a `viewer` reaches `viewerRoutes` (hub state
-  reads and streams), an `operator` adds `operatorRoutes` (answering
+  reads and streams, including the repository security reads), an
+  `operator` adds `operatorRoutes` (answering
   questions and approval cards, answering, resolving, parking and unparking
-  supervisor escalations, drain, unblock, abort, clear), and any unlisted
-  route is admin-only (`403 forbidden-role`, audited). `stepUpRoutes`
+  supervisor escalations, drain, unblock, abort, clear, and the on-demand
+  security audit), and any unlisted
+  route is admin-only (`403 forbidden-role`, audited). The security ingest
+  route is deliberately unlisted: it is a machine route for scanner
+  webhooks, never a person's. `stepUpRoutes`
   (token administration, terminal start and attach, deploy and deploy
-  grant, rollback, merge, promotion, release-train open, waivers,
+  grant, rollback, manual security rotation, merge, promotion,
+  release-train open, waivers,
   supervisor-held approvals, supervisor messages and control, release-owner
   take and return, and bead create, update and close), an admin's
   escalation answer, and
@@ -496,6 +501,12 @@ which journals the agent's lifetime and forwards signals.
   `/api/v1/auth/oidc/login?reauth=1`. Admin tokens are never asked to step
   up. `auditHumanChange` writes an `api.request` row for every
   state-changing OIDC request whose handler audited nothing itself.
+  An audit row's repository and target carry only values the server
+  resolved against its own records or configuration, or caller text passed
+  through `security.SafeIdentifier`, which fails closed to the redaction
+  placeholder. `auditRequestTarget` (`internal/hubserver/audit.go`) keeps
+  an `api.request` path's literal route words and scrubs every caller
+  segment; a path that matches no route keeps only registered route words.
 - **Browser session and origins.** The dashboard signs in either with the
   admin token, for an `HttpOnly`, `SameSite=Strict` `lotan_session` cookie
   derived from it (audited as a sign-in), or through OIDC as above. Because a browser attaches that cookie on another page's behalf,
@@ -1264,7 +1275,8 @@ unavailable instead of running the agent unsandboxed.
   repository for any caller but an all-repository admin, `413` to
   a body over 4 MiB, `400` to an unknown or mismatched webhook format,
   a parse error, more than 500 findings, a missing repository, or a finding
-  that looks like a raw credential (`secret-echo-blocked`), `404` to an
+  that still looks like a raw credential after scrubbing
+  (`secret-echo-blocked`, naming the field, never its value), `404` to an
   unknown repository for an all-repository admin, and `503` when the webhook
   secret or a scope check cannot be loaded. Non-admin ingest is report-only (forced `open` status), and
   webhook findings bind `source` to the authenticated path segment.
@@ -1410,7 +1422,14 @@ unavailable instead of running the agent unsandboxed.
   repository, and the other repositories still run.
 - `SecurityFlow` is zero-echo: findings pass through `internal/security`
   scrubbing before they are stored, and its beads and wakes carry only a
-  finding's fingerprint and coordinates, never a secret value. On the hub,
+  finding's fingerprint and coordinates, never a secret value.
+  `security.ScrubFinding` reduces a `secret_leak` to its coordinates: it
+  clears advisory, alias, package, ecosystem and version fields and a
+  token-like rule ID, and replaces a non-provider external ID with a stable
+  `leak-<hex>` token. Every kind's `secret_type` is normalised onto a closed
+  vocabulary (`NormalizeSecretType`, unknown types become `generic`). A
+  finding of any other kind whose structural field still looks like a
+  credential is refused (`AssertFindingClean`), not rewritten. On the hub,
   `HubSecurityAdapter` refuses a bead or approval card whose text looks like a
   raw credential. An active leak gets one P0 `needs-human` bead and an urgent
   wake on every tick until the leak is contained or fixed, with no deploy hold
