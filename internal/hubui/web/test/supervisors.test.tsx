@@ -883,7 +883,11 @@ describe("Needs you", () => {
     expect(within(card).getByText("truenas-scsi2")).toBeTruthy();
     expect(within(card).getByText("TrueNAS reports CRITICAL SMART errors on scsi2; the pool is degraded.")).toBeTruthy();
     expect(within(card).getByText("Pool leviathan has lost redundancy: one more disk failure loses its data.")).toBeTruthy();
-    expect(within(card).getByRole("list", { name: "Classes at risk" }).textContent).toBe("redundancydata");
+    expect(
+      within(within(card).getByRole("list", { name: "Classes at risk" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["redundancy", "data"]);
     expect(within(card).getByText("Replace disk scsi2 in pool leviathan.")).toBeTruthy();
     expect(within(card).queryByText(/What changed/)).toBeNull();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
@@ -1265,10 +1269,9 @@ describe("Digest", () => {
     expect(within(digest).getByText(/Nothing here counts as waiting on you/)).toBeTruthy();
     const group = (name: RegExp) => within(digest).getByRole("region", { name });
     const decision = group(/^Your decision, not urgent/);
-    expect(within(decision).getAllByRole("article").map((a) => within(a).getByText(/./, { selector: "p[id]" }).textContent)).toEqual([
-      "Bouncer design needs a direction",
-      "PR #628 belongs to a parked epic",
-    ]);
+    const bouncer = within(decision).getByRole("article", { name: "Bouncer design needs a direction" });
+    const pr628 = within(decision).getByRole("article", { name: "PR #628 belongs to a parked epic" });
+    expect(within(decision).getAllByRole("article")).toEqual([bouncer, pr628]);
     expect(within(decision).getAllByText("sev2")).toHaveLength(2);
     expect(within(decision).getByText("Pick a bouncer design when convenient.")).toBeTruthy();
     const inHand = group(/^In hand/);

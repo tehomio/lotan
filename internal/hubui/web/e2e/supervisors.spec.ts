@@ -843,9 +843,8 @@ test.describe("sev1 needs you and the digest", () => {
     replay(hub);
     await page.goto("/");
 
-    const kpi = page.getByRole("region", { name: "Fleet summary" }).getByText("Needs you").locator("xpath=../..");
-    await expect(kpi).toContainText("1");
-    await expect(kpi).toContainText("sev1 incident, act now");
+    // The singular hint carries the count of one; screens.test.tsx asserts the KPI value itself.
+    await expect(page.getByRole("region", { name: "Fleet summary" }).getByText("sev1 incident, act now")).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Primary" });
     if (!isMobile(testInfo)) {
       await expect(nav.getByRole("link", { name: /^Supervisors/ })).toHaveText("Supervisors1 sev1 escalation needs you");

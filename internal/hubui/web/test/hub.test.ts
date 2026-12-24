@@ -4,7 +4,6 @@ import {
   activeQuestions,
   bucketEscalations,
   CHORE_OVERDUE_KIND,
-  digestSize,
   exhaustedRunTarget,
   hubReducer,
   initialHubState,
@@ -20,12 +19,9 @@ import {
   client,
   escalation,
   exhaustedState,
-  parkedEscalation,
-  replayEscalations,
   repoState,
   sev1Escalation,
   supervisor,
-  triagingEscalation,
 } from "./fixtures";
 
 describe("repoLabel", () => {
@@ -195,31 +191,16 @@ describe("escalation dispositions", () => {
 });
 
 describe("bucketEscalations", () => {
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
-  it("puts the 2026-12-24 failing disk alone in needs-you and the other nine in the digest", () => {
-    const { escalations, recentlyClosed } = replayEscalations();
-    const b = bucketEscalations(escalations, recentlyClosed);
-    expect(b.needsYou.map((e) => e.beadId)).toEqual(["tevel-j7xx"]);
-    expect(b.digest.decision.map((e) => e.target)).toEqual(["tevel-254tjl", "#628"]);
-    expect(b.digest.inHand.map((e) => e.target)).toEqual(["tevel-9ysr"]);
-    expect(b.digest.answered.map((e) => e.target)).toEqual(["greenboi", "mac01"]);
-    expect(b.digest.closed.map((e) => e.target)).toEqual(["tevel-i2u19t", "tevel-ncwy", "tevel-keoyec", "tevel-sbpkay"]);
-    expect(b.digest.chores).toEqual([]);
-    expect(digestSize(b.digest)).toBe(9);
-    expect(b.parked).toEqual([]);
-    expect(b.triaging).toEqual([]);
-  });
-
-  it("files overdue chores, parked and triaging apart, and lists a worsened sev1 first", () => {
-    const chore = escalation({ id: "esc-chore", kind: CHORE_OVERDUE_KIND, flow: "chores", severity: "sev2" });
-    const older = sev1Escalation({ id: "esc-older" });
-    const worse = sev1Escalation({ id: "esc-worse", whatChanged: "condition 1->2" });
-    const b = bucketEscalations([older, chore, parkedEscalation(), triagingEscalation(), worse]);
-    expect(b.needsYou.map((e) => e.id)).toEqual(["esc-worse", "esc-older"]);
+  // Precedence between overlapping signals; the per-group rendering is covered by the Supervisors screen tests.
+  it("lets an answer outrank the needs-you flag, the chore kind outrank sev3, and the hub flag outrank severity", () => {
+    const answered = sev1Escalation({ id: "esc-answered", disposition: "answered" });
+    const chore = escalation({ id: "esc-chore", kind: CHORE_OVERDUE_KIND, flow: "chores", severity: "sev3" });
+    const flagged = escalation({ id: "esc-flagged", severity: "sev3", needsYou: true, disposition: "needs_decision" });
+    const b = bucketEscalations([answered, chore, flagged]);
+    expect(b.digest.answered.map((e) => e.id)).toEqual(["esc-answered"]);
     expect(b.digest.chores.map((e) => e.id)).toEqual(["esc-chore"]);
-    expect(b.parked).toHaveLength(1);
-    expect(b.triaging).toHaveLength(1);
-    expect(bucketEscalations().needsYou).toEqual([]);
+    expect(b.needsYou.map((e) => e.id)).toEqual(["esc-flagged"]);
+    expect(b.digest.inHand).toEqual([]);
   });
 });
 
