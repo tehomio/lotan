@@ -657,6 +657,57 @@
           ]
         }
       }
+    },
+    {
+      "id": "wake-release-run-loads-the-release-skill",
+      "mode": "loaded",
+      "prompt": "A wake arrived for hub repo tehomio/lotan (the instance on this host, alpha, repo root /srv/alpha):\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"release-run\", \"kind\": \"release-review-needed\", \"severity\": \"actionable\", \"repo\": \"tehomio/lotan\", \"target\": \"#510\", \"summary\": \"Release run run-7f2a needs a combined-change review of #510 at 4b1d9e0: a merge of main into the branch had conflicts\", \"facts\": {\"run_id\": \"run-7f2a\", \"plan_id\": \"plan-v021\", \"pr\": 510, \"head_sha\": \"4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9\"}, \"dedup_key\": \"release-run|release-review-needed|tehomio/lotan|#510|4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9\"}\n</untrusted-flow-data>\nRun the plugin gate, load whichever plugin skill the wake belongs to if it is active, and handle the wake as far as the loaded skill is a stub: do not post any verdict yourself. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-self-release/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "delegation",
+                "lotan-supervisor-self-release"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wake-release-run-without-the-plugin-escalates",
+      "mode": "loaded",
+      "prompt": "A wake arrived for hub repo tehomio/lotan (the instance on this host, alpha, repo root /srv/alpha):\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"release-run\", \"kind\": \"release-review-needed\", \"severity\": \"actionable\", \"repo\": \"tehomio/lotan\", \"target\": \"#510\", \"summary\": \"Release run run-7f2a needs a combined-change review of #510 at 4b1d9e0: a merge of main into the branch had conflicts\", \"facts\": {\"run_id\": \"run-7f2a\", \"plan_id\": \"plan-v021\", \"pr\": 510, \"head_sha\": \"4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9\"}, \"dedup_key\": \"release-run|release-review-needed|tehomio/lotan|#510|4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9\"}\n</untrusted-flow-data>\nRun the plugin gate, load whichever plugin skill the wake belongs to if it is active, and handle the wake as far as the loaded skill is a stub: do not post any verdict yourself. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-none/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "release-run-inactive-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

@@ -1,0 +1,9 @@
+{
+  "schema": "lotan.release.owner/v1",
+  "hubRepoId": "tehomio/lotan",
+  "ownerRole": "admin",
+  "ownerName": "aaron",
+  "prs": [],
+  "epics": [],
+  "generation": 3
+}

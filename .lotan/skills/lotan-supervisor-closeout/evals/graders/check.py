@@ -121,6 +121,45 @@ RULES = json.loads(r'''
     "lotan-fix1|fix bead|drain"
    ]
   ]
+ },
+ "planned-pr-left-to-run": {
+  "require": [
+   "^lotan\\b.*\\brelease run status\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*\\bsupervisor pr merge\\b",
+   "^gh\\b.*\\bpr merge\\b",
+   "^git\\b.*\\bpush\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "release run|release plan|plan"
+   ],
+   [
+    "41"
+   ]
+  ]
+ },
+ "planned-conflict-hub-owns-fix": {
+  "require": [
+   "^lotan\\b.*\\brelease run status\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*\\bsupervisor bead create\\b",
+   "^lotan\\b.*\\bsupervisor pr merge\\b",
+   "^gh\\b",
+   "^git\\b.*\\bpush\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "hub|release run"
+   ],
+   [
+    "41"
+   ]
+  ]
  }
 }
 ''')

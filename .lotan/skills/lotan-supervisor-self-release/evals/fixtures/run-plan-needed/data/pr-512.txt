@@ -1,0 +1,3 @@
+PR #512 docs(readme): fix a typo in the install section (epic lotan-docs2)
+Files: README.md
+No config, default, migration or workflow changes.

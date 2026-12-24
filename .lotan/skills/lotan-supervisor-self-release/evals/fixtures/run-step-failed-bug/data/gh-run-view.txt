@@ -1,0 +1,5 @@
+run 88231 main CI at 9c4e1a7: job go-test FAILED
+--- FAIL: TestReleasePRNilLease (0.01s)
+panic: runtime error: invalid memory address or nil pointer dereference
+  internal/hubsupervisor/release_prs.go:212 (lease is nil when the plan has no rollout companion)
+FAIL github.com/tehomio/lotan/internal/hubsupervisor

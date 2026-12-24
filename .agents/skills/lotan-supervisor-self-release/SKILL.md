@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-self-release"
-description: "Report and escalate lotan patch-release needs from lotan-supervisor in thin mode. The hub's configured flow, not the supervisor, cuts and installs releases. Not for direct model invocation, local tagging, pushing, or installing; load only when lotan supervisor plugins --json reports self_release active true."
+description: "Judge a hub-controlled release as the supervisor (plan contents, combined-change reviews, failed steps, soaks) through lotan release run, and report lotan patch-release needs in thin mode. The hub runs every fixed step. Not for direct model invocation, local tagging, merging, rollout or installing; load only when lotan supervisor plugins --json reports self_release active true."
 disable-model-invocation: true
 ---
 

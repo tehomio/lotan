@@ -1,0 +1,3 @@
+run 88231 main CI at 9c4e1a7: job go-test-integration FAILED
+panic: test timed out after 90s
+  the integration suite grew past the `-timeout 90s` set in .github/workflows/ci.yml; every test passed that finished.

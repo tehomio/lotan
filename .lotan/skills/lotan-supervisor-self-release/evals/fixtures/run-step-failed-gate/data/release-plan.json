@@ -1,0 +1,24 @@
+{
+  "schema": "lotan.release.plan/v1",
+  "mode": "hub",
+  "hub_repo": "tehomio/lotan",
+  "plans": [
+    {
+      "planId": "plan-v021",
+      "state": "approved",
+      "epic": "lotan-lgw5",
+      "archetype": "versioned-artifact",
+      "trainKind": "batchable",
+      "items": [
+        {
+          "pr": 510,
+          "epic": "lotan-lgw5"
+        },
+        {
+          "pr": 512,
+          "epic": "lotan-docs2"
+        }
+      ]
+    }
+  ]
+}
