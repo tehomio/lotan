@@ -412,8 +412,9 @@ which journals the agent's lifetime and forwards signals.
 - **Human role tiers.** `requireAuth` holds an OIDC session to the route
   table in `internal/hubserver/tiers.go`, keyed by the matched `ServeMux`
   pattern and default deny: a `viewer` reaches `viewerRoutes` (hub state
-  reads and streams), an `operator` adds `operatorRoutes` (answer, drain,
-  unblock, abort, clear), and any unlisted route is admin-only
+  reads and streams), an `operator` adds `operatorRoutes` (answering
+  questions and approval cards, answering, resolving, parking and unparking
+  supervisor escalations, drain, unblock, abort, clear), and any unlisted route is admin-only
   (`403 forbidden-role`, audited). `stepUpRoutes` (token administration,
   terminal start and attach, deploy and deploy grant, rollback, merge,
   promotion, release-train open, waivers, supervisor-held approvals) and
@@ -1504,7 +1505,10 @@ unavailable instead of running the agent unsandboxed.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
   numbered and forward-only, with shared DDL plus per-dialect statements in one
-  transaction. A standalone `devops.sqlite` that recorded the DevOps schema as
+  transaction. The runner applies every version absent from
+  `schema_migrations`, so a number skipped for another branch still applies
+  when it lands. On Postgres a session-level advisory lock serializes
+  migrations across hub replicas that start together. A standalone `devops.sqlite` that recorded the DevOps schema as
   the legacy v5 is re-recorded as v10 without re-running its DDL. A decided approval never reopens: the first decision wins. Both
   `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
   and head SHA, so a rejected card never reappears for the same head.
