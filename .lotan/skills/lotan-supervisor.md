@@ -237,8 +237,9 @@ with a structured
     failing layers (`layer1`/`layer2`/`staging`), and any filed `bead`, asking
     the operator to land a fix on `main` for a new head SHA or admin-waive via
     `lotan release waive`. The stuck plan blocks the release train, so add
-    `--at-risk release --blocking --impact "<what it blocks>"`. Never call admin-only `/promote` or `/waive` (`403`)
-    or revert `main`.
+    `--at-risk release --blocking --impact "<what it blocks>"`. Your hand-off
+    says the plan id and that its RC cycles are exhausted (for example `2/2`).
+    Never call admin-only `/promote` or `/waive` (`403`) or revert `main`.
   - **`release-soak-freeze`:** urgent Ring 1 production soak failure;
     `lotan-server` set `release_hold` and `patch-only`, froze queued plans
     (`frozen_plans`), attempted rollback (`status`: `rolled_back` or
