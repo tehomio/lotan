@@ -383,6 +383,16 @@ The Hub Web UI SHALL expose a read-only `Security` tab (`/repos/:client/security
 - **WHEN** a browser views `/repos/:client/security` and `lotan-server` emits a `security` SSE event
 - **THEN** the tab refreshes without full reload, renders zero mutation controls or raw secrets, and passes `mise run hubui:verify` WCAG 2.2 AA checks
 
+### Requirement: Hub shows only sev1 as needs-you, digest separately
+
+The Hub Web UI SHALL count only `needs_you_escalations` (sev1 escalations the hub flags `needs_you`) in the Supervisors navigation badge and the Overview "Needs you" KPI; worker questions, approvals and every other escalation SHALL keep neutral counts. It SHALL show needs-you escalations first, on the Overview (fetched from `GET /api/v1/supervisors/{id}/runtime`, tolerating `404` and `409`) and on the supervisor workstation, each with what happened, what is at risk (impact and at-risk classes), the one thing to do and, when set, what changed. It SHALL list everything else in a separate, quiet Digest (not-urgent decisions, overdue chores, items in hand, answered items with the operator's answer, and recently closed items with their reason) that counts as nothing waiting. The escalation answer box SHALL post `{"text"}` to `POST /api/v1/supervisors/{id}/escalations/{escalationId}/answer`. These views SHALL meet WCAG 2.2 AA.
+
+#### Scenario: The 2026-12-24 escalations show one sev1 and a digest
+
+- **WHEN** a supervisor reports 1 needs-you escalation (a failing disk) and 9 digest escalations
+- **THEN** the Supervisors badge and the Overview "Needs you" KPI show 1, the failing-disk card renders first with its impact and "Do this" action, and the Digest lists the other 9 without adding to any count
+- **AND** an answer typed on an escalation posts to its answer route
+
 ### Requirement: Hub UI surfaces and manages repo-level blanket deploy authorization
 
 `GET /api/v1/repos` (`HubRepoInfo.deploy_auth`) and `GET /api/v1/repos/{repoId}/drains` (`HubDrainList.deploy_auth`) SHALL include `HubDeployAuthStatus`, and `/api/v1/events` SHALL emit `event: deploy-auth`. `Overview` and `RepoPage` SHALL display a WCAG 2.2 AA badge with non-color cue, live remaining countdown (or `"No expiry"`), blocked-by-hold callout, and admin grant (presets `1h`/`4h`/`8h`/`24h`, custom, confirmed `"No expiry"`, note) and revoke controls.

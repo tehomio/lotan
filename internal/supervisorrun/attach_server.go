@@ -362,17 +362,48 @@ func (d *Dispatcher) Approval(ctx context.Context, id, decision, note string) er
 	return d.send(ctx, Input{Kind: InputApproval, ApprovalID: id, Decision: decision, Text: note})
 }
 
-// ResolveEscalation closes open escalation id. It writes the store directly
-// and sends the runner no input, so a dismissal costs no LLM turn.
-func (d *Dispatcher) ResolveEscalation(ctx context.Context, id string) error {
+// ResolveEscalation closes open escalation id for reason; causeGone says its
+// cause is gone, which also forgets its answer memory (EscalationStore.Resolve).
+// It writes the store directly and sends the runner no input, so a dismissal
+// costs no LLM turn.
+func (d *Dispatcher) ResolveEscalation(ctx context.Context, id, reason string, causeGone bool) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("%w: escalation id is required", ErrInvalidCommand)
 	}
 	if d.Store == nil {
 		return errors.New("supervisorrun: no runtime store to resolve escalations in")
 	}
-	_, err := NewEscalationStore(d.Store, nil).Resolve(ctx, id)
+	_, err := NewEscalationStore(d.Store, nil).Resolve(ctx, id, reason, causeGone)
 	return err
+}
+
+// AnswerEscalation records the operator's answer text to open escalation id
+// (EscalationStore.Answer: answered, remembered for its subject) and forwards
+// it to the supervisor LLM as operator input naming the escalation.
+func (d *Dispatcher) AnswerEscalation(ctx context.Context, id, text string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: escalation id is required", ErrInvalidCommand)
+	}
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("%w: empty answer", ErrInvalidCommand)
+	}
+	if d.Store == nil {
+		return errors.New("supervisorrun: no runtime store to answer escalations in")
+	}
+	rec, err := NewEscalationStore(d.Store, nil).Answer(ctx, id, text, "")
+	if err != nil {
+		return err
+	}
+	// The id is hex-safe; the answer is the operator's own text.
+	msg := fmt.Sprintf("Operator answered escalation %s (now answered; it stays quiet until its state gets worse): %s", rec.ID, rec.Answer)
+	if err := d.send(ctx, Input{Kind: InputMessage, Text: msg, Steer: true}); err != nil {
+		return err
+	}
+	if d.Feed != nil {
+		d.Feed.Publish(FeedEvent{Kind: FeedOperatorMessage, Text: msg})
+	}
+	return nil
 }
 
 // ParkEscalation parks open escalation id out of the active queue. It writes

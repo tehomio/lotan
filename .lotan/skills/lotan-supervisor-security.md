@@ -66,9 +66,9 @@ load or act when `active` is false or the command fails.
      `lotan security rotate`, or `POST /api/v1/approvals/{id}/decide` (human-only
      `RoleAdmin` routes; supervisor receives `403`). Escalate to the human
      operator with rule name, trigger kind, target/backend, and approval card ID.
-   - **`security-rotation-failed` (urgent `P0`):** An `auto_rotate = true` rule
+   - **`security-rotation-failed` (sev1 only when `facts` carry `at_risk`):** An `auto_rotate = true` rule
      or post-rotate `verify_command` failed (or hit `cooldown_blocked`). Record
-     or update an urgent `needs-human` durable escalation with the redacted error
+     or update a `needs-human` durable escalation with the redacted error
      summary, rule name, and `rotation_id`. Do not attempt manual rotation.
    - **`security-audit-due`:** The hub filed a deduped `P2` `security-audit`
      bead for periodic `lotan-appsec-audit` + `review-appsec` over matched
@@ -83,6 +83,10 @@ load or act when `active` is false or the command fails.
    - Otherwise run `lotan supervisor escalation record --kind <wake-kind> --flow
      security --repo R --target <target> --summary "<one line>" --diagnosis
      "<redacted summary>" --recommendation "<next step>" --json`.
+   - Only a sev1 reaches the person now. When `facts` carry `at_risk` (always for
+     `security-secret-leak`), pass it on with `--at-risk <class> --impact
+     "<redacted>"`; record every other wake, approvals included, without them, so
+     it waits in the digest and on its approval card.
 
 </workflow>
 

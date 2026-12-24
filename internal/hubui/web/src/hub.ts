@@ -363,22 +363,83 @@ export const isEscalationParked = (e: Pick<SupervisorEscalation, "disposition">)
 /** Whether the supervisor's LLM is still triaging an escalation; it is not the operator's until it fails open. */
 export const isEscalationTriaging = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "triaging";
 
-/**
- * Whether an escalation waits on the operator: anything neither parked nor
- * triaging, so an empty or unrecognized disposition fails open to needing a
- * decision, as the hub counts it.
- */
-export const isEscalationNeedsDecision = (e: Pick<SupervisorEscalation, "disposition">) =>
-  !isEscalationParked(e) && !isEscalationTriaging(e);
+/** Whether the operator answered an escalation: it stays quiet until its state gets worse. */
+export const isEscalationAnswered = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "answered";
 
 /**
- * Everything on the supervisors waiting on the operator right now: pending
- * worker questions, open (needs_decision) escalations and pending approvals.
- * Parked and triaging escalations are not the operator's yet, so they never
- * count (the hub's openEscalations already excludes both).
+ * Whether an escalation waits on a decision: anything neither parked,
+ * triaging nor answered, so an empty or unrecognized disposition fails open
+ * to needing a decision, as the hub counts it.
  */
-export function supervisorAttentionCount(s: Pick<HubState, "clients" | "states" | "supervisors">): number {
-  let n = activeQuestions(s).length;
-  for (const sup of s.supervisors) n += (sup.openEscalations ?? 0) + (sup.pendingApprovals ?? 0);
-  return n;
+export const isEscalationNeedsDecision = (e: Pick<SupervisorEscalation, "disposition">) =>
+  !isEscalationParked(e) && !isEscalationTriaging(e) && !isEscalationAnswered(e);
+
+/**
+ * Whether an escalation needs the operator now. The hub decides (sev1,
+ * needs_decision, not answered, its cause confirmed or past the check grace)
+ * and stamps needsYou; the UI never upgrades anything else to needs-you.
+ */
+export const isEscalationNeedsYou = (e: Pick<SupervisorEscalation, "disposition" | "needsYou">) =>
+  e.needsYou === true && isEscalationNeedsDecision(e);
+
+/** The runtime kind of an overdue human chore (a bead with a due date that came back once). */
+export const CHORE_OVERDUE_KIND = "chore-overdue";
+
+/** The digest's groups, in display order. */
+export type DigestGroup = "decision" | "chores" | "inHand" | "answered" | "closed";
+
+/**
+ * A supervisor's escalations split for display. needsYou is the only part
+ * that waits on a person; digest, parked and triaging never count as waiting.
+ */
+export interface EscalationBuckets {
+  needsYou: SupervisorEscalation[];
+  digest: Record<DigestGroup, SupervisorEscalation[]>;
+  parked: SupervisorEscalation[];
+  triaging: SupervisorEscalation[];
+}
+
+/**
+ * Splits open escalations (and the recently closed ones) into needs-you,
+ * the digest groups, parked and triaging. In the digest: an overdue chore,
+ * a sev3 the supervisor handles itself ("in hand"), an answered one, and any
+ * other open decision that is not needs-you ("your decision, not urgent").
+ * Needs-you items keep the runtime's order, except that one whose state got
+ * worse (whatChanged) comes first.
+ */
+export function bucketEscalations(
+  open: readonly SupervisorEscalation[] = [],
+  recentlyClosed: readonly SupervisorEscalation[] = [],
+): EscalationBuckets {
+  const b: EscalationBuckets = {
+    needsYou: [],
+    digest: { decision: [], chores: [], inHand: [], answered: [], closed: [...recentlyClosed] },
+    parked: [],
+    triaging: [],
+  };
+  for (const e of open) {
+    if (isEscalationTriaging(e)) b.triaging.push(e);
+    else if (isEscalationParked(e)) b.parked.push(e);
+    else if (isEscalationAnswered(e)) b.digest.answered.push(e);
+    else if (isEscalationNeedsYou(e)) b.needsYou.push(e);
+    else if (e.kind === CHORE_OVERDUE_KIND) b.digest.chores.push(e);
+    else if (e.severity === "sev3") b.digest.inHand.push(e);
+    else b.digest.decision.push(e);
+  }
+  b.needsYou.sort((x, y) => Number(Boolean(y.whatChanged)) - Number(Boolean(x.whatChanged)));
+  return b;
+}
+
+/** How many items a set of digest groups holds. */
+export const digestSize = (d: Record<DigestGroup, SupervisorEscalation[]>) =>
+  d.decision.length + d.chores.length + d.inHand.length + d.answered.length + d.closed.length;
+
+/**
+ * What waits on the operator across the supervisors: only the sev1
+ * escalations the hub flags as needs-you. Worker questions, approvals and
+ * every digest, parked or triaging escalation keep their own neutral counts
+ * and never raise this one.
+ */
+export function supervisorAttentionCount(s: Pick<HubState, "supervisors">): number {
+  return s.supervisors.reduce((n, sup) => n + (sup.needsYouEscalations ?? 0), 0);
 }

@@ -170,6 +170,25 @@ type supervisor struct {
 	// (see HeartbeatSupervisorAs). It resets only when the record is
 	// forgotten.
 	credentialRepos []string
+	// checks is the hub's check state of each open escalation, by id: when a
+	// needs-you candidate was first seen (or last worsened) and when the hub
+	// last confirmed its cause still holds. Pruned on every runtime push.
+	checks map[string]*escalationCheck
+}
+
+// escalationCheck is the hub's check state of one open escalation.
+type escalationCheck struct {
+	// since is when the escalation became a needs-you candidate: first seen,
+	// or seen with a new what_changed (a worsening). Zero when it is not one.
+	since time.Time
+	// whatChanged is the what_changed last seen, so a new worsening re-arms
+	// the check.
+	whatChanged string
+	// checkedAt is when the hub last confirmed the cause still holds.
+	checkedAt time.Time
+	// published is the needs-you state the hub last published for it, so a
+	// flip nobody pushed (the check grace running out) is still published.
+	published bool
 }
 
 // unionScopeLocked adds each of repos not already in sv's credential scope
@@ -199,6 +218,10 @@ type Registry struct {
 	supervisors map[string]*supervisor
 	subs        map[chan Change]struct{}
 	supSubs     map[string]map[chan SupervisorUpdate]struct{} // by supervisor id
+	// onNewSev1, when set, is called (on its own goroutine) for every new or
+	// worsened needs-you candidate a runtime push brings, so its cause is
+	// checked before it is shown (SetOnNewSev1).
+	onNewSev1 func(supervisorID string, e *hubpb.SupervisorEscalation)
 }
 
 // NewRegistry returns an empty registry. A client silent for longer than
@@ -530,20 +553,12 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
 		info.ContextHighTokens = sv.runtime.GetContext().GetTrimHighTokens()
 		info.PendingApprovals = int32(min(len(sv.runtime.GetPendingApprovals()), math.MaxInt32))
-		var openEsc, parkedEsc, triagingEsc int
-		for _, e := range sv.runtime.GetEscalations() {
-			switch e.GetDisposition() {
-			case "parked":
-				parkedEsc++
-			case "triaging":
-				triagingEsc++
-			default:
-				openEsc++
-			}
-		}
-		info.OpenEscalations = int32(min(openEsc, math.MaxInt32))
-		info.ParkedEscalations = int32(min(parkedEsc, math.MaxInt32))
-		info.TriagingEscalations = int32(min(triagingEsc, math.MaxInt32))
+		n := countEscalations(r.stampedRuntimeLocked(sv, now))
+		info.OpenEscalations = int32(min(n.open, math.MaxInt32))
+		info.ParkedEscalations = int32(min(n.parked, math.MaxInt32))
+		info.TriagingEscalations = int32(min(n.triaging, math.MaxInt32))
+		info.NeedsYouEscalations = int32(min(n.needsYou, math.MaxInt32))
+		info.DigestEscalations = int32(min(n.digest, math.MaxInt32))
 		info.InFlightSubagents = int32(min(len(sv.runtime.GetInFlightSubagents()), math.MaxInt32))
 	}
 	return info
@@ -692,8 +707,10 @@ func (r *Registry) TouchSupervisor(id string) error {
 }
 
 // SetSupervisorRuntime stores a copy of the managed supervisor's runtime
-// state, counts it as a heartbeat, and publishes it to the supervisor's
-// subscribers and ChangeSupervisors (the summary counts changed).
+// state, counts it as a heartbeat, and publishes it, stamped with the hub's
+// escalation checks, to the supervisor's subscribers and ChangeSupervisors
+// (the summary counts changed). Every new or worsened needs-you candidate it
+// brings is handed to the SetOnNewSev1 hook on its own goroutine.
 func (r *Registry) SetSupervisorRuntime(id string, st *hubpb.SupervisorRuntimeState) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -701,13 +718,21 @@ func (r *Registry) SetSupervisorRuntime(id string, st *hubpb.SupervisorRuntimeSt
 	if sv == nil {
 		return ErrSupervisorNotFound
 	}
+	now := r.now()
 	st = proto.CloneOf(st)
 	st.SupervisorId = id
 	sv.runtime = st
-	sv.lastSeen = r.now()
+	sv.lastSeen = now
 	sv.live = true
+	fresh := r.trackChecksLocked(sv, st, now)
+	r.syncNeedsYouLocked(sv, now)
 	r.publishLocked(Change{Kind: ChangeSupervisors})
-	r.publishSupervisorLocked(id, SupervisorUpdate{State: proto.CloneOf(st)})
+	r.publishSupervisorLocked(id, SupervisorUpdate{State: r.stampedRuntimeLocked(sv, now)})
+	if hook := r.onNewSev1; hook != nil {
+		for _, e := range fresh {
+			go hook(id, e)
+		}
+	}
 	return nil
 }
 
@@ -725,8 +750,9 @@ func (r *Registry) PublishSupervisorEvent(id string, ev *hubpb.SupervisorEvent) 
 	return nil
 }
 
-// SupervisorRuntime returns a copy of the supervisor's last runtime state:
-// ErrSupervisorNotFound for an unknown supervisor and ErrSupervisorNoState
+// SupervisorRuntime returns a copy of the supervisor's last runtime state,
+// with checked_at and needs_you stamped on its escalations from the hub's
+// checks: ErrSupervisorNotFound for an unknown supervisor and ErrSupervisorNoState
 // before its first push. The state is kept while the supervisor is offline.
 func (r *Registry) SupervisorRuntime(id string) (*hubpb.SupervisorRuntimeState, error) {
 	r.mu.Lock()
@@ -738,7 +764,7 @@ func (r *Registry) SupervisorRuntime(id string) (*hubpb.SupervisorRuntimeState, 
 	case sv.runtime == nil:
 		return nil, ErrSupervisorNoState
 	}
-	return proto.CloneOf(sv.runtime), nil
+	return r.stampedRuntimeLocked(sv, r.now()), nil
 }
 
 // SubscribeSupervisor returns a channel of updates for one supervisor and a
@@ -874,7 +900,9 @@ func (r *Registry) removeLocked(c *client) {
 
 // Sweep publishes ChangeClients once for every client that crossed from live
 // to stale since the last sweep, and drops clients silent for longer than
-// forgetAfter. The server calls it on a ticker.
+// forgetAfter. It publishes ChangeSupervisors, and the stamped state to the
+// supervisor's subscribers, when a supervisor's needs-you count changed with
+// no push (a sev1 whose check grace ran out). The server calls it on a ticker.
 func (r *Registry) Sweep() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -904,6 +932,10 @@ func (r *Registry) Sweep() {
 		}
 		if sv.live && !r.isSupervisorLive(sv, now) {
 			sv.live = false
+			svChanged = true
+		}
+		if r.syncNeedsYouLocked(sv, now) {
+			r.publishSupervisorLocked(id, SupervisorUpdate{State: r.stampedRuntimeLocked(sv, now)})
 			svChanged = true
 		}
 	}

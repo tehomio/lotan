@@ -156,8 +156,11 @@ Gates, all on the server:
 
 - **`auto_rotate`** (default `false`). Off, a rotation creates a pinned
   `security-rotate` approval card; an admin approval runs it. On, the rule runs
-  at once, and a rotation or verification failure raises an urgent
-  `security-rotation-failed` wake and `needs-human`.
+  at once, and a rotation or verification failure raises a
+  `security-rotation-failed` wake and `needs-human`. It is urgent (a sev1) when
+  a leak triggered the rotation, or when the credential changed but was not
+  verified; otherwise the old credential still works and the failure waits in
+  the supervisor's digest.
 - **`rotation_cooldown`** (`5m` to `168h`, default `1h`). A repeat inside the
   window is recorded as `cooldown_blocked` unless an admin passes `--force`. A
   force never replaces an approval.

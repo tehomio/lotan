@@ -423,6 +423,88 @@ func TestSecurityFlowScheduledRotationHonoursIntervalAndCooldown(t *testing.T) {
 	}
 }
 
+// TestSecurityWakesClassifyBySeverity runs the flow into each of its wake kinds
+// and classifies the wake: a leaked secret, and a rotation that leaves an
+// exposed or unusable credential, reach the person; everything else is the
+// supervisor's digest.
+func TestSecurityWakesClassifyBySeverity(t *testing.T) {
+	leak := []supervisorforge.SecretScanningAlert{{
+		Number: 5, State: "open", SecretType: "vault_token",
+		Locations: []supervisorforge.SecretLocation{{Path: "deploy/vault.env", StartLine: 1}},
+	}}
+	rule := SecurityRotationRule{Name: "kv-app", Backend: "vault_kv_v2", AutoRotate: true, SecretTypes: []string{"vault_token"}}
+	scheduled := SecurityRotationRule{Name: "kv-app", Backend: "vault_kv_v2", AutoRotate: true, RotateInterval: 24 * time.Hour}
+	no, yes := false, true
+	failed := func(rotated bool, verify *bool) *FakeSecurityRotator {
+		return &FakeSecurityRotator{Outcome: SecurityRotationOutcome{Status: security.RotationFailed, Rotated: rotated, VerifyPassed: verify}}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(w *secWorld)
+		kind  string
+		want  Severity
+		risk  []string
+	}{
+		{"secret leak", func(w *secWorld) { w.forge.SecretScanningAlerts = leak },
+			SecurityWakeSecretLeak, Sev1, []string{AtRiskSecurity}},
+		{"secret leak without a bead filer", func(w *secWorld) { w.forge.SecretScanningAlerts, w.flow.Beads = leak, nil },
+			SecurityWakeSecretLeak, Sev1, []string{AtRiskSecurity}},
+		{"leak rotation failed", func(w *secWorld) {
+			w.forge.SecretScanningAlerts, w.flow.Rotator, w.rules = leak, failed(false, nil), []SecurityRotationRule{rule}
+		}, SecurityWakeRotationFailed, Sev1, []string{AtRiskSecurity}},
+		{"leak rotation unverified", func(w *secWorld) {
+			w.forge.SecretScanningAlerts, w.flow.Rotator, w.rules = leak, failed(true, &no), []SecurityRotationRule{rule}
+		}, SecurityWakeRotationFailed, Sev1, []string{AtRiskProduction, AtRiskSecurity}},
+		{"scheduled rotation changed nothing", func(w *secWorld) {
+			w.flow.Rotator, w.rules = failed(false, nil), []SecurityRotationRule{scheduled}
+		}, SecurityWakeRotationFailed, Sev2, nil},
+		{"scheduled rotation failed verification", func(w *secWorld) {
+			w.flow.Rotator, w.rules = failed(true, &no), []SecurityRotationRule{scheduled}
+		}, SecurityWakeRotationFailed, Sev1, []string{AtRiskProduction}},
+		{"scheduled rotation was not propagated", func(w *secWorld) {
+			w.flow.Rotator, w.rules = failed(true, nil), []SecurityRotationRule{scheduled}
+		}, SecurityWakeRotationFailed, Sev1, []string{AtRiskProduction}},
+		{"scheduled rotation verified, cleanup failed", func(w *secWorld) {
+			w.flow.Rotator, w.rules = failed(true, &yes), []SecurityRotationRule{scheduled}
+		}, SecurityWakeRotationFailed, Sev2, nil},
+		{"rotation approval", func(w *secWorld) {
+			w.flow.Rotator, w.rules = &FakeSecurityRotator{}, []SecurityRotationRule{{Name: "eso", Backend: "adapter", RotateInterval: 24 * time.Hour}}
+		}, SecurityWakeRotateApproval, Sev2, nil},
+		{"CVE merge approval", func(w *secWorld) {
+			w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(1, "critical", "left-pad", "2.0.0", "go.mod")}
+			w.forge.PRs = []supervisorforge.PRSummary{renovateFix(9, "1111111", "left-pad", "2.0.0")}
+		}, SecurityWakeCVEApproval, Sev2, nil},
+		{"CVE needs a human", func(w *secWorld) {
+			w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(1, "critical", "a", "1.0.1", "secrets/go.mod")}
+		}, SecurityWakeCVENeedsHuman, Sev2, nil},
+		{"CVE without a bead filer", func(w *secWorld) {
+			w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(1, "critical", "a", "1.0.1", "go.mod")}
+			w.flow.Beads = nil
+		}, SecurityWakeCVEUnfiled, Sev2, nil},
+		{"audit due", func(w *secWorld) {
+			w.cfg.Security.AuditEnabled = true
+			w.flow.Mirror = &FakeSecurityMirror{Head: "c0ffee", Files: map[string]string{
+				".agents/lifecycle.toml": "[security_trigger]\nprefixes = [\"internal/auth/\"]\n", "internal/auth/token.go": "",
+			}}
+		}, SecurityWakeAuditDue, Sev2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newSecWorld(t)
+			tc.setup(w)
+			wakes := w.tick()
+			i := slices.IndexFunc(wakes, func(e WakeException) bool { return e.Kind == tc.kind })
+			if i < 0 {
+				t.Fatalf("wakes = %v, want %s", wakeKinds(wakes), tc.kind)
+			}
+			e := wakes[i]
+			sev, risk, impact := Classify(e.Flow, e.Kind, e.Severity, e.Facts)
+			if sev != tc.want || !slices.Equal(risk, tc.risk) || (impact != "") != (tc.want == Sev1) {
+				t.Fatalf("Classify = %s %v %q, want %s %v and an impact only for a sev1", sev, risk, impact, tc.want, tc.risk)
+			}
+		})
+	}
+}
+
 func TestSecurityFlowPeriodicAudit(t *testing.T) {
 	t.Run("empty trigger records a skipped audit", func(t *testing.T) {
 		w := newSecWorld(t)

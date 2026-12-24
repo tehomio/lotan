@@ -292,6 +292,17 @@ func TestHostIngestSecurityFindingsPersistsAndTriagesImmediately(t *testing.T) {
 	if !secNotified {
 		t.Fatal("expected OnSecurityChange callback after Rotate")
 	}
+
+	// A rotation that changed the credential but failed says so, which is
+	// what makes its security-rotation-failed wake a sev1.
+	adapter.Rotator = fakeRotateExec{res: hubrotate.Result{Status: hubrotate.StatusFailed, Rotated: true}, err: errors.New("propagation exited 1")}
+	out, err = adapter.Rotate(ctx, supervisorflows.SecurityRotationRequest{
+		Rule: supervisorflows.SecurityRotationRule{Name: "r1", Backend: security.RotationBackendVaultKVv2}, HubRepoID: repoID,
+		Trigger: security.RotationTriggerScheduled,
+	})
+	if err != nil || out.Status != security.RotationFailed || !out.Rotated || out.VerifyPassed != nil {
+		t.Fatalf("Rotate failure after the change = (%+v, %v), want failed, rotated and unverified", out, err)
+	}
 }
 
 func TestHostIngestBlocksPollSourceRelabelingAcrossPoll(t *testing.T) {

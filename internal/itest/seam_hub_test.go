@@ -6948,8 +6948,8 @@ timeout = "10s"
 		t.Errorf("the needs-human leak bead %s was admitted to the drain list", lb.ID)
 	}
 	leakWake := sup.waitKind(t, "security", "security-secret-leak")
-	if f := wakeFacts(t, leakWake); f["urgent"] != true || f["bead"] != lb.ID || f["file_path"] != "deploy/app.env" {
-		t.Errorf("the leak wake facts %v, want an urgent wake naming bead %s and deploy/app.env", f, lb.ID)
+	if f := wakeFacts(t, leakWake); f["urgent"] != true || f["bead"] != lb.ID || f["file_path"] != "deploy/app.env" || fmt.Sprint(f["at_risk"]) != "[security]" {
+		t.Errorf("the leak wake facts %v, want an urgent wake with security at risk (sev1) naming bead %s and deploy/app.env", f, lb.ID)
 	}
 	sup.waitKind(t, "security", "security-rotate-approval")
 	WaitFor(t, hubWait, "the security SSE event", func() bool { return sse("security") })

@@ -417,6 +417,7 @@ func (a *HubSecurityAdapter) Rotate(ctx context.Context, req supervisorflows.Sec
 	})
 	out := supervisorflows.SecurityRotationOutcome{
 		Status:       string(res.Status),
+		Rotated:      res.Rotated,
 		VerifyPassed: res.VerifyPassed,
 	}
 	switch {

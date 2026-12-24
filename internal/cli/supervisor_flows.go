@@ -86,7 +86,7 @@ func newSupervisorFlowKit(cfg config.Config, home string, server config.Server, 
 }
 
 // newSupervisorFlowKitWithStore registers closeout, renovate, unblock,
-// self_release, alerts, deploy, defects and security with their production adapters, plus one
+// self_release, alerts, chores, deploy, defects and security with their production adapters, plus one
 // CustomPluginFlow per custom plugin that has a command. targets names the
 // repositories the flows act on and hub (nil when [server] is not enabled) is
 // the Hub's HTTP API for the remote ones. One ApprovalStore over store backs
@@ -115,6 +115,7 @@ func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config
 			GH:     ghCloseout{cfg: cfg.Forge},
 		},
 		&supervisorflows.RenovateFlow{Beads: &bdFixBeads{}, Targets: renovateTargets(targets)},
+		&supervisorflows.ChoresFlow{Beads: &bdChoreBeads{}, Repos: choreRepos(targets)},
 		&supervisorflows.UnblockFlow{Source: unblockSource},
 		release,
 		&supervisorflows.AlertsFlow{Home: home, Beads: &bdAlertBeads{}, FeedClient: &supervisorflows.AlertsFeedClient{Home: home}},
@@ -382,6 +383,25 @@ func (g gitSecurityMirror) ListHeadFiles(_ context.Context, repoRoot, head strin
 		}
 	}
 	return files, nil
+}
+
+// choreRepos names the local repositories whose human chores the chores flow
+// scans: every local target, since a chore bead lives in its repository's
+// tracker.
+func choreRepos(targets targetResolver) func(context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		resolved, err := targets.Resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, t := range resolved {
+			if t.Local && t.RepoRoot != "" {
+				out = append(out, t.RepoRoot)
+			}
+		}
+		return out, nil
+	}
 }
 
 // noRelay is the ActionRelay of a supervisor with no Hub to relay through.

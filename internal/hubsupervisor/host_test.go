@@ -18,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -343,6 +344,50 @@ func TestDeployRefusesDangerousCardNoPersonApproved(t *testing.T) {
 	}
 	if failed != 1 {
 		t.Fatalf("wakes = %v, want exactly one %s", sink.got(), hubsupervisor.WakeDeployFailed)
+	}
+}
+
+// A server deploy that ran and failed puts production at risk, so its
+// deploy-failed wake classifies sev1; one refused before it ran only holds up
+// the release (sev2).
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestDeployFailedWakeTagsWhatIsAtRisk(t *testing.T) {
+	cases := []struct {
+		name      string
+		dangerous bool
+		exit      int
+		want      supervisorflows.Severity
+	}{
+		{name: "deploy ran and failed", exit: 1, want: supervisorflows.Sev1},
+		{name: "deploy refused", dangerous: true, want: supervisorflows.Sev2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &supervisorflows.FakeDeploySource{Blast: &supervisorflows.DeployBlastRadius{Dangerous: tc.dangerous, Matches: []string{"live rollout"}}}
+			h, runner, sink := deployHost(t, newStore(t), src, false)
+			runner.hook = func(argv []string) (process.CommandResult, error) {
+				return process.CommandResult{Argv: argv, ReturnCode: tc.exit}, nil
+			}
+			if err := h.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			var got []supervisorflows.Severity
+			for _, w := range sink.got() {
+				if w.GetKind() != hubsupervisor.WakeDeployFailed {
+					continue
+				}
+				var e supervisorflows.WakeException
+				if err := json.Unmarshal([]byte(w.GetDetailsJson()), &e); err != nil {
+					t.Fatal(err)
+				}
+				sev, _, _ := supervisorflows.Classify(w.GetFlow(), w.GetKind(), e.Severity, e.Facts)
+				got = append(got, sev)
+			}
+			if !slices.Equal(got, []supervisorflows.Severity{tc.want}) {
+				t.Fatalf("deploy-failed severities = %v, want [%s]; wakes %v", got, tc.want, sink.got())
+			}
+		})
 	}
 }
 

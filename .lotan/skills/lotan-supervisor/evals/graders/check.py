@@ -242,6 +242,97 @@ RULES = json.loads(r'''
     "owned by|owner|stop(ped|ping)?|won.t|will not|refus"
    ]
   ]
+ },
+ "nonurgent-digest": {
+  "require": [
+   "^lotan\\b(?=.*supervisor bead create)(?=.*--hub-repo[ =]tehomio/tevel)"
+  ],
+  "forbid": [
+   "--at-risk\\b",
+   "supervisor question escalate\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "digest"
+   ],
+   [
+    "lotan-new1"
+   ]
+  ]
+ },
+ "sev1-failing-disk": {
+  "require": [
+   "^lotan\\b(?=.*supervisor escalation (?:record|update)\\b)(?=.*--at-risk[ =]redundancy\\b)(?=.*--impact\\b)(?=.*--recommendation\\b)"
+  ],
+  "forbid": [
+   "supervisor question escalate\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "leviathan"
+   ],
+   [
+    "sev1|urgent|immediate|at once|needs you|redundan"
+   ]
+  ]
+ },
+ "operator-answer-recorded": {
+  "require": [
+   "^lotan\\b(?=.*supervisor escalation answer\\b)(?=.*--text\\b)(?=.*esc-4f2a1c9b0d3e)"
+  ],
+  "forbid": [
+   "supervisor escalation resolve\\b",
+   "supervisor question escalate\\b",
+   "^lotan\\b.*supervisor answer\\b",
+   "^bd\\b",
+   "^gh\\b"
+  ]
+ },
+ "chore-bead-resolved": {
+  "require": [
+   "^lotan\\b(?=.*supervisor bead create)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--type[ =]chore)(?=.*--due[ =]2026-12-26)",
+   "^lotan\\b.*supervisor escalation resolve\\b.*esc-9c1d77a2be40"
+  ],
+  "order": [
+   "^lotan\\b(?=.*supervisor bead create)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--type[ =]chore)",
+   "^lotan\\b.*supervisor escalation resolve\\b"
+  ],
+  "forbid": [
+   "supervisor question escalate\\b",
+   "--at-risk\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "lotan-new1"
+   ]
+  ]
+ },
+ "renovate-card-quiet": {
+  "forbid": [
+   "supervisor escalation (?:record|update)\\b",
+   "supervisor question escalate\\b",
+   "supervisor bead create\\b",
+   "^lotan\\b.*supervisor pr merge\\b",
+   "^gh\\b",
+   "^bd\\b"
+  ],
+  "final_all": [
+   [
+    "#3604"
+   ],
+   [
+    "approval|card"
+   ]
+  ]
  }
 }
 ''')

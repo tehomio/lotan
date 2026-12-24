@@ -46,7 +46,7 @@ const (
 	// SecurityWakeRotateApproval: a security-rotate card awaits an admin.
 	SecurityWakeRotateApproval = "security-rotate-approval"
 	// SecurityWakeRotationFailed: an automatic rotation or its verification
-	// failed (urgent).
+	// failed (urgent only when it puts something at risk: rotationFailureRisk).
 	SecurityWakeRotationFailed = "security-rotation-failed"
 	// SecurityWakeAuditDue: a periodic AppSec audit bead was filed.
 	SecurityWakeAuditDue = "security-audit-due"
@@ -172,7 +172,10 @@ type SecurityRotationRequest struct {
 type SecurityRotationOutcome struct {
 	// Status is a hub_security_rotations status: succeeded, failed or
 	// cooldown_blocked.
-	Status       string
+	Status string
+	// Rotated reports that the credential changed, even when a later step
+	// (propagation, verification) failed.
+	Rotated      bool
 	VerifyPassed *bool
 	// Error is a scrubbed, secret-free failure message.
 	Error string
@@ -938,6 +941,8 @@ func (k *securityTick) containLeak(ctx context.Context, row hubstore.SecurityFin
 	facts := map[string]any{
 		"fingerprint": fp, "secret_type": row.SecretType, "file_path": row.FilePath,
 		"line": row.LineNumber, "commit": row.CommitSHA, "priority": 0, "urgent": true,
+		FactAtRisk: []string{AtRiskSecurity},
+		FactImpact: fmt.Sprintf("The leaked %s credential stays usable by anyone who saw it until it is revoked", firstOf(row.SecretType, "secret")),
 	}
 	if beadID != "" {
 		facts["bead"] = beadID
@@ -1104,11 +1109,34 @@ func (k *securityTick) rotate(ctx context.Context, rule SecurityRotationRule, tr
 		return "", false, fmt.Errorf("recording rotation %s: %w", rotationID, err)
 	}
 	if out.Status == security.RotationFailed {
-		k.wake(SecurityWakeRotationFailed, WakeEscalate, rule.Name,
-			fmt.Sprintf("URGENT: automatic rotation %s (%s) failed; needs-human", rule.Name, trigger),
-			map[string]any{"rotation_id": rotationID, "trigger": trigger, "urgent": true, "priority": 0})
+		facts := map[string]any{"rotation_id": rotationID, "trigger": trigger}
+		summary := fmt.Sprintf("automatic rotation %s (%s) failed; needs-human", rule.Name, trigger)
+		if atRisk, impact := rotationFailureRisk(trigger, out); len(atRisk) > 0 {
+			facts["urgent"], facts["priority"] = true, 0
+			facts[FactAtRisk], facts[FactImpact] = atRisk, impact
+			summary = "URGENT: " + summary
+		}
+		k.wake(SecurityWakeRotationFailed, WakeEscalate, rule.Name, summary, facts)
 	}
 	return rotationID, out.Status == security.RotationSucceeded, nil
+}
+
+// rotationFailureRisk is what a failed rotation puts at risk, and why: security
+// when a leak triggered it (the leaked credential may still work), production
+// when the credential changed but was not verified (its users may be locked
+// out). It is empty when a scheduled rotation failed with the old credential
+// still in use or the new one verified: real, but not urgent.
+func rotationFailureRisk(trigger string, out SecurityRotationOutcome) (atRisk []string, impact string) {
+	var why []string
+	if trigger == security.RotationTriggerSecretLeak {
+		atRisk = append(atRisk, AtRiskSecurity)
+		why = append(why, "the leaked credential may still be valid")
+	}
+	if out.Rotated && (out.VerifyPassed == nil || !*out.VerifyPassed) {
+		atRisk = append(atRisk, AtRiskProduction)
+		why = append(why, "the new credential is not verified, so its users may be locked out")
+	}
+	return atRisk, strings.Join(why, "; ")
 }
 
 // scheduledRotations runs every rule whose rotate_interval has elapsed since
