@@ -296,7 +296,10 @@ scheduler, drop a hub lease, or wipe the host's shared Go build cache:
    before opening any config, store, or telemetry pipeline. `lotan devops` is
    refused only for `devops record --store` / `--push`, and `lotan supervisor` only
    outside `supervisor plugins` and `supervisor devops`, so `devops check`,
-   `status --local`, `report` and `supervisor devops|plugins --json` stay probe-able.
+   `status --local`, `report` and `supervisor devops|plugins|security --json` stay probe-able.
+   `lotan security record`, `audit` and `rotate` are refused too, except `audit --list`
+   and `rotate --list` (parsed with the verbs' own flags, so a malformed invocation
+   refuses); `security status|list|show` stay probe-able.
 3. **Live-agent `lotan release` guard:** `lotan release` without `--run` refuses
    to release a run whose worker has not exited (`!WorkerExited()`) and is still
    alive—either because its recorded `WorkerPID` exists or because the caller
