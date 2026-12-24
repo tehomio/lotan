@@ -65,7 +65,7 @@ func TestVersionPrintsTheStampedVersion(t *testing.T) {
 }
 
 func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{{"--bogus"}, nil, {"serve", "--stale-after=0"}, {"serve", "extra"}, {"serve", "--stale-after=1m", "--forget-after=30s"}} {
+	for _, args := range [][]string{{"--bogus"}, nil, {"serve", "--stale-after=0"}, {"serve", "extra"}, {"serve", "--stale-after=1m", "--forget-after=30s"}, {"serve", "--allowed-origins=app.example"}, {"serve", "--allowed-origins=https://app.example/path"}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(context.Background(), args, &stdout, &stderr, nil); code != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, code)
@@ -178,6 +178,7 @@ func register(t *testing.T, addr string, opts ...grpc.DialOption) error {
 	return err
 }
 
+// @spec-drift-reviewed: lotan-tkyh
 // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestHubServeAnswersHTTPAndGRPCOnOnePortWithTheCreatedToken(t *testing.T) {
 	addr := startServe(t, io.Discard)

@@ -581,6 +581,38 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 )`,
 		},
 	},
+	{
+		// v14, not v13: v11 and v13 are reserved for other in-flight epics
+		// (lotan-rmmq, lotan-cxpa7). The runner applies each version by
+		// presence, so a store that reached v14 first still takes v11 and v13
+		// when they land.
+		version: 14,
+		// Browser sign-in sessions. The cookie secret is stored only as a
+		// SHA-256 hash (session_hash); session_id is a separate, non-secret
+		// identifier used to list and revoke. The role is fixed per session
+		// and the lifetimes are chosen by the caller, so nothing here encodes
+		// a default. actor_subject carries the identity provider's subject on
+		// audit rows written for people.
+		statements: []string{
+			`CREATE TABLE hub_sessions (
+  session_id          TEXT PRIMARY KEY,
+  session_hash        TEXT NOT NULL UNIQUE,
+  subject             TEXT NOT NULL,
+  username            TEXT NOT NULL,
+  role                TEXT NOT NULL CHECK (role IN ('viewer','operator','admin')),
+  host                TEXT NOT NULL,
+  auth_time           TEXT NOT NULL,
+  created_at          TEXT NOT NULL,
+  last_seen_at        TEXT NOT NULL,
+  idle_timeout_ms     BIGINT NOT NULL,
+  idle_expires_at     TEXT NOT NULL,
+  absolute_expires_at TEXT NOT NULL,
+  revoked_at          TEXT
+)`,
+			`CREATE INDEX idx_hub_sessions_subject ON hub_sessions (subject)`,
+			`ALTER TABLE hub_action_audit ADD COLUMN actor_subject TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 // LatestSchemaVersion returns the highest migration version defined by hubstore.

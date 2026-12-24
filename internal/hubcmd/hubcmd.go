@@ -35,6 +35,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubui"
 	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/worker"
@@ -106,11 +107,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready fun
 	if len(args) > 0 && args[0] == "token" {
 		return tokenCmd(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "session" {
+		return sessionCmd(ctx, args[1:], stdout, stderr)
+	}
 	flags := pflag.NewFlagSet(program, pflag.ContinueOnError)
 	flags.SetOutput(stderr)
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	flags.Usage = func() {
-		_, _ = fmt.Fprintf(stderr, "usage: %[1]s --version\n       %[1]s serve [flags]\n       %[1]s token mint|list|revoke [flags]\n\n"+
+		_, _ = fmt.Fprintf(stderr, "usage: %[1]s --version\n       %[1]s serve [flags]\n       %[1]s token mint|list|revoke [flags]\n       %[1]s session list|revoke [flags]\n\n"+
 			"%[1]s %[2]s hosts %[3]s for clients >= %[4]s.\n",
 			program, version, hubpb.HubService_ServiceDesc.ServiceName, hubversion.Min())
 		flags.PrintDefaults()
@@ -183,7 +187,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	forgetAfter := flags.Duration("forget-after", forgetDefault, "silence after which a client is dropped (0 keeps stale clients until forgotten)")
 	tokenFile := flags.String("token-file", envString(envTokenFile, config.DefaultServerTokenFile()), "private (0600) bearer-token file; created when missing")
 	insecureNoAuth := flags.Bool("insecure-no-auth", false, "serve the API and gRPC without authentication (trusted networks only)")
-	allowedOrigins := flags.StringSlice("allowed-origins", nil, "extra origins (host[:port] or scheme://host[:port]) allowed to attach terminals")
+	allowedOrigins := flags.StringSlice("allowed-origins", nil, "extra origins (http(s)://host[:port]) allowed credentialed CORS, cookie-authenticated changes and terminal attach")
 	doltTLS := flags.String("dolt-tls", envString(envDoltTLS, ""), "TLS mode for shared Dolt trackers: empty (none), true, skip-verify or preferred")
 	dispatchFlags := BindServeFlags(flags)
 	if err := flags.Parse(args); err != nil {
@@ -199,6 +203,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		return usageErr(flags, errors.New("--stale-after must be positive"))
 	case *forgetAfter < 0 || (*forgetAfter > 0 && *forgetAfter <= *staleAfter):
 		return usageErr(flags, errors.New("--forget-after must be 0 or longer than --stale-after"))
+	}
+	if err := hubserver.ValidateAllowedOrigins(*allowedOrigins); err != nil {
+		return usageErr(flags, fmt.Errorf("--allowed-origins: %w", err))
 	}
 	cfg, err := dispatchFlags.Resolve()
 	if err != nil {
@@ -385,6 +392,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host.QueueApprovalDecided(a)
 			}
 		},
+	}
+	if cfg.OIDC != nil {
+		srvOpts.OIDC = oidcrp.New(cfg.OIDC)
+		log.Info("OIDC sign-in enabled", "issuer", cfg.OIDC.Issuer, "public_urls", len(cfg.OIDC.PublicURLs))
 	}
 	var (
 		prCloseout     *hubcloseout.PRCloseoutWorker
