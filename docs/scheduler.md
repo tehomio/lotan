@@ -279,8 +279,8 @@ persona and bound provider, from the tier ladder. On session start the Lotan
 `reviewer-routing` extension registers one native Pi runtime agent per bound
 provider and review persona, named `shachar-review-<provider>-<persona>`, through
 pi-subagents' runtime-agent-register event, carrying that binding's model and
-thinking. The review personas are `plan-architect`, `review-senior-engineer`,
-`sdet` and `test-verifier`. On each `subagent` call that targets a review
+thinking. The review personas are `plan-architect`, `qa-breaker`,
+`review-senior-engineer`, `sdet` and `test-verifier`. On each `subagent` call that targets a review
 persona, the pane's provider is the live session's provider (`anthropic-account-N`
 reads as `anthropic`), else the run journal's spawn provider. Every other bound
 provider is weighed by its headroom in `~/.lotan/usage.json`, and the
@@ -309,6 +309,25 @@ latched `google-ai-ultra` pane sends delegable builders to `agy` and reviews
 to native Claude. Native `google-ai-ultra` reviewers are never chosen during
 the fallback, and a call `pi-subagents` cannot run as `external-cli` (model or
 other overrides, unresolved placeholders, input over 16 KiB) stays on Pi/Claude.
+The latch is read at every launch, never baked into settings: a reviewer
+launched under its own name (which `pi-subagents` would otherwise resolve
+through the rendered `agentOverridesByProvider` table, binding an `anthropic`
+session's reviewers to `google-ai-ultra`) or under its
+`shachar-review-google-ai-ultra-<persona>` agent goes to the pane's own family
+or `agy`; when no own-family runtime agent is registered for it the call is
+pinned to the reviewer's own-family `reviewerBindings` model. A reviewer
+launched with a `google-ai-ultra/...` `model` pin (on the call, in its
+`options`, or on a task or chain item) has that pin replaced with the
+`reviewerBindings` model of the provider it is routed to; a call-level pin
+first moves onto each nested item, so other personas in the call keep it. Any
+other pinned `model` is still the caller's choice. Once the latch expires the next
+launch routes cross-family again with no new render. A `subagent` result that
+reports a `google-ai-ultra` HTTP 429 is recorded in the latch (a foreground
+child loads no Lotan extension), and once the latch holds the result gains a
+note telling the caller to retry the launch unchanged without asking anyone;
+the retry routes to Claude or `agy`. A session running on `google-ai-ultra`
+itself (a background child or a pane) that gets a 429 while the latch holds
+switches to its Claude `reviewerBindings` model before Pi's automatic retry.
 The same extension latches the fallback itself: two `google-ai-ultra` HTTP 429s
 within five minutes, or one monthly-quota 429, set the file under its lock.
 `lotan fallback status` explains an active or forced latch that is not
@@ -321,7 +340,14 @@ fallback is effective or inactive.
 For Pi, plain `lotan activate` in user or consumer scope merges the ladder's
 `subagents` bindings into `$PI_CODING_AGENT_DIR/settings.json` (no
 `modelScope`, every other key kept; in a consumer repository it also re-renders
-`~/.lotan/repos/<hash>/rendered/.pi/settings.json`), and plain `lotan init`
+`~/.lotan/repos/<hash>/rendered/.pi/settings.json`). When an activation
+changes or drops a model binding the file held (for example a hand edit), it
+first copies the file to `settings.json.bak-<UTC stamp>` and prints one
+`activation: replaced N model binding(s) ...` line to stderr naming the
+entries and the backup. The same holds for source-scope `lotan activate
+<profile>` and `lotan init` on the checkout's `.pi/settings.json`, for
+`lotan update` re-rendering registered consumers, and for the release
+watcher's re-render (its notice goes to the loop's stderr). Plain `lotan init`
 installs inlined persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/` and
 `~/.gemini/config/plugins/lotan/agents/` (plus per-repository overlay agy
 agents `agy-ovl-<h8>-<name>.md`). The reviewer-routing extension reads bindings

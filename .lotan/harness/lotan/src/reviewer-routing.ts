@@ -18,13 +18,19 @@
 // chars of sha256(owner_repo_key || repo_key), passing `ovl-<h8>-<name>` as launch.mjs's 4th arg.
 // On a `subagent` tool_call: review personas route cross-family (or to agy during fallback),
 // delegable builders route to agy on latched google-ai-ultra panes, and remaining calls to a
-// registered overlay persona rewrite to `lotan-ovl-<name>`. Never throws.
+// registered overlay persona rewrite to `lotan-ovl-<name>`. The fallback latch is read at every
+// launch: during it a reviewer named directly or by its google-ai-ultra runtime agent goes to the
+// pane's own family or agy (pinned to its own-family model when no such agent registered, and a
+// google-ai-ultra model pin on a reviewer is replaced with its routed provider's binding), a
+// subagent result reporting a google-ai-ultra 429 is recorded and gains a retry note once latched,
+// and a google-ai-ultra session hit by a 429 under the latch moves to its Claude binding before
+// Pi's automatic retry. Never throws.
 import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants as fsConstants, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { HarnessApi, HarnessContext } from "./adapter.ts";
-import { PROVIDER_GOOGLE_AI_ULTRA, readAgyFallback } from "./agy-fallback.ts";
+import { classify429, PROVIDER_GOOGLE_AI_ULTRA, readAgyFallback, recordAgyFallback429 } from "./agy-fallback.ts";
 import type { AgyFallbackView } from "./agy-fallback.ts";
 import * as A from "./attrs.ts";
 import { parseTraceparent } from "./contract.ts";
@@ -40,6 +46,7 @@ export const OVERLAY_AGENT_PREFIX = "lotan-ovl-";
 export const RUNTIME_AGENT_REGISTER_EVENT = "pi-subagents:runtime-agent-register:v1";
 export const REVIEW_PERSONAS = [
   "plan-architect",
+  "qa-breaker",
   "review-senior-engineer",
   "sdet",
   "test-verifier",
@@ -110,6 +117,10 @@ export interface ReviewerRoutingDeps {
   lookupPaths?: (cwd: string) => Promise<LotanPaths | undefined>;
   /** Warning sink (default process.stderr.write). */
   warn?: (line: string) => void;
+  /** Resolves once the agy-fallback latch writer has finished its queued work (registerAgyFallback().settled). */
+  fallbackSettled?: () => Promise<void>;
+  /** Records one google-ai-ultra HTTP 429 a subagent result reported (default recordAgyFallback429). */
+  record429?: (now: number, quotaExhausted: boolean) => Promise<unknown>;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -711,14 +722,17 @@ type RewriteTarget = { item: Record<string, unknown>; persona: string; structure
 function collectTargets(
   input: Record<string, unknown>,
   routable: (persona: string) => boolean,
-  skipPinnedModel = true,
+  skipPinnedModel: boolean | ((item: Record<string, unknown>) => boolean) = true,
+  alias: (agent: string) => string = (agent) => agent,
 ): RewriteTarget[] {
+  const skipPinned = (item: Record<string, unknown>): boolean =>
+    typeof skipPinnedModel === "function" ? skipPinnedModel(item) : skipPinnedModel && pinsModel(item);
   const out: RewriteTarget[] = [];
   const seen = new Set<Record<string, unknown>>();
   const maybeAdd = (item: Record<string, unknown>, nested: boolean) => {
     if (seen.has(item) || typeof item.agent !== "string") return;
-    const persona = item.agent.trim();
-    if (!routable(persona) || (skipPinnedModel && nested && pinsModel(item))) return;
+    const persona = alias(item.agent.trim());
+    if (!routable(persona) || (nested && skipPinned(item))) return;
     seen.add(item);
     out.push({ item, persona, structured: nested });
   };
@@ -859,7 +873,50 @@ function resolveTraceparent(env: Record<string, string | undefined>): { bound: b
 }
 
 /** Where one subagent target goes: agy, a native reviewer on `provider`, or nowhere (unchanged). */
-type Decision = { kind: "agy" } | { kind: "native"; provider: string } | undefined;
+type Decision = { kind: "agy" } | { kind: "native"; provider: string } | { kind: "pin"; model: string } | undefined;
+
+const GEMINI_REVIEW_PREFIX = `${REVIEW_AGENT_PREFIX}${PROVIDER_GOOGLE_AI_ULTRA}-`;
+
+/** The pi-subagents `model` value for a binding: `provider/id`, with `:<thinking>` when set. */
+function pinnedModel(binding: Binding): string {
+  return binding.thinking === undefined ? binding.model : `${binding.model}:${binding.thinking}`;
+}
+
+/** The text of a tool result's content blocks. */
+function resultText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) => (isPlainObject(block) && block.type === "text" && typeof block.text === "string" ? block.text : ""))
+    .filter((t) => t !== "")
+    .join("\n");
+}
+
+/** Whether a `model` value pins native google-ai-ultra. */
+function isGeminiModel(model: unknown): boolean {
+  return typeof model === "string" && model.trim().startsWith(`${PROVIDER_GOOGLE_AI_ULTRA}/`);
+}
+
+/** During the fallback a nested item's own model pin is the caller's choice unless it pins google-ai-ultra. */
+function skipNonGeminiPin(item: Record<string, unknown>): boolean {
+  return pinsModel(item) && !isGeminiModel(item.model);
+}
+
+/** Every nested item of a structured call (tasks, chain steps and their parallel items, parallel workflow args). */
+function nestedItems(input: Record<string, unknown>): Record<string, unknown>[] {
+  return collectTargets(input, () => true, false).filter((t) => t.structured).map((t) => t.item);
+}
+
+/** Whether an item (or the call's options) targets native google-ai-ultra. */
+function targetsGemini(item: Record<string, unknown>): boolean {
+  const agent = typeof item.agent === "string" ? item.agent.trim() : "";
+  const model = readOption(item, "model");
+  return agent.startsWith(GEMINI_REVIEW_PREFIX) || (typeof model === "string" && model.trim().startsWith(`${PROVIDER_GOOGLE_AI_ULTRA}/`));
+}
+
+export const FALLBACK_RETRY_NOTE =
+  "Lotan: google-ai-ultra answered HTTP 429 and the Gemini fallback is latched (~/.lotan/agy-fallback.json). " +
+  "Retry the failed subagent launch now, unchanged, without asking anyone: while the latch holds Lotan routes " +
+  "every reviewer to this session's own provider or the lotan-agy delegate, never to google-ai-ultra.";
 
 export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDeps = {}): void {
   const read = deps.read ?? readSnapshot;
@@ -908,6 +965,15 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   // This session's review and build personas: canonical plus rendered overlay personas.
   let reviewSet: ReadonlySet<string> = REVIEW_SET;
   let buildSet: ReadonlySet<string> = BUILD_SET;
+  // Review persona -> provider -> binding as read at session start, registered or not: during the
+  // fallback a reviewer with no registered same-family agent is pinned to its own-family model.
+  const reviewBindings = new Map<string, Map<string, Binding>>();
+  // tool_call ids of subagent calls that sent a target to google-ai-ultra, for their tool_result.
+  const geminiCalls = new Set<string>();
+  // The persona this session runs as when it is a bound subagent child (snapshot at load).
+  const selfPersona = nonEmpty(readBinding(env)?.persona);
+  const fallbackSettled = deps.fallbackSettled ?? (async () => {});
+  const record429 = deps.record429 ?? ((at: number, quota: boolean) => recordAgyFallback429(at, quota));
 
   function journalRoute(): PaneRoute | undefined {
     if (!routeResolved) {
@@ -939,6 +1005,8 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     routable.clear();
     agyAgents.clear();
     overlayAgents.clear();
+    reviewBindings.clear();
+    geminiCalls.clear();
     route = undefined;
     routeResolved = false;
     reviewSet = REVIEW_SET;
@@ -1041,6 +1109,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
 
       const reviewCandidates = new Set<string>([...REVIEW_SET, ...overlayNames]);
       for (const [persona, providers] of readReviewerBindings(cwd, rendered, consumer, env, homeDir, reviewCandidates)) {
+        reviewBindings.set(persona, providers);
         const base = readPersonaDefinition(cwd, persona, rendered, consumer, env, homeDir);
         if (base === undefined) continue;
         const registered = [...providers].filter(([provider, binding]) =>
@@ -1105,7 +1174,14 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   }
 
   /** The agy-fallback routing matrix; mutates `input` in place. */
-  function fallbackRoute(input: Record<string, unknown>, targets: RewriteTarget[], self: string, snapshot: Snapshot | null | typeof SNAPSHOT_ABSENT, view: AgyFallbackView): void {
+  function fallbackRoute(
+    input: Record<string, unknown>,
+    targets: RewriteTarget[],
+    self: string,
+    snapshot: Snapshot | null | typeof SNAPSHOT_ABSENT,
+    view: AgyFallbackView,
+    alias: (agent: string) => string,
+  ): void {
     const weigh = memoHeadroom(snapshot);
     const agyHeadroom = weigh(PROVIDER_GOOGLE_AI_ULTRA);
     // Without a usage snapshot a manual latch still trusts agy's quota.
@@ -1147,15 +1223,39 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       }
       if (chosen === undefined && agyUnweighed) chosen = PROVIDER_GOOGLE_AI_ULTRA;
       if (chosen === PROVIDER_GOOGLE_AI_ULTRA) return { kind: "agy" };
-      if (chosen === undefined) {
-        const home = self === PROVIDER_GOOGLE_AI_ULTRA ? PROVIDER_ANTHROPIC : self;
-        chosen = providers.includes(home) ? home : undefined;
-      }
-      return chosen === undefined ? undefined : { kind: "native", provider: chosen };
+      const home = self === PROVIDER_GOOGLE_AI_ULTRA ? PROVIDER_ANTHROPIC : self;
+      if (chosen === undefined) chosen = providers.includes(home) ? home : undefined;
+      if (chosen !== undefined) return { kind: "native", provider: chosen };
+      // No registered own-family agent: pin the own-family model so pi-subagents never falls back to
+      // the rendered agentOverridesByProvider table (which binds this reviewer to google-ai-ultra).
+      const binding = reviewBindings.get(t.persona)?.get(home);
+      return binding === undefined ? undefined : { kind: "pin", model: pinnedModel(binding) };
+    };
+
+    // While the latch holds a reviewer is never launched on a google-ai-ultra model pin: the pin is
+    // replaced with the binding of the provider the reviewer is routed to (dropped for agy or when
+    // none is bound). A call-level pin first moves onto each nested item, so non-reviewers keep it.
+    const homeProvider = self === PROVIDER_GOOGLE_AI_ULTRA ? PROVIDER_ANTHROPIC : self;
+    const unpin = (t: RewriteTarget, d: Decision): void => {
+      const opts = t.item === input && isPlainObject(input.options) ? input.options : undefined;
+      if (!reviewSet.has(t.persona) || !(isGeminiModel(t.item.model) || isGeminiModel(opts?.model))) return;
+      if (isGeminiModel(opts?.model)) delete opts!.model;
+      const provider = d?.kind === "native" ? d.provider : d === undefined ? homeProvider : undefined;
+      const binding = provider === undefined ? undefined : reviewBindings.get(t.persona)?.get(provider);
+      const model = d?.kind === "pin" ? d.model : binding === undefined ? undefined : pinnedModel(binding);
+      if (model === undefined) delete t.item.model;
+      else t.item.model = model;
     };
 
     const apply = (allowAgy: boolean) => {
       let blockingAgy = false;
+      const callPin = readOption(input, "model");
+      const nested = nestedItems(input);
+      if (isGeminiModel(callPin) && nested.length > 0) {
+        for (const item of nested) if (!pinsModel(item)) item.model = callPin;
+        delete input.model;
+        if (isPlainObject(input.options)) delete input.options.model;
+      }
       for (const t of targets) {
         const d = decide(t, allowAgy);
         if (d?.kind === "agy") {
@@ -1164,7 +1264,11 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
           blockingAgy ||= blockingSingle;
         } else if (d?.kind === "native") {
           t.item.agent = reviewAgentName(d.provider, t.persona);
+        } else if (d?.kind === "pin") {
+          t.item.agent = t.persona;
+          t.item.model = d.model;
         }
+        unpin(t, d);
       }
       if (blockingAgy) {
         input.tasks = [{ agent: input.agent, task: input.task }];
@@ -1183,7 +1287,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     if (!fitsWorkflowInput(input)) {
       restore();
       // The restored input holds fresh item objects: re-collect the targets against them.
-      const fresh = collectTargets(input, (p) => targets.some((t) => t.persona === p));
+      const fresh = collectTargets(input, (p) => targets.some((t) => t.persona === p), skipNonGeminiPin, alias);
       targets.splice(0, targets.length, ...fresh);
       apply(false);
     }
@@ -1191,29 +1295,45 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
 
   pi.on("tool_call", async (ev: unknown, ctx: HarnessContext) => {
     try {
-      if ((routable.size === 0 && agyAgents.size === 0 && overlayAgents.size === 0) || !isPlainObject(ev) || ev.toolName !== A.SUBAGENT_TOOL) return undefined;
+      if (
+        (routable.size === 0 && agyAgents.size === 0 && overlayAgents.size === 0 && reviewBindings.size === 0) ||
+        !isPlainObject(ev) ||
+        ev.toolName !== A.SUBAGENT_TOOL
+      )
+        return undefined;
       const input = isPlainObject(ev.input) ? ev.input : undefined;
       if (input === undefined || !isSubagentDispatch(input)) return undefined;
 
-      if (isCallEligible(input) && (routable.size > 0 || agyAgents.size > 0)) {
-        const candidates = collectTargets(input, (p) => routable.has(p) || agyAgents.has(p));
-        if (candidates.length > 0) {
+      // A call pinning google-ai-ultra is the caller's choice, except while the fallback is latched.
+      const eligible = isCallEligible(input);
+      if ((eligible || isGeminiModel(readOption(input, "model"))) && (routable.size > 0 || agyAgents.size > 0 || reviewBindings.size > 0)) {
+        const known = (p: string): boolean => routable.has(p) || agyAgents.has(p) || reviewBindings.has(p);
+        // During the fallback a reviewer named by its google-ai-ultra runtime agent is that reviewer.
+        const alias = (agent: string): string => {
+          const persona = agent.startsWith(GEMINI_REVIEW_PREFIX) ? agent.slice(GEMINI_REVIEW_PREFIX.length) : "";
+          return persona !== "" && reviewSet.has(persona) && reviewBindings.has(persona) ? persona : agent;
+        };
+        const fallbackCandidates = collectTargets(input, known, skipNonGeminiPin, alias);
+        if (fallbackCandidates.length > 0) {
           const at = now();
           const pane = journalRoute();
+          // Read at every launch: the latch decides per call, never the rendered settings.
           const view = await readFallback(at).catch(() => ({ active: false, state: null }) as AgyFallbackView);
-          const snapshot = await read(at).catch(() => null);
           if (pane?.agyFallback === true || view.active) {
             // Journal first: a latched google-ai-ultra pane runs Claude as its live model.
             const self = pane?.provider ?? contextProvider(ctx) ?? PROVIDER_ANTHROPIC;
-            fallbackRoute(input, candidates, self, snapshot, view);
-          } else {
-            nativeRoute(
-              candidates.filter((t) => routable.has(t.persona)),
-              paneProvider(ctx),
-              snapshot,
-            );
+            fallbackRoute(input, fallbackCandidates, self, await read(at).catch(() => null), view, alias);
+          } else if (eligible) {
+            const candidates = collectTargets(input, (p) => routable.has(p));
+            if (candidates.length > 0) nativeRoute(candidates, paneProvider(ctx), await read(at).catch(() => null));
           }
         }
+      }
+
+      const toolCallId = typeof ev.toolCallId === "string" ? ev.toolCallId : undefined;
+      if (toolCallId !== undefined && (targetsGemini(input) || collectTargets(input, () => true, false).some((t) => targetsGemini(t.item)))) {
+        if (geminiCalls.size >= 256) geminiCalls.clear();
+        geminiCalls.add(toolCallId);
       }
 
       if (overlayAgents.size > 0) {
@@ -1226,6 +1346,81 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     }
     return undefined;
   });
+
+  // A subagent launch that came back with a google-ai-ultra HTTP 429: record it (a foreground child
+  // loads no Lotan extension, so nothing else saw it) and, once the fallback is latched, tell the
+  // caller to retry at once. The retry routes through tool_call above, so it lands on Claude or agy.
+  pi.on("tool_result", async (ev: unknown) => {
+    try {
+      if (!isPlainObject(ev) || ev.toolName !== A.SUBAGENT_TOOL) return undefined;
+      const toolCallId = typeof ev.toolCallId === "string" ? ev.toolCallId : undefined;
+      const sentToGemini = toolCallId !== undefined && geminiCalls.delete(toolCallId);
+      // A successful result may well discuss 429s and Gemini; only a failed launch counts.
+      if (ev.isError !== true) return undefined;
+      const text = resultText(ev.content);
+      const [is429, quota] = classify429({ errorMessage: text });
+      if (!is429 || !(sentToGemini || /google-ai-ultra|gemini/i.test(text))) return undefined;
+      const at = now();
+      await record429(at, quota).catch(() => false);
+      const view = await readFallback(at).catch(() => ({ active: false, state: null }) as AgyFallbackView);
+      if (!view.active && journalRoute()?.agyFallback !== true) return undefined;
+      const content = Array.isArray(ev.content) ? ev.content : [];
+      return { content: [...content, { type: "text", text: FALLBACK_RETRY_NOTE }] };
+    } catch {
+      return undefined;
+    }
+  });
+
+  /**
+   * The Claude model a google-ai-ultra session moves to: its own persona's anthropic binding when it
+   * runs as a bound reviewer, else the anthropic binding of the first reviewer bound to the same
+   * google-ai-ultra model.
+   */
+  function claudeCounterpart(geminiModel: string): Binding | undefined {
+    const own = selfPersona === undefined ? undefined : reviewBindings.get(selfPersona)?.get(PROVIDER_ANTHROPIC);
+    if (own !== undefined) return own;
+    for (const providers of reviewBindings.values()) {
+      const gemini = providers.get(PROVIDER_GOOGLE_AI_ULTRA)?.model;
+      const claude = providers.get(PROVIDER_ANTHROPIC);
+      if (claude !== undefined && gemini !== undefined && (gemini === geminiModel || gemini === `${PROVIDER_GOOGLE_AI_ULTRA}/${geminiModel}`)) return claude;
+    }
+    return undefined;
+  }
+
+  // A session (a background subagent child or a pane) running on google-ai-ultra that gets an HTTP
+  // 429 while the fallback is latched moves to Claude before Pi's automatic retry, so the retry runs
+  // on Claude and nobody is asked.
+  // Every other message returns at once (undefined, never a promise): only a failed turn waits.
+  pi.on("message_end", (ev: unknown, ctx: HarnessContext) => {
+    try {
+      const msg = isPlainObject(ev) && isPlainObject(ev.message) ? ev.message : undefined;
+      if (msg === undefined || msg.role !== "assistant" || msg.provider !== PROVIDER_GOOGLE_AI_ULTRA || msg.stopReason !== "error") return undefined;
+      if (!classify429(msg)[0] || typeof pi.setModel !== "function") return undefined;
+      return moveToClaude(msg, ctx);
+    } catch {
+      return undefined;
+    }
+  });
+
+  async function moveToClaude(msg: Record<string, unknown>, ctx: HarnessContext): Promise<undefined> {
+    try {
+      await fallbackSettled().catch(() => {});
+      const view = await readFallback(now()).catch(() => ({ active: false, state: null }) as AgyFallbackView);
+      if (!view.active) return undefined;
+      const current = isPlainObject(ctx) && isPlainObject((ctx as Record<string, unknown>).model) ? ((ctx as Record<string, unknown>).model as Record<string, unknown>) : undefined;
+      const geminiModel = nonEmpty(msg.model) ?? nonEmpty(current?.id) ?? "";
+      const target = claudeCounterpart(geminiModel);
+      if (target === undefined) return undefined;
+      const slash = target.model.indexOf("/");
+      if (slash <= 0) return undefined;
+      const model = ctx.modelRegistry?.find?.(target.model.slice(0, slash), target.model.slice(slash + 1));
+      if (model === undefined || model === null) return undefined;
+      if ((await pi.setModel!(model)) && target.thinking !== undefined) pi.setThinkingLevel?.(target.thinking);
+    } catch {
+      // the latch must never break a turn
+    }
+    return undefined;
+  }
 
   pi.on("session_shutdown", () => {
     sessionGen++;

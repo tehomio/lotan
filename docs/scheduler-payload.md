@@ -431,7 +431,10 @@ a consumer repository, alongside re-rendering
 `$PI_CODING_AGENT_DIR/settings.json`, keeping every other key
 (`defaultProvider`, `defaultModel`, `packages`, other `subagents` keys) and
 writing no `subagents.modelScope`; a symlinked, non-regular or malformed
-settings file is refused and left alone.
+settings file is refused and left alone. A merge that changes or drops a model
+binding the file held (a hand edit, say) first copies the file to
+`settings.json.bak-<UTC stamp>` (0600) and prints one `activation: replaced N
+model binding(s) ...` line to stderr naming the entries and the backup.
 
 ### Dual-tier agy agent placement
 

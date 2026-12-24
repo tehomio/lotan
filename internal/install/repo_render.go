@@ -60,6 +60,9 @@ type RepoRenderReport struct {
 	Pruned []string
 	// Settings is the activated Pi settings file (<RenderedRoot>/.pi/settings.json).
 	Settings string
+	// SettingsReplaced reports the model bindings the activation overwrote in
+	// Settings and the backup it kept; zero when none.
+	SettingsReplaced activation.Replacement
 	// ConfigWritten is true when <RepoHomeDir>/config.toml gained a sandbox key.
 	ConfigWritten bool
 	// SandboxBackend is the [worker.sandbox] backend the home-local config
@@ -148,6 +151,7 @@ func InstallRepoRender(roots assetroots.Roots, o RepoRenderOptions) (RepoRenderR
 		return rep, err
 	}
 	rep.Settings = act.Settings
+	rep.SettingsReplaced = act.Replaced
 	rep.TrackerDir = repoTrackerDir(roots)
 	if underDir(rep.TrackerDir, roots.GlobalDir) {
 		if err := fspath.EnsurePrivateDir(rep.TrackerDir); err != nil {

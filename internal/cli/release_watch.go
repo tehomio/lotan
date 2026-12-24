@@ -8,6 +8,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/reload"
+	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/update"
 )
 
@@ -60,7 +61,11 @@ func buildReleaseWatch(source *reload.SourceWatch, opts options, cfg config.Conf
 		},
 		AfterReconcile: func() error {
 			var errs []error
-			if err := rerenderRegisteredConsumers(rs.layout.HomeDir); err != nil {
+			replaced, err := rerenderRegisteredConsumers(rs.layout.HomeDir)
+			for _, r := range replaced {
+				stderrQuietly(term.ScrubTerminalText(config.Program + ": release watch: " + r.Message()))
+			}
+			if err != nil {
 				errs = append(errs, err)
 			}
 			if !isSource && rs.inRepo {
