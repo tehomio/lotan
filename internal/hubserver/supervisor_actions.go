@@ -2357,15 +2357,15 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	if rt.DeployHold != prevHold || (rt.DeployHold && rt.HoldReason != prevReason) || rt.ReleaseHold != prevRelease {
-		s.deployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
+		s.DeployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
 	}
 	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
 }
 
-// deployHoldChanged tells the dashboard (SSE deploy-auth) and hubRepoID's
+// DeployHoldChanged tells the dashboard (SSE deploy-auth) and hubRepoID's
 // connected workers (DeployAuthState) that the deploy_hold or release_hold a
 // blanket deploy authorization is evaluated against changed.
-func (s *Server) deployHoldChanged(ctx context.Context, hubRepoID string) {
+func (s *Server) DeployHoldChanged(ctx context.Context, hubRepoID string) {
 	s.publish(ChangeDeployAuth, hubRepoID)
 	s.svc.BroadcastDeployAuth(ctx, hubRepoID)
 }

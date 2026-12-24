@@ -2119,7 +2119,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	// release_hold takes a blanket deploy grant out of effect: tell the
 	// dashboard and the repository's workers now.
-	s.deployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
+	s.DeployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
 	s.succeed(w, r, ev, http.StatusOK, map[string]any{
 		"promotion":   newReleasePromotionView(saved),
 		"frozenPlans": frozenCount,

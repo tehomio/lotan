@@ -369,8 +369,13 @@ type ReleaseControllerOptions struct {
 	// was attached to it (AttachControl), so the host can run the
 	// controller early; it must not block.
 	OnStepReported func(hubRepoID, runID string)
-	Now            func() time.Time
-	Log            *slog.Logger
+	// DeployHoldChanged is called after a run set or lifted its release
+	// hold, so the host pushes the repository's deploy authorization (whose
+	// effective state reads release_hold) to the dashboard and connected
+	// workers; nil pushes nothing.
+	DeployHoldChanged func(ctx context.Context, hubRepoID string)
+	Now               func() time.Time
+	Log               *slog.Logger
 }
 
 // ReleaseController runs approved release plans as persisted release runs.

@@ -106,10 +106,13 @@ type releaseControlDeps struct {
 	Fixes    *hubsupervisor.ReleaseFixBeads
 	Relay    supervisorflows.ActionRelay
 	Registry *hubserver.Registry
-	Fleet    hubsupervisor.HubFleetServer
-	Link     *releaseControlLink
-	Host     func() *hubsupervisor.Host
-	Log      *slog.Logger
+	// Server pushes the deploy authorization after a run's hold changed;
+	// nil pushes nothing.
+	Server hubServerBridge
+	Fleet  hubsupervisor.HubFleetServer
+	Link   *releaseControlLink
+	Host   func() *hubsupervisor.Host
+	Log    *slog.Logger
 }
 
 // releaseController builds the release controller of c's repositories with
@@ -155,6 +158,9 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 		Now:            d.Link.Now,
 		Log:            d.Log,
 	}
+	if d.Server != nil {
+		o.DeployHoldChanged = d.Server.DeployHoldChanged
+	}
 	if d.Fleet != nil {
 		o.Fleet = hubsupervisor.HubFleet{Server: d.Fleet}
 	}
@@ -178,7 +184,7 @@ func (c SupervisorConfig) wireReleaseControl(deps supervisorHostDeps, o *hubsupe
 	}
 	ctl, err := c.releaseController(releaseControlDeps{
 		Store: deps.Store, Forge: deps.Forge, Mirrors: deps.Mirrors, Trackers: deps.Trackers, Pipeline: pipeline,
-		Fixes: fixes, Relay: relay, Registry: deps.Changes, Fleet: deps.Fleet, Link: deps.ReleaseControl, Host: deps.Host, Log: deps.Log,
+		Fixes: fixes, Relay: relay, Registry: deps.Changes, Server: deps.Server, Fleet: deps.Fleet, Link: deps.ReleaseControl, Host: deps.Host, Log: deps.Log,
 	})
 	if err != nil {
 		return nil, err

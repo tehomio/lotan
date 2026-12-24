@@ -1114,6 +1114,9 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		blanketActive  bool
 		blanketGrantID string
 		blanketRefused string
+		// blanketReleaseHeld: an otherwise active grant is disabled by
+		// release_hold.
+		blanketReleaseHeld bool
 	)
 	if d.DeployAuth != nil {
 		auth, err := d.DeployAuth.GetDeployAuth(ctx, repo)
@@ -1122,9 +1125,14 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		}
 		// Like an admin release owner, a release hold (a person's, or a
 		// release run's freeze) keeps the unattended grant from deploying.
-		if err == nil && auth.ActiveAt(d.now()) && !rt.ReleaseHold && !releaseOwnerHeld(ctx, d.DeployAuth, repo) {
-			blanketActive = true
-			blanketGrantID = auth.GrantID
+		if err == nil && auth.ActiveAt(d.now()) {
+			switch {
+			case rt.ReleaseHold:
+				blanketReleaseHeld = true
+			case !releaseOwnerHeld(ctx, d.DeployAuth, repo):
+				blanketActive = true
+				blanketGrantID = auth.GrantID
+			}
 		}
 	}
 	if blanketActive && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
@@ -1157,8 +1165,11 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			return true, fail(err.Error())
 		case isBlanketSettled(card, e.Facts):
 			why := "is no longer active"
-			if blanketRefused != "" {
+			switch {
+			case blanketRefused != "":
 				why = "does not apply: the bead " + blanketRefused
+			case blanketReleaseHeld:
+				why = "does not apply: release_hold is set"
 			}
 			err := fmt.Errorf("%w: blanket deploy authorization %s", hubdeploy.ErrApprovalRequired, why)
 			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)

@@ -499,6 +499,9 @@ type hubServerBridge interface {
 	hubsupervisor.WakeSink
 	hubsupervisor.Caller
 	hubsupervisor.EscalationRelay
+	// DeployHoldChanged pushes a repository's deploy authorization to the
+	// dashboard and its connected workers after its hold changed.
+	DeployHoldChanged(ctx context.Context, hubRepoID string)
 }
 
 var _ hubServerBridge = (*hubserver.Server)(nil)

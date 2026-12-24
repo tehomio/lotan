@@ -263,3 +263,23 @@ When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `Release
 - **WHEN** a failed soak set `release_hold` for a release run and that run's retry reaches its green release PR
 - **THEN** the hub merges it, while release PRs of other plans stay held
 - **AND** once an admin sets the hold through `POST /api/v1/repos/{repoId}/release-train/holds`, the retry's PR is held too
+
+### Requirement: Hub blanket deploy authorization persistence, RBAC API, and live worker push
+
+`lotan-server` SHALL persist one repo-level grant in `hub_deploy_auth` (migration v12; the migration runner applies each version by its own `schema_migrations` row, so it neither needs nor assumes v11) and serve `/api/v1/repos/{repoId}/deploy-auth`: `GET` returns live status joined with `deploy_hold` for `RoleAdmin`, repo-scoped `RoleSupervisor`, and repo-scoped `RoleWorker`; `PUT` (validated TTL or `no_expiry`) and `DELETE` SHALL be `RoleAdmin`-only, write `hub_action_audit`, emit SSE `deploy-auth`, and push `DeployAuthState` over gRPC `Connect` (also on `deploy_hold` and `release_hold` changes, including a release run's own freeze and its lift). The evaluated `effective` SHALL be true only for an active grant while `deploy_hold` and `release_hold` are both false and no admin holds the repository's release ownership; a release-owner record that cannot be read counts as held (fail closed). Taking (`PUT`) or returning (`DELETE`) release ownership on `/api/v1/repos/{repoId}/release-owner` SHALL also push the repository's `DeployAuthState` to its connected workers.
+
+#### Scenario: Supervisor and worker tokens are refused on PUT and DELETE
+
+- **WHEN** a `RoleSupervisor` or `RoleWorker` token calls `PUT` or `DELETE /api/v1/repos/{repoId}/deploy-auth`
+- **THEN** the hub responds `403 Forbidden`, makes no DB write, and records a denied entry in `hub_action_audit` for `RoleSupervisor`
+
+#### Scenario: Scoped worker token can read its own repo's deploy-auth but not another repo's
+
+- **WHEN** a `RoleWorker` token scoped to `["org/a"]` calls `GET /api/v1/repos/org%2Fa/deploy-auth` vs `GET /api/v1/repos/org%2Fb/deploy-auth`
+- **THEN** `org/a` returns `200 OK` with `HubDeployAuthStatus` and `org/b` returns `403 Forbidden`
+
+#### Scenario: An admin's release ownership makes an active grant ineffective
+
+- **WHEN** a repository has an active blanket grant, `deploy_hold` is false, and an admin takes its release ownership
+- **THEN** `GET /api/v1/repos/{repoId}/deploy-auth` reports `active: true` and `effective: false`, and the repository's connected workers are pushed a `DeployAuthState` with `effective: false`
+- **AND** when the admin returns release ownership, `effective` is `true` again and is pushed again; an unreadable release-owner record reports `effective: false`

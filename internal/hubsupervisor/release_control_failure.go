@@ -2,6 +2,7 @@ package hubsupervisor
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -240,8 +241,10 @@ func (r *rcRun) freezeForRun(reason string) ([]rcFrozenPlan, bool) {
 	holdReason := fmt.Sprintf("release run %s failed after its rollout: %s", r.run.RunID, reason)
 	if err := SetRunHold(r.ctx, r.c.o.Store, r.repo.HubRepoID, r.run.RunID, holdReason, r.now); err != nil {
 		r.fail("run %s: %w", r.run.RunID, err)
+		r.deployHoldChanged()
 		return nil, false
 	}
+	r.deployHoldChanged()
 	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, holdReason, map[string]any{"hold_run_id": r.run.RunID})
 	plans, err := r.c.o.Store.ListReleasePlans(r.ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID, States: releaseplan.FreezeOnSoakFailureStates()})
 	if err != nil {
@@ -861,10 +864,19 @@ func (r *rcRun) liftRunHold() {
 		r.fail("run %s: lifting the release hold: %w", r.run.RunID, err)
 		return
 	}
+	r.deployHoldChanged()
 	if err := r.c.o.Store.ClearReleaseTrainHoldRunID(r.ctx, r.repo.HubRepoID); err != nil {
 		r.fail("run %s: clearing hold_run_id: %w", r.run.RunID, err)
 	}
 	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, "release hold lifted after the run released", nil)
+}
+
+// deployHoldChanged pushes the repository's deploy authorization after the
+// run wrote its release hold.
+func (r *rcRun) deployHoldChanged() {
+	if f := r.c.o.DeployHoldChanged; f != nil {
+		f(context.WithoutCancel(r.ctx), r.repo.HubRepoID)
+	}
 }
 
 // unfreeze returns plans the run froze to their earlier states, unless they
