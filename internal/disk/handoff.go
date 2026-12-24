@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 const handoffArchiveDirName = "archive"
@@ -84,7 +86,7 @@ func PruneHandoffArchive(ctx context.Context, opts HandoffArchiveOptions) (Categ
 	if now.IsZero() {
 		now = time.Now()
 	}
-	cutoff := now.AddDate(0, 0, -opts.MaxDays)
+	cutoff := now.AddDate(0, 0, -min(opts.MaxDays, config.MaxDiskRetentionDays))
 
 	var removeErrs []error
 	var root string

@@ -2,6 +2,7 @@ package disk
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -82,6 +83,24 @@ func TestPruneHandoffArchiveMaxDaysZeroReportsBytesAndDeletesNothing(t *testing.
 	}
 	if _, err := os.Stat(old); err != nil {
 		t.Fatalf("MaxDays=0 deleted a handoff: %v", err)
+	}
+}
+
+func TestPruneHandoffArchiveHugeMaxDaysKeepsFreshArchive(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	root := filepath.Join(t.TempDir(), "handoffs")
+	fresh := filepath.Join(root, "proj", "archive", "fresh.md")
+	writeSizedFile(t, fresh, 50, now.Add(-5*24*time.Hour))
+
+	rep, err := PruneHandoffArchive(context.Background(), HandoffArchiveOptions{HandoffsDir: root, MaxDays: math.MaxInt64, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ItemsRemoved != 0 {
+		t.Fatalf("MaxDays=MaxInt64 removed %d items, want 0", rep.ItemsRemoved)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("huge MaxDays deleted a 5-day-old archive: %v", err)
 	}
 }
 

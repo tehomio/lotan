@@ -106,6 +106,11 @@ func DefaultDisk() Disk {
 	}
 }
 
+// MaxDiskRetentionDays bounds the archive, handoff-archive and bench retention
+// keys (100 years). A larger TTL would overflow the time.AddDate cutoff into the
+// future and delete fresh files, so it is refused at load and clamped at prune.
+const MaxDiskRetentionDays = 36500
+
 func validateDisk(d Disk) error {
 	if d.HygieneIntervalMinutes < 0 || (d.Enabled && d.HygieneIntervalMinutes < 1) {
 		return errs.Configf(
@@ -180,6 +185,18 @@ func validateDisk(d Disk) error {
 	} {
 		if n.value < 0 {
 			return errs.Configf("disk.%s must not be negative, not %d", n.name, n.value)
+		}
+	}
+	for _, n := range []struct {
+		name  string
+		value int
+	}{
+		{"archive_max_days", d.ArchiveMaxDays},
+		{"handoff_archive_max_days", d.HandoffArchiveMaxDays},
+		{"bench_max_days", d.BenchMaxDays},
+	} {
+		if n.value > MaxDiskRetentionDays {
+			return errs.Configf("disk.%s must be at most %d days, not %d", n.name, MaxDiskRetentionDays, n.value)
 		}
 	}
 	if d.GitMaintenanceIntervalHours < 0 || (d.GitMaintenanceEnabled && d.GitMaintenanceIntervalHours < 1) {
