@@ -29,7 +29,9 @@ type secWorld struct {
 	relay     *fakeRelay
 	cfg       config.Supervisor
 	rules     []SecurityRotationRule
-	now       time.Time
+	// owner is the target's release-owner state.
+	owner renovateOwnerState
+	now   time.Time
 }
 
 func newSecWorld(t *testing.T) *secWorld {
@@ -50,6 +52,7 @@ func newSecWorld(t *testing.T) *secWorld {
 		return []SecurityTarget{{
 			RepoRoot: secRepo, HubRepoID: "acme/app", Security: w.cfg.Security, Guardrails: config.DefaultGuardrails(),
 			Forge: w.forge, Store: w.store, Rules: w.rules,
+			ReleaseOwnerHeld: w.owner.held, ReleaseOwnerPRs: w.owner.prs, ReleaseOwnerHoldAll: w.owner.holdAll,
 		}}, nil
 	}
 	return w
@@ -141,6 +144,30 @@ func TestSecurityFlowFastTracksGreenFixPRWithoutBead(t *testing.T) {
 	w.tick()
 	if got := w.beads.FiledSpecs(); len(got) != 0 {
 		t.Fatalf("filed %+v after a fast-track, want no duplicate bead", got)
+	}
+}
+
+func TestSecurityFlowDoesNotFastTrackWhileAnAdminOwnsTheRelease(t *testing.T) {
+	for name, owner := range map[string]renovateOwnerState{
+		"owner lists the PR":      {held: true, prs: []int{7}},
+		"owner record unreadable": {holdAll: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newSecWorld(t)
+			w.owner = owner
+			w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(1, "high", "left-pad", "1.3.0", "go.mod")}
+			w.forge.PRs = []supervisorforge.PRSummary{renovateFix(7, "abc1234", "left-pad", "1.3.0")}
+			w.tick()
+			if len(w.forge.Merges) != 0 {
+				t.Fatalf("merges = %+v, want none while the release is owned", w.forge.Merges)
+			}
+			// Ownership returns to the supervisor: the next tick fast-tracks.
+			w.owner = renovateOwnerState{}
+			w.tick()
+			if len(w.forge.Merges) != 1 || w.forge.Merges[0].Number != 7 {
+				t.Fatalf("merges = %+v, want PR #7 once the owner returns", w.forge.Merges)
+			}
+		})
 	}
 }
 

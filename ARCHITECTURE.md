@@ -405,9 +405,14 @@ which journals the agent's lifetime and forwards signals.
   mounted secret applies without a restart. The credential is valid only on
   `POST /api/v1/security/ingest/{source}` for its own source and, when `repos`
   is set, only for those repositories. `httpPrincipal` and `grpcPrincipal`
-  never consult it. That route also admits an admin token, and a supervisor
-  token scoped to the source's repositories and the target repository. A
-  worker token gets `403`.
+  never consult it. The route shares `authenticateWebhookRoute` with the
+  alert and defect routes when a security webhook is configured. It also
+  admits an all-repository admin token, and a repository-scoped admin or
+  supervisor token scoped to the source's repositories and the target
+  repository; without a configured webhook only that target-repository check
+  applies. A worker token gets `403`. The repository-scoped security reads,
+  rotate and audit routes also check the token's scope in the handler
+  (`principalAllowsHubRepo`), and a store error never reaches the answer.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
   guardrails, alert sources and webhook secrets, the `[defects]` breaker policy
   and defect webhook secrets, the DevOps policy and ingest secrets, the
@@ -1052,7 +1057,9 @@ unavailable instead of running the agent unsandboxed.
   audits `approval.decide` and `pr.merge`. Only a `MergePR` failure after the
   decision leaves the card approved with the PR unmerged. Approving a
   `security-cve-merge` card runs the same head-SHA-pinned path, with the
-  advisory ID in its audit detail.
+  advisory ID in its audit detail, and also applies release ownership like a
+  `release-pr-merge` card: an admin owner's conflict is recorded in the audit
+  detail and answered as a warning.
 - Approving a `security-rotate` card refuses, leaving it pending, when no
   rotation executor is configured (503), the payload does not match the
   card (409), or the rule's `repos` scope excludes the repository (403). Once

@@ -263,6 +263,22 @@ type SecurityTarget struct {
 	ClientID string
 	// Rules are the trusted rotation rules for this repository.
 	Rules []SecurityRotationRule
+	// ReleaseOwnerHeld is true when an admin currently owns the repository's
+	// release: the flow then fast-tracks none of ReleaseOwnerPRs nor a
+	// Release Please PR (as RenovateTarget).
+	ReleaseOwnerHeld bool
+	// ReleaseOwnerPRs are the pull request numbers the admin owner lists.
+	ReleaseOwnerPRs []int
+	// ReleaseOwnerHoldAll is true when the owner record could not be read:
+	// the flow fails closed and fast-tracks nothing for this repository.
+	ReleaseOwnerHoldAll bool
+}
+
+// releaseOwnerBlocksMerge reports whether pr must not be fast-tracked while an
+// admin holds the repository's release ownership.
+func (t SecurityTarget) releaseOwnerBlocksMerge(pr security.PullRequest) bool {
+	owner := renovateOwnerState{held: t.ReleaseOwnerHeld, prs: t.ReleaseOwnerPRs, holdAll: t.ReleaseOwnerHoldAll}
+	return owner.blocksMerge(supervisorforge.PRSummary{Number: pr.Number, HeadRef: pr.HeadRef})
 }
 
 // SecurityFlow is the deterministic security control plane: it polls GitHub
@@ -729,6 +745,10 @@ func (k *securityTick) triageCVE(ctx context.Context, row hubstore.SecurityFindi
 	case security.ActionFastTrack:
 		if merged[d.PRNumber] {
 			return k.update(ctx, row, security.StatusPRLinked, "", d.PRNumber, "")
+		}
+		if i := slices.IndexFunc(prs, func(pr security.PullRequest) bool { return pr.Number == d.PRNumber }); i >= 0 && k.t.releaseOwnerBlocksMerge(prs[i]) {
+			logf(k.env, "security: not fast-tracking PR #%d for %s: an admin owns the release", d.PRNumber, fp)
+			return nil
 		}
 		if err := k.t.Forge.MergePR(ctx, k.t.RepoRoot, d.PRNumber, d.HeadSHA, supervisorforge.MergeMethod(d.MergeMethod)); err != nil {
 			return fmt.Errorf("fast-tracking PR #%d for %s: %w", d.PRNumber, fp, err)

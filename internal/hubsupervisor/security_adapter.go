@@ -19,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubrotate"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/process"
@@ -221,8 +222,28 @@ func (a *HubSecurityAdapter) Targets(ctx context.Context) ([]supervisorflows.Sec
 			ClientID:   hubClientPrefix + repo.HubRepoID,
 			Rules:      rules,
 		})
+		a.applyReleaseOwner(ctx, repo.HubRepoID, &out[len(out)-1])
 	}
 	return out, nil
+}
+
+// applyReleaseOwner records the repository's release owner state on target,
+// as ServerRenovateTargets does: an admin owner holds its listed and Release
+// Please PRs, and an unreadable record holds every fast-track merge.
+func (a *HubSecurityAdapter) applyReleaseOwner(ctx context.Context, hubRepoID string, target *supervisorflows.SecurityTarget) {
+	owners, ok := a.Store.(ReleaseOwnerReader)
+	if !ok {
+		return
+	}
+	owner, err := owners.GetReleaseOwner(ctx, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		target.ReleaseOwnerHoldAll = true
+	case owner.OwnerRole == hubserver.RoleAdmin:
+		target.ReleaseOwnerHeld = true
+		target.ReleaseOwnerPRs = slices.Clone(owner.PRs)
+	}
 }
 
 // OpenSecurityBeads implements supervisorflows.SecurityBeads.

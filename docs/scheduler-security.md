@@ -86,7 +86,9 @@ Renovate and Dependabot pull requests by advisory id (CVE, GHSA, `GO-`) or by
 `(package, fixed version)`:
 
 - a green, mergeable, non-major PR with no `never_unattended` hit is
-  fast-tracked and merged pinned to its head SHA;
+  fast-tracked and merged pinned to its head SHA, unless an admin owns the
+  release and lists that PR (or the owner record cannot be read), as for
+  Renovate; the next tick retries once ownership returns;
 - a major bump, or one a guardrail blocks, raises a dedicated
   `security-cve-merge` approval card (the existing `renovate-merge` card stays
   owned by `RenovateFlow`); the flow withdraws the card when the PR closes,

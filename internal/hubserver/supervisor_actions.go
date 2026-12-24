@@ -2900,6 +2900,9 @@ type prMergeApprovalSpec struct {
 	MergeMethod string
 	Gate        string
 	AdvisoryID  string
+	// CheckReleaseOwner applies release ownership (checkReleaseOwner) to the
+	// merge, as the release-pr-merge approval does.
+	CheckReleaseOwner bool
 }
 
 // decideRenovateMergeApproval executes an operator approval of a renovate-merge
@@ -2953,6 +2956,9 @@ func (s *Server) decideSecurityCVEMergeApproval(w http.ResponseWriter, r *http.R
 		MergeMethod: details.MergeMethod,
 		Gate:        details.Gate,
 		AdvisoryID:  details.AdvisoryID,
+		// A CVE fix merge is a release-affecting merge: it honours an admin
+		// release owner like the release-pr-merge approval.
+		CheckReleaseOwner: true,
 	}, note, decideEv)
 }
 
@@ -2986,12 +2992,23 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 		s.fail(w, r, mergeEv, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
 		return
 	case err != nil:
-		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, mergeEv, err)
 		return
+	}
+	var own ownerCheckResult
+	if spec.CheckReleaseOwner {
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, repo, &decideEv, func(owner hubstore.ReleaseOwner) (bool, error) {
+			return true, nil
+		})
+		if !ok {
+			return
+		}
+		applyOwnerConflictDetail(&mergeEv, own)
 	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, mergeEv, err)
 		return
 	}
 	open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
@@ -3021,6 +3038,7 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 			readinessDetail["advisoryId"] = spec.AdvisoryID
 		}
 		mergeEv.Detail = readinessDetail
+		applyOwnerConflictDetail(&mergeEv, own)
 		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
 		return
 	}
@@ -3056,12 +3074,13 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
 		return
 	case err != nil:
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, decideEv, err)
 		return
 	}
 	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&decideEv, own)
 	decideEv.Outcome = AuditOK
 	s.auditBestEffort(r, decideEv)
 	s.publish(ChangeApprovals, a.HubRepoID)
@@ -3081,6 +3100,7 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 		doneDetail["advisoryId"] = spec.AdvisoryID
 	}
 	mergeEv.Detail = doneDetail
+	applyOwnerConflictDetail(&mergeEv, own)
 	if err := s.opts.PullRequests.MergePR(r.Context(), repo, req); err != nil {
 		s.approvalDecided(r.Context(), a)
 		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
@@ -3090,9 +3110,14 @@ func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, 
 		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
 		return
 	}
+	if spec.CheckReleaseOwner {
+		s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.approvalDecided(r.Context(), a)
-	s.succeed(w, r, mergeEv, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, r, mergeEv, http.StatusOK, out)
 }
 
 // releasePRStates are the hub_release_prs lifecycle states GET /release-prs
@@ -3507,7 +3532,7 @@ func (s *Server) decideSecurityRotateApproval(w http.ResponseWriter, r *http.Req
 		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
 		return
 	case err != nil:
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, decideEv, err)
 		return
 	}
 	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
