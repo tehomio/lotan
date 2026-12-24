@@ -162,15 +162,23 @@ func TestUnblockHoldsABlockerCarryingAConsentLabelAndReportsItOnce(t *testing.T)
 
 func TestUnblockNeverAdmitsABlockerWhoseLabelsAreUnknown(t *testing.T) {
 	h := newUbHarness(t, UnblockClient{Blocked: []UnblockBlocked{{Bead: "a", Blocker: "up1", BlockerOpen: true}}})
-	heldWake(t, h.tick(t), "up1", BlockerHeldLabelsUnknown)
+	key := heldWake(t, h.tick(t), "up1", BlockerHeldLabelsUnknown).DedupKey
 	if len(h.relay.Calls()) != 0 {
 		t.Fatalf("admitted a blocker with unknown labels: %v", h.relay.Calls())
 	}
 
-	// A person drained it: nothing is held any more.
+	// A person drained it: the escalation closes, since the level key is
+	// no longer emitted (a repeat would be deduped out of the wakes).
 	h.src.List[0].Blocked[0].BlockerAdmitted = true
-	if ws := h.tick(t); len(ws) != 0 || len(h.relay.Calls()) != 0 {
-		t.Fatalf("wakes = %+v, calls = %v; want nothing for an admitted blocker", ws, h.relay.Calls())
+	rep, err := h.reg.RunReport(context.Background(), UnblockFlowName, Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Relay: h.relay, Counters: h.counters,
+	})
+	if err != nil {
+		t.Fatalf("RunReport() = %v", err)
+	}
+	if rep.Emitted[key] || len(rep.Wakes) != 0 || len(h.relay.Calls()) != 0 {
+		t.Fatalf("emitted = %v, wakes = %+v, calls = %v; want %q closed and nothing for an admitted blocker",
+			rep.Emitted, rep.Wakes, h.relay.Calls(), key)
 	}
 }
 
