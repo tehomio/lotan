@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/itest"
@@ -83,7 +85,31 @@ func TestMain(m *testing.M) {
 	if tool := os.Getenv(envShim); tool != "" {
 		os.Exit(runShim(tool, os.Args[1:]))
 	}
+	dropRaceExitSleep()
 	os.Exit(runTests(m))
+}
+
+// raceNoExitSleep is the GORACE setting that ends the race runtime's
+// one-second sleep at process exit.
+const raceNoExitSleep = "atexit_sleep_ms=0"
+
+// dropRaceExitSleep has a race-built suite run again with raceNoExitSleep,
+// which the race runtime reads only at process start, so the suite does not
+// idle for a second after its last test. A race it detected still fails it.
+func dropRaceExitSleep() {
+	if !itest.RaceEnabled() || strings.Contains(os.Getenv("GORACE"), "atexit_sleep_ms") {
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" "+raceNoExitSleep)); err != nil {
+		return
+	}
+	// syscall.Exec only returns on failure; the suite then runs on, with the
+	// exit sleep.
+	_ = syscall.Exec(self, os.Args, os.Environ())
 }
 
 func runTests(m *testing.M) int {

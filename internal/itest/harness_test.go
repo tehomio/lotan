@@ -109,6 +109,10 @@ type Env struct {
 	BinDir string
 	// ShimDir holds each shim's JSON state and lock.
 	ShimDir string
+	// EmptyHubStore has StartServer start on no hub store at all, so
+	// lotan-server creates and migrates it, instead of on a copy of the
+	// suite's migrated one.
+	EmptyHubStore bool
 
 	mu   sync.Mutex
 	vars map[string]string
@@ -431,6 +435,9 @@ func (e *Env) startServerBinary(bin string, extra ...string) *Server {
 		e.t.Fatal(err)
 	}
 	s := &Server{TokenFile: filepath.Join(dir, "token"), DBPath: filepath.Join(dir, "hub.sqlite")}
+	if !e.EmptyHubStore {
+		e.seedHubStore(s.DBPath)
+	}
 	// Disable fsync on disposable per-test SQLite stores so slow virtual disks
 	// on CI runners do not add variance to migrations and writes.
 	dbDSN := "file:" + filepath.ToSlash(s.DBPath) + "?_pragma=synchronous(OFF)"
@@ -465,6 +472,48 @@ func (e *Env) startServerBinary(bin string, extra ...string) *Server {
 	}
 	s.Token = tok
 	return s
+}
+
+// migratedHubStore is the bytes of an empty SQLite hub store at the current
+// schema, made once per suite by the same hubstore.Open lotan-server starts
+// with.
+var migratedHubStore = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "lotan-itest-hubstore-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "hub.sqlite")
+	st, err := hubstore.Open(context.Background(), hubstore.Config{Driver: hubstore.DriverSQLite, DSN: path})
+	if err != nil {
+		return nil, err
+	}
+	// The last connection's close folds the write-ahead log into the file.
+	if err := st.Close(); err != nil {
+		return nil, err
+	}
+	if st, err := os.Stat(path + "-wal"); err == nil && st.Size() > 0 {
+		return nil, fmt.Errorf("%s still has a write-ahead log after Close", path)
+	}
+	return os.ReadFile(path)
+})
+
+// seedHubStore puts a migrated, empty hub store at path unless a store is
+// there already (a restart, or one the scenario seeded), so a scenario's first
+// server start does not run the whole migration history again: under -race
+// that is most of its start. Env.EmptyHubStore opts out.
+func (e *Env) seedHubStore(path string) {
+	e.t.Helper()
+	if _, err := os.Stat(path); err == nil {
+		return
+	}
+	b, err := migratedHubStore()
+	if err != nil {
+		e.t.Fatalf("migrate the template hub store: %v", err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 // Get requests path on the server, with the admin token when authed, and
@@ -633,6 +682,9 @@ func TestHarnessEnvAndServerLifecycle(t *testing.T) {
 		t.Fatalf("lotan --json config in the Env repo: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 	}
 
+	// The real server creates and migrates its own store here; the other
+	// scenarios start on a copy of a migrated one.
+	e.EmptyHubStore = true
 	s := e.StartServer()
 	if code, body := s.Get(t, "/healthz", false); code != http.StatusOK {
 		t.Fatalf("/healthz = %d %q", code, body)

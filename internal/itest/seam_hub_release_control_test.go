@@ -154,7 +154,7 @@ func newRCWorld(t *testing.T, e *Env, dolt *DoltServer, o rcWorldOptions) *rcWor
 timeout = "10s"
 
 [release_prs]
-poll_interval = "50ms"
+poll_interval = "25ms"
 nudge_after = "10s"
 
 [release_pipeline]
@@ -189,7 +189,7 @@ rollout_marker = "# lotan-image"
 	// key for the operator jobs' OIDC tokens.
 	w.oidc = newSeamOIDC(t)
 	e.Setenv(seamEnvClock, w.clockFile)
-	e.Setenv(seamEnvInterval, "50ms")
+	e.Setenv(seamEnvInterval, "25ms")
 	e.Setenv(seamEnvJWKS, w.oidc.URL)
 	t.Cleanup(func() {
 		if t.Failed() && w.lastRun != nil {
