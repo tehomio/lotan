@@ -1,7 +1,6 @@
 package hubcmd
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,12 +71,14 @@ func TestServeRefusesAnInvalidOrUnauthenticatedOIDCConfigBeforeOpeningTheStore(t
 }
 
 func TestServeStartsWithAnOIDCConfigWhileTheProviderIsUnreachable(t *testing.T) {
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	setServerEnv(t, envOIDCConfig, "")
-	startServe(t, &stderr, "--db-dsn", filepath.Join(t.TempDir(), "hub.sqlite"), "--oidc-config", writeOIDCConfig(t, ""))
+	// Registered before startServe so it runs after serve has exited
+	// (cleanups run last-in, first-out) and sees all of serve's output.
 	t.Cleanup(func() {
 		if strings.Contains(stderr.String(), oidcTestSecret) {
 			t.Errorf("serve logged the client secret: %q", stderr.String())
 		}
 	})
+	startServe(t, &stderr, "--db-dsn", filepath.Join(t.TempDir(), "hub.sqlite"), "--oidc-config", writeOIDCConfig(t, ""))
 }
