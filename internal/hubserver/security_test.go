@@ -568,3 +568,97 @@ func TestSecurityRotateRefusesOutOfScopeRepoRule(t *testing.T) {
 		t.Fatalf("refused approval card status = %v, %v; want pending", card.Status, err)
 	}
 }
+
+// Real secret-scanner SARIF: gitleaks rule ids carry no secret-looking tags
+// and its region snippet is the matched token itself.
+func TestSecurityIngestSARIFFromSecretScannersStoresLeaksWithoutTheToken(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	shopify := "shpat_" + strings.Repeat("a1b2c3d4", 4)
+	digitalOcean := "dop_v1_" + strings.Repeat("0f1e2d3c4b5a6978", 4)
+	github := "ghp_" + strings.Repeat("Zy9", 12)
+	tokens := []string{shopify, digitalOcean, github}
+
+	gitleaks := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[
+	  {"id":"shopify-access-token","shortDescription":{"text":"Shopify access token"}},
+	  {"id":"digitalocean-access-token","shortDescription":{"text":"DigitalOcean OAuth access token"}}]}},"results":[
+	  {"message":{"text":"shopify-access-token has detected secret for file src/shop.js."},"ruleId":"shopify-access-token",
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/shop.js"},"region":{"startLine":3,"snippet":{"text":"t = '%s'"}}}}]},
+	  {"message":{"text":"digitalocean-access-token has detected secret for file do.env."},"ruleId":"digitalocean-access-token",
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"do.env"},"region":{"startLine":1,"snippet":{"text":"%s"}}}}]}]}]}`, shopify, digitalOcean)
+	trufflehog := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"TruffleHog"}},"results":[
+	  {"ruleId":"Github","level":"error","message":{"text":"Verified Github token %s"},
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"ci/push.sh"},"region":{"startLine":7,"snippet":{"text":"%s"}}}}]}]}]}`, github, github)
+
+	ingest := "/api/v1/security/ingest/sarif?hub_repo_id=" + url.QueryEscape(actionRepo) + "&format=sarif"
+	for _, report := range []string{gitleaks, trufflehog} {
+		code, resp := apiJSON(t, http.MethodPost, base+ingest, testToken, report)
+		if code != http.StatusOK {
+			t.Fatalf("ingest = %d %v", code, resp)
+		}
+		if resp["stored"] == float64(0) {
+			t.Fatalf("nothing stored: %v", resp)
+		}
+		if body := jsonOf(t, resp); containsAny(body, tokens) {
+			t.Fatalf("ingest reply echoed a token: %s", body)
+		}
+	}
+
+	rows, err := st.ListSecurityFindings(ctx, hubstore.SecurityFindingFilter{HubRepoID: actionRepo})
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("stored rows = %d, %v", len(rows), err)
+	}
+	for _, r := range rows {
+		if r.Kind != string(security.KindSecretLeak) || r.DetailJSON != "{}" {
+			t.Errorf("stored row kind=%s detail=%s, want secret_leak with empty detail", r.Kind, r.DetailJSON)
+		}
+		if containsAny(fmt.Sprintf("%+v", r), tokens) {
+			t.Errorf("stored row carries a token: %+v", r)
+		}
+	}
+
+	// A sast row stored before the fix (scanner source, snippet in detail) is
+	// not shown either.
+	if _, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
+		HubRepoID: actionRepo, Fingerprint: "00000000000000aa", Kind: "sast", Source: "gitleaks-sarif",
+		Severity: "medium", Status: "open", Title: "legacy", RuleID: "x", DetailJSON: `{"snippet":"` + shopify + `"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, list := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings", testToken, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET findings = %d %v", code, list)
+	}
+	body := jsonOf(t, list)
+	if containsAny(body, tokens) || strings.Contains(body, `"snippet"`) {
+		t.Fatalf("GET findings echoed matched text: %s", body)
+	}
+	for _, f := range list["findings"].([]any) {
+		id, _ := f.(map[string]any)["findingId"].(string)
+		code, one := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings/"+url.PathEscape(id), testToken, "")
+		if code != http.StatusOK || containsAny(jsonOf(t, one), tokens) {
+			t.Fatalf("GET finding %s = %d %v", id, code, one)
+		}
+	}
+	code, sum := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/summary", testToken, "")
+	if code != http.StatusOK || sum["openSecretLeaks"] != float64(3) {
+		t.Fatalf("summary = %d %v, want 3 open secret leaks", code, sum)
+	}
+	audit, _ := json.Marshal(auditRows(t, base, testToken, "action=security.ingest"))
+	if containsAny(string(audit), tokens) {
+		t.Fatalf("audit log echoed a token: %s", audit)
+	}
+}
+
+func containsAny(s string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
+}

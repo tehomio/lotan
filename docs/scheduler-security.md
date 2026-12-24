@@ -119,8 +119,16 @@ a wake. The guarantees stack:
 
 1. **Dropped at decode.** The parsers never decode the secret-bearing fields:
    `gitleaks` `Secret` and `Match`, GitHub Secret Scanning's secret, and Trivy
-   `Secrets[].Match`. SARIF snippets are stripped on secret rules. A secret
-   leak keeps no free-form `detail`.
+   `Secrets[].Match`. A SARIF, generic or webhook result is a `secret_leak` when
+   its tool driver or source is a secret scanner (gitleaks, trufflehog,
+   detect-secrets, GitHub secret scanning) or its rule id, name or tag names a
+   token, key, pat, secret, password, credential or jwt; it keeps neither
+   snippet nor message text. For every other result a matched snippet (and the
+   SARIF message as title) is kept only when the tool is a known non-secret
+   tool such as CodeQL or Semgrep, and detail keys that hold matched text
+   (`snippet`, `match`, `secret`, ...) are dropped otherwise. A secret leak
+   keeps no free-form `detail`, and the same filter runs again when findings
+   are listed or shown, so rows stored earlier never print a snippet.
 2. **Scrubbed.** `security.ScrubFinding` redacts every text field and strips
    terminal control sequences before anything is persisted or shown.
 3. **Asserted.** `AssertNoRawSecret` then blocks any remaining credential

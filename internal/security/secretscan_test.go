@@ -1,0 +1,143 @@
+package security
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// Fake tokens in the shapes real providers issue, assembled at run time.
+var (
+	fakeShopifyToken = "shpat_" + strings.Repeat("a1b2c3d4", 4)
+	fakeDOToken      = "dop_v1_" + strings.Repeat("0f1e2d3c4b5a6978", 4)
+	fakeTruffleToken = "ghp_" + strings.Repeat("Zy9", 12)
+)
+
+func secretScannerTokens() []string {
+	return []string{fakeShopifyToken, fakeDOToken, fakeTruffleToken}
+}
+
+// gitleaksSARIF mirrors `gitleaks detect --report-format sarif`: rules carry
+// only an id and a description, no tags, and each result's region snippet and
+// message hold the matched secret.
+func gitleaksSARIF() string {
+	result := func(rule, file string, line int, secret string) string {
+		return fmt.Sprintf(`{"message":{"text":"%s has detected secret for file %s."},"ruleId":%q,
+	  "locations":[{"physicalLocation":{"artifactLocation":{"uri":%q},"region":{"startLine":%d,"startColumn":9,"endLine":%d,"endColumn":70,"snippet":{"text":%q}}}}],
+	  "partialFingerprints":{"commitSha":"4f1c2d3e5a6b","email":"dev@example.com","author":"Dev","date":"2024-05-01T10:00:00Z","commitMessage":"add %s"}}`,
+			rule, file, rule, file, line, line, secret, secret)
+	}
+	return `{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","semanticVersion":"v8.18.4","informationUri":"https://github.com/gitleaks/gitleaks","rules":[
+	  {"id":"shopify-access-token","shortDescription":{"text":"Shopify access token"}},
+	  {"id":"digitalocean-access-token","shortDescription":{"text":"DigitalOcean OAuth access token"}},
+	  {"id":"github-pat","shortDescription":{"text":"GitHub Personal Access Token"}}]}},
+	"results":[` + strings.Join([]string{
+		result("shopify-access-token", "src/shop.js", 3, "const t = '"+fakeShopifyToken+"'"),
+		result("digitalocean-access-token", "deploy/do.env", 1, "DO_TOKEN="+fakeDOToken),
+		result("github-pat", "ci/push.sh", 7, "export GH="+fakeTruffleToken),
+	}, ",") + `]}]}`
+}
+
+// trufflehogSARIF is TruffleHog findings converted to SARIF: rule ids are
+// detector names (nothing secret-looking about "Github" or "Shopify"), and the
+// message quotes the raw value.
+func trufflehogSARIF() string {
+	return `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"TruffleHog","version":"3.63.0","rules":[
+	  {"id":"Shopify","name":"Shopify","shortDescription":{"text":"Shopify credential"}},
+	  {"id":"Github","name":"Github"}]}},
+	"results":[
+	  {"ruleId":"Shopify","level":"error","message":{"text":"Verified Shopify credential ` + fakeShopifyToken + ` in src/shop.js"},
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/shop.js"},"region":{"startLine":3,"snippet":{"text":"` + fakeShopifyToken + `"}}}}]},
+	  {"ruleId":"Github","level":"error","message":{"text":"Unverified Github token ` + fakeTruffleToken + `"},
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"ci/push.sh"},"region":{"startLine":7,"snippet":{"text":"export GH=` + fakeTruffleToken + `"}}}}]}]}]}`
+}
+
+func TestParseSARIFOfSecretScannersIsSecretLeakWithNoSnippetOrMessage(t *testing.T) {
+	for name, report := range map[string]string{"gitleaks": gitleaksSARIF(), "trufflehog": trufflehogSARIF()} {
+		t.Run(name, func(t *testing.T) {
+			got, err := Parse(SourceSARIF, []byte(report), ParseOptions{Repo: "o/r", CommitSHA: "abc1234"})
+			if err != nil || len(got) < 2 {
+				t.Fatalf("Parse = %d findings, %v", len(got), err)
+			}
+			for _, f := range got {
+				if f.Kind != KindSecretLeak || len(f.Detail) != 0 || f.FilePath == "" || f.LineNumber == 0 {
+					t.Errorf("finding = %+v, want a coordinates-only secret_leak", f)
+				}
+			}
+			assertNoSecrets(t, marshal(t, got), secretScannerTokens()...)
+		})
+	}
+}
+
+func TestParseSARIFRuleNamingACredentialIsSecretLeak(t *testing.T) {
+	secretIDs := []string{"stripe-access-token", "github-pat", "GitHubPAT", "ssh-key", "js/hardcoded-password", "jwt-none-alg", "aws-credentials", "generic-api-key", "AWS_SECRET"}
+	plainIDs := []string{"js/xss", "go/path-traversal", "keyboard-shortcut", "patch-level", "py/sql-injection"}
+	for _, id := range append(append([]string{}, secretIDs...), plainIDs...) {
+		in := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL"}},"results":[
+		  {"ruleId":%q,"message":{"text":"found %s"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"x = '%s'"}}}}]}]}]}`,
+			id, fakeShopifyToken, fakeShopifyToken)
+		got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: %v", id, err)
+		}
+		isSecret := strings.Contains(strings.Join(secretIDs, " "), id)
+		if (got[0].Kind == KindSecretLeak) != isSecret {
+			t.Errorf("rule %q kind = %s, want secret_leak=%v", id, got[0].Kind, isSecret)
+		}
+		if isSecret && len(got[0].Detail) != 0 {
+			t.Errorf("rule %q kept detail %v", id, got[0].Detail)
+		}
+		assertNoSecrets(t, marshal(t, got), fakeShopifyToken)
+	}
+	tagged := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[{"id":"x/y","properties":{"tags":["security","external/cwe/cwe-798"]}}]}},"results":[
+	  {"ruleId":"x/y","message":{"text":"m"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1}}}]}]}]}`
+	if got, err := Parse(SourceSARIF, []byte(tagged), ParseOptions{}); err != nil || got[0].Kind != KindSecretLeak {
+		t.Fatalf("CWE-798 tag: %+v, %v", got, err)
+	}
+}
+
+func TestParseSARIFKeepsNoSnippetOrMessageUnlessToolIsKnownNotASecretScanner(t *testing.T) {
+	report := func(tool string) string {
+		return `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"` + tool + `"}},"results":[
+		  {"ruleId":"js/xss","message":{"text":"matched ` + fakeShopifyToken + `"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"x = '` + fakeShopifyToken + `'"}}}}]}]}]}`
+	}
+	for _, tool := range []string{"mystery-scanner", ""} {
+		got, err := Parse(SourceSARIF, []byte(report(tool)), ParseOptions{Repo: "o/r"})
+		if err != nil || len(got) != 1 || got[0].Kind != KindSAST {
+			t.Fatalf("%q: %+v %v", tool, got, err)
+		}
+		if got[0].Detail["snippet"] != "" || got[0].Title != "js/xss" {
+			t.Errorf("unknown tool %q kept matched text: %+v", tool, got[0])
+		}
+		assertNoSecrets(t, marshal(t, got), fakeShopifyToken)
+	}
+	got, err := Parse(SourceSARIF, []byte(report("Semgrep OSS")), ParseOptions{Repo: "o/r"})
+	if err != nil || len(got) != 1 || got[0].Detail["snippet"] == "" {
+		t.Fatalf("known SAST tool lost its snippet: %+v %v", got, err)
+	}
+	assertNoSecrets(t, marshal(t, got), fakeShopifyToken)
+}
+
+func TestScrubFindingTreatsSecretScannerSourceAsLeakAndDropsMatchedText(t *testing.T) {
+	for _, src := range []string{"gitleaks-sarif", "trufflehog", "detect-secrets", "github-secret-scanning"} {
+		f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityMedium, Title: "x", Source: src, RuleID: "r",
+			Detail: map[string]string{"snippet": "t = " + fakeShopifyToken}})
+		if f.Kind != KindSecretLeak || len(f.Detail) != 0 {
+			t.Errorf("source %s: %+v", src, f)
+		}
+	}
+	// A generic finding from a tool not known to be a non-secret tool loses
+	// matched-text keys but keeps its other detail.
+	f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "x", Source: "ci", RuleID: "js/xss",
+		Detail: map[string]string{"snippet": fakeShopifyToken, "Match": fakeShopifyToken, "reachability": "symbol"}})
+	if f.Kind != KindSAST || len(f.Detail) != 1 || f.Detail["reachability"] != "symbol" {
+		t.Fatalf("detail = %v", f.Detail)
+	}
+	// Stored rows from before this rule are filtered again when shown.
+	if got := ScrubDetailJSON("sast", "gitleaks-sarif", `{"snippet":"`+fakeShopifyToken+`","tool":"gitleaks"}`); got != nil {
+		t.Fatalf("legacy secret-scanner detail shown: %v", got)
+	}
+	if got := ScrubDetailJSON("sast", "ci", `{"snippet":"`+fakeShopifyToken+`","tool":"mystery"}`); got["snippet"] != "" || got["tool"] != "mystery" {
+		t.Fatalf("legacy unknown-tool detail = %v", got)
+	}
+}

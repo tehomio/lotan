@@ -284,3 +284,61 @@ func TestSecurityHubRefusalRedactsSecretsFromStderr(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityRecordOfGitleaksSARIFStoresALeakAndNeverTheToken(t *testing.T) {
+	daemonHome(t)
+	repo := gitRepoAt(t, t.TempDir(), "app", "https://github.com/Acme/App.git")
+	sec := func(args ...string) []string { return append([]string{"--repo", repo, "security"}, args...) }
+	shopify := "shpat_" + strings.Repeat("a1b2c3d4", 4)
+	digitalOcean := "dop_v1_" + strings.Repeat("0f1e2d3c4b5a6978", 4)
+	report := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[
+	  {"id":"shopify-access-token","shortDescription":{"text":"Shopify access token"}},
+	  {"id":"digitalocean-access-token","shortDescription":{"text":"DigitalOcean OAuth access token"}}]}},"results":[
+	  {"message":{"text":"shopify-access-token has detected secret for file src/shop.js."},"ruleId":"shopify-access-token",
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/shop.js"},"region":{"startLine":3,"snippet":{"text":"t = '%s'"}}}}]},
+	  {"message":{"text":"digitalocean-access-token has detected secret for file do.env."},"ruleId":"digitalocean-access-token",
+	   "locations":[{"physicalLocation":{"artifactLocation":{"uri":"do.env"},"region":{"startLine":1,"snippet":{"text":"%s"}}}}]}]}]}`, shopify, digitalOcean)
+	tokens := []string{shopify, digitalOcean}
+
+	rec := decodeJSON[securityDocument](t, mustRun(t, sec("record", "--source", "gitleaks-sarif", "--format", "sarif", "--json", writeSecurityReport(t, report))...))
+	if rec.Counts["stored"] != 2 {
+		t.Fatalf("record = %+v", rec)
+	}
+	list := decodeJSON[securityDocument](t, mustRun(t, sec("list", "--json")...))
+	if list.Counts["total"] != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	for _, f := range list.Findings {
+		if f.Kind != "secret_leak" || f.Detail != nil {
+			t.Errorf("finding = %+v, want a secret_leak without detail", f)
+		}
+	}
+	status := decodeJSON[securityDocument](t, mustRun(t, sec("status", "--json")...))
+	if status.Counts["open_secret_leaks"] != 2 {
+		t.Fatalf("status counts = %v", status.Counts)
+	}
+	for _, argv := range [][]string{sec("list"), sec("list", "--json"), sec("show", list.Findings[0].FindingID), sec("show", "--json", list.Findings[1].FindingID), sec("status")} {
+		code, out, errOut := runCapture(t, argv...)
+		if code != exitOK {
+			t.Fatalf("%v = %d: %s", argv, code, errOut)
+		}
+		for _, tok := range tokens {
+			if strings.Contains(out+errOut, tok) {
+				t.Errorf("%v echoes a raw token", argv)
+			}
+		}
+	}
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := os.ReadFile(filepath.Join(layout.RepoDir, securityStoreName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tok := range tokens {
+		if strings.Contains(string(stored), tok) {
+			t.Errorf("security.sqlite holds a raw token")
+		}
+	}
+}

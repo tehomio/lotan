@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -420,10 +419,15 @@ type sarifResult struct {
 	Properties sarifProps `json:"properties"`
 }
 
-var secretRuleRE = regexp.MustCompile(`(?i)secret|credential|password|passwd|api[-_ ]?key|private[-_ ]?key|hardcoded[-_ ]?(key|token)|cwe-?(798|259)`)
-
 const maxSnippetBytes = 256
 
+// parseSARIF reads a SARIF 2.1.0 log. A result is a secret leak when the run's
+// tool driver is a secret scanner (gitleaks, trufflehog, detect-secrets, ...)
+// or when its rule id, name or tags name a credential; it then keeps only
+// coordinates: no snippet and no message text, because both can quote the
+// match. For every other result the region snippet is kept only when the
+// driver is positively known not to be a secret scanner, and the message is
+// only used as the title under the same condition.
 func parseSARIF(data []byte) ([]Finding, error) {
 	var log sarifLog
 	if err := decodeLoose(data, &log); err != nil {
@@ -434,37 +438,44 @@ func parseSARIF(data []byte) ([]Finding, error) {
 	}
 	var out []Finding
 	for _, run := range log.Runs {
+		tool := run.Tool.Driver.Name
+		scanner := IsSecretScanner(tool)
+		known := IsKnownNonSecretTool(tool)
 		rules := map[string]sarifRule{}
 		for _, r := range run.Tool.Driver.Rules {
 			rules[r.ID] = r
 		}
 		for _, res := range run.Results {
 			rule := rules[res.RuleID]
-			secret := isSecretRule(res.RuleID, rule, res.Properties)
+			secret := scanner || isSecretRule(res.RuleID, rule, res.Properties)
 			f := Finding{
 				Kind:     KindSAST,
 				Severity: sarifSeverity(res, rule),
 				RuleID:   res.RuleID,
-				Detail:   map[string]string{"tool": run.Tool.Driver.Name},
+				Detail:   map[string]string{"tool": tool},
 			}
 			if len(res.Locations) > 0 {
 				loc := res.Locations[0].PhysicalLocation
 				f.FilePath = strings.TrimPrefix(loc.ArtifactLocation.URI, "file://")
 				f.LineNumber = loc.Region.StartLine
-				if !secret && loc.Region.Snippet.Text != "" {
+				if !secret && known && loc.Region.Snippet.Text != "" {
 					f.Detail["snippet"] = ScrubText(loc.Region.Snippet.Text, maxSnippetBytes)
 				}
 			}
-			if secret {
-				// The message of a secret rule may quote the match; the title
-				// comes from the rule's own description instead.
+			switch {
+			case secret:
+				// The message of a secret result may quote the match; the
+				// title comes from the rule's own description instead.
 				f.Kind = KindSecretLeak
 				f.SecretType = firstNonEmpty(rule.Name, res.RuleID)
 				f.Title = firstNonEmpty(rule.ShortDescription.Text, "Secret detected: "+res.RuleID)
-			} else {
+			case known:
 				f.Title = firstNonEmpty(firstLine(res.Message.Text), rule.ShortDescription.Text, res.RuleID)
+			default:
+				// An unknown tool's message may quote a matched value.
+				f.Title = firstNonEmpty(rule.ShortDescription.Text, res.RuleID)
 			}
-			if f.Title == "" {
+			if strings.TrimSpace(f.Title) == "" {
 				f.Title = "SARIF result"
 			}
 			out = append(out, f)
@@ -473,12 +484,14 @@ func parseSARIF(data []byte) ([]Finding, error) {
 	return out, nil
 }
 
+// isSecretRule reports whether a SARIF result's rule id, name or tags name a
+// credential (token, key, pat, secret, password, credential, jwt, CWE-798).
 func isSecretRule(id string, rule sarifRule, resProps sarifProps) bool {
-	if secretRuleRE.MatchString(id) || secretRuleRE.MatchString(rule.Name) {
+	if IsSecretName(id) || IsSecretName(rule.Name) {
 		return true
 	}
 	for _, t := range append(append([]string(nil), rule.Properties.Tags...), resProps.Tags...) {
-		if strings.EqualFold(t, "secret") || strings.EqualFold(t, "secrets") || strings.EqualFold(t, "external/cwe/cwe-798") {
+		if IsSecretName(t) {
 			return true
 		}
 	}

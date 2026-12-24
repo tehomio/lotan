@@ -92,7 +92,7 @@ func TestParseGovulncheckJoinsOSVAndFinding(t *testing.T) {
 }
 
 func TestParseSARIFSeverityAndSecretRules(t *testing.T) {
-	in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"scanner","rules":[
+	in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[
 	  {"id":"js/sql-injection","properties":{"security-severity":"8.1"}},
 	  {"id":"js/hardcoded-credential","shortDescription":{"text":"Hardcoded credential"}},
 	  {"id":"js/unused","defaultConfiguration":{"level":"note"}}]}},
@@ -403,7 +403,7 @@ func containsStr(vs []string, s string) bool {
 }
 
 func TestMultilineTextParsesAndValidates(t *testing.T) {
-	in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"scanner"}},"results":[
+	in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL"}},"results":[
 	  {"ruleId":"js/xss","message":{"text":"line one\nline two"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"a();\nb();\r\nc();"}}}}]}]}]}`
 	got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r", CommitSHA: "abc1234"})
 	if err != nil || len(got) != 1 {
