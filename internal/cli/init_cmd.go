@@ -164,10 +164,10 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 		return code
 	}
 	fail := func(err error) int {
-		if _, err := fmt.Fprintf(stderr, "%s: %s: %v\n", config.Program, initSubcommand, term.ScrubTerminalText(err.Error())); err != nil {
+		if _, werr := fmt.Fprintf(stderr, "%s: %s: %v\n", config.Program, initSubcommand, term.ScrubTerminalText(err.Error())); werr != nil {
 			return exitUsage
 		}
-		return exitError
+		return refusalExit(err)
 	}
 	rs, err := resolveScope(opts, forceUser)
 	if err != nil {

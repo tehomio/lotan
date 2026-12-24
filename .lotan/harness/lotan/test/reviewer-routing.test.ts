@@ -492,6 +492,7 @@ function latchedGeminiPane(home: string, env: Record<string, string> = {}) {
 }
 
 // @spec-ref: openspec/specs/lotan/harness/spec.md#Fail-closed `agy` agent discovery across plugin, user, and workspace paths
+// @spec-drift-reviewed: lotan-3yyzy.21
 // @spec-ref: openspec/specs/lotan/harness/spec.md#Canonical and user-overlay persona delegation parity
 test("a consumer worktree without .lotan delegates every canonical builder via user-scope launch.mjs and Gemini agents", async () => {
   const ws = makeWorkspace({ settings: false, personas: [] });

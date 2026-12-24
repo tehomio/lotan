@@ -1,7 +1,7 @@
 # lotan/tiers Specification
 
 ## Purpose
-The agent tier ladder as configuration: the TOML schema and its two layers (the product default and the committed repo override), how each (persona, provider) pair resolves to a model and effort through its tier, persona effort and per-provider escape hatches, and the rule that every persona of the persona set names a tier. It also covers the structural validation that refuses an invalid ladder, the shipped default tiers, and the rendered persona adapter frontmatter that carries the default provider's binding.
+The agent tier ladder as configuration: the TOML schema and its layers (the product default, the user-global `~/.lotan/overlay/tiers.toml`, the committed repo override and the per-repository `~/.lotan/overlay/repos/<key>/tiers.toml`), how each (persona, provider) pair resolves to a model and effort through its tier, persona effort and per-provider escape hatches, and the rule that every persona of the persona set names a tier. It also covers the structural validation that refuses an invalid ladder, the shipped default tiers, and the rendered persona adapter frontmatter that carries the default provider's binding.
 
 ## Requirements
 

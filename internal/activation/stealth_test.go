@@ -14,6 +14,7 @@ import (
 // build-orchestrator's model on it stand in for one; the settings land in the
 // rendered root and the checkout stays empty.
 // @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots
+// @spec-drift-reviewed: lotan-3yyzy.21
 func TestActivateRenderedSynthesizesTheProfileOutsideTheCheckout(t *testing.T) {
 	core := fixtureRoot(t)
 	if err := os.Remove(filepath.Join(core, SettingsPath)); err != nil {

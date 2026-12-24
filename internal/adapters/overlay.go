@@ -89,7 +89,7 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 		return nil, err
 	}
 	index := coreIndex(entries, r.out)
-	assets, err := overlay.LoadLayered(overlay.UserLayers(overlay.NormalizeUserDir(opts.GlobalDir, true), overlay.NormalizeUserDir(opts.RepoHomeDir, false)), index)
+	assets, err := overlay.LoadLayered(overlay.UserLayers(opts.GlobalDir, opts.RepoHomeDir), index)
 	if err != nil {
 		return nil, err
 	}

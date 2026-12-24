@@ -1251,7 +1251,8 @@ func isoFrontmatterKey(fm, key string) string {
 // without bash) and Agy (run_command granted by the review_shell allowlist
 // while write_to_file, replace_file_content and invoke_subagent stay masked,
 // and every other reviewer stays shell-less), Claude and Codex through
-// `lotan init --stealth` with [worker] harness set to each. personaaudit
+// a consumer `lotan init` with [worker] harness set to each, rendered into
+// ~/.lotan/repos/<hash>/rendered/ and never the checkout. personaaudit
 // refuses run_command on a reviewer outside review_shell, the tier floor
 // refuses qa-breaker below capable, the installed payload carries no skill
 // evals/, and the lifecycle [qa] table is resolved as data with layer

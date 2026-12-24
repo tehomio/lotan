@@ -340,6 +340,59 @@ func TestVerifyFailureNamesTheCauseOnStderr(t *testing.T) {
 	}
 }
 
+// TestVerifyUserScopeEditedLegacyCoreIsAWarning: a user-edited legacy home-root
+// core file is kept and reported as a legacy-user-core warning, and both
+// `verify --user` (an older release's health probe) and `verify` outside a
+// repository exit 0, so a self-update is not rolled back. Drift of the new core
+// under ~/.lotan/user-assets still exits 1.
+func TestVerifyUserScopeEditedLegacyCoreIsAWarning(t *testing.T) {
+	_, home := verifyEnv(t)
+	outside := t.TempDir()
+	if code, _, errs := runCapture(t, "--repo", outside, "init", "--yes"); code != exitOK {
+		t.Fatalf("init: code=%d stderr=%q", code, errs)
+	}
+	edited := filepath.Join(home, ".lotan", "scripts", "report_position.py")
+	writeStatusTiersFile(t, home, ".lotan/scripts/report_position.py", "# edited by the user\n")
+
+	for _, argv := range [][]string{
+		{"--repo", outside, "--json", "verify", "--user"},
+		{"--repo", outside, "--json", "verify"},
+	} {
+		code, out, errs := runCapture(t, argv...)
+		var p verifyPayload
+		if err := json.Unmarshal([]byte(out), &p); err != nil {
+			t.Fatalf("%v: decode %q (stderr %q): %v", argv, out, errs, err)
+		}
+		if code != exitOK || !p.OK || len(p.Findings) != 0 {
+			t.Fatalf("%v: code=%d ok=%v findings=%+v stderr=%q, want 0 with no finding", argv, code, p.OK, p.Findings, errs)
+		}
+		if !hasVerifyCheck(p.Warnings, install.DetailLegacyUserCore) {
+			t.Errorf("%v: warnings=%+v, want legacy-user-core", argv, p.Warnings)
+		}
+	}
+	if _, err := os.Stat(edited); err != nil {
+		t.Fatalf("edited legacy file not kept: %v", err)
+	}
+
+	// Real drift of the new core still fails.
+	userT := targetFor(t, outside, true)
+	if err := os.WriteFile(userT.Path(".lotan/scripts/report_position.py"), []byte("drift\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := runCapture(t, "--repo", outside, "verify", "--user"); code != exitDrift {
+		t.Fatalf("verify --user with user-assets drift = %d (stderr %q), want %d", code, errs, exitDrift)
+	}
+}
+
+func hasVerifyCheck(fs []verifyFinding, check string) bool {
+	for _, f := range fs {
+		if f.Check == check {
+			return true
+		}
+	}
+	return false
+}
+
 // TestVerifyUserScopeEmptyWithPopulatedRepo: an empty user scope is all missing
 // even when a source repository is populated.
 func TestVerifyUserScopeEmptyWithPopulatedRepo(t *testing.T) {
@@ -966,8 +1019,8 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 
 // TestVerifyConsumerLeftoversAndMisplacedTable verifies that in a consumer repo,
 // `verify` exits 1 and lists committed .agents/overlay/, marker-bearing wrappers,
-// [ux] in .agents/lotan.toml (naming .agents/lifecycle.toml), and a modified
-// legacy user core file (legacy-user-core).
+// [ux] in .agents/lotan.toml (naming .agents/lifecycle.toml), and warns (never
+// fails) on a modified legacy user core file (legacy-user-core).
 func TestVerifyConsumerLeftoversAndMisplacedTable(t *testing.T) {
 	oldRunner := initRunner
 	initRunner = &install.FakeBDInit{}
@@ -1000,10 +1053,16 @@ func TestVerifyConsumerLeftoversAndMisplacedTable(t *testing.T) {
 	for _, f := range p.Findings {
 		checks[f.Check] = f.Detail
 	}
-	for _, want := range []string{"committed-generated-adapter", "committed-overlay", "misplaced-table", install.DetailLegacyUserCore} {
+	for _, want := range []string{"committed-generated-adapter", "committed-overlay", "misplaced-table"} {
 		if _, ok := checks[want]; !ok {
 			t.Errorf("missing finding %q in %+v", want, p.Findings)
 		}
+	}
+	if _, ok := checks[install.DetailLegacyUserCore]; ok {
+		t.Errorf("legacy-user-core is a failing finding, want a warning: %+v", p.Findings)
+	}
+	if !hasVerifyCheck(p.Warnings, install.DetailLegacyUserCore) {
+		t.Errorf("missing legacy-user-core warning in %+v", p.Warnings)
 	}
 	if d := checks["misplaced-table"]; !strings.Contains(d, ".agents/lifecycle.toml") || !strings.Contains(d, "[ux]") {
 		t.Errorf("misplaced-table detail = %q, want [ux] and .agents/lifecycle.toml", d)

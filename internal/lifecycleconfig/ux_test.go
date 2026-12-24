@@ -51,6 +51,7 @@ func TestResolveUXEmptyPathsClearLowerLayersAndUnbindOwner(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX `package_owners` binding and clash refusal
+// @spec-drift-reviewed: lotan-3yyzy.21
 func TestResolveUXBindsUXDesignerOwner(t *testing.T) {
 	root := buildFixture(t, "overlay", ".agents/lifecycle.toml", "[ux]\nsurface = \"web\"\npaths = [\"internal/hubui/\"]\n")
 

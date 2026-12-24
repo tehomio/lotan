@@ -324,7 +324,7 @@ func coreFromRepo(opts ResolveOptions) bool {
 // because the closeout would execute them on the operator's machine. allowedToo
 // additionally refuses re-admitting "command" through release.allowed.
 func refuseRepoRelease(t table, display string, allowedToo bool) error {
-	const where = "set it in ~/.lotan/lifecycle.toml or ~/.lotan/repos/<key>/lifecycle.toml"
+	const where = "set it in ~/.lotan/overlay/lifecycle.toml or ~/.lotan/overlay/repos/<key>/lifecycle.toml"
 	release := t.child("release")
 	switch {
 	case release == nil:
@@ -344,6 +344,11 @@ func privateDisplay() string {
 	return "~/" + fspath.AppDirName + "/"
 }
 
+// overlayDisplay is how a refusal names the user overlay root: "~/.lotan/overlay/".
+func overlayDisplay() string {
+	return privateDisplay() + "overlay/"
+}
+
 // readOptionalLayers reads and validates the optional Global, Repo and
 // HomeLocal declaration layers in precedence order.
 func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
@@ -354,9 +359,9 @@ func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
 		display    string
 		private    bool
 	}{
-		{Global, opts.GlobalDir, globalFile, privateDisplay() + globalFile, true},
+		{Global, opts.GlobalDir, globalFile, overlayDisplay() + globalFile, true},
 		{Repo, opts.RepoRoot, repoFile, repoFile, false},
-		{HomeLocal, opts.RepoHomeDir, homeLocalFile, privateDisplay() + "repos/<key>/" + homeLocalFile, true},
+		{HomeLocal, opts.RepoHomeDir, homeLocalFile, overlayDisplay() + "repos/<key>/" + homeLocalFile, true},
 	} {
 		// A blank root skips its layer: stealth passes no repository root.
 		if spec.root == "" {

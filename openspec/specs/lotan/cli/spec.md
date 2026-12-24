@@ -1455,8 +1455,10 @@ In a consumer repository, `lotan verify` SHALL check the user core (with its abs
 - a committed `.agents/overlay/`;
 - Lotan keys in a committed `.pi/settings.json`;
 - a lifecycle table in a config layer;
-- a legacy user core or unmigrated layer file;
+- an unmigrated layer file;
 - a per-repository overlay formula.
+
+A legacy home-root user core file kept because the user edited it SHALL be reported as a `legacy-user-core` warning that never changes `ok` or the exit status, in every scope, so the post-update health probe (`verify` or `verify --user`) still passes. Drift of the user core under `~/.lotan/user-assets/` SHALL still exit `1`.
 
 #### Scenario: Leftover generated assets are listed
 
@@ -1466,7 +1468,7 @@ In a consumer repository, `lotan verify` SHALL check the user core (with its abs
 #### Scenario: A legacy home-root core is reported
 
 - **WHEN** `~/.lotan/skills/lotan-build.md` exists and differs from every recorded payload
-- **THEN** `lotan verify` reports it as `legacy-user-core`
+- **THEN** `lotan verify` and `lotan verify --user` keep it, report it as a `legacy-user-core` warning, and exit `0` when nothing else is wrong
 
 ### Requirement: `activate` in a consumer repository and outside any repository
 

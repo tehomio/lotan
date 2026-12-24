@@ -518,3 +518,38 @@ func TestInitUserScopeNeverActivatesSettings(t *testing.T) {
 		t.Fatal("--user wrote .pi/settings.json")
 	}
 }
+
+// unsafeHomeEnv points HOME at a fresh directory whose path holds a space and
+// returns it with an empty directory outside any repository.
+func unsafeHomeEnv(t *testing.T) (home, outside string) {
+	t.Helper()
+	_, _ = verifyEnv(t)
+	home = filepath.Join(t.TempDir(), "a b")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	return home, t.TempDir()
+}
+
+// wantUnsafeHomeRefused checks one refused unsafe-home run: exit 1, stderr
+// naming HOME, and nothing written under HOME or the working directory.
+func wantUnsafeHomeRefused(t *testing.T, home, outside string, argv ...string) {
+	t.Helper()
+	code, _, errs := runCapture(t, argv...)
+	if code != 1 || !strings.Contains(errs, home) {
+		t.Fatalf("%v: exit %d stderr %q, want 1 naming %s", argv, code, errs, home)
+	}
+	for _, d := range []string{home, outside} {
+		if es, err := os.ReadDir(d); err != nil || len(es) != 0 {
+			t.Fatalf("%v wrote %v under %s (%v), want nothing", argv, es, d, err)
+		}
+	}
+}
+
+// TestInitRefusesAnUnsafeHome: `init --yes` with a HOME needing shell quoting
+// exits 1, names the path and writes nothing.
+func TestInitRefusesAnUnsafeHome(t *testing.T) {
+	home, outside := unsafeHomeEnv(t)
+	wantUnsafeHomeRefused(t, home, outside, "--repo", outside, "init", "--yes")
+}

@@ -277,7 +277,7 @@ The user scope SHALL install:
 - formulas under `~/.beads/formulas/`;
 - harness entries in their harness user directories.
 
-It SHALL render core plus `~/.lotan/overlay/` into `~/.lotan/user-assets/rendered/`, and each consumer repository (core plus both user overlay layers) into `~/.lotan/repos/<hash>/rendered/`. It SHALL retire the legacy home-root core under `~/.lotan/`, and publish no private `pi-resources` wrapper.
+It SHALL render core plus `~/.lotan/overlay/` into `~/.lotan/user-assets/rendered/`, and each consumer repository (core plus both user overlay layers) into `~/.lotan/repos/<hash>/rendered/`. It SHALL retire the legacy home-root core under `~/.lotan/`, keeping each user-edited file and reporting it as a `legacy-user-core` warning that never fails `verify` or the post-update health probe, and publish no private `pi-resources` wrapper.
 
 #### Scenario: A user-scope install fills the user roots
 
@@ -292,7 +292,7 @@ It SHALL render core plus `~/.lotan/overlay/` into `~/.lotan/user-assets/rendere
 #### Scenario: The legacy home-root core is retired
 
 - **WHEN** `~/.lotan/skills/lotan-build.md` equals a recorded payload and `~/.lotan/scripts/x.py` was edited by the user
-- **THEN** init removes the first, keeps the second, and `verify` reports the second as `legacy-user-core`
+- **THEN** init removes the first, keeps the second, and `verify` reports the second as a `legacy-user-core` warning and exits `0`
 
 ### Requirement: Installed core references are absolute outside the source repository
 

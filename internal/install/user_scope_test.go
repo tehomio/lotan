@@ -228,6 +228,7 @@ func TestUserInstallRetiresTheLegacyHomeRootCore(t *testing.T) {
 // v0.19.0 must leave no legacy-user-core finding for the health probe's
 // verify (lotan-3yyzy.19).
 // @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots
+// @spec-drift-reviewed: lotan-3yyzy.21
 func TestUserInstallRetiresAnOlderReleaseLegacyCopy(t *testing.T) {
 	home := consumerHome(t)
 	old, err := os.ReadFile(filepath.Join("testdata", "legacy-v0.19.0-lotan-persona-author.md.golden"))
