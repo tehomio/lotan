@@ -43,6 +43,10 @@ import type {
   ReleaseQualificationList,
   ReleaseQualificationRecordRequest,
   ReleaseQualificationView,
+  ReleaseRunActionResult,
+  ReleaseRunFilter,
+  ReleaseRunList,
+  ReleaseRunView,
   ReleaseSoakResult,
   ReleaseSoakVerdict,
   ReleaseTrainHoldsRequest,
@@ -410,6 +414,40 @@ export const api = {
       "POST",
       `${hubRepo(hubRepoId)}/release-promotions/${encodeURIComponent(promoId)}/soak-result`,
       withOptional({ result }, { reason }),
+    ),
+  /** Release runs of one repository, newest first, without their details (?state= comma-joined). */
+  releaseRuns: (hubRepoId: string, f: ReleaseRunFilter = {}, signal?: AbortSignal) =>
+    get<ReleaseRunList>(
+      `${hubRepo(hubRepoId)}/release-runs${query({ state: f.states?.join(",") ?? "", limit: f.limit ? String(f.limit) : "" })}`,
+      signal,
+    ),
+  /**
+   * One release run with its plan contents, soak and baseline, the current
+   * attempt's steps, open requests and, once it updates the fleet, each host
+   * group's on-target, lagging and offline hosts (404 release-run-not-found).
+   */
+  releaseRun: (hubRepoId: string, runId: string, signal?: AbortSignal) =>
+    get<ReleaseRunView>(`${hubRepo(hubRepoId)}/release-runs/${encodeURIComponent(runId)}`, signal),
+  /**
+   * Human only: continues a run that needs a person at its stored step, or
+   * with retry starts the next attempt (409 under another release owner or a
+   * refused transition).
+   */
+  resumeReleaseRun: (hubRepoId: string, runId: string, retry: boolean, note = "") =>
+    call<ReleaseRunActionResult>(
+      "POST",
+      `${hubRepo(hubRepoId)}/release-runs/${encodeURIComponent(runId)}/resume`,
+      withOptional(retry ? { retry: true } : {}, { note }),
+    ),
+  /** Human only: ends the run (409 once released or cancelled). */
+  cancelReleaseRun: (hubRepoId: string, runId: string, reason = "") =>
+    call<ReleaseRunActionResult>("POST", `${hubRepo(hubRepoId)}/release-runs/${encodeURIComponent(runId)}/cancel`, withOptional({}, { reason })),
+  /** Human only: records that a person ran the operator step the run waits on (409 release-step-not-waiting). */
+  confirmReleaseStep: (hubRepoId: string, runId: string, stepId: string, note = "") =>
+    call<ReleaseRunActionResult>(
+      "POST",
+      `${hubRepo(hubRepoId)}/release-runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(stepId)}/confirm`,
+      withOptional({}, { note }),
     ),
   /** Human only: the first decision wins (409 already-decided afterwards). */
   decideApproval: (approvalId: string, decision: "approve" | "reject", note = "") =>

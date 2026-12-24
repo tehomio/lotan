@@ -1,8 +1,11 @@
 // Managed supervisors: a card list at /supervisors (Delete on stale ones),
 // server-held approvals (a release-pr-merge card names the pull request,
 // version and head it merges; a release-plan-approve card the plan's risk
-// class, score and reasons; a release-promote card the plan and the exact
-// head it promotes), the fleet's active Release Please pull
+// class, score and reasons, and under release control its release contents;
+// a release-control-approve card the contents it binds, every operator target
+// named with the apply-including-deletions warning before Approve; a
+// release-promote card the plan and the exact head it promotes), the fleet's
+// active Release Please pull
 // requests and the audit log, and, per supervisor, a two-column
 // workstation at /supervisors/:id following the hub's per-supervisor
 // server-sent events. The primary column defaults to live active drains
@@ -73,6 +76,7 @@ import {
 import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MarkdownMessage } from "../components/MarkdownMessage";
+import { releaseControl, ReleaseContents } from "../components/ReleaseContents";
 import { QuestionCard } from "../components/QuestionCard";
 import {
   activeQuestions,
@@ -98,6 +102,7 @@ import type {
   DrainView,
   HubDrainEntry,
   HubRepoInfo,
+  ReleaseControl,
   ServerApproval,
   SupervisorApproval,
   SupervisorContextMeter,
@@ -2512,6 +2517,131 @@ function ReleasePlanApprovalFacts({ d, hubRepoId }: { d: ReleasePlanApprovalDeta
   );
 }
 
+/** The pinned payload of a release-control-approve card (the release controller's releaseControlCard). */
+interface ReleaseControlApprovalDetails {
+  repo: string;
+  runId: string;
+  planId: string;
+  controlDigest: string;
+  /** What changed since the contents last approved, on a re-approval. */
+  changes: string[];
+  control: ReleaseControl | null;
+}
+
+/** A release-control-approve card's details, or null unless they name a run or plan. */
+function releaseControlApprovalDetails(details: unknown): ReleaseControlApprovalDetails | null {
+  const d = detailsObject(details);
+  if (!d || !(strField(d, "run_id") || strField(d, "plan_id"))) return null;
+  return {
+    repo: strField(d, "repo"),
+    runId: strField(d, "run_id"),
+    planId: strField(d, "plan_id"),
+    controlDigest: strField(d, "control_digest"),
+    changes: strList(d.changes),
+    control: releaseControl(d.control),
+  };
+}
+
+/**
+ * What approving a release-control-approve card binds: the run to exactly
+ * these plan contents, each operator target named with its apply warning.
+ */
+function ReleaseControlApprovalFacts({ d, hubRepoId }: { d: ReleaseControlApprovalDetails; hubRepoId: string }) {
+  return (
+    <>
+      <dl className={FACTS}>
+        {d.planId && (
+          <div className={FACT_ROW}>
+            <dt>Plan</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.planId}</dd>
+          </div>
+        )}
+        {d.runId && (
+          <div className={FACT_ROW}>
+            <dt>Run</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.runId}</dd>
+          </div>
+        )}
+        {d.controlDigest && (
+          <div className={FACT_ROW}>
+            <dt>Digest</dt>
+            <dd className="m-0 font-mono text-fg" title={d.controlDigest}>
+              {d.controlDigest.slice(0, 12)}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {d.changes.length > 0 && (
+        <ul aria-label={`Changes since the last approval of ${d.planId || d.runId}`} className="m-0 mb-2 flex list-disc flex-col gap-0.5 pl-5 text-xs break-words text-fg">
+          {d.changes.map((c, i) => (
+            <li key={`${i}:${c}`}>{c}</li>
+          ))}
+        </ul>
+      )}
+      {d.control ? (
+        <ReleaseContents control={d.control} className="mb-2 text-xs" />
+      ) : (
+        <p className="m-0 mb-2 text-xs font-medium text-danger">
+          This card carries no release contents to review. Reject it unless you know what the run will merge, apply and set.
+        </p>
+      )}
+      <p className="m-0 mb-2 flex flex-wrap items-center gap-x-3 text-xs text-muted">
+        <span>Approving binds the run to exactly these contents; any change opens a new card.</span>
+        <ReleasesLink hubRepoId={hubRepoId} />
+      </p>
+    </>
+  );
+}
+
+/** How many runs a release-plan-approve card reads to find its plan's run. */
+const PLAN_RUN_LIMIT = 50;
+
+/**
+ * The release contents of a plan under release control, for its
+ * release-plan-approve card: carried on the card, else read from the plan's
+ * release run (GET release-runs, then the run). Renders nothing for a plan
+ * without a run or a hub without release control.
+ */
+function PlanReleaseContents({ hubRepoId, planId, inline }: { hubRepoId: string; planId: string; inline: ReleaseControl | null }) {
+  const { releaseRunsVersion, reconnectVersion } = useHub();
+  const version = releaseRunsVersion[hubRepoId] ?? 0;
+  const [control, setControl] = useState<ReleaseControl | "none" | null>(inline);
+  const { error, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        try {
+          const runs = (await api.releaseRuns(hubRepoId, { limit: PLAN_RUN_LIMIT }, signal)).runs ?? [];
+          const run = runs.find((r) => r.planId === planId);
+          const detail = run ? await api.releaseRun(hubRepoId, run.runId, signal) : null;
+          if (!signal.aborted) setControl(releaseControl(detail?.control) ?? "none");
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404 && err.code !== "repo-not-found") {
+            if (!signal.aborted) setControl("none");
+            return;
+          }
+          throw err;
+        }
+      },
+      [hubRepoId, planId],
+    ),
+  );
+  const carried = inline !== null;
+  useEffect(() => {
+    if (!carried && hubRepoId && planId) void reload();
+  }, [carried, hubRepoId, planId, reload, version, reconnectVersion]);
+  const shown = inline ?? control;
+  if (shown && shown !== "none") return <ReleaseContents control={shown} subject="Approving this release" className="mb-2 text-xs" />;
+  if (error) return <p className="m-0 mb-2 text-xs text-muted">Release contents unavailable: {error}</p>;
+  if (shown === null && hubRepoId) {
+    return (
+      <p role="status" className="m-0 mb-2 text-xs text-muted">
+        Reading the plan's release contents…
+      </p>
+    );
+  }
+  return null;
+}
+
 /** What approving a release-promote card promotes: the plan at exactly one attested head. */
 function ReleasePromoteApprovalFacts({ d, hubRepoId }: { d: ReleasePromoteApprovalDetails; hubRepoId: string }) {
   return (
@@ -2569,6 +2699,7 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
   const releasePR = approval.kind === "release-pr-merge" ? releasePRApprovalDetails(approval.details) : null;
   const releasePlan = approval.kind === "release-plan-approve" ? releasePlanApprovalDetails(approval.details) : null;
   const releasePromote = approval.kind === "release-promote" ? releasePromoteApprovalDetails(approval.details) : null;
+  const releaseContents = approval.kind === "release-control-approve" ? releaseControlApprovalDetails(approval.details) : null;
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
   const decide = (decision: "approve" | "reject") =>
@@ -2593,6 +2724,10 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
       <p className="m-0 mb-2 text-sm text-fg">{approval.summary}</p>
       {releasePR && <ReleasePRApprovalFacts d={releasePR} />}
       {releasePlan && <ReleasePlanApprovalFacts d={releasePlan} hubRepoId={approval.hubRepoId} />}
+      {releasePlan && (
+        <PlanReleaseContents hubRepoId={approval.hubRepoId} planId={releasePlan.planId} inline={releaseControl(detailsObject(approval.details)?.control)} />
+      )}
+      {releaseContents && <ReleaseControlApprovalFacts d={releaseContents} hubRepoId={approval.hubRepoId} />}
       {releasePromote && <ReleasePromoteApprovalFacts d={releasePromote} hubRepoId={approval.hubRepoId} />}
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -2694,6 +2829,17 @@ export const AUDIT_ACTIONS = [
   "release_qual.waive",
   "release_promo.soak",
   "release_promo.soak_failed",
+  "release_run.transition",
+  "release_run.step",
+  "release_run.approved",
+  "release_run.merge",
+  "release_run.rollback",
+  "release_run.hold",
+  "release_run.review",
+  "release_run.soak",
+  "release_run.resume",
+  "release_run.cancel",
+  "release_run.confirm",
 ] as const;
 
 function auditOutcomeTone(outcome: string): string {
@@ -2704,9 +2850,9 @@ function auditOutcomeTone(outcome: string): string {
 
 /** The action audit log (GET /api/v1/audit), newest first, filterable by repository and action. */
 export function AuditLog() {
-  const { approvalsVersion, releaseTrainVersion, releasePipelineVersion, sharedVersion, reconnectVersion } = useHub();
-  // Any repository's release-pipeline change may add audited release_* actions.
-  const pipelineVersion = Object.values(releasePipelineVersion).reduce((a, b) => a + b, 0);
+  const { approvalsVersion, releaseTrainVersion, releasePipelineVersion, releaseRunsVersion, sharedVersion, reconnectVersion } = useHub();
+  // Any repository's release-pipeline or release-runs change may add audited release_* actions.
+  const pipelineVersion = [...Object.values(releasePipelineVersion), ...Object.values(releaseRunsVersion)].reduce((a, b) => a + b, 0);
   const [repo, setRepo] = useState("");
   const [action, setAction] = useState("");
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
