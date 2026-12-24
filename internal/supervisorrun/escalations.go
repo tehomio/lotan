@@ -567,10 +567,11 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		if !worse {
 			return seedResult{Quiet: true}
 		}
-		// The answered state's severity and at-risk classes carry over.
+		// The answered state's severity, at-risk classes and blocking carry
+		// over.
 		prev := cand
-		prev.Severity, prev.AtRisk, prev.AlertSeverity, prev.ConditionRank, prev.Impact =
-			mem.Snapshot.Severity, mem.Snapshot.AtRisk, mem.Snapshot.AlertSeverity, mem.Snapshot.ConditionRank, ""
+		prev.Severity, prev.AtRisk, prev.AlertSeverity, prev.ConditionRank, prev.Blocking, prev.Impact =
+			mem.Snapshot.Severity, mem.Snapshot.AtRisk, mem.Snapshot.AlertSeverity, mem.Snapshot.ConditionRank, mem.Snapshot.Blocking, ""
 		takeState(&prev, cand)
 		cand = prev
 		cand.Answer, cand.AnsweredAt, cand.WhatChanged = mem.Text, mem.AnsweredAt, what

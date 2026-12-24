@@ -503,7 +503,10 @@ func TestQuietAlertNeverClosesASev1(t *testing.T) {
 // marks a warning alert redundancy at risk (a sev1), the operator parks or
 // answers it, and the same alert fires again as major. Getting worse reopens
 // the card and keeps it sev1 with redundancy still at risk: the new wake's
-// own facts (a major, nothing named at risk) never lower it.
+// own facts (a major, nothing named at risk) never lower it. A blocking
+// release failure answered and dismissed, then worse without the blocking
+// fact, reopens from the answer memory still blocking: a later write that
+// re-derives its severity keeps it sev1.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestWorseAlertNeverLowersASev1(t *testing.T) {
@@ -565,6 +568,40 @@ func TestWorseAlertNeverLowersASev1(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("blocking answered and dismissed", func(t *testing.T) {
+		ctx := context.Background()
+		clock := newFakeClock()
+		es := NewEscalationStore(NewStore(testHome(t)), clock)
+		seed := func(facts map[string]any) seedResult {
+			t.Helper()
+			e := supervisorflows.WakeException{
+				Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate, Repo: "hub-1", Target: "ep-2", Summary: "release failed",
+				Facts: facts,
+			}.Normalize(supervisorflows.CloseoutFlowName, clock.Now())
+			var out seedResult
+			if _, err := es.Store.Update(func(s *RuntimeState) { out = seedEscalation(s, e, false, clock.Now(), time.Time{}) }); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		first := seed(map[string]any{"epic": "ep-2", supervisorflows.FactAtRisk: []any{"release"}, supervisorflows.FactBlocking: true, supervisorflows.FactConditionRank: 1})
+		if _, err := es.Answer(ctx, first.ID, "rerunning the release", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := es.Resolve(ctx, first.ID, "dismissed", false); err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(10 * time.Minute)
+		res := seed(map[string]any{"epic": "ep-2", supervisorflows.FactAtRisk: []any{"release"}, supervisorflows.FactConditionRank: 2})
+		if res.ID == "" || res.WhatChanged == "" {
+			t.Fatalf("worse release failure = %+v, want it to reopen the card", res)
+		}
+		rec, err := es.Update(ctx, res.ID, EscalationFields{Diagnosis: "x"})
+		if err != nil || !rec.NeedsDecision() || rec.Severity != supervisorflows.Sev1 || !rec.Blocking {
+			t.Fatalf("after a diagnosis = %+v, %v, want a blocking sev1 needs_decision", rec, err)
+		}
+	})
 }
 
 // TestWarningDiskAlertOpensASev1Card drives the real alerts flow into the

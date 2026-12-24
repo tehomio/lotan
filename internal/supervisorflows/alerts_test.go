@@ -1402,9 +1402,10 @@ func TestAlertsQuietWebhookAlertClearsNonCriticalOnly(t *testing.T) {
 }
 
 // TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord pins that a
-// failing disk, scrub errors and a stale or failed backup are sev1 with
-// redundancy and data at risk whatever severity word the alert carries (a
-// warning, info, none, or one the hub does not know) and whatever capacity
+// failing disk, an unhealthy pool or device, scrub errors and a stale, too
+// old, missed, not run or failed backup are sev1 with redundancy and data at
+// risk whatever severity word the alert carries (a warning, minor, p3, info,
+// none, or one the hub does not know) and whatever capacity
 // words come with it, on AlertsFlow and on the defects path (AlertSev1Wake),
 // while a slow scrub or a capacity warning is not.
 //
@@ -1416,10 +1417,12 @@ func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 		"ProxmoxSmartSectorErrors": "disk usage normal", "ProxmoxSmartMediaErrors": "", "ProxmoxSmartSelfTestFailed": "",
 		"ProxmoxSMARTSelfTestFailed": "", "TruenasScrubErrors": "(40 % done)", "PbsBackupStale": "Last backup of vm/101 is 30h old; datastore 81% full",
 		"pbs_backup_stale": "", "PbsVerifyFailed": "quota ok",
+		"SmartDeviceUnhealthy": "", "ZfsPoolUnhealthy": "pool tank 70% used", "BackupTooOld": "", "PbsBackupNotRun": "",
+		"PbsBackupDidNotRun": "", "Nightly backup missed": "",
 	}
 	calm := []string{"Scrub took longer than usual", "PBS datastore usage above 90%", "API p99 latency high"}
 	var msgs []AlertsFeedMessage
-	for _, word := range []string{"warning", "", "info", "none", "unusual"} {
+	for _, word := range []string{"warning", "", "info", "none", "unusual", "p3", "minor"} {
 		for i, title := range append(slices.Sorted(maps.Keys(faults)), calm...) {
 			m := alertMsg(fmt.Sprintf("%s-%d", word, i), "alerts-infra", "firing")
 			m.Fingerprint, m.Severity, m.Title, m.Body = fmt.Sprintf("%s-%d", word, i), word, title, faults[title]

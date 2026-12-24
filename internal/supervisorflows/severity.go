@@ -220,6 +220,9 @@ type Snapshot struct {
 	AlertSeverity string `json:"alert_severity,omitempty"`
 	// ConditionRank is FactConditionRank; higher is worse.
 	ConditionRank int `json:"condition_rank,omitempty"`
+	// Blocking is FactBlocking; a state reopened from this snapshot keeps
+	// blocking so it keeps the severity blocking gave it.
+	Blocking bool `json:"blocking,omitempty"`
 }
 
 // NewSnapshot builds the Snapshot of an escalation with the given severity and
@@ -233,6 +236,7 @@ func NewSnapshot(sev Severity, atRisk []string, facts map[string]any) Snapshot {
 	if n, ok := factNumber(facts[FactConditionRank]); ok {
 		s.ConditionRank = n
 	}
+	s.Blocking, _ = facts[FactBlocking].(bool)
 	return s
 }
 
