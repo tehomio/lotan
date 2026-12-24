@@ -184,6 +184,9 @@ type escalationCheck struct {
 	whatChanged string
 	// checkedAt is when the hub last confirmed the cause still holds.
 	checkedAt time.Time
+	// published is the needs-you state the hub last published for it, so a
+	// flip nobody pushed (the check grace running out) is still published.
+	published bool
 }
 
 // unionScopeLocked adds each of repos not already in sv's credential scope
@@ -720,6 +723,7 @@ func (r *Registry) SetSupervisorRuntime(id string, st *hubpb.SupervisorRuntimeSt
 	sv.lastSeen = now
 	sv.live = true
 	fresh := r.trackChecksLocked(sv, st, now)
+	r.syncNeedsYouLocked(sv, now)
 	r.publishLocked(Change{Kind: ChangeSupervisors})
 	r.publishSupervisorLocked(id, SupervisorUpdate{State: r.stampedRuntimeLocked(sv, now)})
 	if hook := r.onNewSev1; hook != nil {
@@ -894,7 +898,9 @@ func (r *Registry) removeLocked(c *client) {
 
 // Sweep publishes ChangeClients once for every client that crossed from live
 // to stale since the last sweep, and drops clients silent for longer than
-// forgetAfter. The server calls it on a ticker.
+// forgetAfter. It publishes ChangeSupervisors, and the stamped state to the
+// supervisor's subscribers, when a supervisor's needs-you count changed with
+// no push (a sev1 whose check grace ran out). The server calls it on a ticker.
 func (r *Registry) Sweep() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -924,6 +930,10 @@ func (r *Registry) Sweep() {
 		}
 		if sv.live && !r.isSupervisorLive(sv, now) {
 			sv.live = false
+			svChanged = true
+		}
+		if r.syncNeedsYouLocked(sv, now) {
+			r.publishSupervisorLocked(id, SupervisorUpdate{State: r.stampedRuntimeLocked(sv, now)})
 			svChanged = true
 		}
 	}

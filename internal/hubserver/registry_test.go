@@ -238,3 +238,83 @@ func TestRegistryNeedsYouCountsOnlyCheckedSev1(t *testing.T) {
 		t.Fatalf("after the worsening: needs you %d, want 1 (the legacy one; the disk waits for its check)", n)
 	}
 }
+
+// TestRegistryPublishesNeedsYouWhenTheCheckGraceRunsOut: a sev1 that starts
+// counting as needs-you because its check grace ran out is published, by the
+// sweep or by a late check, once, so the live badge never waits for the next
+// runtime push.
+func TestRegistryPublishesNeedsYouWhenTheCheckGraceRunsOut(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 24, 5, 0, 0, 0, time.UTC)}
+	r := NewRegistry(time.Minute, 0, clock.now)
+	if _, ok := r.ConnectSupervisorAs("s1", "box", RoleSupervisor, nil, nil); !ok {
+		t.Fatal("connect")
+	}
+	events, cancel := r.Subscribe()
+	defer cancel()
+	updates, cancelSup, err := r.SubscribeSupervisor("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelSup()
+	push := func(ids ...string) {
+		t.Helper()
+		var escs []*hubpb.SupervisorEscalation
+		for _, id := range ids {
+			escs = append(escs, &hubpb.SupervisorEscalation{Id: id, Severity: "sev1", Disposition: "needs_decision"})
+		}
+		if err := r.SetSupervisorRuntime("s1", &hubpb.SupervisorRuntimeState{Escalations: escs}); err != nil {
+			t.Fatal(err)
+		}
+		drain(events)
+		drainUpdates(updates)
+	}
+	published := func(what string, want bool) {
+		t.Helper()
+		got, ups := drain(events), drainUpdates(updates)
+		if !want {
+			if len(got) != 0 || len(ups) != 0 {
+				t.Fatalf("%s: events %v, supervisor updates %v, want none", what, got, ups)
+			}
+			return
+		}
+		if len(got) != 1 || got[0].Kind != ChangeSupervisors {
+			t.Fatalf("%s: events %v, want one supervisors change", what, got)
+		}
+		if len(ups) != 1 || ups[0].State == nil {
+			t.Fatalf("%s: supervisor updates %v, want one stamped state", what, ups)
+		}
+		for _, e := range ups[0].State.GetEscalations() {
+			if !e.GetNeedsYou() {
+				t.Fatalf("%s: escalation %s does not need you in the published state", what, e.GetId())
+			}
+		}
+	}
+
+	// The sweep publishes the grace running out, once.
+	push("disk")
+	clock.t = clock.t.Add(EscalationCheckGrace)
+	r.Sweep()
+	published("sweep after the grace", true)
+	r.Sweep()
+	published("second sweep", false)
+	r.MarkEscalationChecked("s1", "disk", clock.t)
+	published("check of a sev1 already published", false)
+
+	// A check stamped after the grace, before any sweep, publishes it too.
+	push("disk", "pool")
+	clock.t = clock.t.Add(EscalationCheckGrace + time.Second)
+	r.MarkEscalationChecked("s1", "pool", clock.t)
+	published("late check after the grace", true)
+}
+
+func drainUpdates(ch <-chan SupervisorUpdate) []SupervisorUpdate {
+	var out []SupervisorUpdate
+	for {
+		select {
+		case u := <-ch:
+			out = append(out, u)
+		default:
+			return out
+		}
+	}
+}

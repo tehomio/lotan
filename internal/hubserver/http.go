@@ -355,7 +355,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		// shutdown instead of holding it open.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	sweepEvery := max(min(s.opts.StaleAfter, s.opts.SupervisorStaleAfter)/4, 50*time.Millisecond)
+	// The sweep also publishes a sev1 whose check grace ran out, so it runs
+	// at least a few times per grace.
+	sweepEvery := max(min(s.opts.StaleAfter, s.opts.SupervisorStaleAfter, EscalationCheckGrace)/4, 50*time.Millisecond)
 	go func() {
 		t := time.NewTicker(sweepEvery)
 		defer t.Stop()

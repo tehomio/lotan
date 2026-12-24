@@ -767,7 +767,9 @@ With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL 
 `needs_decision`, `sev1` (or has the empty severity of an older runner) and not
 answered, and only once the hub checked that its cause still holds or
 `hubserver.EscalationCheckGrace` (15 s) passed since it appeared or worsened, so
-the check never hides a sev1. Every other open escalation that is not triaging,
+the check never hides a sev1; when the grace or a late check changes that
+state with no runtime push, the hub SHALL still publish `ChangeSupervisors`
+and the stamped runtime state. Every other open escalation that is not triaging,
 plus the recently closed ones, SHALL count only in the neutral
 `digest_escalations`. A new or worsened sev1 SHALL be checked at once
 (`StaleReconciler.CheckOne`), and every escalation SHALL be re-checked on the
@@ -796,7 +798,7 @@ SHALL name only the release (sev2).
 
 - **WHEN** the operator answers an escalation through the answer route and the same state is raised again
 - **THEN** it stays answered and out of the needs-you count, and an overdue chore bead resurfaces exactly once
-- **AND** when the state gets worse (a higher condition rank) the escalation reopens `needs_decision` with `what_changed`, and counts as needs-you once the hub's check confirms it
+- **AND** when the state gets worse (a higher condition rank, or the same alert key firing at a higher alert severity) the escalation reopens `needs_decision` with `what_changed`, and counts as needs-you once the hub's check confirms it or the check grace passes, which the live `supervisors` event publishes
 
 #### Scenario: Answer route validates like resolve and park
 

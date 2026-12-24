@@ -78,8 +78,9 @@ func (r *Registry) trackChecksLocked(sv *supervisor, st *hubpb.SupervisorRuntime
 // MarkEscalationChecked records that the hub confirmed, at at, that the cause
 // of the supervisor's open escalation escalationID still holds. It stamps
 // checked_at, and a needs-you candidate waiting on its check counts as
-// needs-you from then on; when that changes the counts, the supervisor's
-// subscribers get the stamped state and ChangeSupervisors is published. An
+// needs-you from then on; when the needs-you state differs from the one last
+// published, the supervisor's subscribers get the stamped state and
+// ChangeSupervisors is published. An
 // unknown supervisor or escalation is ignored.
 func (r *Registry) MarkEscalationChecked(supervisorID, escalationID string, at time.Time) {
 	r.mu.Lock()
@@ -93,14 +94,26 @@ func (r *Registry) MarkEscalationChecked(supervisorID, escalationID string, at t
 		return
 	}
 	now := r.now()
-	before := escalationNeedsYou(c, now)
 	if at.After(c.checkedAt) {
 		c.checkedAt = at
 	}
-	if !c.since.IsZero() && before != escalationNeedsYou(c, now) {
+	if r.syncNeedsYouLocked(sv, now) {
 		r.publishLocked(Change{Kind: ChangeSupervisors})
 		r.publishSupervisorLocked(supervisorID, SupervisorUpdate{State: r.stampedRuntimeLocked(sv, now)})
 	}
+}
+
+// syncNeedsYouLocked records each of sv's escalations' needs-you state at now
+// as published and reports whether any differs from what was last published:
+// the caller then publishes the stamped state. A sev1 whose check grace ran
+// out with no push is caught here, by MarkEscalationChecked or Sweep.
+func (r *Registry) syncNeedsYouLocked(sv *supervisor, now time.Time) (changed bool) {
+	for _, c := range sv.checks {
+		if ny := escalationNeedsYou(c, now); ny != c.published {
+			c.published, changed = ny, true
+		}
+	}
+	return changed
 }
 
 // escalationNeedsYou reports whether a needs-you candidate with check state c
