@@ -3,6 +3,7 @@ package supervisorflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -562,8 +563,8 @@ func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
 	cfg.Renovate.MergeMethod = string(supervisorforge.MergeRebase)
 
 	w1 := tickRenovate(t, f, fc, cfg, nil)
-	if len(w1) != 2 {
-		t.Fatalf("tick 1 wakes = %+v, want guardrail + major wakes", w1)
+	if len(w1) != 0 {
+		t.Fatalf("tick 1 wakes = %+v, want none: the approval cards already cover both PRs", w1)
 	}
 	guardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-1")
 	majorCardID := RenovateMergeCardID(renovateRoot, 11, "sha-major-1")
@@ -600,8 +601,8 @@ func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
 	fc.PRs = []supervisorforge.PRSummary{fc.PRs[0]}
 	fc.PRs[0].HeadSHA = "sha-guard-2"
 	w3 := tickRenovate(t, f, fc, cfg, nil)
-	if len(w3) != 1 || w3[0].Kind != RenovateWakeGuardrail {
-		t.Fatalf("tick 3 wakes = %+v, want one guardrail wake for new SHA", w3)
+	if len(w3) != 0 {
+		t.Fatalf("tick 3 wakes = %+v, want none: the new SHA's card covers the PR", w3)
 	}
 	newGuardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-2")
 	pending = approvals.Pending()
@@ -640,9 +641,10 @@ func TestRenovateApprovalCardSurvivesTransientNonGreenTickOnSameSHA(t *testing.T
 	cfg := renovateConfig(false, 2)
 	cardID := RenovateMergeCardID(renovateRoot, 12, "sha-major-1")
 
-	// Tick 1: green major PR opens a pending approval card and wakes once.
-	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 1 || w[0].Kind != RenovateWakeMajorApproval {
-		t.Fatalf("tick 1 wakes = %+v, want one renovate-major-approval", w)
+	// Tick 1: green major PR opens a pending approval card and raises no
+	// escalation wake: the card is the one place the operator sees it.
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 0 {
+		t.Fatalf("tick 1 wakes = %+v, want none", w)
 	}
 	if _, ok := approvals.Pending()[cardID]; !ok {
 		t.Fatalf("tick 1 pending = %+v, want %s", approvals.Pending(), cardID)
@@ -665,5 +667,23 @@ func TestRenovateApprovalCardSurvivesTransientNonGreenTickOnSameSHA(t *testing.T
 	}
 	if _, ok := approvals.Pending()[cardID]; !ok || approvals.Withdrawn(cardID) || len(fc.Merges) != 0 {
 		t.Fatalf("tick 3 pending=%+v withdrawn=%v merges=%+v, want %s still pending and no merge", approvals.Pending(), approvals.Withdrawn(cardID), fc.Merges, cardID)
+	}
+}
+
+func TestRenovateApprovalCardFailureFallsBackToEscalationWake(t *testing.T) {
+	f, _ := newRenovate(t)
+	approvals := &FakeRenovateApprovals{EnsureErr: errors.New("hub down")}
+	f.Approvals = approvals
+	fc := supervisorforge.NewFakeClient()
+	majorPR := greenMinor("sha-major-1")
+	majorPR.Number = 13
+	majorPR.Title = "chore(deps): update foo to 2.0.0"
+	majorPR.Body = "| foo | `1.0.0` -> `2.0.0` | major |"
+	fc.PRs = []supervisorforge.PRSummary{majorPR}
+	cfg := renovateConfig(false, 2)
+
+	// No card covers the PR, so the operator would never hear of it; wake.
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 1 || w[0].Kind != RenovateWakeMajorApproval {
+		t.Fatalf("wakes without a card = %+v, want one renovate-major-approval", w)
 	}
 }

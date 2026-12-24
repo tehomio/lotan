@@ -428,7 +428,11 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, o
 		return nil, err
 	}
 	if reason, facts := guardrailHit(pr, files, env.Guardrails); reason != "" {
-		r.ensureApprovalCard(ctx, env, pr, RenovateWakeGuardrail, reason, facts)
+		if r.ensureApprovalCard(ctx, env, pr, RenovateWakeGuardrail, reason, facts) {
+			// The pending hub approval card is the one place the operator
+			// sees this PR; an escalation would list it twice.
+			return nil, nil
+		}
 		if ps.NotifiedGuardrailSHA == sha {
 			return nil, nil
 		}
@@ -454,7 +458,9 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, o
 		return nil, nil
 	}
 	if major && !env.Config.Renovate.AutoMergeMajors {
-		r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, why, nil)
+		if r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, why, nil) {
+			return nil, nil
+		}
 		if ps.NotifiedMajorSHA == sha {
 			return nil, nil
 		}
@@ -484,9 +490,12 @@ func renovateMergeMethod(cfg config.SupervisorRenovate) supervisorforge.MergeMet
 	return method
 }
 
-func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr supervisorforge.PRSummary, gate, reason string, facts map[string]any) {
+// ensureApprovalCard makes sure a hub approval card covers the PR and reports
+// whether one does. It is false without an Approvals port or when the card
+// could not be ensured, so the caller falls back to an escalation wake.
+func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr supervisorforge.PRSummary, gate, reason string, facts map[string]any) bool {
 	if r.Approvals == nil {
-		return
+		return false
 	}
 	id := RenovateMergeCardID(env.RepoRoot, pr.Number, pr.HeadSHA)
 	var summary string
@@ -520,7 +529,9 @@ func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr super
 	}
 	if err := r.Approvals.EnsureCard(ctx, card); err != nil {
 		logf(env, "renovate: PR #%d: ensuring approval card %s: %v", pr.Number, id, err)
+		return false
 	}
+	return true
 }
 
 // handleConflict ticks the rebase checkbox once per head SHA. A conflicting

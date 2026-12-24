@@ -1216,3 +1216,137 @@ func TestAlertsMCPPollServerHostedTargetRepoOnly(t *testing.T) {
 		t.Errorf("discord-default-only unexpectedly set channel_repos: %#v", def.Facts["channel_repos"])
 	}
 }
+
+func webhookSource() config.AlertSource {
+	return config.AlertSource{
+		Enabled: true, Provider: "truenas", Transport: "http", TargetRepo: "/repos/app",
+		ChannelPatterns: config.StringList{"alerts-*"},
+	}
+}
+
+func TestAlertsWakesCarryCauseAndSeverityFacts(t *testing.T) {
+	flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}}
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	env := Env{Config: cfg, Now: testNow, Guardrails: config.DefaultGuardrails()}
+
+	pool := alertMsg("tn-1", "alerts-truenas", "firing")
+	pool.Title = "Pool leviathan state is DEGRADED: a disk (scsi2) failed"
+	capacity := alertMsg("tn-2", "alerts-truenas", "firing")
+	capacity.Title = "Pool tank usage above 90% of capacity"
+	warn := alertMsg("tn-3", "alerts-truenas", "firing")
+	warn.Severity, warn.Title = "warning", "Scrub took longer than usual"
+
+	res, err := flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", webhookSource(),
+		[]AlertsFeedMessage{pool, capacity, warn})
+	if err != nil || len(res.Wakes) != 3 {
+		t.Fatalf("IngestMessages() = %+v, %v, want three wakes", res, err)
+	}
+	for _, w := range res.Wakes {
+		key, _ := w.Facts[FactAlertKey].(string)
+		if cause := Cause(w.Flow, w.Kind, w.Repo, w.Target, w.Facts); key == "" || cause != "alert:truenas|"+key {
+			t.Errorf("%q: cause = %q, want alert:truenas|%s", w.Summary, cause, key)
+		}
+	}
+	byTitle := map[string]WakeException{}
+	for _, w := range res.Wakes {
+		byTitle[w.Facts["title"].(string)] = w
+	}
+	for _, tc := range []struct {
+		title   string
+		sev     Severity
+		atRisk  []string
+		impacts bool
+	}{
+		{pool.Title, Sev1, []string{AtRiskData, AtRiskRedundancy}, true},
+		{capacity.Title, Sev1, []string{AtRiskProduction}, false}, // critical but no integrity fault
+		{warn.Title, Sev2, nil, false},
+	} {
+		w := byTitle[tc.title]
+		sev, atRisk, impact := Classify(w.Flow, w.Kind, w.Severity, w.Facts)
+		if sev != tc.sev || !slices.Equal(atRisk, tc.atRisk) || (impact != "") != tc.impacts {
+			t.Errorf("%q: Classify = %s %v %q, want %s %v impact=%v", tc.title, sev, atRisk, impact, tc.sev, tc.atRisk, tc.impacts)
+		}
+	}
+}
+
+func TestAlertsResolvedMessageReportsCauseCleared(t *testing.T) {
+	flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}}
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	env := Env{Config: cfg, Now: testNow, Guardrails: config.DefaultGuardrails()}
+	var outer []string
+	env.Clear = func(c string) { outer = append(outer, c) }
+
+	fire := alertMsg("r-1", "alerts-truenas", "firing")
+	res, err := flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", webhookSource(), []AlertsFeedMessage{fire})
+	if err != nil || len(res.Wakes) != 1 || len(res.Cleared) != 0 {
+		t.Fatalf("firing = %+v, %v, want one wake and nothing cleared", res, err)
+	}
+	cause, _ := res.Wakes[0].Facts[FactCause].(string)
+
+	resolved := alertMsg("r-2", "alerts-truenas", "resolved")
+	res, err = flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", webhookSource(), []AlertsFeedMessage{resolved})
+	if err != nil || !slices.Equal(res.Cleared, []string{cause}) || !slices.Equal(outer, []string{cause}) {
+		t.Fatalf("resolved = %+v, %v (outer %v), want Cleared [%s]", res, err, outer, cause)
+	}
+}
+
+// TestAlertsQuietWebhookAlertClearsNonCriticalOnly covers webhook:* state in
+// both the hub store and the local state file: Tick alone, with no unroutable
+// channel, expires a quiet non-critical alert; a quiet critical one stays.
+func TestAlertsQuietWebhookAlertClearsNonCriticalOnly(t *testing.T) {
+	for _, mode := range []string{"store", "local"} {
+		t.Run(mode, func(t *testing.T) {
+			flow := &AlertsFlow{}
+			if mode == "store" {
+				flow.StateStore = &FakeAlertsStateStore{}
+			} else {
+				home, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("HOME", home)
+				if err := os.Chmod(home, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				flow.Home = home
+			}
+			cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+			cfg.Alerts.Enabled = true
+			cfg.Alerts.QuietClearMinutes = 60
+			env := Env{Config: cfg, Now: testNow, Guardrails: config.DefaultGuardrails(), RepoRoot: "/repos/self"}
+
+			warn := alertMsg("q-1", "alerts-truenas", "firing")
+			warn.Severity, warn.Title = "warning", "Scrub took longer than usual"
+			crit := alertMsg("q-2", "alerts-truenas", "firing")
+			res, err := flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", webhookSource(), []AlertsFeedMessage{warn, crit})
+			if err != nil || len(res.Wakes) != 2 {
+				t.Fatalf("IngestMessages() = %+v, %v, want two wakes", res, err)
+			}
+			causeOf := map[string]string{}
+			for _, w := range res.Wakes {
+				causeOf[w.Facts["title"].(string)], _ = w.Facts[FactCause].(string)
+			}
+
+			tick := func(at time.Time) []string {
+				var cleared []string
+				e := env
+				e.Now = at
+				e.Clear = func(c string) { cleared = append(cleared, c) }
+				if _, err := flow.Tick(context.Background(), e); err != nil {
+					t.Fatalf("Tick(%s) = %v", at, err)
+				}
+				return cleared
+			}
+			if got := tick(testNow.Add(30 * time.Minute)); len(got) != 0 {
+				t.Fatalf("inside the quiet window cleared %v, want none", got)
+			}
+			warnCause := causeOf[warn.Title]
+			if got := tick(testNow.Add(2 * time.Hour)); !slices.Equal(got, []string{warnCause}) {
+				t.Fatalf("past the quiet window cleared %v, want only the warning [%s]", got, warnCause)
+			}
+			if got := tick(testNow.Add(3 * time.Hour)); len(got) != 0 {
+				t.Fatalf("cleared %v again, want the cause reported once", got)
+			}
+		})
+	}
+}

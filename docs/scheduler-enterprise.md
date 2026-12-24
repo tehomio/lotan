@@ -905,7 +905,14 @@ mounted Secret rotation applies without a restart; an unreadable, empty or overs
 fails the poll closed and errors never echo the path or contents.
 `noise_rewake_occurrences` and `noise_rewake_cooldown_minutes` set how many firings of an
 alert with an open bead, and the minimum minutes since its last wake, precede an
-`alert-recurring-noise` re-wake.
+`alert-recurring-noise` re-wake. `quiet_clear_minutes` (default 360, `1..10080`) is how long a
+non-critical alert may stay quiet, with no new firing message, before `AlertsFlow` reports its
+cause gone and its escalation closes by itself; a `resolved` message closes it at once. An alert
+whose provider severity pages (`critical`, `emergency`, `alert`, `fatal`, `disaster`, `page`,
+`p1`, `sev1`) never clears by being quiet: it closes only on a `resolved` message or when its bead closes.
+Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity` and
+`alert_state`; a paging alert that names a pool or disk fault also carries `at_risk`
+`redundancy` and `data`, which is what makes it a sev1.
 
 ```toml
 # ~/.lotan/config.toml (or ~/.lotan/repos/<key>/config.toml)
@@ -917,6 +924,7 @@ drain_mode = "auto"             # default "auto"; "ask" | "bead-only"
 # max_drain_priority = 2        # optional 0..4; unset by default
 noise_rewake_occurrences = 5    # default 5; 0 disables, else 1..1000
 noise_rewake_cooldown_minutes = 360   # default 360; 1..10080
+quiet_clear_minutes = 360       # default 360; 1..10080
 
 [supervisor.alerts.sources.homelab]
 enabled = true                  # default true for a source a layer names
@@ -1029,6 +1037,23 @@ Outside a repository, `lotan supervisor renovate --json` reads the user-global
 file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
+
+A green major PR, or one that hits a guardrail, whose hub approval card exists
+raises no escalation wake: the card is the one place the operator sees it. Only
+when no card could be ensured (no approvals surface, or the hub refused) does the
+flow fall back to the `renovate-major-approval` or `renovate-guardrail` wake.
+
+### Supervisor chores
+
+A chore only a person can do (reboot a host, renew a domain) is a bead, not an
+escalation: `lotan supervisor bead create --type chore --due <date>` files it
+with the `human-chore` label and `metadata.due_at`. `ChoresFlow` (always
+registered, hourly) lists the open `human-chore` beads of the supervisor's
+repositories and, the first time one is past its due date, raises one `chore-overdue` wake
+(sev2, so the digest, never "needs you"; cause `bead:<id>`). The wake is counted
+in `reset_counters` (`chore-overdue:<repo>:<bead>`) before it is emitted, so a chore
+comes back at most once however long it stays open. The escalation closes when the bead closes.
+A bare `YYYY-MM-DD` due date is overdue from the end of that UTC day.
 
 ## Supervisor DevOps watch
 
