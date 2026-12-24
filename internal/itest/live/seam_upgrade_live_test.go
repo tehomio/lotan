@@ -2,9 +2,9 @@
 
 package itestlive_test
 
-// IT-LIVE-06: the published v0.19.0 and v0.20.2 binaries upgrade to this one
+// IT-LIVE-06: the published v0.19.0 and v0.20.3 binaries upgrade to this one
 // and back. The real lotan-<ver>-linux-amd64 ($LOTAN_ITEST_V0190_BIN and
-// $LOTAN_ITEST_V0202_BIN, never built from the tags) install the user scope
+// $LOTAN_ITEST_V0203_BIN, never built from the tags) install the user scope
 // and self-update, through a fake gh, to this tree built as a release. Each
 // runs this binary's `--repo R [--json] update --assets-only --user` and
 // `verify --user` health probe, outside and inside a repository. The swap
@@ -42,7 +42,7 @@ type upgradeSource struct {
 
 var upgradeSources = []upgradeSource{
 	{version: "0.19.0", envVar: envV0190Bin},
-	{version: "0.20.2", envVar: envV0202Bin},
+	{version: "0.20.3", envVar: envV0203Bin},
 }
 
 // deprecatedUser is the stderr line this binary prints for a deprecated --user.
