@@ -32,10 +32,17 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/oidcrp"
 )
 
-// SessionCookie is the browser session cookie POST /api/v1/auth/session sets.
+// SessionCookie is the browser session cookie: the admin-token cookie POST
+// /api/v1/auth/session sets, and an OIDC session's cookie on a plain-HTTP
+// public URL.
 const SessionCookie = "lotan_session"
+
+// SecureSessionCookie is an OIDC session's cookie on an HTTPS public URL: the
+// __Host- prefix makes the browser keep it Secure, host-only and on path /.
+const SecureSessionCookie = "__Host-" + SessionCookie
 
 // MinTokenLength is the shortest bearer token a token file may hold.
 const MinTokenLength = 32
@@ -220,7 +227,19 @@ const (
 	// RoleWebhook is a per-source push alert webhook credential, valid only on
 	// POST /api/v1/alerts/webhook/{source} for its own source.
 	RoleWebhook = "webhook"
+	// RoleViewer is a person signed in through OIDC who may read hub state and
+	// streams (tiers.go).
+	RoleViewer = hubstore.RoleViewer
+	// RoleOperator is a person signed in through OIDC who may, besides
+	// reading, take the routine actions: answer, drain, unblock, abort and
+	// clear (tiers.go). An OIDC admin uses RoleAdmin.
+	RoleOperator = hubstore.RoleOperator
 )
+
+// ActorOIDCPrefix starts the actor name of a person signed in through OIDC
+// ("oidc:<username>"). Token names starting with it are refused, so no token
+// can hold a person's name.
+const ActorOIDCPrefix = "oidc:"
 
 // Reserved actor names for built-in credentials, hub-initiated work, and
 // unauthenticated calls; token creation refuses them.
@@ -275,14 +294,18 @@ var reservedActorNames = []string{
 }
 
 // IsReservedActorName reports whether name is reserved for a built-in hub
-// credential, hub-initiated actor, or unauthenticated call and therefore
-// refused for minted or configured tokens. Matching is on the NFKC-normalised
-// name with invisible (format, control, default-ignorable, variation-selector,
+// credential, hub-initiated actor, unauthenticated call or a person signed in
+// through OIDC (any name starting with ActorOIDCPrefix) and therefore refused
+// for minted or configured tokens. Matching is on the NFKC-normalised name
+// with invisible (format, control, default-ignorable, variation-selector,
 // U+2800) and whitespace runes removed, case-folded, so look-alikes such as
-// "dashboard"+U+200B, "lotan-server"+U+FE0F or full-width letters are reserved
-// too.
+// "dashboard"+U+200B, "lotan-server"+U+FE0F, full-width letters or a
+// full-width "ｏｉｄｃ：" prefix are reserved too.
 func IsReservedActorName(name string) bool {
 	n := canonicalActorName(name)
+	if len(n) >= len(ActorOIDCPrefix) && strings.EqualFold(n[:len(ActorOIDCPrefix)], ActorOIDCPrefix) {
+		return true
+	}
 	for _, reserved := range reservedActorNames {
 		if strings.EqualFold(n, reserved) {
 			return true
@@ -318,9 +341,13 @@ type Principal struct {
 	// TokenID identifies a hub_tokens credential; empty for the --token-file,
 	// its session cookie and --insecure-no-auth.
 	TokenID string
-	// Name is the actor's non-empty name: a hub_tokens name, or one of the
-	// reserved built-in names (admin-token-file, dashboard, insecure-no-auth).
+	// Name is the actor's non-empty name: a hub_tokens name, one of the
+	// reserved built-in names (admin-token-file, dashboard, insecure-no-auth),
+	// or "oidc:<username>" for a person signed in through OIDC.
 	Name string
+	// Subject is the identity provider's subject of a person signed in
+	// through OIDC; empty for every other credential.
+	Subject string
 
 	// viaFile marks the admin --token-file (or its session cookie).
 	viaFile bool
@@ -328,6 +355,22 @@ type Principal struct {
 	// another origin can make the browser attach, so requireAuth ties a
 	// state-changing request to an allowed Origin (checkCookieOrigin).
 	viaCookie bool
+	// viaOIDC marks an OIDC session (oidc.go): it is held to the role route
+	// table (tiers.go) and, for dangerous actions, to a recent sign-in.
+	viaOIDC bool
+	// authTime is when the OIDC session's person last authenticated at the
+	// provider.
+	authTime time.Time
+}
+
+// human reports whether p is a person: an admin credential or a viewer or
+// operator signed in through OIDC.
+func (p Principal) human() bool {
+	switch p.Role {
+	case RoleAdmin, RoleOperator, RoleViewer:
+		return true
+	}
+	return false
 }
 
 // AllowsRepo reports whether p may act for the repository name ("owner/repo").
@@ -393,10 +436,15 @@ type authenticator struct {
 	session  []byte // hex HMAC-SHA256(token, sessionLabel)
 	store    hubstore.Store
 	now      func() time.Time
+	// oidc, when set, admits OIDC session cookies (oidc.go).
+	oidc *oidcrp.Client
 }
 
 func newAuthenticator(opts Options) *authenticator {
 	a := &authenticator{disabled: opts.AllowUnauthenticated, strict: opts.StrictWorkerAuth, store: opts.Store, now: opts.Now}
+	if !opts.AllowUnauthenticated {
+		a.oidc = opts.OIDC
+	}
 	if a.now == nil {
 		a.now = time.Now
 	}
@@ -468,8 +516,9 @@ func (a *authenticator) byBearer(ctx context.Context, tok string) (Principal, er
 	return Principal{Role: role, Repos: row.Repos, TokenID: row.TokenID, Name: row.Name}, nil
 }
 
-// httpPrincipal authenticates an /api/ request by bearer header or session
-// cookie. A worker token is returned as such; requireAuth refuses it.
+// httpPrincipal authenticates an /api/ request by bearer header, the
+// admin-token session cookie or an OIDC session cookie (oidcPrincipal). A
+// worker token is returned as such; requireAuth refuses it.
 func (a *authenticator) httpPrincipal(r *http.Request) (Principal, error) {
 	if a.disabled {
 		return Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorInsecureNoAuth}, nil
@@ -494,6 +543,13 @@ func (a *authenticator) httpPrincipal(r *http.Request) (Principal, error) {
 		if ok {
 			return Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorDashboard, viaFile: true, viaCookie: true}, nil
 		}
+	}
+	p, err := a.oidcPrincipal(r)
+	switch {
+	case err == nil:
+		return p, nil
+	case errors.Is(err, errStore):
+		return Principal{}, err
 	}
 	return Principal{}, firstErr
 }
@@ -677,9 +733,12 @@ func authorizeClient(ctx context.Context, reg *Registry, clientID string) error 
 	return nil
 }
 
-// requireAuth guards /api/ except the session endpoint; /healthz and the
-// dashboard stay public so the browser can load the sign-in screen. A worker
-// token authenticates but is refused 403: workers never use the HTTP API,
+// requireAuth guards /api/ except the sign-in routes (publicAPIRoute);
+// /healthz and the dashboard stay public so the browser can load the sign-in
+// screen. A person signed in through OIDC is held to the role route table and
+// needs a recent sign-in for the dangerous routes (humanRouteAdmitted, default
+// deny, tiers.go), and each change they make is audited (auditHumanChange).
+// A worker token authenticates but is refused 403: workers never use the HTTP API,
 // except the read-only GET /api/v1/repos/{repoId}/deploy-auth of a repository
 // in the worker's scope (workerReadRoute, workerRepoAllowed). A
 // supervisor token is limited to supervisorRoute's allowlist and, on
@@ -687,7 +746,7 @@ func authorizeClient(ctx context.Context, reg *Registry, clientID string) error 
 // attached to the request context for handlers (PrincipalFrom, requireHuman).
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/auth/session" {
+		if strings.HasPrefix(r.URL.Path, "/api/") && !s.publicAPIRoute(r) {
 			if s.opts.AlertWebhooks != nil {
 				if source, ok := alertWebhookSource(r); ok {
 					var admitted bool
@@ -760,6 +819,13 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 			if p.Role == RoleAdmin && !p.AllowsRepo("") && !s.scopedAdminAdmitted(w, r, p) {
+				return
+			}
+			if p.viaOIDC {
+				if !s.humanRouteAdmitted(w, r, p) {
+					return
+				}
+				s.auditHumanChange(next, w, r)
 				return
 			}
 		}
@@ -937,12 +1003,14 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 // client forget, approval decisions, release-train open and holds, deploy-auth
 // grant and revoke). It
 // reports whether the request may proceed; otherwise it has written a 403
-// (and audited the denial when the caller is a supervisor). Only a RoleAdmin
-// principal is human; a request with no principal fails closed. Handlers of
+// (and audited the denial when the caller is a supervisor). A RoleAdmin
+// principal, or a viewer or operator signed in through OIDC, is human; which
+// routes a viewer or operator reaches is decided before any handler
+// (humanRouteAdmitted). A request with no principal fails closed. Handlers of
 // human-only routes call it first.
 func (s *Server) requireHuman(w http.ResponseWriter, r *http.Request) bool {
 	p, ok := PrincipalFrom(r.Context())
-	if ok && p.Role == RoleAdmin {
+	if ok && p.human() {
 		return true
 	}
 	if ok && p.Role == RoleSupervisor {
@@ -1001,7 +1069,7 @@ func humanOnlyRoute(method string, seg []string) bool {
 		return false
 	}
 	switch seg[2] {
-	case "tokens":
+	case "tokens", "sessions":
 		return true
 	case "clients":
 		return method == http.MethodDelete
@@ -1308,29 +1376,54 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 		return
 	}
+	// Every browser sign-in with the admin token is audited; without a store
+	// there is no audit trail to write to.
+	if s.opts.Store != nil {
+		dash := Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorDashboard, viaFile: true, viaCookie: true}
+		err := s.audit(withRequestActor(r, dash).Context(), AuditEvent{
+			Action: actionSignIn, Target: ActorDashboard, Outcome: AuditOK, Detail: map[string]any{"method": "token"},
+		})
+		if err != nil {
+			s.log.Error("admin-token sign-in refused: its audit row was not written", "err", err)
+			writeError(w, http.StatusServiceUnavailable, "audit-failed", "the sign-in could not be audited; try again")
+			return
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookie, Value: string(s.auth.session), Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.secureCookies(r),
 	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleSessionDelete clears the session cookie. Like any other change made
-// with that cookie, it needs an allowed Origin.
+// handleSessionDelete signs the browser out: it revokes the OIDC session its
+// cookie names, if any, and clears both session cookies. Like any other
+// change made with a session cookie, it needs an allowed Origin.
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.auth.disabled && hasSessionCookie(r) &&
 		!s.checkCookieOrigin(w, r, Principal{viaCookie: true}) {
 		return
 	}
+	s.revokeCookieSessions(r)
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookie, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.secureCookies(r),
 	})
+	if _, err := r.Cookie(SecureSessionCookie); err == nil {
+		http.SetCookie(w, &http.Cookie{
+			Name: SecureSessionCookie, Value: "", Path: "/", MaxAge: -1,
+			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: true,
+		})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// hasSessionCookie reports whether r carries the browser session cookie.
+// hasSessionCookie reports whether r carries a browser session cookie.
 func hasSessionCookie(r *http.Request) bool {
-	_, err := r.Cookie(SessionCookie)
-	return err == nil
+	for _, name := range []string{SessionCookie, SecureSessionCookie} {
+		if _, err := r.Cookie(name); err == nil {
+			return true
+		}
+	}
+	return false
 }
