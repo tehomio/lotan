@@ -328,13 +328,20 @@ for newly seen runs within `max_api_calls_per_tick`), reads ingested test
 timings and factory velocity (`hub_leases`, `hub_drains`), and wakes the
 supervisor only for a confirmed regression that clears the open-bead cap and
 the per-fingerprint cooldown. A report posted to the ingest route is stored
-and, with the flow enabled, evaluated for that repository at once.
+and, with the flow enabled, evaluated for that repository at once; once
+stored, a failed evaluation (an unreachable bead tracker, say) is logged and
+left to the next tick, never a failed ingest.
 
 **Telemetry.** `serve` installs OTLP export with `service.name="lotan-server"`
 and `lotan.component="server"`. It stays silent unless `OTEL_EXPORTER_OTLP_*`
 (or the user OTLP file) configures an exporter, and an exporter failure never
-stops the server. The DevOps flow records the bounded-cardinality
-`lotan.devops.*` metrics through it.
+stops the server. The DevOps flow records the 18 bounded-cardinality
+`lotan.devops.*` metrics through it: CI run, queue, run, rerun and cache
+metrics for polled and ingested runs, suite duration for ingested tests, the
+per-suite flake rate and the rolling 7-day `flake.waste` gauge (minutes), the
+`slo.*` compliance, budget and target gauges of every SLO keyed by
+`lotan.devops.slo_kind`, regressions, self-heal wakes and beads, and factory
+velocity.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
@@ -1173,13 +1180,15 @@ state in `hub_release_prs` (migration v6):
   role. A new bead may carry `openspec_change` but neither of the other two
   (`400`).
 - `POST /api/v1/repos/{repoId}/devops/ingest`: stores one
-  `lotan.devops.report/v1` document (4 MiB body cap, `413`; invalid report
-  `400`). It accepts an admin or supervisor token whose repository scope
+  `lotan.devops.report/v1` document (4 MiB body cap, `413`; invalid report,
+  including a `started_at` or `completed_at` more than 5 minutes ahead of the
+  hub clock, `400`). It accepts an admin or supervisor token whose repository scope
   covers the repository (otherwise `403`), or that repository's
   constant-time ingest Bearer secret, which
   is valid on this route and repository only (worker tokens are `403`; any
-  other secret, repository or route is `401` and an unknown repository is
-  indistinguishable from a wrong secret). It records a `devops.ingest` audit
+  other secret, repository or route is `401`; an unknown repository, and a
+  configured secret that cannot be read, are indistinguishable from a wrong
+  secret). It records a `devops.ingest` audit
   row (`ok` or `failed`), sends a `devops` event, and returns
   `{"hubRepoId","runId","attempt","jobsStored","testsStored",
   "regressionsDetected","wakes"}`. `503` when no ingest backend is configured.

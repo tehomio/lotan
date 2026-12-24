@@ -5780,7 +5780,8 @@ func watchHubSSE(t testing.TB, s *Server) func(event string) bool {
 // ---- IT-HUB-14 --------------------------------------------------------------
 
 // fakeActionsRun is one completed GitHub Actions run of the fake: created at
-// Created, picked up QueueMS later and executing for RunMS.
+// Created, picked up QueueMS later and executing for RunMS. A CacheHit run's
+// job names a cache-hit step.
 type fakeActionsRun struct {
 	ID       int64
 	Workflow string
@@ -5788,6 +5789,15 @@ type fakeActionsRun struct {
 	Created  time.Time
 	QueueMS  int64
 	RunMS    int64
+	CacheHit bool
+}
+
+// withCacheHits marks every run a cache hit.
+func withCacheHits(runs []fakeActionsRun) []fakeActionsRun {
+	for i := range runs {
+		runs[i].CacheHit = true
+	}
+	return runs
 }
 
 // runWire is the run as GET /actions/runs lists it.
@@ -5805,12 +5815,16 @@ func (r fakeActionsRun) runWire() map[string]any {
 // jobWire is the run's one job, which carries its queue wait and execution time.
 func (r fakeActionsRun) jobWire() map[string]any {
 	started := r.Created.Add(time.Duration(r.QueueMS) * time.Millisecond)
-	return map[string]any{
+	job := map[string]any{
 		"id": r.ID * 10, "run_id": r.ID, "run_attempt": 1, "name": "build", "status": "completed", "conclusion": "success",
 		"labels":     []string{"ubuntu-latest"},
 		"created_at": r.Created.Format(time.RFC3339), "started_at": started.Format(time.RFC3339),
 		"completed_at": started.Add(time.Duration(r.RunMS) * time.Millisecond).Format(time.RFC3339),
 	}
+	if r.CacheHit {
+		job["steps"] = []map[string]any{{"number": 1, "name": "Restore Go cache (cache hit)", "conclusion": "success"}}
+	}
+	return job
 }
 
 // setActionsRuns replaces the fake's Actions run history.
@@ -6016,11 +6030,14 @@ func (c *otlpCollector) snapshot() (metrics map[string][]string, resources []map
 
 // devopsLifecycle is the committed .agents/lifecycle.toml the hub reads from
 // its bare mirror: generous limits, so only change-point detection fires.
+// The cache and factory limits make the hub score (and export) those SLOs.
 const devopsLifecycle = `[devops]
 enabled = true
 ci_wall_p50_seconds = 600
 ci_wall_p90_seconds = 1200
 ci_queue_p90_seconds = 900
+min_cache_hit_ratio = 0.5
+max_build_wall_p90_seconds = 7200
 `
 
 // devopsReport is a lotan.devops.report/v1 body completed now. A workflow with
@@ -6138,7 +6155,7 @@ func TestITHub14DevOpsVelocityFlowIngestAndMetrics(t *testing.T) {
 	keyPath, pub := writeForgeKey(t, e.Root)
 	gh := newFakeGitHub(t, pub, nil)
 	now := time.Now().UTC().Truncate(time.Second)
-	gh.setActionsRuns(devopsHistory(10, now))
+	gh.setActionsRuns(withCacheHits(devopsHistory(10, now)))
 	collector := newOTLPCollector(t)
 
 	secrets := filepath.Join(e.Root, "secrets")
@@ -6215,6 +6232,8 @@ secret_file = %q
 	ingest := hubRepoPath + "/devops/ingest"
 	workerToken := mintWorkerToken(t, s1, "itest-worker", hubRepoName)
 	suiteReport := devopsReport("r-suite", "", "tier1", devopsTestRow{"TestA", "p", "pass", 1200}, devopsTestRow{"TestB", "p", "pass", 800})
+	rerunReport := devopsReport("r2", "release", "")
+	rerunReport["attempt"] = 2
 	for _, c := range []struct {
 		name, method, path, token string
 		body                      any
@@ -6222,7 +6241,7 @@ secret_file = %q
 	}{
 		{"its own secret", http.MethodPost, ingest, "itest-devops-a", devopsReport("r1", "release", ""), http.StatusOK},
 		{"its own secret, a suite report", http.MethodPost, ingest, "itest-devops-a", suiteReport, http.StatusOK},
-		{"the admin token", http.MethodPost, ingest, s1.Token, devopsReport("r2", "release", ""), http.StatusOK},
+		{"the admin token, a rerun", http.MethodPost, ingest, s1.Token, rerunReport, http.StatusOK},
 		{"no token", http.MethodPost, ingest, "", devopsReport("r3", "release", ""), http.StatusUnauthorized},
 		{"a wrong token", http.MethodPost, ingest, "itest-devops-nope", devopsReport("r3", "release", ""), http.StatusUnauthorized},
 		{"another repository", http.MethodPost, wrongRepo, "itest-devops-a", devopsReport("r3", "release", ""), http.StatusUnauthorized},
@@ -6257,7 +6276,7 @@ secret_file = %q
 	s1.Stop()
 
 	// ---- run 2: two code regressions and a runner queue spike ----
-	gh.setActionsRuns(devopsHistory(16, now))
+	gh.setActionsRuns(withCacheHits(devopsHistory(16, now)))
 	s2 := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
 	sup2 := connectHubSupervisor(t, s2, "sup-devops-2")
 	WaitFor(t, hubWait, "the regressions to be stored", func() bool {
@@ -6332,12 +6351,22 @@ secret_file = %q
 	s2.Stop() // flushes the OTLP exporter
 
 	metrics, resources := collector.snapshot()
+	// All 18 lotan.devops.* metrics, the ingested runs and suite included.
 	for _, name := range []string{
-		"lotan.devops.ci.runs", "lotan.devops.ci.run.duration", "lotan.devops.ci.queue.duration",
-		"lotan.devops.regressions.detected", "lotan.devops.regressions.open", "lotan.devops.self_heal.wakes",
+		"lotan.devops.ci.run.duration", "lotan.devops.ci.queue.duration", "lotan.devops.ci.runs",
+		"lotan.devops.ci.reruns", "lotan.devops.ci.cache_hit_ratio", "lotan.devops.test.suite.duration",
+		"lotan.devops.test.flake_rate", "lotan.devops.flake.waste", "lotan.devops.slo.compliance_ratio",
+		"lotan.devops.slo.error_budget_remaining", "lotan.devops.slo.target", "lotan.devops.regressions.open",
+		"lotan.devops.regressions.detected", "lotan.devops.self_heal.wakes", "lotan.devops.self_heal.open_beads",
+		"lotan.devops.factory.ci_merge_wait_p90", "lotan.devops.factory.build_wall_p90", "lotan.devops.factory.retry_waste_ratio",
 	} {
 		if _, ok := metrics[name]; !ok {
 			t.Errorf("the collector never received %s (got %d metrics)", name, len(metrics))
+		}
+	}
+	for _, name := range []string{"lotan.devops.slo.compliance_ratio", "lotan.devops.slo.error_budget_remaining", "lotan.devops.slo.target"} {
+		if !slices.Contains(metrics[name], "lotan.devops.slo_kind") {
+			t.Errorf("metric %s carries %v, want lotan.devops.slo_kind", name, metrics[name])
 		}
 	}
 	for name, keys := range metrics {

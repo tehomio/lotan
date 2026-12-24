@@ -53,7 +53,6 @@ func TestDevOpsInstrumentsAndUnits(t *testing.T) {
 		CIRuns:             1,
 		CIReruns:           1,
 		TestSuiteDurSec:    8.0,
-		FlakeWasteMin:      2.5,
 		RegressionsDetect:  1,
 		SelfHealWakes:      1,
 	}, limiter)
@@ -64,8 +63,10 @@ func TestDevOpsInstrumentsAndUnits(t *testing.T) {
 		Repo:                    "owner/repo",
 		Workflow:                "ci",
 		Suite:                   "unit",
+		SLOKind:                 "ci_wall",
 		CICacheHitRatio:         &f,
 		TestFlakeRate:           &f,
+		FlakeWasteMin:           &f,
 		SLOComplianceRatio:      &f,
 		SLOErrorBudgetRemaining: &f,
 		SLOTargetSec:            &f,
@@ -94,7 +95,7 @@ func TestDevOpsInstrumentsAndUnits(t *testing.T) {
 		telemetry.MetricDevOpsCICacheHitRatio:         {unit: "1", kind: "gauge"},
 		telemetry.MetricDevOpsTestSuiteDuration:       {unit: "s", kind: "histogram"},
 		telemetry.MetricDevOpsTestFlakeRate:           {unit: "1", kind: "gauge"},
-		telemetry.MetricDevOpsFlakeWaste:              {unit: "min", kind: "sum", monotonic: true},
+		telemetry.MetricDevOpsFlakeWaste:              {unit: "min", kind: "gauge"},
 		telemetry.MetricDevOpsSLOComplianceRatio:      {unit: "1", kind: "gauge"},
 		telemetry.MetricDevOpsSLOErrorBudgetRemaining: {unit: "1", kind: "gauge"},
 		telemetry.MetricDevOpsSLOTarget:               {unit: "s", kind: "gauge"},
@@ -113,6 +114,12 @@ func TestDevOpsInstrumentsAndUnits(t *testing.T) {
 		telemetry.AttrDevOpsSuite:    true,
 		telemetry.AttrDevOpsOutcome:  true,
 		telemetry.AttrDevOpsSignal:   true,
+		telemetry.AttrDevOpsSLOKind:  true,
+	}
+	sloGauges := map[string]bool{
+		telemetry.MetricDevOpsSLOComplianceRatio:      true,
+		telemetry.MetricDevOpsSLOErrorBudgetRemaining: true,
+		telemetry.MetricDevOpsSLOTarget:               true,
 	}
 
 	got := make(map[string]wantSpec)
@@ -125,6 +132,10 @@ func TestDevOpsInstrumentsAndUnits(t *testing.T) {
 					if !allowedAttrs[kv.Key] {
 						t.Errorf("%s carries disallowed attribute %q", m.Name, kv.Key)
 					}
+				}
+				kind, ok := set.Value(telemetry.AttrDevOpsSLOKind)
+				if sloGauges[m.Name] != ok || (ok && kind.AsString() != "ci_wall") {
+					t.Errorf("%s slo_kind = %q (present %v), want ci_wall exactly on the slo.* gauges", m.Name, kind.AsString(), ok)
 				}
 			}
 		}

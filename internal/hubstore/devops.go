@@ -47,11 +47,14 @@ type DevOpsRun struct {
 // DevOpsRunFilter narrows ListDevOpsRuns.
 type DevOpsRunFilter struct {
 	HubRepoID string
-	Workflow  string
-	Branch    string
-	HeadSHA   string
-	Since     time.Time
-	Limit     int
+	// RunID and Attempt, when set, select one stored run attempt by its key.
+	RunID    string
+	Attempt  int
+	Workflow string
+	Branch   string
+	HeadSHA  string
+	Since    time.Time
+	Limit    int
 }
 
 // DevOpsJob is a hub_devops_jobs row.
@@ -258,6 +261,14 @@ func (s *sqlStore) ListDevOpsRuns(ctx context.Context, f DevOpsRunFilter) ([]Dev
 	if f.HubRepoID != "" {
 		conds = append(conds, "hub_repo_id = ?")
 		args = append(args, f.HubRepoID)
+	}
+	if f.RunID != "" {
+		conds = append(conds, "run_id = ?")
+		args = append(args, f.RunID)
+	}
+	if f.Attempt > 0 {
+		conds = append(conds, "attempt = ?")
+		args = append(args, f.Attempt)
 	}
 	if f.Workflow != "" {
 		conds = append(conds, "workflow = ?")

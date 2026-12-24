@@ -21,6 +21,9 @@ const (
 	MaxJobsPerReport = 200
 	// MaxNameBytes caps every string field of a report.
 	MaxNameBytes = 256
+	// MaxClockSkew is how far past the receiver's clock a report's
+	// started_at or completed_at may lie.
+	MaxClockSkew = 5 * time.Minute
 )
 
 // Report conclusions (Report.Conclusion and JobTiming.Conclusion). An empty
@@ -219,6 +222,23 @@ func ValidateReport(r Report) error {
 		v.nonNeg(p+"slowest_step_ms", j.SlowestStepMS)
 		if v.err != nil {
 			return v.err
+		}
+	}
+	return nil
+}
+
+// ValidateReportTimes rejects a report whose started_at or completed_at lies
+// more than MaxClockSkew after now: a far-future completed_at would count in
+// every window, stay last in every series and never age out of retention.
+// A zero time is not reported and passes.
+func ValidateReportTimes(r Report, now time.Time) error {
+	limit := now.Add(MaxClockSkew)
+	for _, f := range []struct {
+		name string
+		at   time.Time
+	}{{"started_at", r.StartedAt}, {"completed_at", r.CompletedAt}} {
+		if f.at.After(limit) {
+			return invalid(f.name, fmt.Sprintf("is more than %s in the future", MaxClockSkew))
 		}
 	}
 	return nil
