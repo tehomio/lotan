@@ -116,11 +116,16 @@ func runConduct(cfg config.Config, opts options, rawSession string, flags conduc
 		return conductError(stderr, err)
 	}
 	st := store.New(cfg, nil)
-	seams := seamsFor(cfg, st, opts, session, !flags.noRevive, releaseWatchFor(watch, opts, cfg))
 	var hubWorker *scheduler.HubWorker
 	if worker {
-		// Before the usage and hub wiring, which compose around these seams.
 		hubWorker = scheduler.NewHubWorker()
+	}
+	// [update] follow = "hub": the release watch steps the follower and the
+	// hub client offers it the hub's targets and drains the worker for them.
+	fleet := fleetFollowFor(watch, opts, cfg, hubWorker)
+	seams := seamsFor(cfg, st, opts, session, !flags.noRevive, releaseWatchFor(watch, opts, cfg, fleet))
+	if worker {
+		// Before the usage and hub wiring, which compose around these seams.
 		applyHubWorker(&seams, hubWorker)
 		stderrQuietly(config.Program + ": hub worker mode: running only the leases lotan-server dispatches; no local bead selection")
 	}
@@ -166,7 +171,7 @@ func runConduct(cfg config.Config, opts options, rawSession string, flags conduc
 	}
 	// The hub client runs only while this process conducts; it is best
 	// effort and never changes the run's exit code or ticks.
-	stopHub := hubRoleFor(&seams, cfg, hubWorker, stderrQuietly)
+	stopHub := hubRoleFor(&seams, cfg, hubWorker, fleet, stderrQuietly)
 	defer stopHub()
 	// Deferred before Run, so every return — a refusal, a ConductStart
 	// failure, the end of the run — drains the worker and releases the lease.

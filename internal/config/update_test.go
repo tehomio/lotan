@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -131,4 +132,17 @@ func TestCommittedUpdateFollowRefused(t *testing.T) {
 	body := "[update]\nfollow = \"hub\"\n"
 	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
 	requireRefusalNaming(t, body, err, path, "update.follow", LocalLayerName)
+}
+
+// The supervisor reads [update] from the user-global file alone: follow is
+// honoured, and both update sources together are refused.
+func TestLoadUpdateFromUserGlobalFile(t *testing.T) {
+	up, err := LoadUpdate(writeServerConfig(t, "[update]\nfollow = \"hub\"\n"))
+	if err != nil || up.Follow != UpdateFollowHub {
+		t.Fatalf("follow = %q, err = %v", up.Follow, err)
+	}
+	_, err = LoadUpdate(writeServerConfig(t, "[update]\nfollow = \"hub\"\nauto_update = true\n"))
+	if err == nil || !strings.Contains(err.Error(), "auto_update") || !strings.Contains(err.Error(), "follow") {
+		t.Fatalf("err = %v, want both keys named", err)
+	}
 }
