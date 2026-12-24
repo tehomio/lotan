@@ -243,7 +243,7 @@ Unit tests cover the step table for each repository type, adoption after a crash
 
 ## IT Impact
 
-Tier 1 has 48 scenarios and reaches 60, its limit, with the epics planned before this one. So one is added and one retired.
+Tier 1 has 48 scenarios and reaches 60, its limit, with the epics planned before this one. So two are added and one retired: `IT-HUB-24` is the hub follow journey, split out of `IT-HUB-03` to keep that scenario inside its budget.
 
 | Action | ID | Protects |
 |---|---|---|
@@ -251,8 +251,8 @@ Tier 1 has 48 scenarios and reaches 60, its limit, with the epics planned before
 | `update` | `IT-HUB-17` | the three changed `lotan-xc5p6` rules |
 | `update` | `IT-HUB-12` | the approved plan replaces the release PR card, except for a major version |
 | `update` | `IT-SUP-11` | `lotan release run` verbs and the refused local self-release |
-| `update` | `IT-HUB-03` | a worker follows the hub's version target, up and down |
+| `add` | `IT-HUB-24` | a worker follows the hub's version target, up and down; it was a leg of `IT-HUB-03` and left it because it restarts the hub and swaps the worker's binary twice, which took most of that scenario's budget on a slow runner |
 | `update` | `IT-LIVE-04`, `IT-LIVE-05` | the migration on Postgres; the old-new-old-new database test |
 | `retire` | `IT-SUP-02` | its deploy-scope check moves into `IT-SUP-03`, which protects the same requirement; `manifests.go` drops it from the `deploy` plugin |
 
-Spec bindings: `supervisor-server-actions`, `configuration` and `web` requirements to `IT-HUB-21`, with modified ones to `IT-HUB-17` and `IT-HUB-12`; `cli` to `IT-SUP-11`; `worker` to `IT-HUB-03`. No waivers. The `supervisor-server-actions` requirements `lotan-cxpa7.25` adds (cancel and resume, rollback, holds, admin escape and unfreeze) are deliberately bound to unit tests in `internal/hubserver` and `internal/hubsupervisor`, not to an IT.
+Spec bindings: `supervisor-server-actions`, `configuration` and `web` requirements to `IT-HUB-21`, with modified ones to `IT-HUB-17` and `IT-HUB-12`; `cli` to `IT-SUP-11`; `worker` to `IT-HUB-24`. No waivers. The `supervisor-server-actions` requirements `lotan-cxpa7.25` adds (cancel and resume, rollback, holds, admin escape and unfreeze) are deliberately bound to unit tests in `internal/hubserver` and `internal/hubsupervisor`, not to an IT.

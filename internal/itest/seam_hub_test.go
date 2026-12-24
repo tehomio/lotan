@@ -717,11 +717,10 @@ func hubDrainIDs(t testing.TB, s *Server) []string {
 // an operator-facing hint. Drains are ordered by their drain bead's priority,
 // not their add order: a P0 drain added after a P2 drain is listed first by
 // the drain API and `lotan drain list|status`, and a one-slot worker is
-// leased its bead while the P2 drain waits. Its hub follow leg
-// (hubFollowLeg): a worker with [update] follow = "hub" moves up to the
-// fleet version target a release run publishes, which unblocks the
-// repository's asset pull request, and follows the run's rollback back
-// down.
+// leased its bead while the P2 drain waits. The hub-following worker that
+// used to be its last leg is IT-HUB-24 (TestITHubFollowerWorkerMovesWithFleetTarget):
+// it restarts the hub and swaps the worker's binary twice, which cost more
+// than half of this scenario's budget on a slow runner.
 func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -731,9 +730,6 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
 			"openspec/specs/lotan/admission/spec.md#Explicit hub-worker mode without split-brain fallback",
 			"openspec/specs/lotan/admission/spec.md#Strict work-conserving drain priority",
-			"openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely",
-			"openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers",
-			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
 		},
 		RegressionBead: "lotan-tx9z",
 	})
@@ -881,10 +877,6 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 
 	worker.Stop()
 	s.Stop()
-
-	// A hub-following worker moves with the release controller's fleet
-	// target, up and back down (seam_hub_release_legs_test.go).
-	t.Run("hub follow", hubFollowLeg)
 }
 
 // hubLifecycle is the scenario repositories' .lotan/adapters/lifecycle.toml:
