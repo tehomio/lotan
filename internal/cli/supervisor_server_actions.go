@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,7 +71,7 @@ func isSupervisorServerAction(argv []string) bool {
 // supervisorServerActionUsage is the usage line of every action verb, after
 // "lotan supervisor ".
 var supervisorServerActionUsage = []string{
-	"bead create --hub-repo R --title T [--description D] [--type T] [--priority N] [--label L] [--parent ID] [--blocked-by ID] [--caused-by ID] [--metadata JSON] [--target-host H] [--target-tag T] [--drain [--drain-note N]] [--dedup-key K] [--fixes-bead ID] [--override] [--json]",
+	"bead create --hub-repo R --title T [--description D] [--type T] [--priority N] [--label L] [--parent ID] [--blocked-by ID] [--caused-by ID] [--metadata JSON] [--due DATE] [--target-host H] [--target-tag T] [--drain [--drain-note N]] [--dedup-key K] [--fixes-bead ID] [--override] [--json]",
 	"bead list --hub-repo R [--status S] [--label L] [--type T] [--parent ID] [--query Q] [--limit N] [--json]",
 	"bead show --hub-repo R [--json] BEAD_ID",
 	"bead update --hub-repo R [--add-label L] [--remove-label L] [--note N] [--block REASON | --release REASON] [--dep ID[:blocks|parent-child|caused-by]] [--caused-by ID] [--metadata JSON] [--json] BEAD_ID",
@@ -459,6 +460,35 @@ func metadataArg(v string) (json.RawMessage, error) {
 	return json.RawMessage(v), nil
 }
 
+// humanChoreLabel marks a bead as a chore only a person can do; with
+// metadata.due_at it is resurfaced once when overdue.
+const humanChoreLabel = "human-chore"
+
+// withDueAt returns the metadata object meta (nil means none) with due_at set
+// to due, a date (YYYY-MM-DD, due through that UTC day, so stored as the next
+// day's midnight UTC, as supervisorflows reads a bare date) or an RFC 3339
+// time, rendered as RFC 3339 UTC. Any other due value is refused.
+func withDueAt(meta json.RawMessage, due string) (json.RawMessage, error) {
+	due = strings.TrimSpace(due)
+	t, err := time.Parse(time.DateOnly, due)
+	if err == nil {
+		t = t.AddDate(0, 0, 1)
+	} else {
+		if t, err = time.Parse(time.RFC3339, due); err != nil {
+			return nil, fmt.Errorf("--due %q is not a date (YYYY-MM-DD) or an RFC 3339 time", due)
+		}
+	}
+	obj := map[string]json.RawMessage{}
+	if meta != nil {
+		if err := json.Unmarshal(meta, &obj); err != nil {
+			return nil, errors.New("--metadata must be a JSON object")
+		}
+	}
+	at, _ := json.Marshal(t.UTC().Format(time.RFC3339))
+	obj["due_at"] = at
+	return json.Marshal(obj)
+}
+
 func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 	hubRepo := hubRepoFlag(fs)
 	title := fs.String("title", "", "bead title (required)")
@@ -477,6 +507,7 @@ func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 	dedupKey := fs.String("dedup-key", "", "refuse (409 duplicate-fix-bead) while an unfinished bead carries this key")
 	fixesBead := fs.String("fixes-bead", "", "bead this one fixes; spends that bead's fix-bead budget")
 	override := fs.Bool("override", false, "admin only: pass a spent fix-bead budget")
+	due := fs.String("due", "", "due date of a chore only a person can do (YYYY-MM-DD or RFC 3339): sets metadata.due_at and the human-chore label")
 	return func() (serverAction, error) {
 		if err := requireFlags("hub-repo", *hubRepo, "title", *title); err != nil {
 			return serverAction{}, err
@@ -500,6 +531,14 @@ func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 		meta, err := metadataArg(*metadata)
 		if err != nil {
 			return serverAction{}, err
+		}
+		if fs.Changed("due") {
+			if meta, err = withDueAt(meta, *due); err != nil {
+				return serverAction{}, err
+			}
+			if !slices.Contains(*labels, humanChoreLabel) {
+				body["labels"] = append(slices.Clone(*labels), humanChoreLabel)
+			}
 		}
 		set("metadata", meta, meta != nil)
 		set("targetHost", *targetHost, *targetHost != "")

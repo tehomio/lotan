@@ -202,6 +202,12 @@ func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.W
 	if err := initRefusePendingMigration(opts); err != nil {
 		return fail(err)
 	}
+	// A refused config layer (an unsafe ~/.lotan file or directory) fails here, naming the layer,
+	// before anything is written, as consumer init does. The full load waits until after the
+	// install: it validates tier references against the checkout's own core, which init repairs.
+	if err := checkConfigLayers(opts); err != nil {
+		return fail(err)
+	}
 	create, overwrite, retire, refuse, unexpected := initPlan(before)
 	settingsProfile := ""
 	if len(refuse) == 0 {
@@ -211,7 +217,7 @@ func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.W
 		if err := update.RecordMatching(target, version, entries); err != nil {
 			return fail(err)
 		}
-		return initEmitNoOp(target, unexpected, opts, stdout, stderr)
+		return initEmitNoOp(target, unexpected, opts, stdout, stderr, fail)
 	}
 	if !yes && (len(create)+len(overwrite)+len(retire) > 0 || settingsProfile != "") {
 		if code, ok := initConfirm(target, len(create), overwrite, retire, refuse, settingsProfile, stderr); !ok {
@@ -235,6 +241,10 @@ func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.W
 	doc.Harness = harnessDestinations(target)
 	tel := runInitTelemetry(opts, false)
 	doc.Telemetry = tel
+	configErr := initSourceConfigError(opts, tel)
+	if configErr != nil {
+		doc.OK = false
+	}
 	lines := append([]string{fmt.Sprintf("scope: %s (%s)", scopeSource, term.ScrubName(target.Root))}, body...)
 	if l := doc.Activation.line(); l != "" {
 		lines = append(lines, l)
@@ -244,6 +254,9 @@ func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.W
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
 	if !rep.OK() {
 		return exitDrift
+	}
+	if configErr != nil {
+		return fail(configErr)
 	}
 	if doc.Activation != nil && doc.Activation.failed {
 		return exitError
@@ -520,13 +533,17 @@ func initConsumerConfirm(roots assetroots.Roots, stderr io.Writer) (int, bool) {
 }
 
 // initEmitNoOp reports that every payload asset already matches in source scope.
-func initEmitNoOp(target install.Target, unexpected []string, opts options, stdout, stderr io.Writer) int {
+func initEmitNoOp(target install.Target, unexpected []string, opts options, stdout, stderr io.Writer, fail func(error) int) int {
 	doc := initDocument{
 		Scope: string(scopeSource), Root: target.Root, OK: true, AlreadyInstalled: true,
 		Written: []string{}, Refused: []updateRefusal{}, Unexpected: append([]string{}, unexpected...),
 		Shadowed: []string{}, Harness: harnessDestinations(target),
 	}
 	doc.Telemetry = runInitTelemetry(opts, false)
+	configErr := initSourceConfigError(opts, doc.Telemetry)
+	if configErr != nil {
+		doc.OK = false
+	}
 	lines := []string{fmt.Sprintf("scope: %s (%s)", scopeSource, term.ScrubName(target.Root))}
 	lines = append(lines, unexpectedLines(unexpected)...)
 	lines = append(lines, "already installed: every payload asset matches; no asset written")
@@ -536,7 +553,24 @@ func initEmitNoOp(target install.Target, unexpected []string, opts options, stdo
 	lines = append(lines, harnessNoteLines(doc.Harness, "install to")...)
 	lines = append(lines, doc.Telemetry.line())
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(strings.Join(lines, "\n")), opts.json)
+	if configErr != nil {
+		return fail(configErr)
+	}
 	return exitOK
+}
+
+// initSourceConfigError is the source-scope configuration failure once the checkout's core is
+// current: the load error, named, when telemetry could only report "config-error", else nil. A
+// configuration that does not load fails source init as it fails consumer init, rather than
+// hiding behind the telemetry reason.
+func initSourceConfigError(opts options, tel initTelemetry) error {
+	if tel.Reason != telemetryReasonConfigError {
+		return nil
+	}
+	if _, err := resolveConfig(opts); err != nil {
+		return fmt.Errorf("the configuration does not load: %w", err)
+	}
+	return nil
 }
 
 // initConfirm shows the plan on stderr and reads one answer from stdin. ok is

@@ -765,6 +765,49 @@ test("lotan-agy-<name> passes namespaced agyName to launch.mjs and registers onl
   }
 });
 
+test("a core persona with an append/override overlay routes to its agy-ovl-<h8>-<name> agent; the source scope keeps the core agent", async () => {
+  const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
+  const rendered = mkdtempSync(join(tmpdir(), "lotan-routing-rendered-"));
+  const ws = makeWorkspace({ settings: false, personas: [] });
+  try {
+    const launch = put(launchUnder(home));
+    const h8 = createHash("sha256").update("tehomio/tevel", "utf8").digest("hex").slice(0, 8);
+    const pluginAgents = join(home, ".gemini", "config", "plugins", "lotan", "agents");
+    // The installer's slots: the core agy agents, plus the overlay-composed mid-engineer and
+    // sdet (append/override overlays on core personas) and a core-only build-orchestrator one.
+    for (const p of ["mid-engineer", "sdet", "junior-engineer"]) put(join(pluginAgents, `agy-${p}.md`));
+    for (const p of ["mid-engineer", "sdet", "build-orchestrator"]) put(join(pluginAgents, `agy-ovl-${h8}-${p}.md`));
+    const args = (pi: ReturnType<typeof makePi>, persona: string) =>
+      (pi.registered.get(`lotan-agy-${persona}`)!.definition.runner as { args: string[] }).args;
+
+    const consumer = makePi();
+    registerReviewerRouting(consumer.api, {
+      env: {},
+      home: () => home,
+      lookupPaths: async () => ({ scope: "consumer", rendered_root: rendered, owner_repo_key: "tehomio/tevel" }),
+      readFallback: async () => UNLATCHED,
+    });
+    await consumer.emit("session_start", {}, { cwd: ws, sessionManager: { getSessionId: () => "s1" } });
+    assert.deepEqual(agyNames(consumer), ["lotan-agy-junior-engineer", "lotan-agy-mid-engineer", "lotan-agy-sdet"]);
+    assert.deepEqual(args(consumer, "mid-engineer"), [launch, "mid-engineer", "s1", "", `ovl-${h8}-mid-engineer`]);
+    assert.deepEqual(args(consumer, "sdet"), [launch, "sdet", "s1", "", `ovl-${h8}-sdet`]);
+    assert.deepEqual(args(consumer, "junior-engineer"), [launch, "junior-engineer", "s1", ""]);
+
+    // The source checkout registers no overlay: the core agent runs.
+    const source = makePi();
+    registerReviewerRouting(source.api, {
+      env: {},
+      home: () => home,
+      lookupPaths: async () => ({ scope: "source", rendered_root: rendered, owner_repo_key: "tehomio/tevel" }),
+      readFallback: async () => UNLATCHED,
+    });
+    await source.emit("session_start", {}, { cwd: ws, sessionManager: { getSessionId: () => "s2" } });
+    assert.deepEqual(args(source, "mid-engineer"), [launch, "mid-engineer", "s2", ""]);
+  } finally {
+    for (const d of [home, rendered, ws]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("LOTAN_STEALTH has no effect, committed overlay.toml is ignored, and failed lookup registers no overlay persona", async () => {
   const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
   const rendered = mkdtempSync(join(tmpdir(), "lotan-routing-rendered-"));

@@ -181,6 +181,7 @@ func TestSupervisorPluginInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-7xqnj
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified standalone user-global supervisor loader
 func TestLoadSupervisor(t *testing.T) {
 	home := privateTempHome(t)

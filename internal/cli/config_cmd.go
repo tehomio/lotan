@@ -155,6 +155,26 @@ func runConfigPaths(w io.Writer, opts options) error {
 	return err
 }
 
+// checkConfigLayers reports the layout, legacy-state and user/home config-layer trust failures
+// config.Load would (config.ResolvedLayerPaths) for the repository and --config opts name, without
+// reading any layer's contents. Each failure names the refused path and reason.
+func checkConfigLayers(opts options) error {
+	repoRoot, err := discoverRepo(opts.repo)
+	if err != nil {
+		return err
+	}
+	explicit := ""
+	if opts.config != "" {
+		expanded, ok := expandUser(opts.config)
+		if !ok {
+			return homeDirError("--config", opts.config)
+		}
+		explicit = expanded
+	}
+	_, err = config.ResolvedLayerPaths(repoRoot, explicit)
+	return err
+}
+
 // resolveConfigForPaths is resolveConfig for the paths-only diagnostic, whose errors must carry no
 // configuration values. Trust, layout and legacy failures are path-and-reason only by
 // construction, so they pass through (ResolvedLayerPaths reports exactly those). Anything the full
@@ -162,19 +182,7 @@ func runConfigPaths(w io.Writer, opts options) error {
 // an out-of-range update.channel — is reduced to a fixed, value-free line pointing at the
 // diagnostic that is allowed to show it.
 func resolveConfigForPaths(opts options) (config.Config, error) {
-	repoRoot, err := discoverRepo(opts.repo)
-	if err != nil {
-		return config.Config{}, err
-	}
-	explicit := ""
-	if opts.config != "" {
-		expanded, ok := expandUser(opts.config)
-		if !ok {
-			return config.Config{}, homeDirError("--config", opts.config)
-		}
-		explicit = expanded
-	}
-	if _, err := config.ResolvedLayerPaths(repoRoot, explicit); err != nil {
+	if err := checkConfigLayers(opts); err != nil {
 		return config.Config{}, err
 	}
 	cfg, err := resolveConfig(opts)

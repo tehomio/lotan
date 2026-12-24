@@ -416,7 +416,8 @@ func deployAuthFromHub(cfg config.Config, s *hubpb.HubDeployAuthStatus) deployAu
 
 // deployAuthFromMirror evaluates the host-written hub mirror at now. It fails
 // closed — never active, never effective — when the mirror is missing,
-// unreadable, disconnected or older than max(2*stale_after, 2m); a hold, a
+// unreadable, disconnected, observed in the future or older than
+// max(2*stale_after, 2m); a hold, a
 // revocation or an expiry the mirror carries (or that lapsed since it was
 // written) also stops the grant being effective.
 func deployAuthFromMirror(cfg config.Config, now time.Time) deployAuthDocument {
@@ -441,6 +442,9 @@ func deployAuthFromMirror(cfg config.Config, now time.Time) deployAuthDocument {
 		return finishDeployAuthDoc(doc, "hub deploy-auth mirror is disconnected from lotan-server")
 	case perr != nil:
 		return finishDeployAuthDoc(doc, "hub deploy-auth mirror has no valid observed_at")
+	case observed.After(now):
+		// observed_at is second-truncated RFC 3339, so no skew allowance is needed.
+		return finishDeployAuthDoc(doc, "hub deploy-auth mirror observed_at "+m.ObservedAt+" lies in the future")
 	case now.Sub(observed) > deployAuthMirrorCeiling(m.StaleAfter):
 		return finishDeployAuthDoc(doc, "hub deploy-auth mirror is stale (last observed "+m.ObservedAt+")")
 	}

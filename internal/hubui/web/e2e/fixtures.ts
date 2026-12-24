@@ -7,7 +7,8 @@
 //   default to a quiet hub (hasData: false).
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
 //   /api/v1/* REST call is answered from its current data (routes added with
-//   hub.on() take precedence), EventSource is replaced by an in-page fake that
+//   hub.on() take precedence; GET /api/v1/supervisors/{id}/runtime answers
+//   hub.runtimes[id], else 404 no-state), EventSource is replaced by an in-page fake that
 //   replays the hub's SSE snapshot (hub.stream() adds per-URL streams;
 //   hub.emit() pushes live events), and the clock is pinned to NOW.
 // - Every test fails on a console error, an uncaught page error or an
@@ -38,6 +39,7 @@ import type {
   RunView,
   SupervisorEscalation,
   SupervisorInfo,
+  SupervisorRuntimeState,
 } from "../src/types";
 
 /** The pinned wall clock for every test (Date.now() in the page). */
@@ -302,6 +304,59 @@ export function escalation(over: Partial<SupervisorEscalation> = {}): Supervisor
   };
 }
 
+/** A sev1 the hub flags as needs-you: a failing disk in pool leviathan, checked and unanswered. */
+export function sev1Escalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
+  return escalation({
+    id: "esc-j7xx00000001",
+    dedupKey: "alerts|new-alert|tehomio/tevel|truenas-scsi2",
+    flow: "alerts",
+    kind: "new-alert",
+    target: "truenas-scsi2",
+    summary: "Disk scsi2 is failing in pool leviathan",
+    diagnosis: "TrueNAS reports CRITICAL SMART errors on scsi2; the pool is degraded.",
+    recommendation: "Replace disk scsi2 in pool leviathan.",
+    suggestedAction: "reply",
+    runId: "",
+    beadId: "tevel-j7xx",
+    severity: "sev1",
+    impact: "Pool leviathan has lost redundancy: one more disk failure loses its data.",
+    atRisk: ["redundancy", "data"],
+    subject: "tehomio/tevel|alert|truenas-scsi2",
+    cause: "alert:truenas|scsi2",
+    checkedAt: before(30),
+    needsYou: true,
+    ...over,
+  });
+}
+
+/**
+ * The 20 escalations of 2026-12-24 as the hub shows them with severity,
+ * dedup, self-closing and answer memory: the ten Renovate PRs with a pending
+ * approval raise none, so 10 records remain. One needs you (the failing
+ * disk); the digest holds two decisions that are not urgent, one in hand,
+ * the two accepted reboots (answered) and four that closed by themselves.
+ */
+export function replayEscalations(): Pick<SupervisorRuntimeState, "escalations" | "recentlyClosed"> {
+  const digest = (over: Partial<SupervisorEscalation>) =>
+    escalation({ runId: "", suggestedAction: "", needsYou: false, ...over });
+  return {
+    escalations: [
+      digest({ id: "esc-254tjl000001", flow: "", kind: "design-question", target: "tevel-254tjl", beadId: "tevel-254tjl", summary: "Bouncer design needs a direction", diagnosis: "Two designs are viable; neither is urgent.", recommendation: "Pick a bouncer design when convenient.", severity: "sev2" }),
+      digest({ id: "esc-pr628000001", flow: "", kind: "parked-epic-pr", target: "#628", beadId: "", summary: "PR #628 belongs to a parked epic", diagnosis: "", recommendation: "", severity: "sev2" }),
+      digest({ id: "esc-9ysr00000001", flow: "alerts", kind: "new-alert", target: "tevel-9ysr", beadId: "tevel-9ysr", summary: "Backup job warning; fix PR #3652 is open", diagnosis: "The supervisor opened #3652 and follows it.", recommendation: "", severity: "sev3" }),
+      sev1Escalation(),
+      digest({ id: "esc-greenboi0001", flow: "", kind: "reboot", target: "greenboi", beadId: "tevel-gb01", summary: "greenboi needs a reboot for a kernel update", severity: "sev2", disposition: "answered", answer: "I reboot it myself on Saturday", answeredAt: before(259_200) }),
+      digest({ id: "esc-mac01000001", flow: "", kind: "reboot", target: "mac01", beadId: "tevel-mc01", summary: "mac01 needs a reboot for a macOS update", severity: "sev2", disposition: "answered", answer: "Replacement is on the way", answeredAt: before(172_800) }),
+    ],
+    recentlyClosed: [
+      digest({ id: "esc-i2u19t00001", flow: "drift", kind: "terraform-drift", target: "tevel-i2u19t", summary: "Terraform drift on prod", closedAt: before(9_000), closeReason: "check passed: the next two drift runs succeeded" }),
+      digest({ id: "esc-ncwy0000001", flow: "alerts", kind: "new-alert", target: "tevel-ncwy", summary: "/boot/efi at 42% free", closedAt: before(10_800), closeReason: "alert resolved" }),
+      digest({ id: "esc-keoyec00001", flow: "alerts", kind: "new-alert", target: "tevel-keoyec", summary: "Alert keoyec stopped firing", closedAt: before(14_400), closeReason: "alert quiet for 6h" }),
+      digest({ id: "esc-sbpkay00001", flow: "alerts", kind: "new-alert", target: "tevel-sbpkay", summary: "Alert sbpkay stopped firing", closedAt: before(18_000), closeReason: "alert quiet for 6h" }),
+    ],
+  };
+}
+
 export interface FleetParts {
   inProgress?: RunView[];
   attention?: RunView[];
@@ -406,6 +461,8 @@ export class HubMock {
   clients: ClientInfo[] = [];
   supervisors: SupervisorInfo[] = [];
   states: Record<string, RepoState> = {};
+  /** Managed supervisors' runtime states, served by GET /api/v1/supervisors/{id}/runtime (404 no-state when absent). */
+  runtimes: Record<string, SupervisorRuntimeState> = {};
   /** Tracked Release Please pull requests, served by GET /api/v1/release-prs (?repo=, ?state=). */
   releasePRs: ReleasePRView[] = [];
   /** Release plans, RC qualifications and promotion rings, served per repository by GET .../release-plans, release-qualifications and release-promotions. */
@@ -534,6 +591,11 @@ export class HubMock {
       if (pipeline[2] === "release-plans") return json(200, { plans: mine(this.releasePlans) });
       if (pipeline[2] === "release-qualifications") return json(200, { qualifications: mine(this.releaseQualifications) });
       return json(200, { promotions: mine(this.releasePromotions) });
+    }
+    const sr = /^\/api\/v1\/supervisors\/([^/]+)\/runtime$/.exec(req.path);
+    if (sr) {
+      const st = this.runtimes[decodeURIComponent(sr[1])];
+      return st ? json(200, st) : json(404, { error: "no-state", message: "no runtime state yet" });
     }
     const ro = /^\/api\/v1\/repos\/([^/]+)\/release-owner$/.exec(req.path);
     if (ro) return json(200, releaseOwner({ hubRepoId: decodeURIComponent(ro[1]) }));

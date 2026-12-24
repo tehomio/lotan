@@ -295,6 +295,54 @@ func TestDefectsRollbackReportsARollbackWhosePostVerifyErroredAsFailed(t *testin
 	}
 }
 
+// TestDeployRegressionReportedTwiceForOneSoakRecordsBothEvents: a failed
+// auto-rollback and the operator's rollback of the same soak (even within one
+// instant) each get their own event, collapsed onto one defect, instead of
+// tripping the event_id uniqueness.
+func TestDeployRegressionReportedTwiceForOneSoakRecordsBothEvents(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	policy := config.DefaultSupervisorDefects()
+	policy.DrainMode = config.AlertDrainBeadOnly
+	adapter := &hubsupervisor.HubDefectsAdapter{
+		Repos:    st,
+		Trackers: func(hubstore.Repo) (hubsupervisor.DefectBeadTracker, error) { return newFakeDoltTracker("r1"), nil },
+		Policy:   policy,
+	}
+	cfg := config.DefaultSupervisor()
+	cfg.Defects.Enabled, cfg.Defects.DrainMode = true, config.AlertDrainBeadOnly
+	now := time.Now().UTC()
+	h := newHost(t, hubsupervisor.Options{
+		Config:  cfg,
+		Flows:   []supervisorflows.Flow{&supervisorflows.DefectsFlow{Store: st, Beads: adapter, Origins: adapter, Targets: adapter.Targets}},
+		Defects: adapter,
+		Sink:    &fakeSink{},
+		Now:     func() time.Time { return now },
+	})
+	soak := hubstore.DeploySoak{
+		SoakID: "soak-1", HubRepoID: repoID, Adapter: "k8s", DeploySHA: shaA, PreviousSHA: "good-old",
+		Status: string(defects.SoakRollbackFailed), StartedAt: now, SoakEndsAt: now, ErrorThreshold: 1,
+	}
+	if err := st.UpsertDeploySoak(ctx, soak); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DeployRegression(ctx, repoID, soak, "auto-rollback failed"); err != nil {
+		t.Fatal(err)
+	}
+	soak.Status = string(defects.SoakRolledBack)
+	if err := h.DeployRegression(ctx, repoID, soak, "auto-rollback failed"); err != nil {
+		t.Fatalf("operator rollback of the same soak: %v", err)
+	}
+	list, err := st.ListDefects(ctx, hubstore.DefectFilter{HubRepoID: repoID})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("defects = %+v, %v; want both reports collapsed onto one defect", list, err)
+	}
+	evs, err := st.ListDefectEvents(ctx, list[0].DefectID, 10)
+	if err != nil || len(evs) != 2 || evs[0].EventID == evs[1].EventID {
+		t.Fatalf("defect events = %+v, %v; want two events with distinct ids", evs, err)
+	}
+}
+
 // TestDeployRegressionBeadIsAttributedToTheDeployedEpicOrFallsBack: a deploy
 // regression handed to the hosted defects flow files its forward-fix bead in
 // the Dolt tracker linked caused-by to the epic its deploy bead (or the
