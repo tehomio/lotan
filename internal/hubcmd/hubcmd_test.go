@@ -178,6 +178,7 @@ func register(t *testing.T, addr string, opts ...grpc.DialOption) error {
 	return err
 }
 
+// @spec-drift-reviewed: lotan-tkyh
 // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestHubServeAnswersHTTPAndGRPCOnOnePortWithTheCreatedToken(t *testing.T) {
 	addr := startServe(t, io.Discard)

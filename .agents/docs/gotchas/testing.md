@@ -101,3 +101,12 @@
   environment (`env -i PATH="$PATH" HOME=<tmp> lotan ...`). A pane exports
   `LOTAN_REPO` naming the main checkout, so a bare `lotan init` there runs in
   source scope against that checkout even with a temporary `HOME`.
+- Tier A golden replays (`lotan release golden run --tier deterministic`) run
+  with a scrubbed environment: a scratch `HOME`, no `MISE_*`, only `PATH` and a
+  few others kept. A mise shim on `PATH` (CI's mise-action) then fails with
+  "Config files in .../mise.toml are not trusted"; the RC sandbox puts
+  `mise bin-paths` first on `PATH` for the replay. A replay must not call
+  `mise` itself.
+- The live RC smoke's release-plan journey needs the server's trusted
+  `[release_pipeline]` enabled (`--supervisor-config`, plus a server forge);
+  without it `POST .../release-plans` answers 409 `release-pipeline-disabled`.

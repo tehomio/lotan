@@ -50,6 +50,10 @@ A `viewer` or `operator` session SHALL be allowed only the routes classified for
 - **WHEN** an `operator` session tries to mint a token or attach to a terminal
 - **THEN** the hub answers `403` and does neither
 
+#### Scenario: Operator handles a supervisor escalation
+- **WHEN** an `operator` session answers, resolves, parks or unparks a supervisor escalation
+- **THEN** the hub relays it to the supervisor, and the same request from a `viewer` session is answered `403`
+
 ### Requirement: Human sessions expire and can be revoked
 Sign-in sessions SHALL end after a configured idle time and absolute time and SHALL be revocable by session or by person. The hub SHALL NOT
 store a usable session id.

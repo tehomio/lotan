@@ -7,9 +7,12 @@ package itest_test
 // sign in again for a dangerous action once the re-authentication window has
 // passed, signs in again, and is refused after an administrator revokes them
 // through `lotan-server session revoke`; a viewer on the second public host
-// is held to reads and revoked through the API.
+// is held to reads and revoked through the API, which also ends the event
+// stream the viewer had open.
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -99,6 +102,7 @@ func browser(host, cookie string) map[string]string {
 
 func TestITHubOIDCSignInActReauthenticateRevoke(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-tkyh
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-22",
 		Boundary: "hub",
@@ -213,11 +217,16 @@ reauth_window = "4s"
 	if r, b := oidcCall(t, s, http.MethodPost, oidcHostA, "/api/v1/tokens", `{"name":"by-viewer","repos":["*"]}`, browser(oidcHostA, view)); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("viewer token mint = %d %s, want 403", r.StatusCode, b)
 	}
+	events := oidcEventStream(t, s, oidcHostA, view)
 	if r, b := oidcCall(t, s, http.MethodPost, oidcHostA, "/api/v1/sessions/revoke", `{"subject":"sub-vic"}`, admin); r.StatusCode != http.StatusOK {
 		t.Fatalf("API revoke = %d %s", r.StatusCode, b)
 	}
 	if r, _ := oidcCall(t, s, http.MethodGet, oidcHostA, "/api/v1/clients", "", browser(oidcHostA, view)); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked viewer = %d, want 401", r.StatusCode)
+	}
+	// The stream the viewer opened before the revocation ends with it.
+	if _, err := io.Copy(io.Discard, events); err != nil {
+		t.Fatalf("the revoked viewer's event stream did not end: %v", err)
 	}
 
 	// The command-line revocation ends the person's session at once.
@@ -228,4 +237,29 @@ reauth_window = "4s"
 	if r, b := oidcCall(t, s, http.MethodGet, oidcHostB, "/api/v1/clients", "", browser(oidcHostB, fresh)); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked person = %d %s, want 401", r.StatusCode, b)
 	}
+}
+
+// oidcEventStream opens GET /api/v1/events on host with cookie, reads its
+// first line, and returns the rest of the stream; reading it fails if the
+// hub has not ended the stream within raceScale(10s).
+func oidcEventStream(t *testing.T, s *Server, host, cookie string) io.Reader {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), raceScale(10*time.Second))
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/api/v1/events", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	req.Header.Set("Cookie", cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	br := bufio.NewReader(resp.Body)
+	if line, err := br.ReadString('\n'); resp.StatusCode != http.StatusOK || err != nil || line != "event: hub\n" {
+		t.Fatalf("GET /api/v1/events = %d, first line %q, %v; want 200 with the snapshot", resp.StatusCode, line, err)
+	}
+	return br
 }

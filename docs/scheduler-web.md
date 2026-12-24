@@ -465,7 +465,14 @@ reauth_window = "15m"                           # default 15m
   `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
   every session of a person with `POST /api/v1/sessions/revoke`
   `{"sessionId":"..."}` or `{"subject":"..."}` (`{"revoked":N}`); the person's
-  next request is `401`.
+  next request is `401`. A session's open `GET /api/v1/events` stream and
+  attached terminal WebSocket end with it: the hub re-reads the session on
+  every keepalive (`KeepAlive`, 15 seconds), at once on a revocation through
+  this hub, and at the absolute deadline, then closes the event stream, or
+  closes the terminal with `{"type":"closed","reason":"session ended"}`. An
+  open stream is not a use: it does not extend the idle deadline, so a page
+  left open with no requests ends after `idle_timeout`. Streams opened with a
+  bearer token or the admin-token cookie are unaffected.
 - **Roles.** `viewer` reads hub state and streams (every listed read except
   token and session administration and terminal attach); `operator` adds the
   routine actions: answering questions, approval cards and escalations
@@ -1968,8 +1975,10 @@ output is committed**.
   to the hub: it creates a throwaway batchable release plan, rejects its card
   at once and re-asserts the deploy hold unchanged. `HUBUI_LIVE_READONLY=1`
   skips that journey. Without both variables every test skips, unless
-  `HUBUI_LIVE_STRICT=1` makes that a failure. The RC sandbox runs it against
-  the RC's container. Screenshots land in `test-results/live/screenshots`.
+  `HUBUI_LIVE_STRICT=1` makes that a failure. The event journey needs the
+  server's trusted `[release_pipeline]` enabled (`--supervisor-config` with a
+  server forge); the RC sandbox runs it against the RC's container started
+  that way. Screenshots land in `test-results/live/screenshots`.
 - `mise run hubui:verify:setup` installs Chromium with its OS packages
   (`npx playwright install --with-deps chromium`; it may need sudo). Run it once
   on a fresh Linux host and in CI, where it is part of the `web-and-harness`

@@ -562,6 +562,7 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-tkyh
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
 func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 	st := openTestStore(t)

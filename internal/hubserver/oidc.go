@@ -110,6 +110,7 @@ func sessionPrincipal(sess hubstore.Session) Principal {
 	return Principal{
 		Role: sess.Role, Repos: []string{repoAny}, Name: ActorOIDCPrefix + sess.Username, Subject: sess.Subject,
 		viaCookie: true, viaOIDC: true, authTime: sess.AuthTime,
+		sessionID: sess.SessionID, sessionEnd: sess.AbsoluteExpiresAt,
 	}
 }
 
@@ -135,6 +136,7 @@ func (s *Server) revokeCookieSessions(r *http.Request) (subject string) {
 			s.log.Warn("revoking a signed-out session failed", "err", err)
 		}
 	}
+	s.sessionsChanged.notify()
 	return subject
 }
 
@@ -435,6 +437,7 @@ func (s *Server) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 		s.failInternal(w, r, ev, err)
 		return
 	}
+	s.sessionsChanged.notify() // end the revoked sessions' open streams now
 	ev.Detail = map[string]any{"sessionId": id, "subject": subject, "revoked": n}
 	ev.Outcome = AuditOK
 	if err := s.audit(r.Context(), ev); err != nil {

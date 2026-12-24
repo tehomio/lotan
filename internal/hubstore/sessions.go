@@ -80,6 +80,11 @@ type SessionStore interface {
 	// absolute deadline. ErrSessionNotFound when the session is unknown,
 	// revoked or past its idle or absolute deadline.
 	LookupSessionByHash(ctx context.Context, hash string, now time.Time) (Session, error)
+	// GetSession returns the session with that id as stored, revoked and
+	// expired ones included, without sliding its idle deadline: a re-check
+	// of a session already in use is not a use. ErrSessionNotFound when no
+	// session has that id.
+	GetSession(ctx context.Context, sessionID string) (Session, error)
 	// RevokeSession revokes by session id; revoking an already revoked session
 	// is a no-op. ErrSessionNotFound when no session has that id.
 	RevokeSession(ctx context.Context, sessionID string, now time.Time) error
@@ -236,6 +241,14 @@ WHERE session_id = ? AND revoked_at IS NULL AND idle_expires_at > ? AND absolute
 	}
 	sess.LastSeenAt, sess.IdleExpiresAt = now, idle
 	return sess, nil
+}
+
+func (s *sqlStore) GetSession(ctx context.Context, sessionID string) (Session, error) {
+	sess, err := scanSession(s.queryRow(ctx, `SELECT `+sessionCols+` FROM hub_sessions WHERE session_id = ?`, sessionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrSessionNotFound
+	}
+	return sess, err
 }
 
 func (s *sqlStore) revokeSessionWhere(ctx context.Context, col, val string, now time.Time) error {

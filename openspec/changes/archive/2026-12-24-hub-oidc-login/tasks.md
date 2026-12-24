@@ -25,3 +25,9 @@
 - [ ] 2.2 **SSO button in the embedded dashboard** (`junior-engineer`; depends: 2.1)
   - Files: `internal/hubui/web/src/components/AuthGate.tsx`, `internal/hubui/web/src/api.ts`.
   - Acceptance: shown only when the hub offers OIDC; token sign-in is unchanged; the UI verification suite passes.
+
+## 3. Spec sync and archive
+
+- [x] 3.1 **Sync delta specs and archive** (`mid-engineer`; lotan-tkyh; depends: 2.1, 2.2)
+  - Files: `openspec/specs/lotan/{web,supervisor-server-actions}/spec.md`, `openspec/specs/lotan/README.md`.
+  - Acceptance: canonical specs carry the 8 ADDED and 3 MODIFIED requirements; `lotan spec check` passes.

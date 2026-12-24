@@ -67,6 +67,7 @@ afterEach(() => {
 });
 
 describe("AuthGate", () => {
+  // @spec-drift-reviewed: lotan-tkyh
   // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
   // @spec-ref: openspec/specs/lotan/web/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
   it("shows on a 401 and signs in through POST /api/v1/auth/session", async () => {
