@@ -237,7 +237,7 @@ which journals the agent's lifetime and forwards signals.
   cancels the linked release plan), a plan's release control document
   (`POST /api/v1/repos/{repoId}/release-plans/{planId}/control` in
   `internal/hubserver/release_attach.go`), release runs (list and show, combined-change
-  review verdicts, soak extend or fail, resume, cancel, and step confirm under
+  review verdicts, soak extend or fail, resume, cancel, unfreeze, and step confirm under
   `/api/v1/repos/{repoId}/release-runs*` in
   `internal/hubserver/release_runs.go`, refreshed by `ChangeReleaseRuns`
   `release-runs` SSE events), the audit log, lease abort, defect and soak
@@ -495,7 +495,7 @@ which journals the agent's lifetime and forwards signals.
   questions and approval cards, answering, resolving, parking and unparking
   supervisor escalations, drain, unblock, abort, clear), and any unlisted
   route is admin-only (`403 forbidden-role`, audited), as are the release
-  control actions (release contents, reviews, soak, cancel, release owner). `stepUpRoutes`
+  control actions (release contents, reviews, soak, cancel, run unfreeze, release owner). `stepUpRoutes`
   (token administration, terminal start and attach, deploy and deploy
   grant, rollback, merge, promotion, release-train open, waivers,
   supervisor-held approvals, release-run resume and operator-step confirm)
@@ -731,7 +731,7 @@ which journals the agent's lifetime and forwards signals.
   exception: a hold the hub set for a failed soak names its run in
   `hub_release_train.hold_run_id`, and while `updated_by` is still the hub's
   own actor it admits that run's fix and release PRs. A hold that a person set
-  or changed admits nothing. `hubcloseout.CheckMerge`, the `supervisorflows`
+  or changed admits nothing, and a run never takes over or lifts it. `hubcloseout.CheckMerge`, the `supervisorflows`
   closeout flow and `ReleasePRManager` all apply this rule through the one
   `releasetrain.CheckHold`. A nil plan authorization changes nothing.
 - **Epic acceptance waiver.** Only an admin token may call
@@ -753,7 +753,7 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
   holds, release-owner take and return, release-plan promotion,
-  release-qualification waivers, release run resume, cancel and step confirm,
+  release-qualification waivers, release run resume, cancel, unfreeze and step confirm,
   approval decisions, defect resume, epic
   acceptance waivers, client forget and token administration need the admin
   role. Inside the supervisor runtime (`lotan supervisor run` or
@@ -1225,23 +1225,43 @@ unavailable instead of running the agent unsandboxed.
   release, the step in flight finishes and no new step starts. Rollout
   verification (20 minutes), operator-step claims (15 minutes) and supervisor
   waits (30 minutes) are bounded; an expired bound fails the attempt or
-  escalates. A rollout and an operator step are deploys: while `deploy_hold`
+  escalates. A rollout or revert PR with failed checks, or one not merged an
+  hour after the hub first waited on its head (`ReleaseMergeWaitTimeout`),
+  stops the run for a person instead of waiting. A rollout and an operator step are deploys: while `deploy_hold`
   is set (or cannot be read) on the released repository or the one the step
   acts through, the run merges no rollout PR and dispatches no operator job,
   and waits; a rollout already merged is still verified, and its rollback
   ignores the hold. A failure after rollout
   opens one revert PR of the rollout merge,
-  sets `release_hold` with the run in `hold_run_id` and freezes the other
-  plans. Automatic rollback is skipped, and the run needs a human, when
+  records the other plans it will freeze on the attempt's fix step, then
+  sets `release_hold` with the run in `hold_run_id` and freezes them, so a
+  crash in between loses no frozen plan. When a person's `release_hold` is
+  already active the run leaves that row unchanged (no `hold_run_id`) and
+  goes to `needs_human`. The controller reads and rewrites
+  `hub_release_train` only under the server's per-repository release-state
+  lock (`ReleaseControllerOptions.LockReleaseState`, wired to
+  `hubserver.Server.LockReleaseState`), so a concurrent `deploy_hold` write
+  is kept. Automatic rollback is skipped, and the run needs a human, when
   database rollback is unproven, an operator step ran or the revert conflicts.
   A failed operator step never retries. The next attempt starts only after the
   run's labelled fix PRs merge, nothing else landed, and no fix touches
   `gate_paths`, adds a migration or follows a person's hold; a run has at most
-  three attempts, which replace the RC cycle cap. A released run lifts its
-  hold and returns the plans it froze. Every stop wakes the supervisor from
-  the `release-run` flow (`release-step-failed`, `release-needs-human` and
-  related kinds); every `release-needs-human` wake and the freeze's
-  `release-step-failed` are sev1.
+  three attempts, which replace the RC cycle cap. A finishing run lifts its
+  own hold and returns the plans still frozen by it before it records
+  `released`; if that fails the run is not recorded released and the next
+  pass tries again. A cancelled run keeps its freeze until an admin posts
+  `POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze` (`lotan
+  release run unfreeze`), which also serves a released run whose thaw
+  failed; a run still in progress is refused. Every stop wakes the
+  supervisor from the `release-run` flow (`release-step-failed`,
+  `release-needs-human` and related kinds); every `release-needs-human` wake
+  and the freeze's `release-step-failed` are sev1. Each escalation is stored
+  on the step that waits on its answer, and the controller's first pass
+  after a start raises again, once per run, those of a stopped, rolling-back
+  or retrying run and of every step still in flight or waiting, because an
+  undelivered wake lives only in hub memory; the supervisor merges a repeat
+  quietly. Deciding a run's `release-control-approve` card never closes its
+  `release-run` escalations, though both target the run id.
 - **Release control.** A repository without release control
   (`Options.ReleaseControlEnabled` nil or false) gets
   `409 release-control-disabled` on every release run write route. With no
@@ -1677,8 +1697,10 @@ unavailable instead of running the agent unsandboxed.
   write. A route answers a refusal with `409` and the table's code; the manager
   skips the step and audits `release_pipeline.transition_skipped`. Nothing
   leads out of `cancelled` or `released`. Only the hub leads a plan out of
-  `frozen` (`EventUnfreeze`), and only for plans a release run's failure froze,
-  back to the state each had, once that run released. The hub-only
+  `frozen` (`EventUnfreeze`), and only for plans a release run's failure froze
+  and that still carry that run's freeze reason, back to the state each had,
+  before that run records `released` or when an admin unfreezes the
+  cancelled or released run. The hub-only
   `EventRetry` and `EventCarryPromote` events serve release control alone. A `promoting` or
   `soaking` plan that requires promote approval never changes its head. An
   admin waiver stays the effective qualification of its head
@@ -1859,6 +1881,10 @@ unavailable instead of running the agent unsandboxed.
   writer; Postgres takes a transaction-scoped advisory lock on the plan.
   `ReplaceReleaseRunControl` replaces a run's contents only while its state is
   unchanged and no approval digest is bound (`ErrReleaseRunConflict`).
+  `UpdateReleaseRunIfState` writes only while both the state and the
+  `updated_at` the writer read are unchanged, so a soak action that keeps the
+  state is never overwritten; every writer moves `updated_at` past the value
+  it read.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
