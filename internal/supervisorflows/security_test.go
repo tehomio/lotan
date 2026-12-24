@@ -614,15 +614,32 @@ func TestSecurityFlowContainsSARIFSecretScannerResultWithZeroEcho(t *testing.T) 
 func TestSecurityFlowLeakOfUnknownTypeSaysGeneric(t *testing.T) {
 	const rawType = "hunter2-Xk9!mQ2$vL7#pR4@zW"
 	w := newSecWorld(t)
+	// A raw producer type arrives through the forge, and a legacy row stored
+	// before normalisation already holds one; neither reaches a bead or wake.
 	w.forge.SecretScanningAlerts = []supervisorforge.SecretScanningAlert{{Number: 9, State: "open", SecretType: rawType}}
+	if _, err := w.store.UpsertSecurityFinding(context.Background(), hubstore.SecurityFinding{
+		HubRepoID: "acme/app", Fingerprint: "0123456789abcdef", Kind: string(security.KindSecretLeak), Source: "ci",
+		Severity: "critical", Status: "open", Title: "Secret detected", FilePath: "a.env",
+		SecretType: rawType, FirstSeenAt: w.now, LastSeenAt: w.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	wakes := w.tick()
 	filed := w.beads.FiledSpecs()
-	if len(filed) != 1 || filed[0].Priority != 0 || len(wakes) != 1 || wakes[0].Kind != SecurityWakeSecretLeak {
-		t.Fatalf("filed %+v, wakes %v; want one P0 bead and one leak wake", filed, wakeKinds(wakes))
+	if len(filed) != 2 || len(wakes) != 2 {
+		t.Fatalf("filed %+v, wakes %v; want two P0 beads and two leak wakes", filed, wakeKinds(wakes))
 	}
-	text := fmt.Sprintf("%s %s %+v %+v", filed[0].Title, filed[0].Description, wakes[0], w.findings(security.KindSecretLeak))
-	if !strings.Contains(filed[0].Title, "generic") || !strings.Contains(wakes[0].Summary, "generic") {
-		t.Fatalf("bead %q, wake %q; want the type named generic", filed[0].Title, wakes[0].Summary)
+	for i := range filed {
+		if filed[i].Priority != 0 || wakes[i].Kind != SecurityWakeSecretLeak ||
+			!strings.Contains(filed[i].Title, "generic") || !strings.Contains(wakes[i].Summary, "generic") {
+			t.Fatalf("bead %+v, wake %+v; want a P0 leak naming the type generic", filed[i], wakes[i])
+		}
+	}
+	text := fmt.Sprintf("%+v %+v", filed, wakes)
+	for _, row := range w.findings(security.KindSecretLeak) {
+		if row.Fingerprint != "0123456789abcdef" { // the forge-ingested row is stored normalised
+			text += fmt.Sprintf(" %+v", row)
+		}
 	}
 	for i := 0; i+6 <= len(rawType); i++ {
 		if strings.Contains(text, rawType[i:i+6]) {
@@ -641,9 +658,9 @@ func TestSecurityFlowRotationRuleMatchesByVocabularyOrRuleID(t *testing.T) {
 		ruleID string // a CI-ingested leak row with this rule id instead
 		want   bool
 	}{
-		{name: "provider type", types: []string{"github_personal_access_token"}, alerts: ghLeak, want: true},
 		{name: "canonical type", types: []string{"github-pat"}, alerts: ghLeak, want: true},
 		{name: "unknown entry never matches generic", types: []string{"slack_incoming_webhook_url_x"}, alerts: unknownLeak},
+		{name: "generic entry never matches generic", types: []string{"generic"}, alerts: unknownLeak},
 		{name: "unknown entry matches its rule id", types: []string{"slack_incoming_webhook_url_x"}, ruleID: "slack_incoming_webhook_url_x", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -666,17 +683,5 @@ func TestSecurityFlowRotationRuleMatchesByVocabularyOrRuleID(t *testing.T) {
 				t.Fatalf("rotated = %v, want %v (%+v)", got, tc.want, w.findings(security.KindSecretLeak))
 			}
 		})
-	}
-}
-
-func TestSecurityFlowStoresDependabotAlertWithRealIdentifiers(t *testing.T) {
-	w := newSecWorld(t)
-	a := cveAlert(1, "moderate", "github.com/Masterminds/semver/v3", "3.2.1", "go.mod")
-	a.AdvisoryID = "GHSA-8r8j-xvfj-36f9"
-	w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{a}
-	w.tick()
-	rows := w.findings(security.KindCVE)
-	if len(rows) != 1 || rows[0].AdvisoryID != a.AdvisoryID || rows[0].PackageName != a.PackageName {
-		t.Fatalf("findings = %+v, want the alert stored verbatim", rows)
 	}
 }

@@ -28,9 +28,7 @@ func TestNormalizeSecretType(t *testing.T) {
 			t.Errorf("alias %q maps outside the vocabulary: %q", alias, name)
 		}
 	}
-}
-
-func TestAssertFindingCleanRefusesSecretTypeOutsideVocabulary(t *testing.T) {
+	// A finding's secret_type outside the vocabulary is refused, never echoed.
 	f := Finding{Kind: KindSecretLeak, Severity: SeverityCritical, Title: "Secret detected", SecretType: "slack_incoming_webhook_url_x"}
 	if err := AssertFindingClean(f); !errors.Is(err, ErrRawSecret) || err.Error() != ErrRawSecret.Error()+" in secret_type" {
 		t.Fatalf("AssertFindingClean = %v", err)

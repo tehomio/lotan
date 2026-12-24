@@ -48,34 +48,6 @@ func zeroEchoLeak(externalID string) map[string]any {
 	}
 }
 
-func TestParseLeakKeepsOnlyCoordinatesAndIdentity(t *testing.T) {
-	got, err := Parse(SourceGeneric, genericBatch(t, zeroEchoLeak(zeAWS)), ParseOptions{})
-	if err != nil || len(got) != 1 {
-		t.Fatalf("Parse = %+v, %v", got, err)
-	}
-	f := got[0]
-	assertNoPart(t, "leak", marshal(t, f), zeAWS, zePW, zeRAWT)
-	if f.SecretType != "generic" || f.RuleID != "" || f.Title != "Secret detected: generic" ||
-		!regexp.MustCompile(`^leak-[0-9a-f]{16}$`).MatchString(f.ExternalID) || !fingerprintRE.MatchString(f.Fingerprint) {
-		t.Fatalf("leak = %+v", f)
-	}
-	again := ScrubFinding(f)
-	again.Fingerprint = Fingerprint(again)
-	if marshal(t, again) != marshal(t, f) {
-		t.Fatalf("re-scrub changed the leak:\n%s\n%s", marshal(t, again), marshal(t, f))
-	}
-
-	// Location-less leaks keep one identity per external id.
-	other, err := Parse(SourceGeneric, genericBatch(t, zeroEchoLeak(zeAWS+"x")), ParseOptions{})
-	if err != nil || other[0].Fingerprint == f.Fingerprint {
-		t.Fatalf("distinct external ids share fingerprint %s (%v)", f.Fingerprint, err)
-	}
-	same, err := Parse(SourceGeneric, genericBatch(t, zeroEchoLeak(zeAWS)), ParseOptions{})
-	if err != nil || same[0].Fingerprint != f.Fingerprint {
-		t.Fatalf("same input fingerprints differ (%v)", err)
-	}
-}
-
 func TestParseSecretScanningAlertsKeepDistinctIdentities(t *testing.T) {
 	alert := func(id string) map[string]any {
 		return map[string]any{"kind": "secret_leak", "severity": "critical", "title": "Leaked GitHub PAT",
@@ -119,19 +91,50 @@ func nonLeak(kind string) map[string]any {
 	return f
 }
 
-func TestParseRefusesSecretShapedStructuralValues(t *testing.T) {
-	for _, kind := range []string{"sast", "cve"} {
-		for field, set := range structuralFields {
-			for _, v := range []string{zeAWS, zePW} {
-				f := nonLeak(kind)
-				set(f, v)
-				got, err := Parse(SourceGeneric, genericBatch(t, f), ParseOptions{})
-				if !errors.Is(err, ErrRawSecret) || !strings.Contains(err.Error(), "in "+field) {
-					t.Fatalf("%s %s: Parse = %+v, %v; want ErrRawSecret in %s", kind, field, got, err, field)
-				}
-				assertNoPart(t, kind+" "+field+" error", err.Error(), v)
-			}
+// TestParseZeroEchoesStructuralFields: a secret_leak keeps only coordinates
+// and identity, and any other kind refuses a secret-shaped structural value.
+func TestParseZeroEchoesStructuralFields(t *testing.T) {
+	t.Run("leak keeps only coordinates and identity", func(t *testing.T) {
+		got, err := Parse(SourceGeneric, genericBatch(t, zeroEchoLeak(zeAWS)), ParseOptions{})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("Parse = %+v, %v", got, err)
 		}
+		f := got[0]
+		assertNoPart(t, "leak", marshal(t, f), zeAWS, zePW, zeRAWT)
+		if f.SecretType != "generic" || f.RuleID != "" || f.Title != "Secret detected: generic" ||
+			!regexp.MustCompile(`^leak-[0-9a-f]{16}$`).MatchString(f.ExternalID) || !fingerprintRE.MatchString(f.Fingerprint) {
+			t.Fatalf("leak = %+v", f)
+		}
+		again := ScrubFinding(f)
+		again.Fingerprint = Fingerprint(again)
+		if marshal(t, again) != marshal(t, f) {
+			t.Fatalf("re-scrub changed the leak:\n%s\n%s", marshal(t, again), marshal(t, f))
+		}
+
+		// Location-less leaks keep one identity per external id.
+		other, err := Parse(SourceGeneric, genericBatch(t, zeroEchoLeak(zeAWS+"x")), ParseOptions{})
+		if err != nil || other[0].Fingerprint == f.Fingerprint {
+			t.Fatalf("distinct external ids share fingerprint %s (%v)", f.Fingerprint, err)
+		}
+		same, err := Parse(SourceGeneric, genericBatch(t, zeroEchoLeak(zeAWS)), ParseOptions{})
+		if err != nil || same[0].Fingerprint != f.Fingerprint {
+			t.Fatalf("same input fingerprints differ (%v)", err)
+		}
+	})
+	for _, kind := range []string{"sast", "cve"} {
+		t.Run(kind+" refuses secret-shaped values", func(t *testing.T) {
+			for field, set := range structuralFields {
+				for _, v := range []string{zeAWS, zePW} {
+					f := nonLeak(kind)
+					set(f, v)
+					got, err := Parse(SourceGeneric, genericBatch(t, f), ParseOptions{})
+					if !errors.Is(err, ErrRawSecret) || !strings.Contains(err.Error(), "in "+field) {
+						t.Fatalf("%s: Parse = %+v, %v; want ErrRawSecret in %s", field, got, err, field)
+					}
+					assertNoPart(t, kind+" "+field+" error", err.Error(), v)
+				}
+			}
+		})
 	}
 }
 
