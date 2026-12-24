@@ -515,7 +515,8 @@ type seedResult struct {
 
 // seedEscalation opens the escalation for exception e inside a runtime-state
 // update. Its severity, subject and cause are derived from the wake's facts.
-// An open record with the same id or subject absorbs it instead (so the
+// An open record with the same id or subject, or else caused by the same
+// alert (sameAlertCause), absorbs it instead (so the
 // supervisor's diagnosis survives a restart re-wake and one subject appears
 // once), taking the new state only when it is worse. On a subject the
 // operator answered (an open answered record, or the answer memory) the wake
@@ -525,9 +526,13 @@ type seedResult struct {
 // triages.
 func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bool, now, triageDeadline time.Time) seedResult {
 	cand := wakeRecord(e, tracked, now)
-	if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
+	i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
 		return x.ID == cand.ID || sameSubject(x.Subject, cand.Subject)
-	}); i >= 0 {
+	})
+	if i < 0 {
+		i = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return sameAlertCause(x, cand) })
+	}
+	if i >= 0 {
 		r := &s.Escalations[i]
 		mergeKey(r, cand.DedupKey)
 		if r.Cause == "" {
@@ -548,7 +553,7 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		}
 		return seedResult{ID: r.ID}
 	}
-	if mem, ok := answerFor(s, cand.Subject); ok {
+	if mem, ok := answerForWake(s, cand); ok {
 		worse, what := supervisorflows.Worse(mem.Snapshot, cand.snapshot())
 		if !worse {
 			return seedResult{Quiet: true}
@@ -563,6 +568,35 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 	}
 	s.Escalations = append(s.Escalations, cand)
 	return seedResult{ID: cand.ID}
+}
+
+// sameAlertCause reports whether a and b are caused by the same alert in the
+// same repository (either repo empty matches). The supervisor records an
+// alert's escalation under its bead or its own kind and target, with the
+// alert's cause; a later wake of that alert names the alert key instead, and
+// must still reach that escalation so a worse alert reopens its answer.
+func sameAlertCause(a, b EscalationRecord) bool {
+	return strings.HasPrefix(a.Cause, "alert:") && a.Cause == b.Cause &&
+		(a.Repo == b.Repo || a.Repo == "" || b.Repo == "")
+}
+
+// answerForWake returns the answer memory of wake record cand's subject, else
+// that of an answer about the same alert (cause) in the same repository.
+func answerForWake(s *RuntimeState, cand EscalationRecord) (AnswerMemory, bool) {
+	if mem, ok := answerFor(s, cand.Subject); ok {
+		return mem, true
+	}
+	if !strings.HasPrefix(cand.Cause, "alert:") {
+		return AnswerMemory{}, false
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Answers)) {
+		mem := s.Answers[k]
+		kRepo, _, _ := strings.Cut(k, "|")
+		if mem.Cause == cand.Cause && (kRepo == "" || cand.Repo == "" || kRepo == cand.Repo) {
+			return mem, true
+		}
+	}
+	return AnswerMemory{}, false
 }
 
 // wakeRecord is the needs_decision escalation exception e opens, classified

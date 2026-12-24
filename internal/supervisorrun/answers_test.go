@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -259,5 +260,69 @@ func TestAnsweredEscalationReopensWhenWorseAcrossReposAndAfterMemoryExpires(t *t
 	}
 	if got.Severity != supervisorflows.Sev1 || !got.NeedsDecision() || got.WhatChanged == "" {
 		t.Fatalf("worse update after memory expiry = %+v, want a sev1 needs_decision with what_changed", got)
+	}
+}
+
+// TestAnsweredAlertReopensWhenTheSameAlertTurnsCritical drives the real alerts
+// flow into the runner: an answered warning alert stays quiet while it keeps
+// firing as a warning, and reopens as a sev1 saying what changed when the same
+// alert key fires critical.
+func TestAnsweredAlertReopensWhenTheSameAlertTurnsCritical(t *testing.T) {
+	ctx := context.Background()
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	g.settle()
+	flow := &supervisorflows.AlertsFlow{StateStore: &supervisorflows.FakeAlertsStateStore{}}
+	src := config.AlertSource{Enabled: true, Provider: "truenas", Transport: "http", TargetRepo: "hub-1", ChannelPatterns: config.StringList{"alerts-*"}}
+	ingest := func(id, severity string) []supervisorflows.WakeException {
+		t.Helper()
+		msg := supervisorflows.AlertsFeedMessage{ID: id, ChannelName: "alerts-truenas", Timestamp: g.clock.Now().Format(time.RFC3339),
+			Fingerprint: "temp", Severity: severity, State: "firing", Title: "CPU temperature high"}
+		env := supervisorflows.Env{Config: config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}, Now: g.clock.Now(), Guardrails: config.DefaultGuardrails()}
+		res, err := flow.IngestMessages(ctx, env, "truenas", "webhook:truenas", src, []supervisorflows.AlertsFeedMessage{msg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range res.Wakes {
+			e = e.Normalize(supervisorflows.AlertsFlowName, g.clock.Now())
+			if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &e}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return res.Wakes
+	}
+
+	first := ingest("w1", "warning")
+	if len(first) != 1 {
+		t.Fatalf("warning wakes = %+v, want one", first)
+	}
+	g.prompt()
+	g.settle()
+	// The supervisor records its follow-up under its own kind, with the
+	// alert's cause, and the operator answers it.
+	es := NewEscalationStore(g.store, g.clock)
+	rec, _, err := es.Record(ctx, EscalationFields{Kind: "alert-follow-up", Repo: "hub-1", Target: "temp", Summary: "CPU temperature high",
+		AlertSeverity: "warning", Cause: first[0].Facts[supervisorflows.FactCause].(string)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, rec.ID, "fan replacement is on the way", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	g.clock.Advance(10 * time.Minute)
+	if w := ingest("w2", "warning"); len(w) != 0 {
+		t.Fatalf("same warning again woke %+v, want quiet", w)
+	}
+	g.clock.Advance(10 * time.Minute)
+	if w := ingest("w3", "critical"); len(w) != 1 {
+		t.Fatalf("critical firing wakes = %+v, want one", w)
+	}
+	if wake := g.prompt(); !strings.Contains(wake, "[escalation "+rec.ID+"] [worsened]") {
+		t.Fatalf("critical wake = %q, want it to reopen escalation %s", wake, rec.ID)
+	}
+	got := escalationByID(t, g.state(), rec.ID)
+	if !got.NeedsDecision() || got.Severity != supervisorflows.Sev1 || !strings.Contains(got.WhatChanged, "alert severity warning->critical") {
+		t.Fatalf("after the critical firing = %+v, want a sev1 needs_decision saying alert severity warning->critical", got)
 	}
 }

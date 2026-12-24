@@ -1057,7 +1057,13 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 		r.ss.markProcessed(id, r.now)
 		return true, nil
 	}
+	// A firing alert whose severity rank rose under the same key is worse:
+	// it wakes again (so an answered escalation of it reopens with what
+	// changed) whatever the branch below would otherwise do.
+	prevSeverity := as.AlertSeverity
+	worsened := false
 	if sev := normWord(m.Severity); sev != "" {
+		worsened = prevSeverity != "" && alertRank(sev) > alertRank(prevSeverity)
 		as.AlertSeverity = sev
 	}
 
@@ -1088,7 +1094,15 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 				r.wakes = append(r.wakes, r.recurringNoiseWake(m, channel, repo, fp, key, bead, as))
 				as.OccurrencesSinceWake = 0
 				as.LastWakeAt = r.now.Format(time.RFC3339)
+				worsened = false // this wake already carries the worse severity
 			}
+		}
+		if worsened {
+			w := r.recurringNoiseWake(m, channel, repo, fp, key, bead, as)
+			markWorsened(&w, prevSeverity, as.AlertSeverity)
+			r.wakes = append(r.wakes, w)
+			as.OccurrencesSinceWake = 0
+			as.LastWakeAt = r.now.Format(time.RFC3339)
 		}
 	case !as.Woken:
 		as.Woken = true
@@ -1096,11 +1110,27 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 		as.OccurrencesSinceWake = 0
 		as.LastWakeAt = r.now.Format(time.RFC3339)
 		r.wakes = append(r.wakes, r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen))
+	case worsened:
+		as.TotalOccurrences++
+		as.LastWakeAt = r.now.Format(time.RFC3339)
+		w := r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen)
+		markWorsened(&w, prevSeverity, as.AlertSeverity)
+		r.wakes = append(r.wakes, w)
 	default:
 		as.TotalOccurrences++
 	}
 	r.ss.markProcessed(id, r.now)
 	return true, nil
+}
+
+// markWorsened turns w into the wake of an alert whose severity rose from
+// prev to next under the same key: it says so, records the previous severity
+// and gets a dedup key of its own, so the registry does not suppress it as a
+// repeat of the episode's first wake.
+func markWorsened(w *WakeException, prev, next string) {
+	w.Summary = fmt.Sprintf("Alert severity rose %s->%s: %s", prev, next, w.Summary)
+	w.Facts["previous_alert_severity"] = prev
+	w.DedupKey += "|worse:" + next
 }
 
 // newAlertWake builds the one-shot wake for a brand-new firing alert. The
