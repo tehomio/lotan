@@ -237,23 +237,38 @@ type ReleaseRuntime interface {
 
 // ReleaseFleetTarget is the version hosts of one group follow (design §7).
 type ReleaseFleetTarget struct {
+	// Version is the release version without a leading "v" (the hub
+	// refuses one).
 	Version string
 	// Rollback moves hosts back to Version from their own snapshots.
 	Rollback bool
-	// Group is the host group; "" is every group.
+	// Group is the host group; "" is every group (hubserver's
+	// SetFleetTargetAll), so a group whose first host registers later
+	// follows it too.
 	Group string
 	// Early marks the plan's early host group target.
-	Early    bool
+	Early bool
+	// Settings are the plan's host settings: written after an upgrade and
+	// removed before a rollback below their MinVersion.
 	Settings []releasecontrol.HostSetting
+	// MinGeneration, when set, is the lowest generation the target may be
+	// published at. Hub targets live in memory: after a hub restart the
+	// controller republishes a stored target at its stored generation, and
+	// floors a new one above the generations hosts already acted on (a host
+	// ignores a generation at or below its own).
+	MinGeneration uint32
 }
 
-// ReleaseFleetProgress is how far live hosts are on one generation.
+// ReleaseFleetProgress is how far live hosts are on one generation. It
+// uses hubserver.FleetStatus's terms: OnTarget are live hosts on the
+// target, live hosts not on it lag behind (Live minus OnTarget), and
+// Offline hosts are listed but never block.
 type ReleaseFleetProgress struct {
 	// Live are the live hosts; OnTarget those of them on the generation.
 	Live     []string
 	OnTarget []string
-	// Lagging are offline hosts not on the target; they never block.
-	Lagging []string
+	// Offline are offline hosts not on the target; they never block.
+	Offline []string
 }
 
 // ReleaseFleet stores and reads the fleet version target the hub sends to
@@ -349,8 +364,12 @@ type ReleaseControllerOptions struct {
 	Actor string
 	// OnChange is called once per repository after its runs changed.
 	OnChange func(hubRepoID string)
-	Now      func() time.Time
-	Log      *slog.Logger
+	// OnStepReported is called when the hub's claim or result route
+	// changed a step of run runID (StepReported), so the host can run the
+	// controller early; it must not block.
+	OnStepReported func(hubRepoID, runID string)
+	Now            func() time.Time
+	Log            *slog.Logger
 }
 
 // ReleaseController runs approved release plans as persisted release runs.
@@ -733,13 +752,29 @@ func (r *rcRun) steps(attempt int) ([]rcStep, error) {
 // stored status is still the one s was read with. When another writer (an
 // operator job's claim or result, a person's confirmation) moved the step
 // meanwhile, s takes the stored row instead and putStep reports false.
+//
+// The detail keys the hub's claim and result routes own
+// (hubserver.ReleaseStepClaimKey, ReleaseStepPlanKey and
+// ReleaseStepResultKey) are taken from the stored row, so a plan an
+// operator job reported while the step stays running is not lost.
 func (r *rcRun) putStep(s *rcStep) bool {
+	expected := cmp.Or(s.stored, s.row.Status)
+	live, err := r.c.o.Store.GetReleaseStep(r.ctx, s.row.StepID)
+	if err != nil {
+		r.fail("step %s: re-reading: %w", s.row.StepID, err)
+		return false
+	}
+	if live.Status != expected {
+		*s = newRCStep(live)
+		r.changed = true
+		return false
+	}
+	s.detail.keepRouteKeys(live.DetailJSON)
 	raw, err := json.Marshal(s.detail)
 	if err != nil {
 		r.fail("step %s: encoding detail: %w", s.row.StepID, err)
 		return false
 	}
-	expected := cmp.Or(s.stored, s.row.Status)
 	err = r.c.o.Store.TransitionReleaseStepStatus(r.ctx, s.row.StepID, expected, s.row.Status, s.row.ExternalRef, string(raw), r.now)
 	switch {
 	case errors.Is(err, hubstore.ErrReleaseStepConflict):
@@ -814,12 +849,18 @@ type rcDetail struct {
 	DispatchedAt *time.Time `json:"dispatched_at,omitempty"`
 	NonceVoided  bool       `json:"nonce_voided,omitempty"`
 	JobDoneAt    *time.Time `json:"job_done_at,omitempty"`
+	// Claim, Plan and Result are written by the hub's claim and result
+	// routes (hubserver.ReleaseStepClaimKey, ReleaseStepPlanKey and
+	// ReleaseStepResultKey); the controller only keeps them.
+	Claim  json.RawMessage `json:"claim,omitempty"`
+	Plan   json.RawMessage `json:"plan,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
 
 	// soak and fleet
 	EarlyGeneration uint32     `json:"early_generation,omitempty"`
 	Generation      uint32     `json:"generation,omitempty"`
 	PublishedAt     *time.Time `json:"published_at,omitempty"`
-	Lagging         []string   `json:"lagging,omitempty"`
+	Offline         []string   `json:"offline,omitempty"`
 
 	// fix
 	FailedStep  string          `json:"failed_step,omitempty"`
@@ -832,6 +873,21 @@ type rcDetail struct {
 	EscalatedAt *time.Time      `json:"escalated_at,omitempty"`
 	Changes     []rcFixChange   `json:"changes,omitempty"`
 	Extra       json.RawMessage `json:"extra,omitempty"`
+}
+
+// keepRouteKeys takes the route-owned keys of the stored detail_json.
+func (d *rcDetail) keepRouteKeys(stored string) {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(stored), &obj) != nil {
+		return
+	}
+	for key, dst := range map[string]*json.RawMessage{
+		hubserver.ReleaseStepClaimKey: &d.Claim, hubserver.ReleaseStepPlanKey: &d.Plan, hubserver.ReleaseStepResultKey: &d.Result,
+	} {
+		if v, ok := obj[key]; ok {
+			*dst = v
+		}
+	}
 }
 
 // rcReview is one combined-change review verdict, pinned to a head.

@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
@@ -1744,6 +1745,13 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		action = actionReleasePromoSoakFailed
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: promoID, Reason: reason}
+	if verdict == "healthy" && s.releaseControlEnabled(repo) {
+		// Only the hub's own soak measurement records healthy for a
+		// repository under release control; nobody can pass a soak here.
+		s.deny(w, r, ev, http.StatusForbidden, "release-control-soak",
+			"release control measures the soak of "+repo.HubRepoID+"; only the hub records healthy (extend or fail the run's soak instead)")
+		return
+	}
 
 	unlock := s.lockReleaseState(repo.HubRepoID)
 	defer unlock()
@@ -2062,6 +2070,34 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 
 // ---- approval decision pre-checks ----
 
+// checkControlledPlanApproval asks the release plan source whether plan's
+// contents may be approved (release control design §2): a plan with an
+// undeclared coupling or an unknown operator target or host setting is
+// refused 409 naming it, and the card stays pending. A hub with release
+// control but no plan checker refuses 503.
+func (s *Server) checkControlledPlanApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, plan hubstore.ReleasePlan, ev AuditEvent) bool {
+	checker, ok := s.opts.ReleasePlans.(ReleasePlanApprovalChecker)
+	if !ok {
+		// Fail closed: with release control on, a plan is approved only
+		// after the controller checked its contents.
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable",
+			"release control is enabled for "+repo.HubRepoID+" but no release plan checker is configured on this hub")
+		return false
+	}
+	err := checker.CheckPlanApproval(r.Context(), repo, plan)
+	if err == nil {
+		return true
+	}
+	var refused *releasecontrol.Error
+	if errors.As(err, &refused) {
+		ev.Detail = map[string]any{"planId": plan.PlanID, "item": refused.Item}
+		s.deny(w, r, ev, http.StatusConflict, refused.Code, refused.Error())
+		return false
+	}
+	s.failInternal(w, r, ev, err)
+	return false
+}
+
 // decideReleasePlanApproval executes a human decision on a release-plan-approve
 // card. On approve, all pre-checks (payload integrity, zero collision, no
 // release_hold, valid plan state) run before ResolveApproval so any 409 leaves
@@ -2126,6 +2162,10 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 		if !ok {
 			return
 		}
+		controlled := s.releaseControlEnabled(repo)
+		if controlled && !s.checkControlledPlanApproval(w, r, st, repo, plan, decideEv) {
+			return
+		}
 
 		now := s.auth.now()
 		err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
@@ -2157,7 +2197,9 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 			s.failInternal(w, r, decideEv, fmt.Errorf("approved, but release plan did not transition: "+"%w", uerr))
 			return
 		}
-		if rt.Mode != hubstore.ModeAcceptingCapabilities {
+		// Under release control the approved plan itself authorizes its
+		// capability pull requests: the train stays in patch-only.
+		if !controlled && rt.Mode != hubstore.ModeAcceptingCapabilities {
 			if _, werr := s.openWindow(r.Context(), st, rt, actor(r), note); werr != nil {
 				s.failInternal(w, r, decideEv, fmt.Errorf("approved, but capability window did not open: "+"%w", werr))
 				return

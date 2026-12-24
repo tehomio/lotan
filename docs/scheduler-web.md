@@ -85,7 +85,7 @@ starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
 `--repos` only, and is refused `403` on token admin, client forget, release-owner
-changes and other human-only endpoints. Token creation refuses the reserved
+changes, release run resume, cancel and confirm, and other human-only endpoints. Token creation refuses the reserved
 audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
 `hub_action_audit` uses for the admin `--token-file`, the browser session cookie
 and `--insecure-no-auth` respectively so every audit row carries a non-empty
@@ -856,7 +856,9 @@ is audited as `denied`.
   `holdReason` and the `heldPrs`. *Human:* `POST .../release-train/open`
   opens the capability window and approves the pending release-train prompt.
   *Human:* `POST .../release-train/holds` (`{"deployHold"?,"releaseHold"?,
-  "patchOnly"?:true,"reason"?}`). When a new `.0` tag is published,
+  "patchOnly"?:true,"reason"?}`). Every holds call clears
+  `hub_release_train.hold_run_id`, so a hold a person sets or changes admits no
+  release run's fix or release pull request. When a new `.0` tag is published,
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
 - Release pipeline (`release-pipeline` SSE event; active only for repositories
@@ -900,14 +902,67 @@ is audited as `denied`.
     running — never falling back to another soak — and otherwise records/audits
     the failure, engages `release_hold` and `patch-only`, freezes queued plans,
     and wakes a person without changing what is deployed, staying idempotent on
-    repeats).
+    repeats). For a repository under release control, `healthy` is refused
+    `403 release-control-soak` for every caller: only the hub's own soak
+    measurement records it. Without a configured plan checker, approving a
+    plan under release control answers `503`.
   - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
     readiness gates (`409 release-plan-blocked`, `migration-version-collision`,
     `rc-qualification-required`, `release-promote-approval-required`), while
     preserving `release-train-blocked` for existing release-train holds.
   - Approving `release-plan-approve` or `release-promote` cards via
     `POST /api/v1/approvals/{approvalId}/decide` runs fail-closed pre-checks
-    before resolving the card (any `409` leaves the card `pending`).
+    before resolving the card (any `409` leaves the card `pending`). Under
+    release control, approving a plan whose contents cannot be approved (an
+    undeclared coupling, an unknown operator target or host setting) is
+    `409` with the `releasecontrol` code naming the item, and an approved plan
+    leaves the train in `patch-only`.
+- Release control (`[repos."<id>".release_control]`; `release-runs` SSE event):
+  - `GET /api/v1/repos/{repoId}/release-runs?state=&limit=` and
+    `GET .../release-runs/{runId}` (`lotan.release.run/v1`: state, attempt,
+    plan contents, soak and baseline, the current attempt's steps, open
+    requests, and once the run updates the fleet each host group's target with
+    its on-target, lagging and offline hosts). Open requests have the kinds
+    `confirm`, `review`, `diagnosis` and `decision`. Supervisor tokens may
+    read them.
+  - `POST .../release-runs/{runId}/reviews` (`{"pr","headSha","verdict":"pass"|
+    "fail","findings"}`, a full 40-character head; a failing verdict needs
+    findings) and `POST .../release-runs/{runId}/soak` (`{"action":"extend"|
+    "fail","minutes"?,"reason"}`; only while `soaking`; nothing shortens or
+    passes a soak). Supervisor tokens may post both.
+  - *Human:* `POST .../release-runs/{runId}/resume` (`{"note"?,"retry"?}`;
+    `"retry": true` starts the next attempt), `.../cancel` and
+    `.../steps/{stepId}/confirm` (the step the run paused on because its
+    operator target has no configured workflow).
+  - Every write obeys the release owner like the merge route, answers
+    `409 release-control-disabled` without release control and `503` without
+    the release controller, and is audited (`release_run.review`, `.soak`,
+    `.resume`, `.cancel`, `.confirm`).
+  - The `oidc` auth tier: `POST /api/v1/release-steps/{stepId}/claim`
+    (`{"nonce"}`) and `.../result` (`{"status":"planned"|"succeeded"|"failed",
+    "summary"?,"plan"?:{"add","change","destroy","addresses"}}`) accept only a
+    GitHub Actions OIDC token with audience `lotan-hub`, checked against
+    GitHub's keys (`iss`, `aud`, `exp`, `nbf`). Hub tokens are `401` there, and
+    an OIDC token is `401` on every other route. A claim must carry the step's
+    one-time nonce (`401` otherwise) from a `workflow_dispatch` run of the
+    target's configured workflow on its ref (`403` otherwise), for a target the
+    approved plan names while the run is at that step and no admin owns the
+    release (`409`); it moves the step from `dispatched` to `running`, stores
+    the token's `run_id` and answers the target. A second claim is `409`. Only
+    the run that claimed a step may report its result, also after an admin took
+    over. Every refusal is audited `denied`.
+  - Fleet target: the hub keeps one version target per host group (version,
+    direction, `generation`) and sends it in `RegisterResponse`, on every
+    `Connect` and `SupervisorConnect`, and again when it changes, so a host
+    that was offline gets it when it registers. It sends only a version
+    number. The run view lists each group's hosts as on target, lagging (a
+    live loop on another version) or offline; offline hosts never block.
+  - A plan's minimum client version for a repository makes the dispatcher
+    lease that repository's beads only to workers at or above it (a dev build
+    counts as below).
+  - `POST .../prs/{number}/merge` of a host's asset pull request
+    (`lotan/update-assets-<version>`) is `409 asset-workers-behind`, naming
+    the hosts, until every live worker of the repository runs that version.
 - `GET /api/v1/repos/{repoId}/release-owner`, *Human* `PUT .../release-owner`
   (`{"prs"?,"epics"?,"note"?,"expectedGeneration"?}`; `409 owner-changed` on a
   stale generation) and *Human* `DELETE .../release-owner`: at most one recorded
@@ -1146,7 +1201,8 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   per client with a state, then sends `clients`, `supervisors`, `state` and
   `terminals` (the client id whose terminal set changed), `drains`, `leases`
   and `release-prs` (`ChangeReleasePRs`, the `hubRepoId` whose shared drains,
-  leases or tracked Release Please PRs changed) events as they happen,
+  leases or tracked Release Please PRs changed) and `release-runs` (a release
+  run or step of that `hubRepoId` changed) events as they happen,
   the whole snapshot again when the stream fell behind, and a keepalive comment
   every 15 s. A client id is a hash of machine id, host, repository key and
   state dir, so a restarted loop keeps it; a re-registration supersedes the old

@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasesoak"
@@ -311,14 +312,27 @@ func (r *fakeRuntime) CheckHealth(context.Context) (releasesoak.HealthReading, e
 }
 
 // fakeFleet stores fleet targets; every live host reaches a target at once.
+// With a hub set it is that hub's real HubFleet instead (setHub swaps in a
+// restarted hub), and progressErr makes every progress read fail.
 type fakeFleet struct {
-	mu        sync.Mutex
-	published []hubsupervisor.ReleaseFleetTarget
+	mu          sync.Mutex
+	published   []hubsupervisor.ReleaseFleetTarget
+	hub         *hubserver.Server
+	progressErr error
 }
 
-func (f *fakeFleet) CurrentFleetTarget(_ context.Context, _, group string) (hubsupervisor.ReleaseFleetTarget, uint32, bool, error) {
+func (f *fakeFleet) setHub(hub *hubserver.Server) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.hub = hub
+}
+
+func (f *fakeFleet) CurrentFleetTarget(ctx context.Context, repo, group string) (hubsupervisor.ReleaseFleetTarget, uint32, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hub != nil {
+		return hubsupervisor.HubFleet{Server: f.hub}.CurrentFleetTarget(ctx, repo, group)
+	}
 	for i := len(f.published) - 1; i >= 0; i-- {
 		if f.published[i].Group == group {
 			return f.published[i], uint32(i + 1), true, nil
@@ -327,15 +341,26 @@ func (f *fakeFleet) CurrentFleetTarget(_ context.Context, _, group string) (hubs
 	return hubsupervisor.ReleaseFleetTarget{}, 0, false, nil
 }
 
-func (f *fakeFleet) PublishFleetTarget(_ context.Context, _ string, t hubsupervisor.ReleaseFleetTarget) (uint32, error) {
+func (f *fakeFleet) PublishFleetTarget(ctx context.Context, repo string, t hubsupervisor.ReleaseFleetTarget) (uint32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.published = append(f.published, t)
+	if f.hub != nil {
+		return hubsupervisor.HubFleet{Server: f.hub}.PublishFleetTarget(ctx, repo, t)
+	}
 	return uint32(len(f.published)), nil
 }
 
-func (f *fakeFleet) FleetProgress(context.Context, string, uint32) (hubsupervisor.ReleaseFleetProgress, error) {
-	return hubsupervisor.ReleaseFleetProgress{Live: []string{"h1"}, OnTarget: []string{"h1"}, Lagging: []string{"h2"}}, nil
+func (f *fakeFleet) FleetProgress(ctx context.Context, repo string, gen uint32) (hubsupervisor.ReleaseFleetProgress, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.progressErr != nil:
+		return hubsupervisor.ReleaseFleetProgress{}, f.progressErr
+	case f.hub != nil:
+		return hubsupervisor.HubFleet{Server: f.hub}.FleetProgress(ctx, repo, gen)
+	}
+	return hubsupervisor.ReleaseFleetProgress{Live: []string{"h1"}, OnTarget: []string{"h1"}, Offline: []string{"h2"}}, nil
 }
 
 func (f *fakeFleet) targets() []hubsupervisor.ReleaseFleetTarget {
@@ -390,3 +415,11 @@ type noReverter struct{}
 func (noReverter) RevertCommit(context.Context, hubstore.Repo, hubcloseout.RevertRequest) (hubcloseout.RevertResult, error) {
 	return hubcloseout.RevertResult{}, errors.New("the fake forge opens reverts itself")
 }
+
+// fakeOIDC verifies every bearer token as the configured GitHub Actions
+// claims (the hub's signature checks have their own tests).
+type fakeOIDC struct {
+	claims hubserver.OIDCClaims
+}
+
+func (f fakeOIDC) Verify(context.Context, string) (hubserver.OIDCClaims, error) { return f.claims, nil }

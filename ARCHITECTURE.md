@@ -28,6 +28,7 @@ The operator uses both. The system depends on these external systems:
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
 | HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
+| GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps; the hub verifies their tokens against GitHub's published JWKS | `internal/hubserver` (`GitHubOIDC`, `JWKSKeySet`) |
 
 ```mermaid
 flowchart LR
@@ -42,6 +43,8 @@ flowchart LR
   hub -->|SQL| dolt[(Dolt tracker)]
   hub -->|HTTPS REST and git, never gh| gh
   hub -.->|HTTPS, optional| vault[HashiCorp Vault]
+  ci[GitHub Actions operator job] -.->|HTTP, OIDC bearer| hub
+  hub -.->|HTTPS JWKS fetch| gh
 ```
 
 ## 2. Containers and boundaries
@@ -130,10 +133,18 @@ which journals the agent's lifetime and forwards signals.
   downloads and verifies the release itself. Only a host with
   `[update] follow = "hub"` acts on it, and config validation refuses that
   key together with `auto_update = true`, so each host has one update
-  source. `internal/hubclient` receives the target from `Register` and
-  `Connect`, and `internal/supervisorrun` receives it from
+  source. `internal/hubserver/fleet_target.go` keeps one in-memory target
+  per host group (`Options.FleetGroup`, else `DefaultFleetGroup`).
+  `SetFleetTarget` refuses a target that does not raise the group's
+  generation and pushes a new one, without blocking, to the group's open
+  `Connect` and `SupervisorConnect` streams. A host that misses the push gets
+  the target at its next `Register` or stream attach. The target is not
+  persisted: the release controller sets it again on start from its stored
+  run. `lotan-server` does not yet construct a release controller, so in
+  production nothing sets a target. `internal/hubclient` receives the target
+  from `Register` and `Connect`, and `internal/supervisorrun` receives it from
   `SupervisorConnect`; `internal/cli` offers it to `update.Follower`
-  (`internal/update/hub_follow.go`). The hub does not send this message yet.
+  (`internal/update/hub_follow.go`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
   `Connect` stream.
@@ -154,7 +165,11 @@ which journals the agent's lifetime and forwards signals.
   `release-prs` SSE events), deploy, approvals list and decide (approving a
   `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
   itself; deciding `release-plan-approve` or `release-promote` advances or
-  cancels the linked release plan), the audit log, lease abort, defect and soak
+  cancels the linked release plan), release runs (list and show, combined-change
+  review verdicts, soak extend or fail, resume, cancel, and step confirm under
+  `/api/v1/repos/{repoId}/release-runs*` in
+  `internal/hubserver/release_runs.go`, refreshed by `ChangeReleaseRuns`
+  `release-runs` SSE events), the audit log, lease abort, defect and soak
   reads, defect retros,
   runtime rollback (`internal/hubserver/defects.go`), and
   relays to a client: `ResetBranch`, `ClearExhausted`, `DrainAdd`,
@@ -188,6 +203,16 @@ which journals the agent's lifetime and forwards signals.
   The source's configured mapper normalizes the body through
   `internal/defects`. `hubsupervisor.Host.IngestDefectEvents` records the
   events in the source's `target_repo`.
+- **Operator CI job to hub.** A release run's operator step dispatches a
+  `workflow_dispatch` run with a one-time nonce. That job calls
+  `POST /api/v1/release-steps/{stepId}/claim` with the nonce, then
+  `POST /api/v1/release-steps/{stepId}/result` to report a Terraform plan's
+  counts and addresses (`planned`) or its outcome (`succeeded`, `failed`)
+  (`internal/hubserver/release_claims.go`). Both calls carry a GitHub Actions
+  OIDC token for audience `lotan-hub`. A claim moves the step from
+  `dispatched` to `running` and stores the token's `run_id` as the step's
+  `external_ref`, and the hub tells the controller through
+  `ReleaseRunController.StepReported`.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
@@ -242,7 +267,8 @@ which journals the agent's lifetime and forwards signals.
   release-train open and holds, release-owner take and return, release-plan
   promotion (`POST /api/v1/repos/{repoId}/release-plans/{planId}/promote`),
   release-qualification waivers
-  (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), defect
+  (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), release
+  run resume, cancel and step confirm, defect
   resume, and epic acceptance waivers are human-only (admin); a supervisor or
   worker token gets `403`, audited as `denied` (`AuditDenied`). Each
   supervisor action re-checks the repository scope in its handler, and a
@@ -259,6 +285,22 @@ which journals the agent's lifetime and forwards signals.
   The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
+- **OIDC tier (release operator steps).** `POST
+  /api/v1/release-steps/{stepId}/claim` and `/result` accept only a GitHub
+  Actions OIDC token (`RoleOIDC`), checked first in `requireAuth`. Hub tokens,
+  session cookies and `--insecure-no-auth` never admit them, and no other
+  route accepts an OIDC token. `GitHubOIDC` verifies an RS256 signature
+  against keys that `JWKSKeySet` fetches from GitHub's JWKS URL and caches,
+  refetching an unknown key id at most once a minute. It then checks the
+  GitHub issuer, the `lotan-hub` audience, and `exp` and `nbf` with one
+  minute of leeway. The step handlers add more checks. The token must be a
+  `workflow_dispatch` run of the operator target's repository, workflow and
+  ref as configured in the server's own config
+  (`Options.ReleaseOperatorTargets`), never in the plan or the repository.
+  A claim must present the step's one-time nonce; the hub stores only its
+  SHA-256 (`NewReleaseStepNonce`, `ReleaseNonceHash`) and compares in constant
+  time. A result must come from the workflow run that claimed the step. The
+  audit trail records every refusal as `denied` and never names the token.
 - **Push webhook credentials.** A per-source webhook Bearer secret
   (`RoleWebhook`) is checked in constant time by `WebhookRegistry` for
   `POST /api/v1/alerts/webhook/{source}` and by `DefectWebhookRegistry` for
@@ -392,6 +434,9 @@ which journals the agent's lifetime and forwards signals.
   from `hub_release_qualifications` before calling `CheckMerge`. A nil gate
   applies no check, so opted-out repositories are unaffected. Every supervisor
   merge names the reviewed head SHA, and the forge refuses a moved head.
+  Under release control the merge route also holds a
+  `lotan/update-assets-<version>` pull request until every live worker of
+  the repository runs that version (`Service.RepoWorkersAt`).
 - **Release-plan merge authority and run-scoped holds.** When release control
   supplies an approved plan (`releasetrain.PlanAuthorization`), that plan is
   the merge authority for the pull requests, epics, fix PRs and patch or minor
@@ -426,7 +471,8 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
   holds, release-owner take and return, release-plan promotion,
-  release-qualification waivers, approval decisions, defect resume, epic
+  release-qualification waivers, release run resume, cancel and step confirm,
+  approval decisions, defect resume, epic
   acceptance waivers, client forget and token administration need the admin
   role. Inside the supervisor runtime (`lotan supervisor run` or
   `LOTAN_SUPERVISOR_RUNTIME=1`), `internal/cli` selects
@@ -561,9 +607,9 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the push alert webhook route and its `AlertWebhookHandler` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), and supervisor wake delivery |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the push alert webhook route and its `AlertWebhookHandler` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (`GitHubOIDC`, `JWKSKeySet`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` does not yet set `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC` or `ReleaseControlEnabled`, so those routes answer `409` or `503` on a stock `lotan-server` |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
-| `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip, leased ahead of drained beads; beads then follow drains tiered by each drain bead's priority) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake |
+| `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip, leased ahead of drained beads; beads then follow drains tiered by each drain bead's priority) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake; a per-repository minimum client version (`SetMinClientVersion`, in memory, set by the release controller) withholds leases from workers below it or with an unparseable version |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker. Its runner keeps a drain epic under the acceptance gate open until acceptance passed or was waived at the `epic/<id>` head, and records the `acceptance-queued` (due, no run leased yet), `acceptance-running`, `acceptance-remediating` or `acceptance-escalated` stage with the acceptance status, head and round on the drain's closeout |
@@ -571,7 +617,7 @@ answer "where does X live?".
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `defects` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (a read-only conflict watch over held and plan-named PRs that never updates a branch; for a planned PR it files one drained conflict fix bead per try through `ReleaseFixBeads` and wakes a person with `release-conflict-escalated` after two tries fail), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, letting a `BEHIND` branch proceed without an update, failing a `CONFLICTING` or `DIRTY` one, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) and, when `Options.ReleasePipeline` is set, `ReleasePipelineManager` (the `release-pipeline` slot: drives the `hub_release_plans` of pipeline-enabled repositories from admission through RC qualification, Ring 0b staging via `DeployRunner.RunStaging`, promotion and the Ring 1 production soak; applies decided `release-plan-approve` and `release-promote` cards; handles soak results through `HandleSoakFailure` and `HandleSoakHealthy`; and is the `AttestationGate` that holds `ReleasePRManager` until a Release Please PR's exact head SHA is qualified) and, when `Options.ReleaseControl` is set, `ReleaseController` (the `release-run` slot, also run after every release approval decision: runs each approved plan of a repository with release control as a persisted release run in `hub_release_runs` and `hub_release_steps`, following the `internal/releasecontrol` step table through merge, `main` CI, qualification and promotion, release, per-archetype rollout, operator steps, soak, fleet and rollback, and binds the run to a `release-control-approve` card when the plan card did not cover the digest of its contents; its `PlanAuthorization` is the plan source of closeout, the branch syncer and `ReleasePRManager`, and its `ReleaseControlHooks` change the pipeline manager's cycle cap, promote approval and soak rules for controlled repositories; not yet wired into `lotan-server`) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`), the `DepMatcher` for dependency-update PRs, and the release-plan and readiness checks (`CheckActivePlan` over an `ActivePlanGate`, `CheckReadiness` over a `ReadinessGate`) that `hubcloseout.CheckMerge` applies. It also holds the release-control merge authority (`PlanAuthorization`, `CheckPlanAuthorization`, `CombinedReviewRequired`) and the shared run-scoped hold decision (`Hold`, `CheckHold`) |
 | `internal/releaseplan` | Pure decision logic of the release pipeline, with no I/O and no dependency beyond the standard library and `internal/releasetrain`: the deterministic risk scorer (`ScoreCandidate` sorts a candidate into the `patch`, `batchable` or `solo` train), the `go/parser` detector of `internal/hubstore/migrations.go` version collisions, the shared `release-plan-approve` and `release-promote` approval card contracts, and the `lotan.release.readiness/v1` attestation, which `AttestationSatisfied` accepts only for the exact head SHA (passed, or waived by an admin with a reason). `NewReadinessGate` builds the gate `CheckMerge` enforces |
-| `internal/releasecontrol` | Pure decision logic of supervisor release control, with no I/O and no dependency beyond the standard library, `internal/hubversion` and `internal/releaseplan`. It owns the `lotan.release.control/v1` plan contents (`Parse`, `Validate`, `CheckApprovable`) and the approval `Digest`. It also owns the per-archetype step table (`Steps`), the run state machine (`CheckRun`), the next-action rule (`Next`) and the failure, rollback, CI-rerun and retry stop rules (`OnFailure`, `CanRollBack`, `DecideCI`, `CheckRetry`). Everything fails closed: unknown fields, undeclared coupling, changed approved contents and foreign retry changes all refuse or stop. `internal/releasesoak` and `hubsupervisor.ReleaseController` consume it |
+| `internal/releasecontrol` | Pure decision logic of supervisor release control, with no I/O and no dependency beyond the standard library, `internal/hubversion` and `internal/releaseplan`. It owns the `lotan.release.control/v1` plan contents (`Parse`, `Validate`, `CheckApprovable`) and the approval `Digest`. It also owns the per-archetype step table (`Steps`), the run state machine (`CheckRun`), the next-action rule (`Next`) and the failure, rollback, CI-rerun and retry stop rules (`OnFailure`, `CanRollBack`, `DecideCI`, `CheckRetry`), and the run state in which an operator step may run (`OperatorStepState`). Everything fails closed: unknown fields, undeclared coupling, changed approved contents and foreign retry changes all refuse or stop. `internal/hubserver` uses it to check release step claims and plan approval refusals; `internal/releasesoak` and `hubsupervisor.ReleaseController` consume it |
 | `internal/releasesoak` | Soak measurement and evaluation for supervisor release control, importing only the standard library and `internal/releasecontrol`. It defines the signal-reader interfaces (`Sources`), pre-rollout baseline capture (`BaselineAccumulator`, `CaptureBaseline`), minute-by-minute evaluation (`Evaluator`), and supervisor `ApplyExtend` and `ApplyFail` actions. Missing data never passes: unreadable signals block `OutcomeHealthy`, extend the soak after 10 minutes, and escalate at twice the planned length. It writes no database state (`MarshalState` and `MarshalBaseline` target `hub_release_runs`); `hubsupervisor.ReleaseController` supplies the sources and persists the result |
 | `internal/releasegolden` | Two-tier Golden Bug-Bead Regression engine over `internal/bench` (`.agents/benchmarks/release-regression/`): Tier A zero-LLM deterministic binary replay under a 5-minute ceiling (`RunTierA`), deterministic risk/component/recency slicing and fail-closed USD-capped Tier B agentic replay (`SelectTierBSlice`, `RunTierB`), task auto-scaffolding (`ScaffoldTask`), and graduation (`GraduateTask`) |
 | `internal/releaseqa` | Layer 2 context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA (`Run`, `ParseVerdict`, `lotan.release.qa.run/v1`) over `internal/evalcore`: probes a booted RC `lotan-server` with an ephemeral token under a 15-minute ceiling and optional USD cap, and enforces a clean working tree and strict verdict allowlist |
@@ -806,6 +852,55 @@ unavailable instead of running the agent unsandboxed.
   hold and returns the plans it froze. Every stop wakes the supervisor from
   the `release-run` flow (`release-step-failed`, `release-needs-human` and
   related kinds).
+- **Release control.** A repository without release control
+  (`Options.ReleaseControlEnabled` nil or false) gets
+  `409 release-control-disabled` on every release run write route. With no
+  controller (`Options.ReleaseRuns` nil) the route answers `503`. Release run
+  writes pass the release-owner check first. The controller's refusals
+  (`ReleaseRunRefusal`, `releasecontrol.RunTransitionError`) answer `409`
+  with their code, and any other error answers `500`. Under release control,
+  only the hub's own soak measurement records a promotion healthy:
+  `POST /soak-result` with `healthy` answers `403 release-control-soak`.
+  `POST .../resume` with `"retry": true` starts the next attempt instead of
+  continuing at the stored step. Approving a `release-plan-approve` card
+  first asks the plan source (`ReleasePlanApprovalChecker`); a refused plan
+  (for example an undeclared coupling) answers `409` naming the item and
+  leaves the card pending, and a hub with release control but no checker
+  answers `503`. `hubsupervisor.ReleaseRunAPI` is the `ReleaseRunController`
+  over `ReleaseController`, which is itself the plan source and checker, and
+  `hubsupervisor.HubFleet` is its fleet target store over the hub's
+  per-group targets, where a target with no group goes to every group
+  (`SetFleetTargetAll`). An operator step's `detail_json` keys are shared:
+  the controller writes `target`, `nonce_hash` (`hubserver.ReleaseNonceHash`
+  of the nonce from `NewReleaseStepNonce`) and `dispatched_at`, the claim and
+  result routes write `claim`, `plan` and `result`, each side keeps the
+  other's keys, and the run view never shows `nonce_hash`. The approval
+  keeps the train in `patch-only`, because the approved plan itself is the
+  merge authority. Setting or changing a hold by hand clears `hold_run_id`
+  before the row changes. A plan-authorization read error refuses the merge
+  with `500`.
+- **Release step claims.** The OIDC-tier routes answer `503` without a
+  verifier (`Options.ReleaseOIDC`) and `401` for a missing or invalid token
+  or a wrong nonce. A token from the wrong repository, workflow, ref or event,
+  or an unconfigured operator target, answers `403`. A claim answers `409`
+  unless every check passes: the step is an operator step and still
+  `dispatched`, the run's approved plan names its target, and the run is in
+  exactly the state `releasecontrol.OperatorStepState` gives for that step.
+  The step must also belong to the run's current attempt and be its earliest
+  unfinished step, and no admin may own the release. So a run that is rolling
+  back, retrying, waiting for a person or finished never releases an
+  operator job. An unreadable release-owner record answers `503`. The
+  `dispatched` to `running` move is one conditional update, so a second claim
+  gets `409`. A result needs a `running` step and the claiming `run_id`, and
+  is recorded even while an admin owns the release.
+- **Minimum client version.** While a repository has a minimum client
+  version, `internal/hubdispatch` leases its beads and acceptance runs only to
+  workers at or above it. A worker whose version does not parse, such as a
+  dev build, is held back. Under release control the merge route refuses a
+  `lotan/update-assets-<version>` pull request with
+  `409 asset-workers-behind` while any live worker runs an older version.
+  `SetFleetTarget` refuses (`ErrFleetTarget`) a target that is invalid or
+  does not raise its group's generation.
 - `internal/reload` never re-execs into a binary or configuration that would
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
@@ -1287,9 +1382,12 @@ unavailable instead of running the agent unsandboxed.
   and it renews its own Vault token.
 - While the hub hosts the `defects` flow, a push alert webhook batch reaches
   `DefectsFlow` only, never `AlertsFlow`.
-- Lotan never reverts a commit on `main`. The `defects` flow only reads revert
-  commits from history and answers a soak breach with a runtime rollback or a
-  forward-fix bead.
+- Lotan never reverts a commit on `main`, with one exception below. The
+  `defects` flow only reads revert commits from history and answers a soak
+  breach with a runtime rollback or a forward-fix bead. The exception is
+  release control's rollback: it opens one revert pull request of the
+  rollout merge in the rollout (GitOps) repository, merged through the
+  normal merge gate behind the run's hold.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.

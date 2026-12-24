@@ -359,16 +359,35 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 // settings the old version would refuse leave the early host group with a
 // rollback target before its hosts go back.
 func (r *rcRun) verifyRollback(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) {
-	if soak := findStep(steps, releasecontrol.StepSoak); soak != nil && soak.detail.EarlyGeneration > 0 && r.c.o.Fleet != nil && rb.detail.Generation == 0 {
-		gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{
-			Version: ro.detail.PreviousVersion, Rollback: true, Group: r.control.EarlyHostGroup, Early: true,
-		})
+	if soak := findStep(steps, releasecontrol.StepSoak); soak != nil && soak.detail.EarlyGeneration > 0 && r.c.o.Fleet != nil {
+		// Hub targets live in memory: the rollback is published above every
+		// generation the early hosts may have acted on, and republished at
+		// its stored generation when a hub restart lost it.
+		_, cur, ok, err := r.c.o.Fleet.CurrentFleetTarget(r.ctx, r.repo.HubRepoID, r.control.EarlyHostGroup)
 		if err != nil {
-			r.fail("run %s: publishing the early group's rollback: %w", r.run.RunID, err)
+			r.wait(rb, "reading the early group's fleet target: "+scrubError(err))
 			return
 		}
-		rb.detail.Generation = gen
-		r.putStep(rb)
+		if rb.detail.Generation == 0 || !ok || cur < rb.detail.Generation {
+			floor := rb.detail.Generation
+			if floor == 0 {
+				floor = soak.detail.EarlyGeneration + 1
+				if fl := findStep(steps, releasecontrol.StepFleet); fl != nil {
+					floor = max(floor, fl.detail.Generation+1)
+				}
+			}
+			gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{
+				Version: fleetVersion(ro.detail.PreviousVersion), Rollback: true, Group: r.control.EarlyHostGroup, Early: true,
+				// The hosts remove these settings before they go back.
+				Settings: fleetSettings(r.control.HostSettings), MinGeneration: floor,
+			})
+			if err != nil {
+				r.fail("run %s: publishing the early group's rollback: %w", r.run.RunID, err)
+				return
+			}
+			rb.detail.Generation = gen
+			r.putStep(rb)
+		}
 	}
 	switch r.archetype() {
 	case releasecontrol.ArchetypeVersionedArtifact:

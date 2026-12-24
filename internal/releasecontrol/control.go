@@ -393,6 +393,27 @@ func (c Control) CoversOperatorTarget(target string) bool {
 	return target != "" && slices.ContainsFunc(c.OperatorSteps, func(o OperatorStep) bool { return strings.TrimSpace(o.Target) == target })
 }
 
+// OperatorStepState is the run state while the plan's operator step for
+// target is current: the state of the step kind it runs after. It is false
+// when the plan does not name target or the step follows a kind no operator
+// step may follow (prepare, promote, rollback), so a caller failing closed
+// on false never treats a rolling-back, retrying or waiting run as at the
+// step.
+func (c Control) OperatorStepState(target string) (RunState, bool) {
+	target = strings.TrimSpace(target)
+	i := slices.IndexFunc(c.OperatorSteps, func(o OperatorStep) bool { return target != "" && strings.TrimSpace(o.Target) == target })
+	if i < 0 {
+		return RunStateNone, false
+	}
+	after := c.OperatorSteps[i].After
+	for _, a := range []Archetype{ArchetypeVersionedArtifact, ArchetypeStagedMonorepo, ArchetypeContinuousGitOps} {
+		if slices.Contains(operatorAfters(a, true), after) {
+			return stateOfKind(after), true
+		}
+	}
+	return RunStateNone, false
+}
+
 // EffectiveSoakMinutes is the soak length of a run: the configured length for
 // the risk (DefaultSoakMinutes or DefaultSoakMinutesHighRisk when a
 // configured value is 0), raised to the plan's SoakMinutes when that is

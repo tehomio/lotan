@@ -2,9 +2,6 @@ package hubsupervisor
 
 import (
 	"cmp"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -1535,16 +1533,16 @@ func (r *rcRun) execOperator(s *rcStep) {
 // nonce, then dispatches the target's workflow once with the step id and
 // the nonce. The nonce itself is never stored.
 func (r *rcRun) dispatchOperator(s *rcStep, cfg ReleaseOperatorTarget) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	// The hub's claim route checks the nonce against this hash
+	// (hubserver.ReleaseStepDetail is the shared contract).
+	nonce, hash, err := hubserver.NewReleaseStepNonce()
+	if err != nil {
 		r.fail("run %s: drawing a nonce: %w", r.run.RunID, err)
 		return
 	}
-	nonce := hex.EncodeToString(b[:])
-	sum := sha256.Sum256([]byte(nonce))
 	repo := r.repoFor(cmp.Or(cfg.Repo, r.repo.HubRepoID))
 	s.row.Status = hubstore.ReleaseStepDispatched
-	s.detail.Workflow, s.detail.WorkflowRepo, s.detail.NonceHash = cfg.Workflow, repo.HubRepoID, hex.EncodeToString(sum[:])
+	s.detail.Workflow, s.detail.WorkflowRepo, s.detail.NonceHash = cfg.Workflow, repo.HubRepoID, hash
 	s.detail.DispatchedAt, s.detail.Waiting = new(r.now), "awaiting the job's claim"
 	if !r.putStep(s) {
 		return
@@ -1729,7 +1727,7 @@ func (r *rcRun) publishEarly(steps []rcStep, s *rcStep) {
 	}
 	version, _ := releasedVersion(steps)
 	gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{
-		Version: version, Group: group, Early: true, Settings: r.control.HostSettings,
+		Version: fleetVersion(version), Group: group, Early: true, Settings: fleetSettings(r.control.HostSettings),
 	})
 	if err != nil {
 		r.fail("run %s: publishing the early fleet target: %w", r.run.RunID, err)
@@ -1741,36 +1739,72 @@ func (r *rcRun) publishEarly(steps []rcStep, s *rcStep) {
 
 // ---- 10. fleet (design §7) ----
 
+// fleetVersion is v as a fleet target carries it: without a leading "v".
+func fleetVersion(v string) string { return strings.TrimPrefix(strings.TrimSpace(v), "v") }
+
+// fleetSettings are the plan's host settings with their MinVersion as a
+// fleet target carries it.
+func fleetSettings(in []releasecontrol.HostSetting) []releasecontrol.HostSetting {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].MinVersion = fleetVersion(out[i].MinVersion)
+	}
+	return out
+}
+
 func (r *rcRun) execFleet(steps []rcStep, s *rcStep) {
 	if r.c.o.Fleet == nil {
 		r.failStep(s, "no fleet target store is configured", true, releasecontrol.Stop{Code: releasecontrol.StopFleetUpdate, Detail: "fleet is not configured"})
 		return
 	}
 	version, _ := releasedVersion(steps)
-	if s.detail.Generation == 0 {
-		if t, gen, ok, err := r.c.o.Fleet.CurrentFleetTarget(r.ctx, r.repo.HubRepoID, ""); err != nil {
-			r.wait(s, "reading the fleet target: "+scrubError(err))
+	cur, gen, ok, err := r.c.o.Fleet.CurrentFleetTarget(r.ctx, r.repo.HubRepoID, "")
+	if err != nil {
+		r.wait(s, "reading the fleet target: "+scrubError(err))
+		return
+	}
+	switch {
+	case s.detail.Generation == 0 && ok && !cur.Rollback && cur.Version == fleetVersion(version) && s.detail.PublishedAt != nil:
+		s.detail.Generation = gen // published before a restart: adopt it
+		if !r.putStep(s) {
 			return
-		} else if ok && !t.Rollback && t.Version == version && s.detail.PublishedAt != nil {
-			s.detail.Generation = gen // published before a restart: adopt it
-		} else {
+		}
+	case s.detail.Generation == 0 || !ok || gen < s.detail.Generation:
+		// Not published yet, or a hub restart lost the target: hub targets
+		// live in memory. A republish keeps the stored generation and
+		// publish time, so hosts that already acted on it skip it and the
+		// update timeout still runs from the first publish; a first publish
+		// floors its generation above the early group's.
+		floor := s.detail.Generation
+		if s.detail.Generation == 0 {
+			if soak := findStep(steps, releasecontrol.StepSoak); soak != nil && soak.detail.EarlyGeneration > 0 {
+				floor = soak.detail.EarlyGeneration + 1
+			}
 			s.detail.PublishedAt = new(r.now)
 			if !r.putStep(s) {
 				return
 			}
-			gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{Version: version, Settings: r.control.HostSettings})
-			if err != nil {
-				r.fail("run %s: publishing the fleet target: %w", r.run.RunID, err)
-				return
-			}
-			s.detail.Generation = gen
 		}
+		gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{
+			Version: fleetVersion(version), Settings: fleetSettings(r.control.HostSettings), MinGeneration: floor,
+		})
+		if err != nil {
+			r.fail("run %s: publishing the fleet target: %w", r.run.RunID, err)
+			return
+		}
+		s.detail.Generation = gen
 		if !r.putStep(s) {
 			return
 		}
 	}
+	timedOut := s.detail.PublishedAt != nil && r.now.Sub(*s.detail.PublishedAt) >= ReleaseFleetUpdateTimeout
 	p, err := r.c.o.Fleet.FleetProgress(r.ctx, r.repo.HubRepoID, s.detail.Generation)
 	if err != nil {
+		if timedOut {
+			r.failStep(s, fmt.Sprintf("fleet progress toward %s is unreadable after %s: %s", version, ReleaseFleetUpdateTimeout, scrubError(err)), true,
+				releasecontrol.Stop{Code: releasecontrol.StopFleetUpdate, Detail: "fleet progress is unreadable"})
+			return
+		}
 		r.wait(s, "reading fleet progress: "+scrubError(err))
 		return
 	}
@@ -1780,12 +1814,12 @@ func (r *rcRun) execFleet(steps []rcStep, s *rcStep) {
 			behind = append(behind, h)
 		}
 	}
-	s.detail.Lagging = p.Lagging
+	s.detail.Offline = p.Offline
 	if len(behind) == 0 {
 		r.succeed(s)
 		return
 	}
-	if s.detail.PublishedAt != nil && r.now.Sub(*s.detail.PublishedAt) >= ReleaseFleetUpdateTimeout {
+	if timedOut {
 		r.failStep(s, fmt.Sprintf("live hosts %s did not reach %s within %s", strings.Join(behind, ", "), version, ReleaseFleetUpdateTimeout), true,
 			releasecontrol.Stop{Code: releasecontrol.StopFleetUpdate, Detail: strings.Join(behind, ", ")})
 		return
