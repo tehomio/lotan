@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/telemetry"
 )
 
 const devopsRepo = "tehomio/lotan"
@@ -403,5 +404,59 @@ func TestDevOpsAlreadyRecoveredChangePointDoesNotWake(t *testing.T) {
 	}
 	if open := h.regressions("open"); len(open) != 0 {
 		t.Fatalf("open regressions = %+v, want none", open)
+	}
+}
+
+func TestDevOpsTickRecordsEverySLOKindTargetAndFlakeGauge(t *testing.T) {
+	h := newDevOpsHarness(t)
+	h.target.SLO.CIWallP90Seconds.Value = 300
+	h.target.SLO.CIQueueP90Seconds.Value = 120
+	h.target.SLO.MaxFlakeWasteMinutesPerWeek.Value = 60
+	p90 := 90
+	h.target.SLO.Suites = map[string]lifecycleconfig.Point[lifecycleconfig.DevOpsSuite]{"tier1": {Value: lifecycleconfig.DevOpsSuite{P90Seconds: &p90}}}
+	h.seedRuns("ci", stepMS(20, 100000, 0, 0), stepMS(20, 5000, 0, 0))
+	var tests []hubstore.DevOpsTest
+	for i := range 10 {
+		tc := hubstore.DevOpsTest{
+			HubRepoID: "repo-1", RunID: fmt.Sprintf("it-%d", i), Attempt: 1, Suite: "tier1", TestName: "TestA", Status: "pass",
+			DurationMS: 30000, HeadSHA: devopsSHA(i), RecordedAt: h.now.Add(-time.Duration(10-i) * time.Hour),
+		}
+		if i == 3 {
+			tc.Status, tc.RetryCount = "flaky", 1
+		}
+		tests = append(tests, tc)
+	}
+	if err := h.store.UpsertDevOpsTests(context.Background(), tests); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+
+	slo := map[string]telemetry.DevOpsSnapshot{}
+	var flakeRate, waste *float64
+	for _, s := range h.metrics.Snapshots {
+		if s.SLOKind != "" {
+			slo[s.SLOKind+"/"+s.Workflow+"/"+s.Suite] = s
+		}
+		if s.TestFlakeRate != nil && s.Suite == "tier1" {
+			flakeRate = s.TestFlakeRate
+		}
+		if s.FlakeWasteMin != nil {
+			waste = s.FlakeWasteMin
+		}
+	}
+	for key, target := range map[string]float64{"ci_wall/ci/": 300, "ci_queue/ci/": 120, "test_suite//tier1": 90} {
+		s, ok := slo[key]
+		if !ok || s.SLOComplianceRatio == nil || s.SLOErrorBudgetRemaining == nil || s.SLOTargetSec == nil || *s.SLOTargetSec != target {
+			t.Errorf("slo gauge %s = %+v (present %v), want compliance, budget and a %vs target", key, s, ok, target)
+		}
+	}
+	if s, ok := slo["flake_waste//"]; !ok || s.SLOComplianceRatio == nil {
+		t.Errorf("flake_waste slo gauge = %+v (present %v), want compliance", s, ok)
+	}
+	if flakeRate == nil || *flakeRate <= 0 {
+		t.Errorf("tier1 flake rate gauge = %v, want > 0", flakeRate)
+	}
+	if waste == nil || *waste <= 0 {
+		t.Errorf("rolling flake waste gauge = %v, want > 0 minutes", waste)
 	}
 }

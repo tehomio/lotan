@@ -343,8 +343,11 @@ type devopsRun struct {
 	tests  []hubstore.DevOpsTest // oldest first
 	series []devopsSeries
 	cands  []devopsCandidate
-	// slos are this tick's SLO verdicts, for metrics.
-	slos []devops.SLOResult
+	// slos are this tick's SLO verdicts and sloTargets their bounds in
+	// seconds (by devopsSLOKey), flakes the flake score, for metrics.
+	slos       []devops.SLOResult
+	sloTargets map[string]float64
+	flakes     *devops.FlakeReport
 	// known holds the repo's regressions by fingerprint, updated as this tick
 	// persists and resolves them; openRegs counts the open ones after.
 	known    map[string]hubstore.DevOpsRegression
@@ -456,15 +459,7 @@ func (r *devopsRun) persist(ctx context.Context, col DevOpsCollection) error {
 			return fmt.Errorf("store run: %w", err)
 		}
 		if m := r.flow.Metrics; m != nil {
-			ev := telemetry.DevOpsEvent{
-				Repo: r.t.Repo, Workflow: run.Workflow, Outcome: run.Conclusion, CIRuns: 1,
-				CIRunDurationSec:   float64(devops.RunMS(run.DurationMS, run.QueueMS)) / 1000,
-				CIQueueDurationSec: float64(max(0, run.QueueMS)) / 1000,
-			}
-			if run.Attempt > 1 {
-				ev.CIReruns = 1
-			}
-			m.RecordEvent(ctx, ev)
+			m.RecordEvent(ctx, DevOpsRunEvent(r.t.Repo, run))
 		}
 	}
 	for i := range col.Jobs {
@@ -905,6 +900,7 @@ func (r *devopsRun) scoreSLOs() {
 			return
 		}
 		r.slos = append(r.slos, res)
+		r.noteTarget(t.Indicator, t.Subject, devopsTargetSeconds(t))
 		r.sloCandidate(kind, res, true, needsHuman, map[string]any{"p50_seconds": res.P50 / 1000, "p90_seconds": res.P90 / 1000})
 	}
 	for _, wf := range boundedKeys(byWorkflow) {
@@ -994,6 +990,7 @@ func (r *devopsRun) scoreFlakes() {
 		})
 	}
 	rep := devops.ScoreFlakes(recs, tests, devops.FlakeOptions{MaxOffenders: 5})
+	r.flakes = &rep
 	offenders := make([]map[string]any, 0, len(rep.Offenders))
 	for _, o := range rep.Offenders {
 		offenders = append(offenders, map[string]any{"suite": o.Suite, "test": devops.TestCase{Package: o.Package, Name: o.Name}.QualifiedName(), "flake_rate": o.FlakeRate, "wasted_minutes": o.WastedMinutes})
@@ -1050,6 +1047,7 @@ func (r *devopsRun) scoreFactory(ctx context.Context) {
 		res := devops.EvaluateScalarSLO(c.indicator, "factory", c.observed, c.limit)
 		res.Insufficient = v.Samples < devopsMinRuns
 		r.slos = append(r.slos, res)
+		r.noteTarget(c.indicator, "factory", c.limit)
 		r.sloCandidate(DevOpsWakeFactoryVelocity, res, false, false, map[string]any{
 			"observed_seconds": c.observed, "limit_seconds": c.limit, "retry_waste_ratio": v.RetryWasteRatio, "drains": v.Samples,
 		})
@@ -1213,6 +1211,17 @@ func devopsGuardHit(tokens []string, texts ...string) string {
 	return ""
 }
 
+// noteTarget remembers an SLO's bound in seconds for its slo.target gauge.
+func (r *devopsRun) noteTarget(indicator, subject string, seconds float64) {
+	if seconds <= 0 {
+		return
+	}
+	if r.sloTargets == nil {
+		r.sloTargets = map[string]float64{}
+	}
+	r.sloTargets[devopsSLOKey(indicator, subject)] = seconds
+}
+
 // record emits the tick's gauges. Counters were recorded as they happened.
 func (r *devopsRun) record(ctx context.Context, wakes int) {
 	m := r.flow.Metrics
@@ -1220,19 +1229,21 @@ func (r *devopsRun) record(ctx context.Context, wakes int) {
 		return
 	}
 	f64 := func(v float64) *float64 { return &v }
-	// The SLO gauges are keyed by (repo, workflow), so only ci_wall owns
-	// them; cache hit emits its own ratio, and suite SLOs have no gauge.
+	// Every SLO verdict is a slo.* series keyed by its kind; its bound is
+	// configuration, so it is recorded even while samples are insufficient.
 	for _, res := range r.slos {
-		if res.Insufficient {
-			continue
+		snap := telemetry.DevOpsSnapshot{Repo: r.t.Repo, SLOKind: res.Indicator}
+		devopsSLOScope(&snap, res.Indicator, res.Subject)
+		if sec, ok := r.sloTargets[devopsSLOKey(res.Indicator, res.Subject)]; ok {
+			snap.SLOTargetSec = f64(sec)
 		}
-		snap := telemetry.DevOpsSnapshot{Repo: r.t.Repo, Workflow: res.Subject}
-		switch res.Indicator {
-		case devops.IndicatorCIWall:
+		if !res.Insufficient {
 			snap.SLOComplianceRatio, snap.SLOErrorBudgetRemaining = f64(res.ComplianceRatio), f64(res.ErrorBudgetRemaining)
-		case devops.IndicatorCacheHit:
-			snap.CICacheHitRatio = f64(res.Ratio)
-		default:
+			if res.Indicator == devops.IndicatorCacheHit {
+				snap.CICacheHitRatio = f64(res.Ratio)
+			}
+		}
+		if snap.SLOTargetSec == nil && snap.SLOComplianceRatio == nil {
 			continue
 		}
 		m.RecordSnapshot(ctx, snap)
@@ -1241,6 +1252,15 @@ func (r *devopsRun) record(ctx context.Context, wakes int) {
 	repo := telemetry.DevOpsSnapshot{Repo: r.t.Repo, RegressionsOpen: &open, SelfHealOpenBeads: &beads}
 	if f := r.factory; f != nil {
 		repo.FactoryCIMergeWaitP90, repo.FactoryBuildWallP90, repo.FactoryRetryWasteRatio = &f.CIMergeWaitP90Seconds, &f.BuildWallP90Seconds, &f.RetryWasteRatio
+	}
+	if fr := r.flakes; fr != nil {
+		// The rolling SLO-window waste: a gauge, so it falls as waste ages out.
+		repo.FlakeWasteMin = f64(fr.TotalWastedMinutes())
+		for _, s := range fr.Suites[:min(len(fr.Suites), devopsMaxSubjects)] {
+			if s.Executions > 0 {
+				m.RecordSnapshot(ctx, telemetry.DevOpsSnapshot{Repo: r.t.Repo, Suite: s.Suite, TestFlakeRate: f64(s.FlakeRate)})
+			}
+		}
 	}
 	m.RecordSnapshot(ctx, repo)
 	if wakes > 0 {

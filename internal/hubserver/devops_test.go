@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -184,6 +185,29 @@ func TestDevOpsIngestWithoutBackendIsUnavailable(t *testing.T) {
 	// No backend, so no ingest credential is accepted either.
 	if c := first(postWebhookRaw(t, ingestURL(base, actionRepo), devOpsRepoToken, devOpsReport)); c != http.StatusUnauthorized {
 		t.Fatalf("ingest token without a backend = %d, want 401", c)
+	}
+}
+
+// unreadableSecretIngester is an ingester whose configured secret cannot be
+// read (a missing secret_file): every check is an error.
+type unreadableSecretIngester struct{ *fakeDevOpsIngester }
+
+func (unreadableSecretIngester) AuthenticateIngest(context.Context, string, string) (bool, error) {
+	return false, errors.New("secret_file /run/secrets/missing: no such file or directory")
+}
+
+func TestDevOpsIngestUnreadableSecretIsTheSame401AsNoToken(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	ing := unreadableSecretIngester{&fakeDevOpsIngester{}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, DevOps: ing})
+	noCode, _, noBody := postWebhookRaw(t, ingestURL(base, actionRepo), "", devOpsReport)
+	wrongCode, _, wrongBody := postWebhookRaw(t, ingestURL(base, actionRepo), devOpsRepoToken, devOpsReport)
+	if noCode != http.StatusUnauthorized || wrongCode != noCode || wrongBody != noBody {
+		t.Fatalf("unreadable secret: wrong token = %d %s, no token = %d %s; want the same 401", wrongCode, wrongBody, noCode, noBody)
+	}
+	if got := ing.reports(); len(got) != 0 {
+		t.Fatalf("an unreadable secret admitted %d reports", len(got))
 	}
 }
 

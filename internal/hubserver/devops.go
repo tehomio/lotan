@@ -97,8 +97,9 @@ func devOpsIngestRepo(r *http.Request) (string, bool) {
 // repository. It is reached only for the ingest route, so the secret is
 // useless everywhere else. An unknown repository, a missing or wrong secret
 // and a repository without an ingest secret are the same 401, so the route
-// is no existence oracle. It writes the response and returns false when the
-// request must not proceed.
+// is no existence oracle; so is a configured secret that cannot be read (a
+// missing secret_file), which is logged and fails closed. It writes the
+// response and returns false when the request must not proceed.
 func (s *Server) authenticateDevOpsIngest(w http.ResponseWriter, r *http.Request, hubRepoID string) (*http.Request, bool) {
 	deny := func() (*http.Request, bool) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
@@ -119,9 +120,8 @@ func (s *Server) authenticateDevOpsIngest(w http.ResponseWriter, r *http.Request
 	matched, err := s.opts.DevOps.AuthenticateIngest(r.Context(), repo.RepoName, tok)
 	switch {
 	case err != nil:
-		s.log.Warn("devops ingest authentication failed", "repo", repo.RepoName, "err", err)
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "devops ingest authentication unavailable")
-		return r, false
+		s.log.Warn("devops ingest secret unreadable; refusing the request", "repo", repo.RepoName, "err", err)
+		return deny()
 	case !matched:
 		return deny()
 	}

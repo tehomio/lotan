@@ -193,8 +193,11 @@ which journals the agent's lifetime and forwards signals.
   `--supervisor-config` enables `[flows.devops]` or declares a
   `[devops.ingest."owner/repo"]` secret, and otherwise the route answers
   `503`. Its `IngestDevOpsReport` calls `hubsupervisor.Host.IngestDevOpsReport`,
-  which stores the report and, with the flow enabled, runs the `devops` flow
-  once for that repository without a forge poll. Admin and supervisor tokens
+  which rejects a report completed more than `devops.MaxClockSkew` ahead of
+  its clock, stores the report and, with the flow enabled, records the newly
+  stored run and suite metrics and runs the `devops` flow once for that
+  repository without a forge poll. Once the report is stored, an evaluation
+  failure is logged, not returned, so the ingest still answers `200`. Admin and supervisor tokens
   whose repository scope covers the repository read the stored series through
   `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`, which
   read `Options.Store` directly. A stored report publishes a `devops` change

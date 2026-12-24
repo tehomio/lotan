@@ -20,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/telemetry"
 )
 
 var devopsNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -267,11 +268,14 @@ func TestHubFactoryVelocityAndDoltDevOpsBeads(t *testing.T) {
 	}
 }
 
-func TestHostIngestDevOpsReportStoresEvaluatesAndRoutesTheWake(t *testing.T) {
+func devopsTestSHA(i int) string { return fmt.Sprintf("%040x", i+1) }
+
+// seedShiftedRuns stores 12 fast ci runs then 11 slow ones, so ingesting
+// run-23 (slow) confirms a ci_latency regression at run 12.
+func seedShiftedRuns(t *testing.T, st hubstore.DevOpsStore) {
+	t.Helper()
 	ctx := context.Background()
-	st := newStore(t)
-	sha := func(i int) string { return fmt.Sprintf("%040x", i+1) }
-	// 12 fast runs then 11 slow ones; the ingested report is the 12th slow.
+	sha := devopsTestSHA
 	for i := range 23 {
 		ms := int64(60000)
 		if i >= 12 {
@@ -286,6 +290,13 @@ func TestHostIngestDevOpsReportStoresEvaluatesAndRoutesTheWake(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestHostIngestDevOpsReportStoresEvaluatesAndRoutesTheWake(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	sha := devopsTestSHA
+	seedShiftedRuns(t, st)
 	targets := &hubsupervisor.ServerDevOpsTargets{Repos: st, Store: st, SLO: fakeSLO{enabledSLO()}, Policy: enabledPolicy()}
 	flow := &supervisorflows.DevOpsFlow{Targets: targets.Targets, StateStore: &hubsupervisor.HubDevOpsStateStore{Store: st}}
 	cfg := config.DefaultSupervisor()
@@ -328,5 +339,139 @@ func TestHostIngestDevOpsReportStoresEvaluatesAndRoutesTheWake(t *testing.T) {
 	rep.RunID = ""
 	if _, err := h.IngestDevOpsReport(ctx, repoID, rep); !errors.Is(err, devops.ErrInvalidReport) {
 		t.Fatalf("report without run_id err = %v, want ErrInvalidReport", err)
+	}
+}
+
+// devopsIngestHost is a host whose DevOps flow (enabled per enabled) counts
+// open beads with beads and records metrics on the returned fake.
+func devopsIngestHost(t *testing.T, st hubstore.Store, enabled bool, beads supervisorflows.DevOpsBeads) (*hubsupervisor.Host, *supervisorflows.FakeDevOpsMetrics, *fakeSink) {
+	t.Helper()
+	targets := &hubsupervisor.ServerDevOpsTargets{Repos: st, Store: st, SLO: fakeSLO{enabledSLO()}, Policy: enabledPolicy()}
+	metrics := &supervisorflows.FakeDevOpsMetrics{}
+	flow := &supervisorflows.DevOpsFlow{
+		Targets: targets.Targets, StateStore: &hubsupervisor.HubDevOpsStateStore{Store: st}, Beads: beads, Metrics: metrics,
+	}
+	cfg := config.DefaultSupervisor()
+	cfg.DevOps = enabledPolicy()
+	cfg.DevOps.Enabled = enabled
+	sink := &fakeSink{}
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg, Flows: []supervisorflows.Flow{flow}, Sink: sink, DevOps: targets,
+		Now: func() time.Time { return devopsNow },
+	})
+	return h, metrics, sink
+}
+
+func TestHostIngestDevOpsReportSucceedsOnceStoredWhenTheBeadCountFails(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	seedShiftedRuns(t, st)
+	h, _, sink := devopsIngestHost(t, st, true, &supervisorflows.FakeDevOpsBeads{Err: errors.New("tracker unreachable")})
+	rep := devops.Report{
+		Schema: devops.ReportSchemaV1, RunID: "run-23", Attempt: 1, Workflow: "ci", HeadSHA: devopsTestSHA(23),
+		Conclusion: devops.ConclusionSuccess, CompletedAt: devopsNow.Add(-time.Minute), DurationMS: 120000,
+	}
+	// The regression opens, its wake fails closed at the unknown bead count,
+	// and the stored report is still a successful ingest, every time.
+	for i := range 2 {
+		res, err := h.IngestDevOpsReport(ctx, repoID, rep)
+		if err != nil {
+			t.Fatalf("ingest %d of a stored report failed: %v", i, err)
+		}
+		if res.RunID != "run-23" || res.Wakes != 0 {
+			t.Fatalf("ingest %d = %+v; want run-23 and no wake past the unknown bead cap", i, res)
+		}
+	}
+	runs, err := st.ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: repoID})
+	if err != nil || len(runs) != 24 {
+		t.Fatalf("stored runs = %d, %v; want 24", len(runs), err)
+	}
+	if regs, err := st.ListDevOpsRegressions(ctx, hubstore.DevOpsRegressionFilter{HubRepoID: repoID, Status: "open"}); err != nil || len(regs) != 1 {
+		t.Fatalf("open regressions = %+v, %v; want the one the report confirmed", regs, err)
+	}
+	if w := sink.got(); len(w) != 0 {
+		t.Fatalf("wakes routed past an unknown bead count: %v", w)
+	}
+}
+
+func TestHostIngestDevOpsReportRecordsRunAndSuiteMetricsOnce(t *testing.T) {
+	ctx := context.Background()
+	whole := devops.Report{
+		Schema: devops.ReportSchemaV1, RunID: "r-1", Attempt: 2, Workflow: "ci", HeadSHA: devopsTestSHA(1),
+		Conclusion: devops.ConclusionSuccess, CompletedAt: devopsNow.Add(-time.Minute), DurationMS: 90000, QueueMS: 30000,
+	}
+	suite := devops.Report{
+		Schema: devops.ReportSchemaV1, RunID: "r-1", Attempt: 2, Suite: "tier1", HeadSHA: devopsTestSHA(1),
+		CompletedAt: devopsNow.Add(-time.Minute),
+		Tests: []devops.TestCase{
+			{Name: "TestA", Status: devops.StatusPass, DurationMS: 1500},
+			{Name: "TestB", Status: devops.StatusFail, DurationMS: 500},
+			{Name: "TestC", Status: devops.StatusSkip, DurationMS: 9000},
+		},
+	}
+
+	// The flow is off: the reports are stored and nothing is recorded.
+	st := newStore(t)
+	h, metrics, _ := devopsIngestHost(t, st, false, nil)
+	for _, rep := range []devops.Report{whole, suite} {
+		if _, err := h.IngestDevOpsReport(ctx, repoID, rep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(metrics.Events) != 0 || len(metrics.Snapshots) != 0 {
+		t.Fatalf("a disabled flow recorded metrics: %+v %+v", metrics.Events, metrics.Snapshots)
+	}
+
+	st = newStore(t)
+	h, metrics, _ = devopsIngestHost(t, st, true, nil)
+	for range 2 { // the re-sent reports add no observation
+		for _, rep := range []devops.Report{whole, suite} {
+			if _, err := h.IngestDevOpsReport(ctx, repoID, rep); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var runs, suites []telemetry.DevOpsEvent
+	for _, ev := range metrics.Events {
+		if ev.CIRuns > 0 {
+			runs = append(runs, ev)
+		}
+		if ev.TestSuiteDurSec > 0 {
+			suites = append(suites, ev)
+		}
+	}
+	if len(runs) != 1 || runs[0].Workflow != "ci" || runs[0].CIReruns != 1 || runs[0].CIRunDurationSec != 60 || runs[0].CIQueueDurationSec != 30 {
+		t.Errorf("run events = %+v; want one ci rerun, 60s execution and 30s queue", runs)
+	}
+	if len(suites) != 1 || suites[0].Suite != "tier1" || suites[0].TestSuiteDurSec != 2 || suites[0].Outcome != devops.ConclusionFailure {
+		t.Errorf("suite events = %+v; want one failed tier1 execution of 2s (the skipped test excluded)", suites)
+	}
+	var flakeWaste bool
+	for _, s := range metrics.Snapshots {
+		flakeWaste = flakeWaste || s.FlakeWasteMin != nil
+	}
+	if !flakeWaste {
+		t.Error("the ingest evaluation recorded no rolling flake waste gauge")
+	}
+}
+
+func TestHostIngestDevOpsReportRejectsAFarFutureCompletion(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	h, _, _ := devopsIngestHost(t, st, true, nil)
+	rep := devops.Report{
+		Schema: devops.ReportSchemaV1, RunID: "r-future", Attempt: 1, Workflow: "ci",
+		Conclusion: devops.ConclusionSuccess, CompletedAt: time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC), DurationMS: 1000,
+	}
+	if _, err := h.IngestDevOpsReport(ctx, repoID, rep); !errors.Is(err, devops.ErrInvalidReport) || !strings.Contains(err.Error(), "completed_at") {
+		t.Fatalf("a report completed in 2999: err = %v, want an invalid completed_at", err)
+	}
+	if runs, err := st.ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: repoID}); err != nil || len(runs) != 0 {
+		t.Fatalf("the far-future report was stored: %+v, %v", runs, err)
+	}
+	// Within the clock skew is still accepted.
+	rep.CompletedAt = devopsNow.Add(devops.MaxClockSkew - time.Second)
+	if _, err := h.IngestDevOpsReport(ctx, repoID, rep); err != nil {
+		t.Fatalf("a report within the clock skew: %v", err)
 	}
 }
