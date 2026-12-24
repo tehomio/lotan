@@ -2056,6 +2056,7 @@ type devopsCheckDoc struct {
 // `check --fail-on-regression` then read the same local store.
 func TestITSup08DevOpsRecordCheckAndStandaloneFlow(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-750
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-08",
 		Boundary: "supervisor",
