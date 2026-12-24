@@ -1657,6 +1657,8 @@ func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 		return path
 	}
 	repos := forgeHubRepos(e, dolt, e.Origin)
+	// The hub deploys only commits that are on the default branch.
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
 
 	// ---- the deploy route ----
 	s := e.StartServer("--repos-config", repos, "--supervisor-config", supervisorConfig(false))
@@ -1668,7 +1670,7 @@ func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 	}
 	deploy := func(bead string) (int, deployReply) {
 		t.Helper()
-		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{"adapter": "marker", "beadId": bead, "deploySha": strings.Repeat("a", 40)})
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{"adapter": "marker", "beadId": bead, "deploySha": mainSHA})
 		var out deployReply
 		_ = json.Unmarshal(body, &out)
 		return code, out
@@ -1729,7 +1731,7 @@ func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 	bead, _ := dolt.Issue(routeBead)
 	if err := json.Unmarshal([]byte(bead.Metadata), &attested); err != nil ||
 		attested["supervisor_deploy_approval"].DecidedBy != "blanket" || attested["supervisor_deploy_approval"].GrantID != grant.Grant.GrantID ||
-		attested["supervisor_deploy_approval"].GrantedBy == "" || attested["supervisor_deploy_approval"].Scope.Commit != strings.Repeat("a", 40) {
+		attested["supervisor_deploy_approval"].GrantedBy == "" || attested["supervisor_deploy_approval"].Scope.Commit != mainSHA {
 		t.Errorf("%s metadata %q (%v), want the blanket grant %s attested at the deployed commit", routeBead, bead.Metadata, err, grant.Grant.GrantID)
 	}
 	blanketRun := func(target string) bool {
