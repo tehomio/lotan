@@ -1,6 +1,7 @@
 package update
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -307,40 +308,107 @@ func TestReleaseWatchUserScopeReconcileRestoresDeletedHarnessBundle(t *testing.T
 	}
 }
 
-// In a git checkout the start reconcile publishes the repo scope instead of
-// writing it: a publish kept on a local branch records nothing and is retried
-// at the next hourly check, which (now online) opens the pull request.
-func TestReleaseWatchPublishesRepoScopeAndRetriesLocalBranch(t *testing.T) {
-	tg, _, rel, _ := publishRepo(t, true)
-	gh := fakeGH(t)
-	ghSet(t, gh, "auth", "1")
+// A swapped image whose old-binary child exited 2 (e.g. legacy --user refused)
+// records nothing and lets the swap stand; the restarted image's start
+// reconcile installs the user core from scratch when legacy user state exists.
+func TestReleaseWatchSwappedChildExit2HealsOnRestartedStartReconcile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+	// Legacy home-root user core present, ~/.lotan/user-assets absent.
+	legacy := filepath.Join(home, ".lotan", "skills", "lotan-build.md")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tg, err := install.Resolve(true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Old binary swaps, child exits 2 (nothing recorded).
 	var log, notes []string
-	w, clock := newWatch(&log, func(Request) (Result, error) { return Result{From: "1.2.0", To: "1.2.0"}, nil }, &notes)
-	w.req.Targets = []install.Target{tg}
-	w.Poll()
-	if len(notes) != 1 || !strings.Contains(notes[0], "not published") || !strings.Contains(notes[0], "gh pr create") {
-		t.Fatalf("notes = %v", notes)
+	oldWatch, _ := newWatch(&log, func(Request) (Result, error) {
+		return Result{
+			From: "1.1.0", To: "1.2.0", Exe: "/bin/lotan", Swapped: true,
+			Assets: []AssetRun{{Target: tg, ExitCode: 2, Stderr: "--user/--stealth were removed"}},
+		}, nil
+	}, &notes)
+	oldWatch.req.Targets = []install.Target{tg}
+	oldWatch.Poll()
+	if oldWatch.Request().Current != "1.2.0" {
+		t.Fatalf("Current = %q, want 1.2.0", oldWatch.Request().Current)
 	}
 	if got := recorded(t, tg); got != "" {
-		t.Fatalf("unpublished update recorded %q", got)
+		t.Fatalf("exit-2 child recorded %q, want empty", got)
 	}
-	if got := readString(t, tg.Path(rel)); got != "stale\n" {
-		t.Fatalf("primary asset rewritten: %q", got)
-	}
-	w.Poll() // before the next check: no retry
-	if len(notes) != 1 {
-		t.Fatalf("retried early: %v", notes)
-	}
-	ghSet(t, gh, "auth", "0")
-	*clock = clock.Add(WatchInterval)
-	w.Poll()
-	if len(notes) != 2 || !strings.Contains(notes[1], fakePRURL) || !strings.Contains(notes[1], "auto-merge requested") {
-		t.Fatalf("notes = %v", notes)
+
+	// Restarted new image (1.2.0) runs start reconcile: installs ~/.lotan/user-assets and runs hooks.
+	var beforeRan, afterRan bool
+	var newNotes []string
+	newWatch := NewReleaseWatch(nil, Request{
+		Current:         "1.2.0",
+		Targets:         []install.Target{tg},
+		BeforeReconcile: func() error { beforeRan = true; return nil },
+		AfterReconcile:  func() error { afterRan = true; return nil },
+	}, func(m string) { newNotes = append(newNotes, m) })
+	newWatch.apply = func(Request) (Result, error) { return Result{From: "1.2.0", To: "1.2.0"}, nil }
+	newWatch.Poll()
+	if !beforeRan || !afterRan {
+		t.Fatalf("hooks: before=%v after=%v, want both true", beforeRan, afterRan)
 	}
 	if got := recorded(t, tg); got != "1.2.0" {
-		t.Fatalf("record %q", got)
+		t.Fatalf("restarted image recorded %q, want 1.2.0", got)
 	}
-	if s := gitIn(t, tg.Root, "status", "--porcelain"); s != "" {
-		t.Fatalf("primary checkout dirtied:\n%s", s)
+	if _, err := os.Stat(filepath.Join(tg.Root, ".lotan", "workflows", "lotan-build.md")); err != nil {
+		t.Fatalf("user core not installed by start reconcile: %v", err)
+	}
+}
+
+// Errors from BeforeReconcile and AfterReconcile warn without stopping the
+// target reconcile, recording the release, or running AfterReconcile.
+func TestReleaseWatchHookErrorsWarnWithoutStoppingReconcile(t *testing.T) {
+	isolateHome(t)
+	isolateState(t)
+	tg := install.Target{Scope: install.ScopeUser, Root: t.TempDir(), Harness: testHarness(t)}
+	installPayload(t, tg)
+	victim := tg.Path(".lotan/personas/architect.md")
+	want := readString(t, victim)
+	if err := os.WriteFile(victim, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var afterRan bool
+	var notes []string
+	w := NewReleaseWatch(nil, Request{
+		Current:         "1.2.0",
+		Targets:         []install.Target{tg},
+		BeforeReconcile: func() error { return errors.New("migrate boom") },
+		AfterReconcile: func() error {
+			afterRan = true
+			return errors.New("refresh boom")
+		},
+	}, func(m string) { notes = append(notes, m) })
+	w.apply = func(Request) (Result, error) { return Result{From: "1.2.0", To: "1.2.0"}, nil }
+	w.Poll()
+	if !afterRan {
+		t.Fatal("AfterReconcile did not run after BeforeReconcile error")
+	}
+	if got := readString(t, victim); got != want {
+		t.Fatalf("victim not reconciled after BeforeReconcile error: %q", got)
+	}
+	if got := recorded(t, tg); got != "1.2.0" {
+		t.Fatalf("recorded = %q, want 1.2.0", got)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, wantMsg := range []string{
+		"release watch: user-layout migration failed: migrate boom",
+		"release watch: post-reconcile refresh failed: refresh boom",
+	} {
+		if !strings.Contains(joined, wantMsg) {
+			t.Errorf("notes missing %q:\n%s", wantMsg, joined)
+		}
 	}
 }

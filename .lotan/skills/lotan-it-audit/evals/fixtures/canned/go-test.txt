@@ -1,0 +1,13 @@
+=== RUN   TestITDrnResumeOldestParked
+--- PASS: TestITDrnResumeOldestParked (3.10s)
+=== RUN   TestITDrnResumeAfterCrash
+--- PASS: TestITDrnResumeAfterCrash (12.40s)
+=== RUN   TestITLseRenewBeforeExpiry
+--- PASS: TestITLseRenewBeforeExpiry (1.80s)
+=== RUN   TestITLseReleaseOnStop
+--- PASS: TestITLseReleaseOnStop (2.60s)
+=== RUN   TestITLseReclaimAbandoned
+    registry.go:251: quarantined until 2026-12-24 (lotan-q7): flaky: reclaim races the lease sweeper
+--- SKIP: TestITLseReclaimAbandoned (0.00s)
+PASS
+ok  	example.com/sched/internal/itest	20.100s

@@ -287,7 +287,7 @@ When `[compact].enabled` is true and the fleet that owns a parked run has a live
 - **THEN** the alert is typed into fleet B's pane only
 
 ### Requirement: Build pane model comes from the orchestrator persona
-When `[worker] command` uses `{model}` or `{effort}`, the scheduler SHALL resolve `[worker] orchestrator_persona`'s binding from `<RenderedRoot>/.pi/settings.json` when using `pi` and that file exists, or directly from the layered `tiers.Ladder` for non-Pi harnesses (`claude`, `codex`, `generic`) or stealth fallback, enforcing `OrchestratorFloor` and refusing spawns missing a required binding.
+When `[worker] command` uses `{model}` or `{effort}`, the scheduler SHALL resolve `[worker] orchestrator_persona`'s binding from `<RenderedRoot>/.pi/settings.json` when using `pi` and that file exists, or directly from the layered `tiers.Ladder` for non-Pi harnesses (`claude`, `codex`, `generic`) or consumer fallback, enforcing `OrchestratorFloor` and refusing spawns missing a required binding.
 
 #### Scenario: Labelled bead
 - **WHEN** the scheduler starts a pane for a ready bead labelled `persona:junior-engineer` and the active binding gives `build-orchestrator` a model
@@ -511,58 +511,6 @@ At every Build pane and scheduler-dispatched Research pane spawn, revive and res
 - **WHEN** a pane spawns on `google-ai-ultra` and every other configured provider is halted or undiscovered
 - **THEN** `cross_family` is `false`
 
-### Requirement: The settings swap is undone around refresh and at pane end
-
-The scheduler SHALL restore the committed `.pi/settings.json` before refreshing a run worktree whenever `.pi` is included in `[refresh] paths`, and when that restore found the swap applied, re-apply the swap after the refresh whether it succeeded or failed; the worker wrapper SHALL restore `.pi/settings.json` when the agent exits. Under default `[refresh] paths` (which exclude `.pi`), targeted skill sync does not touch `.pi/settings.json`. A missing `.pi/settings.same-family.json` SHALL mean no swap and SHALL never fail a spawn. Interactive sessions and Research runs started outside a scheduler pane SHALL never be swapped. No third-party harness patch and no environment variable SHALL select the reviewer family.
-
-#### Scenario: Refresh survives a settings change on main
-
-- **WHEN** a swapped run worktree is refreshed onto a commit that changes `.pi/settings.json` (when `.pi` is in `[refresh] paths`)
-- **THEN** the refresh succeeds and the swap is re-applied afterwards
-
-#### Scenario: No variant yet
-
-- **WHEN** `.pi/settings.same-family.json` does not exist and a Build pane spawns with `cross_family` false
-- **THEN** the pane starts with the committed settings and no error
-
-#### Scenario: Default targeted skill sync leaves swapped `.pi/settings.json` untouched
-
-- **WHEN** a swapped run worktree receives a Phase 13 targeted skill sync under default `[refresh] paths`
-- **THEN** the sync commit updates only watched paths and `.pi/settings.json` remains intact
-
-### Requirement: A scheduler pane can mirror its swap into another worktree
-
-The scheduler SHALL swap only a pane's own run worktree; any other worktree SHALL change only through `lotan mirror-settings --worktree <path>`. Run from a scheduler pane, `lotan mirror-settings` SHALL read the family from the run's latest `run.spawned` or `run.revived` record and apply the same-family swap when it is false, or restore the committed file when it is true or absent. Outside a scheduler pane it SHALL change nothing and print `not-scheduled`. It SHALL refuse the primary checkout, the pane's own run worktree and any path that is not a linked worktree of the repository. It SHALL never decide a family or append to the journal.
-
-#### Scenario: Mirror into a worktree of a same-family pane
-
-- **WHEN** a pane whose `run.spawned` carries `cross_family` false runs `lotan mirror-settings --worktree <path>` on another linked worktree
-- **THEN** that worktree's `.pi/settings.json` equals `.pi/settings.same-family.json`, it is skip-worktree, `git status` is clean, and the command prints `applied`
-
-#### Scenario: Mirror follows a revive
-
-- **WHEN** the run's latest `run.revived` carries `cross_family` true and the pane mirrors into a worktree it mirrored earlier under `cross_family` false
-- **THEN** the committed `.pi/settings.json` is restored, skip-worktree is cleared, and the command prints `restored`
-
-#### Scenario: Mirror outside a scheduler pane changes nothing
-
-- **WHEN** `lotan mirror-settings` runs with `LOTAN_RUN` unset
-- **THEN** it runs no git command, changes no file, prints `not-scheduled` and exits 0
-
-#### Scenario: Mirror refuses the primary checkout
-
-- **WHEN** `--worktree` resolves to the repository's primary checkout
-- **THEN** it exits 2 and changes nothing
-
-### Requirement: The throttle off applies no swap
-
-With the usage throttle off, `cross_family` SHALL be true and no swap SHALL be applied, so the committed settings decide the pane's reviewers.
-
-#### Scenario: Throttle off keeps the committed settings
-
-- **WHEN** the usage throttle is off and a Build pane spawns
-- **THEN** the pane starts on anthropic in subscription billing mode, and in API billing mode on the provider that `API-mode Build pane provider` chooses; in both, its worktree keeps the committed `.pi/settings.json`, and no swap is applied
-
 ### Requirement: Workflow claim labels the hc terminal
 
 When `bead_tracker.py claim --workflow <workflow>` runs inside an hc terminal (`HC_TERMINAL_ID` is set), it SHALL set that terminal's `task` label to `<workflow>: <bead>`. The label is display-only and best-effort: a failure to set it SHALL NOT change the claim's result or exit status. The claim's JSON result SHALL report the outcome of the hc label next to `pane_label` and `pane_label_detail`.
@@ -762,40 +710,64 @@ The scheduler SHALL write the spawned persona's resolved tier name on run.spawne
 - **THEN** its run.spawned record has no `tier` key
 
 ### Requirement: Worker environment scrubbing
-`worker.Run` SHALL scrub inherited env per `[worker.env_policy]` (`mode = "scrub"` baseline + `allow` minus `deny`; `mode = "inherit"` minus `deny`). Local `[worker.env]` keys SHALL NOT match `env_policy.deny` (refused at `config.Load`), and provider `harnessEnv` SHALL apply after `[worker.env]` so provider bindings cannot be silently clobbered. Host execution of a local `[release] mode = "command"` probe SHALL likewise scrub inherited env per `[worker.env_policy]` before adding `LOTAN_*` probe vars.
+
+`worker.Run` SHALL scrub inherited env per `[worker.env_policy]` (`mode = "scrub"` baseline + `allow` minus `deny`; `mode = "inherit"` minus `deny`), including `CARGO_TARGET_DIR` in the scrub baseline without forcing it when unset. Safe configured `CARGO_TARGET_DIR` paths SHALL be bound read-write in OS sandboxes. Local `[worker.env]` keys SHALL NOT match `env_policy.deny`, provider `harnessEnv` SHALL win over `[worker.env]`, and local `[release] mode = "command"` probes SHALL scrub env identically.
 
 #### Scenario: Sensitive ambient credentials are stripped by default
+
 - **WHEN** the parent environment contains `AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, `SSH_AUTH_SOCK`, and `HTTPS_PROXY` and `[worker.env_policy]` uses default `mode = "scrub"`
 - **THEN** the spawned worker receives `HTTPS_PROXY` and does NOT receive `AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, or `SSH_AUTH_SOCK`
 
 #### Scenario: Explicit deny overrides allow
+
 - **WHEN** `allow = ["AWS_*"]` and `deny = ["AWS_SECRET_ACCESS_KEY"]`
 - **THEN** `AWS_REGION` reaches the worker while `AWS_SECRET_ACCESS_KEY` is stripped
 
 #### Scenario: Provider `harnessEnv` wins over colliding local `[worker.env]`
-- **WHEN** local `[worker.env]` sets `AWS_REGION = "us-west-2"` and the active provider binding in `~/.lotan/tiers.toml` sets `region = "eu-west-1"`
+
+- **WHEN** local `[worker.env]` sets `AWS_REGION = "us-west-2"` and the active provider binding in `~/.lotan/overlay/tiers.toml` sets `region = "eu-west-1"`
 - **THEN** `workerExtraEnv` exports `AWS_REGION=eu-west-1` to the worker
 
 #### Scenario: Local command-mode release probe runs with scrubbed environment
-- **WHEN** `~/.lotan/repos/<key>/lifecycle.toml` (`0600`) configures `[release] mode = "command"` and `command = "probe"`, the host environment holds `AWS_SECRET_ACCESS_KEY=secret`, and `[worker.env_policy]` uses default `mode = "scrub"`
+
+- **WHEN** `~/.lotan/overlay/repos/<key>/lifecycle.toml` (`0600`) configures `[release] mode = "command"` and `command = "probe"`, the host environment holds `AWS_SECRET_ACCESS_KEY=secret`, and `[worker.env_policy]` uses default `mode = "scrub"`
 - **THEN** `epiccloseout` runs `sh -c probe` with the five `LOTAN_*` variables and baseline scrubbed env, without `AWS_SECRET_ACCESS_KEY`
 
+#### Scenario: `CARGO_TARGET_DIR` passes through scrub baseline and binds RW in sandbox when safe
+
+- **WHEN** the parent environment or local `[worker.env]` sets `CARGO_TARGET_DIR=/var/tmp/cargo-shared` under default `mode = "scrub"` and `[worker.sandbox]` is enabled
+- **THEN** the spawned worker receives `CARGO_TARGET_DIR=/var/tmp/cargo-shared` and the OS sandbox (`bwrap` or `sandbox-exec`) grants read-write access to `/var/tmp/cargo-shared`
+
+#### Scenario: Unsafe `CARGO_TARGET_DIR` is never auto-bound into the sandbox
+
+- **WHEN** `CARGO_TARGET_DIR` resolves to `~/.lotan/target`, `~/.shachar/target`, `~/.ssh`, `~`, or `/`
+- **THEN** the OS sandbox does NOT add that path to its writable bind set
+
+#### Scenario: Unset `CARGO_TARGET_DIR` leaves parallel builds lock-free
+
+- **WHEN** `CARGO_TARGET_DIR` is unset in the parent environment and local `[worker.env]`
+- **THEN** `worker.Run` does not inject `CARGO_TARGET_DIR` and each worker builds in its own worktree
+
 ### Requirement: Pluggable OS sandbox wrapper
-`worker.Run` SHALL support local-only `[worker.sandbox]` (`none`, `auto`, `sandbox-exec`, `bwrap`, or custom `command`) and fail closed if the requested sandbox binary, OS backend, or network posture cannot be provided. On Linux, `bwrap` SHALL unconditionally pass `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`.
+`worker.Run` SHALL support local-only `[worker.sandbox]` (`none`, `auto`, `sandbox-exec`, `bwrap`, or custom `command`) with `network` postures `full`, `isolated`, `none`, and `proxy-only`, failing closed if the requested binary, OS backend, or network posture cannot be provided. On Linux, `bwrap` SHALL unconditionally pass `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`.
 
 #### Scenario: Missing sandbox binary fails closed
-- **WHEN** `[worker.sandbox] backend = "bwrap"` or `"auto"` is configured on a host lacking the required sandbox binary
-- **THEN** the worker refuses to spawn with a configuration error rather than executing unsandboxed
+- **WHEN** `[worker.sandbox] backend = "bwrap"` or `"auto"` is configured on a host lacking `bwrap` (or lacking `pasta` when `network = "isolated"`)
+- **THEN** the worker refuses to spawn with a configuration error rather than executing unsandboxed or with shared host networking
 
 #### Scenario: Linux `bwrap` isolates PID, IPC, UTS namespaces and detaches controlling session
 - **WHEN** `bwrap` wraps a worker invocation on Linux
 - **THEN** the generated command includes `--die-with-parent`, `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`
 
+#### Scenario: macOS `sandbox-exec` fails closed on `network = "isolated"`
+- **WHEN** `[worker.sandbox] backend = "sandbox-exec"` (or `"auto"` on macOS) is configured with `network = "isolated"`
+- **THEN** sandbox selection/wrapping fails closed with a configuration error instead of degrading to shared host networking
+
 ### Requirement: Multi-harness worker execution
-The scheduler SHALL support pluggable `HarnessAdapter` implementations for `pi`, `claude`, `codex`, and `generic` (`[worker] harness`), replacing the Pi-only command restriction for both Build and Research panes. Each adapter SHALL validate its command, inject enterprise `[providers.*]` environment variables, and mount stealth rendered adapter directories.
+The scheduler SHALL support pluggable `HarnessAdapter` implementations for `pi`, `claude`, `codex`, and `generic` (`[worker] harness`), replacing the Pi-only command restriction for both Build and Research panes. Each adapter SHALL validate its command, inject enterprise `[providers.*]` environment variables, and mount consumer rendered adapter directories.
 
 #### Scenario: Claude Code worker command passes validation and receives Bedrock env
-- **WHEN** `[worker] harness = "claude"` with `command = ["claude", "--model", "{model}", "-p", "{grants}"]` and a Bedrock provider binding in `~/.lotan/tiers.toml`
+- **WHEN** `[worker] harness = "claude"` with `command = ["claude", "--model", "{model}", "-p", "{grants}"]` and a Bedrock provider binding in `~/.lotan/overlay/tiers.toml`
 - **THEN** the scheduler validates the command, injects `CLAUDE_CODE_USE_BEDROCK=1` and `AWS_REGION`, and spawns the worker
 
 ### Requirement: Dynamic gate-aware `{grants}` and gate-aware reaping
@@ -852,11 +824,11 @@ When copying local `[worktree] copy_paths` entries into a fresh worktree, `workt
 - **THEN** `copyIn` copies the regular file normally and preserves existing ignore-guard enforcement
 
 ### Requirement: Private home root and expanded credential confinement
-`bwrap` and `sandbox-exec` SHALL deny `~/.lotan` by default, re-exposing only this run's `StateRunDir`/`SchedulerRunDir` (RW), stealth `user-assets/`/`rendered/` (RO), stealth `tracker/`/`openspec/` (RW), and `usage.json` (RO), with `0700` ancestors on `bwrap`. Both SHALL mask expanded `$HOME`/`$XDG_CONFIG_HOME` creds, histories, and non-active harness auth with symlink resolution; `allow_credential_paths` applies RO after masks and NEVER unmasks `server.token`.
+`bwrap` and `sandbox-exec` SHALL deny `~/.lotan` by default, re-exposing only this run's `StateRunDir`/`SchedulerRunDir` (RW), `user-assets/`/`rendered/` and allowed user overlay roots (RO), externalized `tracker/`/`openspec/` (RW), and `usage.json` (RO), with `0700` ancestors on `bwrap`. Both SHALL mask expanded `$HOME`/`$XDG_CONFIG_HOME` creds, histories, and non-active harness auth with symlink resolution; `allow_credential_paths` applies RO after masks and NEVER unmasks `server.token`.
 
-#### Scenario: Private `~/.lotan` secrets are isolated while run journals and stealth roots remain usable
+#### Scenario: Private `~/.lotan` secrets are isolated while run journals and user-scope roots remain usable
 - **WHEN** a worker runs under `bwrap` or `sandbox-exec` with `~/.lotan/server.token`, `~/.lotan/config.toml`, and sibling runs present
-- **THEN** the sandbox denies reading `~/.lotan/server.token`, `~/.lotan/config.toml`, and sibling run directories, while allowing RW access to `StateRunDir` and `<StateDir>/runs/_scheduler` (with `0700` intermediate dirs on `bwrap`) and RO access to `usage.json` and stealth `user-assets/`/`rendered/`
+- **THEN** the sandbox denies reading `~/.lotan/server.token`, `~/.lotan/config.toml`, and sibling run directories, while allowing RW access to `StateRunDir` and `<StateDir>/runs/_scheduler` (with `0700` intermediate dirs on `bwrap`) and RO access to `usage.json` and `user-assets/`/`rendered/`
 
 #### Scenario: `allow_credential_paths` grants read-only opt-in without unmasking `server.token`
 - **WHEN** local config sets `allow_credential_paths = ["~/.aws", "~/.config/lotan/otlp.env"]`
@@ -881,7 +853,7 @@ Under `network = "proxy-only"`, `lotan worker` SHALL run an in-process Go proxy 
 - **THEN** Linux launches `bwrap --unshare-net` with a `0700` UDS bind and `lotan _sandbox-proxy-bridge` relaying `127.0.0.1:<ephemeral>` to `proxy.corp:8080`, macOS restricts Seatbelt outbound network strictly to `localhost:<ephemeral>` (not `localhost:*`), both clear `NO_PROXY`/`no_proxy`, and configuring an upstream targeting local `lotan-server` (`127.0.0.1:7420`) or omitting all upstream proxy settings fails closed
 
 ### Requirement: Worker environment variable contract (`LOTAN_*`) and scrubbing baseline
-Worker panes SHALL receive canonical `LOTAN_*` environment variables (run/repo/spawn/journal/nonce/persona/budget/stealth/OTLP/git/headless/PR) and `{grants}` text naming `lotan ask` and `$LOTAN_REPO`. Legacy `TEVEL_SCHEDULER_*` and `SHACHAR_*` variables SHALL NOT be exported, and the scrub baseline SHALL keep `LOTAN_CA_BUNDLE`.
+Worker panes SHALL receive canonical `LOTAN_*` environment variables (run/repo/spawn/journal/nonce/persona/budget/OTLP/git/headless/PR) and `{grants}` text naming `lotan ask` and `$LOTAN_REPO`. Legacy `TEVEL_SCHEDULER_*` and `SHACHAR_*` variables SHALL NOT be exported, and the scrub baseline SHALL keep `LOTAN_CA_BUNDLE`.
 
 #### Scenario: Worker exports only `LOTAN_*`
 - **WHEN** the scheduler launches a worker pane for run `r1`
@@ -915,7 +887,7 @@ When a dispatched Research run ends with folded `worker.phase` `research.end` ca
 - **THEN** the scheduler journals no `focus.set` event, preserves E's P1 ceiling and allowances, reports a `research-drain-skipped` action, and reaps the Research pane
 
 ### Requirement: Auto-fingerprinting of all supervisor plugin skills and overlays
-`prompts.Resolve` / `prompts.ResolveAt` SHALL compute `Prompts.SupervisorSkill` over all regular `.lotan/skills/lotan-supervisor*.md` files, immediate `.lotan/skills/lotan-supervisor*/references/*.md` leaves (from the resolved core root), matching 3-layer overlay files (plus contributing `overlay.toml`, skipping `.agents/overlay/` in stealth), and enabled custom plugin skill files in `cfg.Supervisor.Plugins`, staying independent of `Prompts.Supervisor`.
+`prompts.Resolve` / `prompts.ResolveAt` SHALL compute `Prompts.SupervisorSkill` over all regular `.lotan/skills/lotan-supervisor*.md` files, immediate `.lotan/skills/lotan-supervisor*/references/*.md` leaves (from the resolved core root), matching user overlay files (plus contributing `overlay.toml`, never reading `.agents/overlay/`), and enabled custom plugin skill files in `cfg.Supervisor.Plugins`, staying independent of `Prompts.Supervisor`.
 
 #### Scenario: Editing any built-in plugin skill or its reference moves `SupervisorSkill` without moving `Supervisor`
 - **WHEN** `.lotan/skills/lotan-supervisor-closeout.md`, `.lotan/skills/lotan-supervisor-renovate.md`, or a `.md` file under `.lotan/skills/lotan-supervisor-alerts/references/` changes while `.lotan/skills/lotan-scheduler.md` is unchanged
@@ -942,7 +914,7 @@ When a dispatched Research run ends with folded `worker.phase` `research.end` ca
 - **AND** `ClosePane` continues to refuse terminals that carry `lotan.supervisor` without `lotan.fleet` and `lotan.bead`
 
 ### Requirement: Independent supervisor-skill fingerprinting
-`prompts.Resolve` / `prompts.ResolveAt` SHALL compute `Prompts.SupervisorSkill` over `.lotan/skills/lotan-supervisor.md`, `.lotan/skills/lotan-supervisor-alerts.md`, immediate regular `.md` files under `.lotan/skills/lotan-supervisor-alerts/references/` (from the resolved core root, including stealth `~/.lotan/user-assets/`), and matching files across the applicable overlay layers (skipping `.agents/overlay/` in stealth mode). `SupervisorSkill` SHALL stay independent of `Prompts.Supervisor` so edits never trigger `[compact]` resets.
+`prompts.Resolve` / `prompts.ResolveAt` SHALL compute `Prompts.SupervisorSkill` over `.lotan/skills/lotan-supervisor.md`, `.lotan/skills/lotan-supervisor-alerts.md`, immediate regular `.md` files under `.lotan/skills/lotan-supervisor-alerts/references/` (from the resolved core root, including `~/.lotan/user-assets/`), and matching files across the applicable user overlay layers (never reading `.agents/overlay/`). `SupervisorSkill` SHALL stay independent of `Prompts.Supervisor` so edits never trigger `[compact]` resets.
 
 #### Scenario: Editing `lotan-supervisor.md` never triggers `[compact]` reset
 - **WHEN** `.lotan/skills/lotan-supervisor.md` changes while `.lotan/skills/lotan-scheduler.md` is unchanged
@@ -1020,12 +992,103 @@ For the primary checkout (`[refresh] include_repo_root = true`), Phase 13 SHALL 
 
 ### Requirement: Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required
 
-Build `merged-pr` (`.beads/formulas/lotan-build*.formula.toml`) and epic closeout (`internal/supervisorflows/closeout.go`) SHALL NOT require rebasing onto `origin/main` or force-pushing (`--force-with-lease`). When GitHub reports the PR mergeable and not `BEHIND`, they SHALL squash-merge directly. Only when GitHub reports `CONFLICTING`, `DIRTY`, or `BEHIND` SHALL they sync via `git merge` (never `git rebase`) and push normally.
+Build `merged-pr` (`.beads/formulas/lotan-build*.formula.toml`) and epic closeout (`internal/supervisorflows/closeout.go`) SHALL NOT require rebasing onto `origin/main` or force-pushing (`--force-with-lease`). When GitHub reports the PR `MERGEABLE` and not `DIRTY` (including `CLEAN` and `BEHIND`), they SHALL squash-merge directly without syncing. Only when GitHub reports `CONFLICTING` or `DIRTY` SHALL they sync via `git merge` (never `git rebase`) and push normally.
 
 #### Scenario: Mergeable PR behind `main` without up-to-date branch protection squash-merges directly
-- **WHEN** a PR has green CI and GitHub reports `mergeable == "MERGEABLE"` and `mergeStateStatus == "CLEAN"` even though `main` has newer commits
+
+- **WHEN** a PR has green CI and GitHub reports `mergeable == "MERGEABLE"` with `mergeStateStatus == "CLEAN"` or `mergeStateStatus == "BEHIND"` even though `main` has newer commits
 - **THEN** Build `merged-pr` and epic closeout squash-merge directly without syncing or force-pushing
 
-#### Scenario: Conflicting or `BEHIND` PR syncs with `merge` and escalates merge conflicts
-- **WHEN** GitHub reports `CONFLICTING`, `DIRTY`, or `BEHIND` on an epic closeout PR
+#### Scenario: Conflicting PR syncs with `merge` and escalates merge conflicts
+
+- **WHEN** GitHub reports `CONFLICTING` or `DIRTY` on an epic closeout PR (never on `BEHIND` alone)
 - **THEN** epic closeout runs `git merge --no-edit <base>` (aborting via `git merge --abort` and emitting `merge-conflict` on conflict) and pushes with a normal fast-forward push on clean merge
+
+### Requirement: Recursive stripping of gitignored worktree build artifacts
+
+When `[worktree] strip_artifacts_enabled` is true, Lotan SHALL recursively strip nested directories matching `[worktree] artifact_dirs` from non-active linked worktrees (parked, dead-worker, or grace-period). Stripping SHALL never touch the primary checkout, active unparked runs, in-use process cwds, or symlinks, and SHALL delete a matched directory only after verifying both `git check-ignore -q -- ./<rel>` (exit `0`) and empty `git ls-files -z -- ./<rel>`.
+
+#### Scenario: Nested gitignored Rust and Node build directories are stripped from an idle worktree
+
+- **WHEN** a parked or grace-period linked worktree contains gitignored `rust/target/` and `internal/hubui/web/node_modules/` with no tracked files inside them
+- **THEN** artifact stripping removes both nested directories and leaves all tracked and untracked source files intact
+
+#### Scenario: Tracked or non-ignored files inside a matching directory name are preserved
+
+- **WHEN** an idle worktree contains a directory named `build/` that is not gitignored, or a gitignored `dist/` directory containing a force-added tracked file `dist/keep.txt`
+- **THEN** artifact stripping skips the directory and leaves every tracked and non-ignored file untouched
+
+#### Scenario: Symlinked artifact directory is never followed or deleted outside the worktree
+
+- **WHEN** an idle worktree contains a symlink named `target` pointing to a directory outside the worktree
+- **THEN** artifact stripping skips the symlink and leaves the external target directory untouched
+
+### Requirement: Per-runner Linux network namespace isolation via `pasta`
+Under `network = "isolated"`, Linux `bwrap` SHALL wrap `bwrap` (omitting `--unshare-net`) in `pasta --quiet --config-net -t none -u none -T <none|ports> -U none --no-map-gw`. It SHALL auto-forward loopback `[tracker] server_port`, merge local-only `allow_host_ports`, and ALWAYS refuse the local `lotan-server` port. Loopback `/etc/resolv.conf` nameservers SHALL be forwarded via `pasta --dns-forward` and a read-only temp `/etc/resolv.conf` bind.
+
+#### Scenario: Parallel isolated runners bind the same loopback port without colliding
+- **WHEN** two Linux workers run concurrently under `backend = "bwrap"` and `network = "isolated"` and each binds `127.0.0.1:4173`
+- **THEN** both binds succeed simultaneously, host loopback listeners (including `< 32768` and gateway-mapped addresses) are unreachable by default, and outbound TCP/UDP/DNS traffic works
+
+#### Scenario: Loopback tracker and explicit `allow_host_ports` bridge selectively while refusing `lotan-server`
+- **WHEN** `network = "isolated"` runs with a loopback `[tracker] server_port = 3307` and `allow_host_ports = [4318]`
+- **THEN** `pasta` forwards only TCP ports `3307,4318` (`-T 3307,4318 -U none`), while adding the configured local `lotan-server` port (e.g. `7420`) to `allow_host_ports` fails closed before spawn
+
+#### Scenario: Loopback `/etc/resolv.conf` (`systemd-resolved`) is bridged transparently
+- **WHEN** host `/etc/resolv.conf` lists `nameserver 127.0.0.53` and a worker starts under `network = "isolated"`
+- **THEN** `pasta` receives `--dns-forward 169.254.0.53`, `bwrap` read-only binds a generated `resolv.conf` naming `169.254.0.53` (preserving `search`/`options`), and `Cleanup` removes the temp file after exit
+
+### Requirement: Process-group termination for wrapped network-isolated sandboxes
+When a sandbox wrapper sets `WrapResult.ProcessGroup = true` (Linux `pasta` wrapping `bwrap`), `worker.Run` SHALL launch the child in its own process group (`Setpgid: true`), deliver `SIGINT`/`SIGTERM`/`SIGHUP` to `-pgid` (including in the post-Start catch-up window), and journal `-int(signal)` on `worker.finished` when a signalled wrapper exits `0` or `128+signal`.
+
+#### Scenario: Reaping a `pasta`-wrapped worker leaves zero orphaned processes and records signal exit
+- **WHEN** `lotan worker` running under `network = "isolated"` receives `SIGTERM` while the agent is active
+- **THEN** both `pasta` and `bwrap` (plus the inner agent PID namespace) terminate cleanly with zero orphaned processes and `worker.finished` records `exit_code: -15`
+
+### Requirement: Consumer worker panes run on the user-level asset roots
+
+A consumer pane SHALL get `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR` and `LOTAN_OPENSPEC_ROOT`, and `BEADS_DIR` only for a tracker under `~/.lotan`. Every pane, consumer or source, SHALL get `LOTAN_TRACKER_IDENTITY`: the tracker shape, host and port the launcher resolved from the user layers (only those three values, empty when the identity is invalid), set after `[worker.env]` and the inherited environment so neither can supply it. No pane SHALL get `LOTAN_STEALTH`. Harness flags SHALL be passed only for rendered directories that exist. A sandbox SHALL re-expose the existing user roots read-only, while every `config.toml` (including the repository user layer's own), tokens and other repositories' layers stay masked. A source pane keeps the checkout roots.
+
+#### Scenario: A consumer pane finds its build workflow from a worktree
+
+- **WHEN** a Build pane spawns in a linked worktree of an onboarded consumer repository
+- **THEN** its environment carries `LOTAN_ASSETS_ROOT` and `LOTAN_RENDERED_ROOT`, its Pi argv carries `--skill <rendered>/.agents/skills/lotan-build`, and the workflow path that skill names exists
+
+#### Scenario: Committed wrappers are not duplicated
+
+- **WHEN** the worktree still commits `.agents/skills/lotan-build/SKILL.md`
+- **THEN** the Pi argv carries a `--skill` for every other rendered skill but none for `lotan-build`
+
+#### Scenario: Claude and Codex panes get the rendered adapters
+
+- **WHEN** a consumer pane runs the `claude` or `codex` harness and the rendered root holds `.claude/` or `.codex/`
+- **THEN** the argv carries `--add-dir <rendered>/.claude`, or the environment carries `CODEX_HOME=<rendered>/.codex`
+
+#### Scenario: Missing rendered directories add no flag
+
+- **WHEN** a consumer repository was never onboarded and a Pi pane spawns
+- **THEN** its argv carries no `--skill`, and the sandbox adds no bind for the missing roots
+
+#### Scenario: The sandbox exposes the user roots read-only
+
+- **WHEN** a consumer pane runs under `bwrap` and writes to `$LOTAN_ASSETS_ROOT/.lotan/skills/x.md`
+- **THEN** the write fails, reading `$LOTAN_RENDERED_ROOT`, `~/.lotan/overlay/repos/<key>/lifecycle.toml` and `~/.lotan/overlay/repos/<key>/deploy/` succeeds, and neither `~/.lotan/server.token`, `~/.lotan/overlay/repos/<key>/config.toml` nor another repository's `~/.lotan/overlay/repos/<other>/` is readable
+
+#### Scenario: A sandboxed pane gets the tracker identity, not the config file
+
+- **WHEN** `~/.lotan/overlay/config.toml` sets a server tracker and a `[worker.env]` secret, and a pane spawns under a sandbox
+- **THEN** its `LOTAN_TRACKER_IDENTITY` carries that shape, host and port and nothing else, no `config.toml` is bound or readable in the pane, and its tracker commit resolves the host's identity
+
+### Requirement: Prompt fingerprints watch the resolved core, including Research
+
+The built-in `[prompts]` defaults SHALL name only existing core files, including the Research skill and formula. `prompts.Resolve` SHALL read `.lotan/` patterns under the core root (the source checkout, else `~/.lotan/user-assets`) and `.beads/formulas/` patterns under the formulas directory (the checkout, else `~/.beads/formulas`). It SHALL follow absolute core references, so updating the user core moves the fingerprints.
+
+#### Scenario: The defaults name existing files
+
+- **WHEN** no layer sets `[prompts]`
+- **THEN** `supervisor` is `.lotan/skills/lotan-scheduler.md` and `.lotan/skills/lotan-drain.md`, and `worker` is `.lotan/workflows/lotan-build.md`, `.lotan/skills/lotan-research.md`, and the `lotan-build`, `lotan-build-direct` and `lotan-research` formulas
+
+#### Scenario: Updating the installed research skill moves the worker fingerprint
+
+- **WHEN** `~/.lotan/user-assets/.lotan/skills/lotan-research.md` changes in a consumer repository
+- **THEN** the next spawn's `prompt_fingerprint` differs from the previous one

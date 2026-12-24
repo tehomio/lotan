@@ -21,9 +21,26 @@ type HarnessRunner interface {
 	Name() string
 }
 
+// VersionedHarnessRunner is a HarnessRunner that reports the version of the
+// harness it drives (for pi, the first line of pi --version), so a run can
+// record which build produced its trials. It is empty until known.
+type VersionedHarnessRunner interface {
+	HarnessRunner
+	HarnessVersion() string
+}
+
+// PreflightRunner checks, before any model call is spent, that every trial
+// of a run can execute: the harness resolves, the OS sandbox works and every
+// code grader tool is present. A failure is an ErrRefused.
+type PreflightRunner interface {
+	Preflight(ctx context.Context, graderTools []string) error
+}
+
 // WorktreeFixture materializes a pinned git commit as the trial's work
-// directory: a detached worktree of RepoRoot at Ref, with StripPaths removed
-// and then Overlays copied in (before the TrialSpec's Fixtures).
+// directory: a standalone single-commit checkout of RepoRoot's tree at Ref,
+// with StripPaths removed and then Overlays copied in (before the
+// TrialSpec's Fixtures). The host repository's objects, refs and remotes are
+// never part of it.
 type WorktreeFixture struct {
 	// RepoRoot is the host git repository root.
 	RepoRoot string
@@ -78,6 +95,9 @@ type TrialSpec struct {
 	AppendSystemPromptFile string
 	// ExcludeTools are tool names withheld from the agent.
 	ExcludeTools []string
+	// Secrets are additional secret values masked out of stdout, stderr, final
+	// text, trajectory, and grader output before truncation or return.
+	Secrets []string
 	// Thinking is the agent's thinking level; empty keeps the default.
 	Thinking string
 	// Worktree, when set, seeds the work directory from a pinned git commit
@@ -85,4 +105,8 @@ type TrialSpec struct {
 	Worktree *WorktreeFixture
 	// Mount, when set, relaxes surface isolation. Nil keeps the stock flags.
 	Mount *MountSpec
+	// BlockedReadPaths are host paths (normally the host repository) the
+	// sandboxed agent and graders must never read, whatever the tier.
+	// Worktree.RepoRoot is always blocked too.
+	BlockedReadPaths []string
 }

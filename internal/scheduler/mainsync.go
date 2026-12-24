@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -27,6 +28,19 @@ import (
 	"github.com/tehomio/lotan/internal/refresh"
 )
 
+const (
+	// mainSyncMaxConsecutiveFailures is the number of consecutive failed or
+	// timed-out main-sync attempts on the same HEAD before the circuit breaker
+	// opens and stops spawning new panes even as BaseSHA advances.
+	mainSyncMaxConsecutiveFailures = 3
+
+	// mainSyncRateWindow and mainSyncMaxSpawnsPerWindow cap the total number of
+	// main-sync panes spawned within a sliding time window, regardless of
+	// whether HEAD or BaseSHA moved.
+	mainSyncRateWindow         = time.Hour
+	mainSyncMaxSpawnsPerWindow = 3
+)
+
 // startMainSync hands a primary checkout that could not be merged
 // deterministically to a bounded `main-sync` agent pane.
 //
@@ -34,7 +48,11 @@ import (
 // journal (Board.MainSync), so a restarted scheduler sees the pane its
 // predecessor spawned and does not start a second. A (HEAD, base) SHA pair
 // whose last attempt failed or timed out is BACKED OFF silently until either
-// SHA moves — the same pair would fail the same way. A non-positive
+// SHA moves — the same pair would fail the same way. A circuit breaker also
+// caps consecutive failures on the same HEAD (mainSyncMaxConsecutiveFailures)
+// and total spawns per sliding window (mainSyncMaxSpawnsPerWindow per
+// mainSyncRateWindow), so advancing BaseSHA on a stuck primary checkout cannot
+// trigger unbounded LLM pane spawns. A non-positive
 // [refresh] main_sync_timeout_seconds disables the pane; the need is then
 // only reported.
 //
@@ -49,6 +67,12 @@ func (s *Scheduler) startMainSync(outcome refresh.Outcome, board model.Board, p 
 		return nil
 	}
 	if ms != nil && ms.BackedOffHead == outcome.HeadSHA && ms.BackedOffBase == outcome.BaseSHA {
+		return nil
+	}
+	if reason := mainSyncCircuitBreakerReason(ms, outcome.HeadSHA, s.Clock()); reason != "" {
+		report.Errors = append(report.Errors, fmt.Sprintf(
+			"%s: main-sync circuit breaker open (%s); resolve %s manually in %s",
+			label, reason, s.Config.Worktree.BaseRef, s.Config.RepoRoot))
 		return nil
 	}
 	if s.Config.Refresh.MainSyncTimeoutSeconds <= 0 {
@@ -101,6 +125,34 @@ func (s *Scheduler) startMainSync(outcome refresh.Outcome, board model.Board, p 
 	report.Add(MainSyncStartedKind, "", fmt.Sprintf(
 		"%s: spawned main-sync pane %s (%s)", label, paneID, outcome.Detail))
 	return nil
+}
+
+// mainSyncCircuitBreakerReason returns a non-empty reason when the circuit
+// breaker blocks a new main-sync spawn: either consecutive failures on the same
+// HEAD have reached mainSyncMaxConsecutiveFailures, or spawns within the
+// sliding mainSyncRateWindow have reached mainSyncMaxSpawnsPerWindow.
+func mainSyncCircuitBreakerReason(ms *model.MainSyncState, headSHA string, now time.Time) string {
+	if ms == nil {
+		return ""
+	}
+	if ms.ConsecutiveFailures >= mainSyncMaxConsecutiveFailures &&
+		(ms.BackedOffHead == "" || ms.BackedOffHead == headSHA) {
+		return fmt.Sprintf("%d consecutive failures on %s", ms.ConsecutiveFailures, shortSHA(headSHA))
+	}
+	recent := 0
+	for _, raw := range ms.RecentSpawns {
+		ts, ok := events.ParseTS(raw)
+		if !ok {
+			continue
+		}
+		if elapsed := now.Sub(ts); elapsed >= 0 && elapsed < mainSyncRateWindow {
+			recent++
+		}
+	}
+	if recent >= mainSyncMaxSpawnsPerWindow {
+		return fmt.Sprintf("%d spawns in the last %s", recent, mainSyncRateWindow)
+	}
+	return ""
 }
 
 // mainSyncArgv is the agent argv of a `main-sync` pane: the repo's [worker]

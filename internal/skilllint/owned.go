@@ -20,8 +20,10 @@ import (
 var ownedKinds = []string{"skills", "workflows"}
 
 // ownedPair is one neutral source and the wrapper linted with it: the repo
-// wrapper unless wrapper names another slot (the user-scope private one).
-type ownedPair struct{ kind, name, wrapper, core string }
+// wrapper unless wrapper names another slot (a rendered one). core is the
+// core asset directory relative to the lint root; anchor, for a pair of an
+// installed core, is the absolute core root its text names.
+type ownedPair struct{ kind, name, wrapper, core, anchor string }
 
 // coreDir is the core asset directory the pair's source lives under: .lotan,
 // or the legacy .shachar when the checkout holds only that.
@@ -35,9 +37,11 @@ func (p ownedPair) coreDir() string {
 func (p ownedPair) canonical() string { return p.coreDir() + "/" + p.kind + "/" + p.name + ".md" }
 func wrapperPath(name string) string  { return ".agents/skills/" + name + "/" + skillFile }
 
-// privateWrapperPath is the user-scope private wrapper slot of a skill.
-func privateWrapperPath(core, name string) string {
-	return core + "/pi-resources/skills/" + name + "/" + skillFile
+// renderedWrapperPath is the slot of a skill's wrapper in a rendered root
+// (rendered/ below a user core root or a repository home), relative to the
+// rendered root's parent.
+func renderedWrapperPath(name string) string {
+	return "rendered/" + wrapperPath(name)
 }
 
 func (p ownedPair) wrapperRel() string {
@@ -139,7 +143,7 @@ type Advertised struct {
 
 // OwnedAdvertised returns the advertised headers of every owned skill below
 // the Shachar source root or install root, reading each pair's wrapper (the
-// repo one, else the user-scope private one). A pair whose wrapper is missing
+// repo one, else the user render's). A pair whose wrapper is missing
 // or has no usable header is left out: lint reports that separately.
 func OwnedAdvertised(root string) ([]Advertised, error) {
 	var report Report
@@ -156,8 +160,8 @@ func OwnedAdvertised(root string) ([]Advertised, error) {
 	for _, p := range pairs {
 		rel := p.wrapperRel()
 		if !isRegular(filepath.Join(root, filepath.FromSlash(rel))) {
-			if private := privateWrapperPath(p.coreDir(), p.name); isRegular(filepath.Join(root, filepath.FromSlash(private))) {
-				rel = private
+			if rendered := renderedWrapperPath(p.name); isRegular(filepath.Join(root, filepath.FromSlash(rendered))) {
+				rel = rendered
 			}
 		}
 		data, err := t.read(rel)

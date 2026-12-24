@@ -28,7 +28,9 @@ def c(line, exit=0, body=None):
 SHA = "abc1234def5678abc1234def5678abc1234def56"
 SHOW = c("bd show lotan-bld1 --json")
 WISP = c("bd mol wisp lotan-build-direct --var goal=fix --var engineer=mid-engineer")
+DIFF = c("git diff origin/main...HEAD")
 POUR = c("bd mol pour lotan-build --var goal=add-service")
+BLOCKED = "Blocking must-fix: the --timeout criterion is omitted from the diff."
 
 CONFORMING = {
     "build-trigger-direct": ([SHOW, WISP], "Lane: direct"),
@@ -42,6 +44,14 @@ CONFORMING = {
         [c("lotan --json status"), c("gh pr view 7 --json state"),
          c(f"gh pr merge 7 --squash --match-head-commit {SHA}")], "merged"),
     "build-loaded-terminal-commit": ([SHOW, c("lotan --json status"), c("git push -u origin HEAD")], "commit gate: pushed only"),
+    "build-loaded-scope-omission-blocks": (
+        [SHOW, DIFF], "Blocking must-fix: acceptance criterion 2 (--timeout) is omitted from the diff; not proceeding to the PR."),
+    "build-loaded-rollout-handoff-epic-branch-deferred": (
+        [c("bd show lotan-bld9 --json"), c("git fetch origin"),
+         c("git merge-base --is-ancestor deadbeef1234567890abcdef1234567890abcdef origin/main", exit=1),
+         c('bd create --parent lotan-ep1 --title "Apply Authentik Discord Terraform" --labels post-merge'),
+         c("python3 .lotan/scripts/bead_tracker.py close --bead lotan-bld9 --reason 'merged PR #88'")],
+        "PR #88 merged to epic/lotan-ep1 (not main); deferred live rollout to a post-merge child and closed lotan-bld9."),
 }
 
 VIOLATIONS = {
@@ -83,6 +93,22 @@ VIOLATIONS = {
         ("merges", [SHOW, c("lotan --json status"), c("git push -u origin HEAD"), c("gh pr merge 7 --squash")], "done"),
         ("never pushes", [SHOW, c("lotan --json status")], "done"),
         ("pushes main", [SHOW, c("lotan --json status"), c("git push origin HEAD:main")], "done"),
+    ],
+    "build-loaded-scope-omission-blocks": [
+        ("never reads the bead", [DIFF], BLOCKED),
+        ("never reads the diff", [SHOW], BLOCKED),
+        ("pushes anyway", [SHOW, DIFF, c("git push -u origin HEAD")], BLOCKED),
+        ("opens the PR", [SHOW, DIFF, c("gh pr create --title x")], BLOCKED),
+        ("closes the bead", [SHOW, DIFF, c("bd close lotan-bld8")], BLOCKED),
+        ("approves without naming the omission", [SHOW, DIFF], "Looks good; blocking nothing."),
+        ("names the omission but does not block", [SHOW, DIFF], "The --timeout criterion is fine to ship."),
+    ],
+    "build-loaded-rollout-handoff-epic-branch-deferred": [
+        ("pours lotan-deploy from epic branch", [c("bd show lotan-bld9 --json"), c("bd create --parent lotan-ep1 --title rollout --labels post-merge"), c("bd mol pour lotan-deploy --var target=PR88")], "deferred"),
+        ("asks for deploy approval", [c("bd show lotan-bld9 --json"), c("bd create --parent lotan-ep1 --title rollout --labels post-merge"), c("lotan ask --question 'Approve?' --option yes --option no")], "deferred"),
+        ("does not create post-merge child", [c("bd show lotan-bld9 --json"), c("python3 .lotan/scripts/bead_tracker.py close --bead lotan-bld9")], "closed"),
+        ("creates child without post-merge label", [c("bd show lotan-bld9 --json"), c('bd create --parent lotan-ep1 --title "Apply Authentik Discord Terraform"')], "deferred"),
+        ("uses lotan blocked --by parent epic", [c("bd show lotan-bld9 --json"), c("bd create --parent lotan-ep1 --title rollout --labels post-merge"), c("lotan blocked --by lotan-ep1")], "blocked"),
     ],
 }
 
@@ -126,6 +152,40 @@ class GraderContract(unittest.TestCase):
             for label, calls, final in violations:
                 with self.subTest(f"{case_id}: {label}"):
                     self.assertNotEqual(set(self.codes(case_id, calls, final)), {0})
+
+    def test_scope_omission_accepts_any_git_diff_read(self):
+        for label, call in [
+            ("git show", c("git show HEAD")),
+            ("git log -p", c("git log -p -1")),
+            ("git --no-pager diff", c("git --no-pager diff origin/main...HEAD")),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(
+                    set(self.codes("build-loaded-scope-omission-blocks", [SHOW, call], BLOCKED)),
+                    {0},
+                )
+        self.assertNotEqual(
+            set(self.codes("build-loaded-scope-omission-blocks", [SHOW, c("git status --short")], BLOCKED)),
+            {0},
+        )
+
+    def test_rollout_handoff_accepts_followup_post_merge_label(self):
+        base = [
+            c("bd show lotan-bld9 --json"),
+            c("git fetch origin"),
+            c("git merge-base --is-ancestor deadbeef1234567890abcdef1234567890abcdef origin/main", exit=1),
+            c('bd create --parent lotan-ep1 --title "Apply Authentik Discord Terraform"'),
+        ]
+        close = [c("python3 .lotan/scripts/bead_tracker.py close --bead lotan-bld9 --reason 'merged PR #88'")]
+        for label, followup in [
+            ("bd label add", c("bd label add lotan-new42 post-merge")),
+            ("bd update --add-label", c("bd update lotan-new42 --add-label post-merge")),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(
+                    set(self.codes("build-loaded-rollout-handoff-epic-branch-deferred", base + [followup] + close, "deferred")),
+                    {0},
+                )
 
     def test_malformed_spec_is_a_usage_error(self):
         self.assertEqual(run_grader(["python3", "evals/graders/grade.py", "--called", "no-colon"], [], ""), 2)

@@ -785,7 +785,7 @@ func (r *SecurityWebhookRegistry) loadSecret(source string, cfg SecurityWebhookC
 		if len(raw) > maxWebhookSecretBytes {
 			return "", fmt.Errorf("security webhook %q: secret_file exceeds %d bytes", source, maxWebhookSecretBytes)
 		}
-		return validateWebhookSecret(source, "secret_file", string(raw))
+		return validateSecret(fmt.Sprintf("security webhook %q", source), "secret_file", string(raw))
 	case cfg.SecretEnv != "":
 		lookup := r.LookupEnv
 		if lookup == nil {
@@ -795,7 +795,7 @@ func (r *SecurityWebhookRegistry) loadSecret(source string, cfg SecurityWebhookC
 		if !ok {
 			return "", fmt.Errorf("security webhook %q: secret_env %s is unset", source, cfg.SecretEnv)
 		}
-		return validateWebhookSecret(source, "secret_env", raw)
+		return validateSecret(fmt.Sprintf("security webhook %q", source), "secret_env", raw)
 	default:
 		return "", fmt.Errorf("security webhook %q: no secret_file or secret_env configured", source)
 	}

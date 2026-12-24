@@ -41,6 +41,7 @@ func gateEq(a, b *HumanGate) bool {
 	return a.Kind == b.Kind && a.Action == b.Action && slices.Equal(a.Blockers, b.Blockers)
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Human-gated park episode events
 func TestHumanGateFoldsKindActionBlockers(t *testing.T) {
 	kinds := []string{"needs-spec", "excluded-label", "outside-focus", "exhausted", "unnamed-block", "strand"}
 	for _, k := range kinds {
@@ -67,6 +68,7 @@ func TestHumanGateFoldsKindActionBlockers(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Human-gated park episode events
 func TestHumanGateAlertedMatchingEpisode(t *testing.T) {
 	s := gateReplay(gateParked(gateT1, d{"kind": "strand"}))
 	if !s.HumanAlertPending() {
@@ -78,6 +80,7 @@ func TestHumanGateAlertedMatchingEpisode(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Human-gated park episode events
 func TestHumanGateAlertedStaleParkedAtIgnored(t *testing.T) {
 	for _, at := range []string{gateT2, ""} {
 		s := gateReplay(gateParked(gateT1, d{"kind": "strand"}), gateAlerted(at))
@@ -87,6 +90,7 @@ func TestHumanGateAlertedStaleParkedAtIgnored(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Human-gated park episode events
 func TestHumanGateBlockerCommentedAccumulates(t *testing.T) {
 	s := gateReplay(gateParked(gateT1, d{"blockers": []any{"b1", "b2"}}), gateCommented("b1", gateT1), gateCommented("b2", gateT1))
 	if !s.BlockerWasCommented("b1") || !s.BlockerWasCommented("b2") || s.BlockerWasCommented("b3") {
@@ -101,6 +105,7 @@ func TestHumanGateBlockerCommentedStaleIgnored(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Human-gated park episode events
 func TestHumanGateUnparkedClearsAll(t *testing.T) {
 	s := gateReplay(gateParked(gateT1, d{"kind": "strand"}), gateAlerted(gateT1), gateCommented("b1", gateT1),
 		evt(events.RunUnparked, d{"label": "needs-human"}))
@@ -109,6 +114,7 @@ func TestHumanGateUnparkedClearsAll(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Human-gated park episode events
 func TestHumanGateNewEpisodeResetsAlertAndComments(t *testing.T) {
 	s := gateReplay(gateParked(gateT1, d{"kind": "strand"}), gateAlerted(gateT1), gateCommented("b1", gateT1),
 		gateParked(gateT2, d{"kind": "strand"}))

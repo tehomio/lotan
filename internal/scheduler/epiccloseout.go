@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -28,7 +27,6 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/refresh"
@@ -74,6 +72,9 @@ type closeFacts struct {
 func (s *Scheduler) holdForCloseout(
 	rec beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport,
 ) (hold, engaged bool, err error) {
+	if handled, accHold, accErr := s.checkStandaloneAcceptance(rec, full, out, report); handled {
+		return accHold, true, accErr
+	}
 	g, herr := s.newGate(rec, full, out, report)
 	if herr != nil {
 		report.Errors = append(report.Errors, fmt.Sprintf("epic %s: %v — held open this tick", rec.ID, herr))
@@ -243,38 +244,16 @@ func (s *Scheduler) clearCloseout(epic, reason string, out *epicCloseOutcome) er
 	return nil
 }
 
-// resolveRelease is the [release] policy for labels. In stealth the checkout
-// is untrusted and never read: the repository layer and its overlay are
-// skipped whether or not the scheduler carries resolved roots.
+// resolveRelease is the [release] policy for labels over the repository's
+// lifecycle layers (config.LifecycleOptions): the core, the user layers and,
+// and the checkout.
 func (s *Scheduler) resolveRelease(labels []string) (lifecycleconfig.Release, error) {
-	repo := s.Config.RepoRoot
-	stealth := s.Config.Repo.Mode == config.RepoModeStealth
-	switch {
-	case s.Roots != nil:
-		repoRoot := repo
-		if stealth {
-			repoRoot = ""
-		}
-		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
-			CoreRoot:    s.Roots.CoreRoot,
-			GlobalDir:   s.Roots.GlobalDir,
-			RepoRoot:    repoRoot,
-			RepoHomeDir: s.Roots.RepoHomeDir,
-			Labels:      labels,
-		})
-	case stealth:
-		layout, err := config.ResolveLayout(repo)
-		if err != nil {
-			return lifecycleconfig.Release{}, err
-		}
-		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
-			CoreRoot:    config.UserAssetsDir(layout.HomeDir),
-			GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
-			RepoHomeDir: layout.RepoDir,
-			Labels:      labels,
-		})
+	opts, err := config.LifecycleOptions(s.Config.RepoRoot)
+	if err != nil {
+		return lifecycleconfig.Release{}, err
 	}
-	return lifecycleconfig.ResolveRelease(repo, labels)
+	opts.Labels = labels
+	return lifecycleconfig.ResolveReleaseLayered(opts)
 }
 
 // closeoutAwareHold wraps the tick's OpenSpec guard for one close plan: an
@@ -376,8 +355,9 @@ type EpicCloseoutAlert struct {
 
 // The fixed phrases of a closeout alert. Never tracker or workflow text.
 const (
-	closeoutPhraseFailed   = "epic release failed"
-	closeoutPhraseApproval = "epic release PR awaiting approval"
+	closeoutPhraseFailed              = "epic release failed"
+	closeoutPhraseApproval            = "epic release PR awaiting approval"
+	closeoutPhraseAcceptanceEscalated = "epic acceptance escalated"
 )
 
 // CloseoutAlerts is every closeout on board waiting on a person and not yet
@@ -389,9 +369,14 @@ func CloseoutAlerts(board model.Board) []EpicCloseoutAlert {
 		if !c.CloseoutAlertPending() {
 			continue
 		}
-		phrase := closeoutPhraseApproval
-		if c.Stage == model.CloseoutReleaseFailed {
+		var phrase string
+		switch c.Stage {
+		case model.CloseoutReleaseFailed:
 			phrase = closeoutPhraseFailed
+		case model.CloseoutAcceptanceEscalated:
+			phrase = closeoutPhraseAcceptanceEscalated
+		default:
+			phrase = closeoutPhraseApproval
 		}
 		out = append(out, EpicCloseoutAlert{Epic: id, Stage: c.Stage, UpdatedAt: c.UpdatedAt, Phrase: phrase})
 	}

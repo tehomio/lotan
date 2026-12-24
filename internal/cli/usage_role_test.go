@@ -106,6 +106,7 @@ func usageRoleExpect(t *testing.T, e usageRoleEnv, wantLine, wantRole, wantWrite
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status states the usage role
 func TestUsageRoleStatusWriter(t *testing.T) {
 	e := newUsageRoleEnv(t, "")
 	e.makeHome(t)
@@ -115,6 +116,7 @@ func TestUsageRoleStatusWriter(t *testing.T) {
 	usageRoleExpect(t, e, "usage: writer", "writer", e.key)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status states the usage role
 func TestUsageRoleStatusFollowerNamesTheWriter(t *testing.T) {
 	e := newUsageRoleEnv(t, "")
 	e.makeHome(t)
@@ -125,6 +127,7 @@ func TestUsageRoleStatusFollowerNamesTheWriter(t *testing.T) {
 	usageRoleExpect(t, e, "usage: follower (writer repo "+other+")", "follower", other)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status states the usage role
 func TestUsageRoleStatusWithoutAUsableRecordIsAFollower(t *testing.T) {
 	const want = "usage: follower (no writer record)"
 	writeRaw := func(t *testing.T, e usageRoleEnv, content string, mode os.FileMode) {
@@ -156,6 +159,7 @@ func TestUsageRoleStatusWithoutAUsableRecordIsAFollower(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status states the usage role
 func TestUsageRoleStatusLeavesTheLeaseAndRecordUntouched(t *testing.T) {
 	e := newUsageRoleEnv(t, "")
 	e.makeHome(t)
@@ -203,6 +207,7 @@ func usageRoleCountReads(t *testing.T) *int {
 	return &calls
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status states the usage role
 func TestUsageRoleStatusAPIModeNeverReadsTheRecord(t *testing.T) {
 	t.Run("api mode", func(t *testing.T) {
 		e := newUsageRoleEnv(t, "[usage]\nmode = \"api\"\n")

@@ -50,6 +50,7 @@ func findingIDs(fs []FindingView) (ids, severities []string) {
 	return ids, severities
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Research approval queue view
 func TestResearchApprovalListsOnlyOpenFindings(t *testing.T) {
 	f := approvalFixture(t)
 	in := f.inputs()
@@ -91,6 +92,7 @@ func TestResearchApprovalListsOnlyOpenFindings(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Research approval queue view
 func TestResearchApprovalSkipsOtherSteps(t *testing.T) {
 	f := newFixture(t)
 	f.registration = reg("alpha", nil)
@@ -132,6 +134,7 @@ func TestResearchApprovalsEmptyBoardNonNil(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Research approval queue view
 func TestResearchApprovalTrackerErrorKeepsRun(t *testing.T) {
 	in := approvalFixture(t).inputs()
 	in.ResearchFindings = []beads.Record{finding("f-1", "root-r:research:F1")}

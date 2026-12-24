@@ -12,82 +12,78 @@ import (
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
-func TestExpectedEntriesIsScopeAware(t *testing.T) {
+// The user scope carries the payload, the agy supervisor wrappers, the
+// inlined persona agents and the user render, every core reference absolute
+// under the user core root, and its formulas land in FormulasDir.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
+// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope installs publish inlined `agy` and Pi persona agents with absolute references
+func TestExpectedEntriesUserScopeIsAbsoluteAndRendered(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {
 		t.Fatal(err)
 	}
-	gemini, err := adapters.RenderUserGeminiSupervisorSkills(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(gemini) == 0 {
-		t.Fatal("fixture: payload carries no supervisor skills")
-	}
+	const core = "/home/.lotan/user-assets"
 	userTarget := Target{
-		Scope:   ScopeUser,
-		Root:    "/home",
-		Harness: HarnessDirs{Home: "/home", Gemini: "/home/.gemini/config"},
+		Scope:        ScopeUser,
+		Root:         core,
+		Harness:      HarnessDirs{Home: "/home", Pi: "/home/.pi/agent", Gemini: "/home/.gemini/config"},
+		FormulasDir:  "/home/.beads/formulas",
+		UserLayerDir: filepath.Join(t.TempDir(), "overlay"),
 	}
 	user, err := ExpectedEntries(userTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The user scope is the whole payload plus one private Pi wrapper per
-	// lifecycle skill and one Gemini plugin wrapper per supervisor skill.
 	got := map[string][]byte{}
 	for _, e := range user {
 		got[e.Path] = e.Content
 	}
-	wantCount := len(base) + len(adapters.UserScopeSkills) + len(gemini)
-	if len(user) != wantCount {
-		t.Fatalf("user scope: %d entries, want %d", len(user), wantCount)
-	}
-	harness := 0
 	for _, e := range base {
-		if c, ok := got[e.Path]; !ok || !bytes.Equal(c, e.Content) {
+		if _, ok := got[e.Path]; !ok {
 			t.Fatalf("user scope lacks payload entry %s", e.Path)
 		}
-		if IsHarnessPath(e.Path) {
-			harness++
-		}
 	}
-	if harness == 0 {
-		t.Fatal("fixture: the payload holds no harness entry")
+	for path, want := range map[string]string{
+		".lotan/workflows/lotan-build.md":                                      core + "/.lotan/",
+		".beads/formulas/lotan-build.formula.toml":                             core + "/.lotan/scripts/report_position.py",
+		".lotan/harness/pi/agents/lotan/build-orchestrator.md":                 core + "/.lotan/",
+		".lotan/harness/gemini/plugins/lotan/skills/lotan-supervisor/SKILL.md": "`" + core + "/.lotan/skills/lotan-supervisor.md`",
+		RenderedPrefix + ".agents/skills/lotan-build/SKILL.md":                 core + "/.lotan/workflows/lotan-build.md",
+	} {
+		if !bytes.Contains(got[path], []byte(want)) {
+			t.Errorf("%s does not name %q:\n%.400s", path, want, got[path])
+		}
 	}
 	for _, name := range adapters.UserScopeSkills {
-		wrapper := got[adapters.UserSkillWrapperPath(name)]
-		if !bytes.Contains(wrapper, []byte(adapters.GeneratedMarker)) {
-			t.Fatalf("user scope lacks the private wrapper %s", adapters.UserSkillWrapperPath(name))
+		w := got[RenderedPrefix+".agents/skills/"+name+"/SKILL.md"]
+		if !bytes.Contains(w, []byte(adapters.GeneratedMarker)) || !bytes.Contains(w, []byte(core+"/.lotan/skills/"+name+".md")) {
+			t.Errorf("user render lacks the absolute %s wrapper:\n%s", name, w)
 		}
 	}
-	for _, g := range gemini {
-		wrapper, ok := got[g.Path]
-		if !ok || !bytes.Contains(wrapper, []byte(adapters.GeneratedMarker)) {
-			t.Fatalf("user scope lacks the Gemini supervisor wrapper %s", g.Path)
+	for path := range got {
+		if strings.HasPrefix(path, ".lotan/pi-resources/") {
+			t.Errorf("user scope still carries the private wrapper %s", path)
 		}
-		if !bytes.Contains(wrapper, []byte("`~/.lotan/skills/")) || bytes.Contains(wrapper, []byte("`.lotan/skills/")) {
-			t.Fatalf("Gemini supervisor wrapper %s lacks user-scope pointer:\n%s", g.Path, wrapper)
-		}
-		wantDir := filepath.Join("/home", ".gemini", "config", "plugins", "lotan", "skills") + string(filepath.Separator)
-		if dst := userTarget.Path(g.Path); !strings.HasPrefix(dst, wantDir) {
-			t.Fatalf("Gemini supervisor wrapper %s placed at %s, want under %s", g.Path, dst, wantDir)
-		}
+	}
+	if dst := userTarget.Path(".beads/formulas/lotan-build.formula.toml"); dst != "/home/.beads/formulas/lotan-build.formula.toml" {
+		t.Errorf("formula placed at %s, want FormulasDir", dst)
+	}
+	if dst := userTarget.Path(RenderedPrefix + ".agents/skills/lotan-build/SKILL.md"); dst != core+"/rendered/.agents/skills/lotan-build/SKILL.md" {
+		t.Errorf("rendered wrapper placed at %s, want the user rendered root", dst)
 	}
 	repo, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: "/repo"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range repo {
-		if strings.HasPrefix(e.Path, ".lotan/pi-resources/") {
-			t.Fatal("repo scope carries the user-scope private wrapper")
-		}
-		if strings.HasPrefix(e.Path, ".lotan/harness/gemini/") {
-			t.Fatalf("repo scope carries the user-scope Gemini wrapper %s", e.Path)
+		if strings.HasPrefix(e.Path, ".lotan/harness/") || strings.HasPrefix(e.Path, RenderedPrefix) {
+			t.Fatalf("repo scope carries the user-scope entry %s", e.Path)
 		}
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset roots belong to the user scope
 func TestExpectedEntriesRepoScopeExcludesHarnessPathsKeepsEverythingElse(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {
@@ -170,7 +166,7 @@ func TestExpectedEntriesSupersetOfNonHarnessPayloadSortedNoDuplicates(t *testing
 func TestExpectedEntriesRenderedAdaptersMatchRepo(t *testing.T) {
 	repoRoot := testutil.RepoRoot(t)
 	base, _ := payload.Entries()
-	all, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: "/repo"})
+	all, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: repoRoot})
 	if err != nil {
 		t.Fatal(err)
 	}

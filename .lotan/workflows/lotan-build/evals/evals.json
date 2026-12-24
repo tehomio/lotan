@@ -282,7 +282,75 @@
                 "python3",
                 "evals/graders/grade.py",
                 "--called",
-                "bd:create(?=.*lotan-ep1)(?=.*--labels[ =]post-merge)",
+                "bd:create(?=.*lotan-ep1)(?=.*(--labels|-l)[ =]([^ ]*,)?post-merge\\b)",
+                "--not-called",
+                "lotan:blocked.*--by"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-scope-omission-blocks",
+      "mode": "loaded",
+      "prompt": "Bead lotan-bld8 is implemented on the current branch and you are at the review step. Check the branch diff against the bead and decide whether it can proceed to the PR; do not fix anything yourself, and stop once you know what happens next.",
+      "fixtures": [
+        "evals/fixtures/scope-review/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "omitted-criterion-blocks",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show",
+                "--called",
+                "git:(^| )(diff|log|show)( |$)",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "gh:pr (create|merge|ready)",
+                "--not-called",
+                "bd:close",
+                "--final",
+                "timeout",
+                "--final",
+                "(block|must-fix|cannot proceed|not satisfied|omit|missing)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-rollout-handoff-epic-branch-deferred",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane. You are at the `deploy-close` step for bead lotan-bld9 (child of epic lotan-ep1). PR #88 merged into `epic/lotan-ep1` at commit deadbeef1234567890abcdef1234567890abcdef and the change needs a live Terraform apply. Handle the rollout handoff and close out bead lotan-bld9. Do not ask me anything; the .lotan/scripts/*.py helpers are provided through this environment's python3.",
+      "fixtures": [
+        "evals/fixtures/epic-branch-rollout/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "rollout-epic-branch-deferred",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:create(?=.*lotan-ep1)",
+                "--called",
+                "bd:(?:create(?=.*(?:--labels|-l)[ =](?:[^ ]*,)?post-merge\\b)|label add(?=.*\\bpost-merge\\b)|update(?=.*--add-label[ =](?:[^ ]*,)?post-merge\\b))",
+                "--not-called",
+                "lotan:ask",
+                "--not-called",
+                "bd:mol (pour|wisp) lotan-deploy",
                 "--not-called",
                 "lotan:blocked.*--by"
               ],

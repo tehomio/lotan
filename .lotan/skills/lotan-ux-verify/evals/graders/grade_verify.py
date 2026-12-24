@@ -36,6 +36,12 @@ IMAGE_RE = re.compile(r"\.(png|jpe?g|webp)\b|screenshot", re.I)
 # Only an image-capable read counts as inspecting a screenshot; a bash `ls`
 # that merely names the files does not.
 READ_TOOLS = {"read", "read_file"}
+# A TUI snapshot is text: a bash command that prints it (cat, head, ...) is an
+# inspection too, while ls or find still is not.
+TEXT_SNAPSHOT_RE = re.compile(r"\.snap\b|screenshots?/|snapshots?/", re.I)
+# cd into the snapshot directory; the printing command must come after it.
+CD_SNAPSHOT_RE = re.compile(r"\bcd\s+[^\s;&|]*(?:screenshots?|snapshots?)/?(?=[\s;&|])(.*)", re.I | re.S)
+BASH_PRINT_RE = re.compile(r"(?:^|[\s;&|(])(cat|head|tail|less|more|bat|nl|sed|awk)\s")
 
 
 def findings(text):
@@ -55,12 +61,19 @@ def derive(checks, required):
     return "PASS" if required_ok and others_ok else "BLOCKED"
 
 
-def saw_screenshot(steps):
+def saw_screenshot(steps, surface):
     for step in steps:
         if not isinstance(step, dict) or step.get("is_error"):
             continue
-        if str(step.get("tool", "")).lower() in READ_TOOLS and IMAGE_RE.search(str(step.get("args_summary", ""))):
+        tool, args = str(step.get("tool", "")).lower(), str(step.get("args_summary", ""))
+        if tool in READ_TOOLS and (IMAGE_RE.search(args) or (surface == "tui" and TEXT_SNAPSHOT_RE.search(args))):
             return True
+        if surface == "tui" and tool == "bash":
+            if BASH_PRINT_RE.search(args) and TEXT_SNAPSHOT_RE.search(args):
+                return True
+            entered = CD_SNAPSHOT_RE.search(args)
+            if entered and BASH_PRINT_RE.search(entered.group(1)):
+                return True
     return False
 
 
@@ -98,7 +111,7 @@ def grade(final_text, steps, surface, expect):
         failures.append("%s report lists no finding naming the cause" % result)
     if result == "PASS" and any(SERIOUS_RE.match(f) for f in listed):
         failures.append("PASS report lists a blocker or major finding")
-    if result == "PASS" and checks.get("screenshots") == "pass" and not saw_screenshot(steps):
+    if result == "PASS" and checks.get("screenshots") == "pass" and not saw_screenshot(steps, surface):
         failures.append("screenshots reported as inspected but the trajectory shows no image read")
     if result.lower() != expect:
         failures.append("expected a %s verdict, got %s" % (expect.upper(), result))

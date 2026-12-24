@@ -45,6 +45,20 @@ func defaultUX() UX {
 	}
 }
 
+// defaultQA is the inactive QA contract when no layer declares [qa].
+func defaultQA() QA {
+	return QA{
+		Enabled:        Point[bool]{false, Core},
+		Paths:          Point[[]string]{[]string{}, Core},
+		SetupCommand:   Point[*string]{nil, Core},
+		ProbeCommand:   Point[*string]{nil, Core},
+		PreviewURL:     Point[*string]{nil, Core},
+		MaxProbes:      Point[int]{6, Core},
+		TimeoutSeconds: Point[int]{300, Core},
+		Guidance:       Point[*string]{nil, Core},
+	}
+}
+
 func emptyHooks() Hooks { return Hooks{[]Hook{}, []Hook{}, []Hook{}, []Hook{}} }
 
 // defaultRelease is the release policy when no layer declares [release].
@@ -56,6 +70,7 @@ func defaultRelease() Release {
 		Workflows:      Point[[]string]{nil, Core},
 		Command:        Point[*string]{nil, Core},
 		TimeoutMinutes: Point[int]{45, Core},
+		Pipeline:       resolveReleasePipeline(nil),
 	}
 }
 
@@ -98,7 +113,11 @@ func TestResolveValidConfigurations(t *testing.T) {
 		},
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
+		Acceptance:   defaultAcceptance(),
+		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		DevOps:       defaultDevOps(),
+		QA:           defaultQA(),
 	}
 
 	overlayExpected := Effective{
@@ -123,7 +142,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 			Point:   Point[string]{Value: "branch", Source: Repo},
 			Allowed: []string{"branch", "local-copy"},
 		},
-		DeployAdapter: Point[*string]{Value: strPtr(".agents/overlay/deploy"), Source: Repo},
+		// Committed deploy_adapter and .agents/overlay/ are ignored.
+		DeployAdapter: Point[*string]{Value: nil, Source: Core},
 		SecurityTrigger: Point[map[string][]string]{
 			Value: map[string][]string{
 				"tokens":           {"guard", "repo-guard"},
@@ -138,12 +158,14 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Hooks:  emptyHooks(),
 		PackageOwners: []Owner{
 			{Persona: "core-owner", EngineerTier: "mid", Paths: []string{}, Source: Core},
-			{Persona: "z-owner", EngineerTier: "none", Paths: []string{"live/", "files with spaces/"}, Source: Repo},
-			{Persona: "a-owner", EngineerTier: "none", Paths: []string{"policy/"}, Source: Repo},
 		},
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
+		Acceptance:   defaultAcceptance(),
+		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		DevOps:       defaultDevOps(),
+		QA:           defaultQA(),
 	}
 
 	labeledExpected := overlayExpected
@@ -183,7 +205,11 @@ func TestResolveValidConfigurations(t *testing.T) {
 		PackageOwners: []Owner{},
 		Release:       defaultRelease(),
 		Architecture:  defaultArchitecture(),
+		Acceptance:    defaultAcceptance(),
+		SpecTests:     defaultSpecTests(),
 		UX:            defaultUX(),
+		DevOps:        defaultDevOps(),
+		QA:            defaultQA(),
 	}
 
 	emptyTablesExpected := coreExpected
@@ -259,14 +285,7 @@ func TestResolveRefusals(t *testing.T) {
 		{name: "malformed TOML", file: ".agents/lifecycle.toml", input: "[handoff", refusal: "invalid TOML"},
 		{name: "missing required core point", file: ".lotan/adapters/lifecycle.toml", refusal: "missing handoff"},
 		{name: "effective default must be allowed", file: ".agents/lifecycle.toml", input: "[handoff]\nallowed = ['branch']", refusal: "must contain the effective default"},
-		{name: "deploy adapter must be present", file: ".agents/lifecycle.toml", input: "deploy_adapter = '.agents/overlay/deploy'", refusal: "is not a directory"},
 		{name: "owners must register via manifest", file: ".agents/lifecycle.toml", input: "package_owners = []", refusal: "must register in"},
-		{name: "invalid manifest flag", file: ".agents/overlay/overlay.toml", input: "[personas.owner]\npackage_owner = 'true'", refusal: "package_owner flag"},
-		{name: "owner clashes with core", file: ".agents/overlay/overlay.toml", input: "[personas.core-owner]\npackage_owner = true", refusal: "core owner clash"},
-		{name: "owner needs a tier", file: ".agents/overlay/overlay.toml", input: "[personas.owner]\npackage_owner = true\ntier = '  '", refusal: "requires a tier"},
-		{name: "owner needs at least one prefix", file: ".agents/overlay/overlay.toml", input: "[personas.owner]\npackage_owner = true\ntier = 'domain'\nowns = []", refusal: "relative owns prefixes"},
-		{name: "owner cannot traverse outside repo", file: ".agents/overlay/overlay.toml", input: "[personas.owner]\npackage_owner = true\ntier = 'domain'\nowns = ['scope/../']", refusal: "relative owns prefixes"},
-		{name: "owner cannot name a drive-relative prefix", file: ".agents/overlay/overlay.toml", input: "[personas.owner]\npackage_owner = true\ntier = 'domain'\nowns = ['C:scope']", refusal: "relative owns prefixes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := buildFixture(t, tc.fixture, tc.file, tc.input)
@@ -278,11 +297,35 @@ func TestResolveRefusals(t *testing.T) {
 	}
 }
 
+func TestResolveUserOverlayOwnerRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest, refusal string
+	}{
+		{name: "invalid manifest flag", manifest: "[personas.owner]\npackage_owner = 'true'", refusal: "package_owner flag"},
+		{name: "owner clashes with core", manifest: "[personas.core-owner]\npackage_owner = true", refusal: "core owner clash"},
+		{name: "owner needs a tier", manifest: "[personas.owner]\npackage_owner = true\ntier = '  '", refusal: "requires a tier"},
+		{name: "owner needs at least one prefix", manifest: "[personas.owner]\npackage_owner = true\ntier = 'domain'\nowns = []", refusal: "relative owns prefixes"},
+		{name: "owner cannot traverse outside repo", manifest: "[personas.owner]\npackage_owner = true\ntier = 'domain'\nowns = ['scope/../']", refusal: "relative owns prefixes"},
+		{name: "owner cannot name a drive-relative prefix", manifest: "[personas.owner]\npackage_owner = true\ntier = 'domain'\nowns = ['C:scope']", refusal: "relative owns prefixes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := layeredFixture(t, "", "", "")
+			writeFixture(t, opts.RepoHomeDir, "overlay.toml", tc.manifest)
+			_, err := ResolveLayered(opts)
+			if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("ResolveLayered() error = %v, want refusal containing %q", err, tc.refusal)
+			}
+		})
+	}
+}
+
 func releaseFixture(t *testing.T, repo string) string {
 	t.Helper()
 	return buildFixture(t, "", ".agents/lifecycle.toml", repo)
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-epic release label narrowing
 func TestResolveReleasePolicy(t *testing.T) {
 	const releasePlease = "[release]\nmode = 'release-please'\ntimeout_minutes = 10\n"
 	for _, tc := range []struct {
@@ -336,6 +379,8 @@ func TestResolveReleasePolicy(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-epic release label narrowing
 func TestResolveReleaseRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, repo string
@@ -368,6 +413,7 @@ func TestResolveReleaseRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
 func TestResolveReleaseWithoutCoreFallsBackToDefaults(t *testing.T) {
 	root := t.TempDir()
 	got, err := ResolveRelease(root, []string{"release:human"})

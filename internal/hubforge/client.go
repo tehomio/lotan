@@ -44,6 +44,9 @@ const (
 	perPage = 100
 	// listPages is how many pages ListOpenPRs reads: 200 pull requests.
 	listPages = 2
+	// OpenPRListCap is the most open pull requests ListOpenPRSummaries
+	// reads; a list this long may be truncated.
+	OpenPRListCap = listPages * perPage
 	// maxPRHydrateConcurrency bounds the parallel per-PR detail and CI lookups
 	// performed by ListOpenPRs.
 	maxPRHydrateConcurrency = 10
@@ -114,6 +117,9 @@ type Client struct {
 	now     func() time.Time // nil means time.Now; overridable in tests
 
 	cache *etagCache
+	// actionsGuard closes Actions polling while the quota is below
+	// forge.ActionsRateLimitFloor (actions.go).
+	actionsGuard forge.RateGuard
 
 	rlMu             sync.Mutex
 	rateLimitedUntil time.Time
@@ -391,6 +397,8 @@ type apiResult struct {
 	// token is the credential the call was made with, kept so a 200-OK body
 	// that echoes it can be scrubbed by the caller.
 	token string
+	// notModified is set when the answer is a cached body served for a 304.
+	notModified bool
 }
 
 // endpoint is apiURL + p (already path-escaped) + the query.
@@ -551,7 +559,7 @@ func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) 
 					if len(hdr.Values("Link")) == 0 && len(cached.link) > 0 {
 						hdr["Link"] = slices.Clone(cached.link)
 					}
-					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok}, tok, nil
+					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok, notModified: true}, tok, nil
 				}
 			case http.StatusOK:
 				if etag := strings.TrimSpace(res.header.Get("ETag")); etag != "" {
@@ -825,14 +833,24 @@ type prHydrateResult struct {
 // many open PRs stay well within request timeouts. Any read failure cancels
 // remaining lookups and is returned.
 func (c *Client) hydratePRs(ctx context.Context, ref repoRef, prs []supervisorforge.PRSummary) error {
+	return c.hydratePRsWithDetail(ctx, ref, prs, nil)
+}
+
+// hydratePRsWithDetail is hydratePRs that skips the /pulls/{number} read for
+// every entry whose already-read detail is in known (indexed like prs).
+func (c *Client) hydratePRsWithDetail(ctx context.Context, ref repoRef, prs []supervisorforge.PRSummary, known []*prWire) error {
 	results := make([]prHydrateResult, len(prs))
 	tasks := make([]func(context.Context) error, 0, len(prs)*3)
 	for i := range prs {
 		idx := i
 		pr := prs[i]
-		tasks = append(tasks, func(ctx context.Context) error {
-			return c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &results[idx].detail)
-		})
+		if idx < len(known) && known[idx] != nil {
+			results[idx].detail = *known[idx]
+		} else {
+			tasks = append(tasks, func(ctx context.Context) error {
+				return c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &results[idx].detail)
+			})
+		}
 		if isHexSHA(pr.HeadSHA) {
 			tasks = append(tasks,
 				func(ctx context.Context) error {
@@ -907,16 +925,72 @@ func (c *Client) hydratePRs(ctx context.Context, ref repoRef, prs []supervisorfo
 			pr.ChecksState = "PENDING"
 			continue
 		}
-		var states []string
-		for _, r := range newestPerWorkflow(res.runs) {
-			states = append(states, runState(r.Status, r.Conclusion))
-		}
-		if len(res.combined.Statuses) > 0 {
-			states = append(states, statusVerdict(res.combined.State))
-		}
-		pr.ChecksState = foldChecks(states)
+		pr.ChecksState, pr.ChecksHeld = foldRunsAndStatus(res.runs, res.combined)
 	}
 	return nil
+}
+
+// HydratePRs reads detail (BaseSHA, Mergeable, MergeStateStatus) and folds
+// ChecksState for only the given pull requests, so a caller holding
+// ListOpenPRSummaries results can hydrate just the ones it selected. The
+// returned slice is a copy; prs is not modified. A read failure is returned.
+func (c *Client) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, pr := range prs {
+		if err := checkNumber(pr.Number); err != nil {
+			return nil, err
+		}
+	}
+	out := append([]supervisorforge.PRSummary(nil), prs...)
+	if len(out) == 0 {
+		return out, nil
+	}
+	if err := c.hydratePRs(ctx, ref, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetPR reads pull request number from GET /pulls/{number}. It returns the
+// summary, the merge commit SHA (only when merged), and whether the pull
+// request was merged. An open pull request is hydrated with Mergeable,
+// MergeStateStatus and ChecksState; a closed or merged one is not, since its
+// checks no longer gate anything.
+func (c *Client) GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	if err := checkNumber(number); err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	var w prWire
+	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(number)), nil, nil, &w); err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	pr := supervisorforge.PRSummary{
+		Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
+		Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
+	}
+	if w.User != nil {
+		pr.Author = w.User.Login
+	}
+	merged := w.merged()
+	mergeCommit := ""
+	if merged {
+		mergeCommit = w.MergeCommit
+	}
+	if w.prState() == model.PrOpen {
+		prs := []supervisorforge.PRSummary{pr}
+		if err := c.hydratePRsWithDetail(ctx, ref, prs, []*prWire{&w}); err != nil {
+			return supervisorforge.PRSummary{}, "", false, err
+		}
+		pr = prs[0]
+	}
+	return pr, mergeCommit, merged, nil
 }
 
 // ListOpenPRSummaries is ListOpenPRs without the per-pull-request detail and
@@ -1004,6 +1078,38 @@ func (c *Client) runsForSHA(ctx context.Context, ref repoRef, sha string, pages 
 	return runs, err
 }
 
+// workflowRunPages is how many pages of runs WorkflowRunsForSHA reads (400).
+const workflowRunPages = 4
+
+// WorkflowRunsForSHA is every workflow run whose head commit is exactly sha.
+// A malformed SHA or a failed read is an error, never an empty success.
+func (c *Client) WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	if !isHexSHA(sha) {
+		return nil, errors.New("hubforge: workflow runs refused: head SHA is not a commit id")
+	}
+	runs, err := c.runsForSHA(ctx, ref, sha, workflowRunPages)
+	if err != nil {
+		return nil, err
+	}
+	return toWorkflowRuns(runs), nil
+}
+
+func toWorkflowRuns(runs []runWire) []github.WorkflowRun {
+	out := make([]github.WorkflowRun, 0, len(runs))
+	for _, r := range runs {
+		created, _ := time.Parse(time.RFC3339, r.CreatedAt)
+		out = append(out, github.WorkflowRun{
+			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
+			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created,
+		})
+	}
+	return out
+}
+
 // newestPerWorkflow keeps the highest-id run of each workflow; a run with no
 // workflow id is kept as is.
 func newestPerWorkflow(runs []runWire) []runWire {
@@ -1038,25 +1144,45 @@ func (c *Client) combinedStatus(ctx context.Context, ref repoRef, sha string) (s
 	return s, err
 }
 
-// checkStates is the verdict of every check on sha: the newest Actions run of
-// each workflow, and the combined commit status when a reporter has posted.
-func (c *Client) checkStates(ctx context.Context, ref repoRef, sha string) ([]string, error) {
-	runs, err := c.runsForSHA(ctx, ref, sha, 1)
-	if err != nil {
-		return nil, err
-	}
+// foldRunsAndStatus folds the newest run of each workflow and the combined
+// commit status into one verdict. held is set when the verdict is "FAILURE"
+// only because the forge holds workflow runs for approval (action_required, no
+// job ran), so nothing has actually failed.
+func foldRunsAndStatus(runs []runWire, combined statusWire) (verdict string, held bool) {
 	var states []string
+	heldRuns := 0
 	for _, r := range newestPerWorkflow(runs) {
-		states = append(states, runState(r.Status, r.Conclusion))
-	}
-	combined, err := c.combinedStatus(ctx, ref, sha)
-	if err != nil {
-		return nil, err
+		st := runState(r.Status, r.Conclusion)
+		states = append(states, st)
+		if st == "FAILURE" && strings.EqualFold(r.Conclusion, "action_required") {
+			heldRuns++
+		}
 	}
 	if len(combined.Statuses) > 0 {
 		states = append(states, statusVerdict(combined.State))
 	}
-	return states, nil
+	failed := 0
+	for _, s := range states {
+		if s == "FAILURE" {
+			failed++
+		}
+	}
+	return foldChecks(states), heldRuns > 0 && heldRuns == failed
+}
+
+// checkVerdict is the folded verdict of every check on sha (see
+// foldRunsAndStatus) and whether it is held for approval.
+func (c *Client) checkVerdict(ctx context.Context, ref repoRef, sha string) (string, bool, error) {
+	runs, err := c.runsForSHA(ctx, ref, sha, 1)
+	if err != nil {
+		return "", false, err
+	}
+	combined, err := c.combinedStatus(ctx, ref, sha)
+	if err != nil {
+		return "", false, err
+	}
+	verdict, held := foldRunsAndStatus(runs, combined)
+	return verdict, held, nil
 }
 
 // runState maps one Actions run: failed, timed-out, unstartable or
@@ -1409,7 +1535,9 @@ func (c *Client) reopenPR(ctx context.Context, ref repoRef, number int) error {
 
 // CIState is the pessimistic CI verdict on exactly headSHA: the newest Actions
 // run of each workflow and the combined commit status. model.CiUnknown means no
-// check has reported; a malformed SHA or a failed read is an error (never a
+// check has reported, or every failing run is only held for approval
+// (action_required, usual on a bot's Release Please PR: no job ran, so nothing
+// failed and a nudge is what starts CI, as ReleasePRManager treats it); a malformed SHA or a failed read is an error (never a
 // guessed verdict).
 func (c *Client) CIState(ctx context.Context, repo hubstore.Repo, headSHA string) (model.CiState, error) {
 	ref, err := c.resolve(repo)
@@ -1423,11 +1551,14 @@ func (c *Client) ciState(ctx context.Context, ref repoRef, headSHA string) (mode
 	if !isHexSHA(headSHA) {
 		return model.CiUnknown, errors.New("hubforge: CI state refused: head SHA is not a commit id")
 	}
-	states, err := c.checkStates(ctx, ref, headSHA)
+	verdict, held, err := c.checkVerdict(ctx, ref, headSHA)
 	if err != nil {
 		return model.CiUnknown, err
 	}
-	return ciOf(foldChecks(states)), nil
+	if held {
+		return model.CiUnknown, nil
+	}
+	return ciOf(verdict), nil
 }
 
 // MarkReady takes draft pull request number out of draft (GraphQL
@@ -1749,6 +1880,36 @@ func (a *PullRequestsAdapter) BranchHeadSHA(ctx context.Context, repo hubstore.R
 // its head still is expectedHeadSHA.
 func (a *PullRequestsAdapter) UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error {
 	return a.c.UpdateBranch(ctx, repo, number, expectedHeadSHA)
+}
+
+// GetPR reads one pull request, hydrated when open; see Client.GetPR.
+func (a *PullRequestsAdapter) GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
+	return a.c.GetPR(ctx, repo, number)
+}
+
+// HydratePRs hydrates only the given pull requests; see Client.HydratePRs.
+func (a *PullRequestsAdapter) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	return a.c.HydratePRs(ctx, repo, prs)
+}
+
+// WorkflowRunsForSHA is every workflow run whose head commit is exactly sha.
+func (a *PullRequestsAdapter) WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
+	return a.c.WorkflowRunsForSHA(ctx, repo, sha)
+}
+
+// ClosePR closes pull request number, first posting comment when non-empty.
+func (a *PullRequestsAdapter) ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error {
+	return a.c.ClosePR(ctx, repo, number, comment)
+}
+
+// ReopenPR reopens a closed pull request number.
+func (a *PullRequestsAdapter) ReopenPR(ctx context.Context, repo hubstore.Repo, number int) error {
+	return a.c.ReopenPR(ctx, repo, number)
+}
+
+// CIState is the pessimistic CI verdict on exactly headSHA.
+func (a *PullRequestsAdapter) CIState(ctx context.Context, repo hubstore.Repo, headSHA string) (model.CiState, error) {
+	return a.c.CIState(ctx, repo, headSHA)
 }
 
 // SupervisorClient is the supervisorforge.Client for repo (for
@@ -2117,20 +2278,18 @@ func (f *forgeAdapter) ReplyToReviewComment(number int64, commentID, body string
 }
 
 // CIState is the pessimistic verdict of headSHA's Actions runs and combined
-// commit status; model.CiUnknown when nothing reports or a read fails.
+// commit status (Client.ciState: held action_required runs are unknown, not
+// failed); model.CiUnknown when nothing reports or a read fails.
 func (f *forgeAdapter) CIState(headSHA, _ string) model.CiState {
 	if !isHexSHA(headSHA) {
 		return model.CiUnknown
 	}
-	states, err := f.c.checkStates(context.Background(), f.ref, headSHA)
+	state, err := f.c.ciState(context.Background(), f.ref, headSHA)
 	if err != nil {
 		return model.CiUnknown
 	}
-	return ciOf(foldChecks(states))
+	return state
 }
-
-// workflowRunPages is how many pages of runs WorkflowRunsForSHA reads (400).
-const workflowRunPages = 4
 
 // WorkflowRunsForSHA is every workflow run whose head commit is exactly
 // headSHA; ok is false for a malformed SHA or a failed read (never an empty
@@ -2143,15 +2302,7 @@ func (f *forgeAdapter) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun,
 	if err != nil {
 		return nil, false
 	}
-	out := make([]github.WorkflowRun, 0, len(runs))
-	for _, r := range runs {
-		created, _ := time.Parse(time.RFC3339, r.CreatedAt)
-		out = append(out, github.WorkflowRun{
-			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
-			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created,
-		})
-	}
-	return out, true
+	return toWorkflowRuns(runs), true
 }
 
 // baseListPages bounds how far PullRequestsForBase scans for a filtered state.

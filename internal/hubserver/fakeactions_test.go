@@ -2,6 +2,7 @@ package hubserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -30,6 +32,11 @@ type fakeBeadWriter struct {
 	records map[string]beads.Record
 	order   []string
 	notes   map[string][]string
+	// metadata, deps and created record what the bead routes wrote, for
+	// assertions: the latest metadata per bead, each (issue, depends-on, type)
+	// edge and each create request.
+	deps    []string
+	created []doltbeads.CreateBeadRequest
 }
 
 func newFakeBeadWriter(existing ...beads.Record) *fakeBeadWriter {
@@ -58,7 +65,7 @@ func (f *fakeBeadWriter) Show(id string) (beads.Record, error) {
 func (f *fakeBeadWriter) Create(req doltbeads.CreateBeadRequest) (beads.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, id := range append(slices.Clone(req.Blockers), req.Parent) {
+	for _, id := range append(append(slices.Clone(req.Blockers), req.CausedBy...), req.Parent) {
 		if id == "" {
 			continue
 		}
@@ -66,6 +73,7 @@ func (f *fakeBeadWriter) Create(req doltbeads.CreateBeadRequest) (beads.Record, 
 			return beads.Record{}, err
 		}
 	}
+	f.created = append(f.created, req)
 	f.next++
 	rec := beads.Bead(fmt.Sprintf("rp-%d", f.next), req.Title)
 	rec.Labels = slices.Clone(req.Labels)
@@ -78,13 +86,16 @@ func (f *fakeBeadWriter) Create(req doltbeads.CreateBeadRequest) (beads.Record, 
 	return rec, nil
 }
 
-func (f *fakeBeadWriter) AddDep(issueID, dependsOnID, _ string) error {
+func (f *fakeBeadWriter) AddDep(issueID, dependsOnID, depType string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, err := f.get(dependsOnID); err != nil {
 		return err
 	}
 	_, err := f.get(issueID)
+	if err == nil {
+		f.deps = append(f.deps, issueID+"->"+dependsOnID+":"+depType)
+	}
 	return err
 }
 
@@ -122,8 +133,28 @@ func (f *fakeBeadWriter) Release(id, _ string) error {
 	return f.edit(id, func(r *beads.Record) { r.Status = "open" })
 }
 
+func (f *fakeBeadWriter) Reopen(id, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	if r.Status == "closed" {
+		return fmt.Errorf("%s: closed, not reopenable", id)
+	}
+	r.Status = "open"
+	f.records[id] = r
+	f.notes[id] = append(f.notes[id], reason)
+	return nil
+}
+
 func (f *fakeBeadWriter) Close(id, _ string) error {
 	return f.edit(id, func(r *beads.Record) { r.Status = "closed" })
+}
+
+func (f *fakeBeadWriter) SetMetadata(id string, metadata json.RawMessage) error {
+	return f.edit(id, func(r *beads.Record) { r.Metadata = slices.Clone(metadata) })
 }
 
 // tracker is a TrackerFunc over a snapshot: the open beads are ready.
@@ -150,12 +181,15 @@ type fakeUpdateBranchCall struct {
 // fakePullRequests is a forge with fixed open pull requests that records
 // every merge and branch update it is asked to make.
 type fakePullRequests struct {
-	mu        sync.Mutex
-	open      []supervisorforge.PRSummary
-	merged    []hubcloseout.MergeRequest
-	mergeErr  error
-	updated   []fakeUpdateBranchCall
-	updateErr error
+	mu     sync.Mutex
+	open   []supervisorforge.PRSummary
+	merged []hubcloseout.MergeRequest
+	// mergeCalls counts every MergePR call, refused or not: a gate the
+	// handler applies itself must leave it zero.
+	mergeCalls int
+	mergeErr   error
+	updated    []fakeUpdateBranchCall
+	updateErr  error
 }
 
 func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
@@ -193,16 +227,33 @@ func (*hangingPullRequests) ListOpenPRSummaries(ctx context.Context, _ hubstore.
 
 // MergePR applies the release-train gate as the real mirror merge does.
 func (f *fakePullRequests) MergePR(_ context.Context, _ hubstore.Repo, req hubcloseout.MergeRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mergeCalls++
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		return err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.mergeErr != nil {
 		return f.mergeErr
 	}
 	f.merged = append(f.merged, req)
 	return nil
+}
+
+func (f *fakePullRequests) mergeAttempts() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mergeCalls
+}
+
+func (f *fakePullRequests) setHead(number int, sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.open {
+		if f.open[i].Number == number {
+			f.open[i].HeadSHA = sha
+		}
+	}
 }
 
 func (f *fakePullRequests) setMergeErr(err error) {
@@ -282,6 +333,54 @@ func dialAs(baseURL, token string) (hubpb.HubServiceClient, func(), error) {
 		return nil, nil, err
 	}
 	return hubpb.NewHubServiceClient(cc), func() { _ = cc.Close() }, nil
+}
+
+// readingBeadWriter is a fakeBeadWriter that also implements BeadReader:
+// List filters the unfinished records by label, and Comments returns the
+// canned comments of a bead in the tracker's (created_at, id) order.
+type readingBeadWriter struct {
+	*fakeBeadWriter
+	comments map[string][]doltbeads.Comment
+}
+
+func (f readingBeadWriter) List(filter doltbeads.ListFilter) ([]beads.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []beads.Record
+	for _, id := range f.order {
+		rec := f.records[id]
+		if rec.Status == "closed" || (filter.Label != "" && !slices.Contains(rec.Labels, filter.Label)) {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func (f readingBeadWriter) Comments(id string) ([]doltbeads.Comment, error) {
+	if _, err := f.Show(id); err != nil {
+		return nil, err
+	}
+	return f.comments[id], nil
+}
+
+// fakeDeployer records every deploy execution without spawning a subprocess.
+type fakeDeployer struct {
+	mu    sync.Mutex
+	calls []hubdeploy.Request
+}
+
+func (f *fakeDeployer) Execute(_ context.Context, req hubdeploy.Request) (hubdeploy.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, req)
+	return hubdeploy.Result{Adapter: req.Adapter, ExitCode: 0}, nil
+}
+
+func (f *fakeDeployer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
 }
 
 // fakeSecurityRotator records rotation requests and returns configured results.

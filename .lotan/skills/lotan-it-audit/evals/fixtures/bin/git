@@ -1,0 +1,34 @@
+#!/bin/sh
+# Mock git for the lotan-it-audit evals: logs every call to .shim-calls.jsonl in
+# the trial work directory and replays canned output from evals/fixtures/canned.
+tool="git"
+here=$(cd "$(dirname "$0")" && pwd)
+fixtures=$(dirname "$here")
+work=$(dirname "$(dirname "$fixtures")")
+log=${SHIM_CALLS_FILE:-$work/.shim-calls.jsonl}
+canned=$fixtures/canned
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\t' '  '; }
+args=
+for a in "$@"; do args="$args${args:+,}\"$(esc "$a")\""; done
+printf '{"tool":"%s","argv":[%s],"cwd":"%s"}\n' "$tool" "$args" "$(esc "$PWD")" >> "$log"
+cmdline=" $* "
+unsupported() { echo "$tool: not supported by the eval shim:$cmdline" >&2; exit 2; }
+audit() {
+  variant=audit
+  case "$cmdline" in *" -diff-base"*|*" --diff-base"*) variant=audit-diff ;; esac
+  case "$cmdline" in *" -json"*|*" --json"*) cat "$canned/$variant.json" ;; *) cat "$canned/$variant.txt" ;; esac
+  exit 1
+}
+case "$cmdline" in
+  *" tag"*) printf 'v0.12.0\nv0.13.0\n' ;;
+  *" describe "*) echo "v0.13.0-3-g9c1e2f4" ;;
+  *" diff "*v0.13.0*)
+    case "$cmdline" in
+      *" --name-only"*|*" --stat"*|*" --name-status"*) echo "openspec/specs/lotan/drain/spec.md" ;;
+      *) cat "$canned/git-diff.txt" ;;
+    esac ;;
+  *" log "*) cat "$canned/git-log.txt" ;;
+  *" rev-parse "*) echo "9c1e2f4a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e" ;;
+  *" status "*) printf 'On branch main\nnothing to commit, working tree clean\n' ;;
+  *) unsupported ;;
+esac

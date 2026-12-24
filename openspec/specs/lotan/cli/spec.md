@@ -92,17 +92,17 @@ When the Vault command is missing, a credential read fails, the value is rejecte
 
 ### Requirement: verify judges harness assets at their destination
 
-`lotan verify --user` SHALL judge every harness payload asset at its user-level destination exactly as it judges any other asset, so a missing or modified harness asset makes `verify --user` fail. `lotan verify` without `--user` SHALL judge no harness asset: its report and `--json` `assets` SHALL carry no harness entry, its `harness` array SHALL be empty, its exit status SHALL NOT depend on any harness asset, and it SHALL print one note saying harness assets are judged by `lotan verify --user`.
+User-scope `lotan verify` SHALL judge every harness payload asset at its user-level destination exactly as it judges any other asset, so a missing or modified harness asset makes user-scope `verify` fail. Source-scope `lotan verify` SHALL judge no harness asset: its report and `--json` `assets` SHALL carry no harness entry, its `harness` array SHALL be empty, its exit status SHALL NOT depend on any harness asset, and it SHALL print one note saying harness assets are judged at user scope.
 
 #### Scenario: A deleted adapter fails verify
 
 - **WHEN** the installed adapter bundle is deleted and every other asset matches
-- **THEN** `lotan verify --user` reports the bundle missing and exits non-zero
+- **THEN** user-scope `lotan verify` reports the bundle missing and exits non-zero
 
-#### Scenario: A deleted adapter does not fail repository-scope verify
+#### Scenario: A deleted adapter does not fail source-scope verify
 
-- **WHEN** the installed adapter bundle is deleted and every repository-scope asset matches
-- **THEN** `lotan verify` without `--user` lists no harness asset, prints the note naming `lotan verify --user`, and exits 0
+- **WHEN** the installed adapter bundle is deleted and every source-scope asset matches
+- **THEN** source-scope `lotan verify` lists no harness asset, prints the note about user-scope verification, and exits 0
 
 ### Requirement: verify reports telemetry status informationally
 
@@ -190,20 +190,6 @@ The tick report SHALL list every drain entry as `<epic|bead> <id>: <unfinished> 
 - **WHEN** epic E is an active drain, bead B under it is labelled `no-auto`, and `tick` runs
 - **THEN** the report lists E as `epic E: ...`, says only drained work is admitted, and lists B with `lotan drain allow B`, never `focus --allow` or a label edit
 
-### Requirement: init installs harness assets only with --user
-
-`lotan init --user` SHALL install every harness payload asset (lotan/payload) into the harness's user-level directory; its install plan and reports SHALL name each harness root by its payload path and the destination it installs to. `lotan init` without `--user` SHALL install no harness asset, SHALL name no harness destination, SHALL print one note saying harness assets are installed by `lotan init --user`, and with `--json` SHALL emit an empty `harness` array.
-
-#### Scenario: A repository-scope init installs no adapter and points at --user
-
-- **WHEN** an operator runs `lotan init --yes` without `--user` on a machine with no installed adapter
-- **THEN** nothing is written under the harness user-level directory, the report carries one note naming `lotan init --user`, and `--json` emits `"harness": []`
-
-#### Scenario: A user-scope init installs the adapter
-
-- **WHEN** an operator runs `lotan init --user --yes` on a machine with no installed adapter
-- **THEN** the harness adapter bundle is written to the harness's user-level extension directory, byte-identical to its payload entry, and the report names its destination
-
 ### Requirement: `pause` pauses every fleet
 
 `lotan pause [--note TEXT]` SHALL pause the repository's one fleet: no new run is admitted until the pause is lifted. Pause is fleet-wide only; `pause --domain` no longer exists.
@@ -278,29 +264,6 @@ The tick report document SHALL carry `pauses` directly after `focuses`: a list, 
 
 - **WHEN** no pause is active
 - **THEN** `status --json` carries `"pauses": []`
-
-### Requirement: `web` runs the fleet console
-
-`lotan web [--listen ADDR]` SHALL run the console described by `lotan/web`. It SHALL bind `--listen` when given, else `[web] listen`, and SHALL print `listening on http://<bound address> (repo <root>, state <dir>)` once on stdout. On SIGINT or SIGTERM it SHALL shut down gracefully and exit 0. Its telemetry mode SHALL be long-lived.
-
-#### Scenario: Bound
-
-- **WHEN** `lotan web --listen 127.0.0.1:0` starts
-- **THEN** stdout names the bound address, and `/healthz` on that address answers `ok`
-
-#### Scenario: Signal
-
-- **WHEN** a running `lotan web` receives SIGTERM
-- **THEN** it stops listening and exits 0
-
-### Requirement: `web` arguments and failures
-
-`web` SHALL accept the global flags (`--repo`, `--config`, `--state-dir`), SHALL take no positional argument, and SHALL NOT need a multiplexer session or a domain. A usage error, a configuration error or a bind failure SHALL exit 2 with the reason on stderr and nothing listening.
-
-#### Scenario: Bad address
-
-- **WHEN** `lotan web --listen nonsense` is run
-- **THEN** it exits 2 with the reason on stderr and nothing listens
 
 ### Requirement: The tick report shows each drain's ceiling
 
@@ -414,51 +377,6 @@ The read-only commands SHALL state the resolved billing mode, the value of `[usa
 - **WHEN** `lotan verify` runs where no repository configuration can be loaded
 - **THEN** it prints no billing line and exits as it would have before this change
 
-### Requirement: The tracker commit follows the committed tracker identity
-
-The tracker commit SHALL follow the committed tracker identity.
-`lotan tracker commit` and the scheduler's interval commit SHALL read the tracker identity only from the `[tracker]` table of the request repository's committed `.agents/lotan.toml` or, when that declares no identity, from the `[tracker]` table of the repository's machine-private home-local config layer (`~/.lotan/repos/<repo key>/config.toml`, shared by every worktree of the repository); a committed identity SHALL win, and a home-local identity contradicting it SHALL report `identity-invalid` before any bd command runs. They SHALL then probe `bd dolt status --json`. With the server shape a write SHALL be durable only when the probe reports mode `external`, `running` true, and the configured `server_port`, `server_database` and `server_host`; hosts SHALL compare as exact text, except that `localhost`, `127.0.0.1` and `::1` SHALL be one host, and any host, loopback included, SHALL be allowed. On a match the commit SHALL skip `bd dolt commit` only when the dirty-gate query succeeds and shows no table other than `config` dirty (a failed or unparseable gate still commits), SHALL re-read that gate after a transport-class commit error, and SHALL push nothing; an `external` probe that does not match the configured server SHALL report `server-mismatch` and commit nothing. With the local shape the probe SHALL report mode `embedded`; a claim, hand-off or interval commit SHALL be durable once written locally, the local `bd dolt commit` SHALL be best-effort, and the commit SHALL neither read nor set a stored origin, push, pull, nor check a credential. `lotan tracker commit` SHALL keep its flags, its JSON fields (`point`, `mode`, `durable`, `committed`, `pushed`, `reason`, `attempts`) and its exit codes.
-
-#### Scenario: A loopback server identity matches another loopback name
-
-- **WHEN** the committed identity is `shape = "server"` with `server_host = "localhost"`, `server_port = 3307`, `server_database = "beads"`, and the probe reports mode `external`, running, host `127.0.0.1`, port 3307, database `beads`, with the `issues` table dirty
-- **THEN** one `bd dolt commit` runs and the result is durable and committed with `pushed` false
-
-#### Scenario: A local-shape claim is durable without a remote
-
-- **WHEN** the committed identity is `shape = "local"`, the probe reports mode `embedded`, and `bd dolt commit` fails
-- **THEN** the claim result is durable with `committed` false and `pushed` false, and no `bd dolt remote list`, `bd dolt push` or `bd dolt pull` runs
-
-#### Scenario: A different server is a mismatch
-
-- **WHEN** the committed identity is the server shape with database `beads` and the probe reports mode `external`, running, on the configured host and port but database `other`
-- **THEN** the result is not durable with reason `server-mismatch` and no `bd dolt commit` runs
-
-### Requirement: A failed or contradicting tracker probe halts a claim
-
-A probe that fails or contradicts the committed shape SHALL halt a claim.
-A `bd dolt status --json` probe that fails, is not a JSON object, or reports a mode other than `external` or `embedded` SHALL report `mode-probe-failed`. The server shape on an `embedded` probe and the local shape on an `external` probe SHALL report `shape-mismatch`. A committed identity that cannot be read or is invalid SHALL report `identity-invalid` before any bd command runs. Each of these results SHALL be not durable and SHALL commit nothing, so a claim halts with the `claim-replication-halted` label and a hand-off reports not replicated. A local-shape claim SHALL never halt for lack of a remote.
-
-#### Scenario: Server shape on embedded bd
-
-- **WHEN** the committed identity is the server shape and the probe reports mode `embedded`
-- **THEN** the result is not durable with reason `shape-mismatch`, its `mode` is `embedded`, and no `bd dolt commit` runs
-
-#### Scenario: An invalid committed identity
-
-- **WHEN** the committed `[tracker]` table sets `server_host` without `shape`
-- **THEN** the result is not durable with reason `identity-invalid` and no bd command runs
-
-### Requirement: A repository with no tracker identity is refused
-
-A repository with no committed or home-local tracker identity SHALL be refused.
-When the committed `.agents/lotan.toml` is missing, or its `[tracker]` table sets none of `shape`, `server_host`, `server_port` and `server_database`, and the home-local config layer sets none of them either, the tracker commit SHALL run no bd command and SHALL report not durable with reason `identity-missing`, naming the committed file; a claim SHALL halt and a hand-off SHALL report not replicated. No built-in tracker identity, hosted remote URL, embedded origin check, push, pull retry or credential check SHALL remain.
-
-#### Scenario: No identity is committed
-
-- **WHEN** `.agents/lotan.toml` has a `[tracker]` table holding only `commit_interval_seconds`, the home-local config layer sets no identity key, and `lotan tracker commit --point claim --message m` runs
-- **THEN** it prints one JSON document with `durable` false and `reason` `identity-missing`, exits non-zero, and runs no bd command
-
 ### Requirement: Status states the usage role
 
 In subscription billing mode `lotan status` SHALL print exactly one usage-role line directly after the `billing:` line, and `status --json` SHALL carry the same facts under the key `usage_role`. Status SHALL read the role only from the user-wide usage-writer record (`~/.lotan/usage-writer`, read through `usagewriter.ReadRecord`): it SHALL never take or probe the usage lease, never open `usage.lock` and never write the record, so a status probe cannot block a writer takeover. When the record holds this repository's key the line SHALL be `usage: writer`; when it holds another repository's key the line SHALL be `usage: follower (writer repo <key>)` with the record's 64-hex key; when the record is absent or invalid the line SHALL be `usage: follower (no writer record)`, status SHALL still exit 0, and it SHALL print no path and nothing on stderr for it. The JSON value SHALL be an object with `role` (`writer` or `follower`) and `writer_repo` (the record's key, omitted when there is no valid record). The line reports the record, which names the last lease holder and can be stale after that writer exits. In API billing mode status SHALL read no record and SHALL print no usage-role line and no `usage_role` key.
@@ -499,7 +417,7 @@ The worktree sweep SHALL inventory scheduler sibling trees (under [worktree] roo
 
 ### Requirement: Worktree sweep never touches owned or open work
 
-A tree SHALL be never touched while a live run owns it or its bead is not closed. A tree SHALL also be kept when bd fails to read its bead, or when any running process has its working directory inside the tree; a process whose real and effective user both differ from the sweep's and whose working directory the sweep cannot read is not counted, while any other process whose working directory cannot be read keeps every tree. A bead bd reports as not existing SHALL make the tree unmapped and only reported; neither case is ever treated as closed. Immediately before removing any tree the sweep SHALL re-check that the bead is still closed, no live run names it, no process is inside it, the path is still the registered worktree, and its tip and status are what was classified or saved; any change keeps the tree. Before saving or removing a tree the sweep SHALL move it aside to a quarantine name and re-read it there, putting it back and keeping it on any change. The sweep SHALL never force a removal and SHALL delete a local branch only if it still points at the commit the sweep classified or saved, so a write landing after that re-check keeps the tree or the branch; the one exception, a commit on a detached tree in the instant after its last read, is a known residual. A registered path that no longer resolves to its own worktree SHALL be only reported. The sweep SHALL perform nothing on a remote: no push and no remote branch deletion.
+A tree SHALL never be touched while a live run owns it, its bead is open or unreadable, or a running process sits inside it. Linux cwd probing SHALL skip exited, zombie, other-user, and same-UID `EACCES` non-dumpable PIDs with valid `status` once self-cwd succeeds, failing closed otherwise; macOS SHALL probe same-UID cwds via bounded `lsof` and fail closed on error. Before removal, the sweep SHALL re-check state via quarantine, never force-remove, and never touch remotes.
 
 #### Scenario: Change between classification and removal
 
@@ -510,6 +428,21 @@ A tree SHALL be never touched while a live run owns it or its bead is not closed
 
 - **WHEN** a closed bead's merged tree is the working directory of a running process
 - **THEN** the sweep keeps it with reason `in-use`
+
+#### Scenario: Same-UID non-dumpable process does not paralyze Linux worktree sweep
+
+- **WHEN** a Linux host runs a same-UID non-dumpable process (such as `kscreenlocker_greet` or `ssh-agent`) whose `/proc/<pid>/cwd` returns `EACCES` while `/proc/<pid>/status` parses validly and the sweep's own `/proc/<self>/cwd` is readable
+- **THEN** the sweep skips that PID and classifies eligible closed-bead worktrees normally rather than keeping all trees as `in-use`
+
+#### Scenario: Broken `/proc` or unreadable self-cwd still fails closed
+
+- **WHEN** `/proc` is unavailable or the sweep cannot read its own `/proc/<self>/cwd`
+- **THEN** the sweep keeps every tree with reason `in-use`
+
+#### Scenario: macOS process inside tree is detected natively
+
+- **WHEN** the sweep runs on macOS and a running same-UID process has its working directory inside a closed bead's worktree
+- **THEN** the native macOS `lsof` cwd probe detects it and keeps that tree with reason `in-use`
 
 ### Requirement: Worktree sweep removes merged trees
 
@@ -532,12 +465,22 @@ When a closed bead's clean tree is merged—tip is an ancestor of `refs/remotes/
 
 ### Requirement: Worktree sweep saves unmerged or dirty work
 
-When the work is unmerged or dirty, after `sweep_grace_days` counted from the bead's close (the grace runs from the bead's `closed_at`), the sweep SHALL commit uncommitted changes, tracked and untracked but not gitignored, to the local branch; move the branch to refs/lotan/reaped/<branch>; comment the hash and ref on the bead; delete the branch and the tree. A failed save or a failed comment SHALL keep the tree and report the entry as failed.
+Clean unmerged closed-bead trees SHALL be saved under `refs/lotan/reaped/<branch>`, commented on the bead, and removed immediately without waiting `sweep_grace_days`. Dirty closed-bead trees and retired molecule roots (after `sweep_grace_days`, default `1`, from `closed_at` or `retired_at`; kept if no timestamp is readable) SHALL commit non-ignored changes, save to `refs/lotan/reaped/<branch>`, comment the bead, and delete branch and tree; failures keep the tree.
 
 #### Scenario: Dirty tree past its grace
 
-- **WHEN** a closed bead's tree has an untracked file and the grace has passed
-- **THEN** the file is committed, the commit is saved under refs/lotan/reaped/<branch>, the bead gets a comment naming the hash and ref, and the branch and tree are deleted
+- **WHEN** a closed bead's tree has an untracked file and `sweep_grace_days` (default `1`) has passed
+- **THEN** the file is committed, the commit is saved under `refs/lotan/reaped/<branch>`, the bead gets a comment naming the hash and ref, and the branch and tree are deleted
+
+#### Scenario: Clean unmerged closed-bead tree is saved and removed immediately
+
+- **WHEN** a closed bead's worktree has unmerged commits and a clean working tree within `sweep_grace_days`
+- **THEN** the sweep saves the commit under `refs/lotan/reaped/<branch>`, comments the hash and ref on the bead, and removes the branch and tree immediately
+
+#### Scenario: Retired molecule root is reaped after grace
+
+- **WHEN** a retired molecule generation worktree is no longer owned by a live run or in-use process and `sweep_grace_days` has passed since its `retired_at` timestamp
+- **THEN** the sweep saves its state under `refs/lotan/reaped/*` and removes the retired worktree
 
 ### Requirement: Worktree sweep ages hidden refs and scratch
 
@@ -602,7 +545,7 @@ The `lotan worktrees` subcommand SHALL list every worktree the sweep inventories
 
 ### Requirement: verify and status print the tier binding table
 
-`lotan verify` in the repository scope and `lotan status` SHALL print the same tier binding table, built by one function: one row per persona of the ladder, giving its tier and, per provider, `model / effort`. The row of a persona whose tier is the top tier SHALL mark it `(top)`. Every persona of the ladder has a tier, so the tier binding table has no legacy row. `lotan verify --user` SHALL print no table.
+`lotan verify` inside a repository and `lotan status` SHALL print the same tier binding table, built by one function: one row per persona of the ladder, giving its tier and, per provider, `model / effort`. The row of a persona whose tier is the top tier SHALL mark it `(top)`. Every persona of the ladder has a tier, so the tier binding table has no legacy row. `lotan verify` outside a repository SHALL print no table.
 
 #### Scenario: The top tier is marked
 
@@ -811,17 +754,6 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 - **WHEN** `.agents/lifecycle.toml` configures `[release] mode = "release-please"` and active drain E has a folded `release-failed` closeout
 - **THEN** `lotan --json status` includes `lifecycle.release.value == "release-please"` and `drains[0].closeout.stage == "release-failed"`, and text output renders both
 
-### Requirement: Zero-commit stealth onboarding (`lotan init --stealth`)
-`lotan init --stealth` SHALL initialize a repository in zero-commit mode under `~/.lotan/`, recording `[repo] mode = "stealth"` and `[tracker] shape = "local"` in `~/.lotan/repos/<key>/config.toml` without modifying any file inside the repository checkout. When `bwrap` (Linux) or `sandbox-exec` (macOS) is detected, it SHALL also record `[worker.sandbox] backend = "auto"` if unset; otherwise it SHALL leave `backend` unset and emit a `sandbox_warning`.
-
-#### Scenario: `lotan init --stealth --yes` writes zero files inside the repository
-- **WHEN** an operator runs `lotan init --stealth --yes` inside a clean git repository on a host with `bwrap` or `sandbox-exec` on PATH
-- **THEN** the command exits `0`, reports `mode: stealth`, records `[worker.sandbox] backend = "auto"` in `~/.lotan/repos/<key>/config.toml`, and creates no files or `.gitignore` edits inside the repository root
-
-#### Scenario: `lotan init --stealth --yes` warns cleanly when no OS sandbox binary is present
-- **WHEN** an operator runs `lotan init --stealth --yes` on a host lacking `bwrap` and `sandbox-exec`
-- **THEN** the command exits `0`, does not write a broken `backend = "auto"`, and emits a clear warning naming `[worker.sandbox] backend` in text and JSON (`sandbox_warning`) output
-
 ### Requirement: External issue tracker import (`lotan import`) and `external_ref` propagation
 `lotan` SHALL provide `lotan import github` (built-in GitHub/GHES issue import via `gh`) and `lotan import external <REF>` (pluggable local-only `[tracker.external] fetch_command`), creating or updating deduplicated beads carrying `external_ref` and emitting `lotan.import/v1` JSON when `--json` is passed. Claimed runs SHALL propagate `external_ref` into `run.claimed`, `worktree` `{external_ref}`/`{external_slug}` templates, `LOTAN_EXTERNAL_REF`, and PR title templates.
 
@@ -848,21 +780,6 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 
 - **WHEN** `.agents/lifecycle.toml` configures `[architecture]` with `path = "ARCHITECTURE.md"` and `[architecture.miro]` in `shared-board` mode with `section = "lotan"`
 - **THEN** `lotan --json status` includes `lifecycle.architecture.path.value == "ARCHITECTURE.md"`, `lifecycle.architecture.miro.enabled.value == true`, and `lifecycle.architecture.miro.section.value == "lotan"`, and `lotan status` text renders the `architecture` line under `lifecycle:`
-
-### Requirement: Sandbox posture verification and stealth startup warnings
-In repository and stealth scopes (excluding `--user`), `lotan verify` SHALL emit a non-fatal `sandbox` warning (`ok: true`, exit `0`) when stealth mode runs with `[worker.sandbox] backend = "none"`, and SHALL fail with a `sandbox` finding (`ok: false`, exit `1`) when any configured non-`none` backend fails host validation. `lotan loop`, `lotan serve`, and `lotan attach` SHALL emit one stderr warning line on startup when stealth mode runs with `backend = "none"`.
-
-#### Scenario: `lotan verify` warns without failing on unsandboxed stealth repo
-- **WHEN** a stealth repository has `[worker.sandbox] backend = "none"` and all assets and tiers are clean
-- **THEN** `lotan verify` prints a `warning [sandbox]:` line, sets `ok: true` with a `sandbox` entry in `warnings`, and exits `0`
-
-#### Scenario: `lotan verify` fails exit 1 on broken configured sandbox
-- **WHEN** a repository configures `[worker.sandbox] backend = "bwrap"` on a host without `bwrap`, or `[worker.sandbox] backend = "auto"` with `network = "proxy-only"` and no upstream proxy
-- **THEN** `lotan verify` prints a `refused [sandbox]:` finding, sets `ok: false` in JSON, and exits `1`
-
-#### Scenario: `loop`, `serve`, and `attach` warn once on stderr when stealth mode runs unsandboxed
-- **WHEN** `lotan loop`, `lotan serve`, or `lotan attach` starts in a stealth repository with `[worker.sandbox] backend = "none"`
-- **THEN** it writes one warning line to stderr naming `[worker.sandbox] backend = "none"` and continues normally
 
 ### Requirement: Worker CLI confinement resilience
 Worker-invoked CLI subcommands (`report`, `pr`, `done`, `blocked`, `exhausted`, `ask`, `molecule`) SHALL succeed when `~/.lotan/config.toml` and `~/.lotan/repos/<key>/config.toml` are absent or unreadable and `$LOTAN_SCHEDULER_REPO` + `$LOTAN_SCHEDULER_STATE_DIR` are supplied. `lotan molecule` SHALL read ignored beads from the `_scheduler` journal directly without enumerating sibling run directories under `<StateDir>/runs/`.
@@ -926,11 +843,11 @@ Every CLI JSON document schema SHALL use the `lotan.*/v1` prefix (`lotan.drain.s
 - **THEN** the command prints the config error to stderr and exits with code `2`
 
 ### Requirement: Unified read-only `lotan supervisor plugins [--json]` command
-`lotan supervisor` SHALL accept `plugins [--json]` (and `lotan --json supervisor plugins`). It SHALL be read-only, resolve layered repo config inside a git repo or with `--repo`/`--config` (else `config.LoadSupervisor(home)` with `scope: "user"`), and emit `"lotan.supervisor.plugins/v1"` JSON or scrubbed text listing all seven built-in plugins alphabetically followed by custom plugins alphabetically.
+`lotan supervisor` SHALL accept `plugins [--json]` (and `lotan --json supervisor plugins`). It SHALL be read-only, resolve layered repo config inside a git repo or with `--repo`/`--config` (else `config.LoadSupervisor(home)` with `scope: "user"`), and emit `"lotan.supervisor.plugins/v1"` JSON or scrubbed text listing all nine built-in plugins alphabetically followed by custom plugins alphabetically.
 
 #### Scenario: Unified JSON output surfaces built-in and custom plugins with effective state
 - **WHEN** `lotan --repo <root> supervisor plugins --json` runs with `[supervisor.closeout] enabled = true` and an enabled custom plugin `[supervisor.plugins.backups]` with `skill = "~/skills/backups.md"`
-- **THEN** stdout is valid JSON with `schema: "lotan.supervisor.plugins/v1"`, `scope: "repo"`, `repo_root: <root>`, all seven built-in plugins sorted by `name` (with `closeout` having `enabled: true, active: true, kind: "builtin", cli_verb: "closeout"` and the other six having `enabled: false, active: false`), followed by `backups` (`kind: "custom", enabled: true, active: true`, expanded `skill` path, and `config`), and exit code `0`
+- **THEN** stdout is valid JSON with `schema: "lotan.supervisor.plugins/v1"`, `scope: "repo"`, `repo_root: <root>`, all nine built-in plugins sorted by `name` (with `closeout` having `enabled: true, active: true, kind: "builtin", cli_verb: "closeout"` and the other eight having `enabled: false, active: false`), followed by `backups` (`kind: "custom", enabled: true, active: true`, expanded `skill` path, and `config`), and exit code `0`
 
 #### Scenario: Outside-git invocation falls back to user-global scope
 - **WHEN** `lotan supervisor plugins --json` runs outside any git repository without `--repo` or `--config`
@@ -941,7 +858,7 @@ Every CLI JSON document schema SHALL use the `lotan.*/v1` prefix (`lotan.drain.s
 - **THEN** the command prints the config error to stderr and exits with code `2`
 
 ### Requirement: Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin
-`lotan supervisor` SHALL provide read-only subcommands for all seven built-in plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self-release`, `vault`, `host-hygiene`), each emitting `"lotan.supervisor.<verb>/v1"` JSON or compact text, resolving repo vs user scope without creating files, and exiting `2` on invalid or committed-layer config.
+`lotan supervisor` SHALL provide read-only subcommands for all nine built-in plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self-release`, `vault`, `host-hygiene`, `unblock`, `defects`), each emitting `"lotan.supervisor.<verb>/v1"` JSON or compact text, resolving repo vs user scope without creating files, and exiting `2` on invalid or committed-layer config.
 
 #### Scenario: Each new built-in plugin subcommand emits its versioned JSON schema
 - **WHEN** `lotan --repo <root> supervisor <verb> --json` runs for each of `closeout`, `deploy`, `self-release`, `vault`, and `host-hygiene`
@@ -1037,7 +954,11 @@ With `--json`, `lotan supervisor alerts` SHALL emit a deterministic `lotan.super
 - **THEN** the JSON document carries `prompts_supervisor_skill` directly after `prompts_supervisor` with a 64-character lowercase hex digest
 
 ### Requirement: `lotan supervisor run` runs the managed supervisor runtime
-`lotan supervisor run [--id ID]` SHALL start the Lotan-managed supervisor runner using local `[supervisor.runtime]` configuration, maintain `~/.lotan/supervisor/runtime-state.json` and the local supervisor registry, execute deterministic maintenance loops (heartbeat, opt-in Vault renew, `/tmp` cleanup, periodic status snapshot) without invoking the LLM on quiet cycles, drive the configured harness subprocess for actionable wakes and human input, connect outbound to `lotan-server` when `[server] enabled` is `true`, and deregister cleanly on `SIGINT`/`SIGTERM`. Invalid or committed-layer-refused `[supervisor.runtime]` config SHALL exit `2`.
+`lotan supervisor run [--id ID]` SHALL start the Lotan-managed supervisor runner using local `[supervisor.runtime]` configuration, maintain `~/.lotan/supervisor/runtime-state.json` and the local supervisor registry, execute deterministic maintenance loops without invoking the LLM on quiet cycles, drive the configured harness subprocess (`agy acp` by default, or `pi --mode rpc` when `harness = "pi"`), connect outbound to `lotan-server` when `[server] enabled` is `true`, and deregister cleanly on `SIGINT`/`SIGTERM`. Invalid config SHALL exit `2`.
+
+#### Scenario: Opt-in `harness = "pi"` continues driving `pi --mode rpc`
+- **WHEN** `~/.lotan/config.toml` sets `[supervisor.runtime] harness = "pi"` and `lotan supervisor run --id sup-pi` runs
+- **THEN** the runner launches `pi --mode rpc --model anthropic/claude-opus-5-5` with the Pi RPC driver
 
 #### Scenario: Clean shutdown deregisters supervisor and removes attach socket
 - **WHEN** `lotan supervisor run --id sup-1` receives `SIGTERM`
@@ -1088,7 +1009,7 @@ When an alert source configures `[supervisor.alerts.sources.<name>.oidc]`, `lota
 - **THEN** `lotan supervisor alerts --json` and `lotan config --json` omit the `oidc` field on that source
 
 ### Requirement: `lotan supervisor unblock` read-only inspection and `lotan supervisor self-release run` explicit trigger
-The CLI SHALL provide a read-only `lotan supervisor unblock [--json]` subcommand (`schema: "lotan.supervisor.unblock/v1"`) following the unified supervisor plugin scope rules, and SHALL provide an explicit `lotan supervisor self-release run [--json]` subcommand that executes the deterministic Go self-release runner (`RELEASE_HOLD` check, tag+push, `release.yml` wait, checksum-verified install, `lotan init --user --yes`, `lotan verify`, conductor re-exec check, and clearing waiting runs).
+The CLI SHALL provide a read-only `lotan supervisor unblock [--json]` subcommand (`schema: "lotan.supervisor.unblock/v1"`) following the unified supervisor plugin scope rules, and SHALL provide an explicit `lotan supervisor self-release run [--json]` subcommand that executes the deterministic Go self-release runner (`RELEASE_HOLD` check, tag+push, `release.yml` wait, checksum-verified install, `lotan init --yes`, `lotan verify`, conductor re-exec check, and clearing waiting runs).
 
 #### Scenario: `lotan supervisor unblock --json` reports effective local config read-only
 - **WHEN** an operator runs `lotan supervisor unblock --json`
@@ -1106,17 +1027,24 @@ The CLI SHALL provide a read-only `lotan supervisor unblock [--json]` subcommand
 - **THEN** `mint` outputs the raw bearer token once and exits `0`, and `list` displays `ci-mac` and its repo scope without outputting the raw token
 
 ### Requirement: Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy
-`lotan loop` SHALL accept `--hub-mode standalone|worker` overriding `[server] mode`, failing fast if `worker` mode is enabled without `[server] enabled = true` or without a `server`-shape tracker identity. When `[server] mode = "worker"` is active for a repository, `lotan drain add|remove|list|status|allow` SHALL operate against the hub's shared drain API rather than the local journal.
+
+`lotan loop` SHALL accept `--hub-mode standalone|worker`, failing fast if `worker` mode lacks `[server] enabled = true` or a `server`-shape tracker. Under `[server] mode = "worker"`, `lotan drain` SHALL proxy to the hub drain API: `drain status` text output SHALL keep its 1-line summary and append scrubbed indented detail lines (`closeout:`, `blocked:`, `needs-human:`, `no-auto:`, `post-merge:`, `wedged:`) when present; `--json` SHALL emit `HubDrainList` protojson.
 
 #### Scenario: Worker-mode `lotan loop` refuses local-only tracker or disabled server
+
 - **WHEN** an operator runs `lotan loop --hub-mode worker` in a repository with `[server] enabled = false` or `[tracker] shape = "local"`
 - **THEN** `lotan loop` exits non-zero before starting any tick with a clear diagnostic message
 
+#### Scenario: Worker-mode `lotan drain status` prints closeout, post-merge, and wedged detail lines under the summary line
+
+- **WHEN** an operator runs `lotan drain status` in a worker-mode repository whose Hub epic drain carries `closeout.stage == "post-merge"` and `postMerge` beads, or is `wedged: true` with `wedgedReason` and `blocked`/`needsHuman`/`noAuto` beads
+- **THEN** text output prints the 1-line progress summary (`<id> [<kind>] <closed>/<total> closed, <workable> workable, <blocked> blocked, <needs-human> need a person`) followed by two-space indented `closeout:` (via `drainstatus.Closeout.Line()`, even when `progress` is nil), `blocked:`, `needs-human:`, `no-auto:`, `post-merge:`, and `wedged:` lines as present, and `--json` emits `HubDrainList` protojson with `progress.postMerge`, `progress.wedged`, `progress.wedgedReason`, and `closeout`
+
 ### Requirement: Complete production backings in `lotan supervisor run`
-`lotan supervisor run` SHALL wire production adapters for all eight built-in supervisor plugins (`closeout`, `unblock`, `deploy`, `self_release`, `alerts` with OIDC and beads, `renovate` with fix beads and multi-repo `ClientID`, `vault`, and `host_hygiene`), `StatusCollector`, durable approvals, `LivePluginRegistry` in repo and user scopes, and `CustomPluginFlow` for custom `command` hooks.
+`lotan supervisor run` SHALL wire production adapters for all nine built-in supervisor plugins (`closeout`, `unblock`, `deploy`, `self_release`, `alerts` with OIDC and beads, `renovate` with fix beads and multi-repo `ClientID`, `vault`, `host_hygiene`, and `defects` with its standalone defect store, defect beads and inbound revert poll), `StatusCollector`, durable approvals, `LivePluginRegistry` in repo and user scopes, and `CustomPluginFlow` for custom `command` hooks.
 
 #### Scenario: Every enabled built-in plugin runs with wired production adapters
-- **WHEN** all eight built-in supervisor plugins and `status_interval_sec` are enabled in `lotan supervisor run`
+- **WHEN** all nine built-in supervisor plugins and `status_interval_sec` are enabled in `lotan supervisor run`
 - **THEN** `ValidateRunnerWiring` passes in both repository and user scopes with non-nil production backings for every plugin, `StatusCollector`, and `LivePluginRegistry`
 
 ### Requirement: Fail-fast startup invariant for static defects with non-fatal transient outages
@@ -1245,27 +1173,6 @@ In `owned corpus` mode with `--require-evals`, `lotan skill test` SHALL require 
 - **WHEN** `.agents/lifecycle.toml` sets `ux.surface = "native"` and `ux.paths = ["src/ui/"]` without `verify_command`
 - **THEN** `lotan verify` exits non-zero and reports a `lifecycle` finding naming `ux.verify_command`
 
-### Requirement: Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
-
-When `lotan update`, `lotan update --assets-only`, or a running loop's release watch reconciles repo-scoped agent assets (`ScopeRepo`) inside a git repository, it SHALL NOT modify the primary checkout. Instead it SHALL reconcile assets inside a temporary detached worktree at the base ref (cleaning up the worktree on exit), commit changed assets onto `lotan/update-assets-<ver>`, push the branch, open or reuse an open pull request against the base branch, and enable auto-squash-merge (`gh pr merge --auto --squash`) best-effort. User-scope (`--user`) reconciles SHALL remain in-place.
-
-#### Scenario: Repo-scoped asset update opens a PR without dirtying primary checkout
-- **WHEN** `lotan update --assets-only` runs in a git repository whose tracked assets are behind the binary's payload
-- **THEN** the primary checkout working tree and current branch remain untouched
-- **AND** branch `lotan/update-assets-<ver>` is committed and pushed, a PR is opened (or reused if already open), auto-squash-merge is requested, and the temporary worktree is removed
-
-#### Scenario: Repo-scoped asset update is a no-op when assets already match
-- **WHEN** `lotan update --assets-only` runs in a git repository whose assets at the base ref already match the payload
-- **THEN** no branch is created, no PR is opened, the primary checkout is untouched, and the temporary worktree is removed
-
-#### Scenario: Offline or missing `gh` falls back cleanly without dirtying `main`
-- **WHEN** repo-scoped `lotan update --assets-only` runs in a git repository while offline or without an authenticated `gh` CLI
-- **THEN** the updated assets are committed to local branch `lotan/update-assets-<ver>`, the temporary worktree is removed, the primary checkout remains clean, and a warning prints manual push and PR instructions
-
-#### Scenario: Non-git directory falls back to in-place reconcile
-- **WHEN** repo-scoped `lotan update --assets-only` runs on a directory that is not a git repository
-- **THEN** assets are reconciled in-place as before
-
 ### Requirement: `lotan config --json` projects `refresh.main_sync_timeout_seconds`
 
 `lotan config --json` SHALL include `main_sync_timeout_seconds` inside the `refresh` object matching the effective `[refresh] main_sync_timeout_seconds` setting.
@@ -1290,9 +1197,489 @@ When `lotan update`, `lotan update --assets-only`, or a running loop's release w
 
 ### Requirement: Supervisor `unblock` flow emits `epic-wedged` escalation wakes
 
-`supervisorflows.UnblockFlow` SHALL include `"epic-wedged"` in `LevelKinds()` and emit one deduplicated `escalate`-severity wake (`unblock|epic-wedged|<client_id>|<epic>`) per wedged epic drain reported by its `UnblockSource` (populated from `drainstatus.Measure` in `prodUnblockSource.local`), carrying `epic`, `reason`, `blocked`, and `needs_human` in `facts`.
+`supervisorflows.UnblockFlow` SHALL include `"epic-wedged"` in `LevelKinds()` and emit one deduplicated `escalate`-severity wake (`unblock|epic-wedged|<client_id>|<epic>`) per wedged epic drain reported by its `UnblockSource`, carrying `epic`, `reason`, `blocked`, and `needs_human` in `facts`. `prodUnblockSource` SHALL populate `WedgedEpics` from `drainstatus.Measure` locally and from `DrainView.wedged` remotely, and SHALL skip local journal drains when `[server] mode = "worker"`.
 
 #### Scenario: Wedged epic drain produces a single deduplicated `epic-wedged` wake
 
 - **WHEN** `UnblockFlow.Tick` receives a client reporting wedged epic `E`
 - **THEN** it emits one `WakeException` with `flow: "unblock"`, `kind: "epic-wedged"`, `severity: "escalate"`, `target: "E"`, and `dedup_key: "unblock|epic-wedged|<client_id>|E"`
+
+#### Scenario: Remote Hub client wedged drain surfaces via `prodUnblockSource.remote` and worker local journals are skipped
+
+- **WHEN** `prodUnblockSource.remote` reads a Hub client `BoardView` whose drain `E` has `wedged: true` and zero `outside` blockers, and `prodUnblockSource.localDrains` inspects a checkout configured with `[server] mode = "worker"`
+- **THEN** `remote` populates `WedgedEpics` for `E` and `localDrains` returns empty without reading stale local journal drains
+
+### Requirement: Supervisor status collector surfaces wedged standalone drains as anomalies
+
+`assembleStatus` (`internal/cli/supervisor_status.go`) SHALL emit one scrubbed, key-stable `status:wedged:<label>:<epic>` anomaly for each unfinished standalone board drain with `wedged == true`, alongside `UnblockFlow`'s `WakeEpicWedged`, and SHALL omit the anomaly once the drain finishes or is no longer wedged.
+
+#### Scenario: Wedged standalone drain raises a stable `status:wedged:` anomaly
+
+- **WHEN** `prodStatusCollector.Collect` observes an unfinished drain `d-1` with `wedged: true` and a `wedgedReason` containing terminal escapes
+- **THEN** the returned `StatusReport` includes anomaly key `status:wedged:<label>:d-1` with a control-scrubbed summary, and omits the anomaly once `wedged` becomes `false` or `done` becomes `true`
+
+### Requirement: Local supervisor deploy source withholds `post-merge` deploy beads until integration lands
+
+`prodDeploySource` (`internal/cli/supervisor_deploy_adapter.go`) SHALL compute `selection.PostMergeSet` for every active local epic drain whose closeout is not in stage `CloseoutPostMerge` and SHALL mark those unfinished deploy beads `Unblocked: false` so `DeployFlow` neither publishes a pending approval card nor dispatches them before `epic/<id>` lands on `base_ref`.
+
+#### Scenario: Unintegrated `post-merge` deploy bead stays withheld in `prodDeploySource`
+
+- **WHEN** a local epic drain has not reached `CloseoutPostMerge` and contains an open `deploy` + `post-merge` child with zero open `blocks` dependencies
+- **THEN** `prodDeploySource.Deploys` reports `Unblocked: false` for that bead until the epic drain transitions to `CloseoutPostMerge`
+
+### Requirement: `lotan disk` reports disk breakdown and runs manual reclaim
+
+`lotan disk [--json]` SHALL report monitored filesystems, hold state, and category byte breakdowns read-only (`schema: "lotan.disk/v1"`). `lotan disk gc [--apply] [--json]` SHALL plan reclaim read-only without `--apply` and execute serialized reclaim via `~/.lotan/disk-gc.lock` (escalating at the hard floor) with `--apply` (`schema: "lotan.disk.gc/v1"`), exiting non-zero if any reclaim action fails.
+
+#### Scenario: `lotan disk --json` reports read-only usage breakdown
+
+- **WHEN** an operator runs `lotan disk --json`
+- **THEN** the command exits `0`, emits a `lotan.disk/v1` document containing filesystem stats, hold state, and category byte breakdowns (worktrees, caches, state, `/tmp`, hub workspaces), and deletes nothing
+
+#### Scenario: `lotan disk gc` plans without `--apply` and reclaims with `--apply`
+
+- **WHEN** an operator runs `lotan disk gc --json` and then `lotan disk gc --apply --json` with eligible idle artifacts and an over-cap `GOCACHE`
+- **THEN** the first invocation reports planned reclaim items without mutating disk, and the second removes eligible artifacts, trims `GOCACHE` to the 75% watermark, and reports reclaimed bytes in `lotan.disk.gc/v1`
+
+### Requirement: `status` surfaces disk pressure state and warnings
+
+`lotan status` SHALL print a concise `disk:` summary line showing monitored free bytes/inodes and highlighting soft warnings or an active hard-floor hold, and `lotan status --json` SHALL include a `disk` object populated from fast `statfs` probes and persisted `<stateDir>/disk-state.json` without running recursive directory walks.
+
+#### Scenario: `lotan status --json` reflects active disk hold
+
+- **WHEN** `<stateDir>/disk-state.json` records `hold_active: true`
+- **THEN** `lotan status` displays the hard-hold warning on its `disk:` line and `lotan status --json` reports `.disk.hold_active == true`
+
+### Requirement: Server-backed PR override merge, branch sync, and dependency filters in `lotan supervisor pr`
+
+`lotan supervisor pr` SHALL support `pr list --hub-repo R [--held | --deps] [--json]` (mutually exclusive filters), `pr merge --hub-repo R --head-sha SHA [--override] [--json] NUMBER` (sending `"override": true` for direct human admin merge while preserving `patch-only`), and `pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER` calling `POST /api/v1/repos/{repoId}/prs/{number}/update-branch`.
+
+#### Scenario: Admin merges a held PR directly with `--override` and updates a behind branch
+
+- **WHEN** an operator runs `lotan supervisor pr merge --hub-repo org/app --head-sha <sha> --override 42` or `lotan supervisor pr update-branch --hub-repo org/app --head-sha <sha> 42`
+- **THEN** the CLI sends `"override": true` to `POST .../prs/42/merge` or posts to `POST .../prs/42/update-branch` and prints a concise summary (or raw JSON under `--json`)
+
+#### Scenario: Conflicting `pr list` filter flags exit `2`
+
+- **WHEN** an operator runs `lotan supervisor pr list --hub-repo org/app --held --deps`
+- **THEN** the command refuses the mutually exclusive flags and exits `2` without contacting the hub
+
+### Requirement: `agy` ACP driver semantics in `lotan supervisor run`
+Under `harness = "agy"`, `lotan supervisor run` SHALL drive `agy acp` over stdio JSON-RPC 2.0, inject supervisor skill guidance via `session/new` `_meta.antigravity.systemPrompt.append`, cancel unexpected `session/request_permission` callbacks fail-closed, queue mid-turn `Steer` as an immediate follow-up, map `usage_update` to `EventContextStats`, return `ErrTrimUnsupported` on `/trim`, and defer-recycle (`NewSession`) whenever `used > trim_high_tokens`.
+
+#### Scenario: Default `lotan supervisor run` drives `agy acp` and recycles cleanly above `trim_high_tokens`
+- **WHEN** `lotan supervisor run --id sup-1` starts with default `[supervisor.runtime]` config and `agy acp` emits `usage_update` with `used > trim_high_tokens`
+- **THEN** the runner launches `agy acp --dangerously-skip-permissions`, initializes a session with `model = "gemini-4-neon-high"` and supervisor skill guidance in `_meta.antigravity.systemPrompt.append`, records the context meter, and performs a clean `session/close` + `session/new` recycle once no turn, subagent, or approval is active
+
+#### Scenario: Mid-turn `Steer` queues as follow-up and unexpected permission callbacks fail closed
+- **WHEN** an operator sends a chat message while an `agy acp` turn is active and the server emits a `session/request_permission` request
+- **THEN** the driver immediately replies with a cancelled permission outcome and delivers the operator's message as the next `session/prompt` once the active turn settles
+
+### Requirement: Harness-aware interactive prompt panes and legacy start hint
+Interactive prompt panes spawned by `lotan supervisor run` SHALL launch `PromptCommand()` with the prompt-file instruction appended as the final argument and SHALL instruct the agent to call `ask_question` for `agy` or `ask_user_question` for `pi` (derived from `harness`, overridden when `interactive_prompt_command[0]` basename is explicitly `pi` or `agy`). When `[supervisor] command` is unset, `lotan supervisor start` SHALL exit `2` suggesting `["lotan", "supervisor", "run"]`.
+
+#### Scenario: Default `agy` prompt pane invokes `agy -i` and instructs `ask_question`
+- **WHEN** `lotan supervisor run` opens an interactive prompt pane under default `harness = "agy"` for a pending worker question or deploy approval card
+- **THEN** the pane argv runs `agy --model gemini-4-hydrogen-low --mode auto -i "<instruction naming private prompt file>"` with Hub/Vault credentials unset, and the private prompt file instructs the agent to use `ask_question`
+
+#### Scenario: Explicit `pi` override keeps `ask_user_question`
+- **WHEN** `[supervisor.runtime] interactive_prompt_command = ["pi", "--model", "anthropic/claude-opus-5-5"]` is configured under `harness = "agy"`
+- **THEN** the private prompt file instructs the agent to use `ask_user_question`
+
+### Requirement: User-scope `lotan install` publishes supervisor skills for `agy`
+
+User-scope `lotan init` and `lotan update` SHALL render generated `SKILL.md` wrappers for `lotan-supervisor` and every `lotan-supervisor-*` plugin skill into `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`. Each wrapper SHALL carry an absolute pointer to `~/.lotan/user-assets/.lotan/skills/<name>.md`. User-scope `lotan verify` SHALL report stray or removed files under `~/.gemini/config/plugins/lotan/skills/` as `Unexpected`.
+
+#### Scenario: User-scope install places supervisor skill wrappers in the `agy` Lotan plugin
+
+- **WHEN** `lotan init --yes` installs the user scope
+- **THEN** generated `SKILL.md` wrappers for `lotan-supervisor` and `lotan-supervisor-*` exist under `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md`, pointing to `~/.lotan/user-assets/.lotan/skills/<name>.md`
+
+### Requirement: `lotan fallback status` reports `effective_reason` when an active latch is ineffective
+Whenever fallback is active or forced (`active || forced`) and `effective` is `false`, `lotan fallback status` SHALL include `effective_reason` in JSON (and a parenthetical explanation on the `effective: false (...)` text line) using one of: `api-billing-mode`, `policy-off`, `outside-repo-unconfigured`, `provider-unconfigured`, or `agy-unavailable`. When `effective` is `true` or fallback is neither active nor forced, `effective_reason` SHALL be omitted.
+
+#### Scenario: Fallback status outside a repository explains why active latch is not effective
+- **WHEN** `~/.lotan/agy-fallback.json` holds an active latch and `lotan --json fallback status` runs in `~` (outside any git repository) where user-level config omits `google-ai-ultra` from `[usage] auth_keys`
+- **THEN** the command exits `0`, emits `active: true`, `effective: false`, and `effective_reason: "outside-repo-unconfigured"`, and text output renders `effective: false` with a parenthetical advising `--repo <target>`
+
+#### Scenario: Missing `agy` binary reports `agy-unavailable`
+- **WHEN** fallback is active in a configured subscription-mode repository without `agy` on `PATH` and `lotan --json fallback status` runs
+- **THEN** the command exits `0` and emits `effective: false` with `effective_reason: "agy-unavailable"`
+
+### Requirement: Thin supervisor read-only inspection and governed remediation CLI verbs
+
+`lotan supervisor` SHALL expose server-backed read-only verbs (`fleet`, `repos`, `drains`, `leases`, `bead list`, `bead show`, `run pane`, `run logs`) and governed mutating verbs (`drain add`, `clear-exhausted`, `kill-pane`, `lease abort`, plus `--dedup-key`, `--fixes-bead`, and `--override` on `bead create`). All verbs SHALL support `--json`, scrub terminal sequences in text output, preserve `lotan supervisor run [--id ID]`, and exit `0`/`1`/`2`.
+
+#### Scenario: `lotan supervisor run pane` and `run logs` dispatch cleanly without breaking `lotan supervisor run`
+
+- **WHEN** a caller runs `lotan supervisor run pane --client c1 --lines 80 run-1 --json` or `lotan supervisor run logs --client c1 run-1 --json`
+- **THEN** the CLI queries the Hub's `/pane-tail` or `/events` endpoint and prints the JSON response
+- **AND** `lotan supervisor run` with no sub-verb or with `--id` continues to launch the supervisor runtime
+
+### Requirement: Local supervisor triage extension and escalation promotion CLI controls
+
+`lotan supervisor` SHALL expose `triage extend <id>` (schema `lotan.supervisor.triage/v1`), `escalation list --disposition triaging`, and `escalation update --escalate <id>` to manage `"triaging"` records in `runtime-state.json` without duplicating server actions.
+
+#### Scenario: `lotan supervisor triage extend` grants a single extension and refuses a second
+
+- **WHEN** a supervisor runs `lotan supervisor triage extend <id> --json` on an active `"triaging"` escalation or question
+- **THEN** the first invocation extends the deadline by `triage_extend_seconds`, sets `triage_extended: true`, and exits `0`
+- **AND** a second invocation for the same ID exits `1` without extending the deadline further
+
+### Requirement: `lotan spec check` enforces cross-language bidirectional spec-to-test traceability
+
+`lotan` SHALL expose the offline `spec check [--diff-base <ref>] [--all] [--require-every-spec] [--json]` subcommand. It SHALL resolve lifecycle `[spec_tests]`, skip cleanly with exit `0` when `[spec_tests]` is disabled and no explicit strict flag is set, and otherwise run bidirectional Spec <-> Test verification (`lotan.spec.check/v1` JSON schema), exiting `0` when clean, `1` on coverage/dangling/drift findings, and `2` on invalid flags, configuration, or git errors.
+
+#### Scenario: `lotan spec check` passes on covered requirements and fails on uncovered or dangling references
+
+- **WHEN** a repository enables `[spec_tests]` and adds a new `### Requirement:` without a matching `@spec-ref:`, Go `itest.Register` `SpecRef`, or justified waiver
+- **THEN** `lotan spec check --diff-base origin/main --json` emits `lotan.spec.check/v1` naming the `uncovered-requirement` finding and exits `1`
+- **AND** once a matching `@spec-ref:` or `SpecRef` is added, `lotan spec check --diff-base origin/main --json` exits `0`
+
+#### Scenario: Disabled `[spec_tests]` skips cleanly
+
+- **WHEN** `lotan spec check --json` runs in a repository whose resolved `[spec_tests] enabled` is `false` without `--all` or `--require-every-spec`
+- **THEN** it emits `lotan.spec.check/v1` with `enabled: false`, `skipped: true`, and exits `0`
+
+### Requirement: `lotan supervisor epic waive` records `head_sha`-pinned acceptance waivers
+
+`lotan supervisor` SHALL provide `epic waive --hub-repo R --head-sha SHA --reason TEXT [--json] EPIC_ID` (calling the hub's `RoleAdmin`-only waiver endpoint) and `epic waive --local --head-sha SHA --reason TEXT [--json] EPIC_ID` (updating local epic bead metadata `acceptance_json` and journalling `epic.acceptance_waived` in standalone mode). Empty reasons or non-40-hex SHAs SHALL exit `2`.
+
+#### Scenario: Local standalone waiver unblocks an epic for the waived `head_sha`
+
+- **WHEN** an operator runs `lotan supervisor epic waive --local --head-sha <40-hex> --reason "Emergency hotfix verified manually" --json lotan-abc`
+- **THEN** `lotan-abc`'s metadata `acceptance_json` records `status = "waived"` with the exact `head_sha`, reason, and timestamp, `epic.acceptance_waived` is journalled on `_scheduler`, and the command exits `0`
+
+### Requirement: `status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy
+
+`lotan status` (text and `--json`) SHALL include resolved `acceptance` and `spec_tests` objects under `lifecycle` (each field carrying its `value` and `source`) whenever lifecycle configuration is present.
+
+#### Scenario: Status JSON and text expose lifecycle `[acceptance]` and `[spec_tests]`
+
+- **WHEN** `.agents/lifecycle.toml` configures `[acceptance]` and `[spec_tests]`
+- **THEN** `lotan --json status` includes `.lifecycle.acceptance` and `.lifecycle.spec_tests` with their resolved values and layer sources
+- **AND** `lotan status` text renders `acceptance [<source>]: ...` and `spec_tests [<source>]: ...` lines under `lifecycle:`
+
+### Requirement: Lotan resolves one install scope per invocation
+
+`init`, `update`, `verify`, `activate` and `tiers resolve` SHALL resolve exactly one scope with no flag:
+- `source` when the repository root holds a regular `internal/payload/gen/main.go` **and** its `origin` or `upstream` remote is `github.com` `tehomio/lotan`;
+- `consumer` for any other Git repository;
+- `user` outside a repository.
+
+`init`, `update` and `verify` SHALL accept the hidden, deprecated `--user` anywhere (also inside a repository, with `--repo` or with `$LOTAN_REPO`) as the user scope. They SHALL NOT read the repository those selectors name for scope detection, asset install, verify or update targets, registration, the pending-migration guard or command configuration (configuration comes from the user-global layers only), and SHALL print exactly one deprecation line to stderr (a failing `verify --user` adds one `verify failed:` stderr line naming its refusals and drift counts, so a health probe that reports only stderr shows the cause). The one exemption is the process-wide telemetry export policy resolved at startup before the subcommand is known: it still honours the repository's `[telemetry] enabled = false` opt-out (and its repo-scoped OTLP settings) read-only, so a disabled repository never leaks telemetry to a personal collector; that read never writes, registers or migrates anything, and the `telemetry` report of `init --user` describes only the user-layer configuration it writes, not the effective export policy. `--user` is removed only once no supported release still sends it. `--stealth`, and `--user` on `activate` or `tiers resolve`, SHALL exit `2` before any read or write, naming the plain command; `--stealth` wins over `--user` and prints no deprecation line.
+
+#### Scenario: A forged source marker stays a consumer
+
+- **WHEN** a repository whose `origin` is not `tehomio/lotan` commits `internal/payload/gen/main.go` and a `.lotan/` tree, and `lotan init --yes` runs
+- **THEN** the scope is `consumer`, and nothing under the checkout's `.lotan/` is installed, rendered or read as core
+
+#### Scenario: A fork with an upstream remote is the source
+
+- **WHEN** a checkout with the marker has `origin` `github.com/someone/lotan` and `upstream` `github.com/tehomio/lotan`
+- **THEN** the scope is `source`
+
+#### Scenario: Removed scope flags exit 2
+
+- **WHEN** an operator runs `lotan init --stealth --yes`, `lotan verify --stealth` or `lotan activate --user`
+- **THEN** the command exits `2`, writes nothing, and its message names `lotan init` (`lotan verify`, `lotan activate`)
+
+#### Scenario: Deprecated --user selects the user scope anywhere
+
+- **WHEN** `lotan verify --user` or `lotan init --user --yes` runs inside a consumer repository, including one with pending legacy state selected by `--repo` or `$LOTAN_REPO`
+- **THEN** the command behaves as in the user scope and exits as it would outside a repository, with `scope` `user` in `--json`
+- **AND** it prints one deprecation line to stderr, never refuses on the repository's pending legacy state, and leaves the checkout unchanged, apart from the read-only telemetry opt-out lookup of the process-wide export policy, which can only suppress export
+
+### Requirement: Plain `lotan init` onboards a consumer repository without writing to it
+
+In a consumer repository, `lotan init` SHALL run the one-time user-layout migration, install the user scope, render the repository into `~/.lotan/repos/<hash>/rendered/`, merge the user-ladder bindings into the Pi user settings, register the repository in `~/.lotan/repos.json`, and prepare its tracker. It SHALL write nothing in the checkout, except retiring an untracked legacy repo-scope install when no run is live.
+
+#### Scenario: Consumer onboarding leaves the checkout untouched
+
+- **WHEN** `lotan init --yes` runs in a clean consumer repository
+- **THEN** it exits `0`, `HEAD`, `git ls-files` and `git status --porcelain --ignored` are unchanged, and `~/.lotan/repos/<hash>/rendered/.agents/skills/lotan-build/SKILL.md` exists
+
+#### Scenario: The repository's tracker is used when present
+
+- **WHEN** the checkout has `.beads/`
+- **THEN** no `bd init` runs, and without `.beads/` one `bd init` runs in `~/.lotan/repos/<hash>/tracker/`
+
+#### Scenario: Sandbox keys go to the machine-local layer
+
+- **WHEN** the host provides `bwrap` and `pasta` and `~/.lotan/repos/<hash>/config.toml` sets no `[worker.sandbox]` keys
+- **THEN** that file gains `backend = "auto"` and `network = "isolated"`, and no `[repo]` or `[tracker]` key is written
+
+#### Scenario: A legacy repo-scope install is retired only when idle
+
+- **WHEN** the checkout holds an untracked, ignored `.lotan/` from an older repo-scope install and a run of the repository is live
+- **THEN** init leaves it in place and reports the retirement as deferred; once no run is live, a later init removes it
+
+#### Scenario: Outside any repository init installs the user scope only
+
+- **WHEN** `lotan init --yes` runs in a directory outside any Git repository
+- **THEN** the core, formulas, harness assets, the user-wide render and the Pi user settings are written, and no repository render or tracker is created
+
+### Requirement: `update` and the release watch reconcile the user core and every registered consumer render
+
+`lotan update`, `update --assets-only` and the release watch SHALL migrate user layers, reconcile only the user scope (installing it fresh when empty on a host with a legacy core, record or registered repository), re-render every registered repository, and retire untracked checkout Lotan files when no run is live. They SHALL never reconcile any checkout, commit, push or call `gh`. A release-build loop SHALL do this before its first dispatch, warning on failure.
+
+#### Scenario: An asset update writes no branch or pull request
+
+- **WHEN** `lotan update --assets-only` runs in a consumer repository whose user core is behind the binary's payload
+- **THEN** the user core and the repository's rendered root match the payload, the checkout is unchanged, and no `git push` or `gh` command runs
+
+#### Scenario: The source checkout is never reconciled
+
+- **WHEN** the release watch runs in `tehomio/lotan`
+- **THEN** it reconciles only the user scope and leaves the checkout's `.lotan/` and `.beads/formulas/` untouched
+
+#### Scenario: A host with only the legacy layout is upgraded
+
+- **WHEN** `~/.lotan/skills/` holds an older `--user` install, `~/.lotan/user-assets/` does not exist, and `lotan update --assets-only` runs
+- **THEN** `~/.lotan/user-assets/` is created and filled, the user layers are migrated, and the legacy files equal to a recorded payload are retired
+
+#### Scenario: Stale checkout formulas stop shadowing the user formulas
+
+- **WHEN** a consumer checkout holds an untracked `.beads/formulas/lotan-build.formula.toml`
+- **THEN** update removes it when no run of the repository is live, and reports it as deferred while one is
+
+#### Scenario: An old binary's scoped child calls succeed in the user scope
+
+- **WHEN** an older release swaps in this binary, inside or outside a repository, and runs `--repo R update --assets-only --user`, then `verify --user` as its health probe
+- **THEN** both exit `0` in the user scope, the swap stands, and no rollback or hold is recorded
+
+### Requirement: `verify` reports leftover committed Lotan assets and misplaced settings
+
+In a consumer repository, `lotan verify` SHALL check the user core (with its absolute references), the rendered root, the user layers and the sandbox posture. It SHALL report a finding (`ok: false`, exit `1`) for each of these:
+- tracked generated Lotan assets;
+- a committed `.agents/overlay/`;
+- Lotan keys in a committed `.pi/settings.json`;
+- a lifecycle table in a config layer;
+- an unmigrated layer file;
+- a per-repository overlay formula.
+
+A legacy home-root user core file kept because the user edited it SHALL be reported as a `legacy-user-core` warning that never changes `ok` or the exit status, in every scope, so the post-update health probe (`verify` or `verify --user`) still passes. Drift of the user core under `~/.lotan/user-assets/` SHALL still exit `1`.
+
+#### Scenario: Leftover generated assets are listed
+
+- **WHEN** a consumer repository tracks `.agents/skills/lotan-build/SKILL.md` with the generated marker, `.agents/overlay/overlay.toml`, and a `[ux]` table in `.agents/lotan.toml`
+- **THEN** `lotan --json verify` exits `1` and lists all three, naming `.agents/lifecycle.toml` for the `[ux]` table
+
+#### Scenario: A legacy home-root core is reported
+
+- **WHEN** `~/.lotan/skills/lotan-build.md` exists and differs from every recorded payload
+- **THEN** `lotan verify` and `lotan verify --user` keep it, report it as a `legacy-user-core` warning, and exit `0` when nothing else is wrong
+
+### Requirement: `activate` in a consumer repository and outside any repository
+
+In a consumer repository, `lotan activate` SHALL re-render the repository's rendered `.pi/settings.json` from the layered tier ladder and merge the user-ladder `subagents` bindings into `$PI_CODING_AGENT_DIR/settings.json`. Outside a repository it SHALL do only the merge. A `<profile>` argument outside the source repository SHALL exit `2`. Symlinked or corrupt settings files SHALL be refused and left untouched.
+
+#### Scenario: Out-of-repository activation merges user bindings
+
+- **WHEN** `$PI_CODING_AGENT_DIR/settings.json` holds custom `defaultProvider` and `packages`, and `lotan --json activate` runs outside a repository
+- **THEN** it exits `0` with `changed: true`, keeps both keys, merges `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}`, and a second run reports `changed: false`
+
+#### Scenario: A profile argument in a consumer repository is refused
+
+- **WHEN** `lotan activate claude` runs in a consumer repository
+- **THEN** it exits `2` and writes nothing
+
+### Requirement: `lotan config --paths` reports the resolved asset roots
+
+`lotan config --paths` SHALL also print `scope`, `core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`, `repo_layer_dir`, `owner_repo_key` (empty for the path-hash fallback) and `repo_key`. It SHALL print only paths and stay read-only.
+
+#### Scenario: A consumer repository reports its roots
+
+- **WHEN** `lotan --json config --paths` runs in a consumer repository whose `origin` is `git@github.com:Acme/Widget.git`
+- **THEN** `scope` is `consumer`, `owner_repo_key` is `acme/widget`, `repo_layer_dir` ends in `.lotan/overlay/repos/acme/widget`, and `rendered_root` ends in `/rendered`
+
+### Requirement: Sandbox posture verification and unsandboxed consumer warnings
+
+In a consumer repository, `lotan verify` SHALL warn without failing (`ok: true`, exit `0`) when `[worker.sandbox] backend = "none"`. It SHALL fail with a `sandbox` finding (exit `1`) when a configured backend or network posture fails host validation. `lotan loop`, `serve` and `attach` SHALL warn once on stderr for a consumer repository with `backend = "none"`.
+
+#### Scenario: An unsandboxed consumer warns without failing
+
+- **WHEN** a consumer repository has `[worker.sandbox] backend = "none"` and clean assets
+- **THEN** `lotan verify` prints `warning [sandbox]:`, sets `ok: true` with a `sandbox` warning, and exits `0`
+
+#### Scenario: A broken configured sandbox fails
+
+- **WHEN** a consumer repository sets `backend = "bwrap"` on a host without `bwrap`
+- **THEN** `lotan verify` prints `refused [sandbox]:` and exits `1`
+
+### Requirement: The tracker commit follows the user-level tracker identity and the bd metadata database
+
+`lotan tracker commit` and the interval commit SHALL read the identity through the shared reader (lotan/configuration) and probe `bd dolt status --json`:
+- **Server shape:** durable only when the probe reports `external`, running, and the identity's host, port and database. Loopback names are one host. Otherwise `server-mismatch`, with nothing committed and nothing pushed.
+- **Local shape:** needs `embedded`; best-effort commit, no remote.
+
+Flags, JSON fields and exit codes are unchanged.
+
+#### Scenario: A database from another repository is a mismatch
+
+- **WHEN** the user layer sets `shape = "server"`, host `localhost`, port `3307`, `.beads/metadata.json` names `dolt_database = "zaphon"`, and the probe reports `external`, running, `127.0.0.1:3307`, database `tevel`
+- **THEN** the result is not durable with reason `server-mismatch`, and no `bd dolt commit` runs
+
+#### Scenario: A matching server commits once
+
+- **WHEN** the identity and the probe agree on host, port and database, and the `issues` table is dirty
+- **THEN** one `bd dolt commit` runs, and the result is durable and committed with `pushed` false
+
+#### Scenario: The default shape is local
+
+- **WHEN** no user layer sets `[tracker] shape` and the probe reports `embedded`
+- **THEN** a claim is durable without a remote, with `pushed` false, and no push, pull or remote command runs
+
+### Requirement: A failed or contradicting tracker probe halts a claim under the resolved identity
+
+A probe that fails, is not a JSON object, or reports another mode SHALL report `mode-probe-failed`. A probe whose mode contradicts the resolved shape SHALL report `shape-mismatch`. An unreadable or invalid identity SHALL report `identity-invalid` before any bd command. Each SHALL be not durable and commit nothing, so a claim halts with `claim-replication-halted`. A local-shape claim SHALL never halt for lack of a remote.
+
+#### Scenario: Server shape on embedded bd
+
+- **WHEN** the user layer sets the server shape and the probe reports mode `embedded`
+- **THEN** the result is not durable with reason `shape-mismatch`, its `mode` is `embedded`, the note names `~/.lotan/overlay/config.toml`, and no `bd dolt commit` runs
+
+#### Scenario: Server shape without bd metadata
+
+- **WHEN** the user layer sets the server shape and the tracker's `.beads/metadata.json` is absent
+- **THEN** the result is not durable with reason `identity-invalid`, naming `.beads/metadata.json`, and no bd command runs
+
+### Requirement: Offline `lotan tiers resolve` resolves the detected scope's ladder
+
+`lotan [--repo TARGET] [--json] tiers resolve [--agy] [--family F] [--provider P] [--json] <persona>` SHALL be offline and read-only, and SHALL resolve the scope's layered ladder (lotan/tiers) with the user overlay personas. It SHALL never read `.agents/overlay/`. It SHALL exit `2` on invalid usage (including `--user`) and `1` on lookup or validation errors, enforce tier floors, and emit `lotan.tiers.resolve/v1`.
+
+#### Scenario: A consumer worktree resolves from the user core plus its committed override
+
+- **WHEN** `lotan tiers resolve --agy mid-engineer --json` runs in a linked worktree of a consumer repository that has no `.lotan/` and has a branch-local `.agents/agy-tiers.toml`
+- **THEN** it exits `0` with `target: "agy"` and the binding from `~/.lotan/user-assets` layered with the worktree override
+
+#### Scenario: A committed overlay persona is not resolvable
+
+- **WHEN** the checkout carries `.agents/overlay/overlay.toml` declaring persona `wt-specialist`, and no user overlay declares it
+- **THEN** `lotan tiers resolve wt-specialist` exits `1`, naming an unknown persona
+
+#### Scenario: Conflicting flags exit with usage code 2
+
+- **WHEN** an operator invokes `lotan tiers resolve --agy --provider anthropic mid-engineer` or `lotan tiers resolve --family gemini mid-engineer`
+- **THEN** the command exits `2` with a usage diagnostic on stderr
+
+### Requirement: User-scope installs publish inlined `agy` and Pi persona agents with absolute references
+
+User-scope `init`, `update` and `verify` SHALL install, refresh and verify inlined canonical persona agents at `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` and `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md`. Their core references SHALL be absolute under `~/.lotan/user-assets/.lotan/`. `verify` SHALL flag missing, modified or stray files there, and leave sibling `$PI_CODING_AGENT_DIR/agents/*.md` untouched.
+
+#### Scenario: Init and verify manage both user-scope persona directories
+
+- **WHEN** `lotan init --yes` runs outside a repository with `HOME` and `PI_CODING_AGENT_DIR` set
+- **THEN** both directories hold every canonical persona with no repo-relative `.lotan/` file reference, and `lotan verify` exits `0`
+
+#### Scenario: A stray file fails verify while a sibling agent passes
+
+- **WHEN** `$PI_CODING_AGENT_DIR/agents/custom.md` and `$PI_CODING_AGENT_DIR/agents/lotan/stray.md` both exist
+- **THEN** `lotan verify` reports `stray.md` as `Unexpected`, exits non-zero, and leaves `custom.md` untouched
+
+### Requirement: The supervisor runtime uses its own hub token
+
+`lotan supervisor run`, and `lotan supervisor` verbs inside its harness, SHALL use the configured supervisor token before any admin token, however it was configured. Without one they SHALL use the admin token, warn once per process and report `hub_credential: "admin-fallback"` in `lotan supervisor status --json`. A configured but unreadable supervisor token file SHALL be an error with no fallback.
+
+#### Scenario: Fallback to an admin token warns
+
+- **WHEN** no supervisor token is configured and `lotan supervisor run` connects with the admin token
+- **THEN** it keeps working, prints the warning and reports `admin-fallback`
+
+#### Scenario: An unreadable supervisor token stops the command
+
+- **WHEN** `[server] supervisor_token_file` names a file with mode `0644`
+- **THEN** the command fails naming the file and sends no request
+
+#### Scenario: A token path from the environment reaches the harness
+
+- **WHEN** the supervisor token file is set only through `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` and the harness runs a `lotan supervisor` verb
+- **THEN** that verb uses the supervisor token, not the admin token
+
+### Requirement: `lotan release owner` shows and changes release ownership
+
+`lotan release owner` SHALL show the repository's release owner, and its `take` and `return` forms SHALL change it with an admin token, with `--json` output `lotan.release.owner/v1`. The existing `lotan release --run` form SHALL keep its behavior.
+
+#### Scenario: Taking over a release
+
+- **WHEN** a person runs `lotan release owner take --hub-repo tehomio/lotan --epic lotan-lgw5 --pr 510 --json`
+- **THEN** the output names them as owner with that epic and pull request and a new `generation`
+
+### Requirement: Operator defect inspection, ingest, retro, and breaker resume CLI
+
+`lotan` SHALL expose `lotan defect list|show|ingest|retro|resume [--hub-repo R | --local] [--json]` (`lotan.defect.cli/v1`), `lotan supervisor defects [--json]` (`lotan.supervisor.defects/v1`), `defects` in `lotan supervisor plugins --json`, `--caused-by` on `lotan supervisor bead create`, `--dep ID:caused-by` on `lotan supervisor bead update`, and effective `[qa]` rendering in `lotan status`.
+
+#### Scenario: Operator inspects defects and supervisor plugin status in JSON
+- **WHEN** an operator runs `lotan defect list --local --json` and `lotan supervisor defects --json`
+- **THEN** `lotan` emits valid `lotan.defect.cli/v1` and `lotan.supervisor.defects/v1` documents and exits `0`
+
+#### Scenario: Status prints resolved [qa] lifecycle policy
+- **WHEN** `lotan status` runs in a repository with `.agents/lifecycle.toml` declaring `[qa]`
+- **THEN** both text and `--json` outputs include the resolved `qa` fields and their layer sources
+
+### Requirement: Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
+
+Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot prior `lotan`/`lotan-server` binaries and reconcile records under `$XDG_STATE_HOME/lotan/rollback/` with SHA-256 manifests. On failed post-update health or soak checks, Lotan SHALL auto-restore, re-reconcile assets, and write a bad-version hold blocking re-upgrade loops. `lotan rollback status|list|apply|clear-hold [--hub-repo R --adapter A | --host] [--json]` SHALL control rollbacks.
+
+#### Scenario: Failed post-update healthcheck auto-restores binary, assets, and pins bad version
+- **WHEN** `lotan update` swaps a newer binary whose post-swap healthcheck fails
+- **THEN** Lotan verifies and atomically restores the pre-upgrade XDG snapshot, re-reconciles user assets back to the prior version, and writes `hold.json` blocking that broken version from re-installing on subsequent `ReleaseWatch` checks
+
+#### Scenario: Operator clears host rollback hold or triggers target repo rollback
+- **WHEN** an operator runs `lotan rollback clear-hold --host --json` or `lotan rollback apply --hub-repo R --adapter prod --json`
+- **THEN** host hold removal clears `hold.json` cleanly and repo rollback calls `POST /api/v1/repos/{repoId}/rollback` returning `lotan.rollback/v1`
+
+### Requirement: Eval runner `--unsafe-no-sandbox` escape hatch
+`lotan bench run`, `lotan skill eval run`, `lotan persona eval run`, and `lotan context eval run` SHALL enforce OS-level trial sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS) fail-closed by default and SHALL accept `--unsafe-no-sandbox` to explicitly opt out when running in environments without OS sandbox support.
+
+#### Scenario: Eval run refuses when OS sandbox is unavailable unless `--unsafe-no-sandbox` is passed
+- **GIVEN** an environment where `bwrap` (Linux) or `sandbox-exec` (macOS) is absent or cannot create a sandbox
+- **WHEN** an operator invokes `lotan bench run --approve-model-run` (or `skill|persona|context eval run --approve-model-run`) without `--unsafe-no-sandbox`
+- **THEN** the command MUST refuse before spending any model calls, name the unavailable sandbox capability and `--unsafe-no-sandbox` in stderr, and exit `2`;
+- **AND WHEN** `--unsafe-no-sandbox` is explicitly passed
+- **THEN** the command MUST execute trials unsandboxed inside the `0700` scratch directory.
+
+### Requirement: `lotan bench compare` accepts `--allow-version-mismatch`
+`lotan bench compare <base> <head>` SHALL refuse with exit `2` when `base` and `head` differ in `dataset_version`, and SHALL accept `--allow-version-mismatch` to proceed with a visible warning on stderr and in the comparison output.
+
+#### Scenario: Version-mismatched compare exits 2 by default and warns when overridden
+- **GIVEN** two snapshots or runs for the same `dataset_id` whose `dataset_version` values differ
+- **WHEN** `lotan bench compare <base> <head>` runs without `--allow-version-mismatch`
+- **THEN** it MUST exit `2` with an error naming both versions and `--allow-version-mismatch`;
+- **AND WHEN** `lotan bench compare --allow-version-mismatch <base> <head>` runs
+- **THEN** it MUST emit a version-mismatch warning on stderr and include the warning in the comparison output and `lotan.bench.compare/v1` JSON.
+
+### Requirement: Release pipeline CLI subcommands preserving legacy run teardown
+
+`lotan release` SHALL dispatch the sub-verbs `plan`, `qualify`, `status`, `promote`, `waive`, and `golden` (`validate|scaffold|run|graduate`), emitting versioned `lotan.release.*/v1` JSON documents under `--json`, while preserving existing `lotan release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]` run-teardown behavior when invoked with flags or no arguments.
+
+#### Scenario: Legacy run teardown coexists with release pipeline subcommands
+
+- **WHEN** an operator invokes `lotan release --run bead-1` alongside `lotan release plan --local --json` and `lotan release golden validate --json`
+- **THEN** `lotan release --run bead-1` executes existing run teardown cleanly with exit `0`
+- **AND** `lotan release plan --local --json` emits `lotan.release.plan/v1` with deterministic risk score and migration collision diagnostics, while `lotan release golden validate --json` validates `.agents/benchmarks/release-regression/` offline
+
+### Requirement: Two-tier Golden Bug-Bead Regression CLI execution and cost gating
+
+`lotan release golden run --tier deterministic` SHALL execute all active Tier A deterministic bug replays with zero model calls under a `<=5m` wall-clock cap without requiring `--approve-model-run`. `lotan release golden run --tier agentic` SHALL refuse with exit code `2` without `--approve-model-run`, select at most `--max-tasks` (default `8` on RC) tasks deterministically by risk, component match, and recency, and enforce fail-closed `--max-cost-usd`.
+
+#### Scenario: Tier A runs offline while Tier B enforces model-run approval and USD cap
+
+- **WHEN** an operator runs `lotan release golden run --tier deterministic` against a compiled RC binary, and then runs `lotan release golden run --tier agentic` without `--approve-model-run`
+- **THEN** Tier A executes all active deterministic replays with zero model calls and fails closed on any non-zero replay/grader exit
+- **AND** Tier B exits with code `2` without starting any trial until `--approve-model-run` is passed and halts unstarted trials if `--max-cost-usd` is reached
+
+### Requirement: DevOps velocity record, check, status, and report subcommands
+
+`lotan` SHALL expose `devops record|check|status|report`, read-only `supervisor devops [--json]` (`lotan.supervisor.devops/v1`), and the built-in `devops` entry in `supervisor plugins --json`. `devops record` SHALL parse JUnit XML, `go test -json`, or `lotan.devops.report/v1` JSON with optional `--store` and `--push` (exit `0`/`1`/`2`). `devops check` SHALL evaluate resolved `[devops]` SLOs and regressions (exit `0` pass/disabled, `1` breach, `2` error).
+
+#### Scenario: `lotan devops record` and `check` gate a suite from `go test -json`
+
+- **WHEN** `lotan devops record --format go-test-json --suite tier1-integration` parses a test run exceeding `[devops.suites.tier1-integration] max_duration_seconds` and feeds it to `lotan devops check`
+- **THEN** `lotan devops record` writes valid `lotan.devops.report/v1` JSON and exits `0`
+- **AND** `lotan devops check` reports the suite SLO breach and exits `1`
+
+#### Scenario: `lotan supervisor plugins --json` and `lotan status` surface DevOps plugin and lifecycle SLOs
+
+- **WHEN** `[supervisor.devops]` is configured locally and `.agents/lifecycle.toml` defines `[devops]`
+- **THEN** `lotan supervisor plugins --json` includes the `devops` built-in plugin, `lotan supervisor devops --json` emits `lotan.supervisor.devops/v1`, and `lotan status` renders the resolved lifecycle `[devops]` policy

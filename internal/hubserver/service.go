@@ -115,7 +115,19 @@ func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hu
 		}
 		hubRepoID = id
 	}
-	clientID, sessionID := s.reg.RegisterDispatched(req, hubRepoID)
+	// A scoped token may only re-register a client already recorded under a
+	// repository it covers: the check runs under the registry lock, so a
+	// foreign client's session is never superseded or renamed into scope.
+	// The refusal names only the caller-derived client id.
+	var admit func(string) bool
+	if p, _ := PrincipalFrom(ctx); !p.AllowsRepo("") {
+		admit = p.AllowsRepo
+	}
+	clientID, sessionID, ok := s.reg.RegisterDispatchedAs(req, hubRepoID, admit)
+	if !ok {
+		s.log.Info("client refused", "repo", req.GetRepoName(), "host", req.GetHost(), "client", clientID)
+		return nil, status.Errorf(codes.PermissionDenied, "token is not authorized for the repository of client %q", clientID)
+	}
 	s.log.Info("client registered", "client", clientID, "repo", req.GetRepoKey(), "host", req.GetHost(),
 		"version", req.GetClientVersion(), "hub_repo", hubRepoID)
 	resp := &hubpb.RegisterResponse{
@@ -153,19 +165,18 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 	if hello == nil {
 		return status.Error(codes.InvalidArgument, "first Connect message must be hello")
 	}
+	// A scoped token is checked before the session lookup, so it cannot
+	// probe client ids outside its scope (NotFound vs Aborted): an unknown
+	// client and a foreign one answer the same PermissionDenied.
+	if err := authorizeClient(stream.Context(), s.reg, hello.GetClientId()); err != nil {
+		return err
+	}
 	done, err := s.reg.Session(hello.GetClientId(), hello.GetSessionId())
 	switch {
 	case errors.Is(err, ErrSupersededSession):
 		return status.Error(codes.Aborted, err.Error())
 	case err != nil:
 		return status.Error(codes.NotFound, err.Error())
-	}
-	repoName, err := s.reg.RepoName(hello.GetClientId())
-	if err != nil {
-		return status.Error(codes.NotFound, err.Error())
-	}
-	if err := authorizeRepo(stream.Context(), repoName); err != nil {
-		return err
 	}
 	c := newConn(hello.GetClientId(), hello.GetSessionId())
 	s.attach(c)
@@ -268,7 +279,11 @@ func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest, leases chan<- *hubp
 	case *hubpb.ConnectRequest_Heartbeat:
 		err = s.reg.Touch(c.clientID, c.sessionID)
 	case *hubpb.ConnectRequest_State:
-		err = s.reg.SetState(c.clientID, c.sessionID, body.State)
+		var added []NewQuestion
+		added, err = s.reg.SetStateQuestions(c.clientID, c.sessionID, body.State)
+		if len(added) > 0 {
+			go s.pushQuestions(added)
+		}
 	case *hubpb.ConnectRequest_Reply:
 		c.deliverReply(body.Reply)
 	case *hubpb.ConnectRequest_TerminalData:
@@ -347,10 +362,15 @@ func (s *Service) live(clientID string) (*conn, error) {
 // PaneDigest relays req to its client and returns the screen digests of the
 // client's active runs. Relay failures map to gRPC codes: an unknown client is
 // NOT_FOUND, an offline one UNAVAILABLE, a silent one DEADLINE_EXCEEDED, and a
-// client that predates PaneDigest (ERROR_CODE_UNSUPPORTED) UNIMPLEMENTED.
+// client that predates PaneDigest (ERROR_CODE_UNSUPPORTED) UNIMPLEMENTED. A
+// repository-scoped token gets PERMISSION_DENIED for a client outside its
+// scope and for an unknown one alike.
 func (s *Service) PaneDigest(ctx context.Context, req *hubpb.PaneDigestRequest) (*hubpb.PaneDigestResponse, error) {
 	if req.GetClientId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
+	}
+	if err := authorizeClient(ctx, s.reg, req.GetClientId()); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.opts.RelayTimeout)
 	defer cancel()

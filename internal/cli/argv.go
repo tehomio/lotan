@@ -169,6 +169,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  baseline    build and compare the workflow performance baseline\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  devops      record, check and report CI/test velocity and SLOs (devops record|check|status|report)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  questions   list unanswered scheduler questions\n"); err != nil {
 		return
 	}
@@ -220,6 +223,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  fallback    inspect or toggle the google-ai-ultra -> agy fallback latch (status|on|off|clear)\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  tiers       resolve a persona's tier binding from the layered ladder, offline (tiers resolve [--agy] <persona>)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  init        install the agent assets and formulas this binary carries\n"); err != nil {
 		return
 	}
@@ -241,7 +247,7 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  standards   report research-source freshness and verify standards citations (standards status|check)\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  supervisor  managed supervisor pane, runtime, heartbeat and plugin settings (supervisor start|stop|status|run|attach|approve|reject|answer|heartbeat|plugins|alerts|renovate|closeout|deploy|security|self-release|vault|host-hygiene)\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "  supervisor  managed supervisor pane, runtime, heartbeat and plugin settings (supervisor start|stop|status|run|attach|approve|reject|answer|heartbeat|plugins|alerts|renovate|closeout|deploy|defects|devops|security|self-release|vault|host-hygiene)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  security    security findings, CVE and secret-leak triage, and credential rotation (security status|list|show|record|audit|rotate)\n"); err != nil {
@@ -250,7 +256,16 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  bench       scaffold, validate, plan, run, report, compare and snapshot agentic benchmarks (bench init|validate|plan|run|report|compare|snapshot)\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  spec        check bidirectional spec-to-test traceability (spec check [--diff-base REF] [--all] [--require-every-spec])\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  import      import external tracker tickets as beads (import github|external)\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  defect      inspect, ingest and retro escaped defects; resume a paused defect flow (defect list|show|ingest|retro|resume)\n"); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  rollback    inspect and drive host and hub rollbacks (rollback status|list|apply|clear-hold)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  update      swap in a newer release and reconcile the installed agent assets\n\n"); err != nil {

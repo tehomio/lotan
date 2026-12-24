@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -28,67 +29,22 @@ func IsOverlayRefusal(err error) bool {
 }
 
 // RenderRepo returns the core adapters and the outputs of the repository
-// overlay for root (RenderRepoLayered with the repository layer alone).
+// overlay for root (using overlay.Load, kept for authoring lints such as
+// adaptercheck). Runtime renders use RenderRepoLayered.
 func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
-	return RenderRepoLayered(RepoOptions{Root: root}, entries, override)
-}
-
-// RepoOptions names the overlay layers of one repository render. A blank
-// GlobalDir (the user's ~/.lotan), Root (the checkout's .agents/overlay/,
-// blank for an explicit stealth render) or RepoHomeDir (~/.lotan/repos/<key>)
-// skips its layer.
-//
-// A non-blank CoreRoot renders for stealth mode (RenderStealth): the core
-// payload lives under CoreRoot rather than in the checkout, so every core
-// pointer stub names its source by the absolute CoreRoot/.lotan/... path.
-type RepoOptions struct {
-	Root        string
-	GlobalDir   string
-	RepoHomeDir string
-	CoreRoot    string
-}
-
-// RenderStealth is RenderRepoLayered for a stealth repository whose core
-// payload is installed under opts.CoreRoot (required): unmodified core
-// pointer stubs name absolute CoreRoot/.lotan/... sources, global and
-// home-local add overlays already name their absolute source files, and
-// append/override adapters carry their composed bodies inline. The outputs are
-// meant for the repository's rendered root, never the checkout.
-func RenderStealth(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
-	if opts.CoreRoot == "" || !filepath.IsAbs(opts.CoreRoot) {
-		return nil, fmt.Errorf("adapters: stealth render needs an absolute core root, got %q", opts.CoreRoot)
-	}
-	return RenderRepoLayered(opts, entries, override)
-}
-
-// RenderRepoLayered returns the core adapters and the outputs of the layered
-// overlay (overlay.Layers). The inputs include all core payload paths, so the
-// overlay destination index reserves both the payload's paths and every
-// resolved core adapter target. An add asset renders a pointer stub to its
-// source; append and override assets rewrite their target's adapter with the
-// composed body inlined (see composeBodies). No destination is written here.
-func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
-	root := opts.Root
 	r, sources, err := newRenderer(entries, override)
 	if err != nil {
 		return nil, err
 	}
+	r.miroEnabled = resolveMiroEnabled(RepoOptions{Root: root})
 	if err := r.addCore(sources); err != nil {
 		return nil, err
 	}
-	index := overlay.CoreIndex{Destinations: make([]string, 0, len(entries)+len(r.out))}
-	for _, e := range entries {
-		index.Destinations = append(index.Destinations, e.Path)
-	}
-	for _, e := range r.out {
-		index.Destinations = append(index.Destinations, e.Path)
-	}
-	assets, err := overlay.LoadLayered(overlay.Layers(opts.GlobalDir, root, opts.RepoHomeDir), index)
+	index := coreIndex(entries, r.out)
+	assets, err := overlay.Load(root, index)
 	var rootErr *os.PathError
 	if root != "" && errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(root) && errors.Is(err, os.ErrNotExist) {
-		// A nonexistent target has no repo inputs; the install itself still
-		// requires the root to exist.
-		return r.absolutePointers(opts.CoreRoot), nil
+		return r.sortedOutput(), nil
 	}
 	if err != nil {
 		return nil, err
@@ -98,7 +54,107 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 			return nil, err
 		}
 	}
+	return r.sortedOutput(), nil
+}
+
+// RepoOptions names the user overlay layers of one repository render. A blank
+// GlobalDir (~/.lotan/overlay) or RepoHomeDir (~/.lotan/overlay/repos/<key>)
+// skips its layer. Root only says whether a checkout render is requested; the
+// committed .agents/overlay/ layer is never read.
+//
+// A non-blank CoreRoot renders for consumer mode: the core payload lives under
+// CoreRoot rather than in the checkout, so every core pointer stub names its
+// source by the absolute CoreRoot/.lotan/... path.
+type RepoOptions struct {
+	Root        string
+	GlobalDir   string
+	RepoHomeDir string
+	CoreRoot    string
+}
+
+// RenderRepoLayered returns the core adapters and the outputs of the two user
+// overlay layers (overlay.UserLayers). The inputs include all core payload
+// paths, so the overlay destination index reserves both the payload's paths
+// and every resolved core adapter target. An add asset renders a pointer stub
+// to its source; append and override assets rewrite their target's adapter
+// with the composed body inlined (see composeBodies). No destination is
+// written here.
+func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
+	r, sources, err := newRenderer(entries, override)
+	if err != nil {
+		return nil, err
+	}
+	r.miroEnabled = resolveMiroEnabled(opts)
+	if err := r.addCore(sources); err != nil {
+		return nil, err
+	}
+	index := coreIndex(entries, r.out)
+	assets, err := overlay.LoadLayered(overlay.UserLayers(opts.GlobalDir, opts.RepoHomeDir), index)
+	if err != nil {
+		return nil, err
+	}
+	if len(assets.Assets) != 0 {
+		if err := r.addOverlay(override, assets); err != nil {
+			return nil, err
+		}
+	}
 	return r.absolutePointers(opts.CoreRoot), nil
+}
+
+func coreIndex(entries, rendered []archive.Entry) overlay.CoreIndex {
+	index := overlay.CoreIndex{Destinations: make([]string, 0, len(entries)+len(rendered))}
+	for _, e := range entries {
+		index.Destinations = append(index.Destinations, e.Path)
+	}
+	for _, e := range rendered {
+		index.Destinations = append(index.Destinations, e.Path)
+	}
+	return index
+}
+
+// resolveMiroEnabled resolves [architecture.miro] enabled across the same
+// layers as RenderRepoLayered. A missing or non-directory .agents/ in opts.Root
+// is skipped so overlay.LoadLayered reports any overlay topology refusal; an
+// absent lifecycle.toml in GlobalDir or RepoHomeDir is skipped before calling
+// lifecycleconfig so private-subtree checks only apply when a file exists. Any
+// invalid lifecycle declaration fails safe to false so `lotan verify` still
+// reaches its structured lifecycle and overlay refusal checks.
+func resolveMiroEnabled(opts RepoOptions) bool {
+	repoRoot := opts.Root
+	if repoRoot != "" {
+		if info, err := os.Stat(filepath.Join(repoRoot, ".agents")); err != nil || !info.IsDir() {
+			repoRoot = ""
+		}
+	}
+	globalDir := opts.GlobalDir
+	if globalDir != "" {
+		if _, err := os.Lstat(filepath.Join(globalDir, "lifecycle.toml")); errors.Is(err, os.ErrNotExist) {
+			globalDir = ""
+		}
+	}
+	repoHomeDir := opts.RepoHomeDir
+	if repoHomeDir != "" {
+		if _, err := os.Lstat(filepath.Join(repoHomeDir, "lifecycle.toml")); errors.Is(err, os.ErrNotExist) {
+			repoHomeDir = ""
+		}
+	}
+	coreRoot := opts.CoreRoot
+	if coreRoot == "" {
+		coreRoot = repoRoot
+	}
+	if coreRoot == "" && globalDir == "" && repoRoot == "" && repoHomeDir == "" {
+		return false
+	}
+	arch, err := lifecycleconfig.ResolveArchitectureLayered(lifecycleconfig.ResolveOptions{
+		CoreRoot:    coreRoot,
+		GlobalDir:   globalDir,
+		RepoRoot:    repoRoot,
+		RepoHomeDir: repoHomeDir,
+	})
+	if err != nil {
+		return false
+	}
+	return arch.Miro.Enabled.Value
 }
 
 // corePointer matches a repository-relative core source on a pointer line: a
@@ -117,6 +173,7 @@ func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
 	abs := filepath.ToSlash(filepath.Join(coreRoot, lotanCore)) + "/"
 	for i, e := range out {
 		out[i].Content = pointerLine.ReplaceAllFunc(e.Content, func(line []byte) []byte {
+			line = sourceFallbackHint.ReplaceAll(line, nil)
 			return corePointer.ReplaceAll(line, []byte("${1}"+strings.ReplaceAll(abs, "$", "$$")))
 		})
 	}
@@ -151,6 +208,8 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 
 	composed := map[string][]overlay.Asset{}
 	var order []string
+	agyComposed := map[string][]overlay.Asset{}
+	var agyOrder []string
 	for _, asset := range assets.Assets {
 		// Scripts run from their overlay source. Copying one into the core
 		// script root would let a later payload build bundle it.
@@ -165,6 +224,13 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 				order = append(order, asset.Destination)
 			}
 			composed[asset.Destination] = append(composed[asset.Destination], asset)
+			if asset.Kind == overlay.Persona && r.patterns["agy"] != "" {
+				agyDest := strings.Replace(r.patterns["agy"], "{name}", asset.Name, 1)
+				if _, seen := agyComposed[agyDest]; !seen {
+					agyOrder = append(agyOrder, agyDest)
+				}
+				agyComposed[agyDest] = append(agyComposed[agyDest], asset)
+			}
 			continue
 		}
 		content, err := r.renderAsset(asset)
@@ -181,6 +247,11 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 	}
 	for _, dest := range order {
 		if err := r.compose(dest, composed[dest], assets); err != nil {
+			return err
+		}
+	}
+	for _, dest := range agyOrder {
+		if err := r.composeAgy(dest, agyComposed[dest], assets); err != nil {
 			return err
 		}
 	}
@@ -235,6 +306,11 @@ func (r *renderer) renderAsset(asset overlay.Asset) ([]byte, error) {
 	return append([]byte(overlay.OverlaySourceMarker+asset.Source+"\n"), body...), nil
 }
 
+// sourceFallbackHint is the worktree hint (" (or `~/.lotan/personas/<name>.md`
+// if `.lotan/` is absent in a worktree)") a repo-scope agy pointer carries;
+// absolute stealth pointers drop it.
+var sourceFallbackHint = regexp.MustCompile(" \\(or `~/\\.lotan/[^`]*` if `\\.lotan/` is absent in a worktree\\)")
+
 // pointerLine is the template line naming the canonical source; a composed
 // adapter carries the body in its place.
 var pointerLine = regexp.MustCompile(`(?m)^Read .* now and follow it exactly\.\n\n?`)
@@ -273,11 +349,53 @@ func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Ov
 		}
 		header, body = content, r.byPath[lotanCore+"/"+kind+"/"+name+".md"]
 	}
-	text := stripFrontmatter(body)
+	text, err := composeSteps(body, steps)
+	if err != nil {
+		return err
+	}
+	header = pointerLine.ReplaceAllLiteralString(header, "")
+	content := strings.TrimRight(header, "\n") + "\n\n" + text + "\n"
+	r.out[i].Content = []byte(content)
+	return nil
+}
+
+// composeAgy rewrites the rendered agy persona adapter at dest with the
+// composed body inlined after its generated header, preserving its YAML
+// frontmatter (including read-only review tools), GeneratedMarker, and
+// Context brief.
+func (r *renderer) composeAgy(dest string, steps []overlay.Asset, assets overlay.Overlay) error {
+	i := slices.IndexFunc(r.out, func(e archive.Entry) bool { return e.Path == dest })
+	if i < 0 {
+		return overlayRefusal{&overlay.LoadError{Code: overlay.MissingTarget, Path: steps[0].Source,
+			Detail: fmt.Sprintf("%s target %q is not a rendered adapter", steps[0].Mode(), dest)}}
+	}
+	var body []byte
+	var err error
+	if src, ok := strings.CutPrefix(r.owners[steps[0].Destination], "overlay:"); ok {
+		j := slices.IndexFunc(assets.Assets, func(a overlay.Asset) bool { return a.Source == src })
+		target := assets.Assets[j]
+		if body, err = overlay.ReadAsset(target); err != nil {
+			return fmt.Errorf("overlay: %q: %w", target.Source, err)
+		}
+	} else {
+		body = r.byPath[lotanCore+"/personas/"+steps[0].Name+".md"]
+	}
+	text, err := composeSteps(body, steps)
+	if err != nil {
+		return err
+	}
+	header := pointerLine.ReplaceAllLiteralString(string(r.out[i].Content), "")
+	content := strings.TrimRight(header, "\n") + "\n\n" + text + "\n"
+	r.out[i].Content = []byte(content)
+	return nil
+}
+
+func composeSteps(base []byte, steps []overlay.Asset) (string, error) {
+	text := stripFrontmatter(base)
 	for _, step := range steps {
 		addendum, err := overlay.ReadAsset(step)
 		if err != nil {
-			return fmt.Errorf("overlay: %q: %w", step.Source, err)
+			return "", fmt.Errorf("overlay: %q: %w", step.Source, err)
 		}
 		marker := overlay.CompositionMarker(step.Mode(), step.Layer.Name, step.Source) + "\n\n"
 		if step.Mode() == overlay.ModeOverride {
@@ -286,10 +404,7 @@ func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Ov
 		}
 		text = text + "\n\n" + marker + stripFrontmatter(addendum)
 	}
-	header = pointerLine.ReplaceAllLiteralString(header, "")
-	content := strings.TrimRight(header, "\n") + "\n\n" + text + "\n"
-	r.out[i].Content = []byte(content)
-	return nil
+	return text, nil
 }
 
 // stripFrontmatter returns a source body without a leading "---" YAML block

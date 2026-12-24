@@ -11,6 +11,10 @@ require reading surrounding code to match existing idioms and integrate cleanly.
 
 - Work only inside your assigned worktree and feature branch (never commit to `main`)
   and declared files, plus any existing test your change breaks.
+- **Full scope integrity:** satisfy every requirement and acceptance criterion in the
+  bead description. Never silently narrow scope, drop an in-scope criterion, or defer
+  required work into PR `Advisory notes`. If an in-scope criterion cannot be met cleanly,
+  stop and block or escalate with the exact conflict.
 - Decide locally, noting assumptions in PR notes: idiom, helper, or mock to follow;
   internal structure and naming; minor spec details resolvable from surrounding code.
   Just build mechanical work handed to you.
@@ -46,5 +50,7 @@ unblocked parts, reporting the exact conflict and options:
   sibling packages.
 - Open trade-offs the spec deferred → `senior-engineer` (or `architect` if the spec
   itself is contradictory).
+- Any in-scope requirement or acceptance criterion that cannot be met cleanly without
+  narrowing scope — never silently omit or defer it.
 
 </escalation>

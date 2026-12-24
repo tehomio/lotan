@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -51,6 +52,11 @@ type Server struct {
 	// holds a per-worker token the hub's admin APIs refuse. Worker loops
 	// never read it.
 	AdminTokenFile string `toml:"admin_token_file"`
+	// SupervisorTokenFile is the optional file holding the supervisor's hub
+	// token ("" = unset; $LOTAN_HUB_SUPERVISOR_TOKEN_FILE wins, see
+	// SupervisorTokenFile). It follows the file rules of AdminTokenFile and is
+	// local-only; a worker sandbox never reads it.
+	SupervisorTokenFile string `toml:"supervisor_token_file"`
 	// Mode is "standalone" (default: the loop selects its own beads) or
 	// "worker" (the loop executes only hub-dispatched leases).
 	Mode string `toml:"mode"`
@@ -60,6 +66,23 @@ type Server struct {
 	// LeaseRenewInterval overrides the hub-announced lease renewal period, as a
 	// positive Go duration; empty uses the hub's value.
 	LeaseRenewInterval string `toml:"lease_renew_interval"`
+}
+
+// SupervisorTokenFileEnv names the environment variable holding the path of
+// the supervisor's hub token file. It holds a path, not a secret, so the
+// harness environment keeps it.
+const SupervisorTokenFileEnv = "LOTAN_HUB_SUPERVISOR_TOKEN_FILE"
+
+// ResolvedSupervisorTokenFile is the supervisor's hub token file: the value of
+// $SupervisorTokenFileEnv when set (trimmed, non-empty), else [server]
+// supervisor_token_file, else "".
+func (s Server) ResolvedSupervisorTokenFile() string {
+	for _, path := range []string{os.Getenv(SupervisorTokenFileEnv), s.SupervisorTokenFile} {
+		if path = strings.TrimSpace(path); path != "" {
+			return path
+		}
+	}
+	return ""
 }
 
 // Server modes accepted by [server] mode.
@@ -131,6 +154,9 @@ func validateServer(section Server) (Server, error) {
 	}
 	if section.AdminTokenFile != "" && (strings.TrimSpace(section.AdminTokenFile) == "" || strings.ContainsFunc(section.AdminTokenFile, unicode.IsControl)) {
 		return Server{}, errors.New("server.admin_token_file must be a non-empty path without control characters")
+	}
+	if section.SupervisorTokenFile != "" && (strings.TrimSpace(section.SupervisorTokenFile) == "" || strings.ContainsFunc(section.SupervisorTokenFile, unicode.IsControl)) {
+		return Server{}, errors.New("server.supervisor_token_file must be a non-empty path without control characters")
 	}
 	switch section.Mode {
 	case "":

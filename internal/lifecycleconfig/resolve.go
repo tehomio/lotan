@@ -24,10 +24,11 @@ const (
 	coreFile = ".lotan/adapters/lifecycle.toml"
 	repoFile = ".agents/lifecycle.toml"
 	// The global and home-local layers share this name under their own directories.
-	globalFile    = "lifecycle.toml"
-	homeLocalFile = "lifecycle.toml"
-	overlayFile   = ".agents/overlay/overlay.toml"
-	deployDir     = ".agents/overlay/deploy"
+	globalFile      = "lifecycle.toml"
+	homeLocalFile   = "lifecycle.toml"
+	overlayFile     = "overlay.toml"
+	deployDir       = "deploy"
+	legacyDeployDir = ".agents/overlay/deploy"
 
 	// releaseMergeLabel keys a release:auto / release:human label apart from
 	// the release mode label.
@@ -36,6 +37,10 @@ const (
 	defaultReleaseTimeout  = 45
 	defaultReleaseWorkflow = "release-please"
 )
+
+// lifecycleWarnings receives deprecation and ignored-key warnings; tests
+// replace it.
+var lifecycleWarnings io.Writer = os.Stderr
 
 // Source identifies the layer supplying an effective point or owner.
 type Source string
@@ -85,6 +90,7 @@ type Release struct {
 	Workflows      Point[[]string] `json:"workflows,omitempty"`
 	Command        Point[*string]  `json:"command,omitempty"`
 	TimeoutMinutes Point[int]      `json:"timeout_minutes"`
+	Pipeline       ReleasePipeline `json:"pipeline"`
 }
 
 // Effective is the resolved lifecycle, with the same JSON shape as the
@@ -101,8 +107,12 @@ type Effective struct {
 	Review          Review                     `json:"review"`
 	Hooks           Hooks                      `json:"hooks"`
 	Release         Release                    `json:"release"`
+	Acceptance      Acceptance                 `json:"acceptance"`
+	SpecTests       SpecTests                  `json:"spec_tests"`
 	Architecture    Architecture               `json:"architecture"`
 	UX              UX                         `json:"ux"`
+	DevOps          DevOps                     `json:"devops"`
+	QA              QA                         `json:"qa"`
 }
 
 // ResolveOptions names every layer's location. A blank directory skips its
@@ -110,12 +120,14 @@ type Effective struct {
 type ResolveOptions struct {
 	// CoreRoot holds the materialized core declaration (.lotan/adapters/lifecycle.toml).
 	CoreRoot string
-	// GlobalDir is the user's private root (~/.lotan), holding
-	// lifecycle.toml.
+	// GlobalDir is the user-global overlay directory (~/.lotan/overlay), holding
+	// lifecycle.toml and the global overlay.toml.
 	GlobalDir string
-	// RepoRoot holds .agents/lifecycle.toml, the overlay manifest and deploy adapter.
+	// RepoRoot holds the committed .agents/lifecycle.toml.
 	RepoRoot string
-	// RepoHomeDir is <private root>/repos/<key>, holding the home-local lifecycle.toml.
+	// RepoHomeDir is the per-repository user overlay directory
+	// (~/.lotan/overlay/repos/<key>), holding lifecycle.toml, overlay.toml and
+	// the optional deploy/ directory.
 	RepoHomeDir string
 	// Labels may select allowed gate, handoff and release tokens for this result only.
 	Labels []string
@@ -158,16 +170,15 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
-	deploy := optionalString("deploy_adapter", layers)
-	if deploy.Value != nil {
-		if opts.RepoRoot == "" {
-			return Effective{}, fmt.Errorf("deploy_adapter: %s needs a repository root, which this mode does not read", *deploy.Value)
-		}
-		if info, err := os.Stat(filepath.Join(opts.RepoRoot, *deploy.Value)); err != nil || !info.IsDir() {
-			return Effective{}, fmt.Errorf("deploy_adapter: %s is not a directory", *deploy.Value)
-		}
+	deploy, err := resolveDeployAdapter(opts, layers)
+	if err != nil {
+		return Effective{}, err
 	}
 	release, err := resolveRelease(layers, chosen)
+	if err != nil {
+		return Effective{}, err
+	}
+	specTests, err := resolveSpecTests(layers)
 	if err != nil {
 		return Effective{}, err
 	}
@@ -179,7 +190,15 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
-	owners, err := resolveOwners(opts.RepoRoot, array(layers[0].table["package_owners"]), ux)
+	devops, err := resolveDevOps(layers)
+	if err != nil {
+		return Effective{}, err
+	}
+	qa, err := resolveQA(layers)
+	if err != nil {
+		return Effective{}, err
+	}
+	owners, err := resolveOwners(opts.GlobalDir, opts.RepoHomeDir, array(layers[0].table["package_owners"]), ux)
 	if err != nil {
 		return Effective{}, err
 	}
@@ -195,8 +214,12 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 		Review:          mergeReview(layers),
 		Hooks:           mergeHooks(layers),
 		Release:         release,
+		Acceptance:      resolveAcceptance(layers),
+		SpecTests:       specTests,
 		Architecture:    architecture,
 		UX:              ux,
+		DevOps:          devops,
+		QA:              qa,
 	}, nil
 }
 
@@ -237,6 +260,39 @@ func ResolveReleaseLayered(opts ResolveOptions) (Release, error) {
 	return resolveRelease(layers, chosen)
 }
 
+// ResolveArchitectureLayered resolves only the architecture policy across
+// Core -> Global -> Repo -> HomeLocal. Unlike ResolveLayered, a missing core
+// declaration falls back to built-in defaults and unrelated sections (such as
+// package owners or deploy adapters) are not checked; any unreadable or invalid
+// declaration layer still fails closed.
+func ResolveArchitectureLayered(opts ResolveOptions) (Architecture, error) {
+	if opts.CoreRoot == "" {
+		opts.CoreRoot = opts.RepoRoot
+	}
+	var layers []layer
+	core, _, err := readTable(opts.CoreRoot, coreFile)
+	if err != nil {
+		return Architecture{}, err
+	}
+	if core != nil {
+		if err := validateCore(core); err != nil {
+			return Architecture{}, err
+		}
+		if coreFromRepo(opts) {
+			if err := refuseRepoRelease(core, coreFile, false); err != nil {
+				return Architecture{}, err
+			}
+		}
+		layers = append(layers, layer{Core, coreFile, core})
+	}
+	extra, err := readOptionalLayers(opts)
+	if err != nil {
+		return Architecture{}, err
+	}
+	layers = append(layers, extra...)
+	return resolveArchitecture(layers)
+}
+
 // readLayers returns the validated core layer first, then each present file
 // layer in precedence order. Layers other than core may not register owners.
 func readLayers(opts ResolveOptions) ([]layer, error) {
@@ -274,7 +330,7 @@ func coreFromRepo(opts ResolveOptions) bool {
 // because the closeout would execute them on the operator's machine. allowedToo
 // additionally refuses re-admitting "command" through release.allowed.
 func refuseRepoRelease(t table, display string, allowedToo bool) error {
-	const where = "set it in ~/.lotan/lifecycle.toml or ~/.lotan/repos/<key>/lifecycle.toml"
+	const where = "set it in ~/.lotan/overlay/lifecycle.toml or ~/.lotan/overlay/repos/<key>/lifecycle.toml"
 	release := t.child("release")
 	switch {
 	case release == nil:
@@ -294,6 +350,11 @@ func privateDisplay() string {
 	return "~/" + fspath.AppDirName + "/"
 }
 
+// overlayDisplay is how a refusal names the user overlay root: "~/.lotan/overlay/".
+func overlayDisplay() string {
+	return privateDisplay() + "overlay/"
+}
+
 // readOptionalLayers reads and validates the optional Global, Repo and
 // HomeLocal declaration layers in precedence order.
 func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
@@ -304,9 +365,9 @@ func readOptionalLayers(opts ResolveOptions) ([]layer, error) {
 		display    string
 		private    bool
 	}{
-		{Global, opts.GlobalDir, globalFile, privateDisplay() + globalFile, true},
+		{Global, opts.GlobalDir, globalFile, overlayDisplay() + globalFile, true},
 		{Repo, opts.RepoRoot, repoFile, repoFile, false},
-		{HomeLocal, opts.RepoHomeDir, homeLocalFile, privateDisplay() + "repos/<key>/" + homeLocalFile, true},
+		{HomeLocal, opts.RepoHomeDir, homeLocalFile, overlayDisplay() + "repos/<key>/" + homeLocalFile, true},
 	} {
 		// A blank root skips its layer: stealth passes no repository root.
 		if spec.root == "" {
@@ -437,6 +498,47 @@ func readPrivate(file string) ([]byte, error) {
 	}
 	defer func() { _ = f.Close() }()
 	return io.ReadAll(f)
+}
+
+// resolveDeployAdapter resolves deploy_adapter from the trusted user layers.
+// A committed deploy_adapter is warned about and ignored. The legacy value
+// ".agents/overlay/deploy" is accepted as an alias for "deploy" with a warning.
+// When set, the effective value is the absolute <RepoHomeDir>/deploy directory.
+func resolveDeployAdapter(opts ResolveOptions, layers []layer) (Point[*string], error) {
+	var (
+		set  bool
+		from Source
+	)
+	for _, l := range layers {
+		v, ok := l.table["deploy_adapter"]
+		if !ok {
+			continue
+		}
+		if l.source == Repo || (l.source == Core && coreFromRepo(opts)) {
+			_, _ = fmt.Fprintf(lifecycleWarnings, "%s: warning: deploy_adapter is local-only and ignored in the committed layer; set deploy_adapter = %q in ~/.lotan/overlay/repos/<key>/lifecycle.toml\n", l.file, deployDir)
+			continue
+		}
+		if text(v) == legacyDeployDir {
+			_, _ = fmt.Fprintf(lifecycleWarnings, "%s: warning: deploy_adapter = %q is a legacy alias; use %q\n", l.file, legacyDeployDir, deployDir)
+		}
+		set = true
+		from = l.source
+	}
+	if !set {
+		return Point[*string]{Source: Core}, nil
+	}
+	if opts.RepoHomeDir == "" {
+		return Point[*string]{}, fmt.Errorf("deploy_adapter: %s needs a per-repository user overlay directory", deployDir)
+	}
+	dir, err := filepath.Abs(filepath.Join(opts.RepoHomeDir, deployDir))
+	if err != nil {
+		return Point[*string]{}, fmt.Errorf("deploy_adapter: %w", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return Point[*string]{}, fmt.Errorf("deploy_adapter: %s is not a directory", dir)
+	}
+	return Point[*string]{Value: &dir, Source: from}, nil
 }
 
 func optionalString(key string, layers []layer) Point[*string] {

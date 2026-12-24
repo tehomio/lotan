@@ -97,22 +97,34 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 
 ## Cross-step SDLC rules
 
+- **Scope integrity:** implementers must satisfy every requirement and
+  acceptance criterion in the full bead description (`bd show <goal>`) — never
+  silently narrow scope or defer in-scope criteria (block or escalate with the
+  exact conflict instead). `review-senior-engineer` compares the diff against
+  the full bead description and acceptance criteria and classifies any omitted
+  requirement or unapproved deferral as blocking `must-fix` (never `advisory`).
+  PR bodies require a `## Scope check` section and ban unresolved scope
+  deferrals from `## Advisory notes`.
 - **Testing discipline:** follow [`docs/testing.md`](../../docs/testing.md).
   Write minimal behavioral tests when observable behavior changes; zero new
   tests is valid for refactors, config, docs, or covered behavior.
-  `test-verifier` gates added/modified tests; on a seam or spec diff `sdet`
-  verifies integration coverage (the whole seam check, including `go:test:it` +
-  `go:it:audit`, is a no-op unless both `internal/itest` and `internal/itaudit` exist); `review-senior-engineer` blocks
-  on real bugs, regressions, and broken contracts ONLY (advisory notes go in
-  the PR body, never block, never auto-file beads). Stance and extra reviewers:
-  lifecycle `review.stance`, `review.extra_personas` (spawn each extra persona too).
+  `test-verifier` gates added/modified tests; on a seam/spec diff or whenever
+  lifecycle `[spec_tests] enabled` is `true`, `sdet` verifies integration and
+  spec-to-test coverage (`go:test:it` + `go:it:audit` when both `internal/itest`
+  and `internal/itaudit` exist and seams are touched; `lotan spec check
+  --diff-base "origin/${LOTAN_PR_BASE_BRANCH:-main}"` plus `[spec_tests]
+  run_command` when `[spec_tests] enabled` is `true`; skip cleanly when neither
+  applies); `review-senior-engineer` blocks on real bugs, regressions, broken
+  contracts, and scope omissions ONLY (advisory notes go in the PR body, never
+  block, never auto-file beads). Stance and extra reviewers: lifecycle
+  `review.stance`, `review.extra_personas` (spawn each extra persona too).
 - **Skill-eval gate:** a diff touching `.lotan/skills/` or `.lotan/workflows/`
   needs a passing blast-radius `lotan skill eval` score report
   (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing).
   `implement` (direct) and each arm's `implement`/`verify` (full) run it under
   standing approval and record it in step notes; `review-verify` / `review-gate`
   block without it; `pr` quotes it. No credentials or budget: stop and block.
-- **Merge-only sync:** PR sync is a merge (`lotan worktrees sync --strategy merge`), never a rebase or `--force-with-lease`; `merged-pr` merges directly when GitHub reports the PR mergeable and not `BEHIND`. After a merge-sync, run
+- **Merge-only sync:** PR sync is a merge (`lotan worktrees sync --strategy merge`), never a rebase or `--force-with-lease`; `merged-pr` merges directly whenever GitHub reports the PR `MERGEABLE` and not `DIRTY` (including `CLEAN` and `BEHIND`), and merge-syncs only on `CONFLICTING` or `DIRTY`. After a merge-sync, run
   `review_carry_forward.py` — never require an exact-tip `origin/main` seal.
 - **Terminal gate:** resolved at claim from lifecycle `terminal_gate` (a
   `gate:<token>` label narrows within `allowed`): `commit` pushes only,
@@ -127,23 +139,32 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 - **Single fork:** ask at most one real fork question per run:
   `lotan ask --timeout 3600`. Hook `ask` prompts are exempt from this cap.
 - **Rollout handoff:** only under `merged-pr` with lifecycle `deploy_adapter`
-  set; if a rollout is needed (or `security_trigger` paths are touched), run
-  `blast_radius.py` and hand off to `lotan-deploy` (1 human approval).
-- **Post-merge follow-ups:** a step needing `epic/<id>` merged to `main` first
-  (default-branch workflow, `@refs/heads/main` OIDC, Flux/Argo `main` sync) is
-  deferred to a follow-up child labelled `post-merge`; the current bead then closes.
-  `lotan blocked --reason` is only for a run that must itself stay open waiting with
-  no `blocks` edge; never `--by <parent-epic>`.
+  set **and** when the PR merged into the default branch (`git fetch origin`
+  and `git merge-base --is-ancestor <merge-sha> origin/<default branch>`, never
+  an `epic/<id>` or feature branch; approval never overrides). If merged into an
+  epic/feature branch and live rollout is needed, refuse rollout handoff, defer
+  to a `post-merge` child of the epic (`bd create --parent <epic> --labels
+  post-merge`), and close the current bead. Read-only plans and probes from a
+  branch stay allowed. Otherwise, if a rollout is needed (or `security_trigger`
+  paths are touched), run `blast_radius.py` and hand off to `lotan-deploy` (1
+  human approval).
+- **Post-merge follow-ups:** any live apply/deploy/rollout or step needing
+  `epic/<id>` merged to `main` first (default-branch workflow,
+  `@refs/heads/main` OIDC, Flux/Argo `main` sync) is deferred to a follow-up
+  child labelled `post-merge`; the current bead then closes. `lotan blocked
+  --reason` is only for a run that must itself stay open waiting with no
+  `blocks` edge; never `--by <parent-epic>`.
 - **Architecture document:** `architecture-documenter` owns
   `lifecycle.architecture.path.value` (default `ARCHITECTURE.md`; policy in
   `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct
   `arch-docs`, Full `docs-archive`) a scope check on the branch diff either
   records `arch_changed=false` and spawns nothing, or runs `docs-arch-update`
-  and records `arch_changed=true`. After merge, `deploy-close` runs
+  and records `arch_changed=true`. After merge, `deploy-close` spawns
+  `architecture-diagrammer`, the only persona with the Miro canvas tools, for
   `docs-arch-miro-sync` only under `merged-pr` with
   `architecture.miro.enabled.value` true and `arch_changed=true` (or the merged
-  diff touched the document). Unmerged work never changes a board; a Miro
-  failure is a warning, never a blocker.
+  diff touched the document). Unmerged work never changes a board; a refused
+  launch or Miro outage is a warning, never a blocker.
 - **UX verify:** the required `ux-verify` step (Direct after `implement`, Full
   after `packages-barrier`) is a fast no-op, recording `ux_changed=false` and
   spawning nothing, when `lotan --json status | jq .lifecycle.ux` is absent
@@ -154,6 +175,24 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `verify_command` plus inspected `screenshot_dir` screenshots. A failure is
   fixed in the worktree (re-run the `test` gate, commit) or blocks the step;
   it never closes on failure. Records `ux_changed=true` with evidence.
+- **QA verify:** the required `qa-verify` step (Direct and Full, after
+  `ux-verify`) is a fast no-op, recording `qa_changed=false` and spawning
+  nothing, when `lotan --json status | jq .lifecycle.qa` is absent,
+  `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no branch-diff
+  path matches a `qa.paths.value` prefix. Otherwise run `lotan-qa-verify` via
+  `qa-breaker` with a strictly isolated brief (worktree, base ref, head SHA,
+  diff, specs/public contracts, `lifecycle.qa` — zero builder transcripts) and
+  verify `git status --porcelain` stays clean. Confirmed `must-fix` defects
+  route to the owning engineer to fix and add 1–3 minimal behavioral regression
+  tests per broken invariant (hard ceiling 5 per change), gated by
+  `test-verifier` and the anti-over-mocking rule; zero defects means zero
+  committed tests.
+- **Defect repro gate:** when the claimed goal bead carries
+  `defect:repro-required`, `implement` enforces `lotan-defect-fix`: write or run
+  a deterministic red-first reproduction test before any production code edit,
+  confirm `origin_epic`/`origin_commit` via `git blame` or PR history, and if
+  reproduction fails make zero production edits, label the bead `needs-human`,
+  record an escalation, and stop fail-closed.
 - **Position reports:** `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`.
 
 </workflow>

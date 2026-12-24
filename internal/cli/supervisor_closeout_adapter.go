@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
@@ -37,7 +39,8 @@ const (
 	// closeoutResearchSetBy is the focus.set set_by of an auto-enrolled
 	// research drain (scheduler.researchDrainSetBy).
 	closeoutResearchSetBy = "research"
-	// closeoutArchiveScript is where a checkout keeps the archive helper.
+	// closeoutArchiveScript is the archive helper below the repository's core
+	// root (assetroots.Roots.CoreRoot).
 	closeoutArchiveScript = ".lotan/scripts/openspec_archive.py"
 	// closeoutErrBytes caps the tool output an error message carries.
 	closeoutErrBytes = 256
@@ -166,11 +169,28 @@ func (s *prodCloseoutSource) inFlight(t supervisorTarget, client beads.Client, c
 		return supervisorflows.CloseoutEpic{}, fmt.Errorf("lifecycle: %w", err)
 	}
 	change, _ := closeout.OpenSpecChangeOf(rec)
+	acceptanceRequired := change != "" && eff.Acceptance.Mode.Value == lifecycleconfig.AcceptanceModeRequired
+	var acceptanceStatus acceptance.Status
+	var acceptanceHeadSHA, acceptanceWaivedSHA, acceptanceDetail string
+	if st, rerr := acceptance.ReadState(rec); rerr != nil {
+		acceptanceStatus = acceptance.StatusEscalated
+		acceptanceDetail = rerr.Error()
+	} else if st != nil {
+		acceptanceStatus = st.Status
+		acceptanceHeadSHA = st.HeadSHA
+		if st.Waiver != nil && strings.EqualFold(st.Waiver.ActorRole, acceptance.RoleAdmin) && strings.TrimSpace(st.Waiver.Reason) != "" {
+			acceptanceWaivedSHA = st.Waiver.HeadSHA
+		}
+		acceptanceDetail = st.EscalationReason
+	}
 	return supervisorflows.CloseoutEpic{
 		Repo: t.RepoRoot, Epic: c.Epic, Stage: c.Stage, Change: change,
 		Branch: branch, BaseRef: cfg.Worktree.BaseRef, PRNumber: c.PRNumber,
 		TerminalGate: eff.TerminalGate.Value, ReleaseMode: c.ReleaseMode, ReleasePRMerge: c.ReleasePRMerge,
 		ReleasePRNumber: c.ReleasePRNumber, Detail: c.Detail, ReleaseRunURL: c.ReleaseRunURL,
+		AcceptanceRequired: acceptanceRequired, AcceptanceStatus: acceptanceStatus,
+		AcceptanceHeadSHA: acceptanceHeadSHA, AcceptanceWaivedSHA: acceptanceWaivedSHA,
+		AcceptanceDetail: acceptanceDetail,
 	}, nil
 }
 
@@ -344,16 +364,26 @@ type gitCloseoutTree struct {
 
 var _ supervisorflows.CloseoutTree = (*gitCloseoutTree)(nil)
 
-// archiveScript finds openspec_archive.py: the repository's own, else the
-// worktree's.
+// archiveScript finds openspec_archive.py below the repository's core root
+// (assetroots.Roots.CoreRoot): the user core of a consumer repository, whose
+// checkout and worktree are never trusted for it, or the source checkout's,
+// else that checkout's worktree's.
 func (t *gitCloseoutTree) archiveScript() (string, error) {
-	for _, root := range []string{t.repo, t.dir} {
+	roots, err := assetroots.Load(config.Config{RepoRoot: t.repo})
+	if err != nil {
+		return "", err
+	}
+	candidates := []string{roots.CoreRoot}
+	if roots.Scope == assetroots.ScopeSource {
+		candidates = append(candidates, t.dir)
+	}
+	for _, root := range candidates {
 		p := filepath.Join(root, closeoutArchiveScript)
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("%s not found in the repository", closeoutArchiveScript)
+	return "", fmt.Errorf("%s not found under %s", closeoutArchiveScript, roots.CoreRoot)
 }
 
 // Archive implements supervisorflows.CloseoutTree. openspec_archive.py reports

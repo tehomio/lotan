@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,7 +37,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_security_audits", "hub_security_rotations", "hub_security_findings", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_security_audits", "hub_security_rotations", "hub_security_findings", "hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -74,6 +75,7 @@ func runContract(t *testing.T, open backend) {
 		"config token sync":                      testConfigTokenSync,
 		"pending lease rollback":                 testDeletePending,
 		"transition refreshes expiry atomically": testTransitionExpiry,
+		"transition saves a lease report":        testTransitionReport,
 		"supervisor role token":                  testSupervisorToken,
 		"approval first decision wins":           testApprovals,
 		"audit append and filter order":          testAudit,
@@ -88,6 +90,15 @@ func runContract(t *testing.T, open backend) {
 		"security zero-echo fails closed":        testSecurityZeroEcho,
 		"security prune keeps open records":      testSecurityPrune,
 		"security repo delete cascades":          testSecurityRepoDelete,
+		"devops runs, jobs, tests, regressions":  testDevOps,
+		"defect store":                           testDefectStore,
+		"supervisor budgets rolling window":      testSupervisorBudgets,
+		"release pr crud filter cascade":         testReleasePRs,
+		"release pipeline store":                 testReleasePipeline,
+		"release owner generations":              testReleaseOwnerGenerations,
+		"release owner corrupt record":           testReleaseOwnerCorruptRecord,
+		"release owner generation monotonic":     testReleaseOwnerGenerationMonotonic,
+		"release plan conditional state update":  testUpdateReleasePlanIfState,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
@@ -378,6 +389,44 @@ func testTransitionExpiry(t *testing.T, s Store) {
 	}
 }
 
+func testTransitionReport(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	if _, err := s.CreateLease(ctx, newLease("o/r", "b1", "L1", time.Minute, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.GetLease(ctx, "L1"); l.ReportOutcome != "" || l.ReportDetail != "" {
+		t.Fatalf("new lease report = %q/%q, want empty", l.ReportOutcome, l.ReportDetail)
+	}
+	if err := s.TransitionLease(ctx, LeaseTransition{LeaseID: "L1", Fencing: 1, From: []LeaseState{LeasePendingAck}, To: LeaseActive, Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionLease(ctx, LeaseTransition{
+		LeaseID: "L1", Fencing: 1, From: []LeaseState{LeaseActive}, To: LeaseCompleting, Now: t0,
+		Reason: "report pending: completed", Report: &LeaseReport{Outcome: "completed", Detail: "done"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A fenced transition saves nothing.
+	if err := s.TransitionLease(ctx, LeaseTransition{
+		LeaseID: "L1", Fencing: 2, From: []LeaseState{LeaseCompleting}, To: LeaseCompleting, Now: t0,
+		Report: &LeaseReport{Outcome: "failed", Detail: "stale"},
+	}); !errors.Is(err, ErrLeaseFenced) {
+		t.Fatalf("fenced report transition = %v, want ErrLeaseFenced", err)
+	}
+	l, err := s.GetLease(ctx, "L1")
+	if err != nil || l.State != LeaseCompleting || l.ReportOutcome != "completed" || l.ReportDetail != "done" {
+		t.Fatalf("lease after report = %+v, %v", l, err)
+	}
+	// Releasing without a Report keeps the saved one.
+	if err := s.TransitionLease(ctx, LeaseTransition{LeaseID: "L1", Fencing: 1, From: []LeaseState{LeaseCompleting}, To: LeaseReleased, Reason: "completed: done", Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.GetLease(ctx, "L1"); l.State != LeaseReleased || l.ReportOutcome != "completed" || l.ReportDetail != "done" {
+		t.Fatalf("released lease = %+v", l)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func testExpiredLeases(t *testing.T, s Store) {
@@ -424,8 +473,53 @@ func testCascade(t *testing.T, s Store) {
 	if _, err := s.CreateLease(ctx, newLease("o/r", "b1", "L1", time.Minute, t0)); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.UpsertDeploySoak(ctx, DeploySoak{
+		SoakID: "s1", HubRepoID: "o/r", Adapter: "k8s", DeploySHA: "abc",
+		Status: "soaking", StartedAt: t0, SoakEndsAt: t0.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertDeploySoak(ctx, DeploySoak{
+		SoakID: "s-keep", HubRepoID: "o/keep", Adapter: "k8s", DeploySHA: "abc",
+		Status: "soaking", StartedAt: t0, SoakEndsAt: t0.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertDefect(ctx, Defect{
+		DefectID: "d1", HubRepoID: "o/r", Fingerprint: "fp1", SourceKind: "sentry",
+		Severity: "p1", Status: "open", Title: "boom", FirstSeenAt: t0, LastSeenAt: t0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendDefectEvent(ctx, DefectEvent{
+		EventID: "e1", DefectID: "d1", HubRepoID: "o/r", Source: "s", SourceKind: "sentry",
+		Fingerprint: "fp1", Severity: "p1", OccurredAt: t0, IngestedAt: t0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertDefectRetro(ctx, DefectRetro{
+		RetroID: "r1", DefectID: "d1", HubRepoID: "o/r", EscapeStage: "unknown",
+		Summary: "s", CreatedAt: t0,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
 		t.Fatal(err)
+	}
+	if soaks, err := s.ListDeploySoaks(ctx, "o/r", 0); err != nil || len(soaks) != 0 {
+		t.Fatalf("soaks survived repo delete: %+v, err=%v", soaks, err)
+	}
+	if soaks, err := s.ListDeploySoaks(ctx, "o/keep", 0); err != nil || len(soaks) != 1 {
+		t.Fatalf("unrelated repo's soaks were deleted: %+v, err=%v", soaks, err)
+	}
+	if defs, err := s.ListDefects(ctx, DefectFilter{HubRepoID: "o/r"}); err != nil || len(defs) != 0 {
+		t.Fatalf("defects survived repo delete: %+v, err=%v", defs, err)
+	}
+	if evs, err := s.ListDefectEvents(ctx, "d1", 0); err != nil || len(evs) != 0 {
+		t.Fatalf("defect events survived repo delete: %+v, err=%v", evs, err)
+	}
+	if rets, err := s.ListDefectRetros(ctx, "o/r", "", 0); err != nil || len(rets) != 0 {
+		t.Fatalf("defect retros survived repo delete: %+v, err=%v", rets, err)
 	}
 	if ds, _ := s.ListDrains(ctx, "o/r"); len(ds) != 0 {
 		t.Fatalf("drains survived repo delete: %+v", ds)
@@ -752,11 +846,19 @@ func testAudit(t *testing.T, s Store) {
 		}
 	}
 	got, _ := s.ListAudit(ctx, AuditFilter{Action: "deploy.exec"})
-	if len(got) != 1 || got[0].Reason != "hold" || got[0].Outcome != AuditDenied || got[0].DetailJSON != "{}" || !got[0].At.Equal(t0.Add(time.Second)) {
-		t.Fatalf("audit round trip = %+v", got)
+	if len(got) != 1 || got[0].Reason != "hold" || got[0].Outcome != AuditDenied || got[0].DetailJSON != "{}" || !got[0].At.Equal(t0.Add(time.Second)) || got[0].ActorName != DefaultHubActor {
+		t.Fatalf("audit round trip = %+v, want ActorName=%q", got, DefaultHubActor)
 	}
-	if e, _ := s.AppendAudit(ctx, AuditEntry{At: t0, Action: "x", Outcome: AuditOK}); e.AuditID == "" {
-		t.Fatal("audit id not generated")
+	explicit, _ := s.ListAudit(ctx, AuditFilter{HubRepoID: "o/r", Action: "pr.merge"})
+	if len(explicit) != 2 || explicit[1].ActorName != "sup" || explicit[0].ActorName != DefaultHubActor {
+		t.Fatalf("pr.merge audit actor names = %+v, want explicit \"sup\" preserved and empty defaulted to %q", explicit, DefaultHubActor)
+	}
+	if e, err := s.AppendAudit(ctx, AuditEntry{At: t0, Action: "x", ActorName: "   ", Outcome: AuditOK}); err != nil || e.AuditID == "" || e.ActorName != DefaultHubActor {
+		t.Fatalf("AppendAudit whitespace actor = %+v, %v; want generated id and ActorName=%q", e, err, DefaultHubActor)
+	}
+	wsRows, err := s.ListAudit(ctx, AuditFilter{Action: "x"})
+	if err != nil || len(wsRows) != 1 || wsRows[0].ActorName != DefaultHubActor {
+		t.Fatalf("ListAudit whitespace actor = %+v, %v; want ActorName=%q", wsRows, err, DefaultHubActor)
 	}
 }
 
@@ -1065,6 +1167,253 @@ VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops'
 	}
 }
 
+// TestMigrateV5ToV6AddsReleasePRs upgrades a store frozen at schema v5 with
+// pre-existing repo, PR-sync and budget rows, verifies existing data survives, confirms
+// hub_release_prs works via the public ReleasePR methods, and checks that
+// reopening the upgraded store is idempotent.
+func TestMigrateV5ToV6AddsReleasePRs(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dialect{}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:5] {
+		if err := applyMigration(ctx, db, d, m, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/old', 'h', 3306, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_pr_sync_state (hub_repo_id, pr_number, head_sha, base_sha, status, last_attempt_at)
+VALUES ('o/old', 7, 'h1', 'b1', 'synced', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_supervisor_budgets (entry_id, scope_key, hub_repo_id, action, target_key, created_at)
+VALUES ('e1', 'o/old', 'o/old', 'fix_bead', 'b-1', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	wantPR := ReleasePR{
+		HubRepoID:   "o/old",
+		PRNumber:    42,
+		HeadRef:     "release-please--branches--main",
+		BaseRef:     "main",
+		Version:     "1.2.3",
+		BumpKind:    ReleasePRBumpMinor,
+		Title:       "chore(main): release 1.2.3",
+		State:       ReleasePRDiscovered,
+		FirstSeenAt: t0,
+		UpdatedAt:   t0,
+	}
+
+	for i := 0; i < 2; i++ { // upgrade, then idempotent re-open
+		s, err := Open(ctx, Config{DSN: path})
+		if err != nil {
+			t.Fatalf("open #%d: %v", i, err)
+		}
+		repo, err := s.GetRepo(ctx, "o/old")
+		if err != nil || repo.DoltHost != "h" || repo.DoltPort != 3306 || repo.DoltDatabase != "d" {
+			t.Fatalf("open #%d: preserved repo = %+v, %v", i, repo, err)
+		}
+		syncState, err := s.GetPRSyncState(ctx, "o/old", 7)
+		if err != nil || syncState.Status != PRSyncSynced || syncState.HeadSHA != "h1" {
+			t.Fatalf("open #%d: preserved pr sync state = %+v, %v", i, syncState, err)
+		}
+		if n, err := s.CountSupervisorBudgetSince(ctx, "o/old", BudgetActionFixBead, "b-1", t0); err != nil || n != 1 {
+			t.Fatalf("open #%d: preserved budget rows = %d, %v; want 1", i, n, err)
+		}
+		if i == 0 {
+			if err := s.UpsertReleasePR(ctx, wantPR); err != nil {
+				t.Fatalf("UpsertReleasePR after upgrade: %v", err)
+			}
+		}
+		gotPR, err := s.GetReleasePR(ctx, "o/old", 42)
+		if err != nil || !reflect.DeepEqual(gotPR, wantPR) {
+			t.Fatalf("open #%d: GetReleasePR = %+v, %v; want %+v", i, gotPR, err, wantPR)
+		}
+		_ = s.Close()
+	}
+}
+
+// TestMigrateV6ToV8AddsLeaseReport upgrades a store frozen at schema v6
+// holding a live lease: the lease reads back with an empty report, and a
+// report saved after the upgrade survives a reopen.
+func TestMigrateV6ToV8AddsLeaseReport(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations {
+		if m.version > 6 {
+			continue
+		}
+		if err := applyMigration(ctx, db, dialect{}, m, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/old', 'h', 3306, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_leases (lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id,
+  fencing_token, state, claimed_at, expires_at, updated_at)
+VALUES ('L1', 'o/old', 'b1', 'w', 's', 1, 'active', ?, ?, ?)`, formatTime(t0), formatTime(t0.Add(time.Hour)), formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	for i := 0; i < 2; i++ { // upgrade and save a report, then reopen
+		s, err := Open(ctx, Config{DSN: path})
+		if err != nil {
+			t.Fatalf("open #%d: %v", i, err)
+		}
+		l, err := s.GetLease(ctx, "L1")
+		if err != nil {
+			t.Fatalf("open #%d: GetLease: %v", i, err)
+		}
+		if i == 0 {
+			if l.State != LeaseActive || l.ReportOutcome != "" || l.ReportDetail != "" {
+				t.Fatalf("upgraded lease = %+v", l)
+			}
+			if err := s.TransitionLease(ctx, LeaseTransition{
+				LeaseID: "L1", Fencing: 1, From: []LeaseState{LeaseActive}, To: LeaseCompleting, Now: t0,
+				Report: &LeaseReport{Outcome: "parked", Detail: "needs a human"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else if l.State != LeaseCompleting || l.ReportOutcome != "parked" || l.ReportDetail != "needs a human" {
+			t.Fatalf("reopened lease = %+v", l)
+		}
+		_ = s.Close()
+	}
+}
+
+func testReleasePRs(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/other")
+	if _, err := s.GetReleasePR(ctx, "o/r", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePR before write = %v", err)
+	}
+	base := ReleasePR{HubRepoID: "o/r", PRNumber: 1, HeadRef: "release-please--branches--main", State: ReleasePRDiscovered}
+	if err := s.UpsertReleasePR(ctx, ReleasePR{HubRepoID: "ghost", PRNumber: 1, HeadRef: "h", State: ReleasePRDiscovered, FirstSeenAt: t0, UpdatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("upsert for unknown repo = %v", err)
+	}
+	bad := base
+	bad.State = "bogus"
+	if err := s.UpsertReleasePR(ctx, bad); err == nil {
+		t.Fatal("invalid state accepted")
+	}
+	bad = base
+	bad.BumpKind = "bogus"
+	if err := s.UpsertReleasePR(ctx, bad); err == nil {
+		t.Fatal("invalid bump_kind accepted")
+	}
+
+	// Unset base_ref and bump_kind take their defaults.
+	if err := s.UpsertReleasePR(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleasePR(ctx, "o/r", 1); err != nil || got.BaseRef != "main" || got.BumpKind != ReleasePRBumpMajor {
+		t.Fatalf("release pr defaults = %+v, %v", got, err)
+	}
+	if err := s.DeleteReleasePR(ctx, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	nudged, merged, synced := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(30*time.Second)
+	first := ReleasePR{HubRepoID: "o/r", PRNumber: 7, HeadRef: "release-please--branches--main--components--pkg", BaseRef: "main",
+		Component: "pkg", Version: "1.2.0", BumpKind: ReleasePRBumpMinor, Title: "chore: release 1.2.0", URL: "https://x/pr/7",
+		HeadSHA: "h1", BaseSHA: "b1", State: ReleasePRNudged, CIState: "unknown", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND",
+		FirstSeenAt: t0, NudgeSHA: "h1", NudgedAt: &nudged, SyncPair: "h1:b1", SyncAttempts: 1, LastSyncAt: &synced,
+		ApprovalID: "A1", MergeSHA: "m1", MergedAt: &merged, ReleaseRunID: "99", ReleaseRunURL: "https://x/run/99",
+		ReleaseTag: "pkg-v1.2.0", LastError: "boom", UpdatedAt: t0.Add(time.Hour)}
+	if err := s.UpsertReleasePR(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleasePR(ctx, "o/r", 7); err != nil || !reflect.DeepEqual(got, first) {
+		t.Fatalf("GetReleasePR = %+v, %v; want %+v", got, err, first)
+	}
+
+	// Upsert replaces, including clearing optional timestamps.
+	second := first
+	second.State, second.HeadSHA, second.NudgedAt, second.MergedAt, second.UpdatedAt = ReleasePRHeld, "h2", nil, nil, t0.Add(2*time.Hour)
+	if err := s.UpsertReleasePR(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleasePR(ctx, "o/r", 7); err != nil || !reflect.DeepEqual(got, second) {
+		t.Fatalf("GetReleasePR after replace = %+v, %v; want %+v", got, err, second)
+	}
+
+	for _, p := range []ReleasePR{
+		{HubRepoID: "o/r", PRNumber: 3, State: ReleasePRAwaitingCI},
+		{HubRepoID: "o/other", PRNumber: 2, State: ReleasePRHeld},
+	} {
+		p.HeadRef, p.FirstSeenAt, p.UpdatedAt = "release-please--x", t0, t0
+		if err := s.UpsertReleasePR(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := func(f ReleasePRFilter) []string {
+		t.Helper()
+		list, err := s.ListReleasePRs(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range list {
+			out = append(out, fmt.Sprintf("%s#%d", p.HubRepoID, p.PRNumber))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		f    ReleasePRFilter
+		want []string
+	}{
+		"all":            {ReleasePRFilter{}, []string{"o/other#2", "o/r#3", "o/r#7"}},
+		"repo":           {ReleasePRFilter{HubRepoID: "o/r"}, []string{"o/r#3", "o/r#7"}},
+		"state":          {ReleasePRFilter{States: []string{ReleasePRHeld}}, []string{"o/other#2", "o/r#7"}},
+		"multi state":    {ReleasePRFilter{States: []string{ReleasePRHeld, ReleasePRAwaitingCI}}, []string{"o/other#2", "o/r#3", "o/r#7"}},
+		"repo and state": {ReleasePRFilter{HubRepoID: "o/r", States: []string{ReleasePRHeld}}, []string{"o/r#7"}},
+		"no match":       {ReleasePRFilter{HubRepoID: "o/r", States: []string{ReleasePRReleased}}, nil},
+	} {
+		if got := keys(tc.f); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("ListReleasePRs %s = %v, want %v", name, got, tc.want)
+		}
+	}
+
+	if err := s.DeleteReleasePR(ctx, "o/r", 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteReleasePR(ctx, "o/r", 3); err != nil {
+		t.Fatalf("idempotent delete: %v", err)
+	}
+	if _, err := s.GetReleasePR(ctx, "o/r", 3); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePR after delete = %v", err)
+	}
+
+	// Deleting a repo cascades to its release PRs and leaves others alone.
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(ReleasePRFilter{}); !reflect.DeepEqual(got, []string{"o/other#2"}) {
+		t.Fatalf("release prs after repo delete = %v", got)
+	}
+}
+
 func testFlowState(t *testing.T, s Store) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
@@ -1133,5 +1482,561 @@ func testFlowState(t *testing.T, s Store) {
 	}
 	if _, err := s.GetFlowState(ctx, "alerts", "a"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetFlowState after delete: got %v, want ErrNotFound", err)
+	}
+}
+
+// testSupervisorBudgets covers hub-repo and standalone (NULL hub_repo_id)
+// rows, the rolling-window count boundary, dedup lookup, pruning, and the
+// cascade from DeleteRepo.
+func testSupervisorBudgets(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/keep")
+	window := t0.Add(-24 * time.Hour)
+	record := func(e BudgetEntry) BudgetEntry {
+		t.Helper()
+		got, err := s.RecordSupervisorBudget(ctx, e)
+		if err != nil {
+			t.Fatalf("RecordSupervisorBudget(%+v): %v", e, err)
+		}
+		return got
+	}
+
+	// Hub-repo row (scope = repo id) and standalone row (scope = client:<id>, no repo).
+	hub := record(BudgetEntry{ScopeKey: "o/r", HubRepoID: "o/r", Action: BudgetActionKillPane, TargetKey: "pane-1",
+		ActorRole: "supervisor", ActorName: "sup", CreatedAt: t0})
+	if hub.EntryID == "" {
+		t.Fatal("entry id not generated")
+	}
+	record(BudgetEntry{ScopeKey: "client:c1", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: t0})
+	_ = record(BudgetEntry{ScopeKey: "o/keep", HubRepoID: "o/keep", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: t0})
+
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "x", HubRepoID: "ghost", Action: BudgetActionKillPane,
+		TargetKey: "p", CreatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown hub repo = %v, want ErrNotFound", err)
+	}
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "o/r", Action: "bogus", TargetKey: "p", CreatedAt: t0}); err == nil {
+		t.Fatal("invalid action accepted")
+	}
+
+	count := func(scope string, since time.Time) int {
+		t.Helper()
+		n, err := s.CountSupervisorBudgetSince(ctx, scope, BudgetActionKillPane, "pane-1", since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count("o/r", window); n != 1 {
+		t.Fatalf("hub count = %d, want 1", n)
+	}
+	if n := count("client:c1", window); n != 1 {
+		t.Fatalf("standalone count = %d, want 1", n)
+	}
+
+	// Rolling 24h boundary: an entry exactly at the window start counts; one
+	// nanosecond earlier does not.
+	record(BudgetEntry{ScopeKey: "client:c1", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: window})
+	record(BudgetEntry{ScopeKey: "client:c1", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: window.Add(-time.Nanosecond)})
+	if n := count("client:c1", window); n != 2 {
+		t.Fatalf("boundary count = %d, want 2 (inclusive start, exclusive before)", n)
+	}
+	if n := s2count(t, s, "client:c1", BudgetActionFixBead, "pane-1", window); n != 0 {
+		t.Fatalf("other action leaked into count: %d", n)
+	}
+
+	// Dedup: hit, miss (other key), and outside the window.
+	dedupAt := t0.Add(-time.Hour)
+	fix := record(BudgetEntry{ScopeKey: "o/r", HubRepoID: "o/r", Action: BudgetActionFixBead, TargetKey: "repo",
+		DedupKey: "k1", LinkedBeadID: "bd-9", CreatedAt: dedupAt})
+	if got, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", window); err != nil || got.EntryID != fix.EntryID ||
+		got.LinkedBeadID != "bd-9" || !got.CreatedAt.Equal(dedupAt) || got.HubRepoID != "o/r" {
+		t.Fatalf("dedup hit = %+v, %v", got, err)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "other", window); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dedup miss = %v", err)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", t0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dedup outside window = %v", err)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "", window); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty dedup key = %v", err)
+	}
+
+	// Prune drops only entries strictly before the cutoff, across scopes.
+	if err := s.PruneSupervisorBudgetsBefore(ctx, window); err != nil {
+		t.Fatal(err)
+	}
+	if n := count("client:c1", window.Add(-time.Hour)); n != 2 {
+		t.Fatalf("prune removed entries at/after cutoff: count = %d", n)
+	}
+	if n := count("client:c1", window); n != 2 {
+		t.Fatalf("after prune count = %d, want 2", n)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", window.Add(-time.Hour)); err != nil {
+		t.Fatalf("recent dedup entry pruned: %v", err)
+	}
+
+	// Repo delete cascades hub rows only; the standalone client row survives.
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count("o/r", window.Add(-time.Hour)); n != 0 {
+		t.Fatalf("hub budget rows survived repo delete: %d", n)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", window.Add(-time.Hour)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dedup row survived repo delete: %v", err)
+	}
+	if n := count("client:c1", window); n != 2 {
+		t.Fatalf("standalone rows affected by repo delete: %d", n)
+	}
+	if n := count("o/keep", window); n != 1 {
+		t.Fatalf("unrelated repo rows affected: %d", n)
+	}
+}
+
+func s2count(t *testing.T, s Store, scope, action, target string, since time.Time) int {
+	t.Helper()
+	n, err := s.CountSupervisorBudgetSince(context.Background(), scope, action, target, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestMigrateV4ToV5 upgrades a store frozen at schema v4 and verifies the
+// budget table accepts both hub-repo and standalone (NULL hub_repo_id) rows.
+func TestMigrateV4ToV5(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dialect{}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:4] {
+		if err := applyMigration(ctx, db, d, m, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/old', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := Open(ctx, Config{DSN: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "o/old", HubRepoID: "o/old",
+		Action: BudgetActionLeaseAbort, TargetKey: "L1", CreatedAt: t0}); err != nil {
+		t.Fatalf("hub row after upgrade: %v", err)
+	}
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "client:c1",
+		Action: BudgetActionLeaseAbort, TargetKey: "L1", CreatedAt: t0}); err != nil {
+		t.Fatalf("standalone row after upgrade: %v", err)
+	}
+	if n, err := s.CountSupervisorBudgetSince(ctx, "o/old", BudgetActionLeaseAbort, "L1", t0); err != nil || n != 1 {
+		t.Fatalf("count after upgrade = %d, %v", n, err)
+	}
+}
+
+func testReleasePipeline(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/other")
+
+	// ---- ReleasePlans: Put, Get, Update, List, FreezeQueued ----
+	if _, err := s.GetReleasePlan(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePlan(missing) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.PutReleasePlan(ctx, ReleasePlan{
+		HubRepoID: "ghost/repo", Archetype: ReleaseArchetypeVersionedArtifact,
+		TrainKind: ReleaseTrainKindPatch, State: ReleasePlanDraft, CreatedAt: t0,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("PutReleasePlan(ghost repo) = %v, want ErrNotFound", err)
+	}
+
+	p1, err := s.PutReleasePlan(ctx, ReleasePlan{
+		PlanID:                  "plan-1",
+		HubRepoID:               "o/r",
+		Archetype:               ReleaseArchetypeVersionedArtifact,
+		Component:               "lotan",
+		TrainKind:               ReleaseTrainKindSolo,
+		State:                   ReleasePlanAwaitingPlanApproval,
+		TargetVersion:           "v0.20.0",
+		RiskScore:               65,
+		RiskReasonsJSON:         `["db-migration"]`,
+		ItemsJSON:               `[{"pr":101}]`,
+		MigrationVersionsJSON:   `[9]`,
+		RequiresPlanApproval:    true,
+		RequiresPromoteApproval: true,
+		RequiresStaging:         true,
+		PlanApprovalID:          "relplan-abc",
+		CreatedBy:               "supervisor",
+		CreatedAt:               t0,
+		UpdatedAt:               t0,
+	})
+	if err != nil {
+		t.Fatalf("PutReleasePlan(plan-1): %v", err)
+	}
+	if p1.MaxRCCycles != 2 {
+		t.Fatalf("default MaxRCCycles = %d, want 2", p1.MaxRCCycles)
+	}
+	if _, err := s.PutReleasePlan(ctx, p1); !errors.Is(err, ErrReleasePlanExists) {
+		t.Fatalf("duplicate PutReleasePlan = %v, want ErrReleasePlanExists", err)
+	}
+	gotPlan, err := s.GetReleasePlan(ctx, "plan-1")
+	if err != nil || !reflect.DeepEqual(gotPlan, p1) {
+		t.Fatalf("GetReleasePlan = (%+v, %v), want %+v", gotPlan, err, p1)
+	}
+
+	prevState := p1.State
+	p1.State = ReleasePlanQualifying
+	p1.RCTag = "v0.20.0-rc.1.abcdef1"
+	p1.RCHeadSHA = "abcdef1234567890"
+	p1.RCCyclesUsed = 1
+	p1.WaitingReason = "waiting: release owned by aaron"
+	p1.UpdatedAt = t0.Add(time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, p1, prevState); err != nil {
+		t.Fatalf("UpdateReleasePlanIfState: %v", err)
+	}
+	if got, err := s.GetReleasePlan(ctx, "plan-1"); err != nil || got.WaitingReason != p1.WaitingReason || got.FreezeReason != "" {
+		t.Fatalf("GetReleasePlan after waiting update = (%+v, %v), want waiting_reason=%q freeze_reason=\"\"", got, err, p1.WaitingReason)
+	}
+	if err := s.UpdateReleasePlanIfState(ctx, ReleasePlan{
+		PlanID: "missing", Archetype: ReleaseArchetypeVersionedArtifact,
+		TrainKind: ReleaseTrainKindPatch, State: ReleasePlanActive, UpdatedAt: t0,
+	}, ReleasePlanActive); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateReleasePlanIfState(missing) = %v, want ErrNotFound", err)
+	}
+
+	// Seed additional plans across states and repos to verify List and FreezeQueued.
+	for _, pl := range []ReleasePlan{
+		{PlanID: "plan-active", HubRepoID: "o/r", Archetype: ReleaseArchetypeVersionedArtifact, Component: "lotan", TrainKind: ReleaseTrainKindBatchable, State: ReleasePlanActive, CreatedAt: t0, UpdatedAt: t0.Add(2 * time.Minute)},
+		{PlanID: "plan-released", HubRepoID: "o/r", Archetype: ReleaseArchetypeVersionedArtifact, Component: "lotan", TrainKind: ReleaseTrainKindPatch, State: ReleasePlanReleased, CreatedAt: t0, UpdatedAt: t0.Add(3 * time.Minute)},
+		{PlanID: "plan-human", HubRepoID: "o/r", Archetype: ReleaseArchetypeVersionedArtifact, Component: "lotan", TrainKind: ReleaseTrainKindSolo, State: ReleasePlanNeedsHuman, CreatedAt: t0, UpdatedAt: t0.Add(4 * time.Minute)},
+		{PlanID: "plan-other", HubRepoID: "o/other", Archetype: ReleaseArchetypeContinuousGitOps, Component: "infra", TrainKind: ReleaseTrainKindPatch, State: ReleasePlanActive, CreatedAt: t0, UpdatedAt: t0.Add(5 * time.Minute)},
+	} {
+		if _, err := s.PutReleasePlan(ctx, pl); err != nil {
+			t.Fatalf("PutReleasePlan(%s): %v", pl.PlanID, err)
+		}
+	}
+
+	listed, err := s.ListReleasePlans(ctx, ReleasePlanFilter{
+		HubRepoID: "o/r",
+		States:    []string{ReleasePlanActive, ReleasePlanQualifying},
+	})
+	if err != nil || len(listed) != 2 || listed[0].PlanID != "plan-active" || listed[1].PlanID != "plan-1" {
+		t.Fatalf("ListReleasePlans = (%+v, %v), want [plan-active, plan-1]", listed, err)
+	}
+
+	frozenN, err := s.FreezeQueuedReleasePlans(ctx, "o/r", "soak failure", t0.Add(10*time.Minute))
+	if err != nil || frozenN != 2 {
+		t.Fatalf("FreezeQueuedReleasePlans = (%d, %v), want 2", frozenN, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-1"); err != nil || p.State != ReleasePlanFrozen || p.FreezeReason != "soak failure" {
+		t.Fatalf("plan-1 after freeze = (%+v, %v)", p, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-released"); err != nil || p.State != ReleasePlanReleased {
+		t.Fatalf("released plan mutated by freeze: %+v, %v", p, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-human"); err != nil || p.State != ReleasePlanNeedsHuman {
+		t.Fatalf("needs_human plan mutated by freeze: %+v, %v", p, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-other"); err != nil || p.State != ReleasePlanActive {
+		t.Fatalf("other repo plan mutated by freeze: %+v, %v", p, err)
+	}
+
+	// ---- ReleaseQualifications: idempotent upsert, latest-for-SHA, supersede ----
+	if _, err := s.GetReleaseQualification(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleaseQualification(missing) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.LatestQualificationForSHA(ctx, "o/r", "sha-none", "lotan"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("LatestQualificationForSHA(missing) = %v, want ErrNotFound", err)
+	}
+
+	q1, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID:            "q-1",
+		HubRepoID:         "o/r",
+		PlanID:            "plan-1",
+		HeadSHA:           "sha-old",
+		RCTag:             "v0.20.0-rc.1.shaold",
+		Component:         "lotan",
+		Cycle:             1,
+		Status:            ReleaseQualRunning,
+		Layer1Status:      ReleaseCheckRunning,
+		GoldenTierAStatus: ReleaseCheckPending,
+		StartedAt:         t0,
+		UpdatedAt:         t0,
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-1): %v", err)
+	}
+
+	// Second upsert for the same (hub_repo_id, head_sha, component, cycle) with a
+	// colliding different QualID fails with ErrReleaseQualConflict without overwriting.
+	doneAt := t0.Add(5 * time.Minute)
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID:    "q-dup-collides",
+		HubRepoID: "o/r",
+		PlanID:    "plan-1",
+		HeadSHA:   "sha-old",
+		Component: "lotan",
+		Cycle:     1,
+		Status:    ReleaseQualFailed,
+		StartedAt: t0.Add(time.Hour),
+		UpdatedAt: doneAt,
+	}); !errors.Is(err, ErrReleaseQualConflict) {
+		t.Fatalf("UpsertReleaseQualification(colliding qualId) err = %v, want ErrReleaseQualConflict", err)
+	}
+
+	// Second upsert for the same (hub_repo_id, head_sha, component, cycle) with an
+	// empty QualID updates in place while preserving the original QualID & StartedAt.
+	q1Updated, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		HubRepoID:         "o/r",
+		PlanID:            "plan-1",
+		HeadSHA:           "sha-old",
+		RCTag:             "v0.20.0-rc.1.shaold",
+		Component:         "lotan",
+		Cycle:             1,
+		Status:            ReleaseQualFailed,
+		Layer1Status:      ReleaseCheckPassed,
+		Layer1DurationMS:  42000,
+		Layer2Status:      ReleaseCheckFailed,
+		Layer2DurationMS:  18000,
+		GoldenTierAStatus: ReleaseCheckPassed,
+		GoldenTierBStatus: ReleaseCheckFailed,
+		GoldenCostUSD:     1.25,
+		AttestationJSON:   `{"verdict":"fail"}`,
+		FiledBeadsJSON:    `["lotan-bug1"]`,
+		StartedAt:         t0.Add(time.Hour),
+		CompletedAt:       &doneAt,
+		UpdatedAt:         doneAt,
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(idempotent): %v", err)
+	}
+	if q1Updated.QualID != q1.QualID || !q1Updated.StartedAt.Equal(t0) || q1Updated.Status != ReleaseQualFailed ||
+		q1Updated.Layer1DurationMS != 42000 || q1Updated.GoldenCostUSD != 1.25 || q1Updated.CompletedAt == nil || !q1Updated.CompletedAt.Equal(doneAt) {
+		t.Fatalf("idempotent upsert mismatch: %+v", q1Updated)
+	}
+
+	// Cycle 2 on the same SHA becomes the latest for that SHA.
+	q2, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-2", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-old",
+		Component: "lotan", Cycle: 2, Status: ReleaseQualPassed,
+		Layer1Status: ReleaseCheckPassed, Layer2Status: ReleaseCheckPassed,
+		GoldenTierAStatus: ReleaseCheckPassed, GoldenTierBStatus: ReleaseCheckPassed,
+		StartedAt: doneAt, UpdatedAt: doneAt.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-2): %v", err)
+	}
+	latest, err := s.LatestQualificationForSHA(ctx, "o/r", "sha-old", "lotan")
+	if err != nil || latest.QualID != q2.QualID || latest.Cycle != 2 {
+		t.Fatalf("LatestQualificationForSHA = (%+v, %v), want q-2 cycle 2", latest, err)
+	}
+
+	// New SHA qualification + another component row.
+	qNew, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-new", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-new",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualQueued,
+		StartedAt: doneAt.Add(2 * time.Minute), UpdatedAt: doneAt.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-new): %v", err)
+	}
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-other-comp", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-old",
+		Component: "other-comp", Cycle: 1, Status: ReleaseQualPassed,
+		StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(other-comp): %v", err)
+	}
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-other-repo", HubRepoID: "o/other", HeadSHA: "sha-old",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualPassed,
+		StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(other-repo): %v", err)
+	}
+
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-waived", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-waived",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualWaived,
+		WaivedBy: "alice", WaiverRole: "admin", WaiverReason: "verified",
+		StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-waived): %v", err)
+	}
+
+	supersededN, err := s.SupersedeOldQualifications(ctx, "o/r", "lotan", "SHA-NEW", t0.Add(20*time.Minute))
+	if err != nil || supersededN != 2 {
+		t.Fatalf("SupersedeOldQualifications = (%d, %v), want 2", supersededN, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-waived"); err != nil || g.Status != ReleaseQualWaived {
+		t.Fatalf("waived qualification mutated by supersede = (%+v, %v), want waived", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, q2.QualID); err != nil || g.Status != ReleaseQualSuperseded {
+		t.Fatalf("q-2 after supersede = (%+v, %v), want superseded", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, qNew.QualID); err != nil || g.Status != ReleaseQualQueued {
+		t.Fatalf("q-new mutated by supersede = (%+v, %v)", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-other-comp"); err != nil || g.Status != ReleaseQualPassed {
+		t.Fatalf("other component mutated by supersede = (%+v, %v)", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-other-repo"); err != nil || g.Status != ReleaseQualPassed {
+		t.Fatalf("other repo mutated by supersede = (%+v, %v)", g, err)
+	}
+
+	quals, err := s.ListReleaseQualifications(ctx, ReleaseQualificationFilter{HubRepoID: "o/r", Status: ReleaseQualSuperseded})
+	if err != nil || len(quals) != 2 {
+		t.Fatalf("ListReleaseQualifications(superseded) = (%+v, %v), want 2", quals, err)
+	}
+
+	// SupersedeOldQualificationsBefore must leave qualifications started after
+	// observedAt untouched (stale observation race) while still superseding
+	// non-waived rows started at or before observedAt.
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-newer", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-newer",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualFailed,
+		StartedAt: t0.Add(25 * time.Minute), UpdatedAt: t0.Add(25 * time.Minute),
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-newer): %v", err)
+	}
+	if n, err := s.SupersedeOldQualificationsBefore(ctx, "o/r", "lotan", "sha-old", t0.Add(22*time.Minute), t0.Add(26*time.Minute)); err != nil || n != 1 {
+		t.Fatalf("SupersedeOldQualificationsBefore(stale) = (%d, %v), want 1 (only q-new, not q-newer)", n, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-newer"); err != nil || g.Status != ReleaseQualFailed {
+		t.Fatalf("q-newer after stale supersede = (%+v, %v), want failed unchanged", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-waived"); err != nil || g.Status != ReleaseQualWaived {
+		t.Fatalf("q-waived after SupersedeOldQualificationsBefore = (%+v, %v), want waived unchanged", g, err)
+	}
+
+	// ---- ReleasePromotions: Upsert, Get, List ----
+	if _, err := s.GetReleasePromotion(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePromotion(missing) = %v, want ErrNotFound", err)
+	}
+	pr1, err := s.UpsertReleasePromotion(ctx, ReleasePromotion{
+		PromoID:    "promo-1",
+		HubRepoID:  "o/r",
+		PlanID:     "plan-1",
+		ReleaseTag: "v0.20.0",
+		Component:  "lotan",
+		CommitSHA:  "sha-new",
+		Ring:       ReleaseRing1ProdSoak,
+		Status:     ReleasePromoSoaking,
+		SoakID:     "soak-1",
+		OriginEpic: "lotan-xc5p6",
+		StartedAt:  t0,
+		UpdatedAt:  t0,
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleasePromotion(promo-1): %v", err)
+	}
+	pr1.Status = ReleasePromoRolledBack
+	pr1.FixBeadID = "lotan-fix1"
+	pr1.FailureReason = "5xx spike"
+	pr1.CompletedAt = &doneAt
+	pr1.UpdatedAt = doneAt
+	pr1Upd, err := s.UpsertReleasePromotion(ctx, pr1)
+	if err != nil || pr1Upd.Status != ReleasePromoRolledBack || pr1Upd.FixBeadID != "lotan-fix1" || !pr1Upd.StartedAt.Equal(t0) {
+		t.Fatalf("UpsertReleasePromotion update = (%+v, %v)", pr1Upd, err)
+	}
+	if _, err := s.UpsertReleasePromotion(ctx, ReleasePromotion{
+		PromoID: "promo-other", HubRepoID: "o/other", ReleaseTag: "v1.0.0", CommitSHA: "sha-x",
+		Ring: ReleaseRing2Fleet, Status: ReleasePromoHealthy, StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleasePromotion(other): %v", err)
+	}
+	promos, err := s.ListReleasePromotions(ctx, ReleasePromotionFilter{
+		HubRepoID: "o/r", Ring: ReleaseRing1ProdSoak, Status: ReleasePromoRolledBack,
+	})
+	if err != nil || len(promos) != 1 || promos[0].PromoID != "promo-1" {
+		t.Fatalf("ListReleasePromotions = (%+v, %v), want [promo-1]", promos, err)
+	}
+
+	// ---- Cascade on DeleteRepo ----
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatalf("DeleteRepo(o/r): %v", err)
+	}
+	if _, err := s.GetReleasePlan(ctx, "plan-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("plan survived DeleteRepo: %v", err)
+	}
+	if _, err := s.GetReleaseQualification(ctx, qNew.QualID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("qualification survived DeleteRepo: %v", err)
+	}
+	if _, err := s.GetReleasePromotion(ctx, "promo-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("promotion survived DeleteRepo: %v", err)
+	}
+	// Unrelated repo rows survive.
+	if _, err := s.GetReleasePlan(ctx, "plan-other"); err != nil {
+		t.Fatalf("other repo plan deleted: %v", err)
+	}
+	if _, err := s.GetReleaseQualification(ctx, "q-other-repo"); err != nil {
+		t.Fatalf("other repo qualification deleted: %v", err)
+	}
+	if _, err := s.GetReleasePromotion(ctx, "promo-other"); err != nil {
+		t.Fatalf("other repo promotion deleted: %v", err)
+	}
+}
+
+func testUpdateReleasePlanIfState(t *testing.T, s Store) {
+	ctx := context.Background()
+	if err := s.UpsertRepo(ctx, Repo{HubRepoID: "o/r"}); err != nil {
+		t.Fatalf("UpsertRepo: %v", err)
+	}
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	plan, err := s.PutReleasePlan(ctx, ReleasePlan{
+		PlanID:      "plan-cas",
+		HubRepoID:   "o/r",
+		Archetype:   ReleaseArchetypeVersionedArtifact,
+		TrainKind:   ReleaseTrainKindPatch,
+		State:       ReleasePlanQualifying,
+		MaxRCCycles: 2,
+		CreatedAt:   t0,
+		UpdatedAt:   t0,
+	})
+	if err != nil {
+		t.Fatalf("PutReleasePlan: %v", err)
+	}
+
+	// Matching expectedState succeeds.
+	plan.State = ReleasePlanFrozen
+	plan.FreezeReason = "owner freeze"
+	plan.UpdatedAt = t0.Add(time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, plan, ReleasePlanQualifying); err != nil {
+		t.Fatalf("UpdateReleasePlanIfState(matching) = %v, want nil", err)
+	}
+
+	// Stale expectedState returns ErrReleasePlanConflict without modifying the stored row.
+	stale := plan
+	stale.State = ReleasePlanNeedsHuman
+	stale.FreezeReason = ""
+	stale.UpdatedAt = t0.Add(2 * time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, stale, ReleasePlanQualifying); !errors.Is(err, ErrReleasePlanConflict) {
+		t.Fatalf("UpdateReleasePlanIfState(stale) = %v, want ErrReleasePlanConflict", err)
+	}
+	got, err := s.GetReleasePlan(ctx, "plan-cas")
+	if err != nil {
+		t.Fatalf("GetReleasePlan: %v", err)
+	}
+	if got.State != ReleasePlanFrozen || got.FreezeReason != "owner freeze" {
+		t.Fatalf("stored plan after conflict = (%q, %q), want (frozen, owner freeze)", got.State, got.FreezeReason)
+	}
+
+	// Missing plan_id returns ErrNotFound.
+	missing := stale
+	missing.PlanID = "plan-missing"
+	if err := s.UpdateReleasePlanIfState(ctx, missing, ReleasePlanQualifying); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateReleasePlanIfState(missing) = %v, want ErrNotFound", err)
 	}
 }

@@ -148,6 +148,8 @@ func owDestructive(calls [][]string) [][]string {
 // run whose pull request appears with neither sign is blocked with the
 // off-workflow reason, parked needs-human and its pane closed in that same
 // tick, and nothing touches its pull request, branch or worktree.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Off-workflow Build run is parked when its pull request is first seen
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Off-workflow park acts in the tick that first sees the pull request
 func TestOffWorkflowParksABuildRunInTheTickThatFirstSeesItsPR(t *testing.T) {
 	w := newWorld(t)
 	paneID := parkRun(t, w)
@@ -197,6 +199,7 @@ func TestOffWorkflowParksABuildRunInTheTickThatFirstSeesItsPR(t *testing.T) {
 // declaration names it — including a terra-style run that declared a
 // molecule but reports no position, and runs whose sign predates a respawn —
 // is never parked by the rule.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Off-workflow detection reads the whole run
 func TestOffWorkflowLeavesARunThatFollowedItsWorkflow(t *testing.T) {
 	position := func(phase string) func(*world) {
 		return func(w *world) {
@@ -275,6 +278,7 @@ func mergeReports(a, b TickReport) TickReport {
 // TestOffWorkflowParkCommentIsNotAStrand is the tick-level half of at-3: the
 // bd comment of an off-workflow park names the off-workflow reason and is
 // resumed by clearing the block, never by the strand's release.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Off-workflow park keeps the pull request, the branch and the worktree
 func TestOffWorkflowParkCommentIsNotAStrand(t *testing.T) {
 	w := newWorld(t)
 	parkRun(t, w)
@@ -382,6 +386,7 @@ func TestOffWorkflowDoesNotFireAgainAfterTheHumanUnblocks(t *testing.T) {
 // run.bead_closed is still recorded, but neither run.summary nor run.reaped
 // is, and the run is not archived. The park comment does not claim the bead
 // is kept in_progress.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Off-workflow parked run is not accepted as done
 func TestOffWorkflowParksAPullRequestFirstSeenMergedWithItsBeadClosed(t *testing.T) {
 	w := newWorld(t)
 	paneID := parkRun(t, w)

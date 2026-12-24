@@ -107,6 +107,38 @@ func TestRenderNativeAgentsAndManifest(t *testing.T) {
 	}
 }
 
+// A repo-scope agy pointer to a canonical persona also names the user-scope
+// copy for worktrees without .lotan/; a stealth render has no such copy and
+// names the absolute core path alone.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
+func TestRenderAgyPointerWorktreeFallback(t *testing.T) {
+	config := baseTOML + "\n[targets.agy]\npersonas = \".agents/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
+	tmpl := "---\nname: agy-{{name}}\n---\n" + GeneratedMarker + "\nRead `{{source}}`{{source_fallback}} now and follow it exactly.\n"
+	entries := fixture(withTiers(t, tiersTOML, map[string]*string{
+		ConfigPath:                           &config,
+		templatesDir + "agy-persona.md.tmpl": &tmpl,
+		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
+	}))
+	got := renderMap(t, entries)
+	const hint = " (or `~/.lotan/personas/alpha.md` if `.lotan/` is absent in a worktree)"
+	if p := got[".agents/agy-agents/agy-alpha.md"]; !strings.Contains(p, "Read `.lotan/personas/alpha.md`"+hint+" now") {
+		t.Fatalf("persona pointer lacks the worktree fallback: %s", p)
+	}
+	if r := got[".agents/agy-agents/agy-lotan-research.md"]; strings.Contains(r, "worktree") {
+		t.Fatalf("research skill pointer carries a persona fallback: %s", r)
+	}
+	core := t.TempDir()
+	rendered, err := RenderRepoLayered(RepoOptions{CoreRoot: core}, entries, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range rendered {
+		if e.Path == ".agents/agy-agents/agy-alpha.md" && !strings.Contains(string(e.Content), "Read `"+core+"/.lotan/personas/alpha.md` now") {
+			t.Fatalf("consumer pointer is not the bare absolute path: %s", e.Content)
+		}
+	}
+}
+
 func TestRenderPersonaToolDenylist(t *testing.T) {
 	config := baseTOML + "excludeTools = \"edit, bg_run_pi_attested\"\n"
 	out := renderMap(t, fixture(map[string]*string{ConfigPath: &config}))
@@ -130,10 +162,10 @@ func TestOutputPatternsAreTheDistinctRenderTargets(t *testing.T) {
 }
 
 func TestRenderRepoOverlayGolden(t *testing.T) {
-	root := t.TempDir()
+	repoUser := t.TempDir()
 	writeOverlay := func(rel, text string) {
 		t.Helper()
-		p := filepath.Join(root, ".agents", "overlay", rel)
+		p := filepath.Join(repoUser, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +194,7 @@ description = "Local reviewer"
 		templateFiles["workflows"]: s(workflowTmpl + "Read `.lotan/workflows/{{name}}.md`.\n"),
 		templateFiles["personas"]:  s(personaTmpl + "Read `.lotan/personas/{{name}}.md`.\n"),
 	})
-	got, err := RenderRepo(root, fixture(inputs), nil)
+	got, err := RenderRepoLayered(RepoOptions{RepoHomeDir: repoUser}, fixture(inputs), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,20 +205,22 @@ description = "Local reviewer"
 		}
 	}
 	want, err := os.ReadFile("testdata/overlay-render.golden")
-	if err != nil || actual.String() != string(want) {
-		t.Fatalf("overlay render golden (%v):\n%s", err, actual.String())
+	wantRendered := strings.ReplaceAll(string(want), "{{REPO_USER}}", filepath.ToSlash(repoUser))
+	if err != nil || actual.String() != wantRendered {
+		t.Fatalf("overlay render golden (%v):\n%s\nwant:\n%s", err, actual.String(), wantRendered)
 	}
 	config := baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
 	tmpl := "{{name}} {{description}} {{tools}} {{source}} " + GeneratedMarker
 	inputs[ConfigPath] = &config
 	inputs[templatesDir+"agy-persona.md.tmpl"] = &tmpl
-	got, err = RenderRepo(root, fixture(inputs), nil)
+	got, err = RenderRepoLayered(RepoOptions{RepoHomeDir: repoUser}, fixture(inputs), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantSource := filepath.ToSlash(filepath.Join(repoUser, "personas/local-persona.md"))
 	for _, e := range got {
 		if e.Path == ".lotan/agy-agents/agy-local-persona.md" {
-			if !strings.Contains(string(e.Content), ".agents/overlay/personas/local-persona.md") || strings.Contains(string(e.Content), "run_command") {
+			if !strings.Contains(string(e.Content), wantSource) || strings.Contains(string(e.Content), "run_command") {
 				t.Fatalf("overlay review wrapper is not read-only pointer: %s", e.Content)
 			}
 			return
@@ -196,10 +230,10 @@ description = "Local reviewer"
 }
 
 func TestRenderOverlayPersonaExcludeTools(t *testing.T) {
-	root := t.TempDir()
+	repoUser := t.TempDir()
 	write := func(rel, text string) {
 		t.Helper()
-		p := filepath.Join(root, ".agents", "overlay", rel)
+		p := filepath.Join(repoUser, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +245,7 @@ func TestRenderOverlayPersonaExcludeTools(t *testing.T) {
 	write("personas/local-persona.md", "persona body")
 	write("personas/local-persona/evals/case.json", "{}")
 	inputs := withTiers(t, tiersTOML, map[string]*string{templateFiles["personas"]: s(personaTmpl)})
-	got, err := RenderRepo(root, fixture(inputs), nil)
+	got, err := RenderRepoLayered(RepoOptions{RepoHomeDir: repoUser}, fixture(inputs), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +281,7 @@ func TestContextBriefOnPiAndAgyPersonasOnly(t *testing.T) {
 
 // Only the lotan marker and the "_lotan" manifest key mark a file as generated;
 // the pre-rename spellings are foreign files.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Adapter and overlay markers use the `lotan` name
 func TestGeneratedMarkerRecognisesLotanSpellingOnly(t *testing.T) {
 	const legacy = "<!-- generated by tevel-harness-adapters; do not edit -->"
 	if !HasGeneratedMarker([]byte("---\n" + GeneratedMarker + "\nbody")) {
@@ -266,5 +301,111 @@ func TestGeneratedMarkerRecognisesLotanSpellingOnly(t *testing.T) {
 		if IsGeneratedManifest([]byte(m)) {
 			t.Errorf("manifest %s was recognised as generated", m)
 		}
+	}
+}
+
+func TestRenderReviewShellAllowlist(t *testing.T) {
+	tmpl := "---\nname: agy-{{name}}\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n" + GeneratedMarker + "\nRead `{{source}}`.\n"
+	cfg := "review_shell = [\"alpha\"]\n" + baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"review\"\n"
+	inputs := withTiers(t, tiersTOML, map[string]*string{
+		ConfigPath:                           &cfg,
+		templatesDir + "agy-persona.md.tmpl": &tmpl,
+		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
+	})
+	got := renderMap(t, fixture(inputs))[".lotan/agy-agents/agy-alpha.md"]
+	if !strings.Contains(got, "tools: [read_file, list_dir, grep_search, find_by_name, run_command]\n") {
+		t.Fatalf("review_shell reviewer should get run_command without mutating/spawn tools: %s", got)
+	}
+	for _, bad := range []struct {
+		name, config, want string
+	}{
+		{"unknown persona", "review_shell = [\"ghost\"]\n" + baseTOML + "\n[roles]\nalpha = \"review\"\n", "unknown persona"},
+		{"author persona", "review_shell = [\"alpha\"]\n" + baseTOML + "\n[roles]\nalpha = \"author\"\n", `role "review"`},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			in := withTiers(t, tiersTOML, map[string]*string{ConfigPath: s(bad.config)})
+			_, err := Render(fixture(in))
+			if err == nil || !strings.Contains(err.Error(), bad.want) {
+				t.Fatalf("Render error = %v; want substring %q", err, bad.want)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Rendered persona adapters carry the default provider binding
+func TestRenderConditionalMiroToolsGrant(t *testing.T) {
+	const miroTools = "read, bash, edit, write, grep, find, ls, mcp:miro/canvas_get_canvas_composer_skill, mcp:miro/canvas_search, mcp:miro/canvas_read_as_svg, mcp:miro/canvas_update_from_svg, mcp:miro/canvas_create_from_svg"
+	const enabledTOML = "[architecture.miro]\nenabled = true\nmode = \"per-repo\"\nboard_url = \"https://miro.com/app/board/x/\"\n"
+	const disabledTOML = "[architecture.miro]\nenabled = false\n"
+
+	miroCfg := baseTOML + fmt.Sprintf("tools = %q\n", miroTools)
+	miroEntries := fixture(map[string]*string{ConfigPath: &miroCfg})
+
+	// Pure Render has no lifecycle layers (miro defaults to disabled), so a
+	// tools allowlist carrying mcp:miro/* selectors is omitted.
+	if got := renderMap(t, miroEntries)[".agents/agents/alpha.md"]; strings.Contains(got, "tools:") {
+		t.Fatalf("Render emitted Miro tools without enabled lifecycle:\n%s", got)
+	}
+
+	// Non-Miro tools allowlists remain unconditional under Render.
+	plainCfg := baseTOML + "tools = \"read, bash\"\n"
+	if got := renderMap(t, fixture(map[string]*string{ConfigPath: &plainCfg}))[".agents/agents/alpha.md"]; !strings.Contains(got, `tools: "read, bash"`) {
+		t.Fatalf("Render dropped non-Miro tools allowlist:\n%s", got)
+	}
+
+	writeLifecycle := func(dir, rel, body string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alphaOf := func(t *testing.T, es []archive.Entry) string {
+		t.Helper()
+		for _, e := range es {
+			if e.Path == ".agents/agents/alpha.md" {
+				return string(e.Content)
+			}
+		}
+		t.Fatal("missing .agents/agents/alpha.md")
+		return ""
+	}
+
+	// Repo with [architecture.miro] enabled = true emits builtins + mcp:miro/*.
+	enabledRepo := t.TempDir()
+	writeLifecycle(enabledRepo, filepath.Join(".agents", "lifecycle.toml"), enabledTOML, 0o644)
+	got, err := RenderRepo(enabledRepo, miroEntries, nil)
+	if err != nil {
+		t.Fatalf("RenderRepo(enabled): %v", err)
+	}
+	if body := alphaOf(t, got); !strings.Contains(body, fmt.Sprintf("tools: %q", miroTools)) {
+		t.Fatalf("RenderRepo(enabled) missing Miro tools grant:\n%s", body)
+	}
+
+	// Repo with [architecture.miro] enabled = false omits tools.
+	disabledRepo := t.TempDir()
+	writeLifecycle(disabledRepo, filepath.Join(".agents", "lifecycle.toml"), disabledTOML, 0o644)
+	got, err = RenderRepo(disabledRepo, miroEntries, nil)
+	if err != nil {
+		t.Fatalf("RenderRepo(disabled): %v", err)
+	}
+	if body := alphaOf(t, got); strings.Contains(body, "tools:") {
+		t.Fatalf("RenderRepo(disabled) emitted Miro tools:\n%s", body)
+	}
+
+	// Home-local enabled = false overrides repo enabled = true.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	repoHomeDir := filepath.Join(fakeHome, ".lotan", "repos", "repo")
+	writeLifecycle(repoHomeDir, "lifecycle.toml", disabledTOML, 0o600)
+	got, err = RenderRepoLayered(RepoOptions{Root: enabledRepo, RepoHomeDir: repoHomeDir}, miroEntries, nil)
+	if err != nil {
+		t.Fatalf("RenderRepoLayered(home-local disable): %v", err)
+	}
+	if body := alphaOf(t, got); strings.Contains(body, "tools:") {
+		t.Fatalf("RenderRepoLayered(home-local disable) emitted Miro tools:\n%s", body)
 	}
 }

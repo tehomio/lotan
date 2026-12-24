@@ -54,7 +54,7 @@ func errOut(stderr string, code int) process.CommandResult {
 }
 
 const (
-	serverIdentity = "[tracker]\nshape = \"server\"\nserver_host = \"db.example.test\"\nserver_port = 3307\nserver_database = \"beads\"\n"
+	serverIdentity = "[tracker]\nshape = \"server\"\nserver_host = \"db.example.test\"\nserver_port = 3307\n"
 	localIdentity  = "[tracker]\nshape = \"local\"\n"
 	serverProbe    = `{"mode":"external","running":true,"host":"db.example.test","port":3307,"database":"beads"}`
 	embeddedProbe  = `{"mode":"embedded"}`
@@ -75,32 +75,6 @@ func TestParsePoint(t *testing.T) {
 	for _, s := range []string{"", "Claim", "sync"} {
 		if _, err := ParsePoint(s); err == nil || !strings.Contains(err.Error(), "claim, handoff, interval") {
 			t.Errorf("ParsePoint(%q) err = %v", s, err)
-		}
-	}
-}
-
-func TestCommitRefusesAbsentIdentity(t *testing.T) {
-	r := newRunner()
-	res := Commit(r, Request{Point: PointClaim, Message: "msg", Repo: "/repo"})
-	if res.Durable || res.Reason != "identity-missing" || len(r.Calls) != 0 {
-		t.Errorf("%+v calls=%v", res, r.Calls)
-	}
-	if len(res.Attempts) != 1 || !strings.Contains(res.Attempts[0], "/repo/.agents/lotan.toml") {
-		t.Errorf("attempts = %q", res.Attempts)
-	}
-}
-
-func TestCommitConfiguredRefusesAbsentIdentity(t *testing.T) {
-	for name, body := range map[string]string{
-		"no file":     "",
-		"no identity": "[tracker]\ncommit_interval_seconds = 300\n",
-	} {
-		for _, p := range []Point{PointClaim, PointHandoff, PointInterval} {
-			r := newRunner()
-			res := CommitConfigured(r, cfgRequest(p, cfgRepo(t, body)))
-			if res.Durable || res.Reason != "identity-missing" || res.Point != p || len(r.Calls) != 0 {
-				t.Errorf("%s %s: %+v calls=%v", name, p, res, r.Calls)
-			}
 		}
 	}
 }

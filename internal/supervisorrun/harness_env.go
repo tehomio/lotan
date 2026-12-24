@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/redact"
 )
 
@@ -66,10 +67,16 @@ func harnessEnv(base []string, stateFile string, trimHigh, trimTarget int) (env,
 
 // isCredentialEnv reports a Vault or Lotan (Hub) credential variable: a
 // VAULT_* or LOTAN_* name mentioning TOKEN or SECRET (VAULT_TOKEN,
-// LOTAN_SERVER_TOKEN_FILE, a hub bearer token, ...). Model-provider and forge
+// LOTAN_SERVER_TOKEN_FILE, LOTAN_HUB_ADMIN_TOKEN_FILE, a hub bearer token, ...).
+// LOTAN_HUB_SUPERVISOR_TOKEN_FILE is kept: it holds a path rather than a secret,
+// so supervisor verbs invoked by the harness keep using the supervisor token
+// instead of falling back to the admin token. Model-provider and forge
 // credentials stay: the harness needs them to work.
 func isCredentialEnv(name string) bool {
 	u := strings.ToUpper(name)
+	if u == config.SupervisorTokenFileEnv {
+		return false
+	}
 	if !strings.HasPrefix(u, "VAULT_") && !strings.HasPrefix(u, "LOTAN_") {
 		return false
 	}

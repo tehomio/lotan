@@ -498,6 +498,139 @@ func (c *Client) Children(beadID string) ([]beads.Record, error) {
 	return out, err
 }
 
+// Comment is one note left on a bead with Client.Comment.
+type Comment struct {
+	ID        string `json:"id"`
+	IssueID   string `json:"issue_id"`
+	Author    string `json:"author"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"created_at"`
+}
+
+// ListFilter selects beads for Client.List. The zero value lists every
+// unfinished, non-ephemeral bead, up to 100 of them.
+type ListFilter struct {
+	// Statuses limits the listing to these statuses. Nil means unfinished
+	// (not closed); a single "all" entry means every status.
+	Statuses []string
+	// Label, IssueType and Parent, when set, must all match.
+	Label     string
+	IssueType string
+	Parent    string
+	// Query is a case-insensitive substring matched against id, title and labels.
+	Query string
+	// Limit caps the result: 0 means the default 100, and values above
+	// listMax are clamped to it.
+	Limit int
+}
+
+const (
+	listDefault = 100
+	listMax     = 500
+)
+
+// Comments returns beadID's comments in the order they were written. A
+// missing bead is beads.ErrNotFound; a bead with none yields an empty slice.
+func (c *Client) Comments(beadID string) ([]Comment, error) {
+	if err := requireID("comments", beadID); err != nil {
+		return nil, err
+	}
+	out := []Comment{}
+	err := c.call("comments", 0, func(ctx context.Context) error {
+		exists, err := queryIDs(ctx, c.db, sqlIssueExists, beadID)
+		if err != nil {
+			return err
+		}
+		if len(exists) == 0 {
+			return notFound(beadID)
+		}
+		rows, err := c.db.QueryContext(ctx, sqlCommentRows, beadID)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				cm           Comment
+				author, text sql.NullString
+				created      sql.NullTime
+			)
+			if err := rows.Scan(&cm.ID, &cm.IssueID, &author, &text, &created); err != nil {
+				return err
+			}
+			cm.Author, cm.Text, cm.CreatedAt = author.String, text.String, rfc3339(created)
+			out = append(out, cm)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// List returns the beads matching filter, each with its labels, dependencies
+// and parent, in priority then creation order. Ephemeral wisps are never listed.
+func (c *Client) List(filter ListFilter) ([]beads.Record, error) {
+	args := listArgs{
+		label:     strings.TrimSpace(filter.Label),
+		issueType: strings.TrimSpace(filter.IssueType),
+		parent:    strings.TrimSpace(filter.Parent),
+		query:     strings.TrimSpace(filter.Query),
+		limit:     filter.Limit,
+	}
+	switch {
+	case args.limit <= 0:
+		args.limit = listDefault
+	case args.limit > listMax:
+		args.limit = listMax
+	}
+	args.statuses = normalizeStatuses(filter.Statuses)
+	var out []beads.Record
+	err := c.call("list", 0, func(ctx context.Context) error {
+		query, qargs := sqlListIDs(args)
+		rows, err := c.db.QueryContext(ctx, query, qargs...)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		out, err = fetchRecords(ctx, c.db, ids, listShape)
+		return err
+	})
+	return out, err
+}
+
+// normalizeStatuses lowercases and trims the requested statuses. No status
+// gives nil, meaning unfinished; "all" gives an empty non-nil slice, which
+// sqlListIDs reads as no status filter.
+func normalizeStatuses(in []string) []string {
+	var out []string
+	for _, s := range in {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" {
+			continue
+		}
+		if s == "all" {
+			return []string{}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // FocusTree returns each root's own record (any status) followed by every
 // descendant of every root at any depth, closed ones included.
 func (c *Client) FocusTree(roots []string) ([]beads.Record, error) {
@@ -707,6 +840,35 @@ func (c *Client) Release(beadID, reason string) error {
 	})
 }
 
+// Reopen returns beadID to open with assignee cleared from open,
+// in_progress or blocked, appending reason to its notes in the same Dolt
+// commit: the governed unblock of a parked bead, which Release leaves alone.
+// A missing bead is beads.ErrNotFound; a closed (or otherwise finished) bead
+// is left untouched and reported as an error.
+func (c *Client) Reopen(beadID, reason string) error {
+	if err := requireID("reopen", beadID); err != nil {
+		return err
+	}
+	return c.write("reopen", "lotan-hub: reopen "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, sqlReopen, c.stamp(), beadID)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			status, _, err := holder(ctx, tx, beadID)
+			if err != nil {
+				return false, err
+			}
+			return false, newErr(nil, nil, "%s: %s, not reopenable", beadID, status)
+		}
+		return true, appendNote(ctx, tx, beadID, reason, c.stamp())
+	})
+}
+
 // Block sets beadID to blocked with reason appended to its notes.
 func (c *Client) Block(beadID, reason string) error {
 	if err := requireID("block", beadID); err != nil {
@@ -837,18 +999,29 @@ func (c *Client) Comment(beadID, text string) error {
 	})
 }
 
-// SetMetadata replaces beadID's metadata with a JSON object.
-func (c *Client) SetMetadata(beadID string, metadata json.RawMessage) error {
+func compactMetadataObject(metadata json.RawMessage) (string, error) {
 	trimmed := strings.TrimSpace(string(metadata))
-	if strings.TrimSpace(beadID) == "" || !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
-		return errs.Beadsf("invalid bead id or metadata object")
+	if !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
+		return "", errs.Beadsf("invalid metadata object")
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, []byte(trimmed)); err != nil {
-		return errs.Beadsf("invalid metadata: %v", err)
+		return "", errs.Beadsf("invalid metadata: %v", err)
+	}
+	return compact.String(), nil
+}
+
+// SetMetadata replaces beadID's metadata with a JSON object.
+func (c *Client) SetMetadata(beadID string, metadata json.RawMessage) error {
+	if strings.TrimSpace(beadID) == "" {
+		return errs.Beadsf("invalid bead id or metadata object")
+	}
+	compact, err := compactMetadataObject(metadata)
+	if err != nil {
+		return err
 	}
 	return c.write("set metadata", "lotan-hub: metadata "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
-		res, err := tx.ExecContext(ctx, sqlSetMetadata, compact.String(), c.stamp(), beadID)
+		res, err := tx.ExecContext(ctx, sqlSetMetadata, compact, c.stamp(), beadID)
 		if err != nil {
 			return false, err
 		}
@@ -876,18 +1049,23 @@ type CreateBeadRequest struct {
 	// Blockers are ids of existing beads that block the new one (a blocks
 	// edge from the new bead to each).
 	Blockers []string
+	// CausedBy are ids of existing beads/epics that caused the new one
+	// (a non-blocking caused-by edge from the new bead to each).
+	CausedBy []string
+	// Metadata, when non-empty, is a JSON object persisted on the new bead.
+	Metadata json.RawMessage
 }
 
 // idAttempts bounds the random ids Create tries before giving up on a
 // crowded id space.
 const idAttempts = 8
 
-// Create inserts a new open bead with its labels and optional parent-child
-// and blocks edges, recomputes is_blocked and records it all as one Dolt
-// commit in one SQL transaction. The id is "<prefix>-<4 base36 chars>",
-// regenerated while it collides with an existing bead. A missing parent or
-// blocker is beads.ErrNotFound and nothing is written. The returned record
-// is in the `bd show` shape.
+// Create inserts a new open bead with its labels, optional Metadata, and
+// optional parent-child, blocks, and caused-by edges, recomputes is_blocked,
+// and records it all as one Dolt commit in one SQL transaction. The id is
+// "<prefix>-<4 base36 chars>", regenerated while it collides with an existing
+// bead. An absent parent, blocker, or caused-by target is beads.ErrNotFound
+// and nothing is written. The returned record is in the `bd show` shape.
 func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 	if strings.TrimSpace(req.Title) == "" {
 		return beads.Record{}, errs.Beadsf("create: empty title")
@@ -903,6 +1081,14 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 	if issueType == "" {
 		issueType = "task"
 	}
+	var compactMeta string
+	if len(bytes.TrimSpace(req.Metadata)) > 0 {
+		var err error
+		compactMeta, err = compactMetadataObject(req.Metadata)
+		if err != nil {
+			return beads.Record{}, err
+		}
+	}
 	parent := strings.TrimSpace(req.Parent)
 	targets := []dependencyTarget{}
 	if parent != "" {
@@ -910,6 +1096,9 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 	}
 	for _, id := range uniqueIDs(req.Blockers) {
 		targets = append(targets, dependencyTarget{id, depBlocks})
+	}
+	for _, id := range uniqueIDs(req.CausedBy) {
+		targets = append(targets, dependencyTarget{id, depCausedBy})
 	}
 	var labels []string
 	for _, l := range uniqueIDs(req.Labels) {
@@ -932,6 +1121,11 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 		now := c.stamp()
 		if _, err := tx.ExecContext(ctx, sqlCreateIssue, id, req.Title, req.Description, priority, issueType, now, now); err != nil {
 			return false, "", err
+		}
+		if compactMeta != "" {
+			if _, err := tx.ExecContext(ctx, sqlSetMetadata, compactMeta, now, id); err != nil {
+				return false, "", err
+			}
 		}
 		for _, l := range labels {
 			if _, err := tx.ExecContext(ctx, sqlAddLabel, id, l); err != nil {
@@ -965,14 +1159,16 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 const (
 	depBlocks      = "blocks"
 	depParentChild = "parent-child"
+	depCausedBy    = "caused-by"
 )
 
 type dependencyTarget struct{ id, kind string }
 
 // AddDep makes issueID depend on dependsOnID: depType "blocks" (dependsOnID
-// blocks issueID) or "parent-child" (dependsOnID is issueID's parent). Both
-// beads must exist (beads.ErrNotFound otherwise). An edge already present is
-// a no-op. Otherwise it recomputes is_blocked and commits.
+// blocks issueID), "parent-child" (dependsOnID is issueID's parent), or
+// non-blocking "caused-by" (dependsOnID caused issueID). Both beads must exist
+// (beads.ErrNotFound otherwise). An edge already present is a no-op. Otherwise
+// it recomputes is_blocked and commits.
 func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 	if err := requireID("add dep", issueID); err != nil {
 		return err
@@ -980,8 +1176,8 @@ func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 	if err := requireID("add dep", dependsOnID); err != nil {
 		return err
 	}
-	if depType != depBlocks && depType != depParentChild {
-		return errs.Beadsf("add dep: unsupported dependency type %q (want %q or %q)", depType, depBlocks, depParentChild)
+	if depType != depBlocks && depType != depParentChild && depType != depCausedBy {
+		return errs.Beadsf("add dep: unsupported dependency type %q (want %q, %q, or %q)", depType, depBlocks, depParentChild, depCausedBy)
 	}
 	if issueID == dependsOnID {
 		return errs.Beadsf("add dep: %s cannot depend on itself", issueID)

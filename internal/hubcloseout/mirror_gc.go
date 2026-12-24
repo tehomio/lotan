@@ -44,7 +44,9 @@ type MirrorGCResult struct {
 }
 
 // Maintain removes aged orphan worktree-* directories (not currently tracked
-// in activeWorktrees), evicts aged unreferenced <hash>.git bare mirrors, and
+// in activeWorktrees) and aged <hash>.git.clone side directories of first
+// clones no longer in flight (a server stopped mid-clone; counted as removed
+// worktrees), evicts aged unreferenced <hash>.git bare mirrors, and
 // runs per-mirror mutex-serialized `git worktree prune` and
 // `git gc --auto --cruft` (never --prune=now) on kept mirrors.
 //
@@ -108,6 +110,16 @@ func (m *Mirrors) Maintain(ctx context.Context, activeHubRepoIDs map[string]stru
 		name := entry.Name()
 		if isMirrorDirName(name) {
 			mirrorNames = append(mirrorNames, name)
+			continue
+		}
+		if base, ok := strings.CutSuffix(name, cloneSuffix); ok && isMirrorDirName(base) {
+			size, err := m.evictStaleClone(base, now, worktreeMaxAge)
+			if err != nil {
+				errs = append(errs, err)
+			} else if size >= 0 {
+				res.RemovedWorktrees++
+				res.ReclaimedBytes += size
+			}
 			continue
 		}
 		if !strings.HasPrefix(name, "worktree-") {
@@ -213,6 +225,37 @@ func (m *Mirrors) maintainMirror(
 	}
 	res.MaintainedMirrors++
 	return nil
+}
+
+// evictStaleClone removes the first-clone side directory of mirror base when
+// it is older than maxAge and no clone of base is in flight, returning the
+// bytes reclaimed, or -1 when it was kept. The directory is renamed aside
+// under m.mu, so a clone starting meanwhile never has its fresh side
+// directory removed from under it.
+func (m *Mirrors) evictStaleClone(base string, now time.Time, maxAge time.Duration) (int64, error) {
+	tmp := filepath.Join(m.Dir, base+cloneSuffix)
+	gone := tmp + ".gc"
+	m.mu.Lock()
+	if st := m.clones[base]; st != nil && st.attempt != nil {
+		m.mu.Unlock()
+		return -1, nil
+	}
+	info, err := os.Lstat(tmp)
+	if err != nil || !info.IsDir() || now.Sub(info.ModTime()) <= maxAge {
+		m.mu.Unlock()
+		return -1, nil
+	}
+	_ = os.RemoveAll(gone)
+	err = os.Rename(tmp, gone)
+	m.mu.Unlock()
+	if err != nil {
+		return -1, fmt.Errorf("remove stale first clone %s: %w", base+cloneSuffix, err)
+	}
+	size := dirSizeBytes(gone)
+	if err := os.RemoveAll(gone); err != nil {
+		return -1, fmt.Errorf("remove stale first clone %s: %w", base+cloneSuffix, err)
+	}
+	return size, nil
 }
 
 // isMirrorDirName reports whether name matches <16-lowercase-hex>.git as

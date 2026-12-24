@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
@@ -26,7 +27,8 @@ import (
 )
 
 const (
-	// deployBlastScript is where a checkout keeps the blast-radius helper.
+	// deployBlastScript is the blast-radius helper below the repository's
+	// core root (assetroots.Roots.CoreRoot).
 	deployBlastScript = ".lotan/scripts/blast_radius.py"
 	// deployBlastTimeout bounds one blast_radius.py run.
 	deployBlastTimeout = 30 * time.Second
@@ -180,6 +182,25 @@ func deployScope(board model.Board, unfinished []beads.Record, edges map[string]
 	return scope
 }
 
+// withheldLocalPostMerge returns unfinished bead IDs held back by two-phase
+// post-merge closeout for active local epic drains that have not yet reached
+// CloseoutPostMerge.
+func withheldLocalPostMerge(board model.Board, unfinished []beads.Record) map[string]bool {
+	withheld := map[string]bool{}
+	for _, e := range drains.Entries(board) {
+		if e.Kind == drains.KindBead {
+			continue
+		}
+		if e.Closeout != nil && e.Closeout.Stage == model.CloseoutPostMerge {
+			continue
+		}
+		for id := range selection.PostMergeSet(e.ID, unfinished) {
+			withheld[id] = true
+		}
+	}
+	return withheld
+}
+
 func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bool, counters map[string]int) ([]supervisorflows.DeployBead, error) {
 	cfg := t.Config
 	client := s.client(cfg)
@@ -200,6 +221,7 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 	}
 	waiting := waitingRuns(board)
 	scope := deployScope(board, unfinished, edges)
+	withheld := withheldLocalPostMerge(board, unfinished)
 	// worked are the beads a live conductor run works: a deploy the subagent
 	// handed off to the conductor is still under way, not finished unclosed.
 	// The bead's in_progress status alone is no such evidence: the deploy
@@ -229,7 +251,7 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 		}
 		d := supervisorflows.DeployBead{
 			ClientID: clientID, Repo: t.RepoRoot, Bead: rec.ID, Title: rec.Title, Labels: slices.Clone(rec.Labels),
-			Files: deployFiles(rec), Unblocked: !blocked && len(edges[rec.ID]) == 0, AskApproved: !blocked && askApproved(board, rec.ID),
+			Files: deployFiles(rec), Unblocked: !blocked && len(edges[rec.ID]) == 0 && !withheld[rec.ID], AskApproved: !blocked && !withheld[rec.ID] && askApproved(board, rec.ID),
 			Finished: !running[rec.ID], Description: rec.Description, Parent: rec.Parent, ParentTitle: titles[rec.Parent],
 			ExternalRef: rec.ExternalRef, Running: worked[rec.ID], InDrain: scope[rec.ID],
 		}
@@ -421,7 +443,11 @@ func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.D
 // repository's blast_radius.py over the deploy's files and parses the JSON it
 // prints. A repository without the script has no blast radius to report.
 func (s *prodDeploySource) BlastRadius(_ context.Context, d supervisorflows.DeployBead) (*supervisorflows.DeployBlastRadius, error) {
-	script := filepath.Join(d.Repo, deployBlastScript)
+	roots, err := assetroots.Load(config.Config{RepoRoot: d.Repo})
+	if err != nil {
+		return nil, err
+	}
+	script := filepath.Join(roots.CoreRoot, deployBlastScript)
 	if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			return nil, nil

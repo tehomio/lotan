@@ -661,6 +661,7 @@ func updateBranchErr(t *testing.T, status int, header map[string]string, message
 	return newTestClient(t, g).PullRequests().UpdateBranch(context.Background(), repoLotan, 7, sha40)
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestUpdateBranchAcceptedSendsExpectedHead(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("PUT /repos/tehomio/lotan/pulls/7/update-branch", http.StatusAccepted, map[string]string{"message": "Updating pull request branch."})
@@ -673,6 +674,7 @@ func TestUpdateBranchAcceptedSendsExpectedHead(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestUpdateBranchMapsFailuresToTypedErrors(t *testing.T) {
 	var apiErr *APIError
 	err := updateBranchErr(t, 422, nil, "merge conflict between base and head")
@@ -733,6 +735,7 @@ func TestUpdateBranchRefusesBadInputsWithoutHTTP(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestBranchHeadSHA(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("GET /repos/tehomio/lotan/git/ref/heads/release/v1.2", 200, map[string]any{"object": map[string]string{"sha": sha40}})
@@ -1315,6 +1318,7 @@ func TestForgeListReviewFeedbackAndReply(t *testing.T) {
 
 // ---- closeout: CIState, MarkReady, CreatePR ----
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 	for name, tc := range map[string]struct {
 		runs   []map[string]any
@@ -1339,6 +1343,36 @@ func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 			status: map[string]any{"state": "success", "statuses": []any{map[string]string{"context": "x", "state": "success"}}},
 			want:   model.CiSuccess,
 		},
+		"held run (action_required, no jobs) is unknown, not failure": {
+			runs: []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}},
+			want: model.CiUnknown,
+		},
+		"held run beside a green run is unknown": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "success"},
+			},
+			want: model.CiUnknown,
+		},
+		"held run beside a real failure is failure": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "failure"},
+			},
+			want: model.CiFailure,
+		},
+		"held run beside a failing status is failure": {
+			runs:   []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}},
+			status: map[string]any{"state": "failure", "statuses": []any{map[string]string{"context": "x", "state": "failure"}}},
+			want:   model.CiFailure,
+		},
+		"held run superseded by a green rerun is success": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "success"},
+			},
+			want: model.CiSuccess,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newFakeGitHub(t)
@@ -1355,6 +1389,31 @@ func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 			got, err := newTestClient(t, g).CIState(context.Background(), repoLotan, sha40)
 			if err != nil || got != tc.want {
 				t.Fatalf("CIState = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestForgeForCIStateTreatsHeldRunsAsUnknownNotFailure(t *testing.T) {
+	held := map[string]any{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}
+	failed := map[string]any{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "failure"}
+	for name, tc := range map[string]struct {
+		runs []map[string]any
+		want model.CiState
+	}{
+		"held only is unknown":                 {runs: []map[string]any{held}, want: model.CiUnknown},
+		"held beside a real failure is failed": {runs: []map[string]any{held, failed}, want: model.CiFailure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.json("GET /repos/tehomio/lotan/actions/runs", http.StatusOK, map[string]any{"workflow_runs": tc.runs})
+			g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", http.StatusOK, map[string]any{"state": "pending", "statuses": []any{}})
+			f, err := newTestClient(t, g).ForgeFor(repoLotan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.CIState(sha40, "feat"); got != tc.want {
+				t.Fatalf("ForgeFor CIState = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -1685,5 +1744,192 @@ func TestRateLimitBackoffShortCircuitsUntilReset(t *testing.T) {
 
 	if _, err := c.ListOpenPRs(ctx, repoLotan, nil, nil); err != nil {
 		t.Fatalf("resumed ListOpenPRs err = %v, want nil", err)
+	}
+}
+
+// ---- release PR reads ----
+
+func TestGetPRHydratesAnOpenPRFromOneDetailRead(t *testing.T) {
+	g := newFakeGitHub(t)
+	head := sha('1')
+	g.handle("GET /repos/tehomio/lotan/pulls/7", func(w http.ResponseWriter, _ *http.Request) {
+		d := pr(7, "release-bot", head, "autorelease: pending")
+		d["state"] = "open"
+		d["mergeable"] = true
+		d["mergeable_state"] = "clean"
+		writeJSON(w, 200, d)
+	})
+	g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{
+		"workflow_runs": []any{map[string]any{"id": 1, "workflow_id": 1, "head_sha": head, "status": "completed", "conclusion": "success"}},
+	})
+	g.json("GET /repos/tehomio/lotan/commits/"+head+"/status", 200, map[string]any{"state": "pending", "statuses": []any{}})
+
+	got, mergeCommit, merged, err := newTestClient(t, g).PullRequests().GetPR(context.Background(), repoLotan, 7)
+	if err != nil || merged || mergeCommit != "" {
+		t.Fatalf("GetPR = merge=%q merged=%v err=%v; want open", mergeCommit, merged, err)
+	}
+	if got.Number != 7 || got.HeadSHA != head || got.Author != "release-bot" || got.Mergeable != "MERGEABLE" ||
+		got.MergeStateStatus != "CLEAN" || got.ChecksState != "SUCCESS" {
+		t.Fatalf("summary = %+v, want hydrated MERGEABLE/CLEAN/SUCCESS", got)
+	}
+	if n := len(g.find("GET /repos/tehomio/lotan/pulls/7")); n != 1 {
+		t.Errorf("%d detail reads, want 1", n)
+	}
+}
+
+func TestGetPRMergedReportsMergeCommitWithoutHydration(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.handle("GET /repos/tehomio/lotan/pulls/8", func(w http.ResponseWriter, _ *http.Request) {
+		d := pr(8, "release-bot", sha('2'))
+		d["state"] = "closed"
+		d["merged_at"] = "2026-01-01T00:00:00Z"
+		d["merge_commit_sha"] = sha('9')
+		writeJSON(w, 200, d)
+	})
+	got, mergeCommit, merged, err := newTestClient(t, g).GetPR(context.Background(), repoLotan, 8)
+	if err != nil || !merged || mergeCommit != sha('9') || got.Number != 8 || got.ChecksState != "" {
+		t.Fatalf("GetPR = %+v merge=%q merged=%v err=%v", got, mergeCommit, merged, err)
+	}
+	if n := g.count(); n != 1 {
+		t.Errorf("%d requests, want only the detail read for a merged PR", n)
+	}
+
+	g2 := newFakeGitHub(t)
+	g2.handle("GET /repos/tehomio/lotan/pulls/9", func(w http.ResponseWriter, _ *http.Request) {
+		d := pr(9, "release-bot", sha('3'))
+		d["state"] = "closed"
+		d["merge_commit_sha"] = sha('8') // GitHub reports a test-merge sha on closed unmerged PRs
+		writeJSON(w, 200, d)
+	})
+	_, mergeCommit, merged, err = newTestClient(t, g2).GetPR(context.Background(), repoLotan, 9)
+	if err != nil || merged || mergeCommit != "" {
+		t.Fatalf("closed unmerged: merge=%q merged=%v err=%v; want no merge commit", mergeCommit, merged, err)
+	}
+}
+
+func TestGetPRRefusesBadNumberAndSurfacesReadErrors(t *testing.T) {
+	g := newFakeGitHub(t)
+	c := newTestClient(t, g)
+	if _, _, _, err := c.GetPR(context.Background(), repoLotan, 0); err == nil {
+		t.Error("want an error for PR number 0")
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests for a refused number, want 0", g.count())
+	}
+	g.json("GET /repos/tehomio/lotan/pulls/404", 404, map[string]string{"message": "Not Found"})
+	if _, _, _, err := c.GetPR(context.Background(), repoLotan, 404); err == nil {
+		t.Error("want an error for a missing PR")
+	}
+}
+
+func TestHydratePRsMarksRunsHeldForApproval(t *testing.T) {
+	run := func(id, wf int64, concl string) map[string]any {
+		return map[string]any{"id": id, "workflow_id": wf, "head_sha": sha('b'), "status": "completed", "conclusion": concl}
+	}
+	for name, tc := range map[string]struct {
+		runs   []any
+		status string
+		checks string
+		held   bool
+	}{
+		"only held runs":               {runs: []any{run(1, 7, "action_required"), run(2, 8, "action_required")}, checks: "FAILURE", held: true},
+		"held beside a green run":      {runs: []any{run(1, 7, "action_required"), run(2, 8, "success")}, checks: "FAILURE", held: true},
+		"held beside a real failure":   {runs: []any{run(1, 7, "action_required"), run(2, 8, "failure")}, checks: "FAILURE"},
+		"held beside a failing status": {runs: []any{run(1, 7, "action_required")}, status: "failure", checks: "FAILURE"},
+		"held run superseded":          {runs: []any{run(1, 7, "action_required"), run(2, 7, "success")}, checks: "SUCCESS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.json("GET /repos/tehomio/lotan/pulls/2", 200, map[string]any{"mergeable": true, "mergeable_state": "unstable"})
+			g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": tc.runs})
+			statuses := []any{}
+			if tc.status != "" {
+				statuses = append(statuses, map[string]string{"context": "x", "state": tc.status})
+			}
+			g.json("GET /repos/tehomio/lotan/commits/"+sha('b')+"/status", 200, map[string]any{"state": tc.status, "statuses": statuses})
+			out, err := newTestClient(t, g).PullRequests().HydratePRs(context.Background(), repoLotan, []supervisorforge.PRSummary{{Number: 2, HeadSHA: sha('b')}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out[0].ChecksState != tc.checks || out[0].ChecksHeld != tc.held {
+				t.Errorf("checks = %q held=%v, want %q held=%v", out[0].ChecksState, out[0].ChecksHeld, tc.checks, tc.held)
+			}
+		})
+	}
+}
+
+func TestHydratePRsReadsOnlyTheSelectedPRs(t *testing.T) {
+	g := newFakeGitHub(t)
+	headB := sha('b')
+	g.handle("GET /repos/tehomio/lotan/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"mergeable": true, "mergeable_state": "clean", "base": map[string]string{"sha": sha('c')}})
+	})
+	g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": []any{}})
+	g.json("GET /repos/tehomio/lotan/commits/"+headB+"/status", 200, map[string]any{"state": "failure", "statuses": []any{map[string]string{"context": "x", "state": "failure"}}})
+
+	in := []supervisorforge.PRSummary{{Number: 2, HeadSHA: headB}}
+	out, err := newTestClient(t, g).PullRequests().HydratePRs(context.Background(), repoLotan, in)
+	if err != nil || len(out) != 1 {
+		t.Fatalf("HydratePRs = %+v, %v", out, err)
+	}
+	if out[0].Number != 2 || out[0].Mergeable != "MERGEABLE" || out[0].MergeStateStatus != "CLEAN" ||
+		out[0].ChecksState != "FAILURE" || out[0].BaseSHA != sha('c') {
+		t.Fatalf("hydrated = %+v", out[0])
+	}
+	if in[0].ChecksState != "" {
+		t.Error("HydratePRs mutated its input")
+	}
+	// Exactly the selected PR's detail, its runs and its combined status.
+	if n := g.count(); n != 3 {
+		t.Errorf("request count = %d, want 3", n)
+	}
+	if n := len(g.find("GET /repos/tehomio/lotan/pulls/2")); n != 1 {
+		t.Errorf("GET pulls/2 = %d times, want exactly 1", n)
+	}
+	c := newTestClient(t, g)
+	before := g.count()
+	if out, err := c.HydratePRs(context.Background(), repoLotan, nil); err != nil || len(out) != 0 {
+		t.Errorf("empty selection = %+v, %v", out, err)
+	}
+	if _, err := c.HydratePRs(context.Background(), repoLotan, []supervisorforge.PRSummary{{Number: 0}}); err == nil {
+		t.Error("want an error for a non-positive PR number")
+	}
+	if g.count() != before {
+		t.Error("an empty selection or invalid PR number must not reach the API")
+	}
+}
+
+func TestWorkflowRunsForSHA(t *testing.T) {
+	g := newFakeGitHub(t)
+	head := sha('d')
+	g.handle("GET /repos/tehomio/lotan/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("head_sha") != head {
+			t.Errorf("head_sha = %q", r.URL.Query().Get("head_sha"))
+		}
+		writeJSON(w, 200, map[string]any{"workflow_runs": []any{
+			map[string]any{"id": 5, "name": "ci", "head_sha": head, "head_branch": "release-please--branches--main", "event": "push",
+				"status": "completed", "conclusion": "success", "html_url": "https://x/5", "created_at": "2026-01-01T00:00:00Z"},
+			map[string]any{"id": 6, "name": "other", "head_sha": sha('e'), "status": "completed"},
+		}})
+	})
+	c := newTestClient(t, g)
+	runs, err := c.PullRequests().WorkflowRunsForSHA(context.Background(), repoLotan, head)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs = %+v, err = %v; want only the exact-SHA run", runs, err)
+	}
+	if r := runs[0]; r.DatabaseID != 5 || r.WorkflowName != "ci" || r.Conclusion != "success" || r.URL != "https://x/5" || r.CreatedAt.IsZero() {
+		t.Fatalf("run = %+v", r)
+	}
+	before := g.count()
+	if _, err := c.WorkflowRunsForSHA(context.Background(), repoLotan, "not-a-sha"); err == nil {
+		t.Error("want an error for a malformed SHA")
+	}
+	if g.count() != before {
+		t.Error("a malformed SHA must not reach the API")
+	}
+	bad := newFakeGitHub(t)
+	bad.json("GET /repos/tehomio/lotan/actions/runs", 500, map[string]string{"message": "boom"})
+	if runs, err := newTestClient(t, bad).WorkflowRunsForSHA(context.Background(), repoLotan, head); err == nil {
+		t.Errorf("failed read = %+v, nil; want an error, never an empty success", runs)
 	}
 }

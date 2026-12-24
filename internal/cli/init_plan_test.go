@@ -25,18 +25,22 @@ func initFullYes(t *testing.T, repo string, user bool) install.Target {
 func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, user)
 			tg := targetFor(t, repo, user)
 			outside := t.TempDir()
-			if err := os.MkdirAll(tg.Root, 0o755); err != nil {
+			link := tg.Path(".lotan")
+			if user {
+				// The user core root lies below ~/.lotan: link the private root itself.
+				link = filepath.Join(tg.Harness.Home, ".lotan")
+			} else if err := os.MkdirAll(tg.Root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
+			if err := os.Symlink(outside, link); err != nil {
 				t.Fatal(err)
 			}
 			if user {
-				// The user scope's payload directory is ~/.lotan, the home layout's private
-				// root: a symlink there makes the pending-migration guard refuse first (it
+				// The user core root lies below ~/.lotan, the home layout's private root:
+				// a symlink there makes the pending-migration guard refuse first (it
 				// fails closed), and nothing is written through the link.
 				initSeams(t, true, initFailReader{t})
 				code, out, errs := runCapture(t, initArgv(repo, user, []string{"--json"})...)
@@ -62,7 +66,7 @@ func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 }
 
 func TestInitRefusalOnlyPlanAsksNothing(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	tg := initFullYes(t, repo, false)
 	var path string
 	entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
@@ -97,7 +101,7 @@ func TestInitRefusalOnlyPlanAsksNothing(t *testing.T) {
 func TestInitRefusalOnlyKeepsNewerRecord(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, user)
 			updateSetVersion(t, "2.0.0")
 			tg := initFullYes(t, repo, user)
 			entries, err := expectedFor(t, user)
@@ -170,7 +174,7 @@ func initRecords(t *testing.T) map[string]string {
 }
 
 func TestInitOverwriteOnlyPlanOmitsCreate(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	tg := initFullYes(t, repo, false)
 	entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
 	if err != nil {
@@ -194,7 +198,7 @@ func TestInitOverwriteOnlyPlanOmitsCreate(t *testing.T) {
 }
 
 func TestInitUnexpectedOnlyJSONNoOp(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	tg := initFullYes(t, repo, false)
 	stray := ".lotan/skills/only-stray.md"
 	writeStray(t, tg, stray)
@@ -213,7 +217,7 @@ func TestInitUnexpectedOnlyJSONNoOp(t *testing.T) {
 }
 
 func TestInitPartialInstallShowsOverwriteThenRepairs(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
@@ -275,18 +279,22 @@ func TestInitPartialInstallShowsOverwriteThenRepairs(t *testing.T) {
 func TestInitRefusesSymlinkedPayloadDir(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, user)
 			tg := targetFor(t, repo, user)
 			outside := t.TempDir()
-			if err := os.MkdirAll(tg.Root, 0o755); err != nil {
+			link := tg.Path(".lotan")
+			if user {
+				// The user core root lies below ~/.lotan: link the private root itself.
+				link = filepath.Join(tg.Harness.Home, ".lotan")
+			} else if err := os.MkdirAll(tg.Root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
+			if err := os.Symlink(outside, link); err != nil {
 				t.Fatal(err)
 			}
 			if user {
-				// The user scope's payload directory is ~/.lotan, the home layout's private
-				// root: a symlink there makes the pending-migration guard refuse first (it
+				// The user core root lies below ~/.lotan, the home layout's private root:
+				// a symlink there makes the pending-migration guard refuse first (it
 				// fails closed), and nothing is written through the link.
 				initSeams(t, true, initFailReader{t})
 				code, out, errs := runCapture(t, initArgv(repo, user, []string{"--json"}, "--yes")...)

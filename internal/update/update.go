@@ -32,7 +32,7 @@
 //     what was uploaded, not provenance. Anyone with the release credential
 //     can ship a binary.
 //   - After the swap the NEW binary reconciles the assets, run as a child
-//     (`lotan --repo R [--json] update --assets-only [--user]`), because
+//     (`lotan --repo R [--json] update --assets-only`), because
 //     the new payload lives in the new binary, not this one. A child failure
 //     does not fail Apply; it is reported per target in Result.Assets.
 //   - A running loop does not restart panes: ReleaseWatch calls Apply and the
@@ -56,6 +56,7 @@
 package update
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -77,6 +78,28 @@ type Request struct {
 	JSON     bool             // child prints its JSON document
 	Runner   process.Runner   // nil = process.Default
 	Channel  Channel          // which releases to follow; "" = ChannelStable
+	// BeforeReconcile and AfterReconcile are optional hooks run by the
+	// release watch's start-of-image reconcile (migration before user-core
+	// reconcile; registered consumer renders and checkout retirement after).
+	// A failure warns and never stops the loop.
+	BeforeReconcile func() error
+	AfterReconcile  func() error
+	// Context bounds optional post-swap health/soak probes and rollback.
+	Context context.Context
+	// SoakDuration is an optional post-swap soak window; 0 runs only an immediate probe.
+	SoakDuration time.Duration
+	// KeepSnapshots controls pre-upgrade snapshot retention; <= 0 uses DefaultKeepSnapshots.
+	KeepSnapshots int
+	// SkipSnapshot disables pre-upgrade snapshot capture when true.
+	SkipSnapshot bool
+	// VerifyHealth runs post-swap ProbeHealth (including user-scope `verify`) and
+	// auto-rolls back from the pre-upgrade snapshot on failure.
+	VerifyHealth bool
+	// ServerHealthURL is an optional http(s)://.../healthz URL verified during ProbeHealth.
+	ServerHealthURL string
+	// Sleep and Now are test seams for soak windows and timestamps.
+	Sleep func(context.Context, time.Duration) error
+	Now   func() time.Time
 }
 
 // AssetRun is one child reconcile. ExitCode is -1 when the child could not
@@ -101,6 +124,14 @@ type Result struct {
 	// not named lotan gets the canonical lotan installed beside it.
 	Siblings []string
 	Assets   []AssetRun
+	// SnapshotID is the pre-upgrade rollback snapshot captured before swap.
+	SnapshotID string
+	// RolledBack is true when post-swap health/soak failed and the host was
+	// restored from SnapshotID.
+	RolledBack bool
+	// RollbackError is non-empty when post-swap health failed and the rollback
+	// itself also failed (Circuit Breaker D).
+	RollbackError string
 }
 
 // AssetsOK reports whether every child reconcile exited 0 (true when none).
@@ -124,18 +155,18 @@ const ExitRefused = 1
 // executable is the seam for locating the running binary.
 var executable = reload.Executable
 
-// AssetsArgv is the child command that reconciles one scope's assets.
+// AssetsArgv is the child command that reconciles the user scope's assets.
 // The argv and the child's exit statuses (see ExitRefused) are a stable
 // cross-version contract a release must never renumber or drop.
-func AssetsArgv(exe, repoRoot string, t install.Target, asJSON bool) []string {
-	argv := []string{exe, "--repo", repoRoot}
+func AssetsArgv(exe, repoRoot string, _ install.Target, asJSON bool) []string {
+	argv := []string{exe}
+	if repoRoot != "" {
+		argv = append(argv, "--repo", repoRoot)
+	}
 	if asJSON {
 		argv = append(argv, "--json")
 	}
 	argv = append(argv, "update", "--assets-only")
-	if t.Scope == install.ScopeUser {
-		argv = append(argv, "--user")
-	}
 	return argv
 }
 
@@ -161,14 +192,87 @@ func Apply(req Request) (Result, error) {
 	if !ok || Compare(newest.Version, cur) <= 0 {
 		return Result{From: cur.String(), To: cur.String(), Exe: exe}, nil
 	}
+	if hold, hasHold, herr := ReadHold(); herr != nil {
+		return Result{From: cur.String(), Exe: exe}, fmt.Errorf("read rollback hold: %w", herr)
+	} else if hasHold {
+		if blocked, reason := HoldBlocksVersion(hold, newest.Version); blocked {
+			return Result{From: cur.String(), To: newest.Version.String(), Exe: exe}, fmt.Errorf("%w: %s", ErrRollbackHold, reason)
+		}
+	}
 	res := Result{From: cur.String(), To: newest.Version.String(), Exe: exe}
-	server, siblings, err := swap(runner, exe, newest)
+	var snapID string
+	beforeSwap := func() error {
+		if req.SkipSnapshot {
+			return nil
+		}
+		m, serr := CaptureSnapshot(SnapshotOptions{
+			Version:       cur.String(),
+			ExePath:       exe,
+			KeepSnapshots: req.KeepSnapshots,
+			Now:           req.Now,
+		})
+		if serr != nil {
+			return serr
+		}
+		snapID = m.SnapshotID
+		return nil
+	}
+	server, siblings, err := swap(runner, exe, newest, beforeSwap)
 	if err != nil {
+		res.SnapshotID = snapID
 		return res, err
 	}
+	res.SnapshotID = snapID
 	res.Server, res.Siblings = server, siblings
 	res.Swapped = true
 	res.Assets = reconcileTargets(runner, exe, req)
+
+	if req.VerifyHealth || req.SoakDuration > 0 || req.ServerHealthURL != "" {
+		ctx := req.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_, healthErr := ProbeHealth(ctx, HealthProbeOptions{
+			Exe:             exe,
+			ExpectedVersion: newest.Version.String(),
+			Runner:          runner,
+			VerifyUser:      req.VerifyHealth,
+			ServerHealthURL: req.ServerHealthURL,
+			SoakDuration:    req.SoakDuration,
+			Sleep:           req.Sleep,
+			Now:             req.Now,
+		})
+		if healthErr != nil {
+			if snapID == "" {
+				return res, fmt.Errorf("post-update health check failed: %w", healthErr)
+			}
+			// Roll back with cancellation detached: a half-probed new binary is
+			// unverified, so even if the caller's context was cancelled during
+			// probe/soak we still want rollback + post-rollback ProbeHealth to
+			// complete rather than turning cancellation into a permanent
+			// failed_rollback hold. Bound the detached rollback so it cannot hang.
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer rbCancel()
+			rbRes, rbErr := Rollback(rbCtx, RollbackRequest{
+				SnapshotID:      snapID,
+				BlockedVersion:  newest.Version.String(),
+				Reason:          healthErr.Error(),
+				Exe:             exe,
+				RepoRoot:        req.RepoRoot,
+				Runner:          runner,
+				SkipVerifyUser:  !req.VerifyHealth,
+				ServerHealthURL: req.ServerHealthURL,
+				Now:             req.Now,
+			})
+			res.Swapped = false
+			res.RolledBack = rbRes.RolledBack
+			if rbErr != nil {
+				res.RollbackError = rbErr.Error()
+				return res, fmt.Errorf("post-update health check failed (%v); rollback also failed: %w", healthErr, rbErr)
+			}
+			return res, fmt.Errorf("post-update health check failed (rolled back to %s from snapshot %s): %w", cur.String(), snapID, healthErr)
+		}
+	}
 	return res, nil
 }
 
@@ -189,11 +293,26 @@ func applyDefaults(req Request) (exe string, runner process.Runner, err error) {
 
 // reconcileTargets has the new binary at exe reconcile each target's assets;
 // a failed child is reported in its AssetRun, never as an error.
+//
+// Without a RepoRoot (user scope, including the deprecated --user) each child
+// runs in a fresh temp directory with UserScopeEnv, like ProbeHealth and
+// Rollback, so it cannot resolve the caller's working directory or
+// $LOTAN_REPO into a repository scope and touch that checkout.
 func reconcileTargets(runner process.Runner, exe string, req Request) []AssetRun {
 	var runs []AssetRun
 	for _, t := range req.Targets {
 		argv := AssetsArgv(exe, req.RepoRoot, t, req.JSON)
-		out, runErr := runner.Run(argv, process.Options{Timeout: 2 * time.Minute, NoCheck: true})
+		opts := process.Options{Timeout: 2 * time.Minute, NoCheck: true}
+		if req.RepoRoot == "" {
+			dir, dirErr := os.MkdirTemp("", "lotan-update-assets-*")
+			if dirErr != nil {
+				runs = append(runs, AssetRun{Target: t, Argv: argv, ExitCode: -1, Stderr: "temp dir: " + dirErr.Error()})
+				continue
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			opts.Cwd, opts.Env = dir, UserScopeEnv()
+		}
+		out, runErr := runner.Run(argv, opts)
 		run := AssetRun{Target: t, Argv: argv, ExitCode: out.ReturnCode, Stdout: out.Stdout, Stderr: out.Stderr}
 		if runErr != nil {
 			run.ExitCode, run.Stderr = -1, runErr.Error()
@@ -216,7 +335,7 @@ type installStep struct{ staged, dst string }
 // when exe is not named lotan it also installs the canonical lotan beside exe,
 // so a running loop's reload re-execs exe onto the new release while lotan and
 // lotan-server are ready.
-func swap(r process.Runner, exe string, rel ResolvedRelease) (server string, siblings []string, err error) {
+func swap(r process.Runner, exe string, rel ResolvedRelease, beforeRename func() error) (server string, siblings []string, err error) {
 	info, err := os.Stat(exe)
 	if err != nil {
 		return "", nil, fmt.Errorf("cannot stage the new binary beside %s: %w", exe, err)
@@ -282,6 +401,11 @@ func swap(r process.Runner, exe string, rel ResolvedRelease) (server string, sib
 		}
 	}
 	steps = append(steps, installStep{candidate, exe})
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return "", nil, err
+		}
+	}
 	for _, st := range steps {
 		if err := renameInto(st.staged, st.dst); err != nil {
 			return "", nil, err

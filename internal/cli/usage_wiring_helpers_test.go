@@ -55,6 +55,12 @@ func TestMain(m *testing.M) {
 	// internal/install's and internal/fspath's, whose tests keep real fsync.
 	// Set before runAsCLIChild so a re-executed CLI child skips them too.
 	install.SkipFsyncForTests()
+	// Scrub an ambient LOTAN_QA_PROBE so `go test ./internal/cli` can run
+	// inside a QA probe without tripping the mutating-command guard, unless
+	// this process is the explicit QA probe CLI helper subprocess.
+	if os.Getenv("QA_PROBE_CLI_HELPER") != "1" {
+		_ = os.Unsetenv(envQAProbe)
+	}
 	if code, ok := runAsCLIChild(); ok {
 		os.Exit(code)
 	}
@@ -144,8 +150,9 @@ func TestMainIsolatesHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPi := filepath.Join(resolved, ".pi", "agent")
-	if tg.Root != resolved || tg.Harness.Pi != wantPi {
-		t.Fatalf("Resolve(user) = root %q pi %q, want root %q pi %q", tg.Root, tg.Harness.Pi, resolved, wantPi)
+	wantRoot := filepath.Join(resolved, ".lotan", "user-assets")
+	if tg.Root != wantRoot || tg.Harness.Pi != wantPi {
+		t.Fatalf("Resolve(user) = root %q pi %q, want root %q pi %q", tg.Root, tg.Harness.Pi, wantRoot, wantPi)
 	}
 }
 

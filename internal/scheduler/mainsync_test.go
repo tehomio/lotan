@@ -94,6 +94,7 @@ func schedulerEvents(t *testing.T, w *world, kind string) []events.Event {
 	return found
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncSpawnsOnePaneAndAutoClosesItOnceMerged(t *testing.T) {
 	w, git, _ := mainSyncWorld(t, nil)
 
@@ -158,6 +159,7 @@ func TestMainSyncAMergeStillInProgressIsNotCompletion(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncATimeoutKeepsThePaneOpenAndBacksOff(t *testing.T) {
 	w, _, _ := mainSyncWorld(t, nil)
 	w.tick()
@@ -281,5 +283,110 @@ func TestMainSyncDisabledByTimeoutOnlyAdvises(t *testing.T) {
 	}
 	if !hasError(report, "main-sync pane is disabled") {
 		t.Errorf("errors = %v, want the advisory", report.Errors)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
+func TestMainSyncCircuitBreakerCapsConsecutiveFailuresAcrossAdvancingBase(t *testing.T) {
+	w, git, pair := mainSyncWorld(t, nil)
+	failLatest := func() {
+		t.Helper()
+		spawns := mainSyncSpawns(w)
+		w.Zellij.RemovePane(spawns[len(spawns)-1].PaneID)
+		w.tick()
+	}
+
+	// Three consecutive failures on head1 as BaseSHA advances: base1, base2, base3.
+	w.tick()
+	failLatest()
+	pair[1] = "base2"
+	w.advanceBoth(301 * time.Second)
+	w.tick()
+	failLatest()
+	pair[1] = "base3"
+	w.advanceBoth(301 * time.Second)
+	w.tick()
+	failLatest()
+	if n := len(mainSyncSpawns(w)); n != 3 {
+		t.Fatalf("main-sync spawns = %d, want 3 before circuit breaker trips", n)
+	}
+
+	// Advancing BaseSHA again on the same stuck HEAD must NOT spawn a 4th pane,
+	// even after the sliding rate window expires.
+	pair[1] = "base4"
+	w.advanceBoth(2 * time.Hour)
+	report := w.tick()
+	if n := len(mainSyncSpawns(w)); n != 3 {
+		t.Fatalf("main-sync spawns = %d, want circuit breaker to hold at 3", n)
+	}
+	if !hasError(report, "circuit breaker open") {
+		t.Errorf("errors = %v, want circuit breaker alert", report.Errors)
+	}
+
+	// Once HEAD moves (human intervened) outside the rate window, a fresh attempt
+	// is allowed and completing it resets the consecutive-failure counter.
+	pair[0] = "head2"
+	pair[1] = "base5"
+	w.advanceBoth(301 * time.Second)
+	w.tick()
+	if n := len(mainSyncSpawns(w)); n != 4 {
+		t.Fatalf("main-sync spawns = %d, want 4 after HEAD moved outside rate window", n)
+	}
+	git.merged = true
+	w.tick()
+	git.merged = false
+	pair[0] = "head3"
+	pair[1] = "base6"
+	w.advanceBoth(301 * time.Second)
+	report = w.tick()
+	if n := len(mainSyncSpawns(w)); n != 5 {
+		t.Fatalf("main-sync spawns = %d, want 5 after completion and new SHA pair", n)
+	}
+	if hasError(report, "circuit breaker open") {
+		t.Errorf("errors = %v, want no circuit breaker alert after completion", report.Errors)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
+func TestMainSyncCircuitBreakerRateLimitsSpawnsWithinWindow(t *testing.T) {
+	w, _, pair := mainSyncWorld(t, nil)
+	failLatest := func() {
+		t.Helper()
+		spawns := mainSyncSpawns(w)
+		w.Zellij.RemovePane(spawns[len(spawns)-1].PaneID)
+		w.tick()
+	}
+
+	// Three spawns within the 1-hour sliding window, each on a distinct HEAD.
+	for i, head := range []string{"head1", "head2", "head3"} {
+		pair[0] = head
+		pair[1] = "base" + head
+		if i > 0 {
+			w.advanceBoth(301 * time.Second)
+		}
+		w.tick()
+		failLatest()
+	}
+	if n := len(mainSyncSpawns(w)); n != 3 {
+		t.Fatalf("main-sync spawns = %d, want 3", n)
+	}
+
+	// A 4th spawn on a new HEAD within the same hour is blocked by the rate limit.
+	pair[0] = "head4"
+	pair[1] = "base4"
+	w.advanceBoth(301 * time.Second)
+	report := w.tick()
+	if n := len(mainSyncSpawns(w)); n != 3 {
+		t.Fatalf("main-sync spawns = %d, want rate limit to hold at 3 within window", n)
+	}
+	if !hasError(report, "circuit breaker open") {
+		t.Errorf("errors = %v, want rate-limit circuit breaker alert", report.Errors)
+	}
+
+	// Once the 1-hour window clears, a new HEAD may attempt main-sync again.
+	w.advanceBoth(time.Hour)
+	w.tick()
+	if n := len(mainSyncSpawns(w)); n != 4 {
+		t.Fatalf("main-sync spawns = %d, want 4 after rate window elapsed", n)
 	}
 }

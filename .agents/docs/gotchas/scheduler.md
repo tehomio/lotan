@@ -3,8 +3,9 @@
 ## The repo-local install scope of this repository is the committed source tree
 
 `tehomio/lotan` is the source repository from which `lotan`'s embedded
-`payload.tar.gz` archive is built (`internal/install/scope.go` detects it via
-`PayloadSourceMarker = "internal/payload/gen/main.go"`). Do not run
+`payload.tar.gz` archive is built (`config.IsLotanSource` detects it via
+a regular `internal/payload/gen/main.go` plus a `github.com` `tehomio/lotan`
+`origin` or `upstream` remote). Do not run
 `lotan init` to overwrite tracked `.lotan/` or `.beads/formulas/` assets in
 this repository; edit the canonical sources directly and regenerate adapters
 with `mise run go:adapters:render`.
@@ -18,8 +19,24 @@ Add a new key to the allowlist only when a merged line setting it cannot run
 host commands, redirect a credential or endpoint, or weaken a local cap. Test
 fixtures that set a local-only key write it to the home-local layer
 (`writeHomeLayer` / `loadLocal` in `internal/config`, `writeTempRepoLocal` in
-`internal/cli`). Under `[repo] mode = "stealth"` (set only by a local layer)
-the committed policy is never opened at all.
+`internal/cli`). Committed `.agents/lotan.toml` is an optional allowlisted
+override; `[repo] mode` is retired (warned and ignored), and committed
+`.agents/overlay/` is never read.
+
+## The tracker identity is user-level: isolate HOME in every commit test
+
+`config.ReadTrackerIdentity` (and so `tracker.CommitConfigured`, `lotan
+tracker commit` and the scheduler's interval commit) reads the shape, host and
+port only from the user layers (`~/.lotan/overlay/config.toml` first) and the
+database from `.beads/metadata.json`, falling back to the primary checkout's
+untracked copy. A committed `[tracker]` identity is warned about and ignored.
+A test that reaches a commit without its own private `HOME` therefore reads the
+developer's real `~/.lotan/overlay/config.toml` (often a server shape) and
+fails only on that machine; set `HOME` to a fresh 0755 temp dir and write the
+fixture identity there (`userTrackerLayer` in `internal/config`, `cfgRepo` in
+`internal/tracker`). Inside a worker pane the launcher's
+`LOTAN_TRACKER_IDENTITY` replaces those layers (honoured only with `LOTAN_RUN`
+set and `LOTAN_REPO` the same repository), so clear it in a test's env helper.
 
 ## Telemetry names are lotan-spelled constants
 
@@ -69,3 +86,14 @@ status other than 0 or 1 (including a runner's -1) as an error. It also exits
 asking about the symlink itself is no better: a directory-only rule (`.lotan/`)
 never matches a symlink. git can never track such a path, so treat it as
 ignored (local) without asking git.
+
+## A temp-dir checkout in a test is a consumer
+
+Only the Lotan source checkout (payload marker plus a `tehomio/lotan` remote)
+keeps its asset roots in the checkout. Every other repository, including a
+`t.TempDir()` checkout that commits `.lotan/`, resolves its core ladder,
+lifecycle core and supervisor scripts under `$HOME/.lotan/user-assets`
+(`assetroots.Resolve`, `config.LifecycleOptions`). A test that needs a core
+file must set a private `HOME` and write it there (see
+`mirrorCoreToUserCore` in `internal/cli/verify_cmd_test.go`), or the code reads
+the suite home and the test silently finds no ladder.

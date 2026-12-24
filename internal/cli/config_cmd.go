@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"sort"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -73,6 +74,13 @@ func runConfig(w io.Writer, opts options) error {
 type configPathsDocument struct {
 	RepoRoot          string  `json:"repo_root"`
 	RepoKey           string  `json:"repo_key"`
+	OwnerRepoKey      string  `json:"owner_repo_key"`
+	Scope             string  `json:"scope"`
+	CoreRoot          string  `json:"core_root"`
+	FormulasDir       string  `json:"formulas_dir"`
+	RenderedRoot      string  `json:"rendered_root"`
+	UserLayerDir      string  `json:"user_layer_dir"`
+	RepoLayerDir      string  `json:"repo_layer_dir"`
 	LocalConfig       string  `json:"local_config"`
 	DefaultStateDir   string  `json:"default_state_dir"`
 	EffectiveStateDir *string `json:"effective_state_dir"`
@@ -99,9 +107,30 @@ func runConfigPaths(w io.Writer, opts options) error {
 	if err != nil {
 		return err
 	}
+	scope := scopeForLayout(layout)
+	coreRoot, formulasDir, renderedRoot, repoLayerDir, ownerRepoKey := layout.UserCoreRoot, layout.FormulasDir, layout.UserRenderedRoot, "", ""
+	switch scope {
+	case scopeSource:
+		coreRoot = layout.RepoRoot
+		formulasDir = filepath.Join(layout.RepoRoot, ".beads", "formulas")
+		renderedRoot = layout.RepoRoot
+		repoLayerDir = layout.RepoLayerDir
+		ownerRepoKey = layout.OwnerRepoKey
+	case scopeConsumer:
+		renderedRoot = filepath.Join(layout.RepoDir, config.RenderedDirName)
+		repoLayerDir = layout.RepoLayerDir
+		ownerRepoKey = layout.OwnerRepoKey
+	}
 	doc := configPathsDocument{
 		RepoRoot:         layout.RepoRoot,
 		RepoKey:          layout.RepoKey,
+		OwnerRepoKey:     ownerRepoKey,
+		Scope:            string(scope),
+		CoreRoot:         coreRoot,
+		FormulasDir:      formulasDir,
+		RenderedRoot:     renderedRoot,
+		UserLayerDir:     layout.UserLayerDir,
+		RepoLayerDir:     repoLayerDir,
 		LocalConfig:      layout.LocalConfigPath,
 		DefaultStateDir:  layout.DefaultStateDir,
 		UsageSnapshot:    layout.UsageSnapshotPath,
@@ -180,7 +209,6 @@ type configDocument struct {
 	Update              configUpdateDocument         `json:"update"`
 	Telemetry           configTelemetryDocument      `json:"telemetry"`
 	Server              configServerDocument         `json:"server"`
-	Repo                configRepoDocument           `json:"repo"`
 	Git                 configGitDocument            `json:"git"`
 	Forge               configForgeDocument          `json:"forge"`
 	Notifications       configNotificationsDocument  `json:"notifications"`
@@ -200,8 +228,10 @@ type configRegistrationDocument struct {
 }
 
 type configUpdateDocument struct {
-	Channel    string `json:"channel"`
-	AutoUpdate bool   `json:"auto_update"`
+	Channel               string `json:"channel"`
+	AutoUpdate            bool   `json:"auto_update"`
+	SoakSeconds           int    `json:"soak_seconds"`
+	RollbackKeepSnapshots int    `json:"rollback_keep_snapshots"`
 }
 
 type configServerDocument struct {
@@ -212,10 +242,6 @@ type configServerDocument struct {
 	Mode               string   `json:"mode"`
 	WorkerTags         []string `json:"worker_tags"`
 	LeaseRenewInterval string   `json:"lease_renew_interval"`
-}
-
-type configRepoDocument struct {
-	Mode string `json:"mode"`
 }
 
 type configGitDocument struct {
@@ -271,8 +297,28 @@ type configSupervisorDocument struct {
 	Unblock     configSupervisorUnblockDocument           `json:"unblock"`
 	Vault       configSupervisorVaultDocument             `json:"vault"`
 	HostHygiene configSupervisorHostHygieneDocument       `json:"host_hygiene"`
+	DevOps      configSupervisorDevOpsDocument            `json:"devops"`
+	Defects     configSupervisorDefectsDocument           `json:"defects"`
 	Security    configSupervisorSecurityDocument          `json:"security"`
 	Plugins     map[string]configSupervisorPluginDocument `json:"plugins"`
+}
+
+// configSupervisorDefectsDocument is [supervisor.defects]; durations print as
+// configured.
+type configSupervisorDefectsDocument struct {
+	Enabled                bool   `json:"enabled"`
+	PollInterval           string `json:"poll_interval"`
+	RetentionDays          int    `json:"retention_days"`
+	DrainMode              string `json:"drain_mode"`
+	MaxDrainPriority       *int   `json:"max_drain_priority"`
+	MaxOpenDefectsPerRepo  int    `json:"max_open_defects_per_repo"`
+	MaxDailyAutoPRsPerRepo int    `json:"max_daily_auto_prs_per_repo"`
+	StormWindow            string `json:"storm_window"`
+	StormThreshold         int    `json:"storm_threshold"`
+	StormCooldown          string `json:"storm_cooldown"`
+	MaxFixAttempts         int    `json:"max_fix_attempts"`
+	RecurrenceWindow       string `json:"recurrence_window"`
+	InboundRevertPoll      bool   `json:"inbound_revert_poll"`
 }
 
 // configSupervisorCloseoutDocument is [supervisor.closeout].
@@ -328,6 +374,27 @@ type configSupervisorHostHygieneDocument struct {
 	PrunePercent  int    `json:"prune_percent"`
 	AlertPercent  int    `json:"alert_percent"`
 	MinAgeMinutes int    `json:"min_age_minutes"`
+}
+
+// configSupervisorDevOpsDocument is [supervisor.devops]; ingest_token_file is
+// the configured path (not expanded) and ingest_token_env is the variable name.
+type configSupervisorDevOpsDocument struct {
+	Enabled             bool    `json:"enabled"`
+	PollIntervalMinutes int     `json:"poll_interval_minutes"`
+	RetentionDays       int     `json:"retention_days"`
+	MaxOpenBeadsPerRepo int     `json:"max_open_beads_per_repo"`
+	CooldownHours       int     `json:"cooldown_hours"`
+	DrainMode           string  `json:"drain_mode"`
+	MaxDrainPriority    *int    `json:"max_drain_priority"`
+	ParentEpic          string  `json:"parent_epic"`
+	CPDMinSamples       int     `json:"cpd_min_samples"`
+	CPDWindowSize       int     `json:"cpd_window_size"`
+	CPDMaxPValue        float64 `json:"cpd_max_p_value"`
+	CPDMinRelativeDelta float64 `json:"cpd_min_relative_delta"`
+	CPDMinAbsoluteMS    float64 `json:"cpd_min_absolute_ms"`
+	IngestURL           string  `json:"ingest_url"`
+	IngestTokenFile     string  `json:"ingest_token_file"`
+	IngestTokenEnv      string  `json:"ingest_token_env"`
 }
 
 // configSupervisorSecurityDocument is [supervisor.security].
@@ -467,6 +534,8 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 		},
 		Vault:       configSupervisorVaultDocument(s.Vault),
 		HostHygiene: configSupervisorHostHygieneDocument(s.HostHygiene),
+		DevOps:      configSupervisorDevOpsDocument(s.DevOps),
+		Defects:     configSupervisorDefectsDocument(s.Defects),
 		Security:    configSupervisorSecurityDocument(s.Security),
 		Plugins:     plugins,
 	}
@@ -872,7 +941,10 @@ func newConfigDocument(cfg config.Config) configDocument {
 			AgyFallback:         cfg.Usage.AgyFallback,
 			APIBudget:           configAPIBudget(cfg.Usage.APIBudget),
 		},
-		Update: configUpdateDocument{Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate},
+		Update: configUpdateDocument{
+			Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate,
+			SoakSeconds: cfg.Update.SoakSeconds, RollbackKeepSnapshots: cfg.Update.RollbackKeepSnapshots,
+		},
 		Telemetry: configTelemetryDocument{
 			OTLPEndpoint: cfg.Telemetry.OTLPEndpoint,
 			OTLPProtocol: cfg.Telemetry.OTLPProtocol,
@@ -904,8 +976,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			WorkerTags:         nonNilStrings(cfg.Server.WorkerTags),
 			LeaseRenewInterval: cfg.Server.LeaseRenewInterval,
 		},
-		Repo: configRepoDocument(cfg.Repo),
-		Git:  configGitDocument(cfg.Git),
+		Git: configGitDocument(cfg.Git),
 		Forge: configForgeDocument{
 			Type:     cfg.Forge.Type,
 			Host:     cfg.Forge.Host,

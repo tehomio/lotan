@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path"
+	"sync"
 
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -31,11 +32,33 @@ import (
 //go:embed payload.tar.gz
 var compressed []byte
 
+var (
+	decodedOnce    sync.Once
+	decodedEntries []archive.Entry
+	decodedErr     error
+)
+
 // Compressed returns a copy of the embedded gzip(tar) bytes.
 func Compressed() []byte { return append([]byte(nil), compressed...) }
 
-// Entries decodes the embedded archive afresh on each call.
-func Entries() ([]archive.Entry, error) { return archive.Read(compressed) }
+// Entries returns a fresh copy of the embedded archive's entries, decoding the
+// immutable embedded gzip(tar) once per process.
+func Entries() ([]archive.Entry, error) {
+	decodedOnce.Do(func() {
+		decodedEntries, decodedErr = archive.Read(compressed)
+	})
+	if decodedErr != nil {
+		return nil, decodedErr
+	}
+	out := make([]archive.Entry, len(decodedEntries))
+	for i, e := range decodedEntries {
+		out[i] = archive.Entry{
+			Path:    e.Path,
+			Content: append([]byte(nil), e.Content...),
+		}
+	}
+	return out, nil
+}
 
 // Digest is the lowercase hex sha256 of the entry's content: what verify
 // compares against the file on disk.

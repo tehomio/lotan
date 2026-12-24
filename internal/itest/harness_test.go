@@ -45,6 +45,28 @@ func WaitFor(t testing.TB, timeout time.Duration, desc string, cond func() bool)
 	}
 }
 
+// WaitForSubprocess is WaitFor with a gentler backoff (50ms -> 200ms) for
+// conditions that spawn a race-instrumented subprocess (such as `lotan tick`
+// or `lotan status`), avoiding busy-polling CPU contention on low-vCPU runners.
+func WaitForSubprocess(t testing.TB, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	interval := 50 * time.Millisecond
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("itest: timed out after %s waiting for %s", timeout, desc)
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			timer.Stop()
+			t.Fatalf("itest: context canceled while waiting for %s", desc)
+		}
+		interval = min(interval*2, 200*time.Millisecond)
+	}
+}
+
 // passthroughEnv are the only ambient variables a scenario's processes
 // inherit. Everything else — LOTAN_*, SHACHAR_*, VAULT_*, OTEL_*, GIT_*,
 // ZELLIJ_*, TMUX*, HC_*, GH_*/GITHUB_*, XDG_* — is dropped, so the host's
@@ -55,7 +77,17 @@ var passthroughEnv = []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "USER", 
 // SIGKILL.
 const procStopGrace = 5 * time.Second
 
-// serverReadyTimeout bounds lotan-server's start (a -race build is slower).
+// raceScale multiplies d by itest.RaceHeadroom when the test binary was built
+// with -race, matching itest.Budget so inner WaitFor deadlines do not trip
+// prematurely while the scenario still has race headroom left.
+func raceScale(d time.Duration) time.Duration {
+	if itest.RaceEnabled() {
+		return d * itest.RaceHeadroom
+	}
+	return d
+}
+
+// serverReadyTimeout bounds lotan-server's start (scaled by raceScale under -race).
 const serverReadyTimeout = 10 * time.Second
 
 // Env is one scenario's hermetic world: a private 0700 HOME, a clean
@@ -115,6 +147,9 @@ func NewEnv(t testing.TB) *Env {
 	// A -race binary sleeps 1s at exit by default; every race-built lotan,
 	// lotan-server and shim re-exec would pay it.
 	e.vars["GORACE"] = strings.TrimSpace(e.vars["GORACE"] + " atexit_sleep_ms=0")
+	// Keep each race-instrumented child process to a single OS thread/P so
+	// parallel scenarios do not oversubscribe 4-vCPU CI runners.
+	e.vars["GOMAXPROCS"] = "1"
 	// Git reads only the private global config below: no system config, no
 	// host ~/.gitconfig. It carries the identity commits need (env identity
 	// variables would be scrubbed from some child environments) and the
@@ -132,16 +167,50 @@ func NewEnv(t testing.TB) *Env {
 	return e
 }
 
-// initRepo creates Origin (bare) and Repo with one commit on main pushed to it.
+// initRepo creates Origin (bare) and Repo with one commit on main pushed to it,
+// copying the template repository built once in TestMain.
 func (e *Env) initRepo() {
 	e.t.Helper()
-	e.run("", "git", "init", "--quiet", "--bare", "--initial-branch=main", e.Origin)
-	e.run("", "git", "init", "--quiet", "--initial-branch=main", e.Repo)
-	writeFile(e.t, filepath.Join(e.Repo, "README.md"), "# itest\n", 0o644)
-	e.Git("add", "README.md")
-	e.Git("commit", "--quiet", "-m", "initial commit")
-	e.Git("remote", "add", "origin", e.Origin)
-	e.Git("push", "--quiet", "-u", "origin", "main")
+	if err := copyTree(bins.TemplateOrigin, e.Origin); err != nil {
+		e.t.Fatalf("copy template origin: %v", err)
+	}
+	if err := copyTree(bins.TemplateRepo, e.Repo); err != nil {
+		e.t.Fatalf("copy template repo: %v", err)
+	}
+	cfgPath := filepath.Join(e.Repo, ".git", "config")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		e.t.Fatalf("read copied git config: %v", err)
+	}
+	updated := strings.ReplaceAll(string(b), bins.TemplateOrigin, e.Origin)
+	if err := os.WriteFile(cfgPath, []byte(updated), 0o644); err != nil {
+		e.t.Fatalf("rewrite copied git config: %v", err)
+	}
+}
+
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, b, info.Mode().Perm())
+	})
 }
 
 // Setenv sets one variable in every process the Env starts from now on.
@@ -349,14 +418,17 @@ func (e *Env) StartServer(extra ...string) *Server {
 		e.t.Fatal(err)
 	}
 	s := &Server{TokenFile: filepath.Join(dir, "token"), DBPath: filepath.Join(dir, "hub.sqlite")}
+	// Disable fsync on disposable per-test SQLite stores so slow virtual disks
+	// on CI runners do not add variance to migrations and writes.
+	dbDSN := "file:" + filepath.ToSlash(s.DBPath) + "?_pragma=synchronous(OFF)"
 	argv := append([]string{bins.Server, "serve",
 		"--listen", "127.0.0.1:0",
 		"--token-file", s.TokenFile,
-		"--db-dsn", s.DBPath,
+		"--db-dsn", dbDSN,
 		"--workspace-dir", filepath.Join(dir, "workspaces"),
 	}, extra...)
 	s.Proc = e.Start("lotan-server", dir, argv...)
-	WaitFor(e.t, serverReadyTimeout, "lotan-server to listen", func() bool {
+	WaitFor(e.t, raceScale(serverReadyTimeout), "lotan-server to listen", func() bool {
 		if m := listeningRE.FindStringSubmatch(s.Output()); m != nil {
 			s.Addr = m[1]
 			return true
@@ -367,7 +439,7 @@ func (e *Env) StartServer(extra ...string) *Server {
 		return false
 	})
 	s.URL = "http://" + s.Addr
-	WaitFor(e.t, serverReadyTimeout, "lotan-server /healthz", func() bool {
+	WaitFor(e.t, raceScale(serverReadyTimeout), "lotan-server /healthz", func() bool {
 		if s.Exited() {
 			e.t.Fatalf("lotan-server exited before ready: %v\n%s", s.err, s.Output())
 		}

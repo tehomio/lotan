@@ -1,25 +1,39 @@
 // One repository (client): a compact header with its metadata, the stale
-// banner (with Forget), the release-train panel, and the route-backed section
-// tabs with count badges. A hub-managed repository's one GET /release-train
-// feeds the panel, the Dependencies tab and its badge; a worker-mode client's
-// one GET /drains (the hub's shared drains) feeds the Closed & drains tab and
-// its badge.
-import { Network, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { api } from "../api";
+// banner (with Forget), the release-train panel, the Release Please pull
+// requests the hub tracks, and the route-backed section tabs with count
+// badges, Releases among them (the release pipeline's plan, RC qualification
+// and promotion rings). A hub-managed repository's one GET /release-train feeds the panel,
+// the Dependencies tab and its badge; a worker-mode client's one GET /drains
+// (the hub's shared drains) feeds the Closed & drains tab and its badge. The
+// read-only Defects tab loads its own data only while open.
+import { Bot, ExternalLink, Network, TriangleAlert, User } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { api, ApiError } from "../api";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
 import { ForgetClient, hubRepoAnchor } from "./Overview";
-import { activeHubDrains, useHubDrains } from "./SharedDrains";
+import { activeHubDrains, drainNeedsPerson, hubDrainNeedsPerson, useHubDrains } from "./SharedDrains";
 import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
 import { Benchmarks } from "./Benchmarks";
 import { ClosedDrains } from "./ClosedDrains";
-import { Dependencies, PRRow } from "./Dependencies";
+import { Defects } from "./Defects";
+import { Dependencies, Pill, PRRow, safePRUrl, type Tone } from "./Dependencies";
 import { Questions } from "./Questions";
+import { Releases } from "./Releases";
 import { Security } from "./Security";
-import type { ClientInfo, ReleaseTrainHoldsRequest, ReleaseTrainView, RepoState } from "../types";
+import { Velocity } from "./Velocity";
+import type {
+  ClientInfo,
+  ReleaseOwnerView,
+  ReleasePRState,
+  ReleasePRView,
+  ReleaseTrainHoldsRequest,
+  ReleaseTrainView,
+  RepoState,
+} from "../types";
 
 export const REPO_TABS = [
   ["", "Active work"],
@@ -28,6 +42,9 @@ export const REPO_TABS = [
   ["questions", "Questions & research"],
   ["benchmarks", "Benchmarks"],
   ["dependencies", "Dependencies"],
+  ["defects", "Defects"],
+  ["releases", "Releases"],
+  ["velocity", "Velocity"],
   ["security", "Security"],
 ] as const;
 
@@ -54,6 +71,206 @@ export function useReleaseTrain(hubRepoId: string) {
 }
 
 /**
+ * The repository's current release owner (GET /release-owner), re-fetched on
+ * release-train events and reconnects. A hub that predates the endpoint
+ * answers 404, which leaves the owner row hidden.
+ */
+export function useReleaseOwner(hubRepoId: string) {
+  const { releaseTrainVersion, reconnectVersion } = useHub();
+  const [owner, setOwner] = useState<ReleaseOwnerView | null>(null);
+  const { error, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        if (!hubRepoId) return;
+        try {
+          setOwner(await api.releaseOwner(hubRepoId, signal));
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            setOwner(null);
+            return;
+          }
+          throw err;
+        }
+      },
+      [hubRepoId],
+    ),
+  );
+  useEffect(() => {
+    if (hubRepoId) void reload();
+  }, [hubRepoId, reload, releaseTrainVersion, reconnectVersion]);
+  return { owner, setOwner, error, loading, reload };
+}
+
+/**
+ * Release ownership line inside ReleaseTrainPanel: names the current owner
+ * (supervisor by default, or the admin who took over and since when) and
+ * offers Take over and Return to supervisor behind confirmation dialogs.
+ */
+function ReleaseOwnerRow({
+  hubRepoId,
+  owner,
+  loadError,
+  loading,
+  connected,
+  onRetry,
+  onRefresh,
+  onChange,
+}: {
+  hubRepoId: string;
+  owner: ReleaseOwnerView | null;
+  loadError: string;
+  loading: boolean;
+  connected: boolean;
+  onRetry?: () => void;
+  onRefresh?: () => Promise<void> | void;
+  onChange?: (next: ReleaseOwnerView) => void;
+}) {
+  if (!owner && !loadError) return null;
+  const adminOwned = owner?.ownerRole === "admin";
+  const showTakeOver = Boolean(owner && (!adminOwned || owner.ownerName !== "dashboard"));
+  return (
+    <div
+      className={cx(
+        "mt-3 rounded-md border bg-inset px-3 py-2.5",
+        adminOwned ? "border-warn/45" : "border-line",
+      )}
+    >
+      {owner && (
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+              <span className="font-medium text-fg">Release owner</span>
+              {adminOwned ? (
+                <>
+                  <Pill tone="warn">
+                    <User aria-hidden="true" className="size-3" />
+                    {owner.ownerName}
+                  </Pill>
+                  {owner.takenAt && (
+                    <span>
+                      since <Ago iso={owner.takenAt} />
+                    </span>
+                  )}
+                  {owner.note && <span className="min-w-0 break-words text-fg">· {owner.note}</span>}
+                </>
+              ) : (
+                <>
+                  <Pill tone="neutral">
+                    <Bot aria-hidden="true" className="size-3" />
+                    Supervisor
+                  </Pill>
+                  <span>Automated release merges and deploys are active.</span>
+                </>
+              )}
+            </p>
+            {adminOwned && (owner.prs.length > 0 || owner.epics.length > 0) && (
+              <p className="m-0 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
+                {owner.prs.length > 0 && (
+                  <span>
+                    PRs <span className="font-mono text-fg">{owner.prs.map((n) => `#${n}`).join(", ")}</span>
+                  </span>
+                )}
+                {owner.epics.length > 0 && (
+                  <span>
+                    Epics <span className="font-mono text-fg">{owner.epics.join(", ")}</span>
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {showTakeOver && (
+              <ConfirmDialog
+                tone="primary"
+                trigger={
+                  <Button size="sm" variant="secondary" disabled={!connected}>
+                    Take over
+                  </Button>
+                }
+                title={`Take over release ownership for ${hubRepoId}?`}
+                description={
+                  adminOwned ? (
+                    <>
+                      Transfer release ownership for <span className="font-mono text-fg">{hubRepoId}</span> from{" "}
+                      <strong className="text-fg">{owner.ownerName}</strong> to{" "}
+                      <span className="font-mono text-fg">dashboard</span>. While an admin owns the release, the
+                      supervisor is refused Release Please merges, deploys and covered PR or epic actions until
+                      ownership is returned.
+                    </>
+                  ) : (
+                    <>
+                      The dashboard session (<span className="font-mono text-fg">dashboard</span>) will own releases for{" "}
+                      <span className="font-mono text-fg">{hubRepoId}</span>. While an admin owns the release, the
+                      supervisor is refused Release Please merges, deploys and covered PR or epic actions until
+                      ownership is returned.
+                    </>
+                  )
+                }
+                reasonLabel="Note"
+                confirmLabel="Take over"
+                onConfirm={async (note) => {
+                  try {
+                    const next = await api.takeReleaseOwner(hubRepoId, {
+                      ...(note ? { note } : {}),
+                      expectedGeneration: owner.generation,
+                    });
+                    onChange?.(next);
+                    await onRefresh?.();
+                  } catch (err) {
+                    if (err instanceof ApiError && err.status === 409 && err.code === "owner-changed") {
+                      void onRefresh?.();
+                    }
+                    throw err;
+                  }
+                }}
+              />
+            )}
+            {adminOwned && (
+              <ConfirmDialog
+                tone="primary"
+                trigger={
+                  <Button size="sm" variant="secondary" disabled={!connected}>
+                    Return to supervisor
+                  </Button>
+                }
+                title={`Return release ownership for ${hubRepoId} to supervisor?`}
+                description={
+                  <>
+                    The supervisor will own releases for <span className="font-mono text-fg">{hubRepoId}</span> again
+                    and resume automated Release Please merges, deploys and closeout work.
+                    {owner.ownerName !== "dashboard" && (
+                      <>
+                        {" "}
+                        Currently owned by <strong className="text-fg">{owner.ownerName}</strong>.
+                      </>
+                    )}
+                  </>
+                }
+                confirmLabel="Return to supervisor"
+                onConfirm={async () => {
+                  const next = await api.returnReleaseOwner(hubRepoId);
+                  onChange?.(next);
+                  await onRefresh?.();
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {loadError && onRetry && (
+        <LoadError
+          error={`Release owner: ${loadError}`}
+          what="release owner"
+          onRetry={onRetry}
+          busy={loading}
+          className={owner ? "mt-2" : undefined}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
  * The release train of a hub-managed repository: patch-only by default (only
  * patch-safe changes and patch/minor releases merge) or capability mode, the
  * separate emergency deploy and release holds, and the held pull requests a
@@ -70,6 +287,12 @@ export function ReleaseTrainPanel({
   onRetry,
   onRefresh,
   onChange,
+  owner = null,
+  ownerError = "",
+  ownerLoading = false,
+  onOwnerRetry,
+  onOwnerRefresh,
+  onOwnerChange,
 }: {
   hubRepoId: string;
   train: ReleaseTrainView | null;
@@ -79,6 +302,12 @@ export function ReleaseTrainPanel({
   onRefresh: () => Promise<void> | void;
   /** Applies a mutation's reply (mode and holds) before the refresh lands. */
   onChange: (next: ReleaseTrainView) => void;
+  owner?: ReleaseOwnerView | null;
+  ownerError?: string;
+  ownerLoading?: boolean;
+  onOwnerRetry?: () => void;
+  onOwnerRefresh?: () => Promise<void> | void;
+  onOwnerChange?: (next: ReleaseOwnerView) => void;
 }) {
   const { connected } = useHub();
   const [reason, setReason] = useState("");
@@ -190,6 +419,16 @@ export function ReleaseTrainPanel({
         <p className="m-0 mt-2 text-xs break-words text-muted">Pull requests unavailable: {train.prsError}</p>
       )}
       <LoadError error={loadError} what="release train" onRetry={onRetry} busy={loading} className="mt-2" />
+      <ReleaseOwnerRow
+        hubRepoId={hubRepoId}
+        owner={owner}
+        loadError={ownerError}
+        loading={ownerLoading}
+        connected={connected}
+        onRetry={onOwnerRetry}
+        onRefresh={onOwnerRefresh}
+        onChange={onOwnerChange}
+      />
       {held.length > 0 && (
         <div className="-mx-4 mt-3 -mb-4 border-t border-warn/45">
           <h3 id={heldId} className="m-0 flex items-center gap-2 px-4 pt-3 text-[0.8125rem] font-semibold">
@@ -209,6 +448,266 @@ export function ReleaseTrainPanel({
   );
 }
 
+const RELEASE_PR_STATES: Record<ReleasePRState, { label: string; tone: Tone }> = {
+  discovered: { label: "Discovered", tone: "neutral" },
+  syncing: { label: "Syncing branch", tone: "accent" },
+  nudged: { label: "CI nudged", tone: "accent" },
+  awaiting_ci: { label: "Awaiting CI", tone: "accent" },
+  awaiting_approval: { label: "Awaiting approval", tone: "warn" },
+  merging: { label: "Merging", tone: "accent" },
+  verifying_release: { label: "Verifying release", tone: "accent" },
+  released: { label: "Released", tone: "ok" },
+  failed: { label: "Failed", tone: "danger" },
+  held: { label: "Release hold", tone: "warn" },
+};
+
+/** Every lifecycle state but released: what is still in flight, or failed. */
+export const ACTIVE_RELEASE_PR_STATES = (Object.keys(RELEASE_PR_STATES) as ReleasePRState[]).filter(
+  (s) => s !== "released",
+);
+
+/** States after the hub merged the pull request: its CI and mergeability no longer apply. */
+const MERGED_STATES = new Set<string>(["merging", "verifying_release", "released"]);
+
+/** At most this many released pull requests are listed on a repository page, newest first. */
+const RELEASED_SHOWN = 5;
+
+/**
+ * The tracked Release Please pull requests of one hub repository, or with
+ * fleet every repository's active (not yet released) ones; re-fetched on
+ * release-prs events and on reconnecting. A hub that predates the endpoint
+ * answers 404, which reads as nothing tracked, so its panels stay hidden.
+ */
+export function useReleasePRs(hubRepoId: string, { fleet = false }: { fleet?: boolean } = {}) {
+  const { releasePRsVersion, reconnectVersion } = useHub();
+  const [prs, setPrs] = useState<ReleasePRView[] | null>(null);
+  const enabled = fleet || hubRepoId !== "";
+  const { error, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        if (!enabled) return;
+        try {
+          const list = await api.releasePRs(fleet ? { states: ACTIVE_RELEASE_PR_STATES } : { hubRepoId }, signal);
+          setPrs(list.releasePrs ?? []);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            setPrs([]);
+            return;
+          }
+          throw err;
+        }
+      },
+      [enabled, fleet, hubRepoId],
+    ),
+  );
+  useEffect(() => {
+    if (enabled) void reload();
+  }, [enabled, reload, releasePRsVersion, reconnectVersion]);
+  return { prs, error, loading, reload };
+}
+
+const RELEASE_BUMP_TONES: Record<string, Tone> = { major: "danger", minor: "warn", patch: "ok" };
+
+/** A release's semver bump (patch, minor or major) as a toned pill. */
+export function ReleaseBumpBadge({ kind }: { kind: string }) {
+  const k = kind || "unknown";
+  return (
+    <Pill tone={RELEASE_BUMP_TONES[k] ?? "neutral"}>
+      <span className="sr-only">Release bump: </span>
+      {k}
+    </Pill>
+  );
+}
+
+const norm = (s: string | undefined) => (s ?? "").trim().toUpperCase();
+
+function releaseCIBadge(ciState: string): { tone: Tone; text: string } {
+  switch (norm(ciState)) {
+    case "SUCCESS":
+      return { tone: "ok", text: "CI passing" };
+    case "FAILURE":
+      return { tone: "danger", text: "CI failing" };
+    case "PENDING":
+      return { tone: "warn", text: "CI pending" };
+    default:
+      return { tone: "neutral", text: "CI unknown" };
+  }
+}
+
+function releaseMergeBadge(pr: ReleasePRView): { tone: Tone; text: string } {
+  const mergeable = norm(pr.mergeable);
+  const status = norm(pr.mergeStateStatus);
+  if (mergeable === "CONFLICTING" || status === "DIRTY") return { tone: "danger", text: "Merge conflict" };
+  if (status === "BEHIND") return { tone: "neutral", text: `Behind ${pr.baseRef || "base"}` };
+  if (status === "BLOCKED") return { tone: "warn", text: "Blocked by branch protection" };
+  if (mergeable !== "MERGEABLE") return { tone: "neutral", text: "Mergeability unknown" };
+  return { tone: "ok", text: "Mergeable" };
+}
+
+/** A link opening a safe http(s) URL in a new tab, or plain text when the URL is not safe. */
+export function SafeLink({ url, className, children }: { url: string; className?: string; children: ReactNode }) {
+  const href = safePRUrl(url);
+  if (!href) return <span className={className}>{children}</span>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={className}>
+      {children}
+      <ExternalLink aria-hidden="true" className="ml-1 inline size-3 align-baseline" />
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
+/**
+ * One tracked Release Please pull request: its link, lifecycle state, bump,
+ * component and version, CI and mergeability while it is still open, the
+ * release workflow run once merged, and the last error. showRepo names the
+ * repository (the fleet-wide list).
+ */
+export function ReleasePRRow({ pr, showRepo = false }: { pr: ReleasePRView; showRepo?: boolean }) {
+  const state = RELEASE_PR_STATES[pr.state as ReleasePRState] ?? { label: pr.state || "unknown", tone: "neutral" };
+  const open = !MERGED_STATES.has(pr.state) && !pr.mergeSha;
+  const ci = releaseCIBadge(pr.ciState);
+  const merge = releaseMergeBadge(pr);
+  return (
+    <li className="flex min-w-0 flex-col gap-1.5 px-4 py-3">
+      <SafeLink url={pr.url} className="min-w-0 text-sm font-medium break-words">
+        <span className="font-mono text-muted">#{pr.prNumber}</span> {pr.title || `Release ${pr.version}`}
+      </SafeLink>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Pill tone={state.tone}>
+          <span className="sr-only">State: </span>
+          {state.label}
+        </Pill>
+        <ReleaseBumpBadge kind={pr.bumpKind} />
+        {open && <Pill tone={ci.tone}>{ci.text}</Pill>}
+        {open && (
+          <Pill tone={merge.tone}>
+            <span className="sr-only">Branch: </span>
+            {merge.text}
+          </Pill>
+        )}
+      </div>
+      <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
+        {showRepo && pr.hubRepoId && <span className="min-w-0 font-mono break-all text-fg">{pr.hubRepoId}</span>}
+        {pr.component && (
+          <span className="min-w-0 break-all">
+            component <span className="font-mono text-fg">{pr.component}</span>
+          </span>
+        )}
+        {pr.version && (
+          <span>
+            version <span className="font-mono text-fg">{pr.version}</span>
+          </span>
+        )}
+        {pr.mergeSha && (
+          <span>
+            merged as <span className="font-mono text-fg">{pr.mergeSha.slice(0, 7)}</span>
+          </span>
+        )}
+        {pr.releaseRunUrl && (
+          <SafeLink url={pr.releaseRunUrl}>
+            Release workflow{pr.releaseTag ? ` ${pr.releaseTag}` : ""}
+            <span className="sr-only"> of #{pr.prNumber}</span>
+          </SafeLink>
+        )}
+        {pr.updatedAt && (
+          <span>
+            updated <Ago iso={pr.updatedAt} />
+          </span>
+        )}
+      </p>
+      {pr.state === "awaiting_approval" &&
+        (showRepo ? (
+          <p className="m-0 text-xs text-muted">A person decides the merge under Pending approvals.</p>
+        ) : (
+          <p className="m-0 text-xs text-muted">
+            A person decides the merge under{" "}
+            <Link to="/supervisors" className="underline">
+              Pending approvals
+            </Link>
+            .
+          </p>
+        ))}
+      {pr.lastError && (
+        <p className="m-0 rounded-md border border-danger/40 bg-danger-tint px-2.5 py-1.5 text-xs break-words text-danger">
+          <span className="font-semibold">Error: </span>
+          {pr.lastError}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** In-flight pull requests by number, then the most recent releases. */
+function orderReleasePRs(prs: readonly ReleasePRView[]): { shown: ReleasePRView[]; olderReleased: number } {
+  const active = prs.filter((p) => p.state !== "released").sort((a, b) => a.prNumber - b.prNumber);
+  const released = prs
+    .filter((p) => p.state === "released")
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "") || b.prNumber - a.prNumber);
+  return {
+    shown: [...active, ...released.slice(0, RELEASED_SHOWN)],
+    olderReleased: Math.max(0, released.length - RELEASED_SHOWN),
+  };
+}
+
+/**
+ * The Release Please pull requests the hub tracks for one repository, in-flight
+ * ones first, then the latest releases. It is optional: shown only while there
+ * is at least one, so a repository without Release Please, an older hub or a
+ * failed first load (the release train above reports an unreachable hub)
+ * leaves no trace; a refresh failure over listed rows offers Retry.
+ */
+export function ReleasePRsPanel({
+  prs,
+  loadError,
+  loading,
+  onRetry,
+}: {
+  prs: ReleasePRView[] | null;
+  loadError: string;
+  loading: boolean;
+  onRetry: () => void;
+}) {
+  const headingId = useId();
+  if (!prs?.length) return null;
+  const { shown, olderReleased } = orderReleasePRs(prs);
+  const active = prs.length - prs.filter((p) => p.state === "released").length;
+  return (
+    <section aria-labelledby={headingId} className="mb-4 rounded-lg border border-line bg-panel">
+      <h2 id={headingId} className="m-0 flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 text-sm font-semibold">
+        Release PRs{" "}
+        <span className="rounded-full bg-neutral-tint px-2 text-xs font-semibold text-fg tabular-nums">
+          {active}
+          <span className="sr-only"> in flight</span>
+        </span>
+      </h2>
+      <LoadError error={loadError} what="release pull requests" onRetry={onRetry} busy={loading} className="px-4 pt-3" />
+      <ul aria-labelledby={headingId} className="m-0 list-none divide-y divide-line p-0">
+        {shown.map((pr) => (
+          <ReleasePRRow key={`${pr.hubRepoId}#${pr.prNumber}`} pr={pr} />
+        ))}
+      </ul>
+      {olderReleased > 0 && (
+        <p className="m-0 border-t border-line px-4 py-2 text-xs text-muted">
+          {olderReleased} older {olderReleased === 1 ? "release is" : "releases are"} not shown.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Active drains, and whether one of them waits on a person (wedged or release-failed). */
+interface DrainTally {
+  n: number;
+  hot: boolean;
+}
+
+const drainsBadge = ({ n, hot }: DrainTally) => ({
+  n,
+  hot,
+  label: hot ? "active drains, attention needed" : "active drains",
+});
+
 /**
  * The count a tab carries, and whether it wants a person. sharedDrains is a
  * worker-mode client's active shared drains (null until loaded), counted
@@ -218,15 +717,17 @@ function tabCount(
   key: RepoTab,
   state: RepoState | undefined,
   train: ReleaseTrainView | null,
-  sharedDrains: number | null | undefined,
+  sharedDrains: DrainTally | null | undefined,
 ): { n: number; hot: boolean; label: string } | null {
   const fleet = state?.board?.fleet;
   switch (key) {
     case "":
       return { n: fleet?.attention.length ?? 0, hot: true, label: "need attention" };
-    case "drains":
-      if (sharedDrains !== undefined) return sharedDrains === null ? null : { n: sharedDrains, hot: false, label: "active drains" };
-      return { n: (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout).length, hot: false, label: "active drains" };
+    case "drains": {
+      if (sharedDrains !== undefined) return sharedDrains === null ? null : drainsBadge(sharedDrains);
+      const active = (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout);
+      return drainsBadge({ n: active.length, hot: active.some(drainNeedsPerson) });
+    }
     case "questions":
       return { n: (fleet?.questions.length ?? 0) + (fleet?.researchApprovals.length ?? 0), hot: true, label: "waiting" };
     case "dependencies":
@@ -303,11 +804,18 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
   const navRef = useRef<HTMLElement>(null);
   const hubRepoId = client.hubRepoId ?? "";
   const rt = useReleaseTrain(hubRepoId);
+  const ro = useReleaseOwner(hubRepoId);
+  const releasePRs = useReleasePRs(hubRepoId);
   const standalone = client.mode !== "worker";
   // A worker-mode client's drains are the hub's shared drains for its repository.
   const sharedRepoId = standalone ? "" : hubRepoId;
   const shared = useHubDrains(sharedRepoId);
-  const sharedCount = sharedRepoId ? (shared.drains ? activeHubDrains(shared.drains) : null) : undefined;
+  const sharedTally: DrainTally | null | undefined = sharedRepoId
+    ? shared.drains
+      ? { n: activeHubDrains(shared.drains), hot: shared.drains.some(hubDrainNeedsPerson) }
+      : null
+    : undefined;
+  const sharedCount = sharedTally?.n;
   const depCount = rt.train?.dependencyPrs?.length ?? 0;
   useEffect(() => {
     // On a narrow screen the tab strip scrolls: keep the current tab (and its badge) in view.
@@ -320,7 +828,10 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
     if (item.left < strip.left) nav.scrollLeft -= strip.left - item.left;
     else if (item.right > strip.right) nav.scrollLeft += item.right - strip.right;
   }, [clientId, tab, depCount, sharedCount]);
-  const retryTrain = () => void rt.reload();
+  const retryTrain = () => {
+    void rt.reload();
+    void ro.reload();
+  };
   const live = isLive(client);
   const state = states[clientId];
   const label = repoLabel(client, clients);
@@ -375,13 +886,27 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
           onRetry={retryTrain}
           onRefresh={rt.reload}
           onChange={rt.setTrain}
+          owner={ro.owner}
+          ownerError={ro.error}
+          ownerLoading={ro.loading}
+          onOwnerRetry={() => void ro.reload()}
+          onOwnerRefresh={ro.reload}
+          onOwnerChange={ro.setOwner}
+        />
+      )}
+      {hubRepoId && (
+        <ReleasePRsPanel
+          prs={releasePRs.prs}
+          loadError={releasePRs.error}
+          loading={releasePRs.loading}
+          onRetry={() => void releasePRs.reload()}
         />
       )}
       <nav ref={navRef} aria-label="Repository sections" className="scrollbar-thin relative mb-4 overflow-x-auto border-b border-line">
         <ul className="m-0 flex min-w-max list-none gap-1 p-0">
           {REPO_TABS.map(([key, text]) => {
             const active = tab === key;
-            const count = tabCount(key, state, rt.train, sharedCount);
+            const count = tabCount(key, state, rt.train, sharedTally);
             return (
               <li key={key}>
                 <Link
@@ -434,6 +959,9 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
           onRefresh={rt.reload}
         />
       )}
+      {tab === "defects" && <Defects hubRepoId={hubRepoId} />}
+      {tab === "releases" && <Releases key={hubRepoId} hubRepoId={hubRepoId} train={rt.train} />}
+      {tab === "velocity" && <Velocity hubRepoId={hubRepoId} />}
       {tab === "security" && <Security hubRepoId={hubRepoId} />}
     </>
   );

@@ -3,7 +3,9 @@ package skilllint
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/fspath"
@@ -24,10 +26,10 @@ func IsShacharRoot(dir string) bool {
 // absolute) and lints it:
 //
 //   - a Shachar source root: every owned skill and workflow pair;
-//   - <root>/.agents/skills/<name>/SKILL.md,
-//     <root>/.lotan/pi-resources/skills/<name>/SKILL.md, or
-//     <root>/.lotan/skills/<name>.md or <root>/.lotan/workflows/<name>.md
-//     (each also under the legacy .shachar/):
+//   - <root>/.agents/skills/<name>/SKILL.md, a rendered wrapper
+//     <dir>/rendered/.agents/skills/<name>/SKILL.md (the user render below
+//     ~/.lotan/user-assets or a repository render below ~/.lotan/repos/<hash>),
+//     or <root>/.lotan/skills/<name>.md or <root>/.lotan/workflows/<name>.md:
 //     that one owned pair (see ownedTarget);
 //   - any other directory holding SKILL.md, or SKILL.md itself: the
 //     standalone package.
@@ -61,30 +63,27 @@ func Lint(target string) (Report, error) {
 }
 
 // ownedTarget recognises a file that names one owned pair below the root
-// holding its .lotan directory: a repo install or source checkout, or the
-// user scope (the home directory). A wrapper is .agents/skills/<name>/SKILL.md
-// or the private .lotan/pi-resources/skills/<name>/SKILL.md; a wrapper
-// whose canonical source does not exist is not owned. A source target is
-// linted with the repo wrapper, or with the private one when only that exists.
+// holding its .lotan directory: a repo install or source checkout, or a user
+// core root. A wrapper is .agents/skills/<name>/SKILL.md below that root, or a
+// rendered wrapper (renderedTarget); a wrapper whose canonical source does not
+// exist is not owned. A source target is linted with the repo wrapper, or with
+// the user render's wrapper (rendered/.agents/skills/<name>/SKILL.md below the
+// same root) when only that exists.
 func ownedTarget(abs string) (ownedPair, string, bool) {
 	dir, base := filepath.Split(abs)
 	dir = filepath.Clean(dir)
 	name := filepath.Base(dir)
 	core := fspath.AppDirName
 	if base == skillFile {
-		for _, w := range []string{wrapperPath(name), privateWrapperPath(core, name)} {
-			root, ok := rootOf(abs, w)
-			if !ok {
-				continue
-			}
+		if root, ok := rootOf(abs, wrapperPath(name)); ok {
 			for _, kind := range ownedKinds {
-				p := ownedPair{kind: kind, name: name, wrapper: w, core: core}
+				p := ownedPair{kind: kind, name: name, wrapper: wrapperPath(name), core: core}
 				if isRegular(filepath.Join(root, filepath.FromSlash(p.canonical()))) {
 					return p, root, true
 				}
 			}
 		}
-		return ownedPair{}, "", false
+		return renderedTarget(abs, name)
 	}
 	name, ok := strings.CutSuffix(base, ".md")
 	kind := filepath.Base(dir)
@@ -93,11 +92,60 @@ func ownedTarget(abs string) (ownedPair, string, bool) {
 		return ownedPair{}, "", false
 	}
 	p := ownedPair{kind: kind, name: name, core: core}
-	if private := privateWrapperPath(core, name); !isRegular(filepath.Join(root, filepath.FromSlash(wrapperPath(name)))) &&
-		isRegular(filepath.Join(root, filepath.FromSlash(private))) {
-		p.wrapper = private
+	if rendered := renderedWrapperPath(name); !isRegular(filepath.Join(root, filepath.FromSlash(wrapperPath(name)))) &&
+		isRegular(filepath.Join(root, filepath.FromSlash(rendered))) {
+		p.wrapper = rendered
+		p.anchor = root
 	}
 	return p, root, true
+}
+
+// renderedTarget recognises a rendered wrapper,
+// <dir>/rendered/.agents/skills/<name>/SKILL.md: it pairs with the canonical
+// source its absolute pointer names, <core root>/.lotan/{skills,workflows}/<name>.md.
+// The pair is linted below the deepest directory holding both, with the core
+// root's own path treated as the install's, not a leaked machine path.
+func renderedTarget(abs, name string) (ownedPair, string, bool) {
+	if _, ok := rootOf(abs, renderedWrapperPath(name)); !ok {
+		return ownedPair{}, "", false
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return ownedPair{}, "", false
+	}
+	for _, m := range absolutePointer.FindAllStringSubmatch(string(data), -1) {
+		coreRoot, kind := filepath.FromSlash(m[1]), m[2]
+		if m[3] != name || !isRegular(filepath.Join(coreRoot, fspath.AppDirName, kind, name+".md")) {
+			continue
+		}
+		root := commonDir(filepath.Dir(abs), coreRoot)
+		wrapper, err1 := filepath.Rel(root, abs)
+		coreRel, err2 := filepath.Rel(root, coreRoot)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		core := path.Join(filepath.ToSlash(coreRel), fspath.AppDirName)
+		return ownedPair{kind: kind, name: name, wrapper: filepath.ToSlash(wrapper), core: core, anchor: coreRoot}, root, true
+	}
+	return ownedPair{}, "", false
+}
+
+// absolutePointer matches an absolute pointer to a canonical skill or
+// workflow source: <core root>/.lotan/<kind>/<name>.md.
+var absolutePointer = regexp.MustCompile("(/[A-Za-z0-9._/@+-]+?)/" + regexp.QuoteMeta(fspath.AppDirName) + "/(skills|workflows)/([a-z0-9][a-z0-9._-]*)\\.md")
+
+// commonDir is the deepest directory both a and b (absolute, clean) lie in.
+func commonDir(a, b string) string {
+	as := strings.Split(filepath.Clean(a), string(filepath.Separator))
+	bs := strings.Split(filepath.Clean(b), string(filepath.Separator))
+	i := 0
+	for i < len(as) && i < len(bs) && as[i] == bs[i] {
+		i++
+	}
+	if i <= 1 {
+		return string(filepath.Separator)
+	}
+	return strings.Join(as[:i], string(filepath.Separator))
 }
 
 // rootOf returns the directory that abs sits below as rel, if it does.
@@ -135,6 +183,7 @@ func lintOwned(root string, only *ownedPair) (Report, error) {
 	if only != nil {
 		report.Kind = "owned pair"
 		pairs = append(pairs, *only)
+		t.anchor = only.anchor
 	} else if pairs, err = t.ownedPairs(false); err != nil {
 		return Report{}, fmt.Errorf("skill lint: %w", err)
 	}

@@ -3,36 +3,27 @@
 // standalone client, the form that admits another bead or epic to the drains.
 // A worker-mode client keeps no drain list of its own: its tab shows the hub's
 // shared drains for its repository, with their Add, Remove and Allow controls.
-import { CircleCheck, ExternalLink, Plus, TriangleAlert } from "lucide-react";
+import { CircleCheck, Plus, TriangleAlert } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { Button, cx, ErrorText, LoadError, useAction } from "../ui";
 import { control } from "./ActiveWork";
-import { SharedDrainForms, SharedDrainRow } from "./SharedDrains";
+import {
+  activeHubDrains,
+  CloseoutLinks,
+  closeoutTone,
+  Ids,
+  isWaiting,
+  isWedged,
+  Pill,
+  SharedDrainForms,
+  SharedDrainList,
+  WaitingOn,
+  WaitingPill,
+  WedgedPill,
+  WedgedReason,
+} from "./SharedDrains";
 import type { DrainCloseout, DrainView, HubDrainEntry, RepoState } from "../types";
-
-type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
-
-const PILL_TONES: Record<Tone, string> = {
-  ok: "border-ok/35 bg-ok-tint text-ok",
-  warn: "border-warn/35 bg-warn-tint text-warn",
-  danger: "border-danger/40 bg-danger-tint text-danger",
-  neutral: "border-line bg-neutral-tint text-muted",
-  accent: "border-accent/35 bg-accent-tint text-accent",
-};
-
-function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
-  return (
-    <span
-      className={cx(
-        "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold whitespace-nowrap",
-        PILL_TONES[tone],
-      )}
-    >
-      {children}
-    </span>
-  );
-}
 
 function Panel({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
   const id = useId();
@@ -71,21 +62,8 @@ function Progress({ d }: { d: DrainView }) {
   );
 }
 
-// release-failed needs a person; awaiting-release-pr waits on a human merge
-// of the release PR; the other stages are the closeout moving on its own.
-function closeoutTone(stage: string): Tone {
-  if (stage === "release-failed") return "danger";
-  if (stage === "awaiting-release-pr") return "warn";
-  return "accent";
-}
-
 function Closeout({ c }: { c: DrainCloseout }) {
   const tone = closeoutTone(c.stage);
-  const links: [string, string | undefined][] = [
-    [`PR #${c.prNumber}`, c.prUrl],
-    [`release PR #${c.releasePrNumber}`, c.releasePrUrl],
-    ["release run", c.releaseRunUrl],
-  ];
   return (
     <div
       className={cx(
@@ -98,35 +76,19 @@ function Closeout({ c }: { c: DrainCloseout }) {
           {tone === "danger" && <TriangleAlert aria-hidden="true" className="size-3" />}
           closeout: {c.stage}
         </Pill>
-        {links.map(
-          ([label, url]) =>
-            url && (
-              <a key={label} href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1">
-                {label}
-                <ExternalLink aria-hidden="true" className="size-3" />
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
-            ),
-        )}
-        {c.releaseTag && <span className="font-mono text-xs">{c.releaseTag}</span>}
+        <CloseoutLinks c={c} />
       </div>
       {c.detail && <p className={cx("m-0 text-xs", tone === "danger" ? "text-danger" : "text-muted")}>{c.detail}</p>}
     </div>
   );
 }
 
-function Ids({ label, ids, tone }: { label: string; ids: string[]; tone?: "warn" }) {
-  if (ids.length === 0) return null;
-  return (
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
-      <dt className={cx("text-xs font-medium", tone === "warn" ? "text-warn" : "text-muted")}>{label}</dt>
-      <dd className="m-0 min-w-0 font-mono text-xs break-all">{ids.join(", ")}</dd>
-    </div>
-  );
-}
-
 function DrainItem({ d }: { d: DrainView }) {
   const done = d.done && !d.closeout;
+  // A drain whose epic is blocked waits on its blockers; should a wedged flag
+  // arrive with it, waiting wins, as on a shared drain row.
+  const waiting = isWaiting(d);
+  const wedged = !waiting && isWedged(d);
   return (
     <li className="flex gap-3 px-4 py-3">
       <span
@@ -141,6 +103,8 @@ function DrainItem({ d }: { d: DrainView }) {
           <span className={cx("min-w-0 font-medium break-words", done && "text-muted")}>{d.title}</span>
           <Pill tone="neutral">{d.kind}</Pill>
           <Pill tone="neutral">{d.status}</Pill>
+          {waiting && <WaitingPill />}
+          {wedged && <WedgedPill />}
           {done && (
             <Pill tone="ok">
               <CircleCheck aria-hidden="true" className="size-3" />
@@ -166,7 +130,18 @@ function DrainItem({ d }: { d: DrainView }) {
           <Ids label="Blocked" ids={d.blocked} />
           <Ids label="Needs human" ids={d.needsHuman} tone="warn" />
           <Ids label="No-auto" ids={d.noAuto ?? []} />
+          <Ids label="Post-merge" ids={d.postMerge ?? []} />
         </dl>
+        {waiting && (
+          <div className="mt-2">
+            <WaitingOn beadId={d.id} blockers={d.waitingOn ?? []} />
+          </div>
+        )}
+        {wedged && d.wedgedReason && (
+          <div className="mt-2">
+            <WedgedReason reason={d.wedgedReason} />
+          </div>
+        )}
         {d.note && <p className="m-0 mt-1.5 text-[0.8125rem] break-words text-muted">{d.note}</p>}
         {d.closeout && <Closeout c={d.closeout} />}
       </div>
@@ -271,7 +246,7 @@ function SharedDrainsPanel({ shared }: { shared: SharedDrainsLoad }) {
     <LoadError error={error && `Shared drains: ${error}`} what="shared drains" onRetry={reload} busy={loading} />
   );
   return (
-    <Panel title="Shared drains" count={drains?.length}>
+    <Panel title="Shared drains" count={drains ? activeHubDrains(drains) : undefined}>
       <p className="m-0 border-b border-line px-4 py-2 text-[0.8125rem] text-muted">
         The hub dispatches these drains for <span className="font-mono break-all text-fg">{hubRepoId}</span> to its
         worker loops.
@@ -287,17 +262,7 @@ function SharedDrainsPanel({ shared }: { shared: SharedDrainsLoad }) {
       ) : (
         <>
           {error && <div className="border-b border-line px-4 py-3">{loadError}</div>}
-          {drains.length === 0 ? (
-            <p className="m-0 px-4 py-4 text-[0.8125rem] text-muted">
-              No shared drain: nothing is dispatched for this repository.
-            </p>
-          ) : (
-            <ol aria-label={`Shared drains of ${hubRepoId}`} className="m-0 list-none divide-y divide-line p-0">
-              {drains.map((d) => (
-                <SharedDrainRow key={d.beadId} drain={d} onChanged={reload} inset="px-4" />
-              ))}
-            </ol>
-          )}
+          <SharedDrainList hubRepoId={hubRepoId} drains={drains} onChanged={reload} variant="panel" />
           <div className="border-t border-line px-4 py-3">
             <SharedDrainForms hubRepoId={hubRepoId} drains={drains} onChanged={reload} />
           </div>

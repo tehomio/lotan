@@ -112,6 +112,7 @@ func TestAgyFallbackResearchPaneIsPinnedToAnthropic(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Immediate recycling of running native google-ai-ultra Build panes on latch activation
 func TestAgyFallbackHandoffTargetGetsFallbackNotice(t *testing.T) {
 	w, led, pane := throttledWorld(t)
 	o := providerOrders()

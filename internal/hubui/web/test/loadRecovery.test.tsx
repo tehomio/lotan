@@ -99,7 +99,7 @@ describe("ReleaseTrainPanel", () => {
     expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
   });
 
-  it("aborts its in-flight loads (release train and shared drains) when it unmounts", async () => {
+  it("aborts its in-flight loads (release train, release owner, release PRs and shared drains) when it unmounts", async () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal(
       "fetch",
@@ -113,7 +113,7 @@ describe("ReleaseTrainPanel", () => {
         <RepoPage clientId="c1" tab="" />
       </HubContext.Provider>,
     );
-    await waitFor(() => expect(signals).toHaveLength(2));
+    await waitFor(() => expect(signals).toHaveLength(4));
 
     view.unmount();
     expect(signals.every((s) => s.aborted)).toBe(true);
@@ -189,7 +189,7 @@ describe("Supervisors approvals and audit log", () => {
     rerender({ ...state, reconnectVersion: 1 });
     await waitFor(() => {
       const after = fetchMock.mock.calls.slice(before).map(([u]) => u.split("?")[0]);
-      expect(after.sort()).toEqual(["/api/v1/approvals", "/api/v1/audit"]);
+      expect(after.sort()).toEqual(["/api/v1/approvals", "/api/v1/audit", "/api/v1/release-prs"]);
     });
   });
 });

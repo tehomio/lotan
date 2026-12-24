@@ -31,6 +31,11 @@ unknown means `pragmatic`).
 - Crashes, panics, deadlocks, resource leaks, or data corruption.
 - Broken spec contracts, cross-package seam mismatches, or wrong crate/API boundaries
   that violate the goal or break callers.
+- **Scope omissions or unapproved deferrals:** compare the diff against the **full** bead
+  description and acceptance criteria (never only the diff in isolation). Any omitted
+  in-scope requirement, silently narrowed acceptance criterion, or unapproved deferral
+  (including work tucked into PR `Advisory notes`) is blocking `must-fix` — **never**
+  `advisory`.
 - Real credential/secret leaks or glaring unintended public exposure (a hardcoded real
   token, an accidentally public private service) — not theoretical hardening.
 

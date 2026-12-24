@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
@@ -22,6 +25,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -263,6 +267,8 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 			switch req.Kind.(type) {
 			case *hubpb.Request_PaneDigest:
 				return nil, &hubserver.ReplyErr{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "old worker"}
+			case *hubpb.Request_ClearExhausted:
+				return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}, nil
 			case *hubpb.Request_DrainAdd:
 				standaloneDrains++
 				return &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{}}}, nil
@@ -309,6 +315,25 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 		t.Fatalf("standaloneDrains = %d, want 1", standaloneDrains)
 	}
 
+	// ClearExhausted spends the clear_exhausted budget it shares with the
+	// governed HTTP route: per run, scoped to the worker's hub repository or
+	// to "client:<id>" for a standalone client; the spent cap refuses.
+	relay.BudgetStore = st
+	for _, clientID := range []string{workerID, "standalone-client"} {
+		if err := relay.ClearExhausted(ctx, clientID, "run-1", "transient"); err != nil {
+			t.Fatalf("first ClearExhausted(%s) = %v", clientID, err)
+		}
+		if err := relay.ClearExhausted(ctx, clientID, "run-1", "again"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+			t.Fatalf("second ClearExhausted(%s) = %v, want ErrRelayRefused (budget spent)", clientID, err)
+		}
+	}
+	since := time.Now().Add(-time.Hour)
+	for scope, want := range map[string]int{repoID: 1, "client:standalone-client": 1} {
+		if n, err := st.CountSupervisorBudgetSince(ctx, scope, hubstore.BudgetActionClearExhausted, "run-1", since); err != nil || n != want {
+			t.Fatalf("clear_exhausted budget of %s = %d, %v; want %d", scope, n, err, want)
+		}
+	}
+
 	// ServerUnblockSource lists live client + hub repo blocked beads, ignores unsupported PaneDigest, delegates ResetBranch.
 	src := &hubsupervisor.ServerUnblockSource{
 		Store:      st,
@@ -342,6 +367,147 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	}
 	if !slices.Equal(resetBranches, []string{workerID + ":feat/x->origin/main"}) {
 		t.Fatalf("resetBranches = %v", resetBranches)
+	}
+}
+
+func TestServerUnblockSourceSurfacesWedgedEpicDrainsOncePerRepo(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "r-solo", RepoName: "tehomio/solo", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	// A hub-managed epic whose only remaining child needs a person: no
+	// workable or in-progress bead and no blocker outside the epic.
+	tracker := newFakeDoltTracker("wg",
+		beads.Record{ID: "wg-epic", Title: "Wedged epic", IssueType: "epic"},
+		beads.Record{ID: "wg-done", Title: "Landed", Parent: "wg-epic", Status: beads.StatusClosed},
+		beads.Record{ID: "wg-held", Title: "Held", Parent: "wg-epic", Status: beads.StatusBlocked, Labels: []string{"needs-human"}},
+	)
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "wg-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := hubserver.NewRegistry(time.Minute, 5*time.Minute, time.Now)
+	wedgedBoard := func(epic string) *hubpb.RepoState {
+		return &hubpb.RepoState{Board: &hubpb.BoardView{Drains: []*hubpb.DrainView{
+			{Id: epic, Kind: "epic", Wedged: true, WedgedReason: "0 workable, 0 in_progress; remaining beads held (needs-human: x)", NeedsHuman: []string{"x"}},
+			{Id: "done-epic", Kind: "epic", Done: true, Wedged: true},
+		}}}
+	}
+	// Two workers on the hub repo push their (stale) local drains; neither
+	// may duplicate the hub:<repo> wake.
+	for i, m := range []string{"m1", "m2"} {
+		id, sess := reg.RegisterDispatched(&hubpb.RegisterRequest{
+			MachineId: m, Host: m, RepoKey: "rk" + m, StateDir: "/tmp/" + m, RepoName: "tehomio/alpha",
+		}, repoID)
+		if err := reg.SetState(id, sess, wedgedBoard(fmt.Sprintf("worker-epic-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	soloID, soloSess := reg.Register(&hubpb.RegisterRequest{
+		MachineId: "m3", Host: "h3", RepoKey: "rk3", StateDir: "/tmp/s3", RepoName: "tehomio/solo",
+	})
+	if err := reg.SetState(soloID, soloSess, wedgedBoard("solo-epic")); err != nil {
+		t.Fatal(err)
+	}
+
+	caller := &fakeCaller{}
+	flow := &supervisorflows.UnblockFlow{Source: &hubsupervisor.ServerUnblockSource{
+		Store:    st,
+		Registry: reg,
+		Caller:   caller,
+		Relay:    hubsupervisor.ServiceRelay{Caller: caller},
+		Trackers: func(r hubstore.Repo) (beads.Client, error) {
+			if r.HubRepoID != repoID {
+				return newFakeDoltTracker("solo"), nil
+			}
+			return tracker, nil
+		},
+	}}
+	env := supervisorflows.Env{
+		Relay:    hubsupervisor.ServiceRelay{Caller: caller},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Now:      time.Now(),
+	}
+	tick := func() map[string]supervisorflows.WakeException {
+		t.Helper()
+		excs, err := flow.Tick(ctx, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]supervisorflows.WakeException{}
+		for _, x := range excs {
+			if x.Kind == supervisorflows.WakeEpicWedged {
+				got[x.DedupKey] = x
+			}
+		}
+		return got
+	}
+
+	got := tick()
+	hubKey := "unblock|epic-wedged|hub:" + repoID + "|wg-epic"
+	soloKey := "unblock|epic-wedged|" + soloID + "|solo-epic"
+	if len(got) != 2 {
+		t.Fatalf("epic-wedged wakes = %v, want exactly %s and %s", slices.Collect(maps.Keys(got)), hubKey, soloKey)
+	}
+	hub, ok := got[hubKey]
+	if !ok || hub.Target != "wg-epic" || hub.Repo != repoID || !strings.Contains(hub.Summary, "needs-human: wg-held") {
+		t.Fatalf("hub wake = %+v (present %v), want wg-epic held by needs-human wg-held", hub, ok)
+	}
+	if solo, ok := got[soloKey]; !ok || solo.Target != "solo-epic" || solo.Repo != "r-solo" {
+		t.Fatalf("standalone wake = %+v (present %v), want solo-epic on r-solo", solo, ok)
+	}
+
+	// Once the held child is picked up the hub epic is no longer wedged.
+	rec, _ := tracker.Show("wg-held")
+	rec.Status = beads.StatusInProgress
+	tracker.mu.Lock()
+	tracker.records["wg-held"] = rec
+	tracker.mu.Unlock()
+	if got := tick(); len(got) != 1 || got[soloKey].Target != "solo-epic" {
+		t.Fatalf("epic-wedged wakes after progress = %v, want only %s", slices.Collect(maps.Keys(got)), soloKey)
+	}
+}
+
+// TestCloseoutSourceNamesTheReposItCouldNotRead pins that a repository the
+// closeout source cannot read is named in a *CloseoutListError beside the
+// epics it did read, so the flow closes no escalation of that repository.
+func TestCloseoutSourceNamesTheReposItCouldNotRead(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	for _, id := range []string{repoID, "r2"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: "tehomio/" + id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutDrain(ctx, hubstore.Drain{
+			HubRepoID: id, BeadID: "ep-1", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetDrainCloseout(ctx, id, "ep-1", &model.EpicCloseout{Epic: "ep-1", Stage: model.CloseoutPROpen, PRNumber: 42}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tracker := newFakeDoltTracker("ep", beads.Record{ID: "ep-1", Title: "Epic 1", IssueType: "epic"})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store: st,
+		Trackers: func(repo hubstore.Repo) (beads.Client, error) {
+			if repo.HubRepoID == "r2" {
+				return nil, errors.New("dolt down")
+			}
+			return tracker, nil
+		},
+	}
+	epics, err := src.Epics(ctx)
+	var partial *supervisorflows.CloseoutListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{"r2"}) {
+		t.Fatalf("Epics err = %v, want a *CloseoutListError naming r2", err)
+	}
+	if len(epics) != 1 || epics[0].Repo != repoID {
+		t.Fatalf("Epics = %+v, want the readable repo's epic", epics)
 	}
 }
 
@@ -379,6 +545,10 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 		Store:          st,
 		Trackers:       func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
 		OnDrainsChange: func(id string) { drainEvents = append(drainEvents, id) },
+		Trains:         st,
+	}
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: true}); err != nil {
+		t.Fatal(err)
 	}
 	epics, err := src.Epics(ctx)
 	if err != nil {
@@ -386,6 +556,11 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 	}
 	if len(epics) != 2 {
 		t.Fatalf("Epics = %+v, want 2 (in-flight + finished research)", epics)
+	}
+	for _, e := range epics {
+		if e.TrainMode != hubstore.ModePatchOnly || !e.ReleaseHold {
+			t.Fatalf("epic %s train = %q hold=%v, want the repo's patch-only release hold", e.Epic, e.TrainMode, e.ReleaseHold)
+		}
 	}
 
 	// CloseEpic closes in Dolt, removes drain idempotently, and fires OnDrainsChange.
@@ -668,6 +843,56 @@ func TestDeployAdapterSourceBlastRadiusHeadCommitAndAttestation(t *testing.T) {
 	}
 }
 
+func TestServerDeploySourceWithholdsPostMergeDeploysUntilIntegrated(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "pm-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newFakeDoltTracker("pm",
+		beads.Record{ID: "pm-epic", Title: "Epic", IssueType: "epic"},
+		beads.Record{ID: "pm-pre", Title: "Deploy staging", Parent: "pm-epic", Labels: []string{"deploy"}},
+		beads.Record{ID: "pm-post", Title: "Deploy prod", Parent: "pm-epic", Labels: []string{"deploy", "post-merge"}},
+	)
+	src := &hubsupervisor.ServerDeploySource{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+	unblocked := func() map[string]bool {
+		t.Helper()
+		list, err := src.Deploys(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, d := range list {
+			out[d.Bead] = d.Unblocked
+		}
+		return out
+	}
+
+	for _, stage := range []model.CloseoutStage{"", model.CloseoutPROpen} {
+		if stage != "" {
+			if err := st.SetDrainCloseout(ctx, repoID, "pm-epic", &model.EpicCloseout{Epic: "pm-epic", Stage: stage}, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := unblocked(); !got["pm-pre"] || got["pm-post"] {
+			t.Fatalf("closeout %q: Unblocked = %v, want pm-pre true and pm-post withheld", stage, got)
+		}
+	}
+
+	if err := st.SetDrainCloseout(ctx, repoID, "pm-epic", &model.EpicCloseout{Epic: "pm-epic", Stage: model.CloseoutPostMerge}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := unblocked(); !got["pm-pre"] || !got["pm-post"] {
+		t.Fatalf("post-merge closeout: Unblocked = %v, want both deploys unblocked", got)
+	}
+}
+
 // TestConcurrentCoexistenceAllSixFlows runs all 6 server-hosted flows (vault,
 // alerts, unblock, closeout, renovate, deploy) + ReleaseTrainWatcher +
 // DeployRunner + Host.IngestAlertWebhook concurrently over shared hubstore,
@@ -886,5 +1111,94 @@ func TestConcurrentCoexistenceAllSixFlows(t *testing.T) {
 
 	if deployExecRunner.count() != 1 || !slices.Contains(tracker.closedIDs(), "co-dep") {
 		t.Fatalf("deployExec=%d closed=%v, want 1 and co-dep closed", deployExecRunner.count(), tracker.closedIDs())
+	}
+}
+
+func TestCloseoutSourceEnumeratesAcceptanceStagesWithTheirGate(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "ep-acc", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDrainCloseout(ctx, repoID, "ep-acc", &model.EpicCloseout{Epic: "ep-acc", Stage: model.CloseoutAcceptanceEscalated, PRNumber: 7}, 0); err != nil {
+		t.Fatal(err)
+	}
+	waivedSHA := strings.Repeat("b", 40)
+	tracker := newFakeDoltTracker("ep", beads.Record{
+		ID: "ep-acc", Title: "Epic", IssueType: "epic", Notes: "openspec=demo-change",
+		Metadata: json.RawMessage(`{"acceptance_json":{"schema_version":1,"status":"waived","head_sha":"` + waivedSHA +
+			`","escalation_reason":"cap","waiver":{"head_sha":"` + waivedSHA + `","actor":"ops","actor_role":"admin","reason":"verified"}}}`),
+	})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Acceptance: func(hubstore.Repo) (lifecycleconfig.Acceptance, error) {
+			return lifecycleconfig.Acceptance{Mode: lifecycleconfig.Point[string]{Value: lifecycleconfig.AcceptanceModeRequired}}, nil
+		},
+	}
+
+	epics, err := src.Epics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(epics) != 1 {
+		t.Fatalf("Epics = %+v, want the acceptance-escalated epic", epics)
+	}
+	e := epics[0]
+	if e.Stage != model.CloseoutAcceptanceEscalated || e.Change != "demo-change" || !e.AcceptanceRequired ||
+		e.AcceptanceStatus != acceptance.StatusWaived || e.AcceptanceHeadSHA != waivedSHA || e.AcceptanceWaivedSHA != waivedSHA {
+		t.Fatalf("epic = %+v, want acceptance-escalated with the required gate, its status, head and admin waiver", e)
+	}
+}
+
+func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "ep-1", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDrainCloseout(ctx, repoID, "ep-1", &model.EpicCloseout{Epic: "ep-1", Stage: model.CloseoutPROpen, PRNumber: 7}, 0); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newFakeDoltTracker("ep", beads.Record{ID: "ep-1", Title: "Epic", IssueType: "epic"})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+
+	if _, err := st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{
+		HubRepoID: repoID, OwnerRole: hubserver.RoleAdmin, OwnerName: "aaron", PRs: []int{7, 9}, Now: time.Unix(1_700_000_000, 0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	epics, err := src.Epics(ctx)
+	if err != nil || len(epics) != 1 {
+		t.Fatalf("Epics = %+v, %v; want 1 epic", epics, err)
+	}
+	if !epics[0].ReleaseOwnerHeld || !slices.Equal(epics[0].ReleaseOwnerPRs, []int{7, 9}) {
+		t.Fatalf("epic owner fields = held:%v prs:%v, want held:true prs:[7 9]", epics[0].ReleaseOwnerHeld, epics[0].ReleaseOwnerPRs)
+	}
+
+	if err := st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	epics, err = src.Epics(ctx)
+	if err != nil || len(epics) != 1 || epics[0].ReleaseOwnerHeld || len(epics[0].ReleaseOwnerPRs) != 0 {
+		t.Fatalf("after return Epics = %+v, %v; want unheld", epics, err)
+	}
+
+	if err := st.PutFlowState(ctx, hubstore.FlowState{
+		FlowName: hubstore.ReleaseOwnerFlowName, StateKey: repoID, SchemaVersion: 1, StateJSON: "{corrupt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if epics, err := src.Epics(ctx); err == nil || len(epics) != 0 {
+		t.Fatalf("corrupt release owner Epics = %+v, %v; want fail-closed error", epics, err)
 	}
 }

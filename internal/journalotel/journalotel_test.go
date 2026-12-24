@@ -63,6 +63,7 @@ func attrMap(r sdklog.Record) map[string]attribute.Value {
 	return m
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Journal appends mirrored as correlated logs (R7)
 func TestEveryAppendProducesACorrelatedLogRecord(t *testing.T) {
 	rec := setup(t)
 	path := jpath(t)
@@ -151,6 +152,8 @@ func TestAppendsWithoutASessionProduceUncorrelatedRecords(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Journal appends mirrored as correlated logs (R7)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Other journal data is exported only as a size (R11)
 func TestArgvIsRecordedAsByteSizeOnly(t *testing.T) {
 	rec := setup(t)
 	argv := []string{"agent", "--token=SENTINEL-argv-9c1e"}
@@ -175,6 +178,7 @@ func TestArgvIsRecordedAsByteSizeOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Other journal data is exported only as a size (R11)
 func TestFreeFormJournalTextIsRecordedAsByteSizeOnly(t *testing.T) {
 	rec := setup(t)
 	path := jpath(t)
@@ -204,6 +208,7 @@ func TestFreeFormJournalTextIsRecordedAsByteSizeOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Scheduler errors and notify messages as logs (R7)
 func TestLogTickErrorsEmitsOneWarnPerError(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	journalotel.LogTickErrors(context.Background(), rec.Providers, "shachar", []string{"e1", "e2"})
@@ -232,6 +237,7 @@ func TestLogTickErrorsEmitsOneWarnPerError(t *testing.T) {
 	journalotel.LogNotify(ctx, nil, "d", "x")
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Scheduler errors and notify messages as logs (R7)
 func TestLogNotifyEmitsAWarn(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	journalotel.LogNotify(context.Background(), rec.Providers, "rust", "hello")
@@ -357,6 +363,7 @@ func TestInstallWithDisabledOrNilProvidersRemovesTheObserver(t *testing.T) {
 
 func removeFile(p string) error { return os.Remove(p) }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Direct-lane run summary and step stall metric
 func TestRunSummaryFlattensStepDurations(t *testing.T) {
 	rec := setup(t)
 	app(t, jpath(t), "scheduler", "run.summary", map[string]any{
@@ -380,6 +387,7 @@ func TestRunSummaryFlattensStepDurations(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Journal data allowlist (R11)
 func TestRunSpawnedTierIsExportedOnTheLogRecord(t *testing.T) {
 	rec := setup(t)
 	path := jpath(t)

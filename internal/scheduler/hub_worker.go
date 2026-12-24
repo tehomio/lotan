@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
@@ -121,10 +122,11 @@ type HubWorker struct {
 
 // hubLease is one lease the worker holds.
 type hubLease struct {
-	id      string
-	fencing uint32
-	beadID  string
-	runID   string
+	id       string
+	fencing  uint32
+	beadID   string
+	runID    string
+	workflow string
 	// acked is whether LeaseAck{accepted: true} was queued; before it, an end
 	// of the lease is a refusal, after it a LeaseReport.
 	acked bool
@@ -132,8 +134,11 @@ type hubLease struct {
 	// run before archiving it, so reconcile reports completed rather than
 	// failed once the archived run leaves board.Runs.
 	reaped bool
-	prURL  string
-	branch string
+	// acceptanceReason holds the bounded "acceptance-report-v1:<json>" payload
+	// (or error text) captured before archiveRun moves <runDir>.
+	acceptanceReason string
+	prURL            string
+	branch           string
 	// vaultFile is the path of this lease's own Vault token file; "" when it
 	// has none (no token, or a lease restored after a restart).
 	vaultFile string
@@ -385,7 +390,8 @@ func (h *HubWorker) holdLease(l *hubpb.DispatchLease, runID, vaultFile string) b
 		h.aborted = slices.Delete(h.aborted, i, i+1)
 		return false
 	}
-	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID, vaultFile: vaultFile}
+	workflow, _ := leaseWorkflow(l.GetWorkflow())
+	h.leases[l.GetLeaseId()] = &hubLease{id: l.GetLeaseId(), fencing: l.GetFencingToken(), beadID: l.GetBeadId(), runID: runID, workflow: workflow, vaultFile: vaultFile}
 	delete(h.fenced, l.GetBeadId())
 	return true
 }
@@ -496,10 +502,34 @@ func (h *HubWorker) fencedBead(beadID string) bool {
 	return ok
 }
 
+// holdsAcceptanceLease reports whether this worker currently holds an
+// acceptance lease for beadID.
+func (h *HubWorker) holdsAcceptanceLease(beadID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, l := range h.leases {
+		if l.beadID == beadID && l.workflow == events.WorkflowAcceptance {
+			return true
+		}
+	}
+	return false
+}
+
 // markReaped remembers that run ended via reap with its bead closed (and
 // captures its latest PR URL and branch) before archiveRun moves the run out
 // of board.Runs.
 func (h *HubWorker) markReaped(run model.RunState) {
+	h.markReapedWithReason(run, "")
+}
+
+// markAcceptanceReaped remembers that an acceptance run ended via reap and
+// attaches the bounded report reason ("acceptance-report-v1:<json>" or
+// capture failure detail) before archiveRun moves <runDir>.
+func (h *HubWorker) markAcceptanceReaped(run model.RunState, reason string) {
+	h.markReapedWithReason(run, reason)
+}
+
+func (h *HubWorker) markReapedWithReason(run model.RunState, acceptanceReason string) {
 	if !run.BeadClosed {
 		return
 	}
@@ -514,6 +544,9 @@ func (h *HubWorker) markReaped(run model.RunState) {
 		}
 		if run.Branch != "" {
 			l.branch = run.Branch
+		}
+		if acceptanceReason != "" {
+			l.acceptanceReason = acceptanceReason
 		}
 		l.reaped = true
 	}
@@ -545,7 +578,15 @@ func (h *HubWorker) reconcile(board model.Board) {
 			continue
 		}
 		if l.reaped || (ok && run.Lifecycle == model.LifecycleReaped && run.BeadClosed) {
-			h.endLocked(l, LeaseOutcomeCompleted, "the run finished")
+			reason := "the run finished"
+			if l.workflow == events.WorkflowAcceptance {
+				if l.acceptanceReason != "" {
+					reason = l.acceptanceReason
+				} else {
+					reason = "acceptance report missing"
+				}
+			}
+			h.endLocked(l, LeaseOutcomeCompleted, reason)
 			continue
 		}
 		h.endLocked(l, LeaseOutcomeFailed, "the run ended without closing its bead")
@@ -648,7 +689,22 @@ func (b hubBeads) SetMetadata(beadID string, metadata json.RawMessage) error {
 	if b.hw.fencedBead(beadID) {
 		return nil
 	}
+	if b.hw.holdsAcceptanceLease(beadID) && metadataContainsKey(metadata, acceptance.MetadataKey) {
+		return errs.Beadsf("hub worker holding an acceptance lease for %s may not write %s directly", beadID, acceptance.MetadataKey)
+	}
 	return b.Client.SetMetadata(beadID, metadata)
+}
+
+func metadataContainsKey(metadata json.RawMessage, key string) bool {
+	if len(metadata) == 0 {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(metadata, &obj); err != nil {
+		return false
+	}
+	_, ok := obj[key]
+	return ok
 }
 
 // restoreLeases, once per Scheduler, re-queues every LeaseReport the
@@ -680,7 +736,7 @@ func (s *Scheduler) restoreLeases(full model.Board, report *TickReport) {
 		if _, done := ended[id]; id == "" || done {
 			continue
 		}
-		s.hubWorker.restore(hubLease{id: id, fencing: fencingOf(claimed.Data[events.RunClaimedFencingTokenKey]), beadID: run.BeadID, runID: run.RunID})
+		s.hubWorker.restore(hubLease{id: id, fencing: fencingOf(claimed.Data[events.RunClaimedFencingTokenKey]), beadID: run.BeadID, runID: run.RunID, workflow: run.Workflow})
 	}
 }
 
@@ -771,6 +827,35 @@ func (s *Scheduler) abortLeases(
 	return nil
 }
 
+// releaseParkedHubRun finishes a parked run's local lifecycle in hub-worker
+// mode once flagging is complete: reloads the run after parkOne and leaves it
+// active when !ParkFlagged || ParkLabelPending so the next tick retries the
+// comment or ParkLabel add (the lease was already ended in parkOne). Once
+// fully flagged, it ends the lease idempotently with LeaseOutcomeParked,
+// records run.released, finishes its telemetry session as parked, and archives
+// the run directory without stripping ParkLabel so the bead stays flagged for
+// a person while the worker slot frees and a later hub re-dispatch starts
+// afresh on this worker.
+func (s *Scheduler) releaseParkedHubRun(runID string, report *TickReport) error {
+	run, err := s.Store.LoadRun(runID)
+	if err != nil {
+		return err
+	}
+	if !run.ParkFlagged || run.ParkLabelPending {
+		return nil
+	}
+	reason := parkReason(run)
+	s.hubWorker.end(run.BeadID, LeaseOutcomeParked, reason)
+	if _, err := s.Store.Record(run.RunID, events.RunReleased, map[string]any{"reason": "parked: " + reason}, events.ActorScheduler); err != nil {
+		return err
+	}
+	s.finishSession(run.RunID, sessiontrace.OutcomeParked, "", report)
+	if _, err := s.archiveRunWith(run.RunID, report, nil, true); err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("%s: archiving the parked hub run: %v", run.RunID, err))
+	}
+	return nil
+}
+
 // leaseWorkflow maps a lease's workflow onto a candidate's; ok is false for
 // one this worker does not run.
 func leaseWorkflow(workflow string) (string, bool) {
@@ -779,6 +864,8 @@ func leaseWorkflow(workflow string) (string, bool) {
 		return "", true
 	case events.WorkflowResearch:
 		return events.WorkflowResearch, true
+	case events.WorkflowAcceptance:
+		return events.WorkflowAcceptance, true
 	}
 	return "", false
 }
@@ -915,7 +1002,7 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 	candidate := leaseCandidate(l)
 	runID := runIDFor(candidate)
 	gate := ""
-	if candidate.Workflow != events.WorkflowResearch {
+	if candidate.Workflow != events.WorkflowResearch && candidate.Workflow != events.WorkflowAcceptance {
 		var err error
 		if gate, err = s.claimGate(candidate.Labels); err != nil {
 			reason := fmt.Sprintf("claim refused: %v", err)

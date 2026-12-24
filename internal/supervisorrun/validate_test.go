@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -27,12 +28,21 @@ func (stubFixBeads) FileFixBead(context.Context, string, supervisorflows.FixBead
 	return "", nil
 }
 
+type stubDevOpsStateStore struct{}
+
+func (stubDevOpsStateStore) Load(context.Context) ([]byte, bool, error) { return nil, false, nil }
+func (stubDevOpsStateStore) Save(context.Context, int, []byte, time.Time) error {
+	return nil
+}
+
 // allEnabled is a supervisor config with every built-in plugin switched on.
 func allEnabled() config.Supervisor {
 	sup := config.Supervisor{}
 	sup.Alerts.Enabled = true
 	sup.Closeout.Enabled = true
 	sup.Deploy.Enabled = true
+	sup.DevOps.Enabled = true
+	sup.Defects.Enabled = true
 	sup.HostHygiene.Enabled = true
 	sup.Renovate.Enabled = true
 	sup.SelfRelease.Enabled = true
@@ -50,6 +60,8 @@ type wiredFlows struct {
 	release  *supervisorflows.SelfReleaseFlow
 	alerts   *supervisorflows.AlertsFlow
 	renovate *supervisorflows.RenovateFlow
+	devops   *supervisorflows.DevOpsFlow
+	defects  *supervisorflows.DefectsFlow
 	security *supervisorflows.SecurityFlow
 }
 
@@ -63,12 +75,20 @@ func wiredRunner(t *testing.T) (RunnerConfig, *wiredFlows) {
 		release:  &supervisorflows.SelfReleaseFlow{Git: rel, CI: rel, Host: rel, Approvals: rel},
 		alerts:   &supervisorflows.AlertsFlow{Beads: stubAlertBeads{}, FeedClient: &supervisorflows.AlertsFeedClient{}},
 		renovate: &supervisorflows.RenovateFlow{Beads: stubFixBeads{}},
+		devops: &supervisorflows.DevOpsFlow{
+			Targets:    func(context.Context) ([]supervisorflows.DevOpsTarget, error) { return nil, nil },
+			StateStore: stubDevOpsStateStore{},
+		},
+		defects: &supervisorflows.DefectsFlow{
+			Beads:   &supervisorflows.FakeDefectBeads{},
+			Targets: func(context.Context) ([]supervisorflows.DefectsTarget, error) { return nil, nil },
+		},
 		security: &supervisorflows.SecurityFlow{
 			Beads:   &supervisorflows.FakeSecurityBeads{},
 			Targets: func(context.Context) ([]supervisorflows.SecurityTarget, error) { return nil, nil },
 		},
 	}
-	reg, err := supervisorflows.NewRegistry(w.closeout, w.unblock, w.deploy, w.release, w.alerts, w.renovate, w.security)
+	reg, err := supervisorflows.NewRegistry(w.closeout, w.unblock, w.deploy, w.release, w.alerts, w.renovate, w.defects, w.devops, w.security)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +149,10 @@ func TestValidateRunnerWiringRefusesAnyUnwiredEnabledPlugin(t *testing.T) {
 		{"alerts beads", "alerts", func(_ *RunnerConfig, w *wiredFlows) { w.alerts.Beads = nil }},
 		{"alerts feed client", "alerts", func(_ *RunnerConfig, w *wiredFlows) { w.alerts.FeedClient = nil }},
 		{"renovate beads", "renovate", func(_ *RunnerConfig, w *wiredFlows) { w.renovate.Beads = nil }},
+		{"devops targets", "devops", func(_ *RunnerConfig, w *wiredFlows) { w.devops.Targets = nil }},
+		{"devops state store", "devops", func(_ *RunnerConfig, w *wiredFlows) { w.devops.StateStore = nil }},
+		{"defects beads", "defects", func(_ *RunnerConfig, w *wiredFlows) { w.defects.Beads = nil }},
+		{"defects store", "defects", func(_ *RunnerConfig, w *wiredFlows) { w.defects.Targets = nil }},
 		{"security beads", "security", func(_ *RunnerConfig, w *wiredFlows) { w.security.Beads = nil }},
 		{"security store", "security", func(_ *RunnerConfig, w *wiredFlows) { w.security.Targets = nil }},
 		{"forge", "closeout", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Forge = nil }},

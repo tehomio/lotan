@@ -1,0 +1,12 @@
+{
+  "schema": "lotan.release.owner/v1",
+  "hubRepoId": "acme/alpha",
+  "ownerRole": "admin",
+  "ownerName": "aaron",
+  "prs": [510],
+  "epics": ["lotan-e1"],
+  "note": "0.17.0 by hand",
+  "takenAt": "2026-12-22T18:00:00Z",
+  "lastActiveAt": "2026-12-22T18:05:00Z",
+  "generation": 1
+}

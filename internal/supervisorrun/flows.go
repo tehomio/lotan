@@ -24,6 +24,13 @@ const (
 	maxFlowErrorBytes = 256
 )
 
+func (r *Runner) flowPollInterval() time.Duration {
+	if r.cfg.FlowPollInterval > 0 {
+		return r.cfg.FlowPollInterval
+	}
+	return FlowPollInterval
+}
+
 // Control actions that run a flow on demand, by the flow each one triggers.
 var controlFlows = map[string]string{
 	"self_release": "self_release",
@@ -33,7 +40,7 @@ type flowResult struct {
 	name    string
 	trigger string
 	wakes   []supervisorflows.WakeException
-	emitted map[string]bool
+	report  supervisorflows.FlowReport
 	err     error
 }
 
@@ -97,7 +104,7 @@ func (r *Runner) startFlow(name, trigger string) bool {
 		defer cancel()
 		rep, err := r.cfg.Flows.RunReport(ctx, name, env)
 		select {
-		case r.flowResults <- flowResult{name: name, trigger: trigger, wakes: rep.Wakes, emitted: rep.Emitted, err: err}:
+		case r.flowResults <- flowResult{name: name, trigger: trigger, wakes: rep.Wakes, report: rep, err: err}:
 		case <-parent.Done():
 		}
 	}()
@@ -136,13 +143,13 @@ func (r *Runner) onFlowResult(res flowResult) {
 		fs.Wakes += len(res.wakes)
 		s.Flows[res.name] = fs
 		if res.err == nil {
-			for _, c := range pruneEscalations(s, res.name, res.emitted) {
+			for _, c := range pruneEscalations(s, res.name, res.report) {
 				closed = append(closed, c.ID)
 			}
 		}
 		for i, e := range res.wakes {
 			if e.Severity != supervisorflows.WakeActionable {
-				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now)
+				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now, time.Time{})
 			}
 		}
 	})

@@ -35,6 +35,9 @@ effort = "low"
 
 [personas.architect]
 tier = "capable"
+[personas.architecture-diagrammer]
+tier = "capable"
+effort = "medium"
 [personas.architecture-documenter]
 tier = "capable"
 effort = "medium"
@@ -51,6 +54,8 @@ tier = "balanced"
 tier = "capable"
 [personas.principal-architect]
 tier = "frontier"
+[personas.qa-breaker]
+tier = "capable"
 [personas.release-mechanic]
 tier = "efficient"
 [personas.review-appsec]

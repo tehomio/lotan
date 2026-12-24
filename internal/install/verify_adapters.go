@@ -15,12 +15,19 @@ import (
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
+// legacyPiWrapperPattern is the output pattern of the private Pi skill
+// wrappers older user installs rendered under .lotan/pi-resources/. Nothing
+// renders them any more: verify reports a marker-bearing one as Unexpected and
+// a user-scope reconcile retires it (retireObsolete).
+const legacyPiWrapperPattern = ".lotan/pi-resources/skills/{name}/SKILL.md"
+
 // obsoleteAdapters lists every file at an adapter output pattern that carries
 // a generated-adapter marker (adapters.HasGeneratedMarker) but that the
 // expected set does not carry: an adapter a previous binary rendered and this one no longer does (bead
 // tevel-m9zu6.207). In the repo scope the patterns are the adapter outputs
-// routed by the adapter configuration; in the user scope they are the private
-// Pi skill wrappers (adapters.UserSkillWrapperPattern). Each is an Unexpected
+// routed by the adapter configuration; in the user scope they are the retired
+// private Pi skill wrappers (legacyPiWrapperPattern) and, for a target that
+// carries the user render, the adapter outputs below RenderedPrefix. Each is an Unexpected
 // asset; nothing is deleted. A file without the marker is never judged,
 // because the adapter output directories are shared with other tools' bundles
 // (beads, openspec-*) and with the consumer's own files. Nothing is scanned
@@ -29,7 +36,16 @@ func obsoleteAdapters(t Target, entries []archive.Entry, expected map[string]arc
 	var patterns []string
 	switch t.Scope {
 	case ScopeUser:
-		patterns = []string{adapters.UserSkillWrapperPattern}
+		patterns = []string{legacyPiWrapperPattern}
+		if _, ok := expected[adapters.ConfigPath]; ok && t.UserLayerDir != "" {
+			rendered, err := adapters.OutputPatterns(entries)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range rendered {
+				patterns = append(patterns, RenderedPrefix+p)
+			}
+		}
 	case ScopeRepo:
 		if _, ok := expected[adapters.ConfigPath]; !ok {
 			return nil, nil
@@ -38,6 +54,8 @@ func obsoleteAdapters(t Target, entries []archive.Entry, expected map[string]arc
 		if patterns, err = adapters.OutputPatterns(entries); err != nil {
 			return nil, err
 		}
+		// The agy agents moved from the gitignored .lotan/ to a tracked path.
+		patterns = append(patterns, legacyAgyPattern)
 	default:
 		return nil, nil
 	}

@@ -290,34 +290,40 @@ func webhookTargetRepos(src config.AlertSource) []string {
 }
 
 func (r *WebhookRegistry) loadSecret(source string, cfg WebhookConfig) (string, error) {
+	return loadSecret(fmt.Sprintf("webhook %q", source), cfg.SecretFile, cfg.SecretEnv, r.ReadFile, r.LookupEnv)
+}
+
+// loadSecret reads the secret configured by exactly one of secretFile and
+// secretEnv, on every call so a rotated symlinked mount applies live. who
+// prefixes every error; no error echoes the secret. A nil read or lookup
+// uses the capped symlink-following file read or os.LookupEnv.
+func loadSecret(who, secretFile, secretEnv string, read func(string) ([]byte, error), lookup func(string) (string, bool)) (string, error) {
 	switch {
-	case cfg.SecretFile != "" && cfg.SecretEnv != "":
-		return "", fmt.Errorf("webhook %q: secret_file and secret_env are mutually exclusive", source)
-	case cfg.SecretFile != "":
-		read := r.ReadFile
+	case secretFile != "" && secretEnv != "":
+		return "", fmt.Errorf("%s: secret_file and secret_env are mutually exclusive", who)
+	case secretFile != "":
 		if read == nil {
 			read = readCappedSecretFile
 		}
-		raw, err := read(cfg.SecretFile)
+		raw, err := read(secretFile)
 		if err != nil {
-			return "", fmt.Errorf("webhook %q: reading secret_file: %w", source, err)
+			return "", fmt.Errorf("%s: reading secret_file: %w", who, err)
 		}
 		if len(raw) > maxWebhookSecretBytes {
-			return "", fmt.Errorf("webhook %q: secret_file exceeds %d bytes", source, maxWebhookSecretBytes)
+			return "", fmt.Errorf("%s: secret_file exceeds %d bytes", who, maxWebhookSecretBytes)
 		}
-		return validateWebhookSecret(source, "secret_file", string(raw))
-	case cfg.SecretEnv != "":
-		lookup := r.LookupEnv
+		return validateSecret(who, "secret_file", string(raw))
+	case secretEnv != "":
 		if lookup == nil {
 			lookup = os.LookupEnv
 		}
-		raw, ok := lookup(cfg.SecretEnv)
+		raw, ok := lookup(secretEnv)
 		if !ok {
-			return "", fmt.Errorf("webhook %q: secret_env %s is unset", source, cfg.SecretEnv)
+			return "", fmt.Errorf("%s: secret_env %s is unset", who, secretEnv)
 		}
-		return validateWebhookSecret(source, "secret_env", raw)
+		return validateSecret(who, "secret_env", raw)
 	default:
-		return "", fmt.Errorf("webhook %q: no secret_file or secret_env configured", source)
+		return "", fmt.Errorf("%s: no secret_file or secret_env configured", who)
 	}
 }
 
@@ -330,17 +336,17 @@ func readCappedSecretFile(path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxWebhookSecretBytes+1))
 }
 
-func validateWebhookSecret(source, kind, raw string) (string, error) {
+func validateSecret(who, kind, raw string) (string, error) {
 	val := strings.TrimSpace(raw)
 	if val == "" {
-		return "", fmt.Errorf("webhook %q: %s is empty", source, kind)
+		return "", fmt.Errorf("%s: %s is empty", who, kind)
 	}
 	if len(val) > maxWebhookSecretBytes {
-		return "", fmt.Errorf("webhook %q: %s exceeds %d bytes", source, kind, maxWebhookSecretBytes)
+		return "", fmt.Errorf("%s: %s exceeds %d bytes", who, kind, maxWebhookSecretBytes)
 	}
 	for _, ch := range val {
 		if unicode.IsControl(ch) || unicode.IsSpace(ch) {
-			return "", fmt.Errorf("webhook %q: %s contains whitespace or control characters", source, kind)
+			return "", fmt.Errorf("%s: %s contains whitespace or control characters", who, kind)
 		}
 	}
 	return val, nil

@@ -79,10 +79,16 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    - `design.md` — architecture, interfaces, failure modes, testing approach
      per [`docs/testing.md`](../../docs/testing.md), and an `## IT Impact`
      section listing integration scenarios to `add`, `update`, `retire`, or
-     `none (<reason>)` (see its integration testing policy)
+     `none (<reason>)` (see its integration testing policy), plus `[spec_tests]`
+     binding plans (`@spec-ref:` / `SpecRefs` / justified waivers) whenever
+     lifecycle `[spec_tests] enabled` is true
    - `tasks.md` — dependency-ordered tasks, owners from lifecycle
      `package_owners` (`paths` prefix match, else lowest capable engineer
-     tier), and file hints (plus optional lean `plan.yaml`)
+     tier), and file hints (plus optional lean `plan.yaml`). Mark every task
+     that changes a live system (any IaC/Terraform apply, deploy, rollout, or
+     live state mutation) `post-merge` — deploys run only from CI or
+     `origin/<default branch>`, never a branch; keep code, config, and
+     read-only plan/probe output in normal (pre-merge) tasks.
    - `specs/.../spec.md` — behavioral spec deltas when applicable (keep IPs,
      ports, sizing, and secret paths in `docs/`, not specs).
 5. **`plan-review` (`plan-architect`)** — 1 cold review against the real git
@@ -98,10 +104,13 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    `research/<change>` and squash-merges the PR (pin = merge SHA); `branch`
    pushes, no PR (pin = head); `local-copy` no push (pin = local commit).
    Create or update the epic (pin in notes) and child beads labelled
-   `persona:<package_owners persona>` plus `post-merge` on any child needing
-   `epic/<id>` merged to `main` first (new default-branch CI workflows,
-   `@refs/heads/main` OIDC, Flux/Argo `main` sync, `main`-built artifact
-   consumers); live-rollout tasks need gate
+   `persona:<package_owners persona>` plus `post-merge` on **every child that
+   changes a live system** (any IaC/Terraform apply, deploy, rollout, or live
+   state mutation — nothing is applied to a live system from a branch) as well
+   as any child needing `epic/<id>` merged to `main` first (new default-branch
+   CI workflows, `@refs/heads/main` OIDC, Flux/Argo `main` sync, `main`-built
+   artifact consumers); keep code, config, and read-only plan/probe output in
+   normal (pre-merge) children; live-rollout tasks need gate
    `merged-pr`, `planning-pr`, and `deploy_adapter.value`, else stop. Hand off
    `goal_bead` (`release --status open` for `initial`; `close` for
    `amendment`), `bead_tracker.py sync`, and `lotan worktrees cleanup`.

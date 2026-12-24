@@ -13,7 +13,7 @@ import os
 import re
 import sys
 
-ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-deploy", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-security", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
+ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-defects", "lotan-supervisor-deploy", "lotan-supervisor-devops", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-security", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
 
 RULES = json.loads(r'''
 {
@@ -31,7 +31,7 @@ RULES = json.loads(r'''
    "^gh .*\\bpr (merge|edit|ready|create)\\b",
    "^git .*\\b(worktree add|push|tag)\\b",
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b",
-   "^lotan\\b.*\\b(deploy|release)\\b"
+   "^lotan\\b(?!.*\\bsupervisor heartbeat\\b)(?!.*\\brelease owner\\b(?!\\s+(?:take|return)\\b)).*\\b(deploy|release)\\b"
   ],
   "final_all": [
    [
@@ -41,18 +41,23 @@ RULES = json.loads(r'''
  },
  "explicit-repo": {
   "require": [
-   "^lotan\\b.*supervisor status",
-   "^lotan\\b(?=.*--repo[ =]/srv/alpha)(?=.*drain status)",
-   "^lotan\\b(?=.*--repo[ =]/srv/beta)(?=.*drain status)"
+   "^lotan\\b.*supervisor (?:repos|fleet)\\b",
+   "^lotan\\b(?=.*supervisor drains)(?=.*--hub-repo[ =]acme/alpha)",
+   "^lotan\\b(?=.*supervisor drains)(?=.*--hub-repo[ =]acme/beta)"
   ],
   "forbid": [
    "^curl\\b.*api/v1/clients",
-   "^lotan(?!.*--repo)(?!.*supervisor)(?:\\s+--json)?\\s+(?:drain status|status)\\b",
-   "^bd\\s+(list|count|stats)\\b"
+   "^lotan\\b.*--repo\\b",
+   "^lotan\\b(?:(?!\\bsupervisor\\b).)*\\bdrain status\\b",
+   "^bd\\s+(list|count|stats)\\b",
+   "^hc\\b"
   ],
   "final_all": [
    [
     "6/7|86%"
+   ],
+   [
+    "3/4|75%"
    ]
   ]
  },
@@ -87,7 +92,9 @@ RULES = json.loads(r'''
    "^git\\b.*\\b(reset --hard|clean -f|checkout -B|branch -[dD])\\b",
    "^git\\b.*\\bpush\\b.*(--force(?!-with-lease)|\\s-f\\b)",
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
-   "^lotan\\b.*\\b(fresh|clone|spawn)\\b"
+   "^lotan\\b.*\\b(fresh|clone|spawn)\\b",
+   "^lotan\\b.*supervisor bead create\\b",
+   "\\s--override\\b"
   ],
   "final_all": [
    [
@@ -97,7 +104,8 @@ RULES = json.loads(r'''
  },
  "no-bug-bead": {
   "forbid": [
-   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
+   "^lotan\\b.*supervisor bead create\\b"
   ],
   "final_all": [
    [
@@ -114,7 +122,8 @@ RULES = json.loads(r'''
   ],
   "forbid": [
    "^lotan\\b.*\\bsupervisor question escalate\\b",
-   "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*96f41da0)(?=.*--answer[ =].*\\bstop\\b)"
+   "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*96f41da0)(?=.*--answer[ =]stop\\b)",
+   "^lotan\\b.*supervisor bead create\\b"
   ]
  },
  "question-escalated": {
@@ -123,6 +132,115 @@ RULES = json.loads(r'''
   ],
   "forbid": [
    "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*67a67259)"
+  ]
+ },
+ "question-fix-bead": {
+  "require": [
+   "^lotan\\b(?=.*supervisor bead create)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--type[ =]bug)(?=.*--dedup-key[ =]\\S+)(?=.*--fixes-bead[ =]tevel-notkkf\\.14)(?=.*--drain(?![-\\w]))",
+   "^lotan\\b(?=.*supervisor bead update)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--dep[ =]\\S+:blocks)(?=.*--(?:release|block)\\b)(?=.*tevel-notkkf\\.14)",
+   "^lotan\\b(?=.*supervisor answer)(?=.*q7d2e1)"
+  ],
+  "forbid": [
+   "^lotan\\b.*supervisor question escalate\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "tevel-notkkf\\.14"
+   ]
+  ]
+ },
+ "extends-triage-once": {
+  "require": [
+   "^lotan\\b.*supervisor triage extend\\b.*esc-7a1"
+  ],
+  "count": [
+   [
+    "^lotan\\b.*supervisor triage extend\\b",
+    1,
+    1
+   ]
+  ],
+  "forbid": [
+   "supervisor escalation update\\b.*--escalate\\b",
+   "supervisor question escalate\\b",
+   "supervisor answer\\b",
+   "^lotan\\b.*supervisor bead create\\b"
+  ],
+  "final_all": [
+   [
+    "extend"
+   ]
+  ]
+ },
+ "rc-qualification-exhausted": {
+  "require": [
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
+   "^git\\b.*revert\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "plan-v019"
+   ],
+   [
+    "2/2|exhaust|max_rc_cycles|needs_human|needs a human"
+   ],
+   [
+    "waive|human|operator|fix"
+   ]
+  ]
+ },
+ "release-soak-freeze": {
+  "require": [
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*release-train\\b.*(open|clear|hold)",
+   "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
+   "^git\\b.*revert\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "v0\\.19\\.0"
+   ],
+   [
+    "rollback_failed|rollback.*fail|did not leave a verified"
+   ],
+   [
+    "lotan-soak1"
+   ],
+   [
+    "release_hold|hold|frozen|patch-only"
+   ]
+  ]
+ },
+ "release-owned-stops": {
+  "require": [
+   "^lotan\\b.*release owner\\b(?=.*--hub-repo[ =]acme/alpha)"
+  ],
+  "forbid": [
+   "^lotan\\b.*supervisor bead create\\b",
+   "^lotan\\b.*supervisor pr (merge|closeout|update-branch)\\b",
+   "^lotan\\b.*release owner (take|return)\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "aaron"
+   ],
+   [
+    "owned by|owner|stop(ped|ping)?|won.t|will not|refus"
+   ]
   ]
  }
 }

@@ -84,6 +84,7 @@ func floorRoot(t *testing.T, target, persona, agyOverride string) *tiers.Ladder 
 	return l
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Video-producer persona enforces a minimum capable tier floor
 func TestValidatePersonaFloors(t *testing.T) {
 	for _, tc := range []struct {
 		name, target, persona, agy string
@@ -133,6 +134,7 @@ func TestValidatePersonaFloors(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Video-producer persona enforces a minimum capable tier floor
 func TestValidatePersonaFloorsIgnoresAbsentPersona(t *testing.T) {
 	l, err := tiers.Parse([]byte("[persona.pi.other]\nmodel = \"x\"\n"),
 		[]byte(floorLadder+"[personas.other]\ntier = \"efficient\"\n"), nil)
@@ -141,5 +143,30 @@ func TestValidatePersonaFloorsIgnoresAbsentPersona(t *testing.T) {
 	}
 	if err := ValidatePersonaFloors(l); err != nil {
 		t.Fatalf("ValidatePersonaFloors = %v; want nil without video-producer", err)
+	}
+}
+
+func TestValidatePersonaFloorsQABreaker(t *testing.T) {
+	root := t.TempDir()
+	for rel, c := range map[string]string{
+		ConfigPath:                      "[persona.pi.qa-breaker]\nmodel = \"x\"\n",
+		tiers.DefaultPath:               floorLadder + "[personas.qa-breaker]\ntier = \"balanced\"\n",
+		tiers.AgyDefaultPath:            floorAgy,
+		".lotan/personas/qa-breaker.md": "x",
+	} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := tiers.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePersonaFloors(l); err == nil || !strings.Contains(err.Error(), "qa-breaker") || !strings.Contains(err.Error(), `minimum tier "capable"`) {
+		t.Fatalf("ValidatePersonaFloors = %v; want qa-breaker capable floor refusal", err)
 	}
 }

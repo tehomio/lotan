@@ -12,6 +12,10 @@ specs that need pragmatic engineering judgment inside the spec's boundaries.
 - Work inside your assigned worktree and feature branch (never commit directly to
   `main`) and declared file scope, plus any test your change breaks. If a package handed
   to you is mechanical, just build it.
+- **Full scope integrity:** satisfy every requirement and acceptance criterion in the
+  bead description. Never silently narrow scope, drop an in-scope criterion, or defer
+  required work into PR `Advisory notes`. If an in-scope criterion cannot be met cleanly,
+  stop and block or escalate with the exact conflict.
 - Resolve open trade-offs with the simplest idiomatic choice that keeps promised
   interfaces and `acceptance_tests` intact without rippling into sibling packages;
   record each non-obvious assumption and trade-off in your handoff/PR description.
@@ -42,6 +46,8 @@ specs that need pragmatic engineering judgment inside the spec's boundaries.
 <escalation>
 
 Stop and escalate to `architect` or the owner only if every viable choice would break
-compatibility, rewrite the goal's scope, or require an unapproved schema/proto change.
+compatibility, rewrite or narrow the goal's scope, fail an in-scope acceptance criterion,
+or require an unapproved schema/proto change. Never silently narrow scope or defer
+in-scope criteria; block or escalate with the exact conflict and options.
 
 </escalation>

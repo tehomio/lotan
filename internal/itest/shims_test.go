@@ -58,8 +58,9 @@ var shimHandlers = map[string]func(*shimIO) int{
 
 // ShimCall is one recorded invocation.
 type ShimCall struct {
-	Args []string `json:"args"`
-	Dir  string   `json:"dir,omitempty"`
+	Args []string          `json:"args"`
+	Dir  string            `json:"dir,omitempty"`
+	Env  map[string]string `json:"env,omitempty"`
 }
 
 // shimIO is one shim invocation's argv, state dir and standard streams.
@@ -71,6 +72,14 @@ type shimIO struct {
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
+	env    func(string) string
+}
+
+func (s *shimIO) getenv(k string) string {
+	if s.env != nil {
+		return s.env(k)
+	}
+	return os.Getenv(k)
 }
 
 func (s *shimIO) call() ShimCall { return ShimCall{Args: slices.Clone(s.args), Dir: s.cwd} }
@@ -162,11 +171,36 @@ func loadShimState(dir, tool string, v any) error {
 }
 
 func saveShimState(dir, tool string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(shimStatePath(dir, tool), b, 0o600)
+	return writeAtomicData(shimStatePath(dir, tool), b, 0o600)
+}
+
+// writeAtomicData writes b to a temp file beside path and renames it into
+// place, so a concurrent reader sees the old file or the new one, never a torn
+// one. Unlike writeAtomic, it does not take syscall.ForkLock because data files
+// are never exec'd.
+func writeAtomicData(path string, b []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(b)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // writeAtomic writes b to a temp file beside path and renames it into place,
@@ -232,8 +266,14 @@ func (e *Env) InstallShim(tool string, state any) {
 			e.t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
-		" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
+	var script string
+	if socketShims[tool] && bins.ShimClient != "" && bins.ShimSock != "" {
+		script = "#!/bin/sh\nexec " + shellQuote(bins.ShimClient) + " " +
+			shellQuote(bins.ShimSock) + " " + shellQuote(tool) + " " + shellQuote(e.ShimDir) + ` "$@"` + "\n"
+	} else {
+		script = "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
+			" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
+	}
 	if err := writeAtomic(filepath.Join(e.BinDir, tool), []byte(script), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
@@ -427,6 +467,10 @@ func bdShim(s *shimIO) int {
 		}
 		flags, pos := splitArgv(s.args[1:], "status", "reason", "limit", "format", "closed-after", "title", "type", "priority", "actor", "assignee")
 		switch s.args[0] {
+		case "init":
+			// `lotan init --stealth` initializes its private tracker; the
+			// shim's state is the tracker, so there is nothing to create.
+			return 0
 		case "ready":
 			out := []BdBead{}
 			for _, b := range st.Beads {
@@ -459,7 +503,7 @@ func bdShim(s *shimIO) int {
 			if len(pos) == 0 {
 				return s.unsupported()
 			}
-			actor := cmp.Or(flags["actor"], os.Getenv("BEADS_ACTOR"), st.Actor)
+			actor := cmp.Or(flags["actor"], s.getenv("BEADS_ACTOR"), st.Actor)
 			for _, id := range pos {
 				b := st.find(id)
 				if b == nil {
@@ -620,6 +664,11 @@ type GhState struct {
 	Statuses map[string]GhCombinedStatus `json:"statuses"`
 	PRs      []map[string]any            `json:"prs"`
 	Calls    []ShimCall                  `json:"calls"`
+	// ActionsRuns are the raw workflow_runs objects `gh api --include
+	// repos/{owner}/{repo}/actions/runs` returns (newest first), and
+	// ActionsJobs the jobs of each run by decimal run id.
+	ActionsRuns []map[string]any            `json:"actions_runs,omitempty"`
+	ActionsJobs map[string][]map[string]any `json:"actions_jobs,omitempty"`
 }
 
 // patForbiddenField is what a fine-grained PAT cannot read (checks:read).
@@ -655,6 +704,9 @@ func ghShim(s *shimIO) int {
 			}
 			return s.fail("no pull requests found for %q", pos[0])
 		}
+		if s.args[0] == "api" && slices.Contains(s.args, "--include") {
+			return st.actionsAPI(s)
+		}
 		if s.args[0] == "api" {
 			sha, ok := commitStatusSHA(s.args[1])
 			if !ok {
@@ -668,6 +720,28 @@ func ghShim(s *shimIO) int {
 		}
 		return s.unsupported()
 	})
+}
+
+// actionsAPI answers `gh api --include` for the Actions run list and the jobs
+// of one run attempt: a status line, headers, a blank line and the JSON body.
+func (st *GhState) actionsAPI(s *shimIO) int {
+	path := s.args[len(s.args)-1]
+	var body any
+	switch {
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/actions/runs?"):
+		body = map[string]any{"workflow_runs": st.ActionsRuns}
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/actions/runs/") && strings.Contains(path, "/attempts/"):
+		id, _, _ := strings.Cut(strings.TrimPrefix(path, "repos/{owner}/{repo}/actions/runs/"), "/")
+		body = map[string]any{"jobs": st.ActionsJobs[id]}
+	default:
+		return s.unsupported()
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return s.fail("encode: %v", err)
+	}
+	_, _ = fmt.Fprintf(s.stdout, "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-RateLimit-Remaining: 4000\r\n\r\n%s\n", raw)
+	return 0
 }
 
 // commitStatusSHA matches repos/{owner}/{repo}/commits/<sha>/status.
@@ -794,7 +868,14 @@ func (st *PiState) reply() string {
 func piShim(s *shimIO) int {
 	var reply string
 	code := runLocked(s, func(st *PiState) int {
-		st.Calls = append(st.Calls, s.call())
+		call := s.call()
+		call.Env = map[string]string{}
+		for _, k := range []string{"LOTAN_ASSETS_ROOT", "LOTAN_RENDERED_ROOT", "LOTAN_TRACKER_IDENTITY"} {
+			if v := os.Getenv(k); v != "" {
+				call.Env[k] = v
+			}
+		}
+		st.Calls = append(st.Calls, call)
 		reply = st.reply()
 		return 0
 	})
@@ -879,12 +960,14 @@ type AgyCommand struct {
 	// SystemPromptAppend is session/new's
 	// params._meta.antigravity.systemPrompt.append.
 	SystemPromptAppend string `json:"system_prompt_append,omitempty"`
+	// MCPServers is session/new's params.mcpServers, verbatim.
+	MCPServers json.RawMessage `json:"mcp_servers,omitempty"`
 }
 
 // AgyState is the agy shim. Invoked as `agy acp ...` it is an ACP agent
-// (JSON-RPC 2.0, one message per line): Reply, EscalateTriage, UsedTokens and
-// Commands apply. With any other argv it is one-shot: every run prints Output
-// and exits ExitCode.
+// (JSON-RPC 2.0, one message per line): Reply, EscalateTriage, CrashOn,
+// UsedTokens and Commands apply. With any other argv it is one-shot: every
+// run prints Output and exits ExitCode.
 type AgyState struct {
 	Output   string `json:"output"`
 	ExitCode int    `json:"exit_code"`
@@ -893,6 +976,11 @@ type AgyState struct {
 	// EscalateTriage, when set to a lotan binary path, causes the ACP shim to
 	// run `lotan supervisor question escalate <id>` for every triage wake.
 	EscalateTriage string `json:"escalate_triage,omitempty"`
+	// CrashOn, when set, makes the first session/prompt whose text contains
+	// it crash the process: it prints "mcp env NAME=VALUE" to stderr for every
+	// env entry of the session's mcpServers, then exits 1 without answering.
+	// It fires once (the shim clears it).
+	CrashOn string `json:"crash_on,omitempty"`
 	// UsedTokens is the context size each prompt's usage_update reports
 	// (default 1000).
 	UsedTokens int `json:"used_tokens,omitempty"`
@@ -943,7 +1031,8 @@ type acpRequest struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"prompt"`
-		Meta struct {
+		MCPServers json.RawMessage `json:"mcpServers"`
+		Meta       struct {
 			Antigravity struct {
 				SystemPrompt struct {
 					Append string `json:"append"`
@@ -966,6 +1055,7 @@ func agyACP(s *shimIO) int {
 	enc := json.NewEncoder(s.stdout)
 	enc.SetEscapeHTML(false)
 	emit := func(v any) { _ = enc.Encode(v) }
+	var mcpServers json.RawMessage // of the latest session/new
 	for in.Scan() {
 		var req acpRequest
 		if json.Unmarshal(in.Bytes(), &req) != nil || req.Method == "" {
@@ -974,6 +1064,9 @@ func agyACP(s *shimIO) int {
 		hasID := len(req.ID) > 0 && string(req.ID) != "null"
 		cmd := AgyCommand{Method: req.Method, SessionID: req.Params.SessionID, ModelID: req.Params.ModelID, Cwd: req.Params.Cwd,
 			SystemPromptAppend: req.Params.Meta.Antigravity.SystemPrompt.Append}
+		if req.Method == "session/new" {
+			cmd.MCPServers, mcpServers = req.Params.MCPServers, req.Params.MCPServers
+		}
 		if hasID {
 			cmd.ID = string(req.ID)
 		}
@@ -986,8 +1079,12 @@ func agyACP(s *shimIO) int {
 		var rpcErr string
 		var reply, escalateBin string
 		var used int
+		crash := false
 		if code := runLocked(s, func(st *AgyState) int {
 			st.Commands = append(st.Commands, cmd)
+			if req.Method == "session/prompt" && st.CrashOn != "" && strings.Contains(cmd.Text, st.CrashOn) {
+				st.CrashOn, crash = "", true
+			}
 			reply, escalateBin, used = st.reply(), st.EscalateTriage, cmp.Or(st.UsedTokens, 1000)
 			isOpen := slices.Contains(st.Open, req.Params.SessionID)
 			switch req.Method {
@@ -1020,6 +1117,18 @@ func agyACP(s *shimIO) int {
 			return 0
 		}); code != 0 {
 			return code
+		}
+		if crash {
+			var servers []struct {
+				Env []struct{ Name, Value string } `json:"env"`
+			}
+			_ = json.Unmarshal(mcpServers, &servers)
+			for _, srv := range servers {
+				for _, kv := range srv.Env {
+					_, _ = fmt.Fprintf(s.stderr, "mcp env %s=%s\n", kv.Name, kv.Value)
+				}
+			}
+			return 1
 		}
 		if !hasID {
 			continue // session/cancel is a notification

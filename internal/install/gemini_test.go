@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
@@ -45,6 +46,8 @@ func TestExpectedEntriesSelectsSyntheticGeminiByScope(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin carries inlined canonical `agy` persona agents
 func TestGeminiInstallAndVerify(t *testing.T) {
 	home := harnessEnv(t)
 	entries := geminiEntries(t)
@@ -62,7 +65,7 @@ func TestGeminiInstallAndVerify(t *testing.T) {
 		t.Fatalf("mapping: %q %q", root, rel)
 	}
 	dests := tg.HarnessDestinations()
-	if len(dests) != 2 || dests[0].Root != synthGeminiRoot || dests[1].Root != synthHarnessRoot {
+	if len(dests) != 3 || dests[0].Root != synthGeminiRoot || dests[1].Root != adapters.UserPiAgentsRoot || dests[2].Root != synthHarnessRoot {
 		t.Fatalf("destinations: %+v", dests)
 	}
 	if r := instInstall(t, tg, entries); !r.OK() || !r.After.Clean() {

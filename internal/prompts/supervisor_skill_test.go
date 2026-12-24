@@ -32,24 +32,30 @@ func skillHome(t *testing.T) string {
 
 // TestSupervisorSkillMovesIndependently: every file of the skill surface moves
 // SupervisorSkill and never the compaction or worker fingerprints.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Independent supervisor-skill fingerprinting
 func TestSupervisorSkillMovesIndependently(t *testing.T) {
-	home := skillHome(t)
 	cfg := baseConfig(t)
+	home := os.Getenv("HOME")
 	root := cfg.RepoRoot
+	core := CoreRoot(cfg)
+	layout, err := config.ResolveLayout(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// A supervisor list that names the skill body must still not couple.
 	cfg.Prompts.Supervisor = []string{".lotan/skills/lotan-scheduler.md"}
-	write(t, root, ".lotan/skills/lotan-scheduler.md", "scheduler")
-	write(t, root, ".lotan/workflows/lotan-build.md", "worker")
+	write(t, core, ".lotan/skills/lotan-scheduler.md", "scheduler")
+	write(t, core, ".lotan/workflows/lotan-build.md", "worker")
 
 	edits := map[string]string{
-		"body":     filepath.Join(root, skillBody),
-		"alerts":   filepath.Join(root, alertsBody),
-		"leaf":     filepath.Join(root, alertsLeaf),
-		"global":   filepath.Join(home, ".lotan", "overlay", overlayAlert),
-		"repo":     filepath.Join(root, ".agents", "overlay", overlayAlert),
-		"manifest": filepath.Join(home, ".lotan", "overlay", "overlay.toml"),
+		"body":      filepath.Join(core, skillBody),
+		"alerts":    filepath.Join(core, alertsBody),
+		"leaf":      filepath.Join(core, alertsLeaf),
+		"global":    filepath.Join(home, ".lotan", "overlay", overlayAlert),
+		"repo-user": filepath.Join(layout.RepoLayerDir, overlayAlert),
+		"manifest":  filepath.Join(home, ".lotan", "overlay", "overlay.toml"),
 	}
-	for _, name := range []string{"body", "alerts", "leaf", "global", "repo"} {
+	for _, name := range []string{"body", "alerts", "leaf", "global", "repo-user"} {
 		path := edits[name]
 		write(t, "/", path, "one")
 		before := Resolve(cfg)
@@ -79,20 +85,25 @@ func TestSupervisorSkillMovesIndependently(t *testing.T) {
 }
 
 // TestSupervisorSkillAutoDiscoversPluginSkills: any lotan-supervisor-*.md, any
-// lotan-supervisor-*/references/*.md and their overlays move SupervisorSkill
+// lotan-supervisor-*/references/*.md and their user overlays move SupervisorSkill
 // without a code change, and never the compaction fingerprint.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Auto-fingerprinting of all supervisor plugin skills and overlays
 func TestSupervisorSkillAutoDiscoversPluginSkills(t *testing.T) {
-	home := skillHome(t)
 	cfg := baseConfig(t)
-	root := cfg.RepoRoot
+	home := os.Getenv("HOME")
+	core := CoreRoot(cfg)
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg.Prompts.Supervisor = []string{".lotan/skills/lotan-scheduler.md"}
-	write(t, root, ".lotan/skills/lotan-scheduler.md", "scheduler")
+	write(t, core, ".lotan/skills/lotan-scheduler.md", "scheduler")
 
 	for name, path := range map[string]string{
-		"closeout":    filepath.Join(root, ".lotan/skills/lotan-supervisor-closeout.md"),
-		"vault leaf":  filepath.Join(root, ".lotan/skills/lotan-supervisor-vault/references/runbook.md"),
+		"closeout":    filepath.Join(core, ".lotan/skills/lotan-supervisor-closeout.md"),
+		"vault leaf":  filepath.Join(core, ".lotan/skills/lotan-supervisor-vault/references/runbook.md"),
 		"hygiene ovl": filepath.Join(home, ".lotan", "overlay", "skills/lotan-supervisor-host-hygiene.md"),
-		"deploy leaf": filepath.Join(root, ".agents", "overlay", "skills/lotan-supervisor-deploy/references/x.md"),
+		"deploy leaf": filepath.Join(layout.RepoLayerDir, "skills/lotan-supervisor-deploy/references/x.md"),
 	} {
 		write(t, "/", path, "one")
 		before := Resolve(cfg)
@@ -113,10 +124,11 @@ func TestSupervisorSkillAutoDiscoversPluginSkills(t *testing.T) {
 // TestSupervisorSkillCustomPlugins: an enabled custom plugin's skill file,
 // absolute, ~-relative or repo-relative, is fingerprinted; a disabled one's is
 // not.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Auto-fingerprinting of all supervisor plugin skills and overlays
 func TestSupervisorSkillCustomPlugins(t *testing.T) {
-	home := skillHome(t)
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, skillBody, "body")
+	home := os.Getenv("HOME")
+	write(t, CoreRoot(cfg), skillBody, "body")
 	abs := write(t, t.TempDir(), "abs.md", "one")
 	tilde := write(t, home, "tilde.md", "one")
 	rel := write(t, cfg.RepoRoot, "plugins/rel.md", "one")
@@ -150,37 +162,36 @@ func TestSupervisorSkillCustomPlugins(t *testing.T) {
 }
 
 func TestSupervisorSkillHomeLocalOverlay(t *testing.T) {
-	skillHome(t)
 	cfg := baseConfig(t)
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(layout.RepoDir, "overlay", overlayAlert)
+	path := filepath.Join(layout.RepoLayerDir, overlayAlert)
 	write(t, "/", path, "one")
 	before := Resolve(cfg)
 	write(t, "/", path, "two")
 	after := Resolve(cfg)
 	if before.SupervisorSkill == "" || before.SupervisorSkill == after.SupervisorSkill {
-		t.Fatal("home-local overlay edit did not move SupervisorSkill")
+		t.Fatal("repo-user overlay edit did not move SupervisorSkill")
 	}
 }
 
 // TestSupervisorSkillIgnoresUnrelatedFiles: an overlay manifest alone, a
 // non-markdown leaf, a nested leaf and a linked leaf are not the skill surface.
 func TestSupervisorSkillIgnoresUnrelatedFiles(t *testing.T) {
-	home := skillHome(t)
 	cfg := baseConfig(t)
-	root := cfg.RepoRoot
-	write(t, root, skillBody, "body")
+	home := os.Getenv("HOME")
+	core := CoreRoot(cfg)
+	write(t, core, skillBody, "body")
 	want := Resolve(cfg)
 
 	write(t, "/", filepath.Join(home, ".lotan", "overlay", "overlay.toml"), "x")
-	write(t, root, ".lotan/skills/lotan-supervisor-alerts/references/notes.txt", "x")
-	write(t, root, ".lotan/skills/lotan-supervisor-alerts/references/sub/deep.md", "x")
-	write(t, root, ".lotan/skills/lotan-scheduler.md", "x")
+	write(t, core, ".lotan/skills/lotan-supervisor-alerts/references/notes.txt", "x")
+	write(t, core, ".lotan/skills/lotan-supervisor-alerts/references/sub/deep.md", "x")
+	write(t, core, ".lotan/skills/lotan-scheduler.md", "x")
 	outside := write(t, t.TempDir(), "outside.md", "x")
-	if err := os.Symlink(outside, filepath.Join(root, ".lotan/skills/lotan-supervisor-alerts/references/link.md")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(core, ".lotan/skills/lotan-supervisor-alerts/references/link.md")); err != nil {
 		t.Fatal(err)
 	}
 	if got := Resolve(cfg); got.SupervisorSkill != want.SupervisorSkill || !slices.Equal(got.SupervisorSkillPaths, want.SupervisorSkillPaths) {
@@ -196,14 +207,14 @@ func TestSupervisorSkillAbsentIsEmpty(t *testing.T) {
 	}
 }
 
-// TestSupervisorSkillStealth: stealth reads the core root, not the checkout,
-// and skips the checkout's overlay layer; the other layers still count.
-func TestSupervisorSkillStealth(t *testing.T) {
-	home := skillHome(t)
+// TestSupervisorSkillIgnoresTheCheckout: ResolveAt reads the core root and user
+// overlays; committed .agents/overlay/ and checkout skill bodies are ignored in
+// every mode.
+func TestSupervisorSkillIgnoresTheCheckout(t *testing.T) {
 	cfg := baseConfig(t)
-	cfg.Repo.Mode = config.RepoModeStealth
+	home := os.Getenv("HOME")
 	checkout := cfg.RepoRoot
-	core := filepath.Join(home, ".lotan", config.UserAssetsDirName)
+	core := config.UserLayout(home).UserCoreRoot
 	write(t, checkout, skillBody, "checkout")
 	write(t, checkout, ".agents/overlay/"+overlayAlert, "checkout overlay")
 	write(t, core, skillBody, "one")
@@ -249,6 +260,7 @@ func TestSupervisorSkillChangedFrom(t *testing.T) {
 // user's own assets, overlay and ~-relative plugin skills. A decoy .lotan/ and a
 // relative plugin skill in the CWD are never read, and any included file moves
 // the digest.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#User-scoped `SupervisorSkill` fingerprinting outside repository scope
 func TestSupervisorSkillOutsideRepoScope(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

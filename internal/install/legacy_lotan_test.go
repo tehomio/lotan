@@ -10,6 +10,8 @@ import (
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 func TestLegacyLotanClassificationAndVerify(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/legacy-tevel-telemetry-index.js")
 	if err != nil {

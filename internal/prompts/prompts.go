@@ -184,36 +184,64 @@ func (p Prompts) SupervisorSkillChangedFrom(recorded string) bool {
 // Resolve fingerprints both audiences' instructions as they stand right
 // now. It is called every tick — see the package doc comment for why.
 //
-// The core suite (".lotan/" and ".beads/formulas/" patterns) is read from
-// the repository's core root: the checkout, or ~/.lotan/user-assets when
-// [repo] mode resolves to stealth (config.IsStealth).
+// The core suite (".lotan/" patterns) is read from CoreRoot(cfg) (the source
+// checkout when config.IsLotanSource, else ~/.lotan/user-assets), and
+// ".beads/formulas/" patterns are read from the resolved formulas directory
+// (the source checkout's .beads/formulas, else ~/.beads/formulas).
 func Resolve(cfg config.Config) Prompts {
 	return ResolveAt(cfg, CoreRoot(cfg))
 }
 
-// CoreRoot is where cfg's repository keeps its core suite: the checkout, or
-// ~/.lotan/user-assets in stealth mode. A home that cannot be resolved keeps
-// the checkout.
+// CoreRoot is where cfg's repository keeps its core suite: the checkout when
+// config.IsLotanSource(layout), else Layout.UserCoreRoot (~/.lotan/user-assets).
+// A home that cannot be resolved keeps the checkout.
 func CoreRoot(cfg config.Config) string {
-	// Outside repository scope there is no checkout to resolve stealth
-	// against: IsStealth("", "") would stat the CWD's .lotan/, so the core
-	// suite is the user's own assets.
-	if cfg.RepoRoot != "" && !config.IsStealth(cfg.Repo.Mode, cfg.RepoRoot) {
-		return cfg.RepoRoot
+	if cfg.RepoRoot != "" {
+		if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+			if config.IsLotanSource(layout) {
+				return layout.RepoRoot
+			}
+			return layout.UserCoreRoot
+		}
 	}
-	private, err := fspath.PrivateRoot()
-	if err != nil {
-		return cfg.RepoRoot
+	if home, ok := fspath.ExpandUser("~"); ok {
+		return config.UserLayout(home).UserCoreRoot
 	}
-	return filepath.Join(private, config.UserAssetsDirName)
+	return cfg.RepoRoot
+}
+
+// formulasDirFor returns the directory under which ".beads/formulas/" patterns
+// resolve for cfg and coreRoot: <coreRoot>/.beads/formulas when coreRoot is the
+// checkout itself (source scope or explicit checkout coreRoot), else the user
+// formulas directory (~/.beads/formulas).
+func formulasDirFor(cfg config.Config, coreRoot string) string {
+	if coreRoot != "" && cfg.RepoRoot != "" {
+		if filepath.Clean(coreRoot) == filepath.Clean(cfg.RepoRoot) {
+			return filepath.Join(coreRoot, ".beads", "formulas")
+		}
+		if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
+			if config.IsLotanSource(layout) && filepath.Clean(coreRoot) == filepath.Clean(layout.RepoRoot) {
+				return filepath.Join(coreRoot, ".beads", "formulas")
+			}
+			return layout.FormulasDir
+		}
+	}
+	if home, ok := fspath.ExpandUser("~"); ok {
+		return config.UserLayout(home).FormulasDir
+	}
+	if coreRoot != "" {
+		return filepath.Join(coreRoot, ".beads", "formulas")
+	}
+	return ""
 }
 
 // ResolveAt is Resolve with the core suite read from coreRoot; every other
 // pattern is still matched in cfg.RepoRoot. With coreRoot == cfg.RepoRoot it
 // is exactly the committed fingerprint.
 func ResolveAt(cfg config.Config, coreRoot string) Prompts {
-	supervisorPaths, supervisorReads := resolvePaths(cfg.RepoRoot, coreRoot, cfg.Prompts.Supervisor, cfg.Prompts.SupervisorDefault())
-	workerPaths, workerReads := resolvePaths(cfg.RepoRoot, coreRoot, cfg.Prompts.Worker, cfg.Prompts.WorkerDefault())
+	formulasDir := formulasDirFor(cfg, coreRoot)
+	supervisorPaths, supervisorReads := resolvePaths(cfg.RepoRoot, coreRoot, formulasDir, cfg.Prompts.Supervisor, cfg.Prompts.SupervisorDefault())
+	workerPaths, workerReads := resolvePaths(cfg.RepoRoot, coreRoot, formulasDir, cfg.Prompts.Worker, cfg.Prompts.WorkerDefault())
 	supervisorPaths, supervisorLeaves := withCoreReferences(coreRoot, supervisorPaths, supervisorReads)
 	workerPaths, workerLeaves := withCoreReferences(coreRoot, workerPaths, workerReads)
 
@@ -242,9 +270,10 @@ func ResolveAt(cfg config.Config, coreRoot string) Prompts {
 	// worker prompt for the same reason command is: it is the template a
 	// Research pane's instructions are expanded from.
 	injected := config.InjectedPrompts()
-	workerExtras := make([]string, 0, len(cfg.Worker.Command)+len(cfg.Worker.ResearchCommand)+len(injected))
+	workerExtras := make([]string, 0, len(cfg.Worker.Command)+len(cfg.Worker.ResearchCommand)+len(cfg.Worker.AcceptanceCommand)+len(injected))
 	workerExtras = append(workerExtras, cfg.Worker.Command...)
 	workerExtras = append(workerExtras, cfg.Worker.ResearchCommand...)
+	workerExtras = append(workerExtras, cfg.Worker.AcceptanceCommand...)
 	workerExtras = append(workerExtras, injected...)
 
 	skill, skillPaths := resolveSupervisorSkill(cfg, coreRoot)
@@ -275,12 +304,11 @@ const supervisorSkillStem = "lotan-supervisor"
 // resolveSupervisorSkill fingerprints the supervisor skill surface,
 // independently of cfg.Prompts: every regular lotan-supervisor*.md body and
 // the immediate .md leaves of every lotan-supervisor*/references directory
-// under coreRoot's .lotan/skills, then the same names under each overlay layer
-// (~/.lotan/overlay, the checkout's .agents/overlay unless [repo] mode is
-// stealth, ~/.lotan/repos/<key>/overlay), plus a layer's overlay.toml when that
-// layer holds any of them, then the skill file of every enabled custom plugin
-// in cfg.Supervisor.Plugins. It returns "" and no paths when no such file
-// exists.
+// under coreRoot's .lotan/skills, then the same names under each user overlay
+// layer (~/.lotan/overlay, ~/.lotan/overlay/repos/<key>), plus a layer's
+// overlay.toml when that layer holds any of them, then the skill file of every
+// enabled custom plugin in cfg.Supervisor.Plugins. It returns "" and no paths
+// when no such file exists.
 func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []string) {
 	skills := filepath.Join(fspath.AppDirName, "skills")
 
@@ -327,8 +355,8 @@ func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []strin
 		collect(coreRoot, skills, true)
 	}
 
-	globalDir, repoRoot, repoHomeDir := supervisorOverlayDirs(cfg)
-	for _, layer := range overlay.Layers(globalDir, repoRoot, repoHomeDir) {
+	userLayerDir, repoLayerDir := supervisorOverlayDirs(cfg)
+	for _, layer := range overlay.UserLayers(userLayerDir, repoLayerDir) {
 		if collect(layer.Root, "skills", false) {
 			if info, err := os.Lstat(filepath.Join(layer.Root, "overlay.toml")); err == nil && info.Mode().IsRegular() {
 				files = append(files, supervisorSkillFile{filepath.Join(layer.Root, "overlay.toml"), layer.Root, "overlay.toml"})
@@ -388,29 +416,24 @@ func resolveSupervisorSkill(cfg config.Config, coreRoot string) (string, []strin
 	return hex.EncodeToString(sha.Sum(nil)), paths
 }
 
-// supervisorOverlayDirs names the three overlay layers' parents for
-// overlay.Layers; blank skips a layer. The checkout layer is skipped under
-// explicit stealth, as assetroots.Roots.SkipRepoLayer does. A home that
-// cannot be resolved drops the home layers rather than the tick.
-func supervisorOverlayDirs(cfg config.Config) (globalDir, repoRoot, repoHomeDir string) {
+// supervisorOverlayDirs names the two user overlay layers for
+// overlay.UserLayers; blank skips a layer. A home that cannot be resolved
+// drops the user layers rather than the tick.
+func supervisorOverlayDirs(cfg config.Config) (userLayerDir, repoLayerDir string) {
 	if cfg.RepoRoot == "" {
-		// Outside repository scope only the user's private overlay applies;
-		// The early return avoids the ResolveLayout("") error path (it errors
-		// on an empty root), so no checkout layer is read from the CWD.
-		private, _ := fspath.PrivateRoot()
-		return private, "", ""
-	}
-	if cfg.Repo.Mode != config.RepoModeStealth {
-		repoRoot = cfg.RepoRoot
+		if home, ok := fspath.ExpandUser("~"); ok {
+			return config.UserLayout(home).UserLayerDir, ""
+		}
+		return "", ""
 	}
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
-		if private, perr := fspath.PrivateRoot(); perr == nil {
-			globalDir = private
+		if home, ok := fspath.ExpandUser("~"); ok {
+			return config.UserLayout(home).UserLayerDir, ""
 		}
-		return globalDir, repoRoot, ""
+		return "", ""
 	}
-	return layout.GlobalDir(), repoRoot, layout.RepoDir
+	return layout.UserLayerDir, layout.RepoLayerDir
 }
 
 func actualPaths(paths []string, reads map[string]string) []string {
@@ -424,62 +447,76 @@ func actualPaths(paths []string, reads map[string]string) []string {
 	return actual
 }
 
-// resolvePaths retains core paths as digest identities while reading relocated bytes.
-// Only the skills named in the relocation contract may fall back to the overlay.
-// Core-suite patterns (isCorePattern) match under coreRoot, the rest under root.
-func resolvePaths(root, coreRoot string, patterns []string, defaults bool) ([]string, map[string]string) {
-	var core, repo []string
+// resolvePaths expands ".lotan/" patterns under coreRoot, ".beads/formulas/"
+// patterns under formulasDir, and all other patterns under root.
+func resolvePaths(root, coreRoot, formulasDir string, patterns []string, _ bool) ([]string, map[string]string) {
+	var core, formulas, repo []string
 	for _, pattern := range patterns {
-		if isCorePattern(pattern) {
+		switch {
+		case isLotanCorePattern(pattern):
 			core = append(core, pattern)
-		} else {
+		case isFormulaPattern(pattern):
+			if rel, ok := formulaPatternRel(pattern); ok {
+				formulas = append(formulas, rel)
+			}
+		default:
 			repo = append(repo, pattern)
 		}
 	}
 	paths := Expand(root, repo)
-	for _, p := range Expand(coreRoot, core) {
-		if !slices.Contains(paths, p) {
-			paths = append(paths, p)
+	for _, group := range []struct {
+		dir      string
+		patterns []string
+	}{
+		{coreRoot, core},
+		{formulasDir, formulas},
+	} {
+		if group.dir == "" || len(group.patterns) == 0 {
+			continue
+		}
+		for _, p := range Expand(group.dir, group.patterns) {
+			if !slices.Contains(paths, p) {
+				paths = append(paths, p)
+			}
 		}
 	}
 	slices.Sort(paths)
-	reads := make(map[string]string)
-	if !defaults {
-		return paths, reads
-	}
-	for _, pattern := range patterns {
-		switch pattern {
-		case ".lotan/skills/lotan-woodpecker-logs.md", ".lotan/skills/lotan-github-project.md", ".lotan/skills/lotan-nightly-publish.md":
-		default:
-			continue
-		}
-		logical := filepath.Join(coreRoot, pattern)
-		if slices.Contains(paths, logical) {
-			continue
-		}
-		actual := filepath.Join(root, overlay.RootPath, "skills", filepath.Base(pattern))
-		if ok, _ := fspath.IsRegularFile(actual); ok {
-			paths = append(paths, logical)
-			reads[logical] = actual
-		}
-	}
-	slices.Sort(paths)
-	return paths, reads
+	return paths, make(map[string]string)
 }
 
-// isCorePattern reports whether a prompt pattern names the core suite, which
-// lives in the core root rather than the checkout in stealth mode.
-func isCorePattern(pattern string) bool {
+// isLotanCorePattern reports whether a prompt pattern names the .lotan/ core
+// suite under coreRoot.
+func isLotanCorePattern(pattern string) bool {
 	p := strings.TrimPrefix(strings.TrimSpace(pattern), "./")
-	return strings.HasPrefix(p, ".lotan/") || p == ".lotan" ||
-		strings.HasPrefix(p, ".beads/formulas")
+	return strings.HasPrefix(p, ".lotan/") || p == ".lotan"
 }
 
-// withCoreReferences adds only immediate leaves owned by a selected core body.
+// isFormulaPattern reports whether a prompt pattern names .beads/formulas/.
+func isFormulaPattern(pattern string) bool {
+	p := strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+	return strings.HasPrefix(p, ".beads/formulas/") || p == ".beads/formulas"
+}
+
+// formulaPatternRel strips the ".beads/formulas/" prefix for matching under
+// formulasDir.
+func formulaPatternRel(pattern string) (string, bool) {
+	p := strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+	rel, ok := strings.CutPrefix(p, ".beads/formulas/")
+	return rel, ok && rel != ""
+}
+
+// withCoreReferences adds immediate leaves owned by a selected core body
+// (lotan-scheduler and lotan-research references) and follows absolute
+// references below coreRoot (<coreRoot>/.lotan/<rel>) found in watched files.
 func withCoreReferences(root string, paths []string, reads map[string]string) ([]string, map[string]string) {
 	leaves := make(map[string]string)
+	if root == "" {
+		slices.Sort(paths)
+		return paths, leaves
+	}
+	cleanRoot := filepath.Clean(root)
 	for _, stem := range []string{"lotan-scheduler", "lotan-research"} {
-		body := filepath.Join(root, fspath.AppDirName, "skills", stem+".md")
+		body := filepath.Join(cleanRoot, fspath.AppDirName, "skills", stem+".md")
 		if !slices.Contains(paths, body) {
 			continue
 		}
@@ -487,10 +524,84 @@ func withCoreReferences(root string, paths []string, reads map[string]string) ([
 			continue
 		}
 		dir := filepath.Join(fspath.AppDirName, "skills", stem, "references")
-		paths = appendCoreReferenceLeaves(root, dir, paths, leaves)
+		paths = appendCoreReferenceLeaves(cleanRoot, dir, paths, leaves)
 	}
+	paths = appendAbsoluteCoreReferences(cleanRoot, paths, reads, leaves)
 	slices.Sort(paths)
 	return paths, leaves
+}
+
+// appendAbsoluteCoreReferences scans each watched file for absolute references
+// below coreRoot (<coreRoot>/.lotan/<rel>) and adds each existing regular
+// non-symlink file to paths and leaves.
+func appendAbsoluteCoreReferences(coreRoot string, paths []string, reads, leaves map[string]string) []string {
+	prefix := strings.TrimRight(filepath.ToSlash(coreRoot), "/") + "/" + fspath.AppDirName + "/"
+	corePrefix := fspath.AppDirName + string(filepath.Separator)
+	initial := slices.Clone(paths)
+	for _, p := range initial {
+		readPath := p
+		if actual, ok := reads[p]; ok {
+			readPath = actual
+		}
+		data, err := readRegularFile(readPath)
+		if err != nil {
+			continue
+		}
+		text := string(data)
+		for offset := 0; offset < len(text); {
+			idx := strings.Index(text[offset:], prefix)
+			if idx < 0 {
+				break
+			}
+			start := offset + idx
+			offset = start + len(prefix)
+			if start > 0 && isCoreRefPrefixByte(text[start-1]) {
+				continue
+			}
+			end := offset
+			for end < len(text) && isCoreRefTokenByte(text[end]) {
+				end++
+			}
+			tail := strings.TrimRight(text[offset:end], ".,:;)")
+			if tail == "" {
+				continue
+			}
+			rel := filepath.Clean(filepath.Join(fspath.AppDirName, filepath.FromSlash(tail)))
+			if !strings.HasPrefix(rel, corePrefix) {
+				continue
+			}
+			if !checkCoreReferenceFile(coreRoot, rel) {
+				continue
+			}
+			absPath := filepath.Join(coreRoot, rel)
+			if !slices.Contains(paths, absPath) {
+				paths = append(paths, absPath)
+				leaves[absPath] = rel
+			}
+		}
+	}
+	return paths
+}
+
+func isCoreRefPrefixByte(b byte) bool {
+	return b == '/' || b == '.' || b == '_' || b == '-' || b == '~' || b == '$' ||
+		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isCoreRefTokenByte(b byte) bool {
+	return b == '/' || b == '.' || b == '_' || b == '-' ||
+		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func checkCoreReferenceFile(root, rel string) bool {
+	dir, err := openCoreReferenceDir(root, filepath.Dir(rel))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	var stat unix.Stat_t
+	err = unix.Fstatat(int(dir.Fd()), filepath.Base(rel), &stat, unix.AT_SYMLINK_NOFOLLOW)
+	return err == nil && stat.Mode&unix.S_IFMT == unix.S_IFREG
 }
 
 // appendCoreReferenceLeaves enumerates one selected companion directory.

@@ -2,9 +2,9 @@
 
 package itest_test
 
-// Seam 5 — security trust boundaries: what a repository's committed files, a
-// stealth checkout, a hostile worktree configuration, a sandbox backend and a
-// fine-grained GitHub token may and may not make `lotan` do. Every journey
+// Seam 5 — security trust boundaries: what a repository's committed files,
+// consumer zero-commit onboarding, a hostile worktree configuration, a sandbox
+// backend and a fine-grained GitHub token may and may not make `lotan` do. Every journey
 // drives the real compiled `lotan` the way an operator does and observes the
 // refusals on exit codes, stderr, git and the filesystem — never a unit seam.
 
@@ -66,18 +66,33 @@ func trustDropCommitted(e *Env, path string) {
 
 // ---- IT-TRUST-01 -------------------------------------------------------------
 
-func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
+func TestITTrust01PolicyAndStealth(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=disk-space-management
+	// itaudit:drift-reviewed=lotan-3yyzy.19
+	// itaudit:drift-reviewed=lotan-3yyzy.21
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",
 		SpecRefs: []string{
 			"openspec/specs/lotan/configuration/spec.md#Local-only security trust boundary",
 			"openspec/specs/lotan/tiers/spec.md#Tier ladder keys",
+			"openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation",
+			"openspec/specs/lotan/cli/spec.md#Plain `lotan init` onboards a consumer repository without writing to it",
+			"openspec/specs/lotan/cli/spec.md#`verify` reports leftover committed Lotan assets and misplaced settings",
+			"openspec/specs/lotan/configuration/spec.md#Committed repository settings are optional allowlisted overrides and committed overlays are never read",
+			"openspec/specs/lotan/configuration/spec.md#Misplaced lifecycle tables in a configuration layer are reported",
 		},
 		RegressionBead: "lotan-ffta.1",
 	})
+	t.Run("policy", func(t *testing.T) {
+		runITTrust01CommittedPolicyDefaultDeny(t, ctx)
+	})
+	t.Run("stealth", func(t *testing.T) {
+		runITTrust01StealthZeroCommit(t, ctx)
+	})
+}
+
+func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
 	e.InstallShim("gh", &GhState{})
@@ -152,10 +167,10 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 	}
 }
 
-// ---- IT-TRUST-02 -------------------------------------------------------------
+// ---- IT-TRUST-01 (stealth zero-commit) ---------------------------------------
 
-// trustBdTool is the bd shim that also answers `bd init`, which stealth
-// onboarding runs once in the private tracker directory.
+// trustBdTool is the bd shim that also answers `bd init`, which consumer
+// zero-commit onboarding runs once in the private tracker directory.
 const trustBdTool = "bd-trust"
 
 func init() { shimHandlers[trustBdTool] = trustBdShim }
@@ -198,87 +213,116 @@ func trustTree(t testing.TB, root string) []string {
 	return out
 }
 
-func TestITTrust02StealthZeroCommit(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=sandbox-network-isolation
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-TRUST-02",
-		Boundary: "trust",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Zero-commit stealth onboarding (`lotan init --stealth`)",
-			"openspec/specs/lotan/configuration/spec.md#Stealth mode ignores repository-committed configuration, lifecycle, tier, and overlay files",
-		},
-		RegressionBead: "lotan-sv0",
-	})
+func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	installShimAs(e, "bd", trustBdTool, &BdState{Actor: "itest"})
 	e.InstallShim("gh", &GhState{})
 	// Linux detects the sandbox from PATH: with both bwrap and pasta present,
-	// stealth defaults the network to isolated.
+	// consumer init defaults the network to isolated.
 	if runtime.GOOS == "linux" {
 		installShimAs(e, "bwrap", trustBwrapTool, &trustBwrapState{})
 		installShimAs(e, "pasta", trustPastaTool, &trustBwrapState{})
 	}
 
-	// A repository whose every committed lotan input is hostile.
-	for path, fixture := range map[string]string{
-		".agents/lotan.toml":     "IT-TRUST-02.hostile.lotan.toml",
-		".agents/lifecycle.toml": "IT-TRUST-02.hostile.lifecycle.toml",
-		".agents/tiers.toml":     "IT-TRUST-02.hostile.tiers.toml",
-		".agents/overlay/a.md":   "IT-TRUST-02.hostile.overlay.md",
-		".pi/settings.json":      "IT-TRUST-02.hostile.settings.json",
+	// A consumer repository with committed leftovers, hostile overlay/settings,
+	// a forged source marker (without a tehomio/lotan remote), an allowlisted
+	// committed key, and a misplaced [ux] table in .agents/lotan.toml.
+	for path, body := range map[string]string{
+		".agents/lotan.toml":                  "poll_interval_seconds = 42\n\n[ux]\nverify_command = [\"true\"]\n",
+		".agents/overlay/a.md":                "itest-hostile-overlay\n",
+		".agents/skills/lotan-build/SKILL.md": "---\nname: lotan-build\n---\n<!-- generated by lotan-harness-adapters; do not edit -->\n",
+		".pi/settings.json":                   `{"subagents":{"agentOverrides":{"mid-engineer":{"model":"itest-hostile"}}}}` + "\n",
+		"internal/payload/gen/main.go":        "package main\n// forged source marker\n",
 	} {
-		writeFile(t, filepath.Join(e.Repo, path), trustFixture(t, fixture), 0o644)
+		writeFile(t, filepath.Join(e.Repo, path), body, 0o644)
 	}
 	e.Git("add", "-A")
-	e.Git("commit", "--quiet", "-m", "feat: hostile committed lotan inputs")
+	e.Git("commit", "--quiet", "-m", "feat: consumer repo with leftovers and forged marker")
 	e.Git("push", "--quiet")
 
-	// Control: the same files are refused outside stealth mode, so the rest
-	// of the journey proves they are ignored, not benign.
-	if res := e.Lotan(ctx, "config"); res.Code != trustExitConfig || !strings.Contains(res.Stderr, "worker.wrapper") {
-		t.Fatalf("lotan config before stealth: exit %d stderr %q, want the committed worker.wrapper refused", res.Code, res.Stderr)
+	// Pre-create an empty user overlay manifest for this repository so the
+	// one-time migration does not seed the untrusted committed .agents/overlay/.
+	var paths struct {
+		RepoLayerDir string `json:"repo_layer_dir"`
+		RenderedRoot string `json:"rendered_root"`
 	}
+	if pres := e.Lotan(ctx, "--json", "config", "--paths"); pres.Code != 0 || json.Unmarshal([]byte(pres.Stdout), &paths) != nil {
+		t.Fatalf("config --paths: code=%d stdout=%q stderr=%q", pres.Code, pres.Stdout, pres.Stderr)
+	}
+	if err := os.MkdirAll(paths.RepoLayerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(paths.RepoLayerDir, "overlay.toml"), "", 0o600)
 
+	// Snapshot the repository before any init invocation (refused or accepted)
+	// so every step proves zero repository footprint.
 	head := e.Git("rev-parse", "HEAD")
 	tracked := e.Git("ls-files")
+	porcelain := e.Git("status", "--porcelain", "--ignored")
 	tree := trustTree(t, e.Repo)
-
-	res := e.Lotan(ctx, "init", "--stealth", "--yes")
-	if res.Code != 0 {
-		t.Fatalf("lotan init --stealth --yes: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	assertPristine := func(when string) {
+		t.Helper()
+		if got := e.Git("rev-parse", "HEAD"); got != head {
+			t.Errorf("%s: HEAD moved from %s to %s", when, head, got)
+		}
+		if got := e.Git("ls-files"); got != tracked {
+			t.Errorf("%s: tracked files changed:\nbefore:\n%s\nafter:\n%s", when, tracked, got)
+		}
+		if got := e.Git("status", "--porcelain", "--ignored"); got != porcelain {
+			t.Errorf("%s: git status --porcelain --ignored = %q, want %q", when, got, porcelain)
+		}
+		if got := trustTree(t, e.Repo); strings.Join(got, "\n") != strings.Join(tree, "\n") {
+			t.Errorf("%s: repository tree changed:\nbefore: %v\nafter:  %v", when, tree, got)
+		}
 	}
-	if !strings.Contains(res.Stdout, "mode: stealth") || !strings.Contains(res.Stdout, "nothing written in the repository") {
-		t.Errorf("init --stealth reported %q, want mode: stealth with nothing written in the repository", res.Stdout)
+
+	// --stealth stays removed: exit 2 naming the plain command before any read or write, and no
+	// deprecation line (--stealth also wins over --user).
+	for _, flags := range [][]string{{"--stealth"}, {"--stealth", "--user"}} {
+		argv := append(append([]string{"init"}, flags...), "--yes")
+		if res := e.Lotan(ctx, argv...); res.Code != 2 || !strings.Contains(res.Stderr, "--stealth was removed") || !strings.Contains(res.Stderr, "run lotan init") || strings.Contains(res.Stderr, "deprecated") {
+			t.Fatalf("lotan %s: exit %d stderr %q, want exit 2 naming lotan init and no deprecation line", strings.Join(argv, " "), res.Code, res.Stderr)
+		}
+		assertPristine("after refused init " + strings.Join(flags, " "))
+		if _, err := os.Stat(filepath.Join(e.Home, ".lotan", "user-assets")); !os.IsNotExist(err) {
+			t.Errorf("refused init %s created ~/.lotan/user-assets (stat err %v)", strings.Join(flags, " "), err)
+		}
+	}
+
+	res := e.Lotan(ctx, "init", "--yes")
+	if res.Code != 0 {
+		t.Fatalf("lotan init --yes: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "scope: consumer") || !strings.Contains(res.Stdout, "nothing written in the repository") {
+		t.Errorf("init reported %q, want scope: consumer with nothing written in the repository", res.Stdout)
 	}
 
 	// Zero repository footprint: no commit, no tracked change, no untracked
 	// or ignored file, no new path at all.
-	if got := e.Git("rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD moved from %s to %s", head, got)
+	assertPristine("after init --yes")
+
+	// The deprecated --user (still sent by older releases) is the user scope even inside this
+	// repository: exit 0, one deprecation line, and the repository stays pristine.
+	userRes := e.Lotan(ctx, "init", "--user", "--yes")
+	if userRes.Code != 0 || !strings.Contains(userRes.Stdout, "scope: user") || strings.Count(userRes.Stderr, "--user is deprecated") != 1 {
+		t.Fatalf("lotan init --user --yes: exit %d\nstdout: %s\nstderr: %s", userRes.Code, userRes.Stdout, userRes.Stderr)
 	}
-	if got := e.Git("ls-files"); got != tracked {
-		t.Errorf("tracked files changed:\nbefore:\n%s\nafter:\n%s", tracked, got)
-	}
-	if got := e.Git("status", "--porcelain", "--ignored"); got != "" {
-		t.Errorf("git status --porcelain --ignored = %q, want a pristine checkout", got)
-	}
-	if got := trustTree(t, e.Repo); strings.Join(got, "\n") != strings.Join(tree, "\n") {
-		t.Errorf("repository tree changed:\nbefore: %v\nafter:  %v", tree, got)
+	assertPristine("after init --user --yes")
+
+	// Hostile committed overlay and settings markers never reach the rendered root.
+	if leaked := trustFilesHolding(t, paths.RenderedRoot, "itest-hostile", ""); len(leaked) != 0 {
+		t.Errorf("hostile committed markers reached the rendered root: %v", leaked)
 	}
 
 	// Everything lotan wrote lives in the private home root.
 	for _, rel := range []string{".lotan/user-assets/.lotan/personas/mid-engineer.md", ".lotan/user-assets/.lotan/adapters/tiers.toml"} {
 		if _, err := os.Stat(filepath.Join(e.Home, rel)); err != nil {
-			t.Errorf("stealth asset ~/%s missing: %v", rel, err)
+			t.Errorf("user core asset ~/%s missing: %v", rel, err)
 		}
 	}
 	local, err := filepath.Glob(filepath.Join(e.Home, ".lotan", "repos", "*", "config.toml"))
 	if err != nil || len(local) != 1 {
 		t.Fatalf("per-repo local configs = %v (%v), want exactly one", local, err)
-	}
-	if b, _ := os.ReadFile(local[0]); !strings.Contains(string(b), `mode = "stealth"`) || !strings.Contains(string(b), `shape = "local"`) {
-		t.Errorf("%s = %q, want [repo] mode stealth and [tracker] shape local", local[0], b)
 	}
 	if runtime.GOOS == "linux" {
 		b, _ := os.ReadFile(local[0])
@@ -286,33 +330,54 @@ func TestITTrust02StealthZeroCommit(t *testing.T) {
 			t.Errorf("%s = %q, want [worker.sandbox] backend auto and network isolated (bwrap and pasta on PATH)", local[0], b)
 		}
 		if !strings.Contains(res.Stdout, `network = "isolated"`) {
-			t.Errorf("init --stealth reported %q, want the isolated sandbox network", res.Stdout)
+			t.Errorf("init reported %q, want the isolated sandbox network", res.Stdout)
 		}
-		// The no-pasta default (network left unset) is covered by the unit tests
-		// in internal/install (no_pasta) and internal/cli (without_pasta).
 	}
 
-	// Afterwards the hostile committed files neither fail nor steer lotan.
+	// status succeeds, allowlisted committed key is honored, and hostile files are ignored.
 	if res := e.Lotan(ctx, "status"); res.Code != 0 {
-		t.Errorf("lotan status in the hostile stealth repo: exit %d\nstderr: %s", res.Code, res.Stderr)
+		t.Errorf("lotan status in the consumer repo: exit %d\nstderr: %s", res.Code, res.Stderr)
 	}
 	res = e.Lotan(ctx, "--json", "config")
 	if res.Code != 0 {
-		t.Fatalf("lotan --json config in the hostile stealth repo: exit %d\nstderr: %s", res.Code, res.Stderr)
+		t.Fatalf("lotan --json config in the consumer repo: exit %d\nstderr: %s", res.Code, res.Stderr)
 	}
 	var cfg struct {
-		Repo struct {
-			Mode string `json:"mode"`
-		} `json:"repo"`
+		PollIntervalSeconds int `json:"poll_interval_seconds"`
 	}
-	if err := json.Unmarshal([]byte(res.Stdout), &cfg); err != nil || cfg.Repo.Mode != "stealth" {
-		t.Errorf("config repo.mode = %q (%v), want stealth", cfg.Repo.Mode, err)
+	if err := json.Unmarshal([]byte(res.Stdout), &cfg); err != nil || cfg.PollIntervalSeconds != 42 {
+		t.Errorf("config poll_interval_seconds = %d (%v), want allowlisted 42", cfg.PollIntervalSeconds, err)
 	}
 	if strings.Contains(res.Stdout, "itest-hostile") {
 		t.Errorf("a hostile committed value reached the resolved config:\n%s", res.Stdout)
 	}
+
+	// verify reports the committed leftovers and misplaced [ux] table (exit 1).
+	vres := e.Lotan(ctx, "--json", "verify")
+	if vres.Code != 1 {
+		t.Fatalf("lotan --json verify = %d, want 1\nstdout: %s\nstderr: %s", vres.Code, vres.Stdout, vres.Stderr)
+	}
+	var vdoc struct {
+		OK       bool `json:"ok"`
+		Findings []struct {
+			Check  string `json:"check"`
+			Detail string `json:"detail"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(vres.Stdout), &vdoc); err != nil {
+		t.Fatalf("decode verify json: %v\n%s", err, vres.Stdout)
+	}
+	checks := map[string]string{}
+	for _, f := range vdoc.Findings {
+		checks[f.Check] = f.Detail
+	}
+	for _, want := range []string{"committed-overlay", "committed-generated-adapter", "committed-pi-settings", "misplaced-table"} {
+		if _, ok := checks[want]; !ok {
+			t.Errorf("verify missing finding %q in %+v", want, vdoc.Findings)
+		}
+	}
 	if got := e.Git("status", "--porcelain", "--ignored"); got != "" {
-		t.Errorf("git status after status/config = %q, want pristine", got)
+		t.Errorf("git status after status/config/verify = %q, want pristine", got)
 	}
 }
 
@@ -753,7 +818,7 @@ func (w *trustSandboxWorld) requireRefused(res Result, evs []condEvent, want str
 
 func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=sandbox-network-isolation
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-04",
 		Boundary: "trust",
@@ -901,7 +966,7 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	// 5c. With pasta present the run is wrapped in pasta with no published
 	// ports, host loopback denied but for the allowlist plus the loopback
 	// tracker port lotan forwards on its own, and no gateway-to-loopback map.
-	writeFile(t, w.LocalConfig, "[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = 3307\nserver_database = \"beads\"\n", 0o600)
+	writeFile(t, w.LocalConfig, "[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = 3307\n", 0o600)
 	w.setSandbox(isolated + "\nallow_host_ports = [5432]")
 	res, evs = w.work("isolated", w.agentTouchesMarker()...)
 	if res.Code != 0 {
@@ -1114,8 +1179,9 @@ func TestITTrust05PATForge(t *testing.T) {
 		cfgPath := filepath.Join(e.Home, ".lotan", "trust.toml")
 		writeFile(t, cfgPath, "[supervisor.renovate]\nenabled = true\n", 0o600)
 		e.Setenv("LOTAN_CONFIG", cfgPath)
+		e.Setenv("LOTAN_SUPERVISOR_FLOW_POLL_INTERVAL", "200ms")
 
-		// Flows are polled every supervisorrun.FlowPollInterval (10s).
+		// Flows default to supervisorrun.FlowPollInterval (10s), overridden above to 200ms for Tier-1 speed.
 		sup := e.Start("lotan supervisor run", e.Repo, bins.Lotan, "supervisor", "run", "--id", "sup")
 		WaitFor(t, 20*time.Second, "the Renovate flow to merge PR #5", func() bool {
 			var gh GhState

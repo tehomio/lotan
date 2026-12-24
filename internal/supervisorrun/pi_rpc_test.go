@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 // The test binary doubles as a scripted fake `pi --mode rpc` when
@@ -316,7 +318,9 @@ func TestPiRPCDriverEnvInjectsRuntimeVarsWithoutCredentials(t *testing.T) {
 		fakePiEnvOutEnv+"="+envOut,
 		"VAULT_TOKEN="+fakeVaultValue,
 		"LOTAN_HUB_TOKEN=hub-bearer-value",
+		"LOTAN_HUB_ADMIN_TOKEN_FILE=/home/x/.lotan/admin.token",
 		"LOTAN_SERVER_TOKEN_FILE=/home/x/.lotan/server.token",
+		config.SupervisorTokenFileEnv+"=/home/x/.lotan/sup.token",
 		EnvSupervisorRuntime+"=0",
 		"VAULT_ADDR=https://vault.example",
 		"KEEP_ME=1",
@@ -338,6 +342,7 @@ func TestPiRPCDriverEnvInjectsRuntimeVarsWithoutCredentials(t *testing.T) {
 		EnvSupervisorStateFile + "=" + d.cfg.StateFile,
 		EnvSupervisorTrimHigh + "=70000",
 		EnvSupervisorTrimTarget + "=48000",
+		config.SupervisorTokenFileEnv + "=/home/x/.lotan/sup.token",
 		"VAULT_ADDR=https://vault.example",
 		"KEEP_ME=1",
 	} {
@@ -347,7 +352,7 @@ func TestPiRPCDriverEnvInjectsRuntimeVarsWithoutCredentials(t *testing.T) {
 	}
 	for _, kv := range child {
 		name, _, _ := strings.Cut(kv, "=")
-		if name == "VAULT_TOKEN" || name == "LOTAN_HUB_TOKEN" || name == "LOTAN_SERVER_TOKEN_FILE" || kv == EnvSupervisorRuntime+"=0" {
+		if name == "VAULT_TOKEN" || name == "LOTAN_HUB_TOKEN" || name == "LOTAN_HUB_ADMIN_TOKEN_FILE" || name == "LOTAN_SERVER_TOKEN_FILE" || kv == EnvSupervisorRuntime+"=0" {
 			t.Errorf("child env leaks %s", kv)
 		}
 	}

@@ -15,7 +15,8 @@ outcomes, and that test infrastructure can express what needs proving.
 
 - **Read-only.** Never modify files, edit tests, or mutate git history. Read/grep and
   run read-only checks (the lifecycle `test` gate, `mise run go:test`,
-  `mise run go:test:it`, `mise run go:it:audit`) when shell tools exist; otherwise use
+  `mise run go:test:it`, `mise run go:it:audit`, `lotan spec check --diff-base`, and
+  `[spec_tests] run_command` when enabled) when shell tools exist; otherwise use
   brief-supplied evidence.
 - Zero new tests is a **clean PASS** when existing tests or static validators cover the
   change, or no observable behavior changed.
@@ -31,13 +32,16 @@ outcomes, and that test infrastructure can express what needs proving.
    logic, error/contract boundaries, state transitions, regressions) — never edge-case
    trivia, static config, prose, or covered behavior — plus hollow assertions (only
    proving no panic) and loosened pre-existing assertions.
-2. **Real semantics & placement:** the lowest adequate boundary wins — inline Go unit
-   tests (`mise run go:test`) first; Tier-1 integration journeys
+2. **Real semantics, anti-over-mocking & placement:** the lowest adequate boundary wins —
+   inline Go unit tests (`mise run go:test`) first; Tier-1 integration journeys
    (`internal/itest/`, `//go:build integration`, `mise run go:test:it`) only for
    behavior that emerges across a seam; Tier-2 live journeys
    (`internal/itest/live/`, `//go:build integration_live`) only when a real `bd`/Dolt,
-   `tmux`/`herdr-core`, `bwrap` or Postgres semantic cannot be shimmed. See
-   [`docs/testing.md`](../../docs/testing.md#integration-testing-policy).
+   `tmux`/`herdr-core`, `bwrap` or Postgres semantic cannot be shimmed. Reject any test
+   that stubs or mocks the exact seam it claims to prove when a hermetic real boundary
+   exists (`over-mocked-seam`, `must-fix`). Confirm graduated QA regression tests stay
+   within 1–3 minimal behavioral tests per broken invariant (hard ceiling 5 per change).
+   See [`docs/testing.md`](../../docs/testing.md#integration-testing-policy).
 3. **Framework gaps (`missing-framework-piece`):** when behavior cannot be tested
    cleanly (a shim in `internal/itest/shims_test.go` lacks a capability, the `Env`
    harness cannot express a precondition, a `fake*.go` is missing), name the exact
@@ -61,6 +65,13 @@ outcomes, and that test infrastructure can express what needs proving.
    - superseded or strictly redundant pre-existing integration tests (or heavy
      in-process duplicates) in the same subsystem are retired in the same change.
    A diff touching no seam, or a repo lacking `internal/itest` or `internal/itaudit`, records `it_seam_touched=false` and needs no IT check.
+6. **Bidirectional `[spec_tests]` check** (when `lotan --json status | jq .lifecycle.spec_tests.enabled.value` is `true`; otherwise skip):
+   - run `lotan spec check --diff-base <base>` (where `<base>` is the PR/epic base ref,
+     default `origin/main`) and the configured `[spec_tests] run_command` (when set);
+     treat any nonzero exit as blocking `must-fix`;
+   - verify every added or modified `### Requirement:` is bound by `@spec-ref:` /
+     `SpecRefs` or carries a concrete, justified waiver (never an empty or blanket waiver),
+     with zero dangling refs and zero unreviewed spec drift.
 
 **Rounds (1–2 max).** Round 2 inspects only the fixes to round-1 findings; do not
 re-open cleared ground or request a round 3.
@@ -75,7 +86,7 @@ routed to the owning engineer:
 ```yaml
 findings:
   - {id: sdet-<stable-slug>, severity: must-fix | advisory, location: <file_path:line>,
-     kind: missing-test | missing-framework-piece | hollow-assertion | missing-it | stale-it,
+     kind: missing-test | missing-framework-piece | hollow-assertion | over-mocked-seam | missing-it | stale-it,
      summary: <one sentence naming the unprotected behavior or gap>,
      evidence: <concrete code/test evidence>,
      recommendation: <smallest behavioral test or framework piece needed>}

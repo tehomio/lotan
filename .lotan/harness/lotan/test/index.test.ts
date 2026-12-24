@@ -134,6 +134,7 @@ test("the default export loads the real adapter: an endpoint registers all eight
   ]);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration is read once and never propagated (R13)
 test("the default export reads the user OTLP config file: a file-only endpoint registers, process.env untouched", async () => {
   const xdg = mkdtempSync(join(tmpdir(), "index-xdg-"));
   mkdirSync(join(xdg, "lotan"), { mode: 0o700 });
@@ -217,6 +218,8 @@ function userFile(content: string): string {
 
 const TP = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness adapter installation (R3)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension exports over gRPC from its bundle
 test("the generated bundle alone, given a user file selecting grpc, delivers a span to a loopback collector", async () => {
   const register = await bundleOnly();
   const rx = await grpcCollector();

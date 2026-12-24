@@ -53,13 +53,13 @@ func hubWorkerMode(cfg config.Config, flagMode string) (bool, error) {
 	if !server.Enabled {
 		return false, errs.Configf(`hub worker mode needs [server] enabled = true: a worker takes its work only from lotan-server`)
 	}
-	identity, present, err := config.ReadTrackerIdentity(cfg.RepoRoot)
+	identity, err := config.ReadTrackerIdentity(cfg.RepoRoot)
 	if err != nil {
 		return false, err
 	}
-	if !present || identity.Shape != config.TrackerShapeServer {
-		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host, server_port and server_database (this repository's tracker is local)`,
-			config.TrackerShapeServer)
+	if identity.Shape != config.TrackerShapeServer {
+		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host and server_port in %s (or a per-repository user layer), with the database named by dolt_database in %s (this repository's tracker is local)`,
+			config.TrackerShapeServer, config.UserTrackerConfigHint, config.TrackerMetadataRelPath)
 	}
 	return true, nil
 }
@@ -106,7 +106,7 @@ func workerIdentity(req *hubpb.RegisterRequest, cfg config.Config, server config
 	caps.Providers = append(caps.Providers, cfg.Usage.AuthKeys...)
 	req.Capabilities = caps
 	tracker := &hubpb.RepoTrackerInfo{DefaultBranch: defaultBranch(cfg.Worktree.BaseRef)}
-	if id, ok, err := config.ReadTrackerIdentity(cfg.RepoRoot); err == nil && ok && id.Shape == config.TrackerShapeServer {
+	if id, err := config.ReadTrackerIdentity(cfg.RepoRoot); err == nil && id.Shape == config.TrackerShapeServer {
 		tracker.DoltHost, tracker.DoltPort, tracker.DoltDatabase = id.ServerHost, int32(max(0, min(id.ServerPort, 65535))), id.ServerDatabase //nolint:gosec // clamped
 	}
 	tracker.DoltPrefix = trackerPrefix(trackerDirFor(cfg))

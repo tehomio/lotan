@@ -5,18 +5,9 @@ The browser-facing fleet console lotan serves over the LAN: what it shows, the H
 
 ## Requirements
 
-### Requirement: One view of the shared state dir
-
-`lotan web` SHALL serve one HTML page at `GET /` and one JSON document at `GET /api/board`. Both SHALL carry the same view, built by one pure mapping from the board, the fleet registrations and the tracker listings of the repo root and state dir. It SHALL resolve those the same way every other subcommand does. `GET /healthz` SHALL answer `200 ok`, and the page SHALL refresh itself every `[web] refresh_seconds`.
-
-#### Scenario: Page and document agree
-
-- **WHEN** the page and `/api/board` are fetched from one refresh
-- **THEN** the document decodes to the view the page rendered
-
 ### Requirement: Mode and drain progress
 
-The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from the same measurement as `lotan drain status`; new protobuf `DrainView` fields SHALL use only 32-bit integers and strings. While `closeout` is active, `done` SHALL be `false`, `Closed & drains` SHALL keep the row active (highlighting `release-failed`) with stage and links, and `Overview` SHALL count it in `active drains`.
+The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from `drainstatus.Measure`. `lotan.hub.v1.DrainView` SHALL use only 32-bit integers, booleans, and strings, adding `post_merge = 21`, `wedged = 22`, and `wedged_reason = 23` without bumping `hubversion.Min()`, and `webview.DrainView` SHALL serialize them directly. Active closeouts (including `post-merge`) SHALL keep `done: false` and remain counted in `active drains`.
 
 #### Scenario: Drain mode
 
@@ -27,6 +18,11 @@ The console and Hub dashboard SHALL show the admission mode and each drain entry
 
 - **WHEN** epic drain E has all children closed and is in closeout stage `awaiting-release` (or `release-failed`)
 - **THEN** `/api/board` and Hub `BoardView` emit E with `done: false` and `closeout` populated, `ClosedDrains` renders the closeout stage and links without the `done` class, and `Overview` counts E in `active drains`
+
+#### Scenario: Hub drain progress carries `post_merge`, `wedged`, and `wedged_reason`
+
+- **WHEN** a Hub-managed or standalone epic drain E has unfinished `post-merge` children or is wedged with zero workable and zero `in_progress` work
+- **THEN** `GET /api/v1/repos/{repoId}/drains` (`progress`), `GET /api/v1/clients/{clientId}/state` (`board.drains`), `SupervisorStatusSnapshot.instances`, and SSE `event: state` carry `postMerge`, `wedged`, and `wedgedReason`, and during `closeout.stage == "post-merge"` E stays `done: false` and active across the dashboard (while older clients omitting fields 21–23 decode cleanly as empty/false)
 
 #### Scenario: Domain mode
 
@@ -103,48 +99,6 @@ A Research request from the console SHALL be accepted when a fleet is registered
 
 - **WHEN** a Research root, open or published, already names the bead as its goal
 - **THEN** the console responds `409` with `already has a Research root` and writes nothing
-
-### Requirement: The console acts only through the journal
-
-The console SHALL start no process, SHALL touch no pane, SHALL create no bead and SHALL require no authentication. Its only writes SHALL be the two journal appends above.
-
-#### Scenario: Request does not spawn
-
-- **WHEN** a research request is accepted
-- **THEN** no pane or process is started by the console, and the scheduler journal gains exactly one record
-
-### Requirement: Host allowlist on actions
-
-The Host allowlist SHALL hold `localhost`, `127.0.0.1`, `::1`, the hostname, its first label, `<hostname>.local`, its fully qualified name, every interface address, a non-wildcard listen host and every `[web] hosts` entry, matched ASCII case-insensitively without the port. A request to `POST /actions/*` whose `Host` is not on the list SHALL be refused with `421`, naming `[web] hosts` as the fix, and nothing SHALL be written. Read routes SHALL answer for any `Host`.
-
-#### Scenario: Rebinding
-
-- **WHEN** a POST to `/actions/research` carries `Host: evil.example`
-- **THEN** the console responds `421` and the journal is unchanged
-
-#### Scenario: Reads by any name
-
-- **WHEN** `GET /` carries a `Host` the allowlist does not hold
-- **THEN** the page is served
-
-### Requirement: Same-origin mutations
-
-Every mutating request SHALL carry an `Origin` whose scheme is `http` and whose host and port equal the request's `Host`. Otherwise it SHALL be refused with `403` before its body is read, and nothing SHALL be written. Every response SHALL carry `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, so another site cannot frame the console's forms.
-
-#### Scenario: Cross-site form
-
-- **WHEN** a POST arrives with `Origin: http://attacker.example`, or with no `Origin`
-- **THEN** the console responds `403` and the journal is unchanged
-
-#### Scenario: Framed
-
-- **WHEN** any route answers
-- **THEN** the response carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`
-
-#### Scenario: Same origin
-
-- **WHEN** a POST carries the console's own origin and an allowlisted `Host`
-- **THEN** it is processed
 
 ### Requirement: Research approval queue view
 
@@ -262,7 +216,6 @@ The Hub web UI SHALL provide a native Supervisor screen (`/supervisors`, `/super
 - **WHEN** an authenticated admin posts to `POST /api/v1/tokens` with `{"name":"w1","repos":["org/repo-a"]}` and later calls `DELETE /api/v1/tokens/{tokenId}`
 - **THEN** the mint response returns the raw token once (while `GET /api/v1/tokens` never returns raw secrets), and after revocation gRPC calls using that token fail with `Unauthenticated`
 
-
 ### Requirement: Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only
 `HubService` SHALL expose an authenticated unary gRPC RPC `PaneDigest(PaneDigestRequest) returns (PaneDigestResponse)` relayed via `Request.pane_digest` (tag 16) and `Reply.pane_digest` (tag 17) over `Connect`, plus an authenticated HTTP route `GET /api/v1/clients/{clientId}/pane-digests`. Each `PaneScreenDigest` SHALL carry only `run_id`, `pane_id`, lowercase 64-hex `sha256` (empty when unreadable), and `pending_question`, never raw screen text.
 
@@ -349,3 +302,76 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 - **WHEN** the built `lotan-server` container image runs with a read-only root filesystem, dropped capabilities, writable workspace and temp mounts, and empty `HOME`
 - **THEN** it runs as UID/GID `65532:65532`, provides `git`, lacks `/bin/sh` and `gh`, and answers `GET /healthz` with `200 ok`
+
+### Requirement: Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+
+`internal/hubui/web/` SHALL type optional `postMerge`, `wedged`, and `wedgedReason` on `DrainView` and surface them across `SharedDrainRow`, `DrainItem`, and `CompactDrainRow` (`post-merge` `"accent"`, `awaiting-release-pr` `"warn"`, `wedged` `"danger"` with visible reason), mark `RepoPage`'s `Closed & drains` tab badge `hot` on `wedged` or `release-failed` drains without changing `Overview` `KpiStrip`, and pass `mise run hubui:verify` (WCAG 2.2 AA).
+
+#### Scenario: Shared and standalone drain rows display wedged reason and post-merge phase
+
+- **WHEN** a shared Hub drain or standalone drain has `wedged: true`, `wedgedReason`, and `postMerge` beads (or `closeout.stage == "post-merge"` with an integration PR link)
+- **THEN** `SharedDrainRow` renders the `wedged` danger indicator with `wedgedReason`, `postMerge` / `blocked` / `needs-human` IDs, and closeout links; `DrainItem` renders `postMerge` IDs and `wedged` with `wedgedReason`; `CompactDrainRow` renders a concise `wedged` indicator (with accessible reason) and post-merge count across worker, standalone, and snapshot drains; and `RepoPage` marks the `Closed & drains` tab badge hot with zero WCAG 2.2 AA violations
+
+### Requirement: Inverted per-repository release-train controls and actionable held PR list
+
+`RepoPage` SHALL display `ReleaseTrainPanel` with inverted controls (`Patch-only (default)` ↔ `Enter capability mode` / `Return to patch-only`), separate `Deploy hold` and `Release hold` switches, and a held/human-gated PR list with GitHub links, hold reasons, CI & sync/conflict badges (neutral `Behind <base>`), manual `Update branch`, and modal-confirmed `Merge` (enabled for green `MERGEABLE` PRs including `BEHIND`, disabled with reason on pending/failing CI or conflict/block), verified by `mise run hubui:verify`.
+
+#### Scenario: ReleaseTrainPanel shows inverted controls and actionable held PRs
+
+- **WHEN** an operator views a hub-managed repository in `patch-only` mode with a held `feat:` PR and a held Major Release Please PR
+- **THEN** `ReleaseTrainPanel` displays `Patch-only (default)`, an `Enter capability mode` button, separate `Deploy hold` and `Release hold` checkboxes, and both held PRs with GitHub links, CI & sync/conflict badges (`Behind <base>` in neutral tone), `Update branch`, and `Merge` (opening an accessible confirmation dialog before posting `override: true` for green `MERGEABLE` PRs including `BEHIND`, or disabled with a clear reason while CI is pending/failing or the branch is conflicting/blocked)
+
+### Requirement: Per-repository Dependencies tab for pending dependency updates
+
+`RepoPage` SHALL include a dedicated `Dependencies` tab (`/repos/:client/dependencies`) with a live count badge listing pending dependency-update PRs with semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state (`Behind <base>` in neutral informational tone without disabling `Merge`), safe GitHub links, and admin `Merge` & `Update branch` buttons, passing `mise run hubui:verify` (WCAG 2.2 AA and zero console errors).
+
+#### Scenario: Dependencies tab renders count badge, semver bumps, and admin controls with WCAG 2.2 AA compliance
+
+- **WHEN** a hub-managed repository has pending Renovate and Dependabot PRs and the operator opens `/repos/:client/dependencies`
+- **THEN** the `Dependencies` tab displays a live count badge and lists each PR with its semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state (with `Behind <base>` in neutral tone and `Merge` enabled when green and `MERGEABLE`), GitHub link, and manual `Merge` and `Update branch` controls, passing `mise run hubui:verify` with zero console errors and zero serious/critical WCAG 2.2 AA violations
+
+### Requirement: Hub UI excludes `triaging` escalations from operator attention badges
+
+`SupervisorInfo` SHALL expose `triaging_escalations` separately from `open_escalations`, and `SupervisorEscalation` SHALL expose `triage_delivered_at`, `triage_deadline_at`, and `triage_extended`. The Hub Web UI SHALL exclude `"triaging"` escalations from operator attention badges and Needs Decision panels, and SHALL display them in a quiet, collapsible secondary section meeting WCAG 2.2 AA.
+
+#### Scenario: Active triaging escalation does not trigger operator attention badges
+
+- **WHEN** a supervisor reports 0 `"needs_decision"`, 1 `"parked"`, and 2 `"triaging"` escalations
+- **THEN** the Hub UI shows 0 operator attention items in `Overview` and `Supervisors` badges and renders the 2 items inside the collapsed secondary Triaging section with their deadlines and extended indicator
+
+### Requirement: The dashboard shows the release owner and the supervisor's credential
+
+The Release Train view SHALL show who owns the release and since when, and SHALL offer take over and return with a confirmation dialog. The supervisor view SHALL show a text warning while a supervisor is connected with an admin token.
+
+#### Scenario: Ownership changes live
+
+- **WHEN** an admin takes over a release from the CLI
+- **THEN** the open Release Train view shows the new owner without a reload
+
+### Requirement: Read-only Defects, Soak, and Retro repository view in Hub Web UI
+
+The Hub Web UI SHALL add a read-only `Defects` tab (`/repos/:client/defects`) on `RepoPage` subscribed to SSE `defects` (`ChangeDefects`), displaying active deploy soak windows, rollback/breaker states, deduplicated defects with `caused-by` epic provenance, and escape retro/sibling/guardrail reports. It SHALL expose no mutation controls, render explicit standalone/`501`, empty, and retryable error states, and pass Playwright/axe-core WCAG 2.2 AA checks.
+
+#### Scenario: Defects tab updates live on SSE defects events and degrades cleanly on standalone clients
+- **WHEN** the Hub UI opens `/repos/:client/defects` for a hub-managed repository and receives a `defects` SSE event
+- **THEN** it re-fetches defects and soak state read-only with zero mutation buttons and displays active soaks, circuit-breaker badges, `caused-by` epic attribution, and retro reports
+- **AND** on a standalone client or `501` backend it renders an explicit inline state without breaking other tabs
+
+### Requirement: Hub Web UI Releases tab, RC qualification view, and `release-pipeline` SSE
+
+The Hub Web UI SHALL expose a `Releases` repository tab (`/repos/:client/releases`) subscribed to `release-pipeline` SSE (`ChangeReleasePipeline`) with zero `hub.proto` changes. It SHALL render the active Release Plan risk and collision state, RC Qualification `ReleaseReadiness` attestation status (with admin Waive/Promote dialogs), Ring 0/1/2 soak state, and enriched `release-plan-approve`/`release-promote` cards, passing `mise run hubui:verify` WCAG 2.2 AA checks.
+
+#### Scenario: Releases tab updates live on SSE and enforces confirmation on destructive/promotion actions
+
+- **WHEN** `lotan-server` emits a `release-pipeline` SSE event after a qualification passes or a soak freezes the train
+- **THEN** the Hub Web UI `Releases` screen refreshes plan, attestation, Golden Tier A/B summary, and ring state without a manual reload, requires confirmation dialogs for Promote/Freeze/Waive actions, and passes `mise run hubui:verify` with zero console or WCAG 2.2 AA violations
+
+### Requirement: Read-only Velocity tab on Hub Web UI RepoPage
+
+The Hub Web UI SHALL provide a read-only `Velocity` tab on `RepoPage` (`/repos/:client/velocity`) querying `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}` and refreshing on SSE `devops` events. It SHALL expose no mutation controls, handle `501`/empty/error states inline, render SLO KPIs, an accessible SVG trend chart with SLO overlay, change-point markers, and tabular fallback, plus Regressions and Flakes tables, passing WCAG 2.2 AA via `mise run hubui:verify`.
+
+#### Scenario: Velocity tab renders trends and handles `501` unsupported cleanly
+
+- **WHEN** an operator opens `/repos/:client/velocity` on a hub whose DevOps store is enabled
+- **THEN** the tab displays SLO compliance, CI execution vs. queue latency trends with change-point markers, confirmed regressions, and top flaky tests across dark/light themes and desktop/mobile viewports with zero WCAG 2.2 AA or console violations
+- **AND** when the hub returns HTTP `501` (`unsupported`), the tab renders an inline informational state while all other repository tabs continue working

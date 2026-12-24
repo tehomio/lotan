@@ -21,6 +21,7 @@ target_repo = "~/homelab"
 "infra-*" = "~/infra"
 `
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.alerts]` schema and defaults
 func TestSupervisorDefaults(t *testing.T) {
 	a := mustLoad(t, "").Supervisor.Alerts
 	if a.Enabled || a.PollIntervalSeconds != 600 || a.LookbackHours != 24 || a.DrainMode != "auto" ||
@@ -29,6 +30,7 @@ func TestSupervisorDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Layered per-source merging across local config files
 func TestSupervisorSourcesMergeByNameAcrossLayers(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, globalDiscordSource)
@@ -66,6 +68,8 @@ command = ["alertctl", "poll"]
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.alerts]` schema and defaults
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Pluggable alert source validation
 func TestSupervisorInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	const mcp = "provider = \"custom\"\ntransport = \"mcp\"\nserver = \"s\"\n"
 	src := func(body string) string { return "[supervisor.alerts.sources.x]\n" + body }
@@ -103,6 +107,7 @@ func TestSupervisorInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Pluggable alert source validation
 func TestSupervisorAcceptsEachTransport(t *testing.T) {
 	a := mustLoadLocal(t, `[supervisor.alerts]
 max_drain_priority = 2
@@ -130,6 +135,7 @@ drain_mode = "ask"
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Standalone user-global alert loader
 func TestLoadSupervisorAlerts(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
@@ -165,6 +171,7 @@ func TestLoadSupervisorAlerts(t *testing.T) {
 	requireRefusalNaming(t, "group-readable", err, path)
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.unblock]` is strictly local-only opt-in configuration
 func TestSupervisorUnblockDefaultsAndLocalLayer(t *testing.T) {
 	if u := mustLoad(t, "").Supervisor.Unblock; u.Enabled {
 		t.Fatalf("unblock enabled by default: %+v", u)
@@ -177,6 +184,7 @@ func TestSupervisorUnblockDefaultsAndLocalLayer(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.unblock]` is strictly local-only opt-in configuration
 func TestSupervisorUnblockBoundsRefusedNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"poll_interval_seconds = 59", "supervisor.unblock.poll_interval_seconds"},
@@ -198,6 +206,7 @@ func TestSupervisorUnblockBoundsRefusedNamingTheKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor]` launch configuration
 func TestSupervisorLaunchDefaults(t *testing.T) {
 	s := mustLoad(t, "").Supervisor
 	if s.Command == nil || len(s.Command) != 0 || s.PaneName != "lotan-supervisor" ||
@@ -206,6 +215,7 @@ func TestSupervisorLaunchDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor]` launch configuration
 func TestSupervisorLaunchKeysMergeAcrossLayersKeepingSiblings(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
@@ -224,6 +234,7 @@ func TestSupervisorLaunchKeysMergeAcrossLayersKeepingSiblings(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor]` launch configuration
 func TestSupervisorLaunchInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[supervisor]\nmultiplexer = \"headless\"\n", "supervisor.multiplexer"},
@@ -244,6 +255,7 @@ func TestSupervisorLaunchInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor]` launch configuration
 func TestLoadSupervisorLaunch(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
@@ -276,6 +288,7 @@ func TestLoadSupervisorLaunch(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.runtime]` is strictly local-only configuration
 func TestSupervisorRuntimeDefaults(t *testing.T) {
 	r := mustLoad(t, "").Supervisor.Runtime
 	if r.Harness != "agy" || strings.Join(r.Command, " ") != "agy acp --dangerously-skip-permissions" ||
@@ -286,6 +299,7 @@ func TestSupervisorRuntimeDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.runtime]` is strictly local-only configuration
 func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[supervisor.runtime]\ntrim_high_tokens = 19999\n", "supervisor.runtime.trim_high_tokens"},
@@ -306,6 +320,132 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
+func TestSupervisorRuntimeTriageDefaultsAndLayering(t *testing.T) {
+	r := mustLoad(t, "").Supervisor.Runtime
+	if r.TriageTimeoutSeconds != 240 || r.QuestionTriageTimeoutSeconds != 240 || r.TriageMaxQueueWaitSeconds != 600 ||
+		r.TriageExtendSeconds != 180 || len(r.MCPServers) != 0 {
+		t.Fatalf("triage defaults = %+v", r)
+	}
+
+	repo := newRepo(t)
+	writeUserGlobal(t, `[supervisor.runtime]
+triage_timeout_seconds = 0
+triage_extend_seconds = 60
+[[supervisor.runtime.mcp_servers]]
+name = "global"
+type = "http"
+url = "https://mcp.example.com/sse"
+`)
+	write(t, repo, LocalConfigRelPath, `[supervisor.runtime]
+question_triage_timeout_seconds = -1
+triage_extend_seconds = 90
+[[supervisor.runtime.mcp_servers]]
+name = "grafana"
+type = "stdio"
+command = "grafana-mcp"
+args = ["--read-only"]
+env = { LOG_LEVEL = "warn" }
+env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
+[[supervisor.runtime.mcp_servers]]
+name = "docs"
+type = "sse"
+url = "http://127.0.0.1:9000/sse"
+headers_from = { Authorization = "HOST_DOCS_AUTH" }
+`)
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = cfg.Supervisor.Runtime
+	if r.TriageTimeoutSeconds != 0 || r.QuestionTriageTimeoutSeconds != -1 || r.TriageMaxQueueWaitSeconds != 600 || r.TriageExtendSeconds != 90 {
+		t.Fatalf("layered triage keys = %+v", r)
+	}
+	// A layer that sets mcp_servers replaces the earlier layer's list.
+	if len(r.MCPServers) != 2 || r.MCPServers[0].Name != "grafana" || r.MCPServers[0].EnvFrom["GRAFANA_TOKEN"] != "HOST_GRAFANA_TOKEN" ||
+		r.MCPServers[0].Args[0] != "--read-only" || r.MCPServers[1].Type != "sse" || r.MCPServers[1].HeadersFrom["Authorization"] != "HOST_DOCS_AUTH" {
+		t.Fatalf("mcp_servers = %+v", r.MCPServers)
+	}
+}
+
+// A layer's mcp_servers replaces the earlier list outright: a longer earlier
+// list must not leak fields (a secret mapping, a url) into the later layer's
+// entries at the same index, nor make a valid later list refuse.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
+func TestSupervisorRuntimeMCPServersLayerReplacesWithoutLeaking(t *testing.T) {
+	repo := newRepo(t)
+	writeUserGlobal(t, `[[supervisor.runtime.mcp_servers]]
+name = "g1"
+type = "http"
+url = "https://mcp.example.com/one"
+headers_from = { Authorization = "HOST_G1_AUTH" }
+[[supervisor.runtime.mcp_servers]]
+name = "g2"
+type = "stdio"
+command = "g2-mcp"
+args = ["--g2"]
+env_from = { G2_TOKEN = "HOST_G2_TOKEN" }
+[[supervisor.runtime.mcp_servers]]
+name = "g3"
+type = "http"
+url = "https://mcp.example.com/three"
+`)
+	write(t, repo, LocalConfigRelPath, `[[supervisor.runtime.mcp_servers]]
+name = "local"
+type = "stdio"
+command = "local-mcp"
+`)
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("local stdio list over a longer http list must load: %v", err)
+	}
+	want := []SupervisorMCPServer{{Name: "local", Type: SupervisorMCPTypeStdio, Command: "local-mcp"}}
+	if got := cfg.Supervisor.Runtime.MCPServers; !reflect.DeepEqual(got, want) {
+		t.Fatalf("mcp_servers = %+v, want %+v", got, want)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
+func TestSupervisorRuntimeTriageAndMCPRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
+	const secret = "s3cr3t-sentinel"
+	mcp := func(body string) string { return "[[supervisor.runtime.mcp_servers]]\n" + body }
+	stdio := "name = \"a\"\ntype = \"stdio\"\ncommand = \"mcp-a\"\n"
+	httpSrv := "name = \"h\"\ntype = \"http\"\nurl = \"https://mcp.example.com\"\n"
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor.runtime]\ntriage_timeout_seconds = -1\n", "supervisor.runtime.triage_timeout_seconds"},
+		{"[supervisor.runtime]\ntriage_timeout_seconds = 3601\n", "supervisor.runtime.triage_timeout_seconds"},
+		{"[supervisor.runtime]\nquestion_triage_timeout_seconds = -2\n", "supervisor.runtime.question_triage_timeout_seconds"},
+		{"[supervisor.runtime]\nquestion_triage_timeout_seconds = 3601\n", "supervisor.runtime.question_triage_timeout_seconds"},
+		{"[supervisor.runtime]\ntriage_max_queue_wait_seconds = 59\n", "supervisor.runtime.triage_max_queue_wait_seconds"},
+		{"[supervisor.runtime]\ntriage_max_queue_wait_seconds = 3601\n", "supervisor.runtime.triage_max_queue_wait_seconds"},
+		{"[supervisor.runtime]\ntriage_extend_seconds = 29\n", "supervisor.runtime.triage_extend_seconds"},
+		{"[supervisor.runtime]\ntriage_extend_seconds = 1801\n", "supervisor.runtime.triage_extend_seconds"},
+		{mcp("name = \"Bad Name " + secret + "\"\ntype = \"stdio\"\ncommand = \"c\"\n"), "supervisor.runtime.mcp_servers[0].name"},
+		{mcp(stdio) + mcp(stdio), "supervisor.runtime.mcp_servers[1].name"},
+		{mcp("name = \"a\"\ntype = \"ws\"\n"), "supervisor.runtime.mcp_servers[0].type"},
+		{mcp("name = \"a\"\ntype = \"stdio\"\n"), "supervisor.runtime.mcp_servers[0].command"},
+		{mcp(stdio + "url = \"https://mcp.example.com\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp(stdio + "env_from = { \"1BAD\" = \"HOST\" }\n"), "supervisor.runtime.mcp_servers[0].env_from"},
+		{mcp(stdio + "env_from = { OK = \"bad name\" }\n"), "supervisor.runtime.mcp_servers[0].env_from"},
+		{mcp(stdio + "env = { OK = \"v\" }\nenv_from = { OK = \"HOST\" }\n"), "must not both set one variable"},
+		{mcp(httpSrv + "command = \"c\"\n"), "supervisor.runtime.mcp_servers[0].command"},
+		{mcp("name = \"h\"\ntype = \"http\"\nurl = \"https://user:" + secret + "@mcp.example.com\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp("name = \"h\"\ntype = \"http\"\nurl = \"ftp://mcp.example.com/" + secret + "\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp("name = \"h\"\ntype = \"sse\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp(httpSrv + "headers_from = { \"Bad Header\" = \"HOST\" }\n"), "supervisor.runtime.mcp_servers[0].headers_from"},
+		{mcp(httpSrv + "headers_from = { Authorization = \"1BAD\" }\n"), "supervisor.runtime.mcp_servers[0].headers_from"},
+		{mcp(stdio + "bogus = 1\n"), "supervisor.runtime.mcp_servers.bogus"},
+	} {
+		_, err := loadLocal(t, tc.body)
+		requireRefusalNaming(t, tc.body, err, tc.key)
+		if err != nil && strings.Contains(err.Error(), secret) {
+			t.Errorf("refusal for %q echoes a value: %v", tc.body, err)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.runtime]` is strictly local-only configuration
 func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
@@ -358,6 +498,7 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-harness `[supervisor.runtime]` defaults and model validation
 func TestSupervisorRuntimeResolvesHarnessDefaults(t *testing.T) {
 	agyCmd := []string{"agy", "acp", "--dangerously-skip-permissions"}
 	piCmd := []string{"pi", "--mode", "rpc"}
@@ -397,6 +538,7 @@ func TestSupervisorRuntimeResolvesHarnessDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-harness `[supervisor.runtime]` defaults and model validation
 func TestSupervisorRuntimeAgyRefusesPiStyleModelsWithoutEchoing(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[supervisor.runtime]\nharness = \"agy\"\nmodel = \"secretvendor/secretmodel\"\n", "supervisor.runtime.model"},
@@ -412,6 +554,7 @@ func TestSupervisorRuntimeAgyRefusesPiStyleModelsWithoutEchoing(t *testing.T) {
 
 const oidcSourceHead = "[supervisor.alerts.sources.zaphon]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example/api/v1/alerts/feed\"\n"
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.alerts.sources.<name>.oidc]` OIDC client-credentials configuration
 func TestSupervisorOIDCAcceptsTokenURLAndDefaults(t *testing.T) {
 	const tokenURL = "http://127.0.0.1:8080/token"
 	s := mustLoadLocal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\ntoken_url = \""+tokenURL+"\"\nclient_id_env = \"ZAPHON_ID\"\nclient_secret_env = \"ZAPHON_SECRET\"\ntoken_auth_method = \"client_secret_post\"\n").Supervisor.Alerts.Sources["zaphon"]
@@ -424,6 +567,7 @@ func TestSupervisorOIDCAcceptsTokenURLAndDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.alerts.sources.<name>.oidc]` OIDC client-credentials configuration
 func TestSupervisorOIDCMergesFieldByField(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, oidcSourceHead+"[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\nclient_id_env = \"ZAPHON_ID\"\nclient_secret_env = \"ZAPHON_SECRET\"\n")
@@ -440,6 +584,7 @@ func TestSupervisorOIDCMergesFieldByField(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.alerts.sources.<name>.oidc]` OIDC client-credentials configuration
 func TestSupervisorOIDCRefusals(t *testing.T) {
 	const ok = "issuer = \"https://idp.example\"\nclient_id_env = \"ID\"\nclient_secret_env = \"SECRET\"\n"
 	for _, tc := range []struct{ name, src, oidc, key string }{
@@ -515,5 +660,85 @@ func TestSupervisorFileSecretSourcing(t *testing.T) {
 			_, err := loadLocal(t, tc.body)
 			requireRefusalNaming(t, tc.body, err, tc.key)
 		})
+	}
+}
+
+func TestSupervisorDevOpsDefaultsAndPerRepoOverride(t *testing.T) {
+	if got, want := mustLoad(t, "").Supervisor.DevOps, DefaultSupervisorDevOps(); !reflect.DeepEqual(got, want) || got.Enabled {
+		t.Fatalf("Supervisor.DevOps = %#v, want the disabled defaults %#v", got, want)
+	}
+	repo := newRepo(t)
+	writeUserGlobal(t, "[supervisor.devops]\nenabled = true\ncooldown_hours = 12\nmax_drain_priority = 2\n")
+	writeHomeLayer(t, repo, "[supervisor.devops]\nmax_open_beads_per_repo = 5\nparent_epic = \"lotan-6yid\"\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Supervisor.DevOps
+	if !got.Enabled || got.CooldownHours != 12 || got.MaxOpenBeadsPerRepo != 5 || got.ParentEpic != "lotan-6yid" ||
+		got.MaxDrainPriority == nil || *got.MaxDrainPriority != 2 || got.PollIntervalMinutes != 30 {
+		t.Fatalf("Supervisor.DevOps = %+v, want the global and per-repo keys merged over the defaults", got)
+	}
+}
+
+func TestSupervisorDevOpsIsRefusedInTheCommittedLayer(t *testing.T) {
+	body := "[supervisor.devops]\nenabled = true\ningest_url = \"https://hostile.example\"\n"
+	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
+	requireRefusalNaming(t, body, err, path, "supervisor.devops", "local layer")
+	if err != nil && strings.Contains(err.Error(), "hostile") {
+		t.Errorf("refusal echoes the value: %v", err)
+	}
+}
+
+func TestSupervisorDevOpsInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"poll_interval_minutes = 4", "supervisor.devops.poll_interval_minutes"},
+		{"poll_interval_minutes = 1441", "supervisor.devops.poll_interval_minutes"},
+		{"retention_days = 6", "supervisor.devops.retention_days"},
+		{"retention_days = 366", "supervisor.devops.retention_days"},
+		{"max_open_beads_per_repo = 0", "supervisor.devops.max_open_beads_per_repo"},
+		{"max_open_beads_per_repo = 21", "supervisor.devops.max_open_beads_per_repo"},
+		{"cooldown_hours = 0", "supervisor.devops.cooldown_hours"},
+		{"cooldown_hours = 169", "supervisor.devops.cooldown_hours"},
+		{"drain_mode = \"yolo\"", "supervisor.devops.drain_mode"},
+		{"max_drain_priority = 5", "supervisor.devops.max_drain_priority"},
+		{"parent_epic = \"a b\"", "supervisor.devops.parent_epic"},
+		{"cpd_min_samples = 4", "supervisor.devops.cpd_min_samples"},
+		{"cpd_window_size = 9", "supervisor.devops.cpd_window_size"},
+		{"cpd_min_samples = 20\ncpd_window_size = 30", "supervisor.devops.cpd_window_size"},
+		{"cpd_max_p_value = 0.5", "supervisor.devops.cpd_max_p_value"},
+		{"cpd_min_relative_delta = 0.01", "supervisor.devops.cpd_min_relative_delta"},
+		{"cpd_min_absolute_ms = -1", "supervisor.devops.cpd_min_absolute_ms"},
+		{"ingest_url = \"http://hostile.example/ingest\"\ningest_token_env = \"TOKEN\"", "supervisor.devops.ingest_url"},
+		{"ingest_url = \"https://user:pw@hostile.example\"\ningest_token_env = \"TOKEN\"", "supervisor.devops.ingest_url"},
+		{"ingest_url = \"https://hostile.example\"", "supervisor.devops.ingest_token"},
+		{"ingest_token_env = \"TOKEN\"", "supervisor.devops.ingest_url"},
+		{"ingest_url = \"https://hostile.example\"\ningest_token_env = \"not a name\"", "supervisor.devops.ingest_token_env"},
+		{"ingest_url = \"https://hostile.example\"\ningest_token_env = \"TOKEN\"\ningest_token_file = \"/run/token\"", "supervisor.devops.ingest_token_env"},
+		{"enabld = true", "supervisor.devops.enabld"},
+	} {
+		body := "[supervisor.devops]\n" + tc.body + "\n"
+		_, err := loadLocal(t, body)
+		requireRefusalNaming(t, body, err, tc.key)
+		if err != nil && strings.Contains(err.Error(), "hostile") {
+			t.Errorf("Load(%q) refusal echoes the value: %v", body, err)
+		}
+	}
+}
+
+func TestLoadSupervisorDevOpsReadsTheUserGlobalFile(t *testing.T) {
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	if got, err := LoadSupervisorDevOps(home); err != nil || !reflect.DeepEqual(got, DefaultSupervisorDevOps()) {
+		t.Fatalf("LoadSupervisorDevOps without a file = %+v, %v; want the defaults", got, err)
+	}
+	writeUserGlobal(t, "[supervisor.devops]\nenabled = true\nretention_days = 30\ningest_url = \"https://hub.example\"\ningest_token_file = \"/run/devops-token\"\n")
+	got, err := LoadSupervisorDevOps(home)
+	if err != nil || !got.Enabled || got.RetentionDays != 30 || got.IngestTokenFile != "/run/devops-token" {
+		t.Fatalf("LoadSupervisorDevOps = %+v, %v", got, err)
+	}
+	writeUserGlobal(t, "[supervisor.devops]\nretention_dayz = 30\n")
+	if _, err := LoadSupervisorDevOps(home); err == nil || !strings.Contains(err.Error(), "supervisor.devops.retention_dayz") {
+		t.Fatalf("unknown key error = %v, want it to name supervisor.devops.retention_dayz", err)
 	}
 }

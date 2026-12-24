@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -79,6 +81,7 @@ func field(t *testing.T, body string, path ...any) any {
 	return v
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan.hub.v1` gRPC service
 func TestRegisterAdmitsByVersion(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true, ServerVersion: "1.4.0", MinVersion: "1.2.0"})
 	hub := dial(t, base)
@@ -104,6 +107,20 @@ func TestRegisterAdmitsByVersion(t *testing.T) {
 	// The same port still answers plain HTTP.
 	if code, _, body := get(t, base+"/healthz"); code != http.StatusOK || body != "ok\n" {
 		t.Fatalf("/healthz = %d %q", code, body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan.hub.v1` gRPC service
+func TestLegacyShacharGRPCServiceIsUnimplemented(t *testing.T) {
+	_, base := startServer(t, Options{AllowUnauthenticated: true})
+	cc, err := grpc.NewClient(strings.TrimPrefix(base, "http://"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cc.Close() }()
+	err = cc.Invoke(context.Background(), "/shachar.hub.v1.HubService/Register", registerRequest("tevel"), &hubpb.RegisterResponse{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("/shachar.hub.v1.HubService/Register = %v, want Unimplemented", err)
 	}
 }
 
@@ -189,8 +206,9 @@ func TestRelayedRoutesRoundTrip(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Authenticated Hub gRPC relay for remote-host supervisor actions
 func TestSupervisorActionRoutesRelay(t *testing.T) {
-	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, Store: openTestStore(t), RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
 	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
 		switch {
@@ -236,9 +254,91 @@ func TestSupervisorActionRoutesRelay(t *testing.T) {
 	}
 }
 
+// TestGovernedClientRoutesFailClosedWithoutAStore: the budgeted and audited
+// routes answer 503 and relay nothing when no hub store holds their audit
+// trail and budgets.
+func TestGovernedClientRoutesFailClosedWithoutAStore(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
+	hub := dial(t, base)
+	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
+		t.Errorf("relayed %v without a store", req)
+		return nil
+	})
+	api := base + "/api/v1/clients/" + fc.id()
+	for path, body := range map[string]string{
+		api + "/clear-exhausted": `{"runId":"r1"}`, api + "/drain-add": `{"beadId":"b1"}`, api + "/kill-pane": `{"runId":"r1"}`,
+		base + "/api/v1/leases/l1/abort": `{}`,
+	} {
+		if code, out := post(t, path, body); code != http.StatusServiceUnavailable || field(t, out, "error") != "unavailable" {
+			t.Errorf("POST %s without a store = %d %s, want 503 unavailable", path, code, out)
+		}
+	}
+}
+
+// TestPaneTailAndRunEventsRelayScrubbedTelemetry: the read-only telemetry
+// routes relay PaneTail and RunEvents with their bounds, return secret-free
+// text, and answer 501 from a client that predates them.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Bounded worker pane-tail and run-events telemetry relay
+func TestPaneTailAndRunEventsRelayScrubbedTelemetry(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
+	hub := dial(t, base)
+	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
+		switch {
+		case req.GetPaneTail() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_PaneTail{PaneTail: &hubpb.PaneTailResponse{
+				RunId: req.GetPaneTail().GetRunId(), PaneId: "w1", Text: "curl -H 'Authorization: Bearer s3cr3t-value'\nok", Truncated: true,
+			}}}
+		case req.GetRunEvents() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_RunEvents{RunEvents: &hubpb.RunEventsResponse{
+				RunId:  req.GetRunEvents().GetRunId(),
+				Events: []*hubpb.RunEventView{{Seq: 1, Actor: "worker", Event: "run.started", DataJson: `{"note":"vault token=hvs.ABCDEFGHIJKLMN","text":"Authorization: Bearer [REDACTED]","n":7}`}},
+			}}}
+		}
+		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}}}
+	})
+	run := base + "/api/v1/clients/" + fc.id() + "/runs/r1"
+
+	code, _, body := get(t, run+"/pane-tail?lines=40")
+	if code != http.StatusOK || field(t, body, "truncated") != true || strings.Contains(body, "s3cr3t-value") || !strings.Contains(body, "[REDACTED]") {
+		t.Fatalf("pane-tail = %d %s, want 200 with the bearer value redacted", code, body)
+	}
+	if got := recv(t, fc.requests).GetPaneTail(); got.GetRunId() != "r1" || got.GetLines() != 40 {
+		t.Fatalf("client got pane tail %v", got)
+	}
+	code, _, body = get(t, run+"/events?limit=5")
+	if code != http.StatusOK || field(t, body, "events", 0, "event") != "run.started" || strings.Contains(body, "hvs.ABCDEFGHIJKLMN") {
+		t.Fatalf("events = %d %s, want 200 with the vault token redacted", code, body)
+	}
+	// data_json stays a JSON object: a Bearer value must not swallow the
+	// closing quote and its sibling fields.
+	var data map[string]any
+	if err := json.Unmarshal([]byte(field(t, body, "events", 0, "dataJson").(string)), &data); err != nil ||
+		data["text"] != "Authorization: Bearer [REDACTED]" || data["n"] != float64(7) {
+		t.Fatalf("events data_json = %v (%v), want an object with its siblings intact", data, err)
+	}
+	if got := recv(t, fc.requests).GetRunEvents(); got.GetRunId() != "r1" || got.GetLimit() != 5 {
+		t.Fatalf("client got run events %v", got)
+	}
+	for _, q := range []string{"/pane-tail?lines=0", "/pane-tail?lines=501", "/events?limit=201", "/events?limit=x"} {
+		if code, _, _ := get(t, run+q); code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400", q, code)
+		}
+	}
+
+	older := newFakeClient(t, srv, hub, registerRequest("older"), func(*hubpb.Request) *hubpb.Reply {
+		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}}}
+	})
+	for _, p := range []string{"/pane-tail", "/events"} {
+		if code, _, body := get(t, base+"/api/v1/clients/"+older.id()+"/runs/r1"+p); code != http.StatusNotImplemented || field(t, body, "error") != "unsupported" {
+			t.Errorf("GET %s from an older client = %d %s, want 501 unsupported", p, code, body)
+		}
+	}
+}
+
 // TestPaneDigestRelayMapsFailures: an older client that answers PaneDigest
 // UNSUPPORTED is UNIMPLEMENTED over gRPC and 501 over HTTP, relay failures map
 // to their gRPC codes.
+// @spec-ref: openspec/specs/lotan/web/spec.md#Graceful `PaneDigest` downgrade for older conductors
 func TestPaneDigestRelayMapsFailures(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)

@@ -102,7 +102,7 @@ func TestInitMigrationRefusesWhenPlanOrPromptCannotBeWritten(t *testing.T) {
 			repo, home, _ := migrationFixture(t)
 			before := treeDigest(t, repo, home)
 			initSeams(t, true, initFailReader{t})
-			code, handled := runInitSubmode(initSubmodes{migrate: true}, false, false, options{repo: repo}, tc.stdout, tc.stderr)
+			code, handled := runInitSubmode(initSubmodes{migrate: true}, false, options{repo: repo}, tc.stdout, tc.stderr)
 			if !handled || code != exitError {
 				t.Fatalf("got (%d, %v), want handled error", code, handled)
 			}
@@ -139,7 +139,6 @@ func TestInitHomeMigrateRefusesWithoutAnAttendedTerminal(t *testing.T) {
 		"no terminal":                {"init", "--migrate-state"},
 		"rollback with no terminal":  {"init", "--rollback-state"},
 		"--yes":                      {"init", "--migrate-state", "--yes"},
-		"--user":                     {"init", "--rollback-state", "--user"},
 		"--json":                     {"--json", "init", "--migrate-state"},
 		"--config redirect":          {"--config", "/tmp/elsewhere.toml", "init", "--migrate-state"},
 		"--state-dir redirect":       {"--state-dir", "/tmp/elsewhere", "init", "--rollback-state"},
@@ -237,6 +236,7 @@ func TestInitHomeNormalInitRefusesAPendingMigrationBeforeWriting(t *testing.T) {
 
 func TestInitHomeNormalInitYesWithoutStdinStillInstalls(t *testing.T) {
 	repo, home := homeGitRepo(t)
+	makeSourceRepo(t, repo)
 	initSeams(t, false, initFailReader{t})
 	code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...)
 	if code != exitOK {
@@ -344,6 +344,7 @@ func recordDir(t *testing.T) string {
 func TestInitHomeNormalInitRecordsAReleaseWhenNothingIsPending(t *testing.T) {
 	// The control for the refusals below: this fixture does write assets and a release record.
 	repo, _ := homeGitRepo(t)
+	makeSourceRepo(t, repo)
 	releaseBuild(t)
 	initSeams(t, false, initFailReader{t})
 	if code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...); code != exitOK {
@@ -415,16 +416,18 @@ func writeMigrationJournal(t *testing.T, layout config.Layout, body string) {
 // guard must not get in the way of either scope.
 func TestInitHomeFreshMachineInstallsBothScopes(t *testing.T) {
 	repo, home := homeGitRepo(t)
+	makeSourceRepo(t, repo)
+	outside := t.TempDir()
 	releaseBuild(t)
 	for _, p := range []string{filepath.Join(home, ".lotan"), filepath.Join(repo, ".scheduler")} {
 		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("fixture not fresh: %s: %v", p, err)
 		}
 	}
-	for _, user := range []bool{true, false} {
+	for _, target := range []string{outside, repo} {
 		initSeams(t, false, initFailReader{t})
-		if code, _, errs := runCapture(t, initArgv(repo, user, nil, "--yes")...); code != exitOK {
-			t.Fatalf("init (user=%t) exit %d stderr %q", user, code, errs)
+		if code, _, errs := runCapture(t, "--repo", target, "init", "--yes"); code != exitOK {
+			t.Fatalf("init (%s) exit %d stderr %q", target, code, errs)
 		}
 	}
 	for _, p := range []string{filepath.Join(home, ".lotan"), filepath.Join(repo, ".lotan")} {

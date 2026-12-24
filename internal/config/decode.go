@@ -326,12 +326,12 @@ func layerDestinations(cfg *Config) []layerDestination {
 		{"spawn_budget", &cfg.SpawnBudget},
 		{"top_tier", &cfg.TopTier},
 		{"server", &cfg.Server},
-		{"repo", &cfg.Repo},
 		{"git", &cfg.Git},
 		{"forge", &cfg.Forge},
 		{"notifications", &cfg.Notifications},
 		{"supervisor", &cfg.Supervisor},
 		{"disk", &cfg.Disk},
+		{"release_pipeline", &cfg.ReleasePipeline},
 	}
 }
 
@@ -388,7 +388,7 @@ func decodeSelection(cfg *Config, md toml.MetaData, p toml.Primitive) error {
 // struct decoder (no field is tagged attributes); captureTelemetryAttributes
 // adds it, last, to the attribute map of the layer's class: committed for a
 // layer held to the committed-only refusals, local otherwise.
-func decodeLayer(cfg *Config, md toml.MetaData, top map[string]toml.Primitive, path, repoRoot string, committed bool) error {
+func decodeLayer(cfg *Config, md toml.MetaData, top map[string]toml.Primitive, path, repoRoot string, committed, identityLayer bool) error {
 	if p, ok := top["state_dir"]; ok {
 		var raw any
 		if err := md.PrimitiveDecode(p, &raw); err != nil {
@@ -415,6 +415,8 @@ func decodeLayer(cfg *Config, md toml.MetaData, top map[string]toml.Primitive, p
 			err = decodeSelection(cfg, md, p)
 		case "supervisor":
 			err = decodeSupervisor(&cfg.Supervisor, md, p)
+		case "tracker":
+			err = decodeTracker(&cfg.Tracker, md, p, identityLayer)
 		default:
 			err = md.PrimitiveDecode(p, d.dst)
 		}
@@ -427,4 +429,22 @@ func decodeLayer(cfg *Config, md toml.MetaData, top map[string]toml.Primitive, p
 		normalizeDrains(cfg)
 	}
 	return captureTelemetryAttributes(cfg, md, top, path, committed)
+}
+
+// decodeTracker decodes one layer's [tracker] table into section. Outside the user layers
+// (identityLayer false) the retired shape, server_host and server_port are never decoded, so a
+// value of any type is ignored rather than refused (warnRetiredTrackerKeys warned about it).
+func decodeTracker(section *Tracker, md toml.MetaData, p toml.Primitive, identityLayer bool) error {
+	if identityLayer {
+		return md.PrimitiveDecode(p, section)
+	}
+	rest := struct {
+		CommitIntervalSeconds float64         `toml:"commit_interval_seconds"`
+		External              TrackerExternal `toml:"external"`
+	}{section.CommitIntervalSeconds, section.External}
+	if err := md.PrimitiveDecode(p, &rest); err != nil {
+		return err
+	}
+	section.CommitIntervalSeconds, section.External = rest.CommitIntervalSeconds, rest.External
+	return nil
 }

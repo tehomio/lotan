@@ -24,7 +24,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { api, errorText } from "../api";
+import { api, ApiError, errorText } from "../api";
 import { Ago, Button, cx, ErrorText, Skeleton } from "../ui";
 import type {
   BenchArmDelta,
@@ -54,6 +54,17 @@ const usd = (v: number, known: boolean) => (known ? `$${v.toFixed(4)}` : "—");
 const tokens = (v: number) => Math.round(v).toLocaleString("en-US");
 const wall = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
 const signed = (v: number, f: (n: number) => string) => (v > 0 ? "+" : v < 0 ? "−" : "") + f(Math.abs(v));
+
+// Median, cost-per-pass and efficiency fields are additive: legacy runs and
+// older clients omit them, so each reads as unknown unless its flag is set.
+const medianKnown = (a: { medianKnown?: boolean }) => a.medianKnown === true;
+/** Per-trial USD: the median when known, else the mean (legacy runs). */
+const trialUsd = (a: BenchArmSummary) => (medianKnown(a) ? (a.medianUsd ?? 0) : a.meanUsd);
+const medianCost = (a: BenchArmSummary) =>
+  !medianKnown(a) ? "—" : a.usdKnown ? usd(a.medianUsd ?? 0, true) : `${tokens(a.medianTokens ?? 0)} tokens`;
+const meanCost = (a: BenchArmSummary) => (a.usdKnown ? usd(a.meanUsd, true) : `${tokens(a.meanTokens)} tokens`);
+const costPerPass = (a: BenchArmSummary) => usd(a.costPerPassUsd ?? 0, a.costPerPassKnown === true);
+const efficiency = (a: BenchArmSummary) => (a.efficiencyKnown ? pct(a.efficiencyPassRate ?? 0) : "—");
 
 type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
 
@@ -235,6 +246,17 @@ const LABELLED =
   "max-md:before:shrink-0 max-md:before:whitespace-nowrap max-md:before:text-xs max-md:before:text-muted max-md:before:content-[attr(data-label)]";
 const NUM = "md:text-right tabular-nums";
 
+/**
+ * The arm table has many columns, so it switches to cards by its own width
+ * (a container query on its wrapper), not the viewport: a desktop beside the
+ * sidebar is too narrow for all of them.
+ */
+const ARM_TD =
+  "align-top @max-5xl:flex @max-5xl:items-baseline @max-5xl:justify-between @max-5xl:gap-3 @max-5xl:border-0 @max-5xl:px-0 @max-5xl:py-0.5";
+const ARM_LABELLED =
+  "@max-5xl:before:shrink-0 @max-5xl:before:whitespace-nowrap @max-5xl:before:text-xs @max-5xl:before:text-muted @max-5xl:before:content-[attr(data-label)]";
+const ARM_NUM = "@5xl:text-right tabular-nums";
+
 function ArmTable({
   arms,
   active,
@@ -244,33 +266,43 @@ function ArmTable({
   active: string | null;
   onActiveChange: (arm: string | null) => void;
 }) {
+  // Legacy runs carry no medians: keep their column "Mean USD"; a mix marks
+  // each fallback cell as a mean.
+  const anyMedian = arms.some(medianKnown);
+  const usdLabel = anyMedian ? "Median USD" : "Mean USD";
   return (
-    <table className="w-full text-sm max-md:block">
-      <thead className="max-md:sr-only">
+    <table className="w-full text-sm @max-5xl:block">
+      <thead className="@max-5xl:sr-only">
         <tr>
           <th scope="col">Arm</th>
-          <th scope="col" className="md:text-right">
+          <th scope="col" className="@5xl:text-right">
             Pass rate (95% Wilson CI)
           </th>
-          <th scope="col" className="md:text-right">
+          <th scope="col" className="@5xl:text-right">
             pass^k
           </th>
-          <th scope="col" className="md:text-right">
+          <th scope="col" className="@5xl:text-right">
             Mean tokens
           </th>
-          <th scope="col" className="md:text-right">
-            Mean USD
+          <th scope="col" className="@5xl:text-right">
+            {usdLabel}
           </th>
-          <th scope="col" className="md:text-right">
+          <th scope="col" className="@5xl:text-right">
+            Cost / pass
+          </th>
+          <th scope="col" className="@5xl:text-right">
+            Efficiency
+          </th>
+          <th scope="col" className="@5xl:text-right">
             Cache hit
           </th>
-          <th scope="col" className="md:text-right">
+          <th scope="col" className="@5xl:text-right">
             Mean wall
           </th>
           <th scope="col">Pareto</th>
         </tr>
       </thead>
-      <tbody className="max-md:block">
+      <tbody className="@max-5xl:block">
         {arms.map((a) => {
           const on = active === a.arm;
           return (
@@ -280,45 +312,60 @@ function ArmTable({
               onMouseEnter={() => onActiveChange(a.arm)}
               onMouseLeave={() => onActiveChange(null)}
               className={cx(
-                "transition-colors max-md:[display:grid] max-md:grid-cols-2 max-md:gap-x-4 max-md:gap-y-0.5 max-md:border-b max-md:border-line max-md:px-3 max-md:py-2.5 max-md:last:border-b-0",
+                "transition-colors @max-5xl:[display:grid] @max-5xl:grid-cols-2 @max-5xl:gap-x-4 @max-5xl:gap-y-0.5 @max-5xl:border-b @max-5xl:border-line @max-5xl:px-3 @max-5xl:py-2.5 @max-5xl:last:border-b-0",
                 on ? "bg-accent-tint shadow-[inset_3px_0_0_var(--accent)]" : "hover:bg-hover/60",
               )}
             >
               <th
                 scope="row"
-                className={cx(TD, "text-left font-mono text-[0.8125rem] font-semibold text-fg normal-case tracking-normal max-md:col-span-2 max-md:mb-1")}
+                className={cx(ARM_TD, "text-left font-mono text-[0.8125rem] font-semibold text-fg normal-case tracking-normal @max-5xl:col-span-2 @max-5xl:mb-1")}
               >
                 <span className="break-all">{a.arm}</span>
                 {a.paretoOptimal && (
-                  <span className="md:hidden">
+                  <span className="@5xl:hidden">
                     <ParetoPill />
                   </span>
                 )}
               </th>
-              <td className={cx(TD, LABELLED, NUM, "max-md:col-span-2")} data-label="Pass rate (95% CI)">
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM, "@max-5xl:col-span-2")} data-label="Pass rate (95% CI)">
                 <span>
                   <span className="font-semibold">{pct(a.passRate)}</span>{" "}
-                  <span className="text-xs whitespace-nowrap text-muted">
-                    [{pct(a.wilsonLo)}–{pct(a.wilsonHi)}] · {a.passed}/{a.valid}
+                  {/* The interval and the counts may wrap apart on narrow desktops. */}
+                  <span className="text-xs text-muted">
+                    <span className="whitespace-nowrap">
+                      [{pct(a.wilsonLo)}–{pct(a.wilsonHi)}]
+                    </span>{" "}
+                    <span className="whitespace-nowrap">
+                      · {a.passed}/{a.valid}
+                    </span>
                   </span>
                 </span>
               </td>
-              <td className={cx(TD, LABELLED, NUM)} data-label="pass^k">
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM)} data-label="pass^k">
                 {pct(a.passPowK)}
               </td>
-              <td className={cx(TD, LABELLED, NUM)} data-label="Mean tokens">
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM)} data-label="Mean tokens">
                 {tokens(a.meanTokens)}
               </td>
-              <td className={cx(TD, LABELLED, NUM)} data-label="Mean USD">
-                {usd(a.meanUsd, a.usdKnown)}
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM)} data-label={usdLabel}>
+                <span>
+                  {usd(trialUsd(a), a.usdKnown)}
+                  {anyMedian && !medianKnown(a) && a.usdKnown && <span className="text-xs text-muted"> mean</span>}
+                </span>
               </td>
-              <td className={cx(TD, LABELLED, NUM)} data-label="Cache hit">
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM)} data-label="Cost / pass">
+                {costPerPass(a)}
+              </td>
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM)} data-label="Efficiency">
+                {efficiency(a)}
+              </td>
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM)} data-label="Cache hit">
                 {pct(a.meanCacheHitRatio)}
               </td>
-              <td className={cx(TD, LABELLED, NUM)} data-label="Mean wall">
+              <td className={cx(ARM_TD, ARM_LABELLED, ARM_NUM)} data-label="Mean wall">
                 {wall(a.meanWallMs)}
               </td>
-              <td className={cx(TD, "max-md:hidden")}>{a.paretoOptimal && <ParetoPill />}</td>
+              <td className={cx(ARM_TD, "@max-5xl:hidden")}>{a.paretoOptimal && <ParetoPill />}</td>
             </tr>
           );
         })}
@@ -437,7 +484,7 @@ export function segmentBoxes(pts: readonly (readonly [number, number])[]): Box[]
 const decimals = (step: number) => Math.min(6, (String(Number(step.toPrecision(3))).split(".")[1] ?? "").length);
 
 /** "Nice" ticks from 0 covering max (steps of 1, 2, 2.5 or 5 x 10^k). */
-function niceTicks(max: number, count: number): number[] {
+export function niceTicks(max: number, count: number): number[] {
   if (!(max > 0)) return [0, 1];
   const raw = max / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -448,7 +495,7 @@ function niceTicks(max: number, count: number): number[] {
 }
 
 /** The element's content width, following resizes; fallback until laid out. */
-function useWidth(ref: RefObject<HTMLElement | null>, fallback: number): number {
+export function useWidth(ref: RefObject<HTMLElement | null>, fallback: number): number {
   const [width, setWidth] = useState(fallback);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -479,7 +526,9 @@ export interface ParetoChartProps {
 }
 
 /**
- * Cost per trial (USD when every arm knows it, else tokens) against pass rate.
+ * Cost per trial against pass rate, on the same basis as the client's Pareto
+ * marking: USD when every arm knows it, else tokens; the median when every arm
+ * knows it, else the mean (legacy runs).
  * Pareto-optimal arms are filled and joined by the dashed frontier; the rest
  * are hollow. Points are focusable (arrow keys move between them); hovering or
  * focusing one shows its tooltip and highlights its row in the arm table.
@@ -504,8 +553,11 @@ export function ParetoChart({ arms, active: activeProp, onActiveChange }: Pareto
   const PAD = { l: 48, r: 16, t: 14, b: 44 };
 
   const useUsd = arms.length > 0 && arms.every((a) => a.usdKnown);
-  const cost = (a: BenchArmSummary) => (useUsd ? a.meanUsd : a.meanTokens);
-  const fmtCost = (a: BenchArmSummary) => (useUsd ? usd(a.meanUsd, true) : `${tokens(a.meanTokens)} tokens`);
+  const useMedian = arms.length > 0 && arms.every(medianKnown);
+  const basis = useMedian ? "median" : "mean";
+  const cost = (a: BenchArmSummary) =>
+    useUsd ? (useMedian ? (a.medianUsd ?? 0) : a.meanUsd) : useMedian ? (a.medianTokens ?? 0) : a.meanTokens;
+  const fmtCost = (a: BenchArmSummary) => (useUsd ? usd(cost(a), true) : `${tokens(cost(a))} tokens`);
   const xTicks = niceTicks(Math.max(...arms.map(cost), 0), compact ? 3 : 5);
   const maxX = xTicks[xTicks.length - 1] || 1;
   const step = xTicks[1] ?? 1;
@@ -525,7 +577,7 @@ export function ParetoChart({ arms, active: activeProp, onActiveChange }: Pareto
   );
   const labelOf = new Map(labels.map((l) => [l.id, l]));
   const describe = (a: BenchArmSummary) =>
-    `${a.arm}: pass rate ${pct(a.passRate)}, ${fmtCost(a)} per trial${a.paretoOptimal ? ", Pareto-optimal" : ""}`;
+    `${a.arm}: pass rate ${pct(a.passRate)}, ${useMedian ? "median " : ""}${fmtCost(a)} per trial${a.paretoOptimal ? ", Pareto-optimal" : ""}`;
 
   const tabStop = active && arms.some((a) => a.arm === active) ? active : byCost[0]?.arm;
   const focusArm = (arm: string | undefined) => {
@@ -616,7 +668,7 @@ export function ParetoChart({ arms, active: activeProp, onActiveChange }: Pareto
           height={H}
           viewBox={`0 0 ${W} ${H}`}
           role="group"
-          aria-label={`Pareto chart of pass rate against mean ${useUsd ? "USD" : "tokens"} per trial`}
+          aria-label={`Pareto chart of pass rate against ${basis} ${useUsd ? "USD" : "tokens"} per trial`}
           aria-describedby={hintId}
         >
           <g aria-hidden="true">
@@ -644,7 +696,7 @@ export function ParetoChart({ arms, active: activeProp, onActiveChange }: Pareto
             <line className="stroke-line-strong" x1={PAD.l} x2={W - PAD.r} y1={y(0)} y2={y(0)} />
             <line className="stroke-line-strong" x1={PAD.l} x2={PAD.l} y1={y(1)} y2={y(0)} />
             <text className="fill-muted text-[11px]" x={(PAD.l + W - PAD.r) / 2} y={H - 6} textAnchor="middle">
-              {useUsd ? "Mean USD per trial" : "Mean tokens per trial"}
+              {useMedian ? "Median" : "Mean"} {useUsd ? "USD" : "tokens"} per trial
             </text>
             <text
               className="fill-muted text-[11px]"
@@ -740,14 +792,20 @@ export function ParetoChart({ arms, active: activeProp, onActiveChange }: Pareto
                   [{pct(shown.wilsonLo)}–{pct(shown.wilsonHi)}]
                 </span>
               </dd>
+              <dt className="text-muted">Median cost</dt>
+              <dd className="m-0 text-right">{medianCost(shown)}</dd>
               <dt className="text-muted">Mean cost</dt>
-              <dd className="m-0 text-right">{fmtCost(shown)}</dd>
-              {useUsd && (
+              <dd className="m-0 text-right">{meanCost(shown)}</dd>
+              {shown.usdKnown && (
                 <>
                   <dt className="text-muted">Mean tokens</dt>
                   <dd className="m-0 text-right">{tokens(shown.meanTokens)}</dd>
                 </>
               )}
+              <dt className="text-muted">Cost / pass</dt>
+              <dd className="m-0 text-right">{costPerPass(shown)}</dd>
+              <dt className="text-muted">Efficiency</dt>
+              <dd className="m-0 text-right">{efficiency(shown)}</dd>
               <dt className="text-muted">pass^k</dt>
               <dd className="m-0 text-right">{pct(shown.passPowK)}</dd>
               <dt className="text-muted">Mean wall</dt>
@@ -772,7 +830,8 @@ function DetailPanel({ detail }: { detail: BenchRunDetail }) {
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <VerdictBadge verdict={s.verdict} />
             <span>
-              {s.harness} · tier {s.tier} · {s.repeats} repeats ·{" "}
+              {s.harness}
+              {s.harnessVersion && ` ${s.harnessVersion}`} · tier {s.tier} · {s.repeats} repeats ·{" "}
               <span className="font-mono">{s.gitSha.slice(0, 12)}</span>
             </span>
             {s.verdictReason && <span className="text-fg">{s.verdictReason}</span>}
@@ -787,8 +846,10 @@ function DetailPanel({ detail }: { detail: BenchRunDetail }) {
           <div className="border-b border-line px-4 py-4">
             <ParetoChart arms={detail.arms} active={active} onActiveChange={setActive} />
           </div>
-          <div className="px-4 py-2 md:px-2">
-            <ArmTable arms={detail.arms} active={active} onActiveChange={setActive} />
+          <div className="@container">
+            <div className="px-4 py-2 @5xl:px-2">
+              <ArmTable arms={detail.arms} active={active} onActiveChange={setActive} />
+            </div>
           </div>
         </>
       )}
@@ -812,7 +873,9 @@ function Delta({ v, f, goodWhenPositive = true }: { v: number; f: (n: number) =>
 
 const yesNo = (b: boolean) => (b ? "yes" : "no");
 
-function DeltaRow({ d }: { d: BenchArmDelta }) {
+function DeltaRow({ d, useMedian }: { d: BenchArmDelta; useMedian: boolean }) {
+  const tokensDelta = useMedian ? (d.medianTokensDelta ?? 0) : d.meanTokensDelta;
+  const usdDelta = useMedian ? (d.medianUsdDelta ?? 0) : d.meanUsdDelta;
   return (
     <tr className="max-md:[display:grid] max-md:grid-cols-2 max-md:gap-x-4 max-md:gap-y-0.5 max-md:border-b max-md:border-line max-md:py-2.5 max-md:last:border-b-0">
       <th
@@ -829,11 +892,11 @@ function DeltaRow({ d }: { d: BenchArmDelta }) {
       <td className={cx(TD, LABELLED, NUM)} data-label="Δ pass^k">
         <Delta v={d.passPowKDelta} f={(n) => pct(n)} />
       </td>
-      <td className={cx(TD, LABELLED, NUM)} data-label="Δ tokens">
-        <Delta v={d.meanTokensDelta} f={tokens} goodWhenPositive={false} />
+      <td className={cx(TD, LABELLED, NUM)} data-label={useMedian ? "Δ median tokens" : "Δ tokens"}>
+        <Delta v={tokensDelta} f={tokens} goodWhenPositive={false} />
       </td>
-      <td className={cx(TD, LABELLED, NUM)} data-label="Δ USD">
-        {d.usdKnown ? <Delta v={d.meanUsdDelta} f={(n) => `$${n.toFixed(4)}`} goodWhenPositive={false} /> : "—"}
+      <td className={cx(TD, LABELLED, NUM)} data-label={useMedian ? "Δ median USD" : "Δ USD"}>
+        {d.usdKnown ? <Delta v={usdDelta} f={(n) => `$${n.toFixed(4)}`} goodWhenPositive={false} /> : "—"}
       </td>
       <td className={cx(TD, LABELLED)} data-label="Pareto">
         {yesNo(d.basePareto)} → {yesNo(d.headPareto)}
@@ -848,6 +911,12 @@ const BANNER_TONES: Record<string, string> = {
 };
 
 function CompareView({ cmp }: { cmp: BenchCompareResult }) {
+  // Deltas are of medians only when both sides know them for every arm.
+  const useMedian = cmp.armDeltas.length > 0 && cmp.armDeltas.every(medianKnown);
+  const versions =
+    cmp.baseDatasetVersion && cmp.headDatasetVersion && cmp.baseDatasetVersion !== cmp.headDatasetVersion
+      ? ` · dataset version ${cmp.baseDatasetVersion} → ${cmp.headDatasetVersion}`
+      : "";
   const regressions = cmp.taskDeltas.filter((t) => t.delta < 0);
   const improvements = cmp.taskDeltas.filter((t) => t.delta > 0);
   const taskList = (title: string, items: typeof regressions, tone: "ok" | "danger") => (
@@ -881,21 +950,31 @@ function CompareView({ cmp }: { cmp: BenchCompareResult }) {
   );
   return (
     <div className="flex flex-col gap-4">
-      <div
-        role="status"
-        className={cx("rounded-lg border px-3 py-2.5 text-sm text-fg", BANNER_TONES[cmp.verdict] ?? "border-warn/45 bg-warn-tint")}
-      >
-        <p className="m-0 flex flex-wrap items-center gap-2">
-          <strong>Verdict</strong>
-          <VerdictBadge verdict={cmp.verdict} />
-          <span className="min-w-0 break-words">{cmp.verdictReason}</span>
-        </p>
-        <p className="m-0 mt-1 text-xs text-muted tabular-nums">
-          sign-test p = {cmp.signTestP.toPrecision(3)} on {cmp.arm || "—"} · {cmp.wins} wins / {cmp.losses} losses /{" "}
-          {cmp.ties} ties
-          {cmp.onlyBase.length > 0 && ` · only in base: ${cmp.onlyBase.join(", ")}`}
-          {cmp.onlyHead.length > 0 && ` · only in head: ${cmp.onlyHead.join(", ")}`}
-        </p>
+      <div role="status" className="flex flex-col gap-2">
+        {cmp.warning && (
+          <div className="flex items-start gap-2 rounded-lg border border-warn/45 bg-warn-tint px-3 py-2.5 text-sm text-fg">
+            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
+            <p className="m-0 min-w-0 break-words">
+              <strong>Warning:</strong> {cmp.warning}
+            </p>
+          </div>
+        )}
+        <div
+          className={cx("rounded-lg border px-3 py-2.5 text-sm text-fg", BANNER_TONES[cmp.verdict] ?? "border-warn/45 bg-warn-tint")}
+        >
+          <p className="m-0 flex flex-wrap items-center gap-2">
+            <strong>Verdict</strong>
+            <VerdictBadge verdict={cmp.verdict} />
+            <span className="min-w-0 break-words">{cmp.verdictReason}</span>
+          </p>
+          <p className="m-0 mt-1 text-xs text-muted tabular-nums">
+            sign-test p = {cmp.signTestP.toPrecision(3)} on {cmp.arm || "—"} · {cmp.wins} wins / {cmp.losses} losses /{" "}
+            {cmp.ties} ties
+            {cmp.onlyBase.length > 0 && ` · only in base: ${cmp.onlyBase.join(", ")}`}
+            {cmp.onlyHead.length > 0 && ` · only in head: ${cmp.onlyHead.join(", ")}`}
+            {versions}
+          </p>
+        </div>
       </div>
       {cmp.armDeltas.length > 0 && (
         <table className="w-full text-sm max-md:block">
@@ -909,17 +988,17 @@ function CompareView({ cmp }: { cmp: BenchCompareResult }) {
                 Δ pass^k
               </th>
               <th scope="col" className="md:text-right">
-                Δ tokens
+                {useMedian ? "Δ median tokens" : "Δ tokens"}
               </th>
               <th scope="col" className="md:text-right">
-                Δ USD
+                {useMedian ? "Δ median USD" : "Δ USD"}
               </th>
               <th scope="col">Pareto (base → head)</th>
             </tr>
           </thead>
           <tbody className="max-md:block">
             {cmp.armDeltas.map((d) => (
-              <DeltaRow key={d.arm} d={d} />
+              <DeltaRow key={d.arm} d={d} useMedian={useMedian} />
             ))}
           </tbody>
         </table>
@@ -935,18 +1014,56 @@ function CompareView({ cmp }: { cmp: BenchCompareResult }) {
 const SELECT =
   "block h-9 w-full min-w-0 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
-function DiffPanel({ clientId, refs }: { clientId: string; refs: { ref: Ref; label: string }[] }) {
+/** A compare option: an entry plus the dataset it was measured on. */
+interface CompareRef {
+  ref: Ref;
+  label: string;
+  datasetId: string;
+  datasetVersion: string;
+}
+
+/** errorText, but a client too old for the benchmark requests gets an upgrade hint. */
+function benchErrorText(err: unknown): string {
+  if (err instanceof ApiError && err.code === "unsupported") {
+    return "This client's lotan version cannot show benchmarks; upgrade it to see them here.";
+  }
+  return errorText(err);
+}
+
+/**
+ * Whether a failed compare is the client refusing entries of different dataset
+ * versions, which the user may opt to compare anyway: a bad-request naming the
+ * dataset version, or any bad-request for one dataset at two versions.
+ */
+function versionMismatch(err: unknown, b?: CompareRef, h?: CompareRef): boolean {
+  if (!(err instanceof ApiError) || err.status !== 400) return false;
+  if (/dataset version|allow-version-mismatch/i.test(err.message)) return true;
+  return !!b && !!h && b.datasetId === h.datasetId && b.datasetVersion !== h.datasetVersion;
+}
+
+function DiffPanel({ clientId, refs }: { clientId: string; refs: CompareRef[] }) {
   const [base, setBase] = useState("");
   const [head, setHead] = useState("");
+  // Opt-in, per pair: picking another pair asks again.
+  const [allowMismatch, setAllowMismatch] = useState(false);
   const [cmp, setCmp] = useState<BenchCompareResult | null>(null);
   const [error, setError] = useState("");
+  const [mismatch, setMismatch] = useState(false);
   const [loading, setLoading] = useState(false);
   const baseId = useId();
   const headId = useId();
+  const results = useRef<HTMLDivElement>(null);
+
+  const pick = (b: string, h: string) => {
+    setBase(b);
+    setHead(h);
+    setAllowMismatch(false);
+  };
 
   useEffect(() => {
     setCmp(null);
     setError("");
+    setMismatch(false);
     setLoading(false);
     const b = parseRef(base);
     const h = parseRef(head);
@@ -954,14 +1071,20 @@ function DiffPanel({ clientId, refs }: { clientId: string; refs: { ref: Ref; lab
     let stale = false;
     setLoading(true);
     api
-      .benchmarkCompare(clientId, b.id, h.id)
+      .benchmarkCompare(clientId, b.id, h.id, allowMismatch)
       .then((res) => !stale && setCmp(res))
-      .catch((err) => !stale && setError(errorText(err)))
+      .catch((err) => {
+        if (stale) return;
+        setError(benchErrorText(err));
+        const find = (key: string) => refs.find((r) => refKey(r.ref) === key);
+        setMismatch(versionMismatch(err, find(base), find(head)));
+      })
       .finally(() => !stale && setLoading(false));
     return () => {
       stale = true;
     };
-  }, [clientId, base, head]);
+    // refs only informs the mismatch guess; a refreshed list must not re-compare.
+  }, [clientId, base, head, allowMismatch]);
 
   const options = (
     <>
@@ -986,7 +1109,7 @@ function DiffPanel({ clientId, refs }: { clientId: string; refs: { ref: Ref; lab
             <label htmlFor={baseId} className="mb-1 block text-[0.8125rem] font-medium">
               Baseline
             </label>
-            <select id={baseId} className={SELECT} value={base} onChange={(e) => setBase(e.target.value)}>
+            <select id={baseId} className={SELECT} value={base} onChange={(e) => pick(e.target.value, head)}>
               {options}
             </select>
           </div>
@@ -997,10 +1120,7 @@ function DiffPanel({ clientId, refs }: { clientId: string; refs: { ref: Ref; lab
             title="Swap baseline and candidate"
             disabled={!base && !head}
             className="max-sm:self-center"
-            onClick={() => {
-              setBase(head);
-              setHead(base);
-            }}
+            onClick={() => pick(head, base)}
           >
             <ArrowLeftRight aria-hidden="true" className="size-4 max-sm:rotate-90" />
           </Button>
@@ -1008,24 +1128,45 @@ function DiffPanel({ clientId, refs }: { clientId: string; refs: { ref: Ref; lab
             <label htmlFor={headId} className="mb-1 block text-[0.8125rem] font-medium">
               Candidate
             </label>
-            <select id={headId} className={SELECT} value={head} onChange={(e) => setHead(e.target.value)}>
+            <select id={headId} className={SELECT} value={head} onChange={(e) => pick(base, e.target.value)}>
               {options}
             </select>
           </div>
         </div>
         <ErrorText error={error} />
-        {same ? (
-          <p className={MUTED}>Pick two different entries to compare.</p>
-        ) : cmp ? (
-          <CompareView cmp={cmp} />
-        ) : loading ? (
-          <div className="flex flex-col gap-2" role="status" aria-label="Comparing…">
-            <Skeleton className="h-14" />
-            <Skeleton className="h-24" />
+        {mismatch && !allowMismatch && (
+          <div className="flex flex-col items-start gap-3 rounded-lg border border-line bg-inset/40 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <p className={MUTED}>
+              These entries were measured on different dataset versions, so some tasks may have changed between them.
+            </p>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              onClick={() => {
+                setAllowMismatch(true);
+                // The control goes away: keep focus on the results that replace it.
+                results.current?.focus();
+              }}
+            >
+              Compare across dataset versions
+            </Button>
           </div>
-        ) : (
-          !error && <p className={MUTED}>Pick a baseline and a candidate to compare.</p>
         )}
+        <div ref={results} tabIndex={-1} className="outline-none">
+          {same ? (
+            <p className={MUTED}>Pick two different entries to compare.</p>
+          ) : cmp ? (
+            <CompareView cmp={cmp} />
+          ) : loading ? (
+            <div className="flex flex-col gap-2" role="status" aria-label="Comparing…">
+              <Skeleton className="h-14" />
+              <Skeleton className="h-24" />
+            </div>
+          ) : (
+            !error && <p className={MUTED}>Pick a baseline and a candidate to compare.</p>
+          )}
+        </div>
       </div>
     </Panel>
   );
@@ -1070,7 +1211,7 @@ export function Benchmarks({ clientId, live }: { clientId: string; live: boolean
             : null;
         setSelected(first);
       })
-      .catch((err) => !stale && setError(errorText(err)));
+      .catch((err) => !stale && setError(benchErrorText(err)));
     return () => {
       stale = true;
     };
@@ -1084,7 +1225,7 @@ export function Benchmarks({ clientId, live }: { clientId: string; live: boolean
     api
       .benchmarkRun(clientId, selected.id, selected.kind)
       .then((res) => !stale && setDetail(res))
-      .catch((err) => !stale && setDetailError(errorText(err)));
+      .catch((err) => !stale && setDetailError(benchErrorText(err)));
     return () => {
       stale = true;
     };
@@ -1103,9 +1244,11 @@ export function Benchmarks({ clientId, live }: { clientId: string; live: boolean
 
   const snapshots = list.snapshots.map((item) => ({ ref: { kind: "snapshot", id: item.id } as Ref, item }));
   const runs = list.runs.map((item) => ({ ref: { kind: "run", id: item.id } as Ref, item }));
-  const all = [...snapshots, ...runs].map(({ ref }) => ({
+  const all: CompareRef[] = [...snapshots, ...runs].map(({ ref, item }) => ({
     ref,
     label: `${ref.kind === "snapshot" ? "golden" : "run"} ${ref.id}`,
+    datasetId: item.datasetId,
+    datasetVersion: item.datasetVersion,
   }));
   return (
     <div className="flex flex-col gap-4">

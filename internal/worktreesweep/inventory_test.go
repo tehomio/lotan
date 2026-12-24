@@ -116,6 +116,7 @@ func diffCandidates(t *testing.T, got, want []candidate) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep scope and mapping
 func TestInventoryListsEveryTreeAndDirInScopeOnce(t *testing.T) {
 	f := newInventoryFixture(t)
 	root, repo := f.root, f.repo

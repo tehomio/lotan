@@ -12,6 +12,7 @@ const (
 	hubdeployImport = "github.com/tehomio/lotan/internal/hubdeploy"
 )
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestSupervisorForgeIsNotReachableFromTheScheduler(t *testing.T) {
 	// -e keeps the walk going past a package whose generated embed files are
 	// not built yet; only the import graph matters here.

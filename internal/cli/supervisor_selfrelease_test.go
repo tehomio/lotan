@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,9 +13,11 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/election"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 	"github.com/tehomio/lotan/internal/supervisorrun"
+	"github.com/tehomio/lotan/internal/update"
 )
 
 // holdLoopLock takes the election lock of stateDir for the rest of the test,
@@ -178,5 +182,138 @@ func TestSelfReleaseWithoutAStoreFailsClosedOnRequireApproval(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "approvals") {
 		t.Fatalf("Tick error = %v, want a refusal for the missing approvals surface", err)
+	}
+}
+
+type inProcessLotanRunner struct {
+	t     *testing.T
+	calls [][]string
+}
+
+func (r *inProcessLotanRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	r.t.Helper()
+	r.calls = append(r.calls, slices.Clone(argv))
+	if opts.Cwd != "" {
+		prev, err := os.Getwd()
+		if err != nil {
+			return process.CommandResult{}, err
+		}
+		if err := os.Chdir(opts.Cwd); err != nil {
+			return process.CommandResult{}, err
+		}
+		defer func() { _ = os.Chdir(prev) }()
+	}
+	if opts.Env != nil {
+		prevEnv := os.Environ()
+		defer func() {
+			os.Clearenv()
+			for _, entry := range prevEnv {
+				if k, v, ok := strings.Cut(entry, "="); ok {
+					_ = os.Setenv(k, v)
+				}
+			}
+		}()
+		os.Clearenv()
+		for k, v := range opts.Env {
+			if err := os.Setenv(k, v); err != nil {
+				return process.CommandResult{}, err
+			}
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(argv[1:], &stdout, &stderr)
+	res := process.CommandResult{
+		Argv:       slices.Clone(argv),
+		ReturnCode: code,
+		Stdout:     stdout.String(),
+		Stderr:     stderr.String(),
+	}
+	if code != 0 && !opts.NoCheck {
+		return res, &process.CommandFailed{Result: res}
+	}
+	return res, nil
+}
+
+func TestSelfReleaseHostInitUserAndVerifyResolveUserScopeWithoutRemovedFlags(t *testing.T) {
+	isolateEnvironment(t)
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+
+	// Stand inside a Lotan source checkout AND export repository/git env vars
+	// (as supervisor and worker panes do) so an unscrubbed child would resolve
+	// to source scope instead of user scope.
+	src := t.TempDir()
+	makeSourceRepo(t, src)
+	t.Chdir(src)
+	t.Setenv("LOTAN_REPO", src)
+	t.Setenv("LOTAN_CONFIG", filepath.Join(src, ".lotan", "config.toml"))
+	t.Setenv("GIT_DIR", filepath.Join(src, ".git"))
+	t.Setenv("GIT_WORK_TREE", src)
+	t.Setenv("TMPDIR", src)
+
+	runner := &inProcessLotanRunner{t: t}
+	host := localReleaseHost{run: runner, home: home}
+
+	if err := host.InitUser(context.Background()); err != nil {
+		t.Fatalf("InitUser() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".lotan", "user-assets")); err != nil {
+		t.Fatalf("user-scope assets not installed under HOME: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(src, ".lotan")); !os.IsNotExist(err) {
+		t.Fatalf("source checkout should not be modified by InitUser; stat(.lotan) err = %v", err)
+	}
+	if err := host.Verify(context.Background(), src, true); err != nil {
+		t.Fatalf("Verify(user=true) error = %v", err)
+	}
+	for _, argv := range runner.calls {
+		for _, flag := range []string{"--user", "--stealth"} {
+			if slices.Contains(argv, flag) {
+				t.Errorf("self-release user-scope call %v passed %s", argv, flag)
+			}
+		}
+	}
+}
+
+func TestLocalReleaseHostCaptureSnapshotAndRollback(t *testing.T) {
+	isolateEnvironment(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	binDir := t.TempDir()
+	exe := filepath.Join(binDir, update.Binary)
+	oldBody := "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.2.3; exit 0; }\nexit 0\n"
+	newBody := "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.2.4; exit 0; }\nexit 1\n"
+	if err := os.WriteFile(exe, []byte(oldBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cand := filepath.Join(t.TempDir(), "lotan-new")
+	if err := os.WriteFile(cand, []byte(newBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	host := localReleaseHost{run: process.Default, exeOverride: exe}
+	ctx := context.Background()
+
+	snapID, err := host.CaptureSnapshot(ctx, "")
+	if err != nil || snapID == "" {
+		t.Fatalf("CaptureSnapshot = %q, %v", snapID, err)
+	}
+	if err := host.Install(ctx, cand, "1.2.4"); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != newBody {
+		t.Fatalf("exe after Install = %q, want newBody", b)
+	}
+	if err := host.Rollback(ctx, snapID, "1.2.4", "verify --user failed"); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != oldBody {
+		t.Fatalf("exe after Rollback = %q, want oldBody", b)
+	}
+	hold, ok, err := update.ReadHold()
+	if err != nil || !ok || hold.BlockedVersion != "1.2.4" || hold.RestoredVersion != "1.2.3" || hold.SnapshotID != snapID {
+		t.Fatalf("hold = %+v, %v, %v", hold, ok, err)
 	}
 }

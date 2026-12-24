@@ -72,8 +72,14 @@ export interface SupervisorInfo {
   contextHighTokens?: number;
   pendingApprovals?: number;
   inFlightSubagents?: number;
-  /** Open escalations awaiting an operator decision; absent from older hubs. */
+  /** Open escalations awaiting an operator decision (never parked ones); absent from older hubs. */
   openEscalations?: number;
+  /** Escalations the operator parked out of the active queue; absent from older hubs. */
+  parkedEscalations?: number;
+  /** Escalations still under the supervisor's LLM triage, never waiting on the operator; absent from older hubs. */
+  triagingEscalations?: number;
+  /** Role of the credential the supervisor authenticated with ("supervisor" or "admin"); empty or absent when unknown. */
+  credentialRole?: string;
 }
 
 export interface SupervisorList {
@@ -116,6 +122,8 @@ export interface DrainBlocker {
   id: string;
   status: string;
   priority: number;
+  /** Blocker bead title; empty on outside blockers and from older hubs. */
+  title?: string;
 }
 
 // The epic's closeout in flight (its PR, then its release). protojson omits
@@ -158,6 +166,15 @@ export interface DrainView {
   setBy: string;
   setAt: string;
   closeout?: DrainCloseout | null;
+  // Older hubs and clients omit these; absent reads as none, not wedged.
+  /** Unfinished beads that run only after the epic's integration lands on the default branch. */
+  postMerge?: string[];
+  /** No workable and no in-progress work is left: the drain waits on a person. */
+  wedged?: boolean;
+  /** One line on what holds a wedged drain. */
+  wedgedReason?: string;
+  /** Unfinished blockers of the drain's own epic; nothing is workable while any remains. */
+  waitingOn?: DrainBlocker[];
 }
 
 export interface RunTerminal {
@@ -284,6 +301,8 @@ export interface BenchSnapshotSummary {
   repeats: number;
   verdict: string;
   verdictReason: string;
+  /** Harness version the run was measured with; absent from older clients. */
+  harnessVersion?: string;
 }
 
 export interface BenchRunSummary {
@@ -302,6 +321,8 @@ export interface BenchRunSummary {
   status: string;
   verdict: string;
   verdictReason: string;
+  /** Harness version the run was measured with; absent from older clients. */
+  harnessVersion?: string;
 }
 
 export interface BenchList {
@@ -325,6 +346,19 @@ export interface BenchArmSummary {
   meanWallMs: number;
   meanCacheHitRatio: number;
   paretoOptimal: boolean;
+  // Additive fields: older clients and legacy runs omit them, so each is
+  // optional and meaningful only when its *Known flag is true.
+  /** Mean of per-task median tokens per trial. */
+  medianTokens?: number;
+  /** Mean of per-task median USD per trial; priced only when usdKnown too. */
+  medianUsd?: number;
+  medianKnown?: boolean;
+  /** USD cost per passing trial. */
+  costPerPassUsd?: number;
+  costPerPassKnown?: boolean;
+  /** Fraction of valid trials within the efficiency limits. */
+  efficiencyPassRate?: number;
+  efficiencyKnown?: boolean;
 }
 
 export interface BenchTaskArmMetric {
@@ -335,6 +369,9 @@ export interface BenchTaskArmMetric {
   meanTokens: number;
   meanUsd: number;
   usdKnown: boolean;
+  medianTokens?: number;
+  medianUsd?: number;
+  medianKnown?: boolean;
 }
 
 export interface BenchRunDetail {
@@ -354,6 +391,10 @@ export interface BenchArmDelta {
   usdKnown: boolean;
   basePareto: boolean;
   headPareto: boolean;
+  medianTokensDelta?: number;
+  medianUsdDelta?: number;
+  /** Whether both sides have known medians. */
+  medianKnown?: boolean;
 }
 
 export interface BenchTaskDelta {
@@ -379,6 +420,10 @@ export interface BenchCompareResult {
   wins: number;
   losses: number;
   ties: number;
+  baseDatasetVersion?: string;
+  headDatasetVersion?: string;
+  /** Set when the comparison is allowed despite a caveat, e.g. a dataset version mismatch. */
+  warning?: string;
 }
 
 // Managed supervisor runtime (SupervisorConnect), served per supervisor by
@@ -420,6 +465,13 @@ export interface SupervisorApproval {
 /** Suggested operator action on an escalation; empty when none. */
 export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
 
+/**
+ * Whether an escalation waits on the operator, was parked, or is still under
+ * the supervisor's LLM triage (it fails open to needs_decision at its
+ * deadline); empty means needs_decision.
+ */
+export type SupervisorEscalationDisposition = "needs_decision" | "parked" | "triaging";
+
 /** A condition the supervisor could not resolve and handed to the operator. */
 export interface SupervisorEscalation {
   id: string;
@@ -440,6 +492,20 @@ export interface SupervisorEscalation {
   beadId?: string;
   createdAt: string;
   updatedAt: string;
+  /** Absent or empty on older runners: treat as "needs_decision". */
+  disposition?: SupervisorEscalationDisposition | "";
+  /** Why the operator parked it; empty when not parked. */
+  parkedReason?: string;
+  /** When to pick it back up; empty when not parked. */
+  resumeCondition?: string;
+  /** When it was parked, RFC 3339 UTC; empty when not parked. */
+  parkedAt?: string;
+  /** When the triage question reached the supervisor, RFC 3339 UTC; empty while queued or not triaging. */
+  triageDeliveredAt?: string;
+  /** When the triage fails open to needs_decision, RFC 3339 UTC; empty when not triaging. */
+  triageDeadlineAt?: string;
+  /** Whether the triage deadline was already extended (at most once). */
+  triageExtended?: boolean;
 }
 
 export interface SupervisorStatusSnapshot {
@@ -566,11 +632,14 @@ export interface LeaseList {
   leases: LeaseInfo[];
 }
 
+/** Bearer token role minted or declared on the hub. */
+export type TokenRole = "worker" | "supervisor" | "admin";
+
 /** A bearer token as listed: never the secret or its hash. */
 export interface HubTokenInfo {
   tokenId: string;
   name: string;
-  role: "worker" | "admin";
+  role: TokenRole;
   repos: string[];
   source: "db" | "config";
   createdAt: string;
@@ -691,6 +760,32 @@ export interface ReleaseTrainHoldsRequest {
   reason?: string;
 }
 
+/** Role currently holding release ownership for a repository. */
+export type ReleaseOwnerRole = "supervisor" | "admin";
+
+/** Current release owner for a hub repository (GET/PUT/DELETE .../release-owner). */
+export interface ReleaseOwnerView {
+  schema: string;
+  hubRepoId: string;
+  ownerRole: ReleaseOwnerRole | (string & {});
+  ownerName: string;
+  ownerTokenId?: string;
+  prs: number[];
+  epics: string[];
+  note?: string;
+  takenAt?: string;
+  lastActiveAt?: string;
+  generation: number;
+}
+
+/** Request body for PUT /api/v1/repos/{repoId}/release-owner. */
+export interface ReleaseOwnerPutRequest {
+  prs?: number[];
+  epics?: string[];
+  note?: string;
+  expectedGeneration?: number;
+}
+
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "withdrawn";
 
 export interface ServerApproval {
@@ -715,6 +810,67 @@ export interface ApprovalFilter {
   hubRepoId?: string;
   status?: ApprovalStatus;
   kind?: string;
+}
+
+// Release Please pull requests the hub's lifecycle manager tracks (GET /api/v1/release-prs).
+
+/** Where a tracked Release Please pull request is in the hub's lifecycle. */
+export type ReleasePRState =
+  | "discovered"
+  | "syncing"
+  | "nudged"
+  | "awaiting_ci"
+  | "awaiting_approval"
+  | "merging"
+  | "verifying_release"
+  | "released"
+  | "failed"
+  | "held";
+
+/** The semver magnitude of a Release Please release. */
+export type ReleaseBumpKind = "patch" | "minor" | "major";
+
+/** One tracked Release Please pull request and its lifecycle state. */
+export interface ReleasePRView {
+  hubRepoId: string;
+  prNumber: number;
+  headRef: string;
+  baseRef: string;
+  /** The monorepo component from the head ref; empty for a single-package repository. */
+  component: string;
+  version: string;
+  bumpKind: ReleaseBumpKind | (string & {});
+  title: string;
+  url: string;
+  headSha: string;
+  baseSha: string;
+  state: ReleasePRState | (string & {});
+  /** The head commit's CI: unknown, pending, success or failure. */
+  ciState: string;
+  /** GitHub's mergeable: MERGEABLE, CONFLICTING or UNKNOWN. */
+  mergeable: string;
+  /** GitHub's mergeStateStatus: CLEAN, BEHIND, DIRTY, BLOCKED, UNSTABLE, ... */
+  mergeStateStatus: string;
+  /** The pending release-pr-merge approval card, when a person must merge it. */
+  approvalId: string;
+  mergeSha: string;
+  mergedAt?: string;
+  /** The post-merge release workflow run. */
+  releaseRunUrl: string;
+  releaseTag: string;
+  lastError: string;
+  firstSeenAt: string;
+  updatedAt: string;
+}
+
+export interface ReleasePRList {
+  releasePrs: ReleasePRView[];
+}
+
+/** GET /api/v1/release-prs filters: one repository and/or a set of states. */
+export interface ReleasePRFilter {
+  hubRepoId?: string;
+  states?: readonly ReleasePRState[];
 }
 
 export interface AuditEntry {
@@ -754,6 +910,559 @@ export interface DrainAddResult {
 
 export interface KillPaneResult {
   killed: boolean;
+}
+
+// DevOps velocity (GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}):
+// read-only CI telemetry, SLO verdicts and confirmed change-point regressions.
+// Durations are milliseconds; ratios are in [0, 1]. 501 unsupported means the
+// hub has no DevOps store.
+
+export type DevOpsWindow = "7d" | "14d" | "30d";
+
+/** A series ?kind= the hub accepts (suite_latency also needs ?subject=). */
+export type DevOpsSeriesKind = "ci_latency" | "ci_queue" | "cache_hit" | "suite_latency";
+
+export interface DevOpsLatency {
+  p50Ms: number;
+  p90Ms: number;
+}
+
+/** One SLO's verdict over the window. */
+export interface DevOpsSLO {
+  /** ci_wall, ci_queue or cache_hit. */
+  indicator: string;
+  /** A workflow for a per-workflow objective; empty for the repository. */
+  subject: string;
+  samples: number;
+  /** Too few samples to judge: never breached, full budget. */
+  insufficient: boolean;
+  p50Ms: number;
+  p90Ms: number;
+  cacheHitRatio: number;
+  complianceRatio: number;
+  targetCompliance: number;
+  errorBudgetRemaining: number;
+  breached: boolean;
+  reasons: string[];
+}
+
+export interface DevOpsFlake {
+  suite: string;
+  package: string;
+  name: string;
+  executions: number;
+  flakyExecutions: number;
+  flakeRate: number;
+  wastedMinutes: number;
+}
+
+export interface DevOpsSummary {
+  hubRepoId: string;
+  window: DevOpsWindow;
+  generatedAt: string;
+  /** False when the window holds no runs and no tests. */
+  hasData: boolean;
+  runs: number;
+  /** Wall time (queue wait included). */
+  wall: DevOpsLatency;
+  /** Execution time (queue wait excluded). */
+  run: DevOpsLatency;
+  queue: DevOpsLatency;
+  /** Null when no run reported a cache result. */
+  cacheHitRatio: number | null;
+  rerunRate: number;
+  flakeRate: number;
+  flakeWasteMinutes: number;
+  topFlakes: DevOpsFlake[];
+  openRegressions: number;
+  slos: DevOpsSLO[];
+  testExecutions: number;
+  flakyExecutions: number;
+  rerunWasteMinutes: number;
+}
+
+export interface DevOpsPoint {
+  at: string;
+  runId: string;
+  headSha: string;
+  value: number;
+}
+
+export interface DevOpsChangePoint {
+  /** Index into points of the first sample after the shift. */
+  index: number;
+  /** True for a shift the wrong way (slower, or fewer cache hits). */
+  regression: boolean;
+  firstBadSha: string;
+  lastGoodSha: string;
+  firstBadRunId: string;
+  firstBadAt: string;
+  beforeMean: number;
+  afterMean: number;
+  deltaPct: number;
+  pValue: number;
+  severity: string;
+  fingerprint: string;
+}
+
+/** One commit-ordered series (oldest first) and its detected change points. */
+export interface DevOpsSeries {
+  hubRepoId: string;
+  kind: DevOpsSeriesKind;
+  subject: string;
+  window: DevOpsWindow;
+  hasData: boolean;
+  points: DevOpsPoint[];
+  changePoints: DevOpsChangePoint[];
+}
+
+export type DevOpsRegressionStatus = "open" | "resolved" | "suppressed";
+
+export interface DevOpsRegression {
+  regressionId: string;
+  fingerprint: string;
+  kind: string;
+  subject: string;
+  status: DevOpsRegressionStatus;
+  severity: string;
+  firstBadSha: string;
+  lastGoodSha: string;
+  firstBadRunId: string;
+  beforeValue: number;
+  afterValue: number;
+  deltaPct: number;
+  pValue: number;
+  wastedMinutes: number;
+  beadId: string;
+  detectedAt: string;
+  lastSeenAt: string;
+  resolvedAt: string | null;
+}
+
+export interface DevOpsRegressionList {
+  hubRepoId: string;
+  hasData: boolean;
+  regressions: DevOpsRegression[];
+}
+
+export interface DevOpsRegressionFilter {
+  status?: DevOpsRegressionStatus;
+  kind?: string;
+  limit?: number;
+}
+
+// Escaped defects, deploy soaks and escape retros (read-only GETs under
+// /api/v1/repos/{hubRepoId}/defects and /soaks; 501 when the hub runs no
+// defects flow).
+
+export type DefectStatus =
+  | "open"
+  | "remediating"
+  | "fixed"
+  | "soaking"
+  | "resolved"
+  | "unreproducible"
+  | "oscillating"
+  | "suppressed";
+
+export type SoakStatus = "verifying" | "soaking" | "healthy" | "rolled_back" | "rollback_failed";
+
+/** Where an escaped defect came from: the epic, bead and commit it is caused by. */
+export interface DefectOrigin {
+  epic: string;
+  bead: string;
+  commit: string;
+  /** immediate, correlated, confirmed or legacy-unattributed; empty when unattributed. */
+  confidence: string;
+}
+
+/** One deduplicated defect: every occurrence of a fingerprint folds into it. */
+export interface DefectView {
+  defectId: string;
+  hubRepoId: string;
+  fingerprint: string;
+  sourceKind: string;
+  service: string;
+  /** p0 (worst) to p4. */
+  severity: string;
+  status: DefectStatus | string;
+  title: string;
+  beadId: string;
+  soakId: string;
+  deploySha: string;
+  fixPrNumber: number;
+  fixDeploySha: string;
+  fixAttempts: number;
+  recurrenceCount: number;
+  occurrenceCount: number;
+  origin: DefectOrigin;
+  escapeClass: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  resolvedAt?: string;
+  evidence: unknown;
+}
+
+/** A repository's defect circuit breakers. */
+export interface DefectsBreakerStatus {
+  stormPaused: boolean;
+  stormPausedAt?: string;
+  /** Autonomous defect actions stopped, e.g. after a failed rollback. */
+  halted: boolean;
+  haltReason?: string;
+  autoDrains: number;
+  maxOpenDefects: number;
+}
+
+export interface DefectList {
+  hubRepoId: string;
+  status: DefectsBreakerStatus;
+  defects: DefectView[];
+}
+
+export interface DefectEventView {
+  eventId: string;
+  source: string;
+  sourceKind: string;
+  fingerprint: string;
+  deploySha: string;
+  soakId: string;
+  severity: string;
+  occurredAt: string;
+  ingestedAt: string;
+  payload: unknown;
+}
+
+/** A latent sibling of the escaped defect the retro's sweep found. */
+export interface RetroSiblingFinding {
+  fingerprint?: string;
+  file: string;
+  line?: number;
+  symbol?: string;
+  summary: string;
+  confidence?: string;
+  bead_id?: string;
+}
+
+/** A guardrail the retro proposes: tier 1 automatic, tier 2 human-gated. */
+export interface RetroGuardrailProposal {
+  tier: number;
+  kind: string;
+  target_path: string;
+  rationale: string;
+}
+
+/** The stored lotan.defect.retro/v1 report (snake_case, as the retro wrote it). */
+export interface RetroReport {
+  schema?: string;
+  origin_epic?: string;
+  origin_bead?: string;
+  origin_commit?: string;
+  origin_confidence?: string;
+  escape_stage?: string;
+  escape_class?: string;
+  root_cause_summary?: string;
+  why_missed?: string;
+  sibling_findings?: RetroSiblingFinding[];
+  guardrail_proposals?: RetroGuardrailProposal[];
+  tier2_eligible?: boolean;
+  tier2_trigger_reason?: string;
+}
+
+export interface DefectRetroView {
+  retroId: string;
+  defectId: string;
+  originEpic: string;
+  escapeStage: string;
+  escapeClass: string;
+  summary: string;
+  siblingsFound: number;
+  siblingsFiled: number;
+  tier2Eligible: boolean;
+  tier2BeadId: string;
+  createdAt: string;
+  report: RetroReport | null;
+}
+
+export interface DefectDetail {
+  defect: DefectView;
+  events: DefectEventView[];
+  retros: DefectRetroView[];
+}
+
+/** One deploy's post-deploy verify and soak window. */
+export interface DeploySoakView {
+  soakId: string;
+  hubRepoId: string;
+  adapter: string;
+  deployBeadId: string;
+  deploySha: string;
+  previousSha: string;
+  status: SoakStatus | string;
+  errorCount: number;
+  errorThreshold: number;
+  startedAt: string;
+  soakEndsAt: string;
+  completedAt?: string;
+  rollbackReason: string;
+  detail: unknown;
+}
+
+export interface DeploySoakList {
+  hubRepoId: string;
+  soaks: DeploySoakView[];
+}
+
+// The agentic release pipeline (GET/POST /api/v1/repos/{repoId}/release-plans,
+// release-qualifications and release-promotions; internal/hubserver/release_pipeline.go).
+
+/** Where a release plan is in hub_release_plans' state machine. */
+export type ReleasePlanState =
+  | "draft"
+  | "awaiting_plan_approval"
+  | "active"
+  | "qualifying"
+  | "awaiting_promotion_approval"
+  | "promoting"
+  | "soaking"
+  | "released"
+  | "frozen"
+  | "needs_human"
+  | "cancelled";
+
+/** The deterministic risk class: patch is auto-admitted, batchable and solo need a person. */
+export type ReleaseTrainKind = "patch" | "batchable" | "solo";
+
+export type ReleaseArchetype = "versioned-artifact" | "staged-monorepo" | "continuous-gitops";
+
+/** One release plan: its risk profile, migration collision state and RC progress. */
+export interface ReleasePlanView {
+  planId: string;
+  hubRepoId: string;
+  archetype: ReleaseArchetype | (string & {});
+  component: string;
+  trainKind: ReleaseTrainKind | (string & {});
+  state: ReleasePlanState | (string & {});
+  targetVersion: string;
+  riskScore: number;
+  riskReasons: string[];
+  /** Pull requests (#N, pr:N) and epics the plan admits. */
+  items: string[];
+  migrationVersions: number[];
+  /** Non-empty when a migration version collides: the plan is blocked. */
+  collisionError?: string;
+  requiresPlanApproval: boolean;
+  requiresPromoteApproval: boolean;
+  requiresStaging: boolean;
+  planApprovalId?: string;
+  promoteApprovalId?: string;
+  rcTag?: string;
+  rcHeadSha?: string;
+  rcCyclesUsed: number;
+  maxRcCycles: number;
+  freezeReason?: string;
+  waitingReason?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReleasePlanList {
+  plans: ReleasePlanView[];
+}
+
+/** GET .../release-plans/{planId}: the plan with its qualifications. */
+export interface ReleasePlanDetail extends ReleasePlanView {
+  qualifications: ReleaseQualificationView[];
+}
+
+/** GET .../release-plans filters (state is sent comma-joined). */
+export interface ReleasePlanFilter {
+  states?: readonly ReleasePlanState[];
+  component?: string;
+  limit?: number;
+}
+
+export interface ReleasePlanRiskPaths {
+  soloPrefixes?: string[];
+  soloTokens?: string[];
+  migrationFiles?: string[];
+  protoFiles?: string[];
+}
+
+/** One candidate pull request or epic the hub scores into a plan. */
+export interface ReleasePlanCandidate {
+  ref?: string;
+  title?: string;
+  headRef?: string;
+  labels?: string[];
+  beadType?: string;
+  beadLabels?: string[];
+  changedFiles?: string[];
+  diffLines?: number;
+  priorEscapes?: number;
+  targetRepos?: string[];
+  companionRepo?: string;
+  companionEpic?: string;
+  migrationsContent?: string;
+  mainMigrationVersions?: number[];
+  baseMigrationVersions?: number[];
+  riskPaths?: ReleasePlanRiskPaths;
+}
+
+/** The body of POST .../release-plans: candidates, or one candidate's fields inline. */
+export interface ReleasePlanCreateRequest extends Omit<ReleasePlanCandidate, "ref" | "baseMigrationVersions"> {
+  planId?: string;
+  archetype?: ReleaseArchetype;
+  component?: string;
+  targetVersion?: string;
+  maxRcCycles?: number;
+  items?: string[];
+  candidates?: ReleasePlanCandidate[];
+}
+
+export interface ReleaseMigrationCollision {
+  code: string;
+  ref: string;
+  version: number;
+  /** The other candidate or plan claiming version, or "main". */
+  conflict?: string;
+  detail: string;
+}
+
+export interface ReleaseMigrationAssignment {
+  ref: string;
+  versions: number[];
+}
+
+/** The reply (201) of POST .../release-plans. */
+export interface ReleasePlanCreateResult extends ReleasePlanView {
+  collisions?: ReleaseMigrationCollision[];
+  rebaseOrder?: ReleaseMigrationAssignment[];
+}
+
+export type ReleaseQualStatus = "queued" | "running" | "passed" | "failed" | "waived" | "superseded";
+
+/** One RC qualification and its lotan.release.readiness/v1 attestation, pinned to headSha. */
+export interface ReleaseQualificationView {
+  qualId: string;
+  hubRepoId: string;
+  planId?: string;
+  headSha: string;
+  rcTag?: string;
+  component: string;
+  cycle: number;
+  status: ReleaseQualStatus | (string & {});
+  layer1Status: string;
+  layer1DurationMs: number;
+  layer2Status: string;
+  layer2DurationMs: number;
+  /**
+   * Ring 0b staging (lotan-server-staging) status. The hub stores "skipped" when
+   * unset, so on a plan that requires staging "skipped" (or empty) still means
+   * pending; only on a plan without staging does it mean not required.
+   */
+  stagingStatus: string;
+  goldenTierAStatus: string;
+  goldenTierBStatus: string;
+  goldenCostUsd: number;
+  attestation: unknown;
+  filedBeads: string[];
+  waivedBy?: string;
+  waiverRole?: string;
+  waiverReason?: string;
+  startedAt: string;
+  completedAt?: string;
+  updatedAt: string;
+}
+
+export interface ReleaseQualificationList {
+  qualifications: ReleaseQualificationView[];
+}
+
+/** GET .../release-qualifications filters. */
+export interface ReleaseQualificationFilter {
+  planId?: string;
+  headSha?: string;
+  component?: string;
+  status?: ReleaseQualStatus;
+  limit?: number;
+}
+
+/** The body of POST .../release-qualifications (waived is refused: use waive). */
+export interface ReleaseQualificationRecordRequest {
+  qualId?: string;
+  planId?: string;
+  headSha?: string;
+  rcTag?: string;
+  component?: string;
+  cycle?: number;
+  status?: Exclude<ReleaseQualStatus, "waived">;
+  layer1Status?: string;
+  layer1DurationMs?: number;
+  layer2Status?: string;
+  layer2DurationMs?: number;
+  stagingStatus?: string;
+  goldenTierAStatus?: string;
+  goldenTierBStatus?: string;
+  goldenCostUsd?: number;
+  attestation?: unknown;
+  filedBeads?: string[];
+}
+
+export type ReleaseRing = "ring0_rc" | "ring0_staging" | "ring1_prod_soak" | "ring2_fleet";
+
+export type ReleasePromoStatus = "pending" | "deploying" | "soaking" | "healthy" | "rolled_back" | "rollback_failed" | "frozen";
+
+/** One ring of a stable release's promotion. */
+export interface ReleasePromotionView {
+  promoId: string;
+  hubRepoId: string;
+  planId?: string;
+  releaseTag: string;
+  component: string;
+  commitSha: string;
+  ring: ReleaseRing | (string & {});
+  status: ReleasePromoStatus | (string & {});
+  soakId?: string;
+  originEpic?: string;
+  /** The repro-first caused-by fix bead a failed soak filed. */
+  fixBeadId?: string;
+  failureReason?: string;
+  startedAt: string;
+  completedAt?: string;
+  updatedAt: string;
+}
+
+export interface ReleasePromotionList {
+  promotions: ReleasePromotionView[];
+}
+
+/** GET .../release-promotions filters. */
+export interface ReleasePromotionFilter {
+  planId?: string;
+  releaseTag?: string;
+  component?: string;
+  ring?: ReleaseRing;
+  status?: ReleasePromoStatus;
+  limit?: number;
+}
+
+export type ReleaseSoakVerdict = "healthy" | "failed";
+
+/**
+ * The reply of POST .../release-promotions/{promoId}/soak-result: healthy
+ * answers the promotion and the Ring 2 row it opened; failed answers the
+ * frozen train (release hold, patch-only) and the plans it froze.
+ */
+export interface ReleaseSoakResult {
+  promotion: ReleasePromotionView;
+  ring2?: ReleasePromotionView | null;
+  frozenPlans?: number;
+  releaseHold?: boolean;
+  mode?: string;
+  holdReason?: string;
+  fixBeadId?: string;
 }
 
 // Security findings, credential rotations, and periodic AppSec audits

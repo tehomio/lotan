@@ -167,6 +167,7 @@ func nonEmptyLines(s string) []string {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsageRetiredKeysWarnAndAreIgnored(t *testing.T) {
 	cases := []struct{ key, line string }{
 		{"endpoint", `endpoint = "https://SECRETVAL.example/x"`},
@@ -191,13 +192,15 @@ func TestUsageRetiredKeysWarnAndAreIgnored(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("want one warning line, got %q", buf.String())
 			}
-			for _, want := range []string{"usage." + tc.key, ".lotan", "config.toml"} {
+			configPath := homeLayerPath(t, cfg.RepoRoot)
+			for _, want := range []string{configPath, "usage." + tc.key, ".lotan", "config.toml"} {
 				if !strings.Contains(lines[0], want) {
 					t.Errorf("warning %q lacks %q", lines[0], want)
 				}
 			}
+			withoutPath := strings.ReplaceAll(lines[0], configPath, "")
 			for _, bad := range []string{"SECRETVAL", "12345", "67890"} {
-				if strings.Contains(lines[0], bad) {
+				if strings.Contains(withoutPath, bad) {
 					t.Errorf("warning echoes the value: %q", lines[0])
 				}
 			}
@@ -230,6 +233,7 @@ func TestUsageRetiredKeysWarnAndAreIgnored(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsageRetiredKeysInvalidValuesStillLoad(t *testing.T) {
 	for name, body := range map[string]string{
 		"all three": "[usage]\nendpoint = \"ftp://x\"\ntimeout_seconds = 0\nhalted_poll_seconds = -1\n",
@@ -246,6 +250,7 @@ func TestUsageRetiredKeysInvalidValuesStillLoad(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsagePollSecondsKeepsFloor(t *testing.T) {
 	for body, want := range map[string]string{
 		"poll_seconds = 29.9": "usage.poll_seconds must be at least 30 seconds",
@@ -262,9 +267,10 @@ func TestUsagePollSecondsKeepsFloor(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsageRetiredKeysInCommittedLayerWarn(t *testing.T) {
 	buf := captureRetiredKeyWarnings(t)
-	_, err := loadUsageLayer(t, NeutralConfigRelPath, "[usage]\nendpoint = \"https://SECRETVAL.example/x\"\n")
+	cfg, err := loadUsageLayer(t, NeutralConfigRelPath, "[usage]\nendpoint = \"https://SECRETVAL.example/x\"\n")
 	if err != nil {
 		t.Fatalf("refused: %v", err)
 	}
@@ -272,12 +278,18 @@ func TestUsageRetiredKeysInCommittedLayerWarn(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("want one line, got %q", buf.String())
 	}
-	for _, want := range []string{"usage.endpoint", NeutralConfigRelPath} {
+	layout, err := ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		t.Fatalf("ResolveLayout(%s): %v", cfg.RepoRoot, err)
+	}
+	configPath := filepath.Join(layout.RepoRoot, NeutralConfigRelPath)
+	for _, want := range []string{configPath, "usage.endpoint", NeutralConfigRelPath} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("warning %q lacks %q", lines[0], want)
 		}
 	}
-	if strings.Contains(lines[0], "SECRETVAL") {
+	withoutPath := strings.ReplaceAll(lines[0], configPath, "")
+	if strings.Contains(withoutPath, "SECRETVAL") {
 		t.Errorf("warning echoes the value: %q", lines[0])
 	}
 }
@@ -293,6 +305,7 @@ func TestUsageRetiredKeyCaseVariantIsStillUnknown(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage agy_fallback key
 func TestUsageAgyFallbackDefaultsToAuto(t *testing.T) {
 	cfg, err := loadUsage(t, "")
 	if err != nil {
@@ -303,6 +316,7 @@ func TestUsageAgyFallbackDefaultsToAuto(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage agy_fallback key
 func TestUsageAgyFallbackLocalOverridesCommitted(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "[usage]\nagy_fallback = \"off\"\n")
@@ -323,6 +337,7 @@ func TestUsageAgyFallbackLocalOverridesCommitted(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage agy_fallback key
 func TestUsageAgyFallbackRefusalNamesLayer(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "[usage]\nagy_fallback = \"sometimes\"\n")

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // liveProcRoot is the real process directory. A probe pointed anywhere else
@@ -24,6 +26,13 @@ var procRoot = liveProcRoot
 // inject the permission failure a non-dumpable process returns, which a
 // fixture cannot produce when the tests run as root.
 var readlinkCwd = os.Readlink
+
+// exitLooks and exitWait bound how long the probe waits for a process with a
+// live status but no cwd to finish exiting.
+const (
+	exitLooks = 10
+	exitWait  = 10 * time.Millisecond
+)
 
 // busyPaths returns the set of working directories of the running processes
 // on this platform (see busyPathsAt in the per-platform files).
@@ -48,7 +57,7 @@ type procScan struct {
 // (another user's process), or — with a selfCheck that passes — the cwd
 // read failed with a permission error while its status parses. Everything
 // else, including a status that cannot be read or parsed and a same-uid
-// process whose cwd is missing, is an error, so the caller can treat the
+// process whose cwd stays missing, is an error, so the caller can treat the
 // whole probe as "every tree in use". The uids come from the status file's
 // Uid: line, never from the ownership of the /proc entry, which a
 // non-dumpable process of the same user shows as root.
@@ -66,12 +75,11 @@ func scanProc(root string, scan procScan) (map[string]bool, error) {
 		if !isPid(pid) {
 			continue
 		}
-		cwd, err := readlinkCwd(filepath.Join(root, pid, "cwd"))
+		cwd, info, err, probeErr := readProcess(root, pid, self)
 		if err == nil {
 			busy[filepath.Clean(cwd)] = true
 			continue
 		}
-		info, probeErr := readStatus(root, pid)
 		if probeErr != nil {
 			return nil, fmt.Errorf("pid %s: cwd unreadable (%v): %w", pid, err, probeErr)
 		}
@@ -89,6 +97,23 @@ func scanProc(root string, scan procScan) (map[string]bool, error) {
 		}
 	}
 	return busy, nil
+}
+
+// readProcess reads <root>/<pid>/cwd and, when that fails, the process's
+// status. The kernel drops an exiting process's cwd just before it marks the
+// process a zombie, so a missing cwd on a live status is looked at again, up
+// to exitLooks times, until the process is gone, a zombie or readable.
+func readProcess(root, pid string, self int) (cwd string, info procStatus, cwdErr, statusErr error) {
+	for look := 1; ; look++ {
+		if cwd, cwdErr = readlinkCwd(filepath.Join(root, pid, "cwd")); cwdErr == nil {
+			return cwd, procStatus{}, nil, nil
+		}
+		info, statusErr = readStatus(root, pid)
+		if statusErr != nil || info.skip(self) || !errors.Is(cwdErr, fs.ErrNotExist) || look == exitLooks {
+			return "", info, cwdErr, statusErr
+		}
+		time.Sleep(exitWait)
+	}
 }
 
 // isPid reports whether name is a non-empty run of ASCII digits.
@@ -120,10 +145,11 @@ func (s procStatus) skip(self int) bool {
 }
 
 // readStatus reads <root>/<pid>/status. It errors when the status cannot be
-// read or parsed; a missing file is an exited process.
+// read or parsed; a missing file, or ESRCH from one whose process went away
+// after the open, is an exited process.
 func readStatus(root, pid string) (procStatus, error) {
 	data, err := os.ReadFile(filepath.Join(root, pid, "status"))
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return procStatus{exited: true}, nil
 	}
 	if err != nil {

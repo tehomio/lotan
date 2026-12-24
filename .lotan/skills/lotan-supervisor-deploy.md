@@ -1,6 +1,6 @@
 ---
 name: lotan-supervisor-deploy
-description: Request deploys from lotan-server through lotan supervisor deploy run, against an operator-approved card, and report the result. Not for direct model invocation, running deploy commands locally, or repos where deploy is inactive; load only when lotan supervisor plugins --json reports deploy active true.
+description: Request deploys from lotan-server through lotan supervisor deploy run against an operator-approved card, judge deploy-failed wakes with read-only evidence and report the result. Not for direct model invocation, running deploy commands locally, or repos where deploy is inactive; load only when lotan supervisor plugins --json reports deploy active true.
 disable-model-invocation: true
 ---
 
@@ -14,8 +14,11 @@ chooses what runs. You only request it.*
 
 [`lotan-supervisor`](./lotan-supervisor.md) ran `lotan supervisor plugins
 --json` and the `deploy` entry reported `enabled: true` and `active: true`, and
-a merged change needs rollout or a `deploy-exec` wake arrived. Never request a
-deploy when `active` is false or the command fails.
+a change already merged to `origin/<default branch>` needs rollout or a
+`deploy-exec` wake arrived. Deploys run **only for commits already on
+`origin/<default branch>`** — never an unmerged `epic/<id>` or feature branch
+(approval never overrides this). Read-only diagnostic probes remain allowed.
+Never request a deploy when `active` is false or the command fails.
 
 </when-to-use>
 
@@ -32,29 +35,73 @@ deploy when `active` is false or the command fails.
 
 <workflow>
 
-**Never request a deploy from a wake that lacks an approved card when approval
-is required.**
+**Never request a deploy for a commit not already on `origin/<default branch>`
+(approval never overrides), and never request a deploy from a wake that lacks an
+approved card when approval is required.**
 
 1. **Check the plan.** Confirm the wake's `facts` name the adapter, bead,
-   changed files and approval card. When `require_approval` is true and the
-   card is not already approved, stop and escalate: "Approve this deploy?"
-   belongs to the human. In thin mode the card lives in the hub's `hub_approvals`
-   and is decided on the Hub dashboard approvals view (or the admin route
-   `POST /api/v1/approvals/{approvalId}/decide`). `lotan supervisor approve` and
-   `/approve` only see local runtime-state and do not reach it. Approval
-   decisions are never yours.
+   changed files and approval card, and read the deploy bead's labels with
+   `lotan supervisor bead show --hub-repo R BEAD --json`. Check the PR base and
+   epic integration before requesting (`gh pr view N --json
+   mergeCommit,baseRefName` and `git merge-base --is-ancestor <sha>
+   origin/<default branch>` when inspecting a PR/commit): if `baseRefName` is an
+   `epic/<id>` or feature branch, or the commit is not an ancestor of
+   `origin/<default branch>`, refuse to request the deploy, explain that it must
+   wait until merged to the default branch, and stop (approval never overrides;
+   read-only diagnostic probes remain allowed). A bead labelled
+   `secrets`, `security-policy`, `destructive-infra`, `needs-human` or
+   `never_unattended` is a human-only gate: record an escalation and stop. When
+   `require_approval` is true and the card is not already approved, stop and
+   record the escalation (`lotan supervisor escalation record --kind
+   deploy-approval --summary "<approve deploy of BEAD?>" --flow deploy --target
+   BEAD`, or `escalation update --escalate <id>` for a seeded id), never just say
+   so in prose: "Approve this deploy?" belongs to the human. In thin mode the card
+   lives in the hub's `hub_approvals` and is decided on the Hub dashboard
+   approvals view (or the admin route `POST /api/v1/approvals/{approvalId}/decide`).
+   `lotan supervisor approve` and `/approve` only see local runtime-state and do
+   not reach it. Approval decisions are never yours.
 2. **Request the run.** `lotan supervisor deploy run --hub-repo R --adapter A
-   [--bead ID] [--changed-file PATH] [--approval CARD_ID] --json`. Pass the
-   approved card as `--approval`. The hub answers:
+   [--bead ID] [--changed-file PATH] [--approval CARD_ID] [--deploy-sha SHA]
+   --json`. Pass `--approval CARD_ID` when an approved card exists; else pass
+   `--deploy-sha SHA` (JSON field `deploySha`) using the default-branch merge
+   commit from `gh pr view N --json mergeCommit,baseRefName` — never an ad-hoc
+   request without a verified default-branch commit or approved card. The hub
+   answers:
    - success: report the verification summary from its reply;
+   - `409 commit-not-on-default-branch`: final refusal — stop, report that the
+     commit is not on `origin/<default branch>` and must defer until merged, and
+     never retry or override;
    - `409 deploy-hold` or `409 approval-required`: stop, report the code, and
-     escalate with the `approvalId` it names;
-   - `502 deploy-failed`: report the bounded output's root cause in one line
-     and stop.
+     escalate with the `approvalId` it names (check `lotan supervisor
+     release-train status --hub-repo R --json` for a hold);
+   - `502 deploy-failed`: do not retry; judge it as below.
 3. **Clean up dependents.** After success, confirm the deploy bead is closed
    with `lotan supervisor bead close --hub-repo R --reason TEXT BEAD_ID --json`
-   when the wake says it is still open. Clearing dependent exhaustions has no
-   server verb; escalate them.
+   when the wake says it is still open. Clear a dependent exhaustion only with
+   verified evidence, through `lotan supervisor clear-exhausted --client C
+   --reason TEXT RUN` (1 per run per 24h).
+
+## Judge a failed deploy
+
+A `deploy-failed` wake (or `502 deploy-failed`) arrives with a seeded `[escalation
+<id>]` in `triaging` state. Spawn the isolated read-only diagnostic subagent
+(`capable` tier) from the [diagnostic subagent
+brief](./lotan-supervisor/references/diagnostic-subagent.md) for the bounded
+output, probe and rollout state (`kubectl get|describe|logs`, telemetry MCPs,
+`run logs`); never judge from the output alone. Then, once:
+
+- **Repo or chart defect** (bad manifest, missing env, failing migration): one
+  deduped fix bead: `lotan supervisor bead create --hub-repo R --type bug
+  --title T --description D --dedup-key "fix-for:<deploy-bead>:<slug>"
+  --fixes-bead <deploy-bead> --drain --json`, then `bead update --hub-repo R
+  --dep <fix>:blocks --note T --release T <deploy-bead>` and `escalation park
+  <id>`. `409 duplicate-fix-bead` means reuse `existingBeadId`.
+- **Verified human-only gate** (physical host or network fault, unapproved
+  destructive step, credentials, a held plan): `lotan supervisor escalation
+  update --diagnosis "<root cause>" --recommendation "<next step>" --escalate <id>`.
+  Run this command with the wake's seeded `<id>` before replying; the escalation
+  record is the handoff, and a prose summary without it leaves the human unpaged.
+- Never re-run the deploy blindly, and never roll back by hand.
 
 ## Wake exceptions
 
@@ -77,13 +124,17 @@ human.
 <stop-conditions>
 
 - Never run a deploy command locally, over `ssh`, or from a repository checkout.
+- Never request a deploy for a commit not already on `origin/<default branch>`
+  (including an `epic/<id>` or feature branch); approval never overrides this,
+  and `409 commit-not-on-default-branch` is final. Read-only diagnostic probes
+  remain allowed.
 - Never execute before approval when `require_approval` is true.
 - Never start a second deploy request for the same target while one is live.
-- A failed probe, verification or rollback: report the root cause in one line
-  and stop; never blind-retry a deploy.
+- A failed probe, verification or rollback: verify with the read-only subagent,
+  then take the fix-bead or escalation path; never blind-retry a deploy.
 - A deploy touching secrets, a security policy change or a destructive
-  infrastructure action follows the repo's `never_unattended` guardrails
-  (`lotan --repo <root> --json config | jq .guardrails.never_unattended`):
-  surface it to the human, never auto-approve.
+  infrastructure action follows the `never_unattended` guardrails: surface it to
+  the human, never auto-approve.
+- Never pass `--override`, and treat `409 budget-exceeded` as final.
 
 </stop-conditions>

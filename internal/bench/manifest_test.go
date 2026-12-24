@@ -338,3 +338,105 @@ name = "only"
 	wantIssue(t, issues, "bench.toml", "at least 2 arms")
 	wantIssue(t, issues, "bench.toml", "ghost")
 }
+
+func TestManifestSignTestGuardrailAndJudgeModel(t *testing.T) {
+	root := newDataset(t, map[string]string{"a": task("a", "micro", `dir = "fixtures/a"`, okExpect)})
+	write(t, root, "fixtures/a/f.txt", "x")
+	d, err := bench.Load(root)
+	if err != nil || d.Manifest.Guardrails.MaxSignTestP != 0.10 || d.Manifest.DefaultJudgeModel != "" {
+		t.Fatalf("defaults = %+v, %v", d.Manifest, err)
+	}
+	write(t, root, "bench.toml", manifest+"default_judge_model = \"anthropic/claude-sonnet-5-5\"\n[guardrails]\nmax_sign_test_p = 1.0\n")
+	if d, err = bench.Load(root); err != nil || d.Manifest.DefaultJudgeModel != "anthropic/claude-sonnet-5-5" || d.Manifest.Guardrails.MaxSignTestP != 1 {
+		t.Fatalf("parsed = %+v, %v", d.Manifest, err)
+	}
+	for _, bad := range []string{"0", "-0.1", "1.5"} {
+		write(t, root, "bench.toml", manifest+"[guardrails]\nmax_sign_test_p = "+bad+"\n")
+		wantIssue(t, issuesOf(t, root, bench.ValidateOptions{}), "", "guardrails.max_sign_test_p")
+	}
+}
+
+func TestValidateManifestKindAndRegressionMeta(t *testing.T) {
+	t.Run("valid release-regression dataset with deterministic, agentic, and graduated tasks", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "bench.toml", manifest+"kind = \"release-regression\"\n")
+		write(t, root, "fixtures/lotan-a/replay.sh", "#!/bin/sh\nexit 0\n")
+		write(t, root, "tasks/lotan-a.toml", task("lotan-a", "micro", `dir = "fixtures/lotan-a"`, okExpect)+`
+[regression]
+bead_id = "lotan-a"
+commit_sha = "0123456789abcdef0123456789abcdef01234567"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+components = ["hubsupervisor", "defects"]
+created_at = "2026-12-22T00:00:00Z"
+replay_command = ["fixtures/lotan-a/replay.sh"]
+`)
+		write(t, root, "tasks/lotan-b.toml", task("lotan-b", "repo-worktree", `ref = "0123456789abcdef0123456789abcdef01234567"`, okExpect)+`
+[regression]
+bead_id = "lotan-b"
+escaped_version = "v0.14.7"
+regression_tier = "agentic"
+status = "graduated"
+graduated_test = "internal/bench.TestExample"
+risk_weight = 9
+`)
+		rep, err := bench.Validate(root, bench.ValidateOptions{})
+		if err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		if !rep.OK() {
+			t.Fatalf("unexpected issues: %v", rep.Issues)
+		}
+		if rep.Dataset.Manifest.Kind != bench.KindReleaseRegression {
+			t.Fatalf("kind = %q, want %q", rep.Dataset.Manifest.Kind, bench.KindReleaseRegression)
+		}
+		if got := rep.Dataset.Tasks[0].Regression.RiskWeight; got != bench.DefaultRegressionRiskWeight {
+			t.Fatalf("default risk_weight = %d, want %d", got, bench.DefaultRegressionRiskWeight)
+		}
+	})
+
+	t.Run("rejects invalid kind and regression metadata defects", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "bench.toml", manifest+"kind = \"unknown-kind\"\n")
+		write(t, root, "tasks/bad.toml", task("bad", "micro", ``, okExpect)+`
+[regression]
+bead_id = "BAD ID"
+commit_sha = "not-a-sha"
+escaped_version = ""
+regression_tier = "deterministic"
+status = "graduated"
+graduated_test = ""
+risk_weight = 0
+created_at = "not-rfc3339"
+components = [""]
+replay_command = ["../escape.sh"]
+`)
+		issues := issuesOf(t, root, bench.ValidateOptions{})
+		wantIssue(t, issues, "bench.toml", "kind")
+		wantIssue(t, issues, "bad", "regression.bead_id")
+		wantIssue(t, issues, "bad", "regression.commit_sha")
+		wantIssue(t, issues, "bad", "regression.escaped_version")
+		wantIssue(t, issues, "bad", "regression.graduated_test")
+		wantIssue(t, issues, "bad", "regression.risk_weight")
+		wantIssue(t, issues, "bad", "regression.created_at")
+		wantIssue(t, issues, "bad", "regression.components")
+		wantIssue(t, issues, "bad", "regression.replay_command[0]")
+	})
+
+	t.Run("release-regression dataset requires [regression] and tier-a replay_command", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "bench.toml", manifest+"kind = \"release-regression\"\n")
+		write(t, root, "tasks/missing-reg.toml", task("missing-reg", "micro", ``, okExpect))
+		write(t, root, "tasks/missing-replay.toml", task("missing-replay", "micro", ``, okExpect)+`
+[regression]
+bead_id = "missing-replay"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+`)
+		issues := issuesOf(t, root, bench.ValidateOptions{})
+		wantIssue(t, issues, "missing-reg", "requires a [regression] table")
+		wantIssue(t, issues, "missing-replay", "regression.replay_command is required")
+	})
+}

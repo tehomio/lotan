@@ -1,7 +1,9 @@
 package hubserver
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // ErrSupervisorOffline: the supervisor has no open SupervisorConnect stream.
@@ -110,6 +114,11 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	}
 	var superseded <-chan struct{} // nil blocks forever: no client session bound
 	if hello.GetClientId() != "" || hello.GetSessionId() != "" {
+		// A scoped token is checked before the session lookup, so it cannot
+		// probe client ids outside its scope (NotFound vs Aborted).
+		if err := authorizeClient(stream.Context(), s.reg, hello.GetClientId()); err != nil {
+			return err
+		}
 		done, err := s.reg.Session(hello.GetClientId(), hello.GetSessionId())
 		switch {
 		case errors.Is(err, ErrSupersededSession):
@@ -121,7 +130,10 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	}
 	p, _ := PrincipalFrom(stream.Context())
 	c := newSupConn(hello.GetSupervisorId(), hello.GetHost(), p)
-	s.attachSupervisor(c)
+	if err := s.attachSupervisor(c); err != nil {
+		s.log.Info("supervisor refused", "supervisor", c.id, "actor", p.Name, "err", err)
+		return status.Error(codes.PermissionDenied, supervisorRefusal(c.id))
+	}
 	defer s.detachSupervisor(c)
 	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
 	if s.opts.OnSupervisorConnect != nil {
@@ -187,27 +199,75 @@ func (s *Service) handleSupervisor(c *supConn, msg *hubpb.SupervisorConnectReque
 
 // attachSupervisor registers c's supervisor as managed and makes c its
 // stream, ending any previous one. The registry update happens under s.mu so
-// a concurrent detach of the previous stream cannot interleave with it.
-func (s *Service) attachSupervisor(c *supConn) {
+// a concurrent detach of the previous stream cannot interleave with it. A
+// principal that does not cover the existing record's credential scope is
+// refused with errSupervisorNotCovered before the swap, so the live stream
+// is kept; so is one that does not cover the live stream's principal, even
+// after the record was forgotten under it.
+func (s *Service) attachSupervisor(c *supConn) error {
 	s.mu.Lock()
+	if old := s.sups[c.id]; old != nil && !scopeCovered(c.principal, old.principal.Repos) {
+		s.mu.Unlock()
+		return errSupervisorNotCovered
+	}
+	if _, ok := s.reg.ConnectSupervisorAs(c.id, c.host, c.principal.Role, c.principal.Repos, scopeAdmit(c.principal)); !ok {
+		s.mu.Unlock()
+		return errSupervisorNotCovered
+	}
 	old := s.sups[c.id]
 	s.sups[c.id] = c
-	s.reg.ConnectSupervisor(c.id, c.host)
 	s.mu.Unlock()
 	if old != nil {
 		old.shutdown()
 	}
+	return nil
 }
 
 // reconnectIfCurrent re-registers a supervisor forgotten through the API while
 // its stream stayed open, but only while c is still the supervisor's stream; a
-// replaced or detached stream must not resurrect the record.
+// replaced or detached stream must not resurrect the record. When another
+// principal recreated the record meanwhile and c's principal does not cover
+// it, c is dropped and ended.
 func (s *Service) reconnectIfCurrent(c *supConn) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sups[c.id] == c {
-		s.reg.ConnectSupervisor(c.id, c.host)
+	if s.sups[c.id] != c {
+		s.mu.Unlock()
+		return
 	}
+	if _, ok := s.reg.ConnectSupervisorAs(c.id, c.host, c.principal.Role, c.principal.Repos, scopeAdmit(c.principal)); ok {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.sups, c.id)
+	s.mu.Unlock()
+	c.shutdown()
+}
+
+// heartbeatSupervisorAs is Registry.HeartbeatSupervisorAs on behalf of p. A
+// repository-scoped p is also refused (ok false) while an open stream whose
+// principal p does not cover is attached to the id, so a heartbeat cannot
+// recreate a record forgotten under a live stream with p's narrower scope.
+// The stream check and the registry write share s.mu with attach and detach.
+func (s *Service) heartbeatSupervisorAs(hb *hubpb.SupervisorHeartbeat, p Principal) (*hubpb.SupervisorInfo, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.sups[hb.GetSupervisorId()]; c != nil && !scopeCovered(p, c.principal.Repos) {
+		return nil, false
+	}
+	return s.reg.HeartbeatSupervisorAs(hb, p.Repos, scopeAdmit(p))
+}
+
+// removeSupervisorAs is Registry.RemoveSupervisorIf with admit, refused with
+// errSupervisorNotCovered when admit is set and p does not cover the
+// principal of the supervisor's open stream; the stream check and the removal
+// share s.mu.
+func (s *Service) removeSupervisorAs(id string, p Principal, admit func(scope []string) bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.sups[id]; c != nil && admit != nil && !scopeCovered(p, c.principal.Repos) {
+		return errSupervisorNotCovered
+	}
+	return s.reg.RemoveSupervisorIf(id, admit)
 }
 
 // detachSupervisor drops c and, only if c is still the current stream, marks
@@ -230,11 +290,23 @@ func (s *Service) detachSupervisor(c *supConn) {
 // returned as *ReplyErr; a ctx deadline is ErrClientTimeout. The caller bounds
 // ctx.
 func (s *Service) SupervisorCall(ctx context.Context, supervisorID string, cmd *hubpb.SupervisorCommand) (*hubpb.SupervisorReply, error) {
+	return s.supervisorCallIf(ctx, supervisorID, cmd, nil)
+}
+
+// supervisorCallIf is SupervisorCall that sends only when allow (when set)
+// accepts the principal of the supervisor's open stream, checked under s.mu
+// with the stream lookup; otherwise it is errSupervisorNotCovered and nothing
+// is sent.
+func (s *Service) supervisorCallIf(ctx context.Context, supervisorID string, cmd *hubpb.SupervisorCommand, allow func(Principal) bool) (*hubpb.SupervisorReply, error) {
 	if _, err := s.reg.SupervisorRuntime(supervisorID); err != nil && !errors.Is(err, ErrSupervisorNoState) {
 		return nil, err
 	}
 	s.mu.Lock()
 	c := s.sups[supervisorID]
+	if c != nil && allow != nil && !allow(c.principal) {
+		s.mu.Unlock()
+		return nil, errSupervisorNotCovered
+	}
 	s.mu.Unlock()
 	if c == nil {
 		return nil, fmt.Errorf("%w: supervisor has no open SupervisorConnect stream", ErrSupervisorOffline)
@@ -269,7 +341,7 @@ func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.Supervisor
 			repoName, resolved = name, true
 		}
 	}
-	allowed := func(p Principal) bool {
+	return s.sendWake(ctx, wake, func(p Principal) bool {
 		switch {
 		case wake.GetHubRepoId() == "":
 			return true
@@ -277,7 +349,30 @@ func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.Supervisor
 			return true
 		}
 		return resolved && p.AllowsRepo(repoName)
+	})
+}
+
+// SendSupervisorWakeForRepo pushes wake to the connected supervisors whose
+// principal allows repoName ("owner/repo") — for a hub-managed and a
+// standalone client alike. An empty repoName falls back to the name of
+// wake.HubRepoId (ServiceOptions.RepoName); a repository that stays unknown
+// reaches wildcard-scoped supervisors only, so a wake never crosses into a
+// repository a token does not cover. The return values are SendSupervisorWake's.
+func (s *Service) SendSupervisorWakeForRepo(ctx context.Context, repoName string, wake *hubpb.SupervisorWake) (int, error) {
+	if wake == nil {
+		return 0, errors.New("hubserver: nil supervisor wake")
 	}
+	if repoName == "" && wake.GetHubRepoId() != "" && s.opts.RepoName != nil {
+		if name, err := s.opts.RepoName(ctx, wake.GetHubRepoId()); err == nil {
+			repoName = name
+		}
+	}
+	return s.sendWake(ctx, wake, func(p Principal) bool { return p.AllowsRepo(repoName) })
+}
+
+// sendWake pushes wake to every connected supervisor whose principal allowed
+// admits (see SendSupervisorWake).
+func (s *Service) sendWake(ctx context.Context, wake *hubpb.SupervisorWake, allowed func(Principal) bool) (int, error) {
 	s.mu.Lock()
 	targets := make([]*supConn, 0, len(s.sups))
 	for _, c := range s.sups {
@@ -305,4 +400,50 @@ func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.Supervisor
 		return 0, fmt.Errorf("%w: no connected supervisor may receive this wake", ErrSupervisorOffline)
 	}
 	return sent, nil
+}
+
+// Worker-question wake identity (flow "question", kind "worker-question").
+const (
+	WakeFlowQuestion       = "question"
+	WakeKindWorkerQuestion = "worker-question"
+	maxWakeSummaryText     = 200
+)
+
+// workerQuestionWake is the actionable SupervisorWake for a new worker
+// question; its text fields are secret-scrubbed.
+func workerQuestionWake(nq NewQuestion) *hubpb.SupervisorWake {
+	q := nq.Question
+	text := redact.Secrets(q.GetQuestion())
+	options := make([]string, 0, len(q.GetOptions()))
+	for _, o := range q.GetOptions() {
+		options = append(options, redact.Secrets(o))
+	}
+	details, _ := json.Marshal(map[string]any{
+		"severity": string(supervisorflows.WakeActionable), "client_id": nq.ClientID, "repo_key": nq.RepoKey, "repo_name": nq.RepoName,
+		"run": q.GetRun(), "bead": nq.Bead, "question_id": q.GetQuestionId(), "question": text,
+		"asked_by": q.GetAskedBy(), "options": options, "asked_at": q.GetAskedAt(),
+	})
+	summary := text
+	if r := []rune(summary); len(r) > maxWakeSummaryText {
+		summary = string(r[:maxWakeSummaryText]) + "…"
+	}
+	return &hubpb.SupervisorWake{
+		Flow: WakeFlowQuestion, Kind: WakeKindWorkerQuestion, HubRepoId: nq.HubRepoID, Target: q.GetQuestionId(),
+		Summary:     fmt.Sprintf("worker question from run %s in %s: %s", q.GetRun(), cmp.Or(nq.RepoName, nq.RepoKey), summary),
+		DetailsJson: string(details),
+	}
+}
+
+// pushQuestions pushes one worker-question wake per new question to the
+// supervisors allowed to see the asking client's repository. It runs off the
+// client's receive loop; an undelivered wake is left to the supervisors'
+// question polling.
+func (s *Service) pushQuestions(added []NewQuestion) {
+	for _, nq := range added {
+		ctx, cancel := context.WithTimeout(context.Background(), dispatchSendTimeout)
+		if _, err := s.SendSupervisorWakeForRepo(ctx, nq.RepoName, workerQuestionWake(nq)); err != nil {
+			s.log.Debug("worker question wake not delivered", "client", nq.ClientID, "question", nq.Question.GetQuestionId(), "err", err)
+		}
+		cancel()
+	}
 }

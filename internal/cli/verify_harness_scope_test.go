@@ -36,14 +36,11 @@ func assertNoHarnessAssets(t *testing.T, p verifyPayload) {
 	}
 }
 
-func repoVerifyWithNote(t *testing.T, repo string) {
+func repoVerifyWithoutHarness(t *testing.T, repo string) {
 	t.Helper()
 	code, out, errs := runCapture(t, "--repo", repo, "verify")
 	if code != exitOK {
 		t.Fatalf("verify exit %d %q %q", code, out, errs)
-	}
-	if n := strings.Count(out, verifyNote); n != 1 {
-		t.Fatalf("verify note count %d in %q", n, out)
 	}
 	if strings.Contains(out, ".lotan/harness/") {
 		t.Fatalf("harness row in %q", out)
@@ -55,41 +52,45 @@ func repoVerifyWithNote(t *testing.T, repo string) {
 	assertNoHarnessAssets(t, p)
 }
 
-func TestVerifyRepoScopeWithDeletedHarnessBundleExitsZeroWithNote(t *testing.T) {
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination
+func TestVerifyRepoScopeWithDeletedHarnessBundleExitsZero(t *testing.T) {
 	repo, _ := initBare(t)
+	makeSourceRepo(t, repo)
 	pi := repoPiDir(t)
 	initSeams(t, false, initFailReader{t})
-	if code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
 	_ = os.Remove(filepath.Join(pi, "extensions", "lotan", "index.js"))
-	repoVerifyWithNote(t, repo)
+	repoVerifyWithoutHarness(t, repo)
 }
 
-func TestVerifyRepoScopeWithUnresolvableHarnessDirExitsZeroWithNote(t *testing.T) {
+func TestVerifyRepoScopeWithUnresolvableHarnessDirExitsZero(t *testing.T) {
 	repo, _ := initBare(t)
+	makeSourceRepo(t, repo)
 	repoPiDir(t)
 	initSeams(t, false, initFailReader{t})
-	if code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
 	danglingPi(t)
-	repoVerifyWithNote(t, repo)
+	repoVerifyWithoutHarness(t, repo)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination
 func TestVerifyUserScopeWithDeletedHarnessBundleFails(t *testing.T) {
 	repo, dest := harnessSetup(t)
-	if code, _, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
 	if err := os.Remove(filepath.Join(dest, "index.js")); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ := runCapture(t, "--repo", repo, "verify", "--user")
-	if code != exitDrift || strings.Count(out, verifyNote) != 0 {
+	code, out, _ := runCapture(t, "--repo", repo, "verify")
+	if code != exitDrift {
 		t.Fatalf("exit %d out %q", code, out)
 	}
-	_, p := runVerifyJSON(t, repo, true)
+	_, p := runVerifyJSON(t, repo, false)
 	found := false
 	for _, a := range p.Assets {
 		if a.Path == harnessRoot+"/index.js" {
@@ -103,11 +104,11 @@ func TestVerifyUserScopeWithDeletedHarnessBundleFails(t *testing.T) {
 
 func TestVerifyUserScopeWithUnresolvableHarnessDirReportsNotResolved(t *testing.T) {
 	repo, _ := harnessSetup(t)
-	if code, _, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
 	danglingPi(t)
-	code, p := runVerifyJSON(t, repo, true)
+	code, p := runVerifyJSON(t, repo, false)
 	if code != exitDrift {
 		t.Fatalf("exit %d", code)
 	}
@@ -138,7 +139,7 @@ func TestVerifyUserScopeNeverInstalledDespitePresentHarnessAsset(t *testing.T) {
 			}
 		}
 	}
-	code, out, errs := runCapture(t, "--repo", repo, "verify", "--user")
+	code, out, errs := runCapture(t, "--repo", repo, "verify")
 	if code != exitDrift {
 		t.Fatalf("exit %d %q", code, errs)
 	}
@@ -177,6 +178,7 @@ func snapshotTouches(names []string) []string {
 	return hits
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *testing.T) {
 	const sentinel = "usage-snapshot-sentinel-7f3a"
 	cases := map[string]struct {
@@ -191,7 +193,7 @@ func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *tes
 			repo, dest := harnessSetup(t)
 			pi := filepath.Dir(filepath.Dir(dest))
 			home := os.Getenv("HOME")
-			if code, _, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...); code != exitOK {
+			if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 				t.Fatalf("init %d %q", code, errs)
 			}
 			plantLegacyTelemetry(t, pi, c.mutate)
@@ -205,7 +207,7 @@ func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *tes
 			}
 			drain := watchUsageOpens(t, shachar)
 
-			code, out, errs := runCapture(t, "--repo", repo, "verify", "--user")
+			code, out, errs := runCapture(t, "--repo", repo, "verify")
 			if code != exitDrift {
 				t.Fatalf("exit %d, want %d: %q %q", code, exitDrift, out, errs)
 			}
@@ -218,7 +220,7 @@ func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *tes
 					t.Fatalf("unscrubbed control %U in %q", r, out)
 				}
 			}
-			code, p := runVerifyJSON(t, repo, true)
+			code, p := runVerifyJSON(t, repo, false)
 			if code != exitDrift {
 				t.Fatalf("json exit %d", code)
 			}

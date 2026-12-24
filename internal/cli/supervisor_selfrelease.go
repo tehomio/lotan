@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/update"
 )
 
 const supervisorSelfReleaseRunSchema = "lotan.supervisor.self-release.run/v1"
@@ -92,7 +93,7 @@ func runSupervisorSelfReleaseRun(argv []string, opts options, stdout, stderr io.
 	logf := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor self-release run: %s\n", config.Program, term.ScrubTerminalText(fmt.Sprintf(format, args...)))
 	}
-	kit, err := newSupervisorFlowKit(cfg, home, server, logf)
+	kit, err := newSupervisorFlowKit(cfg, home, server, logf, stderr)
 	if err != nil {
 		return fail(err)
 	}
@@ -268,16 +269,61 @@ type localReleaseHost struct {
 	// current is the config of the repository this supervisor runs in; the
 	// zero value (no RepoRoot) means it runs outside one.
 	current config.Config
+	// exeOverride lets tests point localReleaseHost at a temp binary.
+	exeOverride string
 }
 
 var _ supervisorflows.SelfReleaseHost = localReleaseHost{}
 
 func (h localReleaseHost) exe() (string, error) {
+	if h.exeOverride != "" {
+		return h.exeOverride, nil
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
 	return filepath.EvalSymlinks(exe)
+}
+
+func (h localReleaseHost) CaptureSnapshot(_ context.Context, currentVersion string) (string, error) {
+	exe, err := h.exe()
+	if err != nil {
+		return "", err
+	}
+	ver := strings.TrimSpace(currentVersion)
+	if ver == "" && h.run != nil {
+		if res, rerr := h.run.Run([]string{exe, "--version"}, process.Options{Timeout: reload.PreflightTimeout, NoCheck: true}); rerr == nil && res.ReturnCode == 0 {
+			ver = strings.TrimSpace(res.Stdout)
+		}
+	}
+	if ver == "" {
+		ver = version
+	}
+	m, err := update.CaptureSnapshot(update.SnapshotOptions{
+		Version: ver,
+		ExePath: exe,
+	})
+	if err != nil {
+		return "", err
+	}
+	return m.SnapshotID, nil
+}
+
+func (h localReleaseHost) Rollback(ctx context.Context, snapshotID, blockedVersion, reason string) error {
+	exe, err := h.exe()
+	if err != nil {
+		return err
+	}
+	_, err = update.Rollback(ctx, update.RollbackRequest{
+		SnapshotID:     snapshotID,
+		BlockedVersion: blockedVersion,
+		Reason:         reason,
+		Exe:            exe,
+		RepoRoot:       h.current.RepoRoot,
+		Runner:         h.run,
+	})
+	return err
 }
 
 func (h localReleaseHost) Install(_ context.Context, candidate, version string) error {
@@ -320,22 +366,61 @@ func (h localReleaseHost) Install(_ context.Context, candidate, version string) 
 	return os.Rename(staged.Name(), exe)
 }
 
-func (h localReleaseHost) lotan(repo string, args ...string) error {
+func (h localReleaseHost) lotan(dir string, args ...string) error {
 	exe, err := h.exe()
 	if err != nil {
 		return err
 	}
-	_, err = h.run.Run(append([]string{exe}, args...), process.Options{Cwd: repo, Timeout: 5 * time.Minute})
+	_, err = h.run.Run(append([]string{exe}, args...), process.Options{Cwd: dir, Timeout: 5 * time.Minute})
 	return err
 }
 
+// lotanUser runs the installed binary outside any Git repository with a
+// scrubbed environment so scope detection resolves to the user scope (HOME)
+// rather than the supervisor's working directory or $LOTAN_REPO. It passes
+// --json and fails closed if the child does not report scope "user".
+func (h localReleaseHost) lotanUser(args ...string) error {
+	exe, err := h.exe()
+	if err != nil {
+		return err
+	}
+	base := ""
+	if h.home != "" {
+		base = h.home
+	}
+	dir, err := os.MkdirTemp(base, ".lotan-self-release-user-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	argv := append([]string{exe, "--json"}, args...)
+	res, err := h.run.Run(argv, process.Options{
+		Cwd:     dir,
+		Env:     update.UserScopeEnv(),
+		Timeout: 5 * time.Minute,
+	})
+	if err != nil {
+		return err
+	}
+	var doc struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		return fmt.Errorf("self-release user-scope command returned invalid JSON: %w", err)
+	}
+	if doc.Scope != string(scopeUser) {
+		return fmt.Errorf("self-release user-scope command resolved to scope %q, want %q", doc.Scope, scopeUser)
+	}
+	return nil
+}
+
 func (h localReleaseHost) InitUser(context.Context) error {
-	return h.lotan("", "init", "--user", "--yes")
+	return h.lotanUser("init", "--yes")
 }
 
 func (h localReleaseHost) Verify(_ context.Context, repo string, user bool) error {
 	if user {
-		return h.lotan("", "verify", "--user")
+		return h.lotanUser("verify")
 	}
 	return h.lotan(repo, "--repo", repo, "verify")
 }

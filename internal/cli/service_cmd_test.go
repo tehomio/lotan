@@ -10,6 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/herdrcore"
 )
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Native OS service management (`lotan service install|uninstall|status`)
 func TestServiceInstallStatusAndUninstallDriveTheSystemdInstance(t *testing.T) {
 	home := daemonHome(t)
 	_, runner := installFakeDaemons(t)

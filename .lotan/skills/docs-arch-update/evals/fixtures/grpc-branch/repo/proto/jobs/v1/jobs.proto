@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package jobs.v1;
+
+option go_package = "example.com/jobs/gen/jobs/v1;jobsv1";
+
+// JobService is the gRPC API for internal workers and schedulers.
+service JobService {
+  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
+  rpc WatchJob(WatchJobRequest) returns (stream JobEvent);
+}
+
+message SubmitJobRequest { string kind = 1; bytes payload = 2; }
+message SubmitJobResponse { string id = 1; }
+message WatchJobRequest { string id = 1; }
+message JobEvent { string id = 1; string state = 2; }

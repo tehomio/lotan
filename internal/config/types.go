@@ -151,6 +151,16 @@ const ResearchGrantsSentence = "this run is a scheduler-dispatched Research run:
 	"$LOTAN_REPO, every requester question goes through `lotan ask`, publish " +
 	"through the ordinary Research path, and hand the goal bead back when you end"
 
+// AcceptanceGrantsSentence is GrantsSentence's counterpart for a run the
+// scheduler dispatched for an isolated read-only epic acceptance audit: the
+// {grants} an Acceptance pane is given. Like ResearchGrantsSentence it is a
+// constant injected at spawn and included in InjectedPrompts.
+const AcceptanceGrantsSentence = "this run is a scheduler-dispatched read-only epic acceptance audit: " +
+	"follow the lotan-epic-acceptance workflow skill (NOT lotan-build) against exact commit " +
+	"$LOTAN_ACCEPTANCE_HEAD_SHA, do not modify code, commit, push, open PRs, or close the epic bead, " +
+	"write the validated lotan.epic.acceptance.report/v1 JSON to $LOTAN_ACCEPTANCE_OUTPUT, " +
+	"and spawn as a direct subagent the persona each workflow step's Persona: line names"
+
 // ReloadNotice is what a live pane is told when the scheduler reloads into
 // new code underneath it. A pane is an agent that read its instructions
 // once, at spawn, and then worked for hours; a scheduler that restarts into
@@ -197,7 +207,7 @@ const ReloadNotice = "[scheduler] The supervisor you report to was updated mid-r
 // order is the value.
 func InjectedPrompts() []string {
 	return []string{
-		GrantsSentence, ResearchGrantsSentence,
+		GrantsSentence, ResearchGrantsSentence, AcceptanceGrantsSentence,
 		GrantsReadyPR, GrantsDraftPR, GrantsCommit, GrantsGateTail,
 		GrantsReadyForReviewLead, GrantsMergeMethodLead, GrantsMergeMethodTail,
 	}
@@ -442,6 +452,10 @@ type Worker struct {
 	// ResearchPersona's binding on the pane's chosen provider; {grants}
 	// expands from ResearchGrantsSentence.
 	ResearchCommand StringList `toml:"research_command"`
+	// Acceptance's agent argv, empty by default (local-only). When unset,
+	// acceptance panes fall back to [worker] command with {grants} expanded
+	// from AcceptanceGrantsSentence.
+	AcceptanceCommand StringList `toml:"acceptance_command"`
 	// Persona whose bound model and effort every scheduler-dispatched Research
 	// pane starts on: the {model} and {effort} placeholders of ResearchCommand
 	// come from it. A persona name, never a model; same shape as
@@ -484,6 +498,7 @@ func DefaultWorker() Worker {
 		Harness:             WorkerHarnessPi,
 		Command:             []string{},
 		ResearchCommand:     []string{},
+		AcceptanceCommand:   []string{},
 		ResearchPersona:     "architect",
 		OrchestratorPersona: "build-orchestrator",
 		FallbackPersona:     "mid-engineer",
@@ -839,16 +854,14 @@ type Tracker struct {
 	// turns the phase off.
 	CommitIntervalSeconds float64 `toml:"commit_interval_seconds"`
 
-	// Shape, ServerHost, ServerPort and ServerDatabase are the tracker identity keys as the
-	// committed .agents/lotan.toml sets them or, when it sets none, the home-local layer
-	// does (nil = not set). A home-local identity contradicting a committed one is refused
-	// (admitHomeTrackerIdentity), and every other layer setting one is refused
-	// (refuseUncommittedTrackerIdentity); read the resolved identity with Identity, or outside
-	// Load with ReadTrackerIdentity.
-	Shape          *string `toml:"shape"`
-	ServerHost     *string `toml:"server_host"`
-	ServerPort     *int64  `toml:"server_port"`
-	ServerDatabase *string `toml:"server_database"`
+	// Shape, ServerHost and ServerPort are the tracker identity keys as the user layers set
+	// them (nil = not set; an unset shape is local). Anywhere else they are retired, warned
+	// about and never decoded, as server_database is in every layer: the database comes from
+	// .beads/metadata.json. Read the loaded-config view with Identity, and the full identity
+	// (with the database) with ReadTrackerIdentity.
+	Shape      *string `toml:"shape"`
+	ServerHost *string `toml:"server_host"`
+	ServerPort *int64  `toml:"server_port"`
 
 	// External is the external issue tracker tickets are imported from
 	// ([tracker.external], local-only). See enterprise.go.
@@ -1059,12 +1072,14 @@ func DefaultPrompts() Prompts {
 		workerDefault:     true,
 		Supervisor: []string{
 			".lotan/skills/lotan-scheduler.md",
-			".lotan/skills/lotan-epic-drain.md",
+			".lotan/skills/lotan-drain.md",
 		},
 		Worker: []string{
 			".lotan/workflows/lotan-build.md",
+			".lotan/skills/lotan-research.md",
 			".beads/formulas/lotan-build.formula.toml",
 			".beads/formulas/lotan-build-direct.formula.toml",
+			".beads/formulas/lotan-research.formula.toml",
 		},
 	}
 }
@@ -1117,9 +1132,6 @@ type Config struct {
 	// Server is the shachar-server hub this user's loops report to
 	// (local-only, off by default); see server.go.
 	Server Server `toml:"server"`
-	// Repo is where Shachar's assets live for this repository; see
-	// enterprise.go.
-	Repo RepoConfig `toml:"repo"`
 	// Git is the corporate git hygiene workers follow; see enterprise.go.
 	Git GitPolicy `toml:"git"`
 	// Forge is the code forge and its PR review loop; see enterprise.go.
@@ -1133,6 +1145,9 @@ type Config struct {
 	// Disk is the local-only workstation disk hygiene and pressure hold
 	// configuration ([disk]); see disk.go.
 	Disk Disk `toml:"disk"`
+	// ReleasePipeline holds local-only CLI defaults for the agentic release
+	// pipeline ([release_pipeline]); see release_pipeline.go.
+	ReleasePipeline ReleasePipeline `toml:"release_pipeline"`
 
 	// retired and retiredWarned are load bookkeeping for the drains mode's
 	// retired-key warnings (see selection_mode.go); they are never decoded or
@@ -1296,12 +1311,12 @@ func DefaultConfig(repoRoot string) Config {
 		SpawnBudget:         DefaultSpawnBudget(),
 		TopTier:             TopTier{Tier: "frontier"},
 		Server:              DefaultServer(),
-		Repo:                DefaultRepoConfig(),
 		Git:                 DefaultGitPolicy(),
 		Forge:               DefaultForge(),
 		Notifications:       DefaultNotifications(),
 		Supervisor:          DefaultSupervisor(),
 		Disk:                DefaultDisk(),
+		ReleasePipeline:     DefaultReleasePipeline(),
 	}
 }
 
@@ -1358,6 +1373,16 @@ func (c Config) RequireResearchCommand() ([]string, error) {
 		)
 	}
 	return requireHarnessCommand(c.Worker.Harness, c.Worker.ResearchCommand, "research_command")
+}
+
+// RequireAcceptanceCommand returns the Acceptance agent argv (for [worker]
+// harness), falling back to RequireWorkerCommand when [worker]
+// acceptance_command is unset.
+func (c Config) RequireAcceptanceCommand() ([]string, error) {
+	if len(c.Worker.AcceptanceCommand) == 0 {
+		return c.RequireWorkerCommand()
+	}
+	return requireHarnessCommand(c.Worker.Harness, c.Worker.AcceptanceCommand, "acceptance_command")
 }
 
 // requireHarnessCommand is the cycle-free leaf check of an agent argv for

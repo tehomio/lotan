@@ -247,7 +247,7 @@ func TestEnvSetsTheFourKeysAndSortsByKey(t *testing.T) {
 // LOTAN_* name, that the pre-Lotan TEVEL_SCHEDULER_* / SHACHAR_* names are not
 // exported alongside, and that an empty spawn token leaves no EnvSpawn behind.
 func TestEnvExportsLotanNamesOnly(t *testing.T) {
-	ambient := map[string]string{"LOTAN_RUN": "stale-parent", "LOTAN_STEALTH": "1"}
+	ambient := map[string]string{"LOTAN_RUN": "stale-parent", "LOTAN_RENDERED_ROOT": "/rendered"}
 	rendered := Env(ambient, "r1", "/s", "/j", "/repo", "tok", map[string]string{
 		"LOTAN_EPIC_ID":         "epic-1",
 		"LOTAN_PR_URL":          "https://pr/2",
@@ -271,7 +271,7 @@ func TestEnvExportsLotanNamesOnly(t *testing.T) {
 		"LOTAN_EPIC_ID":       "epic-1",
 		"LOTAN_PR_URL":        "https://pr/2",
 		"LOTAN_ASSETS_ROOT":   "/canonical",
-		"LOTAN_STEALTH":       "1",
+		"LOTAN_RENDERED_ROOT": "/rendered",
 		"LOTAN_COMPACT_NONCE": "n1",
 	} {
 		if got[name] != want {
@@ -1312,4 +1312,30 @@ func TestRunExportsHubLeaseActorAndStripsMarkerWhenStandalone(t *testing.T) {
 			t.Fatalf("child saw %q, want %q", got, want)
 		}
 	})
+}
+
+func TestRunAcceptanceEnvPassthrough(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	outPath := filepath.Join(t.TempDir(), "acceptance-report.json")
+	var out bytes.Buffer
+	code := Run(Options{
+		RunID:             "lotan-epic",
+		JournalFile:       journalPath(t),
+		Argv:              []string{"sh", "-c", `printf '%s|%s|%s' "$LOTAN_WORKFLOW" "$LOTAN_ACCEPTANCE_HEAD_SHA" "$LOTAN_ACCEPTANCE_OUTPUT"`},
+		EnvPolicy:         config.DefaultEnvPolicy(), // scrubbed
+		ExtraEnv:          map[string]string{EnvWorkflow: "spoofed", EnvAcceptanceHeadSHA: "spoofed"},
+		Workflow:          events.WorkflowAcceptance,
+		AcceptanceHeadSHA: sha,
+		AcceptanceOutput:  outPath,
+		Clock:             frozen,
+		stdout:            &out,
+		stderr:            &bytes.Buffer{},
+	})
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	want := events.WorkflowAcceptance + "|" + sha + "|" + outPath
+	if got := out.String(); got != want {
+		t.Fatalf("child saw %q, want %q", got, want)
+	}
 }

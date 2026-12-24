@@ -80,7 +80,16 @@ const compare: BenchCompareResult = {
   ties: 2,
 };
 
-function mockHub({ arms }: { arms?: BenchArmSummary[] } = {}) {
+function mockHub({
+  arms,
+  harnessVersion,
+  onCompare,
+}: {
+  arms?: BenchArmSummary[];
+  harnessVersion?: string;
+  /** Answers a compare request; the default answers with `compare`. */
+  onCompare?: (u: URL) => Response;
+} = {}) {
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     const u = new URL(url, "http://hub");
     let body: unknown = {};
@@ -91,7 +100,7 @@ function mockHub({ arms }: { arms?: BenchArmSummary[] } = {}) {
       };
     } else if (u.pathname.endsWith("/benchmarks/runs/snap-1")) {
       body = {
-        summary: summary("snap-1", "snapshot", "keep"),
+        summary: { ...summary("snap-1", "snapshot", "keep"), ...(harnessVersion && { harnessVersion }) },
         arms: arms ?? [
           arm({ arm: "bare", passRate: 0.5, meanUsd: 0.01, paretoOptimal: true }),
           arm({ arm: "full", passRate: 0.8, meanUsd: 0.05, paretoOptimal: true }),
@@ -100,6 +109,7 @@ function mockHub({ arms }: { arms?: BenchArmSummary[] } = {}) {
         tasks: [],
       };
     } else if (u.pathname.endsWith("/benchmarks/compare")) {
+      if (onCompare) return onCompare(u);
       body = compare;
     }
     return new Response(JSON.stringify(body), { status: 200 });
@@ -124,6 +134,7 @@ function renderTab() {
 }
 
 describe("Benchmarks tab", () => {
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
   it("lists baselines and runs, then shows the arm table and Pareto chart for the newest snapshot", async () => {
     mockHub();
     renderTab();
@@ -154,6 +165,7 @@ describe("Benchmarks tab", () => {
     ]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("inspects a point by focus or hover, in sync with the arm table, and moves between points by keyboard", async () => {
     mockHub({
       arms: [
@@ -213,6 +225,70 @@ describe("Benchmarks tab", () => {
     );
   });
 
+  it("shows median cost, cost per pass, efficiency and the harness version when the client reports them", async () => {
+    mockHub({
+      harnessVersion: "1.11.0",
+      arms: [
+        arm({
+          arm: "bare",
+          passRate: 0.5,
+          meanUsd: 0.04,
+          medianUsd: 0.01,
+          medianTokens: 4000,
+          medianKnown: true,
+          costPerPassUsd: 0.02,
+          costPerPassKnown: true,
+          efficiencyPassRate: 0.75,
+          efficiencyKnown: true,
+          paretoOptimal: true,
+        }),
+        arm({ arm: "full", meanUsd: 0.09, medianUsd: 0.03, medianTokens: 9000, medianKnown: true, paretoOptimal: true }),
+      ],
+    });
+    renderTab();
+
+    await waitFor(() => expect(screen.getByText(/shachar 1\.11\.0 · tier t1/)).toBeTruthy());
+    const table = screen.getByRole("table");
+    expect(within(table).getByRole("columnheader", { name: "Median USD" })).toBeTruthy();
+    const bare = within(table).getByRole("rowheader", { name: /bare/ }).closest("tr")!;
+    expect(bare.textContent).toContain("$0.0100");
+    expect(bare.textContent).not.toContain("$0.0400");
+    expect(bare.textContent).toContain("$0.0200");
+    expect(bare.textContent).toContain("75.0%");
+
+    // Every arm knows its median, so the chart plots medians; the tooltip shows both.
+    const chart = screen.getByRole("group", { name: /against median USD per trial/ });
+    const point = within(chart).getByRole("img", { name: /^bare:/ });
+    expect(point.getAttribute("aria-label")).toBe("bare: pass rate 50.0%, median $0.0100 per trial, Pareto-optimal");
+    act(() => point.focus());
+    const tip = screen.getByRole("tooltip").textContent!;
+    expect(tip).toContain("Median cost$0.0100");
+    expect(tip).toContain("Mean cost$0.0400");
+    expect(tip).toContain("Cost / pass$0.0200");
+  });
+
+  it("falls back to mean cost and leaves cost per pass and efficiency unknown for a legacy run", async () => {
+    mockHub({
+      arms: [
+        arm({ arm: "legacy", meanUsd: 0.04 }),
+        arm({ arm: "new", meanUsd: 0.09, medianUsd: 0.03, medianKnown: true, paretoOptimal: true }),
+      ],
+    });
+    renderTab();
+
+    // One arm lacks a median, so the chart falls back to mean cost for all.
+    const chart = await screen.findByRole("group", { name: /against mean USD per trial/ });
+    expect(within(chart).getByRole("img", { name: /^new:/ }).getAttribute("aria-label")).toBe(
+      "new: pass rate 80.0%, $0.0900 per trial, Pareto-optimal",
+    );
+    expect(screen.getByText(/shachar · tier t1/)).toBeTruthy();
+    const table = screen.getByRole("table");
+    const legacy = within(table).getByRole("rowheader", { name: /legacy/ }).closest("tr")!;
+    expect(legacy.textContent).toContain("$0.0400 mean");
+    expect(within(legacy).getAllByText("—")).toHaveLength(2);
+  });
+
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
   it("compares two picked entries and shows the verdict, regressions and improvements — read-only", async () => {
     const fetchMock = mockHub();
     renderTab();
@@ -239,12 +315,87 @@ describe("Benchmarks tab", () => {
     expect(calls.some(([u]) => u === "/api/v1/clients/c1/benchmarks/compare?base=snap-1&head=run-1")).toBe(true);
     expect(calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
   });
+
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
+  it("shows an upgrade hint inline on HTTP 501 from an older client", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ error: "unsupported", message: "unsupported request" }), { status: 501 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderTab();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This client's lotan version cannot show benchmarks; upgrade it to see them here.",
+    );
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("tehomio/tevel");
+    expect(screen.getByRole("navigation", { name: "Repository sections" })).toBeTruthy();
+  });
+});
+
+describe("Benchmarks compare across dataset versions", () => {
+  const refusal = () =>
+    new Response(
+      JSON.stringify({
+        error: "bad-request",
+        message: 'compare: dataset version "2" of run-1 differs from "1" of snap-1; pass --allow-version-mismatch to compare anyway',
+      }),
+      { status: 400 },
+    );
+
+  async function pickPair() {
+    renderTab();
+    await waitFor(() => expect(screen.getByLabelText("Baseline")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Baseline"), { target: { value: "snapshot:snap-1" } });
+    fireEvent.change(screen.getByLabelText("Candidate"), { target: { value: "run:run-1" } });
+  }
+
+  it("offers an opt-in retry after a version-mismatch refusal and shows the comparison's warning", async () => {
+    const warned = { ...compare, baseDatasetVersion: "1", headDatasetVersion: "2", warning: "dataset version mismatch: snap-1 (1) vs run-1 (2)" };
+    const fetchMock = mockHub({
+      onCompare: (u) =>
+        u.searchParams.get("allow_version_mismatch") === "true"
+          ? new Response(JSON.stringify(warned), { status: 200 })
+          : refusal(),
+    });
+    await pickPair();
+
+    const retry = await screen.findByRole("button", { name: "Compare across dataset versions" });
+    expect(screen.getByRole("alert").textContent).toContain("dataset version");
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Warning: dataset version mismatch: snap-1 (1) vs run-1 (2)"));
+    expect(screen.getByRole("status").textContent).toContain("head regressed on 1 task");
+    expect(screen.queryByRole("button", { name: "Compare across dataset versions" })).toBeNull();
+    const urls = (fetchMock.mock.calls as [string][]).map(([u]) => u);
+    expect(urls).toContain("/api/v1/clients/c1/benchmarks/compare?base=snap-1&head=run-1&allow_version_mismatch=true");
+
+    // The opt-in covers that pair only: picking again asks without it.
+    fireEvent.click(screen.getByRole("button", { name: "Swap baseline and candidate" }));
+    expect(await screen.findByRole("button", { name: "Compare across dataset versions" })).toBeTruthy();
+    expect((fetchMock.mock.calls as [string][]).map(([u]) => u)).toContain(
+      "/api/v1/clients/c1/benchmarks/compare?base=run-1&head=snap-1",
+    );
+  });
+
+  it("offers no cross-version retry for other compare failures", async () => {
+    mockHub({
+      onCompare: () =>
+        new Response(JSON.stringify({ error: "bad-request", message: 'compare: dataset "x" of run-1 differs from dataset "lotan" of snap-1' }), {
+          status: 400,
+        }),
+    });
+    await pickPair();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain('dataset "x"'));
+    expect(screen.queryByRole("button", { name: "Compare across dataset versions" })).toBeNull();
+  });
 });
 
 describe("placeLabels", () => {
   const intersects = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("keeps crowded labels apart, off every point and inside the plot", () => {
     const bounds = { x: 50, y: 0, w: 550, h: 280 };
     const points: LabelRequest[] = [

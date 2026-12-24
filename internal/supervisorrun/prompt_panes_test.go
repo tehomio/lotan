@@ -290,19 +290,42 @@ func TestPromptPassSweepsStrayPromptFiles(t *testing.T) {
 	}
 }
 
-func TestNilPromptLauncherDisablesPromptPanes(t *testing.T) {
-	src := &fakeQuestions{}
-	src.set(nil, q1)
-	g := newRig(t, func(c *RunnerConfig) { c.Prompts = PromptConfig{Questions: src} })
-	g.prompt() // bootstrap
-	g.sync()
-	g.clock.mu.Lock()
-	ticker := g.clock.hasLocked(PromptReconcileInterval)
-	g.clock.mu.Unlock()
-	src.mu.Lock()
-	calls := src.calls
-	src.mu.Unlock()
-	if ticker || calls != 0 || exists(PromptFileDir(g.store.home)) {
-		t.Fatalf("prompt panes ran without a launcher: ticker=%v source calls=%d", ticker, calls)
+func TestNilPromptLauncherPollsQuestionsOnlyForTriage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prompts func(*fakeQuestions) PromptConfig
+	}{
+		{"no question source", func(*fakeQuestions) PromptConfig { return PromptConfig{} }},
+		{"question triage off", func(src *fakeQuestions) PromptConfig { return PromptConfig{Questions: src, TriageTimeout: -1} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &fakeQuestions{}
+			src.set(nil, q1)
+			home := testHome(t)
+			store := NewStore(home)
+			// An overdue triaging record: its fail-open proves a tick ran.
+			if _, err := store.Update(func(s *RuntimeState) {
+				s.Escalations = []EscalationRecord{{ID: "esc-t", Kind: "epic-wedged", Summary: "s", Disposition: EscalationDispositionTriaging,
+					TriageDeadlineAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			g := &rig{t: t, clock: newFakeClock(), drv: newFakeDriver(), store: store, done: make(chan error, 1)}
+			g.start(func(c *RunnerConfig) { c.Prompts = tc.prompts(src) })
+			g.prompt() // bootstrap
+			g.clock.waitFor(PromptReconcileInterval)
+			g.clock.Advance(PromptReconcileInterval)
+			eventually(t, "the reconcile tick", func() bool {
+				s, err := store.Load()
+				return err == nil && len(s.Escalations) == 1 && s.Escalations[0].NeedsDecision()
+			})
+			g.sync()
+			src.mu.Lock()
+			calls := src.calls
+			src.mu.Unlock()
+			if calls != 0 || exists(PromptFileDir(home)) {
+				t.Fatalf("prompt reconciler ran without a launcher or triage: source calls=%d", calls)
+			}
+		})
 	}
 }

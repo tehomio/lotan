@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,6 +25,18 @@ type fallbackFixture struct {
 
 func newFallbackFixture(t *testing.T, schedulerTOML string) fallbackFixture {
 	t.Helper()
+	return newFallbackFixtureAt(t, schedulerTOML, false)
+}
+
+// newFallbackGitFixture is newFallbackFixture over a Git repository, so the
+// directory is inside a repo (layout.GitCommonDir set) rather than outside one.
+func newFallbackGitFixture(t *testing.T, schedulerTOML string) fallbackFixture {
+	t.Helper()
+	return newFallbackFixtureAt(t, schedulerTOML, true)
+}
+
+func newFallbackFixtureAt(t *testing.T, schedulerTOML string, git bool) fallbackFixture {
+	t.Helper()
 	isolateEnvironment(t)
 	t.Setenv("HOME", fitHome(t))
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -30,11 +44,17 @@ func newFallbackFixture(t *testing.T, schedulerTOML string) fallbackFixture {
 	t.Cleanup(func() { agyOnPath, fallbackNow = prevPath, prevNow })
 	agyOnPath = func() bool { return true }
 	fallbackNow = func() time.Time { return time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC) }
-	repo := writeTempRepoLocal(t, "", schedulerTOML)
+	repo := writeTempRepo(t, "")
+	if git {
+		if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+	}
 	layout, err := config.ResolveLayout(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeHomeLocal(t, layout, schedulerTOML)
 	return fallbackFixture{t: t, repo: repo, state: filepath.Join(t.TempDir(), "state"), latch: layout.AgyFallbackPath}
 }
 
@@ -99,6 +119,7 @@ func TestFallbackRefusesBadUsage(t *testing.T) {
 	requireAbsent(t, f.latch)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status reports active agy fallback
 func TestStatusSurfacesAgyFallbackOnlyWhenActiveOrForced(t *testing.T) {
 	const ultra = "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n"
 	status := func(f fallbackFixture) (string, map[string]json.RawMessage) {
@@ -178,4 +199,79 @@ func (f fallbackFixture) jsonText(args ...string) string {
 		f.t.Fatalf("%v code=%d stderr=%q", args, code, errs)
 	}
 	return out
+}
+
+// TestFallbackEffectiveReasonNamesWhyNotEffective drives an active latch through
+// `fallback --json` and text so each non-effective cause is observed as reported.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan fallback status` reports `effective_reason` when an active latch is ineffective
+func TestFallbackEffectiveReasonNamesWhyNotEffective(t *testing.T) {
+	const ultra = "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n"
+	cases := []struct {
+		name, toml string
+		agy        bool
+		want       string
+	}{
+		{"api billing mode", "[usage]\nmode = \"api\"\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n", true, "api-billing-mode"},
+		{"policy off", ultra + "agy_fallback = \"off\"\n", true, "policy-off"},
+		{"provider unconfigured", "[usage]\nauth_keys = [\"anthropic\"]\n", true, "provider-unconfigured"},
+		{"agy unavailable", ultra, false, "agy-unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFallbackGitFixture(t, tc.toml)
+			agyOnPath = func() bool { return tc.agy }
+			f.json("fallback", "on")
+			doc := f.json("fallback")
+			if doc["active"] != true || doc["effective"] != false || doc["effective_reason"] != tc.want {
+				t.Fatalf("fallback = %v, want effective_reason %q", doc, tc.want)
+			}
+			code, text, errs := f.run("fallback")
+			if code != exitOK || errs != "" || !strings.Contains(text, "  effective: false (") {
+				t.Fatalf("text code=%d stderr=%q:\n%s", code, errs, text)
+			}
+		})
+	}
+
+	t.Run("outside repo names --repo", func(t *testing.T) {
+		// No --repo and a cwd outside any Git repository: the auth keys cannot be
+		// configured for this directory.
+		f := newFallbackFixture(t, "")
+		t.Chdir(os.Getenv("HOME"))
+		argv := []string{"--state-dir", f.state, "--json", "fallback", "on"}
+		if code, _, errs := runCapture(t, argv...); code != exitOK {
+			t.Fatalf("on code=%d stderr=%q", code, errs)
+		}
+		code, out, errs := runCapture(t, "--state-dir", f.state, "--json", "fallback")
+		if code != exitOK || errs != "" {
+			t.Fatalf("status code=%d stderr=%q", code, errs)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["effective_reason"] != "outside-repo-unconfigured" {
+			t.Fatalf("fallback = %v", doc)
+		}
+		code, text, errs := runCapture(t, "--state-dir", f.state, "fallback")
+		if code != exitOK || errs != "" {
+			t.Fatalf("text code=%d stderr=%q:\n%s", code, errs, text)
+		}
+		if !strings.Contains(text, "effective: false (") || !strings.Contains(text, "--repo") {
+			t.Fatalf("text output lacks --repo hint:\n%s", text)
+		}
+	})
+
+	t.Run("effective omits the reason", func(t *testing.T) {
+		f := newFallbackGitFixture(t, ultra)
+		if doc := f.json("fallback", "on"); doc["effective"] != true || doc["effective_reason"] != nil {
+			t.Fatalf("effective fallback = %v", doc)
+		}
+	})
+
+	t.Run("inactive omits the reason", func(t *testing.T) {
+		f := newFallbackGitFixture(t, "[usage]\nauth_keys = [\"anthropic\"]\n")
+		if doc := f.json("fallback"); doc["active"] != false || doc["effective_reason"] != nil {
+			t.Fatalf("inactive fallback = %v", doc)
+		}
+	})
 }

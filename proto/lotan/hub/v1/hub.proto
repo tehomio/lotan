@@ -351,6 +351,10 @@ message Request {
     PaneDigestRequest pane_digest = 16;
     // Reset a branch in the client's repository to a base ref.
     ResetBranch reset_branch = 17;
+    // Read the bounded, scrubbed tail of a run's pane screen.
+    PaneTailRequest pane_tail = 18;
+    // Read the bounded, scrubbed tail of a run's journal events.
+    RunEventsRequest run_events = 19;
   }
 }
 
@@ -493,6 +497,58 @@ message PaneDigestResponse {
   repeated PaneScreenDigest panes = 1;
 }
 
+// PaneTailRequest asks a client for the tail of one active run's pane screen.
+message PaneTailRequest {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Number of trailing lines; 0 means 120, clamped to 1..500.
+  int32 lines = 2;
+}
+
+// PaneTailResponse carries the scrubbed tail of one run's pane screen.
+message PaneTailResponse {
+  // Run id the tail belongs to.
+  string run_id = 1;
+  // Pane id the tail was read from.
+  string pane_id = 2;
+  // Secret-scrubbed and terminal-scrubbed text, capped at 32 KiB.
+  string text = 3;
+  // Whether the text was sliced or trimmed to fit.
+  bool truncated = 4;
+}
+
+// RunEventsRequest asks a client for the tail of one run's journal events.
+message RunEventsRequest {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Maximum number of events; 0 means 50, clamped to 1..200.
+  int32 limit = 2;
+}
+
+// RunEventView is one scrubbed run journal event.
+message RunEventView {
+  // Journal sequence number.
+  int32 seq = 1;
+  // Event time, RFC 3339 UTC.
+  string ts = 2;
+  // Actor that caused the event.
+  string actor = 3;
+  // Event name.
+  string event = 4;
+  // Event payload as a JSON object, secret-scrubbed.
+  string data_json = 5;
+}
+
+// RunEventsResponse carries the scrubbed tail of one run's journal events.
+message RunEventsResponse {
+  // Run id the events belong to.
+  string run_id = 1;
+  // Events, oldest first.
+  repeated RunEventView events = 2;
+  // Whether older events were dropped to fit the 64 KiB payload cap.
+  bool truncated = 3;
+}
+
 // Reply answers the Request with the same request_id.
 message Reply {
   // Correlation id of the Request.
@@ -533,6 +589,10 @@ message Reply {
     PaneDigestResponse pane_digest = 17;
     // Branch reset outcome.
     ResetBranchResult reset_branch = 18;
+    // Pane tail read outcome.
+    PaneTailResponse pane_tail = 19;
+    // Run events read outcome.
+    RunEventsResponse run_events = 20;
   }
 }
 
@@ -788,6 +848,14 @@ message DrainView {
   string set_at = 19;
   // The epic's closeout in flight (PR, then release); unset when none.
   DrainCloseout closeout = 20;
+  // Unfinished scope beads in the epic's post-merge set.
+  repeated string post_merge = 21;
+  // Whether the epic drain is wedged with no workable or in-progress work.
+  bool wedged = 22;
+  // Deterministic one-line summary of what holds a wedged drain.
+  string wedged_reason = 23;
+  // Unfinished blockers of the drain's own epic; nothing is workable while any remains.
+  repeated DrainBlocker waiting_on = 24;
 }
 
 // DrainCloseout mirrors drainstatus.Closeout, the closeout of one drain's epic.
@@ -830,6 +898,8 @@ message DrainBlocker {
   string status = 2;
   // Blocker priority.
   int32 priority = 3;
+  // Blocker bead title.
+  string title = 4;
 }
 
 // FleetView mirrors webview.FleetView.
@@ -997,6 +1067,8 @@ message BenchSnapshotSummary {
   string verdict = 11;
   // Why the verdict was reached.
   string verdict_reason = 12;
+  // Harness version the run was measured with.
+  string harness_version = 13;
 }
 
 // BenchRunSummary is the header of one benchmark run or snapshot.
@@ -1029,6 +1101,8 @@ message BenchRunSummary {
   string verdict = 13;
   // Why the verdict was reached.
   string verdict_reason = 14;
+  // Harness version the run was measured with.
+  string harness_version = 15;
 }
 
 // BenchRunRequest reads one benchmark run or snapshot.
@@ -1081,6 +1155,20 @@ message BenchArmSummary {
   double mean_cache_hit_ratio = 14;
   // Whether the arm is on the Pareto frontier.
   bool pareto_optimal = 15;
+  // Mean of per-task median tokens per trial.
+  double median_tokens = 16;
+  // Mean of per-task median USD per trial; meaningful only when median_known.
+  double median_usd = 17;
+  // Whether median_tokens and median_usd are known.
+  bool median_known = 18;
+  // USD cost per passing trial.
+  double cost_per_pass_usd = 19;
+  // Whether cost_per_pass_usd is priced.
+  bool cost_per_pass_known = 20;
+  // Fraction of valid trials within the efficiency limits.
+  double efficiency_pass_rate = 21;
+  // Whether the efficiency fields are known.
+  bool efficiency_known = 22;
 }
 
 // BenchTaskArmMetric is one arm's result on one task.
@@ -1099,6 +1187,12 @@ message BenchTaskArmMetric {
   double mean_usd = 6;
   // Whether mean_usd is priced.
   bool usd_known = 7;
+  // Median total tokens per trial.
+  double median_tokens = 8;
+  // Median USD cost per trial; meaningful only when median_known.
+  double median_usd = 9;
+  // Whether median_tokens and median_usd are known.
+  bool median_known = 10;
 }
 
 // BenchCompareRequest compares two benchmark runs or snapshots.
@@ -1107,6 +1201,8 @@ message BenchCompareRequest {
   string base_id = 1;
   // Head run or snapshot id.
   string head_id = 2;
+  // Allow comparing runs whose dataset versions differ.
+  bool allow_version_mismatch = 3;
 }
 
 // BenchCompareResult is the head-minus-base comparison.
@@ -1139,6 +1235,12 @@ message BenchCompareResult {
   int32 losses = 13;
   // Tasks tied on the verdict arm.
   int32 ties = 14;
+  // Base dataset version.
+  string base_dataset_version = 15;
+  // Head dataset version.
+  string head_dataset_version = 16;
+  // Warning about the comparison, e.g. a dataset version mismatch.
+  string warning = 17;
 }
 
 // BenchArmDelta is one arm's head-minus-base change.
@@ -1163,6 +1265,12 @@ message BenchArmDelta {
   bool base_pareto = 9;
   // Whether the arm is Pareto-optimal in the head.
   bool head_pareto = 10;
+  // Head minus base median tokens.
+  double median_tokens_delta = 11;
+  // Head minus base median USD; meaningful only when median_known.
+  double median_usd_delta = 12;
+  // Whether both sides have known medians.
+  bool median_known = 13;
 }
 
 // BenchTaskDelta is one task's pass-rate change on one arm.
@@ -1236,6 +1344,10 @@ message SupervisorCommand {
     SupervisorEscalationResolve escalation = 5;
     // Wake the supervisor on a structured exception raised by a server flow.
     SupervisorWake wake = 6;
+    // Park an open escalation out of the active queue.
+    SupervisorEscalationPark escalation_park = 7;
+    // Return a parked escalation to needs_decision.
+    SupervisorEscalationUnpark escalation_unpark = 8;
   }
 }
 
@@ -1259,6 +1371,22 @@ message SupervisorWake {
 // SupervisorEscalationResolve closes one open escalation on the operator's
 // behalf.
 message SupervisorEscalationResolve {
+  // Id of the open escalation, from SupervisorEscalation.id.
+  string escalation_id = 1;
+}
+
+// SupervisorEscalationPark parks one open escalation out of the active queue.
+message SupervisorEscalationPark {
+  // Id of the open escalation, from SupervisorEscalation.id.
+  string escalation_id = 1;
+  // Optional reason why the escalation is parked.
+  string reason = 2;
+  // Optional condition under which the escalation should be resumed.
+  string resume_condition = 3;
+}
+
+// SupervisorEscalationUnpark returns one parked escalation to needs_decision.
+message SupervisorEscalationUnpark {
   // Id of the open escalation, from SupervisorEscalation.id.
   string escalation_id = 1;
 }
@@ -1419,6 +1547,22 @@ message SupervisorEscalation {
   string created_at = 14;
   // When it last changed, RFC 3339 UTC.
   string updated_at = 15;
+  // Disposition: "needs_decision" (default/empty), "parked", or "triaging".
+  string disposition = 16;
+  // Why the escalation was parked; empty when not parked.
+  string parked_reason = 17;
+  // Condition under which the escalation should be resumed; empty when not parked.
+  string resume_condition = 18;
+  // When it was parked, RFC 3339 UTC; empty when not parked.
+  string parked_at = 19;
+  // When the triage question was delivered to the supervisor, RFC 3339 UTC;
+  // empty when not triaging.
+  string triage_delivered_at = 20;
+  // When the triage verdict is due before fail-open, RFC 3339 UTC; empty when
+  // not triaging.
+  string triage_deadline_at = 21;
+  // Whether the triage deadline was extended once.
+  bool triage_extended = 22;
 }
 
 // SupervisorStatusSnapshot is the latest periodic status snapshot.

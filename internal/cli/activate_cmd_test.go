@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/install"
 )
 
 // activateCheckout copies the synthetic checkout under testdata/activate into
@@ -36,6 +39,7 @@ func activateCheckout(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	makeSourceRepo(t, dst)
 	return dst
 }
 
@@ -61,6 +65,7 @@ func readActivatedSettings(t *testing.T, path string) activatedSettings {
 	return s
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` writes the Pi persona settings from the tier ladder
 func TestActivateWritesSettingsFile(t *testing.T) {
 	isolateEnvironment(t)
 	root := activateCheckout(t)
@@ -105,6 +110,7 @@ func TestActivateWritesSettingsFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` writes the Pi persona settings from the tier ladder
 func TestActivateRefusalWritesNothing(t *testing.T) {
 	isolateEnvironment(t)
 	root := activateCheckout(t)
@@ -145,5 +151,173 @@ func TestActivateArgvErrors(t *testing.T) {
 				t.Errorf("settings.json written on an argv error (stat err %v)", err)
 			}
 		})
+	}
+}
+
+// userActivateHome makes a fresh user-scope home carrying the synthetic core
+// assets in its user core root (~/.lotan/user-assets) and points HOME at it;
+// the agent directory defaults to <home>/.pi/agent.
+func userActivateHome(t *testing.T) (home, settings string) {
+	t.Helper()
+	isolateEnvironment(t)
+	home = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(activateCheckout(t), filepath.Join(home, ".lotan", "user-assets")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	return home, filepath.Join(home, ".pi", "agent", "settings.json")
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` in a consumer repository and outside any repository
+func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
+	_, settings := userActivateHome(t)
+	outside := t.TempDir()
+	t.Chdir(outside)
+	code, out, errs := runCapture(t, "activate")
+	if code != exitOK || errs != "" {
+		t.Fatalf("activate = %d, stderr %q", code, errs)
+	}
+	if want := "activated user settings: wrote " + settings + "\n"; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+	s := readActivatedSettings(t, settings)
+	if got := s.Subagents.AgentOverrides["principal-architect"]["model"]; got != "anthropic/claude-fable-5-2" {
+		t.Errorf("principal-architect model = %q", got)
+	}
+	if s.DefaultProvider != "" {
+		t.Errorf("defaultProvider = %q, want it left unset", s.DefaultProvider)
+	}
+
+	code, out, errs = runCapture(t, "activate")
+	if code != exitOK || errs != "" {
+		t.Fatalf("second activate = %d, stderr %q", code, errs)
+	}
+	if want := "user settings already current: " + settings + "\n"; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
+	for _, argv := range [][]string{
+		{"--json", "activate"},
+		{"activate", "--json"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			_, settings := userActivateHome(t)
+			t.Chdir(t.TempDir())
+			code, out, errs := runCapture(t, argv...)
+			if code != exitOK || errs != "" {
+				t.Fatalf("%v = %d, stderr %q", argv, code, errs)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("stdout %q is not JSON: %v", out, err)
+			}
+			if doc["schema"] != "lotan.activate.user/v1" || doc["settings"] != settings || doc["changed"] != true {
+				t.Errorf("document = %v", doc)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` in a consumer repository and outside any repository
+func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
+	_, settings := userActivateHome(t)
+	root := activateCheckout(t)
+	outside := t.TempDir()
+	t.Chdir(outside)
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"outside with profile", []string{"activate", "claude"}, "takes no profile argument"},
+		{"source scope with json after", []string{"--repo", root, "activate", "--json", "claude"}, "--json applies outside the source repository only"},
+		{"source scope with global json", []string{"--json", "--repo", root, "activate", "claude"}, "--json applies outside the source repository only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errs := runCapture(t, tc.argv...)
+			if code != exitUsage {
+				t.Fatalf("code = %d, want %d", code, exitUsage)
+			}
+			if out != "" || !strings.Contains(errs, tc.want) {
+				t.Errorf("stdout %q, stderr %q, want %q", out, errs, tc.want)
+			}
+			for _, p := range []string{settings, filepath.Join(root, ".pi", "settings.json")} {
+				if _, err := os.Stat(p); !os.IsNotExist(err) {
+					t.Errorf("%s written on a usage error (stat err %v)", p, err)
+				}
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` in a consumer repository and outside any repository
+func TestActivateUserRefusalExitsError(t *testing.T) {
+	_, settings := userActivateHome(t)
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCapture(t, "activate")
+	if code != exitError || out != "" || !strings.Contains(errs, "settings.json") {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if data, _ := os.ReadFile(settings); string(data) != "{broken" {
+		t.Errorf("corrupt settings were modified: %q", data)
+	}
+}
+
+func TestActivateConsumerWritesRenderedSettingsAndRefusesProfile(t *testing.T) {
+	repo, home := verifyEnv(t)
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	if code, out, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
+		t.Fatalf("init: code=%d out=%q stderr=%q", code, out, errs)
+	}
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRepoSettings := filepath.Join(layout.RepoDir, config.RenderedDirName, ".pi", "settings.json")
+	_ = os.Remove(wantRepoSettings)
+
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "activate")
+	if code != exitOK || errs != "" {
+		t.Fatalf("activate --json = %d, stderr %q", code, errs)
+	}
+	var doc activateUserPayload
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout %q is not JSON: %v", out, err)
+	}
+	if doc.Schema != activateUserSchema || doc.RepoSettings != wantRepoSettings {
+		t.Fatalf("document = %+v, want schema %q and repo_settings %q", doc, activateUserSchema, wantRepoSettings)
+	}
+	if _, err := os.Stat(wantRepoSettings); err != nil {
+		t.Errorf("rendered repo settings missing at %s: %v", wantRepoSettings, err)
+	}
+	checkoutSettings := filepath.Join(repo, ".pi", "settings.json")
+	if _, err := os.Stat(checkoutSettings); !os.IsNotExist(err) {
+		t.Errorf("checkout %s exists unexpectedly (stat err %v)", checkoutSettings, err)
+	}
+
+	code, out, errs = runCapture(t, "--repo", repo, "activate", "claude")
+	if code != exitUsage || out != "" || !strings.Contains(errs, "takes no profile argument") {
+		t.Fatalf("consumer activate claude = %d, stdout %q, stderr %q, want exit %d", code, out, errs, exitUsage)
+	}
+	if _, err := os.Stat(checkoutSettings); !os.IsNotExist(err) {
+		t.Errorf("checkout %s written on a consumer profile refusal (stat err %v)", checkoutSettings, err)
 	}
 }

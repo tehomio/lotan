@@ -9,47 +9,67 @@ Reaping is covered canonically under [Safety resources: Reaping](scheduler-safet
 
 ## Configuration
 
-Layered, lowest precedence first:
+Layered, lowest precedence first (only `config.toml` has machine-local layers,
+because only it carries machine paths such as worker commands and token files):
 
 1. built-in defaults;
-2. `.agents/lotan.toml` (legacy [`.agents/scheduler.toml`](../.agents/scheduler.toml)) — committed policy. The legacy name
+2. `~/.lotan/overlay/config.toml` — portable user-global layer (private `0600`,
+   regular file, never a symlink; backed up in dotfiles);
+3. `~/.lotan/config.toml` — machine-local user-global layer (private `0600`,
+   regular file, never a symlink);
+4. `.agents/lotan.toml` (legacy [`.agents/scheduler.toml`](../.agents/scheduler.toml)) — optional committed policy. The legacy name
    `.agents/scheduler.toml` is still read (with a one-time stderr warning)
    while `.agents/lotan.toml` is absent; a checkout holding both is refused
    as ambiguous (`config.ResolvePolicyPath`). It is judged by a default-deny allowlist (`committableKeys` in
    `internal/config/enterprise.go`): a key not on it, including every key a future
    release adds, is refused before decode with exit `2`. The migration path for
    operators is in [Migrating a committed configuration](scheduler-enterprise.md#migrating-a-committed-configuration);
-3. the home-local layer `~/.lotan/repos/<repo key>/config.toml` (the
-   `local_config` path `lotan config --paths` prints) — private to the
-   key is the SHA-256 of the canonical Git common directory, so every linked
+5. `~/.lotan/overlay/repos/<key>/config.toml` — portable per-repository user
+   layer, keyed by `<owner>/<repo>` (from `origin` on `github.com`, or
+   `<host>/<owner>/<repo>` with port stripped on other hosts; lowercased; falls
+   back to the 64-hex `repo_key` when `origin` is absent, local, unparseable or
+   unsafe). Same private-file rule (`0600`, regular, non-symlink);
+6. `~/.lotan/repos/<hash>/config.toml` (the `local_config` path `lotan config
+   --paths` prints) — machine-local per-repository layer. `<hash>` is `repo_key`,
+   the SHA-256 of the canonical Git common directory, so every linked
    worktree and subdirectory of one clone shares one layer while an independent
    clone of the same remote gets another; a directory that is not a Git work
-   tree uses `~/.lotan/dirs/<key>/` instead. The file must be a private
-   regular file owned by you. It is the automatic local layer: lotan
+   tree uses `~/.lotan/dirs/<hash>/` instead. The file must be a private
+   regular file owned by you. It is the automatic machine-local layer: lotan
    never reads `<repo>/.scheduler/config.toml` any more, and refuses to start
    while legacy per-checkout state (`.scheduler/` or its config) exists, until
    `lotan init --migrate-state` moves it (see
    [Installing and checking the asset suite](scheduler.md#installing-and-checking-the-asset-suite));
-4. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
-5. a `--config PATH` file, which must exist;
-6. `$LOTAN_WORKER_CMD` (legacy `$TEVEL_SCHEDULER_WORKER_CMD`), which overrides
+7. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
+8. a `--config PATH` file, which must exist;
+9. `$LOTAN_WORKER_CMD` (legacy `$TEVEL_SCHEDULER_WORKER_CMD`), which overrides
    `[worker] command` only.
 
 Each `LOTAN_*` variable wins over its legacy `TEVEL_SCHEDULER_*` spelling when
 both are set; the legacy name alone still works.
 
+`lifecycle.toml`, `tiers.toml`, `agy-tiers.toml` and `blast-radius.toml` have
+no machine-local layer; they resolve in four layers: core
+(`~/.lotan/user-assets/.lotan/adapters/` in consumer/user scope, or the
+checkout in `tehomio/lotan`), `~/.lotan/overlay/<file>`, optional committed
+`.agents/<file>`, and `~/.lotan/overlay/repos/<key>/<file>`. Overlays resolve
+in two user layers only: `~/.lotan/overlay/` then
+`~/.lotan/overlay/repos/<key>/` (committed `.agents/overlay/` is never read).
+
 **Private root.** Every `~/.lotan/...` path on this page lives under
 `~/.lotan`, which is refused if it is a symlink (`fspath.ActivePrivateRoot`).
-The core asset directory of a checkout (or of a stealth `user-assets` root) is
-`.lotan/`.
+The core asset directory of `tehomio/lotan` (source scope) or of the user core
+root (`~/.lotan/user-assets/`) is `.lotan/`.
 
 The tracked policy (`.agents/lotan.toml` or `.agents/scheduler.toml`) is
-unchanged by the home layout.
+optional and unchanged by the home layout.
 The state directory follows its own precedence, highest first: `--state-dir`,
 `$LOTAN_STATE_DIR`, the `state_dir` key
 of the layers, then
 `default_state_dir` (`~/.lotan/repos/<repo key>/state`). `lotan config
---paths` prints `repo_root`, `repo_key`, `local_config`, `default_state_dir`,
+--paths` prints `repo_root`, `repo_key`, `owner_repo_key`, `scope`,
+`core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`,
+`repo_layer_dir`, `local_config`, `default_state_dir`,
 `effective_state_dir`, `usage_snapshot`, `usage_writer` and `pending_migration`
 (paths only, never configuration values). The usage snapshot, its lease and
 the usage-writer record `~/.lotan/usage-writer` (written by the lease holder,
@@ -99,6 +119,9 @@ own command. Existing panes are not replaced.
 [worker]
 command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the lotan-build skill for {bead}. {grants}"]
 research_command = ["pi", "Run the lotan-research skill for {bead}. {grants}"]
+# Optional local-only override for read-only epic acceptance panes; falls back to
+# `command` with AcceptanceGrantsSentence expanded into {grants} when unset.
+# acceptance_command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the lotan-epic-acceptance workflow for {bead}. {grants}"]
 ```
 
 Worker argv, `usage.auth_file`/`usage.auth_key`, and
@@ -128,7 +151,12 @@ The child's environment is layered, later winning: scrubbed ambient,
 `TEVEL_SCHEDULER_*`, `LOTAN_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
 (from `[git]`) and `LOTAN_EXTERNAL_REF`, `[worker.env]`, the provider binding's
 harness variables (`harnessEnv`, which therefore wins over a colliding `[worker.env]`
-key), the stealth variables in stealth mode, telemetry, then the
+key), the consumer asset-root variables (`LOTAN_ASSETS_ROOT`,
+`LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT`, and
+`BEADS_DIR` when the tracker is externalized) in consumer scope,
+`LOTAN_TRACKER_IDENTITY` (the launcher's tracker shape, host and port; see
+[Tracker identity](#tracker)), telemetry,
+then the
 immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `LOTAN_SPAWN_BUDGET_SECONDS` and `LOTAN_PR_BASE_BRANCH`. When
 `[git] commit_signing` is `off` or `human-handoff` the worker also gets
@@ -170,7 +198,7 @@ while legacy readers remain, its legacy name with the same value:
 `LOTAN_RUN`/`TEVEL_SCHEDULER_RUN`, `LOTAN_JOURNAL`, `LOTAN_STATE_DIR`,
 `LOTAN_REPO`, `LOTAN_SPAWN`, `LOTAN_USAGE_FILE` beside their
 `TEVEL_SCHEDULER_*` names, and `LOTAN_SPAWN_BUDGET_SECONDS`,
-`LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`, `LOTAN_STEALTH`,
+`LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`,
 `LOTAN_*_ROOT` and the rest beside their `LOTAN_*` names. A layer that sets
 both spellings exports its `LOTAN_*` value. The scrubbed baseline keeps both
 `LOTAN_CA_BUNDLE` and `LOTAN_CA_BUNDLE`.
@@ -290,7 +318,11 @@ Writes are confined to the run's worktree, the Git common dir, the run's state
 directory, the temp dir (`/tmp` and `TMPDIR`) and `extra_rw_paths`; everything
 else is read-only. The private app roots `~/.shachar` and `~/.lotan` are denied
 by default: the agent sees only an empty `0700` tree holding its own run
-directory, the stealth asset roots and the usage snapshot. Credential and
+directory, the usage snapshot and, read-only and each only when it exists, the
+user core (`~/.lotan/user-assets`), the repository's rendered root, its own user
+layer (`~/.lotan/overlay/repos/<key>`) and the user layer's `skills/`,
+`workflows/`, `personas/` and `scripts/`. The user layer's config files, other
+repositories' layers and every server token stay hidden. Credential and
 history locations are masked on both backends (hidden by `--tmpfs` under
 `bwrap`, denied by the Seatbelt profile), including `~/.ssh`, `~/.aws`,
 `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.azure`, `~/.vault-token`,
@@ -300,7 +332,7 @@ and `$XDG_CONFIG_HOME`, and the auth of other agent harnesses. Only the active
 harness keeps its own auth. Symlinks are resolved before masking.
 `extra_ro_paths` and `extra_rw_paths` accept a leading `~/`; tracker or asset
 directories outside the worktree that the agent must write belong in
-`extra_rw_paths`. A stealth repository's externalized tracker and OpenSpec roots
+`extra_rw_paths`. A consumer repository's externalized tracker and OpenSpec roots
 are writable automatically, so they do not need an entry. Paths inside a private
 app root are ignored there; the private-root allowlist is fixed.
 
@@ -356,7 +388,7 @@ it matches the local `lotan-server` port. A committed
 `allow_credential_paths` is refused, and an invalid value is
 refused naming the key and never echoing the value (a proxy URL may carry
 `user:password@`). `shachar config` prints `proxy` with any userinfo replaced by
-`redacted@`. Stealth setup and the sandbox checks are described in
+`redacted@`. Consumer onboarding and the sandbox checks are described in
 [scheduler-enterprise.md](./scheduler-enterprise.md#os-sandboxing).
 
 The sandbox never degrades silently: a missing `sandbox-exec`/`bwrap`/template
@@ -610,46 +642,63 @@ ignored`, where `<key>` is `selection.include_labels`, `selection.domain`,
 
 ### `[tracker]`
 
-Go-only (`lotan`). Holds the repository's tracker identity and the scheduler loop's interval tracker commit.
+Go-only (`lotan`). Holds the repository's tracker shape, host and port and the scheduler loop's interval tracker commit.
 
 | Key | Default | Notes |
 |---|---|---|
 | `commit_interval_seconds` | `300` | seconds between interval commits; `0` (or negative) turns the phase off; `NaN`/`Inf` refused at load |
-| `shape` | none | `"local"` or `"server"`; committed layer, or home-local when none is committed |
-| `server_host` | none | non-empty string; server shape only |
-| `server_port` | none | integer 1-65535; server shape only |
-| `server_database` | none | non-empty string; server shape only |
+| `shape` | `"local"` | `"local"` or `"server"`; user layers only |
+| `server_host` | none | non-empty string; needed by the server shape; user layers only |
+| `server_port` | none | integer 1-65535; needed by the server shape; user layers only |
 
-**Tracker identity.** The four keys `shape`, `server_host`, `server_port` and
-`server_database` are accepted in the committed `.agents/scheduler.toml` and,
-only when that declares no identity, in the machine-private home-local layer
-(`~/.lotan/repos/<repo key>/config.toml`, the `local_config` path
-`lotan config --paths` prints; the checkout's legacy `.scheduler/config.toml`
-is never read). The repo key is the hash of the Git common directory, so every
-linked worktree of the repository reads the same home-local identity: a public
-repository can keep its private tracker server out of its history and still
-claim from fresh worktrees. The home-local keys are judged alone, as one
-complete identity, never combined with committed keys. A committed identity
-always wins: a home-local identity that names the same one loads, and one that
-contradicts it (or sits beside an invalid committed one) is a load refusal.
-Any identity key in the environment-named file or in an explicit `--config`
-file is a load refusal. The identity is ABSENT when none of
-the four is set and PRESENT when `shape = "server"` with all three `server_*`
-keys, or `shape = "local"` with none. Every other combination is refused at load,
-naming the key: a `server_*` key without `shape`, an unknown shape, a missing,
-empty or out-of-range `server_*` key, or a `server_*` key beside
-`shape = "local"`. The loader never refuses an ABSENT identity and there is no
-built-in default; `lotan tracker commit` refuses it (`identity-missing`), so a
-claim halts and a hand-off reports `not-replicated`.
+**Tracker identity.** One shared reader (`config.ReadTrackerIdentity`) resolves it:
+
+- **Shape, host and port** come from the four user layers, in precedence order
+  `~/.lotan/overlay/config.toml`, `~/.lotan/config.toml`,
+  `~/.lotan/overlay/repos/<owner>/<repo>/config.toml` and the machine-local
+  `~/.lotan/repos/<hash>/config.toml` (the `local_config` path
+  `lotan config --paths` prints); the last layer that sets a key wins. An unset
+  shape is the built-in `local`, so an identity always resolves. A per-repository
+  `shape = "local"` opts one repository out of a user-wide server default (the
+  server keys then do nothing). The server shape needs `server_host` and
+  `server_port`; a missing, empty or out-of-range one, or an unknown shape, is
+  refused at load, naming the key.
+- **Inside a worker pane** the shape, host and port come from
+  `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets from the user layers it read
+  (`{"shape":"local"}` or `{"shape":"server","server_host":"...","server_port":N}`),
+  and no user layer is opened: a sandbox masks `~/.lotan` (bwrap) or denies its reads
+  (seatbelt), and `config.toml` is never exposed because `[worker.env]` may hold
+  secrets. It is honoured only when `LOTAN_RUN` is set and `LOTAN_REPO` is the same
+  repository (elsewhere it is ignored); a honoured value that is not exactly that
+  object is refused, naming the variable, never applied in part.
+- **The database** is `dolt_database` in bd's `<tracker dir>/.beads/metadata.json`,
+  else in the primary checkout's (the parent of the Git common directory), so a
+  linked worktree without its own copy still resolves it. A server shape with
+  neither file, or without the key, is `identity-invalid`, naming the file. Lotan
+  only reads that file; it never writes mode, host or port to it.
+- **A tracker kept under `~/.lotan`** (the externalized `~/.lotan/repos/<hash>/tracker`
+  `lotan init` creates for a checkout without `.beads/`; the same tracker-dir rule as
+  the scheduler's asset roots) is always `local`.
+
+The committed `.agents/lotan.toml` `shape`, `server_host` and `server_port`, and
+`server_database` in any layer, are **retired**: the configuration still loads, one
+warning per layer names the keys (never their values), and they are ignored.
+`$LOTAN_CONFIG` and `--config` are not user layers either: an identity key there
+draws the same warning and is ignored, so the loaded view (`Tracker.Identity`, which
+the worker sandbox uses to forward a loopback Dolt port and which needs no
+database) and the commit read the same layers.
 
 In the server shape a write is durable only when `bd dolt status --json` reports
 mode `external`, running, and the configured host (`localhost`, `127.0.0.1` and
-`::1` are one host), port and database; nothing is pushed. In the local shape the
+`::1` are one host), port and the metadata database; anything else is
+`server-mismatch`, so a `BEADS_DOLT_*` environment or `--database` pointing at
+another repository on a shared server commits nothing. In the local shape the
 probe must report `embedded`; writes are durable once written locally, the local
 commit is best-effort, and nothing is pushed or pulled. A probe whose mode
-contradicts the shape is `shape-mismatch`. Tevel's own value is the server shape
-at `dolt.example.com:3306`, database `tevel`; see
-[the decision](../.agents/docs/decisions/shachar-tracker-identity.md).
+contradicts the shape is `shape-mismatch` (a server-mode bd under the default
+local shape included: set the server shape in `~/.lotan/overlay/config.toml`).
+When `lotan` is missing or too old, `bead_tracker.py` resolves no identity: it
+reports `identity-unavailable`, runs no probe and the claim halts.
 
 A workflow commits the tracker at its claim and at its hand-off. The interval
 commit is the third point: it bounds the window between those two, so a long

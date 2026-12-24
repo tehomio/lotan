@@ -343,6 +343,7 @@ func TestSpawnBudgetRedispatchGoesThroughLostAndRevive(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Persona spawn wall-clock budget
 func TestSpawnBudgetSecondSilenceExhaustsAndParks(t *testing.T) {
 	w, _ := liveBudgetRun(t)
 	_, newPane := respawnThenRevive(t, w)
@@ -452,6 +453,7 @@ func TestSpawnBudgetFailedCloseNeverStartsASecondPane(t *testing.T) {
 
 // -- T6: merge and deploy steps ---------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#A silent run at merge or deploy is parked without a re-dispatch
 func TestSpawnBudgetMergeOrDeployStepExhaustsAtOnce(t *testing.T) {
 	for _, tc := range []struct {
 		phase, step string

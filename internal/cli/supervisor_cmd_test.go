@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +21,9 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/multiplexer"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
@@ -96,6 +101,7 @@ func TestSupervisorHeartbeatHubURLEnv(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor heartbeat` maintains the local same-host supervisor registry
 func TestSupervisorHeartbeatAndOffline(t *testing.T) {
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
 	ts := httptest.NewServer(hub.Handler())
@@ -185,6 +191,7 @@ func registryEntries(t *testing.T, home string) []supervisor.Entry {
 // TestSupervisorHeartbeatKeepsTheLocalRegistryWithoutAHub pins that the
 // same-host registry follows heartbeat and --offline whatever [server] says,
 // and that a herdr-core pane is labelled as a supervisor while registered.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor heartbeat` maintains the local same-host supervisor registry
 func TestSupervisorHeartbeatKeepsTheLocalRegistryWithoutAHub(t *testing.T) {
 	fake := isolateSupervisorMux(t)
 	pane := fake.AddTerminal("", nil)
@@ -289,6 +296,8 @@ func decodeAlerts(t *testing.T, out string) supervisorAlertsDocument {
 	return doc
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts --json` emits `lotan.supervisor.alerts/v1`
 func TestSupervisorAlertsUserScopeOutsideGit(t *testing.T) {
 	home := alertsHome(t, alertsConfig)
 	stubGit(t, "", false)
@@ -329,6 +338,7 @@ func TestSupervisorAlertsUserScopeOutsideGit(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
 func TestSupervisorAlertsDisabledIsEmptyNotNull(t *testing.T) {
 	alertsHome(t, "")
 	stubGit(t, "", false)
@@ -344,6 +354,7 @@ func TestSupervisorAlertsDisabledIsEmptyNotNull(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
 func TestSupervisorAlertsRepoScopeInheritsTheRepo(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
@@ -376,6 +387,7 @@ func TestSupervisorAlertsRepoScopeInheritsTheRepo(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
 func TestSupervisorAlertsRefusesInvalidAndCommittedConfig(t *testing.T) {
 	alertsHome(t, "[supervisor.alerts]\nenabled = true\npoll_interval_seconds = 1\n")
 	stubGit(t, "", false)
@@ -416,6 +428,7 @@ func decodeRenovateDocument(t *testing.T, out string) map[string]any {
 	return doc
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Read-only `lotan supervisor renovate [--json]` command
 func TestSupervisorRenovateRepoScopeReflectsPerRepoOverride(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	layout := homeLayoutOf(t, repo)
@@ -481,6 +494,7 @@ func TestSupervisorRenovateInsideGitCheckoutWithoutFlagsIsRepoScoped(t *testing.
 	requireSamePath(t, doc["repo_root"].(string), repo)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Read-only `lotan supervisor renovate [--json]` command
 func TestSupervisorRenovateOutsideGitFallsBackToUserGlobal(t *testing.T) {
 	isolateEnvironment(t)
 	home := fitHome(t)
@@ -511,6 +525,7 @@ func TestSupervisorRenovateOutsideGitFallsBackToUserGlobal(t *testing.T) {
 	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Read-only `lotan supervisor renovate [--json]` command
 func TestSupervisorRenovateRefusesInvalidAndCommittedConfig(t *testing.T) {
 	t.Run("invalid local value", func(t *testing.T) {
 		repo, home := homeGitRepo(t)
@@ -615,6 +630,7 @@ func TestSupervisorHeartbeatDefaultsToTheManagedPaneID(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command
 func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	layout := homeLayoutOf(t, repo)
@@ -653,7 +669,7 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	for _, p := range doc.Plugins {
 		names = append(names, p["name"].(string))
 	}
-	want := []string{"alerts", "closeout", "deploy", "host_hygiene", "renovate", "security", "self_release", "unblock", "vault", "backups", "zeta"}
+	want := []string{"alerts", "closeout", "defects", "deploy", "devops", "host_hygiene", "renovate", "security", "self_release", "unblock", "vault", "backups", "zeta"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("order = %v, want %v", names, want)
 	}
@@ -661,20 +677,20 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	if closeout["kind"] != "builtin" || closeout["cli_verb"] != "closeout" || closeout["enabled"] != true || closeout["active"] != true {
 		t.Fatalf("closeout = %v", closeout)
 	}
-	if doc.Plugins[2]["enabled"] != false || doc.Plugins[2]["active"] != false {
-		t.Fatalf("deploy = %v, want disabled and inactive", doc.Plugins[2])
+	if doc.Plugins[3]["enabled"] != false || doc.Plugins[3]["active"] != false {
+		t.Fatalf("deploy = %v, want disabled and inactive", doc.Plugins[3])
 	}
-	backups := doc.Plugins[9]
+	backups := doc.Plugins[11]
 	if backups["kind"] != "custom" || backups["active"] != true || backups["skill"] != filepath.Join(home, "skills", "backups.md") ||
 		!reflect.DeepEqual(backups["command"], []any{"/usr/bin/backup", "--quick"}) || backups["interval_seconds"] != float64(900) ||
 		!reflect.DeepEqual(backups["config"], map[string]any{"bucket": "prod"}) {
 		t.Fatalf("backups = %v", backups)
 	}
-	if zeta := doc.Plugins[10]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
+	if zeta := doc.Plugins[12]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
 		t.Fatalf("zeta = %v, want inactive with its skill resolved against the repo", zeta)
 	}
-	if _, ok := doc.Plugins[10]["command"]; ok {
-		t.Fatalf("zeta = %v, want command and interval_seconds omitted when unset", doc.Plugins[10])
+	if _, ok := doc.Plugins[12]["command"]; ok {
+		t.Fatalf("zeta = %v, want command and interval_seconds omitted when unset", doc.Plugins[12])
 	}
 
 	code, out, _ := runCapture(t, "--repo", repo, "supervisor", "plugins")
@@ -687,6 +703,7 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	requireAbsent(t, layout.DefaultStateDir)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command
 func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	home := alertsHome(t, "[supervisor.vault]\nenabled = true\n")
 	t.Chdir(t.TempDir())
@@ -707,7 +724,7 @@ func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
 	}
-	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 9 {
+	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 11 {
 		t.Fatalf("document = %+v", doc)
 	}
 	for _, p := range doc.Plugins {
@@ -718,18 +735,29 @@ func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin
 func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	writeUserGlobalConfig(t, home, "[supervisor.self_release]\nenabled = true\nsource_repo = \"~/src/lotan\"\n\n"+
 		"[supervisor.host_hygiene]\nenabled = true\ntmp_dir = \"~/tmp\"\n\n"+
 		"[supervisor.closeout]\nmax_rebase_rounds = 5\nauto_close_research_epics = false\n\n"+
 		"[supervisor.deploy]\npersona = \"other\"\nrequire_approval = false\n\n"+
+		"[supervisor.devops]\nenabled = true\npoll_interval_minutes = 15\nretention_days = 60\ningest_url = \"https://hub.example/api/v1/repos/r1/devops/ingest\"\ningest_token_file = \"~/.devops-token\"\n\n"+
 		"[supervisor.vault]\nenabled = true\naddress = \"https://vault.example:8200\"\ntoken_file = \"~/.vault-token-ops\"\nrenew_interval_minutes = 20\n\n"+
 		"[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = []\n\n"+
+		"[supervisor.defects]\nenabled = true\nstorm_threshold = 20\nmax_drain_priority = 1\n\n"+
 		"[supervisor.security]\nenabled = true\npoll_interval_minutes = 30\nmin_severity = \"critical\"\naudit_enabled = true\n")
 	for verb, want := range map[string]map[string]any{
-		"closeout":     {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
-		"deploy":       {"enabled": false, "require_approval": false, "persona": "other"},
+		"defects": {"enabled": true, "active": true, "poll_interval": "1m", "drain_mode": "auto", "storm_threshold": float64(20),
+			"max_drain_priority": float64(1), "max_open_defects_per_repo": float64(5), "inbound_revert_poll": true,
+			"store": filepath.Join(homeLayoutOf(t, repo).RepoDir, "defects.sqlite")},
+		"closeout": {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
+		"deploy":   {"enabled": false, "require_approval": false, "persona": "other"},
+		"devops": {
+			"enabled": true, "active": true, "poll_interval_minutes": float64(15), "retention_days": float64(60),
+			"state_file": config.SupervisorDevOpsStatePath(home),
+			"ingest_url": "https://hub.example/api/v1/repos/r1/devops/ingest", "ingest_token_file": filepath.Join(home, ".devops-token"),
+		},
 		"self-release": {"enabled": true, "active": true, "source_repo": filepath.Join(home, "src", "lotan"), "tag_prefix": "v"},
 		"unblock":      {"enabled": true, "active": true, "stall_minutes": float64(30), "transient_patterns": []any{}},
 		"vault": {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true,
@@ -762,6 +790,8 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command
 func TestSupervisorPluginsRefuseInvalidAndCommittedConfig(t *testing.T) {
 	t.Run("invalid local value", func(t *testing.T) {
 		repo, home := homeGitRepo(t)
@@ -854,5 +884,64 @@ func TestConfigJSONProjectsSupervisorVaultAndCustomPluginHook(t *testing.T) {
 	}
 	if plain := doc.Supervisor.Plugins["plain"]; !reflect.DeepEqual(plain["command"], []any{}) || plain["interval_seconds"] != float64(0) {
 		t.Errorf("plain = %v, want command [] and interval_seconds 0", plain)
+	}
+}
+
+func TestDefectBeadsAdapterFilesCausedByAndMetadata(t *testing.T) {
+	spec := supervisorflows.DefectBeadSpec{
+		Title: "defect: NPE in checkout", Description: "evidence", Type: "bug", Priority: 1,
+		Labels: []string{"defect", "defect:repro-required"}, CausedBy: []string{"lotan-epic1"},
+		Metadata: json.RawMessage(`{"defect_id":"def-1"}`),
+	}
+	r := &process.RecordingRunner{}
+	r.Register([]string{"bd", "create"}, `{"id":"lotan-fix.1"}`, 0)
+	target := supervisorflows.DefectsTarget{RepoRoot: "/repo"}
+	id, err := (&bdDefectBeads{beadsOver(r)}).FileDefectBead(context.Background(), target, spec)
+	if err != nil || id != "lotan-fix.1" {
+		t.Fatalf("FileDefectBead = %q, %v", id, err)
+	}
+	want := []string{"bd", "create", "--json", "--title=defect: NPE in checkout", "--priority=1", "--description=evidence",
+		"--type=bug", "--labels=defect,defect:repro-required", "--deps=caused-by:lotan-epic1", `--metadata={"defect_id":"def-1"}`}
+	if len(r.Calls) != 1 || !slices.Equal(r.Calls[0], want) {
+		t.Fatalf("argv = %q, want %q", r.Calls, want)
+	}
+	if r.CallOptions[0].Cwd != "/trackers/repo" {
+		t.Errorf("ran in %q, want the repo's tracker dir", r.CallOptions[0].Cwd)
+	}
+	spec.CausedBy = []string{"--force"}
+	if _, err := (&bdDefectBeads{beadsOver(r)}).FileDefectBead(context.Background(), target, spec); err == nil {
+		t.Error("an option-shaped caused-by target was filed")
+	}
+}
+
+func TestGitDefectRevertsReadsOnlyNewInboundReverts(t *testing.T) {
+	repo, _ := homeGitRepo(t)
+	for k, v := range map[string]string{"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"} {
+		t.Setenv(k, v)
+	}
+	commit := func(msg string) {
+		t.Helper()
+		if out, err := exec.Command("git", "-C", repo, "commit", "-q", "--allow-empty", "-m", msg).CombinedOutput(); err != nil {
+			t.Fatalf("git commit: %v\n%s", err, out)
+		}
+	}
+	commit("Revert \"old\"\n\nThis reverts commit 1111111222222.")
+	src := gitDefectReverts{run: process.Default}
+	target := supervisorflows.DefectsTarget{RepoRoot: repo}
+	evs, head, err := src.RevertEvents(context.Background(), target, "")
+	if err != nil || len(evs) != 0 || head == "" {
+		t.Fatalf("first poll = %d events, %q, %v; want only the resume point", len(evs), head, err)
+	}
+	commit("feat: unrelated")
+	commit("Revert \"pay: retry\"\n\nThis reverts commit abcdef1234567.")
+	evs, next, err := src.RevertEvents(context.Background(), target, head)
+	if err != nil || len(evs) != 1 || next == head {
+		t.Fatalf("second poll = %+v, %q, %v; want the one new revert", evs, next, err)
+	}
+	if evs[0].DeploySHA != "abcdef1234567" || evs[0].Validate() != nil {
+		t.Errorf("event = %+v, want a valid git-revert event naming the reverted commit", evs[0])
+	}
+	if _, reset, err := src.RevertEvents(context.Background(), target, "0123456789abcdef0123456789abcdef01234567"); err == nil || reset != next {
+		t.Errorf("unknown ref = %q, %v; want an error that still reports HEAD", reset, err)
 	}
 }

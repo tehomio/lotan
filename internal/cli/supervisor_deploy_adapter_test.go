@@ -166,21 +166,32 @@ func TestDeployAdapterIgnoresRepositoriesWithDeployDisabled(t *testing.T) {
 	}
 }
 
+// blastRepo is a consumer checkout without .lotan/ under a private HOME
+// whose user core (~/.lotan/user-assets) carries blast_radius.py when
+// withScript is set.
 func blastRepo(t *testing.T, withScript bool) string {
 	t.Helper()
+	home := adapterHome(t)
 	repo := t.TempDir()
 	if withScript {
-		script := filepath.Join(repo, ".lotan", "scripts", "blast_radius.py")
-		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(script, []byte("#!/usr/bin/env python3\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeExecutable(t, filepath.Join(home, ".lotan", "user-assets", ".lotan", "scripts", "blast_radius.py"))
 	}
 	return repo
 }
 
+func writeExecutable(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/usr/bin/env python3\n"), 0o755); err != nil { //nolint:gosec // a stand-in script
+		t.Fatal(err)
+	}
+}
+
+// TestDeployAdapterBlastRadiusParsesScriptJSON: the deploy adapter runs the
+// user core's blast_radius.py (assetroots.Roots.CoreRoot) for a consumer
+// checkout without .lotan/, and parses the JSON it prints.
 func TestDeployAdapterBlastRadiusParsesScriptJSON(t *testing.T) {
 	run := &process.RecordingRunner{}
 	run.Register([]string{"python3"}, `{"dangerous": true, "matches": ["deploy/prod.yaml"], "callout": "live rollout"}`+"\n", 0)
@@ -196,8 +207,27 @@ func TestDeployAdapterBlastRadiusParsesScriptJSON(t *testing.T) {
 		t.Fatalf("blast radius = %+v, want %+v", got, want)
 	}
 	argv := run.Calls[0]
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if script := filepath.Join(layout.UserCoreRoot, ".lotan", "scripts", "blast_radius.py"); len(argv) < 2 || argv[1] != script {
+		t.Errorf("blast_radius.py argv = %v, want the user core's %s", argv, script)
+	}
 	if i := slices.Index(argv, "--files"); i < 0 || argv[i+1] != "deploy/prod.yaml" || !slices.Contains(argv, repo) {
 		t.Errorf("blast_radius.py argv = %v, want --repo <repo> --files deploy/prod.yaml", argv)
+	}
+}
+
+// TestDeployAdapterNeverRunsAConsumerCheckoutScript: a consumer checkout's
+// own .lotan/scripts/blast_radius.py is never run.
+func TestDeployAdapterNeverRunsAConsumerCheckoutScript(t *testing.T) {
+	run := &process.RecordingRunner{}
+	src := &prodDeploySource{run: run}
+	repo := blastRepo(t, false)
+	writeExecutable(t, filepath.Join(repo, ".lotan", "scripts", "blast_radius.py"))
+	if got, err := src.BlastRadius(context.Background(), supervisorflows.DeployBead{Repo: repo}); got != nil || err != nil || len(run.Calls) != 0 {
+		t.Fatalf("BlastRadius = %+v, %v, calls %v; want the checkout's script never run", got, err, run.Calls)
 	}
 }
 
@@ -318,5 +348,81 @@ func TestDeployAdapterCarriesParentEpicAndRecordsTheApprovalAttestation(t *testi
 	}
 	if c := tracker.Comments["lotan-d2"]; len(c) != 1 || !strings.Contains(c[0], "approval_id=deploy-lotan-d2-x") {
 		t.Fatalf("comments = %q; want one approval comment", c)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Local supervisor deploy source withholds `post-merge` deploy beads until integration lands
+func TestDeployAdapterWithholdsPostMergeUntilCloseoutPostMerge(t *testing.T) {
+	repo := t.TempDir()
+	cfg := config.DefaultConfig(repo)
+	cfg.StateDir = t.TempDir()
+	cfg.Supervisor.Deploy.Enabled = true
+
+	tracker := beads.NewFake()
+	tracker.ChildrenByParent["root"] = []beads.Record{
+		beads.Bead("lotan-ep", "epic with post-merge deploy", beads.WithField("issue_type", "epic")),
+	}
+	tracker.ChildrenByParent["lotan-ep"] = []beads.Record{
+		beads.Bead("lotan-pm", "deploy after integration", beads.WithLabels([]string{"deploy", "post-merge"})),
+		beads.Bead("lotan-pm-dep", "follow-up deploy", beads.WithLabels([]string{"deploy"}), beads.WithBlockedBy("lotan-pm")),
+		beads.Bead("lotan-pre", "pre-merge deploy", beads.WithLabels([]string{"deploy"})),
+	}
+
+	yes := "yes"
+	board := model.Board{
+		Focuses: []model.Focus{{Epic: "lotan-ep"}},
+		Runs: map[string]model.RunState{
+			"run-pm": {RunID: "run-pm", BeadID: "lotan-pm", Lifecycle: model.LifecycleRunning, Questions: []model.Question{
+				{ID: "q1", Text: "Approve this deploy?", Options: []string{"yes", "no"}, Answer: &yes},
+			}},
+		},
+	}
+	src := &prodDeploySource{
+		targets:  staticTargets{{RepoRoot: repo, RepoKey: "key1", Local: true, Config: cfg}},
+		beadsFor: func(config.Config) beads.Client { return tracker },
+		board:    func(config.Config) (model.Board, error) { return board, nil },
+	}
+
+	byBead := func(t *testing.T) map[string]supervisorflows.DeployBead {
+		t.Helper()
+		got, err := src.Deploys(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := make(map[string]supervisorflows.DeployBead, len(got))
+		for _, d := range got {
+			m[d.Bead] = d
+		}
+		return m
+	}
+
+	// Before CloseoutPostMerge (nil closeout, and pr-open): post-merge deploy stays withheld.
+	for _, closeouts := range []map[string]model.EpicCloseout{
+		nil,
+		{"lotan-ep": {Epic: "lotan-ep", Stage: model.CloseoutPROpen}},
+	} {
+		board.EpicCloseouts = closeouts
+		m := byBead(t)
+		if m["lotan-pm"].Unblocked || m["lotan-pm"].AskApproved {
+			t.Errorf("closeouts=%v: lotan-pm = %+v, want Unblocked=false and AskApproved=false", closeouts, m["lotan-pm"])
+		}
+		if m["lotan-pm-dep"].Unblocked {
+			t.Errorf("closeouts=%v: lotan-pm-dep = %+v, want Unblocked=false", closeouts, m["lotan-pm-dep"])
+		}
+		if !m["lotan-pre"].Unblocked {
+			t.Errorf("closeouts=%v: lotan-pre = %+v, want pre-merge deploy Unblocked=true", closeouts, m["lotan-pre"])
+		}
+	}
+
+	// Once CloseoutPostMerge is reached, lotan-pm becomes unblocked (and ask approval takes effect).
+	board.EpicCloseouts = map[string]model.EpicCloseout{
+		"lotan-ep": {Epic: "lotan-ep", Stage: model.CloseoutPostMerge},
+	}
+	m := byBead(t)
+	if !m["lotan-pm"].Unblocked || !m["lotan-pm"].AskApproved {
+		t.Errorf("CloseoutPostMerge: lotan-pm = %+v, want Unblocked=true and AskApproved=true", m["lotan-pm"])
+	}
+	if m["lotan-pm-dep"].Unblocked {
+		t.Errorf("CloseoutPostMerge: lotan-pm-dep still blocked by lotan-pm, got Unblocked=true")
 	}
 }

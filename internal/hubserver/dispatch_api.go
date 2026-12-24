@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/drains"
@@ -19,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/selection"
 )
 
@@ -28,9 +30,6 @@ const trackerProbeTimeout = 5 * time.Second
 // maxMaxPriority is the lowest priority a drain ceiling may admit (bd
 // priorities are 0..4).
 const maxMaxPriority = 4
-
-// hubDrainSetBy is the set_by of a drain added through the admin API.
-const hubDrainSetBy = "hub-admin"
 
 // openTracker opens the tracker of a stored repo.
 func (s *Server) openTracker(repo hubstore.Repo) (beads.Client, error) {
@@ -88,7 +87,8 @@ func (s *Server) trackerHealth(ctx context.Context, repo hubstore.Repo) *hubpb.T
 }
 
 // handleHubRepoList serves GET /api/v1/repos: the hub-managed repositories
-// keyed by hub_repo_id with the health of their Dolt trackers.
+// keyed by hub_repo_id with the health of their Dolt trackers, filtered to
+// the repositories the caller's token allows.
 func (s *Server) handleHubRepoList(w http.ResponseWriter, r *http.Request) {
 	st := s.tokenStore(w)
 	if st == nil {
@@ -99,6 +99,7 @@ func (s *Server) handleHubRepoList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	repos = slices.DeleteFunc(repos, func(repo hubstore.Repo) bool { return !allowsRepo(r, repo.RepoName) })
 	out := &hubpb.HubRepoList{Repos: make([]*hubpb.HubRepoInfo, len(repos))}
 	var wg sync.WaitGroup
 	for i, repo := range repos {
@@ -115,10 +116,16 @@ func (s *Server) handleHubRepoList(w http.ResponseWriter, r *http.Request) {
 
 var progressJSON = protojson.UnmarshalOptions{DiscardUnknown: true}
 
-// drainEntries converts repo's stored drains, attaching live progress read
-// from the tracker when it is reachable.
+// drainEntries converts repo's stored drains (all of them, in rank order)
+// into entries in dispatch order, attaching live progress read from the
+// tracker when it is reachable. Dispatch order is drainstatus.Measure's: the
+// drain bead's own priority read fresh, ties in rank order, as the
+// dispatcher tiers drains. When the tracker cannot be measured the entries
+// keep rank order. Each entry's Rank is its 0-based place in that order, so
+// a measured entry's Progress.Rank (1-based) is always Rank+1.
 func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hubpb.HubDrainEntry {
 	progress := map[string]*hubpb.DrainView{}
+	order := make([]string, 0, len(stored))
 	if len(stored) > 0 {
 		if tr, err := s.openTracker(repo); err == nil {
 			entries := make([]drains.Entry, 0, len(stored))
@@ -127,6 +134,7 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 			}
 			if report, err := drainstatus.Measure(entries, "hub", tr); err == nil {
 				for _, e := range report.Entries {
+					order = append(order, e.ID)
 					var v hubpb.DrainView
 					if b, err := json.Marshal(e); err == nil && progressJSON.Unmarshal(b, &v) == nil {
 						progress[e.ID] = &v
@@ -137,10 +145,22 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 			}
 		}
 	}
-	out := make([]*hubpb.HubDrainEntry, 0, len(stored))
+	byID := make(map[string]hubstore.Drain, len(stored))
 	for _, d := range stored {
+		if _, measured := progress[d.BeadID]; !measured {
+			order = append(order, d.BeadID)
+		}
+		byID[d.BeadID] = d
+	}
+	out := make([]*hubpb.HubDrainEntry, 0, len(stored))
+	for _, id := range order {
+		d, ok := byID[id]
+		if !ok {
+			continue
+		}
+		delete(byID, id)
 		e := &hubpb.HubDrainEntry{
-			HubRepoId: d.HubRepoID, BeadId: d.BeadID, Kind: d.Kind, Rank: int32(min(max(d.Rank, 0), 1<<30)), //nolint:gosec // clamped
+			HubRepoId: d.HubRepoID, BeadId: d.BeadID, Kind: d.Kind, Rank: int32(min(len(out), 1<<30)), //nolint:gosec // clamped
 			MaxPriority: optInt32(d.MaxPriority), Note: d.Note, SetBy: d.SetBy, SetAt: formatTime(d.SetAt),
 			Allowed: slices.Clone(d.Allowed), CloseoutFails: int32(min(max(d.CloseoutFails, 0), 1<<30)), //nolint:gosec // clamped
 			Progress: progress[d.BeadID],
@@ -154,6 +174,17 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 		out = append(out, e)
 	}
 	return out
+}
+
+// drainEntry is beadID's entry among all of repo's drains (drainEntries), so
+// its Rank is its place in the dispatch order.
+func (s *Server) drainEntry(repo hubstore.Repo, all []hubstore.Drain, beadID string) *hubpb.HubDrainEntry {
+	for _, e := range s.drainEntries(repo, all) {
+		if e.GetBeadId() == beadID {
+			return e
+		}
+	}
+	return &hubpb.HubDrainEntry{HubRepoId: repo.HubRepoID, BeadId: beadID}
 }
 
 func optInt32(p *int) *int32 {
@@ -201,9 +232,11 @@ func trackerFailure(w http.ResponseWriter, id string, err error) {
 // bead or epic as the repo's last drain with the standalone rules: a closed or
 // blocked bead is refused, so is a duplicate, a ceiling on a plain bead and a
 // bead already under an epic drain (if_absent turns the duplicate and covered
-// cases into a 200 skip).
+// cases into a 200 skip). A bead carrying needs-spec, needs-human or a
+// never_unattended guardrail label is refused 409 guardrail-blocked. Every
+// outcome is recorded in hub_action_audit (drain.add).
 func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
-	st, repo, ok := s.repoOr404(w, r)
+	st, repo, ok := s.actionRepo(w, r, actionDrainAdd)
 	if !ok {
 		return
 	}
@@ -223,33 +256,42 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "max_priority must be 0..4")
 		return
 	}
+	note := redact.Secrets(strings.TrimSpace(body.GetNote()))
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDrainAdd, Target: id, Reason: note}
 	tr := s.trackerOr503(w, repo)
 	if tr == nil {
 		return
 	}
 	rec, err := tr.Show(id)
 	if err != nil {
-		trackerFailure(w, id, err)
+		status, code := trackerStatus(err)
+		s.fail(w, r, ev, status, code, fmt.Sprintf("%s: %v", id, err))
 		return
 	}
 	if rec.ID != "" {
 		id = rec.ID
+		ev.Target = id
 	}
 	if reason, refused := selection.UnfocusableStatuses[strings.ToLower(strings.TrimSpace(rec.Status))]; refused {
-		writeError(w, http.StatusConflict, "refused", fmt.Sprintf("%s is %s", id, reason))
+		s.deny(w, r, ev, http.StatusConflict, "refused", fmt.Sprintf("%s is %s", id, reason))
+		return
+	}
+	if why := s.guardrailViolation(repo, rec.Labels); why != "" {
+		s.deny(w, r, ev, http.StatusConflict, "guardrail-blocked", fmt.Sprintf("%s %s", id, why))
 		return
 	}
 	existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	skip := func(code, msg string) {
 		if body.GetIfAbsent() {
-			writeProto(w, http.StatusOK, &hubpb.HubDrainList{HubRepoId: repo.HubRepoID, Drains: s.drainEntries(repo, existing)})
+			ev.Detail = map[string]any{"skipped": code}
+			s.succeed(w, r, ev, http.StatusOK, protoJSON(&hubpb.HubDrainList{HubRepoId: repo.HubRepoID, Drains: s.drainEntries(repo, existing)}))
 			return
 		}
-		writeError(w, http.StatusConflict, code, msg)
+		s.deny(w, r, ev, http.StatusConflict, code, msg)
 	}
 	if slices.ContainsFunc(existing, func(d hubstore.Drain) bool { return d.BeadID == id }) {
 		skip("already-drained", id+" is already an active drain")
@@ -264,7 +306,8 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if under, err := underEpicDrain(tr, rec, existing); err != nil {
-			trackerFailure(w, id, err)
+			status, code := trackerStatus(err)
+			s.fail(w, r, ev, status, code, fmt.Sprintf("%s: %v", id, err))
 			return
 		} else if under != "" {
 			skip("under-active-drain", fmt.Sprintf("%s is already covered by the drain of epic %s", id, under))
@@ -272,21 +315,30 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d := hubstore.Drain{
-		HubRepoID: repo.HubRepoID, BeadID: id, Kind: kind, Note: strings.TrimSpace(body.GetNote()), SetBy: hubDrainSetBy,
+		HubRepoID: repo.HubRepoID, BeadID: id, Kind: kind, Note: note, SetBy: actor(r),
 		SetAt: s.auth.now(),
 	}
 	if body.MaxPriority != nil {
 		p := int(body.GetMaxPriority())
 		d.MaxPriority = &p
 	}
-	d.Rank = nextDrainRank(existing)
+	d.Rank = hubstore.NextDrainRank(existing)
+	ev.Detail = map[string]any{"kind": kind, "rank": d.Rank}
 	if err := st.PutDrain(r.Context(), d); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	s.wakeDispatch()
-	added := s.drainEntries(repo, []hubstore.Drain{d})
-	writeProto(w, http.StatusCreated, added[0])
+	s.succeed(w, r, ev, http.StatusCreated, protoJSON(s.drainEntry(repo, append(existing, d), d.BeadID)))
+}
+
+// protoJSON is m as protojson, for succeed's JSON body.
+func protoJSON(m proto.Message) json.RawMessage {
+	b, err := jsonOut.Marshal(m)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return b
 }
 
 // underEpicDrain returns the epic drain rec descends from, or "".
@@ -404,8 +456,7 @@ func (s *Server) handleHubDrainAllow(w http.ResponseWriter, r *http.Request) {
 	}
 	s.wakeDispatch()
 	owner.Allowed = allowed
-	entries := s.drainEntries(repo, []hubstore.Drain{*owner})
-	writeProto(w, http.StatusOK, entries[0])
+	writeProto(w, http.StatusOK, s.drainEntry(repo, existing, owner.BeadID))
 }
 
 func leaseInfo(l hubstore.Lease) *hubpb.LeaseInfo {
@@ -425,7 +476,8 @@ var leaseStates = []hubstore.LeaseState{
 
 // handleLeaseList serves GET /api/v1/leases?hub_repo_id=&state=. state is a
 // comma-separated list (or repeated); unset means the live states
-// (pending_ack, active, completing) and "all" every state.
+// (pending_ack, active, completing) and "all" every state. Rows are limited to
+// the repositories the caller's token allows.
 func (s *Server) handleLeaseList(w http.ResponseWriter, r *http.Request) {
 	st := s.tokenStore(w)
 	if st == nil {
@@ -460,18 +512,24 @@ func (s *Server) handleLeaseList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	allowed := hubRepoScope(r, st)
 	out := &hubpb.LeaseList{Leases: make([]*hubpb.LeaseInfo, 0, len(leases))}
 	for _, l := range leases {
-		out.Leases = append(out.Leases, leaseInfo(l))
+		if allowed(l.HubRepoID) {
+			out.Leases = append(out.Leases, leaseInfo(l))
+		}
 	}
 	writeProto(w, http.StatusOK, out)
 }
 
 // handleLeaseAbort serves POST /api/v1/leases/{leaseId}/abort: the hub
 // releases the lease's bead for re-dispatch and orders its worker to kill the
-// run.
+// run. Aborts are capped per bead by the rolling 24h lease_abort budget
+// (409 budget-exceeded; only an admin's override passes it) and audited
+// (lease.abort).
 func (s *Server) handleLeaseAbort(w http.ResponseWriter, r *http.Request) {
-	if s.tokenStore(w) == nil {
+	st := s.tokenStore(w)
+	if st == nil {
 		return
 	}
 	if s.opts.Dispatcher == nil {
@@ -486,21 +544,49 @@ func (s *Server) handleLeaseAbort(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxActionReasonBytes))
 		return
 	}
+	reason := redact.Secrets(body.GetReason())
 	id := r.PathValue("leaseId")
-	err := s.opts.Dispatcher.AbortLease(r.Context(), id, body.GetReason())
+	ev := AuditEvent{Action: actionLeaseAbort, Target: id, Reason: reason}
+	l, err := st.GetLease(r.Context(), id)
 	switch {
 	case errors.Is(err, hubstore.ErrLeaseNotFound):
 		writeError(w, http.StatusNotFound, "lease-not-found", "no such lease: "+id)
-	case errors.Is(err, hubdispatch.ErrLeaseNotLive):
-		writeError(w, http.StatusConflict, "lease-not-live", err.Error())
+		return
 	case err != nil:
-		writeError(w, http.StatusBadGateway, "tracker-error", err.Error())
-	default:
-		l, gerr := s.opts.Store.GetLease(r.Context(), id)
-		if gerr != nil {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		writeProto(w, http.StatusOK, leaseInfo(l))
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
 	}
+	ev.Repo = l.HubRepoID
+	repo, err := st.GetRepo(r.Context(), l.HubRepoID)
+	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if !allowsRepo(r, repo.RepoName) {
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for lease %q", id))
+		return
+	}
+	ev.Detail = map[string]any{"bead": l.BeadID, "override": body.GetOverride()}
+	if !s.enforceBudget(w, r, st, ev, l.HubRepoID, hubstore.BudgetActionLeaseAbort, l.BeadID, body.GetOverride()) {
+		return
+	}
+	err = s.opts.Dispatcher.AbortLease(r.Context(), id, reason)
+	switch {
+	case errors.Is(err, hubstore.ErrLeaseNotFound):
+		s.fail(w, r, ev, http.StatusNotFound, "lease-not-found", "no such lease: "+id)
+		return
+	case errors.Is(err, hubdispatch.ErrLeaseNotLive):
+		s.deny(w, r, ev, http.StatusConflict, "lease-not-live", err.Error())
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusBadGateway, "tracker-error", err.Error())
+		return
+	}
+	s.recordBudget(r, st, hubstore.BudgetEntry{
+		ScopeKey: l.HubRepoID, HubRepoID: l.HubRepoID, Action: hubstore.BudgetActionLeaseAbort, TargetKey: l.BeadID,
+	})
+	if after, gerr := st.GetLease(r.Context(), id); gerr == nil {
+		l = after
+	}
+	s.succeed(w, r, ev, http.StatusOK, protoJSON(leaseInfo(l)))
 }

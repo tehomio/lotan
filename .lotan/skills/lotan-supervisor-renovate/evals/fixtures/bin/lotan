@@ -26,8 +26,12 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
-  *" supervisor renovate "*) emit renovate.json ;;
-  *" config "*) emit config.json ;;
-  *" drain add "*) echo "ok" ;;
+  *" supervisor plugins "*) emit plugins.json ;;
+  *" supervisor renovate "*) emit renovate-settings.json ;;
+  *" supervisor pr list "*) emit pr-list.json ;;
+  *" supervisor pr merge "*) echo '{"merged":true}' ;;
+  *" supervisor bead list "*) echo '{"beads":[]}' ;;
+  *" supervisor bead create "*) echo '{"id":"widget-f1"}' ;;
+  *" supervisor escalation "*) echo '{"id":"esc-1","status":"recorded"}' ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

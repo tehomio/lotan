@@ -39,7 +39,54 @@
 - A supervisor runner with a live harness triages every new question with the
   LLM before opening its prompt pane (`question_triage.go`). A test that pins
   pane mechanics rather than triage sets `PromptConfig.TriageTimeout: -1`.
+- The runner's 15s reconcile ticker races driver events in one `select`, so
+  `rig.sync()` is no barrier for a tick. Give the runner a fake question
+  source and wait for its call count (`triageRig.tick` in
+  `internal/supervisorrun/runner_test.go`) before asserting a tick's effect.
 - Pass `lotan skill eval prepare ... --out` an absolute directory outside the
   repo (e.g. `/tmp/<name>`): the default relative `.lotan/eval-runs/...` plan
   makes every code grader resolve its script under the trial work dir, so all
   graders fail with "can't open file" and the score is meaningless.
+- A skill-eval code-grader argument that contains `/` and does not start
+  with `-` is a package path: prepare refuses it unless it exists in the skill
+  package, and the runner rewrites it to the snapshot. Pass a work-directory
+  path as `--flag=evals/fixtures/x/repo/FILE`, never as a separate argument.
+- A Build pane exports `LOTAN_REPO` (the primary checkout) and `LOTAN_STATE_DIR`.
+  An ad-hoc `lotan init`, `activate` or `update` probe run from a scratch dir
+  inherits them and writes into the primary checkout, not the scratch repo.
+  Probe with `env -i PATH=/usr/bin:/bin HOME=<scratch> lotan ...` (the itest
+  `Env` already drops every `LOTAN_*` variable).
+- The Dolt double also answers `doltbeads.Create` (issue prefix `app`, ids
+  `app-<4>`), `caused-by` edges and `metadata`: `DoltServer.Issues` and
+  `Issue(...).CausedBy` / `.Metadata` let a hub scenario assert filed beads.
+- The governed hub action routes (`clear-exhausted`, `kill-pane`,
+  `drain-add`, `lease abort`) answer `503` without `Options.Store`, and
+  `clear-exhausted`/`kill-pane` spend a 1-per-run rolling 24h budget, so a
+  test relaying them passes a store (`openTestStore`) and uses a fresh run id
+  (or an admin `override: true`) for every successful call it repeats.
+- A thin supervisor's triage timeout fails open only on the fixed 15s
+  `PromptReconcileInterval` tick, past the 15s Tier-1 scenario budget, so
+  `IT-SUP-14` fails a `triaging` escalation open through a harness crash (the
+  agy shim's `CrashOn`) and leaves the timeout path to `runner_test.go`. For
+  the same reason (plus the 10s `RepoState` refresh) a headless question
+  escalation's auto-resolve on answer is unit-tested only.
+- Run `lotan spec check` from a worktree as `LOTAN_REPO=$PWD lotan --repo . spec
+  check ...`, or as `go run ./cmd/lotan spec check` (what CI runs): an exported
+  `LOTAN_REPO` naming the main checkout masks the worktree's `[spec_tests]`, and
+  an installed binary older than the canonical-only `all` mode also counts
+  unarchived `openspec/changes/*` deltas. `coverage_mode = "all"` is on, so a
+  new canonical requirement fails CI until it has a `@spec-ref:` or an
+  allowlisted waiver (see `docs/testing.md`).
+- `evalcore.PiRunner` sandboxes every trial fail-closed (`bwrap`/`sandbox-exec`).
+  A unit test driving a fake `pi` sets `UnsafeNoSandbox: true` (the fake re-execs
+  the test binary, which the sandbox does not mount); sandbox wiring is tested
+  with the pass-through `fakeSandbox` in `internal/evalcore/fakesandbox_test.go`.
+  `bwrap` cannot mount onto a symlink (`/etc/resolv.conf` under
+  systemd-resolved), so the policy binds such `/etc` targets at their own path.
+- A missing `hubcloseout.Mirrors` mirror is cloned in the background. A
+  closeout `Runner.Tick` or a supervisor `Host` periodic run (both under
+  `hubcloseout.NoCloneWait`) skips the repository with `ErrMirrorNotReady`
+  until the clone is done, so a test that expects the first tick to act warms
+  the mirror first with a waiting `Mirrors.With` (see `warmMirrors` in
+  `internal/hubcloseout/runner_test.go`). A git fake must create the clone
+  target (`argv[len-1]`), because the mirror is renamed into place from it.
