@@ -2,14 +2,17 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/update"
@@ -296,6 +299,11 @@ func updateEmitSwapped(res update.Result, ch update.Channel, asJSON bool, stdout
 //  3. Re-render every registered consumer whose RenderedRoot exists.
 //  4. RetireCheckoutInstall for the current consumer repository (live = any live run).
 func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts options, stderr io.Writer) (updateAssetsDocument, string, int, error) {
+	if rs.scope == scopeConsumer {
+		if err := requirePrivateRoot(rs.layout); err != nil {
+			return updateAssetsDocument{}, "", 0, err
+		}
+	}
 	if _, err := install.MigrateUserLayout(rs.layout); err != nil {
 		return updateAssetsDocument{}, "", 0, err
 	}
@@ -355,6 +363,22 @@ func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts opt
 		code = update.ExitRefused
 	}
 	return doc, strings.Join(lines, "\n"), code, nil
+}
+
+// requirePrivateRoot refuses, before anything is written, a private root (~/.lotan) that exists
+// but is not private (0700, owner-owned, reached without a symlink, under a home only its owner
+// can write). It is the check init's consumer onboarding meets when it registers the repository
+// in ~/.lotan/repos.json, so update in a consumer repository refuses the same unsafe root with the
+// same error and exit status. A missing root is not refused: the reconcile creates it private.
+func requirePrivateRoot(layout config.Layout) error {
+	dir, err := fspath.OpenPrivateDir(layout.GlobalDir(), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return dir.Close()
 }
 
 // updateChannel resolves the release channel: the flag when set, else the

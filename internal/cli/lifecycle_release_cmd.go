@@ -130,7 +130,7 @@ func executeRelease(values releaseFlags, opts options, cfg config.Config, stdout
 	if !run.Finished() {
 		emitReleasedSession(telemetry.Current(), st.JournalPath(runID), runID, lifecycleClock())
 	}
-	if err := releaseSideEffects(values, cfg, st, run, runID, reason, stderr); err != nil {
+	if err := releaseSideEffects(values, cfg, st, run, runID, reason, stdout, stderr); err != nil {
 		return lifecycleError(stderr, err.Error())
 	}
 	if _, err := archiveLifecycleRun(cfg, st, runID, false /* summarizeBuild */, stderr); err != nil {
@@ -171,13 +171,26 @@ func emitReleasedSession(p *telemetry.Providers, journalFile, runID string, now 
 // reads parking state from an archived journal, and a failed release would leave a released run
 // unarchived for a person to clean up. --keep-bead keeps the label: the bead stays in_progress and
 // claimed with nobody working it, which a person must still see.
+//
+// A run whose claim is a lotan-server lease (hub-worker mode) is not handed back through bd, which
+// refuses to reassign a bead the hub holds: its lease is handed back to the hub instead
+// (scheduler.HandBackHubLease, a failed LeaseReport), and the hub reopens the bead.
 func releaseSideEffects(
 	values releaseFlags, cfg config.Config, st *store.Store, run model.RunState, runID, reason string,
-	stderr io.Writer,
+	stdout, stderr io.Writer,
 ) error {
 	if !values.keepBead {
 		client := newLifecycleBeads(cfg.RepoRoot)
-		if err := client.Release(runID, "scheduler: "+reason); err != nil {
+		leaseID, err := scheduler.HandBackHubLease(st, runID, "released by hand: "+reason)
+		if err != nil {
+			return err
+		}
+		if leaseID != "" {
+			if _, err := fmt.Fprintf(stdout, "returned hub lease %s of %s to lotan-server, which reopens the bead\n",
+				term.ScrubName(leaseID), term.ScrubName(runID)); err != nil {
+				log.Print("shachar release: could not write diagnostic")
+			}
+		} else if err := client.Release(runID, "scheduler: "+reason); err != nil {
 			return err
 		}
 		_, labelErr, err := releaseEndParking(st, client, run)

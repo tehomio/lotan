@@ -3,6 +3,8 @@ package hubstore
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -621,8 +623,32 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, now time.Time) error {
 	return migrateUpTo(ctx, db, d, LatestSchemaVersion(), now)
 }
 
-func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now time.Time) error {
-	if _, err := db.ExecContext(ctx,
+// migrationLockKey is the Postgres session-level advisory lock key that
+// serializes hubstore migrations across processes: replicas starting at the
+// same moment on a fresh database would otherwise race creating
+// schema_migrations and applying the same version (lotan-71za). It is an
+// arbitrary but fixed value ("lotanmig" as ASCII bytes); never change it, or an
+// old and a new binary migrating together would not exclude each other.
+const migrationLockKey int64 = 0x6c6f74616e6d6967
+
+// migrationExecer is what a migration runs on: a pooled *sql.DB or, on
+// Postgres, the one *sql.Conn holding the migration lock.
+type migrationExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now time.Time) (err error) {
+	var ex migrationExecer = db
+	if d.postgres {
+		conn, unlock, lerr := lockMigrations(ctx, db)
+		if lerr != nil {
+			return lerr
+		}
+		defer func() { err = errors.Join(err, unlock()) }()
+		ex = conn
+	}
+	if _, err := ex.ExecContext(ctx,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("hubstore: create schema_migrations: %w", err)
 	}
@@ -630,14 +656,52 @@ func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now
 		if m.version > maxVersion {
 			continue
 		}
-		if err := applyMigration(ctx, db, d, m, now); err != nil {
+		if err := applyMigration(ctx, ex, d, m, now); err != nil {
 			return fmt.Errorf("hubstore: migration v%d: %w", m.version, err)
 		}
 	}
 	return nil
 }
 
-func applyMigration(ctx context.Context, db *sql.DB, d dialect, m migration, now time.Time) (err error) {
+// lockMigrations takes the Postgres migration advisory lock on a dedicated
+// connection, so the lock and its release hit the same session. The returned
+// unlock releases it and hands the connection back to the pool; when the
+// release fails the connection is discarded instead, which ends the session
+// and with it the lock.
+func lockMigrations(ctx context.Context, db *sql.DB) (*sql.Conn, func() error, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("hubstore: migration lock connection: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+		discardConn(conn)
+		return nil, nil, fmt.Errorf("hubstore: take migration lock: %w", err)
+	}
+	unlock := func() error {
+		// The release runs even when ctx is already canceled.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		var released bool
+		if err := conn.QueryRowContext(uctx, `SELECT pg_advisory_unlock($1)`, migrationLockKey).Scan(&released); err != nil || !released {
+			discardConn(conn)
+			if err == nil {
+				err = errors.New("lock not held")
+			}
+			return fmt.Errorf("hubstore: release migration lock: %w", err)
+		}
+		return conn.Close()
+	}
+	return conn, unlock, nil
+}
+
+// discardConn closes conn's underlying session rather than returning it to the
+// pool, so a session-level advisory lock it may hold goes with it.
+func discardConn(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+}
+
+func applyMigration(ctx context.Context, db migrationExecer, d dialect, m migration, now time.Time) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

@@ -72,9 +72,13 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--supervisor-config` | `LOTAN_SERVER_SUPERVISOR_CONFIG` | unset | trusted server-side supervisor config (see below); unset leaves the server-backed supervisor features off |
 
 `serve` opens the hub store (`--db-dsn`, created with its directory when
-missing), reconciles `--auth-config` into it, and runs the dispatcher
-(`--dispatch-interval`) and the server-side epic closeout (`--closeout-interval`, in
-`--workspace-dir`) beside the gRPC and HTTP server until it is stopped. Dolt
+missing) and applies its pending schema migrations. On Postgres the
+migrations run under a session-level advisory lock (`pg_advisory_lock`, a
+fixed key held on one connection), so replicas starting at the same moment on
+a fresh database apply each version once instead of racing; a replica waits
+while another migrates. It then reconciles `--auth-config` into it, and runs
+the dispatcher (`--dispatch-interval`) and the server-side epic closeout
+(`--closeout-interval`, in `--workspace-dir`) beside the gRPC and HTTP server until it is stopped. Dolt
 tracker credentials, shared by every repository, come from the environment
 only: `LOTAN_SERVER_DOLT_USER` and `LOTAN_SERVER_DOLT_PASSWORD`. The closeout
 resolves the `[release]` policy from the built-in defaults and the user's
@@ -612,6 +616,16 @@ the next `Hello` and capacity, and never selects or claims locally. Every
 report is also journalled on the scheduler run (`lease.report_queued`, settled
 by `lease.report_delivered` once sent), so a report a restart or reload would
 lose is re-sent; the hub ignores a report for a lease no longer live.
+A leased run a previous process claimed but never gave a pane (it ended
+between `run.claimed` and the spawn) is handed back on the next tick as a
+`failed` report, so the hub reopens the bead rather than the restored lease
+being renewed forever (see
+[Claims that never got a pane](scheduler-safety-resources-1.md#claims-that-never-got-a-pane)).
+`lotan release --run <id>` of a leased run does not call `bd release`, which
+refuses a bead the hub holds: it journals a `failed` report for the run's lease
+(`lease.report_queued`), and the worker loop's own report for the vanished run,
+or the next loop start's re-send, gives the lease back to the hub, which
+reopens the bead.
 A hub that answers without `dispatch_mode = "hub"` leaves the worker idle with
 one warning.
 
@@ -904,7 +918,10 @@ is audited as `denied`.
   `release_hold`, a `capability` or `unknown` change in `patch-only` mode, or
   `release-major` in any mode is refused with `409 release-train-blocked`. An admin may
   pass `override: true` to merge a green, non-conflicting held PR (including `BEHIND`) while keeping the
-  repository in `patch-only` (still refused under `release_hold`).
+  repository in `patch-only` (still refused under `release_hold`). A PR that
+  GitHub reports as not mergeable is refused `409` with a readiness code
+  (`pr-blocked`, `pr-mergeability-unknown`, ...) that names what GitHub
+  reported; see [Merge refusals](#merge-refusals).
   An `epic/<id>` integration PR whose epic carries an OpenSpec change is also
   held by the epic acceptance gate while the repository's `[acceptance] mode`
   is `required` (the default): unless the epic's `metadata.acceptance_json`
@@ -1088,6 +1105,79 @@ is audited as `denied`.
   supervisor token sees only its own repositories (`403` when `repo` names
   another). Changes emit a `release-prs` SSE event (`ChangeReleasePRs`,
   `{"hubRepoId"}`).
+
+#### Merge refusals
+
+Three merges check readiness before they call GitHub: the admin override
+merge (`POST .../prs/{number}/merge` with `override`), an approved Renovate
+merge approval, and an approved `release-pr-merge` approval. A refusal names
+what GitHub reported to the hub's credential (the GitHub App), both in the
+`409` message and in the `pr.merge` audit row's detail. A merge without
+`override` does not check readiness: GitHub itself refuses it, and the hub
+answers `502 forge-error` with GitHub's message and no `blockers`.
+
+- `mergeable` and `mergeableState`: GitHub's raw `mergeable` and
+  `mergeable_state` for the pull request (also in the message, for example
+  `GitHub mergeable_state=blocked`).
+- For `pr-blocked`, `blockers`: one line per requirement the hub can see is
+  unmet, read with the App's token: each rule on the base branch from
+  `GET /repos/{owner}/{repo}/rules/branches/{base}` (with its ruleset id),
+  judged against the PR's reviews and the check runs and commit statuses at
+  the head. For example `ruleset 29077275 (tehomio/lotan): required check "ci"
+  is in_progress on 3fd8c7f` or `requires 1 approving review(s); the pull
+  request has 0`. A code-owner review, resolved review threads, required
+  deployments, the merge queue, signed commits, restricted updates and every
+  other rule type the hub does not judge (named by type, for example
+  `ruleset 6 has a "code_scanning" rule`) are named as "not checked by the
+  hub". Rule types that cannot block merging an existing pull request
+  (`creation`, `deletion`, `non_fast_forward`, `required_linear_history`, the
+  name patterns and `copilot_code_review`) are skipped. `blockersError`
+  records a read that failed.
+- An empty `blockers` list means every rule on the base branch that can block
+  the merge was judged met, so GitHub blocks the merge for the App alone. The
+  message then says so. Classic branch protection is not read.
+
+GitHub evaluates `mergeable_state` per viewer. On 2026-12-24 the App read
+`blocked` for `tehomio/lotan#753` (epic `lotan-3yyzy`, head `3fd8c7fe`) while
+the owner's token read `clean`. The ruleset (`main-protection`, `29077275`)
+requires the `ci` check, which was green, and zero approvals. The audit rows of
+the three refusals (04:30 to 04:31 UTC) came from fresh reads. The hub's
+conditional (`If-None-Match`) reads do not serve stale mergeability: GitHub
+changes a pull request's `ETag` when its `mergeable_state` changes, even
+with `updated_at` unchanged, and
+the hub's view of `#778` turned `CLEAN` in the first poll after its `ci`
+check passed. The same App-only block shows on `tehomio/tevel#3624`: its
+ruleset has no required check and zero approvals, the App reads `BLOCKED` and
+the owner reads `CLEAN`.
+
+In both cases a person had started the latest workflow run on a bot-authored
+PR: the close and reopen of `#753`, and a re-run on `tevel#3624`. In the
+comparable cases the App reads `CLEAN`: `#746` and `tevel#3659`/`#3660`, where
+the bot started the runs, and `#778`, which a person authored. The only
+App-relative setting in those rulesets is the preview `pull_request` parameter
+`require_extra_approval_for_unattributed_changes` ("Require an additional
+approval for unattributed Copilot pull requests"). GitHub documents it as having
+no effect at zero required approvals. Neither GitHub nor the App reports more
+than `blocked`, so the hub cannot name GitHub's internal reason.
+
+The way out, in order:
+
+1. Read the refusal. If `blockers` names a requirement, meet it: wait for or
+   re-run the check, add the approval, and so on. Then retry the merge.
+2. If the message says GitHub blocks the merge for the App alone, compare the
+   two views. `gh pr view <n> --json mergeStateStatus` is yours, and
+   `mergeStateStatus` in `GET /api/v1/repos/{repoId}/prs` is the App's. When
+   yours is `CLEAN`, merge it as a person at the reviewed head, for example
+   `gh pr merge <n> --squash --match-head-commit <sha>`. That is what landed
+   `#753`. The hub's merge gates (release train, epic acceptance) still apply,
+   so check them first.
+3. Do not close and reopen the PR, and do not comment, to refresh the App's
+   answer. A comment did not change it for `#753`, and a person's reopen came
+   before the block.
+4. To let the hub merge such PRs itself, the remaining lever is the ruleset:
+   clear "Require an additional approval for unattributed Copilot pull
+   requests" on the base branch's ruleset. Then check that the App's
+   `mergeStateStatus` turns `CLEAN`.
 
 #### Release Please PR lifecycle manager
 

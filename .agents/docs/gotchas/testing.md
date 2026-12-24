@@ -90,3 +90,14 @@
   the mirror first with a waiting `Mirrors.With` (see `warmMirrors` in
   `internal/hubcloseout/runner_test.go`). A git fake must create the clone
   target (`argv[len-1]`), because the mirror is renamed into place from it.
+- A user overlay layer's `overlay.toml` (`~/.lotan/overlay/` or
+  `.../repos/<key>/`) must be a private `0600` file: `overlay.LoadLayered`
+  checks the opened descriptor (`fspath.CheckPrivateFile`) and
+  `lifecycleconfig` opens it with `fspath.OpenPrivateRegular`, so a fixture
+  written `0644` fails with "mode 0644 is not 0600" before the manifest is
+  parsed. The shared fixture writers (`writeStatusTiersFile`, `writeTree`,
+  `writeRel`) write it `0600`.
+- Reproducing a CLI bug by hand from a scheduler pane: clear the `LOTAN_*`
+  environment (`env -i PATH="$PATH" HOME=<tmp> lotan ...`). A pane exports
+  `LOTAN_REPO` naming the main checkout, so a bare `lotan init` there runs in
+  source scope against that checkout even with a temporary `HOME`.

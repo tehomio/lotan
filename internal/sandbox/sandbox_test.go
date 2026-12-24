@@ -989,6 +989,7 @@ func TestSandboxIsolatedFailsClosedOnSeatbeltAndMissingPasta(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
+// @spec-drift-reviewed: pr-784
 func TestSandboxHubStateDirMountedReadOnlyInsidePrivateRoot(t *testing.T) {
 	home := privateHome(t)
 	hubState := filepath.Join(home, ".shachar/repos/k/state/hub-state")

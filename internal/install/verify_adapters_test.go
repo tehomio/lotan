@@ -105,6 +105,7 @@ func TestVerifyReportsObsoleteMarkedAdaptersOnly(t *testing.T) {
 // A generated agy agent at the retired .lotan/agy-agents path is flagged, then
 // unlinked once its tracked replacement matches; the consumer's own files and
 // symlinks there stay, and the emptied directory goes.
+// @spec-drift-reviewed: lotan-7xqnj
 // @spec-ref: openspec/specs/lotan/payload/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
 func TestReconcileRetiresLegacyAgyAgents(t *testing.T) {
 	tg, entries := adapterInstall(t)

@@ -12,8 +12,9 @@ import (
 )
 
 // RetireCheckoutInstall removes the untracked leftovers of a repo-scope
-// install (.lotan/, core formulas, marker-bearing .agents/ wrappers) only
-// when no run is live, and never a tracked file.
+// install (untracked, ignored .lotan/ files, core formulas, marker-bearing
+// .agents/ wrappers) only when no run is live, and never a tracked file or an
+// untracked .lotan/ file Git does not ignore.
 func TestRetireCheckoutInstallRemovesUntrackedLeftoversWhenIdle(t *testing.T) {
 	consumerHome(t)
 	repo := gitRepo(t, "https://github.com/acme/widget.git")
@@ -31,7 +32,8 @@ func TestRetireCheckoutInstallRemovesUntrackedLeftoversWhenIdle(t *testing.T) {
 		".lotan/scripts/y.py",
 		".lotan/skills/x.md",
 	}
-	kept := []string{".beads/formulas/other.formula.toml", ".agents/skills/own/SKILL.md"}
+	writeFile(t, filepath.Join(repo, ".gitignore"), "/.lotan/scripts/\n/.lotan/skills/\n", 0o644)
+	kept := []string{".beads/formulas/other.formula.toml", ".agents/skills/own/SKILL.md", ".lotan/notes/mine.md"}
 	for _, rel := range retirable {
 		writeFile(t, filepath.Join(repo, filepath.FromSlash(rel)), marked, 0o644)
 	}

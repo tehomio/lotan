@@ -285,6 +285,35 @@ func TestDrainsModeSpawnedRunCarriesItsDrainEntry(t *testing.T) {
 	}
 }
 
+// A revive carries the drain entry of the record that opened the session, so
+// the revived worker launches with lotan.drain.epic.
+func TestDrainsModeRevivedRunCarriesItsDrainEntry(t *testing.T) {
+	w := dmWorld(t, 2)
+	kids := dmEpic(w, "tevel-ea", 1, 1)
+	dmDrain(w, "tevel-ea", false)
+	w.Beads.ReadyBeads = kids
+	w.tick()
+	w.Beads.ReadyBeads = nil
+	w.Zellij.RemovePane(paneOrEmpty(w.run("tevel-ea.1").PaneID))
+
+	if report := w.tick(); !hasAction(report, "revived") {
+		t.Fatalf("want revived: actions=%v errors=%v", report.Actions, report.Errors)
+	}
+
+	var revived *events.Event
+	for _, e := range w.journal("tevel-ea.1") {
+		if e.Event == events.RunRevived {
+			revived = &e
+		}
+	}
+	if revived == nil {
+		t.Fatal("no run.revived")
+	}
+	if got := telemetry.DrainEpicFromData(revived.Data); got != "tevel-ea" {
+		t.Errorf("run.revived drain attribute = %q, want the entry id tevel-ea", got)
+	}
+}
+
 func TestDrainsModeHumanGatedParkNamesDrainAllow(t *testing.T) {
 	w := dmWorld(t, 2)
 	kids := dmEpic(w, "tevel-ea", 1, 1)
