@@ -734,6 +734,7 @@ func TestReleaseControlSupervisorCanExtendButNotShortenASoak(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePipelineLeavesTheSoakAndTheCycleCapToReleaseControl(t *testing.T) {
 	ctx := context.Background()
 	rig := newPipeline(t, pipelinePolicy())

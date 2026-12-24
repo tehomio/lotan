@@ -199,6 +199,7 @@ func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) 
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -248,6 +249,7 @@ func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestNobodyPostsAHealthySoakForAReleaseControlledRepository(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

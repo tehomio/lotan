@@ -18,6 +18,7 @@ func coPlan() *releasetrain.PlanAuthorization {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestCloseoutPreparesAPlannedPRAndLeavesItsMergeToTheRun(t *testing.T) {
 	epic := epicPR(gateMergedPR)
 	epic.TrainMode, epic.ReleasePlan = string(releasetrain.ModePatchOnly), coPlan()
@@ -79,6 +80,7 @@ func TestCloseoutMergesOnlyTheRunsOwnFixPRThroughItsHold(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
+// @spec-drift-reviewed: lotan-cxpa7.14
 func TestCloseoutApprovedPlanReplacesTheReleasePRApproval(t *testing.T) {
 	h := newCoHarness(func() CloseoutEpic { e := releaseEpic("human"); e.ReleasePlan = coPlan(); return e }())
 	openReleasePR(h)
