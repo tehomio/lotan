@@ -1,0 +1,392 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/releasesoak"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// fakeRCPR is one pull request of the fake release control forge.
+type fakeRCPR struct {
+	pr       supervisorforge.PRSummary
+	files    []string
+	merged   bool
+	closed   bool
+	mergeSHA string
+}
+
+// fakeRCForge is an in-memory GitHub for the release controller: pull
+// requests per repository, files per ref, workflow runs and releases. Its
+// MergePR applies the real release-train gate (hubcloseout.CheckMerge).
+type fakeRCForge struct {
+	mu       sync.Mutex
+	prs      map[string]map[int]*fakeRCPR
+	files    map[string]*hubforge.RepoFile // "<repo>@<ref>:<path>"
+	shaRuns  map[string][]github.WorkflowRun
+	wfRuns   map[string][]github.WorkflowRun // "<repo>/<workflow>"
+	heads    map[string]string               // "<repo>/<branch>"
+	releases map[string]*supervisorforge.ReleaseView
+	calls    []string
+	inputs   []map[string]string
+	nextPR   int
+	commits  int
+	// onMerge runs after a merge, outside the lock.
+	onMerge func(repo string, n int)
+	// onListRuns runs before ListWorkflowRuns answers, outside the lock.
+	onListRuns func()
+}
+
+func newFakeRCForge() *fakeRCForge {
+	return &fakeRCForge{
+		prs: map[string]map[int]*fakeRCPR{}, files: map[string]*hubforge.RepoFile{}, shaRuns: map[string][]github.WorkflowRun{},
+		wfRuns: map[string][]github.WorkflowRun{}, heads: map[string]string{}, releases: map[string]*supervisorforge.ReleaseView{},
+		nextPR: 4000,
+	}
+}
+
+func (f *fakeRCForge) addPR(repo string, pr supervisorforge.PRSummary, files ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prs[repo] == nil {
+		f.prs[repo] = map[int]*fakeRCPR{}
+	}
+	f.prs[repo][pr.Number] = &fakeRCPR{pr: pr, files: files}
+}
+
+func (f *fakeRCForge) setPR(repo string, n int, fn func(p *fakeRCPR)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f.prs[repo][n])
+}
+
+func (f *fakeRCForge) putFile(repo, ref, path, content string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[repo+"@"+ref+":"+path] = &hubforge.RepoFile{Path: path, Content: []byte(content), BlobSHA: fmt.Sprintf("%040x", len(f.files)+1)}
+}
+
+func (f *fakeRCForge) file(repo, ref, path string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rf := f.files[repo+"@"+ref+":"+path]; rf != nil {
+		return string(rf.Content)
+	}
+	return ""
+}
+
+func (f *fakeRCForge) setRuns(sha string, runs ...github.WorkflowRun) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.shaRuns[sha] = runs
+}
+
+func (f *fakeRCForge) setWorkflowRuns(repo, workflow string, runs ...github.WorkflowRun) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.wfRuns[repo+"/"+workflow] = runs
+}
+
+func (f *fakeRCForge) record(format string, args ...any) {
+	f.calls = append(f.calls, fmt.Sprintf(format, args...))
+}
+
+func (f *fakeRCForge) count(prefix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeRCForge) GetPR(_ context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.prs[repo.HubRepoID][number]
+	if p == nil {
+		return supervisorforge.PRSummary{}, "", false, fmt.Errorf("no pull request %s#%d", repo.HubRepoID, number)
+	}
+	return p.pr, p.mergeSHA, p.merged, nil
+}
+
+func (f *fakeRCForge) ListOpenPRs(_ context.Context, repo hubstore.Repo, _, labels []string) ([]supervisorforge.PRSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []supervisorforge.PRSummary
+	for _, p := range f.prs[repo.HubRepoID] {
+		if p.merged || p.closed {
+			continue
+		}
+		if len(labels) > 0 && !slices.ContainsFunc(labels, func(l string) bool { return slices.Contains(p.pr.Labels, l) }) {
+			continue
+		}
+		out = append(out, p.pr)
+	}
+	slices.SortFunc(out, func(a, b supervisorforge.PRSummary) int { return a.Number - b.Number })
+	return out, nil
+}
+
+func (f *fakeRCForge) PRFiles(_ context.Context, repo hubstore.Repo, number int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.prs[repo.HubRepoID][number]; p != nil {
+		return p.files, nil
+	}
+	return nil, errors.New("no such pull request")
+}
+
+func (f *fakeRCForge) MergePR(_ context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error {
+	if err := hubcloseout.CheckMerge(req); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	p := f.prs[repo.HubRepoID][req.Number]
+	if p == nil || p.merged || p.closed || p.pr.HeadSHA != req.HeadSHA {
+		f.mu.Unlock()
+		return errors.New("GitHub did not merge the pull request")
+	}
+	p.merged, p.mergeSHA = true, fmt.Sprintf("%040x", 0xabc000+req.Number)
+	f.record("merge %s#%d", repo.HubRepoID, req.Number)
+	hook := f.onMerge
+	f.mu.Unlock()
+	if hook != nil {
+		hook(repo.HubRepoID, req.Number)
+	}
+	return nil
+}
+
+func (f *fakeRCForge) ClosePR(_ context.Context, repo hubstore.Repo, number int, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prs[repo.HubRepoID][number].closed = true
+	f.record("close %s#%d", repo.HubRepoID, number)
+	return nil
+}
+
+func (f *fakeRCForge) BranchHeadSHA(_ context.Context, repo hubstore.Repo, branch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if h, ok := f.heads[repo.HubRepoID+"/"+branch]; ok {
+		return h, nil
+	}
+	return "", errors.New("no such branch")
+}
+
+func (f *fakeRCForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.shaRuns[sha]), nil
+}
+
+func (f *fakeRCForge) ListWorkflowRuns(_ context.Context, repo hubstore.Repo, workflow string, _ hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
+	f.mu.Lock()
+	hook := f.onListRuns
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.wfRuns[repo.HubRepoID+"/"+workflow]), nil
+}
+
+func (f *fakeRCForge) DispatchWorkflow(_ context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("dispatch %s/%s@%s", repo.HubRepoID, workflow, ref)
+	f.inputs = append(f.inputs, inputs)
+	return nil
+}
+
+func (f *fakeRCForge) RerunWorkflowRun(_ context.Context, repo hubstore.Repo, runID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("rerun %s %d", repo.HubRepoID, runID)
+	return nil
+}
+
+func (f *fakeRCForge) GetFile(_ context.Context, repo hubstore.Repo, ref, path string) (*hubforge.RepoFile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rf := f.files[repo.HubRepoID+"@"+ref+":"+path]; rf != nil {
+		cp := *rf
+		return &cp, nil
+	}
+	return nil, fmt.Errorf("no file %s at %s", path, ref)
+}
+
+// CommitFile replaces the file on branch and moves the head of the open
+// pull request from that branch.
+func (f *fakeRCForge) CommitFile(_ context.Context, repo hubstore.Repo, branch, path, _ string, content []byte, blobSHA string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := repo.HubRepoID + "@" + branch + ":" + path
+	if rf := f.files[key]; rf != nil && rf.BlobSHA != blobSHA {
+		return "", hubforge.ErrCommitConflict
+	}
+	f.commits++
+	sha := fmt.Sprintf("%040x", 0xc0ffee00+f.commits)
+	f.files[key] = &hubforge.RepoFile{Path: path, Content: content, BlobSHA: sha}
+	for _, p := range f.prs[repo.HubRepoID] {
+		if p.pr.HeadRef == branch && !p.merged && !p.closed {
+			p.pr.HeadSHA = sha
+		}
+	}
+	f.record("commit %s@%s:%s", repo.HubRepoID, branch, path)
+	return sha, nil
+}
+
+func (f *fakeRCForge) OpenRevertPR(_ context.Context, repo hubstore.Repo, _ hubforge.CommitReverter, req hubforge.RevertPRRequest) (*hubforge.CreatedPR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for n, p := range f.prs[repo.HubRepoID] {
+		if p.pr.HeadRef == req.Branch && !p.merged && !p.closed {
+			return &hubforge.CreatedPR{Number: n}, nil
+		}
+	}
+	f.nextPR++
+	n := f.nextPR
+	if f.prs[repo.HubRepoID] == nil {
+		f.prs[repo.HubRepoID] = map[int]*fakeRCPR{}
+	}
+	f.prs[repo.HubRepoID][n] = &fakeRCPR{pr: supervisorforge.PRSummary{
+		Number: n, Title: req.Title, HeadRef: req.Branch, BaseRef: req.Base, HeadSHA: fmt.Sprintf("%040x", 0xdead00+n),
+		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+	}}
+	f.record("revert %s %s", repo.HubRepoID, req.Commit)
+	return &hubforge.CreatedPR{Number: n}, nil
+}
+
+func (f *fakeRCForge) ViewRelease(_ context.Context, _ hubstore.Repo, tag string) (*supervisorforge.ReleaseView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r := f.releases[tag]; r != nil {
+		return r, nil
+	}
+	return nil, errors.New("release not found")
+}
+
+// fakeRuntime is the hub's own process: its version, health and boot.
+type fakeRuntime struct {
+	mu      sync.Mutex
+	reading hubsupervisor.ReleaseRuntimeReading
+}
+
+func (r *fakeRuntime) set(version, boot string, started time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reading = hubsupervisor.ReleaseRuntimeReading{Version: version, Healthy: true, BootID: boot, StartedAt: started}
+}
+
+func (r *fakeRuntime) ReadRuntime(context.Context) (hubsupervisor.ReleaseRuntimeReading, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reading, nil
+}
+
+// ReadProcess makes the runtime the soak's restart reader too.
+func (r *fakeRuntime) ReadProcess(context.Context) (releasesoak.ProcessReading, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return releasesoak.ProcessReading{BootID: r.reading.BootID, StartedAt: r.reading.StartedAt}, nil
+}
+
+func (r *fakeRuntime) CheckHealth(context.Context) (releasesoak.HealthReading, error) {
+	return releasesoak.HealthReading{Healthy: true}, nil
+}
+
+// fakeFleet stores fleet targets; every live host reaches a target at once.
+type fakeFleet struct {
+	mu        sync.Mutex
+	published []hubsupervisor.ReleaseFleetTarget
+}
+
+func (f *fakeFleet) CurrentFleetTarget(_ context.Context, _, group string) (hubsupervisor.ReleaseFleetTarget, uint32, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.published) - 1; i >= 0; i-- {
+		if f.published[i].Group == group {
+			return f.published[i], uint32(i + 1), true, nil
+		}
+	}
+	return hubsupervisor.ReleaseFleetTarget{}, 0, false, nil
+}
+
+func (f *fakeFleet) PublishFleetTarget(_ context.Context, _ string, t hubsupervisor.ReleaseFleetTarget) (uint32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.published = append(f.published, t)
+	return uint32(len(f.published)), nil
+}
+
+func (f *fakeFleet) FleetProgress(context.Context, string, uint32) (hubsupervisor.ReleaseFleetProgress, error) {
+	return hubsupervisor.ReleaseFleetProgress{Live: []string{"h1"}, OnTarget: []string{"h1"}, Lagging: []string{"h2"}}, nil
+}
+
+func (f *fakeFleet) targets() []hubsupervisor.ReleaseFleetTarget {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.published)
+}
+
+// quietSignals are soak readers of a healthy hub with no work in flight.
+type quietSignals struct{}
+
+func (quietSignals) ReadLogRate(context.Context, time.Duration) (float64, error) { return 0, nil }
+func (quietSignals) ReadClients(context.Context) (releasesoak.ClientsReading, error) {
+	return releasesoak.ClientsReading{}, nil
+}
+func (quietSignals) ReadDrains(context.Context) ([]releasesoak.RepoDrainReading, error) {
+	return nil, nil
+}
+func (quietSignals) ReadStuckWork(context.Context) (releasesoak.StuckWorkReading, error) {
+	return releasesoak.StuckWorkReading{}, nil
+}
+func (quietSignals) ReadAlerts(context.Context) ([]releasesoak.AlertReading, error) { return nil, nil }
+
+// fakeSides answers the combined-change review rule's "what did each side
+// change": heads in shared changed the same Go package on both sides.
+type fakeSides struct {
+	mu     sync.Mutex
+	shared map[string]bool
+}
+
+func (f *fakeSides) share(head string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.shared == nil {
+		f.shared = map[string]bool{}
+	}
+	f.shared[head] = true
+}
+
+func (f *fakeSides) ChangedSides(_ context.Context, _ hubstore.Repo, _, headRef string) (hubcloseout.ChangedSides, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.shared[headRef] {
+		return hubcloseout.ChangedSides{BranchFiles: []string{"internal/hubserver/widget.go"}, BaseFiles: []string{"internal/hubserver/routes.go"}}, nil
+	}
+	return hubcloseout.ChangedSides{BranchFiles: []string{"internal/hubserver/widget.go"}, BaseFiles: []string{"docs/readme.md"}}, nil
+}
+
+// noReverter stands in for the mirror: the fake forge opens reverts itself.
+type noReverter struct{}
+
+func (noReverter) RevertCommit(context.Context, hubstore.Repo, hubcloseout.RevertRequest) (hubcloseout.RevertResult, error) {
+	return hubcloseout.RevertResult{}, errors.New("the fake forge opens reverts itself")
+}
