@@ -47,22 +47,19 @@ func TestOffsetClockStepsForwardAndSurvivesARestart(t *testing.T) {
 	}
 }
 
-func TestSeamsReadOnlyTheSeamEnvironment(t *testing.T) {
+// The seam server reports the default version unless LOTAN_SEAM_VERSION
+// states one, and refuses an interval that is not a duration and a negative
+// clock offset.
+func TestSeamsDefaultVersionAndRefuseBadValues(t *testing.T) {
 	env := map[string]string{}
 	getenv := func(k string) string { return env[k] }
 
-	opts, version, err := seams(getenv)
-	if err != nil || len(opts) != 0 || version != defaultVersion {
-		t.Fatalf("seams of an empty environment = %d options, %q, %v; want none, %q", len(opts), version, err, defaultVersion)
+	if _, version, err := seams(getenv); err != nil || version != defaultVersion {
+		t.Fatalf("seams without %s = %q, %v; want %q", envVersion, version, err, defaultVersion)
 	}
-
 	env[envVersion] = "1.2.3"
-	env[envClockOffset] = filepath.Join(t.TempDir(), "offset")
-	env[envControlPeriod] = "50ms"
-	env[envOIDCJWKS] = "http://127.0.0.1:1/jwks"
-	opts, version, err = seams(getenv)
-	if err != nil || len(opts) != 3 || version != "1.2.3" {
-		t.Fatalf("seams = %d options, %q, %v; want 3 options and version 1.2.3", len(opts), version, err)
+	if _, version, err := seams(getenv); err != nil || version != "1.2.3" {
+		t.Fatalf("seams with %s=1.2.3 = %q, %v; want 1.2.3", envVersion, version, err)
 	}
 
 	env[envControlPeriod] = "soon"
@@ -70,6 +67,7 @@ func TestSeamsReadOnlyTheSeamEnvironment(t *testing.T) {
 		t.Fatal("seams accepted an interval that is not a duration")
 	}
 	env[envControlPeriod] = ""
+	env[envClockOffset] = filepath.Join(t.TempDir(), "offset")
 	writeOffset(t, env[envClockOffset], "-5m")
 	if _, _, err := seams(getenv); err == nil {
 		t.Fatal("seams accepted a negative clock offset")

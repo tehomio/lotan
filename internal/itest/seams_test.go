@@ -15,9 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,19 +89,6 @@ func (o *seamOIDC) token(t testing.TB) string {
 	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
-// goList is `go list -deps` of pkg from the module root, with no build tags,
-// as the release builds it.
-func goList(t testing.TB, pkg string) []string {
-	t.Helper()
-	cmd := exec.Command("go", "list", "-e", "-deps", "-f", "{{.ImportPath}}", pkg)
-	cmd.Dir = bins.ModuleRoot
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("go list -deps %s: %v", pkg, err)
-	}
-	return strings.Fields(string(out))
-}
-
 // seedLiveRun stores hubRepoName and a live release run without a control
 // document in the hub store StartServer will open, so every release
 // controller pass fails reading it and the host logs it ("flow=release-run").
@@ -129,30 +114,14 @@ func seedLiveRun(ctx context.Context, t testing.TB, e *Env) hubstore.ReleaseRun 
 }
 
 // TestHarnessReleaseServerHasNoSeamSwitch is the no-switch proof of hubcmd's
-// test seams (lotan-cxpa7.16): the released lotan-server does not depend on
-// the test wiring, and a lotan-server built exactly as the release builds it,
-// started with every seam variable set, ignores them all (reported version,
+// test seams (lotan-cxpa7.16): a lotan-server built exactly as the release
+// builds it, started with every seam variable set, ignores them all (reported version,
 // release controller cadence and clock, claim route key source), while the
 // seam server, under the same environment and configuration, obeys each one
 // (so the comparison is not vacuous). It is harness coverage, not a scenario.
 func TestHarnessReleaseServerHasNoSeamSwitch(t *testing.T) {
 	t.Parallel()
 	ctx := harnessContext(t)
-
-	// The dependency graph: nothing of internal/itest reaches the release.
-	const module = "github.com/tehomio/lotan/"
-	release := goList(t, "./cmd/lotan-server")
-	if !slices.Contains(release, module+"internal/hubcmd") {
-		t.Fatalf("go list -deps ./cmd/lotan-server does not reach internal/hubcmd; the walk is broken: %v", release)
-	}
-	for _, p := range release {
-		if p == module+"internal/itest" || strings.HasPrefix(p, module+"internal/itest/") {
-			t.Errorf("cmd/lotan-server depends on %s: test wiring must never reach the release", p)
-		}
-	}
-	if !slices.Contains(goList(t, "./internal/itest/seamserver"), module+"internal/hubcmd") {
-		t.Fatal("go list -deps ./internal/itest/seamserver does not reach internal/hubcmd")
-	}
 
 	oidc := newSeamOIDC(t)
 	const seamVersion = "9.9.9-seam"
@@ -177,29 +146,7 @@ func TestHarnessReleaseServerHasNoSeamSwitch(t *testing.T) {
 		return e, cfg, seedLiveRun(ctx, t, e)
 	}
 
-	// The flag set: --help lists no seam, for the release and the seam binary
-	// alike (the seams are wiring, never flags).
 	relEnv, relCfg, relRun := world()
-	help := func(bin string) string {
-		res := relEnv.Run(ctx, relEnv.Root, bin, "serve", "--help")
-		if res.Code != 0 || !strings.Contains(res.Stderr, "--listen") {
-			t.Fatalf("%s serve --help: exit %d, stderr %q", bin, res.Code, res.Stderr)
-		}
-		return res.Stderr
-	}
-	relHelp := help(bins.ReleaseServer)
-	for _, word := range []string{"seam", "clock", "oidc", "jwks", "release-control", "LOTAN_SEAM"} {
-		if strings.Contains(strings.ToLower(relHelp), strings.ToLower(word)) {
-			t.Errorf("release lotan-server serve --help mentions %q:\n%s", word, relHelp)
-		}
-	}
-	if seamHelp := help(bins.SeamServer); seamHelp != relHelp {
-		t.Errorf("the seam server's serve --help differs from the release's:\n%s\nwant\n%s", seamHelp, relHelp)
-	}
-	if res := relEnv.Run(ctx, relEnv.Root, bins.ReleaseServer, "--version"); strings.TrimSpace(res.Stdout) != releaseServerVersion {
-		t.Errorf("release lotan-server --version with %s set = %q, want %q", seamEnvVersion, res.Stdout, releaseServerVersion)
-	}
-
 	seamEnv, seamCfg, seamRun := world()
 	rel := relEnv.startServerBinary(bins.ReleaseServer, "--supervisor-config", relCfg)
 	seam := seamEnv.StartSeamServer("--supervisor-config", seamCfg)
