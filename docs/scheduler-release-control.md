@@ -142,7 +142,10 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   (its fix step) and of every step still in flight or waiting. A wake no
   supervisor received lives only in the hub's memory, so a restart (a rollout
   of the hub itself causes one) would otherwise lose it; a repeat of a card
-  the supervisor has is merged quietly.
+  the supervisor has is merged quietly. Only a card the run still stands
+  behind after that pass is raised again (see the self-closing escalations
+  below): a resumed run's needs-human card or an arrived review's is not
+  reopened only to close as `cause_gone` on the next pass.
 - **Cadence.** The controller runs a minute after the hub starts, then every
   minute, and at once after any release approval decision or operator step
   report.

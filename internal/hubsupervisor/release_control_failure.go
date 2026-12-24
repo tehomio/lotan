@@ -292,6 +292,10 @@ func (r *rcRun) raise(s *rcStep, kind, target, summary, dedupPart string, facts 
 // every step still in flight or waiting, and of the fix step while the run
 // is stopped, rolling back or retrying. The supervisor merges a repeat of an
 // open or answered escalation quietly; one that was lost reaches it again.
+// It runs after the pass's step and standBehind and raises only what the
+// run still stands behind and the pass did not raise itself, so a stored
+// escalation whose cause is gone (a resumed run's needs-human, a review
+// that arrived) is not opened again only for level pruning to close it.
 func (r *rcRun) reraise() {
 	r.c.mu.Lock()
 	done := r.c.reraised[r.run.RunID]
@@ -316,7 +320,7 @@ func (r *rcRun) reraise() {
 		}
 		for _, raw := range s.detail.Raised {
 			var w supervisorflows.WakeException
-			if json.Unmarshal(raw, &w) == nil && w.Kind != "" {
+			if json.Unmarshal(raw, &w) == nil && w.Kind != "" && r.standsBehind(w.DedupKey) && !r.raised(w.DedupKey) {
 				r.wakes = append(r.wakes, w)
 			}
 		}
@@ -324,6 +328,19 @@ func (r *rcRun) reraise() {
 	r.c.mu.Lock()
 	r.c.reraised[r.run.RunID] = true
 	r.c.mu.Unlock()
+}
+
+// standsBehind reports whether the pass found dedup key key still standing
+// (standBehind), exactly or by prefix.
+func (r *rcRun) standsBehind(key string) bool {
+	return slices.ContainsFunc(r.standing, func(k rcStandingKey) bool {
+		return k.key == key || (k.prefix && k.key != "" && strings.HasPrefix(key, k.key))
+	})
+}
+
+// raised reports whether the pass already raised a wake with dedup key key.
+func (r *rcRun) raised(key string) bool {
+	return slices.ContainsFunc(r.wakes, func(w supervisorflows.WakeException) bool { return w.DedupKey == key })
 }
 
 // runFreezeReason is the freeze reason of the plans run runID's failed

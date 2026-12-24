@@ -387,6 +387,44 @@ func TestReleaseControlRaisesAMissingReviewAgainAfterARestart(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+func TestReleaseControlDoesNotRaiseAResumedRunsCardAgainAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+	// Aaron holds the release during the soak, and then the soak fails: the
+	// run stops for him and stores its needs-human card.
+	if err := g.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+		ReleaseHold: true, HoldReason: "incident in progress", UpdatedBy: "aaron", UpdatedAt: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 5)
+	if len(escalations(g, hubsupervisor.WakeReleaseNeedsHuman)) == 0 {
+		t.Fatalf("wakes = %+v, want a needs-human escalation", g.wakes)
+	}
+	// Aaron lifts his hold and resumes the run to retry: it no longer needs him.
+	if err := g.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+		UpdatedBy: "aaron", UpdatedAt: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.c.Resume(ctx, run.RunID, true, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 5)
+
+	// The hub restarts: the resumed run's stored card is not raised again.
+	g.c, g.wakes = g.controller(t), nil
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := escalations(g, hubsupervisor.WakeReleaseNeedsHuman); len(got) != 0 {
+		t.Fatalf("wakes after the restart = %+v, want the resumed run's needs-human card not raised again", got)
+	}
+}
+
 func escalations(g *rcRig, kind string) []supervisorflows.WakeException {
 	var out []supervisorflows.WakeException
 	for _, w := range g.woke(kind) {

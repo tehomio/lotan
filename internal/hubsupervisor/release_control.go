@@ -704,9 +704,13 @@ func (r *rcRepo) drive(run hubstore.ReleaseRun) {
 			fmt.Sprintf("Release run %s of plan %s was resumed at %s", run.RunID, run.PlanID, run.State), run.State+":"+run.UpdatedAt.UTC().Format(time.RFC3339),
 			map[string]any{"run_id": run.RunID, "plan_id": run.PlanID, "state": run.State, "attempt": run.Attempt})
 	}
-	rr.reraise()
 	rr.step()
+	n := len(rr.errs)
 	rr.standBehind()
+	if len(rr.errs) == n {
+		// Only once the run's standing escalations are known (reraise).
+		rr.reraise()
+	}
 	r.c.mu.Lock()
 	if len(rr.errs) == 0 {
 		r.c.adopted[run.RunID] = true

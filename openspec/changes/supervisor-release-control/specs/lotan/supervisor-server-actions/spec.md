@@ -187,7 +187,7 @@ A run SHALL NOT take over or lift a `release_hold` a person set, and SHALL write
 
 ### Requirement: A stopped release run always has a card
 
-A run SHALL store the escalations it raises, and after a restart SHALL raise again, once, those of a run that is stopped, rolling back, retrying or waiting on a step. A rollout or rollback pull request with failed checks, or one not merged an hour after the hub first waited on its head, SHALL stop the run for a person. The hub SHALL write a run only while its state and `updated_at` are the ones it read.
+A run SHALL store the escalations it raises, and after a restart SHALL raise again, once, those of a run that is stopped, rolling back, retrying or waiting on a step that the run still stands behind. A rollout or rollback pull request with failed checks, or one not merged an hour after the hub first waited on its head, SHALL stop the run for a person. The hub SHALL write a run only while its state and `updated_at` are the ones it read.
 
 #### Scenario: A card survives a restart
 
