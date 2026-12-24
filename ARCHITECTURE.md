@@ -658,7 +658,9 @@ unavailable instead of running the agent unsandboxed.
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
-  failed, 2 usage or configuration refusal.
+  failed, 2 usage or configuration refusal. `init` and `update` exit 1, writing
+  nothing, when the home path needs shell quoting
+  (`install.UnsafeCoreRootError`).
 
 ### Fail closed
 
@@ -673,7 +675,10 @@ unavailable instead of running the agent unsandboxed.
   directories only when the file is an unedited copy. Its bytes must equal the
   current payload entry, carry the generated marker, or match a digest in the
   frozen `internal/install/legacy_payload_sha256.txt` list of released files.
-  It keeps and reports every other file and every symlink.
+  It keeps and reports every other file and every symlink. `lotan verify`
+  lists a kept file (`Report.LegacyUserCore`, check `legacy-user-core`) as a
+  warning, never a failing finding, so `update.ProbeHealth` does not roll an
+  update back over a user edit; drift under `~/.lotan/user-assets` still fails.
 - An eval trial refuses (`ErrRefused`) before any model call when its sandbox
   cannot run: `Preflight` probes the backend, and any OS other than Linux
   or macOS is refused.
