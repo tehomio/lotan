@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -43,9 +44,10 @@ const (
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
 	// AlertsWakeSourceDown: a source failed several polls in a row, has a stale
 	// MCP watermark, has no resolvable target repository, or is reported
-	// unavailable by the startup MCP check or supervisor LLM. Flow, startup
-	// check, and LLM share this kind so they deduplicate into one open
-	// escalation per source+reason.
+	// unavailable by the supervisor LLM after its MCP poll failed. Flow and
+	// LLM share this kind so they deduplicate into one open escalation per
+	// source+reason. When the alerts really cannot be read (AlertsReasonBlind) it is
+	// sev1: nothing else would report an incident.
 	AlertsWakeSourceDown = "alert-source-unavailable"
 	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
 	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
@@ -139,6 +141,11 @@ type AlertsIngestResult struct {
 	Processed int
 	// Wakes are the WakeExceptions emitted for this batch.
 	Wakes []WakeException
+	// Cleared lists the causes the batch reported gone (Env.Clear): an alert
+	// resolved in the batch, or one quiet past the quiet window. It is sorted
+	// and without repeats; nil when none. The caller closes the open
+	// escalations whose Cause is listed.
+	Cleared []string
 }
 
 // AlertsFlow is the deterministic Alert Watch: it polls http and command
@@ -312,11 +319,20 @@ func (a *AlertsFlow) tickStoreWebhook(ctx context.Context, env Env, stateKey str
 	if err != nil {
 		return nil, err
 	}
+	before, _ := json.Marshal(ss)
+	// Webhook alerts are pushed, never polled, so a quiet alert is the only
+	// way a non-critical one ends without a resolve message.
+	ss.expireQuiet(env, name, now)
 	if !ss.hasUnroutable() {
+		after, _ := json.Marshal(ss)
+		if string(before) != string(after) {
+			if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 	src, ok := a.lookupWebhookSource(env, name)
-	before, _ := json.Marshal(ss)
 	if !ok {
 		ss.UnroutableChannels = nil
 		ss.UnroutableOverflow = 0
@@ -404,10 +420,14 @@ func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]W
 	slices.Sort(webhookKeys)
 	for _, key := range webhookKeys {
 		ss := st.Sources[key]
-		if ss == nil || !ss.hasUnroutable() {
+		if ss == nil {
 			continue
 		}
 		name := strings.TrimPrefix(key, alertsWebhookKeyPrefix)
+		ss.expireQuiet(env, name, now)
+		if !ss.hasUnroutable() {
+			continue
+		}
 		src, ok := a.lookupWebhookSource(env, name)
 		if !ok {
 			ss.UnroutableChannels = nil
@@ -452,6 +472,24 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 	}
 	lookback := alertsLookback(env.Config.Alerts)
 
+	// Collect the causes this batch clears for the result, and still tell the
+	// caller's own Clear.
+	var cleared []string
+	outerClear := env.Clear
+	env.Clear = func(cause string) {
+		if cause != "" && !slices.Contains(cleared, cause) {
+			cleared = append(cleared, cause)
+		}
+		if outerClear != nil {
+			outerClear(cause)
+		}
+	}
+	finish := func(res AlertsIngestResult) AlertsIngestResult {
+		slices.Sort(cleared)
+		res.Cleared = slices.Clone(cleared)
+		return res
+	}
+
 	if a.StateStore != nil {
 		unlock := a.lockKey(stateKey)
 		defer unlock()
@@ -462,6 +500,8 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 		}
 		before, _ := json.Marshal(ss)
 		res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+		ss.expireQuiet(env, sourceName, now)
+		res = finish(res)
 		ss.prune(now, lookback)
 		after, _ := json.Marshal(ss)
 		if string(before) != string(after) {
@@ -493,6 +533,8 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 	before, _ := json.Marshal(st)
 	ss := st.source(stateKey)
 	res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+	ss.expireQuiet(env, sourceName, now)
+	res = finish(res)
 	ss.prune(now, lookback)
 	after, _ := json.Marshal(st)
 	if string(before) != string(after) {
@@ -580,6 +622,12 @@ func (a *AlertsFlow) sourceUnavailableWake(repo, name, reason, summary string, f
 	}
 	facts["source"] = name
 	facts["reason"] = reason
+	if AlertsReasonBlind(reason) {
+		// Alerts that cannot be read hide every other incident: nothing else
+		// would report a sev1, so this one is.
+		facts[FactAtRisk] = []string{AtRiskProduction}
+		facts[FactImpact] = "Alerts from source " + name + " cannot be read: a new incident would go unreported"
+	}
 	dedupKey := strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name, reason}, "|")
 	if a.StateStore != nil {
 		dedupKey = AlertsHubDedupPrefix + name + "|" + reason
@@ -593,6 +641,18 @@ func (a *AlertsFlow) sourceUnavailableWake(repo, name, reason, summary string, f
 		Facts:    facts,
 		DedupKey: dedupKey,
 	}
+}
+
+// AlertsReasonBlind reports whether an alert-source-unavailable reason means the
+// source's alerts really cannot be read (a poll failed, or the supervisor's MCP
+// poll never advanced the watermark), as opposed to a configuration gap such
+// as no target repository.
+func AlertsReasonBlind(reason string) bool {
+	switch reason {
+	case AlertsReasonPollFailed, AlertsReasonStaleWatermark, AlertsReasonMCPServerMissing:
+		return true
+	}
+	return false
 }
 
 // mcpWatermarkSignature returns a canonical digest of the supervisor-owned MCP
@@ -655,15 +715,10 @@ func (a *AlertsFlow) tickMCPSource(env Env, name string, src config.AlertSource,
 
 	// Hub-hosted AlertsFlow (StateStore != nil) has no supervisor-to-hub ack
 	// channel writing hub_flow_state, so stale-watermark tracking applies only
-	// to local alerts-state.json mode. When the agy startup check already knows
-	// this source's MCP server is missing from [supervisor.runtime.mcp_servers],
-	// suppress stale-watermark so one root cause does not open two escalations.
-	mcpMissing := mcpServerMissingForAgy(env.Config, src)
-	trackStale := a.StateStore == nil && !mcpMissing
-	if mcpMissing {
-		ss.MCPWakePending = false
-		ss.MCPUnackedPolls = 0
-	}
+	// to local alerts-state.json mode. A watermark that stops advancing is how
+	// a failed MCP poll shows, whatever [supervisor.runtime.mcp_servers] says:
+	// a harness (agy) may get the server from its own configuration.
+	trackStale := a.StateStore == nil
 	curWM := ""
 	if trackStale {
 		curWM = mcpWatermarkSignature(ss)
@@ -803,6 +858,9 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 	if applyErr == nil && feed.Cursor != "" {
 		ss.Cursor = feed.Cursor
 	}
+	// Only a successful poll observed the source, so only then is silence
+	// evidence that a non-critical alert is over.
+	ss.expireQuiet(env, name, now)
 	ss.prune(now, lookback)
 	return res.Wakes, applyErr
 }
@@ -995,8 +1053,18 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 			}
 		}
 		delete(r.ss.Alerts, key)
+		r.env.ClearCause(alertCause(r.name, key))
 		r.ss.markProcessed(id, r.now)
 		return true, nil
+	}
+	// A firing alert whose severity rank rose under the same key is worse:
+	// it wakes again (so an answered escalation of it reopens with what
+	// changed) whatever the branch below would otherwise do.
+	prevSeverity := as.AlertSeverity
+	worsened := false
+	if sev := normWord(m.Severity); sev != "" {
+		worsened = prevSeverity != "" && alertRank(sev) > alertRank(prevSeverity)
+		as.AlertSeverity = sev
 	}
 
 	as.Pending++
@@ -1026,7 +1094,15 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 				r.wakes = append(r.wakes, r.recurringNoiseWake(m, channel, repo, fp, key, bead, as))
 				as.OccurrencesSinceWake = 0
 				as.LastWakeAt = r.now.Format(time.RFC3339)
+				worsened = false // this wake already carries the worse severity
 			}
+		}
+		if worsened {
+			w := r.recurringNoiseWake(m, channel, repo, fp, key, bead, as)
+			markWorsened(&w, prevSeverity, as.AlertSeverity)
+			r.wakes = append(r.wakes, w)
+			as.OccurrencesSinceWake = 0
+			as.LastWakeAt = r.now.Format(time.RFC3339)
 		}
 	case !as.Woken:
 		as.Woken = true
@@ -1034,11 +1110,27 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 		as.OccurrencesSinceWake = 0
 		as.LastWakeAt = r.now.Format(time.RFC3339)
 		r.wakes = append(r.wakes, r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen))
+	case worsened:
+		as.TotalOccurrences++
+		as.LastWakeAt = r.now.Format(time.RFC3339)
+		w := r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen)
+		markWorsened(&w, prevSeverity, as.AlertSeverity)
+		r.wakes = append(r.wakes, w)
 	default:
 		as.TotalOccurrences++
 	}
 	r.ss.markProcessed(id, r.now)
 	return true, nil
+}
+
+// markWorsened turns w into the wake of an alert whose severity rose from
+// prev to next under the same key: it says so, records the previous severity
+// and gets a dedup key of its own, so the registry does not suppress it as a
+// repeat of the episode's first wake.
+func markWorsened(w *WakeException, prev, next string) {
+	w.Summary = fmt.Sprintf("Alert severity rose %s->%s: %s", prev, next, w.Summary)
+	w.Facts["previous_alert_severity"] = prev
+	w.DedupKey += "|worse:" + next
 }
 
 // newAlertWake builds the one-shot wake for a brand-new firing alert. The
@@ -1076,6 +1168,7 @@ func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, fi
 		facts["never_unattended_hit"] = tok
 	}
 	facts["admit"] = admit
+	r.addSeverityFacts(facts, m, channel, key)
 	return WakeException{
 		Kind:     AlertsWakeNewAlert,
 		Severity: WakeActionable,
@@ -1120,6 +1213,7 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 	if r.src.ParentEpic != "" {
 		facts["parent_epic"] = r.src.ParentEpic
 	}
+	r.addSeverityFacts(facts, m, channel, key)
 	return WakeException{
 		Kind:     AlertsWakeRecurringNoise,
 		Severity: WakeEscalate,
@@ -1129,6 +1223,43 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 		Facts:    facts,
 		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeRecurringNoise, r.name, bead.ID, key, nowStr}, "|"),
 	}
+}
+
+// addSeverityFacts stamps the facts Classify, Subject and Cause read: the
+// alert's cause and key, and, for an alert that pages (alertPages), what it
+// puts at risk. It is fact-driven: a pool or disk fault names redundancy and
+// data, any other paging alert is left to Classify's default (production).
+func (r *alertsRun) addSeverityFacts(facts map[string]any, m AlertsFeedMessage, channel, key string) {
+	facts[FactCause] = alertCause(r.name, key)
+	facts[FactAlertKey] = key
+	if !alertPages(m.Severity) {
+		return
+	}
+	if storageFault(channel, m.Title, m.Body) {
+		facts[FactAtRisk] = []string{AtRiskRedundancy, AtRiskData}
+		facts[FactImpact] = "Storage fault (pool or disk): redundancy or data may be at risk: " + Scrub(m.Title, alertsFieldBytes)
+	}
+}
+
+// alertCause is the Cause an alert's wakes carry and the flow clears.
+func alertCause(source, key string) string { return "alert:" + source + "|" + key }
+
+// alertPages reports whether an alert severity word means "page someone"; the
+// same words Classify turns into sev1.
+func alertPages(severity string) bool {
+	return slices.Contains(sev1AlertSeverities, normWord(severity))
+}
+
+// storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
+// from a capacity warning, which risks neither redundancy nor data.
+var (
+	storageFaultRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
+	storageCapacityRE = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
+)
+
+func storageFault(texts ...string) bool {
+	text := strings.Join(texts, "\n")
+	return storageFaultRE.MatchString(text) && !storageCapacityRE.MatchString(text)
 }
 
 func (r *alertsRun) channelName(m AlertsFeedMessage) string {
@@ -1441,6 +1572,9 @@ type alertState struct {
 	LastWakeAt string `json:"last_wake_at,omitempty"`
 	// TotalOccurrences counts firing deliveries in this episode.
 	TotalOccurrences int `json:"total_occurrences,omitempty"`
+	// AlertSeverity is the provider's severity word of the latest firing
+	// message, lower-cased. A quiet alert that pages never clears on its own.
+	AlertSeverity string `json:"alert_severity,omitempty"`
 }
 
 func (s *alertsState) source(name string) *alertsSourceState {
@@ -1547,22 +1681,41 @@ func allWantedChannelsCovered(src config.AlertSource, repoRoot string) bool {
 	return true
 }
 
-// mcpServerMissingForAgy reports whether sup runs under the agy harness and
-// src.Server is absent from [supervisor.runtime.mcp_servers].
-func mcpServerMissingForAgy(sup config.Supervisor, src config.AlertSource) bool {
-	if sup.Runtime.Harness != config.SupervisorHarnessAgy {
-		return false
+// expireQuiet reports the cause gone, and forgets the alert, for every
+// non-critical alert with no firing message for the quiet window
+// (supervisor.alerts.quiet_clear_minutes; an unset value keeps the default). An
+// alert whose severity pages never clears this way: it closes only on an
+// explicit resolve or when its bead closes. Nor does an alert with no stored
+// severity (state written before alert_severity existed, or a provider that
+// sends none): it may be critical, so only resolve, bead close or the lookback
+// prune forgets it. source is the alert source's name.
+func (ss *alertsSourceState) expireQuiet(env Env, source string, now time.Time) {
+	if len(ss.Alerts) == 0 {
+		return
 	}
-	server := strings.TrimSpace(src.Server)
-	if server == "" {
-		return false
+	mins := env.Config.Alerts.QuietClearMinutes
+	if mins <= 0 {
+		mins = config.DefaultQuietClearMinutes
 	}
-	for _, s := range sup.Runtime.MCPServers {
-		if strings.TrimSpace(s.Name) == server {
-			return false
+	window := time.Duration(mins) * time.Minute
+	for _, key := range slices.Sorted(maps.Keys(ss.Alerts)) {
+		a := ss.Alerts[key]
+		last, ok := parseTime(a.LastSeen)
+		if !ok || a.AlertSeverity == "" || alertPages(a.AlertSeverity) {
+			continue
 		}
+		// A late-delivered message carries an old timestamp; a wake just sent
+		// for it counts as activity, so a fresh episode is never cleared in the
+		// run that raised it.
+		if woke, ok := parseTime(a.LastWakeAt); ok && woke.After(last) {
+			last = woke
+		}
+		if now.Sub(last) < window {
+			continue
+		}
+		env.ClearCause(alertCause(source, key))
+		delete(ss.Alerts, key)
 	}
-	return true
 }
 
 // prune drops handled-message ids and silent alerts older than lookback.

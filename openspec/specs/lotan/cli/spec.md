@@ -782,7 +782,7 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 - **THEN** `lotan --json status` includes `lifecycle.architecture.path.value == "ARCHITECTURE.md"`, `lifecycle.architecture.miro.enabled.value == true`, and `lifecycle.architecture.miro.section.value == "lotan"`, and `lotan status` text renders the `architecture` line under `lifecycle:`
 
 ### Requirement: Worker CLI confinement resilience
-Worker-invoked CLI subcommands (`report`, `pr`, `done`, `blocked`, `exhausted`, `ask`, `molecule`) SHALL succeed when `~/.lotan/config.toml` and `~/.lotan/repos/<key>/config.toml` are absent or unreadable and `$LOTAN_SCHEDULER_REPO` + `$LOTAN_SCHEDULER_STATE_DIR` are supplied. `lotan molecule` SHALL read ignored beads from the `_scheduler` journal directly without enumerating sibling run directories under `<StateDir>/runs/`.
+Worker-invoked CLI subcommands (`report`, `pr`, `done`, `blocked`, `exhausted`, `ask`, `molecule`) SHALL succeed when `~/.lotan/config.toml`, `~/.lotan/overlay/config.toml`, `~/.lotan/overlay/repos/<key>/config.toml`, and `~/.lotan/repos/<key>/config.toml` are absent or unreadable and `$LOTAN_SCHEDULER_REPO` + `$LOTAN_SCHEDULER_STATE_DIR` are supplied. `lotan molecule` SHALL read ignored beads from the `_scheduler` journal directly without enumerating sibling run directories under `<StateDir>/runs/`.
 
 #### Scenario: Worker CLI subcommands succeed inside a confined sandbox
 - **WHEN** `lotan report`, `lotan pr`, `lotan done`, `lotan ask`, or `lotan molecule` runs with `$LOTAN_SCHEDULER_REPO`, `$LOTAN_SCHEDULER_STATE_DIR`, and `$LOTAN_RUN` set while `~/.lotan/config.toml` and sibling run directories under `<StateDir>/runs/` are unreadable
@@ -1430,6 +1430,11 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 - **WHEN** a checkout with the marker has `origin` `github.com/someone/lotan` and `upstream` `github.com/tehomio/lotan`
 - **THEN** the scope is `source`
 
+#### Scenario: Source-scope init refuses a refused config layer like consumer init
+
+- **WHEN** `lotan init --yes` runs in the source checkout while a home config layer such as `~/.lotan/overlay/config.toml` is group-readable, or the configuration still does not load once the checkout's core is current
+- **THEN** init exits `2` and its stderr names the refused layer or the load error, rather than exiting `0` with only the telemetry reason `config-error`; an unsafe layer is refused before anything is written
+
 #### Scenario: Removed scope flags exit 2
 
 - **WHEN** an operator runs `lotan init --stealth --yes`, `lotan verify --stealth` or `lotan activate --user`
@@ -1756,9 +1761,14 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 
 ### Requirement: status and drain status surface active deploy authorization
 
-`lotan status` (text and `--json`) and `lotan drain status` (text and `--json`, both standalone and hub-worker modes) SHALL include live deploy-authorization state (`deploy_auth` in standalone JSON, omitted when inactive and unheld; `deployAuth` in hub-mode `protojson`; and a human summary line with expiry or `BLOCKED BY DEPLOY HOLD` even when zero drains are active) whenever a grant is active or held.
+`lotan status` and `lotan drain status` (text and `--json`) SHALL include live deploy-authorization state (`deploy_auth` in standalone JSON, omitted when inactive and unheld; `deployAuth` in hub-mode `protojson`; and a summary line with expiry or `BLOCKED BY DEPLOY HOLD`, even with zero drains active) whenever a grant is active or held. In a hub-worker repository `lotan status` reads the host's hub deploy-auth mirror and `lotan drain status` reads the hub.
 
 #### Scenario: Active grant appears in `lotan status` and `lotan drain status`
 
-- **WHEN** a repo has an active blanket deploy grant
+- **WHEN** a standalone repo has an active blanket deploy grant
 - **THEN** `lotan status` and `lotan drain status` display a deploy-auth line with expiry/no-expiry and note, and their `--json` outputs include `deploy_auth` with `active: true` and `grant_id`
+
+#### Scenario: Hub-worker repository grant appears in `lotan status` from the mirror
+
+- **WHEN** a hub-worker repository's grant is active on the hub and the host's fresh hub deploy-auth mirror carries it
+- **THEN** `lotan status` displays the deploy-auth line (or `BLOCKED BY DEPLOY HOLD` when held) and its `--json` output includes `deploy_auth` with `active: true` and `grant_id`, while a missing, disconnected, stale or future-dated mirror shows no active grant (read offline, with no hub request; `<StateDir>/hub-state/deploy-auth.json`)

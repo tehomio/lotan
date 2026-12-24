@@ -669,6 +669,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/supervisors/{supervisorId}/messages": {Auth: AuthAdmin, Coverage: unitSupRelay},
 		"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":             {Auth: AuthAdmin, Coverage: "it:IT-SUP-04"},
 		"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve": {Auth: AuthAdmin, Coverage: unitSupRelay},
+		"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer":  {Auth: AuthAdmin, Coverage: unitSupRelay},
 		"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/park":    {Auth: AuthAdmin, Coverage: unitSupRelay},
 		"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/unpark":  {Auth: AuthAdmin, Coverage: unitSupRelay},
 		"POST /api/v1/supervisors/{supervisorId}/control":                            {Auth: AuthAdmin, Coverage: unitSupRelay},

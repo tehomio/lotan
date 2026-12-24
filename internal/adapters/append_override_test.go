@@ -16,7 +16,12 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		// A user overlay manifest is a private file (0600); the rest stay 0644.
+		mode := os.FileMode(0o644)
+		if filepath.Base(p) == "overlay.toml" {
+			mode = 0o600
+		}
+		if err := os.WriteFile(p, []byte(text), mode); err != nil {
 			t.Fatal(err)
 		}
 	}

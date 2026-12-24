@@ -1,0 +1,328 @@
+package supervisorrun
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+)
+
+// alertWake is an alerts-flow wake about disk key in pool "leviathan".
+func alertWake(sev supervisorflows.WakeSeverity, alertSeverity string, rank int, now time.Time) supervisorflows.WakeException {
+	return supervisorflows.WakeException{
+		Kind: "new-alert", Severity: sev, Repo: "hub-1", Target: "disk-1", Summary: "disk failing in leviathan",
+		Facts: map[string]any{
+			supervisorflows.FactAlertKey: "disk-1", supervisorflows.FactSource: "truenas",
+			supervisorflows.FactAlertSeverity: alertSeverity, supervisorflows.FactAlertState: "firing",
+			supervisorflows.FactConditionRank: rank,
+		},
+	}.Normalize(supervisorflows.AlertsFlowName, now)
+}
+
+func TestSev1WakeSkipsTriageAndAnsweredSubjectWakesOnlyWhenWorse(t *testing.T) {
+	ctx := context.Background()
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	g.settle()
+	send := func(e supervisorflows.WakeException) {
+		t.Helper()
+		if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// An actionable critical alert is sev1: seeded at once, needs_decision.
+	send(alertWake(supervisorflows.WakeActionable, "critical", 1, g.clock.Now()))
+	if wake := g.prompt(); !strings.Contains(wake, "new-alert exception (actionable) [escalation ") {
+		t.Fatalf("wake = %q, want it to name the seeded escalation", wake)
+	}
+	g.settle()
+	rec := g.escalation()
+	if rec.Severity != supervisorflows.Sev1 || !rec.NeedsDecision() || rec.Cause != "alert:truenas|disk-1" || rec.Subject != "hub-1|alert|disk-1" {
+		t.Fatalf("seeded = %+v, want a sev1 needs_decision with cause and subject", rec)
+	}
+
+	// A judgeable wake that is sev1 skips triage too.
+	send(supervisorflows.WakeException{
+		Kind: supervisorflows.WakeEpicWedged, Severity: supervisorflows.WakeEscalate, Repo: "hub-1", Target: "e-1", Summary: "wedged",
+		Facts: map[string]any{"epic": "e-1", supervisorflows.FactAtRisk: []any{"release"}, supervisorflows.FactBlocking: true},
+	}.Normalize(supervisorflows.UnblockFlowName, g.clock.Now()))
+	if wake := g.prompt(); strings.Contains(wake, "[triaging") || !strings.Contains(wake, "[escalation ") {
+		t.Fatalf("sev1 judgeable wake = %q, want an untriaged escalation", wake)
+	}
+	g.settle()
+
+	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, rec.ID, "replacement is on the way", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The same state again: quiet. The marker wake proves nothing came before it.
+	send(alertWake(supervisorflows.WakeActionable, "critical", 1, g.clock.Now()))
+	send(supervisorflows.WakeException{Kind: "deploy-exec", Severity: supervisorflows.WakeActionable, Target: "lotan-10"}.Normalize("deploy", g.clock.Now()))
+	if wake := g.prompt(); strings.Contains(wake, "new-alert") || !strings.Contains(wake, "deploy-exec") {
+		t.Fatalf("wake = %q, want only the marker: the answered subject must stay quiet", wake)
+	}
+	g.settle()
+	if got := escalationByID(t, g.state(), rec.ID); !got.IsAnswered() {
+		t.Fatalf("after the same state = %+v, want it still answered", got)
+	}
+
+	// A second failing disk is worse: it reopens and says what changed.
+	send(alertWake(supervisorflows.WakeActionable, "critical", 2, g.clock.Now()))
+	if wake := g.prompt(); !strings.Contains(wake, "[escalation "+rec.ID+"] [worsened]") {
+		t.Fatalf("worse wake = %q, want it tagged worsened", wake)
+	}
+	if got := escalationByID(t, g.state(), rec.ID); !got.NeedsDecision() || got.WhatChanged != "condition 1->2" || got.Answer != "replacement is on the way" {
+		t.Fatalf("after a worse state = %+v, want needs_decision with what_changed", got)
+	}
+}
+
+func escalationByID(t *testing.T, s RuntimeState, id string) EscalationRecord {
+	t.Helper()
+	i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
+	if i < 0 {
+		t.Fatalf("escalation %s not open: %+v", id, s.Escalations)
+	}
+	return s.Escalations[i]
+}
+
+func TestOneSubjectIsOneEscalationAcrossHeadSHAs(t *testing.T) {
+	now := newFakeClock().Now()
+	var s RuntimeState
+	wake := func(sha string) supervisorflows.WakeException {
+		return supervisorflows.WakeException{
+			Kind: "renovate-major", Severity: supervisorflows.WakeEscalate, Repo: "tehomio/tevel", Target: "#3604", Summary: "major bump",
+			DedupKey: "renovate|renovate-major|tehomio/tevel|3604|" + sha,
+		}.Normalize("renovate", now)
+	}
+	first := seedEscalation(&s, wake("aaa"), true, now, time.Time{})
+	second := seedEscalation(&s, wake("bbb"), true, now, time.Time{})
+	if len(s.Escalations) != 1 || first.ID != second.ID {
+		t.Fatalf("escalations = %+v, want one for the PR", s.Escalations)
+	}
+	if r := s.Escalations[0]; r.Severity != supervisorflows.Sev3 || r.Subject != "tehomio/tevel|pr|#3604" {
+		t.Fatalf("record = %+v, want a sev3 on the PR subject", r)
+	}
+	// A level prune keeps it while the merged key is still emitted.
+	rep := supervisorflows.FlowReport{Emitted: map[string]bool{wake("bbb").DedupKey: true}}
+	if closed := pruneEscalations(&s, "renovate", rep, now); len(closed) != 0 {
+		t.Fatalf("pruned %+v while its merged key is emitted", closed)
+	}
+}
+
+func TestDismissKeepsTheAnswerAndCauseGoneForgetsIt(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	es := NewEscalationStore(NewStore(testHome(t)), clock)
+	raise := func() EscalationRecord {
+		t.Helper()
+		rec, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: "greenboi", Summary: "reboot", Cause: "bead:c-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	rec := raise()
+	if _, err := es.Answer(ctx, rec.ID, "I reboot it myself", "c-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Resolve(ctx, rec.ID, "dismissed", false); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := es.Store.Load()
+	if len(st.RecentlyClosed) != 1 || st.RecentlyClosed[0].CloseReason != "dismissed" || st.RecentlyClosed[0].ClosedAt.IsZero() {
+		t.Fatalf("recently closed = %+v", st.RecentlyClosed)
+	}
+	if mem, ok := st.Answers[rec.Subject]; !ok || mem.ChoreBead != "c-1" {
+		t.Fatalf("answers = %+v, want the dismissal to keep the memory", st.Answers)
+	}
+	if again := raise(); !again.IsAnswered() || again.Answer != "I reboot it myself" {
+		t.Fatalf("recorded again = %+v, want it quiet (answered)", again)
+	}
+
+	clock.Advance(time.Minute)
+	if _, err := es.Resolve(ctx, rec.ID, "rebooted", true); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = es.Store.Load()
+	if len(st.Answers) != 0 || len(st.RecentlyClosed) != 2 || st.RecentlyClosed[0].CloseReason != "rebooted" {
+		t.Fatalf("after cause_gone: answers %+v, closed %+v", st.Answers, st.RecentlyClosed)
+	}
+	if again := raise(); !again.NeedsDecision() {
+		t.Fatalf("recurrence after cause_gone = %+v, want a new needs_decision episode", again)
+	}
+}
+
+func TestClearedCausesCloseTheirEscalations(t *testing.T) {
+	now := newFakeClock().Now()
+	s := RuntimeState{Answers: map[string]AnswerMemory{"r|alert|gone": {Text: "x", Cause: "alert:nas|gone"}}}
+	seedEscalation(&s, alertWake(supervisorflows.WakeEscalate, "warning", 0, now), false, now, time.Time{})
+	s.Escalations = append(s.Escalations, EscalationRecord{ID: "esc-other", Flow: "closeout", Kind: "k", Cause: "alert:truenas|disk-1"})
+	closed := clearCauses(&s, supervisorflows.AlertsFlowName, []string{"alert:truenas|disk-1", "alert:nas|gone"}, now)
+	if len(closed) != 1 || closed[0].CloseReason != "cause cleared: alert:truenas|disk-1" {
+		t.Fatalf("closed = %+v, want the alerts escalation only", closed)
+	}
+	if len(s.Escalations) != 1 || s.Escalations[0].ID != "esc-other" || len(s.RecentlyClosed) != 1 || len(s.Answers) != 0 {
+		t.Fatalf("state = open %+v, closed %+v, answers %+v", s.Escalations, s.RecentlyClosed, s.Answers)
+	}
+}
+
+func TestEscalationCapNeverEvictsASev1(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	es := NewEscalationStore(NewStore(testHome(t)), clock)
+	record := func(i int, atRisk []string) {
+		t.Helper()
+		if _, _, err := es.Record(ctx, EscalationFields{Kind: "k", Target: fmt.Sprint(i), Summary: "s", AtRisk: atRisk}); err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(time.Second)
+	}
+	for i := range 3 {
+		record(i, []string{"data"})
+	}
+	for i := 3; i < maxEscalations+10; i++ {
+		record(i, nil)
+	}
+	l, _ := es.List(ctx)
+	if len(l) != maxEscalations || l[0].Target != "0" || l[2].Severity != supervisorflows.Sev1 {
+		t.Fatalf("after the cap: %d records, first %+v", len(l), l[0])
+	}
+	for i := maxEscalations + 10; i < 2*maxEscalations+10; i++ {
+		record(i, []string{"security"})
+	}
+	l, _ = es.List(ctx)
+	if n := len(l); n != maxEscalations+3 || slices.ContainsFunc(l, func(r EscalationRecord) bool { return !r.IsSev1() }) {
+		t.Fatalf("with only sev1 left: %d records, want every sev1 kept", n)
+	}
+}
+
+func TestLegacyEscalationDerivesSeverityOnLoad(t *testing.T) {
+	store := NewStore(testHome(t))
+	if _, err := store.Update(func(s *RuntimeState) {
+		s.Escalations = []EscalationRecord{
+			{ID: "esc-a", Flow: "renovate", Kind: "renovate-major", Repo: "r", Target: "#5", Summary: "s"},
+			{ID: "esc-b", Flow: "unblock", Kind: "epic-wedged", Repo: "r", Target: "e-1", BeadID: "e-1", Summary: "s"},
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := st.Escalations[0], st.Escalations[1]; a.Severity != supervisorflows.Sev3 || a.Subject != "r|pr|#5" || b.Severity != supervisorflows.Sev2 || b.Subject != "r|bead|e-1" {
+		t.Fatalf("legacy records = %+v / %+v", a, b)
+	}
+}
+
+func TestAnsweredEscalationReopensWhenWorseAcrossReposAndAfterMemoryExpires(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	es := NewEscalationStore(NewStore(testHome(t)), clock)
+	answered := func(repo string) EscalationRecord {
+		t.Helper()
+		rec, _, err := es.Record(ctx, EscalationFields{Flow: "ci", Kind: "fail", Repo: repo, Target: "#5", Summary: "ci failing"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec, err = es.Answer(ctx, rec.ID, "known flake", ""); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	a, b := answered("o/a"), answered("o/b")
+
+	// o/a's cleared cause (pr:#5) must not forget o/b's answer.
+	if _, err := es.Resolve(ctx, a.ID, "merged", true); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := es.Store.Load()
+	if _, ok := st.Answers[b.Subject]; !ok {
+		t.Fatalf("answers = %+v, want o/b's memory kept after o/a's cause_gone", st.Answers)
+	}
+
+	// With the memory expired, a worse update still reopens: never permanently quiet.
+	clock.Advance(answerTTL + time.Hour)
+	if _, err := es.Update(ctx, b.ID, EscalationFields{Summary: "still failing"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = es.Store.Load(); len(st.Answers) != 0 || !escalationByID(t, st, b.ID).IsAnswered() {
+		t.Fatalf("after expiry: answers %+v, escalations %+v, want no memory and o/b still answered", st.Answers, st.Escalations)
+	}
+	got, err := es.Update(ctx, b.ID, EscalationFields{AtRisk: []string{"security"}, Impact: "token leaked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Severity != supervisorflows.Sev1 || !got.NeedsDecision() || got.WhatChanged == "" {
+		t.Fatalf("worse update after memory expiry = %+v, want a sev1 needs_decision with what_changed", got)
+	}
+}
+
+// TestAnsweredAlertReopensWhenTheSameAlertTurnsCritical drives the real alerts
+// flow into the runner: an answered warning alert stays quiet while it keeps
+// firing as a warning, and reopens as a sev1 saying what changed when the same
+// alert key fires critical.
+func TestAnsweredAlertReopensWhenTheSameAlertTurnsCritical(t *testing.T) {
+	ctx := context.Background()
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	g.settle()
+	flow := &supervisorflows.AlertsFlow{StateStore: &supervisorflows.FakeAlertsStateStore{}}
+	src := config.AlertSource{Enabled: true, Provider: "truenas", Transport: "http", TargetRepo: "hub-1", ChannelPatterns: config.StringList{"alerts-*"}}
+	ingest := func(id, severity string) []supervisorflows.WakeException {
+		t.Helper()
+		msg := supervisorflows.AlertsFeedMessage{ID: id, ChannelName: "alerts-truenas", Timestamp: g.clock.Now().Format(time.RFC3339),
+			Fingerprint: "temp", Severity: severity, State: "firing", Title: "CPU temperature high"}
+		env := supervisorflows.Env{Config: config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}, Now: g.clock.Now(), Guardrails: config.DefaultGuardrails()}
+		res, err := flow.IngestMessages(ctx, env, "truenas", "webhook:truenas", src, []supervisorflows.AlertsFeedMessage{msg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range res.Wakes {
+			e = e.Normalize(supervisorflows.AlertsFlowName, g.clock.Now())
+			if err := g.runner.Send(ctx, Input{Kind: InputWake, Exception: &e}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return res.Wakes
+	}
+
+	first := ingest("w1", "warning")
+	if len(first) != 1 {
+		t.Fatalf("warning wakes = %+v, want one", first)
+	}
+	g.prompt()
+	g.settle()
+	// The supervisor records its follow-up under its own kind, with the
+	// alert's cause, and the operator answers it.
+	es := NewEscalationStore(g.store, g.clock)
+	rec, _, err := es.Record(ctx, EscalationFields{Kind: "alert-follow-up", Repo: "hub-1", Target: "temp", Summary: "CPU temperature high",
+		AlertSeverity: "warning", Cause: first[0].Facts[supervisorflows.FactCause].(string)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, rec.ID, "fan replacement is on the way", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	g.clock.Advance(10 * time.Minute)
+	if w := ingest("w2", "warning"); len(w) != 0 {
+		t.Fatalf("same warning again woke %+v, want quiet", w)
+	}
+	g.clock.Advance(10 * time.Minute)
+	if w := ingest("w3", "critical"); len(w) != 1 {
+		t.Fatalf("critical firing wakes = %+v, want one", w)
+	}
+	if wake := g.prompt(); !strings.Contains(wake, "[escalation "+rec.ID+"] [worsened]") {
+		t.Fatalf("critical wake = %q, want it to reopen escalation %s", wake, rec.ID)
+	}
+	got := escalationByID(t, g.state(), rec.ID)
+	if !got.NeedsDecision() || got.Severity != supervisorflows.Sev1 || !strings.Contains(got.WhatChanged, "alert severity warning->critical") {
+		t.Fatalf("after the critical firing = %+v, want a sev1 needs_decision saying alert severity warning->critical", got)
+	}
+}

@@ -200,7 +200,8 @@ key parsed from `origin`, `<host>/<owner>/<repo>` for non-GitHub hosts, or the
 runtime, and `lotan verify` reports it as a leftover.
 
 Both user overlay layers enforce the private-file rule (owner-owned, regular
-files, mode `0600`, no symlinks). The overlay walker ignores the reserved root
+files, mode `0600`, no symlinks); a layer's `overlay.toml` and `config.toml`
+that break it are refused before they are read. The overlay walker ignores the reserved root
 entries `repos/`, `config.toml`, `lifecycle.toml`, `tiers.toml`,
 `agy-tiers.toml` and `blast-radius.toml`. `deploy/` (the local deploy adapter)
 is allowed only in the per-repository user layer

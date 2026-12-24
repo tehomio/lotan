@@ -129,7 +129,7 @@ func (s *Scheduler) walkEpicChain(parent string) (nearest, top string, ok bool) 
 
 // reviveTelemetry returns the keys run.revived adds: a fresh trace id linked to
 // the session the run's journal last opened, plus that opening record's
-// epic/epic_root, copied verbatim.
+// epic/epic_root and drain_epic, copied forward (drain_epic re-validated).
 func (s *Scheduler) reviveTelemetry(runID string) map[string]any {
 	out := map[string]any{"trace_id": telemetry.NewTraceID().String()}
 	records, err := journal.Read(s.Store.JournalPath(runID))
@@ -151,6 +151,7 @@ func (s *Scheduler) reviveTelemetry(runID string) map[string]any {
 				out[k] = v
 			}
 		}
+		telemetry.StampDrainEpic(out, telemetry.DrainEpicFromData(rec.Data))
 		break
 	}
 	return out

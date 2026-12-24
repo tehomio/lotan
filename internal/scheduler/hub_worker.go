@@ -622,7 +622,11 @@ func (s *Scheduler) UseHubWorker(hw *HubWorker) {
 	hw.mu.Unlock()
 	// A new seam holds none of the leases the active runs carry yet.
 	s.hubWorker, s.hubLeasesRestored = hw, false
-	if _, wrapped := s.Beads.(hubBeads); !wrapped {
+	// A replaced seam's decorator is re-pointed at hw, so a Release or Block
+	// of a lease hw holds becomes hw's lease outcome.
+	if wrapped, ok := s.Beads.(hubBeads); ok {
+		s.Beads = hubBeads{Client: wrapped.Client, hw: hw}
+	} else {
 		s.Beads = hubBeads{Client: s.Beads, hw: hw}
 	}
 }
@@ -723,21 +727,50 @@ func (s *Scheduler) restoreLeases(full model.Board, report *TickReport) {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s: could not read the journal for its hub lease: %v", run.RunID, err))
 			continue
 		}
-		var claimed *events.Event
-		for i := range records {
-			if records[i].Event == events.RunClaimed {
-				claimed = &records[i]
-			}
-		}
-		if claimed == nil {
-			continue
-		}
-		id, _ := claimed.Data[events.RunClaimedLeaseIDKey].(string)
+		id, fencing := claimedLease(records)
 		if _, done := ended[id]; id == "" || done {
 			continue
 		}
-		s.hubWorker.restore(hubLease{id: id, fencing: fencingOf(claimed.Data[events.RunClaimedFencingTokenKey]), beadID: run.BeadID, runID: run.RunID, workflow: run.Workflow})
+		s.hubWorker.restore(hubLease{id: id, fencing: fencing, beadID: run.BeadID, runID: run.RunID, workflow: run.Workflow})
 	}
+}
+
+// claimedLease is the hub lease id and fencing token the latest run.claimed
+// in records carries; "" when the run's current claim is not a hub lease.
+func claimedLease(records []events.Event) (string, uint32) {
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Event == events.RunClaimed {
+			id, _ := records[i].Data[events.RunClaimedLeaseIDKey].(string)
+			return id, fencingOf(records[i].Data[events.RunClaimedFencingTokenKey])
+		}
+	}
+	return "", 0
+}
+
+// HandBackHubLease gives the hub lease runID's current claim holds back to
+// lotan-server, for an out-of-process `lotan release` of a hub-held run (whose
+// bead bd refuses to reassign: its holder is the hub). It journals a failed
+// LeaseReport on the scheduler run (lease.report_queued), which a running
+// worker loop's own report for the vanished run settles and a loop started
+// later re-sends (restoreReports); the hub then reopens the bead for
+// re-dispatch. leaseID is "" and nothing is journalled when the run's claim
+// is not a hub lease, so the caller hands the bead back through bd itself.
+func HandBackHubLease(st *store.Store, runID, reason string) (leaseID string, err error) {
+	records, err := journal.Read(st.JournalPath(runID))
+	if err != nil {
+		return "", err
+	}
+	id, fencing := claimedLease(records)
+	if id == "" {
+		return "", nil
+	}
+	if _, err := st.Record(config.SchedulerRunID, events.LeaseReportQueued, map[string]any{
+		events.LeaseReportLeaseIDKey: id, events.LeaseReportFencingTokenKey: fencing,
+		events.LeaseReportRunKey: runID, events.LeaseReportOutcomeKey: LeaseOutcomeFailed, events.LeaseReportReasonKey: reason,
+	}, events.ActorScheduler); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // restoreReports re-queues every LeaseReport the scheduler journal holds

@@ -741,6 +741,39 @@ func TestUpdateAssetsOnlyNeverRunsGHOrWritesCheckout(t *testing.T) {
 	}
 }
 
+// In a consumer repository a ~/.lotan that is not private (0755) is refused by
+// `update --assets-only` exactly as by `init`: the same exit status and message.
+func TestUpdateAssetsOnlyRefusesANonPrivateRootLikeInit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	repo, home := verifyEnv(t)
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	writeStatusTiersFile(t, repo, "README.md", "hello\n")
+	updateGit(t, repo, "add", "-A")
+	updateGit(t, repo, "commit", "--quiet", "-m", "initial")
+	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
+		t.Fatalf("init %d: %s", c, e)
+	}
+	root := filepath.Join(home, ".lotan")
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	initCode, _, initErr := runCapture(t, "--repo", repo, "init", "--yes")
+	code, out, errs := runCapture(t, "--repo", repo, "update", "--assets-only")
+	want := "mode 0755 is broader than owner-only"
+	if initCode != exitError || !strings.Contains(initErr, want) {
+		t.Fatalf("init: exit %d stderr %q, want %d naming %q", initCode, initErr, exitError, want)
+	}
+	if code != initCode || !strings.Contains(errs, want) || !strings.Contains(errs, root) || out != "" {
+		t.Fatalf("update --assets-only: exit %d stdout %q stderr %q, want init's exit %d naming %s", code, out, errs, initCode, root)
+	}
+}
+
 // TestUpdateAssetsOnlyMigratesLegacyHostAndFillsUserCore verifies that on a host
 // with only the legacy ~/.lotan/skills layout and legacy ~/.lotan/tiers.toml,
 // `lotan update --assets-only` creates and fills ~/.lotan/user-assets and
@@ -803,6 +836,8 @@ func TestUpdateAssetsOnlyBrokenConfigWithLiveRunDefersCheckoutRetirement(t *test
 	untrackedSkill := filepath.Join(repo, ".lotan", "skills", "x.md")
 	writeStatusTiersFile(t, repo, ".beads/formulas/lotan-build.formula.toml", "formula = 'live-stale'\n")
 	writeStatusTiersFile(t, repo, ".lotan/skills/x.md", "stale skill\n")
+	// An older repo-scope install ignored its .lotan/; only an ignored one is retirable.
+	writeStatusTiersFile(t, repo, ".git/info/exclude", "/.lotan/\n")
 
 	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
 	d := updateDecodeAssets(t, out)
