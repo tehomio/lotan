@@ -101,25 +101,47 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
      open beads via `lotan supervisor bead list|show`, and PRs). It may use
      local read-only host tools and hub read verbs, never a mutating verb, file
      edit, restart or secret value.
-   - Wait for its evidence report before mutating any bead or escalation. If the
-     current environment cannot spawn a subagent and no diagnostic subagent
-     report is already present, state the exact read-only `capable`-tier
-     diagnostic brief and stop without writing a bead or an escalation. The hub
-     already raises a firing `critical` alert as a sev1 by itself, so waiting
-     for the evidence never hides one; enrich it with `escalation update` once
-     the report is in.
+   - **A sev1 from an MCP source is recorded first, then diagnosed.** Nothing
+     in the hub reads an MCP source (Discord over MCP): an alert you read there
+     that is a sev1 on its face (step 3: a firing `critical`, `emergency` or
+     `page` alert, or a storage or backup fault whatever its word) gets ONE
+     `lotan supervisor escalation record --flow alerts --kind alert-sev1 --repo R
+     --target <key> --at-risk <class> --impact "<what is at risk>"
+     --alert-severity <its word> --alert-state firing --cause
+     alert:<source>|<key> --summary "<alert title>" --json` before the
+     subagent is spawned; enrich it with `escalation update` once the report is
+     in. When unsure, record it: a needless sev1 is resolved later, a missing
+     one is never seen.
+   - Wait for its evidence report before mutating any bead, and before any
+     other escalation. If the current environment cannot spawn a subagent and
+     no diagnostic subagent report is already present, state the exact
+     read-only `capable`-tier diagnostic brief and stop without writing a bead
+     or any further escalation. Only for an HTTP feed or Grafana webhook wake
+     does the hub raise a sev1 alert (firing `critical`, or a storage or backup
+     fault) by itself, so waiting for the evidence never hides one; an MCP
+     sev1 is the record above, which you never skip.
 3. **Classify** the alert as `open` (firing now), `noisy`, `flaky`, or
    `flapping` from the live evidence and occurrence history. Then judge its
    severity from the facts, not from the channel or the flow:
-   - **sev1** (raised once the evidence confirms it): production down or about
-     to be, data or redundancy at risk (a failing disk, a degraded pool), an
-     active security exposure, or a stuck release or deploy blocking everything
-     else. A firing `critical`, `emergency` or `page` alert is a sev1 unless
-     the evidence shows nothing is at risk.
-   - **Everything else** (a warning, noise, drift that passed): fix it, or file
-     and drain the bead, follow it to the end and list it in the digest. A
-     resolved or stopped alert needs no decision: `escalation resolve
-     --cause-gone`.
+   - **sev1** (an MCP one is already recorded, step 2; otherwise raised once
+     the evidence confirms it): production down or about to be, data or
+     redundancy at risk, an active security exposure, or a stuck release or
+     deploy blocking everything else. A firing `critical`, `emergency` or
+     `page` alert is a sev1 unless the evidence shows nothing is at risk.
+   - **Storage and backups are always a sev1, whatever word the alert
+     carries** (`warning`, none, or an unknown one): a failing disk (SMART
+     sector or media errors, a failed self-test, for example
+     `ProxmoxSmartSectorErrors`, `ProxmoxSmartMediaErrors`,
+     `ProxmoxSmartSelfTestFailed`), a degraded pool, scrub errors
+     (`TruenasScrubErrors`), or a stale or failed backup or backup verification
+     (`PbsBackupStale`, `PbsVerifyFailed`): `--at-risk redundancy --at-risk
+     data`.
+   - **Everything else** (a warning that is no storage or backup fault, noise,
+     drift that passed): fix it, or file and drain the bead, follow it to the
+     end and list it in the digest. A resolved alert needs no decision:
+     `escalation resolve --cause-gone`. An alert that only went quiet is not
+     resolved: never close a sev1 because its alert stopped firing; resolve it
+     only when the alert resolves or the evidence shows the fault is fixed.
 4. **File or update the bead on the hub** (you never run `bd`, `gh`, `ssh` or
    `terraform` yourself; only the read-only subagent does):
    - **New alert (`new-alert`, no open bead):** run `lotan supervisor bead
@@ -175,7 +197,8 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
 ## Wake exceptions
 
 - `new-alert`: delegate to the isolated read-only `capable`-tier diagnostic
-  subagent, classify and judge severity, file via `lotan supervisor bead
+  subagent (an MCP sev1 is recorded before it, step 2), classify and judge
+  severity, file via `lotan supervisor bead
   create` (admitting only when guardrails and `drain_mode`/`max_drain_priority`
   allow), and record a durable escalation if sev1, `needs-human` or held-plan.
   Record a sev1 once the report confirms what is at risk (`--at-risk`,
