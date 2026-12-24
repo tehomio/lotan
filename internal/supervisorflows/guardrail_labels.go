@@ -7,10 +7,12 @@ import (
 	"github.com/tehomio/lotan/internal/selection"
 )
 
-// UnattendedGuardedLabels are the bead labels (matched case-insensitively,
-// surrounding whitespace trimmed) that keep a bead from unattended drain
-// admission and from a blanket deploy grant, whatever the configured
-// guardrails.
+// UnattendedGuardedLabels are the bead labels that keep a bead from
+// unattended drain admission and from a blanket deploy grant, whatever the
+// configured guardrails. They match the way never_unattended tokens do, through
+// selection.LabelTokens: the trimmed, lower-cased label, or either half of a
+// dimension:value label (needs-human:yes and review:needs-human both match,
+// needs-humane does not).
 var UnattendedGuardedLabels = []string{"needs-spec", "needs-human"}
 
 // NeverUnattendedLabelToken returns the first never_unattended token that one
@@ -33,15 +35,11 @@ func NeverUnattendedLabelToken(labels, tokens []string) string {
 }
 
 // UnattendedLabelGuardrail names why a bead carrying labels may not proceed
-// without a person (it carries needs-spec or needs-human, or a
-// never_unattended token from tokens), or "".
+// without a person (it carries needs-spec or needs-human, in either half of a
+// dimension:value label too, or a never_unattended token from tokens), or "".
 func UnattendedLabelGuardrail(labels, tokens []string) string {
-	for _, g := range UnattendedGuardedLabels {
-		for _, l := range labels {
-			if strings.EqualFold(strings.TrimSpace(l), g) {
-				return "carries " + g
-			}
-		}
+	if g := NeverUnattendedLabelToken(labels, UnattendedGuardedLabels); g != "" {
+		return "carries " + g
 	}
 	if tok := NeverUnattendedLabelToken(labels, tokens); tok != "" {
 		return fmt.Sprintf("matches the never_unattended guardrail %q", tok)

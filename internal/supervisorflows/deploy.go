@@ -496,6 +496,24 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 	if decision != DeployApproved || d.DeployHold {
 		return nil, nil // pending, rejected by the operator, or held
 	}
+	if settledBy == "" && card.DecidedBy != DeployDecidedByOperator &&
+		(card.DecidedBy == DeployDecidedByBlanket || IsBlanketApprovalNote(card.Note)) {
+		// Settled under a grant on an earlier tick: that approval stands only
+		// while the grant is live and the bead's labels clear the guardrail.
+		switch why := blanketStillApplies(env, d); {
+		case d.AskApproved:
+			settledBy = DeployDecidedByAsk
+		case why != "":
+			if env.Logf != nil {
+				env.Logf("deploy %s: holding the card approved under blanket deploy authorization: %s; "+
+					"it dispatches only once the grant is live and the bead's labels clear the guardrail, or a lotan ask approves it",
+					d.Bead, why)
+			}
+			return nil, nil
+		default:
+			settledBy = DeployDecidedByBlanket
+		}
+	}
 	// Spend the one-shot before the wake so a dispatch cannot repeat.
 	if _, err := env.Counters.Add(execKey, 1); err != nil {
 		return nil, fmt.Errorf("counting dispatch: %w", err)
@@ -762,7 +780,7 @@ func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id strin
 	case d.AskApproved:
 		note = "approved by the operator through lotan ask"
 		settledBy = DeployDecidedByAsk
-	case d.BlanketAuth.ActiveAt(env.Now) && UnattendedLabelGuardrail(d.Labels, effectiveDeployGuardrails(env, d).NeverUnattended) == "":
+	case blanketStillApplies(env, d) == "":
 		note = blanketApprovalNote(d.BlanketAuth)
 		settledBy = DeployDecidedByBlanket
 	case effectiveRequireApproval(env, d):
@@ -780,6 +798,19 @@ func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id strin
 		return DeployPending, "", fmt.Errorf("approving card: %w", err)
 	}
 	return DeployApproved, settledBy, nil
+}
+
+// blanketStillApplies names why d's blanket grant cannot settle or dispatch
+// its deploy now (no live grant, or a guarded label), or "" when it can.
+// settle and the dispatch of a card settled on an earlier tick share it.
+func blanketStillApplies(env Env, d DeployBead) string {
+	if !d.BlanketAuth.ActiveAt(env.Now) {
+		return "the blanket deploy grant is not active"
+	}
+	if why := UnattendedLabelGuardrail(d.Labels, effectiveDeployGuardrails(env, d).NeverUnattended); why != "" {
+		return "the bead " + why
+	}
+	return ""
 }
 
 // blanketApprovalNotePrefix opens the decision note of every deploy card the

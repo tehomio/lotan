@@ -681,6 +681,17 @@ const (
 	RunClaimedLeaseIDKey      = "lease_id"
 	RunClaimedFencingTokenKey = "fencing_token"
 
+	// RunClaimedClaimerPIDKey, RunClaimedClaimerTokenKey and
+	// RunClaimedClaimerStartKey are the additive run.claimed data keys naming
+	// the process that is starting the run: its pid, a random per-process-image
+	// token, and (Linux only) its boot id and start time. A claim with no pane
+	// is handed back only once that process is gone (scheduler phase 1.6).
+	// Absent means a claim recorded before the keys existed, treated as
+	// stranded.
+	RunClaimedClaimerPIDKey   = "claimer_pid"
+	RunClaimedClaimerTokenKey = "claimer_token"
+	RunClaimedClaimerStartKey = "claimer_start"
+
 	// RunWorktreeReadyBaseRefKey and RunWorktreeReadyTargetBranchKey are the
 	// optional run.worktree_ready data keys recording the ref the worktree was
 	// branched off and the branch its pull request targets. Absent or empty

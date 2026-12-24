@@ -39,6 +39,11 @@
 //     hub_worker.go): cull the pane of every lease lotan-server aborted and
 //     journal its run released, touching no bead. Before revive, so an
 //     aborted lost run is never respawned;
+//   - 1.6. unspawned claims — hand back every run still claimed with no
+//     pane: a process that ended between run.claimed and the spawn left
+//     it, and nothing else ever acts on it (unspawned.go). In hub-worker
+//     mode the handback is a failed LeaseReport, so the hub reopens the
+//     bead;
 //   - 2. blockers — ask `bd` whether each live run's bead is still
 //     workable. This is BEFORE revive on purpose: a bead can gain a
 //     blocking dependency after it was claimed, and respawning an agent

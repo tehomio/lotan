@@ -1044,6 +1044,10 @@ stage_golden_tier_a() {
   # dashboard, proto code), absent from a fresh checkout of the RC commit; generate it first.
   (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" mise run go:generate) >&2
   local warm=(./internal/scheduler ./internal/hubsupervisor ./internal/supervisorrun ./internal/supervisorflows)
+  # A fresh checkout (CI) lacks the generated files these packages embed.
+  if [ ! -f "$repo_root/internal/payload/payload.tar.gz" ]; then
+    (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" mise run go:generate) >&2
+  fi
   # Compile the replay's test packages once, so the five-minute replay cap is spent replaying.
   (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" go test -count=1 -run '^$' "${warm[@]}") >&2
   local cap=300
