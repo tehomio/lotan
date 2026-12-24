@@ -233,8 +233,9 @@ which journals the agent's lifetime and forwards signals.
   as it (`Registry.SupervisorScope`); an all-repository heartbeat on an
   existing record does not widen a non-empty scope. A scoped token reaches,
   replaces, or removes that supervisor only when it covers the scope and any
-  open stream's token. gRPC `Register`, `Connect`, `PaneDigest`, and `SupervisorConnect`
-  apply the same repository and coverage checks (`authorizeClient`).
+  open stream's token. gRPC `Register`, `Connect`, `PaneDigest`, and
+  `SupervisorConnect` apply the same repository and coverage checks
+  (`authorizeClient`).
   All-repository admin tokens keep full access. See
   [Scoped admin tokens](docs/scheduler-web.md#scoped-admin-tokens).
   Token administration, client forget, approval decisions,
