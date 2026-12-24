@@ -875,6 +875,12 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 		return r, false
 	case err == nil:
+		// A browser attaches the session cookie to a cross-site POST on its
+		// own, so a cookie principal here needs the same Origin as any other
+		// cookie-authenticated change, before the handler or an audit row.
+		if !s.checkCookieOrigin(w, r, p) {
+			return r, false
+		}
 		r = withRequestActor(r, p)
 		switch p.Role {
 		case RoleAdmin, RoleSupervisor:

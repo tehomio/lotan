@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/defects"
 )
 
 // hubListsSupervisor reports whether the hub lists the supervisor id.
@@ -161,5 +163,49 @@ func TestHubWithoutAuthIgnoresOriginOnChanges(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true})
 	if r := doReq(t, http.DefaultClient, http.MethodPost, base+"/api/v1/supervisors/heartbeat", `{"supervisorId":"s1"}`, map[string]string{"Origin": "http://evil.example"}); r.StatusCode != http.StatusOK {
 		t.Fatalf("change on a hub without auth from a foreign origin = %d, want 200", r.StatusCode)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+func TestHubCookieWebhookPostsNeedAnAllowedOrigin(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	wh := newFakeAlertWebhookHandler(map[string]string{"grafana": webhookGrafanaSecret}, nil)
+	dw := newFakeDefectWebhooks(st)
+	dw.add("sentry-prod", "wh-secret-sentry-fedcba9876543210fedcba9876543210", defects.SourceSentry, actionRepo)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, AlertWebhooks: wh, DefectWebhooks: dw})
+	cookie := sessionCookieHeader(t, base)
+
+	routes := []struct{ name, path, body, action string }{
+		{"alert", "/api/v1/alerts/webhook/grafana", sampleGrafanaFiring, "alert.webhook"},
+		{"defect", "/api/v1/defects/ingest/sentry-prod", sentryDelivery, "defect.ingest"},
+	}
+	for _, rt := range routes {
+		// A simple cross-site text/plain POST carries the cookie with a
+		// foreign or no Origin: refused before the handler, nothing recorded.
+		for _, origin := range []string{"http://evil.example", ""} {
+			hdr := map[string]string{"Cookie": cookie, "Content-Type": "text/plain"}
+			if origin != "" {
+				hdr["Origin"] = origin
+			}
+			r := doReq(t, http.DefaultClient, http.MethodPost, base+rt.path, rt.body, hdr)
+			if r.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s webhook, cookie with Origin %q = %d, want 403", rt.name, origin, r.StatusCode)
+			}
+		}
+		if rows := auditRows(t, base, testToken, "action="+rt.action); len(rows) != 0 {
+			t.Fatalf("%s webhook refused origins left audit rows %v", rt.name, rows)
+		}
+	}
+	if got := len(wh.recorded()); got != 0 {
+		t.Fatalf("alert handler saw %d deliveries from refused origins, want 0", got)
+	}
+
+	// The same cookie from the hub's own origin still gets through.
+	r := doReq(t, http.DefaultClient, http.MethodPost, base+routes[0].path, routes[0].body, map[string]string{
+		"Cookie": cookie, "Origin": base, "Content-Type": "application/json",
+	})
+	if r.StatusCode != http.StatusOK || len(wh.recorded()) != 1 {
+		t.Fatalf("same-origin cookie alert webhook = %d (%d deliveries), want 200 and 1", r.StatusCode, len(wh.recorded()))
 	}
 }
