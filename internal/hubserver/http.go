@@ -69,7 +69,9 @@ type Options struct {
 	HeartbeatInterval time.Duration
 	// RelayTimeout bounds each relayed request.
 	RelayTimeout time.Duration
-	// KeepAlive is the period of the SSE keepalive comment.
+	// KeepAlive is the period of the SSE keepalive comment, and of the
+	// re-check of the OIDC session behind an open event stream or terminal
+	// attach (session_watch.go).
 	KeepAlive time.Duration
 	// UI is the dashboard served at /; nil serves a placeholder page.
 	UI fs.FS
@@ -216,6 +218,9 @@ type Server struct {
 	// concurrent writers cannot interleave stale snapshots.
 	releaseStateMu    sync.Mutex
 	releaseStateLocks map[string]*sync.Mutex
+	// sessionsChanged wakes the streams watching OIDC sessions when this hub
+	// revokes one (session_watch.go).
+	sessionsChanged changeSignal
 }
 
 // New builds a Server with an empty registry.

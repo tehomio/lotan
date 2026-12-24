@@ -361,6 +361,10 @@ type Principal struct {
 	// authTime is when the OIDC session's person last authenticated at the
 	// provider.
 	authTime time.Time
+	// sessionID and sessionEnd are the OIDC session's id and absolute
+	// deadline, which a long-lived stream watches (session_watch.go).
+	sessionID  string
+	sessionEnd time.Time
 }
 
 // human reports whether p is a person: an admin credential or a viewer or
