@@ -86,7 +86,7 @@ Spawn `sdet` (strictly read-only) to run and judge hermetic verification on exac
 2. Run lifecycle `quality_gates` (`test`, `lint`, `format` check) with unmasked exit codes.
 3. When `lifecycle.spec_tests.enabled.value` is `true`, run `lotan spec check --diff-base {{base_ref}}` and `[spec_tests] run_command.value` (when set); record pass/fail and any uncovered/dangling/drifted requirements.
 4. When `internal/itest` and `internal/itaudit` both exist and `git diff --name-only {{base_ref}}...HEAD` touches seams or `openspec/specs/lotan/`, run `mise run go:test:it` and `mise run go:it:audit`.
-5. When `git diff --name-only {{base_ref}}...HEAD` touches `.lotan/skills/` or `.lotan/workflows/`, verify passing blast-radius `lotan skill eval` evidence (or run `lotan skill eval prepare --affected {{base_ref}}`, `run`, `score --json`).
+5. When `git diff --name-only {{base_ref}}...HEAD` touches `.lotan/skills/` or `.lotan/workflows/`, verify passing blast-radius `lotan skill eval` evidence (or run `lotan skill eval prepare --affected origin/main`, `run`, `score --json`; `origin/main` is the only `--affected` reference).
 6. Judge behavioral/integration-test adequacy per `docs/testing.md` and record all check outcomes and blocking gaps in step notes.
 """
 acceptance = "Hermetic verification checks executed and SDET adequacy findings recorded in step notes."
