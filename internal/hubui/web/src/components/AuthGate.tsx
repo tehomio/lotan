@@ -4,11 +4,15 @@
 // #token=... fragment (which browsers do not send to the server) is consumed
 // once and cleared from the address bar. A rejected token is cleared; a
 // network or server failure keeps what was typed so the operator can retry.
-import { Eye, EyeOff, LoaderCircle, Moon, Sun, Waypoints } from "lucide-react";
+// When the hub offers OpenID Connect (GET /api/v1/auth/methods lists "oidc"),
+// a "Sign in with SSO" link below the form starts the hub's OIDC sign-in and
+// comes back to this page; until that answer arrives, or when it fails, only
+// the token form shows, so admin-token sign-in never depends on it.
+import { Eye, EyeOff, LoaderCircle, LogIn, Moon, Sun, Waypoints } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, errorText, UnauthorizedError } from "../api";
+import { api, errorText, oidcLoginURL, UnauthorizedError } from "../api";
 import { useTheme } from "../theme";
-import { Button } from "../ui";
+import { Button, buttonClass } from "../ui";
 
 /** Reads and clears a #token=... fragment; "" when there is none. */
 function takeFragmentToken(): string {
@@ -26,6 +30,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [reveal, setReveal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [sso, setSSO] = useState(false);
   const tried = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const refocus = useRef(false);
@@ -64,6 +69,13 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
     tried.current = true;
     const fromFragment = takeFragmentToken();
     if (fromFragment) void signIn(fromFragment);
+  }, []);
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    // offersSSO rejects only once aborted, when this screen has gone.
+    api.offersSSO(ctl.signal).then(setSSO, () => {});
+    return () => ctl.abort();
   }, []);
 
   const submit = (e: FormEvent) => {
@@ -138,6 +150,22 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
               Sign in
             </Button>
           </form>
+          {sso && (
+            <>
+              <div className="my-5 flex items-center gap-3 text-xs text-muted">
+                <span aria-hidden="true" className="h-px flex-1 bg-line" />
+                or
+                <span aria-hidden="true" className="h-px flex-1 bg-line" />
+              </div>
+              <a
+                href={oidcLoginURL(window.location.pathname + window.location.search + window.location.hash)}
+                className={buttonClass("secondary", "md", "h-10 w-full no-underline hover:bg-hover hover:no-underline")}
+              >
+                <LogIn aria-hidden="true" className="size-4" />
+                Sign in with SSO
+              </a>
+            </>
+          )}
         </div>
         <p className="mt-4 text-center text-xs text-muted">The token is exchanged for a browser session; it is never stored by this page.</p>
       </main>

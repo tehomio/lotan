@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "../src/App";
 
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -15,10 +15,21 @@ class FakeEventSource {
 /**
  * A hub that answers 401 until a session is created with TOKEN (or always
  * 200 when auth is off); DELETE /api/v1/auth/session signs out again.
+ * methods, when set, is what GET /api/v1/auth/methods lists ("fail" answers
+ * 500); unset, the route is unknown (404), as on an older hub.
  */
-function stubHub({ signedIn: initiallySignedIn = false, authOff = false } = {}) {
+function stubHub({
+  signedIn: initiallySignedIn = false,
+  authOff = false,
+  methods,
+}: { signedIn?: boolean; authOff?: boolean; methods?: string[] | "fail" } = {}) {
   let signedIn = initiallySignedIn || authOff;
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/v1/auth/methods" && methods !== undefined) {
+      return methods === "fail"
+        ? new Response(JSON.stringify({ error: "internal", message: "boom" }), { status: 500 })
+        : new Response(JSON.stringify({ serverVersion: "dev", methods, capabilities: ["origin-check"] }), { status: 200 });
+    }
     if (url === "/api/v1/auth/session" && init?.method === "DELETE") {
       signedIn = authOff;
       return new Response(null, { status: 204 });
@@ -104,6 +115,51 @@ describe("AuthGate", () => {
     expect((screen.getByLabelText(/Hub token/) as HTMLInputElement).value).toBe(TOKEN);
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy());
+  });
+});
+
+describe("SSO sign-in", () => {
+  const methodsFetched = (fetchMock: ReturnType<typeof stubHub>) =>
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/v1/auth/methods")).toBe(true);
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
+  it("offers a Sign in with SSO link to the hub's OIDC sign-in, returning to this page, when the hub lists oidc", async () => {
+    stubHub({ methods: ["token", "oidc"] });
+    window.history.replaceState(null, "", "/terminals?x=1");
+    render(<App />);
+
+    const link = await screen.findByRole("link", { name: "Sign in with SSO" });
+    expect(link.getAttribute("href")).toBe(`/api/v1/auth/oidc/login?${new URLSearchParams({ return: "/terminals?x=1" })}`);
+    expect(screen.getByLabelText(/Hub token/)).toBeTruthy();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
+  it.each<[string, string[] | "fail" | undefined]>([
+    ["the hub offers only the token", ["token"]],
+    ["the methods call fails", "fail"],
+    ["the hub predates the methods route", undefined],
+  ])("shows no SSO link when %s", async (_, methods) => {
+    const fetchMock = stubHub({ methods });
+    render(<App />);
+
+    await screen.findByLabelText(/Hub token/);
+    await waitFor(() => methodsFetched(fetchMock));
+    // Let the answer (or failure) settle before asserting the link stays absent.
+    await act(() => new Promise((r) => setTimeout(r, 10)));
+    expect(screen.queryByRole("link", { name: "Sign in with SSO" })).toBeNull();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+  it("keeps admin-token sign-in working when the hub also offers SSO", async () => {
+    const fetchMock = stubHub({ methods: ["token", "oidc"] });
+    render(<App />);
+
+    await screen.findByRole("link", { name: "Sign in with SSO" });
+    fireEvent.change(screen.getByLabelText(/Hub token/), { target: { value: TOKEN } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy());
+    expect(sessionPosts(fetchMock).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ token: TOKEN }]);
   });
 });
 

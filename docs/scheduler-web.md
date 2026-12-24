@@ -417,8 +417,11 @@ absolute_timeout = "24h"                        # default 24h
 reauth_window = "15m"                           # default 15m
 ```
 
-- **Sign-in.** `GET /api/v1/auth/oidc/login?return=<address>` starts the
-  authorization code flow with PKCE and a single-use state and nonce bound to
+- **Sign-in.** The dashboard's sign-in screen shows **Sign in with SSO** below
+  the admin-token form only when `GET /api/v1/auth/methods` lists `oidc` (an
+  error or an older hub shows the token form alone); it opens
+  `GET /api/v1/auth/oidc/login?return=<address>` with the page it was on.
+  That route starts the authorization code flow with PKCE and a single-use state and nonce bound to
   the browser (a short-lived `lotan_oidc` cookie). The request's host must be
   one of `public_urls` (otherwise `400 unknown-host`); the callback,
   `GET /api/v1/auth/oidc/callback`, is built from that host, and the session

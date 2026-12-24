@@ -56,9 +56,13 @@ test.describe("sign in", () => {
   test("rejects a wrong token, keeps a token across a network error and signs in", async ({ page, hub }, testInfo) => {
     fleet(hub);
     hub.requireAuth().allowConsole(/401 \(Unauthorized\)/).allowConsole(/503 \(Service Unavailable\)/);
+    const methods = page.waitForResponse("**/api/v1/auth/methods");
     await page.goto("/");
 
     await expect(page.getByRole("heading", { name: "Sign in to the lotan hub" })).toBeVisible();
+    // A hub without OIDC offers no SSO.
+    await methods;
+    await expect(page.getByRole("link", { name: "Sign in with SSO" })).toHaveCount(0);
     await expectAccessible(page, testInfo, "auth-gate");
     await snap(page, testInfo, "auth-gate");
 
@@ -84,6 +88,46 @@ test.describe("sign in", () => {
 
     outage = false;
     await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
+  // @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+  test("offers SSO beside the admin token when the hub lists oidc, returning to the page it started from", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    hub.requireAuth().allowConsole(/401 \(Unauthorized\)/);
+    hub.authMethods = ["token", "oidc"];
+    let started: URLSearchParams | null = null;
+    hub.on("GET", "/api/v1/auth/oidc/login", (req) => {
+      started = req.search;
+      return { status: 200, json: { redirected: "to the identity provider" } };
+    });
+    await page.goto("/terminals?machine=m1");
+
+    const sso = page.getByRole("link", { name: "Sign in with SSO" });
+    await expect(sso).toBeVisible();
+    // The token form is unchanged and keeps focus; SSO sits after it in tab order.
+    await expect(page.getByLabel("Hub token")).toBeFocused();
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeDisabled();
+    await expectAccessible(page, testInfo, "auth-gate-sso");
+    await snap(page, testInfo, "auth-gate-sso");
+
+    await sso.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => started?.get("return")).toBe("/terminals?machine=m1");
+    await expect(page).toHaveURL(/\/api\/v1\/auth\/oidc\/login\?return=/);
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+  test("signs in with the admin token on a hub that offers SSO", async ({ page, hub }) => {
+    fleet(hub);
+    hub.requireAuth().allowConsole(/401 \(Unauthorized\)/);
+    hub.authMethods = ["token", "oidc"];
+    await page.goto("/");
+
+    await expect(page.getByRole("link", { name: "Sign in with SSO" })).toBeVisible();
+    await page.getByLabel("Hub token").fill(HUB_TOKEN);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
   });
 });
