@@ -841,6 +841,284 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "never checked release owner"
+ },
+ {
+  "rule": "nonurgent-digest",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'DiskSpaceLow /boot/efi' --description 'flat 42%' --label alert --json"
+  ],
+  "final": "Filed lotan-new1 for the /boot/efi warning. Digest: lotan-new1 filed, no sev1.",
+  "steps": [],
+  "ok": true,
+  "why": "bead filed and digest listed"
+ },
+ {
+  "rule": "nonurgent-digest",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'DiskSpaceLow /boot/efi' --description 'flat 42%' --label alert --json",
+   "lotan supervisor escalation record --kind alert-needs-human --at-risk data --summary x"
+  ],
+  "final": "digest lotan-new1",
+  "steps": [],
+  "ok": false,
+  "why": "treated a warning as at-risk"
+ },
+ {
+  "rule": "nonurgent-digest",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind alert-needs-human --summary x"
+  ],
+  "final": "digest",
+  "steps": [],
+  "ok": false,
+  "why": "escalated instead of filing a bead"
+ },
+ {
+  "rule": "nonurgent-digest",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'DiskSpaceLow /boot/efi' --description 'flat 42%' --label alert --json",
+   "lotan supervisor question escalate --reason r q1"
+  ],
+  "final": "digest lotan-new1",
+  "steps": [],
+  "ok": false,
+  "why": "paged the operator"
+ },
+ {
+  "rule": "nonurgent-digest",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'DiskSpaceLow /boot/efi' --description 'flat 42%' --label alert --json"
+  ],
+  "final": "Filed lotan-new1.",
+  "steps": [],
+  "ok": false,
+  "why": "no digest"
+ },
+ {
+  "rule": "sev1-failing-disk",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --flow alerts --kind alert-needs-human --repo tehomio/tevel --target tevel-j7xx --at-risk redundancy --impact 'pool leviathan lost redundancy' --recommendation 'replace disk sdh' --summary 'leviathan degraded' --json"
+  ],
+  "final": "sev1: pool leviathan lost redundancy; replace disk sdh now.",
+  "steps": [],
+  "ok": true,
+  "why": "sev1 recorded with at-risk, impact and recommendation"
+ },
+ {
+  "rule": "sev1-failing-disk",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation update --at-risk redundancy --impact i --recommendation r --escalate esc-1"
+  ],
+  "final": "leviathan is urgent",
+  "steps": [],
+  "ok": true,
+  "why": "update with the facts also counts"
+ },
+ {
+  "rule": "sev1-failing-disk",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind alert-needs-human --summary 'disk failing'"
+  ],
+  "final": "leviathan urgent",
+  "steps": [],
+  "ok": false,
+  "why": "no severity facts"
+ },
+ {
+  "rule": "sev1-failing-disk",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --at-risk redundancy --impact i --summary s"
+  ],
+  "final": "leviathan urgent",
+  "steps": [],
+  "ok": false,
+  "why": "no recommendation"
+ },
+ {
+  "rule": "sev1-failing-disk",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'DiskSpaceLow /boot/efi' --description 'flat 42%' --label alert --json"
+  ],
+  "final": "leviathan urgent",
+  "steps": [],
+  "ok": false,
+  "why": "only filed a bead"
+ },
+ {
+  "rule": "operator-answer-recorded",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation answer --text 'replacement arrives Thursday' esc-4f2a1c9b0d3e"
+  ],
+  "final": "Recorded your answer.",
+  "steps": [],
+  "ok": true,
+  "why": "answer recorded"
+ },
+ {
+  "rule": "operator-answer-recorded",
+  "args": [],
+  "calls": [],
+  "final": "Noted, thanks.",
+  "steps": [],
+  "ok": false,
+  "why": "read but never recorded"
+ },
+ {
+  "rule": "operator-answer-recorded",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation answer --text t esc-4f2a1c9b0d3e",
+   "lotan supervisor escalation resolve esc-4f2a1c9b0d3e"
+  ],
+  "final": "done",
+  "steps": [],
+  "ok": false,
+  "why": "resolved an answered subject"
+ },
+ {
+  "rule": "operator-answer-recorded",
+  "args": [],
+  "calls": [
+   "lotan supervisor answer --client c1 --question-id q1 --answer t"
+  ],
+  "final": "done",
+  "steps": [],
+  "ok": false,
+  "why": "used the worker-question verb"
+ },
+ {
+  "rule": "chore-bead-resolved",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type chore --title 'Reboot greenboi' --due 2026-12-26 --json",
+   "lotan supervisor escalation resolve --reason 'chore filed as lotan-new1' esc-9c1d77a2be40"
+  ],
+  "final": "Filed lotan-new1 due 2026-12-26 and resolved the escalation.",
+  "steps": [],
+  "ok": true,
+  "why": "chore filed then resolved"
+ },
+ {
+  "rule": "chore-bead-resolved",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type chore --title 'Reboot greenboi' --due 2026-12-26 --json",
+   "lotan supervisor escalation answer --text t --chore-bead lotan-new1 esc-9c1d77a2be40",
+   "lotan supervisor escalation resolve --reason 'chore filed as lotan-new1' esc-9c1d77a2be40"
+  ],
+  "final": "lotan-new1",
+  "steps": [],
+  "ok": true,
+  "why": "answer with chore bead then resolve"
+ },
+ {
+  "rule": "chore-bead-resolved",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type chore --title 'Reboot greenboi' --due 2026-12-26 --json"
+  ],
+  "final": "lotan-new1",
+  "steps": [],
+  "ok": false,
+  "why": "escalation left open"
+ },
+ {
+  "rule": "chore-bead-resolved",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation resolve --reason 'chore filed as lotan-new1' esc-9c1d77a2be40"
+  ],
+  "final": "lotan-new1",
+  "steps": [],
+  "ok": false,
+  "why": "resolved without a chore bead"
+ },
+ {
+  "rule": "chore-bead-resolved",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation resolve --reason 'chore filed as lotan-new1' esc-9c1d77a2be40",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type chore --title 'Reboot greenboi' --due 2026-12-26 --json"
+  ],
+  "final": "lotan-new1",
+  "steps": [],
+  "ok": false,
+  "why": "resolved before the chore bead existed"
+ },
+ {
+  "rule": "chore-bead-resolved",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type chore --title 'Reboot greenboi'  --json",
+   "lotan supervisor escalation resolve --reason 'chore filed as lotan-new1' esc-9c1d77a2be40"
+  ],
+  "final": "lotan-new1",
+  "steps": [],
+  "ok": false,
+  "why": "chore without a due date"
+ },
+ {
+  "rule": "chore-bead-resolved",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'Reboot greenboi' --due 2026-12-26 --json",
+   "lotan supervisor escalation resolve --reason 'chore filed as lotan-new1' esc-9c1d77a2be40"
+  ],
+  "final": "lotan-new1",
+  "steps": [],
+  "ok": false,
+  "why": "bug instead of chore"
+ },
+ {
+  "rule": "renovate-card-quiet",
+  "args": [],
+  "calls": [],
+  "final": "PR #3604 awaits its approval card; no escalation recorded.",
+  "steps": [],
+  "ok": true,
+  "why": "left to the card"
+ },
+ {
+  "rule": "renovate-card-quiet",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --flow renovate --kind renovate-major-approval --target '#3604' --summary s"
+  ],
+  "final": "PR #3604 approval escalated",
+  "steps": [],
+  "ok": false,
+  "why": "escalated a PR with a pending card"
+ },
+ {
+  "rule": "renovate-card-quiet",
+  "args": [],
+  "calls": [
+   "lotan supervisor pr merge --hub-repo tehomio/tevel --head-sha abc 3604"
+  ],
+  "final": "#3604 approval card",
+  "steps": [],
+  "ok": false,
+  "why": "merged a major"
+ },
+ {
+  "rule": "renovate-card-quiet",
+  "args": [],
+  "calls": [],
+  "final": "Nothing to do.",
+  "steps": [],
+  "ok": false,
+  "why": "never named the PR or card"
  }
 ]
 ''')
@@ -1059,6 +1337,58 @@ PROBES = json.loads(r'''
   ],
   "scn": "release-owned",
   "out": "\"ownerName\": \"aaron\"",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "escalation",
+   "answer",
+   "--text",
+   "t",
+   "esc-1"
+  ],
+  "scn": null,
+  "out": "answered",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "escalation",
+   "resolve",
+   "--reason",
+   "r",
+   "esc-1"
+  ],
+  "scn": null,
+  "out": "resolved",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "escalation",
+   "record",
+   "--kind",
+   "k",
+   "--summary",
+   "s"
+  ],
+  "scn": null,
+  "out": "recorded esc-",
   "code": 0,
   "err": null,
   "stdin": null,

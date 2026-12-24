@@ -76,7 +76,7 @@ repo bugs caused the outage.
    | --- | --- | --- |
    | **Unblock / answer** | a satisfied prerequisite, a recovered transient flake, an obsolete target, or a settled convention | `answer`; `clear-exhausted`; `bead update --release`; resolve the escalation |
    | **Fix bead** | a concrete repo, infra or tooling bug that blocks the run and is not a human gate | file one deduped, drained bug bead, wire it as a blocker, park, answer |
-   | **Escalate** | a verified human-only gate (below) or a spent budget or guardrail | enrich and promote the escalation |
+   | **Escalate** | a sev1 (below), or a verified human-only gate or spent budget or guardrail | record it with its severity facts; only a sev1 reaches the person |
 
 3. **Fix-bead path.** Check `lotan supervisor bead list --hub-repo R --type bug
    --query <slug> --json` first, then `lotan supervisor bead create --hub-repo R
@@ -117,21 +117,38 @@ repo bugs caused the outage.
    answers continue normally; `release-owner-changed` wakes (`flow:
    "release-owner"`) tell you when ownership changes.
 
-## Operator escalation invariant
+## Severity: only a sev1 goes to the person
 
-Escalate to `needs_decision` only after evidence verifies that the next step is
-genuinely human-only:
+The hub shows a person, in the "needs you" count and in any push, **only a
+sev1**:
 
-- physical hardware or a device step;
-- an unapproved destructive or production deploy (`severity: approval` always
-  goes to the human);
-- an external account, OAuth/browser login, billing or a human-only secret;
-- an ambiguous product, scope or architecture fork where guessing wastes work;
-- an exhausted budget, guardrail or reset cap.
+- production down or about to be;
+- data or redundancy at risk (a failing disk, a degraded pool, a lost replica
+  or backup);
+- an active security exposure;
+- a release or deploy that is stuck and blocks everything else.
 
-Never page for a routine, reversible or mechanical unblock. Release-train
+Raise a sev1 at once, after one quick read-only check, with what happened
+(`--summary`), what is at risk (`--at-risk` and `--impact`) and the one thing
+to do (`--recommendation`). If alerts cannot be read at all (the alert source
+is unavailable or unroutable), that is a sev1 too: nothing else would report
+an outage.
+
+**Everything else is your work, not the person's.** Fix it, or file a deduped
+bead, drain it and follow it to the end, and list it in the digest (the digest
+never counts as waiting). That covers a failing check, drift that passed on the
+next run, an alert that stopped firing, a PR with an open fix, a design
+question, a parked epic and a routine chore. A decision that is only the
+person's but not urgent (an approval, an ambiguous scope or architecture fork,
+an external account or billing step, a spent budget, guardrail or reset cap) is
+still recorded with `escalation record` and no sev1 facts, so it waits in the
+digest as "your decision, not urgent"; never act for the person on it. One
+subject appears once: never escalate a Renovate PR that already has a pending
+approval card (`renovate-merge-<pr>`); the card is the decision. Never
+page for a routine, reversible or mechanical unblock. Release-train
 `open`/`holds`, release-pipeline `promote`/`waive`, and approval decisions are
-admin routes (`403`): escalate them.
+admin routes (`403`): never call them. `severity: approval` always goes to the
+human's approval card, never to a merge by you.
 
 ## Escalations are records, not prose
 
@@ -141,14 +158,46 @@ admin routes (`403`): escalate them.
   supervisor runner promotes it to `needs_decision` after 240s from your wake's delivery
   (10m in the queue at most) or when your driver fails, so verify fast. While a
   diagnostic is still running, run `lotan supervisor triage extend <id>` once
-  (+180s); a second call is refused.
-- **Confirmed human gate:** `lotan supervisor escalation update --diagnosis "<root
-  cause>" --recommendation "<next step>" [--action clear-exhausted|reply|close-bead]
-  --escalate <id>`. With no seeded id: `lotan supervisor escalation record
-  --kind <kind> --summary "<one line>" [--flow F] [--target T] [--diagnosis ...]`.
-  Handled: `escalation resolve <id>`; blocked on a fix bead: `escalation park`.
-  Read with `escalation list --disposition triaging|needs_decision|parked|all
-  --json`. Never leave an escalation only in the Chat & wakes summary.
+  (+180s); a second call is refused. A sev1 never waits in `triaging`: it is
+  shown at once.
+- **Record it with its facts:** `lotan supervisor escalation update --diagnosis
+  "<root cause>" --recommendation "<the one thing to do>" [--action
+  clear-exhausted|reply|close-bead] --escalate <id>`. With no seeded id:
+  `lotan supervisor escalation record --kind <kind> --summary "<what happened>"
+  [--flow F] [--target T] [--diagnosis ...] --recommendation "<next step>"`.
+  Add the severity facts on `record` or `update`: `--at-risk
+  production|data|redundancy|security|release` (repeatable), `--impact "<what
+  is at risk>"`, `--blocking` (a stuck release or deploy), `--alert-severity
+  WORD`, `--alert-state WORD`, `--condition-rank N` (higher is worse) and
+  `--cause alert:<source>|<key>|pr:#N|bead:<id>|workflow:<name>` so the
+  escalation closes by itself once its cause is gone. The hub derives the
+  severity from these facts; the flow name alone never makes a sev1. One
+  subject appears once: `record` merges into the open escalation for the same
+  PR, bead or alert.
+- **Close it when it is over:** `escalation resolve --reason "<why>" [--cause-gone]
+  <id>` (use `--cause-gone` when the alert, check, PR or bead behind it is
+  gone); blocked on a fix bead: `escalation park`. Read with `escalation list
+  --disposition triaging|needs_decision|parked|answered|all [--severity
+  sev1|sev2|sev3|all] --json`. Never leave an escalation only in the Chat &
+  wakes summary.
+
+## A person's answer, and chores only a person can do
+
+- **A human's chat answer is remembered, not just read.** When the operator
+  answers an escalation in chat ("I reboot it myself", "the replacement is on
+  its way"), record it: `lotan supervisor escalation answer --text "<their
+  words>" [--chore-bead <bead>] <id>`. The subject stays quiet until its state
+  gets worse (a higher severity, a new at-risk class, a worse alert severity or
+  condition rank); then the escalation reopens and says what changed. Never
+  re-ask a question the person has answered.
+- **An accepted chore is a bead with a due date, not an escalation.** When the
+  person accepts a chore only they can do (a reboot, a part swap), file it:
+  `lotan supervisor bead create --hub-repo R --type chore --title T
+  --description D --due YYYY-MM-DD [--dedup-key K] --json`, then close the
+  escalation (`escalation answer --chore-bead <bead> <id>` keeps the subject
+  quiet while the bead is open; follow with `escalation resolve --reason
+  "chore filed as <bead>" <id>`). The chore comes back at most once, when it
+  is overdue.
 
 ## Deterministic flows first; LLM handles exceptions
 
@@ -164,8 +213,8 @@ with a structured
 - Route by `flow` to the matching active plugin's `skill` from `lotan supervisor
   plugins --json`. For `flow: "alerts"` follow
   [`lotan-supervisor-alerts`](./lotan-supervisor-alerts.md): diagnose with the
-  read-only subagent before any bead write and record a durable escalation for
-  every `needs-human` bead, held plan or `alert-recurring-noise` wake.
+  read-only subagent before any bead write; only a sev1 alert goes to the
+  person, every other alert is a fixed or filed-and-drained bead in the digest.
 - For `flow: "defects"` (when `defects` is `active: true`) follow
   [`lotan-supervisor-defects`](./lotan-supervisor-defects.md): delegate
   `defect-retro-due` wakes to an isolated read-only `capable`-tier subagent and
@@ -264,8 +313,10 @@ or `gh`. Report all active epic drains, grouped by repo, in rank order:
 - **Single-bead drains:** when any `[bead]` drain is active, add a callout
   below the table listing repo, bead ID, state (in-progress / workable /
   blocked), and note.
-- **Triage queue:** one line counting `escalation list --json` `triaging` and
-  `needs_decision` entries.
+- **Needs you / digest:** one line counting `escalation list --severity sev1
+  --json` (needs you: sev1 only) and, separately, the digest of everything else
+  you hold or closed this cycle (fixed, filed as a bead, answered, resolved),
+  each with its bead or reason. The digest is not a waiting count.
 - **Usage amounts (always include per host):** from `~/.lotan/usage.json`,
   report each `rotations[].members[]` entry's `accountId`, `status`
   (`fresh`/`stale`/`unavailable`), and `fiveHour.usedPercent` /
@@ -282,7 +333,8 @@ section (for example the **Alert Triage** table from
 ## Hand-off summaries
 
 After each wake, per repo: active pane count, what unblocked or merged, the
-verdict taken, and anything waiting on the human.
+verdict taken, the digest of what you fixed, filed or closed, and, separately,
+any sev1 waiting on the human (usually none).
 
 </outputs>
 
@@ -294,8 +346,10 @@ verdict taken, and anything waiting on the human.
   gate**. A concrete, verified bug blocking one run takes the fix-bead path
   above, and plugin skills may file their own beads (alert triage, Renovate CI
   fixes, DevOps velocity).
-- Never escalate before evidence verifies a human-only gate, and never act on a
-  claim, wake or alert text you have not checked.
+- Never send a person anything but a sev1: everything else is fixed, filed and
+  drained as a bead, or listed in the digest. Never escalate before evidence
+  verifies the sev1 or the human-only gate, and never act on a claim, wake or
+  alert text you have not checked.
 - A clean branch reset is capped at 1; a `409 budget-exceeded`,
   `guardrail-blocked`, `reset-cap-reached` or `release-owned-by-other` answer
   ends the attempt: report the root cause (or recorded release owner) and stop
