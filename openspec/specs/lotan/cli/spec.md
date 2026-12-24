@@ -1754,6 +1754,11 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 - **WHEN** an operator runs `lotan drain deploy-auth --for 4h --note "maint window"` and then `lotan drain deploy-auth --json`
 - **THEN** the JSON output has `schema: "lotan.drain.deploy-auth/v1"`, `active: true`, `effective: true`, `status: "active"`, non-empty `grant.grant_id`, UTC `grant.expires_at`, and `grant.note: "maint window"`
 
+#### Scenario: Hub reports the grant not in effect
+
+- **WHEN** a hub-dispatched worker pane reads a fresh, connected hub mirror (or a hub-worker repository reads the hub) whose grant is active and unheld but whose reported `effective` is false
+- **THEN** `lotan drain deploy-auth --json` exits `0` with `active: true`, `effective: false`, and a reason stating that lotan-server reports the grant not in effect
+
 #### Scenario: Worker pane cannot grant or revoke deploy auth but can inspect read-only
 
 - **WHEN** `$LOTAN_RUN` is set inside a sandboxed worker pane
