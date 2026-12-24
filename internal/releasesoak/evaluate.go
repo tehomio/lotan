@@ -128,6 +128,10 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 			recordMissing(sig, "process reading missing boot ID and start time")
 			continue
 		}
+		if sig == SignalProbes && len(sample.Probes) == 0 {
+			recordMissing(sig, "probe reader returned no probe readings")
+			continue
+		}
 		t := now
 		ss.EverRead = true
 		ss.LastReadAt = &t

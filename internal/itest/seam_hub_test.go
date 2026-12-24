@@ -5063,9 +5063,13 @@ func apiError(body []byte) string {
 func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
-		ID:        "IT-HUB-20",
-		Boundary:  "hub",
-		Invariant: "wiring:supervisor-llm-unblocker-judge-hub",
+		ID:       "IT-HUB-20",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#The supervisor's own token answers every read its skills name",
+		},
+		Invariant:      "wiring:supervisor-llm-unblocker-judge-hub",
+		RegressionBead: "lotan-ha3b9",
 	})
 	e := NewEnv(t)
 
@@ -5167,6 +5171,9 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	listed("/api/v1/repos", s.Token, hubRepoName, otherRepo)
 	listed("/api/v1/clients", supTok, hubRepoName)
 	listed("/api/v1/clients", s.Token, hubRepoName, otherRepo)
+
+	// ---- every read verb of the shipped supervisor skills, own token ----
+	itHub20SkillReads(t, ctx, e, s, cid, otherRepo)
 
 	// ---- bead reads ----
 	beadIDs := func(query string) []string {
@@ -5391,6 +5398,187 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	}
 	if ask.Exited() {
 		t.Errorf("lotan ask exited while its question was pending:\n%s", ask.Output())
+	}
+}
+
+// itHub20SkillReads runs every hub read verb the shipped lotan-supervisor*
+// skills name through the compiled lotan, inside the supervisor runtime with
+// the org/app supervisor's own token and no admin token (lotan-ha3b9): none is
+// refused, the leases and audit lists without --hub-repo answer for org/app
+// only (org/other's lease and audit rows stay invisible), and a read of
+// org/other, which the token can never make, is one escalation finding that
+// a repeat merges into instead of a silent retry.
+func itHub20SkillReads(t *testing.T, ctx context.Context, e *Env, s *Server, cid, otherRepo string) {
+	t.Helper()
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
+	if err != nil {
+		t.Fatalf("open the hub store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	now := time.Now()
+	leaseOf := map[string]string{}
+	for _, repo := range []string{hubRepoName, otherRepo} {
+		l, err := st.CreateLease(ctx, hubstore.NewLease{
+			HubRepoID: repo, BeadID: "lease-bead", WorkerClientID: "w-" + repo, WorkerSessionID: "s1",
+			Now: now, ExpiresAt: now.Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("seed a lease of %s: %v", repo, err)
+		}
+		leaseOf[repo] = l.LeaseID
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: "apr-" + repo, HubRepoID: repo, Kind: "deploy", TargetRef: "lease-bead", Summary: "ship", CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed an approval of %s: %v", repo, err)
+		}
+	}
+
+	supFile := filepath.Join(e.Root, "sup-app.token")
+	code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, &hubpb.MintTokenRequest{Name: "sup-app-cli", Repos: []string{hubRepoName}, Role: "supervisor"})
+	var minted struct {
+		Token string `json:"token"`
+	}
+	if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil {
+		t.Fatalf("mint the CLI supervisor token = %d %s", code, body)
+	}
+	writeFile(t, supFile, minted.Token+"\n", 0o600)
+	// The runtime's supervisor token wins over [server] token_file (the
+	// admin token here), so no read below can borrow admin power.
+	e.Setenv("LOTAN_SUPERVISOR_RUNTIME", "1")
+	e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", supFile)
+	defer func() {
+		e.Setenv("LOTAN_SUPERVISOR_RUNTIME", "")
+		e.Setenv("LOTAN_HUB_SUPERVISOR_TOKEN_FILE", "")
+	}()
+
+	reads := [][]string{
+		{"supervisor", "repos", "--json"},
+		{"supervisor", "fleet", "--json"},
+		{"supervisor", "fleet", "--client", cid, "--json"},
+		{"supervisor", "drains", "--hub-repo", hubRepoName, "--json"},
+		{"supervisor", "leases", "--json"},
+		{"supervisor", "leases", "--state", "all", "--json"},
+		{"supervisor", "leases", "--hub-repo", hubRepoName, "--json"},
+		{"supervisor", "audit", "--json"},
+		{"supervisor", "audit", "--hub-repo", hubRepoName, "--json"},
+		{"supervisor", "bead", "list", "--hub-repo", hubRepoName, "--type", "bug", "--query", "rffmpeg", "--json"},
+		{"supervisor", "bead", "show", "--hub-repo", hubRepoName, "app-9", "--json"},
+		{"supervisor", "release-train", "status", "--hub-repo", hubRepoName, "--json"},
+		{"supervisor", "run", "pane", "--client", cid, hubRun, "--json"},
+		{"supervisor", "run", "logs", "--client", cid, hubRun, "--json"},
+		{"supervisor", "status", "--json"},
+		{"supervisor", "escalation", "list", "--json"},
+		{"supervisor", "plugins", "--json"},
+		{"release", "owner", "--hub-repo", hubRepoName, "--json"},
+		{"devops", "status", "--hub-repo", hubRepoName, "--json"},
+		{"devops", "report", "--hub-repo", hubRepoName, "--json"},
+	}
+	out := map[string]Result{}
+	for _, args := range reads {
+		res := e.Lotan(ctx, args...)
+		key := strings.Join(args, " ")
+		out[key] = res
+		if res.Code != 0 || strings.Contains(res.Stderr, "403") || strings.Contains(res.Stdout, `"forbidden"`) || strings.Contains(res.Stdout, "returned 403") || strings.Contains(res.Stderr, "admin token") {
+			t.Errorf("lotan %s with the supervisor's own token: exit %d\nstdout: %s\nstderr: %s; want it answered", key, res.Code, res.Stdout, res.Stderr)
+		}
+	}
+	// The forge-backed read answers whatever this hub can say about it, never
+	// a refusal of the token.
+	if res := e.Lotan(ctx, "supervisor", "pr", "list", "--hub-repo", hubRepoName, "--json"); strings.Contains(res.Stderr, "HTTP 403") {
+		t.Errorf("lotan supervisor pr list with the supervisor's own token was refused:\n%s", res.Stderr)
+	}
+
+	// Nothing outside the token's scope leaks into the unnamed lists.
+	var leases struct {
+		Leases []struct {
+			LeaseID   string `json:"leaseId"`
+			HubRepoID string `json:"hubRepoId"`
+		} `json:"leases"`
+	}
+	decodeJSON(t, "supervisor leases --state all", out["supervisor leases --state all --json"].Stdout, &leases)
+	var ids []string
+	for _, l := range leases.Leases {
+		ids = append(ids, l.LeaseID)
+		if l.HubRepoID != hubRepoName {
+			t.Errorf("supervisor leases lists %s of %s; want org/app rows only", l.LeaseID, l.HubRepoID)
+		}
+	}
+	if !slices.Contains(ids, leaseOf[hubRepoName]) || slices.Contains(ids, leaseOf[otherRepo]) {
+		t.Errorf("supervisor leases --state all = %v; want org/app's %s, never org/other's %s", ids, leaseOf[hubRepoName], leaseOf[otherRepo])
+	}
+
+	// The approval list without hub_repo_id answers org/app's card only.
+	code, body = hubCall(t, s, http.MethodGet, "/api/v1/approvals", minted.Token, nil)
+	var approvals struct {
+		Approvals []struct {
+			ApprovalID string `json:"approvalId"`
+			HubRepoID  string `json:"hubRepoId"`
+		} `json:"approvals"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &approvals) != nil {
+		t.Fatalf("supervisor GET /api/v1/approvals = %d %s, want 200", code, body)
+	}
+	var aprIDs []string
+	for _, a := range approvals.Approvals {
+		aprIDs = append(aprIDs, a.ApprovalID)
+		if a.HubRepoID != hubRepoName {
+			t.Errorf("supervisor GET /api/v1/approvals lists %s of %s; want org/app rows only", a.ApprovalID, a.HubRepoID)
+		}
+	}
+	if !slices.Contains(aprIDs, "apr-"+hubRepoName) || slices.Contains(aprIDs, "apr-"+otherRepo) {
+		t.Errorf("supervisor GET /api/v1/approvals = %v; want org/app's card, never org/other's", aprIDs)
+	}
+
+	// A read the token can never make: one finding, and a repeat merges into it.
+	denied := []string{"supervisor", "bead", "list", "--hub-repo", otherRepo, "--json"}
+	first, again := e.Lotan(ctx, denied...), e.Lotan(ctx, denied...)
+	if first.Code == 0 || !strings.Contains(first.Stderr, "HTTP 403") || !strings.Contains(first.Stderr, "finding: this denied read is recorded as escalation") {
+		t.Errorf("bead list of %s: exit %d stderr %s; want a 403 reported as a recorded finding", otherRepo, first.Code, first.Stderr)
+	}
+	if !strings.Contains(again.Stderr, "already recorded as escalation") {
+		t.Errorf("a repeated denied read: stderr %s; want it merged into the open finding", again.Stderr)
+	}
+	var escs struct {
+		Escalations []struct {
+			Kind, Repo, Target, Summary string
+		} `json:"escalations"`
+	}
+	res := e.Lotan(ctx, "supervisor", "escalation", "list", "--json")
+	decodeJSON(t, "supervisor escalation list", res.Stdout, &escs)
+	var findings int
+	for _, x := range escs.Escalations {
+		if x.Kind == "hub-read-denied" {
+			findings++
+			if x.Repo != otherRepo || !strings.Contains(x.Target, "/beads") || !strings.Contains(x.Summary, "403") {
+				t.Errorf("hub-read-denied escalation %+v; want org/other's bead read with the 403 in its summary", x)
+			}
+		}
+	}
+	if findings != 1 {
+		t.Errorf("%d hub-read-denied escalations after two denied reads, want one: %s", findings, res.Stdout)
+	}
+
+	// The audit list without --hub-repo shows org/app rows only (here the
+	// denial of a human-only org/app route), never the org/other row the
+	// denied read just wrote, nor a global row (the token mints).
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/open", minted.Token, nil); code != http.StatusForbidden {
+		t.Fatalf("supervisor POST release-train/open = %d %s, want 403", code, body)
+	}
+	var audit struct {
+		Entries []struct {
+			HubRepoID string `json:"hubRepoId"`
+			Target    string `json:"target"`
+		} `json:"entries"`
+	}
+	res = e.Lotan(ctx, "supervisor", "audit", "--limit", "1000", "--json")
+	decodeJSON(t, "supervisor audit", res.Stdout, &audit)
+	if len(audit.Entries) == 0 {
+		t.Errorf("supervisor audit lists no org/app rows: %s", res.Stdout)
+	}
+	for _, row := range audit.Entries {
+		if row.HubRepoID != hubRepoName {
+			t.Errorf("supervisor audit lists a row of %q (%s); want org/app rows only", row.HubRepoID, row.Target)
+		}
 	}
 }
 

@@ -2,12 +2,17 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -247,5 +252,179 @@ func TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged(t *testin
 	}
 	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 1 || got[0].Severity != supervisorflows.Sev1 {
 		t.Fatalf("open escalations = %+v, want the missing diagnosis's sev1 open again", got)
+	}
+}
+
+// TestReleaseControlEmitsRolloutAndTerminalStateWakesForSupervisorOutage pins
+// the hub-to-supervisor wire contract via hubsupervisor.WakeOf: the release
+// controller emits release-run-state wakes on entering rolling_out, on rollout
+// merge (with repo, PR, SHA, and squash merge method), on released, and on
+// Cancel (cancelled), enriches release-soak-check with rollout metadata, raises
+// no human-facing escalation for release-run-state, and lets HubBridge cache
+// and clear the rollout snapshot from the real hub wakes.
+func TestReleaseControlEmitsRolloutAndTerminalStateWakesForSupervisorOutage(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	// Hold rollout PR checks pending so we observe the pre-merge rolling_out wake.
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 30)
+
+	preMerge := g.woke(hubsupervisor.WakeReleaseState)
+	if len(preMerge) == 0 {
+		t.Fatalf("wakes = %+v, want %s on entering rolling_out", g.wakes, hubsupervisor.WakeReleaseState)
+	}
+	lastPre := preMerge[len(preMerge)-1]
+	if lastPre.Facts["state"] != hubstore.ReleaseRunRollingOut || lastPre.Facts["rollout_repo"] != rcTevel {
+		t.Fatalf("pre-merge state wake facts = %+v, want state=rolling_out rollout_repo=%s", lastPre.Facts, rcTevel)
+	}
+
+	// Let the rollout PR merge and drive the run through soaking to released.
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 60)
+
+	wantSHA := fmt.Sprintf("%040x", 0xabc000+rcCompanion)
+	var mergedWake, releasedWake *supervisorflows.WakeException
+	for i := range g.wakes {
+		w := &g.wakes[i]
+		if w.Kind != hubsupervisor.WakeReleaseState {
+			continue
+		}
+		if w.Facts["state"] == hubstore.ReleaseRunRollingOut && w.Facts["rollout_merge_sha"] == wantSHA {
+			mergedWake = w
+		}
+		if w.Facts["state"] == hubstore.ReleaseRunReleased {
+			releasedWake = w
+		}
+	}
+	if mergedWake == nil {
+		t.Fatalf("state wakes = %+v, want rolling_out wake carrying rollout_merge_sha=%s", g.woke(hubsupervisor.WakeReleaseState), wantSHA)
+	}
+	if mergedWake.Facts["rollout_repo"] != rcTevel || mergedWake.Facts["rollout_pr"] != rcCompanion || mergedWake.Facts["rollout_merge_method"] != string(supervisorforge.MergeSquash) {
+		t.Fatalf("merged state wake facts = %+v, want repo=%s pr=%d method=squash", mergedWake.Facts, rcTevel, rcCompanion)
+	}
+	if releasedWake == nil {
+		t.Fatalf("state wakes = %+v, want released terminal wake", g.woke(hubsupervisor.WakeReleaseState))
+	}
+
+	soakWakes := g.woke(hubsupervisor.WakeReleaseSoakCheck)
+	if len(soakWakes) == 0 || soakWakes[0].Facts["rollout_merge_sha"] != wantSHA || soakWakes[0].Facts["rollout_repo"] != rcTevel || soakWakes[0].Facts["rollout_pr"] != rcCompanion {
+		t.Fatalf("soak wakes = %+v, want rollout_repo/rollout_pr/rollout_merge_sha on soak-check", soakWakes)
+	}
+
+	// Cancel on a rolling_out run emits a cancelled state wake on the next tick.
+	g2 := newRCRig(t, lotanControl)
+	run2 := g2.attach(t)
+	g2.qualify(t, rcRelSHA, "0.16.0")
+	g2.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	g2.until(t, run2.RunID, hubstore.ReleaseRunRollingOut, 30)
+	g2.wakes = nil
+	if _, err := g2.c.Cancel(ctx, run2.RunID, adminActor); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	g2.tick(t)
+	var cancelledWake *supervisorflows.WakeException
+	for i := range g2.wakes {
+		if g2.wakes[i].Kind == hubsupervisor.WakeReleaseState && g2.wakes[i].Facts["state"] == hubstore.ReleaseRunCancelled {
+			cancelledWake = &g2.wakes[i]
+			break
+		}
+	}
+	if cancelledWake == nil {
+		t.Fatalf("wakes after Cancel = %+v, want %s with state=cancelled", g2.wakes, hubsupervisor.WakeReleaseState)
+	}
+
+	// Pin the WakeOf wire contract into a real supervisorrun.HubBridge.
+	hub := &wakeBridgeHub{
+		in:  make(chan *hubpb.SupervisorConnectRequest, 16),
+		out: make(chan *hubpb.SupervisorConnectResponse, 16),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	hubpb.RegisterHubServiceServer(srv, hub)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		_ = ln.Close()
+	})
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	store := supervisorrun.NewStore(home)
+	feed := supervisorrun.NewFeed()
+	b, err := supervisorrun.NewHubBridge(supervisorrun.HubBridgeConfig{
+		Address:      ln.Addr().String(),
+		SupervisorID: "sup-contract",
+		Host:         "box-a",
+		Feed:         feed,
+		Dispatcher:   &supervisorrun.Dispatcher{Sink: nopInputSink{}, Feed: feed, Store: store},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bctx, bcancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- b.Run(bctx) }()
+	t.Cleanup(func() {
+		bcancel()
+		if err := <-done; err != nil {
+			t.Errorf("HubBridge.Run = %v, want nil", err)
+		}
+	})
+
+	// Wait for hello.
+	helloCtx, helloCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer helloCancel()
+	for {
+		if m := hub.recv(t, helloCtx, "hello"); m.GetHello() != nil {
+			break
+		}
+	}
+	sendWake := func(reqID string, e supervisorflows.WakeException) {
+		t.Helper()
+		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+			RequestId: reqID,
+			Kind:      &hubpb.SupervisorCommand_Wake{Wake: hubsupervisor.WakeOf(e.Normalize(hubsupervisor.ReleaseRunFlowName, g.clk.now()))},
+		}}}
+		replyCtx, replyCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer replyCancel()
+		for {
+			if rep := hub.recv(t, replyCtx, "reply to "+reqID).GetReply(); rep != nil && rep.GetRequestId() == reqID {
+				if rep.GetAck() == nil {
+					t.Fatalf("reply to %s = %v, want ack", reqID, rep)
+				}
+				return
+			}
+		}
+	}
+
+	sendWake("w-merged", *mergedWake)
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, ok := st.ReleaseRuns[repoID]
+	if !ok || snap.State != hubstore.ReleaseRunRollingOut || snap.RolloutMergeSHA != wantSHA || snap.RolloutPR != rcCompanion {
+		t.Fatalf("cached release run after WakeOf(merged) = %+v, want rolling_out with sha=%s pr=%d", st.ReleaseRuns, wantSHA, rcCompanion)
+	}
+	if len(st.Escalations) != 0 {
+		t.Fatalf("escalations after release-run-state wake = %+v, want none", st.Escalations)
+	}
+	wantCmd := fmt.Sprintf("git revert --no-edit %s (in %s PR #%d)", wantSHA, rcTevel, rcCompanion)
+	if got := supervisorrun.RolloutRevertCommand(snap); !strings.Contains(got, wantCmd) {
+		t.Fatalf("RolloutRevertCommand = %q, want %q", got, wantCmd)
+	}
+
+	sendWake("w-released", *releasedWake)
+	st, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.ReleaseRuns) != 0 {
+		t.Fatalf("cached release runs after WakeOf(released) = %+v, want cleared", st.ReleaseRuns)
 	}
 }
