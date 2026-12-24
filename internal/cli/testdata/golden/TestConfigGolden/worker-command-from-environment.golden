@@ -416,6 +416,7 @@
     "npm_cache_max_gib": 2,
     "archive_max_days": 30,
     "archive_max_gib": 2,
+    "handoff_archive_max_days": 30,
     "bench_max_runs": 50,
     "bench_max_days": 30,
     "bench_max_gib": 1,

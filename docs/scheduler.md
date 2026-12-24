@@ -152,7 +152,7 @@ Self-update does not support macOS yet: `lotan update` and the release watch ref
 
 **Consumer zero-commit onboarding.** Every other repository is a consumer (forged source markers included). Run plain `lotan init --yes` inside the repository. It writes nothing in the checkout (`HEAD`, `git ls-files`, `git status --porcelain` and `.gitignore` stay untouched): the core payload goes to `~/.lotan/user-assets/` with repo-relative `.lotan/` references rewritten to absolute paths, formulas go to `~/.beads/formulas/`, harness assets go to the harness user directories, adapters and an activated `.pi/settings.json` render to `~/.lotan/repos/<hash>/rendered/`, `bd init` runs in `~/.lotan/repos/<hash>/tracker/` only when the checkout has no `.beads/`, and sandbox keys (`backend = "auto"`, plus `network = "isolated"` when `bwrap` and `pasta` exist) are added to `~/.lotan/repos/<hash>/config.toml` when unset. At runtime `lotan worker` exports `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT` and (for an externalized tracker) `BEADS_DIR` (`LOTAN_STEALTH` was removed). A consumer may optionally commit allowlisted overrides in `.agents/{lotan,lifecycle,tiers}.toml`, but none is required; committed `.agents/overlay/` and `.pi/settings.json` are never read, and `[repo] mode` is retired (warned about once and ignored). The full setup, user layers (`~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/`), dotfiles backup and sandbox posture are in [Enterprise and workstation setup](./scheduler-enterprise.md#consumer-zero-commit-onboarding).
 
-**One-time migration and seed.** `install.MigrateUserLayout` runs automatically on `init`, `update` and release-watch start (idempotent, guarded by `~/.lotan/migrations/user-scope-default-install.done` and `<RepoDir>/migrations/user-scope-default-install.done`):
+**One-time migration and seed.** `install.MigrateUserLayout` runs automatically on `init`, `update` and release-watch start (idempotent, guarded by `~/.lotan/migrations/user-scope-default-install.done` and `<RepoDir>/migrations/user-scope-default-install.done`). The same full migration (global part first, so the snapshot in step 1 is taken before anything is written below `~/.lotan/overlay/repos/`) also runs before `loop`, `serve`, `attach`, `drain start|restart`, `worker` and the in-repository `supervisor start|stop|run` load their configuration, so a hub worker upgraded straight from a release that read the committed `[tracker]` keys gets its `server` shape seeded before the worker-mode check reads the user layers; a failure there is one warning on stderr naming `lotan --repo <R> update --assets-only` as the retry:
 
 1. Snapshots an existing `~/.lotan/overlay` once to `~/.lotan/migrations/user-scope-default-install/overlay.orig/` before its first write.
 2. Copies existing user files forward only when the destination is absent (never deletes sources): `~/.lotan/{lifecycle,tiers,agy-tiers}.toml` → `~/.lotan/overlay/`, and `<RepoDir>/{lifecycle,tiers,agy-tiers,blast-radius}.toml` plus `<RepoDir>/overlay/**` → `~/.lotan/overlay/repos/<key>/`.
@@ -279,8 +279,8 @@ persona and bound provider, from the tier ladder. On session start the Lotan
 `reviewer-routing` extension registers one native Pi runtime agent per bound
 provider and review persona, named `shachar-review-<provider>-<persona>`, through
 pi-subagents' runtime-agent-register event, carrying that binding's model and
-thinking. The review personas are `plan-architect`, `review-senior-engineer`,
-`sdet` and `test-verifier`. On each `subagent` call that targets a review
+thinking. The review personas are `plan-architect`, `qa-breaker`,
+`review-senior-engineer`, `sdet` and `test-verifier`. On each `subagent` call that targets a review
 persona, the pane's provider is the live session's provider (`anthropic-account-N`
 reads as `anthropic`), else the run journal's spawn provider. Every other bound
 provider is weighed by its headroom in `~/.lotan/usage.json`, and the
@@ -309,6 +309,25 @@ latched `google-ai-ultra` pane sends delegable builders to `agy` and reviews
 to native Claude. Native `google-ai-ultra` reviewers are never chosen during
 the fallback, and a call `pi-subagents` cannot run as `external-cli` (model or
 other overrides, unresolved placeholders, input over 16 KiB) stays on Pi/Claude.
+The latch is read at every launch, never baked into settings: a reviewer
+launched under its own name (which `pi-subagents` would otherwise resolve
+through the rendered `agentOverridesByProvider` table, binding an `anthropic`
+session's reviewers to `google-ai-ultra`) or under its
+`shachar-review-google-ai-ultra-<persona>` agent goes to the pane's own family
+or `agy`; when no own-family runtime agent is registered for it the call is
+pinned to the reviewer's own-family `reviewerBindings` model. A reviewer
+launched with a `google-ai-ultra/...` `model` pin (on the call, in its
+`options`, or on a task or chain item) has that pin replaced with the
+`reviewerBindings` model of the provider it is routed to; a call-level pin
+first moves onto each nested item, so other personas in the call keep it. Any
+other pinned `model` is still the caller's choice. Once the latch expires the next
+launch routes cross-family again with no new render. A `subagent` result that
+reports a `google-ai-ultra` HTTP 429 is recorded in the latch (a foreground
+child loads no Lotan extension), and once the latch holds the result gains a
+note telling the caller to retry the launch unchanged without asking anyone;
+the retry routes to Claude or `agy`. A session running on `google-ai-ultra`
+itself (a background child or a pane) that gets a 429 while the latch holds
+switches to its Claude `reviewerBindings` model before Pi's automatic retry.
 The same extension latches the fallback itself: two `google-ai-ultra` HTTP 429s
 within five minutes, or one monthly-quota 429, set the file under its lock.
 `lotan fallback status` explains an active or forced latch that is not
@@ -321,7 +340,14 @@ fallback is effective or inactive.
 For Pi, plain `lotan activate` in user or consumer scope merges the ladder's
 `subagents` bindings into `$PI_CODING_AGENT_DIR/settings.json` (no
 `modelScope`, every other key kept; in a consumer repository it also re-renders
-`~/.lotan/repos/<hash>/rendered/.pi/settings.json`), and plain `lotan init`
+`~/.lotan/repos/<hash>/rendered/.pi/settings.json`). When an activation
+changes or drops a model binding the file held (for example a hand edit), it
+first copies the file to `settings.json.bak-<UTC stamp>` and prints one
+`activation: replaced N model binding(s) ...` line to stderr naming the
+entries and the backup. The same holds for source-scope `lotan activate
+<profile>` and `lotan init` on the checkout's `.pi/settings.json`, for
+`lotan update` re-rendering registered consumers, and for the release
+watcher's re-render (its notice goes to the loop's stderr). Plain `lotan init`
 installs inlined persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/` and
 `~/.gemini/config/plugins/lotan/agents/` (plus per-repository overlay agy
 agents `agy-ovl-<h8>-<name>.md`). The reviewer-routing extension reads bindings
@@ -688,6 +714,7 @@ defaults are:
 | `cache_max_age_days` | `14` | `0` turns age eviction off |
 | `gocache_max_gib`, `golangci_lint_cache_max_gib`, `uv_cache_max_gib`, `npm_cache_max_gib` | `10`, `2`, `5`, `2` | `0` turns a cap off; on hosts with many concurrent Go slots (e.g. 6–8+), raise `gocache_max_gib` to ~3–4 GiB per busy slot (`20`–`30` GiB) so the active 24-hour working set fits under the cap |
 | `archive_max_days`, `archive_max_gib` | `30`, `2` | Archive retention; an archive whose `summary.json` names a worktree still on disk is kept |
+| `handoff_archive_max_days` | `30` | Archived session handoffs (`~/.lotan/handoffs/<project>/archive/*.md`) older than this are pruned; `0` turns pruning off; active handoffs, non-`.md` files and symlinks are never touched |
 | `bench_max_runs`, `bench_max_days`, `bench_max_gib` | `50`, `30`, `1` | `bench.sqlite` pruning; `running` benchmarks are never deleted and `VACUUM` waits for space |
 | `git_maintenance_enabled`, `git_maintenance_interval_hours` | `true`, `24` | Serialized `git maintenance run --auto` (never `--prune=now`) |
 | `tmp_dir`, `tmp_min_age_minutes` | `""` (the system temp dir), `120` | The `/tmp` sweep shared with `[supervisor.host_hygiene]` |
@@ -701,7 +728,7 @@ or `.git`). `sweep_grace_days` now defaults to `1`.
 **`lotan disk` and `lotan disk gc`.**
 
 - `lotan disk [--json]` reports the monitored filesystems, the hold state and the
-  bytes held per category (worktrees, artifacts, caches, archive, bench, `/tmp`).
+  bytes held per category (worktrees, artifacts, caches, archive, handoff archive, bench, `/tmp`).
   It is read-only and prints `lotan.disk/v1` with `--json`.
 - `lotan disk gc [--json]` plans reclaim and changes nothing.
   `lotan disk gc --apply [--json]` reclaims now under the host lock, escalating

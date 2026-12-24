@@ -191,7 +191,7 @@ func updateEmitRolledBack(res update.Result, ch update.Channel, cause error, asJ
 
 // updateAssetsOnly reconciles the user scope from this binary and prints the result.
 func updateAssetsOnly(rs resolvedScope, userTarget install.Target, opts options, stdout, stderr io.Writer) (int, error) {
-	doc, text, code, err := updateReconcileAssets(rs, userTarget, opts)
+	doc, text, code, err := updateReconcileAssets(rs, userTarget, opts, stderr)
 	if err != nil {
 		return 0, err
 	}
@@ -234,7 +234,7 @@ func refusalExit(err error) int {
 // updateEmitCurrent reconciles the user scope from this binary after an update
 // found nothing newer, and prints the combined document.
 func updateEmitCurrent(res update.Result, ch update.Channel, rs resolvedScope, userTarget install.Target, opts options, stdout, stderr io.Writer) (int, error) {
-	doc, text, code, err := updateReconcileAssets(rs, userTarget, opts)
+	doc, text, code, err := updateReconcileAssets(rs, userTarget, opts, stderr)
 	if err != nil {
 		return 0, err
 	}
@@ -295,7 +295,7 @@ func updateEmitSwapped(res update.Result, ch update.Channel, asJSON bool, stdout
 //     is empty on a host with legacy core, user record or registered repos).
 //  3. Re-render every registered consumer whose RenderedRoot exists.
 //  4. RetireCheckoutInstall for the current consumer repository (live = any live run).
-func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts options) (updateAssetsDocument, string, int, error) {
+func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts options, stderr io.Writer) (updateAssetsDocument, string, int, error) {
 	if _, err := install.MigrateUserLayout(rs.layout); err != nil {
 		return updateAssetsDocument{}, "", 0, err
 	}
@@ -308,7 +308,9 @@ func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts opt
 		return updateAssetsDocument{}, "", 0, err
 	}
 	if rep.Installed && rep.OK() {
-		if err := rerenderRegisteredConsumers(rs.layout.HomeDir); err != nil {
+		replaced, err := rerenderRegisteredConsumers(rs.layout.HomeDir)
+		reportReplaced(stderr, replaced...)
+		if err != nil {
 			return updateAssetsDocument{}, "", 0, err
 		}
 	}

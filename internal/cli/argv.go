@@ -202,7 +202,7 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  molecule    manage molecule-owned beads\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  drain       manage the drain list and the detached drain daemon (drain add|remove|list|status|allow|start|stop|restart|logs)\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "  drain       manage the drain list and the detached drain daemon (drain add|remove|list|status|allow|start|stop|restart|logs|deploy-auth)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  repo        the repository registry --repo targets resolve against (repo list|register|unregister|alias|autostart)\n"); err != nil {

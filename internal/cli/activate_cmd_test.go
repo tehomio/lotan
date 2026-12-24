@@ -108,6 +108,17 @@ func TestActivateWritesSettingsFile(t *testing.T) {
 	if _, hasCodex := s.Subagents.AgentOverridesByProvider["openai-codex"]; hasCodex {
 		t.Errorf("%s agentOverridesByProvider unexpectedly contains openai-codex", settings)
 	}
+
+	// A re-activation over a hand-edited binding says so on stderr and keeps
+	// the previous file.
+	handEditFirstBinding(t, settings)
+	code, _, errs = runCapture(t, "--repo", root, "activate", "claude")
+	if code != exitOK || !strings.Contains(errs, "activation: replaced 1 model binding(s) in "+settings) || strings.Count(errs, "\n") != 1 {
+		t.Fatalf("re-activate = %d, stderr %q; want one replaced-binding notice", code, errs)
+	}
+	if backups, _ := filepath.Glob(settings + ".bak-*"); len(backups) != 1 {
+		t.Errorf("backups = %v, want one beside %s", backups, settings)
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` writes the Pi persona settings from the tier ladder

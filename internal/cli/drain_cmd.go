@@ -48,6 +48,8 @@ func runDrainSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 		return runDrainDaemon(verb, rest, opts, stdout, stderr)
 	case drainLogsVerb:
 		return runDrainLogs(rest, opts, stdout, stderr)
+	case drainDeployAuthVerb:
+		return runDrainDeployAuth(rest, opts, stdout, stderr)
 	}
 	drainUsage(stderr)
 	return exitUsage
@@ -431,7 +433,7 @@ func runDrainAllow(argv []string, opts options, stdout, stderr io.Writer) int {
 }
 
 func drainUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain [-h] {add,remove,list,status,allow,start,stop,restart,logs} ...
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain [-h] {add,remove,list,status,allow,start,stop,restart,logs,deploy-auth} ...
 
 commands:
   add ID [--if-absent] [--max-priority N] [--note NOTE]
@@ -456,10 +458,14 @@ commands:
                 restart the drain daemon
   logs [TARGET] [--lines N] [-f|--follow]
                 print or follow the daemon log (<state dir>/drain.log)
+  deploy-auth [REPO] [--for DUR | --expires TIME | --no-expiry | --revoke]
+              [--note NOTE] [--json]
+                inspect, grant or revoke the repository's blanket deploy
+                authorization (operator only; a grant needs a lifetime)
 
 In a hub-worker repository ([server] mode = "worker") add, remove, list,
-status and allow manage lotan-server's shared drain list instead, with the
-hub's admin token: --hub-token-file PATH, else $LOTAN_HUB_ADMIN_TOKEN_FILE,
+status, allow and deploy-auth manage lotan-server's shared state instead, with
+the hub's admin token: --hub-token-file PATH, else $LOTAN_HUB_ADMIN_TOKEN_FILE,
 else [server] admin_token_file, else [server] token_file.
 `); err != nil {
 		return

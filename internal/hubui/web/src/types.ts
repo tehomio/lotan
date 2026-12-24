@@ -582,6 +582,56 @@ export interface HubRepoInfo {
   updatedAt: string;
   /** Unset when the hub has no tracker access. */
   tracker: TrackerView | null;
+  /** The repository's blanket deploy authorization; unset when it could not be evaluated (or an older hub). */
+  deployAuth?: HubDeployAuthStatus | null;
+}
+
+// Repo-level blanket deploy authorization (GET/PUT/DELETE
+// /api/v1/repos/{id}/deploy-auth). Times are RFC 3339 UTC.
+
+/** A grant's state: none, active, expired or revoked. */
+export type DeployAuthState = "none" | "active" | "expired" | "revoked";
+
+/** A repository's stored blanket deploy grant. */
+export interface HubDeployAuthGrant {
+  /** Opaque id; changes whenever the grant is replaced. */
+  grantId: string;
+  grantedBy: string;
+  grantedAt: string;
+  /** Empty when noExpiry. */
+  expiresAt: string;
+  noExpiry: boolean;
+  note: string;
+}
+
+/** A repository's deploy authorization, evaluated live against its release train's deploy hold. */
+export interface HubDeployAuthStatus {
+  hubRepoId: string;
+  /** Whether a grant is active now (not expired, not revoked). */
+  active: boolean;
+  /** Whether deploys are authorized in effect: an active grant and no deploy hold. */
+  effective: boolean;
+  status: DeployAuthState | (string & {});
+  deployHold: boolean;
+  /** Why deploys are held; empty when not held. */
+  holdReason: string;
+  /** The stored grant; null when status is none. */
+  grant: HubDeployAuthGrant | null;
+  revokedBy: string;
+  revokedAt: string;
+  revokeNote: string;
+  evaluatedAt: string;
+}
+
+/** The body of PUT deploy-auth: exactly one of duration, expiresAt or noExpiry. */
+export interface HubDeployAuthGrantRequest {
+  /** Go duration text, e.g. "4h" or "90m". */
+  duration?: string;
+  /** Absolute expiry, RFC 3339, in the future. */
+  expiresAt?: string;
+  noExpiry?: boolean;
+  /** Operator note, at most 256 bytes. */
+  note?: string;
 }
 
 export interface HubRepoList {
@@ -607,6 +657,8 @@ export interface HubDrainEntry {
 export interface HubDrainList {
   hubRepoId: string;
   drains: HubDrainEntry[];
+  /** The repository's blanket deploy authorization; unset when it could not be evaluated. */
+  deployAuth?: HubDeployAuthStatus | null;
 }
 
 export type LeaseState = "pending_ack" | "active" | "completing" | "released" | "expired" | "aborted";

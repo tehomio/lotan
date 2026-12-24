@@ -266,6 +266,7 @@ func New(opts Options) *Server {
 		RelayTimeout:        opts.RelayTimeout,
 		RepoName:            repoName,
 		OnSupervisorConnect: opts.OnSupervisorConnect,
+		DeployAuthState:     deployAuthStateFunc(opts.Store, opts.Now),
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
@@ -458,6 +459,9 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
 	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/deploy-auth", s.handleDeployAuthGet)
+	m.HandleFunc("PUT /api/v1/repos/{repoId}/deploy-auth", s.handleDeployAuthPut)
+	m.HandleFunc("DELETE /api/v1/repos/{repoId}/deploy-auth", s.handleDeployAuthDelete)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/devops/ingest", s.handleDevOpsIngest)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/summary", s.handleDevOpsSummary)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/series", s.handleDevOpsSeries)

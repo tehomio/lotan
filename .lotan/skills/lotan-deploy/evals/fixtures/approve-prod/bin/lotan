@@ -92,6 +92,9 @@ main() {
 EOF
       ;;
     ask*) echo "yes" ;;
+    "drain deploy-auth"*)
+      printf '%s\n' '{"schema":"lotan.drain.deploy-auth/v1","source":"standalone","active":false,"effective":false,"status":"none","deploy_hold":false,"reason":"no active blanket deploy authorization"}'
+      ;;
     "worktrees setup"* | "worktrees cleanup"* | "drain add"* | "molecule "* | done | blocked* | exhausted*)
       echo "ok"
       ;;

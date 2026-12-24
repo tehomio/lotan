@@ -676,7 +676,9 @@ func authorizeClient(ctx context.Context, reg *Registry, clientID string) error 
 
 // requireAuth guards /api/ except the session endpoint; /healthz and the
 // dashboard stay public so the browser can load the sign-in screen. A worker
-// token authenticates but is refused 403: workers never use the HTTP API. A
+// token authenticates but is refused 403: workers never use the HTTP API,
+// except the read-only GET /api/v1/repos/{repoId}/deploy-auth of a repository
+// in the worker's scope (workerReadRoute, workerRepoAllowed). A
 // supervisor token is limited to supervisorRoute's allowlist and, on
 // repo-scoped routes, to its Repos (see supervisorAdmitted). The principal is
 // attached to the request context for handlers (PrincipalFrom, requireHuman).
@@ -732,6 +734,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				}
 				writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 				return
+			case p.Role == RoleWorker && workerReadRoute(r):
+				// The one HTTP read a worker may make: its own repository's
+				// deploy authorization (repo scope checked here, fail closed).
+				r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+				if !s.workerRepoAllowed(w, r, p) {
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
 			case p.Role == RoleWorker:
 				if seg, ok := apiSegments(r); ok && humanOnlyRoute(r.Method, seg) {
 					// A worker reaching for a human-only action is audited
@@ -757,6 +768,40 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// workerReadRoute reports whether r is the canonical
+// GET /api/v1/repos/{repoId}/deploy-auth, the only HTTP route a worker token
+// may use.
+func workerReadRoute(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	seg, ok := apiSegments(r)
+	return ok && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "repos" && seg[4] == "deploy-auth"
+}
+
+// workerRepoAllowed checks the {repoId} of a workerReadRoute against the
+// worker's repository scope; an unknown repository is refused like an
+// unauthorized one (no existence oracle). It writes the refusal and returns
+// false when the request must not proceed.
+func (s *Server) workerRepoAllowed(w http.ResponseWriter, r *http.Request, p Principal) bool {
+	if s.opts.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "no hub store is configured")
+		return false
+	}
+	seg, _ := apiSegments(r)
+	repo, err := s.opts.Store.GetRepo(r.Context(), seg[3])
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+		return false
+	case p.AllowsRepo(repo.RepoName):
+		return true
+	}
+	writeError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", seg[3]))
+	return false
 }
 
 // alertWebhookSource reports whether r targets POST /api/v1/alerts/webhook/{source}
@@ -943,7 +988,8 @@ func (s *Server) authenticateSecurityIngest(w http.ResponseWriter, r *http.Reque
 }
 
 // requireHuman is the reusable guard for human-only endpoints (token admin,
-// client forget, approval decisions, release-train open and holds). It
+// client forget, approval decisions, release-train open and holds, deploy-auth
+// grant and revoke). It
 // reports whether the request may proceed; otherwise it has written a 403
 // (and audited the denial when the caller is a supervisor). Only a RoleAdmin
 // principal is human; a request with no principal fails closed. Handlers of
@@ -1002,7 +1048,8 @@ func apiSegments(r *http.Request) ([]string, bool) {
 // humanOnlyRoute reports whether the method and path segments (api v1 <area>
 // ...) are reserved for a human admin: token admin, client forget, approval
 // decisions, release-train open/holds, release-owner take/return,
-// defects/resume and epic acceptance waivers.
+// defects/resume, epic acceptance waivers and deploy-auth grants and
+// revocations.
 func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
 		return false
@@ -1033,6 +1080,11 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) >= 6 && seg[4] == "security" && seg[5] == "rotate" {
 			return true
 		}
+		// Blanket deploy authorization is granted and revoked only by a
+		// person; reading it is not human-only.
+		if len(seg) >= 5 && seg[4] == "deploy-auth" && method != http.MethodGet && method != http.MethodHead {
+			return true
+		}
 		// A storm pause or failed-rollback halt is lifted only by a person.
 		return method == http.MethodPost && len(seg) == 6 && seg[4] == "defects" && seg[5] == "resume"
 	}
@@ -1054,7 +1106,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "deploy", "defects", "soaks", "rollback", "devops", "security":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops", "security":
 				return true, seg[3], "", ""
 			}
 		}

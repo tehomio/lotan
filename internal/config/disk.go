@@ -56,6 +56,9 @@ type Disk struct {
 	ArchiveMaxDays int `toml:"archive_max_days"`
 	// Max total size in GiB for archived runs (0 disables size cap).
 	ArchiveMaxGiB float64 `toml:"archive_max_gib"`
+	// Max age in whole days for archived session handoffs under
+	// ~/.lotan/handoffs/<project>/archive/ (0 disables age pruning).
+	HandoffArchiveMaxDays int `toml:"handoff_archive_max_days"`
 	// Max completed runs retained in bench.sqlite (0 disables count cap).
 	BenchMaxRuns int `toml:"bench_max_runs"`
 	// Max age in whole days for completed bench runs (0 disables age cap).
@@ -92,6 +95,7 @@ func DefaultDisk() Disk {
 		NPMCacheMaxGiB:                 2.0,
 		ArchiveMaxDays:                 30,
 		ArchiveMaxGiB:                  2.0,
+		HandoffArchiveMaxDays:          30,
 		BenchMaxRuns:                   50,
 		BenchMaxDays:                   30,
 		BenchMaxGiB:                    1.0,
@@ -101,6 +105,11 @@ func DefaultDisk() Disk {
 		TmpMinAgeMinutes:               120,
 	}
 }
+
+// MaxDiskRetentionDays bounds the archive, handoff-archive and bench retention
+// keys (100 years). A larger TTL would overflow the time.AddDate cutoff into the
+// future and delete fresh files, so it is refused at load and clamped at prune.
+const MaxDiskRetentionDays = 36500
 
 func validateDisk(d Disk) error {
 	if d.HygieneIntervalMinutes < 0 || (d.Enabled && d.HygieneIntervalMinutes < 1) {
@@ -170,11 +179,24 @@ func validateDisk(d Disk) error {
 	}{
 		{"cache_max_age_days", d.CacheMaxAgeDays},
 		{"archive_max_days", d.ArchiveMaxDays},
+		{"handoff_archive_max_days", d.HandoffArchiveMaxDays},
 		{"bench_max_runs", d.BenchMaxRuns},
 		{"bench_max_days", d.BenchMaxDays},
 	} {
 		if n.value < 0 {
 			return errs.Configf("disk.%s must not be negative, not %d", n.name, n.value)
+		}
+	}
+	for _, n := range []struct {
+		name  string
+		value int
+	}{
+		{"archive_max_days", d.ArchiveMaxDays},
+		{"handoff_archive_max_days", d.HandoffArchiveMaxDays},
+		{"bench_max_days", d.BenchMaxDays},
+	} {
+		if n.value > MaxDiskRetentionDays {
+			return errs.Configf("disk.%s must be at most %d days, not %d", n.name, MaxDiskRetentionDays, n.value)
 		}
 	}
 	if d.GitMaintenanceIntervalHours < 0 || (d.GitMaintenanceEnabled && d.GitMaintenanceIntervalHours < 1) {

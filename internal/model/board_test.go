@@ -182,6 +182,7 @@ func TestForDomainNarrowsRunsAndCarriesEveryOtherFieldWhateverItIs(t *testing.T)
 	fetches := map[string]string{}
 	fetches["agentic"] = "2026-07-28T11:55:00Z"
 	populated := Board{
+		DeployAuth:         &DeployAuth{GrantID: "g1", NoExpiry: true},
 		RetiredMolecules:   []RetiredMolecule{{Root: "mol-old", Bead: "b"}},
 		Runs:               boardRuns(RunState{RunID: "tevel-a1", Lifecycle: LifecycleClaimed, Domain: "rust"}),
 		SchedulerQuestions: []Question{{ID: "s1", Text: "keep going?", Actor: events.ActorScheduler}},

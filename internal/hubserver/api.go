@@ -417,7 +417,7 @@ var sseJSON = protojson.MarshalOptions{EmitUnpopulated: true}
 // handleEvents streams registry changes as server-sent events: first a
 // snapshot (hub, clients, supervisors, one state per client with a state),
 // then clients, supervisors, state, terminals, drains and leases (and the
-// other repository-scoped) events as they happen, the full snapshot again
+// other repository-scoped, deploy-auth included) events as they happen, the full snapshot again
 // after a resync, and a keepalive comment every KeepAlive. A token that does
 // not cover every repository sees only the clients, supervisors and
 // repository events it covers; rows without a repository are hidden from it.
@@ -529,7 +529,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				if err == nil {
 					err = rc.Flush()
 				}
-			case ChangeDrains, ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs, ChangeReleasePipeline, ChangeDevOps, ChangeSecurity:
+			case ChangeDrains, ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs, ChangeReleasePipeline, ChangeDevOps, ChangeSecurity, ChangeDeployAuth:
 				if !repoAllowed(ev.HubRepoID) {
 					break
 				}

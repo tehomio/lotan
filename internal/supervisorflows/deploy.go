@@ -66,6 +66,10 @@ const DeployDecidedByOperator = "operator"
 // approved through lotan ask.
 const DeployDecidedByAsk = "ask"
 
+// DeployDecidedByBlanket is the DeployAttestation.DecidedBy of a deploy
+// approved under an active repo-level blanket deploy authorization grant.
+const DeployDecidedByBlanket = "blanket"
+
 // DeployAttestationSchema names the shape of a DeployAttestation.
 const DeployAttestationSchema = "lotan.supervisor.deploy-approval/v1"
 
@@ -89,6 +93,34 @@ type DeployBlastRadius struct {
 	Dangerous bool     `json:"dangerous"`
 	Matches   []string `json:"matches"`
 	Callout   string   `json:"callout"`
+}
+
+// BlanketDeployAuth describes a repo-level blanket deploy authorization grant
+// evaluated live at deploy-gate time.
+type BlanketDeployAuth struct {
+	GrantID   string
+	GrantedBy string
+	GrantedAt time.Time
+	ExpiresAt time.Time
+	NoExpiry  bool
+	Note      string
+	RevokedAt time.Time
+}
+
+// ActiveAt reports whether the blanket deploy authorization is active at now.
+// It fails closed on a nil receiver, empty GrantID, non-zero RevokedAt,
+// zero now, or missing/elapsed ExpiresAt when NoExpiry is false.
+func (b *BlanketDeployAuth) ActiveAt(now time.Time) bool {
+	if b == nil || b.GrantID == "" || !b.RevokedAt.IsZero() {
+		return false
+	}
+	if b.NoExpiry {
+		return true
+	}
+	if b.ExpiresAt.IsZero() || now.IsZero() {
+		return false
+	}
+	return now.Before(b.ExpiresAt)
 }
 
 // DeployDependent is a run held back by a deploy bead.
@@ -141,6 +173,13 @@ type DeployBead struct {
 	// NeverUnattended holds per-repository never_unattended guardrail tokens,
 	// unioned with env.Guardrails.NeverUnattended.
 	NeverUnattended []string
+	// DeployHold reports that deploy_hold is set for the bead's repository.
+	// When true, DeployFlow suppresses blanket settlement and exec dispatch
+	// without spending DeployExecKey.
+	DeployHold bool
+	// BlanketAuth carries the repository's live blanket deploy authorization
+	// grant, if any. Ignored when DeployHold is true.
+	BlanketAuth *BlanketDeployAuth
 	// Dependents are the exhausted or blocked runs to clear once the deploy
 	// bead is closed.
 	Dependents []DeployDependent
@@ -253,6 +292,10 @@ type DeployAttestation struct {
 	DecidedBy  string              `json:"decided_by"`
 	ApprovedAt time.Time           `json:"approved_at"`
 	Note       string              `json:"note,omitempty"`
+	GrantID    string              `json:"grant_id,omitempty"`
+	GrantedBy  string              `json:"granted_by,omitempty"`
+	GrantedAt  time.Time           `json:"granted_at,omitzero"`
+	ExpiresAt  time.Time           `json:"expires_at,omitzero"`
 	Scope      DeployApprovalScope `json:"scope"`
 }
 
@@ -434,7 +477,7 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		return nil, fmt.Errorf("reading card: %w", err)
 	}
 	blastOK := func() bool { return f.blastOK(ctx, d) }
-	askApproved := false
+	settledBy := ""
 	if decision == DeployNone {
 		var ok bool
 		if card, ok, err = f.publish(ctx, env, d, id); err != nil {
@@ -444,14 +487,14 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 	}
 	if decision == DeployPending {
 		// Runs for a fresh card and for one still pending, so a later lotan
-		// ask approval, or a retry after a failed Resolve, is honoured.
-		if decision, err = f.settle(ctx, env, d, id, blastOK); err != nil {
+		// ask approval, blanket grant, or retry after a failed Resolve is
+		// honoured.
+		if decision, settledBy, err = f.settle(ctx, env, d, id, blastOK); err != nil {
 			return nil, err
 		}
-		askApproved = decision == DeployApproved && d.AskApproved
 	}
-	if decision != DeployApproved {
-		return nil, nil // pending, or rejected by the operator
+	if decision != DeployApproved || d.DeployHold {
+		return nil, nil // pending, rejected by the operator, or held
 	}
 	// Spend the one-shot before the wake so a dispatch cannot repeat.
 	if _, err := env.Counters.Add(execKey, 1); err != nil {
@@ -461,21 +504,21 @@ func (f *DeployFlow) one(ctx context.Context, env Env, d DeployBead) ([]WakeExce
 		"persona": env.Config.Deploy.Persona, "title": Scrub(redact.Secrets(d.Title), 256),
 		"blast_radius": blastOnly(card.Details),
 	}
-	if att, ok := f.attest(ctx, env, d, card, askApproved); ok {
+	if att, ok := f.attest(ctx, env, d, card, settledBy); ok {
 		facts["approval_attestation"] = att.wakeFacts()
 	}
 	return []WakeException{deployWake(d, WakeDeployExec, WakeActionable, id,
 		fmt.Sprintf("deploy %s is approved: dispatch the %s deploy subagent", d.Bead, env.Config.Deploy.Persona), facts)}, nil
 }
 
-// attest records a person's approval of d on its bead through the source,
-// when the source can, so the dispatched deploy worker does not ask again. An
-// auto-approval is no person's approval and is never attested. The scope is
-// the card's: a card whose details do not parse, that carries no commit, or
-// whose files no longer match the bead's is not attested. A skip or failure
-// is logged and the deploy goes ahead without an attestation: the worker then
-// asks, as it always did.
-func (f *DeployFlow) attest(ctx context.Context, env Env, d DeployBead, card DeployCard, askApproved bool) (DeployAttestation, bool) {
+// attest records a person's or blanket grant's approval of d on its bead
+// through the source, when the source can, so the dispatched deploy worker
+// does not ask again. An auto-approval is no person's approval and is never
+// attested. The scope is the card's: a card whose details do not parse, that
+// carries no commit, or whose files no longer match the bead's is not
+// attested. A skip or failure is logged and the deploy goes ahead without an
+// attestation: the worker then asks, as it always did.
+func (f *DeployFlow) attest(ctx context.Context, env Env, d DeployBead, card DeployCard, settledBy string) (DeployAttestation, bool) {
 	att, ok := f.Source.(DeployAttester)
 	if !ok {
 		return DeployAttestation{}, false
@@ -483,8 +526,13 @@ func (f *DeployFlow) attest(ctx context.Context, env Env, d DeployBead, card Dep
 	by := card.DecidedBy
 	switch {
 	case by == DeployDecidedByOperator:
-	case askApproved:
+	case settledBy == DeployDecidedByAsk:
 		by = DeployDecidedByAsk
+	case by == DeployDecidedByBlanket || settledBy == DeployDecidedByBlanket:
+		if !d.BlanketAuth.ActiveAt(env.Now) {
+			return DeployAttestation{}, false
+		}
+		by = DeployDecidedByBlanket
 	default:
 		return DeployAttestation{}, false
 	}
@@ -516,6 +564,19 @@ func (f *DeployFlow) attest(ctx context.Context, env Env, d DeployBead, card Dep
 			Dangerous: details.Dangerous, BlastMatches: boundedList(details.Matches, deployMaxMatches, deployMatchBytes),
 		},
 	}
+	if by == DeployDecidedByBlanket {
+		a.GrantID = d.BlanketAuth.GrantID
+		a.GrantedBy = d.BlanketAuth.GrantedBy
+		if !d.BlanketAuth.GrantedAt.IsZero() {
+			a.GrantedAt = d.BlanketAuth.GrantedAt.UTC()
+		}
+		if !d.BlanketAuth.NoExpiry && !d.BlanketAuth.ExpiresAt.IsZero() {
+			a.ExpiresAt = d.BlanketAuth.ExpiresAt.UTC()
+		}
+		if d.BlanketAuth.Note != "" {
+			a.Note = Scrub(redact.Secrets(d.BlanketAuth.Note), deployNoteBytes)
+		}
+	}
 	recorded, err := att.AttestDeploy(ctx, d, a)
 	if err != nil {
 		if env.Logf != nil {
@@ -529,11 +590,18 @@ func (f *DeployFlow) attest(ctx context.Context, env Env, d DeployBead, card Dep
 // wakeFacts is the compact part of a that fits a deploy-exec wake; the full
 // record stays in the bead's supervisor_deploy_approval metadata.
 func (a DeployAttestation) wakeFacts() map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"schema": a.Schema, "approval_id": a.ApprovalID, "verdict": a.Verdict, "decided_by": a.DecidedBy,
 		"approved_at": a.ApprovedAt.UTC().Format(time.RFC3339),
 		"scope":       map[string]any{"bead": a.Scope.Bead, "commit": a.Scope.Commit, "dangerous": a.Scope.Dangerous},
 	}
+	if a.GrantID != "" {
+		out["grant_id"] = a.GrantID
+	}
+	if a.GrantedBy != "" {
+		out["granted_by"] = a.GrantedBy
+	}
+	return out
 }
 
 // blastOnly is the blast-radius part of a card's details, in the
@@ -677,30 +745,65 @@ func (e *NotReadyError) Unwrap() error {
 }
 
 // settle applies the approve-or-wait policy to a pending card and returns its
-// decision. A lotan ask approval wins; otherwise the card is auto-approved
-// only when require_approval is false, no never_unattended guardrail applies
-// and blast_radius.py ran cleanly (blastOK is called lazily). The
-// never_unattended check is never skipped, whatever require_approval says.
-func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id string, blastOK func() bool) (DeployDecision, error) {
-	var note string
+// decision and who settled it (DeployDecidedByAsk, DeployDecidedByBlanket, or
+// "" for an auto-approval or pending card). DeployHold always leaves the card
+// pending. Otherwise a lotan ask approval wins, then an active BlanketAuth
+// (which waives require_approval and a dangerous or failed blast_radius.py,
+// but never a bead labelled needs-spec or needs-human or carrying a
+// never_unattended token: such a bead stays pending for a person); otherwise the card is auto-approved only when
+// require_approval is false, no never_unattended guardrail applies and
+// blast_radius.py ran cleanly (blastOK is called lazily).
+func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id string, blastOK func() bool) (DeployDecision, string, error) {
+	if d.DeployHold {
+		return DeployPending, "", nil
+	}
+	var note, settledBy string
 	switch {
 	case d.AskApproved:
 		note = "approved by the operator through lotan ask"
+		settledBy = DeployDecidedByAsk
+	case d.BlanketAuth.ActiveAt(env.Now) && UnattendedLabelGuardrail(d.Labels, effectiveDeployGuardrails(env, d).NeverUnattended) == "":
+		note = blanketApprovalNote(d.BlanketAuth)
+		settledBy = DeployDecidedByBlanket
 	case effectiveRequireApproval(env, d):
-		return DeployPending, nil
+		return DeployPending, "", nil
 	default:
 		if guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, effectiveDeployGuardrails(env, d)); guard != "" {
-			return DeployPending, nil // never_unattended forces a human
+			return DeployPending, "", nil // never_unattended forces a human
 		}
 		if !blastOK() {
-			return DeployPending, nil
+			return DeployPending, "", nil
 		}
 		note = "auto-approved: require_approval is false and no never_unattended guardrail applies"
 	}
 	if err := f.Approvals.Resolve(ctx, id, DeployApproved, note); err != nil {
-		return DeployPending, fmt.Errorf("approving card: %w", err)
+		return DeployPending, "", fmt.Errorf("approving card: %w", err)
 	}
-	return DeployApproved, nil
+	return DeployApproved, settledBy, nil
+}
+
+// blanketApprovalNotePrefix opens the decision note of every deploy card the
+// flow settles under a blanket grant; IsBlanketApprovalNote recognises it.
+const blanketApprovalNotePrefix = "approved under blanket deploy authorization"
+
+// IsBlanketApprovalNote reports whether note is the decision note of a deploy
+// card the flow settled under a blanket grant (the card's decided_by is the
+// supervisor actor, so the note is the marker). Such an approval stands only
+// while the grant is live and the bead clears UnattendedLabelGuardrail.
+func IsBlanketApprovalNote(note string) bool {
+	return strings.HasPrefix(note, blanketApprovalNotePrefix)
+}
+
+func blanketApprovalNote(b *BlanketDeployAuth) string {
+	msg := blanketApprovalNotePrefix + " (grant " + b.GrantID
+	if b.GrantedBy != "" {
+		msg += " by " + b.GrantedBy
+	}
+	msg += ")"
+	if b.Note != "" {
+		msg += ": " + b.Note
+	}
+	return Scrub(redact.Secrets(msg), deployNoteBytes)
 }
 
 // details is the card's bounded JSON; a nil summary (no script) is empty.

@@ -341,10 +341,11 @@ type Options struct {
 	Sandbox *config.Sandbox
 	// SandboxSpec names the directories the sandbox is built around. Run fills
 	// WorktreeDir (the working directory), StateRunDir (the journal's
-	// directory), SchedulerRunDir (<StateDir>/runs/_scheduler), Proxy and
-	// AllowCredentialPaths when empty, and Network and the extra paths from
-	// Sandbox. It creates SchedulerRunDir and OpenSpecRoot 0700 before Wrap,
-	// and applies the WrapResult's environment delta to the agent.
+	// directory), SchedulerRunDir (<StateDir>/runs/_scheduler), HubStateDir
+	// (<StateDir>/hub-state), Proxy and AllowCredentialPaths when empty, and
+	// Network and the extra paths from Sandbox. It creates SchedulerRunDir,
+	// HubStateDir, and OpenSpecRoot 0700 before Wrap, and applies the
+	// WrapResult's environment delta to the agent.
 	SandboxSpec sandbox.Spec
 	// SandboxHost is the sandbox package's injectable host; the zero value is
 	// the real machine.
@@ -659,6 +660,9 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 	if spec.SchedulerRunDir == "" && opts.StateDir != "" {
 		spec.SchedulerRunDir = filepath.Join(opts.StateDir, "runs", config.SchedulerRunID)
 	}
+	if spec.HubStateDir == "" && opts.StateDir != "" {
+		spec.HubStateDir = filepath.Join(opts.StateDir, "hub-state")
+	}
 	if spec.RepoDir == "" {
 		spec.RepoDir = opts.Repo
 	}
@@ -681,16 +685,17 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 			}
 		}
 	}
-	// The sandbox binds these read-write, and a bind needs an existing source:
+	// The sandbox binds these (SchedulerRunDir and OpenSpecRoot read-write,
+	// HubStateDir read-only), and a bind needs an existing source:
 	// create them private (0700) on the host now, before the sandbox hides the
 	// rest of the private root from the agent. An OpenSpec root inside the repo
 	// is not bound (the sandbox drops it), so it is not created either.
-	dirs := []string{spec.SchedulerRunDir}
+	dirs := []string{spec.SchedulerRunDir, spec.HubStateDir}
 	if !withinDir(spec.OpenSpecRoot, spec.RepoDir) {
 		dirs = append(dirs, spec.OpenSpecRoot)
 	}
 	for _, dir := range dirs {
-		if err := ensurePrivateHostDir(dir); err != nil {
+		if err := ensurePrivateHostDir(dir, dir == spec.HubStateDir); err != nil {
 			return bare, nil, err
 		}
 	}
@@ -711,14 +716,19 @@ func withinDir(p, root string) bool {
 }
 
 // ensurePrivateHostDir creates dir 0700: through fspath's verified walk under
-// ~/.shachar, plainly anywhere else (a custom --state-dir, ~/.lotan).
-func ensurePrivateHostDir(dir string) error {
+// ~/.shachar, plainly anywhere else (a custom --state-dir, ~/.lotan). When
+// tightenMode is true, an existing directory outside private roots is also
+// chmodded to 0700.
+func ensurePrivateHostDir(dir string, tightenMode bool) error {
 	if dir == "" {
 		return nil
 	}
 	err := fspath.EnsurePrivateDir(dir)
 	if errors.Is(err, fspath.ErrOutsidePrivateRoot) {
 		err = os.MkdirAll(dir, 0o700)
+		if err == nil && tightenMode {
+			err = os.Chmod(dir, 0o700)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("preparing sandbox directory %s: %w", dir, err)

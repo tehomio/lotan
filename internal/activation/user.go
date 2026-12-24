@@ -49,6 +49,9 @@ type UserResult struct {
 	Settings string
 	// Changed is true when ActivateUser wrote Settings.
 	Changed bool
+	// Replaced reports the model bindings the write overwrote (a hand edit
+	// differing from the tier ladder) and their backup; zero when none.
+	Replaced Replacement
 }
 
 // ActivateUser merges the user-scope tier ladder's subagent bindings into the
@@ -58,7 +61,9 @@ type UserResult struct {
 // ~/.lotan/overlay personas (Layout.UserLayerDir); no repository file is read. A symlinked, non-regular or malformed settings file
 // is refused and left untouched, as is any refusal before the write. The file
 // is rewritten atomically, with its existing mode (group/other write bits
-// dropped) or 0600 when new, and only when the rendered bytes differ.
+// dropped) or 0600 when new, and only when the rendered bytes differ. When the
+// rewrite changes or drops a model binding the file held, the previous file is
+// first copied to settings.json.bak-<UTC stamp> and the result reports it.
 func ActivateUser(opts UserOptions) (UserResult, error) {
 	home, err := resolveUserHome(opts.HomeDir)
 	if err != nil {
@@ -94,6 +99,11 @@ func ActivateUser(opts UserOptions) (UserResult, error) {
 	res := UserResult{Settings: settingsFile}
 	if settingsData != nil && bytes.Equal(rendered, settingsData) {
 		return res, nil
+	}
+	if settingsData != nil {
+		if res.Replaced, err = backupReplaced(settingsFile, settingsData, rendered); err != nil {
+			return UserResult{}, err
+		}
 	}
 	if err := writeUserSettings(home, piDir, rendered, mode); err != nil {
 		return UserResult{}, err

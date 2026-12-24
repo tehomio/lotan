@@ -357,8 +357,10 @@ reconcile all share it:
   `~/.beads/formulas/` and harness entries into their harness directories.
   It holds `Entries()`, harness entries included, plus the inlined persona
   agents described under
-  [User-scope persona agents](#user-scope-persona-agents), the agy supervisor
-  skill wrappers, and the user render under `rendered/`
+  [User-scope persona agents](#user-scope-persona-agents), the agy plugin
+  skill wrappers of the supervisor skills and `lotan-session-handoff`
+  (`adapters.RenderUserGeminiSkills`, so an interactive agy session reaches
+  the handoff skill from any directory), and the user render under `rendered/`
   (`~/.lotan/user-assets/rendered/`): every core adapter plus the
   `~/.lotan/overlay/` layer, each skill wrapper pointing at its source by
   absolute path. Every repo-relative `.lotan/<file>` reference in the
@@ -429,7 +431,10 @@ a consumer repository, alongside re-rendering
 `$PI_CODING_AGENT_DIR/settings.json`, keeping every other key
 (`defaultProvider`, `defaultModel`, `packages`, other `subagents` keys) and
 writing no `subagents.modelScope`; a symlinked, non-regular or malformed
-settings file is refused and left alone.
+settings file is refused and left alone. A merge that changes or drops a model
+binding the file held (a hand edit, say) first copies the file to
+`settings.json.bak-<UTC stamp>` (0600) and prints one `activation: replaced N
+model binding(s) ...` line to stderr naming the entries and the backup.
 
 ### Dual-tier agy agent placement
 

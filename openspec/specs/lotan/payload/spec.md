@@ -422,3 +422,26 @@ The embedded payload SHALL ship strictly read-only `.lotan/personas/review-appse
 #### Scenario: Diff matching security_trigger runs review-appsec
 - **WHEN** a Build diff modifies a path matching `lifecycle.security_trigger.value`
 - **THEN** `review-gate` spawns `review-appsec` (blocking on concrete exploitable flaws only) and records advisory notes for hardening
+
+### Requirement: Core `lotan-session-handoff` skill in the payload and every render
+
+The embedded payload SHALL bundle `.lotan/skills/lotan-session-handoff.md` and its one-hop reference `.lotan/skills/lotan-session-handoff/references/template.md` (its `evals/` and `tests/` excluded from the archive). Like every core skill it SHALL render a passively advertised wrapper (no `disable-model-invocation: true`, no lint-first preamble) into the source checkout, the user render and each consumer repository render, so Pi reaches it in every directory through the rendered skill suite. The user scope SHALL also install its `agy` plugin wrapper.
+
+#### Scenario: Every render carries the handoff wrapper
+
+- **WHEN** `lotan init --yes` runs outside a repository, and `mise run go:adapters:render` runs in the source checkout
+- **THEN** `~/.lotan/user-assets/rendered/.agents/skills/lotan-session-handoff/SKILL.md` and `.agents/skills/lotan-session-handoff/SKILL.md` exist carrying `GeneratedMarker` and the skill's own description, neither carries `disable-model-invocation: true` nor the `lotan skill lint` preamble, and `lotan verify` exits `0`
+
+### Requirement: Best-effort bead-close handoff cleanup in `bead_tracker.py`
+
+On `close --bead <id>`, `.lotan/scripts/bead_tracker.py` SHALL run a best-effort, non-fatal stdlib-only sweep deleting regular `.md` files directly inside `~/.lotan/handoffs/<project>/` and `~/.lotan/handoffs/<project>/archive/` whose YAML frontmatter `bead:` scalar equals `<id>`. It SHALL refuse symlinks and path traversal outside `~/.lotan/handoffs/` and never alter `close`'s exit status.
+
+#### Scenario: Closing a bead deletes matching active and archived handoffs only
+
+- **WHEN** `~/.lotan/handoffs/proj/20261222-100000-work.md` (active) and `~/.lotan/handoffs/proj/archive/20261221-090000-work.md` (archived) declare `bead: lotan-h1` in YAML frontmatter, while sibling files declare `bead: lotan-h10` or carry no frontmatter, and `bead_tracker.py close --bead lotan-h1` succeeds
+- **THEN** both `lotan-h1` handoff files are deleted, the `lotan-h10` and frontmatter-less files remain untouched, and `close` exits `0`
+
+#### Scenario: Symlinked handoff files and directories are refused without failing close
+
+- **WHEN** `~/.lotan/handoffs/proj/link.md` is a symbolic link to an external `.md` file carrying `bead: lotan-h1` and `bead_tracker.py close --bead lotan-h1` runs
+- **THEN** the external target file is untouched and `close` still exits `0`

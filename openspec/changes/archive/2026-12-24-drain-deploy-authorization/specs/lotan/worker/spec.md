@@ -1,10 +1,10 @@
 # lotan/worker Specification Delta
 
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
 
-At `lotan-deploy` step 2 (`approve`), workers SHALL query `lotan drain deploy-auth --json` live: stop immediately when `deploy_hold` is true; when `effective` is true, post the rollout plan, record a `supervisor_deploy_approval` attestation (`decided_by: "blanket"` + grant fields), waive step-2 `lotan ask` (including `dangerous` `blast_radius` and `never_unattended`), and continue to step 3; otherwise fail closed to `lotan ask`.
+At `lotan-deploy` step 2 (`approve`), workers SHALL query `lotan drain deploy-auth --json` live: stop immediately when `deploy_hold` is true; when `effective` is true, post the rollout plan, record a `supervisor_deploy_approval` attestation (`decided_by: "blanket"` + grant fields), waive step-2 `lotan ask` (including a `dangerous` `blast_radius`, but never for a bead carrying a `never_unattended` token), and continue to step 3; otherwise fail closed to `lotan ask`. Neither a blanket grant nor an attestation overrides the default-branch rule.
 
 #### Scenario: Mid-window revocation forces human ask on running worker pane
 

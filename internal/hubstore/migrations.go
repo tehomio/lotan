@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -639,6 +640,24 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 		`CREATE INDEX idx_hub_security_audits_repo
   ON hub_security_audits (hub_repo_id, started_at DESC)`,
 	}},
+	{
+		version: 12,
+		// Repo-level blanket deploy authorization: one grant row per repo.
+		statements: []string{
+			`CREATE TABLE hub_deploy_auth (
+  hub_repo_id  TEXT PRIMARY KEY REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  grant_id     TEXT NOT NULL,
+  granted_by   TEXT NOT NULL,
+  granted_at   TEXT NOT NULL,
+  expires_at   TEXT,
+  no_expiry    INTEGER NOT NULL DEFAULT 0,
+  note         TEXT NOT NULL DEFAULT '',
+  revoked_by   TEXT NOT NULL DEFAULT '',
+  revoked_at   TEXT,
+  revoke_note  TEXT NOT NULL DEFAULT ''
+)`,
+		},
+	},
 }
 
 // LatestSchemaVersion returns the highest migration version defined by hubstore.
@@ -650,6 +669,17 @@ func LatestSchemaVersion() int {
 		}
 	}
 	return maxVer
+}
+
+// SchemaVersions returns every registered migration version, ascending. The
+// versions need not be contiguous.
+func SchemaVersions() []int {
+	vers := make([]int, 0, len(migrations))
+	for _, m := range migrations {
+		vers = append(vers, m.version)
+	}
+	slices.Sort(vers)
+	return vers
 }
 
 // MigrateTo applies pending migrations up to and including maxVersion on the

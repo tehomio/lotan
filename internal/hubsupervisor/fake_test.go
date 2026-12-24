@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/hubcloseout"
@@ -23,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -578,4 +580,18 @@ func (f *fakeEscalations) state(supervisorID string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// fakeWakeFlow emits one preset WakeException on Tick, letting tests drive
+// DeployRunner directly with a specific wake (including stale wake facts).
+type fakeWakeFlow struct {
+	name string
+	wake supervisorflows.WakeException
+}
+
+func (f fakeWakeFlow) Name() string                             { return f.name }
+func (f fakeWakeFlow) Enabled(config.Supervisor) bool           { return true }
+func (f fakeWakeFlow) Interval(config.Supervisor) time.Duration { return time.Minute }
+func (f fakeWakeFlow) Tick(context.Context, supervisorflows.Env) ([]supervisorflows.WakeException, error) {
+	return []supervisorflows.WakeException{f.wake}, nil
 }

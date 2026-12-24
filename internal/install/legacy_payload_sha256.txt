@@ -1,12 +1,16 @@
 # SHA-256 digests of every legacy home-root core file (~/.lotan/{adapters/*.toml,
 # adapters/templates,personas,schemas,scripts,skills,workflows}, skill test and
-# eval directories excluded) that a stable v* release published, one per line.
-# A legacy file with one of these digests is a release's unedited payload copy
-# and is retired even when the current payload changed it (see
-# RetireLegacyUserCore). Regenerate this list whenever a new stable v* release
-# ships (checked automatically by TestLegacyPayloadDigestsCoverAllStableReleases),
-# from a clone with every tag (`git fetch --tags origin`):
-#   for t in $(git tag -l 'v*' | grep -v -- -); do git ls-tree -r "$t" -- .lotan; done |
+# eval directories excluded) that a stable release up to v0.21.0 published, one
+# per line. A legacy file with one of these digests is a release's unedited
+# payload copy and is retired even when the current payload changed it (see
+# RetireLegacyUserCore).
+#
+# The list is frozen at v0.21.0, the last release whose user install wrote the
+# home-root core: from v0.22.0 on the user core lives in ~/.lotan/user-assets,
+# so no later release leaves files in these directories and a new release tag
+# needs no update here (checked by TestLegacyPayloadDigestsCoverAllStableReleases).
+# Generated from a clone with every tag (`git fetch --tags origin`):
+#   for t in $(git tag -l 'v*' | grep -v -- - | sort -V | awk '{print} /^v0\.21\.0$/{exit}'); do git ls-tree -r "$t" -- .lotan; done |
 #     awk -F'\t' '$2 ~ /^\.lotan\/(adapters\/[^\/]+\.toml|(adapters\/templates|personas|schemas|scripts|skills|workflows)\/)/ && $2 !~ /^\.lotan\/(skills|workflows)\/[^\/]+\/(evals|tests)\// {split($1, m, " "); print m[3]}' |
 #     sort -u | while read -r blob; do git cat-file blob "$blob" | sha256sum | cut -d' ' -f1; done | sort -u
 017132ae3e5e275d6233bee3779966d6f28573a33dd85fd9e8486f0ef1e35d11

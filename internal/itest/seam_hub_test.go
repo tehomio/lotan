@@ -5,8 +5,9 @@ package itest_test
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
 // release-train gate and branch sync, the epic acceptance gate, escaped-defect
-// ingest, soak rollback and circuit breakers, and the agentic release pipeline
-// (IT-HUB-01..04, 06, 09..17, 20). Every
+// ingest, soak rollback and circuit breakers, the agentic release pipeline,
+// and blanket deploy authorization and its worker mirror
+// (IT-HUB-01..04, 06, 09..18, 20). Every
 // scenario runs the compiled lotan-server over a real SQLite hub store and
 // compiled lotan loops, stubbing only the external edges: the shared Dolt
 // tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
@@ -56,6 +57,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/itest"
@@ -5725,6 +5727,248 @@ func doltIDs(children []DoltIssue) []string {
 		ids[i] = c.ID
 	}
 	return ids
+}
+
+// ---- IT-HUB-18 --------------------------------------------------------------
+
+// hubDeployAuthView is the HubDeployAuthStatus of GET/PUT/DELETE
+// /api/v1/repos/{repoId}/deploy-auth.
+type hubDeployAuthView struct {
+	Status     string `json:"status"`
+	Active     bool   `json:"active"`
+	Effective  bool   `json:"effective"`
+	DeployHold bool   `json:"deployHold"`
+	RevokedBy  string `json:"revokedBy"`
+	RevokeNote string `json:"revokeNote"`
+	Grant      *struct {
+		GrantID  string `json:"grantId"`
+		NoExpiry bool   `json:"noExpiry"`
+		Note     string `json:"note"`
+	} `json:"grant"`
+}
+
+// hubDeployAuthCall sends one deploy-auth request and decodes a 200 answer.
+func hubDeployAuthCall(t testing.TB, s *Server, method, token string, body any) (int, hubDeployAuthView) {
+	t.Helper()
+	code, raw := hubCall(t, s, method, hubRepoPath+"/deploy-auth", token, body)
+	var view hubDeployAuthView
+	if code == http.StatusOK {
+		if err := json.Unmarshal(raw, &view); err != nil {
+			t.Fatalf("%s deploy-auth: decode %s: %v", method, raw, err)
+		}
+	}
+	return code, view
+}
+
+// hubPaneDeployAuth is the lotan.drain.deploy-auth/v1 document a worker pane
+// reads from `lotan --json drain deploy-auth`.
+type hubPaneDeployAuth struct {
+	Source    string `json:"source"`
+	Active    bool   `json:"active"`
+	Effective bool   `json:"effective"`
+	Status    string `json:"status"`
+	Grant     *struct {
+		GrantID string `json:"grant_id"`
+	} `json:"grant"`
+}
+
+// hubPaneDeployAuthDoc runs `lotan --json drain deploy-auth` in e and decodes
+// the document, requiring a clean exit and the v1 schema.
+func hubPaneDeployAuthDoc(t testing.TB, e *Env) hubPaneDeployAuth {
+	t.Helper()
+	res := e.Lotan(t.Context(), "--json", "drain", "deploy-auth")
+	if res.Code != 0 {
+		t.Fatalf("lotan drain deploy-auth: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var doc struct {
+		hubPaneDeployAuth
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil || doc.Schema != "lotan.drain.deploy-auth/v1" {
+		t.Fatalf("lotan drain deploy-auth printed %q (%v), want lotan.drain.deploy-auth/v1", res.Stdout, err)
+	}
+	return doc.hubPaneDeployAuth
+}
+
+// TestITHubBlanketDeployAuthAPIAndWorkerMirror: a real lotan-server and a
+// worker-mode loop over the hub's gRPC stream. The repository's blanket deploy
+// authorization is readable with an admin, a repository-scoped supervisor or
+// a repository-scoped worker token (never another repository's), but only a
+// human admin may grant or revoke it: a worker and a supervisor get 403 and
+// every malformed grant 400 with the grant unchanged. A grant and a
+// revocation are audited, and the hub pushes each to the connected worker,
+// whose host-side mirror <state>/hub-state/deploy-auth.json is replaced
+// atomically (mode 0600, no temp file left behind) and is what a worker pane
+// (`lotan drain deploy-auth` under $LOTAN_HUB_LEASE) reads. When the hub goes
+// away the mirror is rewritten disconnected, so the pane fails closed even
+// though the last grant it saw was active.
+func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-18",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push",
+			"openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization",
+		},
+	})
+	e := NewEnv(t)
+	e.InstallShim("bd", &BdState{Actor: "itest"})
+	dolt := StartDolt(t)
+	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt))
+	waitHubRepo(t, s)
+	workerToken := mintWorkerToken(t, s, "w-app", hubRepoName)
+	otherWorker := mintWorkerToken(t, s, "w-other", "org/other")
+	supToken := mintToken(t, s, "sup-app", "supervisor", hubRepoName)
+
+	// ---- who may read ----
+	for _, c := range []struct {
+		name, token string
+		want        int
+	}{
+		{"no token", "", http.StatusUnauthorized},
+		{"another repository's worker", otherWorker, http.StatusForbidden},
+		{"the repository's worker", workerToken, http.StatusOK},
+		{"the repository's supervisor", supToken, http.StatusOK},
+		{"the admin", s.Token, http.StatusOK},
+	} {
+		code, view := hubDeployAuthCall(t, s, http.MethodGet, c.token, nil)
+		if code != c.want || (code == http.StatusOK && (view.Status != "none" || view.Active || view.Effective)) {
+			t.Errorf("GET deploy-auth with %s = %d %+v, want %d and no grant", c.name, code, view, c.want)
+		}
+	}
+	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/repos/org%2Fnone/deploy-auth", s.Token, nil); code != http.StatusNotFound {
+		t.Errorf("GET deploy-auth of an unknown repository = %d %s, want 404", code, body)
+	}
+
+	// ---- who may write, and what ----
+	grant := map[string]any{"duration": "1h", "note": "ship the sprint"}
+	for _, c := range []struct{ name, token string }{{"a worker", workerToken}, {"a supervisor", supToken}, {"another repository's worker", otherWorker}} {
+		if code, _ := hubDeployAuthCall(t, s, http.MethodPut, c.token, grant); code != http.StatusForbidden {
+			t.Errorf("PUT deploy-auth by %s = %d, want 403", c.name, code)
+		}
+		if code, _ := hubDeployAuthCall(t, s, http.MethodDelete, c.token, nil); code != http.StatusForbidden {
+			t.Errorf("DELETE deploy-auth by %s = %d, want 403", c.name, code)
+		}
+	}
+	// One representative malformed body; the hubserver unit tests cover the rest.
+	if code, _ := hubDeployAuthCall(t, s, http.MethodPut, s.Token, map[string]any{"duration": "1h", "noExpiry": true}); code != http.StatusBadRequest {
+		t.Errorf("PUT deploy-auth with two lifetimes = %d, want 400", code)
+	}
+	if _, view := hubDeployAuthCall(t, s, http.MethodGet, s.Token, nil); view.Status != "none" {
+		t.Fatalf("deploy-auth after refused writes = %+v, want none", view)
+	}
+
+	// ---- a connected worker mirrors every change ----
+	tokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, tokenFile, workerToken+"\n", 0o600)
+	loop := hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt}
+	loop.configure()
+	loop.start("lotan loop (worker)")
+	waitClient(t, s, "the worker-token loop to register and connect", func(c *hubpb.ClientInfo) bool {
+		return c.GetMode() == "worker" && c.GetRepoName() == hubRepoName
+	})
+	paths := e.Lotan(t.Context(), "--json", "config", "--paths")
+	var dirs struct {
+		StateDir string `json:"effective_state_dir"`
+	}
+	if err := json.Unmarshal([]byte(paths.Stdout), &dirs); err != nil || dirs.StateDir == "" {
+		t.Fatalf("lotan config --paths = %v\n%s%s", err, paths.Stdout, paths.Stderr)
+	}
+	waitMirror := func(desc string, ok func(hubclient.DeployAuthMirror) bool) hubclient.DeployAuthMirror {
+		t.Helper()
+		var m hubclient.DeployAuthMirror
+		WaitFor(t, hubWait, "the worker's hub-state mirror to show "+desc, func() bool {
+			var err error
+			m, err = hubclient.LoadDeployAuthMirror(dirs.StateDir)
+			return err == nil && ok(m)
+		})
+		return m
+	}
+	// The hub pushes the (empty) state as soon as the worker connects.
+	waitMirror("a connected repository with no grant", func(m hubclient.DeployAuthMirror) bool {
+		return m.Connected && m.Status == "none" && m.GrantID == ""
+	})
+
+	// A worker pane ($LOTAN_HUB_LEASE) reads that mirror.
+	e.Setenv("LOTAN_HUB_LEASE", "lease-itest")
+	pane := func() hubPaneDeployAuth { return hubPaneDeployAuthDoc(t, e) }
+	if doc := pane(); doc.Source != "hub-mirror" || doc.Status != "none" || doc.Effective {
+		t.Errorf("pane deploy-auth before any grant = %+v, want hub-mirror, none, not effective", doc)
+	}
+
+	code, granted := hubDeployAuthCall(t, s, http.MethodPut, s.Token, grant)
+	if code != http.StatusOK || granted.Status != "active" || !granted.Active || !granted.Effective || granted.Grant == nil ||
+		granted.Grant.GrantID == "" || granted.Grant.Note != "ship the sprint" {
+		t.Fatalf("PUT deploy-auth = %d %+v, want 200 with an active, effective grant carrying its note", code, granted)
+	}
+	m := waitMirror("the new grant", func(m hubclient.DeployAuthMirror) bool { return m.GrantID == granted.Grant.GrantID })
+	if !m.Connected || !m.Active || !m.Effective || m.Status != "active" || m.Note != "ship the sprint" || m.HubRepoID != hubRepoName {
+		t.Errorf("mirror after the grant = %+v, want a connected, active, effective grant for %s", m, hubRepoName)
+	}
+	if doc := pane(); doc.Status != "active" || !doc.Effective || doc.Grant == nil || doc.Grant.GrantID != granted.Grant.GrantID {
+		t.Errorf("pane deploy-auth after the grant = %+v, want the hub's grant %s", doc, granted.Grant.GrantID)
+	}
+
+	// The mirror is a private file in a private directory, and the atomic
+	// replace leaves no temp file behind.
+	dir := hubclient.HubStateDir(dirs.StateDir)
+	if fi, err := os.Stat(hubclient.DeployAuthMirrorPath(dirs.StateDir)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("mirror file: %v mode %v, want 0600", err, fi)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("hub-state directory: %v mode %v, want 0700", err, fi)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "deploy-auth.json" {
+		t.Errorf("hub-state directory holds %v (%v), want only deploy-auth.json", entries, err)
+	}
+
+	// A re-grant replaces the grant; the revocation ends it, and is idempotent.
+	code, regrant := hubDeployAuthCall(t, s, http.MethodPut, s.Token, map[string]any{"noExpiry": true})
+	if code != http.StatusOK || regrant.Grant == nil || !regrant.Grant.NoExpiry || regrant.Grant.GrantID == granted.Grant.GrantID {
+		t.Fatalf("PUT deploy-auth --no-expiry = %d %+v, want a new no-expiry grant replacing %s", code, regrant, granted.Grant.GrantID)
+	}
+	waitMirror("the replacing grant", func(m hubclient.DeployAuthMirror) bool { return m.GrantID == regrant.Grant.GrantID && m.NoExpiry })
+	for i := range 2 {
+		code, revoked := hubDeployAuthCall(t, s, http.MethodDelete, s.Token, map[string]any{"note": "freeze"})
+		if code != http.StatusOK || revoked.Status != "revoked" || revoked.Active || revoked.Effective {
+			t.Fatalf("DELETE deploy-auth #%d = %d %+v, want 200 and a revoked, not effective grant", i+1, code, revoked)
+		}
+	}
+	waitMirror("the revocation", func(m hubclient.DeployAuthMirror) bool { return m.Status == "revoked" && !m.Active && !m.Effective })
+	if doc := pane(); doc.Status != "revoked" || doc.Effective {
+		t.Errorf("pane deploy-auth after the revocation = %+v, want revoked, not effective", doc)
+	}
+
+	// Both changes are audited: the two grants and the two revocations (the repeat is idempotent
+	// but still audited).
+	for action, want := range map[string]int{"deploy_auth.grant": 2, "deploy_auth.revoke": 2} {
+		ok := 0
+		for _, row := range gateAudit(t, s, action) {
+			if row.Outcome == "ok" && row.ActorRole == "admin" {
+				ok++
+			}
+		}
+		if ok != want {
+			t.Errorf("%s audit has %d admin ok rows, want %d (%v)", action, ok, want, gateAudit(t, s, action))
+		}
+	}
+
+	// A grant outlives nothing: when the hub goes away the mirror is rewritten
+	// disconnected, and the pane fails closed although the last grant it saw
+	// was active.
+	if code, view := hubDeployAuthCall(t, s, http.MethodPut, s.Token, map[string]any{"noExpiry": true}); code != http.StatusOK || !view.Effective {
+		t.Fatalf("PUT deploy-auth before the outage = %d %+v, want an effective grant", code, view)
+	}
+	waitMirror("an active grant again", func(m hubclient.DeployAuthMirror) bool { return m.Connected && m.Effective })
+	s.Stop()
+	m = waitMirror("the hub gone", func(m hubclient.DeployAuthMirror) bool { return !m.Connected })
+	if m.Effective {
+		t.Errorf("mirror after the hub left = %+v, want it no longer effective", m)
+	}
+	if doc := pane(); doc.Status != "unavailable" || doc.Active || doc.Effective {
+		t.Errorf("pane deploy-auth with the hub gone = %+v, want unavailable and never effective", doc)
+	}
 }
 
 // ---- SSE helper -------------------------------------------------------------

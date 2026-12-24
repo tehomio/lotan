@@ -383,6 +383,134 @@ func TestSkillEvalCorpusMode(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
+func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner, v string) func() {
+		return func() { newTrialRunner, version = old, v }
+	}(newTrialRunner, version))
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) skilleval.Runner {
+		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir()) // no host login
+	loaded := func(name string) string {
+		return `{"schema_version":1,"skill":"` + name + `","evals":[{"id":"c1","mode":"loaded","prompt":"Go.","expect":{"outcome":{"contains":["DONE"]}}}]}`
+	}
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".lotan/skills/demo.md":                    "---\nname: demo\ndescription: " + skillDesc + "\n---\n" + skillBody,
+		".lotan/skills/demo/evals/evals.json":      loaded("demo"),
+		".lotan/skills/demo-step.md":               "---\nname: demo-step\ndescription: A demo step.\ndisable-model-invocation: true\n---\n" + skillBody,
+		".lotan/skills/demo-step/evals/evals.json": loaded("demo-step"),
+	})
+	git := func(args ...string) {
+		t.Helper()
+		runGitCmd(t, root, append([]string{"-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
+	}
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	pi := fakeModelPi(t)
+	dir := t.TempDir()
+	prepare := func(name string, extra ...string) (int, map[string]any, string) {
+		t.Helper()
+		out := filepath.Join(dir, name)
+		code, stdout, _ := runCapture(t, append([]string{"skill", "eval", "prepare", "--json", "--root", root, "--out", out}, extra...)...)
+		if code != exitOK {
+			return code, nil, out
+		}
+		return code, decode(t, stdout), out
+	}
+	run := func(suite string, extra ...string) (int, map[string]any) {
+		t.Helper()
+		code, out, errs := runCapture(t, append([]string{"skill", "eval", "run", "--json", "--plan", suite, "--pi", pi}, extra...)...)
+		if out == "" {
+			return code, map[string]any{"stderr": errs}
+		}
+		return code, decode(t, out)
+	}
+
+	for _, argv := range [][]string{
+		{"--skill", filepath.Join(root, ".lotan/skills/demo.md"), "--no-reuse"},
+		{"--all", "--no-reuse", "--reuse-from", dir},
+		{"--affected", "HEAD", "--filter", "no-such-*"},
+	} {
+		if code, _, out := prepare("refused", argv...); code != exitUsage {
+			t.Errorf("prepare %v = %d, want exit %d", argv, code, exitUsage)
+		} else if _, err := os.Stat(out); err == nil {
+			t.Errorf("refused prepare %v created %s", argv, out)
+		}
+	}
+
+	// An --affected selection with nothing differing is a passing no-op.
+	code, doc, empty := prepare("empty", "--affected", "HEAD")
+	if code != exitOK || doc["skills"] == nil || len(doc["skills"].([]any)) != 0 {
+		t.Fatalf("prepare --affected HEAD on a clean repo: code=%d doc=%v", code, doc)
+	}
+	if code, _ := run(empty); code != exitUsage {
+		t.Errorf("unapproved empty run = %d, want %d", code, exitUsage)
+	}
+	if code, doc := run(empty, "--approve-model-run", "--max-cost-usd", "25"); code != exitOK || doc["trials"] != float64(0) {
+		t.Fatalf("empty run: code=%d doc=%v", code, doc)
+	}
+	code, out, _ := runCapture(t, "skill", "eval", "score", "--json", "--plan", empty)
+	if doc := decode(t, out); code != exitOK || doc["passed"] != true || doc["skills"] != float64(0) {
+		t.Fatalf("empty score: code=%d doc=%v", code, doc)
+	}
+
+	// A stamped build without --model reuses the unchanged skill via its resolved default model; the edited one runs.
+	version = "v9.9.9-test"
+	_, _, base := prepare("base", "--all", "--no-reuse")
+	if code, doc := run(base, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) {
+		t.Fatalf("base run: code=%d doc=%v", code, doc)
+	}
+	writeFiles(t, root, map[string]string{".lotan/skills/demo-step.md": "---\nname: demo-step\ndescription: A demo step.\ndisable-model-invocation: true\n---\n" + skillBody + "\nRevised.\n"})
+	_, _, next := prepare("next", "--all", "--reuse-from", base)
+	if code, doc := run(next, "--approve-model-run"); code != exitOK || doc["trials"] != float64(2) || len(doc["reused"].([]any)) != 1 {
+		t.Fatalf("reusing run: code=%d doc=%v; want demo-step alone run", code, doc)
+	}
+	code, out, _ = runCapture(t, "skill", "eval", "score", "--json", "--plan", next)
+	var rep struct {
+		Passed  bool `json:"passed"`
+		Results []struct {
+			Name     string `json:"name"`
+			Evidence struct {
+				Source string `json:"source"`
+				Suite  string `json:"suite"`
+				Commit string `json:"commit"`
+			} `json:"evidence"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || code != exitOK || !rep.Passed || len(rep.Results) != 2 {
+		t.Fatalf("reusing score: code=%d %v\n%s", code, err, out)
+	}
+	head := runGitCmd(t, root, "rev-parse", "HEAD")
+	for _, r := range rep.Results {
+		want := map[string][2]string{"demo": {"reused", "base"}, "demo-step": {"run", "next"}}[r.Name]
+		if r.Evidence.Source != want[0] || r.Evidence.Suite != want[1] || r.Evidence.Commit != head {
+			t.Errorf("%s evidence = %+v, want %s from %s@%s", r.Name, r.Evidence, want[0], want[1], head)
+		}
+	}
+	if code, text, _ := runCapture(t, "skill", "eval", "score", "--plan", next); code != exitOK || !strings.Contains(text, "reused base@"+head[:12]) {
+		t.Errorf("score text = %q, want the reused source suite and commit", text)
+	}
+
+	// An unstamped dev build (no clean vcs revision) reuses nothing.
+	// Not even from a suite the same dev build ran.
+	version = "dev"
+	_, _, dev := prepare("dev", "--all", "--no-reuse")
+	if code, doc := run(dev, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) {
+		t.Fatalf("dev-build base run: code=%d doc=%v", code, doc)
+	}
+	_, _, dev2 := prepare("dev2", "--all", "--reuse-from", dev)
+	if code, doc := run(dev2, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) || len(doc["reused"].([]any)) != 0 {
+		t.Fatalf("dev-build reusing run: code=%d doc=%v; want everything run", code, doc)
+	}
+}
+
 // fakeLoginPi answers SEEDED when its agent dir holds an auth.json (a seeded
 // host login) and BARE otherwise.
 func fakeLoginPi(t *testing.T) string {
