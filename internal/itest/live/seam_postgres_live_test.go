@@ -3,11 +3,11 @@
 package itestlive_test
 
 // IT-LIVE-04: lotan-server's hub store on a real Postgres
-// (LOTAN_TEST_POSTGRES_DSN): a server migrating a fresh schema, a second
-// replica on the migrated one, state shared between them and kept across a
-// restart, lease
-// exclusivity and fencing under concurrent creates from two store
-// connections, as the servers then report it, the hub_flow_state table
+// (LOTAN_TEST_POSTGRES_DSN): two replicas started at the same moment on a
+// fresh schema, their migrations serialized by an advisory lock, state shared
+// between them and kept across a restart, lease exclusivity and fencing
+// under concurrent creates from two store connections, as the servers then
+// report it, the hub_flow_state table
 // (migration v3) round-tripping flow state between them, the
 // hub_supervisor_budgets table (migration v5) counting rolling-window
 // supervisor budgets for hub repositories and standalone clients, finding live
@@ -81,12 +81,12 @@ func scratchSchema(t *testing.T, dsn string) string {
 	return u.String()
 }
 
-// TestITLivePostgresHubStoreMigratesSharesAndFencesLeases: a lotan-server
-// migrates a fresh Postgres schema and a second replica comes up on it (its
-// migration a no-op); a worker token minted on one is listed by the other and survives a
-// restart; of eight concurrent lease creates for one bead across two store
-// connections exactly one wins with fencing token 1, a stale fencing token
-// is refused, the next lease gets token 2, and both servers report that
+// TestITLivePostgresHubStoreMigratesSharesAndFencesLeases: two lotan-server
+// replicas start at the same moment on a fresh Postgres schema and both come
+// up (the migration advisory lock serializes them); a worker token minted on
+// one is listed by the other and survives a restart; of eight concurrent
+// lease creates for one bead across two store connections exactly one wins
+// with fencing token 1, a stale fencing token is refused, the next lease gets token 2, and both servers report that
 // history. The migrated schema's hub_flow_state
 // rows can be put, read back (also from the second connection), upserted,
 // listed per flow in state-key order and deleted idempotently. Its
@@ -140,11 +140,12 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	launch := func(name string) *Server {
 		return e.LaunchServer(filepath.Join(e.Root, name), dsn, "--repos-config", repos)
 	}
-	// One at a time: replicas starting at the same moment on a fresh
-	// schema race creating schema_migrations (no advisory lock).
+	// Both replicas start at the same moment on the fresh schema: the
+	// migration advisory lock serializes them (lotan-71za), so one migrates
+	// and the other finds every version applied.
 	a := launch("hub-a")
-	a.Ready(t)
 	b := launch("hub-b")
+	a.Ready(t)
 	b.Ready(t)
 
 	listed := func(s *Server) []string {

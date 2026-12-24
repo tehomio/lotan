@@ -211,7 +211,7 @@ func validateArgv(field string, argv []string) error {
 type ApprovalState string
 
 // The approval states a Request can carry. Only ApprovalApproved (or an
-// active Request.BlanketAuth) satisfies a deploy that needs approval; the zero
+// active Request.BlanketAuth on a request naming a Bead) satisfies a deploy that needs approval; the zero
 // value is no record at all.
 const (
 	ApprovalNone     ApprovalState = ""
@@ -256,7 +256,8 @@ type Request struct {
 	Approval ApprovalState
 	// BlanketAuth reports that a live repo-level blanket deploy authorization
 	// grant authorizes this deploy (waiving RequireApproval and dangerous
-	// blast radius, but never DeployHold).
+	// blast radius, but never DeployHold). It is ignored for a request naming
+	// no Bead: a grant never stands in for a person on an unidentified deploy.
 	BlanketAuth bool
 	// BlanketGrantID names the active blanket deploy authorization grant when
 	// BlanketAuth is true (informational provenance for callers and audit).
@@ -347,7 +348,8 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	blast := blastradius.Evaluate(req.ChangedFiles, cfg.BlastPatterns)
-	if (cfg.RequireApproval || blast.Dangerous) && req.Approval != ApprovalApproved && !req.BlanketAuth {
+	blanket := req.BlanketAuth && strings.TrimSpace(req.Bead) != ""
+	if (cfg.RequireApproval || blast.Dangerous) && req.Approval != ApprovalApproved && !blanket {
 		why := "adapter requires approval"
 		if !cfg.RequireApproval {
 			why = blast.Callout

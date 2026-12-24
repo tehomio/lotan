@@ -1198,14 +1198,14 @@ func (d *DeployRunner) auditPostDeploy(ctx context.Context, repo, bead, adapter 
 }
 
 // releaseOwnerHeld reports whether an admin holds hubRepoID's release
-// ownership, read through r when it can read release owners. A blanket
-// deploy authorization is unattended automation, so like a supervisor's
-// deploy it never runs while an admin owns the release; an unreadable owner
-// record counts as held (fail closed).
+// ownership, read through r. A blanket deploy authorization is unattended
+// automation, so like a supervisor's deploy it never runs while an admin owns
+// the release. An r that cannot read release owners (including nil) or an
+// unreadable owner record counts as held (fail closed).
 func releaseOwnerHeld(ctx context.Context, r any, hubRepoID string) bool {
 	owners, ok := r.(ReleaseOwnerReader)
 	if !ok {
-		return false
+		return true
 	}
 	owner, err := owners.GetReleaseOwner(ctx, hubRepoID)
 	switch {
