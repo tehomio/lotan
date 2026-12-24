@@ -128,7 +128,7 @@ which journals the agent's lifetime and forwards signals.
   (`hub_release_qualifications`), and ringed promotions
   (`hub_release_promotions`). Each table references `hub_repos` with
   `ON DELETE CASCADE`. Browser sign-in sessions (`SessionStore` on `Store`,
-  `hub_sessions`, hub migration v13) are hub-wide, not per repository. Each
+  `hub_sessions`, hub migration v14) are hub-wide, not per repository. Each
   row holds a non-secret session ID, the identity provider subject, a fixed
   `viewer`, `operator`, or `admin` role, and caller-chosen idle and absolute
   deadlines; a lookup slides the idle deadline but never past the absolute
@@ -412,11 +412,13 @@ which journals the agent's lifetime and forwards signals.
 - **Human role tiers.** `requireAuth` holds an OIDC session to the route
   table in `internal/hubserver/tiers.go`, keyed by the matched `ServeMux`
   pattern and default deny: a `viewer` reaches `viewerRoutes` (hub state
-  reads and streams), an `operator` adds `operatorRoutes` (answer, drain,
-  unblock, abort, clear), and any unlisted route is admin-only
-  (`403 forbidden-role`, audited). `stepUpRoutes` (token administration,
-  terminal start and attach, deploy and deploy grant, rollback, merge,
-  promotion, release-train open, waivers, supervisor-held approvals) and
+  reads and streams), an `operator` adds `operatorRoutes` (answering
+  questions and approval cards, answering, resolving, parking and unparking
+  supervisor escalations, drain, unblock, abort, clear), and any unlisted
+  route is admin-only (`403 forbidden-role`, audited). `stepUpRoutes`
+  (token administration, terminal start and attach, deploy and deploy
+  grant, rollback, merge, promotion, release-train open, waivers,
+  supervisor-held approvals) and
   approving a dangerous approval card (`dangerousApprovalAdmitted`, admin
   only) need a provider sign-in within `session.reauth_window` (default 15
   minutes); otherwise `403 step-up-required` points at
@@ -1504,10 +1506,15 @@ unavailable instead of running the agent unsandboxed.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
   numbered and forward-only, with shared DDL plus per-dialect statements in one
-  transaction. A standalone `devops.sqlite` that recorded the DevOps schema as
-  the legacy v5 is re-recorded as v10 without re-running its DDL. A decided approval never reopens: the first decision wins. Both
-  `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
-  and head SHA, so a rejected card never reappears for the same head.
+  transaction. The runner applies every version absent from
+  `schema_migrations`, so a number skipped for another branch still applies
+  when it lands. On Postgres a session-level advisory lock serializes
+  migrations across hub replicas that start together. A standalone
+  `devops.sqlite` that recorded the DevOps schema as the legacy v5 is
+  re-recorded as v10 without re-running its DDL. A decided approval never
+  reopens: the first decision wins. Both `renovate-merge` and
+  `release-pr-merge` card IDs derive from repo, PR number, and head SHA, so
+  a rejected card never reappears for the same head.
   `hub_release_qualifications` enforces one row per
   `(hub_repo_id, head_sha, component, cycle)`, so
   `UpsertReleaseQualification` is idempotent, preserves `qual_id` and

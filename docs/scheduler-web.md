@@ -434,7 +434,9 @@ reauth_window = "15m"                           # default 15m
   issuer, audience, signature, nonce and expiry are verified. Afterwards the
   browser returns to `return` when it is a path on the hub or a page on the
   hub's own public URL or on an exact `--allowed-origins` origin, and to `/`
-  otherwise. A verified person whose groups map to no role gets
+  otherwise. The address is checked, and capped at 2 KiB, when the sign-in
+  starts, so a pending sign-in only ever holds a short, safe address (an
+  over-long or unsafe one becomes `/`). A verified person whose groups map to no role gets
   `403 no-access` ("this account has no access to the hub") and no session; a
   role listed in `[second_factor]` without a matching `amr`/`acr` gets
   `403 second-factor-required`; a forged or stale response (wrong state, nonce,

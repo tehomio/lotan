@@ -157,7 +157,10 @@ func (s *Server) handleAuthMethods(w http.ResponseWriter, _ *http.Request) {
 // handleOIDCLogin serves GET /api/v1/auth/oidc/login?return=<url>[&reauth=1]:
 // it starts a sign-in on the public URL r came to and redirects the browser
 // to the provider. reauth asks the provider to authenticate the person again
-// (step-up). The return address is checked when the sign-in finishes.
+// (step-up). The return address is bounded (oidcrp.MaxReturnLen) and
+// validated (safeReturn) here, before the sign-in is held in memory: a
+// missing, over-long or unsafe address becomes the hub's root. It is checked
+// again when the sign-in finishes.
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	pub, ok := s.publicURL(r)
 	if !ok {
@@ -167,7 +170,7 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	reauth := q.Get("reauth") == "1" || q.Get("reauth") == "true"
 	start, err := s.opts.OIDC.Begin(r.Context(), oidcrp.BeginRequest{
-		RedirectURL: pub.String() + oidcCallbackPath, ReturnTo: q.Get("return"), ForceLogin: reauth,
+		RedirectURL: pub.String() + oidcCallbackPath, ReturnTo: s.boundedReturn(q.Get("return"), pub), ForceLogin: reauth,
 	})
 	switch {
 	case errors.Is(err, oidcrp.ErrUnavailable):
@@ -311,6 +314,21 @@ func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, id *oidc
 		})
 	}
 	writeError(w, http.StatusForbidden, code, msg)
+}
+
+// boundedReturn is the return address a sign-in may hold while pending: raw
+// when it is within oidcrp.MaxReturnLen and safeReturn accepts it, otherwise
+// the hub's root. The length is checked first so an oversized address is never
+// parsed, and again on safeReturn's result because normalizing an absolute URL
+// can re-encode it past the cap.
+func (s *Server) boundedReturn(raw string, pub *url.URL) string {
+	if len(raw) > oidcrp.MaxReturnLen {
+		return "/"
+	}
+	if ret := s.safeReturn(raw, pub); len(ret) <= oidcrp.MaxReturnLen {
+		return ret
+	}
+	return "/"
 }
 
 // safeReturn is where a finished sign-in sends the browser: raw when it is a

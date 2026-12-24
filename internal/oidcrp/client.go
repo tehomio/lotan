@@ -28,6 +28,9 @@ var (
 	ErrUnknownPublicURL = errors.New("oidc: callback is not on a configured public URL")
 	// ErrTooManyPending means too many sign-ins are in flight.
 	ErrTooManyPending = errors.New("oidc: too many pending sign-ins")
+	// ErrReturnTooLong means a sign-in's return address is longer than
+	// MaxReturnLen.
+	ErrReturnTooLong = errors.New("oidc: return address too long")
 	// ErrInvalidState means the callback's state is unknown, used, expired
 	// or bound to another browser.
 	ErrInvalidState = errors.New("oidc: invalid or expired sign-in state")
@@ -43,6 +46,10 @@ var (
 	// the sign-in did not carry.
 	ErrSecondFactorRequired = errors.New("oidc: second factor required")
 )
+
+// MaxReturnLen is the longest return address, in bytes, a pending sign-in
+// holds; the pending sign-ins live in memory, so each is bounded.
+const MaxReturnLen = 2048
 
 // Bounds of the in-memory pending sign-ins.
 const (
@@ -149,8 +156,13 @@ type Start struct {
 
 // Begin records a pending sign-in and returns the provider authorization
 // URL. State, nonce, PKCE verifier and browser binding are fresh random
-// values; the pending sign-in expires after ten minutes.
+// values; the pending sign-in expires after ten minutes. A return address
+// longer than MaxReturnLen is refused (ErrReturnTooLong) and nothing is
+// retained for it; the caller validates the address's content.
 func (c *Client) Begin(ctx context.Context, req BeginRequest) (Start, error) {
+	if len(req.ReturnTo) > MaxReturnLen {
+		return Start{}, ErrReturnTooLong
+	}
 	ru, err := url.Parse(req.RedirectURL)
 	if err != nil || ru.Scheme == "" || ru.Host == "" {
 		return Start{}, ErrUnknownPublicURL

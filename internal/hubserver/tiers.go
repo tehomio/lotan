@@ -67,6 +67,7 @@ var operatorRoutes = map[string]bool{
 	"POST /api/v1/clients/{clientId}/answers":                                    true,
 	"POST /api/v1/approvals/{approvalId}/decide":                                 true,
 	"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve": true,
+	"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer":  true,
 	"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/park":    true,
 	"POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/unpark":  true,
 	"POST /api/v1/repos/{repoId}/drains":                                         true,
