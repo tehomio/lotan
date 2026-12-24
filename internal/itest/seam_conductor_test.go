@@ -1100,9 +1100,10 @@ func runITCond01WorkerDrainEpicAttribute(t *testing.T, ctx context.Context) {
 	}
 
 	// A revived session never inherits the stale drain from the conductor's
-	// environment either: run.revived carries the opening run.claimed's
-	// drain_epic forward, so the revived launch is stamped with the same exact
-	// entry, and keeps the run's own identity.
+	// environment either. The revived launch is stamped with the same exact
+	// drain entry as the first launch (the journey end-state pin; the journaled
+	// run.revived drain_epic is covered by a scheduler unit test), and keeps
+	// the run's own identity.
 	started, _ := condFind(w.journal(t, "task-1"), "worker.started")
 	pid := int(started.Data["pid"].(float64))
 	if err := killGroup(pid, syscall.SIGKILL); err != nil {
@@ -1112,9 +1113,6 @@ func runITCond01WorkerDrainEpicAttribute(t *testing.T, ctx context.Context) {
 	w.tickUntil(t, "the lost pane to be revived", func(condTick) bool { return len(launches("task-1")) == 2 })
 	if condCount(w.journal(t, "task-1"), "run.revived") != 1 {
 		t.Fatalf("task-1 journal %v, want one run.revived", condNames(w.journal(t, "task-1")))
-	}
-	if rev, _ := condFind(w.journal(t, "task-1"), "run.revived"); condStr(rev, "drain_epic") != "epic-1" {
-		t.Errorf("run.revived = %v, want drain_epic epic-1 carried from run.claimed", rev.Data)
 	}
 	expectStamped("revived epic drain child", launches("task-1")[1], "epic-1")
 	revived := resourceAttrs(launches("task-1")[1])
