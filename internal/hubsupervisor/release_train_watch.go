@@ -38,7 +38,8 @@ type ReleaseTrainStore interface {
 // mode=patch-only and last_major_tag=<tag>, appends one release_train.auto_close
 // audit row and calls OnChange; it opens no approval card and returns no wake.
 // A repeat tick of the same tag changes nothing: the tag is then
-// last_major_tag.
+// last_major_tag. Holds are left as they are, and while one is set so is
+// updated_by: the hold keeps its author.
 type ReleaseTrainWatcher struct {
 	Store ReleaseTrainStore
 	Tags  ReleaseTags
@@ -50,6 +51,10 @@ type ReleaseTrainWatcher struct {
 	// Actor is updated_by of the change; "" is DefaultActor.
 	Actor string
 	Now   func() time.Time
+	// Lock takes the hub server's per-repository release-state lock, held
+	// around the watcher's read and rewrite of a release train so a hold set
+	// meanwhile is never erased; nil takes no lock.
+	Lock func(hubRepoID string) func()
 }
 
 // AuditAppender appends hub_action_audit rows.
@@ -97,29 +102,19 @@ func (w *ReleaseTrainWatcher) repo(ctx context.Context, repo hubstore.Repo) ([]s
 	if !releasetrain.IsMajorMinorZeroTag(tag) {
 		return nil, nil
 	}
-	rt, err := releaseTrain(ctx, w.Store, repo.HubRepoID)
-	if err != nil {
-		return nil, err
-	}
-	if tag == rt.LastMajorTag || !newerRelease(tag, rt.LastMajorTag) {
-		return nil, nil
-	}
 	now := w.now().UTC()
 	actor := w.Actor
 	if actor == "" {
 		actor = DefaultActor
 	}
-	prevMode, prevTag := rt.Mode, rt.LastMajorTag
-	rt.HubRepoID, rt.LastMajorTag, rt.PromptApprovalID = repo.HubRepoID, tag, ""
-	rt.Mode = hubstore.ModePatchOnly
-	rt.UpdatedBy, rt.UpdatedAt = actor, now
-	if err := w.Store.UpsertReleaseTrain(ctx, rt); err != nil {
-		return nil, fmt.Errorf("entering patch-only: %w", err)
+	prev, changed, err := w.enterPatchOnly(ctx, repo.HubRepoID, tag, actor, now)
+	if err != nil || !changed {
+		return nil, err
 	}
 	var auditErr error
 	if w.Audit != nil {
 		detail, _ := json.Marshal(map[string]string{
-			"tag": tag, "previousMode": prevMode, "previousLastMajorTag": prevTag, "mode": rt.Mode,
+			"tag": tag, "previousMode": prev.Mode, "previousLastMajorTag": prev.LastMajorTag, "mode": hubstore.ModePatchOnly,
 		})
 		if _, err := w.Audit.AppendAudit(ctx, hubstore.AuditEntry{
 			At: now, ActorRole: "system", ActorName: actor, HubRepoID: repo.HubRepoID,
@@ -133,6 +128,35 @@ func (w *ReleaseTrainWatcher) repo(ctx context.Context, repo hubstore.Repo) ([]s
 		w.OnChange(repo.HubRepoID)
 	}
 	return nil, auditErr
+}
+
+// enterPatchOnly records tag as hubRepoID's last .0 release in patch-only
+// under the release-state lock. It returns the train as it was before and
+// whether it changed: a tag not newer than last_major_tag changes nothing.
+// While a deploy_hold or release_hold is set, updated_by stays the hold's
+// author, so a person's hold never reads as the hub's (and a run's hold
+// never as a person's).
+func (w *ReleaseTrainWatcher) enterPatchOnly(ctx context.Context, hubRepoID, tag, actor string, now time.Time) (hubstore.ReleaseTrain, bool, error) {
+	if w.Lock != nil {
+		defer w.Lock(hubRepoID)()
+	}
+	rt, err := releaseTrain(ctx, w.Store, hubRepoID)
+	if err != nil {
+		return rt, false, err
+	}
+	if tag == rt.LastMajorTag || !newerRelease(tag, rt.LastMajorTag) {
+		return rt, false, nil
+	}
+	next := rt
+	next.HubRepoID, next.LastMajorTag, next.PromptApprovalID = hubRepoID, tag, ""
+	next.Mode, next.UpdatedAt = hubstore.ModePatchOnly, now
+	if !rt.DeployHold && !rt.ReleaseHold {
+		next.UpdatedBy = actor
+	}
+	if err := w.Store.UpsertReleaseTrain(ctx, next); err != nil {
+		return rt, false, fmt.Errorf("entering patch-only: %w", err)
+	}
+	return rt, true, nil
 }
 
 // releaseVersion reads major and minor from a release tag.

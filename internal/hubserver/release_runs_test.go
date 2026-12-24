@@ -301,6 +301,39 @@ func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// With release control off the holds route behaves as before release
+// control: a stale run hold is the person's once they touch the holds, even
+// through deploy_hold alone (lotan-cxpa7.25).
+func TestHoldsRouteTreatsAStaleRunHoldAsThePersonsWithReleaseControlOff(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, ReleaseHold: true, HoldReason: "soak failed",
+		UpdatedBy: hubstore.DefaultHubActor, UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetReleaseTrainHoldRunID(ctx, actionRepo, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":true,"reason":"cluster upgrade"}`); code != http.StatusOK {
+		t.Fatalf("deploy hold = %d %v", code, body)
+	}
+	if id, err := st.GetReleaseTrainHoldRunID(ctx, actionRepo); err != nil || id != "" {
+		t.Fatalf("hold_run_id = %q, %v; want cleared", id, err)
+	}
+	rt, err := st.GetReleaseTrain(ctx, actionRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.DeployHold || !rt.ReleaseHold || rt.HoldReason != "cluster upgrade" || rt.UpdatedBy == hubstore.DefaultHubActor || rt.UpdatedBy == "" {
+		t.Fatalf("release train = %+v, want both holds the person's with their reason", rt)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {
@@ -513,5 +546,150 @@ func TestApprovedPlanAdmitsOnlyItsGreenReviewedPRsInPatchOnly(t *testing.T) {
 	rt, err := releaseTrain(ctx, st, actionRepo)
 	if err != nil || rt.Mode != hubstore.ModePatchOnly {
 		t.Fatalf("release train after the planned merge = %+v, %v; want patch-only", rt, err)
+	}
+}
+
+// seedFrozenPlan stores a frozen plan of actionRepo.
+func seedFrozenPlan(t *testing.T, st hubstore.Store, planID string) {
+	t.Helper()
+	if _, err := st.PutReleasePlan(context.Background(), hubstore.ReleasePlan{
+		PlanID: planID, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanFrozen, FreezeReason: "supervisor: stop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+func TestReleasePlanUnfreezeIsAnAdminsAuditedActionUnderReleaseControl(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	seedFrozenPlan(t, st, "plan-f")
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-a", HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeReleaseRuns{}
+	var enabled atomic.Bool
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return enabled.Load() },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	plans := base + actionRepoURL + "/release-plans/"
+
+	// Without release control the route changes nothing.
+	if code, body := apiJSON(t, http.MethodPost, plans+"plan-f/unfreeze", testToken, `{"reason":"thaw"}`); code != http.StatusConflict || body["error"] != "release-control-disabled" {
+		t.Fatalf("unfreeze without release control = %d %v, want 409 release-control-disabled", code, body)
+	}
+	enabled.Store(true)
+	if code, _ := apiJSON(t, http.MethodPost, plans+"plan-f/unfreeze", sup, `{}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor unfreeze = %d, want 403", code)
+	}
+	if code, body := apiJSON(t, http.MethodPost, plans+"plan-a/unfreeze", testToken, `{}`); code != http.StatusConflict || body["error"] != "invalid-plan-state" {
+		t.Fatalf("unfreeze of an active plan = %d %v, want 409 invalid-plan-state", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, plans+"no-such-plan/unfreeze", testToken, `{}`); code != http.StatusNotFound {
+		t.Fatalf("unfreeze of an unknown plan = %d %v, want 404", code, body)
+	}
+	if got := runs.recorded(); len(got) != 0 {
+		t.Fatalf("controller calls = %v, want none for refused requests", got)
+	}
+
+	// Another admin owns the release: the admin token is warned and audited.
+	other := mint(t, st, "aaron", RoleAdmin)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", other, `{"note":"mine"}`); code != http.StatusOK {
+		t.Fatalf("take release = %d %v", code, body)
+	}
+	code, body := apiJSON(t, http.MethodPost, plans+"plan-f/unfreeze", testToken, `{"reason":"the run needs its plan back"}`)
+	if warnings, _ := body["warnings"].([]any); code != http.StatusOK || len(warnings) != 1 || !strings.HasPrefix(warnings[0].(string), "release-owned-by:") {
+		t.Fatalf("non-owner admin unfreeze = %d %v, want 200 with an owner warning", code, body)
+	}
+	if got := runs.recorded(); !slices.Equal(got, []string{"unfreeze plan plan-f by " + ActorAdminTokenFile}) {
+		t.Fatalf("controller calls = %v, want the one unfreeze", got)
+	}
+	all, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: actionReleasePlanUnfreeze})
+	var rows, denied []hubstore.AuditEntry
+	for _, e := range all {
+		switch e.Outcome {
+		case hubstore.AuditOK:
+			rows = append(rows, e)
+		case hubstore.AuditDenied:
+			denied = append(denied, e)
+		}
+	}
+	if err != nil || len(rows) != 1 || rows[0].ActorName != ActorAdminTokenFile || rows[0].Target != "plan-f" ||
+		rows[0].Reason != "the run needs its plan back" || !strings.Contains(rows[0].DetailJSON, "aaron") || !strings.Contains(rows[0].DetailJSON, `"from":"frozen"`) {
+		t.Fatalf("unfreeze audit = %+v, %v; want the actor, reason, owner conflict and from state", rows, err)
+	}
+	if len(denied) < 3 {
+		t.Fatalf("refused unfreeze audits = %+v; want each refusal audited", denied)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+func TestOIDCReleasePlanUnfreezeIsAdminOnlyAndNeedsARecentSignIn(t *testing.T) {
+	runs := &fakeReleaseRuns{}
+	h := startOIDCHub(t, "", Options{ReleaseRuns: runs, ReleaseControlEnabled: func(hubstore.Repo) bool { return true }})
+	seedRepo(t, h.st)
+	seedFrozenPlan(t, h.st, "plan-f")
+	path := actionRepoURL + "/release-plans/plan-f/unfreeze"
+	op := h.session(hostA, ada)
+	admin := h.session(hostA, boss)
+
+	if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(op, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
+		t.Fatalf("operator unfreeze = %d %s, want 403 %s", r.StatusCode, b, codeForbiddenRole)
+	}
+	h.clock.advance(2 * time.Hour)
+	if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("stale admin unfreeze = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+	if got := runs.recorded(); len(got) != 0 {
+		t.Fatalf("controller calls = %v, want none", got)
+	}
+	if r, b := h.call(http.MethodPost, hostA, path, `{}`, as(h.session(hostA, boss), hostA)); r.StatusCode != http.StatusOK {
+		t.Fatalf("recently signed-in admin unfreeze = %d %s, want 200", r.StatusCode, b)
+	}
+	if got := runs.recorded(); !slices.Equal(got, []string{"unfreeze plan plan-f by oidc:boss"}) {
+		t.Fatalf("controller calls = %v, want the admin's unfreeze", got)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// A plan of another repository is not found through this repository's URL.
+func TestReleasePlanUnfreezeRefusesAPlanOfAnotherRepository(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-b", HubRepoID: otherRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanFrozen, FreezeReason: "supervisor: stop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeReleaseRuns{}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-b/unfreeze", testToken, `{}`)
+	if code != http.StatusNotFound || body["error"] != "release-plan-not-found" {
+		t.Fatalf("unfreeze of another repository's plan = %d %v, want 404 release-plan-not-found", code, body)
+	}
+	if got := runs.recorded(); len(got) != 0 {
+		t.Fatalf("controller calls = %v, want none", got)
+	}
+	if p, err := st.GetReleasePlan(ctx, "plan-b"); err != nil || p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("other repository's plan = %+v, %v; want still frozen", p, err)
 	}
 }

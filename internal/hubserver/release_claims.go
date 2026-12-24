@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -23,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
 // Operator steps in locked CI jobs (supervisor-release-control design §6):
@@ -441,6 +443,9 @@ type ReleaseStepDetail struct {
 	Plan *ReleaseStepPlan `json:"plan,omitempty"`
 	// Result is the job's reported outcome.
 	Result *ReleaseStepResult `json:"result,omitempty"`
+	// WorkflowRepo is the hub repository the controller dispatched the
+	// target's workflow in; the claim checks its holds too.
+	WorkflowRepo string `json:"workflow_repo,omitempty"`
 }
 
 // ReleaseStepClaim records who claimed an operator step.
@@ -739,10 +744,12 @@ func (s *Server) handleReleaseStepClaim(w http.ResponseWriter, r *http.Request) 
 // releaseRunAtStep checks that c's run is current at c's step: its approved
 // plan names the target, the run is in the state the plan's operator step
 // runs in (the state of the step kind it follows), the step belongs to the
-// run's attempt and is its earliest unfinished step, and no admin owns the
-// release. It fails closed: a run in any other state (rolling back, fixing,
-// retrying, waiting for a person, finished, or at another step kind) is not
-// at the step, so no target is released into a rollback (design §5).
+// run's attempt and is its earliest unfinished step, no admin owns the
+// release, and no person's no stopped it since the dispatch
+// (releaseClaimHeld). It fails closed: a run in any other state (rolling
+// back, fixing, retrying, waiting for a person, finished, or at another step
+// kind) is not at the step, so no target is released into a rollback
+// (design §5).
 func (s *Server) releaseRunAtStep(w http.ResponseWriter, r *http.Request, c releaseStepCtx) bool {
 	control, err := releasecontrol.Parse([]byte(c.run.ControlJSON))
 	if err != nil || strings.TrimSpace(c.run.ControlDigest) == "" || !control.CoversOperatorTarget(c.detail.Target) {
@@ -779,8 +786,78 @@ func (s *Server) releaseRunAtStep(w http.ResponseWriter, r *http.Request, c rele
 		s.deny(w, r, c.ev, http.StatusConflict, codeReleaseOwnedByOther, fmt.Sprintf("release for %s is owned by %s", c.run.HubRepoID, owner.OwnerName))
 		return false
 	}
+	code, why, err := s.releaseClaimHeld(r.Context(), c)
+	switch {
+	case err != nil:
+		s.fail(w, r, c.ev, http.StatusServiceUnavailable, "unavailable", "reading the release's holds and plans: "+err.Error())
+		return false
+	case why != "":
+		s.deny(w, r, c.ev, http.StatusConflict, code, why)
+		return false
+	}
 	return true
 }
+
+// releaseClaimHeld is why a person's decision taken after the dispatch stops
+// c's claim ("" when none), with the refusal code. It applies the release
+// controller's own checks before an operator step: a deploy_hold on the
+// run's repository or the workflow's repository; a release_hold on either,
+// except the one the hub set for this run; the run's plan frozen or
+// cancelled; or another open plan of the repository with an unresolved
+// migration collision (a frozen one waits for the run and blocks nothing).
+// The caller fails closed on err.
+func (s *Server) releaseClaimHeld(ctx context.Context, c releaseStepCtx) (code, why string, err error) {
+	seen := map[string]bool{}
+	for _, id := range []string{c.run.HubRepoID, cmp.Or(strings.TrimSpace(c.detail.WorkflowRepo), strings.TrimSpace(c.step.TargetRepo))} {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		rt, err := c.st.GetReleaseTrain(ctx, id)
+		switch {
+		case errors.Is(err, hubstore.ErrNotFound):
+			continue
+		case err != nil:
+			return "", "", fmt.Errorf("release train of %s: %w", id, err)
+		}
+		if rt.DeployHold {
+			return "release-train-blocked", strings.TrimSuffix("deploy_hold is set for "+id+": "+rt.HoldReason, ": "), nil
+		}
+		hold, err := s.releaseHold(ctx, c.st, rt)
+		if err != nil {
+			return "", "", fmt.Errorf("release hold of %s: %w", id, err)
+		}
+		if ok, _ := releasetrain.CheckHold(hold, c.run.RunID); !ok {
+			return "release-train-blocked", strings.TrimSuffix("release_hold is set for "+id+": "+rt.HoldReason, ": "), nil
+		}
+	}
+	plan, err := c.st.GetReleasePlan(ctx, c.run.PlanID)
+	if err != nil {
+		return "", "", fmt.Errorf("release plan %s: %w", c.run.PlanID, err)
+	}
+	switch plan.State {
+	case hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled:
+		return codeReleasePlanHeld, "release plan " + plan.PlanID + " is " + plan.State, nil
+	}
+	plans, err := c.st.ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: c.run.HubRepoID})
+	if err != nil {
+		return "", "", fmt.Errorf("listing release plans: %w", err)
+	}
+	for _, p := range append([]hubstore.ReleasePlan{plan}, plans...) {
+		switch {
+		case strings.TrimSpace(p.CollisionError) == "",
+			p.State == hubstore.ReleasePlanReleased, p.State == hubstore.ReleasePlanCancelled,
+			p.State == hubstore.ReleasePlanFrozen && p.PlanID != plan.PlanID:
+			continue
+		}
+		return codeReleasePlanHeld, "release plan " + p.PlanID + " has an unresolved migration collision: " + p.CollisionError, nil
+	}
+	return "", "", nil
+}
+
+// codeReleasePlanHeld refuses an operator step's claim while the run's plan
+// is frozen or cancelled or an open plan has a migration collision.
+const codeReleasePlanHeld = "release-plan-held"
 
 // Operator step result statuses a job may report.
 const (

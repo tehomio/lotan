@@ -238,7 +238,9 @@ which journals the agent's lifetime and forwards signals.
   itself; deciding `release-plan-approve` or `release-promote` advances or
   cancels the linked release plan), a plan's release control document
   (`POST /api/v1/repos/{repoId}/release-plans/{planId}/control` in
-  `internal/hubserver/release_attach.go`), release runs (list and show, combined-change
+  `internal/hubserver/release_attach.go`), an admin's unfreeze of a frozen plan
+  (`POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze` in
+  `internal/hubserver/release_runs.go`), release runs (list and show, combined-change
   review verdicts, soak extend or fail, resume, cancel, unfreeze, and step confirm under
   `/api/v1/repos/{repoId}/release-runs*` in
   `internal/hubserver/release_runs.go`, refreshed by `ChangeReleaseRuns`
@@ -450,7 +452,8 @@ which journals the agent's lifetime and forwards signals.
   promotion (`POST /api/v1/repos/{repoId}/release-plans/{planId}/promote`),
   release-qualification waivers
   (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), release
-  run resume, cancel, unfreeze and step confirm, defect resume, epic acceptance waivers,
+  run resume, cancel, unfreeze and step confirm, release-plan unfreeze, defect resume,
+  epic acceptance waivers,
   and blanket deploy grant and revocation (`PUT` and `DELETE` on
   `deploy-auth`, each audited in `hub_action_audit`) are human-only (admin); a
   supervisor or worker token gets `403`, audited as `denied` (`AuditDenied`). Each
@@ -504,12 +507,12 @@ which journals the agent's lifetime and forwards signals.
   questions and approval cards, answering, resolving, parking and unparking
   supervisor escalations, drain, unblock, abort, clear), and any unlisted
   route is admin-only (`403 forbidden-role`, audited), as are the release
-  control actions (release contents, reviews, soak, cancel, run unfreeze, release owner). `stepUpRoutes`
+  control actions (release contents, reviews, soak, cancel, run and plan unfreeze, release owner). `stepUpRoutes`
   (token administration, terminal start and attach, deploy and deploy
   grant, rollback, merge, promotion, release-train open, waivers,
   supervisor-held approvals, supervisor messages and control, release-owner
-  take and return, bead create, update and close, release-run resume and
-  operator-step confirm), an admin's escalation answer, and
+  take and return, bead create, update and close, release-run resume,
+  operator-step confirm and release-plan unfreeze), an admin's escalation answer, and
   approving any approval card whose kind is not in the (empty)
   `operatorApprovableKinds` allowlist (`dangerousApprovalAdmitted`, admin
   only: deploy, release train, Renovate and release-PR merges, release-plan
@@ -769,7 +772,7 @@ which journals the agent's lifetime and forwards signals.
   supervisor action routes, limited to its repositories. Release-train opens and
   holds, release-owner take and return, release-plan promotion,
   release-qualification waivers, release run resume, cancel, unfreeze and step confirm,
-  approval decisions, defect resume, epic
+  release-plan unfreeze, approval decisions, defect resume, epic
   acceptance waivers, client forget and token administration need the admin
   role. Inside the supervisor runtime (`lotan supervisor run` or
   `LOTAN_SUPERVISOR_RUNTIME=1`), `internal/cli` selects
@@ -1261,14 +1264,16 @@ unavailable instead of running the agent unsandboxed.
   ignores `deploy_hold`. A failure after rollout
   opens one revert PR of the rollout merge,
   records the other plans it will freeze on the attempt's fix step, then
-  sets `release_hold` with the run in `hold_run_id` and freezes them, so a
-  crash in between loses no frozen plan. When a person's `release_hold` is
+  sets `release_hold` with the run in `hold_run_id` in one write
+  (`UpsertReleaseTrainRunHold`), so a hold never stands without its run, and
+  freezes them, so a crash in between loses no frozen plan. When a person's `release_hold` is
   already active the run leaves that row unchanged (no `hold_run_id`) and
   goes to `needs_human`. The controller reads and rewrites
   `hub_release_train` only under the server's per-repository release-state
   lock (`ReleaseControllerOptions.LockReleaseState`, wired to
   `hubserver.Server.LockReleaseState`), so a concurrent `deploy_hold` write
-  is kept. Automatic rollback is skipped, and the run needs a human, when
+  is kept; `ReleaseTrainWatcher` takes the same lock (`Lock`) for its
+  `patch-only` rewrite, and keeps a standing hold's `updated_by`. Automatic rollback is skipped, and the run needs a human, when
   database rollback is unproven, an operator step ran or the revert conflicts.
   A failed operator step never retries. The next attempt starts only after the
   run's labelled fix PRs merge, nothing else landed, and no fix touches
@@ -1279,7 +1284,13 @@ unavailable instead of running the agent unsandboxed.
   pass tries again. A cancelled run keeps its freeze until an admin posts
   `POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze` (`lotan
   release run unfreeze`), which also serves a released run whose thaw
-  failed; a run still in progress is refused. Every stop wakes the
+  failed; a run still in progress is refused. Any frozen plan, including a
+  live run's own plan or one a supervisor froze, also has an admin way out:
+  `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`
+  (`ReleaseController.UnfreezePlan`, in
+  `internal/hubsupervisor/release_control_unfreeze.go`) returns it to the
+  state the freezing run recorded, to plan approval when it has a migration
+  collision, or else to `needs_human`. Every stop wakes the
   supervisor from the `release-run` flow (`release-step-failed`,
   `release-needs-human` and related kinds); every `release-needs-human` wake
   and the freeze's `release-step-failed` are sev1. Each escalation is stored
@@ -1317,8 +1328,11 @@ unavailable instead of running the agent unsandboxed.
   result routes write `claim`, `plan` and `result`, each side keeps the
   other's keys, and the run view never shows `nonce_hash`. The approval
   keeps the train in `patch-only`, because the approved plan itself is the
-  merge authority. Setting or changing a hold by hand clears `hold_run_id`
-  before the row changes. A plan-authorization read error refuses the merge
+  merge authority. Setting or changing a release hold by hand clears
+  `hold_run_id` in the same write that changes the row
+  (`UpsertReleaseTrainRunHold`); setting or lifting only `deploy_hold` while
+  a run holds the train leaves the run's hold, `hold_run_id` and author as
+  they are. A plan-authorization read error refuses the merge
   with `500`.
 - **Release step claims.** The OIDC-tier routes answer `503` without a
   verifier (`Options.ReleaseOIDC`) and `401` for a missing or invalid token
@@ -1328,9 +1342,16 @@ unavailable instead of running the agent unsandboxed.
   `dispatched`, the run's approved plan names its target, and the run is in
   exactly the state `releasecontrol.OperatorStepState` gives for that step.
   The step must also belong to the run's current attempt and be its earliest
-  unfinished step, and no admin may own the release. So a run that is rolling
-  back, retrying, waiting for a person or finished never releases an
-  operator job. An unreadable release-owner record answers `503`. The
+  unfinished step, and no admin may own the release. The claim also applies
+  the controller's own pre-step checks again (`releaseClaimHeld`), so a
+  person's decision taken after the dispatch stops the job: a `deploy_hold`,
+  or a `release_hold` other than the one the hub set for this run, on the
+  run's repository or the workflow's repository answers
+  `409 release-train-blocked`; a frozen or cancelled plan, or an open plan
+  with an unresolved migration collision, answers `409 release-plan-held`.
+  So a run that is rolling back, retrying, waiting for a person or finished
+  never releases an operator job. An unreadable release-owner record, train,
+  hold or plan answers `503`. The
   `dispatched` to `running` move is one conditional update, so a second claim
   gets `409`. A result needs a `running` step and the claiming `run_id`, and
   is recorded even while an admin owns the release.
@@ -1709,7 +1730,11 @@ unavailable instead of running the agent unsandboxed.
   nudge and merge. It persists `nudge_sha` in `hub_release_prs` before closing a PR for its
   single CI nudge so restarts never loop (a failed reopen retries once, then
   marks `failed`). It records a `merging` row durably before it calls merge,
-  and never merges when that write fails. Each merge passes the release-train
+  and never merges when that write fails. Directly before a merge under a
+  release plan it reads the release train's hold, the plan and the release
+  owner again; an admin owner, a changed plan or run, a hold, or a lost plan
+  authorization holds the row (`held`), and an unreadable record merges
+  nothing. Each merge passes the release-train
   gate (`hubcloseout.CheckMerge`); a gate refusal holds the row (`held`)
   without a wake. A repository allows one `merging` or `verifying_release` row
   at a time; a `merging` row older than five minutes counts as a dead call and
@@ -1729,11 +1754,13 @@ unavailable instead of running the agent unsandboxed.
   `ReleasePipelineManager` step call `CheckPlan`/`CheckPromo` before they
   write. A route answers a refusal with `409` and the table's code; the manager
   skips the step and audits `release_pipeline.transition_skipped`. Nothing
-  leads out of `cancelled` or `released`. Only the hub leads a plan out of
-  `frozen` (`EventUnfreeze`), and only for plans a release run's failure froze
+  leads out of `cancelled` or `released`. The hub leads a plan out of
+  `frozen` (`EventUnfreeze`) only for plans a release run's failure froze
   and that still carry that run's freeze reason, back to the state each had,
   before that run records `released` or when an admin unfreezes the
-  cancelled or released run. The hub-only
+  cancelled or released run. The one other way out is an admin's
+  `EventAdminUnfreeze` (owner-gated, release control only), to a state a
+  failed soak freezes or to `needs_human`. The hub-only
   `EventRetry` and `EventCarryPromote` events serve release control alone. A `promoting` or
   `soaking` plan that requires promote approval never changes its head. An
   admin waiver stays the effective qualification of its head

@@ -38,6 +38,9 @@ type oidcFixture struct {
 	now    time.Time
 	runs   *fakeReleaseRuns
 	issued int
+	// served is the store the hub reads through; its switches make reads
+	// fail.
+	served *unreadableStore
 }
 
 func newOIDCFixture(t *testing.T, control string) *oidcFixture {
@@ -58,6 +61,12 @@ func newOIDCFixture(t *testing.T, control string) *oidcFixture {
 	st := openTestStore(t)
 	seedRepo(t, st)
 	f := &oidcFixture{t: t, key: key, st: st, now: time.Now(), runs: &fakeReleaseRuns{}}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-1", HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeContinuousGitOps,
+		TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanPromoting,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.run, err = st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
 		PlanID: "plan-1", HubRepoID: actionRepo, State: hubstore.ReleaseRunRollingOut,
 		ControlJSON: control, ControlDigest: "sha256:approved",
@@ -66,8 +75,9 @@ func newOIDCFixture(t *testing.T, control string) *oidcFixture {
 		t.Fatal(err)
 	}
 	f.nonce, f.step = f.dispatch(1)
+	f.served = &unreadableStore{Store: st}
 	_, f.base = startServer(t, Options{
-		AuthToken: testToken, Store: st, ReleaseRuns: f.runs,
+		AuthToken: testToken, Store: f.served, ReleaseRuns: f.runs,
 		ReleaseOIDC: &GitHubOIDC{Keys: &JWKSKeySet{URL: jwks.URL}},
 		ReleaseOperatorTargets: func(target string) (ReleaseOperatorTarget, bool) {
 			return ReleaseOperatorTarget{Repository: testOperatorRepo, Workflow: testOperatorFlow}, target == testOperatorTarget

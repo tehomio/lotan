@@ -19,8 +19,9 @@ import (
 //
 // The release control actions stay admin-only by being unlisted: attaching
 // release contents, reviews, soak extend and fail, cancel, lifting a finished
-// run's freeze (unfreeze), and taking or returning release ownership (which
-// also needs a recent sign-in). The release step claim and result routes never
+// run's freeze (unfreeze), a plan's unfreeze, and taking or returning release
+// ownership (which also needs a recent sign-in). The release step claim and
+// result routes never
 // reach this table: they accept only a GitHub Actions OIDC token, checked
 // before any session (requireAuth, releaseStepRoute).
 
@@ -96,8 +97,8 @@ var operatorRoutes = map[string]bool{
 // pending release-train card), waivers, supervisor-held approvals, the
 // routes that steer the supervisor: messages, control (including
 // self_release), release ownership and bead edits (create, labels, close),
-// and resuming a release run or confirming its operator step (each lets the
-// run merge, release or roll out).
+// and resuming a release run, confirming its operator step or unfreezing a
+// release plan (each lets the run merge, release or roll out).
 // Dangerous approval cards are checked in handleApprovalDecide and an
 // admin's escalation answer, which steers like a message, in
 // handleSupervisorEscalationAnswer. The admin token is never asked.
@@ -124,6 +125,7 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                        true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": true,
+	"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             true,
 }
 
 // Error codes of the role and re-authentication refusals.

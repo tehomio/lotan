@@ -255,4 +255,4 @@ Tier 1 has 48 scenarios and reaches 60, its limit, with the epics planned before
 | `update` | `IT-LIVE-04`, `IT-LIVE-05` | the migration on Postgres; the old-new-old-new database test |
 | `retire` | `IT-SUP-02` | its deploy-scope check moves into `IT-SUP-03`, which protects the same requirement; `manifests.go` drops it from the `deploy` plugin |
 
-Spec bindings: `supervisor-server-actions`, `configuration` and `web` requirements to `IT-HUB-21`, with modified ones to `IT-HUB-17` and `IT-HUB-12`; `cli` to `IT-SUP-11`; `worker` to `IT-HUB-24`. No waivers.
+Spec bindings: `supervisor-server-actions`, `configuration` and `web` requirements to `IT-HUB-21`, with modified ones to `IT-HUB-17` and `IT-HUB-12`; `cli` to `IT-SUP-11`; `worker` to `IT-HUB-24`. No waivers. The `supervisor-server-actions` requirements `lotan-cxpa7.25` adds (cancel and resume, rollback, holds, admin escape and unfreeze) are deliberately bound to unit tests in `internal/hubserver` and `internal/hubsupervisor`, not to an IT.

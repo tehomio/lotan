@@ -40,6 +40,8 @@ const (
 	// actionReleaseRunUnfreeze undoes the freeze of a cancelled or
 	// released run.
 	actionReleaseRunUnfreeze = "release_run.unfreeze"
+	// actionReleasePlanUnfreeze is an admin's way out of a plan's freeze.
+	actionReleasePlanUnfreeze = "release_plan.unfreeze"
 
 	maxReleaseRunFindingBytes = 8 * 1024
 	maxReleaseRunSoakMinutes  = releasecontrol.MaxSoakMinutes * 2
@@ -112,6 +114,10 @@ type ReleaseRunController interface {
 	// its failed soaks froze return to their earlier states and the hold
 	// the hub set for it is lifted. A live run is refused.
 	Unfreeze(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, reason string) error
+	// UnfreezePlan is an admin moving a frozen plan out of its freeze, live
+	// run or not: to the state the run that froze it recorded, to plan
+	// approval when it has a migration collision, or else to needs_human.
+	UnfreezePlan(ctx context.Context, plan hubstore.ReleasePlan, by ReleaseRunActor, reason string) error
 	// ConfirmStep records that a person ran the step the run paused on (an
 	// operator target without a configured workflow).
 	ConfirmStep(ctx context.Context, run hubstore.ReleaseRun, step hubstore.ReleaseStep, by ReleaseRunActor, note string) error
@@ -699,6 +705,66 @@ func (s *Server) handleReleaseRunUnfreeze(w http.ResponseWriter, r *http.Request
 	s.publish(ChangeReleasePipeline, run.HubRepoID)
 	s.publish(ChangeReleaseTrain, run.HubRepoID)
 	s.releaseRunDone(w, r, ev, own, run)
+}
+
+// handleReleasePlanUnfreeze serves POST
+// /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze (human, admin only,
+// a recent sign-in): an admin's way out of any freeze of a plan, including
+// a live run's own plan or one a supervisor froze. Release control only.
+func (s *Server) handleReleasePlanUnfreeze(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
+	reason, ok := decodeReleaseRunNote(w, r)
+	if !ok {
+		return
+	}
+	st, repo, ok := s.actionRepo(w, r, actionReleasePlanUnfreeze)
+	if !ok {
+		return
+	}
+	planID := r.PathValue("planId")
+	ev := &AuditEvent{Repo: repo.HubRepoID, Action: actionReleasePlanUnfreeze, Target: auditableRunID(planID), Reason: reason}
+	if !s.releaseControlEnabled(repo) {
+		s.deny(w, r, *ev, http.StatusConflict, "release-control-disabled", "release control is not enabled for "+repo.HubRepoID)
+		return
+	}
+	if s.opts.ReleaseRuns == nil {
+		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "no release controller is configured on this hub")
+		return
+	}
+	plan, err := st.GetReleasePlan(r.Context(), planID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != repo.HubRepoID):
+		s.deny(w, r, *ev, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+ev.Target)
+		return
+	case err != nil:
+		s.failInternal(w, r, *ev, err)
+		return
+	}
+	ev.Detail = map[string]any{"from": plan.State}
+	if plan.State != hubstore.ReleasePlanFrozen {
+		s.deny(w, r, *ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s is %s, not frozen", plan.PlanID, plan.State))
+		return
+	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, ev, func(hubstore.ReleaseOwner) (bool, error) { return true, nil })
+	if !ok {
+		return
+	}
+	if err := s.opts.ReleaseRuns.UnfreezePlan(r.Context(), plan, runActor(r), reason); err != nil {
+		s.controllerRefusal(w, r, *ev, err)
+		return
+	}
+	if fresh, err := st.GetReleasePlan(r.Context(), planID); err == nil {
+		plan = fresh
+	}
+	ev.Detail.(map[string]any)["to"] = plan.State
+	applyOwnerConflictDetail(ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	out := newReleasePlanView(plan)
+	out.Warnings = own.warnings
+	s.succeed(w, r, *ev, http.StatusOK, out)
 }
 
 // handleReleaseRunConfirm serves POST

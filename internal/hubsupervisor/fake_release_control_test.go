@@ -27,6 +27,8 @@ type fakeRCPR struct {
 	merged   bool
 	closed   bool
 	mergeSHA string
+	// filesErr, when set, is what PRFiles answers for the pull request.
+	filesErr error
 }
 
 // fakeRCForge is an in-memory GitHub for the release controller: pull
@@ -48,8 +50,12 @@ type fakeRCForge struct {
 	onMerge func(repo string, n int)
 	// onListRuns runs before ListWorkflowFileRuns answers, outside the lock.
 	onListRuns func()
+	// onRevert runs after a revert pull request is opened, outside the lock.
+	onRevert func(repo string, n int)
 	// revertChecks, when set, is the checks state of every revert PR.
 	revertChecks string
+	// mergeErrs fails the next mergeErrs merges with a passing GitHub error.
+	mergeErrs int
 }
 
 func newFakeRCForge() *fakeRCForge {
@@ -149,7 +155,7 @@ func (f *fakeRCForge) PRFiles(_ context.Context, repo hubstore.Repo, number int)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p := f.prs[repo.HubRepoID][number]; p != nil {
-		return p.files, nil
+		return p.files, p.filesErr
 	}
 	return nil, errors.New("no such pull request")
 }
@@ -159,6 +165,11 @@ func (f *fakeRCForge) MergePR(_ context.Context, repo hubstore.Repo, req hubclos
 		return err
 	}
 	f.mu.Lock()
+	if f.mergeErrs > 0 {
+		f.mergeErrs--
+		f.mu.Unlock()
+		return errors.New("GitHub answered 502 Bad Gateway")
+	}
 	p := f.prs[repo.HubRepoID][req.Number]
 	if p == nil || p.merged || p.closed || p.pr.HeadSHA != req.HeadSHA {
 		f.mu.Unlock()
@@ -256,11 +267,22 @@ func (f *fakeRCForge) CommitFile(_ context.Context, repo hubstore.Repo, branch, 
 }
 
 func (f *fakeRCForge) OpenRevertPR(_ context.Context, repo hubstore.Repo, _ hubforge.CommitReverter, req hubforge.RevertPRRequest) (*hubforge.CreatedPR, error) {
+	created := f.openRevertPR(repo, req)
+	f.mu.Lock()
+	hook := f.onRevert
+	f.mu.Unlock()
+	if hook != nil {
+		hook(repo.HubRepoID, created.Number)
+	}
+	return created, nil
+}
+
+func (f *fakeRCForge) openRevertPR(repo hubstore.Repo, req hubforge.RevertPRRequest) *hubforge.CreatedPR {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for n, p := range f.prs[repo.HubRepoID] {
 		if p.pr.HeadRef == req.Branch && !p.merged && !p.closed {
-			return &hubforge.CreatedPR{Number: n}, nil
+			return &hubforge.CreatedPR{Number: n}
 		}
 	}
 	f.nextPR++
@@ -273,7 +295,7 @@ func (f *fakeRCForge) OpenRevertPR(_ context.Context, repo hubstore.Repo, _ hubf
 		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: cmp.Or(f.revertChecks, "SUCCESS"),
 	}}
 	f.record("revert %s %s", repo.HubRepoID, req.Commit)
-	return &hubforge.CreatedPR{Number: n}, nil
+	return &hubforge.CreatedPR{Number: n}
 }
 
 func (f *fakeRCForge) ViewRelease(_ context.Context, _ hubstore.Repo, tag string) (*supervisorforge.ReleaseView, error) {

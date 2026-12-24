@@ -459,6 +459,13 @@ var liveRunStates = []string{
 	hubstore.ReleaseRunRetrying, hubstore.ReleaseRunNeedsHuman,
 }
 
+// openRunStates are the run states of a run that has not ended: the live
+// ones and fixing, which the v13 schema stores but no transition enters, so
+// the controller never drives it and only an admin's cancel ends it. A plan
+// has at most one open run: a run found in fixing is never joined by a
+// second one.
+var openRunStates = append(slices.Clone(liveRunStates), hubstore.ReleaseRunFixing)
+
 // approvedPlanStates are the plan states after the plan's approval.
 var approvedPlanStates = []string{
 	hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying, hubstore.ReleasePlanAwaitingPromotionApproval,
@@ -769,6 +776,7 @@ func (r *rcRun) step() {
 		r.retrying()
 	case hubstore.ReleaseRunNeedsHuman:
 		r.closeHeldFluxPRs()
+		r.ensureNeedsHumanCard()
 	default:
 		r.walk()
 	}
@@ -991,6 +999,9 @@ type rcDetail struct {
 	// (mergeStuck).
 	MergeHead  string     `json:"merge_head,omitempty"`
 	MergeSince *time.Time `json:"merge_since,omitempty"`
+	// FluxWaitSince is when the rollout first waited for Flux's pull
+	// request of its tag (rolloutPRNumber).
+	FluxWaitSince *time.Time `json:"flux_wait_since,omitempty"`
 
 	// fix
 	FailedStep  string         `json:"failed_step,omitempty"`
@@ -1393,6 +1404,12 @@ func (c *ReleaseController) PlanAuthorization(ctx context.Context, repo hubstore
 
 // planAuthorization is what r's run authorizes now.
 func (r *rcRun) planAuthorization() (*releasetrain.PlanAuthorization, error) {
+	return r.planAuthorizationOf(false)
+}
+
+// planAuthorizationOf is what r's run authorizes now; rollback is set for
+// the run's own revert, which no migration collision stops (planHeld).
+func (r *rcRun) planAuthorizationOf(rollback bool) (*releasetrain.PlanAuthorization, error) {
 	run, plan, control := r.run, r.plan, r.control
 	in, err := r.digestInput()
 	if err != nil {
@@ -1400,7 +1417,7 @@ func (r *rcRun) planAuthorization() (*releasetrain.PlanAuthorization, error) {
 	}
 	// A plan a person froze or cancelled, or a migration collision, takes
 	// the approval away from every merge the plan covers.
-	held, err := r.planHeld()
+	held, err := r.planHeld(rollback)
 	if err != nil {
 		return nil, err
 	}

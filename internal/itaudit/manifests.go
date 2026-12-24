@@ -703,6 +703,7 @@ var repoManifest = Manifest{
 		"GET /api/v1/repos/{repoId}/release-plans/{planId}":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/promote":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze":               {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
+		"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             {Auth: AuthAdmin, Coverage: unitReleasePlanUnfreeze},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/control":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21,IT-HUB-24"},
 		"GET /api/v1/repos/{repoId}/release-qualifications":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-qualifications":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
@@ -876,4 +877,7 @@ const (
 	// person's recovery that no release run journey reaches (IT-HUB-21 ends
 	// released, which thaws by itself).
 	unitReleaseRunUnfreeze = "unit-only:the admin unfreeze of a cancelled run, which no release run journey needs; internal/hubserver release_runs_test.go and internal/hubsupervisor release_control_freeze_test.go"
+	// unitReleasePlanUnfreeze: an admin's way out of a plan's freeze is a
+	// person's recovery that no release run journey reaches.
+	unitReleasePlanUnfreeze = "unit-only:the admin unfreeze of a frozen release plan, which no release run journey needs; internal/hubserver release_runs_test.go and internal/hubsupervisor release_control_unfreeze_test.go"
 )

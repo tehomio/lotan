@@ -148,6 +148,7 @@ func TestReleaseControlNeverBindsAPatchPlanWhoseContentsAPersonRejected(t *testi
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// @spec-drift-reviewed: lotan-cxpa7.25
 // What a person decides while a run merges its planned pull requests is
 // read again before the next merge: the run merges nothing more.
 func TestReleaseControlMergesNoFurtherPlannedPRAfterAPersonSaysNo(t *testing.T) {
