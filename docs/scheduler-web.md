@@ -612,6 +612,16 @@ the next `Hello` and capacity, and never selects or claims locally. Every
 report is also journalled on the scheduler run (`lease.report_queued`, settled
 by `lease.report_delivered` once sent), so a report a restart or reload would
 lose is re-sent; the hub ignores a report for a lease no longer live.
+A leased run a previous process claimed but never gave a pane (it ended
+between `run.claimed` and the spawn) is handed back on the next tick as a
+`failed` report, so the hub reopens the bead rather than the restored lease
+being renewed forever (see
+[Claims that never got a pane](scheduler-safety-resources-1.md#claims-that-never-got-a-pane)).
+`lotan release --run <id>` of a leased run does not call `bd release`, which
+refuses a bead the hub holds: it journals a `failed` report for the run's lease
+(`lease.report_queued`), and the worker loop's own report for the vanished run,
+or the next loop start's re-send, gives the lease back to the hub, which
+reopens the bead.
 A hub that answers without `dispatch_mode = "hub"` leaves the worker idle with
 one warning.
 

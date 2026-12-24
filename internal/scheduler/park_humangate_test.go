@@ -250,6 +250,8 @@ func manyRunWorld(t *testing.T, n int) *world {
 	w.Beads.ReadyBeads = nil
 	for i := 0; i < n; i++ {
 		rebead(t, w, fmt.Sprintf("tevel-r%02d", i), fmt.Sprintf("tevel-b%02d", n-i))
+		// Past the claim with no pane, so it is not handed back as stranded.
+		w.record(fmt.Sprintf("tevel-r%02d", i), events.RunAdopted, map[string]any{"pane_id": ""}, events.ActorScheduler)
 	}
 	return w
 }
