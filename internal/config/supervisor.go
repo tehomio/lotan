@@ -222,9 +222,15 @@ type SupervisorAlerts struct {
 	// trigger an alert-recurring-noise wake: 0 disables, else 1..1000
 	// (default 5). NoiseRewakeCooldownMinutes is the minimum whole minutes
 	// since the last wake before another, 1..10080 (default 360).
-	NoiseRewakeOccurrences     int                    `toml:"noise_rewake_occurrences"`
-	NoiseRewakeCooldownMinutes int                    `toml:"noise_rewake_cooldown_minutes"`
-	Sources                    map[string]AlertSource `toml:"sources"`
+	NoiseRewakeOccurrences     int `toml:"noise_rewake_occurrences"`
+	NoiseRewakeCooldownMinutes int `toml:"noise_rewake_cooldown_minutes"`
+	// QuietClearMinutes is how many whole minutes a non-critical alert must
+	// stay quiet (no new firing message) before the flow reports its cause
+	// gone and its escalation closes by itself, 1..10080 (default 360). A
+	// critical alert never clears this way: it closes only on an explicit
+	// resolve or when its bead closes.
+	QuietClearMinutes int                    `toml:"quiet_clear_minutes"`
+	Sources           map[string]AlertSource `toml:"sources"`
 }
 
 // AlertSource is [supervisor.alerts.sources.<name>]. DrainMode and
@@ -422,11 +428,12 @@ func DefaultSupervisorRenovate() SupervisorRenovate {
 	}
 }
 
-// Defaults of [supervisor.alerts] noise_rewake_occurrences and
-// noise_rewake_cooldown_minutes.
+// Defaults of [supervisor.alerts] noise_rewake_occurrences,
+// noise_rewake_cooldown_minutes and quiet_clear_minutes.
 const (
 	DefaultNoiseRewakeOccurrences     = 5
 	DefaultNoiseRewakeCooldownMinutes = 360
+	DefaultQuietClearMinutes          = 360
 )
 
 // DefaultSupervisorAlerts returns the built-in [supervisor.alerts] defaults:
@@ -439,6 +446,7 @@ func DefaultSupervisorAlerts() SupervisorAlerts {
 
 		NoiseRewakeOccurrences:     DefaultNoiseRewakeOccurrences,
 		NoiseRewakeCooldownMinutes: DefaultNoiseRewakeCooldownMinutes,
+		QuietClearMinutes:          DefaultQuietClearMinutes,
 		Sources:                    map[string]AlertSource{},
 	}
 }
@@ -519,8 +527,10 @@ func SupervisorRenovateStatePath(home string) string {
 
 // LoadSupervisor resolves the whole [supervisor] table (launch keys,
 // [supervisor.runtime], every built-in plugin and [supervisor.plugins.<name>])
-// from the user-global config file under home, for callers without a
-// repository root (`lotan supervisor start`, `lotan up --all`). The file is
+// from the machine-local user-global config file under home (~/.lotan/config.toml,
+// never the shareable ~/.lotan/overlay/config.toml: out-of-repository supervisor
+// configuration is machine-local), for callers without a repository root
+// (`lotan supervisor start`, `lotan up --all`). The file is
 // opened through the private-file rule Load applies to the user-global layer
 // (owner-owned, 0600, regular, single-link, no symlink) before any byte is
 // decoded. A missing file, or one without [supervisor], yields
@@ -1274,6 +1284,9 @@ func validateSupervisorAlerts(a SupervisorAlerts) error {
 	}
 	if a.NoiseRewakeCooldownMinutes < 1 || a.NoiseRewakeCooldownMinutes > 10080 {
 		return errs.Configf("supervisor.alerts.noise_rewake_cooldown_minutes must be an integer from 1 to 10080, not %d", a.NoiseRewakeCooldownMinutes)
+	}
+	if a.QuietClearMinutes < 1 || a.QuietClearMinutes > 10080 {
+		return errs.Configf("supervisor.alerts.quiet_clear_minutes must be an integer from 1 to 10080, not %d", a.QuietClearMinutes)
 	}
 	names := make([]string, 0, len(a.Sources))
 	for name := range a.Sources {

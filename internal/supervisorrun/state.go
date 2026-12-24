@@ -54,6 +54,14 @@
 // extendable with ExtendTriage), when the wake cannot be delivered, or when
 // the harness is down.
 //
+// # Severity and answer memory
+//
+// Every escalation carries a severity derived from its facts
+// (supervisorflows.Classify), a subject and a cause. A sev1 wake opens its
+// escalation at once, never triaging; one subject is open once. An operator's
+// answer (answers.go) keeps its subject quiet until the state gets worse;
+// closed escalations stay a day in RecentlyClosed for the digest.
+//
 // # Files
 //
 // runtime-state.json lives in the private supervisor directory
@@ -70,8 +78,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -79,6 +89,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 const (
@@ -90,8 +101,15 @@ const (
 	// file stays far below maxStateBytes.
 	maxResolvedApprovals = 256
 	loadRetries          = 5
-	// maxEscalations bounds RuntimeState.Escalations.
+	// maxEscalations bounds RuntimeState.Escalations. Sev1 records are never
+	// evicted, so only sev1 records can take the list past it.
 	maxEscalations = 32
+	// maxRecentlyClosed and recentlyClosedTTL bound RuntimeState.RecentlyClosed.
+	maxRecentlyClosed = 32
+	recentlyClosedTTL = 24 * time.Hour
+	// maxAnswers and answerTTL bound RuntimeState.Answers.
+	maxAnswers = 128
+	answerTTL  = 30 * 24 * time.Hour
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -125,6 +143,35 @@ type RuntimeState struct {
 	// operator, oldest first, at most maxEscalations. Resolving one deletes
 	// it. Older binaries ignore the field and drop it on their next write.
 	Escalations []EscalationRecord `json:"escalations,omitempty"`
+	// RecentlyClosed are the escalations closed in the last 24 hours, newest
+	// first, at most maxRecentlyClosed, with ClosedAt and CloseReason set.
+	// They feed the digest; nothing reopens from here.
+	RecentlyClosed []EscalationRecord `json:"recently_closed,omitempty"`
+	// Answers is the operator's answer memory, by escalation subject. A later
+	// wake or record on a remembered subject stays quiet unless its state got
+	// worse than the answered snapshot. It outlives a dismissal and is
+	// forgotten only by a cause_gone close or after answerTTL; at most
+	// maxAnswers entries, the oldest answers evicted first.
+	Answers map[string]AnswerMemory `json:"answers,omitempty"`
+}
+
+// AnswerMemory is what the runtime remembers of an operator's answer to an
+// escalation subject (design decision 6).
+type AnswerMemory struct {
+	// EscalationID is the escalation that was answered.
+	EscalationID string `json:"escalation_id,omitempty"`
+	// Text is the answer, scrubbed and bounded; untrusted.
+	Text       string    `json:"text"`
+	AnsweredAt time.Time `json:"answered_at"`
+	// Snapshot is the subject's state when it was answered; only a state
+	// worse than this one breaks the silence.
+	Snapshot supervisorflows.Snapshot `json:"snapshot"`
+	// Cause is the answered escalation's cause; a cleared cause forgets the
+	// memory even when no escalation is open.
+	Cause string `json:"cause,omitempty"`
+	// ChoreBead is the chore bead the answer turned into; metadata only.
+	ChoreBead string    `json:"chore_bead,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // Escalation dispositions. An empty Disposition on disk is treated as
@@ -136,6 +183,9 @@ const (
 	// LLM is still verifying: it is hidden from the operator's needs_decision
 	// queue until the LLM escalates it or its triage deadline passes.
 	EscalationDispositionTriaging = "triaging"
+	// EscalationDispositionAnswered is an escalation the operator answered:
+	// quiet (in the digest) until its subject's state gets worse.
+	EscalationDispositionAnswered = "answered"
 )
 
 // EscalationRecord is one open escalation: a condition the supervisor could not
@@ -175,13 +225,43 @@ type EscalationRecord struct {
 	TriageDeliveredAt time.Time `json:"triage_delivered_at,omitempty"`
 	TriageDeadlineAt  time.Time `json:"triage_deadline_at,omitempty"`
 	TriageExtended    bool      `json:"triage_extended,omitempty"`
+
+	// Severity is sev1 (needs a person now), sev2 or sev3 (FYI), derived by
+	// supervisorflows.Classify from the facts below; a legacy record without
+	// one is re-derived on load.
+	Severity supervisorflows.Severity `json:"severity,omitempty"`
+	// Impact says what is at risk; AtRisk lists the classes at risk.
+	Impact string   `json:"impact,omitempty"`
+	AtRisk []string `json:"at_risk,omitempty"`
+	// Blocking, AlertSeverity, AlertState and ConditionRank are the
+	// classification facts kept so an update or a later wake can re-derive
+	// the severity and compare states (supervisorflows.Worse).
+	Blocking      bool   `json:"blocking,omitempty"`
+	AlertSeverity string `json:"alert_severity,omitempty"`
+	AlertState    string `json:"alert_state,omitempty"`
+	ConditionRank int    `json:"condition_rank,omitempty"`
+	// MergedKeys are the dedup keys of later wakes on the same subject that
+	// merged into this record; a level prune keeps it while any is emitted.
+	MergedKeys []string `json:"merged_keys,omitempty"`
+	// Subject names what the escalation is about; one subject is open once.
+	Subject string `json:"subject,omitempty"`
+	// Cause is the condition whose disappearance closes it; "" when none.
+	Cause string `json:"cause,omitempty"`
+	// WhatChanged says how the state got worse since the operator's answer.
+	WhatChanged string `json:"what_changed,omitempty"`
+	// Answer and AnsweredAt are the operator's answer, when answered.
+	Answer     string    `json:"answer,omitempty"`
+	AnsweredAt time.Time `json:"answered_at,omitempty"`
+	// ClosedAt and CloseReason are set on RecentlyClosed records only.
+	ClosedAt    time.Time `json:"closed_at,omitempty"`
+	CloseReason string    `json:"close_reason,omitempty"`
 }
 
 // EffectiveDisposition returns the escalation's normalized disposition,
 // treating an empty or unknown disposition as needs_decision.
 func (e EscalationRecord) EffectiveDisposition() string {
 	switch e.Disposition {
-	case EscalationDispositionParked, EscalationDispositionTriaging:
+	case EscalationDispositionParked, EscalationDispositionTriaging, EscalationDispositionAnswered:
 		return e.Disposition
 	}
 	return EscalationDispositionNeedsDecision
@@ -193,8 +273,19 @@ func (e EscalationRecord) IsTriaging() bool {
 	return e.EffectiveDisposition() == EscalationDispositionTriaging
 }
 
+// IsAnswered reports whether the operator answered the escalation.
+func (e EscalationRecord) IsAnswered() bool {
+	return e.EffectiveDisposition() == EscalationDispositionAnswered
+}
+
+// IsSev1 reports whether the escalation is sev1; an unknown severity counts
+// as sev1 (fail safe: never hide one).
+func (e EscalationRecord) IsSev1() bool {
+	return e.Severity == supervisorflows.Sev1 || e.Severity.Rank() == 0
+}
+
 // NeedsDecision reports whether the escalation awaits an operator decision:
-// neither parked nor triaging.
+// neither parked, triaging nor answered.
 func (e EscalationRecord) NeedsDecision() bool {
 	return e.EffectiveDisposition() == EscalationDispositionNeedsDecision
 }
@@ -206,7 +297,7 @@ func (e EscalationRecord) IsParked() bool {
 }
 
 // ActiveEscalations returns the open escalations awaiting an operator
-// decision (neither parked nor triaging), preserving their order.
+// decision (neither parked, triaging nor answered), preserving their order.
 func (s RuntimeState) ActiveEscalations() []EscalationRecord {
 	out := make([]EscalationRecord, 0, len(s.Escalations))
 	for _, e := range s.Escalations {
@@ -217,27 +308,44 @@ func (s RuntimeState) ActiveEscalations() []EscalationRecord {
 	return out
 }
 
+// evictionRank orders escalations for cap eviction, lowest first: sev3, then
+// answered, then parked, then the rest (sev2). A sev1 is -1: never evicted.
+func evictionRank(e EscalationRecord) int {
+	switch {
+	case e.IsSev1():
+		return -1
+	case e.Severity == supervisorflows.Sev3:
+		return 0
+	case e.IsAnswered():
+		return 1
+	case e.IsParked():
+		return 2
+	}
+	return 3
+}
+
 // pruneEscalationCap evicts escalations until at most maxEscalations remain,
-// preferring the oldest parked escalations before active needs_decision ones
-// (ties by position) while preserving oldest-first CreatedAt order of kept
-// records.
+// in evictionRank order (oldest first within a rank) and never a sev1, while
+// preserving the oldest-first CreatedAt order of kept records.
 func pruneEscalationCap(s *RuntimeState) {
 	if len(s.Escalations) <= maxEscalations {
 		return
 	}
-	order := make([]int, len(s.Escalations))
-	for i := range order {
-		order[i] = i
+	order := make([]int, 0, len(s.Escalations))
+	for i, e := range s.Escalations {
+		if evictionRank(e) >= 0 {
+			order = append(order, i)
+		}
 	}
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := s.Escalations[order[i]], s.Escalations[order[j]]
-		if a.IsParked() != b.IsParked() {
-			return a.IsParked()
+		if ra, rb := evictionRank(a), evictionRank(b); ra != rb {
+			return ra < rb
 		}
 		return a.CreatedAt.Before(b.CreatedAt)
 	})
 	evict := make([]bool, len(s.Escalations))
-	for _, idx := range order[:len(s.Escalations)-maxEscalations] {
+	for _, idx := range order[:min(len(order), len(s.Escalations)-maxEscalations)] {
 		evict[idx] = true
 	}
 	kept := make([]EscalationRecord, 0, maxEscalations)
@@ -250,6 +358,44 @@ func pruneEscalationCap(s *RuntimeState) {
 		return kept[i].CreatedAt.Before(kept[j].CreatedAt)
 	})
 	s.Escalations = kept
+}
+
+// pruneEscalationMemory drops the recently closed records older than
+// recentlyClosedTTL and the answers past their expiry at now, then bounds
+// both: the newest maxRecentlyClosed closed records and the newest maxAnswers
+// answers are kept.
+func pruneEscalationMemory(s *RuntimeState, now time.Time) {
+	s.RecentlyClosed = slices.DeleteFunc(s.RecentlyClosed, func(e EscalationRecord) bool {
+		return !e.ClosedAt.IsZero() && now.Sub(e.ClosedAt) > recentlyClosedTTL
+	})
+	sort.SliceStable(s.RecentlyClosed, func(i, j int) bool {
+		return s.RecentlyClosed[i].ClosedAt.After(s.RecentlyClosed[j].ClosedAt)
+	})
+	if len(s.RecentlyClosed) > maxRecentlyClosed {
+		s.RecentlyClosed = s.RecentlyClosed[:maxRecentlyClosed]
+	}
+	if len(s.RecentlyClosed) == 0 {
+		s.RecentlyClosed = nil
+	}
+	maps.DeleteFunc(s.Answers, func(_ string, a AnswerMemory) bool {
+		return !a.ExpiresAt.IsZero() && !now.Before(a.ExpiresAt)
+	})
+	if len(s.Answers) > maxAnswers {
+		keys := slices.Collect(maps.Keys(s.Answers))
+		sort.Slice(keys, func(i, j int) bool {
+			a, b := s.Answers[keys[i]], s.Answers[keys[j]]
+			if !a.AnsweredAt.Equal(b.AnsweredAt) {
+				return a.AnsweredAt.Before(b.AnsweredAt)
+			}
+			return keys[i] < keys[j]
+		})
+		for _, k := range keys[:len(keys)-maxAnswers] {
+			delete(s.Answers, k)
+		}
+	}
+	if len(s.Answers) == 0 {
+		s.Answers = nil
+	}
 }
 
 // ApprovalDecisionRecord is one approval a decision was made on.
@@ -448,6 +594,11 @@ func readState(path string) (RuntimeState, error) {
 	}
 	if s.ResetCounters == nil {
 		s.ResetCounters = map[string]int{}
+	}
+	for i := range s.Escalations {
+		if s.Escalations[i].Severity == "" || s.Escalations[i].Subject == "" {
+			deriveLegacy(&s.Escalations[i])
+		}
 	}
 	return s, nil
 }

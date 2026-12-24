@@ -80,7 +80,12 @@ func writeStatusTiersFile(t *testing.T, root, rel, content string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	// A user overlay manifest is a private file (0600); the rest stay 0644.
+	mode := os.FileMode(0o644)
+	if filepath.Base(path) == "overlay.toml" {
+		mode = 0o600
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
 		t.Fatal(err)
 	}
 }

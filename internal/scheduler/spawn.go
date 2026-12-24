@@ -487,6 +487,9 @@ func (s *Scheduler) launchClaimed(
 	}
 	maps.Copy(claimed, s.claimTelemetry(candidate.BeadID, runID, candidate.FocusEpic))
 	telemetry.StampDrainEpic(claimed, candidate.FocusEpic)
+	// Who is starting it: another process's phase 1.6 leaves the claim
+	// alone while this one may still be spawning its pane (claimer.go).
+	maps.Copy(claimed, claimerStamp())
 	maps.Copy(claimed, extra)
 	if _, err := s.Store.Record(runID, events.RunClaimed, claimed, events.ActorScheduler); err != nil {
 		// No run was journalled, so nothing on the board will ever revive

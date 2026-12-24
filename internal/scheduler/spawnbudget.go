@@ -23,6 +23,11 @@
 //     off: journal run.exhausted (reason spawn-budget). Park takes the run to
 //     a person on the next tick and culls its pane.
 //
+// A quiet journal is not enough on its own: before either verdict the run's
+// off-screen signs of work are read (paneactivity.go) — a new commit or a
+// changed file in its worktree, a growing agent or subagent session file —
+// and one inside the budget holds the pane for this tick (heldByPaneActivity).
+//
 // A pane is only ever judged against the budget it was handed: a run whose
 // current attach record carries no spawn_budget_seconds (a pane spawned by an
 // older scheduler, an adopted pane) is not judged at all.
@@ -321,11 +326,34 @@ func (s *Scheduler) checkSpawnBudgets(
 		if elapsed < float64(facts.budget) {
 			continue
 		}
+		if s.heldByPaneActivity(run, facts, report) {
+			continue
+		}
 		if err := s.actOnSpawnBudget(run, facts, elapsed, snapshot, tabs, homePaneID, report); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// heldByPaneActivity reports whether run, quiet in its journal for a whole
+// budget, still shows a sign of work inside that budget that the journal does
+// not carry (paneactivity.go): a new commit or changed file in its worktree,
+// or a growing agent or subagent session file. Such a run is not judged this
+// tick; a "budget-held" report action names the sign.
+func (s *Scheduler) heldByPaneActivity(run model.RunState, facts budgetFacts, report *TickReport) bool {
+	activity, ok := s.latestPaneActivity(run)
+	if !ok {
+		return false
+	}
+	since := math.Max(0, totalSeconds(s.Clock(), activity.at))
+	if since >= float64(facts.budget) {
+		return false
+	}
+	report.Add("budget-held", run.RunID, fmt.Sprintf(
+		"journal quiet past its %ds spawn budget, but %s %ds ago counts as activity; pane kept",
+		facts.budget, activity.what, roundHalfEven(since)))
+	return true
 }
 
 // spawnBudgetElapsed is how long run has spent against its budget: its quiet

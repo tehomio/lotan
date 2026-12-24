@@ -130,7 +130,7 @@ function NavItem({ to, label, icon: Icon, active, collapsed, badge = 0, badgeLab
           {badge > 0 && (
             <span
               className={cx(
-                "rounded-full bg-warn-tint px-1.5 text-[0.6875rem] font-semibold text-warn tabular-nums",
+                "rounded-full bg-danger-solid px-1.5 text-[0.6875rem] font-semibold text-on-accent tabular-nums",
                 collapsed && "absolute top-0 right-0.5 px-1 text-[0.625rem] leading-4",
               )}
             >
@@ -402,7 +402,7 @@ function SidebarContent({
             active={path.startsWith("/supervisors")}
             collapsed={collapsed}
             badge={pending}
-            badgeLabel={pending === 1 ? "item needing attention" : "items needing attention"}
+            badgeLabel={pending === 1 ? "sev1 escalation needs you" : "sev1 escalations need you"}
           />
           <NavItem to="/terminals" label="Terminals" icon={SquareTerminal} active={path.startsWith("/terminals")} collapsed={collapsed} />
           <NavItem to="/tokens" label="Tokens" icon={KeyRound} active={path === "/tokens"} collapsed={collapsed} />

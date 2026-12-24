@@ -19,7 +19,8 @@
 #   cli_upgrade    the v(N-1) lotan installs the user assets, the RC lotan takes the install over;
 #                  `lotan verify --user`, `lotan status --json` and `lotan config --json` all pass
 #   live_ui        the unmocked live Playwright suite (`mise run hubui:verify:live`) against the RC
-#                  distroless lotan-server container on Postgres
+#                  distroless lotan-server container on Postgres, with the trusted [release_pipeline]
+#                  enabled (a --supervisor-config, and the fake forge below as the server forge it needs)
 #   fake_forge     a loopback fake GitHub that answers X-RateLimit-Remaining: 10 and 304 ETags: the RC
 #                  server must back off instead of hammering it, then revalidate with If-None-Match
 #   golden_tier_a  `lotan release golden run --tier deterministic` over the release-regression dataset
@@ -729,8 +730,10 @@ persona = "senior-engineer"
 engineer_tier = "senior"
 paths = []
 EOF
+  # bd init (1.3.x) commits .beads/ and .gitignore itself; commit whatever it left staged, if anything.
   git -C "$repo" add -A
-  git -C "$repo" commit -q -m "shared tracker"
+  git -C "$repo" diff --cached --quiet || git -C "$repo" commit -q -m "shared tracker"
+  git -C "$repo" rev-parse -q --verify HEAD >/dev/null || { echo "bd init left no commit to push" >&2; return 1; }
   git -C "$repo" push -q origin main
 
   # An epic, a child and a caused-by edge, read back through the real bd.
@@ -929,11 +932,25 @@ stage_cli_upgrade() {
 
 stage_live_ui() {
   need mise
+  need python3
   start_postgres
   pg_createdb lotan_rc_ui
   local repos=$work/repos-ui.toml
   write_repos_config "$repos" 1
-  launch_rc_container hub-ui "$(pg_dsn lotan_rc_ui)" "$repos"
+  # The suite's write journey creates a release plan, which the hub refuses (409
+  # release-pipeline-disabled) unless the trusted --supervisor-config enables [release_pipeline]; that
+  # in turn needs a server forge, here the loopback fake forge. Both files go in the container's /rc.
+  write_fake_forge
+  local forge_port_file=$work/forge-ui.port dir=$work/hub-ui
+  spawn "$work/forge-ui.log" python3 "$work/fake_forge.py" "$work/forge-ui-requests.jsonl" "$forge_port_file"
+  wait_for 20 "the fake forge to listen" test -s "$forge_port_file"
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  printf 'fake-forge-token\n' > "$dir/forge.token"
+  printf '[release_pipeline]\nenabled = true\n' > "$dir/supervisor.toml"
+  chmod 600 "$dir/forge.token" "$dir/supervisor.toml"
+  launch_rc_container hub-ui "$(pg_dsn lotan_rc_ui)" "$repos" --supervisor-config /rc/supervisor.toml \
+    --forge-api-url "http://127.0.0.1:$(cat "$forge_port_file")" --forge-token-file /rc/forge.token --forge-host github.com
   server_ready
   wait_repo_ready
   # The suite needs a browser; mise and node live in the invoking user's home, not the sandbox's.
@@ -1041,13 +1058,27 @@ stage_golden_tier_a() {
   # The replays that drive Dolt and bd (lotan-wyzs) find the verified pinned tools on PATH.
   ensure_tools
   local warm=(./internal/scheduler ./internal/hubsupervisor ./internal/supervisorrun ./internal/supervisorflows)
+  # A fresh checkout (CI) lacks the generated files these packages embed.
+  if [ ! -f "$repo_root/internal/payload/payload.tar.gz" ]; then
+    (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" mise run go:generate) >&2
+  fi
   # Compile the replay's test packages once, so the five-minute replay cap is spent replaying.
   (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" go test -count=1 -run '^$' "${warm[@]}") >&2
   local cap=300
   if [ "$(remaining)" -lt "$cap" ]; then cap=$(remaining); fi
   [ "$cap" -gt 0 ] || { echo "no budget left for the Tier A replay" >&2; return 1; }
+  # The golden runner gives each replay a scrubbed environment: a scratch HOME and no MISE_* variables,
+  # only PATH and a few others pass through. A mise shim on that PATH (mise-action puts the shims first in
+  # CI) then refuses the checkout's mise.toml as untrusted, and would not find the installs under the
+  # scratch HOME either. Put the active tools' real install directories first on PATH instead, so go,
+  # python3, node and docker resolve without mise, in the replay and in the sandbox stages it runs nested.
+  local tool_path=
+  if command -v mise >/dev/null 2>&1; then
+    tool_path=$(cd "$repo_root" && HOME=$orig_home mise bin-paths | paste -sd: -) \
+      || { echo "mise bin-paths failed: the replays cannot reach the pinned tools without mise" >&2; return 1; }
+  fi
   local report=$work/golden-tier-a.json
-  (cd "$repo_root" && GOCACHE="${GOCACHE:-$(HOME=$orig_home go env GOCACHE)}" GOMODCACHE="${GOMODCACHE:-$(HOME=$orig_home go env GOMODCACHE)}" \
+  (cd "$repo_root" && PATH="${tool_path:+$tool_path:}$PATH" GOCACHE="${GOCACHE:-$(HOME=$orig_home go env GOCACHE)}" GOMODCACHE="${GOMODCACHE:-$(HOME=$orig_home go env GOMODCACHE)}" \
     timeout "$cap" "$LOTAN_RC_BIN" --json release golden run --tier deterministic \
     --rc-bin "$LOTAN_RC_BIN" --rc-server-bin "$LOTAN_RC_SERVER_BIN" --timeout 5m) > "$report" \
     || { cat "$report" >&2; echo "Tier A golden replay failed" >&2; return 1; }

@@ -136,7 +136,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci
         with:
-          tools: gh go node python
+          tools: gh go node python buf
       - name: Install Hub UI Playwright Chromium for unmocked live verification
         run: |
           set -euo pipefail

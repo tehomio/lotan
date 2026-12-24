@@ -602,7 +602,7 @@ Every state change of a release plan (`hub_release_plans.state`) and of a releas
 
 ### Requirement: Every audited action names its actor
 
-Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, actions on a server without authentication as `insecure-no-auth`, and rows appended with no caller principal as `unauthenticated` (with an empty role). Hub-initiated work SHALL be recorded under a reserved hub actor name (`lotan-server`, `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`), never empty and never `unauthenticated`. `unauthenticated` is itself a reserved name. Token creation and auth-config loading SHALL refuse all reserved names, and SHALL refuse any name containing a control, format, or other invisible character (for example a zero-width space, a bidirectional override, a variation selector, or U+2800 Braille Pattern Blank). Reserved-name matching SHALL apply Unicode NFKC normalisation, remove those invisible characters and all whitespace, and fold case, so look-alikes of a reserved name (such as full-width letters) are refused too. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
+Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the admin-token dashboard session as `dashboard`, actions made by a person signed in through OpenID Connect as `oidc:<username>`, actions on a server without authentication as `insecure-no-auth`, and rows appended with no caller principal as `unauthenticated` (with an empty role). Hub-initiated work SHALL be recorded under a reserved hub actor name (`lotan-server`, `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`), never empty and never `unauthenticated`. `unauthenticated` is itself a reserved name. Token creation and auth-config loading SHALL refuse all reserved names and any name starting with `oidc:`, and SHALL refuse any name containing a control, format, or other invisible character (for example a zero-width space, a bidirectional override, a variation selector, or U+2800 Braille Pattern Blank). Reserved-name matching SHALL apply Unicode NFKC normalisation, remove those invisible characters and all whitespace, and fold case, so look-alikes of a reserved name (such as full-width letters) are refused too. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
 
 #### Scenario: The supervisor and a person are told apart
 
@@ -743,7 +743,7 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 
 ### Requirement: Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 
-With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL approve pending cards (waiving `require_approval` and `dangerous` `blast_radius`, while preserving explicit rejections; never for a bead labelled `needs-spec` or `needs-human` or carrying a `never_unattended` token, which stays pending for a person) and attest `decided_by: "blanket"` with grant provenance. `DeployRunner` and `handleDeploy` SHALL re-check the DB live before `hubdeploy.Executor.Execute` and SHALL treat a card the flow settled under a grant as blanket rather than a person's approval, so it runs only while the grant is live and the bead clears the label guardrail and is otherwise refused `approval-required`. `hubdeploy.Executor.Execute` SHALL unconditionally enforce `ErrDeployHold` first and audit `decidedBy: "blanket"` + `grantId`. A blanket grant authorizes deploys only: it SHALL NOT stand in for a person on a deploy bead labelled `needs-spec`, `needs-human` or a server or repository `never_unattended` token, SHALL NOT satisfy, decide or bypass a release pipeline (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and SHALL NOT run a hosted deploy while an admin holds the repository's release ownership (a supervisor's `POST /deploy` stays subject to release ownership whatever the grant).
+With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL approve pending cards (waiving `require_approval` and `dangerous` `blast_radius`, while preserving explicit rejections; never for a bead labelled `needs-spec` or `needs-human`, including the `needs-spec:<x>` and `needs-human:<x>` forms, and never for a bead carrying a `never_unattended` token, which stays pending for a person) and attest `decided_by: "blanket"` with grant provenance. Under an active grant, settlement checks bead labels only: the file-path guardrails (secrets, Terraform and `never_unattended` path tokens) do not apply, and the grant waives them. `DeployFlow` SHALL re-check the live grant and the label guardrail before it dispatches a card it settled under a grant on an earlier tick. While either check fails, it SHALL hold that card, spending no exec key, and dispatch it only once the grant is live and the labels clear, or after an ask approves it. `DeployRunner` and `handleDeploy` SHALL re-check the DB live before `hubdeploy.Executor.Execute` and SHALL treat a card the flow settled under a grant as blanket rather than a person's approval, so it runs only while the grant is live and the bead clears the label guardrail and is otherwise refused `approval-required`. `hubdeploy.Executor.Execute` SHALL unconditionally enforce `ErrDeployHold` first and audit `decidedBy: "blanket"` + `grantId`. A blanket grant authorizes deploys only: it SHALL NOT stand in for a person on a deploy bead labelled `needs-spec`, `needs-human` (including the `:<x>` forms) or a server or repository `never_unattended` token, SHALL NOT satisfy, decide or bypass a release pipeline (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and SHALL NOT run a hosted deploy while an admin holds the repository's release ownership (a supervisor's `POST /deploy` stays subject to release ownership whatever the grant; a store without a release-owner reader counts as held). A deploy naming no bead SHALL NOT run under a grant on any path (`handleDeploy`, `DeployRunner`, `hubdeploy.Executor`); it is decided as with no grant.
 
 #### Scenario: `deploy_hold` overrides active blanket grant in `DeployFlow`, `DeployRunner`, and `handleDeploy`
 
@@ -759,3 +759,48 @@ With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL 
 
 - **WHEN** a repo has an active blanket grant and a deploy targets a bead labelled with a `never_unattended` token, or cites a `release-pr-merge`, `release-plan-approve` or `release-promote` card
 - **THEN** `DeployFlow` leaves the never_unattended bead's card pending, `POST /api/v1/repos/{repoId}/deploy` answers `409` (`approval-required` for the bead, `approval-mismatch` for the release card) without running the adapter, and the release card stays pending
+
+### Requirement: Severity-tiered supervisor escalations with self-closing causes and answer memory
+
+`lotan-server` SHALL count as "needs you" (`SupervisorInfo.needs_you_escalations`,
+`SupervisorEscalation.needs_you`) only an open supervisor escalation that is
+`needs_decision`, `sev1` (or has the empty severity of an older runner) and not
+answered, and only once the hub checked that its cause still holds or
+`hubserver.EscalationCheckGrace` (15 s) passed since it appeared or worsened, so
+the check never hides a sev1; when the grace or a late check changes that
+state with no runtime push, the hub SHALL still publish `ChangeSupervisors`
+and the stamped runtime state. Every other open escalation that is not triaging,
+plus the recently closed ones, SHALL count only in the neutral
+`digest_escalations`. A new or worsened sev1 SHALL be checked at once
+(`StaleReconciler.CheckOne`), and every escalation SHALL be re-checked on the
+stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
+SHALL close by itself, with a reason, when its cause is gone: its bead closed,
+its pull request merged or closed, its `workflow:<name>` cause's latest
+default-branch run passed, or a hub flow run or alert webhook batch reported its
+cause cleared (`StaleReconciler.PruneCleared`); one whose repository and pull
+request a pending hub approval card already covers SHALL be resolved as a
+duplicate. `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer`
+SHALL relay the operator's answer (`SupervisorEscalationAnswer`) under the same
+authentication, scope and id validation as resolve and park, and the hub SHALL
+run the chores flow over its bead trackers with its reset counters. A server
+deploy that ran and failed, or failed its post-deploy check, SHALL raise
+`deploy-failed` with `at_risk` production (sev1); one refused before it ran
+SHALL name only the release (sev2).
+
+#### Scenario: The 20 escalations of 2026-12-24 leave one sev1 waiting
+
+- **WHEN** the hub replays the 2026-12-24 escalations: ten Renovate pull requests with pending `renovate-merge` cards, a failing disk alert, resolved and stopped alerts, a terraform drift whose next run passed, an open fix pull request, two non-urgent decisions and two answered reboot chores
+- **THEN** the Renovate flow raises no escalation for a PR whose card is pending, and duplicates the supervisor records are resolved as `approval <id> pending`
+- **AND** the resolved and stopped alerts and the passed drift close within one flow or reconcile tick and appear in `recently_closed` with a reason
+- **AND** `needs_you_escalations` is exactly 1, the failing disk, with impact and recommendation, and the rest is digest
+
+#### Scenario: An answered subject stays quiet until it gets worse
+
+- **WHEN** the operator answers an escalation through the answer route and the same state is raised again
+- **THEN** it stays answered and out of the needs-you count, and an overdue chore bead resurfaces exactly once
+- **AND** when the state gets worse (a higher condition rank, or the same alert key firing at a higher alert severity) the escalation reopens `needs_decision` with `what_changed`, and counts as needs-you once the hub's check confirms it or the check grace passes, which the live `supervisors` event publishes
+
+#### Scenario: Answer route validates like resolve and park
+
+- **WHEN** a caller posts to `.../escalations/{escalationId}/answer` with a blank or oversized text, or a malformed id
+- **THEN** the hub answers `400` or `413` without relaying, a scoped token that does not cover the supervisor gets `403`, and a valid answer is relayed and answered `204`

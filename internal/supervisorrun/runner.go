@@ -293,7 +293,7 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 	for _, a := range s.PendingApprovals {
 		fmt.Fprintf(&b, "Awaiting approval %s: %s\n", a.ID, a.Summary)
 	}
-	var activeIDs, parkedIDs, triagingIDs []string
+	var sev1IDs, digestIDs, parkedIDs, triagingIDs []string
 	for _, e := range s.Escalations {
 		// Ids only: every other escalation field is untrusted text.
 		switch {
@@ -301,15 +301,20 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 			parkedIDs = append(parkedIDs, e.ID)
 		case e.IsTriaging():
 			triagingIDs = append(triagingIDs, e.ID)
-		case e.NeedsDecision():
-			activeIDs = append(activeIDs, e.ID)
+		case e.NeedsDecision() && e.IsSev1():
+			sev1IDs = append(sev1IDs, e.ID)
+		default: // a non-sev1 needs_decision record, or an answered one
+			digestIDs = append(digestIDs, e.ID)
 		}
 	}
 	if n := len(triagingIDs); n > 0 {
 		fmt.Fprintf(&b, "Triaging escalations (%d, hidden from the operator until their deadline): %s. Verify each, then resolve or park it, or promote a genuine human gate with `lotan supervisor escalation update --escalate <id>`.\n", n, strings.Join(triagingIDs, ", "))
 	}
-	if n := len(activeIDs); n > 0 {
-		fmt.Fprintf(&b, "Open escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(activeIDs, ", "))
+	if n := len(sev1IDs); n > 0 {
+		fmt.Fprintf(&b, "Sev1 escalations needing the operator now (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(sev1IDs, ", "))
+	}
+	if n := len(digestIDs); n > 0 {
+		fmt.Fprintf(&b, "Digest escalations (%d, your work; not shown to the operator as waiting): %s. Fix or file and drain each, and resolve it when its cause is gone.\n", n, strings.Join(digestIDs, ", "))
 	}
 	if n := len(parkedIDs); n > 0 {
 		fmt.Fprintf(&b, "Parked escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(parkedIDs, ", "))
@@ -481,7 +486,11 @@ func (r *Runner) call(ctx context.Context, fn func(context.Context) error) error
 }
 
 func (r *Runner) update(change func(*RuntimeState)) RuntimeState {
-	s, err := r.cfg.Store.Update(change)
+	now := r.clock.Now()
+	s, err := r.cfg.Store.Update(func(s *RuntimeState) {
+		change(s)
+		pruneEscalationMemory(s, now)
+	})
 	if err != nil {
 		r.cfg.Logf("runtime state update failed: %v", err)
 	}
@@ -783,9 +792,11 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 
 // onServerWake queues an exception a server flow raised as a wake, framed
 // exactly as a local flow's: only the flow-chosen kind and severity ride outside
-// the untrusted envelope. A non-actionable one also opens its escalation, so the
-// operator-facing record exists whichever side ran the flow; a judgeable one
-// opens it triaging (triage.go). An approval-decided wake never opens one,
+// the untrusted envelope. A non-actionable one, and a sev1 one whatever its
+// wake severity, also opens its escalation, so the operator-facing record
+// exists whichever side ran the flow; a judgeable non-sev1 one opens it
+// triaging (triage.go). One on an answered subject whose state did not get
+// worse is quiet: logged, no wake. An approval-decided wake never opens one,
 // whatever its severity: it closes the escalations about the card the operator
 // just decided instead. A pushed worker question runs the question triage at
 // once instead of waiting for the next reconcile tick.
@@ -794,21 +805,31 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 		r.reconcilePrompts(ctx)
 		return
 	}
-	var id string
+	var (
+		id  string
+		res seedResult
+	)
 	state := RuntimeState{}
 	switch {
 	case e.Kind == supervisorflows.WakeApprovalDecided:
 		targetRef, _ := e.Facts["targetRef"].(string)
 		bead, _ := e.Facts["bead"].(string)
 		var closed []EscalationRecord
-		r.update(func(s *RuntimeState) { closed = resolveDecidedEscalations(s, e.Target, e.Repo, targetRef, bead) })
+		r.update(func(s *RuntimeState) {
+			closed = resolveDecidedEscalations(s, e.Target, e.Repo, targetRef, bead, r.clock.Now())
+		})
 		for _, c := range closed {
 			r.cfg.Logf("approval %s decided: escalation %s closed", e.Target, c.ID)
 		}
-	case e.Severity != supervisorflows.WakeActionable:
+	case seedsEscalation(e):
 		now := r.clock.Now()
 		deadline := r.triageSeedDeadline(e, now)
-		state = r.update(func(s *RuntimeState) { id = seedEscalation(s, e, false, now, deadline) })
+		state = r.update(func(s *RuntimeState) { res = seedEscalation(s, e, false, now, deadline) })
+		id = res.ID
+		if res.Quiet {
+			r.cfg.Logf("server flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", e.Flow, e.Kind, id)
+			return
+		}
 	}
 	w := Wake{
 		Source:  "flow:" + e.Flow,
@@ -821,6 +842,9 @@ func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeExcepti
 			w.triageEscalation = id
 		} else {
 			w.Summary += " [escalation " + id + "]"
+		}
+		if res.WhatChanged != "" {
+			w.Summary += " [worsened]"
 		}
 	}
 	r.pending = append(r.pending, w)
@@ -868,7 +892,7 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 			}
 			s.ResolvedApprovals[in.ApprovalID] = rec
 			pruneResolvedApprovals(s.ResolvedApprovals)
-			resolveDecidedEscalations(s, in.ApprovalID, rec.Repo, "", "")
+			resolveDecidedEscalations(s, in.ApprovalID, rec.Repo, "", "", now)
 		})
 	} else if norm == "" {
 		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)

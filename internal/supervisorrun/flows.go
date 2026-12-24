@@ -122,7 +122,12 @@ func (r *Runner) flowTimeout(name string) time.Duration {
 	return r.cfg.FlowTimeout
 }
 
-// onFlowResult records a finished flow run and queues its exceptions as wakes.
+// onFlowResult records a finished flow run, closes the escalations whose
+// cause the run reported cleared or whose level key it stopped emitting, and
+// queues its exceptions as wakes. A non-actionable exception, and a sev1 one
+// whatever its wake severity, opens (or merges into) its escalation. One on a
+// subject the operator answered whose state did not get worse is quiet: it
+// is logged and never reaches the LLM.
 func (r *Runner) onFlowResult(res flowResult) {
 	delete(r.flowBusy, res.name)
 	errText := ""
@@ -131,8 +136,8 @@ func (r *Runner) onFlowResult(res flowResult) {
 		r.cfg.Logf("flow %s (%s): %s", res.name, res.trigger, errText)
 	}
 	now := r.clock.Now()
-	var closed []string
-	seeded := make([]string, len(res.wakes))
+	var pruned, cleared []EscalationRecord
+	seeded := make([]seedResult, len(res.wakes))
 	state := r.update(func(s *RuntimeState) {
 		if s.Flows == nil {
 			s.Flows = map[string]FlowStatus{}
@@ -142,21 +147,27 @@ func (r *Runner) onFlowResult(res flowResult) {
 		fs.Runs++
 		fs.Wakes += len(res.wakes)
 		s.Flows[res.name] = fs
+		cleared = clearCauses(s, res.name, res.report.Cleared, now)
 		if res.err == nil {
-			for _, c := range pruneEscalations(s, res.name, res.report) {
-				closed = append(closed, c.ID)
-			}
+			pruned = pruneEscalations(s, res.name, res.report, now)
 		}
 		for i, e := range res.wakes {
-			if e.Severity != supervisorflows.WakeActionable {
+			if seedsEscalation(e) {
 				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now, time.Time{})
 			}
 		}
 	})
-	for _, id := range closed {
-		r.cfg.Logf("flow %s: escalation %s closed: condition no longer holds", res.name, id)
+	for _, c := range cleared {
+		r.cfg.Logf("flow %s: escalation %s closed: %s", res.name, c.ID, c.CloseReason)
+	}
+	for _, c := range pruned {
+		r.cfg.Logf("flow %s: escalation %s closed: condition no longer holds", res.name, c.ID)
 	}
 	for i, e := range res.wakes {
+		if seeded[i].Quiet {
+			r.cfg.Logf("flow %s: %s on an answered subject (escalation %s) did not get worse; kept quiet", res.name, e.Kind, seeded[i].ID)
+			continue
+		}
 		w := Wake{
 			Source: "flow:" + res.name,
 			// Only the flow-chosen kind rides outside the envelope: every
@@ -164,9 +175,12 @@ func (r *Runner) onFlowResult(res flowResult) {
 			Summary: fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
 			Detail:  e.Prompt(),
 		}
-		if id := seeded[i]; id != "" && slices.ContainsFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }) {
+		if id := seeded[i].ID; id != "" && slices.ContainsFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }) {
 			// The id is hex-safe, so it may ride outside the envelope.
 			w.Summary += " [escalation " + id + "]"
+			if seeded[i].WhatChanged != "" {
+				w.Summary += " [worsened]"
+			}
 		}
 		r.pending = append(r.pending, w)
 		r.notify(w)
@@ -180,6 +194,17 @@ func (r *Runner) onFlowResult(res flowResult) {
 	if res.name == supervisorflows.DeployFlowName {
 		r.rerunDeploy(res.wakes)
 	}
+}
+
+// seedsEscalation reports whether exception e opens an escalation: every
+// non-actionable one, and a sev1 one even when actionable (a sev1 is raised
+// at once).
+func seedsEscalation(e supervisorflows.WakeException) bool {
+	if e.Severity != supervisorflows.WakeActionable {
+		return true
+	}
+	sev, _, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts)
+	return sev == supervisorflows.Sev1
 }
 
 // flowTracks reports whether the named flow re-emits kind every tick, so an

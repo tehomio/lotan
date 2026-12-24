@@ -9,6 +9,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -69,7 +71,8 @@ func runStatusSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		}
 		return exitError
 	}
-	payload := newStatusPayloadWithTiers(newStatusPayload(board, fleet, global), tp)
+	auth := statusDeployAuth(cfg, board)
+	payload := newStatusPayloadWithTiers(newStatusPayloadWithDeployAuth(board, fleet, global, auth), tp)
 	payload.Lifecycle = lifecycle
 	payload.BillingMode = billingMode(cfg.Usage)
 	diskInfo := statusDiskProbe(cfg)
@@ -85,7 +88,7 @@ func runStatusSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		}
 	}
 	head += "\n" + term.ScrubTerminalText(diskLine(diskInfo))
-	emitTo(stdout, stderr, payload, head+"\n"+renderStatusWithTiers(board, fleet, global, tp)+term.ScrubTerminalText(renderLifecycle(lifecycle)), opts.json)
+	emitTo(stdout, stderr, payload, head+"\n"+renderStatusWithTiers(board, auth, fleet, global, tp)+term.ScrubTerminalText(renderLifecycle(lifecycle)), opts.json)
 	return exitOK
 }
 
@@ -408,6 +411,13 @@ type stuckHandoffPayload struct {
 }
 
 func newStatusPayload(board model.Board, fleet *fleets.Registration, global int) statusPayload {
+	return newStatusPayloadWithDeployAuth(board, fleet, global, standaloneDeployAuth(board))
+}
+
+// newStatusPayloadWithDeployAuth is newStatusPayload carrying auth as the
+// payload's deploy authorization, which the caller read for the repository's
+// mode (see statusDeployAuth).
+func newStatusPayloadWithDeployAuth(board model.Board, fleet *fleets.Registration, global int, auth *drainstatus.DeployAuth) statusPayload {
 	runs := make([]runPayload, 0, len(board.Runs))
 	for _, run := range board.AllRuns() {
 		runs = append(runs, runPayloadFor(run))
@@ -446,8 +456,38 @@ func newStatusPayload(board model.Board, fleet *fleets.Registration, global int)
 		Runs: runs, Scheduler: schedulerPayload{Failing: board.SchedulerHealth.Failing(), FailingSince: board.SchedulerHealth.FailingSince, Error: board.SchedulerHealth.Error},
 		Questions: statusQuestions(board.PendingQuestions()), Blocked: blocked, Exhausted: exhausted, HumanGated: humanGated, Stalled: stalled, StuckHandoffs: stuckHandoffs, Fleet: fleetPayload, Drains: statusDrains(board),
 		Pauses:     pausePayloads(board, board.Pauses),
-		DeployAuth: drainstatus.NewDeployAuth(board.DeployAuth, deployAuthNow(), false, ""),
+		DeployAuth: auth,
 	}
+}
+
+// standaloneDeployAuth is the local _scheduler journal's grant as status
+// surfaces it; nil when inactive and unheld.
+func standaloneDeployAuth(board model.Board) *drainstatus.DeployAuth {
+	return drainstatus.NewDeployAuth(board.DeployAuth, deployAuthNow(), false, "")
+}
+
+// statusDeployAuth is the deploy authorization lotan status surfaces. In a
+// hub-worker repository, or a hub-dispatched worker pane ($LOTAN_HUB_LEASE),
+// the grant lives on lotan-server, not in the local _scheduler journal, so it
+// is read from the host's hub deploy-auth mirror (offline, no hub call) with
+// the same fail-closed evaluation as `drain deploy-auth`. Otherwise it is the
+// folded journal grant. nil when inactive and unheld.
+func statusDeployAuth(cfg config.Config, board model.Board) *drainstatus.DeployAuth {
+	if os.Getenv(worker.EnvHubLease) == "" && serverFor(cfg).Mode != config.ServerModeWorker {
+		return standaloneDeployAuth(board)
+	}
+	doc := deployAuthFromMirror(cfg, deployAuthNow())
+	if !doc.Active && !doc.DeployHold {
+		return nil
+	}
+	out := &drainstatus.DeployAuth{
+		Active: doc.Active, Effective: doc.Effective, Status: doc.Status,
+		DeployHold: doc.DeployHold, HoldReason: doc.HoldReason,
+	}
+	if g := doc.Grant; g != nil && doc.Active {
+		out.GrantID, out.GrantedBy, out.GrantedAt, out.ExpiresAt, out.NoExpiry, out.Note = g.GrantID, g.GrantedBy, g.GrantedAt, g.ExpiresAt, g.NoExpiry, g.Note
+	}
+	return out
 }
 
 // statusDrains is the folded drain list as status reports it, read through
@@ -546,8 +586,8 @@ func newStatusPayloadWithTiers(base statusPayload, tp *tiersPayload) statusPaylo
 // renderStatusWithTiers is renderStatus with the binding table appended after
 // the fleet lines. It is the status command's single scrubbed exit, for the
 // reason renderBoard documents. Do not add a second return.
-func renderStatusWithTiers(board model.Board, fleet *fleets.Registration, global int, tp *tiersPayload) string {
-	lines := append(boardLines(board), statusFleetLines(fleet, global)...)
+func renderStatusWithTiers(board model.Board, auth *drainstatus.DeployAuth, fleet *fleets.Registration, global int, tp *tiersPayload) string {
+	lines := append(boardLinesWithDeployAuth(board, auth), statusFleetLines(fleet, global)...)
 	return term.ScrubTerminalText(strings.Join(append(lines, renderTiersReport(tp)...), "\n"))
 }
 
@@ -594,10 +634,16 @@ func statusEffectiveCutoff(reg fleets.Registration, global int) (int, string) {
 // It returns rather than joins so that no branch here can reach a terminal
 // without passing a caller's scrub.
 func boardLines(board model.Board) []string {
+	return boardLinesWithDeployAuth(board, standaloneDeployAuth(board))
+}
+
+// boardLinesWithDeployAuth is boardLines with auth as the deploy-auth line's
+// source (see statusDeployAuth); nil omits the line.
+func boardLinesWithDeployAuth(board model.Board, auth *drainstatus.DeployAuth) []string {
 	lines := schedulerHealthLines(board.SchedulerHealth)
 	lines = append(lines, boardPauseLines(board)...)
 	lines = append(lines, boardDrainLines(board.Focuses, board.EpicCloseouts)...)
-	lines = append(lines, boardDeployAuthLines(board)...)
+	lines = append(lines, boardDeployAuthLines(auth)...)
 	if len(board.Runs) == 0 && len(board.SchedulerQuestions) == 0 {
 		return append(lines, "no runs on record")
 	}
@@ -748,8 +794,7 @@ func boardDrainLines(entries []model.Focus, closeouts map[string]model.EpicClose
 
 // boardDeployAuthLines is the one deploy-auth line of an active blanket
 // deploy authorization or a deploy hold; none when inactive and unheld.
-func boardDeployAuthLines(board model.Board) []string {
-	auth := drainstatus.NewDeployAuth(board.DeployAuth, deployAuthNow(), false, "")
+func boardDeployAuthLines(auth *drainstatus.DeployAuth) []string {
 	if auth == nil {
 		return nil
 	}

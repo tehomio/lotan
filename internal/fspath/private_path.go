@@ -244,6 +244,15 @@ func checkFile(fd int, display string) error {
 	return nil
 }
 
+// CheckPrivateFile validates an already opened file as OpenPrivateRegular validates the object it
+// opens: a regular, single-link, owner-owned 0600 file, else ErrUnsafePrivatePath naming f.Name().
+// It is for a private file reached through a verified directory handle (an os.Root) rather than
+// through the private-root walk; the caller is responsible for having opened it without following
+// a link.
+func CheckPrivateFile(f *os.File) error {
+	return checkFile(int(f.Fd()), f.Name())
+}
+
 // OpenPrivateRegular opens, read-only, the existing private regular file at path inside
 // the private root. Every component is opened directory-relative with no-follow and checked, and the
 // opened object is fstat-ed: it must be a regular, single-link, owner-owned 0600 file. A missing

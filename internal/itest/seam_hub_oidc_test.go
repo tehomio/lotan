@@ -99,6 +99,7 @@ func browser(host, cookie string) map[string]string {
 
 func TestITHubOIDCSignInActReauthenticateRevoke(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-tkyh
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-22",
 		Boundary: "hub",
