@@ -182,3 +182,89 @@ func TestSupervisorEscalationTriagingDispositionAndEscalate(t *testing.T) {
 		t.Fatalf("resolve --escalate = %d stderr=%q, want a usage refusal", code, errOut)
 	}
 }
+
+// TestSupervisorEscalationSeverityAnswerAndResolveFlags round-trips the
+// classification flags, the answer verb, list --severity and resolve
+// --reason/--cause-gone through the real command entry point.
+func TestSupervisorEscalationSeverityAnswerAndResolveFlags(t *testing.T) {
+	t.Setenv("HOME", fitHome(t))
+	type escalationDoc struct {
+		Escalation struct {
+			ID, Severity, Impact, Cause, Disposition, Answer string
+			WhatChanged                                      string   `json:"what_changed"`
+			CloseReason                                      string   `json:"close_reason"`
+			AtRisk                                           []string `json:"at_risk"`
+			ConditionRank                                    int      `json:"condition_rank"`
+		}
+	}
+	var doc escalationDoc
+	run := func(args ...string) {
+		t.Helper()
+		code, out, errOut := runCapture(t, append([]string{"supervisor", "escalation"}, append(args, "--json")...)...)
+		if code != exitOK {
+			t.Fatalf("%v = %d stderr=%q", args, code, errOut)
+		}
+		doc = escalationDoc{}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("%v JSON: %v (%q)", args, err, out)
+		}
+	}
+
+	disk := []string{"record", "--kind", "disk-failing", "--repo", "o/r", "--target", "leviathan", "--summary", "disk failing",
+		"--at-risk", "redundancy", "--impact", "pool leviathan runs degraded", "--alert-severity", "critical",
+		"--condition-rank", "1", "--cause", "alert:truenas|scsi2", "--recommendation", "replace the disk"}
+	run(disk...)
+	e := doc.Escalation
+	if e.Severity != "sev1" || e.Impact != "pool leviathan runs degraded" || e.Cause != "alert:truenas|scsi2" ||
+		len(e.AtRisk) != 1 || e.AtRisk[0] != "redundancy" || e.ConditionRank != 1 || e.Disposition != "needs_decision" {
+		t.Fatalf("record = %+v", e)
+	}
+	id := e.ID
+	run("record", "--kind", "bump", "--repo", "o/r", "--target", "#12", "--summary", "release stuck", "--at-risk", "release", "--blocking")
+	if doc.Escalation.Severity != "sev1" {
+		t.Fatalf("release+blocking = %+v, want sev1", doc.Escalation)
+	}
+
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--severity", "sev1"); code != exitOK || !strings.Contains(out, id) || !strings.Contains(out, "[sev1]") {
+		t.Fatalf("list --severity sev1 = %d %q", code, out)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--severity", "sev3"); code != exitOK || out != "no open escalations\n" {
+		t.Fatalf("list --severity sev3 = %d %q, want none", code, out)
+	}
+
+	run("answer", "--text", "replacement is on the way", "--chore-bead", "c-1", id)
+	if doc.Escalation.Disposition != "answered" || doc.Escalation.Answer != "replacement is on the way" {
+		t.Fatalf("answer = %+v", doc.Escalation)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "answered"); code != exitOK || !strings.Contains(out, id) || !strings.Contains(out, "[answered]") {
+		t.Fatalf("list --disposition answered = %d %q", code, out)
+	}
+	run("update", "--condition-rank", "2", id)
+	if doc.Escalation.Disposition != "needs_decision" || doc.Escalation.WhatChanged != "condition 1->2" {
+		t.Fatalf("worse update = %+v, want reopened with what_changed", doc.Escalation)
+	}
+
+	run("resolve", "--reason", "disk replaced", "--cause-gone", id)
+	if doc.Escalation.CloseReason != "disk replaced" {
+		t.Fatalf("resolve = %+v, want close_reason %q", doc.Escalation, "disk replaced")
+	}
+	// --cause-gone forgot the answer: the same subject in its answered state
+	// opens needs_decision instead of staying quiet.
+	run(disk...)
+	if doc.Escalation.Disposition != "needs_decision" {
+		t.Fatalf("re-record after --cause-gone = %+v, want needs_decision", doc.Escalation)
+	}
+
+	for _, argv := range [][]string{
+		{"supervisor", "escalation", "answer", id},
+		{"supervisor", "escalation", "answer", "--text", "x"},
+		{"supervisor", "escalation", "record", "--kind", "k", "--summary", "s", "--at-risk", "lunch"},
+		{"supervisor", "escalation", "record", "--kind", "k", "--summary", "s", "--condition-rank", "-1"},
+		{"supervisor", "escalation", "list", "--severity", "sev9"},
+		{"supervisor", "escalation", "park", "--cause-gone", id},
+	} {
+		if code, _, errOut := runCapture(t, argv...); code != exitUsage || !strings.Contains(errOut, "usage:") {
+			t.Fatalf("%v = %d stderr=%q, want exit %d with usage:", argv, code, errOut, exitUsage)
+		}
+	}
+}

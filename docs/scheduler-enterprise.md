@@ -1356,8 +1356,32 @@ outside the untrusted envelope, and an approval wake's record suggests `reply`.
 An existing record is left as it is, so a diagnosis the supervisor wrote
 survives a runner restart that re-wakes the same key. The supervisor adds the
 diagnosis, or raises an escalation of its own, with `lotan supervisor
-escalation record|update|resolve`. Records are open-only, oldest first and
-capped at 32 (the oldest by creation time is evicted). A record ends when the
+escalation record|update|resolve`.
+
+Every record has a `severity` derived from its facts, never from the flow
+alone (`supervisorflows.Classify`): `sev3` (FYI) for a resolved alert and for
+Renovate, `approval-decided` and recurring-noise kinds; `sev1` when
+`at_risk` names production, data, redundancy or security, when it names
+release and the condition is `blocking`, or when the alert severity is
+critical (or emergency, fatal, page, p1, ...) while firing; `sev2`
+otherwise. A sev1 wake opens its record at once, even an `actionable` one,
+and never as `triaging`. The record also carries `impact`, `at_risk`, a
+`subject` (`<repo>|pr|#N`, `<repo>|bead|<id>`, `<repo>|alert|<key>`, ...) and
+a `cause` (`alert:<source>|<key>`, `pr:#N`, `bead:<id>`, `workflow:<name>`,
+`approval:<id>`). One subject is open once: a later wake or record on the
+same subject (another Renovate head SHA, another run of the bead) merges into
+the open record, which takes the new state only when it is worse. A flow
+that reports a cause cleared (`Env.Clear`) closes the records with that
+cause. An operator's answer (`escalation answer`, or the Hub's answer
+command) marks the record `answered` and is remembered by subject for 30
+days, through a dismissal: a later wake or record on that subject stays quiet
+(logged, no LLM wake) unless its state is worse (higher severity, a new
+`at_risk` class, a higher alert severity or `condition_rank`), which reopens
+it `needs_decision` with `what_changed` and one wake tagged `[worsened]`. A
+`cause_gone` close forgets the answer. Closed records stay 24 hours in
+`recently_closed` with `closed_at` and `close_reason`. Records are capped at
+32 open: sev3 are evicted first, then answered, then parked, then sev2, oldest
+first; a sev1 is never evicted. A record ends when the
 supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
 (`non-transient-exhaustion`, `branch-reset-exhausted`,
@@ -1371,7 +1395,7 @@ run that observed nothing (a rate-limit backoff). Self-deduping kinds (`renovate
 resolved or capped. A tracked record the operator resolves while its flow
 keeps emitting the same key stays closed; it opens again only once the key
 stops and later returns, or the supervisor restarts. The bootstrap prompt names
-the open ids only.
+the open ids only: sev1 ids apart from the digest (non-sev1 and answered) ids.
 
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
@@ -1508,7 +1532,9 @@ is unchanged. The governed remediation verbs are `drain add (--hub-repo R
 `clear-exhausted --client C --reason TEXT [--override] RUN_ID`,
 `kill-pane --client C [--pane P] --reason TEXT [--override] RUN_ID`,
 `lease abort --reason TEXT [--override] LEASE_ID`, and `bead create
-[--dedup-key K] [--fixes-bead ID] [--override]`. They call the hub routes
+[--dedup-key K] [--fixes-bead ID] [--override]`. `bead create --due DATE`
+(`YYYY-MM-DD` or RFC 3339; anything else exits 2) files a chore only a person
+can do: it sets `metadata.due_at` (RFC 3339 UTC) and the `human-chore` label. They call the hub routes
 under "Server-backed supervisor actions" in `docs/scheduler-web.md` with the
 hub admin token (a supervisor token cannot use `pr merge --override`; `bead
 unblock --reason TEXT [--approval ID]` clears a parked bead only when its
@@ -1563,17 +1589,30 @@ runtime state (`lotan.supervisor.escalations/v1` for `list`,
 unknown id or a store failure). It writes the store directly, so no running
 supervisor is needed:
 
-- `list [--disposition all|needs_decision|triaging|parked] [--json]` prints the
-  open records, oldest first (default `all`; parked and triaging records are
-  tagged `[parked]` and `[triaging]` in text output).
+- `list [--disposition all|needs_decision|triaging|parked|answered]
+  [--severity all|sev1|sev2|sev3] [--json]` prints the open records, oldest
+  first (default `all`; text output tags the severity and a parked, triaging
+  or answered disposition, e.g. `[sev1]`, `[parked]`).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
-  and target, so it updates a seeded card instead of duplicating it.
-- `update [...fields] [--escalate] ESCALATION_ID` enriches an open record by id;
-  it never changes its flow, kind, repo or target. `--escalate` promotes a
-  `triaging` record to `needs_decision` (the LLM verified an operator-only gate).
-- `resolve ESCALATION_ID` removes an open record.
+  and target, or else by subject, so it updates a seeded card instead of
+  duplicating it. The classification flags `--at-risk
+  production|data|redundancy|security|release` (repeatable), `--impact TEXT`,
+  `--blocking`, `--alert-severity WORD`, `--alert-state WORD`,
+  `--condition-rank N` and `--cause CAUSE` derive its severity; on an answered
+  subject the record stays `answered` unless the state got worse.
+- `update [...fields] [--escalate] ESCALATION_ID` enriches an open record by id
+  (the same fields and classification flags); it never changes its flow, kind,
+  repo or target. `--escalate` promotes a `triaging` record to
+  `needs_decision` (the LLM verified an operator-only gate).
+- `answer --text TEXT [--chore-bead BEAD_ID] ESCALATION_ID` records an
+  operator's answer: the record turns `answered` and its subject stays quiet
+  until its state gets worse (`--chore-bead` is kept with the answer as
+  metadata).
+- `resolve [--reason TEXT] [--cause-gone] ESCALATION_ID` closes an open
+  record into `recently_closed`; `--cause-gone` also forgets its subject's
+  answer, so a recurrence is a new episode.
 - `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
   open record without resolving it.
 - `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.

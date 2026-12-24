@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -55,6 +56,51 @@ type EscalationFields struct {
 	// Escalate (Update only) promotes a triaging escalation to
 	// needs_decision: the supervisor verified it needs the operator.
 	Escalate bool
+
+	// Classification facts (supervisorflows.Classify): what is at risk, an
+	// impact sentence, whether the condition blocks everything else, the
+	// alert's severity and state, and a condition rank (higher is worse; nil
+	// means not given). Non-empty values overwrite.
+	AtRisk        []string
+	Impact        string
+	Blocking      bool
+	AlertSeverity string
+	AlertState    string
+	ConditionRank *int
+	// Cause overrides the derived cause ("alert:<source>|<key>", "pr:#N",
+	// "bead:<id>", "workflow:<name>", "approval:<id>").
+	Cause string
+}
+
+// hasClassification reports whether f carries any classification fact.
+func (f EscalationFields) hasClassification() bool {
+	return len(f.AtRisk) > 0 || f.Impact != "" || f.Blocking || f.AlertSeverity != "" ||
+		f.AlertState != "" || f.ConditionRank != nil || f.Cause != ""
+}
+
+// applyClassification copies f's given classification facts onto r.
+func (f EscalationFields) applyClassification(r *EscalationRecord) {
+	if len(f.AtRisk) > 0 {
+		r.AtRisk = f.AtRisk
+	}
+	if f.Impact != "" {
+		r.Impact = f.Impact
+	}
+	if f.Blocking {
+		r.Blocking = true
+	}
+	if f.AlertSeverity != "" {
+		r.AlertSeverity = f.AlertSeverity
+	}
+	if f.AlertState != "" {
+		r.AlertState = f.AlertState
+	}
+	if f.ConditionRank != nil {
+		r.ConditionRank = *f.ConditionRank
+	}
+	if f.Cause != "" {
+		r.Cause = f.Cause
+	}
 }
 
 // EscalationStore is the durable escalation surface, backed by
@@ -82,6 +128,16 @@ func (e *EscalationStore) now() time.Time {
 	return e.Clock.Now().UTC()
 }
 
+// update runs change under the store lock, then expires the escalation
+// memory at the store's clock.
+func (e *EscalationStore) update(change func(*RuntimeState)) (RuntimeState, error) {
+	now := e.now()
+	return e.Store.Update(func(s *RuntimeState) {
+		change(s)
+		pruneEscalationMemory(s, now)
+	})
+}
+
 // List returns the open escalations, oldest first; never nil.
 func (e *EscalationStore) List(ctx context.Context) ([]EscalationRecord, error) {
 	if err := ctx.Err(); err != nil {
@@ -96,10 +152,15 @@ func (e *EscalationStore) List(ctx context.Context) ([]EscalationRecord, error) 
 
 // Record upserts an escalation the supervisor raises. Kind and Summary are
 // required. It updates the open record with the same Flow, Kind and Target
-// (Repo equal or either empty), so a supervisor that records instead of
-// updating cannot duplicate a seeded card; otherwise it creates an untracked
-// record keyed Flow|Kind|Repo|Target. Non-empty fields overwrite; the record's
-// Repo is set only while it is empty. created reports a new record.
+// (Repo equal or either empty) or, failing that, the open record with the same
+// subject (supervisorflows.Subject), so one subject appears once and a
+// supervisor that records instead of updating cannot duplicate a seeded card;
+// otherwise it creates an untracked record keyed Flow|Kind|Repo|Target.
+// Non-empty fields overwrite; the record's Repo is set only while it is empty.
+// The severity is re-derived from the classification facts. On a subject the
+// operator answered, the record stays answered (quiet) unless its state got
+// worse than the answered one, which reopens it needs_decision with
+// WhatChanged. created reports a new record.
 func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec EscalationRecord, created bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return EscalationRecord{}, false, err
@@ -115,21 +176,35 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 		return EscalationRecord{}, false, err
 	}
 	now := e.now()
-	_, err = e.Store.Update(func(s *RuntimeState) {
+	_, err = e.update(func(s *RuntimeState) {
+		key := supervisorflows.Scrub(strings.Join([]string{f.Flow, f.Kind, f.Repo, f.Target}, "|"), maxEscalationFieldBytes)
+		cand := EscalationRecord{
+			ID: EscalationID(key), DedupKey: key, Flow: f.Flow, Kind: f.Kind, Repo: f.Repo, Target: f.Target,
+			BeadID:      f.BeadID,
+			Disposition: EscalationDispositionNeedsDecision,
+			CreatedAt:   now, UpdatedAt: now,
+		}
+		f.applyClassification(&cand)
+		deriveRecord(&cand)
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
 			return x.Flow == f.Flow && x.Kind == f.Kind && x.Target == f.Target &&
 				(x.Repo == f.Repo || x.Repo == "" || f.Repo == "")
 		})
 		if i < 0 {
-			key := supervisorflows.Scrub(strings.Join([]string{f.Flow, f.Kind, f.Repo, f.Target}, "|"), maxEscalationFieldBytes)
-			s.Escalations = append(s.Escalations, EscalationRecord{
-				ID: EscalationID(key), DedupKey: key, Flow: f.Flow, Kind: f.Kind, Repo: f.Repo, Target: f.Target,
-				Summary: f.Summary, Diagnosis: f.Diagnosis, Recommendation: f.Recommendation,
-				SuggestedAction: f.SuggestedAction, ClientID: f.ClientID, RunID: f.RunID, BeadID: f.BeadID,
-				Disposition: EscalationDispositionNeedsDecision,
-				CreatedAt:   now, UpdatedAt: now,
-			})
-			rec, created = s.Escalations[len(s.Escalations)-1], true
+			i = slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return sameSubject(x.Subject, cand.Subject) })
+		}
+		if i < 0 {
+			f.apply(&cand)
+			if mem, ok := answerFor(s, cand.Subject); ok {
+				cand.Answer, cand.AnsweredAt = mem.Text, mem.AnsweredAt
+				if worse, what := supervisorflows.Worse(mem.Snapshot, cand.snapshot()); worse {
+					cand.WhatChanged = what
+				} else {
+					cand.Disposition = EscalationDispositionAnswered
+				}
+			}
+			s.Escalations = append(s.Escalations, cand)
+			rec, created = cand, true
 			return
 		}
 		r := &s.Escalations[i]
@@ -137,6 +212,9 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 			r.Repo = f.Repo
 		}
 		f.apply(r)
+		f.applyClassification(r)
+		classifyRecord(r)
+		reopenIfWorse(s, r)
 		r.UpdatedAt = now
 		rec = *r
 	})
@@ -147,11 +225,12 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 }
 
 // Update applies the non-empty Summary, Diagnosis, Recommendation,
-// SuggestedAction, ClientID, RunID and BeadID to the open escalation id, and
-// with Escalate promotes a triaging escalation to needs_decision (any other
-// disposition is kept). It never changes Flow, Kind, Repo or Target. With
-// none of them set it is ErrInvalidEscalation; an id that is not open is
-// ErrUnknownEscalation.
+// SuggestedAction, ClientID, RunID, BeadID and classification facts to the
+// open escalation id, re-deriving its severity, and with Escalate promotes a
+// triaging escalation to needs_decision (any other disposition is kept, but a
+// sev1 never stays triaging and an answered one reopens when its state got
+// worse). It never changes Flow, Kind, Repo or Target. With none of them set
+// it is ErrInvalidEscalation; an id that is not open is ErrUnknownEscalation.
 func (e *EscalationStore) Update(ctx context.Context, id string, f EscalationFields) (EscalationRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return EscalationRecord{}, err
@@ -161,24 +240,28 @@ func (e *EscalationStore) Update(ctx context.Context, id string, f EscalationFie
 		return EscalationRecord{}, err
 	}
 	if f.Summary == "" && f.Diagnosis == "" && f.Recommendation == "" && f.SuggestedAction == "" &&
-		f.ClientID == "" && f.RunID == "" && f.BeadID == "" && !f.Escalate {
+		f.ClientID == "" && f.RunID == "" && f.BeadID == "" && !f.Escalate && !f.hasClassification() {
 		return EscalationRecord{}, fmt.Errorf("%w: nothing to update", ErrInvalidEscalation)
 	}
 	now := e.now()
 	var rec EscalationRecord
 	found := false
-	if _, err := e.Store.Update(func(s *RuntimeState) {
+	if _, err := e.update(func(s *RuntimeState) {
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
 		if i < 0 {
 			return
 		}
 		found = true
-		f.apply(&s.Escalations[i])
-		if f.Escalate && s.Escalations[i].IsTriaging() {
-			s.Escalations[i].Disposition = EscalationDispositionNeedsDecision
+		r := &s.Escalations[i]
+		f.apply(r)
+		f.applyClassification(r)
+		classifyRecord(r)
+		reopenIfWorse(s, r)
+		if f.Escalate && r.IsTriaging() {
+			r.Disposition = EscalationDispositionNeedsDecision
 		}
-		s.Escalations[i].UpdatedAt = now
-		rec = s.Escalations[i]
+		r.UpdatedAt = now
+		rec = *r
 	}); err != nil {
 		return EscalationRecord{}, err
 	}
@@ -200,7 +283,7 @@ func (e *EscalationStore) Park(ctx context.Context, id, reason, resumeCondition 
 	now := e.now()
 	var rec EscalationRecord
 	found := false
-	if _, err := e.Store.Update(func(s *RuntimeState) {
+	if _, err := e.update(func(s *RuntimeState) {
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
 		if i < 0 {
 			return
@@ -233,7 +316,7 @@ func (e *EscalationStore) Unpark(ctx context.Context, id string) (EscalationReco
 	now := e.now()
 	var rec EscalationRecord
 	found := false
-	if _, err := e.Store.Update(func(s *RuntimeState) {
+	if _, err := e.update(func(s *RuntimeState) {
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
 		if i < 0 {
 			return
@@ -255,21 +338,26 @@ func (e *EscalationStore) Unpark(ctx context.Context, id string) (EscalationReco
 	return rec, nil
 }
 
-// Resolve removes the open escalation id and returns it; an id that is not
+// Resolve closes the open escalation id and returns it as closed: it moves to
+// RecentlyClosed with ClosedAt and CloseReason (reason, "resolved" when
+// empty). A causeGone close (the alert resolved, the check passed, the PR or
+// bead closed) also forgets the answer memory of its subject and cause, so a
+// recurrence is a new episode; a plain dismissal keeps it. An id that is not
 // open is ErrUnknownEscalation.
-func (e *EscalationStore) Resolve(ctx context.Context, id string) (EscalationRecord, error) {
+func (e *EscalationStore) Resolve(ctx context.Context, id, reason string, causeGone bool) (EscalationRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return EscalationRecord{}, err
 	}
+	reason = scrubEscalationText(reason, maxEscalationFieldBytes)
+	now := e.now()
 	var rec EscalationRecord
 	found := false
-	if _, err := e.Store.Update(func(s *RuntimeState) {
+	if _, err := e.update(func(s *RuntimeState) {
 		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
 		if i < 0 {
 			return
 		}
-		found, rec = true, s.Escalations[i]
-		s.Escalations = slices.Delete(s.Escalations, i, i+1)
+		found, rec = true, closeEscalation(s, i, reason, causeGone, now)
 	}); err != nil {
 		return EscalationRecord{}, err
 	}
@@ -277,6 +365,58 @@ func (e *EscalationStore) Resolve(ctx context.Context, id string) (EscalationRec
 		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrUnknownEscalation, id)
 	}
 	return rec, nil
+}
+
+// closeEscalation removes open escalation i, stamps it closed at now for
+// reason and keeps it in RecentlyClosed; a causeGone close forgets its answer
+// memory. It returns the closed record.
+func closeEscalation(s *RuntimeState, i int, reason string, causeGone bool, now time.Time) EscalationRecord {
+	r := s.Escalations[i]
+	s.Escalations = slices.Delete(s.Escalations, i, i+1)
+	if reason == "" {
+		reason = "resolved"
+	}
+	r.ClosedAt, r.CloseReason = now.UTC(), reason
+	s.RecentlyClosed = append([]EscalationRecord{r}, s.RecentlyClosed...)
+	if len(s.RecentlyClosed) > maxRecentlyClosed {
+		s.RecentlyClosed = s.RecentlyClosed[:maxRecentlyClosed]
+	}
+	if causeGone {
+		forgetAnswers(s, r.Subject, r.Cause)
+	}
+	return r
+}
+
+// closeEscalationsWhere closes every open escalation match selects, with the
+// reason it returns, and returns the closed ones.
+func closeEscalationsWhere(s *RuntimeState, match func(EscalationRecord) (bool, string), causeGone bool, now time.Time) []EscalationRecord {
+	var closed []EscalationRecord
+	for i := 0; i < len(s.Escalations); {
+		if ok, reason := match(s.Escalations[i]); ok {
+			closed = append(closed, closeEscalation(s, i, reason, causeGone, now))
+			continue
+		}
+		i++
+	}
+	return closed
+}
+
+// clearCauses closes, as cause_gone, the open escalations whose cause a run of
+// flow reported cleared (supervisorflows.FlowReport.Cleared): those flow
+// raised, and those the supervisor recorded (no flow). It also forgets the
+// answer memories of those causes, and returns the closed records.
+func clearCauses(s *RuntimeState, flow string, causes []string, now time.Time) []EscalationRecord {
+	if len(causes) == 0 {
+		return nil
+	}
+	closed := closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
+		if x.Cause == "" || !slices.Contains(causes, x.Cause) || (x.Flow != flow && x.Flow != "") {
+			return false, ""
+		}
+		return true, "cause cleared: " + x.Cause
+	}, true, now)
+	maps.DeleteFunc(s.Answers, func(_ string, a AnswerMemory) bool { return a.Cause != "" && slices.Contains(causes, a.Cause) })
+	return closed
 }
 
 // scrubEscalationText is s with secret-shaped values redacted and terminal
@@ -297,7 +437,27 @@ func (f EscalationFields) scrubbed() EscalationFields {
 	f.SuggestedAction = sc(f.SuggestedAction, maxEscalationFieldBytes)
 	f.ClientID, f.RunID = sc(f.ClientID, maxEscalationFieldBytes), sc(f.RunID, maxEscalationFieldBytes)
 	f.BeadID = sc(f.BeadID, maxEscalationFieldBytes)
+	f.Impact = sc(f.Impact, maxEscalationSummaryBytes)
+	f.AlertSeverity = sc(f.AlertSeverity, maxEscalationKindBytes)
+	f.AlertState = sc(f.AlertState, maxEscalationKindBytes)
+	f.Cause = sc(f.Cause, maxEscalationFieldBytes)
+	f.AtRisk = scrubAtRisk(f.AtRisk)
 	return f
+}
+
+// maxAtRiskClasses bounds an escalation's at-risk list.
+const maxAtRiskClasses = 8
+
+// scrubAtRisk returns the at-risk classes scrubbed, bounded and without
+// empties; nil when none.
+func scrubAtRisk(in []string) []string {
+	var out []string
+	for _, c := range in {
+		if c = scrubEscalationText(strings.TrimSpace(c), maxEscalationKindBytes); c != "" && len(out) < maxAtRiskClasses {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // apply copies the non-empty mutable fields onto r.
@@ -338,94 +498,178 @@ func validEscalationKind(k string) bool {
 	return true
 }
 
+// seedResult is what seedEscalation did with a wake.
+type seedResult struct {
+	// ID is the escalation the wake opened or merged into; "" when a quiet
+	// remembered subject kept it from opening one.
+	ID string
+	// Quiet: the subject's operator answer covers this state; the wake must
+	// not reach the LLM.
+	Quiet bool
+	// WhatChanged is set when the state got worse than the answered one and
+	// the escalation reopened.
+	WhatChanged string
+}
+
 // seedEscalation opens the escalation for exception e inside a runtime-state
-// update, unless one with its id is already open (so the supervisor's diagnosis
-// survives a restart re-wake). A non-zero triageDeadline opens it triaging,
-// failing open at that deadline unless delivered sooner. It returns the
-// escalation id.
-func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bool, now, triageDeadline time.Time) string {
-	id := EscalationID(e.DedupKey)
-	if slices.ContainsFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id }) {
-		return id
+// update. Its severity, subject and cause are derived from the wake's facts.
+// An open record with the same id or subject absorbs it instead (so the
+// supervisor's diagnosis survives a restart re-wake and one subject appears
+// once), taking the new state only when it is worse. On a subject the
+// operator answered (an open answered record, or the answer memory) the wake
+// is quiet unless the state got worse, which reopens it needs_decision with
+// WhatChanged. A non-zero triageDeadline opens a non-sev1 record triaging,
+// failing open at that deadline unless delivered sooner; a sev1 never
+// triages.
+func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bool, now, triageDeadline time.Time) seedResult {
+	cand := wakeRecord(e, tracked, now)
+	if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
+		return x.ID == cand.ID || sameSubject(x.Subject, cand.Subject)
+	}); i >= 0 {
+		r := &s.Escalations[i]
+		mergeKey(r, cand.DedupKey)
+		if r.Cause == "" {
+			r.Cause = cand.Cause
+		}
+		if r.IsAnswered() {
+			worse, what := supervisorflows.Worse(answeredSnapshot(s, *r), cand.snapshot())
+			if !worse {
+				return seedResult{ID: r.ID, Quiet: true}
+			}
+			takeState(r, cand)
+			r.Disposition, r.WhatChanged, r.UpdatedAt = EscalationDispositionNeedsDecision, what, now.UTC()
+			return seedResult{ID: r.ID, WhatChanged: what}
+		}
+		if worse, _ := supervisorflows.Worse(r.snapshot(), cand.snapshot()); worse {
+			takeState(r, cand)
+			r.UpdatedAt = now.UTC()
+		}
+		return seedResult{ID: r.ID}
 	}
+	if mem, ok := answerFor(s, cand.Subject); ok {
+		worse, what := supervisorflows.Worse(mem.Snapshot, cand.snapshot())
+		if !worse {
+			return seedResult{Quiet: true}
+		}
+		cand.Answer, cand.AnsweredAt, cand.WhatChanged = mem.Text, mem.AnsweredAt, what
+		s.Escalations = append(s.Escalations, cand)
+		return seedResult{ID: cand.ID, WhatChanged: what}
+	}
+	if !triageDeadline.IsZero() && cand.Severity != supervisorflows.Sev1 {
+		cand.Disposition = EscalationDispositionTriaging
+		cand.TriageDeadlineAt = triageDeadline.UTC()
+	}
+	s.Escalations = append(s.Escalations, cand)
+	return seedResult{ID: cand.ID}
+}
+
+// wakeRecord is the needs_decision escalation exception e opens, classified
+// from its facts.
+func wakeRecord(e supervisorflows.WakeException, tracked bool, now time.Time) EscalationRecord {
 	clientID, runID, beadID := e.Refs()
 	rec := EscalationRecord{
-		ID: id, DedupKey: e.DedupKey, Flow: e.Flow, Kind: e.Kind, Repo: e.Repo, Target: e.Target,
+		ID: EscalationID(e.DedupKey), DedupKey: e.DedupKey, Flow: e.Flow, Kind: e.Kind, Repo: e.Repo, Target: e.Target,
 		Summary:  scrubEscalationText(e.Summary, maxEscalationSummaryBytes),
 		ClientID: clientID, RunID: runID, BeadID: beadID, Tracked: tracked,
 		Disposition: EscalationDispositionNeedsDecision,
 		CreatedAt:   now.UTC(), UpdatedAt: now.UTC(),
 	}
-	if !triageDeadline.IsZero() {
-		rec.Disposition = EscalationDispositionTriaging
-		rec.TriageDeadlineAt = triageDeadline.UTC()
-	}
 	if e.Severity == supervisorflows.WakeApproval {
 		rec.SuggestedAction = EscalationActionReply
 	}
-	s.Escalations = append(s.Escalations, rec)
-	return id
+	facts := e.Facts
+	sev, atRisk, impact := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, facts)
+	snap := supervisorflows.NewSnapshot(sev, atRisk, facts)
+	rec.Severity, rec.AtRisk = sev, scrubAtRisk(atRisk)
+	rec.Impact = scrubEscalationText(impact, maxEscalationSummaryBytes)
+	rec.Blocking, _ = facts[supervisorflows.FactBlocking].(bool)
+	rec.AlertSeverity = scrubEscalationText(snap.AlertSeverity, maxEscalationKindBytes)
+	state, _ := facts[supervisorflows.FactAlertState].(string)
+	rec.AlertState = scrubEscalationText(strings.ToLower(strings.TrimSpace(state)), maxEscalationKindBytes)
+	rec.ConditionRank = snap.ConditionRank
+	withBead := facts
+	if _, ok := facts[supervisorflows.FactBead]; !ok && beadID != "" {
+		withBead = maps.Clone(facts)
+		if withBead == nil {
+			withBead = map[string]any{}
+		}
+		withBead[supervisorflows.FactBead] = beadID
+	}
+	rec.Subject = scrubEscalationText(supervisorflows.Subject(e.Flow, e.Kind, e.Repo, e.Target, withBead), maxEscalationFieldBytes)
+	rec.Cause = scrubEscalationText(supervisorflows.Cause(e.Flow, e.Kind, e.Repo, e.Target, withBead), maxEscalationFieldBytes)
+	return rec
+}
+
+// maxMergedKeys bounds EscalationRecord.MergedKeys.
+const maxMergedKeys = 8
+
+// mergeKey records that a wake with dedup key key merged into r, so a level
+// prune keeps r while any of its keys is still emitted.
+func mergeKey(r *EscalationRecord, key string) {
+	if key == "" || key == r.DedupKey || slices.Contains(r.MergedKeys, key) {
+		return
+	}
+	r.MergedKeys = append(r.MergedKeys, key)
+	if len(r.MergedKeys) > maxMergedKeys {
+		r.MergedKeys = r.MergedKeys[len(r.MergedKeys)-maxMergedKeys:]
+	}
+}
+
+// takeState copies next's classification state onto r; a sev1 never stays
+// triaging.
+func takeState(r *EscalationRecord, next EscalationRecord) {
+	r.Severity, r.AtRisk, r.Blocking = next.Severity, next.AtRisk, next.Blocking
+	r.AlertSeverity, r.AlertState, r.ConditionRank = next.AlertSeverity, next.AlertState, next.ConditionRank
+	if next.Impact != "" {
+		r.Impact = next.Impact
+	}
+	promoteSev1(r)
 }
 
 // resolveDecidedEscalations removes every open escalation an operator decision
 // on approval card approvalID settles, and returns the removed ones: the
 // escalation about the card itself (Target is the approval id), the one about
 // the card's target in the same repository (targetRef, a leading "#" ignored),
-// and the one about the card's bead. Empty arguments match nothing.
-func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bead string) []EscalationRecord {
+// and the one about the card's bead. Empty arguments match nothing. The removed
+// ones are kept in RecentlyClosed.
+func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bead string, now time.Time) []EscalationRecord {
 	norm := func(t string) string { return strings.TrimPrefix(strings.TrimSpace(t), "#") }
 	targetRef = norm(targetRef)
-	var closed []EscalationRecord
-	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
+	return closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
 		sameRepo := x.Repo == "" || repo == "" || x.Repo == repo
 		match := (approvalID != "" && x.Target == approvalID) ||
 			(targetRef != "" && sameRepo && norm(x.Target) == targetRef) ||
 			(bead != "" && sameRepo && x.BeadID == bead)
-		if match {
-			closed = append(closed, x)
-		}
-		return match
-	})
-	return closed
+		return match, strings.Join(strings.Fields("approval "+approvalID+" decided"), " ")
+	}, false, now)
 }
 
 // pruneEscalations removes every tracked escalation of flow whose dedup key the
-// flow's latest successful run, rep, no longer emitted, and returns the
-// removed ones. One of a repository the run could not observe is kept.
-func pruneEscalations(s *RuntimeState, flow string, rep supervisorflows.FlowReport) []EscalationRecord {
+// flow's latest successful run, rep, no longer emitted (neither its own nor
+// any merged key), keeping them in RecentlyClosed as cause_gone, and returns
+// the removed ones. One of a repository the run could not observe is kept.
+func pruneEscalations(s *RuntimeState, flow string, rep supervisorflows.FlowReport, now time.Time) []EscalationRecord {
 	if !rep.Observed("") {
 		return nil
 	}
-	var closed []EscalationRecord
-	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
-		if x.Tracked && x.Flow == flow && !rep.Emitted[x.DedupKey] && rep.Observed(x.Repo) {
-			closed = append(closed, x)
-			return true
-		}
-		return false
-	})
-	return closed
+	return closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
+		emitted := rep.Emitted[x.DedupKey] || slices.ContainsFunc(x.MergedKeys, func(k string) bool { return rep.Emitted[k] })
+		return x.Tracked && x.Flow == flow && !emitted && rep.Observed(x.Repo), "condition no longer holds"
+	}, true, now)
 }
 
 // upsertQuestionEscalation opens, inside a runtime-state update, the
 // needs_decision escalation a headless runner raises for pending question q
 // in place of an operator prompt pane, with reason as its diagnosis, and
-// returns its id. An open one with the same id is promoted to needs_decision
-// and kept otherwise.
+// returns its id. An open one with the same id or subject (the question's
+// bead) absorbs it: it is promoted to needs_decision when triaging and kept
+// otherwise.
 func upsertQuestionEscalation(s *RuntimeState, q PendingQuestion, reason string, now time.Time) string {
 	repo := scrubEscalationText(q.RepoID, maxEscalationFieldBytes)
 	target := scrubEscalationText(q.QuestionID, maxEscalationFieldBytes)
 	key := supervisorflows.Scrub(strings.Join([]string{QuestionWakeFlow, QuestionWakeKind, repo, target}, "|"), maxEscalationFieldBytes)
-	id := EscalationID(key)
-	if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id }); i >= 0 {
-		if s.Escalations[i].IsTriaging() {
-			s.Escalations[i].Disposition = EscalationDispositionNeedsDecision
-			s.Escalations[i].UpdatedAt = now
-		}
-		return id
-	}
-	s.Escalations = append(s.Escalations, EscalationRecord{
-		ID: id, DedupKey: key, Flow: QuestionWakeFlow, Kind: QuestionWakeKind, Repo: repo, Target: target,
+	cand := EscalationRecord{
+		ID: EscalationID(key), DedupKey: key, Flow: QuestionWakeFlow, Kind: QuestionWakeKind, Repo: repo, Target: target,
 		Summary:         scrubEscalationText("Worker question awaits an operator reply: "+q.Question, maxEscalationSummaryBytes),
 		Diagnosis:       scrubEscalationText(reason, maxEscalationDiagnosisBytes),
 		SuggestedAction: EscalationActionReply,
@@ -434,6 +678,17 @@ func upsertQuestionEscalation(s *RuntimeState, q PendingQuestion, reason string,
 		BeadID:          scrubEscalationText(q.BeadID, maxEscalationFieldBytes),
 		Disposition:     EscalationDispositionNeedsDecision,
 		CreatedAt:       now, UpdatedAt: now,
-	})
-	return id
+	}
+	deriveRecord(&cand)
+	if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool {
+		return x.ID == cand.ID || sameSubject(x.Subject, cand.Subject)
+	}); i >= 0 {
+		if s.Escalations[i].IsTriaging() {
+			s.Escalations[i].Disposition = EscalationDispositionNeedsDecision
+			s.Escalations[i].UpdatedAt = now
+		}
+		return s.Escalations[i].ID
+	}
+	s.Escalations = append(s.Escalations, cand)
+	return cand.ID
 }

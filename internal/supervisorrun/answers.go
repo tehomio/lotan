@@ -1,0 +1,205 @@
+package supervisorrun
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/tehomio/lotan/internal/supervisorflows"
+)
+
+// Answer memory (design decision 6). An operator's answer to an escalation
+// ("I reboot it myself") marks it answered and is remembered by subject in
+// RuntimeState.Answers with the state it answered. A later wake or record on
+// that subject stays quiet unless supervisorflows.Worse says the state got
+// worse, which reopens it needs_decision with WhatChanged. The memory outlives
+// a dismissal and is forgotten by a cause_gone close or after answerTTL.
+
+// maxAnswerBytes bounds an operator answer.
+const maxAnswerBytes = 1024
+
+// Answer records the operator's answer text to open escalation id: the
+// record turns "answered" (quiet, in the digest) with Answer and AnsweredAt,
+// and its subject's answer memory is replaced by this answer and the
+// record's current state. choreBead, when set, is kept with the memory as
+// metadata. An empty text is ErrInvalidEscalation; an id that is not open is
+// ErrUnknownEscalation.
+func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead string) (EscalationRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return EscalationRecord{}, err
+	}
+	text = scrubEscalationText(strings.TrimSpace(text), maxAnswerBytes)
+	if text == "" {
+		return EscalationRecord{}, fmt.Errorf("%w: an answer text is required", ErrInvalidEscalation)
+	}
+	choreBead = scrubEscalationText(strings.TrimSpace(choreBead), maxEscalationFieldBytes)
+	now := e.now()
+	var rec EscalationRecord
+	found := false
+	if _, err := e.update(func(s *RuntimeState) {
+		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
+		if i < 0 {
+			return
+		}
+		found = true
+		r := &s.Escalations[i]
+		r.Disposition, r.Answer, r.AnsweredAt, r.WhatChanged, r.UpdatedAt = EscalationDispositionAnswered, text, now, "", now
+		subject := r.Subject
+		if subject == "" {
+			subject = r.ID
+		}
+		if s.Answers == nil {
+			s.Answers = map[string]AnswerMemory{}
+		}
+		s.Answers[subject] = AnswerMemory{
+			EscalationID: r.ID, Text: text, AnsweredAt: now, Snapshot: r.snapshot(),
+			Cause: r.Cause, ChoreBead: choreBead, ExpiresAt: now.Add(answerTTL),
+		}
+		rec = *r
+	}); err != nil {
+		return EscalationRecord{}, err
+	}
+	if !found {
+		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrUnknownEscalation, id)
+	}
+	return rec, nil
+}
+
+// recordFacts returns r's classification facts in supervisorflows fact form.
+func recordFacts(r EscalationRecord) map[string]any {
+	f := map[string]any{}
+	if len(r.AtRisk) > 0 {
+		f[supervisorflows.FactAtRisk] = r.AtRisk
+	}
+	if r.Blocking {
+		f[supervisorflows.FactBlocking] = true
+	}
+	if r.AlertSeverity != "" {
+		f[supervisorflows.FactAlertSeverity] = r.AlertSeverity
+	}
+	if r.AlertState != "" {
+		f[supervisorflows.FactAlertState] = r.AlertState
+	}
+	if r.ConditionRank != 0 {
+		f[supervisorflows.FactConditionRank] = r.ConditionRank
+	}
+	if r.Impact != "" {
+		f[supervisorflows.FactImpact] = r.Impact
+	}
+	if r.BeadID != "" {
+		f[supervisorflows.FactBead] = r.BeadID
+	}
+	return f
+}
+
+// snapshot is r's state as supervisorflows.Worse compares it.
+func (e EscalationRecord) snapshot() supervisorflows.Snapshot {
+	return supervisorflows.NewSnapshot(e.Severity, e.AtRisk, recordFacts(e))
+}
+
+// classifyRecord re-derives r's Severity, AtRisk and Impact from its facts;
+// a sev1 never stays triaging.
+func classifyRecord(r *EscalationRecord) {
+	sev, atRisk, impact := supervisorflows.Classify(r.Flow, r.Kind, "", recordFacts(*r))
+	r.Severity, r.AtRisk = sev, scrubAtRisk(atRisk)
+	r.AlertSeverity = strings.ToLower(strings.TrimSpace(r.AlertSeverity))
+	r.AlertState = strings.ToLower(strings.TrimSpace(r.AlertState))
+	if impact != "" {
+		r.Impact = impact
+	}
+	promoteSev1(r)
+}
+
+// deriveRecord classifies r and fills its subject and, when unset, its cause.
+func deriveRecord(r *EscalationRecord) {
+	classifyRecord(r)
+	facts := recordFacts(*r)
+	r.Subject = scrubEscalationText(supervisorflows.Subject(r.Flow, r.Kind, r.Repo, r.Target, facts), maxEscalationFieldBytes)
+	if r.Cause == "" {
+		r.Cause = scrubEscalationText(supervisorflows.Cause(r.Flow, r.Kind, r.Repo, r.Target, facts), maxEscalationFieldBytes)
+	}
+}
+
+// deriveLegacy fills the severity and subject of a record an older binary
+// wrote, leaving its disposition alone (a legacy triaging sev1 is promoted).
+func deriveLegacy(r *EscalationRecord) {
+	if r.Severity == "" {
+		classifyRecord(r)
+	}
+	if r.Subject == "" {
+		r.Subject = scrubEscalationText(supervisorflows.Subject(r.Flow, r.Kind, r.Repo, r.Target, recordFacts(*r)), maxEscalationFieldBytes)
+	}
+}
+
+// promoteSev1 moves a triaging sev1 to needs_decision: a sev1 is raised at
+// once.
+func promoteSev1(r *EscalationRecord) {
+	if r.Severity == supervisorflows.Sev1 && r.IsTriaging() {
+		r.Disposition = EscalationDispositionNeedsDecision
+	}
+}
+
+// reopenIfWorse reopens answered record r as needs_decision, with
+// WhatChanged, when its state is worse than the answered one.
+func reopenIfWorse(s *RuntimeState, r *EscalationRecord) {
+	if !r.IsAnswered() {
+		return
+	}
+	if worse, what := supervisorflows.Worse(answeredSnapshot(s, *r), r.snapshot()); worse {
+		r.Disposition, r.WhatChanged = EscalationDispositionNeedsDecision, what
+	}
+}
+
+// answeredSnapshot is the state the operator answered answered record r in:
+// its subject's memory, else (memory expired or evicted) its current state.
+func answeredSnapshot(s *RuntimeState, r EscalationRecord) supervisorflows.Snapshot {
+	if mem, ok := answerFor(s, r.Subject); ok {
+		return mem.Snapshot
+	}
+	if mem, ok := s.Answers[r.ID]; ok {
+		return mem.Snapshot
+	}
+	return r.snapshot()
+}
+
+// answerFor returns the answer memory of subject, matched as sameSubject.
+func answerFor(s *RuntimeState, subject string) (AnswerMemory, bool) {
+	if subject == "" {
+		return AnswerMemory{}, false
+	}
+	if mem, ok := s.Answers[subject]; ok {
+		return mem, true
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Answers)) {
+		if sameSubject(k, subject) {
+			return s.Answers[k], true
+		}
+	}
+	return AnswerMemory{}, false
+}
+
+// forgetAnswers drops the answer memory of subject and of cause.
+func forgetAnswers(s *RuntimeState, subject, cause string) {
+	maps.DeleteFunc(s.Answers, func(k string, a AnswerMemory) bool {
+		return sameSubject(k, subject) || (cause != "" && a.Cause == cause)
+	})
+}
+
+// sameSubject reports whether subjects a and b name the same thing: equal, or
+// equal past the repository when one of them has none.
+func sameSubject(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if !strings.HasPrefix(a, "|") && !strings.HasPrefix(b, "|") {
+		return false
+	}
+	_, ra, okA := strings.Cut(a, "|")
+	_, rb, okB := strings.Cut(b, "|")
+	return okA && okB && ra == rb
+}
