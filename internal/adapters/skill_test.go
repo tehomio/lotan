@@ -42,7 +42,7 @@ func TestSkillWrapperRefusesMismatchedFrontmatter(t *testing.T) {
 	}
 }
 
-func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
+func TestRenderUserGeminiSkills(t *testing.T) {
 	sup := "---\nname: lotan-supervisor\ndescription: Manage \"fleet\" runs.\n---\n\n# Supervisor\n"
 	deploy := "---\nname: lotan-supervisor-deploy\ndescription: Request deploys.\ndisable-model-invocation: true\n---\n\n# Deploy\n"
 	files := map[string]*string{
@@ -53,14 +53,14 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		".lotan/skills/lotan-supervisory.md":                         s("---\nname: lotan-supervisory\ndescription: Not supervisor.\n---\n"),
 		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
 	}
-	out, err := RenderUserGeminiSupervisorSkills(fixture(files), "/u/core")
+	out, err := RenderUserGeminiSkills(fixture(files), "/u/core")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(out) != 2 ||
 		out[0].Path != UserGeminiSkillWrapperPath("lotan-supervisor-deploy") ||
 		out[1].Path != UserGeminiSkillWrapperPath("lotan-supervisor") {
-		t.Fatalf("RenderUserGeminiSupervisorSkills = %+v, want sorted supervisor wrappers", out)
+		t.Fatalf("RenderUserGeminiSkills = %+v, want sorted supervisor wrappers", out)
 	}
 	deployBody := string(out[0].Content)
 	for _, want := range []string{
@@ -95,17 +95,48 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		t.Errorf("supervisor wrapper leaks repo-relative pointer:\n%s", supBody)
 	}
 
-	empty, err := RenderUserGeminiSupervisorSkills(fixture(nil), "/u/core")
+	empty, err := RenderUserGeminiSkills(fixture(nil), "/u/core")
 	if err != nil || len(empty) != 0 {
-		t.Fatalf("RenderUserGeminiSupervisorSkills without supervisor sources = %+v, %v; want nothing", empty, err)
+		t.Fatalf("RenderUserGeminiSkills without supervisor sources = %+v, %v; want nothing", empty, err)
 	}
 
 	bad := strings.Replace(sup, "name: lotan-supervisor", "name: other", 1)
-	if _, err := RenderUserGeminiSupervisorSkills(fixture(map[string]*string{
+	if _, err := RenderUserGeminiSkills(fixture(map[string]*string{
 		templateFiles["skills"]:             s(tokenSkillTmpl),
 		".lotan/skills/lotan-supervisor.md": &bad,
 	}), "/u/core"); err == nil || !strings.Contains(err.Error(), "does not match") {
-		t.Fatalf("RenderUserGeminiSupervisorSkills with mismatched name: err = %v", err)
+		t.Fatalf("RenderUserGeminiSkills with mismatched name: err = %v", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Core `lotan-session-handoff` skill in the payload and every render
+// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
+func TestRenderUserGeminiSkillsIncludesSessionHandoff(t *testing.T) {
+	handoff := "---\nname: lotan-session-handoff\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n"
+	out, err := RenderUserGeminiSkills(fixture(map[string]*string{
+		templateFiles["skills"]:                                      s(tokenSkillTmpl),
+		".lotan/skills/lotan-session-handoff.md":                     s(handoff),
+		".lotan/skills/lotan-session-handoff/references/template.md": s("# t\n"),
+		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
+	}), "/u/core")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Path != UserGeminiSkillWrapperPath(SessionHandoffSkill) {
+		t.Fatalf("RenderUserGeminiSkills = %+v, want only the handoff wrapper", out)
+	}
+	body := string(out[0].Content)
+	for _, want := range []string{
+		`description: "Hands off sessions. Not for commits."`,
+		GeneratedMarker,
+		"Read `/u/core/.lotan/skills/lotan-session-handoff.md` now.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("handoff wrapper lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "disable-model-invocation") || strings.Contains(body, "lotan skill lint") {
+		t.Errorf("handoff wrapper is hidden or carries the lint preamble:\n%s", body)
 	}
 }
 

@@ -166,7 +166,7 @@ func validDiskMount(mount string) bool {
 func validDiskCategory(cat string) bool {
 	switch cat {
 	case "worktree", "artifacts", "gocache", "golangci_lint",
-		"uv", "npm", "cargo", "archive", "bench", "tmp",
+		"uv", "npm", "cargo", "archive", "handoff_archive", "bench", "tmp",
 		"git_maint", "hub_mirror":
 		return true
 	default:

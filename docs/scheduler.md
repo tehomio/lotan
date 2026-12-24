@@ -688,6 +688,7 @@ defaults are:
 | `cache_max_age_days` | `14` | `0` turns age eviction off |
 | `gocache_max_gib`, `golangci_lint_cache_max_gib`, `uv_cache_max_gib`, `npm_cache_max_gib` | `10`, `2`, `5`, `2` | `0` turns a cap off; on hosts with many concurrent Go slots (e.g. 6–8+), raise `gocache_max_gib` to ~3–4 GiB per busy slot (`20`–`30` GiB) so the active 24-hour working set fits under the cap |
 | `archive_max_days`, `archive_max_gib` | `30`, `2` | Archive retention; an archive whose `summary.json` names a worktree still on disk is kept |
+| `handoff_archive_max_days` | `30` | Archived session handoffs (`~/.lotan/handoffs/<project>/archive/*.md`) older than this are pruned; `0` turns pruning off; active handoffs, non-`.md` files and symlinks are never touched |
 | `bench_max_runs`, `bench_max_days`, `bench_max_gib` | `50`, `30`, `1` | `bench.sqlite` pruning; `running` benchmarks are never deleted and `VACUUM` waits for space |
 | `git_maintenance_enabled`, `git_maintenance_interval_hours` | `true`, `24` | Serialized `git maintenance run --auto` (never `--prune=now`) |
 | `tmp_dir`, `tmp_min_age_minutes` | `""` (the system temp dir), `120` | The `/tmp` sweep shared with `[supervisor.host_hygiene]` |
@@ -701,7 +702,7 @@ or `.git`). `sweep_grace_days` now defaults to `1`.
 **`lotan disk` and `lotan disk gc`.**
 
 - `lotan disk [--json]` reports the monitored filesystems, the hold state and the
-  bytes held per category (worktrees, artifacts, caches, archive, bench, `/tmp`).
+  bytes held per category (worktrees, artifacts, caches, archive, handoff archive, bench, `/tmp`).
   It is read-only and prints `lotan.disk/v1` with `--json`.
 - `lotan disk gc [--json]` plans reclaim and changes nothing.
   `lotan disk gc --apply [--json]` reclaims now under the host lock, escalating

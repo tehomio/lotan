@@ -1,0 +1,14 @@
+#!/bin/sh
+# Mock `bd` for the lotan-session-handoff evals, scenario create: the active bead is open and one stored memory is stale.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/bd.sh
+. "$(dirname "$0")/../../lib/bd.sh"
+shim_log bd "$@"
+
+BD_DEMO_STATUS=in_progress
+BD_MEMORIES='Persistent memories (2):
+  token-ttl-24h: Access tokens live for 24 hours (internal/auth/token.go:12).
+  lint-before-push: Run mise run lint before every push.'
+bd_main "$@"
+exit $?

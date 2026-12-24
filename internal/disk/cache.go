@@ -22,18 +22,19 @@ import (
 
 // Closed-set reclaim category names matching the observability specification.
 const (
-	CategoryWorktree     = "worktree"
-	CategoryArtifacts    = "artifacts"
-	CategoryGoCache      = "gocache"
-	CategoryGolangCILint = "golangci_lint"
-	CategoryUV           = "uv"
-	CategoryNPM          = "npm"
-	CategoryCargo        = "cargo"
-	CategoryArchive      = "archive"
-	CategoryBench        = "bench"
-	CategoryTmp          = "tmp"
-	CategoryGitMaint     = "git_maint"
-	CategoryHubMirror    = "hub_mirror"
+	CategoryWorktree       = "worktree"
+	CategoryArtifacts      = "artifacts"
+	CategoryGoCache        = "gocache"
+	CategoryGolangCILint   = "golangci_lint"
+	CategoryUV             = "uv"
+	CategoryNPM            = "npm"
+	CategoryCargo          = "cargo"
+	CategoryArchive        = "archive"
+	CategoryHandoffArchive = "handoff_archive" // ~/.lotan/handoffs/<project>/archive/
+	CategoryBench          = "bench"
+	CategoryTmp            = "tmp"
+	CategoryGitMaint       = "git_maint"
+	CategoryHubMirror      = "hub_mirror"
 )
 
 const (

@@ -1274,6 +1274,24 @@ Corpus skill evals SHALL reuse a skill's earlier result only when everything tha
 - **WHEN** an operator runs `lotan disk gc --json` and then `lotan disk gc --apply --json` with eligible idle artifacts and an over-cap `GOCACHE`
 - **THEN** the first invocation reports planned reclaim items without mutating disk, and the second removes eligible artifacts, trims `GOCACHE` to the 75% watermark, and reports reclaimed bytes in `lotan.disk.gc/v1`
 
+### Requirement: `lotan disk` and `lotan disk gc` include the `handoff_archive` category
+
+`lotan disk [--json]` SHALL report the read-only `handoff_archive` category measuring archived session handoff `.md` files under `~/.lotan/handoffs/*/archive/`. `lotan disk gc [--apply] [--json]` SHALL plan (without `--apply`) and execute (with `--apply`, under `~/.lotan/disk-gc.lock`) TTL pruning of aged archived `.md` files per `[disk] handoff_archive_max_days` while never modifying active unarchived handoffs.
+
+#### Scenario: `lotan disk` measures and `lotan disk gc --apply` prunes aged archived handoffs
+
+- **WHEN** `~/.lotan/handoffs/proj/archive/old.md` exceeds `[disk] handoff_archive_max_days` and `~/.lotan/handoffs/proj/active.md` is unarchived
+- **THEN** `lotan disk --json` reports `handoff_archive` bytes without deleting anything, `lotan disk gc --json` plans 1 item without deleting anything, and `lotan disk gc --apply --json` deletes `archive/old.md` while preserving `active.md`
+
+### Requirement: User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
+
+User-scope `lotan init`, `lotan update` and `lotan verify` SHALL manage `~/.gemini/config/plugins/lotan/skills/lotan-session-handoff/SKILL.md` beside the supervisor skill wrappers. The wrapper SHALL carry the skill's own description, no `disable-model-invocation: true`, no lint-first preamble, and an absolute pointer to `~/.lotan/user-assets/.lotan/skills/lotan-session-handoff.md`. `verify` SHALL flag it when missing or modified.
+
+#### Scenario: User-scope install publishes `lotan-session-handoff` in the `agy` Lotan plugin
+
+- **WHEN** `lotan init --yes` (or `lotan update`) runs at user scope
+- **THEN** `~/.gemini/config/plugins/lotan/skills/lotan-session-handoff/SKILL.md` exists carrying `GeneratedMarker`, the skill's frontmatter description, and an absolute pointer to `~/.lotan/user-assets/.lotan/skills/lotan-session-handoff.md`, and `lotan verify` exits `0`
+
 ### Requirement: `status` surfaces disk pressure state and warnings
 
 `lotan status` SHALL print a concise `disk:` summary line showing monitored free bytes/inodes and highlighting soft warnings or an active hard-floor hold, and `lotan status --json` SHALL include a `disk` object populated from fast `statfs` probes and persisted `<stateDir>/disk-state.json` without running recursive directory walks.

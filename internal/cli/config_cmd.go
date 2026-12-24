@@ -668,6 +668,7 @@ type configDiskDocument struct {
 	NPMCacheMaxGiB                 float64 `json:"npm_cache_max_gib"`
 	ArchiveMaxDays                 int     `json:"archive_max_days"`
 	ArchiveMaxGiB                  float64 `json:"archive_max_gib"`
+	HandoffArchiveMaxDays          int     `json:"handoff_archive_max_days"`
 	BenchMaxRuns                   int     `json:"bench_max_runs"`
 	BenchMaxDays                   int     `json:"bench_max_days"`
 	BenchMaxGiB                    float64 `json:"bench_max_gib"`

@@ -357,8 +357,10 @@ reconcile all share it:
   `~/.beads/formulas/` and harness entries into their harness directories.
   It holds `Entries()`, harness entries included, plus the inlined persona
   agents described under
-  [User-scope persona agents](#user-scope-persona-agents), the agy supervisor
-  skill wrappers, and the user render under `rendered/`
+  [User-scope persona agents](#user-scope-persona-agents), the agy plugin
+  skill wrappers of the supervisor skills and `lotan-session-handoff`
+  (`adapters.RenderUserGeminiSkills`, so an interactive agy session reaches
+  the handoff skill from any directory), and the user render under `rendered/`
   (`~/.lotan/user-assets/rendered/`): every core adapter plus the
   `~/.lotan/overlay/` layer, each skill wrapper pointing at its source by
   absolute path. Every repo-relative `.lotan/<file>` reference in the

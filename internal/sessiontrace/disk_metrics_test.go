@@ -168,11 +168,12 @@ func TestRecordDiskReclaimCounters(t *testing.T) {
 		Tier:    "soft",
 		Outcome: "ok",
 		ReclaimedBytes: map[string]int64{
-			"artifacts":    1024,
-			"gocache":      2048,
-			"tmp":          0,     // non-positive skipped
-			"bench":        -100,  // negative skipped
-			"custom_cache": 99999, // outside closed set skipped
+			"artifacts":       1024,
+			"gocache":         2048,
+			"handoff_archive": 512,
+			"tmp":             0,     // non-positive skipped
+			"bench":           -100,  // negative skipped
+			"custom_cache":    99999, // outside closed set skipped
 		},
 	})
 
@@ -188,8 +189,8 @@ func TestRecordDiskReclaimCounters(t *testing.T) {
 	got := collectAllMetrics(t, r)
 
 	reclaimed := got[telemetry.MetricDiskReclaimedBytes]
-	if len(reclaimed) != 2 {
-		t.Fatalf("reclaimed_bytes series = %v, want 2 (artifacts, gocache)", reclaimed)
+	if len(reclaimed) != 3 {
+		t.Fatalf("reclaimed_bytes series = %v, want 3 (artifacts, gocache, handoff_archive)", reclaimed)
 	}
 	gotBytes := map[string]float64{}
 	for _, s := range reclaimed {
@@ -202,8 +203,8 @@ func TestRecordDiskReclaimCounters(t *testing.T) {
 		}
 		gotBytes[s.attrs[string(telemetry.AttrDiskCategory)]] = s.value
 	}
-	if !reflect.DeepEqual(gotBytes, map[string]float64{"artifacts": 1024, "gocache": 2048}) {
-		t.Fatalf("reclaimed_bytes = %v, want artifacts=1024 gocache=2048", gotBytes)
+	if !reflect.DeepEqual(gotBytes, map[string]float64{"artifacts": 1024, "gocache": 2048, "handoff_archive": 512}) {
+		t.Fatalf("reclaimed_bytes = %v, want artifacts=1024 gocache=2048 handoff_archive=512", gotBytes)
 	}
 
 	runs := got[telemetry.MetricDiskReclaimRuns]
