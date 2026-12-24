@@ -102,12 +102,13 @@ repo bugs caused the outage.
      "Fresh delivery" clone.
    A `409 budget-exceeded` or `guardrail-blocked` answer is final: escalate
    with it. Never pass the admin-only `--override`.
-5. **Plugin-owned work** (deploys, closeout, `lotan` patch releases) goes to
+5. **Plugin-owned work** (deploys, closeout, `lotan` releases) goes to
    its plugin skill only when `active`; otherwise report it to the human.
 6. **Release ownership.** Before any forward-moving release action (merging,
    closing out or updating a Release Please or release-listed PR, filing a fix
-   bead for a release epic, creating a release plan, reporting a healthy soak
-   result, or running a deploy), run `lotan release owner --hub-repo R --json`.
+   bead for a release epic, creating a release plan, posting a `release run
+   review` verdict or `soak extend|fail`, reporting a healthy soak result, or
+   running a deploy), run `lotan release owner --hub-repo R --json`.
    While an admin owns the release (`ownerRole: "admin"`), or on `409
    release-owned-by-other`, report the recorded owner (`ownerName`) and stop
    that release action: never retry it, never pass `--override`, and never call
@@ -146,10 +147,10 @@ digest as "your decision, not urgent"; never act for the person on it. One
 subject appears once: never escalate a Renovate PR that already has a pending
 approval card (`renovate-merge-<pr>`); the card is the decision. Never
 page for a routine, reversible or mechanical unblock. Release-train
-`open`/`holds`, release-pipeline `promote`/`waive`, credential rotation
-(`POST .../security/rotate`), and approval decisions are admin routes (`403`):
-never call them. `severity: approval` always goes to the human's approval card,
-never to a merge by you.
+`open`/`holds`, release-pipeline `promote`/`waive`, `lotan release run
+resume|cancel|confirm`, credential rotation (`POST .../security/rotate`), and
+approval decisions are admin routes (`403`): never call them. `severity:
+approval` always goes to the human's approval card, never to a merge by you.
 
 ## Escalations are records, not prose
 
@@ -253,6 +254,13 @@ only with a structured
     `fix_bead`/`drained`, `origin_epic`, and `reason`, with `--at-risk
     production --blocking --impact "<what is down or unverified>"` (a failed
     rollback leaves production unverified).
+- For `flow: "release-run"` wakes (`release-plan-needed`,
+  `release-review-needed`, `release-step-failed`, `release-soak-check`,
+  `release-needs-human`, `release-resumed`) follow
+  [`lotan-supervisor-self-release`](./lotan-supervisor-self-release.md) when
+  `self_release` is `active: true`; otherwise record an escalation for the human.
+  The hub runs every fixed step of the release; you judge and report, and a new
+  session starts from `lotan release run status --hub-repo R --json`.
 - Act at most once per `dedup_key`; a repeat wake for an unchanged key means
   the earlier action failed: escalate.
 

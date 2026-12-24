@@ -1,0 +1,25 @@
+{
+  "schema": "lotan.release.run/v1",
+  "runId": "run-7f2a",
+  "planId": "plan-v021",
+  "hubRepoId": "tehomio/lotan",
+  "attempt": 3,
+  "state": "needs_human",
+  "updatedAt": "2026-12-24T10:00:00Z",
+  "steps": [
+    {
+      "stepId": "step-3",
+      "seq": 3,
+      "kind": "main-ci",
+      "targetRepo": "tehomio/lotan",
+      "status": "failed"
+    }
+  ],
+  "openRequests": [
+    {
+      "kind": "decision",
+      "summary": "attempt 3 of 3 failed: the soak failed (restarts); the rollback was verified"
+    }
+  ],
+  "fleet": []
+}

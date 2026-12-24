@@ -130,7 +130,7 @@ Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51
 
 ### Requirement: Tier-2 Ephemeral Real-Stack RC Sandbox qualification journey
 
-`internal/itest/live` SHALL include a Tier-2 live journey (`IT-LIVE-05`) verifying the real-stack RC qualification seam: forward Postgres migration from `v(N-1)` to the RC schema, real Dolt with checksum-pinned `bd` (`v1.3.4`), CLI upgrade self-check, and structured `ReleaseReadiness` output, skipping cleanly when local dependencies are absent and failing closed under `LOTAN_ITEST_LIVE_STRICT=1`.
+`internal/itest/live` SHALL include a Tier-2 live journey (`IT-LIVE-05`) verifying the real-stack RC qualification seam: forward Postgres migration from `v(N-1)` to the RC schema, the database rollback (`v(N-1)` migrating the RC schema again is a no-op and the RC restarts on it with no row lost and no migration repeated), real Dolt with checksum-pinned `bd` (`v1.3.4`), CLI upgrade self-check, and structured `ReleaseReadiness` output, skipping cleanly when local dependencies are absent and failing closed under `LOTAN_ITEST_LIVE_STRICT=1`. The RC sandbox (`.config/mise/scripts/lotan-rc-sandbox.sh`) SHALL run the same database rollback with the real binaries as its advisory `pg_downgrade` stage (`v(N-1)`, RC, `v(N-1)`, RC on one Postgres database, each writing rows), and its `lotan.release.sandbox/v1` report SHALL set `database_rollback` to `proven` only when that stage passed in the run, else `unproven`; the stage never fails the RC.
 
 #### Scenario: Tier-2 RC Sandbox journey runs strictly in CI and skips gracefully when local services are absent
 
@@ -138,9 +138,33 @@ Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51
 - **THEN** `IT-LIVE-05` skips cleanly with a diagnostic message
 - **AND** when `LOTAN_ITEST_LIVE_STRICT=1` is set with Postgres, Dolt, and `bd v1.3.4` present, `IT-LIVE-05` verifies `v(N-1)->RC` schema upgrade, tracker operations, and valid `lotan.release.readiness/v1` output
 
+#### Scenario: The database rollback keeps every row
+
+- **WHEN** the RC server migrated a `v(N-1)` database and wrote rows, `v(N-1)` runs its migrations on it and writes a row, and the RC server starts on it again
+- **THEN** every row written by either version is still there, the schema version is unchanged and no migration is recorded twice
+
 ### Requirement: Security integration journeys and sealed manifests
 The Tier-1 suite SHALL include `IT-HUB-16` (webhook auth, zero-echo proof, CVE Renovate correlation, rotation RBAC/approval/cooldown, SSE `security`) and `IT-SUP-10` (built-in `security` plugin, standalone polling + 403/404 skip, P0/P1 triage, audit, CLI), each `<=15s` with zero `time.Sleep`. `IT-LIVE-04` SHALL test Postgres migration v11, and `internal/itaudit/manifests.go` SHALL seal `Plugins["security"]`, `Commands["security"]`, and all 7 `/security/*` routes.
 
 #### Scenario: Security manifests and Tier-1/Tier-2 journeys pass audit
 - **WHEN** `mise run go:test:it` and `mise run go:it:audit` execute after all epic packages land
 - **THEN** `IT-HUB-16` and `IT-SUP-10` pass with valid `SpecRefs`, and zero unsealed security plugins, routes, or commands remain in `internal/itaudit/manifests.go`
+
+### Requirement: Release control integration journey
+
+Tier-1 `IT-HUB-21` SHALL drive a real `lotan-server` with `[repos."<id>".release_control]` over a fake forge, bare upstreams of the repository and of its GitOps rollout repository and its SQLite hub store through a whole release run, without writing the run to the hub store itself: the startup refusals of the trusted table; the `lotan.release.control/v1` document attached to the plan through the hub's attach route and with `lotan release run attach`; the plan approval refused for an undeclared coupling and bound to the approved contents; an attach refused once a person approved the contents and for a supervisor of another repository, each audited; the planned capability pull request merged in `patch-only` on the plan's authority while an unplanned one stays refused; the supervisor's review, soak and resume limits and the refusal of hub and forged tokens on the operator step claim route; the rollout, with a restart during it on the rolled-out version that verifies it without repeating a step; a failed soak, the rollback through a revert pull request of the rollout merge, the run's fix merged through its hold and a retry; a healthy soak, an operator step claimed exactly once with its result, and `released`; `lotan release run status --json`; and the refused local self-release. Tier-1 `IT-HUB-24` and a leg of `IT-HUB-12` SHALL drive their own run on the same world. In `IT-HUB-24` a `[server] mode = "worker"` loop with `[update] follow = "hub"`, running a private copy of a release-built lotan and never the suite's shared binary, moves up to the fleet version target the controller publishes for the plan's early host group once the rollout is verified: it downloads the release through `gh`, checks its checksum sidecar and restarts onto it. The hub refuses the repository's asset pull request while that worker runs the old version and merges it once the worker reports the new one, and after a failed soak the rollback target takes the worker back to its own snapshot of the old version. In the `IT-HUB-12` leg, under `release_pr_merge = "human"`, a run's approved plan merges its minor Release Please pull request without a `release-pr-merge` card and audits the plan as the authority, while the run of a major version still opens the card. The hub follow's step cadence SHALL be shortened only through a Go option that the test-only lotan main passes, never through a lotan flag, environment variable or configuration key, and a harness test SHALL prove that a lotan built as the release builds it keeps the production cadence.
+
+#### Scenario: A restarted hub adopts a planned merge
+
+- **WHEN** the hub merged the planned pull request of an approved run and is restarted
+- **THEN** the new server reads the run again, records no second merge and keeps the run at its current step and attempt
+
+#### Scenario: A hub-following worker moves with the fleet target
+
+- **WHEN** the controller publishes the early host group's target after a verified rollout, and later its rollback target after a failed soak
+- **THEN** the worker updates its own binary to the new release, which unblocks the repository's asset pull request, and then rolls back to its snapshot of the old version
+
+#### Scenario: A release run reaches released through a rollback and a retry
+
+- **WHEN** a person approved the contents attached to a plan, the soak of the run's first attempt fails after its rollout and the run's fix merges through its hold
+- **THEN** the hub reverts the rollout merge, verifies the previous version, starts the next attempt without asking and records `released` after a healthy soak and an operator step claimed exactly once

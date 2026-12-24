@@ -312,6 +312,7 @@ type Store interface {
 	DevOpsStore
 	DefectStore
 	ReleasePipelineStore
+	ReleaseRunStore
 	SessionStore
 
 	// GetReleaseOwner returns the repository's release owner record from

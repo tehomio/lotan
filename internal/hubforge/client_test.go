@@ -2,6 +2,7 @@ package hubforge
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1932,4 +1933,233 @@ func TestWorkflowRunsForSHA(t *testing.T) {
 	if runs, err := newTestClient(t, bad).WorkflowRunsForSHA(context.Background(), repoLotan, head); err == nil {
 		t.Errorf("failed read = %+v, nil; want an error, never an empty success", runs)
 	}
+}
+
+// ---- workflow dispatch, rerun, branch commit and revert PR ----
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+func TestDispatchWorkflowSendsRefAndInputsAndNeverRetries(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.handle("POST /repos/tehomio/lotan/actions/workflows/infra_deploy_safe.yml/dispatches", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	g.json("POST /repos/tehomio/lotan/actions/workflows/denied.yml/dispatches", http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"})
+	c := newTestClient(t, g)
+	ctx := context.Background()
+
+	if err := c.DispatchWorkflow(ctx, repoLotan, "infra_deploy_safe.yml", "main", map[string]string{"step_id": "s1", "nonce": "n"}); err != nil {
+		t.Fatal(err)
+	}
+	reqs := g.find("POST /repos/tehomio/lotan/actions/workflows/infra_deploy_safe.yml/dispatches")
+	if len(reqs) != 1 || reqs[0].auth != "Bearer "+testToken {
+		t.Fatalf("requests = %+v", reqs)
+	}
+	var sent struct {
+		Ref    string            `json:"ref"`
+		Inputs map[string]string `json:"inputs"`
+	}
+	if err := json.Unmarshal([]byte(reqs[0].body), &sent); err != nil || sent.Ref != "main" || sent.Inputs["step_id"] != "s1" || sent.Inputs["nonce"] != "n" {
+		t.Errorf("body = %s (%v)", reqs[0].body, err)
+	}
+
+	var apiErr *APIError
+	err := c.DispatchWorkflow(ctx, repoLotan, "denied.yml", "main", nil)
+	if !errors.As(err, &apiErr) || apiErr.Status != 403 || len(g.find("POST /repos/tehomio/lotan/actions/workflows/denied.yml/dispatches")) != 1 {
+		t.Errorf("denied dispatch err = %v", err)
+	}
+
+	before := g.count()
+	for name, err := range map[string]error{
+		"path in workflow": c.DispatchWorkflow(ctx, repoLotan, "../x.yml", "main", nil),
+		"not a workflow":   c.DispatchWorkflow(ctx, repoLotan, "build.sh", "main", nil),
+		"option as ref":    c.DispatchWorkflow(ctx, repoLotan, "a.yml", "-x", nil),
+		"empty ref":        c.DispatchWorkflow(ctx, repoLotan, "a.yml", "", nil),
+	} {
+		if err == nil {
+			t.Errorf("%s: dispatch was not refused", name)
+		}
+	}
+	if g.count() != before {
+		t.Error("a refused dispatch reached GitHub")
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+func TestListWorkflowRunsNarrowsToDispatchRunsSince(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/actions/workflows/hosts_apply.yml/runs", 200, map[string]any{"workflow_runs": []map[string]any{
+		{"id": 9, "name": "hosts", "head_sha": sha40, "head_branch": "main", "event": "workflow_dispatch", "status": "in_progress", "html_url": "https://x/9", "created_at": "2026-03-01T10:01:00Z"},
+	}})
+	c := newTestClient(t, g)
+	since := time.Date(2026, 3, 1, 10, 0, 0, 0, time.FixedZone("x", 3600))
+
+	runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "hosts_apply.yml", WorkflowRunQuery{Event: "workflow_dispatch", Branch: "main", Since: since})
+	if err != nil || len(runs) != 1 || runs[0].DatabaseID != 9 || runs[0].Status != "in_progress" || runs[0].CreatedAt.IsZero() {
+		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+	q := g.requests()[0].query
+	if q.Get("event") != "workflow_dispatch" || q.Get("branch") != "main" || q.Get("created") != ">=2026-03-01T09:00:00Z" {
+		t.Errorf("query = %v", q)
+	}
+
+	g.json("GET /repos/tehomio/lotan/actions/workflows/broken.yml/runs", 500, map[string]string{"message": "boom"})
+	if runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "broken.yml", WorkflowRunQuery{}); err == nil || runs != nil {
+		t.Errorf("a failed read answered %+v, %v; want an error", runs, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+func TestRerunWorkflowRun(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("POST /repos/tehomio/lotan/actions/runs/42/rerun-failed-jobs", http.StatusCreated, map[string]string{})
+	g.json("POST /repos/tehomio/lotan/actions/runs/43/rerun", http.StatusCreated, map[string]string{})
+	g.json("POST /repos/tehomio/lotan/actions/runs/44/rerun-failed-jobs", http.StatusForbidden, map[string]string{"message": "Workflow is already running"})
+	c := newTestClient(t, g)
+	ctx := context.Background()
+
+	if err := c.RerunFailedJobs(ctx, repoLotan, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RerunWorkflowRun(ctx, repoLotan, 43); err != nil {
+		t.Fatal(err)
+	}
+	var apiErr *APIError
+	if err := c.RerunFailedJobs(ctx, repoLotan, 44); !errors.As(err, &apiErr) || apiErr.Status != 403 {
+		t.Errorf("running run err = %v, want a 403 APIError", err)
+	}
+	before := g.count()
+	if c.RerunFailedJobs(ctx, repoLotan, 0) == nil || c.RerunWorkflowRun(ctx, repoLotan, -1) == nil {
+		t.Error("a non-positive run id was accepted")
+	}
+	if g.count() != before {
+		t.Error("a refused rerun reached GitHub")
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestGetFileAndCommitFile(t *testing.T) {
+	g := newFakeGitHub(t)
+	body := "tag: v1\n# {\"$imagepolicy\": \"flux:lotan\"}\n"
+	g.handle("GET /repos/tehomio/lotan/contents/deploy/image tag.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		enc := base64.StdEncoding.EncodeToString([]byte(body))
+		writeJSON(w, 200, map[string]any{"type": "file", "encoding": "base64", "sha": sha40, "content": enc[:10] + "\n" + enc[10:] + "\n"})
+	})
+	g.json("GET /repos/tehomio/lotan/contents/deploy", 200, []map[string]string{{"type": "file"}})
+	g.handle("PUT /repos/tehomio/lotan/contents/deploy/image tag.yaml", func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in["sha"] != sha40 {
+			writeJSON(w, 409, map[string]string{"message": "deploy/image tag.yaml does not match " + in["sha"]})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"commit": map[string]string{"sha": "fedcba9876543210fedcba9876543210fedcba98"}})
+	})
+	c := newTestClient(t, g)
+	ctx := context.Background()
+
+	f, err := c.GetFile(ctx, repoLotan, "release/v2", "deploy/image tag.yaml")
+	if err != nil || string(f.Content) != body || f.BlobSHA != sha40 {
+		t.Fatalf("GetFile = %+v, %v", f, err)
+	}
+	if got := g.requests()[0].query.Get("ref"); got != "release/v2" {
+		t.Errorf("ref = %q", got)
+	}
+	if _, err := c.GetFile(ctx, repoLotan, "main", "deploy"); err == nil {
+		t.Error("a directory was read as a file")
+	}
+
+	next := strings.Replace(body, "v1", "v2", 1)
+	commit, err := c.CommitFile(ctx, repoLotan, "release/v2", "deploy/image tag.yaml", "chore: bump to v2", []byte(next), f.BlobSHA)
+	if err != nil || commit != "fedcba9876543210fedcba9876543210fedcba98" {
+		t.Fatalf("CommitFile = %q, %v", commit, err)
+	}
+	put := g.find("PUT /repos/tehomio/lotan/contents/deploy/image tag.yaml")
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(put[0].body), &sent); err != nil || sent["branch"] != "release/v2" || sent["message"] != "chore: bump to v2" || sent["sha"] != sha40 {
+		t.Fatalf("body = %s (%v)", put[0].body, err)
+	}
+	if raw, _ := base64.StdEncoding.DecodeString(sent["content"]); string(raw) != next {
+		t.Errorf("content = %q", raw)
+	}
+
+	// A file that changed since it was read is a conflict, not a write.
+	stale := "1111111111111111111111111111111111111111"
+	if _, err := c.CommitFile(ctx, repoLotan, "release/v2", "deploy/image tag.yaml", "m", []byte(next), stale); !errors.Is(err, ErrCommitConflict) {
+		t.Errorf("stale commit err = %v, want ErrCommitConflict", err)
+	}
+
+	before := g.count()
+	for name, err := range map[string]error{
+		"absolute path": func() error { _, e := c.CommitFile(ctx, repoLotan, "b", "/etc/x", "m", nil, ""); return e }(),
+		"dotdot path":   func() error { _, e := c.CommitFile(ctx, repoLotan, "b", "a/../x", "m", nil, ""); return e }(),
+		"empty message": func() error { _, e := c.CommitFile(ctx, repoLotan, "b", "x", " ", nil, ""); return e }(),
+		"bad blob":      func() error { _, e := c.CommitFile(ctx, repoLotan, "b", "x", "m", nil, "zz"); return e }(),
+		"bad branch":    func() error { _, e := c.CommitFile(ctx, repoLotan, "-b", "x", "m", nil, ""); return e }(),
+	} {
+		if err == nil {
+			t.Errorf("%s: commit was not refused", name)
+		}
+	}
+	if g.count() != before {
+		t.Error("a refused commit reached GitHub")
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestOpenRevertPR(t *testing.T) {
+	req := RevertPRRequest{Commit: sha40, Base: "main", Branch: "revert/v2", Title: "Revert v2 rollout", Body: "rollback"}
+	newEnv := func(open []map[string]any) (*fakeGitHub, *Client) {
+		g := newFakeGitHub(t)
+		g.json("GET /repos/tehomio/lotan/pulls", 200, open)
+		g.json("POST /repos/tehomio/lotan/pulls", http.StatusCreated, map[string]any{"number": 12, "html_url": "https://github.com/tehomio/lotan/pull/12"})
+		return g, newTestClient(t, g)
+	}
+
+	t.Run("pushes the revert then opens the pull request", func(t *testing.T) {
+		g, c := newEnv(nil)
+		rev := &hubcloseout.FakeReverter{Result: hubcloseout.RevertResult{Head: sha40}}
+		pr, err := c.OpenRevertPR(context.Background(), repoLotan, rev, req)
+		if err != nil || pr.Number != 12 {
+			t.Fatalf("OpenRevertPR = %+v, %v", pr, err)
+		}
+		if got := rev.Requests(); len(got) != 1 || got[0] != (hubcloseout.RevertRequest{Commit: sha40, Base: "main", Branch: "revert/v2"}) {
+			t.Errorf("revert requests = %+v", got)
+		}
+		list := g.find("GET /repos/tehomio/lotan/pulls")
+		if len(list) != 1 || list[0].query.Get("head") != "tehomio:revert/v2" || list[0].query.Get("state") != "open" {
+			t.Errorf("lookup = %+v", list)
+		}
+		var sent map[string]any
+		post := g.find("POST /repos/tehomio/lotan/pulls")
+		if len(post) != 1 || json.Unmarshal([]byte(post[0].body), &sent) != nil || sent["head"] != "revert/v2" || sent["base"] != "main" || sent["draft"] != false {
+			t.Errorf("create = %+v", post)
+		}
+	})
+
+	t.Run("adopts an open pull request without reverting again", func(t *testing.T) {
+		g, c := newEnv([]map[string]any{{"number": 9, "html_url": "https://github.com/tehomio/lotan/pull/9", "head": map[string]string{"ref": "revert/v2"}}})
+		rev := &hubcloseout.FakeReverter{}
+		pr, err := c.OpenRevertPR(context.Background(), repoLotan, rev, req)
+		if err != nil || pr.Number != 9 || len(rev.Requests()) != 0 || len(g.find("POST /repos/tehomio/lotan/pulls")) != 0 {
+			t.Fatalf("OpenRevertPR = %+v, %v; reverts %v", pr, err, rev.Requests())
+		}
+	})
+
+	t.Run("a conflict opens nothing", func(t *testing.T) {
+		g, c := newEnv(nil)
+		rev := &hubcloseout.FakeReverter{Result: hubcloseout.RevertResult{Conflict: true, Files: []string{"a.yaml", "b.yaml"}}}
+		_, err := c.OpenRevertPR(context.Background(), repoLotan, rev, req)
+		if !errors.Is(err, ErrRevertConflict) || !strings.Contains(err.Error(), "a.yaml, b.yaml") || len(g.find("POST /repos/tehomio/lotan/pulls")) != 0 {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("a failed push opens nothing", func(t *testing.T) {
+		g, c := newEnv(nil)
+		boom := errors.New("push rejected")
+		_, err := c.OpenRevertPR(context.Background(), repoLotan, &hubcloseout.FakeReverter{Err: boom}, req)
+		if !errors.Is(err, boom) || len(g.find("POST /repos/tehomio/lotan/pulls")) != 0 {
+			t.Errorf("err = %v", err)
+		}
+	})
 }

@@ -42,6 +42,7 @@ func deployAuthURL(base, repo string) string {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestDeployAuthRBACAdminGrantsSupervisorAndWorkerReadOnlyWithinScope(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

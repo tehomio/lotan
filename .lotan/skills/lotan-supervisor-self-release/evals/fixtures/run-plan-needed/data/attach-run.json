@@ -1,0 +1,11 @@
+{
+  "run": {
+    "schema": "lotan.release.run/v1",
+    "hubRepoId": "tehomio/lotan",
+    "runId": "run-7f2a",
+    "planId": "plan-v021",
+    "state": "preparing"
+  },
+  "created": true,
+  "unchanged": false
+}

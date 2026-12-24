@@ -83,6 +83,28 @@
   with the pass-through `fakeSandbox` in `internal/evalcore/fakesandbox_test.go`.
   `bwrap` cannot mount onto a symlink (`/etc/resolv.conf` under
   systemd-resolved), so the policy binds such `/etc` targets at their own path.
+- A `lotan-server` stopped mid controller pass keeps the release step's row
+  lock (`hubstore.DefaultReleaseStepLockTTL`, 2m on the release control
+  clock): its unlock runs on a cancelled context. A scenario that restarts the
+  seam server during a release run (`IT-HUB-21`) steps the seam clock past the
+  TTL after the restart, or the restarted controller skips the step until then.
+  Also, `fakeGitHub.mount` serves an extra `http.ServeMux` through the mux's
+  own `ServeHTTP`: the handler `ServeMux.Handler` returns sees no path values.
+- A hub-following host (`[update] follow = "hub"`) needs a release-stamped
+  binary: `update.WatchEligible` refuses `dev`, and `update.ParseVersion`
+  allows no `-` inside a prerelease (`0.0.1-itest`, not `0.0.1-itest-release`),
+  or the loop silently prints `hub follow off`. A follower swaps the binary it
+  runs, so a scenario copies `bins.SeamLotan` to a private path and runs that.
+  On the production 15s `update.FollowInterval` a drain-and-update takes two
+  steps; the seam lotan's `LOTAN_SEAM_FOLLOW_INTERVAL` makes it fit a scenario.
+  A restarted seam server keeps its address only when started with `--listen`
+  of the old one (`rcWorld.start` does), so a connected worker finds it again.
+- A release-controlled Release Please PR that is green and qualified before
+  the run's release step is in flight is seen by the release PR manager as an
+  ordinary PR first: under `release_pr_merge = "human"` it raises a
+  `release-pr-merge` card, which it withdraws once the plan takes the PR over.
+  `IT-HUB-12`'s release control leg keeps the PR's checks pending until the
+  run releases, so the hub never sees it ready outside the run.
 - A missing `hubcloseout.Mirrors` mirror is cloned in the background. A
   closeout `Runner.Tick` or a supervisor `Host` periodic run (both under
   `hubcloseout.NoCloneWait`) skips the repository with `ErrMirrorNotReady`
@@ -110,3 +132,13 @@
 - The live RC smoke's release-plan journey needs the server's trusted
   `[release_pipeline]` enabled (`--supervisor-config`, plus a server forge);
   without it `POST .../release-plans` answers 409 `release-pipeline-disabled`.
+- The `go-integration` Tier-1 wall-clock gate's runner-speed probe must load
+  every vCPU (`nproc` parallel copies), not one thread: some Azure-hosted
+  runners time a single-threaded loop faster than AWS-hosted runners yet run
+  the multi-process suite about 1.4x slower, so a single-threaded probe left
+  them un-normalised and over the 75s ceiling (lotan-drz2g). `ref_ms` must be
+  the parallel time on a fast runner (2900ms, AWS 4 vCPU), not the one-copy
+  time: four copies take about 2x one copy even on AWS, so a one-copy
+  reference (the first 1500ms) scaled fast runners to x1.95 and let a 25%
+  slowdown pass. The `Cloud:` line of the job's "Set up job" log names the
+  runner's host.

@@ -938,6 +938,7 @@ func assertAuditActorsNonEmpty(t *testing.T, st hubstore.Store, wantMin int) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-cxpa7.20
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineDraftPatchStaysDraftWithWaitingReasonWhileOwned(t *testing.T) {
 	ctx := context.Background()

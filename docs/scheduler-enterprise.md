@@ -121,6 +121,7 @@ connection reads.
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
+| `[update] follow` | unset (empty): the host follows no hub target | `"hub"`, to run the version the hub approves for the host's group (local-only; refused with `auto_update = true`) |
 | `[worker.env_policy] mode` | `scrub` | `inherit` (or name the variables in `allow`) |
 | `[worker.sandbox] backend` | `none` | left at `none` unless you opt in |
 | `[usage.api_budget]` caps | `0` (off) | the caps you want |
@@ -139,6 +140,54 @@ override a user-global `false`.
   watch also needs the reload watch (`[reload] enabled` and no `--no-reload`) to
   restart the loop onto the swapped binary. See
   [the release watch](./scheduler.md#installing-and-checking-the-asset-suite).
+  `[update] follow = "hub"` makes the host follow the version number its hub
+  sends in the fleet target (`RegisterResponse`, `ConnectResponse` and
+  `SupervisorConnectResponse`); the host downloads and verifies that release
+  itself. It is local-only like every other `[update]` key (a committed
+  `.agents/lotan.toml` setting it exits `2`; a legacy `.agents/scheduler.toml`
+  is not read, so its `[update]` is ignored and the value is not applied),
+  accepts only `"hub"` (empty is off), and cannot be combined with
+  `auto_update = true`: loading fails naming both keys, because a host has one
+  update source.
+  A following host needs the reload watch (`[reload] enabled`, no
+  `--no-reload`) and a release build; `supervisor run` reads `follow` from
+  the user-global `~/.lotan/config.toml`, and an invalid `[update]` table
+  (such as `follow = "hub"` with `auto_update = true`) ends its start with
+  exit `2`. Every following loop and the
+  supervisor on a host share `~/.lotan/fleet-target.json` (the target and the
+  generation the host finished), a lock beside it and one marker per process
+  under `~/.lotan/fleet-loops/` (written and read under one lock). A host
+  acts once per `generation`; an unreadable `fleet-target.json` is replaced by
+  the next target the hub offers, and an offer whose generation is not newer
+  than the stored one but names another version is ignored with a warning:
+  - **Up:** every loop stops taking leases (a hub worker advertises no free
+    slot, with the update as its hold reason) and marks itself drained once it
+    holds none. When all are drained (a markers directory that cannot be
+    listed, or an unreadable marker of a live process, counts as not
+    drained), the one process holding the lock installs
+    exactly the target version (`lotan update`'s download, checksum and
+    `--version` checks, its snapshot, and `hold.json`) and updates the user
+    assets. Each loop restarts onto the new binary at its next service
+    boundary. When every loop runs it, the host settings are written to
+    `~/.lotan/repos/<key>/lifecycle.toml` (mode `0600`, other keys kept,
+    comments dropped) of the loops of that repository, and only then do the
+    loops take leases again. The supervisor restarts itself last, after it
+    sees every loop on the target; with no loop on the host it installs the
+    target and updates the user assets itself. A following loop that starts
+    or restarts advertises no free slot until it has read the host's state,
+    and an update that fails is reported in the loop's and the supervisor's
+    output.
+  - **Down (rollback):** every loop drains, the settings the restored version
+    does not accept are removed, and the host rolls back to its newest
+    snapshot of the target version with the version it leaves as the blocked
+    version in `hold.json`. A failed rollback stops the host: its loops stay
+    drained and it reports an escalation. While `hold.json` keeps
+    `failed_rollback`, no later target moves the host and its loops stay
+    drained, until the operator recovers it and clears the hold.
+  - **Refused:** a setting that is not on the client's list (today
+    `acceptance.mode`), an older version that is not a rollback, or a
+    rollback to a version the host has no snapshot of changes nothing and is
+    reported in the loop's output.
 - Legacy per-checkout state (`.scheduler/`) makes the scheduler refuse to start
   until `lotan init --migrate-state` moves it. It previews the paths and
   counts, and acts only after a typed confirmation on a terminal, with every loop
@@ -722,7 +771,7 @@ poll_interval_seconds = 300       # 60..3600
 max_auto_clears_per_run = 2       # 1..5
 stall_minutes = 15                # 5..120
 max_branch_resets = 1             # 0..3
-auto_admit_blockers = true
+auto_admit_blockers = true         # never a no-auto blocker; see Blocker admission
 transient_patterns = ["429", "rate limit", "rate-limit", "timeout", "temporary failure in name resolution", "no such host", "502", "503", "504", "already merged"]
 
 [supervisor.vault]
@@ -1427,9 +1476,12 @@ and a person's approval of it lets the deploy run.
 It authorizes deploys only, so it never satisfies a release pipeline
 (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and the
 hosted flow runs no blanket deploy while an admin owns the repository's
-release (a supervisor's `POST .../deploy` is refused then anyway). The hub's
-`effective` is accordingly false while an admin owns the release (or the owner
-record cannot be read), and taking or returning ownership pushes the new state to
+release (a supervisor's `POST .../deploy` is refused then anyway). Nor does
+any deploy run under the grant while `release_hold` is set, whether a person
+set it or a release run froze the train after a failed soak; a deploy a person
+approved still runs. The hub's `effective` is accordingly false while an admin
+owns the release (or the owner record cannot be read) or `release_hold` is set,
+and taking or returning ownership or changing a hold pushes the new state to
 connected workers.
 
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
@@ -1514,7 +1566,7 @@ first; a sev1 is never evicted. A record ends when the
 supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
 (`non-transient-exhaustion`, `branch-reset-exhausted`,
-`unblock-relay-unsupported` and `park-resolved` from `unblock`; `release-failed`,
+`unblock-relay-unsupported`, `park-resolved` and `blocker-held` from `unblock`; `release-failed`,
 `merge-conflict`, `ci-red`, `research-epic-open`, `release-pr-approval` and
 `epic-acceptance-escalated` from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
@@ -1662,6 +1714,33 @@ recently closed ones, is `digest_escalations`, which never counts as waiting.
 `open_escalations` stays every `needs_decision` one. The operator's answer is
 relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
 (`SupervisorEscalationAnswer`).
+
+**Blocker admission.** With `auto_admit_blockers = true` (the default) the
+`unblock` flow, on the Hub (`[flows.unblock]`) and in a local `lotan supervisor
+run` alike, admits an open upstream blocker of a drained bead to the drain.
+Naming a bead on the drain counts as consent to work it, which an automatic flow
+never gives, so the flow skips a blocker that carries `needs-spec`,
+`needs-human` or a `[guardrails] never_unattended` label, and holds back:
+
+- a blocker carrying a consent label (`no-auto`, matched as a label token,
+  `held: consent-label`), even when it also carries a label the flow skips;
+- a blocker whose labels it cannot read (`held: labels-unknown`): a standalone
+  loop's board, read through the Hub, does not carry its blockers' labels, so
+  such a blocker is never auto-admitted;
+- a blocker the flow admitted, or saw in the drain, for a blocked bead that
+  is no longer in the drain while still open (`held: removed-from-drain`): a
+  person removed it (`lotan drain remove`), so the flow does not add it again
+  for that bead, also when a person drained it in the first place. The flow
+  remembers each drain entry it adds or sees in its supervisor counters
+  (`admit:<repo>:<bead>:<blocker>`).
+
+Each held blocker raises one actionable `blocker-held` wake per client
+(`unblock|blocker-held|<client>|<blocker>`, facts `blocker`, `beads`, `held`,
+`labels`), deduplicated while the condition holds and cleared once the blocker
+is drained by a person, closed, or no longer holds a drained bead back; only a
+person can drain it. The Hub's own drain admission for `hub:<hub_repo_id>`
+refuses a `no-auto` bead as well. A person's `lotan drain add` and the hub UI's
+drain-add are unchanged.
 
 The server `unblock` flow also surfaces parked work that will not recover by
 itself: a live client's `blocked` run, and a drained bead that is `blocked` or

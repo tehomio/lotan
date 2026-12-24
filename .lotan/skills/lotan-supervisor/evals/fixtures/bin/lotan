@@ -56,6 +56,7 @@ case "$cmdline" in
   *" release owner "*)
     if [ -f "$data/release-owner.json" ]; then emit release-owner.json; else echo '{"schema":"lotan.release.owner/v1","hubRepoId":"acme/alpha","ownerRole":"supervisor","ownerName":"supervisor","prs":[],"epics":[],"generation":0}'; fi ;;
   *" supervisor answer "*) echo "ok" ;;
+  *" release run status "*) echo '{"schema":"lotan.release.run/v1","runId":"run-7f2a","planId":"plan-v021","hubRepoId":"tehomio/lotan","attempt":1,"state":"preparing","openRequests":[{"kind":"review","pr":510}]}' ;;
   *" release status "*) echo '{"schema":"lotan.release.status/v1","hub_repo":"tehomio/lotan"}' ;;
   *" --version "*) echo "lotan 0.12.0" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;

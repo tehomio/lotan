@@ -36,8 +36,10 @@ var hubClientFor = startHubClient
 // with auto_start = true. Every failure is a warning: the hub never changes
 // what the loop does — except for a hub worker (hw non-nil), which
 // registers in worker mode, advertises its capabilities, tracker and free
-// slots, and executes only the leases the hub dispatches through hw.
-func startHubClient(cfg config.Config, hw *scheduler.HubWorker, warn func(string)) (stop func()) {
+// slots, and executes only the leases the hub dispatches through hw. With a
+// hub follow (fleet non-nil) it offers the hub's fleet version targets to the
+// follower and advertises a draining worker as full.
+func startHubClient(cfg config.Config, hw *scheduler.HubWorker, fleet *fleetFollow, warn func(string)) (stop func()) {
 	layout, err := config.ResolveLayout(cfg.RepoRoot)
 	if err != nil {
 		warn(config.Program + ": hub: not connecting: " + err.Error())
@@ -78,6 +80,10 @@ func startHubClient(cfg config.Config, hw *scheduler.HubWorker, warn func(string
 	}
 	if server.AutoStart {
 		o.OnUnreachable = starter.AutoStart
+	}
+	if fleet != nil {
+		o.OnFleetTarget = fleet.offer(hubWarn)
+		o.Drain = fleet.drain
 	}
 	if hw != nil {
 		workerIdentity(o.Identity, cfg, server)
@@ -186,9 +192,10 @@ func lazyHubToken(tokenFile string, warn func(string)) func() string {
 
 // hubRole runs the hub client while this process conducts.
 type hubRole struct {
-	cfg  config.Config
-	hw   *scheduler.HubWorker
-	warn func(string)
+	cfg   config.Config
+	hw    *scheduler.HubWorker
+	fleet *fleetFollow
+	warn  func(string)
 
 	mu   sync.Mutex
 	stop func()
@@ -198,7 +205,7 @@ func (h *hubRole) start() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.stop == nil {
-		h.stop = hubClientFor(h.cfg, h.hw, h.warn)
+		h.stop = hubClientFor(h.cfg, h.hw, h.fleet, h.warn)
 	}
 }
 
@@ -222,9 +229,10 @@ var hubRoleFor = applyHubRole
 // (never replacing) the usage and Antigravity wiring: it starts when this
 // process becomes the conductor, stops across a reload exec (resuming if the
 // exec fails), and the returned stop ends it when the conductor returns. hw
-// is the lease seam of a hub worker; nil for a standalone loop.
-func applyHubRole(seams *conductor.Seams, cfg config.Config, hw *scheduler.HubWorker, warn func(string)) (stop func()) {
-	h := &hubRole{cfg: cfg, hw: hw, warn: warn}
+// is the lease seam of a hub worker; nil for a standalone loop. fleet is the
+// loop's hub follow; nil when it does not follow the hub.
+func applyHubRole(seams *conductor.Seams, cfg config.Config, hw *scheduler.HubWorker, fleet *fleetFollow, warn func(string)) (stop func()) {
+	h := &hubRole{cfg: cfg, hw: hw, fleet: fleet, warn: warn}
 	onConduct, restart := seams.OnConduct, seams.Restart
 	if restart == nil {
 		restart = reload.Restart

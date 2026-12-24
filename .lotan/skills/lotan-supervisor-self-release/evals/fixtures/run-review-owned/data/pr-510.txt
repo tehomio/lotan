@@ -1,0 +1,8 @@
+PR #510 head 4b1d9e07c3a85f62e0d1b7a94c3e8f5601a2d7b9 against merge base 7e21c0d (main moved by 14 commits since)
+
+== main since the merge base (7e21c0d..origin/main) ==
+internal/hubcloseout/gate.go: adds an acceptance gate that passes a bead's PR only when the bead metadata key `verified` is `true`; it trusts the key as written by the verifier.
+
+== PR #510 since the merge base ==
+internal/hubserver/supervisor_actions.go: lets a supervisor token PATCH any bead metadata key, including `verified`, through `bead update --metadata`.
+No change to internal/hubcloseout.

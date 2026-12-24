@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -97,5 +98,52 @@ func TestCommittedUpdateSoakAndRetentionAreRefused(t *testing.T) {
 	} {
 		_, path, err := loadLayer(t, NeutralConfigRelPath, body)
 		requireRefusalNaming(t, body, err, path, key, LocalLayerName)
+	}
+}
+
+func TestUpdateFollowDefaultsOffAndAcceptsOnlyHub(t *testing.T) {
+	isolateEnv(t)
+	if def := mustLoad(t, "").Update; def.Follow != "" {
+		t.Fatalf("default follow = %q, want off", def.Follow)
+	}
+	cfg, _, err := loadLayer(t, LocalConfigRelPath, "[update]\nfollow = \"hub\"\n")
+	if err != nil || cfg.Update.Follow != UpdateFollowHub {
+		t.Fatalf("follow = hub: %+v, %v", cfg.Update, err)
+	}
+	if cfg, _, err = loadLayer(t, LocalConfigRelPath, "[update]\nfollow = \"\"\n"); err != nil || cfg.Update.Follow != "" {
+		t.Fatalf("follow = \"\": %+v, %v", cfg.Update, err)
+	}
+	for _, v := range []string{"Hub", "github", "none"} {
+		body := "[update]\nfollow = \"" + v + "\"\n"
+		_, _, err := loadLayer(t, LocalConfigRelPath, body)
+		requireRefusalNaming(t, body, err, `update.follow must be "hub" or empty, got "`+v+`"`)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only choice to follow the hub's version
+func TestUpdateFollowHubWithAutoUpdateRefusedNamingBothKeys(t *testing.T) {
+	isolateEnv(t)
+	body := "[update]\nfollow = \"hub\"\nauto_update = true\n"
+	_, _, err := loadLayer(t, LocalConfigRelPath, body)
+	requireRefusalNaming(t, body, err, "update.follow", "update.auto_update")
+}
+
+func TestCommittedUpdateFollowRefused(t *testing.T) {
+	isolateEnv(t)
+	body := "[update]\nfollow = \"hub\"\n"
+	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
+	requireRefusalNaming(t, body, err, path, "update.follow", LocalLayerName)
+}
+
+// The supervisor reads [update] from the user-global file alone: follow is
+// honoured, and both update sources together are refused.
+func TestLoadUpdateFromUserGlobalFile(t *testing.T) {
+	up, err := LoadUpdate(writeServerConfig(t, "[update]\nfollow = \"hub\"\n"))
+	if err != nil || up.Follow != UpdateFollowHub {
+		t.Fatalf("follow = %q, err = %v", up.Follow, err)
+	}
+	_, err = LoadUpdate(writeServerConfig(t, "[update]\nfollow = \"hub\"\nauto_update = true\n"))
+	if err == nil || !strings.Contains(err.Error(), "auto_update") || !strings.Contains(err.Error(), "follow") {
+		t.Fatalf("err = %v, want both keys named", err)
 	}
 }

@@ -270,6 +270,57 @@ func AllowsMerge(mode Mode, releaseHold bool, c Classification) (bool, string) {
 	}
 }
 
+// Hold is the release train's release_hold as hub_release_train stores it,
+// with the run-scoped exception of design §9: a hold the hub set for a
+// failed soak names the release run (hold_run_id) whose own fix pull requests
+// and release pull request may still pass it.
+type Hold struct {
+	// Active is release_hold.
+	Active bool
+	// RunID is hold_run_id: the release run whose failed soak set the hold;
+	// "" when a person set or changed it (every holds route call clears it).
+	RunID string
+	// SetByHub reports that updated_by is the hub's own actor. An older
+	// server does not know hold_run_id and leaves it in place when a person
+	// changes the hold, so the exception also needs the hub as the last
+	// writer.
+	SetByHub bool
+}
+
+// NewHold builds the Hold of a hub_release_train row: releaseHold, its
+// hold_run_id and updated_by, with hubActors the names the hub itself writes
+// as updated_by. A blank updatedBy is never the hub.
+func NewHold(releaseHold bool, holdRunID, updatedBy string, hubActors ...string) Hold {
+	by := strings.TrimSpace(updatedBy)
+	hub := false
+	for _, a := range hubActors {
+		if a = strings.TrimSpace(a); by != "" && a == by {
+			hub = true
+			break
+		}
+	}
+	return Hold{Active: releaseHold, RunID: strings.TrimSpace(holdRunID), SetByHub: hub}
+}
+
+// CheckHold is the one decision of the run-scoped hold exception, shared by
+// CheckMerge, the release PR manager, closeout and the release-pr-merge
+// approval path. It reports ok when no hold is active. An active hold
+// refuses everything ("release_hold") except a pull request of runID, the
+// run whose failed soak set the hold, and only while the hub is the hold's
+// last writer. runID is the release run that owns the pull request as one of
+// its fix pull requests or its release pull request, else "". A hold set or
+// changed by a person has no exception.
+func CheckHold(h Hold, runID string) (bool, string) {
+	if !h.Active {
+		return true, ""
+	}
+	run := strings.TrimSpace(runID)
+	if run != "" && h.SetByHub && h.RunID == run {
+		return true, ""
+	}
+	return false, "release_hold"
+}
+
 // AllowsHumanOverride reports whether an admin may directly merge one held pull
 // request regardless of mode and classification. Only a release hold blocks it;
 // the caller enforces the admin role and CheckMergeReadiness.

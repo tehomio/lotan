@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubrotate"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
@@ -148,6 +149,9 @@ type RepoOverride struct {
 	// ReleasePipeline is the trusted [repos."<id>".release_pipeline] override.
 	ReleasePipeline RepoReleasePipelineOverride
 	Security        *hubsupervisor.SecurityRepoOverride
+	// ReleaseControl is the trusted [repos."<id>".release_control] policy; the
+	// zero value (disabled) when the repository configures none.
+	ReleaseControl hubsupervisor.ReleaseControlRepoPolicy
 }
 
 // ReleasePipelineConfig is the trusted server-side [release_pipeline] table.
@@ -276,6 +280,9 @@ type SupervisorConfig struct {
 	ReleasePRSyncCooldown time.Duration
 	// ReleasePipeline is the trusted [release_pipeline] configuration.
 	ReleasePipeline ReleasePipelineConfig
+	// ReleaseOperatorTargets are the operator targets of the repositories with
+	// release control, by name, as the hub's claim route resolves them.
+	ReleaseOperatorTargets map[string]hubserver.ReleaseOperatorTarget
 	// Dependencies selects pending dependency-update pull requests for the
 	// release-train API and branch syncer exclusion.
 	Dependencies releasetrain.DepMatcher
@@ -329,6 +336,9 @@ func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
 		return errors.New("flows.devops: enabled with [devops] github_poll = true requires a server forge ([forge] or --forge-*); set github_poll = false to score ingested reports only")
 	}
 	if !hasForge {
+		if ids := c.releaseControlRepos(); len(ids) > 0 {
+			return fmt.Errorf("repos.%s.release_control: enabled requires a server forge ([forge] or --forge-*)", ids[0])
+		}
 		if id := c.releasePleaseRepo(); id != "" {
 			return fmt.Errorf("repos.%s.release: mode %q requires a server forge ([forge] or --forge-*)", id, hubsupervisor.ReleaseModeReleasePlease)
 		}
@@ -653,8 +663,33 @@ type repoTable struct {
 	Acceptance      *repoAcceptanceTable      `toml:"acceptance"`
 	Release         *repoReleaseTable         `toml:"release"`
 	ReleasePipeline *repoReleasePipelineTable `toml:"release_pipeline"`
+	ReleaseControl  *repoReleaseControlTable  `toml:"release_control"`
 	DevOps          map[string]any            `toml:"devops"`
 	Security        *repoSecurityTable        `toml:"security"`
+}
+
+// repoReleaseControlTable is the [repos."<id>".release_control] table.
+type repoReleaseControlTable struct {
+	Enabled             *bool                          `toml:"enabled"`
+	MaxAttempts         *int                           `toml:"max_attempts"`
+	SoakMinutes         *int                           `toml:"soak_minutes"`
+	SoakMinutesHighRisk *int                           `toml:"soak_minutes_high_risk"`
+	GatePaths           []string                       `toml:"gate_paths"`
+	RolloutRepo         string                         `toml:"rollout_repo"`
+	RolloutFile         string                         `toml:"rollout_file"`
+	RolloutMarker       string                         `toml:"rollout_marker"`
+	RolloutBranch       string                         `toml:"rollout_branch"`
+	RolloutWorkflows    []string                       `toml:"rollout_workflows"`
+	InstancePinPrefix   string                         `toml:"instance_pin_prefix"`
+	Fleet               *bool                          `toml:"fleet"`
+	OperatorTargets     map[string]operatorTargetTable `toml:"operator_targets"`
+}
+
+// operatorTargetTable is one [repos."<id>".release_control.operator_targets."<name>"].
+type operatorTargetTable struct {
+	Workflow string `toml:"workflow"`
+	Repo     string `toml:"repo"`
+	Ref      string `toml:"ref"`
 }
 
 type repoAcceptanceTable struct {
@@ -974,6 +1009,9 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 		if err := cfg.applyReleasePipeline(*raw.ReleasePipeline); err != nil {
 			return SupervisorConfig{}, err
 		}
+	}
+	if err := cfg.validateReleaseControl(); err != nil {
+		return SupervisorConfig{}, err
 	}
 	deps := releasetrain.DepMatcher{
 		Authors: raw.Dependencies.Authors,
@@ -2132,6 +2170,13 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 				return err
 			}
 			ov.Security = secOv
+		}
+		if rt.ReleaseControl != nil {
+			rc, err := parseRepoReleaseControl(prefix+".release_control", norm, *rt.ReleaseControl)
+			if err != nil {
+				return err
+			}
+			ov.ReleaseControl = rc
 		}
 		out[norm] = ov
 	}

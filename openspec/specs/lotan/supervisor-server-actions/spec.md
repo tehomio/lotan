@@ -49,7 +49,7 @@ from trusted server configuration.
 
 ### Requirement: Release-train capability gate and PR classification
 
-New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL require human merge. Admin `override` merges SHALL require green CI, `MERGEABLE` (not `DIRTY`/`BLOCKED`; `BEHIND` allowed), matching `headSha`, and no `release_hold`.
+New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL require human merge. A capability PR named in an approved release plan with release control enabled SHALL be mergeable in `patch-only`, and approving that plan SHALL NOT open `accepting-capabilities`. Admin `override` merges SHALL require green CI, `MERGEABLE` (not `DIRTY`/`BLOCKED`; `BEHIND` allowed), matching `headSha`, and no `release_hold`. A hold set by a failed soak SHALL admit only the fix and release PRs of the run that caused it.
 
 #### Scenario: Capability PR is held during `patch-only` window
 
@@ -84,6 +84,11 @@ New repos SHALL default to `patch-only`, preserving existing `accepting-capabili
 - **THEN** `lotan-server` refuses with HTTP `409` while CI is pending/failing, the PR is a draft, the branch is conflicting (`CONFLICTING`/`DIRTY`) or `BLOCKED`, or `release_hold` is active
 - **AND** when CI is `SUCCESS`, the branch is `MERGEABLE` (`CLEAN` or `BEHIND`), and `release_hold` is false, it merges the PR, records `override: true` in audit, and leaves the repository in `patch-only`
 - **AND** a `RoleSupervisor` sending `override: true` is refused with HTTP `403` and a `denied` audit row
+
+#### Scenario: A planned capability PR merges while the train stays closed
+
+- **WHEN** an approved plan names a green `feat:` PR in a `patch-only` repository with release control enabled
+- **THEN** the hub merges it without `override`, the repository stays in `patch-only` and another `feat:` PR is still refused
 
 ### Requirement: Host-targeted dispatch and atomic create-target-drain
 
@@ -478,7 +483,7 @@ When a worker `RepoState` adds a new unanswered `lotan ask` question, `lotan-ser
 
 ### Requirement: Server-side Release Please PR lifecycle manager
 
-`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL NOT call `UpdateBranch` on `BEHIND` PRs; it SHALL detect `CONFLICTING`/`DIRTY` PRs (marking them `failed` and emitting one `release-pr-conflict` wake per `(head, base)` pair), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `MERGEABLE` (`CLEAN` or `BEHIND`) `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
+`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL NOT call `UpdateBranch` on `BEHIND` PRs; it SHALL detect `CONFLICTING`/`DIRTY` PRs (marking them `failed` and emitting one `release-pr-conflict` wake per `(head, base)` pair), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `MERGEABLE` (`CLEAN` or `BEHIND`) `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false or was set by the failed soak of the release run that owns the PR (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
 
 #### Scenario: Behind and no-CI Release Please PR skips branch sync, is nudged once across restarts, and auto-merges
 
@@ -492,9 +497,15 @@ When a worker `RepoState` adds a new unanswered `lotan ask` question, `lotan-ser
 - **THEN** `lotan-server` merges only the first PR and holds the second until the first PR's post-merge release workflow concludes `success` and reaches `released`
 - **AND** `GET /api/v1/release-prs?repo=<id>` reports the lifecycle state, component, version, bump kind, and release workflow URL for each tracked PR
 
+#### Scenario: A retry's release PR passes only its own run's hold
+
+- **WHEN** a failed soak set `release_hold` for a release run and that run's retry reaches its green release PR
+- **THEN** the hub merges it, while release PRs of other plans stay held
+- **AND** once an admin sets the hold through `POST /api/v1/repos/{repoId}/release-train/holds`, the retry's PR is held too
+
 ### Requirement: Release Please merge approval cards and fail-closed server execution
 
-Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classified as `release-major`, `lotan-server` SHALL NOT auto-merge it and SHALL instead create a deterministic `hub_approvals` card with `kind = "release-pr-merge"` pinned to `repo`, `pr_number`, `head_sha`, and `merge_method`, withdrawing pending cards when the PR closes, merges, or moves to a new `head_sha` without reopening decided cards for the same SHA. When a human (`RoleAdmin`) approves a `release-pr-merge` card via `POST /api/v1/approvals/{approvalId}/decide`, `lotan-server` SHALL validate all merge preconditions (forge availability, payload/card match, no other Release Please PR `merging` or `verifying_release` in the same repo, open PR, matching `head_sha`, merge readiness honoring `allow_no_checks`, and `release_hold == false`) before resolving the card so any refusal returns HTTP `409` and leaves the card `pending` and retryable, then resolve the card and execute `PullRequests.MergePR` server-side, auditing both `approval.decide` and `pr.merge` in `hub_action_audit`.
+Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classified as `release-major`, `lotan-server` SHALL NOT auto-merge it, unless an approved release plan with release control enabled covers a PR that is not `release-major`, and SHALL instead create a deterministic `hub_approvals` card with `kind = "release-pr-merge"` pinned to `repo`, `pr_number`, `head_sha`, and `merge_method`, withdrawing pending cards when the PR closes, merges, or moves to a new `head_sha` without reopening decided cards for the same SHA. When a human (`RoleAdmin`) approves a `release-pr-merge` card via `POST /api/v1/approvals/{approvalId}/decide`, `lotan-server` SHALL validate all merge preconditions (forge availability, payload/card match, no other Release Please PR `merging` or `verifying_release` in the same repo, open PR, matching `head_sha`, merge readiness honoring `allow_no_checks`, and `release_hold == false` or a hold set by the failed soak of the run that owns the PR) before resolving the card so any refusal returns HTTP `409` and leaves the card `pending` and retryable, then resolve the card and execute `PullRequests.MergePR` server-side, auditing both `approval.decide` and `pr.merge` in `hub_action_audit`.
 
 #### Scenario: Major or human-gated Release Please PR requires approval card and fails closed on stale SHA or release hold
 
@@ -502,6 +513,11 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 - **THEN** `lotan-server` creates a pending `release-pr-merge` approval card in `hub_approvals` instead of auto-merging
 - **AND** if an admin approves the card while `release_hold` is active or after `head_sha` moved, `POST /api/v1/approvals/{approvalId}/decide` refuses with HTTP `409`, audits the refusal, and leaves the card `pending`
 - **AND** once preconditions pass, approving the card resolves it to `approved`, merges the PR server-side, transitions `hub_release_prs` to `verifying_release`, publishes `approvals` and `release-prs` SSE events, and audits `approval.decide` and `pr.merge`
+
+#### Scenario: An approved plan replaces the card for a minor release
+
+- **WHEN** a release run with an approved plan reaches its minor Release Please PR under `release_pr_merge = "human"`
+- **THEN** the hub merges it at the green, qualified head without a `release-pr-merge` card and audits the plan as the authority
 
 ### Requirement: Trusted per-repo release policy and multi-component epic closeout
 
@@ -525,13 +541,18 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 
 ### Requirement: Pre-release RC qualification gate before stable Release Please merge
 
-When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `ReleasePRManager` and server PR merges from merging a stable Release Please PR unless `hub_release_qualifications` holds a `passed` or `RoleAdmin`-waived `ReleaseReadiness` attestation pinned to the exact lowercase full-length `head_sha` (40 or 64 hex characters; abbreviated SHAs SHALL be rejected with HTTP `400`). Moving `head_sha` SHALL supersede prior non-waived attestations and re-engage the gate while leaving waived rows untouched (pinned to their exact `head_sha`, never superseded or overwritten by non-admin callers). RC runs SHALL enforce `<=20m` Layer 1, `<=15m` Layer 2, and `<=2` fix-retest cycles before escalating `needs_human`.
+When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `ReleasePRManager` and server PR merges from merging a stable Release Please PR unless `hub_release_qualifications` holds a `passed` or `RoleAdmin`-waived `ReleaseReadiness` attestation pinned to the exact lowercase full-length `head_sha` (40 or 64 hex characters; abbreviated SHAs SHALL be rejected with HTTP `400`). Moving `head_sha` SHALL supersede prior non-waived attestations and re-engage the gate while leaving waived rows untouched (pinned to their exact `head_sha`, never superseded or overwritten by non-admin callers). RC runs SHALL enforce `<=20m` Layer 1, `<=15m` Layer 2, and `<=2` fix-retest cycles before escalating `needs_human`. For a repository with release control enabled, the release run's limit of 3 attempts SHALL replace the fix-retest cycle limit.
 
 #### Scenario: Stable Release PR stays held until head_sha attestation passes and re-locks on SHA move
 
 - **WHEN** a repository with `[release_pipeline] enabled = true` has a green Release Please PR at `SHA1` with no `ReleaseReadiness` attestation
 - **THEN** `ReleasePRManager` holds the PR without merging and reports `rc-qualification-required`
 - **AND** after `POST /api/v1/repos/{repoId}/release-qualifications` records a passing attestation for `SHA1` (or `RoleAdmin` posts `/waive` with a reason), the gate opens for `SHA1`, while a new commit moving the PR to `SHA2` marks non-waived `SHA1` rows `superseded` and blocks merge again (existing admin waivers remain pinned to `SHA1` without being superseded and do not satisfy `SHA2`)
+
+#### Scenario: Release control counts qualification failures as attempts
+
+- **WHEN** a repository with release control enabled fails qualification twice for the same plan
+- **THEN** the plan starts a third attempt after the fix merges, and escalates `needs_human` only if that attempt fails too
 
 ### Requirement: Risk-tiered release approval cards and human-only promotion or waiver
 
@@ -545,12 +566,22 @@ When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `Release
 
 ### Requirement: Ringed post-release promotion and automatic train freeze on soak failure
 
-`lotan-server` SHALL track rollout rings (`ring0_rc`, `ring0_staging`, `ring1_prod_soak`, `ring2_fleet`) in `hub_release_promotions`. When Ring 1 soak reports `failed` via `/release-promotions/{promoId}/soak-result`, `lotan-server` SHALL trigger rollback, engage `release_hold = true` and `mode = "patch-only"`, freeze queued `hub_release_plans`, file and drain a repro-first `bug` bead linked `caused-by` the originating epic, and emit `release-soak-freeze`.
+`lotan-server` SHALL track rollout rings (`ring0_rc`, `ring0_staging`, `ring1_prod_soak`, `ring2_fleet`) in `hub_release_promotions`. When Ring 1 soak reports `failed` via `/release-promotions/{promoId}/soak-result`, `lotan-server` SHALL trigger rollback, engage `release_hold = true` and `mode = "patch-only"`, freeze queued `hub_release_plans`, file and drain a repro-first `bug` bead linked `caused-by` the originating epic, and emit `release-soak-freeze`. For a repository with release control enabled, only the hub's own soak measurement SHALL record `healthy` or `failed` (a soak fails through its release run), and the failed plan SHALL move to `retrying` instead of `frozen` while it has attempts left.
 
 #### Scenario: Ring 1 production soak failure rolls back, freezes trains, and drains a caused-by fix bead
 
 - **WHEN** a released build in `ring1_prod_soak` reports `status = "failed"` while another release plan is queued
 - **THEN** `lotan-server` invokes the trusted rollback adapter, engages `release_hold = true` and `mode = "patch-only"`, transitions queued plans to `frozen`, creates a `defect:repro-required` bug bead linked `caused-by` the originating epic, and publishes `release-pipeline` and `release-train` SSE events
+
+#### Scenario: A supervisor cannot pass a soak
+
+- **WHEN** a `RoleSupervisor` token posts `healthy` to `/release-promotions/{promoId}/soak-result` for a repository with release control enabled
+- **THEN** the hub answers `403`, records the denial and keeps soaking
+
+#### Scenario: A failed soak is reported on the release run
+
+- **WHEN** a token posts `failed` to `/release-promotions/{promoId}/soak-result` for a repository with release control enabled
+- **THEN** the hub answers `403 release-control-soak`, sets no hold and freezes no plan, and the run's soak is failed through `POST .../release-runs/{runId}/soak` instead
 
 ### Requirement: One transition table for release plans and promotions
 
@@ -653,7 +684,7 @@ Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made w
 
 ### Requirement: Release actions respect the recorded owner
 
-Principle: while an admin owns the release, only the owner moves it forward; stopping it and recording facts stay possible. While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's forward-moving release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, deploys and manual rollbacks of that repository, `POST /api/v1/repos/{repoId}/release-plans`, and `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` with `result = "healthy"`. Hub flows and `ReleasePipelineManager` SHALL NOT merge those pull requests or execute automatic admit, staging deploy, promote, or Ring 2 fleet promotion steps while owned, and SHALL record the waiting reason (`waitingReason`) in the plan status. Manual freeze (`POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`), recording qualification evidence (`POST /api/v1/repos/{repoId}/release-qualifications`, with automatic advance suppressed), recording a failed soak result (`result = "failed"`), hub-initiated rollback and auto-freeze after a failed soak, and all read routes SHALL NOT be refused for a supervisor. The hub's own rollback of a failed soak SHALL NOT be gated by the owner, and SHALL run ONLY when the promotion is the current Ring 1 promotion, its status is `soaking` or `deploying`, and its own linked deploy soak (`soakId`, with no fallback to another soak) is still running; an empty `soakId` SHALL NOT trigger an automatic rollback and SHALL escalate to a human. For any other promotion (such as an already-healthy, frozen, or superseded release), a `failed` soak report SHALL NOT change what is deployed: it SHALL record and audit the failure, set `release_hold`, freeze queued plans, and wake a person, leaving any rollback to `POST /rollback` with its owner check; repeated `failed` reports SHALL remain idempotent. An admin who is not the owner SHALL be warned in the reply (`warnings: ["release-owned-by:<owner>"]`) and the audit row (`ownerConflict: true`), not refused.
+Principle: while an admin owns the release, only the owner moves it forward; stopping it and recording facts stay possible. While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's forward-moving release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, deploys and manual rollbacks of that repository, `POST /api/v1/repos/{repoId}/release-plans`, and `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` with `result = "healthy"`. Hub flows and `ReleasePipelineManager` SHALL NOT merge those pull requests or execute automatic admit, staging deploy, promote, or Ring 2 fleet promotion steps while owned, and SHALL record the waiting reason (`waitingReason`) in the plan status. Manual freeze (`POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`), recording qualification evidence (`POST /api/v1/repos/{repoId}/release-qualifications`, with automatic advance suppressed), recording a failed soak result (`result = "failed"`), hub-initiated rollback and auto-freeze after a failed soak, and all read routes SHALL NOT be refused for a supervisor. For a repository without release control, the hub's own rollback of a failed soak SHALL NOT be gated by the owner (for a repository with release control, its release run's rollback instead waits while an admin owns the release, as "A person's hold, freeze or ownership stops every release action" requires), and SHALL run ONLY when the promotion is the current Ring 1 promotion, its status is `soaking` or `deploying`, and its own linked deploy soak (`soakId`, with no fallback to another soak) is still running; an empty `soakId` SHALL NOT trigger an automatic rollback and SHALL escalate to a human. For any other promotion (such as an already-healthy, frozen, or superseded release), a `failed` soak report SHALL NOT change what is deployed: it SHALL record and audit the failure, set `release_hold`, freeze queued plans, and wake a person, leaving any rollback to `POST /rollback` with its owner check; repeated `failed` reports SHALL remain idempotent. An admin who is not the owner SHALL be warned in the reply (`warnings: ["release-owned-by:<owner>"]`) and the audit row (`ownerConflict: true`), not refused.
 
 #### Scenario: The supervisor is refused while a person owns the release
 
@@ -684,7 +715,7 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 
 - **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`
 - **THEN** the supervisor is not refused: the plan transitions to `frozen`, the audit row records `ownerName: "aaron"`, and the hub emits a `release-plan-frozen` wake on flow `release-owner`; a non-owner admin is warned with `release-owned-by:aaron` and `ownerConflict: true`
-- **AND** undoing a freeze moves the release forward and is therefore gated by release ownership (no unfreeze route exists on `release-plans` today)
+- **AND** undoing a freeze moves the release forward and is therefore gated by release ownership: only an admin undoes a plan's freeze, through `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`, and an admin who is not the owner is warned with `release-owned-by:aaron`
 
 #### Scenario: Auto-freeze and rollback after a failed soak are ungated
 
@@ -713,6 +744,340 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 
 - **WHEN** `aaron` owns the release and a `RoleSupervisor` token or non-owner admin calls `GET` on `/release-owner`, `/release-plans`, `/release-plans/{planId}`, `/release-qualifications`, or `/release-promotions`
 - **THEN** the hub answers `200 OK` without refusal or owner-conflict warning
+
+### Requirement: Persisted release runs that survive restarts
+
+With `[repos."<id>".release_control] enabled = true`, `lotan-server` SHALL run each approved release plan as a persisted run of ordered steps for the `versioned-artifact`, `staged-monorepo` and `continuous-gitops` types. It SHALL save each step's intent before acting and SHALL look up the outside result of an unfinished step before repeating it. While an admin owns the release, it SHALL start no new step.
+
+#### Scenario: The server is replaced by its own rollout
+
+- **WHEN** the hub restarts after it merged the rollout pull request and before it recorded the merge
+- **THEN** the new server finds the merged pull request, records it and continues with verification, without opening or merging a second one
+
+#### Scenario: A person takes over during a run
+
+- **WHEN** an admin takes over the release while a step is in flight
+- **THEN** that step finishes and is recorded without merging, reverting or dispatching anything more, and no further step starts until the release is returned
+
+### Requirement: A person's hold, freeze or ownership stops every release action
+
+Directly before each merge, revert, operator dispatch and fleet target a release run makes, `lotan-server` SHALL read again the release owner, any `release_hold` a person set on the released or the target repository, and the plan. While an admin owns the release, such a hold stands, the plan is frozen or cancelled, or another open plan that is not frozen has an unresolved migration collision (never for a rollback), the run SHALL act on nothing and wait, and a waiting rollback SHALL escalate.
+
+#### Scenario: A person says no while the run merges
+
+- **WHEN** a person sets `release_hold`, freezes the plan or takes over the release, or a migration collision appears, after the run merged one of its planned pull requests
+- **THEN** the run merges none of the others and waits
+
+#### Scenario: A release hold or a freeze stops the rollout, operator steps and the fleet
+
+- **WHEN** a person sets `release_hold` on the released repository or freezes the plan after the release was published
+- **THEN** the hub merges no rollout, dispatches no operator job and publishes no fleet target until the person lifts it
+
+#### Scenario: A person takes over to repair production
+
+- **WHEN** an admin owns the release and its soak fails
+- **THEN** the hub opens and merges no revert, escalates, and rolls back only once the release is returned
+
+### Requirement: One approval covers the declared contents of a release plan
+
+A plan SHALL declare for every item whether settings must ship with it, and SHALL list companion pull requests, operator steps, host settings and soak length. An undeclared item SHALL block approval. The approval SHALL be bound to a digest of these contents and SHALL authorize only them. A change to the contents, a new migration or a higher risk class SHALL require a new approval.
+
+#### Scenario: An undeclared coupling blocks approval
+
+- **WHEN** a plan item does not say whether settings must ship with it
+- **THEN** approving the plan is refused with `409` naming the item
+
+#### Scenario: A new migration voids the approval
+
+- **WHEN** a planned pull request gains a database migration after approval
+- **THEN** the hub does not merge it and opens a new approval card showing the change
+
+### Requirement: The release control document is attached to a plan through the hub
+
+`lotan-server` SHALL accept a release plan's `lotan.release.control/v1` document at `POST /api/v1/repos/{repoId}/release-plans/{planId}/control` from the supervisor or a person, within the token's repositories and obeying the release owner. It SHALL decode strictly, validate against the trusted configuration, audit every outcome as `release_run.attach` and never answer with database error text. A plan SHALL have at most one live run, which its first document creates in `preparing`.
+
+#### Scenario: The supervisor attaches the contents of an approved plan
+
+- **WHEN** the supervisor posts the control document of an approved plan that has no release run
+- **THEN** the hub creates the plan's run in `preparing`, audits the attach and opens a `release-control-approve` card for the contents (a patch plan that names nothing outside its repository is bound without one only when every item is a pull request the plan lists, scores patch with no migration and carries no `needs-human` label, and no person rejected a contents card of the run)
+
+#### Scenario: The document changes while its card is pending
+
+- **WHEN** the supervisor posts a changed document before a person approved the first one
+- **THEN** the hub replaces the run's contents, withdraws the card for the old contents and opens a card for the new ones, and an approval of the old contents binds nothing
+
+#### Scenario: A plan card binds only the contents it showed
+
+- **WHEN** the plan approval card was opened with the attached contents, the document is replaced, and a person then approves the plan card
+- **THEN** the plan is approved, the new contents are not bound, and a `release-control-approve` card for the new contents opens
+
+#### Scenario: Approved contents are not replaced
+
+- **WHEN** a document is posted for a run whose contents a person approved
+- **THEN** the hub answers `409 release-contents-approved`, audits the refusal and leaves the run unchanged; changing approved contents takes an admin cancel and a new attach
+
+#### Scenario: A repeat or a race creates one run
+
+- **WHEN** the same document is posted again, or two documents for one plan arrive at once
+- **THEN** the plan has one live run, and the repeat changes nothing
+
+#### Scenario: Closed and foreign plans are refused
+
+- **WHEN** a document is posted for a released, cancelled or frozen plan, for an unknown plan, or for another repository's plan
+- **THEN** the hub answers `409 release-plan-state` for the first three and the same `404` for the other two
+
+### Requirement: Planned pull requests get conflicts resolved and combined changes reviewed
+
+After approval, the hub SHALL file one drained fix bead for a planned pull request that conflicts with its base, and SHALL escalate after 2 failed tries. When a sync had conflicts, or both sides changed the same package, or one side changed a risk path, the merge SHALL also require a passing combined-change review at the exact head.
+
+#### Scenario: Two safe branches combine into an unsafe one
+
+- **WHEN** one side adds a gate that reads bead metadata, the other lets supervisor tokens edit that metadata, and the review reports it
+- **THEN** the pull request is not merged and a fix bead is filed with the finding
+
+#### Scenario: A new head needs a new review
+
+- **WHEN** the head moves after a passing review
+- **THEN** the merge waits for a review of the new head
+
+### Requirement: Rollout and rollback move a version and its settings together
+
+The hub SHALL roll out through one pull request in the configured GitOps repository that holds the version and every declared setting. It SHALL close a version-only pull request when settings are declared. It SHALL verify the running version before the soak starts. A rollback SHALL revert that pull request as a whole, and SHALL NOT run automatically when the database rollback is unproven or an operator step has already run.
+
+#### Scenario: A version-only pull request is not used
+
+- **WHEN** Flux opens a pull request with only the new image tag and the plan declares a companion with settings
+- **THEN** the hub closes it with a comment and adds the tag to the companion pull request
+
+#### Scenario: An unproven database rollback asks first
+
+- **WHEN** a soak fails for a release whose database rollback is unproven
+- **THEN** the hub does not roll back, freezes the other plans and escalates with the current state
+
+#### Scenario: A deploy hold stops the rollout
+
+- **WHEN** a person sets `deploy_hold` on the released repository or its rollout repository before the rollout merges, or before an operator step is dispatched
+- **THEN** the hub merges no rollout and dispatches no operator job, records that the step waits on the hold, and continues once the hold is lifted
+
+### Requirement: Operator steps run only in authorized CI jobs
+
+The hub SHALL run operator steps only as configured GitHub workflows on the default branch, never holding their credentials. A job SHALL claim its step with a valid GitHub OIDC token for the hub and the step's one-time nonce. The hub SHALL release the target once, only when repository, workflow, ref and event match, the approved digest has the target and the run is at that step. Without a configured workflow the run SHALL pause for a person's confirmation. A failed one SHALL NOT be retried.
+
+#### Scenario: A job outside the plan is refused
+
+- **WHEN** a workflow on `main` claims a step whose target is not in the approved plan, or claims a step twice
+- **THEN** the hub refuses the claim, audits it as `denied` and releases no target
+
+#### Scenario: Another run of the same workflow cannot claim the step
+
+- **WHEN** someone starts the same workflow by hand on `main` and it claims a waiting step without the step's nonce
+- **THEN** the hub refuses the claim, and only the run that claimed a step can report its result
+
+#### Scenario: An approved Terraform root applies its whole plan
+
+- **WHEN** an approved plan names a Terraform root and the job's Terraform plan deletes a resource
+- **THEN** the job reports the address to the hub and applies the plan without a further approval
+
+### Requirement: The hub measures the soak and the supervisor can only be stricter
+
+The hub SHALL compare fixed signals with a baseline taken before the rollout, for 60 minutes by default and 120 for high-risk releases. Missing data SHALL extend the soak and SHALL never pass it. A supervisor SHALL be able to extend a soak, up to twice its planned length in total, or fail it, with a reason, and SHALL NOT be able to shorten or pass it.
+
+#### Scenario: Runs that never finish fail the soak
+
+- **WHEN** acceptance runs pass their time limit during a soak and none did in the baseline
+- **THEN** the soak fails even though the server is healthy and logs no errors
+
+#### Scenario: Missing data extends the soak
+
+- **WHEN** a signal cannot be read for 10 minutes
+- **THEN** the soak end moves and the run does not become `healthy`
+
+### Requirement: A failed release retries at most twice before a human decides
+
+A release SHALL have at most 3 attempts including the first. A retry SHALL proceed without a new approval only when it adds nothing but the run's fix pull requests, and SHALL pass every gate again. Only those fixes and the run's release pull request SHALL pass the hold set by its own failed soak; other plans SHALL stay frozen. The hub SHALL stop for a human after the last attempt, and for any gate or limit change, waiver, unplanned content, failed operator step or failed rollback.
+
+#### Scenario: A fix-only retry succeeds
+
+- **WHEN** a soak fails, the rollback is verified, one fix merges and every gate passes again
+- **THEN** the second attempt releases without a new approval, and the frozen plans return to their earlier states
+
+#### Scenario: Raising a test limit asks
+
+- **WHEN** the proposed fix for a failed attempt changes a CI timeout
+- **THEN** the hub does not merge it for the retry and escalates to the operator
+
+#### Scenario: A hold set by a person has no exception
+
+- **WHEN** an admin sets `release_hold` during a retry
+- **THEN** the run's fix pull requests are refused like all others
+
+#### Scenario: A blanket deploy grant does not deploy around the freeze
+
+- **WHEN** a failed soak froze the train with `release_hold` and the repository has an active blanket deploy grant
+- **THEN** no deploy runs under the grant until the hold is lifted, the grant reads `effective: false`, and a deploy a person approved still runs
+
+### Requirement: A release run never takes over a person's hold or leaves a freeze behind
+
+A run SHALL NOT take over or lift a `release_hold` a person set, and SHALL write the release train only under the hub's release-state lock. It SHALL record the plans it freezes before freezing them, and SHALL lift its own hold and return those plans before it records the run `released`. An admin SHALL be able to undo the freeze of a cancelled or released run. Deciding a run's contents card SHALL NOT close its needs-human or freeze escalation.
+
+#### Scenario: A person's hold stays the person's
+
+- **WHEN** an admin sets `release_hold` during the soak and the soak then fails
+- **THEN** the hold keeps the admin's name and reason with no `hold_run_id`, the run goes to `needs_human`, and no retry of the run takes the hold over or lifts it
+
+#### Scenario: A cancelled run's freeze is undone by a person
+
+- **WHEN** an admin cancels a run whose failed soak froze another plan, then posts `unfreeze` for it
+- **THEN** the plan returns to its earlier state and the run's own hold is lifted; a supervisor token, or a run still in progress, is refused
+
+### Requirement: A stopped release run always has a card
+
+A run SHALL store the escalations it raises, and after a restart SHALL raise again, once, those of a run that is stopped, rolling back, retrying or waiting on a step that the run still stands behind. A rollout or rollback pull request with failed checks, or one not merged an hour after the hub first waited on its head, SHALL stop the run for a person. The hub SHALL write a run only while its state and `updated_at` are the ones it read.
+
+#### Scenario: A card survives a restart
+
+- **WHEN** a run stops for a person while no supervisor is connected, and the hub restarts before one connects
+- **THEN** the restarted hub raises the run's escalation again on its first pass, once
+
+#### Scenario: Red checks on a rollback ask a person
+
+- **WHEN** the checks of the rollback pull request fail
+- **THEN** the hub does not merge it, and the run goes to `needs_human` with an escalation
+
+### Requirement: A release run's escalations close once the run moves on
+
+A release run's escalations SHALL close as cause_gone, before the pass's wakes go out, once the run no longer stands behind them. A run SHALL stand behind its needs-human escalations while it needs a human, its train freeze while it retries or rolls back, and a missing diagnosis, combined-change review or operator confirmation while that persists. A missing diagnosis SHALL escalate again once its last fix pull request closes unmerged.
+
+#### Scenario: A resumed run's sev1 closes when it releases
+
+- **WHEN** a run that needs a human raised its sev1, a person answered it, and later resumes the run, which then releases
+- **THEN** the escalation stays open while the run needs the human, and closes as cause_gone, forgetting the answer, on the pass that sees the run move on
+
+#### Scenario: A missing diagnosis escalates again when its fix closes unmerged
+
+- **WHEN** a retrying run escalated its missing diagnosis, a fix pull request labelled for the run then opened, and that pull request later closed without merging
+- **THEN** the escalation closes as cause_gone while the fix is open, and is open again on the pass that sees the run left without a fix
+
+### Requirement: A release run stops at once when a person cancels or resumes it
+
+Directly before each merge, revert, operator dispatch and fleet target, a release run SHALL read itself again. When a person cancelled or resumed it, or it moved to another attempt, since the pass read it, the pass SHALL act on nothing more and SHALL write nothing to the run.
+
+#### Scenario: Cancelling stops the pass at once
+
+- **WHEN** an admin cancels the run after the first of its five planned pull requests merged in the same pass
+- **THEN** the hub merges none of the others, dispatches nothing and writes nothing more to the run
+
+### Requirement: A rollback never waits on a migration collision
+
+A release run's rollback SHALL NOT wait on a migration collision. A frozen plan SHALL NOT stop any action of another plan's run. An open plan that is not frozen and has an unresolved migration collision SHALL still stop every forward action of the run.
+
+#### Scenario: A plan the failed soak froze does not hold the rollback
+
+- **WHEN** a plan with the same migration version is created during the soak, the soak fails and the run freezes that plan
+- **THEN** the rollback opens and merges its revert
+
+#### Scenario: An open colliding plan still stops a forward merge
+
+- **WHEN** another plan that is open and not frozen has a migration collision while the run merges its planned pull requests
+- **THEN** the run merges none of them and waits
+
+### Requirement: Operator claims and release pull request merges read the holds at that moment
+
+The claim of an operator step SHALL be refused with `409`, audited as `denied`, under a `deploy_hold`, a `release_hold` other than the one the run's own failed soak set, the run's plan frozen or cancelled, or an open colliding plan that is not frozen, on the run's or the workflow's repository, and with `503` when any of them cannot be read. The release pull request manager SHALL read the holds, the plan and the owner again directly before it merges under a release plan.
+
+#### Scenario: A hold set after the dispatch refuses the claim
+
+- **WHEN** a person sets `release_hold` or `deploy_hold` or freezes the plan, or a colliding plan appears, after an operator step was dispatched and before its job claims it
+- **THEN** the hub refuses the claim with `409`, audits it as `denied` and the step stays dispatched, while a retry's claim under the run's own hold is accepted
+
+#### Scenario: A release pull request merge reads the hold again
+
+- **WHEN** a person sets `release_hold` or takes over the release after the hub read the release pull request's checks under a release plan
+- **THEN** the hub does not merge it and records it as held
+
+### Requirement: The hub stores a run's hold in one write and keeps a person's hold theirs
+
+A run SHALL write its `release_hold` and its `hold_run_id` in one statement. The release train watcher SHALL write the train only under the release-state lock and SHALL keep its `updated_by` while a hold is set. A person's holds call that sets only `deploy_hold` while a run holds the train SHALL keep the run's `release_hold`, `hold_run_id` and hold reason, and SHALL audit the person.
+
+#### Scenario: A failed write never makes the run's hold a person's
+
+- **WHEN** the store fails while the run writes its hold
+- **THEN** either the hold and its `hold_run_id` are both stored or neither is
+
+#### Scenario: The release train watcher keeps a person's hold theirs
+
+- **WHEN** a person holds the release during the soak and the watcher then records a new `.0` release
+- **THEN** the hold still names the person, and the run does not take it over when its soak fails
+
+#### Scenario: Setting only deploy_hold keeps the run's hold
+
+- **WHEN** a person sets only `deploy_hold` during the run's rollback and later lifts it
+- **THEN** the run's `release_hold`, `hold_run_id` and reason stay the run's, and the rollback merges once `deploy_hold` is lifted
+
+### Requirement: Held time is not counted and a resume restarts a failed rollback
+
+Time a rollout or rollback waits on a person's hold, a freeze or an admin's ownership SHALL NOT count towards its merge wait. A person's resume of a run whose rollback failed SHALL start that rollback again with the same revert pull request, never the forward step that failed before it.
+
+#### Scenario: Held time is not counted
+
+- **WHEN** a person holds the rollback for more than an hour, lifts the hold, and the next merge gets a passing GitHub error
+- **THEN** the rollback waits and merges on a later pass instead of failing
+
+#### Scenario: A resume restarts a failed rollback
+
+- **WHEN** a red check failed the rollback and an admin resumes the run without a retry once the check passes
+- **THEN** the run goes back to `rolling_back`, the same revert pull request merges and is verified, and the failed soak does not run again
+
+### Requirement: A lost card is rebuilt and the wait for Flux is bounded
+
+A run that needs a human with no stored escalation for its last failure SHALL get one built from its stored state, once. The hub SHALL wait at most an hour for Flux's pull request of the new version, not counting held time, and SHALL then stop the run for a person.
+
+#### Scenario: A lost card is built from the run's state
+
+- **WHEN** the hub stopped after it recorded the run as `needs_human` and before it raised the escalation
+- **THEN** the next pass raises the escalation from the stored failure and stores it, and later passes raise no duplicate
+
+#### Scenario: No Flux pull request stops the run
+
+- **WHEN** Flux opens no pull request for the new version within an hour
+- **THEN** the run goes to `needs_human` with an escalation
+
+### Requirement: Only a checked fix pull request passes the run's hold
+
+A pull request SHALL count as one of the run's fixes, and pass the hold its failed soak set, only after its files were read and passed the change checks. A refused one SHALL be recorded as refused only.
+
+#### Scenario: An unchecked fix does not pass the hold
+
+- **WHEN** the hub cannot read the files of a pull request labelled as the run's fix
+- **THEN** it is not stored with the run's fixes, the run's merge authorization leaves it out, and the run waits
+
+### Requirement: An admin can always leave a release run, plan or freeze
+
+A person's no SHALL always win and an admin SHALL always have a way out: no state of a release run, plan, hold or freeze SHALL be one an admin cannot leave through the hub's routes. An admin SHALL be able to cancel a run in every state that has not ended, `fixing` included. The hub SHALL NOT drive a run in `fixing` and SHALL NOT attach a second run to its plan.
+
+#### Scenario: Every state has a way out
+
+- **WHEN** a run is in any stored state, with no hold, a person's `release_hold` or `deploy_hold`, or its own hold, with its own or another plan frozen or not, with an open, a frozen or no colliding plan, and with or without another admin owning the release
+- **THEN** the admin lifts the person's hold, cancels the run, undoes its freeze, unfreezes and rejects the remaining plans and returns the release without any call refused, and the run ends cancelled or released with no plan frozen and no hold left
+
+#### Scenario: A run found in fixing is cancelled
+
+- **WHEN** a run is stored in `fixing`
+- **THEN** the hub does not drive it and attaches no second run to its plan, and an admin's cancel ends it
+
+### Requirement: An admin unfreezes any frozen release plan
+
+An admin SHALL be able to move a frozen plan out of its freeze with `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`: human admins only, with step-up, `409 release-control-disabled` without release control, `409` for a plan that is not frozen, audited as `release_plan.unfreeze` with actor and reason. The plan SHALL go to the state its freezing run recorded, else to `awaiting_plan_approval` when it collides, else to `needs_human`.
+
+#### Scenario: An admin unfreezes the run's own plan
+
+- **WHEN** a supervisor froze the run's own plan and the soak then failed, so the rollback waits on the freeze
+- **THEN** an admin's plan unfreeze moves the plan to `needs_human` and the rollback proceeds, while a supervisor or operator token is refused with `403` and an OIDC admin past the reauthentication window with `403 step-up-required`
+
+#### Scenario: A frozen colliding plan can be rejected
+
+- **WHEN** an admin unfreezes a frozen plan with a migration collision that no run recorded
+- **THEN** the plan goes to `awaiting_plan_approval`, where rejecting its card cancels it
 
 ### Requirement: Server-hosted deterministic DevOps flow and migration v10 time-series store
 
@@ -784,7 +1149,7 @@ When `[security.audit] enabled = true`, `SecurityFlow` SHALL read `[security_tri
 
 ### Requirement: Hub blanket deploy authorization persistence, RBAC API, and live worker push
 
-`lotan-server` SHALL persist one repo-level grant in `hub_deploy_auth` (migration v12; the migration runner applies each version by its own `schema_migrations` row, so it neither needs nor assumes v11) and serve `/api/v1/repos/{repoId}/deploy-auth`: `GET` returns live status joined with `deploy_hold` for `RoleAdmin`, repo-scoped `RoleSupervisor`, and repo-scoped `RoleWorker`; `PUT` (validated TTL or `no_expiry`) and `DELETE` SHALL be `RoleAdmin`-only, write `hub_action_audit`, emit SSE `deploy-auth`, and push `DeployAuthState` over gRPC `Connect` (also on `deploy_hold` changes). The evaluated `effective` SHALL be true only for an active grant while `deploy_hold` is false and no admin holds the repository's release ownership; a release-owner record that cannot be read counts as held (fail closed). Taking (`PUT`) or returning (`DELETE`) release ownership on `/api/v1/repos/{repoId}/release-owner` SHALL also push the repository's `DeployAuthState` to its connected workers.
+`lotan-server` SHALL persist one repo-level grant in `hub_deploy_auth` (migration v12; the migration runner applies each version by its own `schema_migrations` row, so it neither needs nor assumes v11) and serve `/api/v1/repos/{repoId}/deploy-auth`: `GET` returns live status joined with `deploy_hold` for `RoleAdmin`, repo-scoped `RoleSupervisor`, and repo-scoped `RoleWorker`; `PUT` (validated TTL or `no_expiry`) and `DELETE` SHALL be `RoleAdmin`-only, write `hub_action_audit`, emit SSE `deploy-auth`, and push `DeployAuthState` over gRPC `Connect` (also on `deploy_hold` and `release_hold` changes, including a release run's own freeze and its lift). The evaluated `effective` SHALL be true only for an active grant while `deploy_hold` and `release_hold` are both false and no admin holds the repository's release ownership; a release-owner record that cannot be read counts as held (fail closed). Taking (`PUT`) or returning (`DELETE`) release ownership on `/api/v1/repos/{repoId}/release-owner` SHALL also push the repository's `DeployAuthState` to its connected workers.
 
 #### Scenario: Supervisor and worker tokens are refused on PUT and DELETE
 

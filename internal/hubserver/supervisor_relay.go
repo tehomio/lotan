@@ -136,6 +136,11 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	}
 	defer s.detachSupervisor(c)
 	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
+	if t := s.fleetTargetFor(c.host); t != nil {
+		// The supervisor restarts itself last, after its host's loops reach
+		// the target (design §7); it needs the target to know when.
+		c.out <- fleetSupervisorMsg(t)
+	}
 	if s.opts.OnSupervisorConnect != nil {
 		go s.opts.OnSupervisorConnect(stream.Context())
 	}

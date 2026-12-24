@@ -564,6 +564,7 @@ test.describe("tokens", () => {
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+  // @spec-drift-reviewed: supervisor-release-control
   test("offers to sign in again when an action needs a recent sign-in", async ({ page, hub }, testInfo) => {
     tokens(hub);
     const stepUp = {

@@ -217,6 +217,33 @@ type Options struct {
 	// SecurityAuditor, when set, executes on-demand AppSec audits for
 	// POST /api/v1/repos/{repoId}/security/audit.
 	SecurityAuditor SecurityAuditor
+
+	// Release control (supervisor-release-control design §6, §7, §10).
+
+	// ReleaseControlEnabled reports whether repo's releases run under release
+	// control ([repos.<id>.release_control] enabled). When nil or false the
+	// release run write routes answer 409, merges and approvals apply no
+	// plan authorization, and the release pipeline behaves as before.
+	ReleaseControlEnabled func(repo hubstore.Repo) bool
+	// ReleaseRuns is the release controller behind the release run write
+	// routes; nil answers them 503.
+	ReleaseRuns ReleaseRunController
+	// ReleasePlans resolves the approved plan's merge authorization for the
+	// merge and approval handlers (and, when it implements
+	// ReleasePlanApprovalChecker, checks a plan before its approval); nil
+	// authorizes nothing.
+	ReleasePlans ReleasePlanSource
+	// ReleaseOIDC verifies the GitHub Actions OIDC tokens of the release
+	// step claim and result routes (the oidc auth tier), e.g. a *GitHubOIDC
+	// over a *JWKSKeySet; nil answers those routes 503.
+	ReleaseOIDC OIDCVerifier
+	// ReleaseOperatorTargets resolves an operator target to its trusted
+	// repository and workflow; nil (or an unknown target) refuses every
+	// claim.
+	ReleaseOperatorTargets func(target string) (ReleaseOperatorTarget, bool)
+	// FleetGroup maps a host to its fleet host group; nil places every host
+	// in DefaultFleetGroup.
+	FleetGroup FleetGroupFunc
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -297,6 +324,7 @@ func New(opts Options) *Server {
 		RelayTimeout:        opts.RelayTimeout,
 		RepoName:            repoName,
 		OnSupervisorConnect: opts.OnSupervisorConnect,
+		FleetGroup:          opts.FleetGroup,
 		DeployAuthState:     deployAuthStateFunc(opts.Store, opts.Now),
 	})
 	auth := newAuthenticator(opts)
@@ -488,7 +516,6 @@ func (m routeRecorder) HandleFunc(pattern string, h func(http.ResponseWriter, *h
 	m.record(pattern)
 	m.s.mux.HandleFunc(pattern, h)
 }
-
 func (s *Server) routes() {
 	m := routeRecorder{s}
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -551,11 +578,23 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-plans/{planId}", s.handleReleasePlanGet)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/promote", s.handleReleasePlanPromote)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze", s.handleReleasePlanFreeze)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze", s.handleReleasePlanUnfreeze)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/control", s.handleReleaseRunAttach)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationRecord)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive", s.handleReleaseQualificationWaive)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-promotions", s.handleReleasePromotionList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result", s.handleReleasePromotionSoakResult)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-runs", s.handleReleaseRunList)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-runs/{runId}", s.handleReleaseRunGet)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/reviews", s.handleReleaseRunReview)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/soak", s.handleReleaseRunSoak)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/resume", s.handleReleaseRunResume)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel", s.handleReleaseRunCancel)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze", s.handleReleaseRunUnfreeze)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm", s.handleReleaseRunConfirm)
+	m.HandleFunc("POST /api/v1/release-steps/{stepId}/claim", s.handleReleaseStepClaim)
+	m.HandleFunc("POST /api/v1/release-steps/{stepId}/result", s.handleReleaseStepResult)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerGet)
 	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
 	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)

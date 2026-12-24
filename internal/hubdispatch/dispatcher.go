@@ -54,6 +54,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -134,6 +135,10 @@ type Worker struct {
 	// Host is the worker's hostname, matched case-insensitively against a
 	// bead's host:<hostname> labels; empty matches no host: label.
 	Host string
+	// ClientVersion is the lotan release the worker runs; a repository with
+	// a minimum client version (SetMinClientVersion) leases only to workers
+	// at or above it.
+	ClientVersion string
 	// Send queues a message on the worker's Connect stream. It must not
 	// block for long: the dispatcher calls it holding its lock.
 	Send func(*hubpb.ConnectResponse) error
@@ -164,6 +169,9 @@ type Dispatcher struct {
 	// wakeQueue holds acceptance escalation wakes; flushAcceptanceWakes
 	// emits them outside mu.
 	wakeQueue []supervisorflows.WakeException
+	// minVersions is the minimum client version per hub repository
+	// (SetMinClientVersion).
+	minVersions map[string]string
 }
 
 // New returns a Dispatcher. It does no I/O; Run starts it.
@@ -204,6 +212,52 @@ func (d *Dispatcher) LeaseTTL() time.Duration { return d.opts.LeaseTTL }
 
 // RenewInterval is the renewal period announced to workers.
 func (d *Dispatcher) RenewInterval() time.Duration { return d.opts.RenewInterval }
+
+// SetMinClientVersion makes the dispatcher lease hubRepoID's beads and
+// acceptance runs only to workers whose client version is version or later
+// (supervisor-release-control design §7: a plan item's minClientVersion for
+// a new asset format). A worker whose version does not parse (a dev build)
+// is held back too. An empty version clears the minimum. The release
+// controller (hubsupervisor.ReleaseController) sets it from the approved
+// plan on every pass, so it is set again after a restart, and clears it when
+// the run ends; it is not persisted.
+func (d *Dispatcher) SetMinClientVersion(hubRepoID, version string) error {
+	version = strings.TrimSpace(version)
+	if version != "" {
+		if _, ok := hubversion.Compare(version, version); !ok {
+			return fmt.Errorf("hubdispatch: minimum client version %q is not a release version", version)
+		}
+	}
+	d.mu.Lock()
+	if version == "" {
+		delete(d.minVersions, hubRepoID)
+	} else {
+		if d.minVersions == nil {
+			d.minVersions = map[string]string{}
+		}
+		d.minVersions[hubRepoID] = version
+	}
+	d.mu.Unlock()
+	d.Wake()
+	return nil
+}
+
+// MinClientVersion returns hubRepoID's minimum client version, "" for none.
+func (d *Dispatcher) MinClientVersion(hubRepoID string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.minVersions[hubRepoID]
+}
+
+// meetsMinVersionLocked reports whether w may take hubRepoID's work.
+func (d *Dispatcher) meetsMinVersionLocked(hubRepoID string, w *workerState) bool {
+	minimum := d.minVersions[hubRepoID]
+	if minimum == "" {
+		return true
+	}
+	order, ok := hubversion.Compare(w.ClientVersion, minimum)
+	return ok && order >= 0
+}
 
 // Wake asks Run for an immediate tick.
 func (d *Dispatcher) Wake() {
@@ -321,7 +375,7 @@ func (d *Dispatcher) trackerFor(ctx context.Context, hubRepoID string) (beads.Cl
 func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, now time.Time) error {
 	var workers []*workerState
 	for _, w := range d.workers {
-		if w.HubRepoID == hubRepoID {
+		if w.HubRepoID == hubRepoID && d.meetsMinVersionLocked(hubRepoID, w) {
 			workers = append(workers, w)
 		}
 	}

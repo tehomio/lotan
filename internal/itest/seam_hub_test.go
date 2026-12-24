@@ -352,6 +352,7 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-xc5p6.20
 	// itaudit:drift-reviewed=lotan-tkyh
+	// itaudit:drift-reviewed=lotan-cxpa7.25 (unfreeze route gating: hubserver TestReleasePlanUnfreezeIsAnAdminsAuditedActionUnderReleaseControl)
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-01",
 		Boundary: "hub",
@@ -716,7 +717,10 @@ func hubDrainIDs(t testing.TB, s *Server) []string {
 // an operator-facing hint. Drains are ordered by their drain bead's priority,
 // not their add order: a P0 drain added after a P2 drain is listed first by
 // the drain API and `lotan drain list|status`, and a one-slot worker is
-// leased its bead while the P2 drain waits.
+// leased its bead while the P2 drain waits. The hub-following worker that
+// used to be its last leg is IT-HUB-24 (TestITHubFollowerWorkerMovesWithFleetTarget):
+// it restarts the hub and swaps the worker's binary twice, which cost more
+// than half of this scenario's budget on a slow runner.
 func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -846,7 +850,7 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 	// A one-slot worker gets the P0 drain's bead; the P2 drain waits for the
 	// slot the P0 run holds.
 	installLifecycle(e)
-	hubLoop{e: e}.start("lotan loop (worker)")
+	worker := hubLoop{e: e}.start("lotan loop (worker)")
 	leaseWith(t, s, urgent, 1, "active", "")
 	WaitFor(t, hubWait, "the worker to spawn the leased pane", func() bool { return agentStarts(agentDir) == 1 })
 	if got := leasesOf(t, s, later); len(got) != 0 {
@@ -870,6 +874,9 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		t.Errorf("lotan drain list --hub-token-file <admin>: exit %d\nstdout: %s\nstderr: %s; want the flag to win and list %s",
 			res.Code, res.Stdout, res.Stderr, urgent)
 	}
+
+	worker.Stop()
+	s.Stop()
 }
 
 // hubLifecycle is the scenario repositories' .lotan/adapters/lifecycle.toml:
@@ -1443,10 +1450,28 @@ type fakeGitHub struct {
 	comments []map[string]string
 	runs     map[string][]map[string]any
 	heads    int
+	// mainSHA is main's head; "" is forgeBaseSHA.
+	mainSHA string
+	// ext serves the routes a scenario mounts beyond these (mount).
+	ext *http.ServeMux
 
 	// actions is IT-HUB-14's completed workflow-run history, newest first on
 	// the wire; nil leaves the Actions list answering the per-SHA stub.
 	actions []fakeActionsRun
+}
+
+// mount serves the routes of ext that the fake does not serve itself.
+func (g *fakeGitHub) mount(ext *http.ServeMux) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ext = ext
+}
+
+// setMain moves main's head to sha.
+func (g *fakeGitHub) setMain(sha string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mainSHA = sha
 }
 
 func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub {
@@ -1479,7 +1504,10 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/update-branch", g.authed(g.updateBranch))
 	m.HandleFunc("GET /repos/org/app/git/ref/heads/{branch...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
-		g.json(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": forgeBaseSHA, "type": "commit"}})
+		g.mu.Lock()
+		sha := cmp.Or(g.mainSHA, forgeBaseSHA)
+		g.mu.Unlock()
+		g.json(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": sha, "type": "commit"}})
 	}))
 	m.HandleFunc("GET /repos/org/app/actions/runs/{id}/attempts/{attempt}/jobs", g.authed(g.actionsJobs))
 	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
@@ -1510,6 +1538,15 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
 	}))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		ext := g.ext
+		g.mu.Unlock()
+		if ext != nil {
+			if _, pattern := ext.Handler(r); pattern != "" {
+				ext.ServeHTTP(w, r)
+				return
+			}
+		}
 		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
 		http.NotFound(w, r)
 	})
@@ -2436,6 +2473,9 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 func TestITHub11ForgeAndReleaseTrain(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
+	// The planned-PR exception of release control needs a controlled
+	// repository; IT-HUB-21 drives it.
+	// itaudit:drift-reviewed=lotan-cxpa7.14
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-11",
 		Boundary: "hub",
@@ -4222,11 +4262,21 @@ type approvalItem struct {
 //     the gate via RoleAdmin /waive + /promote, and merges at SHA2; freezes a
 //     queued plan via /freeze and reports Ring 1 soak failure via /soak-result,
 //     invoking rollback, release_hold + patch-only, freezing queued plans,
-//     creating a caused-by defect:repro-required fix bead, and emitting SSE.
+//     creating a caused-by defect:repro-required fix bead, and emitting SSE;
+//  6. under release control and release_pr_merge = "human" (planCardLeg),
+//     merges a run's minor Release Please PR on its approved plan's
+//     authority with no release-pr-merge card, while the run of a major
+//     version still opens the card.
 func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
 	// itaudit:drift-reviewed=lotan-xc5p6.20
+	// Release control's changes to these rules apply only to a repository
+	// with [repos."<id>".release_control]; this repository has none, and
+	// IT-HUB-21 and the release control leg (planCardLeg) drive the
+	// controlled variants.
+	// itaudit:drift-reviewed=lotan-cxpa7.14
+	// itaudit:drift-reviewed=lotan-cxpa7.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",
@@ -4239,6 +4289,7 @@ func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Risk-tiered release approval cards and human-only promotion or waiver",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
 			"openspec/specs/lotan/configuration/spec.md#Local-only `[release_pipeline]` config and trusted server `--supervisor-config` bounds",
+			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
 		},
 		Invariant: "wiring:server-release-please-pr-lifecycle",
 	})
@@ -4919,6 +4970,11 @@ var migrations = []migration{
 	if len(shim.Calls) != 0 {
 		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
 	}
+	sRP.Stop()
+
+	// 6. Under release control the approved plan replaces the release PR
+	// card, except for a major version (seam_hub_release_legs_test.go).
+	t.Run("release control", planCardLeg)
 }
 
 // ---- IT-HUB-20 --------------------------------------------------------------
@@ -5980,7 +6036,7 @@ func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 		return m.Connected && m.Active && !m.Effective
 	})
 	if doc := pane(); doc.Status != "active" || !doc.Active || doc.Effective ||
-		doc.Reason != "lotan-server reports the grant not in effect (an admin may own the release)" {
+		doc.Reason != "lotan-server reports the grant not in effect (a release hold is set or an admin owns the release)" {
 		t.Errorf("pane deploy-auth under an admin release owner = %+v, want active, not effective, with the hub's reason", doc)
 	}
 	if code, body := hubCall(t, s, http.MethodDelete, ownerPath, s.Token, nil); code != http.StatusOK {

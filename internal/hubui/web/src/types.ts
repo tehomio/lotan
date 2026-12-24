@@ -1693,3 +1693,260 @@ export interface SecuritySummaryResponse {
   lastAudit?: SecurityAudit;
   audits: SecurityAudit[];
 }
+
+// Supervisor release control (GET /api/v1/repos/{repoId}/release-runs and
+// .../release-runs/{runId}, lotan.release.run/v1; internal/hubserver/release_runs.go,
+// internal/releasecontrol, internal/releasesoak and the fleet target in
+// internal/hubserver/fleet_target.go).
+
+/** Where a release run is in hub_release_runs' state machine. */
+export type ReleaseRunState =
+  | "preparing"
+  | "merging"
+  | "qualifying"
+  | "awaiting_promotion"
+  | "releasing"
+  | "rolling_out"
+  | "soaking"
+  | "updating_fleet"
+  | "released"
+  | "rolling_back"
+  | "fixing"
+  | "retrying"
+  | "needs_human"
+  | "cancelled";
+
+/** The kind of one release step, in the design's step table order, plus rollback and the fix bookkeeping step. */
+export type ReleaseStepKind =
+  | "prepare"
+  | "merge"
+  | "main_ci"
+  | "qualification"
+  | "promote"
+  | "release"
+  | "rollout"
+  | "operator"
+  | "soak"
+  | "fleet"
+  | "rollback"
+  | "fix";
+
+export type ReleaseStepStatus = "pending" | "dispatched" | "running" | "waiting" | "succeeded" | "failed" | "skipped" | "cancelled";
+
+/** One planned pull request or epic of a release plan's contents; an empty coupling is undeclared and blocks approval. */
+export interface ReleaseControlItem {
+  pr?: number;
+  epic?: string;
+  coupling?: "none" | "companion" | (string & {});
+  minClientVersion?: string;
+}
+
+/** A pull request in another repository that ships with the release. */
+export interface ReleaseControlCompanion {
+  repo: string;
+  pr: number;
+  kind: "rollout" | "change" | (string & {});
+}
+
+/** An operator-only step (a Terraform root or a scripted deploy) run in a locked CI job after the named step. */
+export interface ReleaseControlOperatorStep {
+  target: string;
+  after: ReleaseStepKind | (string & {});
+}
+
+/** A local setting hosts write once they follow the released version. */
+export interface ReleaseControlHostSetting {
+  repo: string;
+  key: string;
+  value: string;
+  minVersion: string;
+}
+
+/** The lotan.release.control/v1 document a plan carries: what one approval covers. */
+export interface ReleaseControl {
+  schema?: string;
+  items: ReleaseControlItem[];
+  companions?: ReleaseControlCompanion[];
+  operatorSteps?: ReleaseControlOperatorStep[];
+  hostSettings?: ReleaseControlHostSetting[];
+  /** The planned soak length; 0 or absent takes the configured default. */
+  soakMinutes?: number;
+  databaseRollback?: "proven" | "unproven" | (string & {});
+  earlyHostGroup?: string;
+}
+
+/** A Terraform operator step's reported plan: counts and addresses, never values. */
+export interface ReleaseStepPlan {
+  add: number;
+  change: number;
+  destroy: number;
+  addresses?: string[];
+}
+
+/**
+ * The detail_json of a step (nonce hash removed by the hub). Only the keys
+ * the dashboard reads are typed; others pass through.
+ */
+export interface ReleaseStepDetail {
+  waiting?: string;
+  failure?: string;
+  target?: string;
+  workflow?: string;
+  workflow_repo?: string;
+  plan?: ReleaseStepPlan;
+  result?: { status: string; summary?: string; reportedAt?: string };
+  version?: string;
+  tag?: string;
+  release_pr?: number;
+  rollout_repo?: string;
+  rollout_pr?: number;
+  failed_step?: string;
+  fix_prs?: number[];
+  [key: string]: unknown;
+}
+
+/** One step of a release run's current attempt. */
+export interface ReleaseRunStepView {
+  stepId: string;
+  attempt: number;
+  seq: number;
+  kind: ReleaseStepKind | (string & {});
+  targetRepo?: string;
+  status: ReleaseStepStatus | (string & {});
+  externalRef?: string;
+  detail: ReleaseStepDetail;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** What a run waits for: a person's confirmation or decision, or the supervisor's review or diagnosis. */
+export interface ReleaseRunRequest {
+  kind: "confirm" | "review" | "diagnosis" | "decision" | (string & {});
+  stepId?: string;
+  pr?: number;
+  headSha?: string;
+  summary?: string;
+  since?: string;
+}
+
+export type ReleaseSoakSignal =
+  | "service_health"
+  | "restarts"
+  | "server_log"
+  | "workers_supervisors"
+  | "drains"
+  | "stuck_work"
+  | "alerts"
+  | "probes";
+
+/** The latest status of one soak signal; missing data is never a pass. */
+export interface ReleaseSoakSignalState {
+  status: "ok" | "borderline" | "failed" | "missing" | (string & {});
+  detail?: string;
+  everRead: boolean;
+  lastReadAt?: string;
+  unreadableSince?: string;
+}
+
+export interface ReleaseStuckWork {
+  stalled: number;
+  exhausted: number;
+  overdue: number;
+  overdueAcceptance: number;
+}
+
+/** One soak extension; by is a Go duration in nanoseconds. */
+export interface ReleaseSoakExtension {
+  by: number;
+  reason: string;
+  actor: string;
+  at: string;
+}
+
+/** The persisted soak (hub_release_runs.soak_json); {} before the rollout is verified. */
+export interface ReleaseSoakState {
+  outcome?: "soaking" | "healthy" | "failed" | "escalate" | (string & {});
+  reason?: string;
+  failedSignal?: ReleaseSoakSignal | (string & {});
+  startedAt?: string;
+  plannedMinutes?: number;
+  endAt?: string;
+  maxEndAt?: string;
+  lastSampleAt?: string;
+  sampleCount?: number;
+  signals?: Partial<Record<ReleaseSoakSignal | (string & {}), ReleaseSoakSignalState>>;
+  extensions?: ReleaseSoakExtension[];
+}
+
+/** The pre-rollout baseline (hub_release_runs.baseline_json); {} until recorded. */
+export interface ReleaseSoakBaseline {
+  startedAt?: string;
+  completedAt?: string;
+  windowMinutes?: number;
+  samples?: number;
+  readings?: Partial<Record<ReleaseSoakSignal | (string & {}), number>>;
+  logWarnErrorPerMin?: number;
+  liveClients?: string[];
+  stuckWork?: ReleaseStuckWork;
+  activeAlertIds?: string[];
+}
+
+export interface FleetHost {
+  host: string;
+  versions: string[];
+  live: boolean;
+}
+
+export interface FleetTargetView {
+  version: string;
+  direction: "up" | "rollback" | (string & {});
+  generation: number;
+  early?: boolean;
+}
+
+/** One host group against its target: on target, lagging (a live loop on another version) and offline (never blocks). */
+export interface FleetStatus {
+  group: string;
+  target?: FleetTargetView;
+  onTarget: FleetHost[];
+  lagging: FleetHost[];
+  offline: FleetHost[];
+}
+
+/** A release run (lotan.release.run/v1). The list omits control, soak, baseline, steps, requests and fleet. */
+export interface ReleaseRunView {
+  schema: string;
+  runId: string;
+  planId: string;
+  hubRepoId: string;
+  attempt: number;
+  state: ReleaseRunState | (string & {});
+  /** The digest the approval covers; empty until a person approved the contents. */
+  controlDigest: string;
+  createdAt: string;
+  updatedAt: string;
+  control?: ReleaseControl | Record<string, never>;
+  soak?: ReleaseSoakState;
+  baseline?: ReleaseSoakBaseline;
+  steps?: ReleaseRunStepView[];
+  openRequests?: ReleaseRunRequest[];
+  fleet?: FleetStatus[];
+}
+
+export interface ReleaseRunList {
+  schema: string;
+  hubRepoId: string;
+  runs: ReleaseRunView[];
+}
+
+/** GET .../release-runs filters (state is sent comma-joined). */
+export interface ReleaseRunFilter {
+  states?: readonly ReleaseRunState[];
+  limit?: number;
+}
+
+/** The reply of a release run write: the run as it is now. */
+export interface ReleaseRunActionResult {
+  run: ReleaseRunView;
+  warnings?: string[];
+}

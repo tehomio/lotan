@@ -151,3 +151,29 @@ App can see are unmet (`MergeBlockers`); see "Merge refusals" in
 that message without updating `refreshReflogPrefix` makes every refresh hold
 a dead pane for one more spawn budget. The probe also never reads the index
 mtime: the refresh's `git checkout <commit> -- paths` rewrites it.
+
+## Release run writes compare `updated_at`, and train writes take the release-state lock
+
+`hubstore.UpdateReleaseRunIfState` takes the `updated_at` the writer read and
+refuses (`ErrReleaseRunConflict`) when the stored state or `updated_at`
+differs, so a soak action that keeps the state is never overwritten. Every
+writer moves `updated_at` past the one it read (`laterThan` in
+`internal/hubsupervisor`), also under a test clock that does not move. A
+release controller write of `hub_release_train` (a run's hold set or lifted)
+reads and rewrites the whole row: it holds the server's per-repository
+release-state lock (`ReleaseControllerOptions.LockReleaseState`, wired to
+`hubserver.Server.LockReleaseState`), and never calls back into the server
+while holding it.
+
+## An unblock source must set BlockerLabelsKnown, or nothing is auto-admitted
+
+`supervisorflows.UnblockBlocked.BlockerLabelsKnown` defaults to false, and the
+`unblock` flow never auto-admits a blocker whose labels are unknown (it may
+carry `no-auto`; draining is consent). A source that reads the tracker must set
+it, and must set `BlockerAdmitted` for a blocker with any drain entry (done
+or not; a finished epic is still in the drain): the flow
+records each admission in `Counters` (`admit:<repo>:<bead>:<blocker>`) and
+reads a recorded blocker that is open but not admitted as removed by a person,
+so a source that never reports `BlockerAdmitted` turns every admission into a
+`blocker-held` wake on the next tick. The hub board's `DrainBlocker` carries no
+labels, so standalone/remote loops' blockers are held (`labels-unknown`).

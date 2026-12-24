@@ -90,7 +90,9 @@ type SupervisorUnblock struct {
 	// (default 1).
 	MaxBranchResets int `toml:"max_branch_resets"`
 	// AutoAdmitBlockers lets eligible upstream blockers be admitted
-	// automatically (default true).
+	// automatically (default true). A blocker carrying a consent label
+	// (no-auto), one whose labels are unknown, or one a person removed from
+	// the drain is never admitted; the flow reports it instead.
 	AutoAdmitBlockers bool `toml:"auto_admit_blockers"`
 	// TransientPatterns are the case-insensitive substrings of exhaustion
 	// reasons eligible for auto-clear.

@@ -9,9 +9,10 @@ import (
 )
 
 // NotifyStore wraps a hubstore.Store and reports every drain, lease, deploy
-// soak, defect, defect retro or deploy authorization write that succeeds as a
-// ChangeDrains, ChangeLeases, ChangeDefects or ChangeDeployAuth, so the SSE
-// stream tells
+// soak, defect, defect retro, release pipeline, release run or deploy
+// authorization write that succeeds as a ChangeDrains, ChangeLeases,
+// ChangeDefects, ChangeReleasePipeline, ChangeReleaseRuns or
+// ChangeDeployAuth, so the SSE stream tells
 // the dashboard without the writers (the dispatcher, the closeout runner, the
 // admin API) knowing about it. Hand the same NotifyStore to the Server
 // (Options.Store) and to whatever else writes: New binds it to the server's
@@ -263,4 +264,101 @@ func (n *NotifyStore) UpsertSecurityAudit(ctx context.Context, a hubstore.Securi
 		n.notify(ChangeSecurity, out.HubRepoID)
 	}
 	return out, err
+}
+
+// releaseRunRepo is the hub repository of runID, "" when it cannot be read.
+func (n *NotifyStore) releaseRunRepo(ctx context.Context, runID string) string {
+	if run, err := n.GetReleaseRun(ctx, runID); err == nil {
+		return run.HubRepoID
+	}
+	return ""
+}
+
+// releaseStepRepo is the hub repository of stepID's run, "" when it cannot
+// be read.
+func (n *NotifyStore) releaseStepRepo(ctx context.Context, stepID string) string {
+	if st, err := n.GetReleaseStep(ctx, stepID); err == nil {
+		return n.releaseRunRepo(ctx, st.RunID)
+	}
+	return ""
+}
+
+// CreateReleaseRun implements hubstore.Store.
+func (n *NotifyStore) CreateReleaseRun(ctx context.Context, r hubstore.ReleaseRun) (hubstore.ReleaseRun, error) {
+	out, err := n.Store.CreateReleaseRun(ctx, r)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, out.HubRepoID)
+	}
+	return out, err
+}
+
+// CreateReleaseRunForPlan implements hubstore.Store.
+func (n *NotifyStore) CreateReleaseRunForPlan(ctx context.Context, r hubstore.ReleaseRun, liveStates []string) (hubstore.ReleaseRun, error) {
+	out, err := n.Store.CreateReleaseRunForPlan(ctx, r, liveStates)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, out.HubRepoID)
+	}
+	return out, err
+}
+
+// ReplaceReleaseRunControl implements hubstore.Store.
+func (n *NotifyStore) ReplaceReleaseRunControl(ctx context.Context, runID, expectedState, controlJSON string, now time.Time) error {
+	err := n.Store.ReplaceReleaseRunControl(ctx, runID, expectedState, controlJSON, now)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, n.releaseRunRepo(ctx, runID))
+	}
+	return err
+}
+
+// UpdateReleaseRun implements hubstore.Store.
+func (n *NotifyStore) UpdateReleaseRun(ctx context.Context, r hubstore.ReleaseRun) error {
+	err := n.Store.UpdateReleaseRun(ctx, r)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, cmpOr(r.HubRepoID, func() string { return n.releaseRunRepo(ctx, r.RunID) }))
+	}
+	return err
+}
+
+// UpdateReleaseRunIfState implements hubstore.Store.
+func (n *NotifyStore) UpdateReleaseRunIfState(ctx context.Context, r hubstore.ReleaseRun, expectedState string, expectedUpdatedAt time.Time) error {
+	err := n.Store.UpdateReleaseRunIfState(ctx, r, expectedState, expectedUpdatedAt)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, cmpOr(r.HubRepoID, func() string { return n.releaseRunRepo(ctx, r.RunID) }))
+	}
+	return err
+}
+
+// CreateReleaseStep implements hubstore.Store.
+func (n *NotifyStore) CreateReleaseStep(ctx context.Context, st hubstore.ReleaseStep) (hubstore.ReleaseStep, error) {
+	out, err := n.Store.CreateReleaseStep(ctx, st)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, n.releaseRunRepo(ctx, out.RunID))
+	}
+	return out, err
+}
+
+// UpdateReleaseStepResult implements hubstore.Store.
+func (n *NotifyStore) UpdateReleaseStepResult(ctx context.Context, stepID, status, externalRef, detailJSON string, now time.Time) error {
+	err := n.Store.UpdateReleaseStepResult(ctx, stepID, status, externalRef, detailJSON, now)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, n.releaseStepRepo(ctx, stepID))
+	}
+	return err
+}
+
+// TransitionReleaseStepStatus implements hubstore.Store.
+func (n *NotifyStore) TransitionReleaseStepStatus(ctx context.Context, stepID, expectedStatus, newStatus, externalRef, detailJSON string, now time.Time) error {
+	err := n.Store.TransitionReleaseStepStatus(ctx, stepID, expectedStatus, newStatus, externalRef, detailJSON, now)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, n.releaseStepRepo(ctx, stepID))
+	}
+	return err
+}
+
+// cmpOr returns v, or lazily fallback() when v is empty.
+func cmpOr(v string, fallback func() string) string {
+	if v != "" {
+		return v
+	}
+	return fallback()
 }

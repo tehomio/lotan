@@ -55,6 +55,7 @@ afterEach(() => {
 
 describe("step-up re-authentication", () => {
   // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+  // @spec-drift-reviewed: supervisor-release-control
   it("offers to sign in again, back to this page, when an action needs a recent sign-in", async () => {
     refusingHub(STEP_UP);
     render(<Tokens />);

@@ -19,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -42,6 +43,7 @@ type CloseoutRepoPolicy struct {
 type CloseoutStore interface {
 	RepoStore
 	ReleaseOwnerReader
+	ReleaseHoldReader
 	ListDrains(ctx context.Context, hubRepoID string) ([]hubstore.Drain, error)
 	RemoveDrain(ctx context.Context, hubRepoID, beadID string) error
 }
@@ -68,7 +70,11 @@ type ServerCloseoutSource struct {
 	// train, so the flow leaves a PR the train intentionally holds alone
 	// rather than escalating it.
 	Trains ReleaseTrainReader
-	Log    *slog.Logger
+	// Plans, when set, stamps each epic with its repository's approved
+	// release plan authorization, so a planned PR is prepared rather than
+	// held and the release hold keeps its run-scoped exception.
+	Plans ReleasePlanSource
+	Log   *slog.Logger
 }
 
 var _ supervisorflows.CloseoutSource = (*ServerCloseoutSource)(nil)
@@ -172,6 +178,16 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			train = hubstore.ReleaseTrain{}
 		}
 	}
+	hold, err := trainHold(ctx, s.Store, train, "")
+	if err != nil {
+		// Fail closed: the hold stands without its run-scoped exception.
+		s.log().Warn("closeout: hold_run_id unreadable; the release hold has no exception", "repo", repo.HubRepoID, "err", err)
+		hold = releasetrain.Hold{Active: train.ReleaseHold}
+	}
+	plan, err := releasePlan(ctx, s.Plans, repo)
+	if err != nil {
+		return nil, err
+	}
 	var (
 		ownerHeld bool
 		ownerPRs  []int
@@ -214,6 +230,9 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			ReleaseRunURL:    c.ReleaseRunURL,
 			TrainMode:        train.Mode,
 			ReleaseHold:      train.ReleaseHold,
+			HoldRunID:        hold.RunID,
+			HoldSetByHub:     hold.SetByHub,
+			ReleasePlan:      plan,
 			ReleaseOwnerHeld: ownerHeld,
 			ReleaseOwnerPRs:  ownerPRs,
 		}
@@ -255,6 +274,9 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 				BaseRef:          baseRef,
 				TrainMode:        train.Mode,
 				ReleaseHold:      train.ReleaseHold,
+				HoldRunID:        hold.RunID,
+				HoldSetByHub:     hold.SetByHub,
+				ReleasePlan:      plan,
 				ReleaseOwnerHeld: ownerHeld,
 				ReleaseOwnerPRs:  ownerPRs,
 			})

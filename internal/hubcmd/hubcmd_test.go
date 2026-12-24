@@ -133,12 +133,18 @@ func startServe(t *testing.T, stderr io.Writer, args ...string) string {
 // returns its address.
 func serveUntilCleanup(t *testing.T, stderr io.Writer, args ...string) string {
 	t.Helper()
+	return serveWithSeams(t, stderr, nil, args...)
+}
+
+// serveWithSeams is serveUntilCleanup with Main's test seams opts.
+func serveWithSeams(t *testing.T, stderr io.Writer, opts []Option, args ...string) string {
+	t.Helper()
 	setServerEnv(t, envListen, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	addrc := make(chan net.Addr, 1)
 	exit := make(chan int, 1)
 	go func() {
-		exit <- run(ctx, append([]string{"serve"}, args...), io.Discard, stderr, func(a net.Addr) { addrc <- a })
+		exit <- run(ctx, append([]string{"serve"}, args...), io.Discard, stderr, func(a net.Addr) { addrc <- a }, opts...)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -1594,5 +1600,74 @@ require_attestation_for_release_pr = false
 		admin, `{"reason":"should refuse"}`)
 	if code != http.StatusConflict || !strings.Contains(body, "release-pipeline-disabled") {
 		t.Fatalf("POST freeze on non-opted-in repo = %d (%s), want 409 release-pipeline-disabled", code, body)
+	}
+}
+
+// TestServeWiresReleaseControlForTheEnabledRepositoryOnly serves a hub whose
+// supervisor config enables release control for org/app and checks that its
+// release run routes reach the controller, the claim route verifies OIDC
+// tokens, and a repository without release control keeps refusing the writes.
+func TestServeWiresReleaseControlForTheEnabledRepositoryOnly(t *testing.T) {
+	privateHome(t)
+	clearForgeEnv(t)
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: hubstore.DriverSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"org/app", "org/off"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{PlanID: "plan-1", HubRepoID: "org/app", State: hubstore.ReleaseRunNeedsHuman})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeGH := newFakeGitHub(t, "release-please--branches--main", "1111111111111111111111111111111111111111")
+	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("a", 30)+"\n")
+	cfgPath := writeSupervisorConfig(t, fmt.Sprintf(`
+[forge]
+token_file = %q
+api_url = %q
+
+[release_pipeline]
+enabled = true
+
+[repos."org/app".release_control]
+enabled = true
+`, tok, fakeGH.srv.URL))
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + addr + "/api/v1"
+
+	// The controller answers what the run waits for: a person's decision.
+	code, body := api(t, http.MethodGet, base+"/repos/org%2Fapp/release-runs/"+run.RunID, admin, "")
+	if code != http.StatusOK || !strings.Contains(body, `"decision"`) {
+		t.Fatalf("GET run = %d (%s), want 200 with the controller's open decision request", code, body)
+	}
+	code, body = api(t, http.MethodPost, base+"/repos/org%2Fapp/release-runs/"+run.RunID+"/cancel", admin, `{"reason":"test"}`)
+	if code != http.StatusOK || !strings.Contains(body, hubstore.ReleaseRunCancelled) {
+		t.Fatalf("POST cancel = %d (%s), want 200 cancelled", code, body)
+	}
+	code, body = api(t, http.MethodPost, base+"/repos/org%2Foff/release-runs/x/cancel", admin, `{"reason":"test"}`)
+	if code != http.StatusConflict || !strings.Contains(body, "release-control-disabled") {
+		t.Fatalf("POST cancel on a repository without release control = %d (%s), want 409 release-control-disabled", code, body)
+	}
+
+	// The claim route is the OIDC tier: a hub token is no credential there.
+	code, body = api(t, http.MethodPost, base+"/release-steps/nope/claim", admin, `{"nonce":"n"}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("POST claim with a hub token = %d (%s), want 401 from the OIDC verifier", code, body)
 	}
 }

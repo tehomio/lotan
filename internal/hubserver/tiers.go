@@ -19,6 +19,13 @@ import (
 //
 // POST /api/v1/security/ingest/{source} is deliberately unlisted: it is an
 // admin-only machine route for CI and scanner webhooks, never a person's.
+//
+// The release control actions stay admin-only by being unlisted: attaching
+// release contents, reviews, soak extend and fail, cancel, lifting a finished
+// run's freeze (unfreeze), a plan's unfreeze, and taking or returning release
+// ownership (which also needs a recent sign-in). The release step claim and
+// result routes never reach this table: they accept only a GitHub Actions OIDC
+// token, checked before any session (requireAuth, releaseStepRoute).
 
 // viewerRoutes are the reads of hub state and its streams. Token and session
 // administration and terminal attach are not reads a viewer may make.
@@ -41,6 +48,8 @@ var viewerRoutes = map[string]bool{
 	"GET /api/v1/repos/{repoId}/release-qualifications":        true,
 	"GET /api/v1/repos/{repoId}/release-promotions":            true,
 	"GET /api/v1/repos/{repoId}/release-owner":                 true,
+	"GET /api/v1/repos/{repoId}/release-runs":                  true,
+	"GET /api/v1/repos/{repoId}/release-runs/{runId}":          true,
 	"GET /api/v1/repos/{repoId}/deploy-auth":                   true,
 	"GET /api/v1/repos/{repoId}/devops/summary":                true,
 	"GET /api/v1/repos/{repoId}/devops/series":                 true,
@@ -95,34 +104,39 @@ var operatorRoutes = map[string]bool{
 // promotion, opening the release train's capability window (it approves the
 // pending release-train card), waivers, supervisor-held approvals and the
 // routes that steer the supervisor: messages, control (including
-// self_release), release ownership, bead edits (create, labels, close) and
+// self_release), release ownership, bead edits (create, labels, close),
 // credential rotation (admin-only: it is in neither viewerRoutes nor
-// operatorRoutes). Dangerous approval cards, including security-cve-merge
-// and security-rotate, are checked in handleApprovalDecide and an
-// admin's escalation answer, which steers like a message, in
-// handleSupervisorEscalationAnswer. The admin token is never asked.
+// operatorRoutes), and resuming a release run, confirming its operator step or
+// unfreezing a release plan (each lets the run merge, release or roll out).
+// Dangerous approval cards, including security-cve-merge and security-rotate,
+// are checked in handleApprovalDecide and an admin's escalation answer, which
+// steers like a message, in handleSupervisorEscalationAnswer. The admin token
+// is never asked.
 var stepUpRoutes = map[string]bool{
-	"POST /api/v1/tokens":                                               true,
-	"DELETE /api/v1/tokens/{tokenId}":                                   true,
-	"POST /api/v1/clients/{clientId}/terminals":                         true,
-	"GET /api/v1/clients/{clientId}/terminals/attach":                   true,
-	"POST /api/v1/repos/{repoId}/deploy":                                true,
-	"PUT /api/v1/repos/{repoId}/deploy-auth":                            true,
-	"POST /api/v1/repos/{repoId}/rollback":                              true,
-	"POST /api/v1/repos/{repoId}/prs/{number}/merge":                    true,
-	"POST /api/v1/repos/{repoId}/release-plans/{planId}/promote":        true,
-	"POST /api/v1/repos/{repoId}/release-train/open":                    true,
-	"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":       true,
-	"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive": true,
-	"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":    true,
-	"POST /api/v1/supervisors/{supervisorId}/messages":                  true,
-	"POST /api/v1/supervisors/{supervisorId}/control":                   true,
-	"PUT /api/v1/repos/{repoId}/release-owner":                          true,
-	"DELETE /api/v1/repos/{repoId}/release-owner":                       true,
-	"POST /api/v1/repos/{repoId}/beads":                                 true,
-	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                       true,
-	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                  true,
-	"POST /api/v1/repos/{repoId}/security/rotate":                       true,
+	"POST /api/v1/tokens":                                                     true,
+	"DELETE /api/v1/tokens/{tokenId}":                                         true,
+	"POST /api/v1/clients/{clientId}/terminals":                               true,
+	"GET /api/v1/clients/{clientId}/terminals/attach":                         true,
+	"POST /api/v1/repos/{repoId}/deploy":                                      true,
+	"PUT /api/v1/repos/{repoId}/deploy-auth":                                  true,
+	"POST /api/v1/repos/{repoId}/rollback":                                    true,
+	"POST /api/v1/repos/{repoId}/prs/{number}/merge":                          true,
+	"POST /api/v1/repos/{repoId}/release-plans/{planId}/promote":              true,
+	"POST /api/v1/repos/{repoId}/release-train/open":                          true,
+	"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":             true,
+	"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive":       true,
+	"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":          true,
+	"POST /api/v1/supervisors/{supervisorId}/messages":                        true,
+	"POST /api/v1/supervisors/{supervisorId}/control":                         true,
+	"PUT /api/v1/repos/{repoId}/release-owner":                                true,
+	"DELETE /api/v1/repos/{repoId}/release-owner":                             true,
+	"POST /api/v1/repos/{repoId}/beads":                                       true,
+	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                             true,
+	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                        true,
+	"POST /api/v1/repos/{repoId}/security/rotate":                             true,
+	"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 true,
+	"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": true,
+	"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             true,
 }
 
 // Error codes of the role and re-authentication refusals.
