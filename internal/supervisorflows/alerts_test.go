@@ -736,6 +736,10 @@ func TestAlertsMCPStaleWatermarkEscalatesAndRecovers(t *testing.T) {
 	if staleWake == nil || staleWake.Severity != WakeEscalate || staleWake.Target != "prod|stale-watermark" {
 		t.Fatalf("stale wake = %+v, want alert-source-unavailable escalate for prod|stale-watermark", staleWake)
 	}
+	// Alerts that cannot be read hide every other incident: sev1.
+	if sev, _, _ := Classify(AlertsFlowName, staleWake.Kind, staleWake.Severity, staleWake.Facts); sev != Sev1 {
+		t.Fatalf("stale wake severity = %s, want sev1 (facts %v)", sev, staleWake.Facts)
+	}
 
 	// An intermediate tick inside the cadence keeps the level key emitted
 	// without re-waking the LLM.
@@ -851,15 +855,18 @@ func TestAlertsMCPStaleWatermarkEscalatesAndRecovers(t *testing.T) {
 		t.Fatalf("after %d fresh unacked intervals post-recovery, expected %q in %v", alertsSourceDownAfter, wantKey, r.Emitted)
 	}
 
-	// Under agy with the source's MCP server absent from runtime.mcp_servers,
-	// startup already owns mcp-server-missing, so stale-watermark is suppressed.
+	// Under agy with the source's MCP server absent from runtime.mcp_servers
+	// (the harness may provide it), the configuration proves nothing: a
+	// watermark that stops advancing still raises stale-watermark.
 	h.cfg.Runtime.Harness = config.SupervisorHarnessAgy
 	h.cfg.Runtime.MCPServers = nil
-	for i := range alertsSourceDownAfter + 1 {
+	raised := false
+	for range alertsSourceDownAfter + 1 {
 		h.now = h.now.Add(10 * time.Minute)
-		if r := run(); r.Emitted[wantKey] {
-			t.Fatalf("interval %d under agy with missing MCP server emitted %q", i, wantKey)
-		}
+		raised = raised || run().Emitted[wantKey]
+	}
+	if !raised {
+		t.Fatalf("under agy with the server only in the harness config, an unacked watermark never raised %q", wantKey)
 	}
 }
 

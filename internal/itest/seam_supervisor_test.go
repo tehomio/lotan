@@ -1653,31 +1653,32 @@ channel_patterns = ["alerts*"]
 `
 	w.userConfig(brokenCfg)
 
+	// Startup no longer raises mcp-server-missing from configuration alone
+	// (agy may provide the server itself): only the flow's no-target-repo
+	// escalation appears, and the LLM's record after a failed poll adds the
+	// second, as sev1.
 	p := w.startSupervisor(supID, outsideDir)
-	WaitFor(t, supFlowTimeout, "startup mcp-server-missing and flow no-target-repo escalations", func() bool {
-		recs := listEscalations()
-		var hasMCP, hasRepo bool
-		for _, r := range recs {
-			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|mcp-server-missing" {
-				hasMCP = true
-			}
+	WaitFor(t, supFlowTimeout, "flow no-target-repo escalation", func() bool {
+		for _, r := range listEscalations() {
 			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|no-target-repo" {
-				hasRepo = true
+				return true
 			}
 		}
-		return hasMCP && hasRepo
+		return false
 	})
-	if recs := listEscalations(); len(recs) != 2 {
-		t.Fatalf("after first run: escalations = %+v, want exactly 2 (one per source+reason)", recs)
+	if recs := listEscalations(); len(recs) != 1 {
+		t.Fatalf("after first run: escalations = %+v, want only no-target-repo (no startup mcp-server-missing)", recs)
 	}
-	// Running the skill's LLM escalation record command for either
-	// source+reason must deduplicate in place with the startup/flow escalation.
+	// The skill's LLM record command: mcp-server-missing (its poll failed) is
+	// created once as sev1; no-target-repo deduplicates with the flow's.
 	for _, tc := range []struct {
-		target  string
-		summary string
+		target      string
+		summary     string
+		wantCreated bool
 	}{
-		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon"},
-		{"zaphon-alerts|no-target-repo", "LLM observed missing target repo for zaphon-alerts"},
+		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon", true},
+		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon again", false},
+		{"zaphon-alerts|no-target-repo", "LLM observed missing target repo for zaphon-alerts", false},
 	} {
 		res := w.lotan(outsideDir, "supervisor", "escalation", "record",
 			"--flow", "alerts",
@@ -1689,13 +1690,17 @@ channel_patterns = ["alerts*"]
 			t.Fatalf("LLM escalation record (%s): exit %d\n%s%s", tc.target, res.Code, res.Stdout, res.Stderr)
 		}
 		var d struct {
-			Created bool `json:"created"`
+			Created    bool                           `json:"created"`
+			Escalation supervisorrun.EscalationRecord `json:"escalation"`
 		}
 		if err := json.Unmarshal([]byte(res.Stdout), &d); err != nil {
 			t.Fatalf("parse LLM escalation record %q: %v", res.Stdout, err)
 		}
-		if d.Created {
-			t.Fatalf("LLM escalation record (%s) created a duplicate instead of merging: %s", tc.target, res.Stdout)
+		if d.Created != tc.wantCreated {
+			t.Fatalf("LLM escalation record (%s) created = %v, want %v: %s", tc.target, d.Created, tc.wantCreated, res.Stdout)
+		}
+		if strings.HasSuffix(tc.target, "|mcp-server-missing") && d.Escalation.Severity != "sev1" {
+			t.Fatalf("unreadable alerts escalation severity = %q, want sev1: %s", d.Escalation.Severity, res.Stdout)
 		}
 	}
 	if recs := listEscalations(); len(recs) != 2 {

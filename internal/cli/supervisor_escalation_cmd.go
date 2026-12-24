@@ -178,6 +178,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		if f.Kind == "" || f.Summary == "" {
 			return refuseUsage(stderr, "supervisor escalation record needs --kind and --summary", supervisorEscalationUsage)
 		}
+		blindAlertsAtRisk(&f)
 	case "update", "answer", "resolve", "park", "unpark":
 		if verb == "answer" && strings.TrimSpace(answerText) == "" {
 			return refuseUsage(stderr, "supervisor escalation answer needs --text", supervisorEscalationUsage)
@@ -277,4 +278,22 @@ func escalationListText(recs []supervisorrun.EscalationRecord) string {
 		b.WriteString(line + "\n")
 	}
 	return term.ScrubTerminalText(strings.TrimRight(b.String(), "\n"))
+}
+
+// blindAlertsAtRisk makes an alert-source-unavailable record whose reason
+// ("<source>|<reason>" target) says the alerts really cannot be read put
+// production at risk when the caller named nothing at risk: with the alerts
+// blind nothing else would report an incident, so it is sev1.
+func blindAlertsAtRisk(f *supervisorrun.EscalationFields) {
+	if f.Kind != supervisorflows.AlertsWakeSourceDown || len(f.AtRisk) > 0 {
+		return
+	}
+	i := strings.LastIndex(f.Target, "|")
+	if i < 0 || !supervisorflows.AlertsReasonBlind(f.Target[i+1:]) {
+		return
+	}
+	f.AtRisk = []string{supervisorflows.AtRiskProduction}
+	if f.Impact == "" {
+		f.Impact = "Alerts from source " + f.Target[:i] + " cannot be read: a new incident would go unreported"
+	}
 }

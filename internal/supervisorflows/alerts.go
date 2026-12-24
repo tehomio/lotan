@@ -44,9 +44,10 @@ const (
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
 	// AlertsWakeSourceDown: a source failed several polls in a row, has a stale
 	// MCP watermark, has no resolvable target repository, or is reported
-	// unavailable by the startup MCP check or supervisor LLM. Flow, startup
-	// check, and LLM share this kind so they deduplicate into one open
-	// escalation per source+reason.
+	// unavailable by the supervisor LLM after its MCP poll failed. Flow and
+	// LLM share this kind so they deduplicate into one open escalation per
+	// source+reason. When the alerts really cannot be read (AlertsReasonBlind) it is
+	// sev1: nothing else would report an incident.
 	AlertsWakeSourceDown = "alert-source-unavailable"
 	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
 	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
@@ -621,6 +622,12 @@ func (a *AlertsFlow) sourceUnavailableWake(repo, name, reason, summary string, f
 	}
 	facts["source"] = name
 	facts["reason"] = reason
+	if AlertsReasonBlind(reason) {
+		// Alerts that cannot be read hide every other incident: nothing else
+		// would report a sev1, so this one is.
+		facts[FactAtRisk] = []string{AtRiskProduction}
+		facts[FactImpact] = "Alerts from source " + name + " cannot be read: a new incident would go unreported"
+	}
 	dedupKey := strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name, reason}, "|")
 	if a.StateStore != nil {
 		dedupKey = AlertsHubDedupPrefix + name + "|" + reason
@@ -634,6 +641,18 @@ func (a *AlertsFlow) sourceUnavailableWake(repo, name, reason, summary string, f
 		Facts:    facts,
 		DedupKey: dedupKey,
 	}
+}
+
+// AlertsReasonBlind reports whether an alert-source-unavailable reason means the
+// source's alerts really cannot be read (a poll failed, or the supervisor's MCP
+// poll never advanced the watermark), as opposed to a configuration gap such
+// as no target repository.
+func AlertsReasonBlind(reason string) bool {
+	switch reason {
+	case AlertsReasonPollFailed, AlertsReasonStaleWatermark, AlertsReasonMCPServerMissing:
+		return true
+	}
+	return false
 }
 
 // mcpWatermarkSignature returns a canonical digest of the supervisor-owned MCP
@@ -696,15 +715,10 @@ func (a *AlertsFlow) tickMCPSource(env Env, name string, src config.AlertSource,
 
 	// Hub-hosted AlertsFlow (StateStore != nil) has no supervisor-to-hub ack
 	// channel writing hub_flow_state, so stale-watermark tracking applies only
-	// to local alerts-state.json mode. When the agy startup check already knows
-	// this source's MCP server is missing from [supervisor.runtime.mcp_servers],
-	// suppress stale-watermark so one root cause does not open two escalations.
-	mcpMissing := mcpServerMissingForAgy(env.Config, src)
-	trackStale := a.StateStore == nil && !mcpMissing
-	if mcpMissing {
-		ss.MCPWakePending = false
-		ss.MCPUnackedPolls = 0
-	}
+	// to local alerts-state.json mode. A watermark that stops advancing is how
+	// a failed MCP poll shows, whatever [supervisor.runtime.mcp_servers] says:
+	// a harness (agy) may get the server from its own configuration.
+	trackStale := a.StateStore == nil
 	curWM := ""
 	if trackStale {
 		curWM = mcpWatermarkSignature(ss)
@@ -1631,24 +1645,6 @@ func allWantedChannelsCovered(src config.AlertSource, repoRoot string) bool {
 			continue
 		}
 		if strings.TrimSpace(src.ChannelRepos[p]) == "" {
-			return false
-		}
-	}
-	return true
-}
-
-// mcpServerMissingForAgy reports whether sup runs under the agy harness and
-// src.Server is absent from [supervisor.runtime.mcp_servers].
-func mcpServerMissingForAgy(sup config.Supervisor, src config.AlertSource) bool {
-	if sup.Runtime.Harness != config.SupervisorHarnessAgy {
-		return false
-	}
-	server := strings.TrimSpace(src.Server)
-	if server == "" {
-		return false
-	}
-	for _, s := range sup.Runtime.MCPServers {
-		if strings.TrimSpace(s.Name) == server {
 			return false
 		}
 	}
