@@ -104,7 +104,7 @@ func (s *Server) handleSupervisorHeartbeat(w http.ResponseWriter, r *http.Reques
 // denySupervisor writes and audits the 403 of a repository-scoped caller on a
 // supervisor whose credential scope it does not cover.
 func (s *Server) denySupervisor(w http.ResponseWriter, r *http.Request, id string) {
-	msg := fmt.Sprintf("token is not authorized for supervisor %q", id)
+	msg := supervisorRefusal(id)
 	s.auditDenied(r, "", msg)
 	writeError(w, http.StatusForbidden, "forbidden", msg)
 }
