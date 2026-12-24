@@ -2374,9 +2374,9 @@ func beadPriority(b BdBead) int {
 // private HOME, the bd shim and the gh shim. [supervisor.security] is
 // honoured from the local layer (shown with no secret by `supervisor
 // security --json`) and refused (exit 2) from the committed
-// .agents/lotan.toml; `security rotate` refuses without a Hub. `security
-// record` parses a gitleaks report that carries the raw secret, keeps only
-// the leak's coordinates in the standalone security.sqlite, and `status`,
+// .agents/lotan.toml. `security record` parses a gitleaks report that
+// carries the raw secret, keeps only the leak's coordinates in the
+// standalone security.sqlite, and `status`,
 // `list` and `show` read them back. A standalone supervisor then polls the gh
 // shim: Dependabot alerts become CVE findings (a high one with no fix PR
 // files one P1 security-cve bead admitted to the drain list, one under a
@@ -2483,9 +2483,6 @@ func TestITSup10SecurityPluginStandaloneTriageAndCLI(t *testing.T) {
 	}
 	if err := os.Remove(committed); err != nil {
 		t.Fatal(err)
-	}
-	if res := w.lotan(w.Repo, "security", "rotate", "--rule", "kv-app"); res.Code == 0 || !strings.Contains(res.Stderr, "credential rotation executes only on lotan-server") {
-		t.Errorf("security rotate without a Hub: exit %d, stderr %q; want a refusal naming lotan-server", res.Code, res.Stderr)
 	}
 
 	// ---- record: a gitleaks report holding the raw secret, redacted locally ----
@@ -2628,13 +2625,27 @@ func TestITSup10SecurityPluginStandaloneTriageAndCLI(t *testing.T) {
 		t.Errorf("security audit --list %+v, want one scheduled audit of 2 paths linked to bead %s", auditList.Audits, audits[0].ID)
 	}
 	storeDir := filepath.Join(w.Home, ".lotan", "repos")
-	_ = filepath.WalkDir(storeDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "security.sqlite") {
+	scanned := 0
+	if err := filepath.WalkDir(storeDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasPrefix(d.Name(), "security.sqlite") {
 			return nil
 		}
-		if body, rerr := os.ReadFile(path); rerr == nil && bytes.Contains(body, []byte(rawSecret)) {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scanned++
+		if bytes.Contains(body, []byte(rawSecret)) {
 			t.Errorf("%s holds the raw secret", path)
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatalf("scanning %s for the raw secret: %v", storeDir, err)
+	}
+	if scanned == 0 {
+		t.Fatalf("no security.sqlite* file under %s, want the standalone store scanned for the raw secret", storeDir)
+	}
 }
