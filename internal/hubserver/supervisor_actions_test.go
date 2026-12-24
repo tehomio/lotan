@@ -1199,6 +1199,61 @@ func TestBlanketDeployRouteReadsHoldAndGrantAfterTheTrackerReads(t *testing.T) {
 	}
 }
 
+// holdLiftStore lifts the repository's deploy_hold right after the first
+// release-train read once armed, as if an admin cleared it mid-request.
+type holdLiftStore struct {
+	hubstore.Store
+	armed  atomic.Bool
+	lifted atomic.Bool
+	// rereads counts the release-train reads after the hold was lifted.
+	rereads atomic.Int32
+}
+
+func (s *holdLiftStore) GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error) {
+	rt, err := s.Store.GetReleaseTrain(ctx, hubRepoID)
+	if s.lifted.Load() {
+		s.rereads.Add(1)
+	}
+	if err == nil && s.armed.CompareAndSwap(true, false) {
+		cleared := rt
+		cleared.DeployHold, cleared.HoldReason = false, ""
+		if err := s.Store.UpsertReleaseTrain(ctx, cleared); err != nil {
+			return rt, err
+		}
+		s.lifted.Store(true)
+	}
+	return rt, err
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A hold on the route's first release-train read skips the commit check, so
+// the deploy stays refused with deploy-hold even when the hold is lifted
+// before the last read: a commit nobody verified never runs.
+func TestDeployRouteHoldLiftedAfterTheFirstReadStaysRefused(t *testing.T) {
+	st := &holdLiftStore{Store: openTestStore(t)}
+	var checks atomic.Int32
+	b := newBlanketRouteChecking(t, st, func(context.Context, hubstore.Repo, string) error {
+		checks.Add(1)
+		return hubdeploy.ErrCommitNotOnDefaultBranch
+	}, deployBead("x-1"))
+	const commit = "abcdef1"
+	card := b.card("x-1", commit, hubstore.ApprovalApproved, ActorAdminTokenFile, "ship it")
+	if err := st.UpsertReleaseTrain(t.Context(), hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, DeployHold: true, HoldReason: "incident",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.armed.Store(true)
+	code, body := b.deploy("x-1", commit, card.ApprovalID)
+	if !st.lifted.Load() || st.rereads.Load() < 1 {
+		t.Fatalf("release-train reads after the hold was lifted = %d, want the hold re-read before the command", st.rereads.Load())
+	}
+	if code != http.StatusConflict || body["error"] != "deploy-hold" || b.runs() != 0 || checks.Load() != 0 {
+		t.Fatalf("deploy with the hold lifted after the first read = %d %v (runs=%d, commit checks=%d), want 409 deploy-hold, no run and no commit check",
+			code, body, b.runs(), checks.Load())
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A deploy a person approved needs no blanket grant, so the route does none
 // of the grant's tracker reads before it runs.

@@ -2579,7 +2579,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if commit != "" {
 		detail["commit"] = commit
 	}
-	if !rt.DeployHold {
+	// held is the first read's hold: the commit check is skipped under it,
+	// so the deploy stays refused with deploy-hold even if the hold is
+	// lifted before the last read (fail closed: an unverified commit never
+	// runs).
+	held := rt
+	if !held.DeployHold {
 		if commit == "" {
 			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", "deploy requires a commit SHA on the default branch")
 			return
@@ -2671,6 +2676,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.failInternal(w, r, ev, err)
 		return
+	}
+	if held.DeployHold && !rt.DeployHold {
+		rt = held
 	}
 	var blanket *hubstore.DeployAuth
 	if state != hubdeploy.ApprovalApproved {

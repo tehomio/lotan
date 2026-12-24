@@ -1039,7 +1039,12 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	if err != nil {
 		return true, fail("reading the release train: " + err.Error())
 	}
-	if !rt.DeployHold && d.VerifyCommit != nil {
+	// held records a hold on the first read: the commit check and the
+	// guardrail reads below are skipped under it, so the deploy stays
+	// refused with ErrDeployHold even if the hold is lifted before the last
+	// read (fail closed: never run a commit nobody verified).
+	held := rt.DeployHold
+	if !held && d.VerifyCommit != nil {
 		// Verify the commit before the reads that decide the deploy: the
 		// check may wait on a mirror fetch or clone, and a hold, revocation
 		// or label set meanwhile must still stop the command. A held deploy
@@ -1098,6 +1103,7 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	if rt, err = releaseTrain(ctx, d.Trains, repo); err != nil {
 		return true, fail("reading the release train: " + err.Error())
 	}
+	rt.DeployHold = rt.DeployHold || held
 	var (
 		blanketActive  bool
 		blanketGrantID string

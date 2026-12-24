@@ -1,6 +1,7 @@
 package hubsupervisor_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1650,9 +1651,32 @@ type verifyRunnerFixture struct {
 	verifyErr error
 	// during runs inside VerifyCommit, while the server would wait on git.
 	during func(t *testing.T)
+	// onTrainRead, when set, runs after the runner's n-th release-train read.
+	onTrainRead func(n int)
+	trainReads  int
+}
+
+// hookedTrains counts the runner's release-train reads and runs the fixture's
+// onTrainRead hook after each one.
+type hookedTrains struct{ f *verifyRunnerFixture }
+
+func (h hookedTrains) GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error) {
+	rt, err := h.f.st.GetReleaseTrain(ctx, hubRepoID)
+	h.f.trainReads++
+	if h.f.onTrainRead != nil {
+		h.f.onTrainRead(h.f.trainReads)
+	}
+	return rt, err
 }
 
 func newVerifyRunnerFixture(t *testing.T) *verifyRunnerFixture {
+	t.Helper()
+	return newVerifyRunnerFixtureDecidedBy(t, "")
+}
+
+// newVerifyRunnerFixtureDecidedBy is newVerifyRunnerFixture with the card
+// approved by decider, a person; "" settles it under the blanket grant.
+func newVerifyRunnerFixtureDecidedBy(t *testing.T, decider string) *verifyRunnerFixture {
 	t.Helper()
 	ctx := context.Background()
 	f := &verifyRunnerFixture{st: newStore(t), execs: &fakeRunner{}, sink: &fakeSink{}}
@@ -1673,7 +1697,16 @@ func newVerifyRunnerFixture(t *testing.T) *verifyRunnerFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant g by alice)"); err != nil {
+	resolve := func() error {
+		return approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant g by alice)")
+	}
+	if decider != "" {
+		resolve = func() error {
+			person := &hubsupervisor.Approvals{Store: f.st, Actor: decider, Now: func() time.Time { return now }}
+			return person.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved by "+decider)
+		}
+	}
+	if err := resolve(); err != nil {
 		t.Fatal(err)
 	}
 	f.tracker = newFakeDoltTracker("dep", beads.Record{ID: "dep-v", Title: "Ship", Labels: []string{"deploy"}})
@@ -1693,7 +1726,7 @@ func newVerifyRunnerFixture(t *testing.T) *verifyRunnerFixture {
 				Runner:   f.execs,
 			},
 			Approvals:  approvals,
-			Trains:     f.st,
+			Trains:     hookedTrains{f},
 			DeployAuth: f.st,
 			Audit:      f.st,
 			Adapter:    func(string, string) string { return "prod" },
@@ -1808,6 +1841,42 @@ func TestDeployRunnerHeldDeploySkipsCommitVerification(t *testing.T) {
 	}
 	if f.verifies != 0 {
 		t.Fatalf("VerifyCommit calls = %d, want 0 under deploy_hold", f.verifies)
+	}
+	f.refused(t, hubdeploy.ErrDeployHold.Error())
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A hold seen on the first release-train read skips the commit check, so the
+// deploy stays refused with ErrDeployHold even when the hold is lifted before
+// the last read: an unverified commit never runs.
+func TestDeployRunnerHoldLiftedAfterTheFirstReadStaysRefused(t *testing.T) {
+	for _, decider := range []string{"", "bob"} {
+		t.Run("decided by "+cmp.Or(decider, "blanket grant"), func(t *testing.T) {
+			testHoldLiftedAfterTheFirstRead(t, newVerifyRunnerFixtureDecidedBy(t, decider))
+		})
+	}
+}
+
+func testHoldLiftedAfterTheFirstRead(t *testing.T, f *verifyRunnerFixture) {
+	t.Helper()
+	f.setHold(t)
+	f.onTrainRead = func(n int) {
+		if n == 1 {
+			if err := f.st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{
+				HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if f.trainReads < 2 {
+		t.Fatalf("release-train reads = %d, want the hold re-read before the command", f.trainReads)
+	}
+	if f.verifies != 0 {
+		t.Fatalf("VerifyCommit calls = %d, want 0 under the first read's deploy_hold", f.verifies)
 	}
 	f.refused(t, hubdeploy.ErrDeployHold.Error())
 }
