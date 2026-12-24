@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +78,23 @@ type FlowReport struct {
 // it that the run no longer emitted may be closed.
 func (r FlowReport) Observed(repo string) bool {
 	return !r.Unobserved[""] && !r.Unobserved[repo]
+}
+
+// Keeps reports whether flow's run r keeps an escalation of flow, with dedup
+// key own and the keys merged into it, open by level: the run emitted one of
+// its keys, or a merged key belongs to another flow (DedupKeyFlow), whose run
+// alone can tell that condition is gone.
+func (r FlowReport) Keeps(flow, own string, merged []string) bool {
+	return r.Emitted[own] || slices.ContainsFunc(merged, func(k string) bool {
+		return r.Emitted[k] || DedupKeyFlow(k) != flow
+	})
+}
+
+// DedupKeyFlow is the flow a dedup key belongs to: its first "|" field, the
+// hub AlertsFlow's "alerts@hub" (AlertsHubDedupPrefix) read as AlertsFlowName.
+func DedupKeyFlow(key string) string {
+	flow, _, _ := strings.Cut(key, "|")
+	return strings.TrimSuffix(flow, "@hub")
 }
 
 // Counters is the supervisor's persisted reset-counter map (runtime-state.json

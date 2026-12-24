@@ -788,9 +788,12 @@ mentions its pull request, nor parked for any open bead (one naming its pull
 request or closeout epic, or a child of that epic); a quiet clear that leaves
 a sev1 open SHALL keep the operator's answer to it. Level pruning SHALL keep
 an escalation while the flow still emits its dedup key or any key merged into
-it (`SupervisorEscalation.merged_keys`). One alert SHALL be one card: a
-recorded escalation with the same `alert:` cause in the same repository
-updates the open one. A closeout Release Please PR's CI wait SHALL count from
+it (`SupervisorEscalation.merged_keys`), and while it holds a key merged from
+another flow, whose run alone can tell that condition is gone. One alert SHALL
+be one card: a recorded escalation with the same `alert:` cause in the same
+repository updates the open one ahead of a card about the same subject, never
+changes another card's cause, and, like any merge into an open card, never
+lowers its severity nor drops what it put at risk. A closeout Release Please PR's CI wait SHALL count from
 the first sight of its current head, so a merge to the base that moves the
 head is no stuck release. A parked escalation
 whose state gets worse (`supervisorflows.Worse`) SHALL reopen `needs_decision`

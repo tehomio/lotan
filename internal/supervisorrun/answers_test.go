@@ -114,6 +114,39 @@ func TestOneSubjectIsOneEscalationAcrossHeadSHAs(t *testing.T) {
 	}
 }
 
+// TestAMergedKeyOfAnotherFlowKeepsTheCard pins that a closeout release-failed
+// sev1 merged into an open unblock epic-wedged card on the same epic survives
+// the unblock flow's level prune: only closeout's run can say its key is
+// gone, and its repeat key never wakes again.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestAMergedKeyOfAnotherFlowKeepsTheCard(t *testing.T) {
+	now := newFakeClock().Now()
+	var s RuntimeState
+	wedged := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeEpicWedged, Severity: supervisorflows.WakeEscalate, Repo: "r1", Target: "e1", Summary: "epic drain e1 is wedged",
+		Facts: map[string]any{"epic": "e1"}, DedupKey: "unblock|epic-wedged|c1|e1",
+	}.Normalize(supervisorflows.UnblockFlowName, now)
+	failed := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate, Repo: "r1", Target: "e1", Summary: "release failed for epic e1",
+		Facts: map[string]any{
+			"epic": "e1", supervisorflows.FactAtRisk: []string{supervisorflows.AtRiskRelease}, supervisorflows.FactBlocking: true,
+		},
+		DedupKey: "closeout|release-failed|e1|https://ci/run/1",
+	}.Normalize(supervisorflows.CloseoutFlowName, now)
+	seedEscalation(&s, wedged, true, now, time.Time{})
+	seedEscalation(&s, failed, true, now, time.Time{})
+	if len(s.Escalations) != 1 || s.Escalations[0].Severity != supervisorflows.Sev1 || s.Escalations[0].Flow != supervisorflows.UnblockFlowName {
+		t.Fatalf("escalations = %+v, want one sev1 unblock card for the epic", s.Escalations)
+	}
+	if closed := pruneEscalations(&s, supervisorflows.UnblockFlowName, supervisorflows.FlowReport{Emitted: map[string]bool{}}, now); len(closed) != 0 {
+		t.Fatalf("unblock prune closed %+v while closeout still owns its merged key", closed)
+	}
+	if got := RuntimeStateProto(s, false).GetEscalations(); len(got) != 1 || !slices.Contains(got[0].GetMergedKeys(), failed.DedupKey) {
+		t.Fatalf("hub escalations = %v, want the card with closeout's merged key", got)
+	}
+}
+
 func TestDismissKeepsTheAnswerAndCauseGoneForgetsIt(t *testing.T) {
 	ctx := context.Background()
 	clock := newFakeClock()

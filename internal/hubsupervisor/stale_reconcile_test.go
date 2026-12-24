@@ -675,8 +675,9 @@ func TestPruneClearedNeverClosesASev1ForQuiet(t *testing.T) {
 // TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted pins N1 of the
 // release review: a release-failed sev1 the runner merged into an open
 // release-pr-approval card (the head moved and its CI went red) stays open on
-// a server closeout run that emits only the merged key, while a card none of
-// whose keys the run emitted still closes.
+// a server closeout run that emits only the merged key, as does a card holding
+// a key merged from another flow (QA N1), while a card none of whose keys the
+// run emitted still closes.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted(t *testing.T) {
@@ -702,6 +703,9 @@ func TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted(t *testing.T) {
 	relay := newFakeEscalations("sup-1",
 		approval("e-card", key(supervisorflows.WakeReleaseFailed, shaB)),
 		approval("e-stale"),
+		// An unblock epic-wedged wake merged in: only unblock's run can
+		// tell it is gone.
+		approval("e-cross", "unblock|epic-wedged|c1|e1"),
 	)
 	cfg := config.DefaultSupervisor()
 	cfg.Closeout.Enabled = true
@@ -723,7 +727,7 @@ func TestPruneLevelKeepsACardWhileAMergedKeyIsStillEmitted(t *testing.T) {
 	if err := h.RunFlow(ctx, supervisorflows.CloseoutFlowName); err != nil {
 		t.Fatal(err)
 	}
-	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-card:needs_decision"}) {
-		t.Fatalf("escalations = %v, want e-card kept by its merged release-failed key and e-stale closed", got)
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-card:needs_decision", "e-cross:needs_decision"}) {
+		t.Fatalf("escalations = %v, want e-card kept by its merged release-failed key, e-cross by unblock's key, e-stale closed", got)
 	}
 }

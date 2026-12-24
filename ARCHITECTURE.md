@@ -196,8 +196,9 @@ which journals the agent's lifetime and forwards signals.
   from the flow name alone, plus what is at risk, a `subject` that merges
   escalations about the same thing, a `cause` whose disappearance closes
   it (a record with the same `alert:` cause merges too, so one alert is one
-  card), and the `merged_keys` of later wakes merged into it, so the hub's
-  level pruning keeps it open while any of its keys is still reported. The hub (`internal/hubserver/registry_escalations.go`) stamps
+  card; a merge never lowers its severity), and the `merged_keys` of later
+  wakes merged into it, so the hub's level pruning keeps it open while any of
+  its keys is still reported or one of them belongs to another flow. The hub (`internal/hubserver/registry_escalations.go`) stamps
   `checked_at` and `needs_you` on every state it stores or serves. Only an
   unanswered `needs_decision` sev1 whose cause the hub has checked counts as
   needs-you; the rest, plus the recently closed, is the digest.

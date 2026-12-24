@@ -1557,7 +1557,8 @@ the card's target in the same repository (a leading `#` ignored) or its bead.
 The hub keeps the rest honest itself. After each successful run of a server
 flow with tracked kinds it resolves the escalations of those kinds whose key,
 and every key the runner merged into it (`SupervisorEscalation.merged_keys`),
-the run no longer emitted, as the runner does for local flows, skipping a
+the run no longer emitted (one holding a key merged from another flow stays
+open: only that flow's run can tell it is gone), as the runner does for local flows, skipping a
 repository the run could not read and every one while the flow backs off
 (an escalation with no repository closes only for the hub-wide `vault`). Every minute a
 stale reconciler, over hub repositories only, resolves an escalation whose

@@ -688,7 +688,8 @@ func isHubAlertsEscalation(flow, dedupKey string) bool {
 // PruneLevel resolves every open escalation of flow whose kind is one of
 // kinds (the flow's level kinds) and whose dedup key, and every key merged
 // into it, the flow's latest successful run, rep, no longer emitted: the
-// condition no longer holds. An
+// condition no longer holds. One holding a key merged from another flow is
+// kept (FlowReport.Keeps): only that flow's run can tell it is gone. An
 // escalation of a repository the run could not observe (rep.Unobserved) is
 // kept, as is every one when the run observed nothing. Only escalations of a
 // hub repository, or of a hub-wide flow with no repository, are touched, so a
@@ -715,7 +716,7 @@ func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []s
 	}
 	for _, sup := range sups {
 		for _, e := range sup.Escalations {
-			if e.GetFlow() != flow || !slices.Contains(kinds, e.GetKind()) || escalationEmitted(e, rep) {
+			if e.GetFlow() != flow || !slices.Contains(kinds, e.GetKind()) || rep.Keeps(flow, e.GetDedupKey(), e.GetMergedKeys()) {
 				continue
 			}
 			if flow == supervisorflows.AlertsFlowName && !isHubAlertsEscalation(flow, e.GetDedupKey()) {
@@ -731,12 +732,6 @@ func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []s
 			r.resolve(ctx, sup.SupervisorID, e, "flow "+flow+" no longer reports it", true)
 		}
 	}
-}
-
-// escalationEmitted reports whether rep emitted e's dedup key or any key
-// merged into it: a later condition merged into the card keeps it open.
-func escalationEmitted(e *hubpb.SupervisorEscalation, rep supervisorflows.FlowReport) bool {
-	return rep.Emitted[e.GetDedupKey()] || slices.ContainsFunc(e.GetMergedKeys(), func(k string) bool { return rep.Emitted[k] })
 }
 
 // repoFacts lazily reads one repository's open pull requests and unfinished
