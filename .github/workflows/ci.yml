@@ -207,11 +207,14 @@ jobs:
       # output is printed readably), and `go test -timeout` plus the job
       # timeout are the hard stops for a hang.
       #
-      # The wall-clock gate normalizes for runner speed: a fixed
-      # single-threaded CPU probe is timed on this runner before and after the
+      # The wall-clock gate normalizes for runner speed: a fixed CPU probe is
+      # run as one copy per vCPU (`nproc` processes at once, as loaded as the
+      # parallel multi-process suite keeps the runner) before and after the
       # suite, and a slower runner scales the elapsed time down by
-      # probe_ms / ref_ms (never up, capped at 2x). The step after the record
-      # step warns above the 60s budget (raw), fails above the 75s ceiling
+      # probe_ms / ref_ms (never up, capped at 2x). The parallel run catches a
+      # runner whose single thread is fast but whose vCPUs slow down when all
+      # are busy, as the suite keeps them (lotan-drz2g). The step after the
+      # record step warns above the 60s budget (raw), fails above the 75s ceiling
       # (normalized) and fails above the 150s hard stop (raw), so an all-green
       # run never fails only because the shared runner is slow, while a real
       # slowdown and a hang still fail the job. `lotan devops check` has no
@@ -227,28 +230,39 @@ jobs:
           # Hard stop for hangs and gross regressions, independent of the
           # runner-speed calibration (2x the fail threshold).
           hard_stop=$((limit * 2))
-          # Fixed single-threaded CPU reference workload. ref_ms is its time on
-          # a fast shared runner.
-          ref_ms=1500
+          # Fixed CPU reference workload, a 20M-iteration Python loop. probe_ms N
+          # runs N copies of it as separate processes at once and prints the
+          # wall time until the last one ends. ref_ms is that time with one
+          # copy per vCPU on a fast (AWS-hosted, 4 vCPU) shared runner, so such
+          # a runner scales x1.00: measured 2927ms there (one copy 1466ms)
+          # against 4372ms on an Azure-hosted runner (PR #825, run 51650512927).
+          ref_ms=2900
+          workers=$(nproc)
           probe_ms() {
             python3 -c '
-          import time
+          import subprocess, sys, time
+          loop = "x = 0\nfor i in range(20_000_000):\n    x = (x + i * i) % 1000003\n"
           t = time.perf_counter()
-          x = 0
-          for i in range(20_000_000):
-              x = (x + i * i) % 1000003
-          print(int((time.perf_counter() - t) * 1000))'
+          procs = [subprocess.Popen([sys.executable, "-c", loop]) for _ in range(int(sys.argv[1]))]
+          if any([p.wait() for p in procs]):
+              sys.exit("a probe process failed")
+          print(int((time.perf_counter() - t) * 1000))' "$1"
           }
           jsonl="$RUNNER_TEMP/itest.jsonl"
-          probe_before=$(probe_ms)
+          # The one-copy time is printed only to show how much the runner
+          # slows down when every vCPU is busy; the parallel time decides.
+          single_before=$(probe_ms 1)
+          probe_before=$(probe_ms "$workers")
           start=$SECONDS
           set +e
           GO_TEST_FLAGS="-json -timeout ${hard_stop}s" mise run -q --skip-deps go:test:it > "$jsonl"
           status=$?
           set -e
           elapsed=$((SECONDS - start))
-          probe_after=$(probe_ms)
+          probe_after=$(probe_ms "$workers")
+          single_after=$(probe_ms 1)
           probe=$(((probe_before + probe_after) / 2))
+          single=$(((single_before + single_after) / 2))
           scale=$((probe * 100 / ref_ms))
           if [ "$scale" -lt 100 ]; then scale=100; fi
           if [ "$scale" -gt 200 ]; then scale=200; fi
@@ -258,6 +272,8 @@ jobs:
             echo "limit=$limit"
             echo "hard_stop=$hard_stop"
             echo "ref_ms=$ref_ms"
+            echo "workers=$workers"
+            echo "single=$single"
             echo "probe=$probe"
             echo "scale=$scale"
             echo "elapsed=$elapsed"
@@ -314,7 +330,7 @@ jobs:
         run: |
           # shellcheck disable=SC1091
           . "$RUNNER_TEMP/itest-timing.env"
-          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s, hard stop ${hard_stop}s)"
+          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms with ${workers} parallel copies (one copy ${single}ms) vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s, hard stop ${hard_stop}s)"
           if [ "$elapsed" -gt "$hard_stop" ]; then
             echo "::error::the Tier-1 integration suite took ${elapsed}s, over the ${hard_stop}s hard stop"
             exit 1
