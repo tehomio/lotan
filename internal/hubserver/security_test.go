@@ -857,3 +857,44 @@ func TestSecurityRotateAuditsConfiguredRuleAndResolvesFindingID(t *testing.T) {
 		t.Fatalf("GET rotations = %d, holds the raw finding ID: %s", code, raw)
 	}
 }
+
+// A repo segment of the request path is caller text until the store resolves
+// it: a refused or failed request records it through SafeIdentifier in the
+// repo column and the target, and an unconfigured webhook source is recorded
+// the same way. A resolved repo ID keeps its own text.
+func TestAuditRowsCarryNoRawPathRepoOrWebhookSource(t *testing.T) {
+	const rawHex = "0123456789abcdef0123456789abcdef01234567"
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	wh := &fakeSecurityWebhook{tokens: map[string]string{"ci-generic": "whsec-ci-generic-0123456789abcdef"}, store: st}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh, SecurityRotator: &fakeSecurityRotator{}})
+	sup := mintRoleToken(t, base, "sup", hubstore.RoleSupervisor, []string{"org/other"})
+
+	for _, raw := range []string{auditScrubGHP, rawHex} {
+		// A human-only route (refused before the scope check) and a scoped
+		// route (refused by supervisorRepoAllowed).
+		if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/repos/"+raw+"/security/rotate", sup, `{"rule":"x"}`); code != http.StatusForbidden {
+			t.Fatalf("supervisor rotate on %q = %d %v, want 403", raw, code, body)
+		}
+		if code, body := apiJSON(t, http.MethodGet, base+"/api/v1/repos/"+raw+"/prs", sup, ""); code != http.StatusForbidden {
+			t.Fatalf("supervisor prs on %q = %d %v, want 403", raw, code, body)
+		}
+		// The unauthenticated 401 path of the security ingest webhook route.
+		if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/security/ingest/"+raw, "", `{}`); code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated ingest source %q = %d %v, want 401", raw, code, body)
+		}
+		if code, body := apiJSON(t, http.MethodGet, base+"/api/v1/repos/"+raw+"/security/summary", testToken, ""); code != http.StatusNotFound || strings.Contains(fmt.Sprint(body), raw) {
+			t.Fatalf("unknown repo summary = %d %v, want a 404 that does not echo %q", code, body, raw)
+		}
+	}
+	assertAuditHasNoRaw(t, base, st, auditScrubGHP, rawHex)
+
+	// The repo the server resolved keeps its ID in the row.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", sup, `{"rule":"x"}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor rotate on the resolved repo = %d %v, want 403", code, body)
+	}
+	rows := auditRows(t, base, testToken, "action=api.request&repo="+url.QueryEscape(actionRepo))
+	if !hasAudit(rows, "api.request", AuditDenied, "supervisor", "POST "+actionRepoURL+"/security/rotate") {
+		t.Fatalf("resolved repo lost its ID in the denied row: %v", rows)
+	}
+}

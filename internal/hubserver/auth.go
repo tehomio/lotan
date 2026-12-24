@@ -33,6 +33,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/oidcrp"
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // SessionCookie is the browser session cookie: the admin-token cookie POST
@@ -976,7 +977,7 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 				return r, false
 			}
 			if !allowed {
-				msg := fmt.Sprintf("%s token is not authorized for %s %q", p.Role, wr.label, source)
+				msg := fmt.Sprintf("%s token is not authorized for %s %q", p.Role, wr.label, security.SafeIdentifier(source, 128))
 				wr.audit(r, source, AuditDenied, msg, nil)
 				writeError(w, http.StatusForbidden, "forbidden", msg)
 				return r, false
@@ -1037,7 +1038,9 @@ func securityIngestSource(r *http.Request) (string, bool) {
 // by httpPrincipal or grpcPrincipal.
 func (s *Server) authenticateSecurityIngest(w http.ResponseWriter, r *http.Request, source string) (*http.Request, bool) {
 	audit := func(r *http.Request, source, outcome, reason string, detail any) {
-		s.auditSecurityIngest(r, "", source, outcome, reason, detail)
+		// source is the caller's path text until a configured webhook
+		// matches it, so the row carries it through SafeIdentifier.
+		s.auditSecurityIngest(r, "", security.SafeIdentifier(source, 128), outcome, reason, detail)
 	}
 	if s.opts.SecurityWebhooks != nil {
 		return s.authenticateWebhookRoute(w, r, source, webhookRoute{
@@ -1099,7 +1102,7 @@ func (s *Server) auditDenied(r *http.Request, hubRepoID, reason string) {
 		return
 	}
 	err := s.audit(r.Context(), AuditEvent{
-		Repo: hubRepoID, Action: "api.request", Target: r.Method + " " + r.URL.EscapedPath(),
+		Repo: hubRepoID, Action: "api.request", Target: s.auditRequestTarget(r),
 		Outcome: AuditDenied, Reason: reason,
 	})
 	if err != nil {
@@ -1426,7 +1429,7 @@ func (s *Server) supervisorRepoAllowed(w http.ResponseWriter, r *http.Request, p
 	case p.AllowsRepo(repo.RepoName):
 		return true
 	}
-	msg := fmt.Sprintf("token is not authorized for repository %q", hubRepoID)
+	msg := fmt.Sprintf("token is not authorized for repository %q", security.SafeIdentifier(hubRepoID, 128))
 	s.auditDenied(r, hubRepoID, msg)
 	writeError(w, http.StatusForbidden, "forbidden", msg)
 	return false

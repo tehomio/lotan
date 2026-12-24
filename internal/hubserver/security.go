@@ -595,7 +595,7 @@ func (s *Server) securityReadRepo(w http.ResponseWriter, r *http.Request) (hubst
 	repo, err := st.GetRepo(r.Context(), r.PathValue("repoId"))
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.ScrubLine(r.PathValue("repoId"), 128))
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.SafeIdentifier(r.PathValue("repoId"), 128))
 		return nil, hubstore.Repo{}, false
 	case err != nil:
 		s.log.Error("security read failed", "op", "get repo", "err", err)
@@ -624,7 +624,7 @@ func (s *Server) securityActionRepo(w http.ResponseWriter, r *http.Request, acti
 	repo, err := st.GetRepo(r.Context(), r.PathValue("repoId"))
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.ScrubLine(r.PathValue("repoId"), 128))
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.SafeIdentifier(r.PathValue("repoId"), 128))
 		return nil, hubstore.Repo{}, false
 	case err != nil:
 		s.log.Error("security action failed", "action", action, "op", "get repo", "err", err)

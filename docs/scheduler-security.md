@@ -264,6 +264,13 @@ string such as a 32-hex ID is redacted too.
   for a resolved repository records its own ID; the response still echoes only
   the caller's reference, so an unauthorized and an unknown repository stay
   indistinguishable.
+- **Refused or failed requests (`api.request` rows).** The repo column and the
+  target's `/repos/{repoId}` segment are caller text unless the store resolves
+  the ID. A clean ID (`qa/alpha`) or one the store resolves is recorded
+  verbatim; any other is `[REDACTED]` (`auditRepoRef`, applied to every audit
+  row). A security-ingest denial for an unconfigured `{source}` records it
+  through `SafeIdentifier`, and the `no such hub repository` 404 echoes the
+  caller's ID the same way.
 - **Manual rotation.** The rule is caller text until the executor resolves it,
   and the executor accepts an unknown rule so it can report it. The row's
   target and `detail.rule`, and every refusal message, carry

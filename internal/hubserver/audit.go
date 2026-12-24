@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // Audit outcomes, re-exported so action handlers need no hubstore import.
@@ -90,7 +92,7 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
 		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID, ActorSubject: p.Subject,
-		HubRepoID: ev.Repo, Action: ev.Action, Target: ev.Target,
+		HubRepoID: s.auditRepoRef(ctx, ev.Repo), Action: ev.Action, Target: ev.Target,
 		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
 	})
 	if err != nil {
@@ -98,6 +100,48 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	}
 	markAudited(ctx)
 	return nil
+}
+
+// auditRepoRef returns the repo value an audit row may carry for id. A repo id
+// that is provably clean (security.SafeIdentifier leaves it unchanged, as for
+// qa/alpha) is recorded verbatim, and so is a token-like id the store resolves
+// to one of its own repos. Anything else is caller text the server never
+// matched to a repo (an unknown path segment or query value), recorded as the
+// redaction placeholder. A store error fails closed the same way.
+func (s *Server) auditRepoRef(ctx context.Context, id string) string {
+	if id == "" || security.SafeIdentifier(id, 128) == id {
+		return id
+	}
+	if s.opts.Store != nil {
+		if _, err := s.opts.Store.GetRepo(ctx, id); err == nil {
+			return id
+		}
+	}
+	return redact.Placeholder
+}
+
+// auditRequestTarget is the Target of an api.request row: the method and the
+// request path, with the {repoId} segment of /api/v1/repos/{repoId}/... shown
+// through auditRepoRef so an unresolved caller-supplied id never lands in the
+// row. A path that is not canonical (apiSegments fails closed) is recorded
+// verbatim only when it is provably clean, else as the placeholder.
+func (s *Server) auditRequestTarget(r *http.Request) string {
+	esc := r.URL.EscapedPath()
+	seg, ok := apiSegments(r)
+	if !ok {
+		if security.SafeIdentifier(esc, 512) != esc {
+			esc = redact.Placeholder
+		}
+		return r.Method + " " + esc
+	}
+	if len(seg) >= 4 && seg[2] == "repos" {
+		if ref := s.auditRepoRef(r.Context(), seg[3]); ref != seg[3] {
+			parts := strings.Split(esc[1:], "/")
+			parts[3] = ref
+			esc = "/" + strings.Join(parts, "/")
+		}
+	}
+	return r.Method + " " + esc
 }
 
 func encodeAuditDetail(v any, declared string) ([]byte, error) {

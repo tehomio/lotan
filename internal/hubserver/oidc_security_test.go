@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/oidcrp/oidcrptest"
 	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -212,5 +213,26 @@ func TestOIDCApprovingASecurityCardIsAdminOnlyWithARecentSignIn(t *testing.T) {
 	}
 	if merges := prs.merges(); len(merges) != 1 || merges[0].Number != 77 {
 		t.Fatalf("merges = %+v, want #77", merges)
+	}
+}
+
+// A person's refused or failed change on a repo the store does not know leaves
+// no raw path segment in the api.request row, in the repo column or the target.
+func TestOIDCAuditRowsCarryNoRawPathRepo(t *testing.T) {
+	h, _, _, _ := securityOIDCHub(t)
+	const raw = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	for _, u := range []oidcrptest.User{viewer, boss} {
+		cookie := h.session(hostA, u)
+		r, b := h.call(http.MethodPost, hostA, "/api/v1/repos/"+raw+"/security/rotate", `{"rule":"x"}`, as(cookie, hostA))
+		if r.StatusCode != http.StatusForbidden && r.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s rotate on an unknown repo = %d %s, want 403 or 404", u.Username, r.StatusCode, b)
+		}
+	}
+	rows := h.audit("api.request")
+	if len(rows) < 2 {
+		t.Fatalf("api.request rows = %+v, want one per person", rows)
+	}
+	if dump, err := json.Marshal(rows); err != nil || strings.Contains(string(dump), raw) {
+		t.Fatalf("api.request rows hold the raw path repo (%v): %s", err, dump)
 	}
 }
