@@ -121,6 +121,9 @@ type AuditEntry struct {
 	ActorRole    string
 	ActorName    string
 	ActorTokenID string
+	// ActorSubject is the identity provider's subject for a signed-in person
+	// (ActorName is then "oidc:<username>"); empty for token actors.
+	ActorSubject string
 	HubRepoID    string
 	Action       string // e.g. "pr.merge", "deploy.exec", "release_train.open"
 	Target       string
@@ -526,7 +529,7 @@ func (s *sqlStore) WithdrawApproval(ctx context.Context, id, by, note string, no
 // rows when no caller actor name is supplied.
 const DefaultHubActor = "lotan-server"
 
-const auditCols = `audit_id, at, actor_role, actor_name, actor_token_id, hub_repo_id, action, target, outcome, reason, detail_json`
+const auditCols = `audit_id, at, actor_role, actor_name, actor_token_id, hub_repo_id, action, target, outcome, reason, detail_json, actor_subject`
 
 func (s *sqlStore) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
 	switch {
@@ -543,9 +546,9 @@ func (s *sqlStore) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, e
 	}
 	e.DetailJSON = orEmptyJSON(e.DetailJSON)
 	e.At = e.At.UTC()
-	_, err := s.exec(ctx, `INSERT INTO hub_action_audit (`+auditCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(ctx, `INSERT INTO hub_action_audit (`+auditCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.AuditID, formatTime(e.At), e.ActorRole, e.ActorName, e.ActorTokenID, e.HubRepoID, e.Action, e.Target,
-		e.Outcome, e.Reason, e.DetailJSON)
+		e.Outcome, e.Reason, e.DetailJSON, e.ActorSubject)
 	if err != nil {
 		return AuditEntry{}, err
 	}
@@ -579,7 +582,7 @@ func (s *sqlStore) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, 
 			at string
 		)
 		if err := rows.Scan(&e.AuditID, &at, &e.ActorRole, &e.ActorName, &e.ActorTokenID, &e.HubRepoID, &e.Action,
-			&e.Target, &e.Outcome, &e.Reason, &e.DetailJSON); err != nil {
+			&e.Target, &e.Outcome, &e.Reason, &e.DetailJSON, &e.ActorSubject); err != nil {
 			return nil, err
 		}
 		if e.At, err = parseTime(at); err != nil {
