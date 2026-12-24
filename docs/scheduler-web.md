@@ -180,6 +180,13 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
 #                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
+# [repos."owner/repo".release_control]
+#                                   enabled (off by default; needs [release_pipeline] for the repo and a server forge),
+#                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
+#                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
+#                                   rollout_repo / rollout_file / rollout_marker (set together), rollout_branch,
+#                                   rollout_workflows, instance_pin_prefix, fleet (versioned-artifact only);
+#                                   [..release_control.operator_targets."<name>"] workflow, repo, ref
 
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only

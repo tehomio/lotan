@@ -769,3 +769,135 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleasePipeline(t *testing.T)
 		})
 	}
 }
+
+const releaseControlPrelude = `
+[release_pipeline]
+enabled = true
+`
+
+func TestParseSupervisorConfigReleaseControl(t *testing.T) {
+	t.Run("defaults to off", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig(releaseControlPrelude)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.releaseControlActive() || cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "org/app"}).Enabled {
+			t.Fatal("release control is on without a [repos.<id>.release_control] table")
+		}
+		if cfg.releaseOperatorTargets() != nil {
+			t.Fatal("operator targets resolve without release control")
+		}
+	})
+
+	t.Run("full policy", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig(releaseControlPrelude + `
+[repos."Tehomio/Lotan".release_control]
+enabled = true
+max_attempts = 2
+soak_minutes = 30
+soak_minutes_high_risk = 90
+gate_paths = [".github/workflows/**", ".config/mise/**"]
+rollout_repo = "tehomio/tevel"
+rollout_file = "infra/layers/50-platform/lotan-server/helmrelease.yaml"
+rollout_marker = "flux-system:lotan-server:tag"
+rollout_branch = "main"
+fleet = true
+
+[repos."Tehomio/Lotan".release_control.operator_targets."tf/vault-prod"]
+workflow = "release_tf_vault_prod.yml"
+repo = "tehomio/tevel"
+ref = "release"
+
+[repos."Tehomio/Lotan".release_control.operator_targets."moloch/prod"]
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol := cfg.ReleaseControlPolicy(hubstore.Repo{HubRepoID: "x", RepoName: "tehomio/lotan"})
+		want := hubsupervisor.ReleaseControlRepoPolicy{
+			Enabled: true, MaxAttempts: 2, SoakMinutes: 30, SoakMinutesHighRisk: 90,
+			GatePaths:   []string{".github/workflows/**", ".config/mise/**"},
+			RolloutRepo: "tehomio/tevel", RolloutFile: "infra/layers/50-platform/lotan-server/helmrelease.yaml",
+			RolloutMarker: "flux-system:lotan-server:tag", RolloutBranch: "main", Fleet: true,
+			OperatorTargets: map[string]hubsupervisor.ReleaseOperatorTarget{
+				"tf/vault-prod": {Repo: "tehomio/tevel", Workflow: "release_tf_vault_prod.yml", Ref: "release"},
+				"moloch/prod":   {Repo: "tehomio/lotan"},
+			},
+		}
+		if !reflect.DeepEqual(pol, want) {
+			t.Fatalf("ReleaseControlPolicy = %+v, want %+v", pol, want)
+		}
+		// Only a target with a workflow can be claimed by a job; the claim
+		// route sees the full ref of the token.
+		resolve := cfg.releaseOperatorTargets()
+		got, ok := resolve("tf/vault-prod")
+		if !ok || got.Repository != "tehomio/tevel" || got.Workflow != "release_tf_vault_prod.yml" || got.Ref != "refs/heads/release" {
+			t.Fatalf("operator target = %+v, %v", got, ok)
+		}
+		if _, ok := resolve("moloch/prod"); ok {
+			t.Fatal("a target with no workflow is claimable")
+		}
+	})
+
+	t.Run("a repository may disable it without the pipeline", func(t *testing.T) {
+		if _, err := ParseSupervisorConfig("[repos.\"org/app\".release_control]\nenabled = false\nmax_attempts = 3\n"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("refusals name the key", func(t *testing.T) {
+		repo := "[repos.\"org/app\".release_control]\nenabled = true\n"
+		for name, tc := range map[string]struct{ doc, wantErr string }{
+			"too many attempts":        {releaseControlPrelude + repo + "max_attempts = 4\n", "max_attempts"},
+			"zero attempts":            {releaseControlPrelude + repo + "max_attempts = 0\n", "max_attempts"},
+			"short soak":               {releaseControlPrelude + repo + "soak_minutes = 14\n", "soak_minutes"},
+			"long high risk soak":      {releaseControlPrelude + repo + "soak_minutes_high_risk = 1441\n", "soak_minutes_high_risk"},
+			"high risk shorter":        {releaseControlPrelude + repo + "soak_minutes = 180\n", "soak_minutes_high_risk"},
+			"unknown key":              {releaseControlPrelude + repo + "bogus = 1\n", "bogus"},
+			"unknown operator key":     {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.operator_targets.\"tf/x\"]\nbogus = 1\n", "bogus"},
+			"bad glob":                 {releaseControlPrelude + repo + "gate_paths = [\"[\"]\n", "gate_paths"},
+			"rollout file escapes":     {releaseControlPrelude + repo + "rollout_repo = \"o/r\"\nrollout_file = \"../x.yaml\"\nrollout_marker = \"m\"\n", "rollout_file"},
+			"partial rollout":          {releaseControlPrelude + repo + "rollout_file = \"x.yaml\"\n", "rollout_repo"},
+			"bad rollout repo":         {releaseControlPrelude + repo + "rollout_repo = \"not a repo\"\n", "rollout_repo"},
+			"workflow with a path":     {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.operator_targets.\"tf/x\"]\nworkflow = \"../x.yml\"\n", "workflow"},
+			"bad target name":          {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.operator_targets.\"../x\"]\nworkflow = \"x.yml\"\n", "operator target"},
+			"target ref is a full ref": {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.operator_targets.\"tf/x\"]\nworkflow = \"x.yml\"\nref = \"refs/heads/release\"\n", "ref"},
+			"no pipeline":              {repo, "release_pipeline"},
+			"pipeline off for repo":    {releaseControlPrelude + "[repos.\"org/app\".release_pipeline]\nenabled = false\n" + repo, "release_pipeline"},
+			"fleet on another type":    {releaseControlPrelude + "[repos.\"org/app\".release_pipeline]\narchetype = \"staged-monorepo\"\n" + repo + "fleet = true\n", "fleet"},
+			"target needs a repo key":  {releaseControlPrelude + "[repos.\"app\".release_control]\nenabled = true\n[repos.\"app\".release_control.operator_targets.\"tf/x\"]\nworkflow = \"x.yml\"\n", "repo"},
+			"target means two things": {
+				releaseControlPrelude + repo + "[repos.\"org/app\".release_control.operator_targets.\"tf/x\"]\nworkflow = \"a.yml\"\n" +
+					"[repos.\"org/other\".release_control]\nenabled = true\n[repos.\"org/other\".release_control.operator_targets.\"tf/x\"]\nworkflow = \"b.yml\"\n",
+				"differ",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := ParseSupervisorConfig(tc.doc)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseSupervisorConfig = %v, want an error naming %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("a pipeline enabled for the repository alone is enough", func(t *testing.T) {
+		if _, err := ParseSupervisorConfig("[repos.\"org/app\".release_pipeline]\nenabled = true\n[repos.\"org/app\".release_control]\nenabled = true\n"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestValidateWithRuntimeRequiresAServerForgeForReleaseControl(t *testing.T) {
+	cfg, err := ParseSupervisorConfig(releaseControlPrelude + "[repos.\"org/app\".release_control]\nenabled = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateWithRuntime(true); err != nil {
+		t.Fatalf("ValidateWithRuntime(with forge) = %v", err)
+	}
+	err = cfg.ValidateWithRuntime(false)
+	if err == nil || !strings.Contains(err.Error(), "repos.org/app.release_control") || !strings.Contains(err.Error(), "forge") {
+		t.Fatalf("ValidateWithRuntime(no forge) = %v, want a forge error naming the release_control table", err)
+	}
+}
