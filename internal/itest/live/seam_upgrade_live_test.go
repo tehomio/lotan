@@ -64,6 +64,7 @@ type upgradeWorld struct {
 
 func TestUpgradeLive(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-7xqnj
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-06",
 		Boundary: "live",

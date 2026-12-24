@@ -53,7 +53,7 @@ func appendOverlayOwners(globalDir, repoHomeDir string, owners []Owner, names ma
 			continue
 		}
 		path := filepath.Join(spec.dir, overlayFile)
-		manifest, keys, err := readFile(path, path, false)
+		manifest, keys, err := readFile(path, path, true)
 		if err != nil {
 			return nil, err
 		}

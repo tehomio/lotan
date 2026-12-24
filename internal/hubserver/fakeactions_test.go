@@ -190,6 +190,15 @@ type fakePullRequests struct {
 	mergeErr   error
 	updated    []fakeUpdateBranchCall
 	updateErr  error
+	// blockers is what MergeBlockers reports GitHub requires and is unmet.
+	blockers []string
+}
+
+// MergeBlockers answers the configured blockers (MergeBlockerExplainer).
+func (f *fakePullRequests) MergeBlockers(context.Context, hubstore.Repo, supervisorforge.PRSummary) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.blockers), nil
 }
 
 func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {

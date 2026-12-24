@@ -183,3 +183,37 @@ all: it must be **at least 1**, and the loader refuses anything lower by name.
 one key and "as aggressive as possible" for its neighbour. To allow more
 releases before blocking, raise the threshold.
 
+
+## Claims that never got a pane
+
+A start is claim, worktree, pane inside one tick, and every failure on the way
+hands the bead back. Only a process that ends between `run.claimed` and
+`run.spawned` (a `lotan drain restart`, an update's re-exec, a crash) leaves a
+run claimed with no pane and no spawn record, and none of the phases above
+acts on it: reconcile loses only a run whose pane is gone, revive revives only
+a lost run, and the dead-worker check needs a pane. So on every tick, the
+first one after a restart included, phase 1.6 hands back each active run that
+is still `claimed` (never spawned, adopted or revived) with no pane, right
+after reconcile (whose adoption may give it back its pane), once the process
+that claimed it is gone. `run.claimed` names its claimer (`claimer_pid`, a
+per-process-image `claimer_token` and, on Linux, `claimer_start`), so a claim
+another live process is still spawning (the loop while a hand-run `lotan
+tick` races it outside the loop lock, or the other way round) is left alone,
+while a claim recorded before the stamp existed, or one made by the ticking
+process's own pid, counts as stranded. Ticks within one process are serial
+and a start never outlives its tick, so a claim of the ticking pid with no
+pane at the top of a tick is never in flight: an earlier image left it (a
+re-exec), or this one did (a release that failed to journal `run.released`
+after `run.claimed`). The bead is
+re-read first: a workable bead is handed back with `bd update --status open`
+(in hub-worker mode, as a `failed` lease report the hub applies by reopening
+the bead), so the next selection places it again, often in the same tick. A
+closed or otherwise decided bead is left alone locally; in hub-worker mode the
+lease is reported `completed` for a closed bead and `parked` otherwise, and
+the hub blocks a bead reported `parked`, so a deferred bead ends up blocked.
+A run whose hub lease already has a report queued (`lotan release --run`
+while the loop was down) touches no bead: the hub holds it and applies that
+report. The run is journalled
+`run.released` and the report carries a `released-unspawned` action. A tracker
+that cannot answer or refuses the handback is a tick error, and the run stays
+claimed for the next tick to retry.

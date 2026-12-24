@@ -1,6 +1,7 @@
 package lifecycleconfig
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestResolveUXBindsUXDesignerOwner(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX `package_owners` binding and clash refusal
 func TestResolveUXRefusesDuplicateUXDesignerOverlayOwner(t *testing.T) {
 	opts := layeredFixture(t, "", "[ux]\nsurface = \"web\"\npaths = [\"web/\"]\n", "")
-	writeFixture(t, opts.RepoHomeDir, "overlay.toml",
+	writeTestFile(t, filepath.Join(opts.RepoHomeDir, "overlay.toml"),
 		"[personas.ux-designer]\npackage_owner = true\ntier = \"domain\"\nowns = [\"other/\"]\n")
 
 	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "duplicate ux-designer package owner") {

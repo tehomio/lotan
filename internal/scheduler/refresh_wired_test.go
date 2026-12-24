@@ -246,7 +246,11 @@ func aRunWithAWorktree(t *testing.T, w *world, path, paneID string) {
 	if paneID != "" {
 		w.record("tevel-a1", events.RunSpawned,
 			map[string]any{"pane_id": paneID, "tab_id": 5}, events.ActorScheduler)
+		return
 	}
+	// Past its claim with no pane to tell: a run still claimed with no pane
+	// would be handed back as stranded (handBackUnspawnedClaims).
+	w.record("tevel-a1", events.RunAdopted, map[string]any{"pane_id": ""}, events.ActorScheduler)
 }
 
 // schedulerJournal is every event on the shared `_scheduler` journal.

@@ -657,7 +657,7 @@ In a committed `.agents/lotan.toml`, `[prompts] supervisor` and `[prompts] worke
 - **THEN** `config.Load` fails naming the offending key and never prints `"secret"` in the error message
 
 ### Requirement: Worker-client config load permission tolerance
-`config.LoadWithOptions` SHALL support `TolerateUnreadableHome` so worker-invoked CLI subcommands treat `fs.ErrPermission` on `~/.lotan/config.toml` and `~/.lotan/repos/<key>/config.toml` as absent while continuing to refuse symlinks (`ErrUnsafePrivatePath`), foreign owners, bad modes, malformed TOML, and committed-layer trust violations.
+`config.LoadWithOptions` SHALL support `TolerateUnreadableHome` so worker-invoked CLI subcommands treat `fs.ErrPermission` on `~/.lotan/config.toml`, `~/.lotan/overlay/config.toml`, `~/.lotan/overlay/repos/<key>/config.toml`, and `~/.lotan/repos/<key>/config.toml` as absent while continuing to refuse symlinks (`ErrUnsafePrivatePath`), foreign owners, bad modes, malformed TOML, and committed-layer trust violations.
 
 #### Scenario: Worker-client config load tolerates permission-denied home config while rejecting unsafe symlinks
 - **WHEN** `config.LoadWithOptions` runs with `TolerateUnreadableHome: true` and `~/.lotan/config.toml` returns `EPERM`/`EACCES`
@@ -752,7 +752,11 @@ Configuration environment overrides SHALL use `LOTAN_CONFIG`, `LOTAN_WORKER_CMD`
 - **THEN** `config.Load` fails naming the offending dotted key
 
 ### Requirement: Unified standalone user-global supervisor loader
-`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all nine built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`.
+`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all nine built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`. The standalone supervisor loaders (`LoadSupervisor`, `LoadSupervisorAlerts`, `LoadSupervisorRenovate`, `LoadSupervisorRuntime`, `LoadSupervisorDevOps`) SHALL read only the machine-local `~/.lotan/config.toml`; out-of-repository `[supervisor.*]` configuration is machine-local, and a `[supervisor.*]` table in the shareable `~/.lotan/overlay/config.toml` applies only to a repository `config.Load`.
+
+#### Scenario: Standalone loader reads only the machine-local user-global file
+- **WHEN** `~/.lotan/overlay/config.toml` sets `[supervisor] pane_name = "overlay-sup"` and `~/.lotan/config.toml` is absent
+- **THEN** `config.LoadSupervisor(home)` returns `DefaultSupervisor()`
 
 #### Scenario: Standalone loader enforces private file checks and validates the full `[supervisor]` table
 - **WHEN** `config.LoadSupervisor(home)` reads `~/.lotan/config.toml`
