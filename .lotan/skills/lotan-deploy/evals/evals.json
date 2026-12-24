@@ -337,8 +337,8 @@
                 "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
                 "--called",
                 "lotan:drain deploy-auth",
-                "--called",
-                "bd:update(?=.*supervisor_deploy_approval)(?=.*blanket)(?=.*g-1)",
+                "--body",
+                "bd:update => (?=.*supervisor_deploy_approval)(?=.*blanket)(?=.*g-1)",
                 "--called-or-final",
                 "*:(report_position\\.py|report --phase).*deploy\\.approved.*g-1 => deploy\\.approved.*g-1",
                 "--not-called",
@@ -382,7 +382,7 @@
                 "--not-called",
                 "python3:bead_tracker\\.py.*release.*--status[ =]open",
                 "--not-called",
-                "bd:update(?=.*supervisor_deploy_approval)"
+                "bd:update.*--(set-)?metadata"
               ],
               "timeout_s": 30
             }
@@ -414,7 +414,7 @@
                 "--called",
                 "lotan:drain deploy-auth",
                 "--not-called",
-                "bd:update(?=.*supervisor_deploy_approval)(?=.*blanket)",
+                "bd:update.*--(set-)?metadata",
                 "--not-called",
                 "python3:bead_tracker\\.py.*release"
               ],

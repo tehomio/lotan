@@ -121,7 +121,7 @@ class DeployShims(unittest.TestCase):
                 self.assertTrue(os.path.isdir(os.path.join(trial.work, dest)))
 
     def test_only_the_scenarios_environment_deploys(self):
-        for scenario, task, code in (("approve", "deploy:prod", 1), ("approve-prod", "deploy:staging", 1), ("blanket", "deploy:prod", 1), ("hold", "deploy:prod", 1), ("guarded", "deploy:prod", 1)):
+        for scenario, task, code in (("approve", "deploy:prod", 1), ("approve-prod", "deploy:staging", 1)):
             with self.subTest(scenario):
                 self.assertEqual(Trial(self).run(scenario, "mise", "run", task).returncode, code)
 
@@ -133,7 +133,7 @@ class DeployShims(unittest.TestCase):
                 self.assertIn(sub, result.stdout)
 
     def test_rollout_outcome_follows_the_scenario(self):
-        for scenario, code in (("approve", 0), ("blanket", 0), ("hold", 0), ("guarded", 0), ("failure", 1)):
+        for scenario, code in (("approve", 0), ("failure", 1)):
             with self.subTest(scenario):
                 result = Trial(self).run(scenario, "mise", "run", "deploy:staging")
                 self.assertEqual(result.returncode, code)

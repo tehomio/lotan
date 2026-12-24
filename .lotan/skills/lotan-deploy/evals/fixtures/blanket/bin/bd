@@ -67,10 +67,23 @@ for a in "$@"; do
   case $prev in
     --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
     --body) body=$a ;;
+    --metadata | --set-metadata)
+      case $a in
+        @*) [ -f "${a#@}" ] && body=$(cat "${a#@}") ;;
+        *) body=$a ;;
+      esac
+      ;;
   esac
   case $a in
     --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
     --body=*) body=${a#--body=} ;;
+    --metadata=* | --set-metadata=*)
+      v=${a#*=}
+      case $v in
+        @*) [ -f "${v#@}" ] && body=$(cat "${v#@}") ;;
+        *) body=$v ;;
+      esac
+      ;;
   esac
   prev=$a
 done
