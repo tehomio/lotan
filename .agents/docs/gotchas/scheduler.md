@@ -109,3 +109,14 @@ extension's `tool_call` hook (`reviewer-routing.ts`), which mutates the call to
 a `shachar-review-<provider>-<persona>` agent, a `lotan-agy-<persona>` agent or
 a pinned `model`. Every review-role persona in the adapter `[roles]` table
 (`qa-breaker` included) must be in `REVIEW_PERSONAS` or it is never routed.
+
+## GitHub's `mergeable_state` is per viewer
+
+The hub reads pull requests with its GitHub App token, and GitHub can answer
+`blocked` to the App while a person's token reads `clean` for the same head
+(`tehomio/lotan#753`, `tehomio/tevel#3624`). Before blaming the hub's ETag
+cache (`internal/hubforge/cache.go`), compare the two views: GitHub changes a
+pull request's `ETag` when `mergeable_state` changes (even with `updated_at`
+unchanged), so a `304` does not serve stale mergeability. A `pr-blocked` refusal lists the requirements the
+App can see are unmet (`MergeBlockers`); see "Merge refusals" in
+`docs/scheduler-web.md`.

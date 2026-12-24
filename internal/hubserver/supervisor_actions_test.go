@@ -427,6 +427,48 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}
 }
 
+// An admin override of a pull request GitHub reports blocked is refused with
+// GitHub's raw mergeable_state and what GitHub says is unmet for the hub's
+// App, in the answer and in the audit row; without anything unmet the refusal
+// says so and points at the way out.
+func TestPRMergeOverrideBlockedNamesWhatGitHubReports(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	prs := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 8, Title: "feat: epic", HeadSHA: "hhh888", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BLOCKED"},
+		},
+		blockers: []string{`ruleset 1 (o/r): required check "ci" is in_progress on hhh888`},
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/8/merge", testToken, `{"headSha":"hhh888","override":true}`)
+	msg, _ := body["message"].(string)
+	if code != http.StatusConflict || body["error"] != "pr-blocked" ||
+		!strings.Contains(msg, "mergeable_state=blocked") || !strings.Contains(msg, `required check "ci" is in_progress`) {
+		t.Fatalf("override merge of a blocked PR = %d %v, want 409 pr-blocked naming the state and the unmet check", code, body)
+	}
+	if prs.mergeAttempts() != 0 {
+		t.Fatalf("MergePR called %d times for a refused merge", prs.mergeAttempts())
+	}
+	rows := auditRows(t, base, testToken, "action=pr.merge")
+	if len(rows) == 0 {
+		t.Fatal("no pr.merge audit row")
+	}
+	detail, _ := rows[0]["detail"].(map[string]any)
+	if blockers, _ := detail["blockers"].([]any); detail["mergeableState"] != "blocked" || len(blockers) != 1 {
+		t.Fatalf("audit detail = %v, want mergeableState blocked and the blocker", detail)
+	}
+
+	prs.mu.Lock()
+	prs.blockers = nil
+	prs.mu.Unlock()
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/8/merge", testToken, `{"headSha":"hhh888","override":true}`)
+	if msg, _ := body["message"].(string); code != http.StatusConflict || !strings.Contains(msg, "blocks this merge for the hub alone") || !strings.Contains(msg, "Merge refusals") {
+		t.Fatalf("override merge with nothing unmet = %d %v, want 409 saying nothing readable is unmet and the way out", code, body)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
 // @spec-drift-reviewed: lotan-x98c4
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
