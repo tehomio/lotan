@@ -31,15 +31,16 @@ package scheduler
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
@@ -54,7 +55,7 @@ const (
 	reflogTailBytes = 64 << 10
 	// maxChangedPaths caps the `git status` entries whose mtime is read.
 	maxChangedPaths = 2000
-	// maxSessionEntries caps the entries walked under one session directory.
+	// maxSessionEntries caps the entries stat'd under one session directory.
 	maxSessionEntries = 5000
 	// activityGitTimeout bounds the one `git status` the probe runs.
 	activityGitTimeout = 10 * time.Second
@@ -188,7 +189,11 @@ func firstWords(msg string) string {
 	msg = strings.TrimSpace(msg)
 	const limit = 60
 	if len(msg) > limit {
-		return msg[:limit] + "…"
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		return msg[:cut] + "…"
 	}
 	if msg == "" {
 		return "no message"
@@ -277,39 +282,54 @@ func claudeProjectDirName(cwd string) string {
 	return claudeNonAlnum.ReplaceAllString(cwd, "-")
 }
 
-// errWalkCap stops a bounded walk.
-var errWalkCap = errors.New("walk cap reached")
-
-// newestUnder is the newest mtime of any regular file beneath dir, walking at
-// most maxSessionEntries entries; false when dir cannot be read.
+// newestUnder is the newest mtime of any regular file beneath dir; false
+// when dir cannot be read or holds no file. The walk is bounded by
+// maxSessionEntries stats and visits each directory's entries newest first,
+// so a cap reached in a large session tree drops the oldest sessions and
+// subagent artifacts, never the newest (a directory's mtime moves whenever an
+// entry is added to it).
 func newestUnder(dir string) (paneActivity, bool) {
+	budget := maxSessionEntries
 	var latest time.Time
 	path := ""
-	seen := 0
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	var walk func(d string) error
+	walk = func(d string) error {
+		entries, err := os.ReadDir(d)
 		if err != nil {
-			if p == dir {
-				return err
+			return err
+		}
+		type entry struct {
+			path string
+			info fs.FileInfo
+		}
+		infos := make([]entry, 0, len(entries))
+		for _, e := range entries {
+			if budget <= 0 {
+				break
 			}
-			return nil
+			budget--
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			infos = append(infos, entry{filepath.Join(d, e.Name()), info})
 		}
-		seen++
-		if seen > maxSessionEntries {
-			return errWalkCap
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		if info.ModTime().After(latest) {
-			latest, path = info.ModTime(), p
+		sort.SliceStable(infos, func(i, j int) bool {
+			return infos[i].info.ModTime().After(infos[j].info.ModTime())
+		})
+		for _, e := range infos {
+			switch mode := e.info.Mode(); {
+			case mode.IsRegular():
+				if e.info.ModTime().After(latest) {
+					latest, path = e.info.ModTime(), e.path
+				}
+			case mode.IsDir() && budget > 0:
+				_ = walk(e.path) // an unreadable subdirectory is no sign
+			}
 		}
 		return nil
-	})
-	if (err != nil && !errors.Is(err, errWalkCap)) || path == "" {
+	}
+	if err := walk(dir); err != nil || path == "" {
 		return paneActivity{}, false
 	}
 	return paneActivity{at: latest, what: "agent session activity (" + filepath.Base(path) + ")"}, true

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,6 +52,31 @@ type reflogEntry struct {
 	msg string
 }
 
+// realGitWorktree replaces worktree's fixture .git file with a real
+// repository holding one commit of internal/x.go, dated committed (the
+// scheduler's clock is fake, so a wall-clock reflog entry would never age).
+func realGitWorktree(t *testing.T, worktree string, committed time.Time) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(worktree, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	date := committed.Format(time.RFC3339)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", worktree,
+			"-c", "user.email=test@example.com", "-c", "user.name=Test",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, b)
+		}
+	}
+	git("init", "-b", "main")
+	touchFile(t, filepath.Join(worktree, "internal", "x.go"), committed)
+	git("add", ".")
+	git("commit", "-m", "base")
+}
+
 // touchFile writes path (creating its directory) and sets its mtime to at.
 func touchFile(t *testing.T, path string, at time.Time) {
 	t.Helper()
@@ -95,8 +121,8 @@ func claudeSessionDir(t *testing.T, worktree string) string {
 
 // The incident shape: a run journal-quiet for its whole budget at a merge
 // step (which would exhaust at once) shows work the screen cannot — each sign
-// inside the budget holds the pane; the same sign older than the budget, or
-// the scheduler's own refresh commit, does not.
+// inside the budget holds the pane until it is itself a budget old; the
+// scheduler's own refresh commit never does.
 func TestSpawnBudgetOffScreenActivityHoldsAQuietPane(t *testing.T) {
 	type setup func(t *testing.T, w *world, worktree, gitDir string, at time.Time)
 	commit := func(t *testing.T, _ *world, _, gitDir string, at time.Time) {
@@ -108,9 +134,24 @@ func TestSpawnBudgetOffScreenActivityHoldsAQuietPane(t *testing.T) {
 			reflogEntry{at, "lotan refresh: sync agent files from origin/main"})
 	}
 	changedFile := func(t *testing.T, w *world, worktree, _ string, at time.Time) {
-		touchFile(t, filepath.Join(worktree, "internal", "x.go"), at)
-		w.Runner.Register([]string{"git", "-C", worktree, "--no-optional-locks", "status"},
-			" M internal/x.go\x00?? gone.txt\x00", 0)
+		realGitWorktree(t, worktree, at.Add(-24*time.Hour))
+		old := at.Add(-time.Hour)
+		tracked := filepath.Join(worktree, "internal", "x.go")
+		// Modified, and older than the untracked file.
+		if err := os.WriteFile(tracked, []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(tracked, old, old); err != nil {
+			t.Fatal(err)
+		}
+		fresh := filepath.Join(worktree, "newdir", "deep", "new.go")
+		touchFile(t, fresh, at)
+		for _, dir := range []string{filepath.Dir(fresh), filepath.Dir(filepath.Dir(fresh))} {
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.S.Runner = fakeGitStatusExecRunner{w.Runner}
 	}
 	sessionFile := func(t *testing.T, _ *world, worktree, _ string, at time.Time) {
 		touchFile(t, filepath.Join(piSessionDir(t, worktree), "2026-07-28_abc.jsonl"), at)
@@ -124,21 +165,18 @@ func TestSpawnBudgetOffScreenActivityHoldsAQuietPane(t *testing.T) {
 		touchFile(t, filepath.Join(dir, "2026-07-28_abc", "sub-1", "run-0", "session.jsonl"), at)
 	}
 	for _, tc := range []struct {
-		name   string
-		setup  setup
-		recent bool
-		held   bool
+		name  string
+		setup setup
+		held  bool
+		sign  string
 	}{
-		{"commit inside the budget", commit, true, true},
-		{"commit older than the budget", commit, false, false},
-		{"only the scheduler's refresh commit", refreshOnly, true, false},
-		{"changed file inside the budget", changedFile, true, true},
-		{"changed file older than the budget", changedFile, false, false},
-		{"growing session file", sessionFile, true, true},
-		{"stale session file", sessionFile, false, false},
-		{"growing Claude Code session file", claudeSession, true, true},
-		{"running subagent", subagent, true, true},
-		{"no sign at all", func(*testing.T, *world, string, string, time.Time) {}, true, false},
+		{"commit inside the budget", commit, true, "Merge origin/main"},
+		{"only the scheduler's refresh commit", refreshOnly, false, ""},
+		{"changed file inside the budget", changedFile, true, "newdir/deep/new.go"},
+		{"growing session file", sessionFile, true, "2026-07-28_abc.jsonl"},
+		{"growing Claude Code session file", claudeSession, true, "abc.jsonl"},
+		{"running subagent", subagent, true, "session.jsonl"},
+		{"no sign at all", func(*testing.T, *world, string, string, time.Time) {}, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", "")
@@ -148,9 +186,6 @@ func TestSpawnBudgetOffScreenActivityHoldsAQuietPane(t *testing.T) {
 			w.advanceBoth(sbBudget)
 			assertQuiet(t, w, 600)
 			at := w.clock.now.Add(-time.Second)
-			if !tc.recent {
-				at = w.clock.now.Add(-sbBudget - time.Second)
-			}
 			tc.setup(t, w, worktree, gitDir, at)
 
 			report := w.tick()
@@ -166,6 +201,7 @@ func TestSpawnBudgetOffScreenActivityHoldsAQuietPane(t *testing.T) {
 			}
 			assertNoBudgetVerdict(t, w)
 			assertActionContains(t, report, "budget-held", "counts as activity")
+			assertActionContains(t, report, "budget-held", tc.sign)
 			if len(w.groupsSignalled())+len(w.terminated()) != 0 {
 				t.Errorf("an active pane was signalled: %v %v", w.groupsSignalled(), w.terminated())
 			}
