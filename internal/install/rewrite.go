@@ -15,15 +15,12 @@ var (
 	// text and shell commands (no whitespace or shell metacharacters).
 	coreRootRe = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
 
-	// coreRefTokenRe matches a repo-relative .lotan/<path> reference with
-	// optional leading ../ segments.
-	coreRefTokenRe = regexp.MustCompile(`(?:\.\./)*\.lotan/[A-Za-z0-9._/-]+`)
+	coreRefNeedle = []byte(".lotan/")
 )
 
 const (
 	piAgentsDir     = ".lotan/harness/pi/agents/lotan"
 	geminiAgentsDir = ".lotan/harness/gemini/plugins/lotan/agents"
-	trimTrailPunct  = ".,:;)"
 )
 
 // RewriteCoreRefs returns a copy of entries in which repo-relative .lotan/
@@ -93,16 +90,30 @@ func isRewritableEntry(p string) bool {
 }
 
 func rewriteCoreRefsContent(src []byte, root string, files map[string]struct{}) []byte {
-	locs := coreRefTokenRe.FindAllIndex(src, -1)
-	if len(locs) == 0 {
-		return append([]byte(nil), src...)
-	}
-
 	var buf bytes.Buffer
-	buf.Grow(len(src))
 	last := 0
-	for _, loc := range locs {
-		start, end := loc[0], loc[1]
+	pos := 0
+	for pos < len(src) {
+		idx := bytes.Index(src[pos:], coreRefNeedle)
+		if idx < 0 {
+			break
+		}
+		dotLotan := pos + idx
+		afterNeedle := dotLotan + len(coreRefNeedle)
+		if afterNeedle >= len(src) || !isCoreRefTokenByte(src[afterNeedle]) {
+			pos = afterNeedle
+			continue
+		}
+		end := afterNeedle + 1
+		for end < len(src) && isCoreRefTokenByte(src[end]) {
+			end++
+		}
+		start := dotLotan
+		for start-3 >= pos && src[start-3] == '.' && src[start-2] == '.' && src[start-1] == '/' {
+			start -= 3
+		}
+		pos = end
+
 		if start > 0 && isPathPrefixByte(src[start-1]) {
 			continue
 		}
@@ -110,23 +121,23 @@ func rewriteCoreRefsContent(src []byte, root string, files map[string]struct{}) 
 			continue
 		}
 
-		token := string(src[start:end])
-		trimmed := strings.TrimRight(token, trimTrailPunct)
-		suffix := token[len(trimmed):]
-
-		rel := trimmed
-		for strings.HasPrefix(rel, "../") {
-			rel = rel[3:]
+		trimmedEnd := end
+		for trimmedEnd > dotLotan && isTrimTrailPunct(src[trimmedEnd-1]) {
+			trimmedEnd--
 		}
+		rel := string(src[dotLotan:trimmedEnd])
 		if _, ok := files[rel]; !ok {
 			continue
 		}
 
+		if buf.Len() == 0 {
+			buf.Grow(len(src))
+		}
 		buf.Write(src[last:start])
 		buf.WriteString(root)
 		buf.WriteByte('/')
 		buf.WriteString(rel)
-		buf.WriteString(suffix)
+		buf.Write(src[trimmedEnd:end])
 		last = end
 	}
 	if last == 0 {
@@ -134,6 +145,15 @@ func rewriteCoreRefsContent(src []byte, root string, files map[string]struct{}) 
 	}
 	buf.Write(src[last:])
 	return buf.Bytes()
+}
+
+func isCoreRefTokenByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+		b == '.' || b == '_' || b == '/' || b == '-'
+}
+
+func isTrimTrailPunct(b byte) bool {
+	return b == '.' || b == ',' || b == ':' || b == ';' || b == ')'
 }
 
 func isPathPrefixByte(b byte) bool {

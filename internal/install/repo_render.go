@@ -6,6 +6,7 @@
 package install
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -285,6 +286,7 @@ func trackerPrefix(repoRoot string) string {
 // returns the written paths. Every entry path must be relative and clean.
 func writeTree(root string, entries []archive.Entry) ([]string, error) {
 	written := make([]string, 0, len(entries))
+	dirtyDirs := make(map[string]struct{})
 	for _, e := range entries {
 		if e.Path == "" || path.IsAbs(e.Path) || path.Clean(e.Path) != e.Path || strings.HasPrefix(e.Path, "../") {
 			return written, fmt.Errorf("refusing to write %q below %s", e.Path, root)
@@ -297,16 +299,49 @@ func writeTree(root string, entries []archive.Entry) ([]string, error) {
 		if err != nil {
 			return written, fmt.Errorf("open %s: %w", dir, err)
 		}
-		err = fspath.WriteFileAt(fd, path.Base(e.Path), e.Content, fspath.WriteOptions{
-			Perm: 0o644, Temp: fspath.TempName{Infix: ".shachar-tmp-"}, Fsync: entrySync.file, DirFsync: entrySync.dir,
-		})
+		base := path.Base(e.Path)
+		if !fileAtMatches(fd, base, e.Content, 0o644) {
+			err = fspath.WriteFileAt(fd, base, e.Content, fspath.WriteOptions{
+				Perm: 0o644, Temp: fspath.TempName{Infix: ".shachar-tmp-"}, Fsync: entrySync.file, DirFsync: noopDirFsync,
+			})
+			if err == nil {
+				dirtyDirs[dir] = struct{}{}
+			}
+		}
 		_ = unix.Close(fd)
 		if err != nil {
 			return written, fmt.Errorf("write %s: %w", filepath.Join(root, filepath.FromSlash(e.Path)), err)
 		}
 		written = append(written, e.Path)
 	}
+	if err := syncDirtyDirs(dirtyDirs); err != nil {
+		return written, err
+	}
 	return written, nil
+}
+
+// fileAtMatches reports whether name in dirFd is a non-symlink regular file
+// whose mode matches perm and whose bytes equal want. Any error returns false
+// so the caller falls through to the atomic rewrite.
+func fileAtMatches(dirFd int, name string, want []byte, perm uint32) bool {
+	lfd, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(lfd), name)
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(lfd, &st); err != nil {
+		return false
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o777 != perm || st.Size != int64(len(want)) {
+		return false
+	}
+	got, err := io.ReadAll(f)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(got, want)
 }
 
 // stealthKey is one key a render sets in a private config when it is unset.

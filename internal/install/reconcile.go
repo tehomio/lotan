@@ -152,20 +152,28 @@ func reconcile(t Target, entries []archive.Entry, fresh bool) (ReconcileReport, 
 			return ReconcileReport{}, err
 		}
 	}
-	before, err := Verify(t, entries)
-	if err != nil {
-		return ReconcileReport{}, err
-	}
 	byPath := make(map[string]archive.Entry, len(entries))
 	for _, e := range entries {
 		byPath[e.Path] = e
 	}
-	unexpected, installed := scanBefore(before, byPath)
-	if !installed && gated {
-		return ReconcileReport{
-			Target: t, Unexpected: unexpected,
-			Written: []string{}, Refused: []Refusal{},
-		}, nil
+	var (
+		before     Report
+		unexpected []string
+		installed  bool
+		err        error
+	)
+	if gated {
+		before, err = Verify(t, entries)
+		if err != nil {
+			return ReconcileReport{}, err
+		}
+		unexpected, installed = scanBefore(before, byPath)
+		if !installed {
+			return ReconcileReport{
+				Target: t, Unexpected: unexpected,
+				Written: []string{}, Refused: []Refusal{},
+			}, nil
+		}
 	}
 
 	roots := &rootFds{t: t}
@@ -185,6 +193,12 @@ func reconcile(t Target, entries []archive.Entry, fresh bool) (ReconcileReport, 
 		if !installed && gated {
 			return ReconcileReport{Target: t, Unexpected: unexpected, Written: []string{}, Refused: []Refusal{}}, nil
 		}
+	} else if !gated {
+		before, err = Verify(t, entries)
+		if err != nil {
+			return ReconcileReport{}, err
+		}
+		unexpected, _ = scanBefore(before, byPath)
 	}
 	rep := ReconcileReport{
 		Target: t, Installed: true, Unexpected: unexpected,
@@ -464,6 +478,7 @@ func (r *rootFds) close() {
 // marker is refused instead (see Reconcile).
 func writeAssets(roots *rootFds, before Report, byPath map[string]archive.Entry, ownedOnly bool, rep *ReconcileReport) error {
 	t := roots.t
+	dirtyDirs := make(map[string]struct{})
 	for _, a := range before.Assets {
 		e, ok := byPath[a.Path]
 		if !ok || (a.State != Missing && a.State != Modified) {
@@ -480,9 +495,12 @@ func writeAssets(roots *rootFds, before Report, byPath map[string]archive.Entry,
 			rep.Refused = append(rep.Refused, Refusal{Path: a.Path, Reason: reason})
 		default:
 			rep.Written = append(rep.Written, a.Path)
+			if p := t.Path(a.Path); p != "" {
+				dirtyDirs[filepath.Dir(p)] = struct{}{}
+			}
 		}
 	}
-	return nil
+	return syncDirtyDirs(dirtyDirs)
 }
 
 // preWriteRefusal is the reason a Missing or Modified asset a is refused
@@ -618,8 +636,32 @@ func writeEntry(rootFd int, pl placement, content []byte, marker string) (refusa
 	}
 	return "", fspath.WriteFileAt(dirFd, name, content, fspath.WriteOptions{
 		Perm: perm, Temp: fspath.TempName{Infix: ".shachar-tmp-"},
-		Fsync: entrySync.file, DirFsync: entrySync.dir,
+		Fsync: entrySync.file, DirFsync: noopDirFsync,
 	})
+}
+
+func noopDirFsync(int) error { return nil }
+
+// syncDirtyDirs fsyncs each directory in dirs once after a batch of atomic
+// renames, matching fspath.WriteFileAt's directory durability semantics without
+// repeating an fsync on the same directory for every file in it.
+func syncDirtyDirs(dirs map[string]struct{}) error {
+	fn := entrySync.dir
+	if fn == nil {
+		fn = unix.Fsync
+	}
+	for dir := range dirs {
+		fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			continue
+		}
+		err = fn(fd)
+		_ = unix.Close(fd)
+		if err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOTSUP) {
+			return fmt.Errorf("sync %s: %w", dir, err)
+		}
+	}
+	return nil
 }
 
 // entrySync is the file and directory fsync writeEntry hands fspath.WriteFileAt.

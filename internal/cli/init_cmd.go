@@ -276,12 +276,15 @@ func runInitUser(rs resolvedScope, yes, forceUser bool, opts options, stdout, st
 			return code
 		}
 	}
-	if _, err := install.MigrateUserLayout(rs.layout); err != nil {
+	migRep, err := install.MigrateUserLayout(rs.layout)
+	if err != nil {
 		return fail(err)
 	}
-	// Recompute expected entries after migration (global overlay may have been copied).
-	if entries, err = install.ExpectedEntries(target); err != nil {
-		return fail(err)
+	// Recompute expected entries only when migration copied files (e.g. global overlay).
+	if len(migRep.Copied) > 0 {
+		if entries, err = install.ExpectedEntries(target); err != nil {
+			return fail(err)
+		}
 	}
 	if len(create)+len(overwrite)+len(retire)+len(refuse) == 0 {
 		if err := update.RecordMatching(target, version, entries); err != nil {
