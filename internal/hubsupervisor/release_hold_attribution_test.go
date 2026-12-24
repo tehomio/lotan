@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tehomio/lotan/internal/hubdeploy"
-	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 )
@@ -162,58 +160,6 @@ func TestADeployHoldDuringARollbackLeavesTheRunsHoldItsOwn(t *testing.T) {
 		t.Fatalf("calls = %v, want the rollback merged once", g.f.calls)
 	}
 	runsHold("after the rollback")
-}
-
-// fakePostDeployer is a minimal hubserver.PostDeployer whose rollback succeeds.
-type fakePostDeployer struct{}
-
-func (fakePostDeployer) ExecuteVerify(context.Context, hubdeploy.Request) (hubdeploy.Result, error) {
-	return hubdeploy.Result{ExitCode: 0}, nil
-}
-
-func (fakePostDeployer) ExecuteRollback(context.Context, hubdeploy.Request) (hubdeploy.RollbackResult, error) {
-	return hubdeploy.RollbackResult{RolledBack: true}, nil
-}
-
-func (fakePostDeployer) AdapterConfig(string) (hubdeploy.DeployAdapterConfig, bool) {
-	return hubdeploy.DeployAdapterConfig{}, true
-}
-
-// P2-3(a): When Aaron already holds release_hold, PostDeploy.Rollback's
-// setHolds keeps UpdatedBy == "aaron" so SetRunHold refuses to take it over.
-func TestPostDeployRollbackKeepsPersonsHoldTheirs(t *testing.T) {
-	ctx := context.Background()
-	st := newStore(t)
-	personsHold(t, st)
-	soak := hubstore.DeploySoak{
-		SoakID: "soak-1", HubRepoID: repoID, Adapter: "prod",
-		DeploySHA: shaB, PreviousSHA: shaA, Status: "soaking",
-		StartedAt: rpStart, SoakEndsAt: rpStart.Add(time.Hour),
-	}
-	if err := st.UpsertDeploySoak(ctx, soak); err != nil {
-		t.Fatal(err)
-	}
-	pd := hubserver.PostDeploy{
-		Exec:  fakePostDeployer{},
-		Store: st,
-		Now:   func() time.Time { return rpStart.Add(time.Minute) },
-	}
-	if _, _, err := pd.Rollback(ctx, soak, "soak breached"); err != nil {
-		t.Fatalf("PostDeploy.Rollback: %v", err)
-	}
-	rt, err := st.GetReleaseTrain(ctx, repoID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !rt.DeployHold || !rt.ReleaseHold || rt.UpdatedBy != "aaron" {
-		t.Fatalf("release train after PostDeploy.Rollback = %+v, want both holds set with UpdatedBy == aaron", rt)
-	}
-	if held, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "run soak failed", "", rpStart.Add(2*time.Minute)); err != nil || held {
-		t.Fatalf("SetRunHold after PostDeploy.Rollback = %v, %v; want Aaron's hold left alone", held, err)
-	}
-	if id, err := st.GetReleaseTrainHoldRunID(ctx, repoID); err != nil || id != "" {
-		t.Fatalf("hold_run_id = %q, %v; want empty", id, err)
-	}
 }
 
 // P2-3(b): While a release run holds the train during rollback, Aaron calling

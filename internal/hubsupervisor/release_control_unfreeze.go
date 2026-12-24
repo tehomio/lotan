@@ -18,14 +18,16 @@ import (
 // under its rollback, would hold the run until someone cancelled it.
 
 // UnfreezePlan is an admin moving plan planID of repository hubRepoID out of
-// its freeze (releaseplan.EventAdminUnfreeze). The plan goes to the state
-// recorded for it by the release run whose failed soak froze it; otherwise
-// to awaiting_plan_approval when it has a migration collision (a person may
-// then reject it); otherwise to needs_human. It returns the state the plan
-// went to. The route warns an admin who is not the release owner itself
-// (hubserver checkReleaseOwner), so no warning is returned here. Without release control it is ErrReleaseControlOff; a plan of another
-// repository is hubstore.ErrNotFound; a plan that is not frozen, or an
-// actor other than an admin, is a *releaseplan.TransitionError.
+// its freeze (releaseplan.EventAdminUnfreeze). The plan goes to the pre-freeze
+// state recorded on freeze (falling back to the state recorded by the release
+// run whose failed soak froze it); otherwise to awaiting_plan_approval when it
+// has a migration collision or was never approved (a person may then reject
+// it); otherwise to needs_human. It returns the state the plan went to. The
+// route warns an admin who is not the release owner itself (hubserver
+// checkReleaseOwner), so no warning is returned here. Without release control
+// it is ErrReleaseControlOff; a plan of another repository is
+// hubstore.ErrNotFound; a plan that is not frozen, or an actor other than an
+// admin, is a *releaseplan.TransitionError.
 func (c *ReleaseController) UnfreezePlan(ctx context.Context, hubRepoID, planID string, a ReleaseActor) (to string, err error) {
 	repo, err := resolveRepo(ctx, c.o.Store, hubRepoID)
 	if err != nil {

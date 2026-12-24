@@ -19,7 +19,7 @@ import (
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // A supervisor freezes the run's own plan during its soak, and the soak
 // fails: the rollback waits on the freeze, which only an admin's unfreeze
-// lifts; the plan then needs a person and the rollback runs.
+// lifts; the plan returns to its recorded pre-freeze state and the rollback runs.
 func TestReleaseControlAdminUnfreezeLetsTheRollbackOfAFrozenOwnPlanRun(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -125,6 +125,7 @@ func TestReleaseControlAdminUnfreezeSendsACollidingPlanBackToPlanApproval(t *tes
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // P2-1(a): Freezing an awaiting_plan_approval plan through the HTTP route (and
 // double-freezing it) preserves awaiting_plan_approval so an admin's unfreeze
 // never turns it into needs_human (an active merge gate), and Aaron's rejection
@@ -216,6 +217,7 @@ func TestReleaseControlAdminUnfreezeRestoresAwaitingPlanApprovalAndAllowsReject(
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // P2-1(b): Freezing a run's own no-promote-approval plan during qualifying or
 // during soaking and then having an admin unfreeze it returns it to qualifying
 // or soaking so qualification auto-promotes and healthy soak releases the plan.

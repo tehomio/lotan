@@ -1067,17 +1067,27 @@ A person's no SHALL always win and an admin SHALL always have a way out: no stat
 
 ### Requirement: An admin unfreezes any frozen release plan
 
-An admin SHALL be able to move a frozen plan out of its freeze with `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`: human admins only, with step-up, `409 release-control-disabled` without release control, `409` for a plan that is not frozen, audited as `release_plan.unfreeze` with actor and reason. The plan SHALL go to the state its freezing run recorded, else to `awaiting_plan_approval` when it collides, else to `needs_human`.
+An admin SHALL be able to move a frozen plan out of its freeze with `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`: human admins only, with step-up, `409 release-control-disabled` without release control, `409` for a plan that is not frozen, audited as `release_plan.unfreeze` with actor and reason. Every freeze (whoever froze the plan, without overwriting the earlier state on a repeat freeze) SHALL record the plan's pre-freeze state, and an admin unfreeze SHALL restore that recorded state (falling back to the state a freezing release run recorded for pre-existing frozen plans), else `awaiting_plan_approval` when the plan has a migration collision or was never approved, else `needs_human`.
 
 #### Scenario: An admin unfreezes the run's own plan
 
 - **WHEN** a supervisor froze the run's own plan and the soak then failed, so the rollback waits on the freeze
-- **THEN** an admin's plan unfreeze moves the plan to `needs_human` and the rollback proceeds, while a supervisor or operator token is refused with `403` and an OIDC admin past the reauthentication window with `403 step-up-required`
+- **THEN** an admin's plan unfreeze restores the state recorded before the freeze and the rollback proceeds, while a supervisor or operator token is refused with `403` and an OIDC admin past the reauthentication window with `403 step-up-required`
 
 #### Scenario: A frozen colliding plan can be rejected
 
-- **WHEN** an admin unfreezes a frozen plan with a migration collision that no run recorded
+- **WHEN** an admin unfreezes a frozen plan with a migration collision and no recorded pre-freeze state
 - **THEN** the plan goes to `awaiting_plan_approval`, where rejecting its card cancels it
+
+#### Scenario: An unapproved plan frozen and rejected returns to plan approval and cancels
+
+- **WHEN** a supervisor freezes a plan in `awaiting_plan_approval` (including a repeat freeze) and an admin rejects its approval card while frozen, or after unfreezing it
+- **THEN** an admin's unfreeze restores `awaiting_plan_approval` (never `needs_human`) and the rejection cancels the plan
+
+#### Scenario: Unfreezing a run's own plan during qualifying or soaking resumes without stalling
+
+- **WHEN** a supervisor freezes a run's own plan while it is `qualifying` or `soaking` and an admin unfreezes it
+- **THEN** the plan returns to `qualifying` or `soaking` so passed qualification auto-promotes and a healthy soak releases the plan
 
 ### Requirement: Server-hosted deterministic DevOps flow and migration v10 time-series store
 
