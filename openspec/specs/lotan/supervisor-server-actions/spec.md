@@ -715,7 +715,7 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 
 - **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`
 - **THEN** the supervisor is not refused: the plan transitions to `frozen`, the audit row records `ownerName: "aaron"`, and the hub emits a `release-plan-frozen` wake on flow `release-owner`; a non-owner admin is warned with `release-owned-by:aaron` and `ownerConflict: true`
-- **AND** undoing a freeze moves the release forward and is therefore gated by release ownership (no unfreeze route exists on `release-plans` today)
+- **AND** undoing a freeze moves the release forward and is therefore gated by release ownership: only an admin undoes a plan's freeze, through `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`, and an admin who is not the owner is warned with `release-owned-by:aaron`
 
 #### Scenario: Auto-freeze and rollback after a failed soak are ungated
 
@@ -761,7 +761,7 @@ With `[repos."<id>".release_control] enabled = true`, `lotan-server` SHALL run e
 
 ### Requirement: A person's hold, freeze or ownership stops every release action
 
-Directly before each merge, revert, operator dispatch and fleet target a release run makes, `lotan-server` SHALL read again the release owner, any `release_hold` a person set on the released or the target repository, and the plan. While an admin owns the release, such a hold stands, the plan is frozen or cancelled, or a migration collision is unresolved, the run SHALL act on nothing and wait, and a waiting rollback SHALL escalate.
+Directly before each merge, revert, operator dispatch and fleet target a release run makes, `lotan-server` SHALL read again the release owner, any `release_hold` a person set on the released or the target repository, and the plan. While an admin owns the release, such a hold stands, the plan is frozen or cancelled, or another open plan that is not frozen has an unresolved migration collision (never for a rollback), the run SHALL act on nothing and wait, and a waiting rollback SHALL escalate.
 
 #### Scenario: A person says no while the run merges
 
@@ -957,6 +957,127 @@ A release run's escalations SHALL close as cause_gone, before the pass's wakes g
 
 - **WHEN** a retrying run escalated its missing diagnosis, a fix pull request labelled for the run then opened, and that pull request later closed without merging
 - **THEN** the escalation closes as cause_gone while the fix is open, and is open again on the pass that sees the run left without a fix
+
+### Requirement: A release run stops at once when a person cancels or resumes it
+
+Directly before each merge, revert, operator dispatch and fleet target, a release run SHALL read itself again. When a person cancelled or resumed it, or it moved to another attempt, since the pass read it, the pass SHALL act on nothing more and SHALL write nothing to the run.
+
+#### Scenario: Cancelling stops the pass at once
+
+- **WHEN** an admin cancels the run after the first of its five planned pull requests merged in the same pass
+- **THEN** the hub merges none of the others, dispatches nothing and writes nothing more to the run
+
+### Requirement: A rollback never waits on a migration collision
+
+A release run's rollback SHALL NOT wait on a migration collision. A frozen plan SHALL NOT stop any action of another plan's run. An open plan that is not frozen and has an unresolved migration collision SHALL still stop every forward action of the run.
+
+#### Scenario: A plan the failed soak froze does not hold the rollback
+
+- **WHEN** a plan with the same migration version is created during the soak, the soak fails and the run freezes that plan
+- **THEN** the rollback opens and merges its revert
+
+#### Scenario: An open colliding plan still stops a forward merge
+
+- **WHEN** another plan that is open and not frozen has a migration collision while the run merges its planned pull requests
+- **THEN** the run merges none of them and waits
+
+### Requirement: Operator claims and release pull request merges read the holds at that moment
+
+The claim of an operator step SHALL be refused with `409`, audited as `denied`, under a `deploy_hold`, a `release_hold` other than the one the run's own failed soak set, the run's plan frozen or cancelled, or an open colliding plan that is not frozen, on the run's or the workflow's repository, and with `503` when any of them cannot be read. The release pull request manager SHALL read the holds, the plan and the owner again directly before it merges under a release plan.
+
+#### Scenario: A hold set after the dispatch refuses the claim
+
+- **WHEN** a person sets `release_hold` or `deploy_hold` or freezes the plan, or a colliding plan appears, after an operator step was dispatched and before its job claims it
+- **THEN** the hub refuses the claim with `409`, audits it as `denied` and the step stays dispatched, while a retry's claim under the run's own hold is accepted
+
+#### Scenario: A release pull request merge reads the hold again
+
+- **WHEN** a person sets `release_hold` or takes over the release after the hub read the release pull request's checks under a release plan
+- **THEN** the hub does not merge it and records it as held
+
+### Requirement: The hub stores a run's hold in one write and keeps a person's hold theirs
+
+A run SHALL write its `release_hold` and its `hold_run_id` in one statement. The release train watcher SHALL write the train only under the release-state lock and SHALL keep its `updated_by` while a hold is set. A person's holds call that sets only `deploy_hold` while a run holds the train SHALL keep the run's `release_hold`, `hold_run_id` and hold reason, and SHALL audit the person.
+
+#### Scenario: A failed write never makes the run's hold a person's
+
+- **WHEN** the store fails while the run writes its hold
+- **THEN** either the hold and its `hold_run_id` are both stored or neither is
+
+#### Scenario: The release train watcher keeps a person's hold theirs
+
+- **WHEN** a person holds the release during the soak and the watcher then records a new `.0` release
+- **THEN** the hold still names the person, and the run does not take it over when its soak fails
+
+#### Scenario: Setting only deploy_hold keeps the run's hold
+
+- **WHEN** a person sets only `deploy_hold` during the run's rollback and later lifts it
+- **THEN** the run's `release_hold`, `hold_run_id` and reason stay the run's, and the rollback merges once `deploy_hold` is lifted
+
+### Requirement: Held time is not counted and a resume restarts a failed rollback
+
+Time a rollout or rollback waits on a person's hold, a freeze or an admin's ownership SHALL NOT count towards its merge wait. A person's resume of a run whose rollback failed SHALL start that rollback again with the same revert pull request, never the forward step that failed before it.
+
+#### Scenario: Held time is not counted
+
+- **WHEN** a person holds the rollback for more than an hour, lifts the hold, and the next merge gets a passing GitHub error
+- **THEN** the rollback waits and merges on a later pass instead of failing
+
+#### Scenario: A resume restarts a failed rollback
+
+- **WHEN** a red check failed the rollback and an admin resumes the run without a retry once the check passes
+- **THEN** the run goes back to `rolling_back`, the same revert pull request merges and is verified, and the failed soak does not run again
+
+### Requirement: A lost card is rebuilt and the wait for Flux is bounded
+
+A run that needs a human with no stored escalation for its last failure SHALL get one built from its stored state, once. The hub SHALL wait at most an hour for Flux's pull request of the new version, not counting held time, and SHALL then stop the run for a person.
+
+#### Scenario: A lost card is built from the run's state
+
+- **WHEN** the hub stopped after it recorded the run as `needs_human` and before it raised the escalation
+- **THEN** the next pass raises the escalation from the stored failure and stores it, and later passes raise no duplicate
+
+#### Scenario: No Flux pull request stops the run
+
+- **WHEN** Flux opens no pull request for the new version within an hour
+- **THEN** the run goes to `needs_human` with an escalation
+
+### Requirement: Only a checked fix pull request passes the run's hold
+
+A pull request SHALL count as one of the run's fixes, and pass the hold its failed soak set, only after its files were read and passed the change checks. A refused one SHALL be recorded as refused only.
+
+#### Scenario: An unchecked fix does not pass the hold
+
+- **WHEN** the hub cannot read the files of a pull request labelled as the run's fix
+- **THEN** it is not stored with the run's fixes, the run's merge authorization leaves it out, and the run waits
+
+### Requirement: An admin can always leave a release run, plan or freeze
+
+A person's no SHALL always win and an admin SHALL always have a way out: no state of a release run, plan, hold or freeze SHALL be one an admin cannot leave through the hub's routes. An admin SHALL be able to cancel a run in every state that has not ended, `fixing` included. The hub SHALL NOT drive a run in `fixing` and SHALL NOT attach a second run to its plan.
+
+#### Scenario: Every state has a way out
+
+- **WHEN** a run is in any stored state, with no hold, a person's `release_hold` or `deploy_hold`, or its own hold, with its own or another plan frozen or not, with an open, a frozen or no colliding plan, and with or without another admin owning the release
+- **THEN** the admin lifts the person's hold, cancels the run, undoes its freeze, unfreezes and rejects the remaining plans and returns the release without any call refused, and the run ends cancelled or released with no plan frozen and no hold left
+
+#### Scenario: A run found in fixing is cancelled
+
+- **WHEN** a run is stored in `fixing`
+- **THEN** the hub does not drive it and attaches no second run to its plan, and an admin's cancel ends it
+
+### Requirement: An admin unfreezes any frozen release plan
+
+An admin SHALL be able to move a frozen plan out of its freeze with `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`: human admins only, with step-up, `409 release-control-disabled` without release control, `409` for a plan that is not frozen, audited as `release_plan.unfreeze` with actor and reason. The plan SHALL go to the state its freezing run recorded, else to `awaiting_plan_approval` when it collides, else to `needs_human`.
+
+#### Scenario: An admin unfreezes the run's own plan
+
+- **WHEN** a supervisor froze the run's own plan and the soak then failed, so the rollback waits on the freeze
+- **THEN** an admin's plan unfreeze moves the plan to `needs_human` and the rollback proceeds, while a supervisor or operator token is refused with `403` and an OIDC admin past the reauthentication window with `403 step-up-required`
+
+#### Scenario: A frozen colliding plan can be rejected
+
+- **WHEN** an admin unfreezes a frozen plan with a migration collision that no run recorded
+- **THEN** the plan goes to `awaiting_plan_approval`, where rejecting its card cancels it
 
 ### Requirement: Server-hosted deterministic DevOps flow and migration v10 time-series store
 

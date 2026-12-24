@@ -10,6 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator claims and release pull request merges read the holds at that moment
 // TestReleasePRsRunMergeRereadsAPersonsNoBeforeMerging: the run's release PR
 // merges on the plan's authority only if no person said no while the pass
 // read the forge. A hold, ownership or freeze that lands after the pass took

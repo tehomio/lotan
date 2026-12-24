@@ -74,8 +74,14 @@ type rcRig struct {
 
 func newRCRig(t *testing.T, control string) *rcRig {
 	t.Helper()
+	return newRCRigOn(t, newStore(t), control)
+}
+
+// newRCRigOn is newRCRig over the store st (newStore's repository).
+func newRCRigOn(t *testing.T, st hubstore.Store, control string) *rcRig {
+	t.Helper()
 	ctx := context.Background()
-	g := &rcRig{st: newStore(t), f: newFakeRCForge(), clk: &clock{t: rpStart}, rt: &fakeRuntime{}, fleet: &fakeFleet{}, control: control}
+	g := &rcRig{st: st, f: newFakeRCForge(), clk: &clock{t: rpStart}, rt: &fakeRuntime{}, fleet: &fakeFleet{}, control: control}
 	g.rt.set("0.15.0", "boot-1", rpStart.Add(-time.Hour))
 	g.pol = hubsupervisor.ReleaseControlRepoPolicy{
 		Enabled: true, SoakMinutes: 15, GatePaths: []string{".github/workflows/**"},

@@ -459,6 +459,13 @@ var liveRunStates = []string{
 	hubstore.ReleaseRunRetrying, hubstore.ReleaseRunNeedsHuman,
 }
 
+// openRunStates are the run states of a run that has not ended: the live
+// ones and fixing, which the v13 schema stores but no transition enters, so
+// the controller never drives it and only an admin's cancel ends it. A plan
+// has at most one open run: a run found in fixing is never joined by a
+// second one.
+var openRunStates = append(slices.Clone(liveRunStates), hubstore.ReleaseRunFixing)
+
 // approvedPlanStates are the plan states after the plan's approval.
 var approvedPlanStates = []string{
 	hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying, hubstore.ReleasePlanAwaitingPromotionApproval,

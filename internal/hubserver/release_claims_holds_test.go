@@ -12,6 +12,7 @@ import (
 
 const testWorkflowRepo = "org/infra"
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator claims and release pull request merges read the holds at that moment
 // TestOperatorStepClaimHonoursHoldsFreezesAndCollisions: a person's no that
 // arrives between the dispatch and the job's claim stops the job from
 // applying anything. Each refusal is audited and leaves the step dispatched;

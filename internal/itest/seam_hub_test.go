@@ -352,6 +352,7 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-xc5p6.20
 	// itaudit:drift-reviewed=lotan-tkyh
+	// itaudit:drift-reviewed=lotan-cxpa7.25 (unfreeze route gating: hubserver TestReleasePlanUnfreezeIsAnAdminsAuditedActionUnderReleaseControl)
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-01",
 		Boundary: "hub",

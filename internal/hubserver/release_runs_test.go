@@ -492,6 +492,7 @@ func seedFrozenPlan(t *testing.T, st hubstore.Store, planID string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 func TestReleasePlanUnfreezeIsAnAdminsAuditedActionUnderReleaseControl(t *testing.T) {
 	ctx := context.Background()
@@ -562,6 +563,7 @@ func TestReleasePlanUnfreezeIsAnAdminsAuditedActionUnderReleaseControl(t *testin
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
 // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCReleasePlanUnfreezeIsAdminOnlyAndNeedsARecentSignIn(t *testing.T) {
@@ -591,6 +593,7 @@ func TestOIDCReleasePlanUnfreezeIsAdminOnlyAndNeedsARecentSignIn(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // A plan of another repository is not found through this repository's URL.
 func TestReleasePlanUnfreezeRefusesAPlanOfAnotherRepository(t *testing.T) {
