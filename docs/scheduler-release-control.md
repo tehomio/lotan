@@ -112,7 +112,10 @@ without database error text. The reply is
 A run is stored in `hub_release_runs` with its steps in `hub_release_steps`.
 Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
 `releasing`, `rolling_out`, `soaking`, `updating_fleet`, `released`,
-`rolling_back`, `retrying`, `needs_human` and `cancelled`.
+`rolling_back`, `retrying`, `needs_human` and `cancelled`. The schema also
+stores `fixing`, which no transition enters: the hub does not drive a run
+found in it and attaches no second run to its plan (`409
+invalid-release-run-state`) until an admin cancels it.
 
 | Step | `versioned-artifact` (`lotan`) | `staged-monorepo` (`zaphon`) | `continuous-gitops` (`tevel`) |
 |---|---|---|---|
@@ -155,11 +158,19 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
 - **A person's no.** Directly before every merge, revert, operator dispatch
   and fleet target, the run reads the release owner, the `release_hold` of the
   released and the target repository and the plan again. While an admin owns
-  the release, a person's hold stands, the plan is frozen or cancelled, or a
-  migration collision is unresolved, the step waits with that reason. A
-  waiting rollback also wakes the supervisor `release-needs-human`. A frozen
-  or cancelled plan and a migration collision also take the plan's authority
-  from every merge it covers, at the hub's merge gate too.
+  the release, a person's hold stands, the plan is frozen or cancelled, or
+  another open plan that is not frozen has an unresolved migration collision,
+  the step waits with that reason. A rollback never waits on a migration
+  collision, and a frozen plan never holds another plan's run: a plan the
+  failed soak froze cannot deadlock the rollback. A waiting rollback also
+  wakes the supervisor `release-needs-human`. A frozen or cancelled plan and
+  a migration collision also take the plan's authority from every merge it
+  covers, at the hub's merge gate too. The run reads itself again too: once
+  a person cancelled or resumed it (or it moved to another attempt), the pass
+  merges, reverts and dispatches nothing more and writes nothing to it, so a
+  cancel stops the remaining planned merges of the pass at once. The release
+  PR manager reads the holds, the plan and the owner again directly before it
+  merges a release PR under a release plan.
 - **Merges.** A planned PR merges in `patch-only` on the plan's authority
   once its checks are green, the acceptance gate passes at that head and any
   required combined-change review passed at that head. The train stays in
@@ -182,13 +193,25 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   or one that has not merged an hour (`ReleaseMergeWaitTimeout`) after the
   hub first waited on its head, stops the run for a person: a failed rollout
   step or a failed rollback, with a `release-needs-human` sev1. A new head
-  starts the hour again. A blanket deploy
+  starts the hour again, and so does any time the step waits on a person's
+  hold, a freeze or an admin's ownership: held time never counts, so one
+  passing GitHub error after a long hold is waited out. The hub also waits at
+  most that hour for Flux's tag-only PR of the new version (held time again
+  not counted); without it the rollout step fails and the run stops for a
+  person with a card. A blanket deploy
   grant never deploys while `release_hold` is set, so it cannot deploy
   around the freeze a failed soak sets.
 - **Operator steps** run only as the configured workflow, dispatched on the
   default branch with a one-time nonce. The job claims its step at
   `POST /api/v1/release-steps/{stepId}/claim` with a GitHub OIDC token
-  (audience `lotan-hub`) and the nonce; hub tokens are refused there. A step
+  (audience `lotan-hub`) and the nonce; hub tokens are refused there. The
+  claim reads the holds again: a `deploy_hold`, a person's (or another run's)
+  `release_hold` on the run's or the workflow's repository, the run's plan
+  frozen or cancelled, or an open colliding plan that is not frozen refuses
+  it with `409` (`release-train-blocked` for a hold, `release-plan-held` for
+  a plan; audited `denied`, the step stays dispatched), and anything it
+  cannot read refuses it with `503`. The hold
+  the run's own failed soak set does not refuse its retry's claim. A step
   not claimed within 15 minutes fails; a failed operator step never retries.
 - **Soak.** The hub compares fixed signals with a baseline taken before the
   rollout: health, restarts, WARN and ERROR rate, live workers and
@@ -204,6 +227,10 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   with the run in `hold_run_id` and freezes the other plans. Rollback is not
   automatic when the database rollback is unproven, an operator step already
   ran in the attempt, or the revert conflicts: the run goes to `needs_human`.
+  A rollback that failed (a red check on the revert, a merge that never
+  landed) is not final: `lotan release run resume` without `--retry` puts the
+  run back in `rolling_back` and starts the rollback again with the same
+  revert PR, never the failed forward step before it.
   That freeze (`release-step-failed`) and every `release-needs-human` wake
   carry `at_risk: [release]` and `blocking`, so each is a sev1
   `needs_decision` escalation that counts as needs-you. Each failure of the
@@ -225,7 +252,11 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   stay, and the run goes to `needs_human`. The run never takes such a hold
   over, so no retry passes it and no release lifts it. The run reads and
   rewrites the train row under the server's per-repository release-state
-  lock, so a `deploy_hold` set at the same moment is kept.
+  lock, so a `deploy_hold` set at the same moment is kept, and writes its
+  hold and `hold_run_id` in one statement, so a crash never leaves the run's
+  hold looking like a person's. The release train watcher takes the same lock
+  and keeps the row's `updated_by` while a hold is set, so a new `.0` release
+  never makes a person's hold look like the hub's.
 - **Freezes are recorded first and undone before `released`.** The plans a
   failed soak freezes are stored on the attempt's fix step before any is
   frozen, so a crash in between loses none. A finishing run lifts its own
@@ -234,16 +265,41 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   and the next pass tries again. A cancelled run keeps its freeze until a
   person runs `lotan release run unfreeze` (admin token; also for a released
   run whose thaw failed earlier). A run still in progress keeps its freeze
-  for its retry and is refused.
+  for its retry and is refused. Any single frozen plan, a run's own plan a
+  supervisor froze included, leaves its freeze through an admin's
+  `POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze`
+  (`{"reason"?}`; human admins only, with a recent sign-in, audited as
+  `release_plan.unfreeze`, `409` for a plan that is not frozen or without
+  release control). The plan goes to the state the run that froze it
+  recorded, else to `awaiting_plan_approval` when it has a migration
+  collision (where rejecting its card cancels it), else to `needs_human`.
 - **Cards stay with the run.** Deciding a run's `release-control-approve`
   card closes only that card's escalation, never the run's
-  `release-needs-human` or freeze sev1 (their target is also the run id).
+  `release-needs-human` or freeze sev1 (their target is also the run id). A
+  `needs_human` run with no stored card for its last failure (the hub stopped
+  between recording the state and raising the card) gets one built from its
+  stored failure on the next pass, once.
 - **Retries.** A run has at most `max_attempts` attempts. The next one starts
   without a new approval only when everything merged since is the run's own fix
   PRs, and none changes a `gate_paths` file, adds a migration or follows a
   person's hold. Only those fixes and the run's release PR pass the hold the
-  run's failed soak set; setting a hold by hand clears `hold_run_id`. A
-  released run lifts its hold and returns the plans it froze.
+  run's failed soak set; setting a hold by hand clears `hold_run_id`, except
+  a holds call that sets only `deploy_hold`, which keeps the run's
+  `release_hold`, `hold_run_id` and reason (the person is audited), so the
+  rollback merges once `deploy_hold` is lifted. A fix PR counts as the run's
+  only after its files were read and passed the change checks; one whose
+  files cannot be read is not stored as a fix and the run waits. A released
+  run lifts its hold and returns the plans it froze.
+
+## An admin's way out
+
+A person's no always wins, and an admin can always leave: a run in any
+state that has not ended (`fixing` included) can be cancelled; a cancelled
+or released run's freeze is undone with `lotan release run unfreeze`; any
+plan still frozen leaves through the plan unfreeze route; a person's hold is
+lifted through the holds route; ownership is returned with
+`DELETE .../release-owner`. None of these is refused while another admin
+owns the release (the reply and audit carry `release-owned-by:<owner>`).
 
 ## Fleet
 
@@ -266,6 +322,7 @@ lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT 
 lotan release run resume [--retry] [--note TEXT]     # admin token
 lotan release run cancel [--reason TEXT]             # admin token
 lotan release run unfreeze [--reason TEXT]           # admin token; a cancelled or released run
+# a single frozen plan: POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze (admin, no CLI verb)
 lotan release run confirm [--step ID] [--note TEXT]  # admin token
 ```
 

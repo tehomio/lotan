@@ -29,6 +29,7 @@ func (s runNamingFails) UpsertReleaseTrainRunHold(ctx context.Context, rt hubsto
 	return s.Store.UpsertReleaseTrainRunHold(ctx, rt, runID)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestRunHoldIsNeverStoredWithoutItsRun(t *testing.T) {
 	ctx := context.Background()
@@ -59,6 +60,7 @@ func personsHold(t *testing.T, st hubstore.Store) hubstore.ReleaseTrain {
 	return rt
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseWatcherKeepsAPersonsHoldTheirs(t *testing.T) {
 	ctx := context.Background()
@@ -83,6 +85,7 @@ func TestReleaseWatcherKeepsAPersonsHoldTheirs(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestReleaseWatcherNeverErasesAHoldSetUnderTheReleaseStateLock(t *testing.T) {
 	ctx := context.Background()
@@ -119,6 +122,7 @@ func TestReleaseWatcherNeverErasesAHoldSetUnderTheReleaseStateLock(t *testing.T)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestADeployHoldDuringARollbackLeavesTheRunsHoldItsOwn(t *testing.T) {
 	ctx := context.Background()

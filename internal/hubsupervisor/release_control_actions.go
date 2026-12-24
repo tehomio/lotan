@@ -94,7 +94,9 @@ func (c *ReleaseController) ownerCheck(ctx context.Context, hubRepoID string, a 
 // The document is validated against the trusted configuration; an
 // undeclared coupling is stored but blocks approval. A plan of another
 // repository is ErrNotFound, like an unknown one; a released, cancelled
-// or frozen plan is ErrReleasePlanState.
+// or frozen plan is ErrReleasePlanState. A plan whose run is fixing (a
+// state no transition enters) gets no second run: ErrReleaseRunState until
+// an admin cancels it.
 func (c *ReleaseController) AttachControl(ctx context.Context, hubRepoID, planID string, raw []byte, a ReleaseActor) (hubserver.ReleaseRunAttachment, error) {
 	var out hubserver.ReleaseRunAttachment
 	repo, err := resolveRepo(ctx, c.o.Store, hubRepoID)
@@ -131,7 +133,7 @@ func (c *ReleaseController) AttachControl(ctx context.Context, hubRepoID, planID
 	if err != nil {
 		return out, err
 	}
-	runs, err := c.o.Store.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{HubRepoID: repo.HubRepoID, PlanID: planID, States: liveRunStates})
+	runs, err := c.o.Store.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{HubRepoID: repo.HubRepoID, PlanID: planID, States: openRunStates})
 	if err != nil {
 		return out, err
 	}
@@ -140,7 +142,7 @@ func (c *ReleaseController) AttachControl(ctx context.Context, hubRepoID, planID
 		run, err := c.o.Store.CreateReleaseRunForPlan(ctx, hubstore.ReleaseRun{
 			PlanID: planID, HubRepoID: repo.HubRepoID, Attempt: 1, State: hubstore.ReleaseRunPreparing,
 			ControlJSON: string(norm), CreatedAt: now, UpdatedAt: now,
-		}, liveRunStates)
+		}, openRunStates)
 		if errors.Is(err, hubstore.ErrReleaseRunExists) {
 			return out, fmt.Errorf("%w: plan %s got a release run meanwhile", hubstore.ErrReleaseRunConflict, planID)
 		}
@@ -152,6 +154,9 @@ func (c *ReleaseController) AttachControl(ctx context.Context, hubRepoID, planID
 	}
 	run := runs[0]
 	out.Run = run
+	if run.State == hubstore.ReleaseRunFixing {
+		return out, fmt.Errorf("%w: release run %s is fixing, which the hub does not drive; an admin cancels it first", ErrReleaseRunState, run.RunID)
+	}
 	if run.ControlDigest != "" {
 		return out, fmt.Errorf("%w: run %s", ErrReleaseContentsApproved, run.RunID)
 	}

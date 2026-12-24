@@ -340,6 +340,7 @@ func TestRunStateMachine(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin can always leave a release run, plan or freeze
 // A person always has a way out: every stored run state that is not final
 // cancels, and a run whose rollback failed resumes into its rollback.
 func TestRunStateMachineLetsAPersonLeaveEveryLiveState(t *testing.T) {

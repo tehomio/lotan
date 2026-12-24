@@ -28,6 +28,7 @@ func setPersonHold(t *testing.T, g *rcRig, release, deploy bool) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
 // The time a person holds the rollback does not count towards its merge
 // wait: after an hour's hold, one passing merge error is waited out.
@@ -64,6 +65,7 @@ func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollback(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 // A person's resume of a run whose rollback failed restarts the rollback,
 // not the failed soak: the same revert merges and is verified.
@@ -98,6 +100,7 @@ func TestReleaseControlResumeRestartsAFailedRollback(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
 // The time a person holds the rollout does not count towards its merge
 // wait either: after an hour's hold, one passing merge error is waited out.
@@ -133,6 +136,7 @@ func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollout(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 // A resumed rollback whose revert merged but whose hub never went back is
 // verified again from the resume: the merged revert is not merged again and
@@ -196,6 +200,7 @@ func stripRaised(t *testing.T, g *rcRig, runID string, attempt int) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
 // A run stopped for a person without a stored card (the hub stopped
 // between storing the run and raising it) gets its card built from its
@@ -252,6 +257,7 @@ func TestReleaseControlRaisesALostNeedsHumanCardFromStoredState(t *testing.T) {
 // rollout companion.
 const fluxControl = `{"items":[{"pr":10,"epic":"lotan-x1","coupling":"none"}],"databaseRollback":"proven"}`
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
 // The run waits for Flux's pull request of its tag for at most
@@ -292,6 +298,7 @@ func TestReleaseControlStopsWhenFluxOpensNoPullRequest(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 // A run still stored rolling back after its rollback failed (the hub
 // stopped before it stored the run) was not resumed by a person: the

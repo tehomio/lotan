@@ -37,6 +37,7 @@ func stepDetail(t *testing.T, s hubstore.ReleaseStep) map[string]any {
 	return d
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A rollback never waits on a migration collision
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // A migration collision never stops the rollback: a plan with the same
 // migration version created during the soak is frozen by the failed soak
@@ -79,6 +80,7 @@ func TestReleaseControlRollsBackPastAMigrationCollision(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A rollback never waits on a migration collision
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // Another open plan with an unresolved collision still stops every forward
 // merge; a frozen one (the failed soak froze it) holds nothing.
@@ -102,6 +104,7 @@ func TestReleaseControlMergesNothingWhileAnotherOpenPlanCollides(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run stops at once when a person cancels or resumes it
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // A person's cancel stops the pass in progress: the run merges, dispatches
 // and reverts nothing more after it, and writes no wait to the cancelled
@@ -175,6 +178,7 @@ func TestReleaseControlActsNoMoreInThePassAPersonCancelsIt(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Only a checked fix pull request passes the run's hold
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 // A fix pull request whose files cannot be read is not checked, so it is
 // not the run's fix: it never passes the run's hold, and the run waits.

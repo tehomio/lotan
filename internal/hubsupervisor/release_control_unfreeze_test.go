@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/releaseplan"
 )
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // A supervisor freezes the run's own plan during its soak, and the soak
 // fails: the rollback waits on the freeze, which only an admin's unfreeze
@@ -55,6 +56,7 @@ func TestReleaseControlAdminUnfreezeLetsTheRollbackOfAFrozenOwnPlanRun(t *testin
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 // A plan a live run's failed soak froze goes back to the state the run
 // recorded for it, whichever admin acts.
@@ -83,6 +85,7 @@ func TestReleaseControlAdminUnfreezeReturnsAPlanARunFrozeToItsRecordedState(t *t
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // A frozen plan with a migration collision goes back to plan approval,
 // where a person can reject it; without release control, or through
