@@ -223,3 +223,56 @@ func TestInstallRepoRenderRefusesAPerRepositoryFormula(t *testing.T) {
 		t.Fatalf("rendered root written before the refusal: %v", err)
 	}
 }
+
+// Re-rendering rewrites a rendered file whose special mode bits changed
+// (e.g. setuid) or that has an extra hardlink so atomic replacement clears
+// the bit and breaks the link.
+func TestInstallRepoRenderRewritesSpecialModeAndHardlinkedFiles(t *testing.T) {
+	consumerHome(t)
+	repo := gitRepo(t, "https://github.com/acme/widget.git")
+	if err := os.MkdirAll(filepath.Join(repo, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	layout, roots := consumerRoots(t, repo)
+	installUserCore(t, layout)
+	opts := install.RepoRenderOptions{Runner: &install.FakeBDInit{}, SandboxHost: renderHost()}
+	rep, err := install.InstallRepoRender(roots, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Rendered) < 2 {
+		t.Fatalf("rendered %d files, want at least 2", len(rep.Rendered))
+	}
+	setuidPath := filepath.Join(roots.RenderedRoot, filepath.FromSlash(rep.Rendered[0]))
+	if err := os.Chmod(setuidPath, 0o644|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	hardlinkTarget := filepath.Join(roots.RenderedRoot, filepath.FromSlash(rep.Rendered[1]))
+	hardlinkAlias := filepath.Join(roots.RepoHomeDir, "hardlink-alias")
+	if err := os.Link(hardlinkTarget, hardlinkAlias); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := install.InstallRepoRender(roots, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	fiSetuid, err := os.Lstat(setuidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fiSetuid.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || fiSetuid.Mode().Perm() != 0o644 {
+		t.Errorf("setuid file mode after re-render = %v, want 0644 without special bits", fiSetuid.Mode())
+	}
+	fiTarget, err := os.Lstat(hardlinkTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fiAlias, err := os.Lstat(hardlinkAlias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(fiTarget, fiAlias) {
+		t.Errorf("hardlinked file was not replaced on re-render (still shares inode with %s)", hardlinkAlias)
+	}
+}

@@ -479,6 +479,7 @@ func (r *rootFds) close() {
 func writeAssets(roots *rootFds, before Report, byPath map[string]archive.Entry, ownedOnly bool, rep *ReconcileReport) error {
 	t := roots.t
 	dirtyDirs := make(map[string]struct{})
+	var writeErr error
 	for _, a := range before.Assets {
 		e, ok := byPath[a.Path]
 		if !ok || (a.State != Missing && a.State != Modified) {
@@ -490,7 +491,7 @@ func writeAssets(roots *rootFds, before Report, byPath map[string]archive.Entry,
 		}
 		switch {
 		case err != nil:
-			return fmt.Errorf("%s: %w", t.Path(a.Path), err)
+			writeErr = fmt.Errorf("%s: %w", t.Path(a.Path), err)
 		case reason != "":
 			rep.Refused = append(rep.Refused, Refusal{Path: a.Path, Reason: reason})
 		default:
@@ -499,8 +500,11 @@ func writeAssets(roots *rootFds, before Report, byPath map[string]archive.Entry,
 				dirtyDirs[filepath.Dir(p)] = struct{}{}
 			}
 		}
+		if writeErr != nil {
+			break
+		}
 	}
-	return syncDirtyDirs(dirtyDirs)
+	return errors.Join(writeErr, syncDirtyDirs(dirtyDirs))
 }
 
 // preWriteRefusal is the reason a Missing or Modified asset a is refused

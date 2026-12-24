@@ -320,9 +320,10 @@ func writeTree(root string, entries []archive.Entry) ([]string, error) {
 	return written, nil
 }
 
-// fileAtMatches reports whether name in dirFd is a non-symlink regular file
-// whose mode matches perm and whose bytes equal want. Any error returns false
-// so the caller falls through to the atomic rewrite.
+// fileAtMatches reports whether name in dirFd is an unshared non-symlink
+// regular file whose mode (including special bits) matches perm and whose
+// bytes equal want. Any error returns false so the caller falls through to the
+// atomic rewrite.
 func fileAtMatches(dirFd int, name string, want []byte, perm uint32) bool {
 	lfd, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -334,7 +335,7 @@ func fileAtMatches(dirFd int, name string, want []byte, perm uint32) bool {
 	if err := unix.Fstat(lfd, &st); err != nil {
 		return false
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || uint32(st.Mode)&0o777 != perm || st.Size != int64(len(want)) {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || uint32(st.Mode)&0o7777 != perm || st.Nlink != 1 || st.Size != int64(len(want)) {
 		return false
 	}
 	got, err := io.ReadAll(f)
