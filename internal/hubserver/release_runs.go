@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -409,7 +410,8 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 	if !ok {
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
-	ev := &AuditEvent{Repo: repo.HubRepoID, Action: action, Target: r.PathValue("runId")}
+	runID := r.PathValue("runId")
+	ev := &AuditEvent{Repo: repo.HubRepoID, Action: action, Target: auditableRunID(runID)}
 	if !s.releaseControlEnabled(repo) {
 		s.deny(w, r, *ev, http.StatusConflict, "release-control-disabled", "release control is not enabled for "+repo.HubRepoID)
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
@@ -418,7 +420,7 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "no release controller is configured on this hub")
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
-	run, err := st.GetReleaseRun(r.Context(), ev.Target)
+	run, err := st.GetReleaseRun(r.Context(), runID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && run.HubRepoID != repo.HubRepoID):
 		// An unknown run, or another repository's, is audited like any
@@ -434,6 +436,23 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
 	return run, ev, own, true
+}
+
+// maxAuditedRunID bounds the run id a refused write audits.
+const maxAuditedRunID = 128
+
+// auditableRunID is the URL's run id as an audit row records it: valid
+// UTF-8, control characters (a NUL fails a Postgres insert, a newline
+// forges a log line) replaced and at most maxAuditedRunID bytes. The raw id
+// still names the run looked up, so a scrubbed id never matches another run.
+func auditableRunID(id string) string {
+	id = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, strings.ToValidUTF8(id, "?"))
+	return bound(id, maxAuditedRunID)
 }
 
 func runActor(r *http.Request) ReleaseRunActor {

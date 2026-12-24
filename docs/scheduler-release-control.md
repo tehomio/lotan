@@ -129,7 +129,9 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   written only while its state and `updated_at` are the ones the writer read,
   so a soak action that lands meanwhile is never overwritten.
 - **Cards survive restarts.** Every escalation a run raises is stored on the
-  step that raised it. On the first pass after a start the controller raises
+  step that raised it, the one waiting on the answer (a missing
+  combined-change review on the merge step that waits for it, not on the
+  finished prepare step that records the review). On the first pass after a start the controller raises
   again, once, those of a run that is `needs_human`, rolling back or retrying
   (its fix step) and of every step still in flight or waiting. A wake no
   supervisor received lives only in the hub's memory, so a restart (a rollout

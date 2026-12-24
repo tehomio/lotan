@@ -197,6 +197,29 @@ func TestReleaseRunUnfreezeIsAPersonsAndOnlyForAFinishedRun(t *testing.T) {
 	}
 }
 
+func TestReleaseRunWriteAuditsAnUnknownRunIDBoundedAndPrintable(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: &fakeReleaseRuns{},
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	raw := "run%0Aforged%00" + strings.Repeat("x", 2048)
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-runs/"+raw+"/cancel", testToken, `{}`); code != http.StatusNotFound || body["error"] != "release-run-not-found" {
+		t.Fatalf("cancel of a garbage run id = %d %v, want 404 release-run-not-found", code, body)
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: actionReleaseRunCancel})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("cancel audit = %+v, %v; want the refusal audited", rows, err)
+	}
+	for _, f := range []string{rows[0].Target, rows[0].Reason} {
+		if len(f) > 300 || strings.ContainsAny(f, "\x00\n") {
+			t.Fatalf("audit row = %+v, want the run id bounded and without control characters", rows[0])
+		}
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) {
 	ctx := context.Background()

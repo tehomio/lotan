@@ -353,6 +353,40 @@ func TestReleaseControlRaisesAStoppedRunsCardAgainAfterARestart(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+func TestReleaseControlRaisesAMissingReviewAgainAfterARestart(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	g.sides = &fakeSides{}
+	g.c = g.controller(t)
+	g.f.setPR(repoID, 10, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	run := g.attach(t)
+	g.until(t, run.RunID, hubstore.ReleaseRunMerging, 10)
+	// A sync moves the head into a combined-change review nobody posts.
+	const moved = "abababababababababababababababababababab"
+	g.sides.share(moved)
+	g.f.setPR(repoID, 10, func(p *fakeRCPR) { p.pr.HeadSHA, p.pr.ChecksState = moved, "SUCCESS" })
+	var raised []supervisorflows.WakeException
+	for range 60 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if raised = escalations(g, hubsupervisor.WakeReleaseNeedsHuman); len(raised) > 0 {
+			break
+		}
+	}
+	if len(raised) == 0 {
+		t.Fatalf("wakes = %+v, want the missing review escalated", g.wakes)
+	}
+
+	// The hub restarts before any supervisor received the wake.
+	g.c, g.wakes = g.controller(t), nil
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	again := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+	if len(again) != 1 || again[0].DedupKey != raised[len(raised)-1].DedupKey {
+		t.Fatalf("wakes after the restart = %+v, want %s raised again once", g.wakes, raised[len(raised)-1].DedupKey)
+	}
+}
+
 func escalations(g *rcRig, kind string) []supervisorflows.WakeException {
 	var out []supervisorflows.WakeException
 	for _, w := range g.woke(kind) {

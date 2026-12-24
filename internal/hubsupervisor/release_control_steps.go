@@ -564,7 +564,9 @@ func (r *rcRun) ensureReview(s *rcStep, auth *releasetrain.PlanAuthorization, pr
 		req.Escalated = true
 		prep.detail.Requests[key] = req
 		if r.putStep(prep) {
-			r.raise(prep, WakeReleaseNeedsHuman, fmt.Sprintf("#%d", pr.Number),
+			// Stored on the waiting step s, not on prepare: prepare may have
+			// succeeded, and reraise skips a finished step's escalations.
+			r.raise(s, WakeReleaseNeedsHuman, fmt.Sprintf("#%d", pr.Number),
 				fmt.Sprintf("Release run %s: no combined-change review of #%d at %s arrived within %s", r.run.RunID, pr.Number, shortSHA(pr.HeadSHA), ReleaseSupervisorWait),
 				"review:"+strings.ToLower(pr.HeadSHA), releaseBlocked(map[string]any{"run_id": r.run.RunID, "pr": pr.Number, "head_sha": pr.HeadSHA},
 					fmt.Sprintf("release run %s cannot merge #%d until its combined-change review arrives", r.run.RunID, pr.Number), 0))
