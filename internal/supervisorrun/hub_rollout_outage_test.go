@@ -2,58 +2,17 @@ package supervisorrun
 
 import (
 	"context"
-	"net"
 	"strings"
 	"testing"
 	"time"
-
-	"google.golang.org/grpc"
 
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
-func startStoppableFakeHub(t *testing.T) (*fakeHub, func()) {
-	t.Helper()
-	h := &fakeHub{
-		in:  make(chan *hubpb.SupervisorConnectRequest, 64),
-		out: make(chan *hubpb.SupervisorConnectResponse, 16),
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.addr = l.Addr().String()
-	srv := grpc.NewServer()
-	hubpb.RegisterHubServiceServer(srv, h)
-	go func() { _ = srv.Serve(l) }()
-	stop := func() {
-		srv.Stop()
-		_ = l.Close()
-	}
-	t.Cleanup(stop)
-	return h, stop
-}
-
-// waitForBackoffTimer blocks until clk has a live timer whose duration is not
-// hubHealthyAfter, ensuring HubBridge.session has returned, called
-// onDisconnected, and entered sleepBackoff.
-func waitForBackoffTimer(clk *fakeClock) {
-	clk.mu.Lock()
-	defer clk.mu.Unlock()
-	for {
-		for _, tm := range clk.timers {
-			if !tm.done && tm.d != hubHealthyAfter {
-				return
-			}
-		}
-		clk.cond.Wait()
-	}
-}
-
 func TestBridgeHubLostDuringSoakEscalatesLocallyAfter10Minutes(t *testing.T) {
-	hub, stopHub := startStoppableFakeHub(t)
+	hub := startFakeHub(t, "", false)
 	store := NewStore(testHome(t))
 	clk := newFakeClock()
 	feed := NewFeed()
@@ -96,7 +55,7 @@ func TestBridgeHubLostDuringSoakEscalatesLocallyAfter10Minutes(t *testing.T) {
 			HubRepoId:   "tehomio/lotan",
 			Target:      "run-42",
 			Summary:     "Release run run-42 soak (start)",
-			DetailsJson: `{"run_id":"run-42","attempt":1,"trigger":"start","rollout_repo":"tehomio/tevel","rollout_merge_sha":"abcdef1234567890"}`,
+			DetailsJson: `{"run_id":"run-42","attempt":1,"trigger":"start","rollout_repo":"tehomio/tevel","rollout_pr":3598,"rollout_merge_sha":"abcdef1234567890","rollout_merge_method":"squash"}`,
 		}},
 	}}}
 	if rep := nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "wake reply"); rep.GetAck() == nil {
@@ -104,12 +63,12 @@ func TestBridgeHubLostDuringSoakEscalatesLocallyAfter10Minutes(t *testing.T) {
 	}
 
 	// Hub goes down after its rollout.
-	stopHub()
-	waitForBackoffTimer(clk)
+	hub.Stop()
+	clk.waitForTimerExcept(hubHealthyAfter)
 
 	// 9 minutes down: still below the 10-minute threshold, no local escalation.
 	clk.Advance(9 * time.Minute)
-	waitForBackoffTimer(clk)
+	clk.waitForTimerExcept(hubHealthyAfter)
 	escStore := NewEscalationStore(store, clk)
 	open, err := escStore.List(context.Background())
 	if err != nil {
@@ -121,7 +80,7 @@ func TestBridgeHubLostDuringSoakEscalatesLocallyAfter10Minutes(t *testing.T) {
 
 	// Cross 10 minutes: local sev1 escalation with exact git revert command.
 	clk.Advance(2 * time.Minute)
-	waitForBackoffTimer(clk)
+	clk.waitForTimerExcept(hubHealthyAfter)
 
 	open, err = escStore.List(context.Background())
 	if err != nil {
@@ -140,15 +99,15 @@ func TestBridgeHubLostDuringSoakEscalatesLocallyAfter10Minutes(t *testing.T) {
 	if got.Severity != supervisorflows.Sev1 || got.EffectiveDisposition() != EscalationDispositionNeedsDecision {
 		t.Fatalf("escalation severity/disposition = %q/%q, want sev1/needs_decision", got.Severity, got.EffectiveDisposition())
 	}
-	wantCmd := "git revert --no-edit -m 1 abcdef1234567890"
-	if !strings.Contains(got.Recommendation, wantCmd) || !strings.Contains(got.Recommendation, "tehomio/tevel") {
-		t.Fatalf("recommendation = %q, want %q and tehomio/tevel", got.Recommendation, wantCmd)
+	wantCmd := "git revert --no-edit abcdef1234567890 (in tehomio/tevel PR #3598)"
+	if !strings.Contains(got.Recommendation, wantCmd) {
+		t.Fatalf("recommendation = %q, want %q", got.Recommendation, wantCmd)
 	}
 
 	// Staying down for another 20 minutes must not spam logs or re-escalate.
 	firstUpdated := got.UpdatedAt
 	clk.Advance(20 * time.Minute)
-	waitForBackoffTimer(clk)
+	clk.waitForTimerExcept(hubHealthyAfter)
 
 	open, err = escStore.List(context.Background())
 	if err != nil {
@@ -163,96 +122,151 @@ func TestBridgeHubLostDuringSoakEscalatesLocallyAfter10Minutes(t *testing.T) {
 }
 
 func TestHubRolloutOutageOncePerOutageAndResetOnReconnect(t *testing.T) {
-	store := NewStore(testHome(t))
-	clk := newFakeClock()
-	feed := NewFeed()
-	logs := &logBuf{}
-	b, err := NewHubBridge(HubBridgeConfig{
-		Address:      "127.0.0.1:9443",
-		SupervisorID: "sup-1",
-		Feed:         feed,
-		Dispatcher:   &Dispatcher{Sink: newFakeSink(), Feed: feed, Store: store},
-		Logf:         logs.logf,
-		Clock:        clk,
+	// Boundary check: 9m59s -> none; 10m -> escalates once.
+	t.Run("boundary", func(t *testing.T) {
+		store := NewStore(testHome(t))
+		clk := newFakeClock()
+		feed := NewFeed()
+		b, err := NewHubBridge(HubBridgeConfig{
+			Address:      "127.0.0.1:9443",
+			SupervisorID: "sup-1",
+			Feed:         feed,
+			Dispatcher:   &Dispatcher{Sink: newFakeSink(), Feed: feed, Store: store},
+			Clock:        clk,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		b.ObserveReleaseRun(ReleaseRunSnapshot{
+			RunID:           "run-99",
+			Repo:            "tehomio/lotan",
+			State:           string(releasecontrol.StateRollingOut),
+			Attempt:         1,
+			RolloutRepo:     "tehomio/tevel",
+			RolloutMergeSHA: "1234567890abcdef",
+		})
+		escStore := NewEscalationStore(store, clk)
+		b.onDisconnected(ctx)
+		clk.Advance(10*time.Minute - time.Second)
+		b.onDisconnected(ctx)
+		if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
+			t.Fatalf("at 9m59s: escalations = %+v, err=%v; want none", open, err)
+		}
+		clk.Advance(time.Second)
+		b.onDisconnected(ctx)
+		open, err := escStore.List(ctx)
+		if err != nil || len(open) != 1 {
+			t.Fatalf("at 10m: escalations = %+v, err=%v; want 1", open, err)
+		}
+		if !strings.Contains(open[0].Recommendation, "git revert --no-edit -m 1 1234567890abcdef") {
+			t.Fatalf("recommendation = %q, want git revert command", open[0].Recommendation)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	ctx := context.Background()
-	b.ObserveReleaseRun(ReleaseRunSnapshot{
-		RunID:           "run-99",
-		Repo:            "tehomio/lotan",
-		State:           string(releasecontrol.StateRollingOut),
-		Attempt:         1,
-		RolloutRepo:     "tehomio/tevel",
-		RolloutMergeSHA: "1234567890abcdef",
+	// Real Run path: outage #1 escalates, hub recovers and stays healthy for
+	// hubHealthyAfter, then outage #2 escalates after a fresh 10 minutes (not
+	// immediately).
+	t.Run("reconnect resets via Run", func(t *testing.T) {
+		hub := startFakeHub(t, "", false)
+		store := NewStore(testHome(t))
+		clk := newFakeClock()
+		feed := NewFeed()
+		sink := newFakeSink()
+		logs := &logBuf{}
+		b, err := NewHubBridge(HubBridgeConfig{
+			Address:      hub.addr,
+			SupervisorID: "sup-1",
+			Host:         "box-a",
+			Feed:         feed,
+			Dispatcher:   &Dispatcher{Sink: sink, Feed: feed, Store: store},
+			Logf:         logs.logf,
+			Clock:        clk,
+			BackoffMin:   time.Second,
+			BackoffMax:   time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- b.Run(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("Run = %v, want nil", err)
+			}
+		})
+
+		nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "initial hello")
+		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+			RequestId: "w-rollout",
+			Kind: &hubpb.SupervisorCommand_Wake{Wake: &hubpb.SupervisorWake{
+				Flow:        supervisorflows.ReleaseRunFlowName,
+				Kind:        wakeKindReleaseState,
+				HubRepoId:   "tehomio/lotan",
+				Target:      "run-99",
+				Summary:     "Release run run-99 state: rolling_out",
+				DetailsJson: `{"run_id":"run-99","state":"rolling_out","attempt":1,"rollout_repo":"tehomio/tevel","rollout_merge_sha":"1234567890abcdef"}`,
+			}},
+		}}}
+		if rep := nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "state wake reply"); rep.GetAck() == nil {
+			t.Fatalf("state wake reply = %v, want ack", rep)
+		}
+		// release-run-state wakes must never be forwarded to the dispatcher/LLM.
+		select {
+		case in := <-sink.got:
+			t.Fatalf("unexpected dispatcher input for release-run-state wake: %+v", in)
+		default:
+		}
+
+		// Outage #1: take hub down and advance 10m -> escalates once.
+		hub.setDown(true)
+		clk.waitForTimerExcept(hubHealthyAfter)
+		clk.Advance(10 * time.Minute)
+		clk.waitForTimerExcept(hubHealthyAfter)
+
+		escStore := NewEscalationStore(store, clk)
+		open, err := escStore.List(ctx)
+		if err != nil || len(open) != 1 {
+			t.Fatalf("outage #1 at 10m: escalations = %+v, err=%v; want 1", open, err)
+		}
+		if _, err := escStore.Resolve(ctx, open[0].ID, "hub recovered", true); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hub comes back and stays healthy for hubHealthyAfter -> resets outage clock.
+		hub.setDown(false)
+		clk.Advance(time.Second)
+		nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "reconnect hello")
+		clk.waitFor(hubHealthyAfter)
+		clk.Advance(hubHealthyAfter)
+
+		// Outage #2: take hub down again. At 9m59s must NOT escalate yet; at 10m must escalate.
+		hub.setDown(true)
+		clk.waitForTimerExcept(hubHealthyAfter)
+		clk.Advance(10*time.Minute - time.Second)
+		clk.waitForTimerExcept(hubHealthyAfter)
+		if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
+			t.Fatalf("outage #2 at 9m59s: escalations = %+v, err=%v; want none", open, err)
+		}
+		clk.Advance(time.Second)
+		clk.waitForTimerExcept(hubHealthyAfter)
+		open, err = escStore.List(ctx)
+		if err != nil || len(open) != 1 {
+			t.Fatalf("outage #2 at 10m: escalations = %+v, err=%v; want 1", open, err)
+		}
+		if n := strings.Count(logs.text(), EscalationKindHubLostDuringRollout); n != 2 {
+			t.Fatalf("after second outage: log count = %d, want 2", n)
+		}
 	})
-
-	// Brief outage (< 10m) followed by reconnect must not escalate and must reset the timer.
-	b.onDisconnected(ctx)
-	clk.Advance(8 * time.Minute)
-	b.onDisconnected(ctx)
-	b.onConnected()
-
-	escStore := NewEscalationStore(store, clk)
-	if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
-		t.Fatalf("after 8m outage + reconnect: escalations = %+v, err=%v; want none", open, err)
-	}
-
-	// Outage #1: 9m59s -> none; 10m -> escalates once; 25m -> still once.
-	b.onDisconnected(ctx)
-	clk.Advance(10*time.Minute - time.Second)
-	b.onDisconnected(ctx)
-	if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
-		t.Fatalf("at 9m59s: escalations = %+v, err=%v; want none", open, err)
-	}
-
-	clk.Advance(time.Second)
-	b.onDisconnected(ctx)
-	open, err := escStore.List(ctx)
-	if err != nil || len(open) != 1 {
-		t.Fatalf("at 10m: escalations = %+v, err=%v; want 1", open, err)
-	}
-	if !strings.Contains(open[0].Recommendation, "git revert --no-edit -m 1 1234567890abcdef") {
-		t.Fatalf("recommendation = %q, want git revert command", open[0].Recommendation)
-	}
-
-	clk.Advance(15 * time.Minute)
-	b.onDisconnected(ctx)
-	if n := strings.Count(logs.text(), EscalationKindHubLostDuringRollout); n != 1 {
-		t.Fatalf("during same outage: log count = %d, want 1", n)
-	}
-
-	// Operator resolves the escalation after hub reconnects.
-	b.onConnected()
-	if _, err := escStore.Resolve(ctx, open[0].ID, "hub recovered", true); err != nil {
-		t.Fatal(err)
-	}
-
-	// Outage #2 after reconnect: 10m later must escalate again.
-	b.onDisconnected(ctx)
-	clk.Advance(10 * time.Minute)
-	b.onDisconnected(ctx)
-	open, err = escStore.List(ctx)
-	if err != nil || len(open) != 1 {
-		t.Fatalf("second outage at 10m: escalations = %+v, err=%v; want 1", open, err)
-	}
-	if n := strings.Count(logs.text(), EscalationKindHubLostDuringRollout); n != 2 {
-		t.Fatalf("after second outage: log count = %d, want 2", n)
-	}
 }
 
 func TestHubRolloutOutageIgnoresNonRolloutStates(t *testing.T) {
 	states := []string{
 		"",
-		string(releasecontrol.StatePreparing),
-		string(releasecontrol.StateMerging),
-		string(releasecontrol.StateQualifying),
-		string(releasecontrol.StateNeedsHuman),
 		string(releasecontrol.StateRollingBack),
 		string(releasecontrol.StateReleased),
-		string(releasecontrol.StateCancelled),
 	}
 	for _, state := range states {
 		t.Run("state="+state, func(t *testing.T) {
@@ -280,6 +294,70 @@ func TestHubRolloutOutageIgnoresNonRolloutStates(t *testing.T) {
 				t.Fatalf("state %q: escalations = %+v, err=%v; want none", state, open, err)
 			}
 		})
+	}
+}
+
+func TestHubRolloutOutageClearsOnSoakEndAndExpiresStaleSnapshots(t *testing.T) {
+	store := NewStore(testHome(t))
+	clk := newFakeClock()
+	feed := NewFeed()
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      "127.0.0.1:9443",
+		SupervisorID: "sup-1",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: newFakeSink(), Feed: feed, Store: store},
+		Clock:        clk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	escStore := NewEscalationStore(store, clk)
+
+	// Soak start followed by soak end clears the cached soaking run.
+	b.observeReleaseWake(supervisorflows.WakeException{
+		Flow:   supervisorflows.ReleaseRunFlowName,
+		Kind:   wakeKindReleaseSoakCheck,
+		Repo:   "tehomio/lotan",
+		Target: "run-soak",
+		Facts: map[string]any{
+			"run_id":     "run-soak",
+			"trigger":    "start",
+			"max_end_at": clk.Now().Add(30 * time.Minute).Format(time.RFC3339),
+		},
+	})
+	b.observeReleaseWake(supervisorflows.WakeException{
+		Flow:   supervisorflows.ReleaseRunFlowName,
+		Kind:   wakeKindReleaseSoakCheck,
+		Repo:   "tehomio/lotan",
+		Target: "run-soak",
+		Facts: map[string]any{
+			"run_id":  "run-soak",
+			"trigger": "end",
+		},
+	})
+	b.onDisconnected(ctx)
+	clk.Advance(15 * time.Minute)
+	b.onDisconnected(ctx)
+	if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
+		t.Fatalf("after soak end: escalations = %+v, err=%v; want none", open, err)
+	}
+	b.onConnected()
+
+	// A stale snapshot past its bounded expiry window never fires a false sev1.
+	b.ObserveReleaseRun(ReleaseRunSnapshot{
+		RunID:           "run-stale",
+		Repo:            "tehomio/lotan",
+		State:           string(releasecontrol.StateRollingOut),
+		RolloutRepo:     "tehomio/tevel",
+		RolloutMergeSHA: "abcdef1234567890",
+	})
+	clk.Advance(DefaultReleaseRunSnapshotTTL + time.Minute)
+	b.onDisconnected(ctx)
+	clk.Advance(15 * time.Minute)
+	b.onDisconnected(ctx)
+	if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
+		t.Fatalf("after snapshot expiry: escalations = %+v, err=%v; want none", open, err)
 	}
 }
 

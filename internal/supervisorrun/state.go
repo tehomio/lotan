@@ -165,13 +165,16 @@ type RuntimeState struct {
 // ReleaseRunSnapshot caches the last-known state of a hub-controlled release
 // run observed on the SupervisorConnect stream.
 type ReleaseRunSnapshot struct {
-	RunID           string    `json:"run_id"`
-	Repo            string    `json:"repo,omitempty"`
-	State           string    `json:"state"`
-	Attempt         int       `json:"attempt,omitempty"`
-	RolloutRepo     string    `json:"rollout_repo,omitempty"`
-	RolloutMergeSHA string    `json:"rollout_merge_sha,omitempty"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	RunID              string    `json:"run_id"`
+	Repo               string    `json:"repo,omitempty"`
+	State              string    `json:"state"`
+	Attempt            int       `json:"attempt,omitempty"`
+	RolloutRepo        string    `json:"rollout_repo,omitempty"`
+	RolloutPR          int       `json:"rollout_pr,omitempty"`
+	RolloutMergeSHA    string    `json:"rollout_merge_sha,omitempty"`
+	RolloutMergeMethod string    `json:"rollout_merge_method,omitempty"`
+	ExpiresAt          time.Time `json:"expires_at,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // AnswerMemory is what the runtime remembers of an operator's answer to an

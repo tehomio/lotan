@@ -204,6 +204,7 @@ func (b *HubBridge) Run(ctx context.Context) error {
 		}
 		if b.clock.Now().Sub(started) >= hubHealthyAfter {
 			wait, lastNote = b.cfg.BackoffMin, ""
+			b.onConnected()
 		}
 		note := b.describe(err)
 		if note != lastNote {
@@ -306,7 +307,6 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 				recvErr <- err
 				return
 			}
-			b.onConnected()
 			if ft := msg.GetFleetTarget(); ft != nil && b.cfg.OnFleetTarget != nil {
 				b.cfg.OnFleetTarget(ft)
 			}
@@ -384,6 +384,9 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 	case *hubpb.SupervisorCommand_Wake:
 		we := wakeException(k.Wake, b.clock.Now())
 		b.observeReleaseWake(we)
+		if we.Flow == supervisorflows.ReleaseRunFlowName && we.Kind == wakeKindReleaseState {
+			break
+		}
 		err = d.Wake(ctx, we)
 	default:
 		err = fmt.Errorf("%w: unknown command", ErrInvalidCommand)

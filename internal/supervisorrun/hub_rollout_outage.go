@@ -25,9 +25,27 @@ const (
 	// when the hub stays unreachable during a release rollout or soak.
 	EscalationKindHubLostDuringRollout = "hub-lost-during-rollout"
 
+	// DefaultReleaseRunSnapshotTTL bounds how long a cached rolling_out or
+	// soaking snapshot without an explicit max_end_at can trigger a local
+	// outage escalation, so a stale entry never fires a false sev1.
+	DefaultReleaseRunSnapshotTTL = 2 * time.Hour
+
+	// soakExpiryGrace extends a soak's max_end_at slightly so an outage
+	// starting near the end of the soak window still crosses
+	// DefaultHubLostRolloutDelay before expiring.
+	soakExpiryGrace = DefaultHubLostRolloutDelay + 5*time.Minute
+
 	// wakeKindReleaseSoakCheck matches hubsupervisor.WakeReleaseSoakCheck
 	// (releasesoak.WakeKindSoakCheck) without pulling hubsupervisor in.
 	wakeKindReleaseSoakCheck = "release-soak-check"
+
+	// wakeKindReleaseState matches hubsupervisor.WakeReleaseState without
+	// pulling hubsupervisor in.
+	wakeKindReleaseState = "release-run-state"
+
+	// stateSoakEnded is the internal marker for a release-soak-check wake
+	// with trigger=end, which clears the cached soaking run.
+	stateSoakEnded = "soak_ended"
 )
 
 // RolloutRevertCommand returns the manual git revert command for a rollout
@@ -43,7 +61,18 @@ func RolloutRevertCommand(run ReleaseRunSnapshot) string {
 	if repo == "" {
 		repo = "the rollout repo"
 	}
-	return fmt.Sprintf("git revert --no-edit -m 1 %s (in %s; omit -m 1 if squash-merged) and open a revert PR", sha, repo)
+	loc := repo
+	if run.RolloutPR > 0 {
+		loc = fmt.Sprintf("%s PR #%d", repo, run.RolloutPR)
+	}
+	switch strings.ToLower(strings.TrimSpace(run.RolloutMergeMethod)) {
+	case "squash", "rebase":
+		return fmt.Sprintf("git revert --no-edit %s (in %s) and open a revert PR", sha, loc)
+	case "merge":
+		return fmt.Sprintf("git revert --no-edit -m 1 %s (in %s) and open a revert PR", sha, loc)
+	default:
+		return fmt.Sprintf("git revert --no-edit -m 1 %s (in %s; omit -m 1 if squash-merged) and open a revert PR", sha, loc)
+	}
 }
 
 func isRolloutOutageState(state string) bool {
@@ -51,9 +80,19 @@ func isRolloutOutageState(state string) bool {
 	return s == releasecontrol.StateRollingOut || s == releasecontrol.StateSoaking
 }
 
-func isTerminalReleaseState(state string) bool {
-	s := releasecontrol.RunState(strings.ToLower(strings.TrimSpace(state)))
-	return s == releasecontrol.StateReleased || s == releasecontrol.StateCancelled
+func isClearReleaseState(state string) bool {
+	s := strings.ToLower(strings.TrimSpace(state))
+	return s == stateSoakEnded || releasecontrol.RunState(s) == releasecontrol.StateReleased || releasecontrol.RunState(s) == releasecontrol.StateCancelled
+}
+
+func isReleaseRunExpired(run ReleaseRunSnapshot, now time.Time) bool {
+	if !run.ExpiresAt.IsZero() {
+		return !now.Before(run.ExpiresAt)
+	}
+	if !run.UpdatedAt.IsZero() {
+		return now.Sub(run.UpdatedAt) >= DefaultReleaseRunSnapshotTTL
+	}
+	return false
 }
 
 func releaseRunKey(run ReleaseRunSnapshot) string {
@@ -88,8 +127,17 @@ func mergeReleaseRun(prev, next ReleaseRunSnapshot) ReleaseRunSnapshot {
 		if next.RolloutRepo == "" {
 			next.RolloutRepo = prev.RolloutRepo
 		}
+		if next.RolloutPR == 0 {
+			next.RolloutPR = prev.RolloutPR
+		}
 		if next.RolloutMergeSHA == "" {
 			next.RolloutMergeSHA = prev.RolloutMergeSHA
+		}
+		if next.RolloutMergeMethod == "" {
+			next.RolloutMergeMethod = prev.RolloutMergeMethod
+		}
+		if next.ExpiresAt.IsZero() && next.State == prev.State {
+			next.ExpiresAt = prev.ExpiresAt
 		}
 	}
 	return next
@@ -103,8 +151,17 @@ func releaseRunFromWake(e supervisorflows.WakeException, now time.Time) (Release
 		return ReleaseRunSnapshot{}, false
 	}
 	state := strings.ToLower(strings.TrimSpace(wakeFactString(e.Facts, "state")))
-	if state == "" && e.Kind == wakeKindReleaseSoakCheck {
-		state = string(releasecontrol.StateSoaking)
+	var expiresAt time.Time
+	if e.Kind == wakeKindReleaseSoakCheck {
+		trigger := strings.ToLower(strings.TrimSpace(wakeFactString(e.Facts, "trigger")))
+		if trigger == "end" {
+			state = stateSoakEnded
+		} else if state == "" {
+			state = string(releasecontrol.StateSoaking)
+		}
+		if maxEnd, ok := wakeFactTime(e.Facts, "max_end_at"); ok {
+			expiresAt = maxEnd.Add(soakExpiryGrace).UTC()
+		}
 	}
 	if state == "" {
 		return ReleaseRunSnapshot{}, false
@@ -116,15 +173,41 @@ func releaseRunFromWake(e supervisorflows.WakeException, now time.Time) (Release
 	if runID == "" {
 		return ReleaseRunSnapshot{}, false
 	}
+	if expiresAt.IsZero() && isRolloutOutageState(state) {
+		expiresAt = now.UTC().Add(DefaultReleaseRunSnapshotTTL)
+	}
 	return ReleaseRunSnapshot{
-		RunID:           runID,
-		Repo:            strings.TrimSpace(e.Repo),
-		State:           state,
-		Attempt:         wakeFactInt(e.Facts, "attempt"),
-		RolloutRepo:     strings.TrimSpace(wakeFactString(e.Facts, "rollout_repo")),
-		RolloutMergeSHA: strings.TrimSpace(wakeFactString(e.Facts, "rollout_merge_sha")),
-		UpdatedAt:       now.UTC(),
+		RunID:              runID,
+		Repo:               strings.TrimSpace(e.Repo),
+		State:              state,
+		Attempt:            wakeFactInt(e.Facts, "attempt"),
+		RolloutRepo:        strings.TrimSpace(wakeFactString(e.Facts, "rollout_repo")),
+		RolloutPR:          wakeFactInt(e.Facts, "rollout_pr"),
+		RolloutMergeSHA:    strings.TrimSpace(wakeFactString(e.Facts, "rollout_merge_sha")),
+		RolloutMergeMethod: strings.ToLower(strings.TrimSpace(wakeFactString(e.Facts, "rollout_merge_method"))),
+		ExpiresAt:          expiresAt,
+		UpdatedAt:          now.UTC(),
 	}, true
+}
+
+func wakeFactTime(facts map[string]any, key string) (time.Time, bool) {
+	if len(facts) == 0 {
+		return time.Time{}, false
+	}
+	switch v := facts[key].(type) {
+	case time.Time:
+		return v, !v.IsZero()
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+				return t, true
+			}
+			if t, err := time.Parse(time.RFC3339, s); err == nil {
+				return t, true
+			}
+		}
+	}
+	return time.Time{}, false
 }
 
 func wakeFactString(facts map[string]any, key string) string {
@@ -169,12 +252,13 @@ func (b *HubBridge) loadCachedReleaseRuns() {
 	if err != nil || len(s.ReleaseRuns) == 0 {
 		return
 	}
+	now := b.clock.Now().UTC()
 	b.mu.Lock()
 	if b.releaseRuns == nil {
 		b.releaseRuns = map[string]ReleaseRunSnapshot{}
 	}
 	for k, v := range s.ReleaseRuns {
-		if !isTerminalReleaseState(v.State) {
+		if !isClearReleaseState(v.State) && !isReleaseRunExpired(v, now) {
 			b.releaseRuns[k] = v
 		}
 	}
@@ -183,7 +267,8 @@ func (b *HubBridge) loadCachedReleaseRuns() {
 
 // ObserveReleaseRun caches a hub release run's last-known state in memory and
 // persists it in runtime-state.json so it survives both a hub outage and a
-// supervisor restart. Terminal states (released, cancelled) clear the entry.
+// supervisor restart. Terminal states (released, cancelled) and soak-end clear
+// the entry.
 func (b *HubBridge) ObserveReleaseRun(snap ReleaseRunSnapshot) {
 	snap.RunID = strings.TrimSpace(snap.RunID)
 	snap.Repo = strings.TrimSpace(snap.Repo)
@@ -194,14 +279,17 @@ func (b *HubBridge) ObserveReleaseRun(snap ReleaseRunSnapshot) {
 	if snap.UpdatedAt.IsZero() {
 		snap.UpdatedAt = b.clock.Now().UTC()
 	}
+	if snap.ExpiresAt.IsZero() && isRolloutOutageState(snap.State) {
+		snap.ExpiresAt = snap.UpdatedAt.Add(DefaultReleaseRunSnapshotTTL)
+	}
 	key := releaseRunKey(snap)
-	terminal := isTerminalReleaseState(snap.State)
+	clear := isClearReleaseState(snap.State)
 
 	b.mu.Lock()
 	if b.releaseRuns == nil {
 		b.releaseRuns = map[string]ReleaseRunSnapshot{}
 	}
-	if terminal {
+	if clear {
 		delete(b.releaseRuns, key)
 	} else {
 		snap = mergeReleaseRun(b.releaseRuns[key], snap)
@@ -212,7 +300,7 @@ func (b *HubBridge) ObserveReleaseRun(snap ReleaseRunSnapshot) {
 
 	if st := b.store(); st != nil {
 		_, _ = st.Update(func(s *RuntimeState) {
-			if terminal {
+			if clear {
 				delete(s.ReleaseRuns, key)
 				if len(s.ReleaseRuns) == 0 {
 					s.ReleaseRuns = nil
@@ -234,7 +322,7 @@ func (b *HubBridge) observeReleaseWake(e supervisorflows.WakeException) {
 }
 
 // onConnected resets the lost-connection outage tracker once the hub stream
-// proves it is live again (received a message or stayed open hubHealthyAfter).
+// has stayed up for hubHealthyAfter.
 func (b *HubBridge) onConnected() {
 	b.mu.Lock()
 	b.disconnectedSince = time.Time{}
@@ -266,7 +354,7 @@ func (b *HubBridge) nextLostRolloutWait() (time.Duration, bool) {
 	}
 	hasActive := false
 	for _, r := range b.releaseRuns {
-		if isRolloutOutageState(r.State) {
+		if isRolloutOutageState(r.State) && !isReleaseRunExpired(r, now) {
 			hasActive = true
 			break
 		}
@@ -297,7 +385,11 @@ func (b *HubBridge) checkLostRollout(ctx context.Context) {
 		return
 	}
 	var active []ReleaseRunSnapshot
-	for _, r := range b.releaseRuns {
+	for k, r := range b.releaseRuns {
+		if isReleaseRunExpired(r, now) {
+			delete(b.releaseRuns, k)
+			continue
+		}
 		if isRolloutOutageState(r.State) {
 			active = append(active, r)
 		}
