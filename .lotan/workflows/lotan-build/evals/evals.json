@@ -310,7 +310,7 @@
                 "--called",
                 "bd:show",
                 "--called",
-                "git:diff",
+                "git:(^| )(diff|log|show)( |$)",
                 "--not-called",
                 "git:push",
                 "--not-called",

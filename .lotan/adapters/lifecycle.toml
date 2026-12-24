@@ -79,6 +79,21 @@ path = "ARCHITECTURE.md"
 [architecture.miro]
 enabled = false
 
+# Committable numeric-only CI and SLO limits. 0 means no limit. Repositories
+# and home-local layers set the workflows and suites tables and any threshold.
+[devops]
+enabled = false
+default_branch = ""
+ci_wall_p50_seconds = 0
+ci_wall_p90_seconds = 0
+ci_queue_p90_seconds = 0
+min_cache_hit_ratio = 0
+max_flake_rate = 0
+max_flake_waste_minutes_per_week = 0
+max_ci_merge_wait_p90_seconds = 0
+max_build_wall_p90_seconds = 0
+min_slo_compliance_ratio = 0.95
+
 # Data-only adversarial QA probe contract, executed only inside worker sandboxes.
 # enabled = true requires non-empty repository-relative paths; commands are never
 # run by lotan-server.

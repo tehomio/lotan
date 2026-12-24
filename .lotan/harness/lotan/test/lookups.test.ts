@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findOnPath, resolveEpics, lotanVersion } from "../src/lookups.ts";
+import { clearLotanPathsCache, findOnPath, lotanPaths, lotanVersion, resolveEpics } from "../src/lookups.ts";
 import type { Runner } from "../src/lookups.ts";
 
 type Call = { file: string; args: string[]; timeoutMs: number };
@@ -164,4 +164,57 @@ test("real process: a stub that sleeps 5 is cut off by the 2s budget", async () 
     rmSync(dir, { recursive: true });
   }
   assert.ok(Date.now() - t0 < 3500, `took ${Date.now() - t0}ms`);
+});
+
+test("lotanPaths: argv, 2000ms budget, caching per cwd, validation and never-throw degradation", async () => {
+  const dir = stubDir({ lotan: "#!/bin/sh\n" });
+  const calls: Call[] = [];
+  const run: Runner = async (file, args, opts) => {
+    calls.push({ file, args, timeoutMs: opts.timeoutMs });
+    return {
+      code: 0,
+      stdout: JSON.stringify({
+        scope: "consumer",
+        rendered_root: "/home/u/.lotan/repos/abc/rendered",
+        owner_repo_key: "tehomio/tevel",
+        repo_key: "abc123",
+      }),
+    };
+  };
+  try {
+    clearLotanPathsCache();
+    const first = await lotanPaths("/tmp/repo-a", { PATH: dir }, run);
+    const second = await lotanPaths("/tmp/repo-a/.", { PATH: dir }, run);
+    assert.deepEqual(first, {
+      scope: "consumer",
+      rendered_root: "/home/u/.lotan/repos/abc/rendered",
+      owner_repo_key: "tehomio/tevel",
+      repo_key: "abc123",
+    });
+    assert.deepEqual(second, first);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], {
+      file: join(dir, "lotan"),
+      args: ["--repo", "/tmp/repo-a", "--json", "config", "--paths"],
+      timeoutMs: 2000,
+    });
+
+    // Missing scope (older lotan binary), non-zero exit, invalid JSON, timeout, missing binary all degrade to undefined.
+    const bads: Runner[] = [
+      async () => ({ code: 0, stdout: JSON.stringify({ repo_key: "abc" }) }),
+      async () => ({ code: 0, stdout: JSON.stringify({ scope: "bogus" }) }),
+      async () => ({ code: 1, stdout: "{}" }),
+      async () => ({ code: 0, stdout: "not json" }),
+      async () => ({ code: null, stdout: "" }),
+      async () => { throw new Error("boom"); },
+    ];
+    for (const bad of bads) {
+      assert.equal(await lotanPaths("/tmp/repo-bad", { PATH: dir }, bad, new Map()), undefined);
+    }
+    assert.equal(await lotanPaths("/tmp/repo-missing", { PATH: "/nonexistent-dir" }, run, new Map()), undefined);
+    assert.equal(await lotanPaths("", { PATH: dir }, run, new Map()), undefined);
+  } finally {
+    clearLotanPathsCache();
+    rmSync(dir, { recursive: true });
+  }
 });

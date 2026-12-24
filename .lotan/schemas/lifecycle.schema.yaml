@@ -189,6 +189,55 @@
         "screenshot_dir": {"type": "string", "pattern": "^((?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]+)?$", "description": "Repository-relative screenshot directory; no leading /, backslash, .. segment or control characters. An empty string clears a lower layer's value."}
       }
     },
+    "devops": {
+      "description": "Committable numeric-only CI and SLO limits. Fields override per key across layers (core, global, repo, home-local); workflows and suites entries merge per key. 0 means no limit for the top-level integer and ratio fields. Data only: nothing is measured or executed by the resolver.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "default_branch": {"type": "string", "pattern": "^$|^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$", "description": "Bounded git branch name. An empty string clears a lower layer's value."},
+        "ci_wall_p50_seconds": {"type": "integer", "minimum": 0, "maximum": 14400},
+        "ci_wall_p90_seconds": {"type": "integer", "minimum": 0, "maximum": 14400, "description": "Must be >= ci_wall_p50_seconds when both are set."},
+        "ci_queue_p90_seconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+        "min_cache_hit_ratio": {"type": "number", "description": "0 or 0.05..1.0"},
+        "max_flake_rate": {"type": "number", "description": "0 or 0.001..0.5"},
+        "max_flake_waste_minutes_per_week": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "max_ci_merge_wait_p90_seconds": {"type": "integer", "minimum": 0, "maximum": 86400},
+        "max_build_wall_p90_seconds": {"type": "integer", "minimum": 0, "maximum": 86400},
+        "min_slo_compliance_ratio": {"type": "number", "minimum": 0.5, "maximum": 1.0, "default": 0.95},
+        "workflows": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {"pattern": "^[A-Za-z0-9._:/ -]{1,128}$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "wall_p50_seconds": {"type": "integer", "minimum": 1, "maximum": 14400},
+              "wall_p90_seconds": {"type": "integer", "minimum": 1, "maximum": 14400, "description": "Must be >= wall_p50_seconds when both are set."},
+              "queue_p90_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+              "min_cache_hit_ratio": {"type": "number", "minimum": 0.05, "maximum": 1.0},
+              "max_flake_rate": {"type": "number", "minimum": 0.001, "maximum": 0.5}
+            }
+          }
+        },
+        "suites": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {"pattern": "^[A-Za-z0-9._:/ -]{1,128}$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "max_duration_seconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+              "p90_seconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+              "max_test_seconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+              "max_flake_rate": {"type": "number", "minimum": 0.001, "maximum": 0.5}
+            }
+          }
+        }
+      }
+    },
     "qa": {
       "description": "Data-only adversarial QA probe contract, executed only inside worker sandboxes. Fields override per key across layers (core, global, repo, home-local). enabled = true requires non-empty repository-relative paths. Commands are data only and never run on lotan-server.",
       "type": "object",

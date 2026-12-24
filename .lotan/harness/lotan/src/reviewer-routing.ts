@@ -1,53 +1,42 @@
-// Telemetry-independent N-provider cross-family reviewer routing for Pi sessions, plus the
-// google-ai-ultra -> agy fallback subagent swap.
-// On session_start it reads `subagents.reviewerBindings`
-// (`{<review-persona>: {<provider>: {model, thinking?}}}`, written by `lotan activate`) from the
-// first of `<cwd>/.pi/settings.json`, `$LOTAN_RENDERED_ROOT/.pi/settings.json` (stealth) and
-// `$PI_CODING_AGENT_DIR/settings.json` (user scope) that carries any, and each review persona's
-// rendered agent file (`<cwd>/.agents/agents`, `<cwd>/.pi/agents`, `$LOTAN_RENDERED_ROOT/.agents/agents`,
-// `$PI_CODING_AGENT_DIR/agents/lotan`), and registers one native Pi runtime agent
+// Telemetry-independent N-provider cross-family reviewer routing for Pi sessions, overlay persona
+// runtime registration (`lotan-ovl-<name>`), and the google-ai-ultra -> agy fallback subagent swap.
+// On session_start it resolves the session's rendered root from $LOTAN_RENDERED_ROOT or
+// `lotan --repo <cwd> --json config --paths` (falling back to ~/.lotan/user-assets/rendered on
+// lookup failure, with no overlay personas registered). It reads `subagents.reviewerBindings`
+// (`{<review-persona>: {<provider>: {model, thinking?}}}`, written by `lotan activate`) and each
+// review persona's rendered agent file, registering one native Pi runtime agent
 // `shachar-review-<provider>-<persona>` per bound provider through pi-subagents'
-// runtime-agent-register event, carrying that binding's model and thinking. The persona sets are
-// the canonical ones plus `add`-mode overlay `review`/`author` personas from
-// `~/.lotan/overlay/overlay.toml` and (unless LOTAN_STEALTH=1) `<cwd>/.agents/overlay/overlay.toml`.
+// runtime-agent-register event. Overlay personas (`<rendered>/.agents/agents/*.md` whose name is
+// not a core persona) are registered as `lotan-ovl-<name>` (no aliases) with model/thinking from
+// `<rendered>/.pi/settings.json` `subagents.agentOverrides.<name>`, skipping any name already
+// configured anywhere pi-subagents scans so no call can throw.
 // When `.lotan/scripts/antigravity_delegate/launch.mjs` is found (cwd, $LOTAN_ASSETS_ROOT,
-// $LOTAN_REPO, ~/.lotan), it also registers one `lotan-agy-<persona>` external-cli agent per
-// delegable persona whose `agy-<persona>.md` agy itself would load from cwd: readable in
-// `~/.gemini/config/plugins/lotan/agents/` or `~/.gemini/config/agents/`, or in a workspace
-// `.agents/agents.json` directory whose realpath stays inside realpath(cwd). launch.mjs runs
-// `agy --agent agy-<persona>` with the binding from `lotan tiers resolve --agy`.
-// On a `subagent` tool_call that targets a review persona, the pane provider is the live session
-// model provider (anthropic-account-N reads as anthropic), else the run journal's spawn provider.
-// Every other bound provider is weighed by its ~/.lotan/usage.json headroom: the available one
-// with the lowest used percentage wins (ties keep bindings order). When none is available, or the
-// snapshot is absent or stale, the call goes explicitly to the pane's own provider.
-// While the agy fallback is active (the pane's spawn journaled `agy_fallback: true`, or an active
-// ~/.lotan/agy-fallback.json) the pane's logical provider is the journal's first (a latched
-// google-ai-ultra pane runs Claude), native google-ai-ultra reviewers are never chosen, and:
-//   - anthropic pane: builders stay on Pi; a review picks agy (google-ai-ultra headroom) when it is
-//     the healthiest non-self provider, else a native reviewer, else same-family Claude;
-//   - google-ai-ultra pane: delegable builders go to agy while its Gemini quota is available;
-//     reviews go to native Claude (or the healthiest other non-google provider).
-// An agy rewrite encodes the task as `LOTAN_AGY_TASK_V2:<base64url>` and honours pi-subagents'
-// external-cli limits: no model/thinking/fast/outputSchema/acceptance/gate/agentContract/
-// toolBudget/fork/skill overrides, no unresolved {task}/{previous}/{outputs.*} placeholders, and
-// workflow/tasks/chain input within 16 KiB. pi-subagents refuses `async: false` on a direct
-// external-cli call (and refuses `workflow`/`args` in 0.91.0) but awaits external-cli `tasks`
-// children, so a blocking single call becomes a one-task `tasks` call. Anything ineligible stays on Pi/Claude.
-import { accessSync, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+// $LOTAN_REPO, ~/.lotan/user-assets, ~/.lotan), it also registers `lotan-agy-<persona>`
+// external-cli agents: canonical personas via `~/.gemini/config/plugins/lotan/agents/`,
+// `~/.gemini/config/agents/` or workspace `.agents/agents.json`; overlay personas via
+// `~/.gemini/config/plugins/lotan/agents/agy-ovl-<h8>-<name>.md` where `h8` is the first 8 hex
+// chars of sha256(owner_repo_key || repo_key), passing `ovl-<h8>-<name>` as launch.mjs's 4th arg.
+// On a `subagent` tool_call: review personas route cross-family (or to agy during fallback),
+// delegable builders route to agy on latched google-ai-ultra panes, and remaining calls to a
+// registered overlay persona rewrite to `lotan-ovl-<name>`. Never throws.
+import { createHash } from "node:crypto";
+import { accessSync, closeSync, constants as fsConstants, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { HarnessApi, HarnessContext } from "./adapter.ts";
 import { PROVIDER_GOOGLE_AI_ULTRA, readAgyFallback } from "./agy-fallback.ts";
 import type { AgyFallbackView } from "./agy-fallback.ts";
 import * as A from "./attrs.ts";
 import { parseTraceparent } from "./contract.ts";
 import { readBinding } from "./env.ts";
+import { defaultRunner, gitTopLevel, lotanPaths } from "./lookups.ts";
+import type { LotanPaths, Runner } from "./lookups.ts";
 import { readSnapshot, SNAPSHOT_ABSENT } from "./read-snapshot.ts";
 import { providerHeadroom } from "./snapshot.ts";
 import type { Snapshot } from "./snapshot.ts";
 
 export const REVIEW_AGENT_PREFIX = "shachar-review-";
+export const OVERLAY_AGENT_PREFIX = "lotan-ovl-";
 export const RUNTIME_AGENT_REGISTER_EVENT = "pi-subagents:runtime-agent-register:v1";
 export const REVIEW_PERSONAS = [
   "plan-architect",
@@ -74,9 +63,11 @@ export const DELEGABLE_BUILD_PERSONAS = [
 const BUILD_SET: ReadonlySet<string> = new Set(DELEGABLE_BUILD_PERSONAS);
 // Personas never delegated, whatever an overlay declares.
 const NON_DELEGABLE: ReadonlySet<string> = new Set(["build-orchestrator", "lotan-research"]);
+const CORE_PERSONAS: ReadonlySet<string> = new Set([...REVIEW_PERSONAS, ...DELEGABLE_BUILD_PERSONAS, ...NON_DELEGABLE]);
 const PERSONA_NAME = /^[a-z0-9][a-z0-9-]*$/;
-// Upper bound for overlay.toml and agents.json reads.
+// Upper bound for agents.json and scanned agent markdown reads.
 const SMALL_FILE_MAX_BYTES = 64 * 1024;
+const MAX_SCAN_FILES = 4096;
 
 export const AGY_AGENT_PREFIX = "lotan-agy-";
 export const AGY_TASK_PREFIX = "LOTAN_AGY_TASK_V2:";
@@ -113,6 +104,12 @@ export interface ReviewerRoutingDeps {
   env?: Record<string, string | undefined>;
   /** The user's home directory (default os.homedir); tests point it at a temp dir. */
   home?: () => string;
+  /** Subprocess runner for lotanPaths / gitTopLevel (default execFile). */
+  run?: Runner;
+  /** Override for lotanPaths(cwd); tests may inject stubbed paths directly. */
+  lookupPaths?: (cwd: string) => Promise<LotanPaths | undefined>;
+  /** Warning sink (default process.stderr.write). */
+  warn?: (line: string) => void;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -268,121 +265,20 @@ function readSmallFile(path: string, max = SMALL_FILE_MAX_BYTES): string | undef
   }
 }
 
-/** Overlay personas by role. */
-export interface OverlayPersonaRoles {
-  review: Set<string>;
-  author: Set<string>;
-}
-
-function tomlString(value: string): string | undefined {
-  const m = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$/.exec(value);
-  if (m === null) return undefined;
-  if (m[2] !== undefined) return m[2];
+function readSettingsJson(path: string): Record<string, unknown> | undefined {
   try {
-    const parsed: unknown = JSON.parse(`"${m[1]}"`);
-    return typeof parsed === "string" ? parsed : undefined;
+    const doc: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return isPlainObject(doc) ? doc : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** Net `[`/`]` depth of a TOML value fragment, ignoring brackets inside strings. */
-function bracketDepth(value: string): number {
-  let depth = 0;
-  let quote: string | null = null;
-  for (let i = 0; i < value.length; i++) {
-    const c = value[i]!;
-    if (quote !== null) {
-      if (c === "\\" && quote === '"') i++;
-      else if (c === quote) quote = null;
-    } else if (c === '"' || c === "'") quote = c;
-    else if (c === "#") break;
-    else if (c === "[") depth++;
-    else if (c === "]") depth--;
-  }
-  return depth;
-}
-
-/**
- * Collects `add`-mode `[personas.<name>]` tables of an overlay.toml into `out` by role. Only the
- * `mode` and `role` string keys are read; anything this reader cannot follow is skipped.
- */
-function parseOverlayPersonas(text: string, out: OverlayPersonaRoles): void {
-  let name: string | undefined;
-  let mode: string | undefined = "add";
-  let role: string | undefined;
-  const flush = () => {
-    if (name === undefined || mode !== "add" || !PERSONA_NAME.test(name) || NON_DELEGABLE.has(name)) return;
-    if (role === "review") out.review.add(name);
-    else if (role === "author") out.author.add(name);
-  };
-  let multiline: string | null = null;
-  let arrayDepth = 0;
-  for (const raw of text.split(/\r?\n/)) {
-    if (multiline !== null) {
-      if (raw.includes(multiline)) multiline = null;
-      continue;
-    }
-    if (arrayDepth > 0) {
-      arrayDepth += bracketDepth(raw);
-      continue;
-    }
-    const line = raw.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    if (line.startsWith("[")) {
-      flush();
-      mode = "add";
-      role = undefined;
-      const header = /^\[\s*personas\s*\.\s*(?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*\]\s*(?:#.*)?$/.exec(line);
-      name = header === null ? undefined : (header[1] ?? header[2] ?? header[3]);
-      continue;
-    }
-    const kv = /^("[^"]*"|'[^']*'|[A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
-    if (kv === null) continue;
-    const value = kv[2]!;
-    const delim = value.startsWith('"""') ? '"""' : value.startsWith("'''") ? "'''" : null;
-    if (delim !== null) {
-      if (!value.slice(3).includes(delim)) multiline = delim;
-      continue;
-    }
-    if (value.startsWith("[")) {
-      arrayDepth = Math.max(0, bracketDepth(value));
-      continue;
-    }
-    const key = kv[1]!.replace(/^["']|["']$/g, "");
-    if (key === "mode") mode = tomlString(value);
-    else if (key === "role") role = tomlString(value);
-  }
-  flush();
-}
-
-/**
- * `add`-mode overlay review/author personas from the user-global ~/.lotan/overlay/overlay.toml and,
- * unless LOTAN_STEALTH=1, the checkout's `<cwd>/.agents/overlay/overlay.toml`.
- */
-export function readOverlayPersonaRoles(cwd: string, env: Env, home: string): OverlayPersonaRoles {
-  const out: OverlayPersonaRoles = { review: new Set(), author: new Set() };
-  const files = defined([
-    home === "" ? undefined : join(home, ".lotan", "overlay", "overlay.toml"),
-    env.LOTAN_STEALTH === "1" ? undefined : join(cwd, ".agents", "overlay", "overlay.toml"),
-  ]);
-  for (const file of files) {
-    const text = readSmallFile(file);
-    if (text !== undefined) parseOverlayPersonas(text, out);
-  }
-  return out;
-}
-
 /** Review persona -> provider -> binding from one settings file; malformed entries are skipped. */
 function parseReviewerBindings(path: string, reviewSet: ReadonlySet<string>): Map<string, Map<string, Binding>> {
   const out = new Map<string, Map<string, Binding>>();
-  let doc: unknown;
-  try {
-    doc = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return out;
-  }
-  const subagents = isPlainObject(doc) && isPlainObject(doc.subagents) ? doc.subagents : undefined;
+  const doc = readSettingsJson(path);
+  const subagents = doc && isPlainObject(doc.subagents) ? doc.subagents : undefined;
   const bindings = subagents && isPlainObject(subagents.reviewerBindings) ? subagents.reviewerBindings : undefined;
   if (bindings === undefined) return out;
   for (const [persona, byProvider] of Object.entries(bindings)) {
@@ -400,16 +296,42 @@ function parseReviewerBindings(path: string, reviewSet: ReadonlySet<string>): Ma
   return out;
 }
 
+type AgentOverride = { model?: string; thinking?: string };
+
+/** Overlay persona -> {model?, thinking?} from `<rendered>/.pi/settings.json` `subagents.agentOverrides`. */
+function parseAgentOverrides(path: string): Map<string, AgentOverride> {
+  const out = new Map<string, AgentOverride>();
+  const doc = readSettingsJson(path);
+  const subagents = doc && isPlainObject(doc.subagents) ? doc.subagents : undefined;
+  const overrides = subagents && isPlainObject(subagents.agentOverrides) ? subagents.agentOverrides : undefined;
+  if (overrides === undefined) return out;
+  for (const [persona, entry] of Object.entries(overrides)) {
+    if (!isPlainObject(entry)) continue;
+    const model = nonEmpty(entry.model);
+    const thinking = nonEmpty(entry.thinking);
+    if (model !== undefined || thinking !== undefined) {
+      out.set(persona, { ...(model === undefined ? {} : { model }), ...(thinking === undefined ? {} : { thinking }) });
+    }
+  }
+  return out;
+}
+
 /**
- * Reviewer bindings from the first of the workspace, stealth rendered root and user-scope Pi
- * settings that carries any valid binding for a persona in `reviewSet`.
+ * Reviewer bindings from the first of the rendered root, workspace (non-consumer) and user-scope
+ * Pi settings that carries any valid binding for a persona in `reviewSet`.
  */
-function readReviewerBindings(cwd: string, env: Env, home: string, reviewSet: ReadonlySet<string>): Map<string, Map<string, Binding>> {
-  const rendered = nonEmpty(env.LOTAN_RENDERED_ROOT);
+function readReviewerBindings(
+  cwd: string,
+  rendered: string | undefined,
+  consumer: boolean,
+  env: Env,
+  home: string,
+  reviewSet: ReadonlySet<string>,
+): Map<string, Map<string, Binding>> {
   const user = piAgentDir(env, home);
   for (const path of defined([
-    join(cwd, ".pi", "settings.json"),
     rendered === undefined ? undefined : join(rendered, ".pi", "settings.json"),
+    consumer ? undefined : join(cwd, ".pi", "settings.json"),
     user === undefined ? undefined : join(user, "settings.json"),
   ])) {
     const out = parseReviewerBindings(path, reviewSet);
@@ -436,52 +358,267 @@ function list(v: string): string[] {
   return v.split(",").map((s) => s.trim()).filter((s) => s !== "");
 }
 
+type ParsedPersona = {
+  definition: Record<string, unknown>;
+  model?: string;
+  thinking?: string;
+};
+
+/** Parses one rendered agent markdown file into a runtime agent definition (without aliases). */
+function parsePersonaFile(path: string, fallbackDescription: string): ParsedPersona | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  if (match === null) return undefined;
+  const meta = new Map<string, string>();
+  for (const line of match[1]!.split(/\r?\n/)) {
+    const kv = /^([A-Za-z][A-Za-z0-9_]*):(.*)$/.exec(line);
+    if (kv !== null) meta.set(kv[1]!, frontmatterValue(kv[2]!));
+  }
+  const systemPrompt = match[2]!.trim();
+  if (systemPrompt === "") return undefined;
+  const definition: Record<string, unknown> = {
+    description: nonEmpty(meta.get("description")) ?? fallbackDescription,
+    systemPrompt,
+  };
+  for (const key of ["tools", "excludeTools"]) {
+    const v = meta.get(key);
+    if (v !== undefined && list(v).length > 0) definition[key] = list(v);
+  }
+  const mode = meta.get("systemPromptMode");
+  if (mode === "append" || mode === "replace") definition.systemPromptMode = mode;
+  for (const key of ["inheritProjectContext", "inheritGlobalContext", "inheritSkills"]) {
+    const v = meta.get(key);
+    if (v === "true" || v === "false") definition[key] = v === "true";
+  }
+  const model = nonEmpty(meta.get("model"));
+  const thinking = nonEmpty(meta.get("thinking"));
+  return {
+    definition,
+    ...(model === undefined ? {} : { model }),
+    ...(thinking === undefined ? {} : { thinking }),
+  };
+}
+
 /**
  * The runtime definition (minus model and thinking) taken from the first rendered persona agent
- * file: workspace `.agents/agents` (then legacy `.pi/agents`), stealth rendered root, user scope.
+ * file: rendered root, workspace `.agents/agents` / `.pi/agents` (non-consumer), user scope.
  */
-function readPersonaDefinition(cwd: string, persona: string, env: Env, home: string): Record<string, unknown> | undefined {
-  const rendered = nonEmpty(env.LOTAN_RENDERED_ROOT);
+function readPersonaDefinition(
+  cwd: string,
+  persona: string,
+  rendered: string | undefined,
+  consumer: boolean,
+  env: Env,
+  home: string,
+): Record<string, unknown> | undefined {
   const user = piAgentDir(env, home);
   const dirs = defined([
-    join(cwd, ".agents", "agents"),
-    join(cwd, ".pi", "agents"),
     rendered === undefined ? undefined : join(rendered, ".agents", "agents"),
+    consumer ? undefined : join(cwd, ".agents", "agents"),
+    consumer ? undefined : join(cwd, ".pi", "agents"),
     user === undefined ? undefined : join(user, "agents", "lotan"),
   ]);
   for (const dir of dirs) {
-    let text: string;
-    try {
-      text = readFileSync(join(dir, `${persona}.md`), "utf8");
-    } catch {
-      continue;
-    }
-    const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
-    if (match === null) return undefined;
-    const meta = new Map<string, string>();
-    for (const line of match[1]!.split(/\r?\n/)) {
-      const kv = /^([A-Za-z][A-Za-z0-9_]*):(.*)$/.exec(line);
-      if (kv !== null) meta.set(kv[1]!, frontmatterValue(kv[2]!));
-    }
-    const systemPrompt = match[2]!.trim();
-    if (systemPrompt === "") return undefined;
-    const definition: Record<string, unknown> = {
-      description: nonEmpty(meta.get("description")) ?? `Cross-family ${persona} reviewer`,
-      systemPrompt,
-    };
-    for (const key of ["tools", "excludeTools"]) {
-      const v = meta.get(key);
-      if (v !== undefined && list(v).length > 0) definition[key] = list(v);
-    }
-    const mode = meta.get("systemPromptMode");
-    if (mode === "append" || mode === "replace") definition.systemPromptMode = mode;
-    for (const key of ["inheritProjectContext", "inheritGlobalContext", "inheritSkills"]) {
-      const v = meta.get(key);
-      if (v === "true" || v === "false") definition[key] = v === "true";
-    }
-    return definition;
+    const parsed = parsePersonaFile(join(dir, `${persona}.md`), `Cross-family ${persona} reviewer`);
+    if (parsed !== undefined) return parsed.definition;
   }
   return undefined;
+}
+
+/** Sorted overlay persona names from `<rendered>/.agents/agents/*.md` excluding core personas. */
+function discoverOverlayPersonas(rendered: string): string[] {
+  const dir = join(rendered, ".agents", "agents");
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (!entry.name.endsWith(".md")) continue;
+    const name = entry.name.slice(0, -3);
+    if (!PERSONA_NAME.test(name) || CORE_PERSONAS.has(name)) continue;
+    if (isRegularFile(join(dir, entry.name))) names.push(name);
+  }
+  return names.sort();
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Nearest ancestor of `cwd` holding `.pi` or `.agents`, stopping before `homeDir`. */
+function nearestProjectRoot(cwd: string, homeDir: string): string | undefined {
+  const stop = homeDir !== "" ? resolve(homeDir) : "";
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (stop !== "" && dir === stop) return undefined;
+    if (isDirectory(join(dir, ".pi")) || isDirectory(join(dir, ".agents"))) return dir;
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+function readSubagentsSettings(path: string): Record<string, unknown> | undefined {
+  const doc = readSettingsJson(path);
+  return doc && isPlainObject(doc.subagents) ? doc.subagents : undefined;
+}
+
+function expandScanDir(raw: string, baseDir: string, homeDir: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  if (trimmed === "~") return homeDir !== "" ? homeDir : undefined;
+  if (trimmed.startsWith("~/")) return homeDir !== "" ? join(homeDir, trimmed.slice(2)) : undefined;
+  return isAbsolute(trimmed) ? trimmed : resolve(baseDir, trimmed);
+}
+
+function collectAgentScanDirs(settingsPath: string, baseDir: string, homeDir: string, out: string[]): void {
+  const subagents = readSubagentsSettings(settingsPath);
+  const dirs = subagents && Array.isArray(subagents.agentScanDirs) ? subagents.agentScanDirs : undefined;
+  if (dirs === undefined) return;
+  for (const entry of dirs) {
+    if (typeof entry !== "string") continue;
+    const resolved = expandScanDir(entry, baseDir, homeDir);
+    if (resolved !== undefined) out.push(resolved);
+  }
+}
+
+/** Extracts filename stem, frontmatter `name`, and frontmatter `aliases` from an agent `.md` file. */
+function collectAgentNamesFromFile(path: string, out: Set<string>): void {
+  const stem = basename(path, ".md");
+  if (stem !== "") out.add(stem);
+  const text = readSmallFile(path);
+  if (text === undefined) return;
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (match === null) return;
+  let inAliasesList = false;
+  for (const rawLine of match[1]!.split(/\r?\n/)) {
+    if (inAliasesList) {
+      const item = /^\s+-\s*(.+)$/.exec(rawLine);
+      if (item !== null) {
+        const val = frontmatterValue(item[1]!);
+        if (val !== "") out.add(val);
+        continue;
+      }
+      if (rawLine.trim() !== "") inAliasesList = false;
+    }
+    const kv = /^([A-Za-z][A-Za-z0-9_]*):(.*)$/.exec(rawLine);
+    if (kv === null) continue;
+    const key = kv[1]!;
+    const rawVal = kv[2]!.trim();
+    if (key === "name") {
+      const val = frontmatterValue(rawVal);
+      if (val !== "") out.add(val);
+    } else if (key === "aliases") {
+      if (rawVal === "") {
+        inAliasesList = true;
+      } else if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
+        for (const item of rawVal.slice(1, -1).split(",")) {
+          const val = frontmatterValue(item);
+          if (val !== "") out.add(val);
+        }
+      } else {
+        for (const item of list(rawVal)) {
+          const val = frontmatterValue(item);
+          if (val !== "") out.add(val);
+        }
+      }
+    }
+  }
+}
+
+function scanAgentDirRecursive(
+  root: string,
+  out: Set<string>,
+  visitedDirs: Set<string>,
+  budget: { files: number },
+): void {
+  let real: string;
+  try {
+    real = realpathSync(root);
+  } catch {
+    return;
+  }
+  if (visitedDirs.has(real)) return;
+  visitedDirs.add(real);
+  let entries;
+  try {
+    entries = readdirSync(real, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (budget.files <= 0) return;
+    const full = join(real, entry.name);
+    if (entry.isDirectory()) {
+      scanAgentDirRecursive(full, out, visitedDirs, budget);
+    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      budget.files--;
+      collectAgentNamesFromFile(full, out);
+    } else if (entry.isSymbolicLink()) {
+      try {
+        const st = statSync(full);
+        if (st.isDirectory()) scanAgentDirRecursive(full, out, visitedDirs, budget);
+        else if (st.isFile() && entry.name.endsWith(".md")) {
+          budget.files--;
+          collectAgentNamesFromFile(full, out);
+        }
+      } catch {
+        // broken symlink
+      }
+    }
+  }
+}
+
+/**
+ * Every configured agent name pi-subagents would see for `cwd`: nearest project root's
+ * `.pi/agents/**` and `.agents/**` (or git toplevel under `projectRootResolution = "git-root"`),
+ * `$PI_CODING_AGENT_DIR/agents/**`, and every `subagents.agentScanDirs` root from user and
+ * project settings. Never throws.
+ */
+async function findConfiguredAgentNames(
+  cwd: string,
+  env: Env,
+  homeDir: string,
+  run: Runner,
+): Promise<Set<string>> {
+  const names = new Set<string>();
+  const userDir = piAgentDir(env, homeDir);
+  const nearest = nearestProjectRoot(cwd, homeDir);
+  const nearestSub = nearest === undefined ? undefined : readSubagentsSettings(join(nearest, ".pi", "settings.json"));
+  const userSub = userDir === undefined ? undefined : readSubagentsSettings(join(userDir, "settings.json"));
+  const resolution = nonEmpty(nearestSub?.projectRootResolution) ?? nonEmpty(userSub?.projectRootResolution);
+  let projectRoot = nearest;
+  if (resolution === "git-root") {
+    const top = await gitTopLevel(cwd, env, run);
+    if (top !== undefined) projectRoot = resolve(top);
+  }
+
+  const scanRoots: string[] = [];
+  if (projectRoot !== undefined) {
+    scanRoots.push(join(projectRoot, ".pi", "agents"), join(projectRoot, ".agents"));
+    collectAgentScanDirs(join(projectRoot, ".pi", "settings.json"), projectRoot, homeDir, scanRoots);
+  }
+  if (userDir !== undefined) {
+    scanRoots.push(join(userDir, "agents"));
+    collectAgentScanDirs(join(userDir, "settings.json"), homeDir !== "" ? homeDir : userDir, homeDir, scanRoots);
+  }
+
+  const visitedDirs = new Set<string>();
+  const budget = { files: MAX_SCAN_FILES };
+  for (const root of scanRoots) {
+    if (budget.files <= 0) break;
+    scanAgentDirRecursive(root, names, visitedDirs, budget);
+  }
+  return names;
 }
 
 function isUnset(v: unknown): boolean {
@@ -504,14 +641,18 @@ function pinsModel(source: Record<string, unknown>): boolean {
   return Object.hasOwn(source, "model") && !isUnset(source.model);
 }
 
-function isCallEligible(input: Record<string, unknown>): boolean {
+function isSubagentDispatch(input: Record<string, unknown>): boolean {
   const action = readOption(input, "action");
   if (action !== undefined && (typeof action !== "string" || action.trim() !== "")) return false;
   if (Object.hasOwn(input, "workflowScript")) return false;
   const workflow = readOption(input, "workflow");
   if (workflow !== undefined && workflow !== "false" && !isParallelWorkflow(workflow)) return false;
   if (isPlainObject(input.options) && Object.hasOwn(input.options, "script") && !isUnset(input.options.script)) return false;
-  return readOption(input, "model") === undefined;
+  return true;
+}
+
+function isCallEligible(input: Record<string, unknown>): boolean {
+  return isSubagentDispatch(input) && readOption(input, "model") === undefined;
 }
 
 /** An override pi-subagents' external-cli runner cannot honour (the call or item stays on Pi). */
@@ -567,13 +708,17 @@ function encodeAgyTask(task: string): string {
 
 type RewriteTarget = { item: Record<string, unknown>; persona: string; structured: boolean };
 
-function collectTargets(input: Record<string, unknown>, routable: (persona: string) => boolean): RewriteTarget[] {
+function collectTargets(
+  input: Record<string, unknown>,
+  routable: (persona: string) => boolean,
+  skipPinnedModel = true,
+): RewriteTarget[] {
   const out: RewriteTarget[] = [];
   const seen = new Set<Record<string, unknown>>();
   const maybeAdd = (item: Record<string, unknown>, nested: boolean) => {
     if (seen.has(item) || typeof item.agent !== "string") return;
     const persona = item.agent.trim();
-    if (!routable(persona) || (nested && pinsModel(item))) return;
+    if (!routable(persona) || (skipPinnedModel && nested && pinsModel(item))) return;
     seen.add(item);
     out.push({ item, persona, structured: nested });
   };
@@ -624,7 +769,7 @@ function isRegularFile(path: string): boolean {
   }
 }
 
-/** The delegation bridge: workspace, stealth assets root, primary checkout ($LOTAN_REPO), then ~/.lotan. */
+/** The delegation bridge: workspace, $LOTAN_ASSETS_ROOT, $LOTAN_REPO, ~/.lotan/user-assets, then ~/.lotan. */
 function findLaunchPath(cwd: string, env: Env, home: string): string | undefined {
   const assets = nonEmpty(env.LOTAN_ASSETS_ROOT);
   const repo = nonEmpty(env.LOTAN_REPO);
@@ -632,6 +777,7 @@ function findLaunchPath(cwd: string, env: Env, home: string): string | undefined
     ...ASSET_ROOTS.map((dot) => join(cwd, dot, LAUNCH_PATH)),
     assets === undefined ? undefined : join(assets, ".lotan", LAUNCH_PATH),
     ...(repo === undefined ? [] : ASSET_ROOTS.map((dot) => join(repo, dot, LAUNCH_PATH))),
+    home === "" ? undefined : join(home, ".lotan", "user-assets", ".lotan", LAUNCH_PATH),
     home === "" ? undefined : join(home, ".lotan", LAUNCH_PATH),
   ]);
   return candidates.find(isRegularFile);
@@ -721,6 +867,21 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   const now = deps.now ?? Date.now;
   const env = deps.env ?? process.env;
   const homeFn = deps.home ?? homedir;
+  const run = deps.run ?? defaultRunner;
+  const localPathsCache = deps.run !== undefined ? new Map<string, Promise<LotanPaths | undefined>>() : undefined;
+  const lookup =
+    deps.lookupPaths ??
+    (localPathsCache !== undefined
+      ? (c: string) => lotanPaths(c, env, run, localPathsCache)
+      : (c: string) => lotanPaths(c, env, run));
+  const warnSink = deps.warn ?? ((line: string) => process.stderr.write(line));
+  const warn = (line: string): void => {
+    try {
+      warnSink(line);
+    } catch {
+      // never throw on stderr write
+    }
+  };
   const home = (): string => {
     try {
       const h = homeFn();
@@ -733,15 +894,18 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   const initialTrace = resolveTraceparent(env);
   const spawnToken = nonEmpty(env.LOTAN_SPAWN);
 
+  let sessionGen = 0;
   let registrations: RuntimeRegistration[] = [];
   // Persona -> providers with a registered shachar-review agent, in bindings order.
   const routable = new Map<string, string[]>();
   // Persona -> registered lotan-agy agent.
   const agyAgents = new Map<string, string>();
+  // Overlay persona -> registered lotan-ovl-<name> runtime agent.
+  const overlayAgents = new Map<string, string>();
   // The pane's journaled spawn; re-read until found while a spawn token is set.
   let route: PaneRoute | undefined;
   let routeResolved = false;
-  // This session's review and build personas: canonical plus add-mode overlay personas.
+  // This session's review and build personas: canonical plus rendered overlay personas.
   let reviewSet: ReadonlySet<string> = REVIEW_SET;
   let buildSet: ReadonlySet<string> = BUILD_SET;
 
@@ -774,6 +938,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     registrations = [];
     routable.clear();
     agyAgents.clear();
+    overlayAgents.clear();
     route = undefined;
     routeResolved = false;
     reviewSet = REVIEW_SET;
@@ -787,12 +952,15 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     }
   }
 
-  function registerAgyAgents(cwd: string, ctx: HarnessContext, homeDir: string): void {
+  function registerAgyAgents(
+    cwd: string,
+    ctx: HarnessContext,
+    homeDir: string,
+    overlayNames: readonly string[],
+    h8: string | undefined,
+  ): void {
     const launchPath = findLaunchPath(cwd, env, homeDir);
     if (launchPath === undefined) return;
-    const candidates = [...reviewSet, ...buildSet].filter((p) => !NON_DELEGABLE.has(p));
-    const personas = discoverAgyPersonas(cwd, candidates, homeDir);
-    if (personas.length === 0) return;
     let sessionId = "";
     try {
       const id = ctx.sessionManager?.getSessionId?.();
@@ -801,7 +969,9 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       sessionId = "";
     }
     const traceparent = initialTrace.bound || initialTrace.traceparent !== "" ? initialTrace.traceparent : resolveTraceparent(env).traceparent;
-    for (const persona of personas) {
+
+    const canonicalCandidates = [...REVIEW_PERSONAS, ...DELEGABLE_BUILD_PERSONAS].filter((p) => !NON_DELEGABLE.has(p));
+    for (const persona of discoverAgyPersonas(cwd, canonicalCandidates, homeDir)) {
       const name = `${AGY_AGENT_PREFIX}${persona}`;
       const ok = register(name, {
         description: `Antigravity CLI delegation for ${persona}`,
@@ -811,26 +981,107 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       });
       if (ok) agyAgents.set(persona, name);
     }
+
+    if (h8 !== undefined && homeDir !== "" && overlayNames.length > 0) {
+      const pluginDir = join(homeDir, ".gemini", "config", "plugins", "lotan", "agents");
+      for (const persona of overlayNames) {
+        if (NON_DELEGABLE.has(persona)) continue;
+        const agyName = `ovl-${h8}-${persona}`;
+        if (!isReadableFile(join(pluginDir, `agy-${agyName}.md`))) continue;
+        const name = `${AGY_AGENT_PREFIX}${persona}`;
+        const ok = register(name, {
+          description: `Antigravity CLI delegation for ${persona}`,
+          systemPrompt: "Follow the task using the selected Antigravity agent.",
+          runner: {
+            type: "external-cli",
+            command: process.execPath,
+            args: [launchPath, persona, sessionId, traceparent, agyName],
+            promptDelivery: "stdin",
+          },
+          defaultAsync: true,
+        });
+        if (ok) agyAgents.set(persona, name);
+      }
+    }
   }
 
-  pi.on("session_start", (_event, ctx: HarnessContext) => {
+  pi.on("session_start", async (_event, ctx: HarnessContext) => {
+    const gen = ++sessionGen;
     dispose();
-    const cwd = typeof ctx?.cwd === "string" && ctx.cwd.trim() !== "" ? ctx.cwd : undefined;
-    if (cwd === undefined || typeof pi.events?.emit !== "function") return;
-    const homeDir = home();
-    const overlay = readOverlayPersonaRoles(cwd, env, homeDir);
-    // An overlay persona never changes a canonical persona's role.
-    reviewSet = new Set([...REVIEW_SET, ...[...overlay.review].filter((p) => !BUILD_SET.has(p))]);
-    buildSet = new Set([...BUILD_SET, ...[...overlay.author].filter((p) => !reviewSet.has(p))]);
-    for (const [persona, providers] of readReviewerBindings(cwd, env, homeDir, reviewSet)) {
-      const base = readPersonaDefinition(cwd, persona, env, homeDir);
-      if (base === undefined) continue;
-      const registered = [...providers].filter(([provider, binding]) =>
-        register(reviewAgentName(provider, persona), { ...base, model: binding.model, ...(binding.thinking === undefined ? {} : { thinking: binding.thinking }) }),
-      );
-      if (registered.length > 0) routable.set(persona, registered.map(([provider]) => provider));
+    try {
+      const cwd = typeof ctx?.cwd === "string" && ctx.cwd.trim() !== "" ? ctx.cwd : undefined;
+      if (cwd === undefined || typeof pi.events?.emit !== "function") return;
+      const homeDir = home();
+      const envRendered = nonEmpty(env.LOTAN_RENDERED_ROOT);
+      const paths = await lookup(cwd).catch(() => undefined);
+      if (gen !== sessionGen) return;
+
+      const userRendered = homeDir !== "" ? join(homeDir, ".lotan", "user-assets", "rendered") : undefined;
+      let rendered: string | undefined;
+      let allowOverlayPersonas = false;
+      if (envRendered !== undefined) {
+        rendered = envRendered;
+        allowOverlayPersonas = true;
+      } else if (paths !== undefined) {
+        if (paths.scope === "source") {
+          rendered = paths.rendered_root;
+          allowOverlayPersonas = false;
+        } else {
+          rendered = paths.rendered_root ?? userRendered;
+          allowOverlayPersonas = rendered !== undefined;
+        }
+      } else {
+        // Failed lookup degrades to the user rendered root and registers no overlay persona.
+        rendered = userRendered;
+        allowOverlayPersonas = false;
+      }
+
+      const consumer = paths?.scope === "consumer" || envRendered !== undefined;
+      const overlayNames = allowOverlayPersonas && rendered !== undefined ? discoverOverlayPersonas(rendered) : [];
+
+      const reviewCandidates = new Set<string>([...REVIEW_SET, ...overlayNames]);
+      for (const [persona, providers] of readReviewerBindings(cwd, rendered, consumer, env, homeDir, reviewCandidates)) {
+        const base = readPersonaDefinition(cwd, persona, rendered, consumer, env, homeDir);
+        if (base === undefined) continue;
+        const registered = [...providers].filter(([provider, binding]) =>
+          register(reviewAgentName(provider, persona), { ...base, model: binding.model, ...(binding.thinking === undefined ? {} : { thinking: binding.thinking }) }),
+        );
+        if (registered.length > 0) routable.set(persona, registered.map(([provider]) => provider));
+      }
+
+      reviewSet = new Set([...REVIEW_SET, ...[...routable.keys()].filter((p) => !BUILD_SET.has(p))]);
+      buildSet = new Set([...BUILD_SET, ...overlayNames.filter((p) => !reviewSet.has(p))]);
+
+      if (overlayNames.length > 0 && rendered !== undefined) {
+        const overrides = parseAgentOverrides(join(rendered, ".pi", "settings.json"));
+        const configured = await findConfiguredAgentNames(cwd, env, homeDir, run);
+        if (gen !== sessionGen) return;
+        for (const name of overlayNames) {
+          const runtimeName = `${OVERLAY_AGENT_PREFIX}${name}`;
+          if (configured.has(runtimeName)) {
+            warn(`lotan: skipping overlay persona ${name}: ${runtimeName} is already configured\n`);
+            continue;
+          }
+          const parsed = parsePersonaFile(join(rendered, ".agents", "agents", `${name}.md`), `Overlay persona ${name}`);
+          if (parsed === undefined) continue;
+          const override = overrides.get(name);
+          const model = override !== undefined ? override.model : parsed.model;
+          const thinking = override !== undefined ? override.thinking : parsed.thinking;
+          const def: Record<string, unknown> = {
+            ...parsed.definition,
+            ...(model === undefined ? {} : { model }),
+            ...(thinking === undefined ? {} : { thinking }),
+          };
+          if (register(runtimeName, def)) overlayAgents.set(name, runtimeName);
+        }
+      }
+
+      const repoKey = nonEmpty(paths?.owner_repo_key) ?? nonEmpty(paths?.repo_key);
+      const h8 = repoKey === undefined ? undefined : createHash("sha256").update(repoKey, "utf8").digest("hex").slice(0, 8);
+      registerAgyAgents(cwd, ctx, homeDir, overlayNames, h8);
+    } catch {
+      // never throw from session_start
     }
-    registerAgyAgents(cwd, ctx, homeDir);
   });
 
   /** The healthiest available non-self native reviewer, else the pane's own provider. */
@@ -940,27 +1191,36 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
 
   pi.on("tool_call", async (ev: unknown, ctx: HarnessContext) => {
     try {
-      if ((routable.size === 0 && agyAgents.size === 0) || !isPlainObject(ev) || ev.toolName !== A.SUBAGENT_TOOL) return undefined;
+      if ((routable.size === 0 && agyAgents.size === 0 && overlayAgents.size === 0) || !isPlainObject(ev) || ev.toolName !== A.SUBAGENT_TOOL) return undefined;
       const input = isPlainObject(ev.input) ? ev.input : undefined;
-      if (input === undefined || !isCallEligible(input)) return undefined;
-      const candidates = collectTargets(input, (p) => routable.has(p) || agyAgents.has(p));
-      if (candidates.length === 0) return undefined;
+      if (input === undefined || !isSubagentDispatch(input)) return undefined;
 
-      const at = now();
-      const pane = journalRoute();
-      const view = await readFallback(at).catch(() => ({ active: false, state: null }) as AgyFallbackView);
-      const snapshot = await read(at).catch(() => null);
-      if (pane?.agyFallback === true || view.active) {
-        // Journal first: a latched google-ai-ultra pane runs Claude as its live model.
-        const self = pane?.provider ?? contextProvider(ctx) ?? PROVIDER_ANTHROPIC;
-        fallbackRoute(input, candidates, self, snapshot, view);
-        return undefined;
+      if (isCallEligible(input) && (routable.size > 0 || agyAgents.size > 0)) {
+        const candidates = collectTargets(input, (p) => routable.has(p) || agyAgents.has(p));
+        if (candidates.length > 0) {
+          const at = now();
+          const pane = journalRoute();
+          const view = await readFallback(at).catch(() => ({ active: false, state: null }) as AgyFallbackView);
+          const snapshot = await read(at).catch(() => null);
+          if (pane?.agyFallback === true || view.active) {
+            // Journal first: a latched google-ai-ultra pane runs Claude as its live model.
+            const self = pane?.provider ?? contextProvider(ctx) ?? PROVIDER_ANTHROPIC;
+            fallbackRoute(input, candidates, self, snapshot, view);
+          } else {
+            nativeRoute(
+              candidates.filter((t) => routable.has(t.persona)),
+              paneProvider(ctx),
+              snapshot,
+            );
+          }
+        }
       }
-      nativeRoute(
-        candidates.filter((t) => routable.has(t.persona)),
-        paneProvider(ctx),
-        snapshot,
-      );
+
+      if (overlayAgents.size > 0) {
+        for (const target of collectTargets(input, (p) => overlayAgents.has(p), false)) {
+          target.item.agent = overlayAgents.get(target.persona);
+        }
+      }
     } catch {
       // routing must never block or break a subagent call
     }
@@ -968,6 +1228,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   });
 
   pi.on("session_shutdown", () => {
+    sessionGen++;
     dispose();
   });
 }

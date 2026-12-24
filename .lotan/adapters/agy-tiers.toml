@@ -99,6 +99,14 @@ effort = "medium"
 model = "claude-opus-5-5-medium"
 effort = "medium"
 
+[personas.architecture-diagrammer.gemini]
+model = "gemini-4-neon-medium"
+effort = "medium"
+
+[personas.architecture-diagrammer.claude]
+model = "claude-opus-5-5-medium"
+effort = "medium"
+
 [personas.architecture-documenter.gemini]
 model = "gemini-4-neon-medium"
 effort = "medium"

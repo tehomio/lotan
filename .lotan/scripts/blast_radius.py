@@ -2,10 +2,13 @@
 """Informational callout for high-blast-radius paths (live rollout, security-sensitive).
 
 Rules merge from three layers, each optional and never fatal:
-- `lifecycle.security_trigger` via `shachar --repo <repo> --json status` (keys `tokens`,
-  `prefixes`, `suffixes`, `basenames`, `live_apply_roots`; absent on older shachar);
-- `<repo>/.agents/blast-radius.toml` and the home-local `blast-radius.toml` beside the
-  repo's `local_config` (`shachar --repo <repo> config --paths`), each `patterns = ["<regex>", ...]`.
+- `lifecycle.security_trigger` via `lotan --repo <repo> --json status` (keys `tokens`,
+  `prefixes`, `suffixes`, `basenames`, `live_apply_roots`; absent on older lotan);
+- `blast-radius.toml` in the user layer (`user_layer_dir`) and the repo layer
+  (`repo_layer_dir`), both from `lotan --repo <repo> config --paths` (a single call).
+  Each file holds `patterns = ["<regex>", ...]`. Older lotan without these keys falls back
+  to the `blast-radius.toml` beside the repo's `local_config`.
+The CLI is `lotan` (the legacy `shachar` binary is only a lookup fallback).
 Prints JSON `{"dangerous": bool, "matches": [...], "callout": "..."}` and always exits 0.
 """
 
@@ -81,6 +84,7 @@ def _add_toml(rules: Rules, path: Path) -> None:
 
 def load_rules(repo: Path) -> Rules:
     rules = Rules()
+    paths = _lotan_json(repo, "config", "--paths")
     status = _lotan_json(repo, "--json", "status")
     lifecycle = status.get("lifecycle")
     trigger = lifecycle.get("security_trigger", {}) if isinstance(lifecycle, dict) else {}
@@ -91,10 +95,16 @@ def load_rules(repo: Path) -> Rules:
         rules.suffixes = _strs(value.get("suffixes"))
         rules.basenames = _strs(value.get("basenames"))
         rules.roots = [r.rstrip("/") for r in _strs(value.get("live_apply_roots"))]
-    _add_toml(rules, repo / ".agents/blast-radius.toml")
-    local = _lotan_json(repo, "config", "--paths").get("local_config")
-    if isinstance(local, str) and local:
-        _add_toml(rules, Path(local).parent / "blast-radius.toml")
+    user_dir = paths.get("user_layer_dir")
+    repo_dir = paths.get("repo_layer_dir")
+    if isinstance(user_dir, str) and user_dir:
+        _add_toml(rules, Path(user_dir) / "blast-radius.toml")
+    if isinstance(repo_dir, str) and repo_dir:
+        _add_toml(rules, Path(repo_dir) / "blast-radius.toml")
+    if not (isinstance(user_dir, str) and user_dir) and not (isinstance(repo_dir, str) and repo_dir):
+        local = paths.get("local_config")
+        if isinstance(local, str) and local:
+            _add_toml(rules, Path(local).parent / "blast-radius.toml")
     return rules
 
 

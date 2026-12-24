@@ -36,10 +36,11 @@ if unshare_error=$(unshare -Urn true 2>&1); then
 else
   echo "stock-public-selection isolation: loopback-only guard (network namespace unavailable: ${unshare_error:-unshare failed})"
 fi
-if ! "${isolate[@]}" env -i PATH="$PATH" HOME="$scratch/home" \
+node_bin=$(command -v node)
+if ! "${isolate[@]}" env -i HOME="$scratch/home" \
   PI_CODING_AGENT_DIR="$scratch/home/agent" LOTAN_STOCK_ROOT="$scratch" \
   ${parent_netns:+LOTAN_PARENT_NETNS="$parent_netns"} LOTAN_BUNDLE="$scratch/lotan.js" \
-  LOTAN_VECTOR="$scratch/snapshot.json" node --import "$scratch/loopback-guard.mjs" "$scratch/public-selection.mjs"; then
+  LOTAN_VECTOR="$scratch/snapshot.json" "$node_bin" --import "$scratch/loopback-guard.mjs" "$scratch/public-selection.mjs"; then
   echo 'stock-public-selection prerequisite or assertion failed (loopback-only isolation required)' >&2
   exit 1
 fi
