@@ -44,19 +44,13 @@ func TestServeRefusesAnInvalidOrUnauthenticatedOIDCConfigBeforeOpeningTheStore(t
 			args: func(t *testing.T) []string {
 				return []string{"--insecure-no-auth", "--oidc-config", writeOIDCConfig(t, "")}
 			},
-			wantInErr: "--insecure-no-auth",
+			wantInErr: "--oidc-config cannot be combined with --insecure-no-auth",
 		},
 		"an unknown key": {
 			args: func(t *testing.T) []string {
 				return []string{"--oidc-config", writeOIDCConfig(t, "superuser = [\"root\"]\n")}
 			},
 			wantInErr: "unknown key roles.superuser",
-		},
-		"an invalid value": {
-			args: func(t *testing.T) []string {
-				return []string{"--oidc-config", writeOIDCConfig(t, "[session]\nidle_timeout = \"-1h\"\n")}
-			},
-			wantInErr: "session.idle_timeout",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

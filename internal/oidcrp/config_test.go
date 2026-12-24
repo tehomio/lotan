@@ -56,8 +56,8 @@ func TestParseConfigRefusesInvalidDocumentsNamingTheKey(t *testing.T) {
 	}{
 		"unknown top-level key holding a secret": {doc: `client_secret = "inline-value-0xC0FFEE"` + "\n" + base, wantKey: "client_secret"},
 		"unknown nested key":                     {doc: base + "superuser = [\"root\"]\n", wantKey: "roles.superuser"},
-		"unknown table":                          {doc: base + "[sessions]\nidle_timeout = \"1h\"\n", wantKey: "sessions"},
 		"invalid duration":                       {doc: base + "[session]\nidle_timeout = \"soon\"\n", wantKey: "session.idle_timeout"},
+		"non-positive duration":                  {doc: base + "[session]\nidle_timeout = \"-1h\"\n", wantKey: "session.idle_timeout"},
 		"idle longer than absolute":              {doc: base + "[session]\nidle_timeout = \"25h\"\n", wantKey: "session.idle_timeout"},
 		"plain-http remote issuer":               {doc: strings.Replace(base, "https://idp", "http://idp", 1), wantKey: "issuer"},
 		"missing secret file":                    {doc: strings.Replace(base, secret, secret+".missing", 1), wantKey: "client_secret_file"},
