@@ -22,6 +22,7 @@ require (
 )
 
 require (
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/spf13/pflag v1.1.0
@@ -42,6 +43,7 @@ require (
 	go.opentelemetry.io/proto/otlp v1.12.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/net v0.65.0
+	golang.org/x/oauth2 v0.38.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.64.0
@@ -52,6 +54,7 @@ require (
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
