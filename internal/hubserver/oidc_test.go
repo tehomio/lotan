@@ -292,6 +292,30 @@ func TestOIDCViewerAndOperatorAreDeniedUnclassifiedRoutes(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+func TestOIDCOperatorReachesEveryEscalationActionAViewerCannot(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	vic := h.session(hostA, viewer)
+	op := h.session(hostA, ada)
+
+	esc := "/api/v1/supervisors/S1/escalations/e1/"
+	for _, c := range []struct{ action, body string }{
+		{"answer", `{"text":"I reboot it myself"}`},
+		{"resolve", ""},
+		{"park", ""},
+		{"unpark", ""},
+	} {
+		if r, b := h.call(http.MethodPost, hostA, esc+c.action, c.body, as(vic, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
+			t.Errorf("viewer escalation %s = %d %s, want 403 %s", c.action, r.StatusCode, b, codeForbiddenRole)
+		}
+		// No supervisor S1 is connected, so a request past the role table
+		// reaches the relay and answers its not-found.
+		if r, b := h.call(http.MethodPost, hostA, esc+c.action, c.body, as(op, hostA)); r.StatusCode != http.StatusNotFound {
+			t.Errorf("operator escalation %s = %d %s, want the relay's 404", c.action, r.StatusCode, b)
+		}
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
 func TestOIDCStaleSignInMustReauthenticateToStartATerminal(t *testing.T) {
 	// The client must outlive the two hours the clock moves.
