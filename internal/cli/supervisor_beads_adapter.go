@@ -142,6 +142,45 @@ func (b *bdAlertBeads) CommentBead(_ context.Context, repo, id, text string) err
 	return cli.Comment(id, text)
 }
 
+// bdChoreBeads is the supervisorflows.ChoreBeads over the repositories' bd
+// trackers: the unfinished beads labelled human-chore, with the due date
+// `lotan supervisor bead create --type chore --due` stamps in metadata.due_at.
+type bdChoreBeads struct{ repoBeads }
+
+var _ supervisorflows.ChoreBeads = (*bdChoreBeads)(nil)
+
+// OpenChores implements supervisorflows.ChoreBeads.
+func (b *bdChoreBeads) OpenChores(_ context.Context, repo string) ([]supervisorflows.ChoreBead, error) {
+	cli, _, err := b.client(repo)
+	if err != nil {
+		return nil, fmt.Errorf("chore beads: %w", err)
+	}
+	records, err := cli.Unfinished()
+	if err != nil {
+		return nil, fmt.Errorf("chore beads: %w", err)
+	}
+	out := []supervisorflows.ChoreBead{}
+	for _, r := range records {
+		if !slices.Contains(r.Labels, supervisorflows.ChoreLabel) {
+			continue
+		}
+		out = append(out, supervisorflows.ChoreBead{ID: r.ID, Title: r.Title, DueAt: choreDueAt(r.Metadata)})
+	}
+	return out, nil
+}
+
+// choreDueAt reads metadata.due_at; "" when the metadata is absent, not an
+// object, or holds no string there.
+func choreDueAt(raw json.RawMessage) string {
+	var meta struct {
+		DueAt string `json:"due_at"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &meta) != nil {
+		return ""
+	}
+	return meta.DueAt
+}
+
 // bdFixBeads is the supervisorflows.FixBeads over the repositories' bd
 // trackers: it lists the unfinished renovate-fix beads and files new ones
 // with `bd create --json`.

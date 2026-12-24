@@ -451,15 +451,12 @@ func (r *Runner) dropPromptRecord(tracked map[string]PromptPaneRecord, key strin
 	delete(r.promptLaunchErrLogged, key)
 	r.endTriage(key)
 	var closed string
+	now := r.clock.Now()
 	r.update(func(s *RuntimeState) {
 		if id := s.PromptPanes[key].EscalationID; id != "" {
-			s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
-				if x.ID == id {
-					closed = id
-					return true
-				}
-				return false
-			})
+			if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id }); i >= 0 {
+				closed = closeEscalation(s, i, "question answered", true, now).ID
+			}
 		}
 		delete(s.PromptPanes, key)
 	})

@@ -4,8 +4,9 @@
 // Chat & wakes on demand beside a sticky rail), safe Markdown chat that
 // follows the end with "Jump to latest", the Cmd/Ctrl+Enter composer,
 // dialog-confirmed controls, the dangerous deploy badge, and escalations split
-// into Needs decision (with Park), a quiet Parked panel and a collapsed
-// Triaging panel. Screen data lives
+// into Needs you (sev1 only, first, with Answer and Park), a collapsed Digest,
+// a quiet Parked panel and a collapsed Triaging panel; the Overview's Needs
+// you KPI and panel and the navigation badge count only sev1. Screen data lives
 // here; builders come from ./fixtures. Runs in desktop/mobile x dark/light
 // projects (playwright.config.ts).
 import {
@@ -14,9 +15,12 @@ import {
   escalation,
   expect,
   expectAccessible,
+  isMobile,
   question,
   releasePR,
+  replayEscalations,
   repoState,
+  sev1Escalation,
   snap,
   supervisor,
   test,
@@ -673,9 +677,9 @@ test.describe("supervisor workstation", () => {
     expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
   });
 
-  test("keeps parked escalations out of Needs decision, and parks and unparks from the rail", async ({ page, hub }, testInfo) => {
+  test("keeps parked escalations out of Needs you, and parks and unparks from the sev1 card", async ({ page, hub }, testInfo) => {
     const sent = workstation(hub);
-    const active = escalation();
+    const active = sev1Escalation();
     const parked = escalation({
       id: "esc-parked000001",
       dedupKey: "unblock|scope-fork|tehomio/tevel|tevel-e2",
@@ -691,27 +695,27 @@ test.describe("supervisor workstation", () => {
       resumeCondition: "after the security review signs off",
       parkedAt: before(3_000),
     });
-    hub.supervisors[0] = { ...hub.supervisors[0], openEscalations: 1, parkedEscalations: 1 };
+    hub.supervisors[0] = { ...hub.supervisors[0], openEscalations: 1, needsYouEscalations: 1, parkedEscalations: 1, digestEscalations: 1 };
     hub.stream(EVENTS, [{ event: "snapshot", data: runtime({ escalations: [active, parked] }) }]);
     hub.on("POST", /^\/api\/v1\/supervisors\/sup-1\/escalations\/[^/]+\/(park|unpark)$/, (req) => {
       record(sent, req);
       return { status: 204 };
     });
 
-    // The list flags the open escalation and shows the parked one as a quiet count.
+    // The list flags the sev1 and shows the parked one as a quiet count.
     await page.goto("/supervisors");
     const card = page.getByRole("article", { name: "control-01" });
-    await expect(card.getByText("needs decision")).toBeVisible();
-    await expect(card.getByText("1 escalation", { exact: true })).toBeVisible();
+    await expect(card.getByText("1 needs you")).toBeVisible();
+    await expect(card.getByText("1 in digest")).toBeVisible();
     await expect(card.getByText("1 parked")).toBeVisible();
     await expectAccessible(page, testInfo, "supervisors-list-parked");
 
     await page.goto("/supervisors/sup-1");
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("1 needs decision");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("1 needs you");
     const rail = page.getByRole("complementary", { name: "Supervisor controls" });
-    const needs = rail.getByRole("region", { name: /^Needs decision/ });
+    const needs = page.getByRole("region", { name: /^Needs you/ });
     await expect(needs.getByRole("heading")).toContainText("1");
-    await expect(needs.getByText("Run r1 exhausted its retries")).toBeVisible();
+    await expect(needs.getByText("Disk scsi2 is failing in pool leviathan")).toBeVisible();
     await expect(needs.getByText("Scope fork on session cookie rotation")).toHaveCount(0);
     const parkedPanel = rail.getByRole("region", { name: /^Parked/ });
     const parkedCard = parkedPanel.getByRole("article", { name: "Scope fork on session cookie rotation" });
@@ -728,21 +732,21 @@ test.describe("supervisor workstation", () => {
     const park = needs.getByRole("button", { name: "Park" });
     await park.click();
     const dialog = page.getByRole("dialog", { name: "Park escalation" });
-    await expect(dialog).toContainText("Run r1 exhausted its retries");
+    await expect(dialog).toContainText("Disk scsi2 is failing in pool leviathan");
     await expect(dialog.getByLabel(/^Reason/)).toBeVisible();
     await expectAccessible(page, testInfo, "supervisor-park-dialog");
     await snapViewport(page, testInfo, "supervisor-park-dialog");
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(park).toBeFocused();
-    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-0123456789ab/park"]).toBeUndefined();
+    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"]).toBeUndefined();
 
     await park.click();
     await dialog.getByLabel(/^Reason/).fill("Fixture owner is out today");
     await dialog.getByLabel(/^Resume condition/).fill("when the fixture is restored");
     await dialog.getByRole("button", { name: "Park" }).click();
     await expect(dialog).toBeHidden();
-    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-0123456789ab/park"]).toEqual([
+    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park"]).toEqual([
       { reason: "Fixture owner is out today", resumeCondition: "when the fixture is restored" },
     ]);
 
@@ -755,8 +759,8 @@ test.describe("supervisor workstation", () => {
       parkedAt: before(1),
     };
     await hub.emit(page, "snapshot", runtime({ escalations: [nowParked, parked] }), EVENTS);
-    await expect(needs.getByText("Nothing is waiting on your decision.")).toBeVisible();
-    await expect(page.getByRole("heading", { level: 1 })).not.toContainText("needs decision");
+    await expect(needs.getByText(/^Nothing needs you now\./)).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).not.toContainText("needs you");
     await expect(parkedPanel.getByRole("article")).toHaveCount(2);
 
     await parkedCard.getByRole("button", { name: "Unpark" }).click();
@@ -787,12 +791,12 @@ test.describe("supervisor workstation", () => {
     await page.goto("/supervisors");
     const card = page.getByRole("article", { name: "control-01" });
     await expect(card.getByText("1 triaging")).toBeVisible();
-    await expect(card.getByText("needs decision")).toHaveCount(0);
+    await expect(card.getByText(/needs you|needs decision/)).toHaveCount(0);
 
     await page.goto("/supervisors/sup-1");
-    await expect(page.getByRole("heading", { level: 1 })).not.toContainText("needs decision");
+    await expect(page.getByRole("heading", { level: 1 })).not.toContainText("needs you");
     const rail = page.getByRole("complementary", { name: "Supervisor controls" });
-    await expect(rail.getByRole("region", { name: /^Needs decision/ }).getByText("Nothing is waiting on your decision.")).toBeVisible();
+    await expect(page.getByRole("region", { name: /^Needs you/ }).getByText(/^Nothing needs you now\./)).toBeVisible();
     const toggle = rail.getByRole("button", { name: /^Triaging/ });
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(rail.getByText("Epic tevel-e3 looks wedged")).toBeHidden();
@@ -809,5 +813,121 @@ test.describe("supervisor workstation", () => {
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-triaging");
     await snapViewport(page, testInfo, "supervisor-triaging");
+  });
+});
+
+test.describe("sev1 needs you and the digest", () => {
+  /** The 2026-12-24 supervisor: 1 sev1 needs you, 9 in the digest, 10 pending approvals that never count. */
+  function replay(hub: HubMock): Sent {
+    const sent = workstation(hub);
+    const state = runtime({ pendingApprovals: [], ...replayEscalations() });
+    hub.supervisors[0] = {
+      ...hub.supervisors[0],
+      host: "arinn-desktop",
+      openEscalations: 4,
+      needsYouEscalations: 1,
+      digestEscalations: 9,
+      pendingApprovals: 10,
+    };
+    hub.stream(EVENTS, [{ event: "snapshot", data: state }]);
+    hub.runtimes["sup-1"] = state;
+    hub.on("POST", /^\/api\/v1\/supervisors\/sup-1\/escalations\/[^/]+\/(answer|resolve|park)$/, (req) => {
+      record(sent, req);
+      return { status: 204 };
+    });
+    return sent;
+  }
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  test("the Overview counts and shows only the sev1, first, with what is at risk and what to do", async ({ page, hub }, testInfo) => {
+    replay(hub);
+    await page.goto("/");
+
+    // The singular hint carries the count of one; screens.test.tsx asserts the KPI value itself.
+    await expect(page.getByRole("region", { name: "Fleet summary" }).getByText("sev1 incident, act now")).toBeVisible();
+    const nav = page.getByRole("navigation", { name: "Primary" });
+    if (!isMobile(testInfo)) {
+      await expect(nav.getByRole("link", { name: /^Supervisors/ })).toHaveText("Supervisors1 sev1 escalation needs you");
+    }
+
+    const panel = page.getByRole("region", { name: /^Needs you/ });
+    const card = panel.getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    await expect(card).toBeVisible();
+    await expect(panel.getByRole("article")).toHaveCount(1);
+    await expect(card).toContainText("Pool leviathan has lost redundancy");
+    await expect(card.getByRole("list", { name: "Classes at risk" })).toContainText("redundancy");
+    await expect(card).toContainText("Replace disk scsi2 in pool leviathan.");
+    await expect(panel.getByText("Bouncer design needs a direction")).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-needs-you");
+    await snap(page, testInfo, "overview-needs-you");
+
+    await card.getByRole("link", { name: "Respond on arinn-desktop" }).click();
+    await expect(page).toHaveURL(/\/supervisors\/sup-1$/);
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  test("the workstation leads with the sev1, answers it on its route, and keeps the digest apart", async ({ page, hub }, testInfo) => {
+    const sent = replay(hub);
+    await page.goto("/supervisors/sup-1");
+
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("1 needs you");
+    const needs = page.getByRole("region", { name: /^Needs you/ });
+    const card = needs.getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    await expect(card).toBeVisible();
+    await expect(needs.getByRole("article")).toHaveCount(1);
+    await expect(card.getByText("Do this")).toBeVisible();
+
+    const rail = page.getByRole("complementary", { name: "Supervisor controls" });
+    const toggle = rail.getByRole("button", { name: /^Digest/ });
+    await expect(toggle).toContainText("9");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expectAccessible(page, testInfo, "supervisor-needs-you");
+    await snapViewport(page, testInfo, "supervisor-needs-you");
+
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    const digest = rail.getByRole("region", { name: /^Digest/ });
+    await expect(digest.getByRole("region", { name: /^Your decision, not urgent/ }).getByRole("article")).toHaveCount(2);
+    await expect(digest.getByRole("region", { name: /^In hand/ })).toContainText("fix PR #3652 is open");
+    await expect(digest.getByRole("region", { name: /^Answered/ })).toContainText("You said: I reboot it myself on Saturday");
+    await expect(digest.getByRole("region", { name: /^Recently closed/ }).getByRole("listitem")).toHaveCount(4);
+    await expect(needs.getByRole("article")).toHaveCount(1);
+    await digest.scrollIntoViewIfNeeded();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-digest");
+    await snap(page, testInfo, "supervisor-digest");
+
+    await card.getByLabel("Answer for esc-j7xx00000001").fill("Replacement disk arrives tomorrow");
+    await card.getByRole("button", { name: "Send answer" }).click();
+    await expect(card.getByRole("status")).toHaveText("Answer sent. It stays quiet until its state gets worse.");
+    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/answer"]).toEqual([
+      { text: "Replacement disk arrives tomorrow" },
+    ]);
+
+    // The supervisor marks it answered: nothing needs you, the digest holds it.
+    const { escalations, recentlyClosed } = replayEscalations();
+    const answered = (escalations ?? []).map((e) =>
+      e.id === "esc-j7xx00000001"
+        ? { ...e, disposition: "answered" as const, needsYou: false, answer: "Replacement disk arrives tomorrow", answeredAt: before(1) }
+        : e,
+    );
+    await hub.emit(page, "snapshot", runtime({ pendingApprovals: [], escalations: answered, recentlyClosed }), EVENTS);
+    await expect(needs.getByText(/^Nothing needs you now\./)).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).not.toContainText("needs you");
+    await expect(digest.getByRole("region", { name: /^Answered/ }).getByRole("article")).toHaveCount(3);
+
+    // It gets worse: the sev1 is back first, saying what changed.
+    const worse = (escalations ?? []).map((e) =>
+      e.id === "esc-j7xx00000001"
+        ? { ...e, whatChanged: "condition 1->2; a second disk reports errors", answer: "Replacement disk arrives tomorrow" }
+        : e,
+    );
+    await hub.emit(page, "snapshot", runtime({ pendingApprovals: [], escalations: worse, recentlyClosed }), EVENTS);
+    await expect(needs.getByRole("article")).toContainText("What changed: condition 1->2; a second disk reports errors");
+    await expect(needs.getByRole("article")).toContainText("Earlier you said: Replacement disk arrives tomorrow");
+    await needs.scrollIntoViewIfNeeded();
+    await expectAccessible(page, testInfo, "supervisor-needs-you-worse");
+    await snapViewport(page, testInfo, "supervisor-needs-you-worse");
   });
 });

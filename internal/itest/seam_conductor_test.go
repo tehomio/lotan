@@ -1100,9 +1100,10 @@ func runITCond01WorkerDrainEpicAttribute(t *testing.T, ctx context.Context) {
 	}
 
 	// A revived session never inherits the stale drain from the conductor's
-	// environment either, and keeps the run's own identity. (run.revived does
-	// not journal a drain_epic today, so a revived launch carries no drain
-	// attribute at all; only the absence of the stale value is pinned here.)
+	// environment either. The revived launch is stamped with the same exact
+	// drain entry as the first launch (the journey end-state pin; the journaled
+	// run.revived drain_epic is covered by a scheduler unit test), and keeps
+	// the run's own identity.
 	started, _ := condFind(w.journal(t, "task-1"), "worker.started")
 	pid := int(started.Data["pid"].(float64))
 	if err := killGroup(pid, syscall.SIGKILL); err != nil {
@@ -1113,6 +1114,7 @@ func runITCond01WorkerDrainEpicAttribute(t *testing.T, ctx context.Context) {
 	if condCount(w.journal(t, "task-1"), "run.revived") != 1 {
 		t.Fatalf("task-1 journal %v, want one run.revived", condNames(w.journal(t, "task-1")))
 	}
+	expectStamped("revived epic drain child", launches("task-1")[1], "epic-1")
 	revived := resourceAttrs(launches("task-1")[1])
 	if strings.Contains(launches("task-1")[1], "stale-epic") || !slices.Equal(revived["lotan.run.id"], []string{"task-1"}) ||
 		!slices.Equal(revived["lotan.epic.id"], []string{"epic-1"}) || !slices.Equal(revived["team"], []string{"itest"}) {

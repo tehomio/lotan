@@ -324,7 +324,9 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 	case *hubpb.SupervisorCommand_Control:
 		err = d.Control(ctx, controlAction(k.Control.GetAction()))
 	case *hubpb.SupervisorCommand_Escalation:
-		err = d.ResolveEscalation(ctx, k.Escalation.GetEscalationId())
+		err = d.ResolveEscalation(ctx, k.Escalation.GetEscalationId(), k.Escalation.GetReason(), k.Escalation.GetCauseGone())
+	case *hubpb.SupervisorCommand_EscalationAnswer:
+		err = d.AnswerEscalation(ctx, k.EscalationAnswer.GetEscalationId(), k.EscalationAnswer.GetText())
 	case *hubpb.SupervisorCommand_EscalationPark:
 		err = d.ParkEscalation(ctx, k.EscalationPark.GetEscalationId(), k.EscalationPark.GetReason(), k.EscalationPark.GetResumeCondition())
 	case *hubpb.SupervisorCommand_EscalationUnpark:
@@ -445,6 +447,9 @@ func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
 		CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt),
 		Disposition: e.EffectiveDisposition(), ParkedReason: e.ParkedReason,
 		ResumeCondition: e.ResumeCondition, ParkedAt: ts(e.ParkedAt),
+		Severity: string(e.Severity), Impact: e.Impact, AtRisk: e.AtRisk, Subject: e.Subject, Cause: e.Cause,
+		WhatChanged: e.WhatChanged, Answer: e.Answer, AnsweredAt: ts(e.AnsweredAt),
+		ClosedAt: ts(e.ClosedAt), CloseReason: e.CloseReason,
 	}
 	// The triage fields are documented empty once the escalation left triage,
 	// whatever the record still carries from it.
@@ -495,6 +500,9 @@ func RuntimeStateProto(st RuntimeState, activeTurn bool) *hubpb.SupervisorRuntim
 	}
 	for _, e := range st.Escalations {
 		out.Escalations = append(out.Escalations, escalationProto(e))
+	}
+	for _, e := range st.RecentlyClosed {
+		out.RecentlyClosed = append(out.RecentlyClosed, escalationProto(e))
 	}
 	for k, v := range st.ResetCounters {
 		out.ResetCounters[k] = int32(min(v, 1<<31-1)) //nolint:gosec // clamped

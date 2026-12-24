@@ -991,14 +991,22 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		return false, nil
 	}
 	cardID, _ := e.Facts["card_id"].(string)
-	fail := func(why string) []supervisorflows.WakeException {
+	// failAt raises deploy-failed with what is at risk: a deploy that ran
+	// and failed, or failed its post-deploy check, puts production at risk
+	// (sev1); one refused before it ran only holds up the release (sev2).
+	failAt := func(atRisk, why string) []supervisorflows.WakeException {
 		return []supervisorflows.WakeException{{
 			Kind: WakeDeployFailed, Severity: supervisorflows.WakeEscalate, Repo: repo, Target: bead,
-			Summary:  fmt.Sprintf("server deploy of %s with adapter %s did not complete: %s", bead, adapter, why),
-			Facts:    map[string]any{"adapter": adapter, "card_id": cardID, "bead": bead},
+			Summary: fmt.Sprintf("server deploy of %s with adapter %s did not complete: %s", bead, adapter, why),
+			Facts: map[string]any{
+				"adapter": adapter, "card_id": cardID, "bead": bead,
+				supervisorflows.FactAtRisk: []string{atRisk},
+			},
 			DedupKey: strings.Join([]string{supervisorflows.DeployFlowName, WakeDeployFailed, repo, cardID}, "|"),
 		}}
 	}
+	fail := func(why string) []supervisorflows.WakeException { return failAt(supervisorflows.AtRiskRelease, why) }
+	failProd := func(why string) []supervisorflows.WakeException { return failAt(supervisorflows.AtRiskProduction, why) }
 	card, decision, err := d.Approvals.Get(ctx, cardID)
 	if err != nil {
 		return true, fail("reading the approval card: " + err.Error())
@@ -1117,7 +1125,10 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	err = withRefusal(err)
 	d.audit(ctx, repo, bead, adapter, cardID, decidedBy, grantID, res, err)
 	if err != nil {
-		return true, fail(err.Error())
+		if deployRefused(err) {
+			return true, fail(err.Error())
+		}
+		return true, failProd(err.Error())
 	}
 	if d.PostDeploy != nil {
 		post, perr := d.PostDeploy.Run(ctx, hubserver.PostDeployRequest{
@@ -1131,11 +1142,11 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		}
 		switch {
 		case perr != nil:
-			return true, fail("deployed, but the post-deploy bookkeeping failed: " + perr.Error())
+			return true, failProd("deployed, but the post-deploy bookkeeping failed: " + perr.Error())
 		case post.RollbackFailed:
-			return true, fail("deployed, but " + post.Reason + " and the rollback did not leave a verified runtime; deploy_hold and release_hold are set")
+			return true, failProd("deployed, but " + post.Reason + " and the rollback did not leave a verified runtime; deploy_hold and release_hold are set")
 		case post.VerifyFailed:
-			return true, fail("deployed, but " + post.Reason + "; the deploy was rolled back and deploy_hold and release_hold are set")
+			return true, failProd("deployed, but " + post.Reason + "; the deploy was rolled back and deploy_hold and release_hold are set")
 		}
 	}
 	if d.Beads != nil {
@@ -1149,6 +1160,13 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		}
 	}
 	return true, nil
+}
+
+// deployRefused reports whether the executor refused a deploy before it ran,
+// so production was never touched.
+func deployRefused(err error) bool {
+	return errors.Is(err, hubdeploy.ErrDeployHold) || errors.Is(err, hubdeploy.ErrApprovalRequired) ||
+		errors.Is(err, hubdeploy.ErrUnknownAdapter) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch)
 }
 
 // StagingRequest names one release candidate to deploy to Ring 0b staging.
