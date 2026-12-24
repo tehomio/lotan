@@ -711,6 +711,10 @@ is the only field a deploy gate may act on.
   hub admin token), never to the local journal.
 - **Standalone repositories:** Mutations and inspections read and write the
   local `_scheduler` journal directly.
+- **`lotan status`:** in a hub-worker repository (or under `$LOTAN_HUB_LEASE`)
+  its deploy-auth line and `deploy_auth` JSON come from the host's hub mirror,
+  offline and fail closed (a future `observed_at` is stale), not the local
+  journal; `lotan drain status` reads the hub.
 
 ## Detached drain daemons
 
