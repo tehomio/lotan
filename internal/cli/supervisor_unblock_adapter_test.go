@@ -209,6 +209,42 @@ func TestUnblockAdapterLocalReportsABlockerAlreadyInTheDrainAsAdmitted(t *testin
 	}
 }
 
+func TestUnblockAdapterLocalReportsAFinishedEpicBlockerStillInTheDrainAsAdmitted(t *testing.T) {
+	board := unblockBoard()
+	board.Focuses = []model.Focus{{Epic: "d-3", Bead: true}, {Epic: "up-4"}}
+	bd := &beads.Fake{
+		Statuses: map[string]string{"up-4.1": beads.StatusClosed},
+		Records: map[string]beads.Record{
+			"d-3":  beads.Bead("d-3", "solo", beads.WithBlockedBy("up-4")),
+			"up-4": beads.Bead("up-4", "upstream epic"),
+		},
+		ChildrenByParent: map[string][]beads.Record{
+			"root": {
+				beads.Bead("d-3", "solo", beads.WithBlockedBy("up-4")),
+				beads.Bead("up-4", "upstream epic"),
+			},
+			"up-4": {beads.Bead("up-4.1", "done child")},
+		},
+	}
+	clients, err := localUnblock(board, nil, bd).Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, b := range clients[0].Blocked {
+		if b.Bead != "d-3" || b.Blocker != "up-4" {
+			continue
+		}
+		found = true
+		if !b.BlockerAdmitted {
+			t.Errorf("%+v, want up-4 admitted: its drain entry still exists though every child is closed", b)
+		}
+	}
+	if !found {
+		t.Fatalf("blocked = %+v, want d-3 held back by up-4", clients[0].Blocked)
+	}
+}
+
 func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	board := unblockBoard(model.RunState{RunID: "run-x", Lifecycle: model.LifecycleRunning, Exhausted: true, PaneID: strp("p1")})
 	board.Focuses = []model.Focus{{Epic: "e-1"}}

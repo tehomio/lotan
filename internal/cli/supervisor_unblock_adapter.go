@@ -294,11 +294,10 @@ func (s *prodUnblockSource) localDrains(cfg config.Config, board model.Board) ([
 	edges := beads.BlockingEdges(unfinished)
 	children := beads.IndexChildren(unfinished)
 	never := neverUnattendedTokens(cfg)
+	// Every drain entry counts as admitted, done or not (an epic whose
+	// children are all closed is still in the drain), as the hub view does.
 	admitted := map[string]bool{}
 	for _, e := range report.Entries {
-		if e.Done {
-			continue
-		}
 		admitted[e.ID] = true
 		if e.Kind != string(drains.KindBead) {
 			for _, r := range children.Subtree(e.ID) {
@@ -389,9 +388,7 @@ func (s *prodUnblockSource) remote(ctx context.Context, t supervisorTarget) (sup
 	}
 	admitted := map[string]bool{}
 	for _, d := range board.GetDrains() {
-		if !d.GetDone() {
-			admitted[d.GetId()] = true
-		}
+		admitted[d.GetId()] = true
 	}
 	for _, d := range board.GetDrains() {
 		if d.GetDone() {

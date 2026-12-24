@@ -147,7 +147,8 @@ mtime: the refresh's `git checkout <commit> -- paths` rewrites it.
 `supervisorflows.UnblockBlocked.BlockerLabelsKnown` defaults to false, and the
 `unblock` flow never auto-admits a blocker whose labels are unknown (it may
 carry `no-auto`; draining is consent). A source that reads the tracker must set
-it, and must set `BlockerAdmitted` for a blocker already in the drain: the flow
+it, and must set `BlockerAdmitted` for a blocker with any drain entry (done
+or not; a finished epic is still in the drain): the flow
 records each admission in `Counters` (`admit:<repo>:<bead>:<blocker>`) and
 reads a recorded blocker that is open but not admitted as removed by a person,
 so a source that never reports `BlockerAdmitted` turns every admission into a

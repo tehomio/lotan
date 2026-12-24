@@ -376,6 +376,53 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	}
 }
 
+func TestHubActionRelayRefusesAnyLabelCarryingTheConsentToken(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]string{"ca-upper": "No-Auto", "ca-state": "consent:no-auto", "ca-space": " no-auto "}
+	var recs []beads.Record
+	for id, label := range held {
+		recs = append(recs, beads.Record{ID: id, Title: "held", Labels: []string{label}})
+	}
+	recs = append(recs, beads.Record{ID: "ca-free", Title: "free", Labels: []string{"auto-ok"}})
+	tracker := newFakeDoltTracker("ca", recs...)
+	relay := &hubsupervisor.HubActionRelay{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+
+	for id, label := range held {
+		if err := relay.DrainAdd(ctx, "hub:"+repoID, id, "unblock"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+			t.Errorf("DrainAdd %s (%q) err = %v, want ErrRelayRefused", id, label, err)
+		}
+	}
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "ca-free", "unblock"); err != nil {
+		t.Fatalf("DrainAdd ca-free err = %v, want admitted", err)
+	}
+	rows, err := st.ListDrains(ctx, repoID)
+	if err != nil || len(rows) != 1 || rows[0].BeadID != "ca-free" {
+		t.Fatalf("drains = %+v, %v; want only ca-free", rows, err)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "drain.add"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := map[string]bool{}
+	for _, a := range audits {
+		if a.Outcome == hubstore.AuditDenied {
+			denied[a.Target] = true
+		}
+	}
+	for id := range held {
+		if !denied[id] {
+			t.Errorf("audits = %+v, want %s audited as denied", audits, id)
+		}
+	}
+}
+
 func TestServerUnblockSourceSurfacesWedgedEpicDrainsOncePerRepo(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
