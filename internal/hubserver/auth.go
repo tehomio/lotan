@@ -635,6 +635,13 @@ func scopeAdmit(p Principal) func(scope []string) bool {
 // reaches errorFor.
 var errSupervisorNotCovered = errors.New("token is not authorized for this supervisor")
 
+// supervisorRefusal is the message of a refused supervisor call. It names the
+// recovery for a supervisor locked out of its own record: an all-repository
+// admin forgets the record, or the hub restarts.
+func supervisorRefusal(id string) string {
+	return fmt.Sprintf("token is not authorized for supervisor %q; if it is yours, forget it with `lotan supervisor heartbeat --id %s --offline` under an all-repository admin token, or restart the hub", id, id)
+}
+
 // supervisorCovered reports whether p covers supervisor id's credential
 // scope; an unknown supervisor is not covered for a scoped principal.
 func (s *Server) supervisorCovered(p Principal, id string) bool {
@@ -1169,7 +1176,7 @@ func (s *Server) scopedAdminAdmitted(w http.ResponseWriter, r *http.Request, p P
 			if s.supervisorCovered(p, seg[3]) {
 				return true
 			}
-			return deny(fmt.Sprintf("token is not authorized for supervisor %q", seg[3]))
+			return deny(supervisorRefusal(seg[3]))
 		}
 	case "approvals":
 		switch {

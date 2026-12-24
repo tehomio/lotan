@@ -157,7 +157,9 @@ type supervisor struct {
 	// credentialRepos is the credential scope: the union of the Repos of
 	// every authenticated principal that connected or heartbeated as this
 	// supervisor. Empty or holding "*" is a wildcard that only an all-repo
-	// principal covers. It resets only when the record is forgotten.
+	// principal covers. An all-repo heartbeat never widens a non-empty scope
+	// (see HeartbeatSupervisorAs). It resets only when the record is
+	// forgotten.
 	credentialRepos []string
 }
 
@@ -549,8 +551,10 @@ func (r *Registry) HeartbeatSupervisor(hb *hubpb.SupervisorHeartbeat) *hubpb.Sup
 // scoped to repos. When the record exists and admit (when set) refuses its
 // credential scope, nothing is written and ok is false. Otherwise repos join
 // the scope; a widened scope of an existing record publishes a Resync to the
-// supervisor's subscribers. admit runs under the registry lock: it must be
-// pure.
+// supervisor's subscribers. An all-repo principal (repos holding "*") only
+// refreshes an existing record with a non-empty scope: an operator's
+// heartbeat must not lock the supervisor's own scoped token out. admit runs
+// under the registry lock: it must be pure.
 func (r *Registry) HeartbeatSupervisorAs(hb *hubpb.SupervisorHeartbeat, repos []string, admit func(scope []string) bool) (*hubpb.SupervisorInfo, bool) {
 	now := r.now()
 	id := hb.GetSupervisorId()
@@ -577,7 +581,8 @@ func (r *Registry) HeartbeatSupervisorAs(hb *hubpb.SupervisorHeartbeat, repos []
 	sv.managedRepos = slices.Clone(hb.GetManagedRepos())
 	sv.lastSeen = now
 	sv.live = true
-	if unionScopeLocked(sv, repos) && existed {
+	keepScope := existed && len(sv.credentialRepos) > 0 && slices.Contains(repos, repoAny)
+	if !keepScope && unionScopeLocked(sv, repos) && existed {
 		r.publishSupervisorLocked(id, SupervisorUpdate{Resync: true})
 	}
 	r.publishLocked(Change{Kind: ChangeSupervisors})

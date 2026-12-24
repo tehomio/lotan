@@ -132,7 +132,7 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	c := newSupConn(hello.GetSupervisorId(), hello.GetHost(), p)
 	if err := s.attachSupervisor(c); err != nil {
 		s.log.Info("supervisor refused", "supervisor", c.id, "actor", p.Name, "err", err)
-		return status.Errorf(codes.PermissionDenied, "token is not authorized for supervisor %q", c.id)
+		return status.Error(codes.PermissionDenied, supervisorRefusal(c.id))
 	}
 	defer s.detachSupervisor(c)
 	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
