@@ -216,6 +216,12 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 		"javascript:alert(1)":            "/",
 		"https://user@app.example/":      "/",
 		"runs":                           "/",
+		// Bounded at sign-in start: the longest address is kept, one byte
+		// more becomes the root.
+		longReturn(oidcrp.MaxReturnLen):     longReturn(oidcrp.MaxReturnLen),
+		longReturn(oidcrp.MaxReturnLen + 1): "/",
+		// Within the cap as sent but past it once normalized.
+		"http://" + hostA + "/" + strings.Repeat("é", 1000): "/",
 	} {
 		resp, body := h.signIn(hostA, ada, "?return="+url.QueryEscape(ret), "")
 		if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != want {
@@ -223,6 +229,9 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 		}
 	}
 }
+
+// longReturn is a hub path of exactly n bytes.
+func longReturn(n int) string { return "/" + strings.Repeat("a", n-1) }
 
 // @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCSignInRefusesUnmappedForgedAndSingleFactorIdentities(t *testing.T) {

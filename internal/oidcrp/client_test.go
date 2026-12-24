@@ -153,6 +153,22 @@ func TestBeginRefusesACallbackOffTheConfiguredPublicURLs(t *testing.T) {
 	}
 }
 
+func TestBeginRefusesAnOverlongReturnAddressAndHoldsNothingForIt(t *testing.T) {
+	h := newHarness(t, "")
+	long := "/" + strings.Repeat("a", oidcrp.MaxReturnLen)
+	// Far more refusals than the pending cap: none may be retained, so a
+	// sign-in is still accepted afterwards.
+	for i := 0; i < 5000; i++ {
+		_, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ReturnTo: long})
+		if !errors.Is(err, oidcrp.ErrReturnTooLong) {
+			t.Fatalf("Begin(overlong return) #%d: %v, want ErrReturnTooLong", i, err)
+		}
+	}
+	if _, err := h.signIn(t); err != nil {
+		t.Fatalf("sign-in after the refusals: %v", err)
+	}
+}
+
 func TestTheClientSecretNeverReachesAnErrorOrALog(t *testing.T) {
 	h := newHarness(t, "")
 	// A misbehaving provider echoes the client's credentials in its error.
