@@ -346,6 +346,7 @@ func decodeJSON(t testing.TB, what, raw string, v any) {
 func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-622
+	// itaudit:drift-reviewed=lotan-7xqnj
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-01",
 		Boundary: "supervisor",

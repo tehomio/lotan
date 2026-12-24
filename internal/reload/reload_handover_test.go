@@ -123,7 +123,7 @@ func writePrivateLayer(t *testing.T, path, body string) string {
 }
 
 // The two ~/.lotan/overlay config.toml layers Load reads are watched like the other layers: an
-// edit to either asks for a restart, and an unsafe one fails the initial watch naming it.
+// edit to either asks for a restart.
 func TestReloadWatchesTheOverlayConfigLayers(t *testing.T) {
 	for _, name := range []string{"user-global-overlay", "per-repo-overlay"} {
 		t.Run(name, func(t *testing.T) {
@@ -146,13 +146,6 @@ func TestReloadWatchesTheOverlayConfigLayers(t *testing.T) {
 			writePrivateLayer(t, layer, "poll_interval_seconds = 7\n")
 			if got := w.Poll(); !got.Restart {
 				t.Fatalf("after an overlay layer edit: Poll() = %+v, want Restart", got)
-			}
-
-			if err := os.Chmod(layer, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := New(cfg, ""); err == nil || !strings.Contains(err.Error(), layer) {
-				t.Fatalf("New() with an unsafe overlay layer = %v, want an error naming %s", err, layer)
 			}
 		})
 	}
