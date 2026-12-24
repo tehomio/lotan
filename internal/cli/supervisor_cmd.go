@@ -1329,6 +1329,9 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 	cfg := config.Config{Multiplexer: config.DefaultMultiplexer()}
 	if supervisorInRepoScope(opts) {
 		// resolveConfig: starting a pane creates nothing in the repository.
+		// The per-repository user-layout migration runs first (best effort,
+		// idempotent), as for the conductor commands.
+		migrateRepoLayoutQuietly(opts)
 		if cfg, err = resolveConfig(opts); err != nil {
 			return supervisor.Options{}, err
 		}

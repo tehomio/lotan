@@ -64,7 +64,9 @@ func upgradedWorkerRepo(e *Env, s *Server, dolt *DoltServer, source bool) {
 // checkout start hub workers that connect to lotan-server, with no `update`
 // or `init` run first, and the --json documents of drain restart, update
 // --assets-only and supervisor start/stop are valid JSON on stdout while the
-// retired-key warning goes to stderr.
+// retired-key warning goes to stderr. In a third, untouched repository
+// `supervisor start` alone seeds the server-shape tracker into the
+// per-repository user layer.
 func TestITHubUpgradedWorkerSeedsTrackerBeforeWorkerCheck(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -79,17 +81,21 @@ func TestITHubUpgradedWorkerSeedsTrackerBeforeWorkerCheck(t *testing.T) {
 	})
 	consumer := NewEnv(t)
 	source := NewEnv(t)
+	fresh := NewEnv(t)
 	dolt := StartDolt(t)
 	s := consumer.StartServer()
 	upgradedWorkerRepo(consumer, s, dolt, false)
 	upgradedWorkerRepo(source, s, dolt, true)
-	isoHome(consumer)
-	cfg := filepath.Join(consumer.Home, ".lotan", "config.toml")
-	b, err := os.ReadFile(cfg)
-	if err != nil {
-		t.Fatal(err)
+	upgradedWorkerRepo(fresh, s, dolt, false)
+	for _, e := range []*Env{consumer, fresh} {
+		isoHome(e)
+		cfg := filepath.Join(e.Home, ".lotan", "config.toml")
+		b, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, cfg, string(b)+"\n[supervisor]\nid = \"sup-itest\"\ncommand = [\"pi\", \"/skill:lotan-supervisor\"]\n", 0o600)
 	}
-	writeFile(t, cfg, string(b)+"\n[supervisor]\nid = \"sup-itest\"\ncommand = [\"pi\", \"/skill:lotan-supervisor\"]\n", 0o600)
 
 	// jsonRun runs one lotan command in the consumer and requires a single
 	// JSON document on stdout and the retired-key warning on stderr.
@@ -142,4 +148,21 @@ func TestITHubUpgradedWorkerSeedsTrackerBeforeWorkerCheck(t *testing.T) {
 	jsonRun("--multiplexer", herdrCore, "--json", "supervisor", "start")
 	jsonRun("--json", "supervisor", "stop")
 	jsonRun("--multiplexer", "headless", "--json", "drain", "stop")
+
+	// `supervisor start` in a repository nothing migrated yet seeds the
+	// committed [tracker] keys into <RepoDir>/config.toml before it loads the
+	// configuration.
+	freshDoc, _ := isoConfig(ctx, t, fresh, fresh.Repo)
+	seeded := filepath.Join(filepath.Dir(freshDoc.StateDir), "config.toml")
+	if _, err := os.Stat(seeded); !os.IsNotExist(err) {
+		t.Fatalf("%s exists before supervisor start (err %v); want no user tracker layer yet", seeded, err)
+	}
+	for _, argv := range [][]string{{"--multiplexer", herdrCore, "--json", "supervisor", "start"}, {"--json", "supervisor", "stop"}} {
+		if res := fresh.Lotan(ctx, argv...); res.Code != 0 {
+			t.Fatalf("lotan %v: exit %d\nstdout: %s\nstderr: %s", argv, res.Code, res.Stdout, res.Stderr)
+		}
+	}
+	if b, err := os.ReadFile(seeded); err != nil || !strings.Contains(string(b), `shape = "server"`) {
+		t.Fatalf("after supervisor start %s = %q (err %v); want the seeded server-shape tracker", seeded, b, err)
+	}
 }

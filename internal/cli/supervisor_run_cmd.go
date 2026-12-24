@@ -406,8 +406,13 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 			return fail(err)
 		}
 		flowCfg.Supervisor = sup
-	} else if flowCfg, err = supervisorFlowConfig(opts, home); err != nil {
-		return fail(err)
+	} else {
+		if supervisorInRepoScope(opts) {
+			migrateRepoLayoutQuietly(opts)
+		}
+		if flowCfg, err = supervisorFlowConfig(opts, home); err != nil {
+			return fail(err)
+		}
 	}
 	if id == "" {
 		id = defaultSupervisorID()

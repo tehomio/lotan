@@ -61,13 +61,14 @@ func hubWorkerMode(cfg config.Config, flagMode string) (bool, error) {
 	}
 	if identity.Shape != config.TrackerShapeServer {
 		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host and server_port in %s (or a per-repository user layer), with the database named by dolt_database in %s (this repository's tracker is local); to seed them from the committed [tracker] keys run: %s --repo %s update --assets-only`,
-			config.TrackerShapeServer, config.UserTrackerConfigHint, config.TrackerMetadataRelPath, config.Program, cfg.RepoRoot)
+			config.TrackerShapeServer, config.UserTrackerConfigHint, config.TrackerMetadataRelPath, config.Program, shellWord(cfg.RepoRoot))
 	}
 	return true, nil
 }
 
 // buildConductConfig is buildConfig for the commands that start a conductor
-// (loop, serve, attach, and drain start|restart for each target): the
+// (loop, serve, attach, and drain start|restart for each target) and for
+// `worker`: the
 // per-repository part of the user-layout migration runs first, so a
 // repository upgraded from a release that read the committed [tracker] keys
 // has its server-shape tracker seeded into the user layer before the hub
@@ -92,8 +93,23 @@ func migrateRepoLayoutQuietly(opts options) {
 	}
 	if _, err := install.MigrateRepoLayout(layout); err != nil {
 		stderrQuietly(fmt.Sprintf("%s: warning: user-layout migration for %s: %v (run `%s --repo %s update --assets-only` to retry)",
-			config.Program, root, err, config.Program, root))
+			config.Program, root, err, config.Program, shellWord(root)))
 	}
+}
+
+// shellWord renders s as one POSIX shell word for a command hint: unchanged
+// when every byte is safe unquoted, else single-quoted with each embedded
+// quote spelled '\”.
+func shellWord(s string) string {
+	safe := s != ""
+	for i := 0; i < len(s) && safe; i++ {
+		c := s[i]
+		safe = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/._-+:,=@%", c) >= 0
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // applyHubWorker binds a worker-mode conductor to hw: every scheduler it
