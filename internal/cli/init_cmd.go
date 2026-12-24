@@ -124,9 +124,10 @@ func initSettingsDrift(target install.Target) string {
 }
 
 // initActivate re-activates .pi/settings.json of the source scope after the
-// payload is installed, so a refreshed tiers.toml reaches Pi at once. It
-// returns nil when the checkout has no persona profile.
-func initActivate(target install.Target) *initActivation {
+// payload is installed, so a refreshed tiers.toml reaches Pi at once, and
+// reports any model binding it replaced on stderr. It returns nil when the
+// checkout has no persona profile.
+func initActivate(target install.Target, stderr io.Writer) *initActivation {
 	res, err := activation.Sync(target.Root)
 	switch {
 	case err != nil:
@@ -134,6 +135,7 @@ func initActivate(target install.Target) *initActivation {
 	case res.Skipped:
 		return nil
 	}
+	reportReplaced(stderr, res.Replaced)
 	return &initActivation{Profile: res.Profile, Settings: res.Settings, Changed: res.Changed}
 }
 
@@ -228,7 +230,7 @@ func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.W
 		Unexpected: append([]string{}, rep.Unexpected...), Shadowed: []string{},
 	}
 	if rep.OK() {
-		doc.Activation = initActivate(target)
+		doc.Activation = initActivate(target, stderr)
 	}
 	doc.Harness = harnessDestinations(target)
 	tel := runInitTelemetry(opts, false)

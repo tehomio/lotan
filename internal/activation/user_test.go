@@ -384,3 +384,16 @@ func TestActivateUserReportsAndBacksUpReplacedBindings(t *testing.T) {
 		t.Errorf("re-run = %+v, want unchanged with nothing replaced", again)
 	}
 }
+
+// A binding value carrying a line break or a bidi override cannot forge a
+// second stderr line or reorder the notice.
+func TestReplacementMessageStaysOneLine(t *testing.T) {
+	msg := Replacement{
+		Settings: "/s.json",
+		Bindings: []string{"agentOverrides.x: anthropic/m\nlotan: forged\u202e -> anthropic/n"},
+		Backup:   "/s.json.bak-1",
+	}.Message()
+	if strings.ContainsAny(msg, "\n\r\u202e") || !strings.Contains(msg, "lotan: forged") {
+		t.Errorf("message = %q, want one line with the forged text inert", msg)
+	}
+}

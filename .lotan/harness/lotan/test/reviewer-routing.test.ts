@@ -976,6 +976,10 @@ test("with the latch set no reviewer launch from an anthropic pane reaches googl
         { agent: `shachar-review-google-ai-ultra-${persona}`, task: "review" },
         { tasks: [{ agent: persona, task: "review" }] },
         { chain: [{ agent: persona, task: "a" }, { parallel: [{ agent: `shachar-review-google-ai-ultra-${persona}`, task: "b" }] }] },
+        { agent: persona, task: "review", model: MODELS["google-ai-ultra"] },
+        { agent: persona, task: "review", options: { model: MODELS["google-ai-ultra"] } },
+        { tasks: [{ agent: persona, task: "review", model: MODELS["google-ai-ultra"] }] },
+        { model: MODELS["google-ai-ultra"], tasks: [{ agent: persona, task: "review" }] },
       ]) {
         const out = launched(await routed(pi, structuredClone(input), "anthropic-account-3"));
         assert.ok(out.length > 0 && out.every((v) => !v.includes("google-ai-ultra")), `${persona}: ${JSON.stringify(out)}`);
@@ -984,10 +988,17 @@ test("with the latch set no reviewer launch from an anthropic pane reaches googl
     // A registered reviewer goes to its native Claude agent; an unregistered one is pinned to its Claude model.
     assert.deepEqual(await routed(pi, { agent: "sdet", task: "r" }, "anthropic"), { agent: "shachar-review-anthropic-sdet", task: "r" });
     assert.deepEqual(await routed(pi, { agent: "qa-breaker", task: "r" }, "anthropic"), { agent: "qa-breaker", task: "r", model: "anthropic/claude-opus-5-5:high" });
+    // A google-ai-ultra pin on a reviewer becomes its Claude binding; a builder in the same call keeps the pin.
+    assert.deepEqual(
+      await routed(pi, { model: MODELS["google-ai-ultra"], tasks: [{ agent: "sdet", task: "r" }, { agent: "worker", task: "w" }] }, "anthropic"),
+      { tasks: [{ agent: "shachar-review-anthropic-sdet", task: "r", model: "anthropic/claude-opus-5-5:high" }, { agent: "worker", task: "w", model: MODELS["google-ai-ultra"] }] },
+    );
 
     // The latch expires: the very next launch is cross-family again, with no new render.
     clock = NOW + 120_000;
     assert.deepEqual(await routed(pi, { agent: "sdet", task: "r" }, "anthropic"), { agent: "shachar-review-google-ai-ultra-sdet", task: "r" });
+    // Unlatched, a pinned call is the caller's choice again.
+    assert.deepEqual(await routed(pi, { agent: "sdet", task: "r", model: MODELS["google-ai-ultra"] }, "anthropic"), { agent: "sdet", task: "r", model: MODELS["google-ai-ultra"] });
     assert.deepEqual(await routed(pi, { agent: "qa-breaker", task: "r" }, "anthropic"), { agent: "qa-breaker", task: "r" });
   } finally {
     rmSync(ws, { recursive: true, force: true });
@@ -997,9 +1008,9 @@ test("with the latch set no reviewer launch from an anthropic pane reaches googl
 
 test("a google-ai-ultra 429 from a subagent launch is recorded and, once latched, the result tells the caller to retry on Claude", async () => {
   const ws = makeTwoProviderWorkspace();
+  const home = mkdtempSync(join(tmpdir(), "lotan-routing-429-home-"));
   try {
-    let latched = false;
-    const recorded: boolean[] = [];
+    const { readAgyFallback, recordAgyFallback429 } = await import("../src/agy-fallback.ts");
     const pi = makePi();
     const results: unknown[] = [];
     const handlers: ((ev: unknown, ctx: HarnessContext) => unknown)[] = [];
@@ -1012,12 +1023,10 @@ test("a google-ai-ultra 429 from a subagent launch is recorded and, once latched
     };
     registerReviewerRouting(api, {
       read: async () => makeSnapshot({ anthropic: 30, "google-ai-ultra": 10 }),
-      readFallback: async () => (latched ? LATCHED : UNLATCHED),
-      record429: async (_at, quota) => {
-        recorded.push(quota);
-        latched ||= quota;
-      },
+      readFallback: (at) => readAgyFallback(at, home),
+      record429: (at, quota) => recordAgyFallback429(at, quota, home),
       now: () => NOW,
+      home: () => home,
     });
     await pi.emit("session_start", {}, { cwd: ws });
     const result = async (id: string, text: string, isError = true) => {
@@ -1025,13 +1034,17 @@ test("a google-ai-ultra 429 from a subagent launch is recorded and, once latched
       return results.at(-1) as { content?: { text: string }[] } | undefined;
     };
 
-    // Before the latch: the review goes cross-family to google-ai-ultra and a plain failure passes through.
+    // Before the latch: the review goes cross-family to google-ai-ultra; a plain failure and a
+    // successful result that mentions a 429 pass through and latch nothing.
     await pi.emit("tool_call", { toolName: "subagent", toolCallId: "c1", input: { agent: "test-verifier", task: "v" } }, { model: { provider: "anthropic" } });
     assert.equal(await result("c1", "child failed: timeout"), undefined);
     assert.equal(await result("c0", "review: the google-ai-ultra 429 quota path looks right", false), undefined);
+    assert.equal((await readAgyFallback(NOW, home)).active, false);
+
     await pi.emit("tool_call", { toolName: "subagent", toolCallId: "c2", input: { agent: "test-verifier", task: "v" } }, { model: { provider: "anthropic" } });
     const out = await result("c2", "Error: 429 RESOURCE_EXHAUSTED: monthly quota exhausted");
-    assert.deepEqual(recorded, [true]);
+    const latch = await readAgyFallback(NOW, home);
+    assert.deepEqual([latch.active, latch.state?.reason], [true, "quota-exhausted"]);
     assert.equal(out?.content?.length, 2);
     assert.match(out!.content![1]!.text, /retry the failed subagent launch now, unchanged, without asking anyone/i);
 
@@ -1039,13 +1052,15 @@ test("a google-ai-ultra 429 from a subagent launch is recorded and, once latched
     assert.equal((await routed(pi, { agent: "test-verifier", task: "v" }, "anthropic")).agent, "shachar-review-anthropic-test-verifier");
   } finally {
     rmSync(ws, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
 test("a google-ai-ultra session that gets a 429 under the latch moves to its Claude binding before Pi retries", async () => {
   const ws = makeTwoProviderWorkspace();
+  const home = mkdtempSync(join(tmpdir(), "lotan-routing-switch-home-"));
   try {
-    let view = UNLATCHED as { active: boolean; state: null };
+    const { readAgyFallback, registerAgyFallback } = await import("../src/agy-fallback.ts");
     const switched: unknown[] = [];
     const thinking: unknown[] = [];
     const pi = makePi();
@@ -1054,22 +1069,27 @@ test("a google-ai-ultra session that gets a 429 under the latch moves to its Cla
       setModel: async (m: unknown) => (switched.push(m), true),
       setThinkingLevel: (l: unknown) => thinking.push(l),
     };
-    let settled = 0;
-    registerReviewerRouting(api, { readFallback: async () => view, now: () => NOW, fallbackSettled: async () => void settled++ });
+    // Registered in the entry point's order: the latch writer sees message_end first.
+    const hook = registerAgyFallback(api, { home, now: () => NOW });
+    registerReviewerRouting(api, { readFallback: (at) => readAgyFallback(at, home), now: () => NOW, fallbackSettled: hook.settled, home: () => home });
     await pi.emit("session_start", {}, { cwd: ws });
     const ctx = { modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) } } as HarnessContext;
-    const end = { message: { role: "assistant", provider: "google-ai-ultra", model: "gemini-4-neon", stopReason: "error", errorMessage: "429 Too Many Requests" } };
+    const end = { message: { role: "assistant", provider: "google-ai-ultra", model: "gemini-4-neon", stopReason: "error" } };
 
-    await pi.emit("message_end", end, ctx);
-    assert.deepEqual(switched, []);
-    view = LATCHED;
+    // A first plain 429 does not latch, and a clean turn never switches.
+    await pi.emit("message_end", { message: { ...end.message, errorMessage: "429 Too Many Requests" } }, ctx);
     await pi.emit("message_end", { message: { ...end.message, stopReason: "stop" } }, ctx);
+    await hook.settled();
     assert.deepEqual(switched, []);
-    await pi.emit("message_end", end, ctx);
+    assert.equal((await readAgyFallback(NOW, home)).active, false);
+
+    // With no latch beforehand, one quota 429 latches and the same message_end moves the session to Claude.
+    await pi.emit("message_end", { message: { ...end.message, errorMessage: "429 RESOURCE_EXHAUSTED: monthly quota exhausted" } }, ctx);
+    assert.equal((await readAgyFallback(NOW, home)).active, true);
     assert.deepEqual(switched, [{ provider: "anthropic", id: "claude-opus-5-5" }]);
     assert.deepEqual(thinking, ["high"]);
-    assert.equal(settled, 2);
   } finally {
     rmSync(ws, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 });

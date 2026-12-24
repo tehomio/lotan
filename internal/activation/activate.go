@@ -27,8 +27,9 @@ const (
 // Result names the file Activate wrote, joined onto the checkout root.
 type Result struct {
 	Settings string
-	// Replaced reports the model bindings ActivateRendered overwrote (a hand
-	// edit differing from the tier ladder) and their backup; zero when none.
+	// Replaced reports the model bindings Activate or ActivateRendered
+	// overwrote (a hand edit differing from the tier ladder) and their
+	// backup; zero when none.
 	Replaced Replacement
 }
 
@@ -38,7 +39,8 @@ type Result struct {
 // SettingsPath when present, renders the document (Render) and writes
 // SettingsPath. Every input is validated and the document rendered and
 // floor-checked before anything is written, so a refusal leaves the file
-// untouched.
+// untouched. A model binding the rewrite changes or drops is reported in
+// Result.Replaced, with the previous file kept as settings.json.bak-<UTC stamp>.
 func Activate(root, profile string) (Result, error) {
 	if err := checkProfileName(profile); err != nil {
 		return Result{}, err
@@ -65,6 +67,9 @@ func Activate(root, profile string) (Result, error) {
 		return Result{}, err
 	}
 	res := Result{Settings: settingsFile}
+	if res.Replaced, err = backupChanged(settingsFile, settingsData, settings); err != nil {
+		return Result{}, err
+	}
 	if err := writeAtomic(res.Settings, settings); err != nil {
 		return Result{}, err
 	}
@@ -107,6 +112,9 @@ type SyncResult struct {
 	Changed bool
 	// Settings is SettingsPath joined onto the root; empty when Skipped.
 	Settings string
+	// Replaced reports the model bindings Sync overwrote and their backup, as
+	// Result.Replaced does; zero when none.
+	Replaced Replacement
 }
 
 // Sync re-activates the checkout at root when SettingsPath is stale: it
@@ -142,6 +150,9 @@ func Sync(root string) (SyncResult, error) {
 	res := SyncResult{Profile: name, Settings: settingsFile}
 	if settingsData != nil && bytes.Equal(settings, settingsData) {
 		return res, nil
+	}
+	if res.Replaced, err = backupChanged(settingsFile, settingsData, settings); err != nil {
+		return SyncResult{}, err
 	}
 	if err := writeAtomic(settingsFile, settings); err != nil {
 		return SyncResult{}, err
@@ -182,15 +193,22 @@ func ActivateRendered(roots assetroots.Roots) (Result, error) {
 		return Result{}, fmt.Errorf("activation: write %s: %w", settingsFile, err)
 	}
 	res := Result{Settings: settingsFile}
-	if settingsData != nil && !bytes.Equal(settingsData, settings) {
-		if res.Replaced, err = backupReplaced(settingsFile, settingsData, settings); err != nil {
-			return Result{}, err
-		}
+	if res.Replaced, err = backupChanged(settingsFile, settingsData, settings); err != nil {
+		return Result{}, err
 	}
 	if err := writeAtomic(settingsFile, settings); err != nil {
 		return Result{}, err
 	}
 	return res, nil
+}
+
+// backupChanged runs backupReplaced when an existing settings file (old, nil
+// when absent) is about to be rewritten with different bytes.
+func backupChanged(path string, old, rendered []byte) (Replacement, error) {
+	if old == nil || bytes.Equal(old, rendered) {
+		return Replacement{}, nil
+	}
+	return backupReplaced(path, old, rendered)
 }
 
 // checkProfileName refuses a profile name that does not name a file directly

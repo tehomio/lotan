@@ -315,8 +315,12 @@ through the rendered `agentOverridesByProvider` table, binding an `anthropic`
 session's reviewers to `google-ai-ultra`) or under its
 `shachar-review-google-ai-ultra-<persona>` agent goes to the pane's own family
 or `agy`; when no own-family runtime agent is registered for it the call is
-pinned to the reviewer's own-family `reviewerBindings` model. A call that pins
-its own `model` is still the caller's choice. Once the latch expires the next
+pinned to the reviewer's own-family `reviewerBindings` model. A reviewer
+launched with a `google-ai-ultra/...` `model` pin (on the call, in its
+`options`, or on a task or chain item) has that pin replaced with the
+`reviewerBindings` model of the provider it is routed to; a call-level pin
+first moves onto each nested item, so other personas in the call keep it. Any
+other pinned `model` is still the caller's choice. Once the latch expires the next
 launch routes cross-family again with no new render. A `subagent` result that
 reports a `google-ai-ultra` HTTP 429 is recorded in the latch (a foreground
 child loads no Lotan extension), and once the latch holds the result gains a
@@ -336,11 +340,14 @@ fallback is effective or inactive.
 For Pi, plain `lotan activate` in user or consumer scope merges the ladder's
 `subagents` bindings into `$PI_CODING_AGENT_DIR/settings.json` (no
 `modelScope`, every other key kept; in a consumer repository it also re-renders
-`~/.lotan/repos/<hash>/rendered/.pi/settings.json`). When such a merge
+`~/.lotan/repos/<hash>/rendered/.pi/settings.json`). When an activation
 changes or drops a model binding the file held (for example a hand edit), it
 first copies the file to `settings.json.bak-<UTC stamp>` and prints one
 `activation: replaced N model binding(s) ...` line to stderr naming the
-entries and the backup. Plain `lotan init`
+entries and the backup. The same holds for source-scope `lotan activate
+<profile>` and `lotan init` on the checkout's `.pi/settings.json`, for
+`lotan update` re-rendering registered consumers, and for the release
+watcher's re-render (its notice goes to the loop's stderr). Plain `lotan init`
 installs inlined persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/` and
 `~/.gemini/config/plugins/lotan/agents/` (plus per-repository overlay agy
 agents `agy-ovl-<h8>-<name>.md`). The reviewer-routing extension reads bindings

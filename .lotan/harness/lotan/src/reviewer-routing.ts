@@ -20,7 +20,8 @@
 // delegable builders route to agy on latched google-ai-ultra panes, and remaining calls to a
 // registered overlay persona rewrite to `lotan-ovl-<name>`. The fallback latch is read at every
 // launch: during it a reviewer named directly or by its google-ai-ultra runtime agent goes to the
-// pane's own family or agy (pinned to its own-family model when no such agent registered), a
+// pane's own family or agy (pinned to its own-family model when no such agent registered, and a
+// google-ai-ultra model pin on a reviewer is replaced with its routed provider's binding), a
 // subagent result reporting a google-ai-ultra 429 is recorded and gains a retry note once latched,
 // and a google-ai-ultra session hit by a 429 under the latch moves to its Claude binding before
 // Pi's automatic retry. Never throws.
@@ -721,15 +722,17 @@ type RewriteTarget = { item: Record<string, unknown>; persona: string; structure
 function collectTargets(
   input: Record<string, unknown>,
   routable: (persona: string) => boolean,
-  skipPinnedModel = true,
+  skipPinnedModel: boolean | ((item: Record<string, unknown>) => boolean) = true,
   alias: (agent: string) => string = (agent) => agent,
 ): RewriteTarget[] {
+  const skipPinned = (item: Record<string, unknown>): boolean =>
+    typeof skipPinnedModel === "function" ? skipPinnedModel(item) : skipPinnedModel && pinsModel(item);
   const out: RewriteTarget[] = [];
   const seen = new Set<Record<string, unknown>>();
   const maybeAdd = (item: Record<string, unknown>, nested: boolean) => {
     if (seen.has(item) || typeof item.agent !== "string") return;
     const persona = alias(item.agent.trim());
-    if (!routable(persona) || (skipPinnedModel && nested && pinsModel(item))) return;
+    if (!routable(persona) || (nested && skipPinned(item))) return;
     seen.add(item);
     out.push({ item, persona, structured: nested });
   };
@@ -886,6 +889,21 @@ function resultText(content: unknown): string {
     .map((block) => (isPlainObject(block) && block.type === "text" && typeof block.text === "string" ? block.text : ""))
     .filter((t) => t !== "")
     .join("\n");
+}
+
+/** Whether a `model` value pins native google-ai-ultra. */
+function isGeminiModel(model: unknown): boolean {
+  return typeof model === "string" && model.trim().startsWith(`${PROVIDER_GOOGLE_AI_ULTRA}/`);
+}
+
+/** During the fallback a nested item's own model pin is the caller's choice unless it pins google-ai-ultra. */
+function skipNonGeminiPin(item: Record<string, unknown>): boolean {
+  return pinsModel(item) && !isGeminiModel(item.model);
+}
+
+/** Every nested item of a structured call (tasks, chain steps and their parallel items, parallel workflow args). */
+function nestedItems(input: Record<string, unknown>): Record<string, unknown>[] {
+  return collectTargets(input, () => true, false).filter((t) => t.structured).map((t) => t.item);
 }
 
 /** Whether an item (or the call's options) targets native google-ai-ultra. */
@@ -1214,8 +1232,30 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       return binding === undefined ? undefined : { kind: "pin", model: pinnedModel(binding) };
     };
 
+    // While the latch holds a reviewer is never launched on a google-ai-ultra model pin: the pin is
+    // replaced with the binding of the provider the reviewer is routed to (dropped for agy or when
+    // none is bound). A call-level pin first moves onto each nested item, so non-reviewers keep it.
+    const homeProvider = self === PROVIDER_GOOGLE_AI_ULTRA ? PROVIDER_ANTHROPIC : self;
+    const unpin = (t: RewriteTarget, d: Decision): void => {
+      const opts = t.item === input && isPlainObject(input.options) ? input.options : undefined;
+      if (!reviewSet.has(t.persona) || !(isGeminiModel(t.item.model) || isGeminiModel(opts?.model))) return;
+      if (isGeminiModel(opts?.model)) delete opts!.model;
+      const provider = d?.kind === "native" ? d.provider : d === undefined ? homeProvider : undefined;
+      const binding = provider === undefined ? undefined : reviewBindings.get(t.persona)?.get(provider);
+      const model = d?.kind === "pin" ? d.model : binding === undefined ? undefined : pinnedModel(binding);
+      if (model === undefined) delete t.item.model;
+      else t.item.model = model;
+    };
+
     const apply = (allowAgy: boolean) => {
       let blockingAgy = false;
+      const callPin = readOption(input, "model");
+      const nested = nestedItems(input);
+      if (isGeminiModel(callPin) && nested.length > 0) {
+        for (const item of nested) if (!pinsModel(item)) item.model = callPin;
+        delete input.model;
+        if (isPlainObject(input.options)) delete input.options.model;
+      }
       for (const t of targets) {
         const d = decide(t, allowAgy);
         if (d?.kind === "agy") {
@@ -1228,6 +1268,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
           t.item.agent = t.persona;
           t.item.model = d.model;
         }
+        unpin(t, d);
       }
       if (blockingAgy) {
         input.tasks = [{ agent: input.agent, task: input.task }];
@@ -1246,7 +1287,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     if (!fitsWorkflowInput(input)) {
       restore();
       // The restored input holds fresh item objects: re-collect the targets against them.
-      const fresh = collectTargets(input, (p) => targets.some((t) => t.persona === p), true, alias);
+      const fresh = collectTargets(input, (p) => targets.some((t) => t.persona === p), skipNonGeminiPin, alias);
       targets.splice(0, targets.length, ...fresh);
       apply(false);
     }
@@ -1263,14 +1304,16 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       const input = isPlainObject(ev.input) ? ev.input : undefined;
       if (input === undefined || !isSubagentDispatch(input)) return undefined;
 
-      if (isCallEligible(input) && (routable.size > 0 || agyAgents.size > 0 || reviewBindings.size > 0)) {
+      // A call pinning google-ai-ultra is the caller's choice, except while the fallback is latched.
+      const eligible = isCallEligible(input);
+      if ((eligible || isGeminiModel(readOption(input, "model"))) && (routable.size > 0 || agyAgents.size > 0 || reviewBindings.size > 0)) {
         const known = (p: string): boolean => routable.has(p) || agyAgents.has(p) || reviewBindings.has(p);
         // During the fallback a reviewer named by its google-ai-ultra runtime agent is that reviewer.
         const alias = (agent: string): string => {
           const persona = agent.startsWith(GEMINI_REVIEW_PREFIX) ? agent.slice(GEMINI_REVIEW_PREFIX.length) : "";
           return persona !== "" && reviewSet.has(persona) && reviewBindings.has(persona) ? persona : agent;
         };
-        const fallbackCandidates = collectTargets(input, known, true, alias);
+        const fallbackCandidates = collectTargets(input, known, skipNonGeminiPin, alias);
         if (fallbackCandidates.length > 0) {
           const at = now();
           const pane = journalRoute();
@@ -1280,7 +1323,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
             // Journal first: a latched google-ai-ultra pane runs Claude as its live model.
             const self = pane?.provider ?? contextProvider(ctx) ?? PROVIDER_ANTHROPIC;
             fallbackRoute(input, fallbackCandidates, self, await read(at).catch(() => null), view, alias);
-          } else {
+          } else if (eligible) {
             const candidates = collectTargets(input, (p) => routable.has(p));
             if (candidates.length > 0) nativeRoute(candidates, paneProvider(ctx), await read(at).catch(() => null));
           }

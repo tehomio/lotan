@@ -79,6 +79,7 @@ func runActivateSubcommand(argv []string, opts options, stdout, stderr io.Writer
 	if err != nil {
 		return admissionError(stderr, err)
 	}
+	reportReplaced(stderr, res.Replaced)
 	scrubbedPrintf(stdout, "activated profile %s: wrote %s\n", profile, res.Settings)
 	return exitOK
 }

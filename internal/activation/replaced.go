@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/tehomio/lotan/internal/term"
 )
 
 // bindingKeys are the subagents tables an activation rewrites wholesale.
@@ -38,19 +40,23 @@ type Replacement struct {
 }
 
 // Message is the one-line notice for Replacement; empty when nothing was
-// replaced.
+// replaced. Every value is passed through term.ScrubName, so a binding or path
+// carrying a line break, control or bidi character cannot forge extra lines.
 func (r Replacement) Message() string {
 	if len(r.Bindings) == 0 {
 		return ""
 	}
-	shown := r.Bindings
+	n := min(len(r.Bindings), replacedShown)
+	shown := make([]string, n)
+	for i, b := range r.Bindings[:n] {
+		shown[i] = term.ScrubName(b)
+	}
 	more := ""
-	if len(shown) > replacedShown {
-		more = fmt.Sprintf("; and %d more", len(shown)-replacedShown)
-		shown = shown[:replacedShown]
+	if len(r.Bindings) > replacedShown {
+		more = fmt.Sprintf("; and %d more", len(r.Bindings)-replacedShown)
 	}
 	return fmt.Sprintf("activation: replaced %d model binding(s) in %s that differ from the tier ladder (%s%s); previous file kept at %s",
-		len(r.Bindings), r.Settings, strings.Join(shown, "; "), more, r.Backup)
+		len(r.Bindings), term.ScrubName(r.Settings), strings.Join(shown, "; "), more, term.ScrubName(r.Backup))
 }
 
 // replacedBindings lists the model bindings of old's subagents tables that
