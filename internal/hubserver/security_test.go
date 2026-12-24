@@ -887,7 +887,30 @@ func TestAuditRowsCarryNoRawPathRepoOrWebhookSource(t *testing.T) {
 			t.Fatalf("unknown repo summary = %d %v, want a 404 that does not echo %q", code, body, raw)
 		}
 	}
-	assertAuditHasNoRaw(t, base, st, auditScrubGHP, rawHex)
+	// An unescaped secret spread over several path segments, an escaped one in
+	// the trailing finding or drain segment, and an unknown repo id: no
+	// segment lands in the target or the repo column, and no 404 echoes it.
+	for _, tail := range []string{auditScrubAWS, url.PathEscape(auditScrubAWS), auditScrubGHP, rawHex} {
+		for _, path := range []string{
+			"/api/v1/repos/" + tail + "/security/rotate",
+			"/api/v1/repos/" + url.PathEscape(actionRepo) + "/security/findings/" + tail,
+			"/api/v1/repos/" + url.PathEscape(actionRepo) + "/drains/" + tail + "/allow",
+		} {
+			method := http.MethodGet
+			if strings.HasSuffix(path, "rotate") || strings.HasSuffix(path, "allow") {
+				method = http.MethodPost
+			}
+			_, _ = apiJSON(t, method, base+path, sup, `{"rule":"x"}`)
+		}
+		if code, body := apiJSON(t, http.MethodGet, base+"/api/v1/repos/"+url.PathEscape(actionRepo)+"/security/findings/"+tail, testToken, ""); code != http.StatusNotFound || strings.Contains(fmt.Sprint(body), tail) {
+			t.Fatalf("unknown finding %q = %d %v, want a 404 that does not echo it", tail, code, body)
+		}
+		if code, body := apiJSON(t, http.MethodGet, base+"/api/v1/repos/"+tail+"/drains", testToken, ""); strings.Contains(fmt.Sprint(body), tail) {
+			t.Fatalf("drains on %q = %d %v, want no echo", tail, code, body)
+		}
+	}
+	assertAuditHasNoRaw(t, base, st, auditScrubGHP, rawHex, auditScrubAWS, url.PathEscape(auditScrubAWS),
+		"wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY")
 
 	// The repo the server resolved keeps its ID in the row.
 	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", sup, `{"rule":"x"}`); code != http.StatusForbidden {

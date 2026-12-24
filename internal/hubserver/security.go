@@ -761,7 +761,7 @@ func (s *Server) handleSecurityFindingGet(w http.ResponseWriter, r *http.Request
 	row, err := st.GetSecurityFinding(r.Context(), repo.HubRepoID, id)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "finding-not-found", "no such security finding: "+security.ScrubLine(id, 128))
+		writeError(w, http.StatusNotFound, "finding-not-found", "no such security finding: "+security.SafeIdentifier(id, 128))
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "failed to load security finding")

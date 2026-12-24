@@ -264,12 +264,20 @@ string such as a 32-hex ID is redacted too.
   for a resolved repository records its own ID; the response still echoes only
   the caller's reference, so an unauthorized and an unknown repository stay
   indistinguishable.
-- **Refused or failed requests (`api.request` rows).** The repo column and the
-  target's `/repos/{repoId}` segment are caller text unless the store resolves
-  the ID. A clean ID (`qa/alpha`) or one the store resolves is recorded
-  verbatim; any other is `[REDACTED]` (`auditRepoRef`, applied to every audit
-  row). A security-ingest denial for an unconfigured `{source}` records it
-  through `SafeIdentifier`, and the `no such hub repository` 404 echoes the
+- **Refused or failed requests (`api.request` rows).** The target is shown
+  against the route the request matched: literal route words (`repos`,
+  `security`, `rotate`) stay readable, the `{repoId}` segment and every other
+  wildcard segment (finding, bead, drain, lease ids) are caller text. A clean
+  repo ID (`qa/alpha`) or one the store resolves is recorded verbatim; any
+  other segment goes through `SafeIdentifier` and is `[REDACTED]` unless clean
+  (`auditRepoRef`, applied to every audit row's repo column). A path that
+  matches no route (extra segments, an unescaped secret containing `/`, a
+  method the route does not serve) keeps only the literal words of registered
+  routes and records every other segment as `[REDACTED]`; its repo column
+  keeps only an ID the store resolves. A `{clientId}` the registry holds stays
+  verbatim. A security-ingest denial for an
+  unconfigured `{source}` records it through `SafeIdentifier`, and the
+  `no such hub repository` and `no such security finding` 404s echo the
   caller's ID the same way.
 - **Manual rotation.** The rule is caller text until the executor resolves it,
   and the executor accepts an unknown rule so it can report it. The row's

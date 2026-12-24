@@ -243,7 +243,7 @@ func TestScopedAdminIsRefusedOnForeignRoutes(t *testing.T) {
 		t.Fatalf("foreign client after refusals: live=%v err=%v", live, err)
 	}
 	rows := auditRows(t, h.base, h.all, "action=api.request")
-	for _, target := range []string{"GET " + actionRepoURL + "/drains", "GET " + c + "/state", "GET /api/v1/tokens", "GET /api/v1/unclassified"} {
+	for _, target := range []string{"GET " + actionRepoURL + "/drains", "GET " + c + "/state", "GET /api/v1/tokens", "GET /api/v1/[REDACTED]"} {
 		if !hasAudit(rows, "api.request", AuditDenied, RoleAdmin, target) {
 			t.Fatalf("no denied api.request audit row for %s: %v", target, rows)
 		}

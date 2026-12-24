@@ -226,8 +226,12 @@ type Server struct {
 	svc  *Service
 	grpc *grpc.Server
 	mux  *http.ServeMux
-	log  *slog.Logger
-	auth *authenticator
+	// routeWords is every literal path word of a registered route (api, v1,
+	// repos, security, ...): the only path text an api.request target shows
+	// for a path that matches no route.
+	routeWords map[string]struct{}
+	log        *slog.Logger
+	auth       *authenticator
 	// origins is AllowedOrigins normalized to scheme://host[:port] (origin.go).
 	origins map[string]struct{}
 	// releaseMergeMu serializes the claim step of a release-pr-merge approval
@@ -299,7 +303,7 @@ func New(opts Options) *Server {
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
 	hubpb.RegisterHubServiceServer(gs, svc)
 	s := &Server{
-		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log,
+		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), routeWords: map[string]struct{}{}, log: log,
 		auth: auth, origins: parseAllowedOrigins(opts.AllowedOrigins),
 	}
 	s.routes()
@@ -462,8 +466,31 @@ func (s *Server) pruneSessions(ctx context.Context) {
 	}
 }
 
+// routeRecorder registers routes on the server's mux and records each literal
+// path word of the pattern in routeWords.
+type routeRecorder struct{ s *Server }
+
+func (m routeRecorder) record(pattern string) {
+	_, path, _ := strings.Cut(pattern, " ")
+	for w := range strings.SplitSeq(path, "/") {
+		if w != "" && !strings.HasPrefix(w, "{") {
+			m.s.routeWords[w] = struct{}{}
+		}
+	}
+}
+
+func (m routeRecorder) Handle(pattern string, h http.Handler) {
+	m.record(pattern)
+	m.s.mux.Handle(pattern, h)
+}
+
+func (m routeRecorder) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.record(pattern)
+	m.s.mux.HandleFunc(pattern, h)
+}
+
 func (s *Server) routes() {
-	m := s.mux
+	m := routeRecorder{s}
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok\n")

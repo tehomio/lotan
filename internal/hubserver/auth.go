@@ -1102,7 +1102,7 @@ func (s *Server) auditDenied(r *http.Request, hubRepoID, reason string) {
 		return
 	}
 	err := s.audit(r.Context(), AuditEvent{
-		Repo: hubRepoID, Action: "api.request", Target: s.auditRequestTarget(r),
+		Repo: s.auditRequestRepo(r, hubRepoID), Action: "api.request", Target: s.auditRequestTarget(r),
 		Outcome: AuditDenied, Reason: reason,
 	})
 	if err != nil {

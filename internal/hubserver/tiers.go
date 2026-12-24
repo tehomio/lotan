@@ -245,7 +245,7 @@ func (s *Server) auditHumanChange(next http.Handler, w http.ResponseWriter, r *h
 		repo = seg[3]
 	}
 	s.auditBestEffort(r, AuditEvent{
-		Repo: repo, Action: "api.request", Target: s.auditRequestTarget(r), Outcome: outcome,
+		Repo: s.auditRequestRepo(r, repo), Action: "api.request", Target: s.auditRequestTarget(r), Outcome: outcome,
 		Reason: http.StatusText(status), Detail: map[string]any{"status": status},
 	})
 }

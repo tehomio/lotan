@@ -227,12 +227,24 @@ func TestOIDCAuditRowsCarryNoRawPathRepo(t *testing.T) {
 		if r.StatusCode != http.StatusForbidden && r.StatusCode != http.StatusNotFound {
 			t.Fatalf("%s rotate on an unknown repo = %d %s, want 403 or 404", u.Username, r.StatusCode, b)
 		}
+		// The same secret as unescaped segments and as a trailing segment.
+		for _, p := range []string{"/api/v1/repos/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY/security/rotate", "/api/v1/repos/qa%2Falpha/drains/" + raw + "/allow"} {
+			if r, b := h.call(http.MethodPost, hostA, p, `{"rule":"x"}`, as(cookie, hostA)); r.StatusCode < 400 {
+				t.Fatalf("%s POST %s = %d %s, want a refusal", u.Username, p, r.StatusCode, b)
+			}
+		}
 	}
 	rows := h.audit("api.request")
 	if len(rows) < 2 {
 		t.Fatalf("api.request rows = %+v, want one per person", rows)
 	}
-	if dump, err := json.Marshal(rows); err != nil || strings.Contains(string(dump), raw) {
-		t.Fatalf("api.request rows hold the raw path repo (%v): %s", err, dump)
+	dump, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{raw, "wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"} {
+		if strings.Contains(string(dump), leak) {
+			t.Fatalf("api.request rows hold the raw path text %q: %s", leak, dump)
+		}
 	}
 }

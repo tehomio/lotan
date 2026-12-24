@@ -120,28 +120,78 @@ func (s *Server) auditRepoRef(ctx context.Context, id string) string {
 	return redact.Placeholder
 }
 
+// auditRoutePath returns the path of the mux pattern r matches, e.g.
+// /api/v1/repos/{repoId}/security/rotate, or "" when r matches no registered
+// route (the /api/ catch-all, a method the route does not serve, a path that
+// is not canonical).
+func (s *Server) auditRoutePath(r *http.Request) string {
+	if _, ok := apiSegments(r); !ok {
+		return ""
+	}
+	_, pat, _ := strings.Cut(s.routePattern(r), " ")
+	if pat == "" || pat == "/api/" || strings.Contains(pat, "...}") {
+		return ""
+	}
+	return pat
+}
+
+// auditRequestRepo is the repo an api.request row for r may name. A path that
+// matches no route names no repo the server can vouch for, so only an id the
+// store resolves survives; anything else is the redaction placeholder.
+func (s *Server) auditRequestRepo(r *http.Request, id string) string {
+	if id == "" || s.auditRoutePath(r) != "" || s.opts.Store == nil {
+		return id
+	}
+	if _, err := s.opts.Store.GetRepo(r.Context(), id); err != nil {
+		return redact.Placeholder
+	}
+	return id
+}
+
+// knownClient reports whether id is a client the hub registry holds.
+func (s *Server) knownClient(id string) bool {
+	_, err := s.reg.RepoName(id)
+	return err == nil
+}
+
 // auditRequestTarget is the Target of an api.request row: the method and the
-// request path, with the {repoId} segment of /api/v1/repos/{repoId}/... shown
-// through auditRepoRef so an unresolved caller-supplied id never lands in the
-// row. A path that is not canonical (apiSegments fails closed) is recorded
-// verbatim only when it is provably clean, else as the placeholder.
+// request path. The path is shown against the route it matched: a literal
+// route word (api, repos, security, rotate) stays readable, the {repoId}
+// segment goes through auditRepoRef and every other wildcard segment (bead,
+// finding, drain, lease ids) through security.SafeIdentifier, so no
+// caller-supplied segment lands in the row unscrubbed. A path that matches no
+// route has no caller segment the server can vouch for: only literal words of
+// registered routes stay readable and every other segment is the redaction
+// placeholder.
 func (s *Server) auditRequestTarget(r *http.Request) string {
-	esc := r.URL.EscapedPath()
-	seg, ok := apiSegments(r)
-	if !ok {
-		if security.SafeIdentifier(esc, 512) != esc {
-			esc = redact.Placeholder
+	pat := s.auditRoutePath(r)
+	seg, _ := apiSegments(r)
+	parts := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
+	want := strings.Split(strings.TrimPrefix(pat, "/"), "/")
+	if pat == "" || len(want) != len(parts) || len(seg) != len(parts) {
+		for i, part := range parts {
+			if _, ok := s.routeWords[part]; !ok && part != "" {
+				parts[i] = redact.Placeholder
+			}
 		}
-		return r.Method + " " + esc
+		return r.Method + " /" + strings.Join(parts, "/")
 	}
-	if len(seg) >= 4 && seg[2] == "repos" {
-		if ref := s.auditRepoRef(r.Context(), seg[3]); ref != seg[3] {
-			parts := strings.Split(esc[1:], "/")
-			parts[3] = ref
-			esc = "/" + strings.Join(parts, "/")
+	for i, w := range want {
+		switch {
+		case !strings.HasPrefix(w, "{"):
+			parts[i] = w
+		case w == "{repoId}":
+			if ref := s.auditRepoRef(r.Context(), seg[i]); ref != seg[i] {
+				parts[i] = ref
+			}
+		case w == "{clientId}" && s.knownClient(seg[i]):
+		default:
+			if security.SafeIdentifier(seg[i], 128) != seg[i] {
+				parts[i] = redact.Placeholder
+			}
 		}
 	}
-	return r.Method + " " + esc
+	return r.Method + " /" + strings.Join(parts, "/")
 }
 
 func encodeAuditDetail(v any, declared string) ([]byte, error) {
