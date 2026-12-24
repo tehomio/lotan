@@ -7,7 +7,10 @@
 
 package cli
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 // envQAProbe is exported by .lotan/scripts/qa_probe.py to mark a process tree
 // as an adversarial QA probe.
@@ -56,12 +59,48 @@ var probeRefusedCommands = map[string]bool{
 	supervisorSubcommand:  true,
 	trackerSubcommand:     true,
 	defectSubcommand:      true,
-	devopsSubcommand:      true,
 }
 
-func probeGuardRefuses(command string) bool {
+// probeGuardRefuses reports whether command, invoked with argv (the arguments
+// after the command name), must refuse under $LOTAN_QA_PROBE. Most commands
+// are refused whole; devops and a few supervisor verbs are refused only for
+// the subcommands that mutate state, so the CLI seam stays probe-able.
+func probeGuardRefuses(command string, argv []string) bool {
 	if _, ok := os.LookupEnv(envQAProbe); !ok {
 		return false
 	}
+	switch command {
+	case devopsSubcommand:
+		return probeDevOpsMutates(argv)
+	case supervisorSubcommand:
+		return !probeSupervisorReadOnly(argv)
+	}
 	return probeRefusedCommands[command]
+}
+
+// probeDevOpsMutates reports whether `lotan devops <argv>` writes outside the
+// process: only `record` with --store (local devops.sqlite) or --push (hub
+// ingest) does. check, status, report, --help and a malformed invocation read
+// only, so they run under a probe.
+func probeDevOpsMutates(argv []string) bool {
+	if len(argv) == 0 || argv[0] != devopsRecordVerb {
+		return false
+	}
+	for _, a := range argv[1:] {
+		if a == "--" {
+			return false
+		}
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if strings.HasPrefix(a, "-") && (name == "store" || name == "push") {
+			return true
+		}
+	}
+	return false
+}
+
+// probeSupervisorReadOnly reports whether `lotan supervisor <argv>` is one of
+// the read-only inspection verbs a probe may run: plugins and the devops
+// summary. Every other supervisor verb stays refused.
+func probeSupervisorReadOnly(argv []string) bool {
+	return len(argv) > 0 && (argv[0] == supervisorPluginsVerb || argv[0] == devopsSubcommand)
 }

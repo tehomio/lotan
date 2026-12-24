@@ -1,0 +1,158 @@
+package cli
+
+import (
+	"context"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/archive"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/devops"
+	"github.com/tehomio/lotan/internal/runrecord"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorrun"
+)
+
+func writeArchivedRun(t *testing.T, root, name string, rec runrecord.Record) string {
+	t.Helper()
+	dir := filepath.Join(root, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec.SchemaVersion = runrecord.SchemaVersion
+	body, err := runrecord.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, archive.RecordFilename), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func buildRecord(run, outcome string, ended time.Time, wall float64, ciWait *float64) runrecord.Record {
+	return runrecord.Record{
+		Run: run, Origin: runrecord.OriginScheduler, Workflow: runrecord.WorkflowBuild, Lane: runrecord.LaneDirect,
+		Outcome: outcome, StartedAt: ended.Add(-time.Duration(wall) * time.Second), EndedAt: ended, WallSeconds: wall,
+		Time: runrecord.TimeClasses{CIMergeWait: ciWait},
+	}
+}
+
+func TestArchivedFactorySourceMirrorsHubVelocity(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	root := filepath.Join(t.TempDir(), "archive")
+	f := func(v float64) *float64 { return &v }
+	// Five completed builds (wall 100..500s, ci wait 10..50s), one exhausted
+	// (200s) and one blocked (300s) build, plus runs that must not count: a
+	// completed build older than the 7d window, and a research run.
+	for i, wall := range []float64{100, 200, 300, 400, 500} {
+		writeArchivedRun(t, root, "done-"+string(rune('a'+i)), buildRecord("b", runrecord.OutcomeCompleted, now.Add(-time.Duration(i+1)*time.Hour), wall, f(wall/10)))
+	}
+	writeArchivedRun(t, root, "exhausted", buildRecord("x", runrecord.OutcomeExhausted, now.Add(-time.Hour), 200, nil))
+	writeArchivedRun(t, root, "blocked", buildRecord("y", runrecord.OutcomeBlocked, now.Add(-2*time.Hour), 300, nil))
+	writeArchivedRun(t, root, "stale", buildRecord("z", runrecord.OutcomeCompleted, now.Add(-8*24*time.Hour), 9999, f(9999)))
+	research := buildRecord("r", runrecord.OutcomeCompleted, now.Add(-time.Hour), 7777, f(7777))
+	research.Workflow, research.Lane = runrecord.WorkflowResearch, runrecord.LaneNone
+	writeArchivedRun(t, root, "research", research)
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	src := &archivedFactorySource{
+		archiveDir: func(supervisorflows.DevOpsTarget) string { return root },
+		phases:     func() (runrecord.PhaseMap, error) { return runrecord.PhaseMap{}, nil },
+	}
+	got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := supervisorflows.DevOpsFactoryVelocity{
+		CIMergeWaitP90Seconds: devops.Percentile([]float64{10, 20, 30, 40, 50}, 0.9),
+		BuildWallP90Seconds:   devops.Percentile([]float64{100, 200, 300, 400, 500}, 0.9),
+		RetryWasteRatio:       500.0 / 2000.0,
+		Samples:               7,
+	}
+	if got.Samples != want.Samples || math.Abs(got.CIMergeWaitP90Seconds-want.CIMergeWaitP90Seconds) > 1e-9 ||
+		math.Abs(got.BuildWallP90Seconds-want.BuildWallP90Seconds) > 1e-9 || math.Abs(got.RetryWasteRatio-want.RetryWasteRatio) > 1e-9 {
+		t.Fatalf("Velocity = %+v, want %+v", got, want)
+	}
+}
+
+func TestArchivedFactorySourceMissingArchiveAndNoConfig(t *testing.T) {
+	now := time.Now().UTC()
+	src := &archivedFactorySource{archiveDir: func(supervisorflows.DevOpsTarget) string { return filepath.Join(t.TempDir(), "absent") }}
+	got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now)
+	if err != nil || got != (supervisorflows.DevOpsFactoryVelocity{}) {
+		t.Fatalf("missing archive = %+v, %v; want zero velocity", got, err)
+	}
+	src = &archivedFactorySource{archiveDir: func(supervisorflows.DevOpsTarget) string { return "" }}
+	if _, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now); err == nil {
+		t.Fatal("want an error for a target without an archive directory")
+	}
+}
+
+func TestArchivedFactorySourceFoldsAnArchiveWithoutRecordAndWritesNothing(t *testing.T) {
+	now := time.Now().UTC()
+	root := filepath.Join(t.TempDir(), "archive")
+	dir := filepath.Join(root, "run-1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
+	journal := `{"seq":1,"ts":"` + ts(-3*time.Hour) + `","event":"run.spawned","run":"run-1","actor":"scheduler","data":{"spawn":"spawn-1"}}` + "\n" +
+		`{"seq":2,"ts":"` + ts(-2*time.Hour) + `","event":"worker.phase","run":"run-1","actor":"worker","data":{"phase":"build-direct.implement"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "journal.jsonl"), []byte(journal), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := &archivedFactorySource{
+		archiveDir: func(supervisorflows.DevOpsTarget) string { return root },
+		phases:     func() (runrecord.PhaseMap, error) { return runrecord.PhaseMap{}, nil },
+	}
+	if _, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, archive.RecordFilename)); !os.IsNotExist(err) {
+		t.Fatalf("the fold wrote record.json (stat err %v); the supervisor tick must not modify the archive", err)
+	}
+}
+
+func TestArchivedFactorySourceResolvesTheTargetRepoArchive(t *testing.T) {
+	now := time.Now().UTC()
+	stateDir := t.TempDir()
+	cfg := config.DefaultConfig(t.TempDir())
+	cfg.StateDir = stateDir
+	kit := newStandaloneDevOpsKit(nil, nil)
+	kit.configs["repo-1"] = cfg
+	writeArchivedRun(t, cfg.ArchiveDir(), "run-1", buildRecord("run-1", runrecord.OutcomeCompleted, now.Add(-time.Hour), 120, nil))
+
+	src := newArchivedFactorySource(kit)
+	got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{HubRepoID: "repo-1"}, now)
+	if err != nil || got.Samples != 1 || got.BuildWallP90Seconds != 120 {
+		t.Fatalf("Velocity = %+v, %v; want one 120s build from the repo's archive", got, err)
+	}
+	if _, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{HubRepoID: "other"}, now); err == nil {
+		t.Fatal("want an error for a repository the kit did not resolve")
+	}
+}
+
+func TestStandaloneDevOpsFlowReadsArchivedFactoryVelocity(t *testing.T) {
+	home := t.TempDir()
+	kit, err := newSupervisorFlowKitWithStore(config.DefaultConfig(t.TempDir()), home, config.Server{}, nil, supervisorrun.NewStore(home), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := kit.Registry.Get("devops")
+	if !ok {
+		t.Fatal("devops flow is not registered")
+	}
+	flow, ok := f.(*supervisorflows.DevOpsFlow)
+	if !ok {
+		t.Fatalf("devops flow is %T, want *supervisorflows.DevOpsFlow", f)
+	}
+	if _, ok := flow.Factory.(*archivedFactorySource); !ok {
+		t.Fatalf("DevOpsFlow.Factory = %T, want the archived-run factory velocity source", flow.Factory)
+	}
+}

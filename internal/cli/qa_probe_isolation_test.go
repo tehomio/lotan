@@ -61,6 +61,8 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		{"disk", "gc", "--apply"},
 		{"fallback", "on"},
 		{"devops", "record", "--push"},
+		{"devops", "record", "--format", "junit", "--store"},
+		{"supervisor", "start"},
 	}
 	for _, argv := range mutating {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
@@ -80,6 +82,28 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		var out, errb bytes.Buffer
 		if got := run([]string{"baseline", "build"}, &out, &errb); got != exitError {
 			t.Fatalf("run(baseline build) = %d, want %d; stdout=%q stderr=%q", got, exitError, out.String(), errb.String())
+		}
+	})
+
+	t.Run("read-only devops and supervisor verbs are allowed under probe marker", func(t *testing.T) {
+		for _, argv := range [][]string{
+			{"devops", "check", "--local"},
+			{"devops", "status", "--local"},
+			{"devops", "report", "--local"},
+			{"devops", "record", "--format", "generic"},
+			{"supervisor", "devops", "--json"},
+			{"supervisor", "plugins", "--json"},
+		} {
+			if probeGuardRefuses(argv[0], argv[1:]) {
+				t.Errorf("probeGuardRefuses(%v) = true, want false", argv)
+			}
+		}
+		var out, errb bytes.Buffer
+		if got := run([]string{"supervisor", "plugins", "--json"}, &out, &errb); got != exitOK {
+			t.Fatalf("run(supervisor plugins --json) = %d, want %d; stdout=%q stderr=%q", got, exitOK, out.String(), errb.String())
+		}
+		if strings.Contains(errb.String(), envQAProbe) {
+			t.Fatalf("stderr = %q, must not mention %s", errb.String(), envQAProbe)
 		}
 	})
 
