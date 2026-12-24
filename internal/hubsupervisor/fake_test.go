@@ -239,6 +239,10 @@ type fakeDoltTracker struct {
 	closed   []string
 	nextID   int
 	prefix   string
+	// onShow, when set, runs at the start of every Show, outside the lock:
+	// a hook standing in for something that changes while a slow tracker
+	// read is under way.
+	onShow func(beadID string)
 }
 
 func newFakeDoltTracker(prefix string, recs ...beads.Record) *fakeDoltTracker {
@@ -286,6 +290,9 @@ func (t *fakeDoltTracker) List(f doltbeads.ListFilter) ([]beads.Record, error) {
 }
 
 func (t *fakeDoltTracker) Show(beadID string) (beads.Record, error) {
+	if t.onShow != nil {
+		t.onShow(beadID)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r, ok := t.records[beadID]

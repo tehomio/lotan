@@ -219,6 +219,10 @@ type Server struct {
 	// concurrent writers cannot interleave stale snapshots.
 	releaseStateMu    sync.Mutex
 	releaseStateLocks map[string]*sync.Mutex
+	// deployCardMu serializes the find-then-open of a deploy card that
+	// supersedes a blanket-settled one, so concurrent refused retries open
+	// one fresh card; it is held only across the store list and put.
+	deployCardMu sync.Mutex
 }
 
 // New builds a Server with an empty registry.

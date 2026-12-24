@@ -1,6 +1,7 @@
 package hubsupervisor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -322,6 +323,22 @@ type Approvals struct {
 	Actor string
 	// Now stamps created_at and resolved_at; nil is time.Now.
 	Now func() time.Time
+	// BlanketGuard, when set, is the check the deploy flow runs before it
+	// settles a card under a blanket grant or dispatches one settled earlier
+	// (NewBlanketGuard): the deploy route's bead binding and cross-bead card
+	// rule. nil leaves those checks to the DeployRunner and the route.
+	BlanketGuard func(ctx context.Context, hubRepoID, bead, commit string) (string, error)
+}
+
+var _ supervisorflows.DeployBlanketGuard = (*Approvals)(nil)
+
+// BlanketRefusal implements supervisorflows.DeployBlanketGuard through
+// BlanketGuard; without one it never refuses.
+func (a *Approvals) BlanketRefusal(ctx context.Context, d supervisorflows.DeployBead, commit string) (string, error) {
+	if a.BlanketGuard == nil {
+		return "", nil
+	}
+	return a.BlanketGuard(ctx, d.Repo, d.Bead, commit)
 }
 
 func (a *Approvals) notify(hubRepoID string) {
@@ -884,6 +901,12 @@ func (f *VaultFlow) Tick(ctx context.Context, _ supervisorflows.Env) ([]supervis
 		return []supervisorflows.WakeException{{
 			Kind: WakeVaultReauth, Severity: supervisorflows.WakeEscalate, Target: "lotan-server",
 			Summary: "lotan-server's Vault token cannot be renewed; a person must re-authenticate it",
+			// Only a person can sign the server in again, and until then
+			// every secret read fails: a sev1.
+			Facts: map[string]any{
+				supervisorflows.FactAtRisk: []string{supervisorflows.AtRiskProduction},
+				supervisorflows.FactImpact: "lotan-server cannot read its Vault secrets once the token expires; a person must sign it in again",
+			},
 		}}, nil
 	}
 	return nil, fmt.Errorf("vault: renewing the server token: %w", err)
@@ -919,8 +942,14 @@ type DeployBeads interface {
 // card whose details cannot be read, a card the flow's blast-radius check
 // marked dangerous without an operator approval or live blanket grant, a
 // blanket-settled card whose grant was revoked or expired before execution,
+// a blanket-settled card a newer card of the same bead, adapter and commit
+// supersedes (as on the deploy route; rejected, pending or approved by a person),
 // and a blanket grant on a bead carrying needs-spec, needs-human or a
-// never_unattended token (or whose labels cannot be read).
+// never_unattended token (or whose labels or guardrail tokens cannot be read).
+// A deploy that is not held first has its commit verified (VerifyCommit), and
+// only then are the hold, the grant, the release owner and the bead's labels
+// read for the decision, so a hold or revocation set while the server waits
+// on git is never missed.
 type DeployRunner struct {
 	Executor   DeployExecutor
 	Approvals  *Approvals
@@ -940,8 +969,16 @@ type DeployRunner struct {
 	Beads func(hubRepoID string) (DeployBeads, error)
 	// NeverUnattended returns hubRepoID's never_unattended guardrail tokens
 	// (server and repository); a bead matching one never deploys under a
-	// blanket grant. nil checks only needs-spec and needs-human.
-	NeverUnattended func(hubRepoID string) []string
+	// blanket grant. An error refuses the grant (fail closed). nil checks only
+	// needs-spec and needs-human.
+	NeverUnattended func(hubRepoID string) ([]string, error)
+	// VerifyCommit, when set, verifies that a deploy's commit is on
+	// hubRepoID's default branch (a mirror fetch, or a first clone). It runs
+	// before the live hold, grant, owner and label reads that decide the
+	// deploy, so no git wait comes between those reads and the command; a
+	// held deploy skips it. A refusal wraps
+	// hubdeploy.ErrCommitNotOnDefaultBranch.
+	VerifyCommit func(ctx context.Context, hubRepoID, commit string) error
 	// PostDeploy, when set, verifies each deploy that succeeded with its
 	// adapter's verify_command, opens its soak window and, on a failed smoke
 	// check, rolls it back and sets the holds: the same runner as the Hub's
@@ -1008,9 +1045,75 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	if err != nil {
 		return true, fail("reading the release train: " + err.Error())
 	}
+	// held records a hold on the first read: the commit check and the
+	// guardrail reads below are skipped under it, so the deploy stays
+	// refused with ErrDeployHold even if the hold is lifted before the last
+	// read (fail closed: never run a commit nobody verified).
+	held := rt.DeployHold
+	if !held && d.VerifyCommit != nil {
+		// Verify the commit before the reads that decide the deploy: the
+		// check may wait on a mirror fetch or clone, and a hold, revocation
+		// or label set meanwhile must still stop the command. A held deploy
+		// skips it and is refused with ErrDeployHold below.
+		if err := d.verifyCommit(ctx, repo, details.Commit); err != nil {
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		}
+	}
+	// The tracker and approval-store reads come next, and the hold and the
+	// grant are read last, right before the command (as on the deploy
+	// route): a hold or a revocation set while the tracker is slow is never
+	// missed. A person-approved card needs no blanket check at all.
+	var (
+		blanketChecked bool
+		guardWhy       string
+	)
+	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && d.DeployAuth != nil {
+		if auth, err := d.DeployAuth.GetDeployAuth(ctx, repo); err == nil && auth.ActiveAt(d.now()) {
+			// A blanket grant never stands in for a person on a guarded
+			// bead, nor for a deploy another bead's rejected or guarded
+			// card of the same adapter and commit holds back. A refused
+			// grant only drops out: the deploy is then decided exactly as
+			// with no grant, so a grant never adds a gate (matching
+			// handleDeploy).
+			why, err := d.blanketGuardrail(ctx, repo, bead, adapter, details.Commit)
+			if err != nil {
+				return true, fail("reading deploy cards for the blanket guardrail: " + err.Error())
+			}
+			blanketChecked, guardWhy = true, why
+		}
+	}
+	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && isBlanketSettled(card, e.Facts) {
+		// As on the deploy route, a newer card of the same target, adapter
+		// and commit (one a refused POST /deploy opened for a person)
+		// governs instead of the settled card: a person's rejection is
+		// never overridden by a grant, and a pending or approved one is that
+		// person's to decide and the route's to run, so the settled card
+		// never deploys the same commit on its own.
+		successor, ok, err := d.successor(ctx, repo, cmp.Or(bead, adapter), adapter, details.Commit, cardID)
+		if err != nil {
+			return true, fail("reading newer deploy cards: " + err.Error())
+		}
+		if ok {
+			err := fmt.Errorf("%w: the card settled under blanket deploy authorization is superseded by deploy card %s (%s)",
+				hubdeploy.ErrApprovalRequired, successor.ApprovalID, successor.Status)
+			if successor.Status == hubstore.ApprovalRejected {
+				err = fmt.Errorf("%w: a person rejected deploy card %s, which supersedes the card settled under blanket deploy authorization",
+					hubdeploy.ErrApprovalRequired, successor.ApprovalID)
+			}
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		}
+	}
+	// Live reads last: the hold, then the grant and the release owner.
+	if rt, err = releaseTrain(ctx, d.Trains, repo); err != nil {
+		return true, fail("reading the release train: " + err.Error())
+	}
+	rt.DeployHold = rt.DeployHold || held
 	var (
 		blanketActive  bool
 		blanketGrantID string
+		blanketRefused string
 	)
 	if d.DeployAuth != nil {
 		auth, err := d.DeployAuth.GetDeployAuth(ctx, repo)
@@ -1022,13 +1125,15 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			blanketGrantID = auth.GrantID
 		}
 	}
-	blanketRefused := ""
 	if blanketActive && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
-		// A blanket grant never stands in for a person on a guarded bead. A
-		// refused grant only drops out: the deploy is then decided exactly as
-		// with no grant, so a grant never adds a gate (matching handleDeploy).
-		if why := d.blanketGuardrail(repo, bead); why != "" {
-			blanketRefused = why
+		switch {
+		case !blanketChecked:
+			// The grant became active after the guardrail reads were
+			// skipped: it is not vetted, so it does not apply (fail closed).
+			blanketRefused = "was not checked against the guardrail before the grant became active"
+			blanketActive = false
+		case guardWhy != "":
+			blanketRefused = guardWhy
 			blanketActive = false
 		}
 	}
@@ -1139,9 +1244,11 @@ type StagingRequest struct {
 // adapter (the RC sandbox's staging deploy, e.g. lotan-server-staging in a
 // dev namespace). It runs the adapter like any deploy: refused while
 // deploy_hold is set, and, when the adapter requires approval, unless a
-// person approved the release plan. The adapter verifies the staged RC
-// itself; a non-zero exit is a failed staging. It never opens a production
-// soak or touches the holds. The run is audited as release_plan.staging.exec.
+// person approved the release plan, and, with VerifyCommit set, unless
+// HeadSHA is on the default branch (checked before the hold is read again).
+// The adapter verifies the staged RC itself; a non-zero exit is a failed
+// staging. It never opens a production soak or touches the holds. The run,
+// or its refusal, is audited as release_plan.staging.exec.
 func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubdeploy.Result, error) {
 	// The release pipeline's periodic tick reaches here under NoCloneWait;
 	// a staging run's commit check waits for a mirror still being cloned
@@ -1160,35 +1267,64 @@ func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubd
 	if err != nil {
 		return hubdeploy.Result{}, fmt.Errorf("staging: reading the release train: %w", err)
 	}
+	bead := "release-plan:" + req.PlanID
+	if !rt.DeployHold && d.VerifyCommit != nil {
+		// As in run: the commit check may wait on git, so the hold is read
+		// again after it, right before the command.
+		if err := d.verifyCommit(ctx, req.HubRepoID, req.HeadSHA); err != nil {
+			d.auditStaging(ctx, req, bead, hubdeploy.Result{}, err)
+			return hubdeploy.Result{}, err
+		}
+		if rt, err = releaseTrain(ctx, d.Trains, req.HubRepoID); err != nil {
+			return hubdeploy.Result{}, fmt.Errorf("staging: reading the release train: %w", err)
+		}
+	}
 	state := hubdeploy.ApprovalNone
 	if req.Approved {
 		state = hubdeploy.ApprovalApproved
 	}
-	bead := "release-plan:" + req.PlanID
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
 		Adapter: req.Adapter, HubRepoID: req.HubRepoID, Bead: bead,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: req.HeadSHA,
 	})
-	if d.Audit != nil {
-		outcome, reason := hubstore.AuditOK, ""
-		switch {
-		case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
-			outcome, reason = hubstore.AuditDenied, err.Error()
-		case err != nil:
-			outcome, reason = hubstore.AuditFailed, err.Error()
-		}
-		detail, _ := json.Marshal(map[string]any{
-			"adapter": req.Adapter, "planId": req.PlanID, "rcTag": req.RCTag, "headSha": req.HeadSHA,
-			"exitCode": res.ExitCode, "timedOut": res.TimedOut,
-		})
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
-		_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
-			At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: req.HubRepoID,
-			Action: "release_plan.staging.exec", Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
-		})
-		cancel()
-	}
+	d.auditStaging(ctx, req, bead, res, err)
 	return res, err
+}
+
+// verifyCommit runs d.VerifyCommit on commit; an empty commit is refused as
+// not on the default branch.
+func (d *DeployRunner) verifyCommit(ctx context.Context, hubRepoID, commit string) error {
+	commit = strings.TrimSpace(commit)
+	if commit == "" {
+		return fmt.Errorf("%w: deploy request names no commit", hubdeploy.ErrCommitNotOnDefaultBranch)
+	}
+	return d.VerifyCommit(ctx, hubRepoID, commit)
+}
+
+// auditStaging records one staging run (or its refusal) as
+// release_plan.staging.exec.
+func (d *DeployRunner) auditStaging(ctx context.Context, req StagingRequest, bead string, res hubdeploy.Result, err error) {
+	if d.Audit == nil {
+		return
+	}
+	outcome, reason := hubstore.AuditOK, ""
+	switch {
+	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
+		outcome, reason = hubstore.AuditDenied, err.Error()
+	case err != nil:
+		outcome, reason = hubstore.AuditFailed, err.Error()
+	}
+	detail, _ := json.Marshal(map[string]any{
+		"adapter": req.Adapter, "planId": req.PlanID, "rcTag": req.RCTag, "headSha": req.HeadSHA,
+		"exitCode": res.ExitCode, "timedOut": res.TimedOut,
+	})
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
+		At: d.now(), ActorRole: "supervisor", ActorName: DefaultActor, HubRepoID: req.HubRepoID,
+		Action: "release_plan.staging.exec", Target: bead, Outcome: outcome, Reason: reason, DetailJSON: string(detail),
+	})
 }
 
 // auditPostDeploy records the post-deploy verification of a deploy that ran.
@@ -1242,31 +1378,84 @@ type deployLabelReader interface {
 }
 
 // blanketGuardrail names why a blanket grant may not stand in for a person's
-// approval of bead's deploy in hubRepoID: the bead carries needs-spec,
-// needs-human or a never_unattended token, or its labels cannot be read
-// (fail closed). "" means the grant may apply.
-func (d *DeployRunner) blanketGuardrail(hubRepoID, bead string) string {
-	const unreadable = "has labels that cannot be read"
-	if d.Beads == nil || bead == "" {
-		return unreadable
+// approval of bead's deploy with adapter at commit in hubRepoID, through the
+// deploy route's own check (hubserver.BlanketDeployRefusal): the bead must be
+// an open, unblocked, deploy-labelled bead free of needs-spec, needs-human
+// and never_unattended tokens, and no other bead's rejected or guarded deploy
+// card may hold the same adapter and commit. Labels, a bead or the
+// repository's never_unattended tokens that cannot be read refuse the grant
+// (fail closed). "" means the grant may apply; err is set only when the
+// approval store cannot be listed.
+func (d *DeployRunner) blanketGuardrail(ctx context.Context, hubRepoID, bead, adapter, commit string) (string, error) {
+	return blanketGuard{Approvals: d.approvalStore(), Beads: d.Beads, NeverUnattended: d.NeverUnattended}.
+		refusal(ctx, hubRepoID, bead, adapter, commit)
+}
+
+func (d *DeployRunner) approvalStore() ApprovalStore {
+	if d.Approvals == nil {
+		return nil
 	}
-	bc, err := d.Beads(hubRepoID)
+	return d.Approvals.Store
+}
+
+// blanketGuard is the label, bead-binding and cross-card check a blanket
+// deploy grant must pass on the server-hosted deploy path (DeployRunner and,
+// through Approvals.BlanketGuard, the deploy flow's settle).
+type blanketGuard struct {
+	Approvals       ApprovalStore
+	Beads           func(hubRepoID string) (DeployBeads, error)
+	NeverUnattended func(hubRepoID string) ([]string, error)
+}
+
+func (g blanketGuard) refusal(ctx context.Context, hubRepoID, bead, adapter, commit string) (string, error) {
+	const unreadable = "has labels that cannot be read"
+	if g.Beads == nil || g.Approvals == nil || bead == "" {
+		return unreadable, nil
+	}
+	bc, err := g.Beads(hubRepoID)
 	if err != nil {
-		return unreadable
+		return unreadable, nil
 	}
 	lr, ok := bc.(deployLabelReader)
 	if !ok {
-		return unreadable
-	}
-	rec, err := lr.Show(bead)
-	if err != nil {
-		return unreadable
+		return unreadable, nil
 	}
 	var never []string
-	if d.NeverUnattended != nil {
-		never = d.NeverUnattended(hubRepoID)
+	if g.NeverUnattended != nil {
+		if never, err = g.NeverUnattended(hubRepoID); err != nil {
+			return "has never_unattended guardrails that cannot be resolved", nil
+		}
 	}
-	return supervisorflows.UnattendedLabelGuardrail(rec.Labels, never)
+	return hubserver.BlanketDeployRefusal(ctx, g.Approvals, hubRepoID, bead, adapter, commit, lr.Show,
+		func(rec beads.Record) string { return supervisorflows.UnattendedLabelGuardrail(rec.Labels, never) })
+}
+
+// NewBlanketGuard returns the check the deploy flow runs before it settles a
+// card under a blanket grant (Approvals.BlanketGuard): the same check the
+// DeployRunner and the deploy route run before they deploy under one.
+// adapter names the bead's hosted deploy adapter ("" matches every card).
+func NewBlanketGuard(approvals ApprovalStore, beadsFor func(hubRepoID string) (DeployBeads, error),
+	never func(hubRepoID string) ([]string, error), adapter func(hubRepoID, bead string) string,
+) func(ctx context.Context, hubRepoID, bead, commit string) (string, error) {
+	g := blanketGuard{Approvals: approvals, Beads: beadsFor, NeverUnattended: never}
+	return func(ctx context.Context, hubRepoID, bead, commit string) (string, error) {
+		a := ""
+		if adapter != nil {
+			a = adapter(hubRepoID, bead)
+		}
+		return g.refusal(ctx, hubRepoID, bead, a, commit)
+	}
+}
+
+// successor returns the newer deploy card that supersedes flow card cardID,
+// settled under a blanket grant (hubserver.DeploySuccessor). ok=false means
+// the settled card still governs.
+func (d *DeployRunner) successor(ctx context.Context, repo, target, adapter, commit, cardID string) (hubstore.Approval, bool, error) {
+	row, _, found, err := d.Approvals.active(ctx, cardID)
+	if err != nil || !found {
+		return hubstore.Approval{}, false, err
+	}
+	return hubserver.DeploySuccessor(ctx, d.Approvals.Store, repo, target, adapter, commit, row)
 }
 
 func isBlanketSettled(card supervisorflows.DeployCard, facts map[string]any) bool {

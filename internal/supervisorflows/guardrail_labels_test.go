@@ -3,6 +3,7 @@ package supervisorflows
 import "testing"
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-drift-reviewed: lotan-r8fj3
 func TestUnattendedLabelGuardrailMatchesEitherHalfOfAGuardedLabel(t *testing.T) {
 	tokens := []string{"destructive"}
 	cases := []struct {

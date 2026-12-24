@@ -270,6 +270,44 @@ func TestDeployAuthHubMirrorFailsClosed(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization
+func TestDeployAuthHonoursHubReportedNotEffective(t *testing.T) {
+	const reason = "lotan-server reports the grant not in effect"
+	t.Run("mirror", func(t *testing.T) {
+		deployAuthEnv(t, deployAuthT0)
+		t.Setenv(worker.EnvHubLease, "lease-1")
+		opts := drainOptions(t, "")
+		saveMirror(t, opts.stateDir, mirrorState(func(s *hubpb.DeployAuthState) { s.Effective = false }), "30s", deployAuthT0)
+		doc := deployAuthDoc(t, opts)
+		if doc.Effective || !doc.Active || !strings.Contains(doc.Reason, reason) {
+			t.Fatalf("doc = %+v", doc)
+		}
+		saveMirror(t, opts.stateDir, mirrorState(nil), "30s", deployAuthT0)
+		if doc := deployAuthDoc(t, opts); !doc.Effective || strings.Contains(doc.Reason, reason) {
+			t.Fatalf("control doc = %+v", doc)
+		}
+	})
+	t.Run("hub", func(t *testing.T) {
+		deployAuthEnv(t, deployAuthT0)
+		hub := startFakeDeployAuthHub(t)
+		hub.status = &hubpb.HubDeployAuthStatus{
+			HubRepoId: "acme/app", Active: true, Effective: false, Status: "active",
+			Grant: &hubpb.HubDeployAuthGrant{GrantId: "g1", ExpiresAt: "2030-01-02T09:00:00Z"},
+		}
+		code, out, errOut := runCapture(t, "--repo", hub.root, "--json", "drain", "deploy-auth")
+		if code != exitOK {
+			t.Fatalf("deploy-auth = %d: %q", code, errOut)
+		}
+		var doc deployAuthDocument
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode %q: %v", out, err)
+		}
+		if doc.Source != "hub" || doc.Effective || !doc.Active || !strings.Contains(doc.Reason, reason) {
+			t.Fatalf("doc = %+v", doc)
+		}
+	})
+}
+
 func saveMirror(t *testing.T, stateDir string, s *hubpb.DeployAuthState, staleAfter string, observed time.Time) {
 	t.Helper()
 	if err := hubclient.SaveDeployAuthMirror(stateDir, s, staleAfter, observed); err != nil {

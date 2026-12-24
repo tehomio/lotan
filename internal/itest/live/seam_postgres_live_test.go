@@ -113,6 +113,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	// itaudit:drift-reviewed=lotan-xc5p6.20
 	// itaudit:drift-reviewed=lotan-6yid.12
 	// itaudit:drift-reviewed=lotan-rmmq.10
+	// itaudit:drift-reviewed=lotan-rmmq
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",

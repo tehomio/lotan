@@ -1366,6 +1366,11 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 		"promo_id": promo.PromoID, "plan_id": promo.PlanID, "release_tag": promo.ReleaseTag, "commit_sha": promo.CommitSHA,
 		"status": promo.Status, "soak_id": promo.SoakID, "frozen_plans": out.FrozenPlans, "fix_bead": promo.FixBeadID,
 		"drained": out.Drained, "origin_epic": promo.OriginEpic, "reason": reason,
+		// The train is held and its plans frozen: a stuck release that
+		// blocks everything behind it, a sev1.
+		supervisorflows.FactAtRisk:   []string{supervisorflows.AtRiskRelease},
+		supervisorflows.FactBlocking: true,
+		supervisorflows.FactImpact:   "the release train of " + promo.ReleaseTag + " is held and its queued plans frozen until a person acts",
 	})
 	return out
 }

@@ -162,7 +162,10 @@ which journals the agent's lifetime and forwards signals.
   stream. The hub never dials the conductor. On that stream the hub pushes
   a dispatched worker its repository's `DeployAuthState` (blanket deploy
   grant and `deploy_hold`) on connect, after each `LeaseRenew`, every 30
-  seconds, and on every grant, revocation or hold change. A completed acceptance lease
+  seconds, and on every grant, revocation, hold or release-owner change. Its
+  `effective` is true only for an active grant with no `deploy_hold` and no
+  admin release owner (an unreadable owner record counts as owned), and the
+  CLI and workers act on `effective` alone. A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
   `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
@@ -207,8 +210,11 @@ which journals the agent's lifetime and forwards signals.
   (`proto/lotan/hub/v1/hub.proto`) carries a severity (`sev1`, `sev2`,
   `sev3`) that `supervisorflows.Classify` derives from the wake's facts, never
   from the flow name alone, plus what is at risk, a `subject` that merges
-  escalations about the same thing, and a `cause` whose disappearance closes
-  it. The hub (`internal/hubserver/registry_escalations.go`) stamps
+  escalations about the same thing, a `cause` whose disappearance closes
+  it (a record with the same `alert:` cause merges too, so one alert is one
+  card; a merge never lowers its severity), and the `merged_keys` of later
+  wakes merged into it, so the hub's level pruning keeps it open while any of
+  its keys is still reported or one of them belongs to another flow. The hub (`internal/hubserver/registry_escalations.go`) stamps
   `checked_at` and `needs_you` on every state it stores or serves. Only an
   unanswered `needs_decision` sev1 whose cause the hub has checked counts as
   needs-you; the rest, plus the recently closed, is the digest.
@@ -220,7 +226,10 @@ which journals the agent's lifetime and forwards signals.
   escalation `answered` and is remembered by subject
   (`internal/supervisorrun/answers.go`). A later wake on that subject stays
   quiet unless `supervisorflows.Worse` says it got worse, which reopens it
-  with `what_changed`.
+  with `what_changed`; a parked escalation that gets worse reopens the same
+  way. Getting worse never makes an escalation better in another way: it
+  keeps the higher severity, the union of what is at risk, and blocking once
+  either state blocked, including a state restored from answer memory.
 - **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
   JSON to `POST /api/v1/alerts/webhook/{source}`
   (`internal/hubserver/alerts_webhook.go`). The hub registers that route only
@@ -777,7 +786,7 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker. Its runner keeps a drain epic under the acceptance gate open until acceptance passed or was waived at the `epic/<id>` head, and records the `acceptance-queued` (due, no run leased yet), `acceptance-running`, `acceptance-remediating` or `acceptance-escalated` stage with the acceptance status, head and round on the drain's closeout |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy`, `defects`, `devops` and `security` flows, plus `chores` over every hub repository's tracker (`TrackerChoreBeads`), the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (a read-only conflict watch over held PRs that never updates a branch), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting, resolves an escalation as a duplicate while a pending approval card targets its PR, closes one whose `workflow:<name>` cause last passed on the default branch, and closes those whose cause a flow run or alert webhook batch reported gone (`PruneCleared`); every escalation a pass leaves open is stamped checked, and `CheckOne` runs the same rules at once on a new or worsened sev1) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, letting a `BEHIND` branch proceed without an update, failing a `CONFLICTING` or `DIRTY` one, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) and, when `Options.ReleasePipeline` is set, `ReleasePipelineManager` (the `release-pipeline` slot: drives the `hub_release_plans` of pipeline-enabled repositories from admission through RC qualification, Ring 0b staging via `DeployRunner.RunStaging`, promotion and the Ring 1 production soak; applies decided `release-plan-approve` and `release-promote` cards; handles soak results through `HandleSoakFailure` and `HandleSoakHealthy`; and is the `AttestationGate` that holds `ReleasePRManager` until a Release Please PR's exact head SHA is qualified) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `SecurityWebhookRegistry` (security ingest webhook secrets and repository scope), `HubSecurityAdapter` (the hosted `security` flow's beads in Dolt, `security-cve-merge` and `security-rotate` cards in `hub_approvals`, `auto_rotate` rotations through `internal/hubrotate`, bare-mirror reads, and the on-demand audit), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`), the DevOps adapters (`ServerDevOpsTargets`, `MirrorDevOpsSLOResolver`, `HubForgeDevOpsSource`, `HubFactoryVelocitySource`, `DoltDevOpsBeads`, `HubDevOpsStateStore`, `MeterDevOpsMetrics`, `DevOpsIngestRegistry`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy`, `defects`, `devops` and `security` flows, plus `chores` over every hub repository's tracker (`TrackerChoreBeads`), the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (a read-only conflict watch over held PRs that never updates a branch), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting, resolves an escalation as a duplicate while a pending approval card targets its PR, closes one whose `workflow:<name>` cause has a successful default-branch run of that workflow that started after the escalation was created, and closes those whose cause a flow run or alert webhook batch reported gone (`PruneCleared`); it never closes a sev1 as a card duplicate, and never parks one on a fix bead; every escalation a pass leaves open is stamped checked, and `CheckOne` runs the same rules at once on a new or worsened sev1) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, letting a `BEHIND` branch proceed without an update, failing a `CONFLICTING` or `DIRTY` one, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) and, when `Options.ReleasePipeline` is set, `ReleasePipelineManager` (the `release-pipeline` slot: drives the `hub_release_plans` of pipeline-enabled repositories from admission through RC qualification, Ring 0b staging via `DeployRunner.RunStaging`, promotion and the Ring 1 production soak; applies decided `release-plan-approve` and `release-promote` cards; handles soak results through `HandleSoakFailure` and `HandleSoakHealthy`; and is the `AttestationGate` that holds `ReleasePRManager` until a Release Please PR's exact head SHA is qualified) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `SecurityWebhookRegistry` (security ingest webhook secrets and repository scope), `HubSecurityAdapter` (the hosted `security` flow's beads in Dolt, `security-cve-merge` and `security-rotate` cards in `hub_approvals`, `auto_rotate` rotations through `internal/hubrotate`, bare-mirror reads, and the on-demand audit), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`), the DevOps adapters (`ServerDevOpsTargets`, `MirrorDevOpsSLOResolver`, `HubForgeDevOpsSource`, `HubFactoryVelocitySource`, `DoltDevOpsBeads`, `HubDevOpsStateStore`, `MeterDevOpsMetrics`, `DevOpsIngestRegistry`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`), the `DepMatcher` for dependency-update PRs, and the release-plan and readiness checks (`CheckActivePlan` over an `ActivePlanGate`, `CheckReadiness` over a `ReadinessGate`) that `hubcloseout.CheckMerge` applies |
 | `internal/releaseplan` | Pure decision logic of the release pipeline, with no I/O and no dependency beyond the standard library and `internal/releasetrain`: the deterministic risk scorer (`ScoreCandidate` sorts a candidate into the `patch`, `batchable` or `solo` train), the `go/parser` detector of `internal/hubstore/migrations.go` version collisions, the shared `release-plan-approve` and `release-promote` approval card contracts, and the `lotan.release.readiness/v1` attestation, which `AttestationSatisfied` accepts only for the exact head SHA (passed, or waived by an admin with a reason). `NewReadinessGate` builds the gate `CheckMerge` enforces |
 | `internal/releasegolden` | Two-tier Golden Bug-Bead Regression engine over `internal/bench` (`.agents/benchmarks/release-regression/`): Tier A zero-LLM deterministic binary replay under a 5-minute ceiling (`RunTierA`), deterministic risk/component/recency slicing and fail-closed USD-capped Tier B agentic replay (`SelectTierBSlice`, `RunTierB`), task auto-scaffolding (`ScaffoldTask`), and graduation (`GraduateTask`) |
@@ -900,12 +909,29 @@ unavailable instead of running the agent unsandboxed.
   `internal/supervisorflows` snapshots before install and rolls back when
   user-scope `lotan init --yes` or `lotan verify` fails after it.
 - **Blanket deploy authorization.** The deploy route and the hosted
-  `DeployRunner` (`internal/hubsupervisor`) re-read `deploy_hold` and the
-  repository's blanket grant live just before `Execute`. A live grant stands
+  `DeployRunner` (`internal/hubsupervisor`) read `deploy_hold` and the
+  repository's blanket grant last, after the tracker and approval-store
+  reads, just before `Execute`; a hold seen on the first read keeps the
+  deploy refused even if it lifts before the last one, and a grant that
+  turned live after the guardrail reads were skipped does not apply. A
+  person-approved deploy skips the grant's tracker reads. A live grant stands
   in for a missing approval, but `deploy_hold` always overrides it (`409`),
-  and it never overrides an operator's rejected deploy card. A card
-  `DeployFlow` settled under a grant counts as the grant, not a person's
-  approval, so it lapses when the grant does. `DeployFlow`, the deploy route
+  and it never overrides an operator's rejected deploy card. The grant binds
+  to the named bead through one check, `hubserver.BlanketDeployRefusal`,
+  shared by the route, `DeployRunner`, and `DeployFlow` (through
+  `hubsupervisor.NewBlanketGuard`, before it settles a card under a grant and
+  before it dispatches one settled earlier): it applies only to an open,
+  unblocked, `deploy`-labelled bead at a named commit, and not while another
+  bead's deploy card for the same adapter and commit was rejected or is for a
+  guarded or unreadable bead; the `deploy.exec` audit's `blanketRefused`
+  names the reason. A card `DeployFlow` settled under a grant counts as the
+  grant, not a person's approval, so it lapses when the grant does. A newer
+  card for the same bead, adapter and commit governs instead
+  (`hubserver.DeploySuccessor`): `DeployRunner` then refuses the settled card,
+  and the route, when a settled card is refused, opens one fresh pending card
+  for a person. Release ownership is re-read just before the route's
+  executor, and an unreadable `never_unattended` token list refuses the
+  runner's grant. `DeployFlow`, the deploy route
   and `DeployRunner` share one label check
   (`supervisorflows.UnattendedLabelGuardrail`): a grant never stands in for a
   person on a `needs-spec`, `needs-human` or `never_unattended` bead, and a
@@ -1182,7 +1208,11 @@ unavailable instead of running the agent unsandboxed.
   (`hubcloseout.Mirrors.VerifyCommitOnDefaultBranch`). Missing, invalid, or
   off-branch commits answer `409 commit-not-on-default-branch` and leave
   pending cards unresolved; an unwired verifier answers `503`. `internal/hubcmd`
-  wires the same check onto `DeployRunner`'s `hubdeploy.Executor.VerifyCommit`.
+  wires the same check onto `DeployRunner.VerifyCommit`, which runs before the
+  runner reads the bead labels, hold, grant and release owner that decide the
+  deploy, so a hold or revocation set during the git wait still stops the
+  command. A deploy held on the first read skips the commit check and stays
+  refused, so an unverified commit never runs.
 - The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
   secret material when a path segment is `secret` or `secrets`, or the
   basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name
@@ -1240,15 +1270,21 @@ unavailable instead of running the agent unsandboxed.
   `override` gets `403`. The `unblock` flow's relay refuses the same way
   (`supervisorflows.ErrRelayRefused`), and a failed budget read fails the
   action. A drain admission or drained bead create for a bead labelled
-  `needs-spec`, `needs-human`, or a `never_unattended` token answers
-  `409 guardrail-blocked`. A bead create whose `dedupKey` matches an
+  `needs-spec`, `needs-human`, or a `never_unattended` token (the server's
+  and repository's `[guardrails]` plus `Options.NeverUnattended`) answers
+  `409 guardrail-blocked`. A supervisor bead update that removes such a
+  guardrail label, a `deploy` label or a `security-secret-leak` label answers
+  `409 guardrail-label`; only an
+  admin or the governed unblock route removes one. A bead create whose `dedupKey` matches an
   unfinished bead, or a live fix-bead budget entry, answers
   `409 duplicate-fix-bead` with the existing bead ID and writes nothing.
 - Bead unblock (`POST /api/v1/repos/{repoId}/beads/{beadId}/unblock`) answers
   `409` and acts on nothing for a closed or unparked bead, a bead with open
   blocking dependencies, or a gated bead (a `deploy` bead or one carrying a
-  `never_unattended` token) without an approved `hub_approvals` card targeting
-  it. It answers `503` when the bead holds a live lease and the hub has no
+  `never_unattended` token, or, unless the caller is an admin, a
+  `security-secret-leak` bead) without a person-approved `hub_approvals` card
+  targeting it; a card `DeployFlow` settled under a blanket grant does not
+  count. It answers `503` when the bead holds a live lease and the hub has no
   dispatcher. Otherwise it removes the held labels, reopens the bead while any
   old lease still keeps it from dispatch, then aborts that lease. A failed step
   stops the sequence, and the audit row records the steps already applied.
@@ -1497,7 +1533,19 @@ unavailable instead of running the agent unsandboxed.
   `needs_decision` escalation instead of a pane.
 - **Escalation severity and the needs-you check.** Severity fails safe: an
   escalation with no severity (from an older runner) counts as sev1, and an
-  actionable wake whose facts classify as sev1 still opens an escalation. The
+  actionable wake whose facts classify as sev1 still opens an escalation. A
+  legacy `needs_decision` record with no stored facts that is not Renovate's
+  stays sev1 until a write classifies it again. A storage or backup fault
+  (failing disk or pool, scrub errors, a stale, missed or failed backup) is
+  sev1 whatever severity word the alert carries. So are the conditions only a
+  person can clear: Vault `reauth-required`, a closeout `release-failed`, a
+  `release-soak-freeze`, and a `defect-rollback-failed`. With the defects
+  flow hosting webhook alerts, `supervisorflows.AlertSev1Wake` still raises a
+  sev1 alert wake for a critical alert, and its resolve closes that
+  escalation. Silence is not a fix: an alert that goes quiet past its window
+  reports a `supervisorflows.QuietCleared` cause, which
+  `supervisorflows.ClosesOnClear` lets close only a non-sev1, runner- and
+  hub-side. The
   hub holds a new or worsened sev1 out of needs-you until
   `StaleReconciler.CheckOne` confirms its cause still holds (30-second
   timeout). The check fails open: after `hubserver.EscalationCheckGrace`
@@ -1505,8 +1553,14 @@ unavailable instead of running the agent unsandboxed.
   it open and stamped checked. The registry sweep runs at least four times
   per grace and publishes that flip without a push. A cause-gone close needs
   positive evidence: a flow clears only a cause it saw disappear, and a
-  `workflow:<name>` cause closes only on a successful latest completed run on
-  the default branch, never on an unreadable run list. A cause-gone close
+  `workflow:<name>` cause closes only when the latest default-branch run of
+  that workflow succeeded and started after the escalation was created. An
+  unreadable run list, a run with no workflow ID, or two workflows sharing
+  the name is not sure and closes nothing. A pending approval card on a PR
+  never closes a sev1, and no open bead (one naming the PR or a closeout's
+  epic, or a child of that epic) parks one. A quiet clear that leaves a sev1
+  open keeps the operator's answer to it. A storage fault is judged on the
+  alert's title and body, never its channel's name. A cause-gone close
   also forgets the subject's answer, so a recurrence is a new episode; a
   duplicate close for a pending approval card keeps it. Answer memory expires
   after 30 days. An answer over 1 KiB is refused (`413` on the hub,
@@ -1694,7 +1748,8 @@ unavailable instead of running the agent unsandboxed.
   ownership.
 - `X-Lotan-Actor` is an audit hint only and never grants authorization.
 - A supervisor unparks a gated bead (deploy or `never_unattended`) only with
-  an approved decision targeting that bead; the unblock flow only surfaces
+  a person's approved decision targeting that bead, and never removes a
+  guardrail or `deploy` label itself; the unblock flow only surfaces
   `park-resolved` wakes and never unparks a bead.
 - A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
   override passes the cap.
