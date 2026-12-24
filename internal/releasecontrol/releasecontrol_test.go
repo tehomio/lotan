@@ -344,8 +344,9 @@ func TestRunStateMachine(t *testing.T) {
 // cancels, and a run whose rollback failed resumes into its rollback.
 func TestRunStateMachineLetsAPersonLeaveEveryLiveState(t *testing.T) {
 	hub, admin := releaseplan.ActorHub, releaseplan.ActorAdmin
-	if !slices.Contains(releasecontrol.RunStates, releasecontrol.StateFixing) {
-		t.Fatalf("RunStates = %v, want the stored fixing state listed", releasecontrol.RunStates)
+	if _, err := releasecontrol.CheckRun(releasecontrol.RunRequest{From: releasecontrol.StateFixing, Event: releasecontrol.EventCancel,
+		To: releasecontrol.StateCancelled, Actor: admin}); err != nil {
+		t.Errorf("admin cancel from fixing: %v; want allowed", err)
 	}
 	for _, from := range releasecontrol.RunStates {
 		_, err := releasecontrol.CheckRun(releasecontrol.RunRequest{From: from, Event: releasecontrol.EventCancel, To: releasecontrol.StateCancelled, Actor: admin})
