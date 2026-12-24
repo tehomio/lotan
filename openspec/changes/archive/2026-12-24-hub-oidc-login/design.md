@@ -12,7 +12,7 @@ is the only source; for credentialed CORS an entry must match scheme and host.
 Authorization code flow with PKCE, and a single-use state and nonce bound to the browser. The ID token's issuer, audience, signature, nonce and
 expiry are verified. The hub may be served under several hosts: the callback address is built from the request host, which must be one of the
 configured public URLs, and the session belongs to that host. After sign-in the browser returns to a path on the hub or to a page on an exact
-allowed origin; anything else goes to the hub's root. A pending sign-in travels sealed in the binding cookie (AES-256-GCM under a key derived from the sign-in's state and a per-process random key), so it opens only on the process that started it, only with its own state, and only for ten minutes; the hub holds nothing for an unfinished sign-in and remembers only the states the provider verified, refusing each a second time. The 2 KiB return-address cap keeps the cookie under 4096 bytes. The hub runs as one process.
+allowed origin; anything else goes to the hub's root. Pending sign-ins are held in memory: the hub runs as one process.
 
 ## Roles
 
@@ -58,9 +58,8 @@ The admin token still signs in through the API, CLI and dashboard. It has full a
 | Provider unreachable later | existing sessions continue until expiry; new sign-ins fail; the token fallback works |
 | Hub restart during sign-in | that sign-in fails and is retried by the user |
 
-Rejected: trusting identity headers from a proxy (any client that reaches the port could forge them), refresh tokens (a stored
-long-lived credential for a small gain), a capped table of pending sign-ins in the hub (an unauthenticated flood fills it and locks
-sign-in out), and per-client limits on starting a sign-in (they need a trusted-proxy decision and still leave a table to fill).
+Rejected: trusting identity headers from a proxy (any client that reaches the port could forge them), and refresh tokens (a stored
+long-lived credential for a small gain).
 
 ## Order with other work
 

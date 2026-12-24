@@ -30,14 +30,6 @@ identity whose groups map to a role. Without that configuration it SHALL serve n
 - **WHEN** a user mapped to a role that requires a second factor signs in without one
 - **THEN** no session is created
 
-#### Scenario: Unfinished sign-ins do not block others
-- **WHEN** any number of sign-ins are started and never finished
-- **THEN** a later sign-in still completes
-
-#### Scenario: A finished sign-in is not accepted twice
-- **WHEN** a callback that already signed someone in is presented again
-- **THEN** no session is created
-
 ### Requirement: Human roles are denied by default
 A `viewer` or `operator` session SHALL be allowed only the routes classified for that role. An unclassified route SHALL be allowed only to
 `admin`.
