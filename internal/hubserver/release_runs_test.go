@@ -250,21 +250,48 @@ func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
-// @spec-drift-reviewed: lotan-cxpa7.14
-func TestNobodyPostsAHealthySoakForAReleaseControlledRepository(t *testing.T) {
+// @spec-drift-reviewed: lotan-cxpa7.20
+// Under release control the run measures and fails its own soak: a soak
+// result posted to the promotion neither passes it nor records a failure
+// the run would not act on.
+func TestNobodyPostsASoakResultForAReleaseControlledRepository(t *testing.T) {
+	ctx := context.Background()
 	st := openTestStore(t)
 	seedRepo(t, st)
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-1", HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanSoaking,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-1", HubRepoID: actionRepo, PlanID: "plan-1", ReleaseTag: "v0.19.0",
+		CommitSHA: testHeadSHA, Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_, base := startServer(t, Options{
 		AuthToken: testToken, Store: st,
 		ReleasePipelineEnabled: func(hubstore.Repo) bool { return true },
 		ReleaseControlEnabled:  func(hubstore.Repo) bool { return true },
 	})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
-	for _, tok := range []string{sup, testToken} {
-		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-1/soak-result", tok, `{"result":"healthy"}`)
-		if code != http.StatusForbidden || body["error"] != "release-control-soak" {
-			t.Fatalf("healthy soak result = %d %v, want 403", code, body)
+	for _, result := range []string{"healthy", "failed"} {
+		for _, tok := range []string{sup, testToken} {
+			code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-1/soak-result", tok, `{"result":"`+result+`","reason":"5xx spike"}`)
+			if code != http.StatusForbidden || body["error"] != "release-control-soak" {
+				t.Fatalf("%s soak result = %d %v, want 403", result, code, body)
+			}
 		}
+	}
+	if promo, err := st.GetReleasePromotion(ctx, "promo-1"); err != nil || promo.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promotion = %+v, %v; want it still soaking", promo, err)
+	}
+	if plan, err := st.GetReleasePlan(ctx, "plan-1"); err != nil || plan.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("plan = %+v, %v; want it still soaking, not frozen", plan, err)
+	}
+	if rt, err := st.GetReleaseTrain(ctx, actionRepo); err == nil && rt.ReleaseHold {
+		t.Fatalf("release train = %+v, want no hold from a refused soak result", rt)
 	}
 	rows := auditRows(t, base, testToken, "action="+actionReleasePromoSoak)
 	if !hasAudit(rows, actionReleasePromoSoak, AuditDenied, RoleSupervisor, "promo-1") {

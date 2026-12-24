@@ -503,6 +503,7 @@ func (w *rcWorld) passRollback(branch string) string {
 func TestITHubReleaseControlRun(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-cxpa7.19
+	// itaudit:drift-reviewed=lotan-cxpa7.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-21",
 		Boundary: "hub",
@@ -694,8 +695,14 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	if code, body := hubCall(t, s, http.MethodPost, run.RunPath+"/resume", supToken, map[string]any{"note": "go"}); code != http.StatusForbidden {
 		t.Fatalf("supervisor resume = %d %s; want 403 (human only)", code, body)
 	}
-	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-promotions/promo-rc-21/soak-result", supToken, map[string]string{"result": "healthy"}); code != http.StatusForbidden || gateError(body) != "release-control-soak" {
-		t.Fatalf("supervisor healthy soak result under release control = %d %s; want 403 release-control-soak", code, body)
+	for _, result := range []string{"healthy", "failed"} {
+		if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-promotions/promo-rc-21/soak-result", supToken, map[string]string{"result": result}); code != http.StatusForbidden || gateError(body) != "release-control-soak" {
+			t.Fatalf("supervisor %s soak result under release control = %d %s; want 403 release-control-soak", result, code, body)
+		}
+	}
+	hubGetJSON(t, s, hubRepoPath+"/release-train", &train)
+	if train.ReleaseHold {
+		t.Fatal("a refused failed soak result set release_hold; want no hold")
 	}
 	claimPath := func(stepID string) string { return "/api/v1/release-steps/" + url.PathEscape(stepID) + "/claim" }
 	// A forged token: not RS256, so it is refused before any key lookup.

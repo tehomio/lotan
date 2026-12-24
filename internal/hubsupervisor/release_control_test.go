@@ -61,6 +61,8 @@ type rcRig struct {
 	wakes   []supervisorflows.WakeException
 	// sides, when set, answers the combined-change review rule.
 	sides *fakeSides
+	// itemRisk, when set, scores the planned pull requests.
+	itemRisk hubsupervisor.ReleaseItemRisk
 	// holdPushes is release_hold as the store read at each
 	// DeployHoldChanged call.
 	holdPushes []bool
@@ -133,6 +135,9 @@ func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 	}
 	if g.sides != nil {
 		o.Sides = g.sides
+	}
+	if g.itemRisk != nil {
+		o.ItemRisk = g.itemRisk
 	}
 	c, err := hubsupervisor.NewReleaseController(o)
 	if err != nil {

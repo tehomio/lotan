@@ -318,11 +318,34 @@ func (r *rcRun) rollingBack() {
 	}
 	repo := r.repoFor(ro.detail.RolloutRepo)
 	if rb.detail.RolloutMergeSHA == "" {
-		if !r.mergeRevert(steps, ro, rb, repo) {
+		if r.rollbackWaits(rb, repo) || !r.mergeRevert(steps, ro, rb, repo) {
 			return
 		}
 	}
 	r.verifyRollback(steps, ro, rb, repo)
+}
+
+// rollbackWaits reports, records as rb's wait reason and escalates a
+// person's decision that stops the rollback before it acts: an admin who
+// owns the release (repairing production by hand), a release hold a person
+// set, or a frozen or cancelled plan. The hub opens, merges and publishes
+// nothing until the person lets it.
+func (r *rcRun) rollbackWaits(rb *rcStep, repo hubstore.Repo) bool {
+	why, err := r.personNo(repo)
+	if err != nil {
+		why = "reading the release's owner, holds and plan: " + scrubError(err)
+	}
+	if why == "" {
+		return false
+	}
+	why = "the rollback waits: " + why
+	r.wait(rb, why)
+	r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
+		fmt.Sprintf("Release run %s attempt %d failed after its rollout and its rollback is stopped (%s); decide whether the hub rolls back", r.run.RunID, r.run.Attempt, why),
+		fmt.Sprintf("rollback-waits:%d:%s", r.run.Attempt, why),
+		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State, "reason": why},
+			"release run "+r.run.RunID+" cannot roll back until a person decides", 0))
+	return true
 }
 
 // mergeRevert opens (or adopts) the one pull request that reverts the
@@ -386,7 +409,7 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 		return false
 	}
 	rb.detail.RolloutHead = pr.HeadSHA
-	if !r.putStep(rb) {
+	if !r.putStep(rb) || r.rollbackWaits(rb, repo) {
 		return false
 	}
 	if err := r.c.o.Forge.MergePR(r.ctx, repo, hubcloseout.MergeRequest{
@@ -422,6 +445,9 @@ func (r *rcRun) verifyRollback(steps []rcStep, ro, rb *rcStep, repo hubstore.Rep
 			return
 		}
 		if rb.detail.Generation == 0 || !ok || cur < rb.detail.Generation {
+			if r.rollbackWaits(rb, repo) {
+				return
+			}
 			floor := rb.detail.Generation
 			if floor == 0 {
 				floor = soak.detail.EarlyGeneration + 1

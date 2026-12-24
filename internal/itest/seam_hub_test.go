@@ -4283,6 +4283,7 @@ func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	// IT-HUB-21 and the release control leg (planCardLeg) drive the
 	// controlled variants.
 	// itaudit:drift-reviewed=lotan-cxpa7.14
+	// itaudit:drift-reviewed=lotan-cxpa7.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",
