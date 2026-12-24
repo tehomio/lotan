@@ -24,13 +24,18 @@ const maxAnswerBytes = 1024
 // record turns "answered" (quiet, in the digest) with Answer and AnsweredAt,
 // and its subject's answer memory is replaced by this answer and the
 // record's current state. choreBead, when set, is kept with the memory as
-// metadata. An empty text is ErrInvalidEscalation; an id that is not open is
-// ErrUnknownEscalation.
+// metadata. An empty text, or one over maxAnswerBytes (1 KiB) once trimmed, is
+// ErrInvalidEscalation; an id that is not open is ErrUnknownEscalation.
 func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead string) (EscalationRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return EscalationRecord{}, err
 	}
-	text = scrubEscalationText(strings.TrimSpace(text), maxAnswerBytes)
+	text = strings.TrimSpace(text)
+	if len(text) > maxAnswerBytes {
+		// Refused, never cut: the hub refuses the same text with 413.
+		return EscalationRecord{}, fmt.Errorf("%w: an answer text is at most %d bytes (got %d)", ErrInvalidEscalation, maxAnswerBytes, len(text))
+	}
+	text = scrubEscalationText(text, maxAnswerBytes)
 	if text == "" {
 		return EscalationRecord{}, fmt.Errorf("%w: an answer text is required", ErrInvalidEscalation)
 	}

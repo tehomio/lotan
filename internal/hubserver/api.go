@@ -347,7 +347,7 @@ func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *htt
 // handleSupervisorEscalationAnswer relays an operator's answer to an open
 // escalation (the supervisor marks it answered and remembers the answer for
 // its subject); the id comes from the path and the JSON body ({text}) needs a
-// non-blank text of at most 16 KiB.
+// non-blank text of at most 1 KiB (maxEscalationAnswerBytes).
 func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http.Request) {
 	id, ok := escalationIDParam(w, r)
 	if !ok {

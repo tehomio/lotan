@@ -91,6 +91,8 @@ func TestSupervisorEscalationRefusals(t *testing.T) {
 		{"supervisor", "escalation", "list", "--disposition", "bogus"},
 		{"supervisor", "escalation", "park"},
 		{"supervisor", "escalation", "unpark"},
+		// Over 1 KiB is refused, as the hub's 413, never cut.
+		{"supervisor", "escalation", "answer", "--text", strings.Repeat("x", 1025), id},
 	}
 	for _, argv := range usageCases {
 		if code, _, errOut := runCapture(t, argv...); code != exitUsage || !strings.Contains(errOut, "usage:") {
