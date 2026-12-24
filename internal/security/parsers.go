@@ -587,11 +587,26 @@ func resolveSARIFRule(res sarifResult, driver sarifComponent, exts []sarifCompon
 
 var credentialCWERE = regexp.MustCompile(`(?i)^(?:cwe-?)?(?:798|259)$`)
 
+var (
+	exposedQualifierRE = regexp.MustCompile(`(?i)\b(?:hard[- ]?coded|embedded|leaked|exposed|plain-?text)\b`)
+	credentialNounRE   = regexp.MustCompile(`(?i)\b(?:credentials?|passwords?|secrets?|tokens?|keys?)\b`)
+)
+
+// describesExposedCredential reports whether free rule text names an exposed
+// credential: a qualifier (hard-coded, embedded, leaked, exposed, plaintext)
+// together with a credential noun. Bare nouns do not count, so "CSRF token not
+// validated" or "Password reset without rate limiting" are not secret leaks.
+func describesExposedCredential(text string) bool {
+	return exposedQualifierRE.MatchString(text) && credentialNounRE.MatchString(text)
+}
+
 // isSecretRule reports whether a SARIF result's rule id, name or tags name a
-// credential (token, key, pat, secret, password, credential, jwt, CWE-798).
+// credential (token, key, pat, secret, password, credential, jwt, CWE-798), or
+// its description text names an exposed credential.
 func isSecretRule(id string, rule sarifRule, resProps sarifProps) bool {
 	if IsSecretName(id) || IsSecretName(rule.Name) ||
-		IsSecretName(rule.ShortDescription.Text) || IsSecretName(rule.FullDescription.Text) {
+		describesExposedCredential(rule.ShortDescription.Text) ||
+		describesExposedCredential(rule.FullDescription.Text) {
 		return true
 	}
 	for _, rel := range rule.Relationships {

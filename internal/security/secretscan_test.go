@@ -225,6 +225,16 @@ func TestParseSARIFRuleStatingCWE798OrHardcodedCredentialsIsSecretLeak(t *testin
 		}
 		assertNoSecrets(t, marshal(t, got), unshapedSecret)
 	}
+	// Descriptions that merely mention a credential noun are not leaks.
+	for _, text := range []string{"CSRF token not validated", "Password reset without rate limiting"} {
+		rule := `{"id":"X1","shortDescription":{"text":"` + text + `"},"fullDescription":{"text":"` + text + `"}}`
+		in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[` + rule + `]}},"results":[{"ruleId":"X1","message":{"text":"` + text + `"},
+		  "locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.go"},"region":{"startLine":2}}}]}]}]}`
+		got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
+		if err != nil || len(got) != 1 || got[0].Kind == KindSecretLeak {
+			t.Fatalf("%q: %+v %v", text, got, err)
+		}
+	}
 }
 
 func TestScrubFindingReclassifiesSecretResultsOfAnyKindAndDropsProducerTitle(t *testing.T) {
