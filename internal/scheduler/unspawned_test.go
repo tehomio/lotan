@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -109,4 +110,32 @@ func TestAHubLeaseReleasedByHandWhileTheWorkerIsDownIsReportedAtItsStart(t *test
 		t.Fatalf("reports = %v, want lease-1 failed at fencing 3", got)
 	}
 	assertNoLocalTrackerWrites(t, w, counting)
+}
+
+func TestAClaimAnotherLiveProcessIsStillStartingIsLeftAlone(t *testing.T) {
+	w := newWorld(t)
+	w.ready(drainBead("tevel-r3", "being spawned by another process"))
+	if err := w.Beads.Claim("tevel-r3"); err != nil {
+		t.Fatal(err)
+	}
+	// A concurrent process (the loop, while this is a hand-run tick) has
+	// journalled the claim and is still creating the worktree and the pane.
+	claimer := os.Getppid()
+	w.record("tevel-r3", events.RunClaimed, map[string]any{
+		"bead": "tevel-r3", "title": "being spawned by another process",
+		events.RunClaimedClaimerPIDKey: claimer, events.RunClaimedClaimerTokenKey: "other-process",
+		events.RunClaimedClaimerStartKey: processStart(claimer),
+	}, events.ActorScheduler)
+
+	report := w.tick()
+
+	if got := actionsOf(report, UnspawnedReleasedKind); len(got) != 0 {
+		t.Fatalf("%s actions = %v, want none: its claimer is alive", UnspawnedReleasedKind, got)
+	}
+	if len(w.Beads.Released) != 0 {
+		t.Errorf("released beads = %v, want none", w.Beads.Released)
+	}
+	if run := w.run("tevel-r3"); run.Lifecycle != model.LifecycleClaimed {
+		t.Errorf("run lifecycle = %q, want still claimed", run.Lifecycle)
+	}
 }
