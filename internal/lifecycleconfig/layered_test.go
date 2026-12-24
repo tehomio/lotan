@@ -159,7 +159,8 @@ func TestLifecycleLayeredRefusals(t *testing.T) {
 		{name: "field of another kind", global: "[[hooks.pre_pr]]\nkind = 'skill'\nskill = 's'\ncommand = 'x'\n", refusal: `"command" does not apply to kind "skill"`},
 		{name: "timeout range", repo: "[[hooks.pre_pr]]\nkind = 'command'\ncommand = 'x'\ntimeout_seconds = 0\n", refusal: "timeout_seconds"},
 		{name: "global layer refuses owners", global: "package_owners = []\n", refusal: "must register in"},
-		{name: "home-local layer refuses bad toml", home: "[handoff", refusal: "invalid TOML"},
+		{name: "home-local layer refuses bad toml", home: "[handoff", refusal: "~/.lotan/overlay/repos/<key>/lifecycle.toml: invalid TOML"},
+		{name: "global layer refuses bad toml", global: "[handoff", refusal: "~/.lotan/overlay/lifecycle.toml: invalid TOML"},
 		{name: "layer default must be allowed", global: "[handoff]\nallowed = ['branch']\n", refusal: "must contain the effective default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,6 +268,11 @@ func TestLifecycleCoreOutsideTheCheckoutIsNotATrustedCommandSource(t *testing.T)
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution
 func TestLifecycleHomeLayersMustBePrivate(t *testing.T) {
 	const body = "[review]\nrounds = 2\n"
+	// The refusal names the layer by its overlay display path, never the old private-root spelling.
+	const (
+		globalDisplay    = "refusing ~/.lotan/overlay/lifecycle.toml"
+		homeLocalDisplay = "refusing ~/.lotan/overlay/repos/<key>/lifecycle.toml"
+	)
 	for _, tc := range []struct {
 		name   string
 		layer  func(opts ResolveOptions) string // the directory holding the file
@@ -284,8 +290,12 @@ func TestLifecycleHomeLayersMustBePrivate(t *testing.T) {
 			opts := layeredFixture(t, body, "", body)
 			tc.damage(t, filepath.Join(tc.layer(opts), "lifecycle.toml"))
 			_, err := ResolveLayered(opts)
-			if err == nil || !strings.Contains(err.Error(), "lifecycle.toml") || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("ResolveLayered() error = %v, want a refusal naming lifecycle.toml and %q", err, tc.want)
+			display := globalDisplay
+			if strings.HasPrefix(tc.name, "home-local") {
+				display = homeLocalDisplay
+			}
+			if err == nil || !strings.Contains(err.Error(), display) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ResolveLayered() error = %v, want a refusal naming %q and %q", err, display, tc.want)
 			}
 		})
 	}

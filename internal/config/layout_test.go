@@ -552,7 +552,12 @@ func TestHomeConfigTolerateUnreadableHomeTreatsPermissionDeniedAsAbsent(t *testi
 	}
 	repo := newCommittedRepo(t)
 	layout := mustLayout(t, repo)
-	for name, path := range map[string]string{"home-local": layout.LocalConfigPath, "user-global": layout.UserConfigPath} {
+	for name, path := range map[string]string{
+		"home-local":          layout.LocalConfigPath,
+		"user-global":         layout.UserConfigPath,
+		"user-global-overlay": filepath.Join(layout.UserLayerDir, homeConfigName),
+		"per-repo-overlay":    filepath.Join(layout.RepoLayerDir, homeConfigName),
+	} {
 		t.Run(name, func(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
@@ -836,8 +841,11 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		filepath.Join(layout.HomeDir, ".lotan", "overlay", "config.toml"),
 		filepath.Join(layout.HomeDir, ".lotan", "config.toml"),
-		filepath.Join(layout.RepoRoot, NeutralConfigRelPath), layout.LocalConfigPath, f.env, f.explicit,
+		filepath.Join(layout.RepoRoot, NeutralConfigRelPath),
+		filepath.Join(layout.RepoLayerDir, "config.toml"),
+		layout.LocalConfigPath, f.env, f.explicit,
 	}
 	if !equalStrings(got, want) {
 		t.Fatalf("ResolvedLayerPaths = %v, want %v", got, want)
@@ -848,9 +856,9 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 	if viaLayout, err := layout.LayerPaths(f.explicit); err != nil || !equalStrings(viaLayout, want) {
 		t.Fatalf("Layout.LayerPaths = %v, %v, want %v", viaLayout, err, want)
 	}
-	// No environment layer and no explicit one: just the three automatic layers.
+	// No environment layer and no explicit one: just the five automatic layers.
 	t.Setenv(ConfigPathEnv, "")
-	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 3 {
+	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 5 {
 		t.Fatalf("ResolvedLayerPaths without env/explicit = %v", got)
 	}
 	// A ~name environment value cannot be expanded: an error, not a skipped layer.
@@ -863,6 +871,40 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 	}
 	if got := LayerPaths(f.repo, ""); got != nil {
 		t.Errorf("LayerPaths = %v on an unexpandable environment path, want nil", got)
+	}
+}
+
+// The two overlay config.toml layers Load reads are pre-checked like the other private layers, so
+// `config --paths` and the reload watch name their trust failure instead of hiding it.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
+func TestHomeConfigResolvedLayerPathsRefuseUnsafeOverlayLayers(t *testing.T) {
+	repo := newCommittedRepo(t)
+	layout := mustLayout(t, repo)
+	for name, path := range map[string]string{
+		"user-global-overlay": filepath.Join(layout.UserLayerDir, homeConfigName),
+		"per-repo-overlay":    filepath.Join(layout.RepoLayerDir, homeConfigName),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFileMode(t, path, homeSentinel, 0o644)
+			t.Cleanup(func() { _ = os.Remove(path) })
+			_, err := ResolvedLayerPaths(repo, "")
+			requireConfigError(t, err)
+			if !strings.Contains(err.Error(), path) {
+				t.Errorf("refusal does not name the overlay layer %s: %v", path, err)
+			}
+			if _, lerr := Load(repo, ""); lerr == nil {
+				t.Error("Load accepted the group-readable overlay layer ResolvedLayerPaths refused")
+			}
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ResolvedLayerPaths(repo, ""); err != nil {
+				t.Errorf("a private overlay layer was refused: %v", err)
+			}
+		})
 	}
 }
 

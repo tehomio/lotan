@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,20 +72,7 @@ func gitInit(t *testing.T, dir string) {
 // (0700 parents, a 0600 file) and returns its path.
 func writeHomeLayer(t *testing.T, layout config.Layout, body string) string {
 	t.Helper()
-	f, err := fspath.CreatePrivateRegular(layout.LocalConfigPath)
-	if err != nil {
-		t.Fatalf("create home layer: %v", err)
-	}
-	if err := f.Truncate(0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(body); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return layout.LocalConfigPath
+	return writePrivateLayer(t, layout.LocalConfigPath, body)
 }
 
 func TestUsageReloadWatchesTheHomeLocalLayer(t *testing.T) {
@@ -111,6 +99,62 @@ func TestUsageReloadWatchesTheHomeLocalLayer(t *testing.T) {
 	writeHomeLayer(t, layout, "poll_interval_seconds = 7\n")
 	if got := w.Poll(); !got.Restart {
 		t.Fatalf("after a home-local layer edit: Poll() = %+v, want Restart", got)
+	}
+}
+
+// writePrivateLayer writes body to path through the private-file helper (0700 parents, a 0600
+// file) and returns path.
+func writePrivateLayer(t *testing.T, path, body string) string {
+	t.Helper()
+	f, err := fspath.CreatePrivateRegular(path)
+	if err != nil {
+		t.Fatalf("create layer %s: %v", path, err)
+	}
+	if err := f.Truncate(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The two ~/.lotan/overlay config.toml layers Load reads are watched like the other layers: an
+// edit to either asks for a restart, and an unsafe one fails the initial watch naming it.
+func TestReloadWatchesTheOverlayConfigLayers(t *testing.T) {
+	for _, name := range []string{"user-global-overlay", "per-repo-overlay"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, layout := handoverHome(t)
+			withCandidate(t, newCandidate(t, workingCandidate))
+			dir := layout.UserLayerDir
+			if name == "per-repo-overlay" {
+				dir = layout.RepoLayerDir
+			}
+			layer := writePrivateLayer(t, filepath.Join(dir, "config.toml"), "poll_interval_seconds = 5\n")
+
+			paths, err := WatchedPaths(cfg, "")
+			if err != nil {
+				t.Fatalf("WatchedPaths: %v", err)
+			}
+			if !slices.Contains(paths, layer) {
+				t.Fatalf("watched set %v lacks the overlay layer %s", paths, layer)
+			}
+			w := newWatch(t, cfg)
+			writePrivateLayer(t, layer, "poll_interval_seconds = 7\n")
+			if got := w.Poll(); !got.Restart {
+				t.Fatalf("after an overlay layer edit: Poll() = %+v, want Restart", got)
+			}
+
+			if err := os.Chmod(layer, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := New(cfg, ""); err == nil || !strings.Contains(err.Error(), layer) {
+				t.Fatalf("New() with an unsafe overlay layer = %v, want an error naming %s", err, layer)
+			}
+		})
 	}
 }
 
