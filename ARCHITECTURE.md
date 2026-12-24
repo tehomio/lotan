@@ -757,7 +757,9 @@ unavailable instead of running the agent unsandboxed.
   user-scope reconcile) removes a file under the old `~/.lotan/` core
   directories only when the file is an unedited copy. Its bytes must equal the
   current payload entry, carry the generated marker, or match a digest in the
-  frozen `internal/install/legacy_payload_sha256.txt` list of released files.
+  `internal/install/legacy_payload_sha256.txt` list of released files. The
+  list is frozen at v0.21.0, the last release whose user install wrote the
+  home-root core, so a new release tag needs no update to it.
   It keeps and reports every other file and every symlink. `lotan verify`
   lists a kept file (`Report.LegacyUserCore`, check `legacy-user-core`) as a
   warning, never a failing finding, so `update.ProbeHealth` does not roll an
