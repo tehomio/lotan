@@ -1217,7 +1217,7 @@ func (s *holdLiftStore) GetReleaseTrain(ctx context.Context, hubRepoID string) (
 	if err == nil && s.armed.CompareAndSwap(true, false) {
 		cleared := rt
 		cleared.DeployHold, cleared.HoldReason = false, ""
-		if err := s.Store.UpsertReleaseTrain(ctx, cleared); err != nil {
+		if err := s.UpsertReleaseTrain(ctx, cleared); err != nil {
 			return rt, err
 		}
 		s.lifted.Store(true)
