@@ -10,7 +10,10 @@ import {
   escalation,
   exhaustedState,
   parkedEscalation,
+  replayEscalations,
+  replaySupervisor,
   repoState,
+  sev1Escalation,
   supervisor,
   triagingEscalation,
 } from "./fixtures";
@@ -842,7 +845,7 @@ describe("SupervisorScreen", () => {
   });
 });
 
-describe("Needs decision", () => {
+describe("Needs you", () => {
   const ok = () => new Response(null, { status: 204 });
   const stubFetch = (impl: (url: string, init?: RequestInit) => Response | Promise<Response> = ok) => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => impl(url, init));
@@ -856,104 +859,134 @@ describe("Needs decision", () => {
       ...over,
     });
   const btn = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  // The sev1 on an exhausted run r1 of client c1, so Clear exhaustion can apply.
+  const EXHAUSTED = { clientId: "c1", runId: "r1" };
 
-  it("renders the section between Status snapshot and Approvals with the escalation's fields", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("leads the workstation with the sev1: what happened, what is at risk and the one thing to do", () => {
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    const { escalations, recentlyClosed } = replayEscalations();
+    push("snapshot", runtime({ escalations, recentlyClosed }));
 
-    const heading = screen.getByRole("heading", { name: /^Needs decision/ });
+    const heading = screen.getByRole("heading", { name: /^Needs you/ });
     expect(heading.textContent).toContain("1");
-    const snapshot = screen.getByRole("heading", { name: /^Status snapshot/ });
-    const approvals = screen.getByRole("heading", { name: /^Approvals/ });
-    expect(snapshot.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(heading.compareDocumentPosition(approvals) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // First on the page, before the primary tabs and the rail.
+    const tabs = screen.getByRole("tablist", { name: "Supervisor views" });
+    expect(heading.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const section = heading.closest("section")!;
-    expect(within(section).getByText("unblock/non-transient-exhaustion")).toBeTruthy();
-    expect(within(section).getByText("tehomio/tevel")).toBeTruthy();
-    expect(within(section).getByText("r1")).toBeTruthy();
-    expect(within(section).getByText("Run r1 exhausted its retries")).toBeTruthy();
-    expect(within(section).getByText("The build keeps failing on a missing fixture.")).toBeTruthy();
-    expect(within(section).getByText("Clear exhaustion once the fixture is restored.")).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
+    const card = within(section).getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    expect(within(section).getAllByRole("article")).toHaveLength(1);
+    expect(within(card).getByText("sev1")).toBeTruthy();
+    expect(within(card).getByText("alerts/new-alert")).toBeTruthy();
+    expect(within(card).getByText("tehomio/tevel")).toBeTruthy();
+    expect(within(card).getByText("truenas-scsi2")).toBeTruthy();
+    expect(within(card).getByText("TrueNAS reports CRITICAL SMART errors on scsi2; the pool is degraded.")).toBeTruthy();
+    expect(within(card).getByText("Pool leviathan has lost redundancy: one more disk failure loses its data.")).toBeTruthy();
+    expect(within(card).getByRole("list", { name: "Classes at risk" }).textContent).toBe("redundancydata");
+    expect(within(card).getByText("Replace disk scsi2 in pool leviathan.")).toBeTruthy();
+    expect(within(card).queryByText(/What changed/)).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
   });
 
-  it("shows the empty text without escalations, and with the field absent", () => {
-    const { push } = renderScreen();
-    push("snapshot", runtime());
-    expect(screen.getByText("Nothing is waiting on your decision.")).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs decision");
-    push("snapshot", runtime({ escalations: [] }));
-    expect(screen.getByText("Nothing is waiting on your decision.")).toBeTruthy();
-  });
-
-  it("says the supervisor is still diagnosing when there is no diagnosis, and renders a flowless kind bare", () => {
-    const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation({ diagnosis: "", flow: "", kind: "scope-fork" })] }));
-    expect(screen.getByText("Awaiting the supervisor's diagnosis.")).toBeTruthy();
-    expect(screen.getByText("scope-fork")).toBeTruthy();
-    expect(screen.queryByText("/scope-fork")).toBeNull();
-  });
-
-  it("sends the decision in the trusted shape and keeps the card until the supervisor resolves it", async () => {
-    const fetchMock = stubFetch();
-    const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation()] }));
-
-    expect(btn("Send decision").disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Decision for esc-0123456789ab"), { target: { value: " use the fixture " } });
-    fireEvent.click(btn("Send decision"));
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/messages");
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
-      text: "Decision on escalation esc-0123456789ab: use the fixture",
-    });
-    await waitFor(() => expect(screen.getByText("Decision sent.")).toBeTruthy());
-    expect(screen.getByText("Run r1 exhausted its retries")).toBeTruthy();
-  });
-
-  it("prefills a close-bead decision only when the escalation names a bead", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("says what changed on a sev1 that got worse after an answer, and lists it first", () => {
     const { push } = renderScreen();
     push(
       "snapshot",
       runtime({
         escalations: [
-          escalation({ id: "esc-aaaaaaaaaaaa", suggestedAction: "close-bead", beadId: "tevel-abc" }),
-          escalation({ id: "esc-bbbbbbbbbbbb", suggestedAction: "close-bead", beadId: "" }),
+          sev1Escalation({ id: "esc-other", summary: "Prod ingress is down" }),
+          sev1Escalation({ whatChanged: "condition 1->2; at risk +data", answer: "Replacement is on the way" }),
         ],
       }),
     );
-    expect((screen.getByLabelText("Decision for esc-aaaaaaaaaaaa") as HTMLInputElement).value).toBe(
+    const cards = within(screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!).getAllByRole("article");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain("What changed: condition 1->2; at risk +data");
+    expect(cards[0].textContent).toContain("Earlier you said: Replacement is on the way");
+    expect(cards[1].textContent).toContain("Prod ingress is down");
+  });
+
+  it("says nothing needs you without a needs-you escalation, and with the field absent", () => {
+    const { push } = renderScreen();
+    expect(screen.getByText(/No runtime state yet/)).toBeTruthy();
+    push("snapshot", runtime());
+    expect(screen.getByText("Nothing needs you now.")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs you");
+    push("snapshot", runtime({ escalations: [escalation({ severity: "sev2" })] }));
+    expect(screen.getByText(/Nothing needs you now\. The rest is in the digest/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("0");
+  });
+
+  it("says what is not known yet, and renders a flowless kind bare", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [sev1Escalation({ diagnosis: "", flow: "", kind: "scope-fork", impact: "", atRisk: [], recommendation: "", suggestedAction: "" })] }));
+    expect(screen.getByText("scope-fork")).toBeTruthy();
+    expect(screen.queryByText("/scope-fork")).toBeNull();
+    expect(screen.getByText("Not stated yet.")).toBeTruthy();
+    expect(screen.getByText("The supervisor has not named an action yet.")).toBeTruthy();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("posts the answer to the answer route and keeps the card until the supervisor marks it answered", async () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
+
+    expect(btn("Send answer").disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Answer for esc-j7xx00000001"), { target: { value: " replacement is on the way " } });
+    fireEvent.click(btn("Send answer"));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/answer");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ text: "replacement is on the way" });
+    await waitFor(() => expect(screen.getByText("Answer sent. It stays quiet until its state gets worse.")).toBeTruthy());
+    expect(screen.getByText("Disk scsi2 is failing in pool leviathan")).toBeTruthy();
+  });
+
+  it("prefills a close-bead answer only when the escalation names a bead", () => {
+    const { push } = renderScreen();
+    push(
+      "snapshot",
+      runtime({
+        escalations: [
+          sev1Escalation({ id: "esc-aaaaaaaaaaaa", suggestedAction: "close-bead", beadId: "tevel-abc" }),
+          sev1Escalation({ id: "esc-bbbbbbbbbbbb", suggestedAction: "close-bead", beadId: "" }),
+        ],
+      }),
+    );
+    expect((screen.getByLabelText("Answer for esc-aaaaaaaaaaaa") as HTMLInputElement).value).toBe(
       "Close bead tevel-abc.",
     );
-    expect((screen.getByLabelText("Decision for esc-bbbbbbbbbbbb") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Answer for esc-bbbbbbbbbbbb") as HTMLInputElement).value).toBe("");
   });
 
   it("dismisses through the resolve route", async () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
 
     fireEvent.click(btn("Dismiss"));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-0123456789ab/resolve");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/resolve");
     expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
     expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
   });
 
-  it("disables Send decision and Dismiss while the runtime is offline", () => {
+  it("disables Send answer and Dismiss while the runtime is offline", () => {
     const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
 
-    expect((screen.getByLabelText("Decision for esc-0123456789ab") as HTMLInputElement).disabled).toBe(true);
-    expect(btn("Send decision").disabled).toBe(true);
+    expect((screen.getByLabelText("Answer for esc-j7xx00000001") as HTMLInputElement).disabled).toBe(true);
+    expect(btn("Send answer").disabled).toBe(true);
     expect(btn("Dismiss").disabled).toBe(true);
   });
 
   it("offers Clear exhaustion only when a live client lists the run as exhausted", () => {
     const { push } = renderScreen(hubWith({ clients: [client({ clientId: "c1" })], states: { c1: repoState() } }));
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
     expect(screen.queryByRole("button", { name: "Clear exhaustion" })).toBeNull();
   });
 
@@ -964,7 +997,7 @@ describe("Needs decision", () => {
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     const { push } = renderScreen(exhaustedHub());
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
 
     fireEvent.click(btn("Clear exhaustion"));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
@@ -972,16 +1005,16 @@ describe("Needs decision", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/clear-exhausted");
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
       runId: "r1",
-      reason: "operator clear from hub (escalation esc-0123456789ab)",
+      reason: "operator clear from hub (escalation esc-j7xx00000001)",
     });
-    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-0123456789ab/resolve");
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/resolve");
     expect(confirm).not.toHaveBeenCalled();
   });
 
   it("sends nothing when the operator declines to clear", async () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen(exhaustedHub());
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
 
     fireEvent.click(btn("Clear exhaustion"));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
@@ -996,7 +1029,7 @@ describe("Needs decision", () => {
         : Response.json({ error: "supervisor-offline", message: "offline" }, { status: 409 }),
     );
     const { push } = renderScreen(exhaustedHub());
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
 
     fireEvent.click(btn("Clear exhaustion"));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
@@ -1012,7 +1045,7 @@ describe("Needs decision", () => {
     const { push } = renderScreen(
       exhaustedHub({ supervisors: [supervisor({ managedRuntime: false })] }),
     );
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
 
     fireEvent.click(btn("Clear exhaustion"));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
@@ -1024,7 +1057,7 @@ describe("Needs decision", () => {
   it("reports a failed clear and does not resolve", async () => {
     const fetchMock = stubFetch(() => Response.json({ error: "client-timeout", message: "slow" }, { status: 504 }));
     const { push } = renderScreen(exhaustedHub());
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(EXHAUSTED)] }));
 
     fireEvent.click(btn("Clear exhaustion"));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear exhaustion" }));
@@ -1042,14 +1075,14 @@ describe("Parked escalations", () => {
   const section = (name: RegExp) => screen.getByRole("heading", { name }).closest("section")!;
   const parkedCard = () => within(section(/^Parked/)).getByRole("article", { name: "Scope fork on the billing epic" });
 
-  it("keeps parked escalations out of the h1 pill and Needs decision, in a quiet Parked panel below the hot panels", () => {
+  it("keeps parked escalations out of the h1 pill and Needs you, in a quiet Parked panel below the hot panels", () => {
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation(), parkedEscalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(), parkedEscalation()] }));
 
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
-    const needs = section(/^Needs decision/);
-    expect(screen.getByRole("heading", { name: /^Needs decision/ }).textContent).toContain("1");
-    expect(within(needs).getByText("Run r1 exhausted its retries")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
+    const needs = section(/^Needs you/);
+    expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("1");
+    expect(within(needs).getByText("Disk scsi2 is failing in pool leviathan")).toBeTruthy();
     expect(within(needs).queryByText("Scope fork on the billing epic")).toBeNull();
 
     const heading = screen.getByRole("heading", { name: /^Parked/ });
@@ -1065,37 +1098,37 @@ describe("Parked escalations", () => {
     expect(card.querySelector("time")?.getAttribute("dateTime")).toBe("2026-01-02T00:00:00Z");
   });
 
-  it("shows the empty Needs decision text and no h1 pill when only parked escalations remain", () => {
+  it("shows the empty Needs you text and no h1 pill when only parked escalations remain", () => {
     const { push } = renderScreen();
     push("snapshot", runtime({ escalations: [parkedEscalation()] }));
 
-    expect(within(section(/^Needs decision/)).getByText("Nothing is waiting on your decision.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /^Needs decision/ }).textContent).toContain("0");
-    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs decision");
+    expect(within(section(/^Needs you/)).getByText(/^Nothing needs you now\./)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("0");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs you");
     expect(parkedCard()).toBeTruthy();
   });
 
   it("omits the Parked panel when nothing is parked", () => {
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
     expect(screen.queryByRole("heading", { name: /^Parked/ })).toBeNull();
   });
 
   it("parks from a dialog, posting the trimmed reason and resume condition", async () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
 
-    fireEvent.click(within(section(/^Needs decision/)).getByRole("button", { name: "Park" }));
+    fireEvent.click(within(section(/^Needs you/)).getByRole("button", { name: "Park" }));
     const dialog = screen.getByRole("dialog", { name: "Park escalation" });
-    expect(within(dialog).getByText("Run r1 exhausted its retries")).toBeTruthy();
+    expect(within(dialog).getByText("Disk scsi2 is failing in pool leviathan")).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: " waiting on the fixture owner " } });
     fireEvent.change(within(dialog).getByLabelText(/^Resume condition/), { target: { value: "after the fixture lands" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Park" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-0123456789ab/park");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-j7xx00000001/park");
     expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
       reason: "waiting on the fixture owner",
@@ -1106,8 +1139,8 @@ describe("Parked escalations", () => {
   it("parks with an empty body when both fields are left blank, and sends nothing on Cancel", async () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation()] }));
-    const park = () => within(section(/^Needs decision/)).getByRole("button", { name: "Park" });
+    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
+    const park = () => within(section(/^Needs you/)).getByRole("button", { name: "Park" });
 
     fireEvent.click(park());
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
@@ -1123,9 +1156,9 @@ describe("Parked escalations", () => {
   it("refuses an over-long reason before sending", () => {
     const fetchMock = stubFetch();
     const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
 
-    fireEvent.click(within(section(/^Needs decision/)).getByRole("button", { name: "Park" }));
+    fireEvent.click(within(section(/^Needs you/)).getByRole("button", { name: "Park" }));
     const dialog = screen.getByRole("dialog");
     const reason = within(dialog).getByLabelText(/^Reason/);
     fireEvent.change(reason, { target: { value: "x".repeat(513) } });
@@ -1153,9 +1186,9 @@ describe("Parked escalations", () => {
 
   it("disables Park, Unpark and Dismiss while the runtime is offline", () => {
     const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
-    push("snapshot", runtime({ escalations: [escalation(), parkedEscalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation(), parkedEscalation()] }));
 
-    const park = within(section(/^Needs decision/)).getByRole("button", { name: "Park" }) as HTMLButtonElement;
+    const park = within(section(/^Needs you/)).getByRole("button", { name: "Park" }) as HTMLButtonElement;
     expect(park.disabled).toBe(true);
     for (const name of ["Unpark", "Dismiss"]) {
       expect((within(parkedCard()).getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
@@ -1167,14 +1200,14 @@ describe("Triaging escalations", () => {
   const region = (name: RegExp) => screen.getByRole("region", { name });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
-  it("never counts toward Needs decision or the h1 pill, and sits collapsed in a Triaging panel below Parked", () => {
+  it("never counts toward Needs you or the h1 pill, and sits collapsed in a Triaging panel below Parked", () => {
     const deadline = new Date(Date.now() + 3 * 60_000 + 30_000).toISOString();
     const { push } = renderScreen();
     push("snapshot", runtime({ escalations: [triagingEscalation({ triageDeadlineAt: deadline }), parkedEscalation()] }));
 
-    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs decision");
-    expect(screen.getByRole("heading", { name: /^Needs decision/ }).textContent).toContain("0");
-    expect(within(region(/^Needs decision/)).getByText("Nothing is waiting on your decision.")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs you");
+    expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("0");
+    expect(within(region(/^Needs you/)).getByText(/^Nothing needs you now\./)).toBeTruthy();
     expect(screen.getByRole("heading", { name: /^Parked/ }).textContent).toContain("1");
 
     const toggle = screen.getByRole("button", { name: /^Triaging/ });
@@ -1203,20 +1236,112 @@ describe("Triaging escalations", () => {
     expect(within(card).getByText("Queued")).toBeTruthy();
     expect(within(card).getByText("Not extended")).toBeTruthy();
 
-    push("snapshot", runtime({ escalations: [escalation()] }));
+    push("snapshot", runtime({ escalations: [sev1Escalation()] }));
     expect(screen.queryByRole("region", { name: /^Triaging/ })).toBeNull();
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
+  });
+});
+
+describe("Digest", () => {
+  const region = (name: RegExp) => screen.getByRole("region", { name });
+  const openDigest = () => {
+    const toggle = screen.getByRole("button", { name: /^Digest/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    return region(/^Digest/);
+  };
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("lists the other nine 2026-12-24 escalations, grouped and collapsed, adding nothing to any count", () => {
+    const { push } = renderScreen();
+    const { escalations, recentlyClosed } = replayEscalations();
+    push("snapshot", runtime({ pendingApprovals: [], escalations, recentlyClosed }));
+
+    const toggle = screen.getByRole("button", { name: /^Digest/ });
+    expect(toggle.textContent).toContain("9");
+    expect(screen.queryByRole("article", { name: "Bouncer design needs a direction" })).toBeNull();
+    const digest = openDigest();
+    expect(within(digest).getByText(/Nothing here counts as waiting on you/)).toBeTruthy();
+    const group = (name: RegExp) => within(digest).getByRole("region", { name });
+    const decision = group(/^Your decision, not urgent/);
+    expect(within(decision).getAllByRole("article").map((a) => within(a).getByText(/./, { selector: "p[id]" }).textContent)).toEqual([
+      "Bouncer design needs a direction",
+      "PR #628 belongs to a parked epic",
+    ]);
+    expect(within(decision).getAllByText("sev2")).toHaveLength(2);
+    expect(within(decision).getByText("Pick a bouncer design when convenient.")).toBeTruthy();
+    const inHand = group(/^In hand/);
+    expect(within(inHand).getByText("Backup job warning; fix PR #3652 is open")).toBeTruthy();
+    expect(within(inHand).getByText("FYI")).toBeTruthy();
+    const answered = group(/^Answered/);
+    const greenboi = within(answered).getByRole("article", { name: "greenboi needs a reboot for a kernel update" });
+    expect(greenboi.textContent).toContain("You said: I reboot it myself on Saturday");
+    expect(within(answered).getByRole("article", { name: "mac01 needs a reboot for a macOS update" }).textContent).toContain(
+      "You said: Replacement is on the way",
+    );
+    const closed = group(/^Recently closed/);
+    expect(within(closed).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(closed).getByText("check passed: the next two drift runs succeeded")).toBeTruthy();
+    expect(within(closed).getByText("alert resolved")).toBeTruthy();
+    expect(within(digest).queryByRole("region", { name: /^Overdue chores/ })).toBeNull();
+    // Only the sev1 counts: the h1 pill and Needs you say 1, the digest is never in Needs you.
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
+    const needs = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    expect(within(needs).getAllByRole("article")).toHaveLength(1);
+    expect(within(needs).queryByText("Bouncer design needs a direction")).toBeNull();
+  });
+
+  it("answers a not-urgent decision through the answer route, and dismisses an answered one", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { push } = renderScreen();
+    const { escalations } = replayEscalations();
+    push("snapshot", runtime({ escalations }));
+    const digest = openDigest();
+
+    fireEvent.change(within(digest).getByLabelText("Answer for esc-254tjl000001"), { target: { value: "go with the queue" } });
+    fireEvent.click(within(within(digest).getByRole("region", { name: /^Your decision/ })).getAllByRole("button", { name: "Send answer" })[0]);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-254tjl000001/answer");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ text: "go with the queue" });
+
+    const greenboi = within(digest).getByRole("article", { name: "greenboi needs a reboot for a kernel update" });
+    fireEvent.click(within(greenboi).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-greenboi0001/resolve");
+  });
+
+  it("files an overdue chore under Overdue chores, and says when the digest is empty", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [] }));
+    expect(screen.getByRole("button", { name: /^Digest/ }).textContent).toContain("0");
+    const digest = openDigest();
+    expect(within(digest).getByText("The digest is empty.")).toBeTruthy();
+
+    push(
+      "snapshot",
+      runtime({
+        escalations: [
+          escalation({ id: "esc-chore", flow: "chores", kind: "chore-overdue", severity: "sev2", summary: "Reboot greenboi is overdue", needsYou: false }),
+        ],
+      }),
+    );
+    const chores = within(region(/^Digest/)).getByRole("region", { name: /^Overdue chores/ });
+    expect(within(chores).getByText("Reboot greenboi is overdue")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("0");
   });
 });
 
 describe("Supervisors", () => {
-  it("shows a quiet parked count without flagging the supervisor as needing a decision", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("flags only a supervisor with a needs-you escalation; the digest, parked and triaging counts stay quiet", () => {
     render(
       <HubContext.Provider
         value={hubWith({
           supervisors: [
-            supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, openEscalations: 0, parkedEscalations: 3 }),
-            supervisor({ supervisorId: "b", host: "b-host", managedRuntime: true, openEscalations: 1, parkedEscalations: 0 }),
+            supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, openEscalations: 3, digestEscalations: 5, parkedEscalations: 3, triagingEscalations: 2 }),
+            replaySupervisor({ supervisorId: "b", host: "b-host" }),
           ],
         })}
       >
@@ -1225,23 +1350,22 @@ describe("Supervisors", () => {
     );
 
     const quiet = screen.getByRole("article", { name: "a-host" });
+    expect(within(quiet).getByText("5 in digest")).toBeTruthy();
     expect(within(quiet).getByText("3 parked")).toBeTruthy();
-    expect(within(quiet).queryByText("needs decision")).toBeNull();
-    expect(within(quiet).getByText("0 escalations")).toBeTruthy();
+    expect(within(quiet).getByText("2 triaging")).toBeTruthy();
+    expect(within(quiet).queryByText(/needs you|sev1|needs decision/)).toBeNull();
     const busy = screen.getByRole("article", { name: "b-host" });
-    expect(within(busy).getByText("needs decision")).toBeTruthy();
+    expect(within(busy).getByText("sev1")).toBeTruthy();
+    expect(within(busy).getByText("1 needs you")).toBeTruthy();
+    expect(within(busy).getByText("9 in digest")).toBeTruthy();
     expect(within(busy).queryByText(/parked/)).toBeNull();
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
-  it("shows a quiet triaging count without flagging the supervisor as needing a decision", () => {
+  it("shows no digest count when the hub omits it", () => {
     render(
       <HubContext.Provider
-        value={hubWith({
-          supervisors: [
-            supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, openEscalations: 0, triagingEscalations: 2 }),
-          ],
-        })}
+        value={hubWith({ supervisors: [supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, triagingEscalations: 2 })] })}
       >
         <Supervisors />
       </HubContext.Provider>,
@@ -1249,27 +1373,7 @@ describe("Supervisors", () => {
 
     const card = screen.getByRole("article", { name: "a-host" });
     expect(within(card).getByText("2 triaging")).toBeTruthy();
-    expect(within(card).queryByText("needs decision")).toBeNull();
-    expect(within(card).getByText("0 escalations")).toBeTruthy();
-  });
-
-  it("shows the open escalation count next to approvals, and nothing when the hub omits it", () => {
-    render(
-      <HubContext.Provider
-        value={hubWith({
-          supervisors: [
-            supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, openEscalations: 2 }),
-            supervisor({ supervisorId: "b", host: "b-host", managedRuntime: true }),
-          ],
-        })}
-      >
-        <Supervisors />
-      </HubContext.Provider>,
-    );
-
-    expect(screen.getByText(/2 escalations/)).toBeTruthy();
-    expect(screen.getAllByText("needs decision")).toHaveLength(1);
-    expect(screen.queryByText(/0 escalations/)).toBeNull();
+    expect(within(card).queryByText(/in digest|needs you/)).toBeNull();
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Native Supervisor screen in `hubui`

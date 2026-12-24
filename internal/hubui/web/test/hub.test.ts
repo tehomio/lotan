@@ -2,17 +2,31 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import {
   activeQuestions,
+  bucketEscalations,
+  CHORE_OVERDUE_KIND,
+  digestSize,
   exhaustedRunTarget,
   hubReducer,
   initialHubState,
   isEscalationNeedsDecision,
+  isEscalationNeedsYou,
   isEscalationTriaging,
   repoLabel,
   scopedClients,
   supervisorAttentionCount,
   useHubStream,
 } from "../src/hub";
-import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
+import {
+  client,
+  escalation,
+  exhaustedState,
+  parkedEscalation,
+  replayEscalations,
+  repoState,
+  sev1Escalation,
+  supervisor,
+  triagingEscalation,
+} from "./fixtures";
 
 describe("repoLabel", () => {
   it("prefers repoName when present", () => {
@@ -136,40 +150,76 @@ describe("activeQuestions", () => {
 });
 
 describe("supervisorAttentionCount", () => {
-  const clients = [client({ clientId: "c1" }), client({ clientId: "c2", status: "CLIENT_STATUS_STALE" })];
-  const states = { c1: repoState(), c2: repoState() };
-
-  it("sums live questions, open escalations and pending approvals, never parked escalations", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("counts only needs-you escalations, never questions, approvals, open, digest, parked or triaging ones", () => {
     const supervisors = [
-      supervisor({ supervisorId: "a", openEscalations: 2, parkedEscalations: 5, pendingApprovals: 1 }),
-      supervisor({ supervisorId: "b", openEscalations: 0, parkedEscalations: 3, pendingApprovals: 3 }),
+      supervisor({ supervisorId: "a", needsYouEscalations: 1, openEscalations: 4, digestEscalations: 9, pendingApprovals: 10 }),
+      supervisor({ supervisorId: "b", needsYouEscalations: 2, parkedEscalations: 3, triagingEscalations: 6 }),
     ];
-    // 1 question on the live client + 2 open escalations + 4 approvals.
-    expect(supervisorAttentionCount({ clients, states, supervisors })).toBe(7);
-  });
-
-  it("is zero when only parked escalations remain, and tolerates absent counts", () => {
-    const supervisors = [supervisor({ parkedEscalations: 4 }), supervisor({ supervisorId: "old" })];
-    expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(0);
+    expect(supervisorAttentionCount({ supervisors })).toBe(3);
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
-  it("never counts triaging escalations", () => {
-    const supervisors = [supervisor({ openEscalations: 1, triagingEscalations: 6 })];
-    expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(1);
+  it("is zero with no needs-you escalation, and tolerates absent counts", () => {
+    const supervisors = [
+      supervisor({ openEscalations: 5, parkedEscalations: 4, triagingEscalations: 6 }),
+      supervisor({ supervisorId: "old" }),
+    ];
+    expect(supervisorAttentionCount({ supervisors })).toBe(0);
   });
 });
 
 describe("escalation dispositions", () => {
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
-  it("needs a decision unless parked or triaging, failing open on empty, absent or unknown dispositions", () => {
+  it("needs a decision unless parked, triaging or answered, failing open on empty, absent or unknown dispositions", () => {
     const needs = (disposition?: string) =>
       isEscalationNeedsDecision(escalation({ disposition: disposition as "needs_decision" | undefined }));
     expect([undefined, "", "needs_decision", "future-state"].map(needs)).toEqual([true, true, true, true]);
     expect(needs("parked")).toBe(false);
     expect(needs("triaging")).toBe(false);
+    expect(needs("answered")).toBe(false);
     expect(isEscalationTriaging(escalation({ disposition: "triaging" }))).toBe(true);
     expect(isEscalationTriaging(escalation({ disposition: "parked" }))).toBe(false);
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("needs you only when the hub flags it and it still needs a decision", () => {
+    expect(isEscalationNeedsYou(sev1Escalation())).toBe(true);
+    expect(isEscalationNeedsYou(sev1Escalation({ needsYou: false }))).toBe(false);
+    expect(isEscalationNeedsYou(sev1Escalation({ needsYou: undefined }))).toBe(false);
+    // The UI never upgrades a sev1 the hub did not flag, nor a flag on an answered or parked record.
+    expect(isEscalationNeedsYou(escalation({ severity: "sev1" }))).toBe(false);
+    expect(isEscalationNeedsYou(sev1Escalation({ disposition: "answered" }))).toBe(false);
+    expect(isEscalationNeedsYou(sev1Escalation({ disposition: "parked" }))).toBe(false);
+  });
+});
+
+describe("bucketEscalations", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("puts the 2026-12-24 failing disk alone in needs-you and the other nine in the digest", () => {
+    const { escalations, recentlyClosed } = replayEscalations();
+    const b = bucketEscalations(escalations, recentlyClosed);
+    expect(b.needsYou.map((e) => e.beadId)).toEqual(["tevel-j7xx"]);
+    expect(b.digest.decision.map((e) => e.target)).toEqual(["tevel-254tjl", "#628"]);
+    expect(b.digest.inHand.map((e) => e.target)).toEqual(["tevel-9ysr"]);
+    expect(b.digest.answered.map((e) => e.target)).toEqual(["greenboi", "mac01"]);
+    expect(b.digest.closed.map((e) => e.target)).toEqual(["tevel-i2u19t", "tevel-ncwy", "tevel-keoyec", "tevel-sbpkay"]);
+    expect(b.digest.chores).toEqual([]);
+    expect(digestSize(b.digest)).toBe(9);
+    expect(b.parked).toEqual([]);
+    expect(b.triaging).toEqual([]);
+  });
+
+  it("files overdue chores, parked and triaging apart, and lists a worsened sev1 first", () => {
+    const chore = escalation({ id: "esc-chore", kind: CHORE_OVERDUE_KIND, flow: "chores", severity: "sev2" });
+    const older = sev1Escalation({ id: "esc-older" });
+    const worse = sev1Escalation({ id: "esc-worse", whatChanged: "condition 1->2" });
+    const b = bucketEscalations([older, chore, parkedEscalation(), triagingEscalation(), worse]);
+    expect(b.needsYou.map((e) => e.id)).toEqual(["esc-worse", "esc-older"]);
+    expect(b.digest.chores.map((e) => e.id)).toEqual(["esc-chore"]);
+    expect(b.parked).toHaveLength(1);
+    expect(b.triaging).toHaveLength(1);
+    expect(bucketEscalations().needsYou).toEqual([]);
   });
 });
 

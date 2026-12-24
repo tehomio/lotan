@@ -78,6 +78,14 @@ export interface SupervisorInfo {
   parkedEscalations?: number;
   /** Escalations still under the supervisor's LLM triage, never waiting on the operator; absent from older hubs. */
   triagingEscalations?: number;
+  /**
+   * Escalations that need the operator now: needs_decision, sev1, not
+   * answered and checked by the hub. The only escalation count that waits on
+   * a person; a subset of openEscalations.
+   */
+  needsYouEscalations?: number;
+  /** Escalations in the digest (open but not needs-you or triaging, plus recently closed); never waiting. */
+  digestEscalations?: number;
   /** Role of the credential the supervisor authenticated with ("supervisor" or "admin"); empty or absent when unknown. */
   credentialRole?: string;
 }
@@ -466,11 +474,15 @@ export interface SupervisorApproval {
 export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
 
 /**
- * Whether an escalation waits on the operator, was parked, or is still under
+ * Whether an escalation waits on the operator, was parked, is still under
  * the supervisor's LLM triage (it fails open to needs_decision at its
- * deadline); empty means needs_decision.
+ * deadline), or was answered (quiet until its state gets worse); empty means
+ * needs_decision.
  */
-export type SupervisorEscalationDisposition = "needs_decision" | "parked" | "triaging";
+export type SupervisorEscalationDisposition = "needs_decision" | "parked" | "triaging" | "answered";
+
+/** Escalation severity: sev1 needs a person now, sev2 is not urgent, sev3 is FYI; empty from an older runner. */
+export type SupervisorEscalationSeverity = "sev1" | "sev2" | "sev3";
 
 /** A condition the supervisor could not resolve and handed to the operator. */
 export interface SupervisorEscalation {
@@ -506,6 +518,30 @@ export interface SupervisorEscalation {
   triageDeadlineAt?: string;
   /** Whether the triage deadline was already extended (at most once). */
   triageExtended?: boolean;
+  /** Severity; empty or absent from an older runner. */
+  severity?: SupervisorEscalationSeverity | "";
+  /** What is at risk, one sentence; empty when unknown. */
+  impact?: string;
+  /** Classes at risk: production, data, redundancy, security or release. */
+  atRisk?: string[];
+  /** What the escalation is about, so one subject appears once (e.g. "owner/repo|pr|#3604"). */
+  subject?: string;
+  /** The condition whose disappearance closes it (e.g. "alert:truenas|disk-1"); empty when none. */
+  cause?: string;
+  /** What got worse since the operator's answer (e.g. "severity sev2->sev1"); empty unless reopened. */
+  whatChanged?: string;
+  /** The operator's answer; empty when not answered. */
+  answer?: string;
+  /** When it was answered, RFC 3339 UTC; empty when not answered. */
+  answeredAt?: string;
+  /** When it closed, RFC 3339 UTC; set only on recently closed records. */
+  closedAt?: string;
+  /** Why it closed; set only on recently closed records. */
+  closeReason?: string;
+  /** When the hub last confirmed its cause still holds, RFC 3339 UTC; empty when never checked. */
+  checkedAt?: string;
+  /** Set by the hub: needs_decision, sev1, not answered and checked (or past the check grace). */
+  needsYou?: boolean;
 }
 
 export interface SupervisorStatusSnapshot {
@@ -531,6 +567,8 @@ export interface SupervisorRuntimeState {
   lastStatusSnapshot: SupervisorStatusSnapshot | null;
   /** Open escalations, oldest first; absent from older runners. */
   escalations?: SupervisorEscalation[];
+  /** Escalations closed in the last 24 hours, newest first, with closedAt and closeReason; absent from older runners. */
+  recentlyClosed?: SupervisorEscalation[];
 }
 
 export type SupervisorEventKind =
