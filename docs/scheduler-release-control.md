@@ -177,7 +177,8 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   themselves: every controller pass reports what each live run still stands
   behind (its `release-needs-human` escalations while it is `needs_human`;
   its freeze while it is `retrying` or `rolling_back`; its missing-diagnosis
-  escalation while it retries with no fix PR; a combined-change review that
+  escalation while it retries with no fix PR, raised again once its last
+  fix PR closes unmerged; a combined-change review that
   never arrived until a verdict for that head does; an operator step until a
   person confirms it), and the hub closes the rest as `cause_gone` before
   the pass's wakes go out. A released, cancelled or resumed run's sev1 thus

@@ -207,3 +207,44 @@ func TestAnOperatorStepsConfirmCardClosesOnceAPersonConfirmsIt(t *testing.T) {
 		t.Fatalf("card %s closed for %q, want closed because its cause is gone", open[0].ID, reason)
 	}
 }
+
+// TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged pins
+// the needs-human escalation of a run that failed before its rollout and got
+// no fix in time: a fix pull request closes it, and once that pull request
+// closes unmerged the run again waits for a diagnosis, so the escalation is
+// open again.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+func TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	x := newRCHost(t, g)
+	x.until(run.RunID, hubstore.ReleaseRunRetrying, 15)
+	g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseSupervisorWait)
+	x.supClock.advance(hubsupervisor.ReleaseSupervisorWait)
+	x.pass()
+	open := x.open(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(open) != 1 || open[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("release run escalations = %+v, want the missing diagnosis's sev1 open", x.sup.state().Escalations)
+	}
+
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 11, Title: "fix(hub): main CI", HeadRef: "fix/ci", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, "internal/hub/ci.go")
+	x.pass()
+	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 0 {
+		t.Fatalf("open escalations = %+v, want the diagnosis's sev1 closed while a fix is on its way", got)
+	}
+
+	// The fix closes unmerged: the run waits for a diagnosis again.
+	g.f.setPR(repoID, 11, func(p *fakeRCPR) { p.closed = true })
+	for range 3 {
+		x.pass()
+	}
+	if got := g.run(t, run.RunID).State; got != hubstore.ReleaseRunRetrying {
+		t.Fatalf("run is %s, want it still retrying", got)
+	}
+	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 1 || got[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("open escalations = %+v, want the missing diagnosis's sev1 open again", got)
+	}
+}

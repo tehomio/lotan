@@ -466,7 +466,8 @@ var ReleaseRunLevelKinds = []string{WakeReleaseNeedsHuman, WakeReleaseStepFailed
 // although they raised them once, on an earlier pass. A run stands behind
 // its needs-human escalations while it needs a human; its freeze while it
 // retries or rolls back; the needs-human escalation of its missing
-// diagnosis while it retries with no fix pull request; that of a combined
+// diagnosis while it retries with no fix pull request (raised again once its
+// last fix pull request closes unmerged); that of a combined
 // review nobody posted while the review is still missing; and that of an
 // operator step while the step waits for its confirmation. A released,
 // cancelled or resumed run stands behind none of those, so level pruning
@@ -616,9 +617,10 @@ func (r *rcRepo) wake(kind string, sev supervisorflows.WakeSeverity, target, sum
 	})
 }
 
-// wakeKey is the dedup key of the repository's wake of kind about target.
+// wakeKey is the dedup key of the repository's wake of kind about target,
+// bounded as the stored key is so a standing key matches it.
 func (r *rcRepo) wakeKey(kind, target, dedupPart string) string {
-	return strings.Join([]string{ReleaseRunFlowName, kind, r.repo.HubRepoID, target, dedupPart}, "|")
+	return supervisorflows.Scrub(strings.Join([]string{ReleaseRunFlowName, kind, r.repo.HubRepoID, target, dedupPart}, "|"), supervisorflows.MaxWakeDedupKeyBytes)
 }
 
 // stands records that a run still stands behind the escalation of kind about

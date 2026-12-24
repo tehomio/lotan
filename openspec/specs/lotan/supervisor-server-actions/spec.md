@@ -894,12 +894,17 @@ A release SHALL have at most 3 attempts including the first. A retry SHALL proce
 
 ### Requirement: A release run's escalations close once the run moves on
 
-A release run's escalations SHALL close by themselves, as cause_gone, once the run no longer stands behind them. Each controller pass SHALL keep a run's needs-human escalations while it needs a human, its train freeze while it retries or rolls back, and the escalation of a missing combined-change review or an unconfirmed operator step while that persists; it SHALL close the rest before its wakes go out.
+A release run's escalations SHALL close by themselves, as cause_gone, once the run no longer stands behind them. Each controller pass SHALL keep a run's needs-human escalations while it needs a human, its train freeze while it retries or rolls back, and the escalation of a missing diagnosis, a missing combined-change review or an unconfirmed operator step while that persists; it SHALL close the rest before its wakes go out. A missing diagnosis whose fix pull request closed unmerged, leaving the retrying run without a fix, SHALL escalate again.
 
 #### Scenario: A resumed run's sev1 closes when it releases
 
 - **WHEN** a run that needs a human raised its sev1, a person answered it, and later resumes the run, which then releases
 - **THEN** the escalation stays open while the run needs the human, and closes as cause_gone, forgetting the answer, on the pass that sees the run move on
+
+#### Scenario: A missing diagnosis escalates again when its fix closes unmerged
+
+- **WHEN** a retrying run escalated its missing diagnosis, a fix pull request labelled for the run then opened, and that pull request later closed without merging
+- **THEN** the escalation closes as cause_gone while the fix is open, and is open again on the pass that sees the run left without a fix
 
 ### Requirement: Server-hosted deterministic DevOps flow and migration v10 time-series store
 
