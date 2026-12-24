@@ -319,12 +319,13 @@ restart reports the version the test chose and the operator job's OIDC token
 is signed by a test key. The fake forge's release routes and the GitOps
 repository are in `internal/itest/seam_hub_release_forge_test.go`.
 
-Two legs of other scenarios run their own release run on the same world
-(`rcWorld`; the legs are in
-`internal/itest/seam_hub_release_legs_test.go`). The hub follow leg of
-`IT-HUB-03` runs a `[server] mode = "worker"` loop with
-`[update] follow = "hub"`. The loop runs from a private copy of the test-only
-lotan (`internal/itest/seamlotan`, built as release 0.20.0; the suite's
+`IT-HUB-24` and a leg of `IT-HUB-12` run their own release run on the same
+world (`rcWorld`; they are in `internal/itest/seam_hub_release_legs_test.go`).
+`IT-HUB-24`, the hub follow journey, runs a `[server] mode = "worker"` loop
+with `[update] follow = "hub"`. It was a leg of `IT-HUB-03` until its two
+worker updates and its hub restart took most of that scenario's budget on a
+slow runner, so it has a budget of its own. The loop runs from a private copy
+of the test-only lotan (`internal/itest/seamlotan`, built as release 0.20.0; the suite's
 shared binaries are never swapped). Once the restarted hub verifies the
 rollout, the controller publishes the early host group's fleet target. The
 worker drains, downloads release v0.21.0 through the `gh` shim, checks its
@@ -335,7 +336,11 @@ worker reports 0.21.0. After the supervisor fails the soak and the rollback
 PR merges, the rollback target takes the worker back to its own 0.20.0
 snapshot and holds 0.21.0. The test-only lotan steps the hub follow every
 50ms through `cli.WithFollowInterval`. A lotan built as the release builds it
-has no such switch (`TestHarnessReleaseLotanHasNoSeamSwitch`).
+has no such switch (`TestHarnessReleaseLotanHasNoSeamSwitch`). Under `-race`
+the test-only lotan runs itself again with `GORACE=atexit_sleep_ms=0` when its
+environment has none, because the updater runs its children (the assets
+reconcile and the health probes) with an allowlisted environment that drops
+`GORACE`, and each of them would otherwise sleep a second at exit.
 
 The release control leg of `IT-HUB-12` runs under `release_pr_merge =
 "human"`. A run's approved plan merges its minor Release Please PR with no
