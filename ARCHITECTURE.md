@@ -351,6 +351,22 @@ which journals the agent's lifetime and forwards signals.
   The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
+- **Browser session and origins.** The dashboard signs in for an
+  `HttpOnly`, `SameSite=Strict` `lotan_session` cookie derived from the admin
+  token. Because a browser attaches that cookie on another page's behalf,
+  `checkCookieOrigin` (`internal/hubserver/origin.go`) refuses with
+  `403 forbidden-origin` any cookie-authenticated state-changing request (any
+  method but `GET`, `HEAD`, `OPTIONS`, `TRACE`) whose `Origin` is neither the
+  request host nor an exact scheme, host and port entry of
+  `--allowed-origins`. The check runs before any handler or audit row, in
+  `requireAuth`, `authenticateWebhookRoute` (alert and defect ingest routes)
+  and the session `DELETE`. Bearer requests and `--insecure-no-auth` skip it.
+  `--allowed-origins` is the one list of cross-origin callers: `corsHandler`
+  gives listed origins credentialed CORS on `/api/` (the event stream
+  included) and answers their preflight before authentication, refusing any
+  other preflight; terminal attach and its WebSocket accept only the same
+  origins. `ValidateAllowedOrigins` stops startup on an entry that is not
+  `http(s)://host[:port]`.
 - **Push webhook credentials.** A per-source webhook Bearer secret
   (`RoleWebhook`) is checked in constant time by `WebhookRegistry` for
   `POST /api/v1/alerts/webhook/{source}` and by `DefectWebhookRegistry` for
@@ -1505,6 +1521,8 @@ unavailable instead of running the agent unsandboxed.
 - A supervisor token never runs a guarded mutation covered by an admin's release
   ownership.
 - `X-Lotan-Actor` is an audit hint only and never grants authorization.
+- A state change authenticated by the browser session cookie never runs
+  without a same-host or `--allowed-origins` `Origin`.
 - A supervisor unparks a gated bead (deploy or `never_unattended`) only with
   an approved decision targeting that bead; the unblock flow only surfaces
   `park-resolved` wakes and never unparks a bead.
