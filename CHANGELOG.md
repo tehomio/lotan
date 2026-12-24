@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.0](https://github.com/tehomio/lotan/compare/v0.23.1...v0.24.0) (2026-12-24)
+
+
+### Features
+
+* **61j9y:** [epic] Hub sign-in through OpenID Connect (hub-oidc-login) ([#800](https://github.com/tehomio/lotan/issues/800)) ([7cf828b](https://github.com/tehomio/lotan/commit/7cf828bc4866a421b989ca868136272f8eb054af))
+
 ## [0.23.1](https://github.com/tehomio/lotan/compare/v0.23.0...v0.23.1) (2026-12-24)
 
 
