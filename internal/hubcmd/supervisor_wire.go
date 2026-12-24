@@ -165,9 +165,10 @@ func (c SupervisorConfig) rotateExecutor() *hubrotate.Executor {
 }
 
 // securityWebhookRegistry returns the configured security-ingest webhook
-// registry, or nil when no security webhooks are configured.
+// registry, or nil when the security flow is disabled or no security webhooks
+// are configured.
 func (c SupervisorConfig) securityWebhookRegistry(repos hubsupervisor.RepoStore) *hubsupervisor.SecurityWebhookRegistry {
-	if len(c.SecurityWebhooks) == 0 {
+	if !c.SecurityFlow || len(c.SecurityWebhooks) == 0 {
 		return nil
 	}
 	return &hubsupervisor.SecurityWebhookRegistry{

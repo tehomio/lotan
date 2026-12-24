@@ -163,7 +163,8 @@ refused with `403`. The audit log records `security.rotate`, `security.ingest`,
 `security.audit` and `approval.decide`.
 
 A sketch of the server configuration (see `lotan-server --help` for the
-`--supervisor-config` flag):
+`--supervisor-config` flag). A `[security.ingest.webhooks.*]` table without
+`[flows.security] enabled = true` is refused with exit `2`:
 
 ```toml
 [flows.security]

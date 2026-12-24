@@ -976,6 +976,15 @@ key = "password"
 `,
 				wantErr: "needs a [vault] table",
 			},
+			{
+				name: "security webhooks without flow",
+				doc: `
+[security.ingest.webhooks.gitleaks]
+format = "gitleaks"
+secret_file = "` + secretLink + `"
+`,
+				wantErr: "requires [flows.security] enabled = true",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

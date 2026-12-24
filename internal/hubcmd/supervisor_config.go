@@ -942,6 +942,9 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 			return SupervisorConfig{}, err
 		}
 	}
+	if err := cfg.validateSecurityFlow(); err != nil {
+		return SupervisorConfig{}, err
+	}
 	if len(raw.Repos) > 0 {
 		if err := cfg.applyRepos(raw.Repos); err != nil {
 			return SupervisorConfig{}, err
@@ -1513,6 +1516,13 @@ func (c *SupervisorConfig) applyAlerts(a alertsTable) error {
 func (c *SupervisorConfig) validateDefectsFlow() error {
 	if len(c.DefectWebhooks) > 0 && !c.DefectsFlow {
 		return errors.New("defects.webhooks: configuring webhooks requires [flows.defects] enabled = true")
+	}
+	return nil
+}
+
+func (c *SupervisorConfig) validateSecurityFlow() error {
+	if len(c.SecurityWebhooks) > 0 && !c.SecurityFlow {
+		return errors.New("security.ingest.webhooks: configuring webhooks requires [flows.security] enabled = true")
 	}
 	return nil
 }
