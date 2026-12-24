@@ -933,6 +933,13 @@ type blanketRoute struct {
 
 func newBlanketRoute(t *testing.T, st hubstore.Store, records ...beads.Record) *blanketRoute {
 	t.Helper()
+	return newBlanketRouteChecking(t, st, func(context.Context, hubstore.Repo, string) error { return nil }, records...)
+}
+
+// newBlanketRouteChecking is newBlanketRoute with commitCheck as the route's
+// DeployCommitCheck.
+func newBlanketRouteChecking(t *testing.T, st hubstore.Store, commitCheck func(context.Context, hubstore.Repo, string) error, records ...beads.Record) *blanketRoute {
+	t.Helper()
 	seedRepo(t, st)
 	marker := filepath.Join(t.TempDir(), "deploys")
 	prog := filepath.Join(t.TempDir(), "deploy.sh")
@@ -942,7 +949,7 @@ func newBlanketRoute(t *testing.T, st hubstore.Store, records ...beads.Record) *
 	writer := newFakeBeadWriter(records...)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st,
 		Deployer:          &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{prog}, RequireApproval: true}}},
-		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+		DeployCommitCheck: commitCheck,
 		BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
 	b := &blanketRoute{t: t, st: st, base: base, sup: mint(t, st, "sup", RoleSupervisor, actionRepo), marker: marker}
 	b.grant(true)
@@ -1016,6 +1023,62 @@ func (b *blanketRoute) refusedFor(bead string) string {
 // label, plus opts.
 func deployBead(id string, opts ...beads.BeadOption) beads.Record {
 	return beads.Bead(id, "Deploy "+id, append([]beads.BeadOption{beads.WithLabels([]string{"deploy"})}, opts...)...)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// An admin taking release ownership while the route waits on git stops the
+// supervisor's deploy: the grant never runs a deploy the release owner holds.
+func TestBlanketDeployRouteRefusesReleaseOwnershipTakenDuringCommitCheck(t *testing.T) {
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	b := newBlanketRouteChecking(t, openTestStore(t), func(context.Context, hubstore.Repo, string) error {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil
+	}, deployBead("x-1"))
+	type reply struct {
+		code int
+		body map[string]any
+		err  error
+	}
+	done := make(chan reply, 1)
+	go func() {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, b.base+actionRepoURL+"/deploy",
+			strings.NewReader(`{"adapter":"prod","beadId":"x-1","deploySha":"1234567"}`))
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+b.sup)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out map[string]any
+		err = json.NewDecoder(resp.Body).Decode(&out)
+		done <- reply{resp.StatusCode, out, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("deploy answered before its commit check: %d %v %v", got.code, got.body, got.err)
+	}
+	code, body := apiJSON(t, http.MethodPut, b.base+actionRepoURL+"/release-owner", testToken, `{"note":"manual release"}`)
+	close(release)
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+	if got.code != http.StatusConflict || got.body["error"] != codeReleaseOwnedByOther || b.runs() != 0 {
+		t.Fatalf("deploy after release ownership was taken mid-check = %d %v (runs=%d), want 409 %s and no run", got.code, got.body, b.runs(), codeReleaseOwnedByOther)
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence

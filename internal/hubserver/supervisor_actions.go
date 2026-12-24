@@ -2631,6 +2631,15 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			blanket = nil
 		}
 	}
+	// Release ownership was read before the commit check, which may wait on
+	// git: an admin taking ownership meanwhile must still stop this deploy.
+	// An unreadable record refuses a non-admin caller (fail closed).
+	own, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
@@ -2772,20 +2781,11 @@ func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st 
 	body deployRequest, commit, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
 ) {
 	if !found {
-		details, _ := json.Marshal(map[string]any{
-			"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
-			"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
-		})
-		created, err := st.PutApproval(r.Context(), hubstore.Approval{
-			HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy, TargetRef: target,
-			Summary: fmt.Sprintf("Deploy %s for %s", body.Adapter, target), DetailsJSON: string(details), CreatedAt: s.auth.now(),
-		})
-		if err != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "deploy needs approval and no approval card could be opened: "+err.Error())
+		opened, ok := s.openDeployCard(w, r, st, repo, ev, body, commit, target, approval, res)
+		if !ok {
 			return
 		}
-		approval = created
-		s.publish(ChangeApprovals, repo.HubRepoID)
+		approval = opened
 	}
 	ev.Outcome, ev.Reason = AuditDenied, cause.Error()
 	if m, ok := ev.Detail.(map[string]any); ok {
@@ -2798,6 +2798,43 @@ func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st 
 		ApprovalID string `json:"approvalId"`
 		Approval   string `json:"approval"`
 	}{"approval-required", cause.Error(), approval.ApprovalID, approval.Status})
+}
+
+// openDeployCard returns the pending card a deploy refused for want of
+// approval names. When the refused card was settled under a blanket grant,
+// it reuses a fresh card a concurrent retry opened after it; otherwise it
+// opens one. ok=false means it already answered 500.
+func (s *Server) openDeployCard(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
+	body deployRequest, commit, target string, settled hubstore.Approval, res hubdeploy.Result,
+) (hubstore.Approval, bool) {
+	// Serialize find-then-open so concurrent retries past the same settled
+	// card open one fresh card; held only across the store list and put.
+	s.deployCardMu.Lock()
+	defer s.deployCardMu.Unlock()
+	if blanketSettledCard(settled) {
+		successor, ok, err := deploySuccessor(r.Context(), st, repo.HubRepoID, target, body.Adapter, commit, settled)
+		if err != nil {
+			s.failInternal(w, r, ev, err)
+			return hubstore.Approval{}, false
+		}
+		if ok && !blanketSettledCard(successor) {
+			return successor, true
+		}
+	}
+	details, _ := json.Marshal(map[string]any{
+		"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
+		"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
+	})
+	created, err := st.PutApproval(r.Context(), hubstore.Approval{
+		HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy, TargetRef: target,
+		Summary: fmt.Sprintf("Deploy %s for %s", body.Adapter, target), DetailsJSON: string(details), CreatedAt: s.auth.now(),
+	})
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", "deploy needs approval and no approval card could be opened: "+err.Error())
+		return hubstore.Approval{}, false
+	}
+	s.publish(ChangeApprovals, repo.HubRepoID)
+	return created, true
 }
 
 // ---- approvals ----
