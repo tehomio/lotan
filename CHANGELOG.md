@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.22.0](https://github.com/tehomio/lotan/compare/v0.21.0...v0.22.0) (2026-12-24)
+
+
+### Features
+
+* **3yyzy:** [epic] User scope is the default Lotan install for every repository except tehomio/lotan (user-scope-default-install) ([#753](https://github.com/tehomio/lotan/issues/753)) ([f282bb2](https://github.com/tehomio/lotan/commit/f282bb26881a66664ec0f7fb92b4e8875890d083))
+
+
+### Bug Fixes
+
+* **devops:** correct standalone run time and add archived factory velocity ([#750](https://github.com/tehomio/lotan/issues/750)) ([b5d48f5](https://github.com/tehomio/lotan/commit/b5d48f5ffa29efcb17e25442b28abbf082755047))
+* **devops:** export all 18 hub DevOps metrics; keep stored ingests 200 ([#751](https://github.com/tehomio/lotan/issues/751)) ([4ad4c7b](https://github.com/tehomio/lotan/commit/4ad4c7b769acb17de52da92d696b616ba6b46e15))
+
 ## [0.21.0](https://github.com/tehomio/lotan/compare/v0.20.4...v0.21.0) (2026-12-24)
 
 
