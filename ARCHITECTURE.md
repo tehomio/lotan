@@ -127,8 +127,14 @@ which journals the agent's lifetime and forwards signals.
   plans (`hub_release_plans`), release-candidate qualifications
   (`hub_release_qualifications`), and ringed promotions
   (`hub_release_promotions`). Each table references `hub_repos` with
-  `ON DELETE CASCADE`. The hub keeps registered clients and their last pushed
-  state in memory only.
+  `ON DELETE CASCADE`. Browser sign-in sessions (`SessionStore` on `Store`,
+  `hub_sessions`, hub migration v13) are hub-wide, not per repository. Each
+  row holds a non-secret session ID, the identity provider subject, a fixed
+  `viewer`, `operator`, or `admin` role, and caller-chosen idle and absolute
+  deadlines; a lookup slides the idle deadline but never past the absolute
+  one. Sessions are revoked by ID, by secret hash, or for every session of a
+  subject. Audit rows carry `actor_subject` for signed-in people. The hub
+  keeps registered clients and their last pushed state in memory only.
 - **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
   `Store`, persists CI run, job, test, and regression time series in
   `hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, and
@@ -276,7 +282,9 @@ which journals the agent's lifetime and forwards signals.
 - **Hub credentials.** `internal/hubserver` authenticates gRPC and HTTP
   callers with a bearer token from a private token file or with per-worker
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
-  `admin`, or `supervisor` role. Built-in credentials, hub-initiated actors,
+  `admin`, or `supervisor` role. It likewise stores only the SHA-256 hash of a
+  browser session secret (`NewSessionSecret`); the `viewer` and `operator`
+  roles are valid for sessions only, never for a bearer token. Built-in credentials, hub-initiated actors,
   and unauthenticated calls use reserved actor names (`admin-token-file`,
   `dashboard`, `insecure-no-auth`, `unauthenticated`, `lotan-server`,
   `hubsupervisor`, `hubcloseout`, `lotan-server:reconcile`). `MintToken` and
@@ -363,6 +371,22 @@ which journals the agent's lifetime and forwards signals.
   PKCE and a single-use state and nonce bound to the browser, and verifies the
   ID token's signature, issuer, audience, expiry and nonce before it maps the
   identity to a role.
+- **Browser session and origins.** The dashboard signs in for an
+  `HttpOnly`, `SameSite=Strict` `lotan_session` cookie derived from the admin
+  token. Because a browser attaches that cookie on another page's behalf,
+  `checkCookieOrigin` (`internal/hubserver/origin.go`) refuses with
+  `403 forbidden-origin` any cookie-authenticated state-changing request (any
+  method but `GET`, `HEAD`, `OPTIONS`, `TRACE`) whose `Origin` is neither the
+  request host nor an exact scheme, host and port entry of
+  `--allowed-origins`. The check runs before any handler or audit row, in
+  `requireAuth`, `authenticateWebhookRoute` (alert and defect ingest routes)
+  and the session `DELETE`. Bearer requests and `--insecure-no-auth` skip it.
+  `--allowed-origins` is the one list of cross-origin callers: `corsHandler`
+  gives listed origins credentialed CORS on `/api/` (the event stream
+  included) and answers their preflight before authentication, refusing any
+  other preflight; terminal attach and its WebSocket accept only the same
+  origins. `ValidateAllowedOrigins` stops startup on an entry that is not
+  `http(s)://host[:port]`.
 - **Push webhook credentials.** A per-source webhook Bearer secret
   (`RoleWebhook`) is checked in constant time by `WebhookRegistry` for
   `POST /api/v1/alerts/webhook/{source}` and by `DefectWebhookRegistry` for
@@ -1529,6 +1553,8 @@ unavailable instead of running the agent unsandboxed.
 - A supervisor token never runs a guarded mutation covered by an admin's release
   ownership.
 - `X-Lotan-Actor` is an audit hint only and never grants authorization.
+- A state change authenticated by the browser session cookie never runs
+  without a same-host or `--allowed-origins` `Origin`.
 - A supervisor unparks a gated bead (deploy or `never_unattended`) only with
   an approved decision targeting that bead; the unblock flow only surfaces
   `park-resolved` wakes and never unparks a bead.

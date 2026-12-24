@@ -83,8 +83,9 @@ type Options struct {
 	// AllowUnauthenticated turns authentication off (--insecure-no-auth).
 	// The WebSocket Origin guard still applies.
 	AllowUnauthenticated bool
-	// AllowedOrigins are extra host[:port] (or scheme://host[:port]) origins
-	// a terminal attach may come from besides the hub's own host.
+	// AllowedOrigins are extra http(s)://host[:port] origins (exact scheme and
+	// host match) allowed credentialed CORS, cookie-authenticated changes and
+	// terminal attach besides the hub's own host.
 	AllowedOrigins []string
 	// Store is the hub store holding per-worker tokens; nil disables
 	// per-worker credentials and the /api/v1/tokens routes (503).
@@ -198,8 +199,8 @@ type Server struct {
 	mux  *http.ServeMux
 	log  *slog.Logger
 	auth *authenticator
-	// origins is AllowedOrigins normalized to lowercase host[:port].
-	origins []string
+	// origins is AllowedOrigins normalized to scheme://host[:port] (origin.go).
+	origins map[string]struct{}
 	// releaseMergeMu serializes the claim step of a release-pr-merge approval
 	// (in-flight re-check, ResolveApproval, row -> merging) across repos; it is
 	// never held across forge I/O.
@@ -263,7 +264,7 @@ func New(opts Options) *Server {
 	hubpb.RegisterHubServiceServer(gs, svc)
 	s := &Server{
 		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log,
-		auth: auth, origins: normalizeOrigins(opts.AllowedOrigins),
+		auth: auth, origins: parseAllowedOrigins(opts.AllowedOrigins),
 	}
 	s.routes()
 	if ns, ok := opts.Store.(*NotifyStore); ok {
@@ -331,7 +332,7 @@ func (s *Server) SupervisorCall(ctx context.Context, supervisorID string, cmd *h
 // http.DefaultServeMux, so the /debug handlers grpc's tracing registers there
 // are not served.
 func (s *Server) Handler() http.Handler {
-	api := s.requireAuth(s.mux)
+	api := s.corsHandler(s.requireAuth(s.mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
 			s.grpc.ServeHTTP(w, r)

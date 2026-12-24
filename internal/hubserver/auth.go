@@ -22,7 +22,6 @@ import (
 	"time"
 	"unicode"
 
-	"golang.org/x/net/websocket"
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/unicode/norm"
 	"google.golang.org/grpc"
@@ -325,6 +324,10 @@ type Principal struct {
 
 	// viaFile marks the admin --token-file (or its session cookie).
 	viaFile bool
+	// viaCookie marks a browser session cookie: the credential a page on
+	// another origin can make the browser attach, so requireAuth ties a
+	// state-changing request to an allowed Origin (checkCookieOrigin).
+	viaCookie bool
 }
 
 // AllowsRepo reports whether p may act for the repository name ("owner/repo").
@@ -489,7 +492,7 @@ func (a *authenticator) httpPrincipal(r *http.Request) (Principal, error) {
 			}
 		}
 		if ok {
-			return Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorDashboard, viaFile: true}, nil
+			return Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorDashboard, viaFile: true, viaCookie: true}, nil
 		}
 	}
 	return Principal{}, firstErr
@@ -747,6 +750,9 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 				return
 			}
+			if !s.checkCookieOrigin(w, r, p) {
+				return
+			}
 			// Attach the principal first so a supervisor denial is audited
 			// against it.
 			r = withRequestActor(r, p)
@@ -869,6 +875,12 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 		return r, false
 	case err == nil:
+		// A browser attaches the session cookie to a cross-site POST on its
+		// own, so a cookie principal here needs the same Origin as any other
+		// cookie-authenticated change, before the handler or an audit row.
+		if !s.checkCookieOrigin(w, r, p) {
+			return r, false
+		}
 		r = withRequestActor(r, p)
 		switch p.Role {
 		case RoleAdmin, RoleSupervisor:
@@ -1303,8 +1315,13 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleSessionDelete clears the session cookie.
+// handleSessionDelete clears the session cookie. Like any other change made
+// with that cookie, it needs an allowed Origin.
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.auth.disabled && hasSessionCookie(r) &&
+		!s.checkCookieOrigin(w, r, Principal{viaCookie: true}) {
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookie, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
@@ -1312,52 +1329,8 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// originAllowed reports whether r's Origin is an http(s) origin whose host is
-// r.Host or one of AllowedOrigins. A missing Origin is refused, with or
-// without authentication.
-func (s *Server) originAllowed(r *http.Request) bool {
-	raw := r.Header.Get("Origin")
-	if raw == "" {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return false
-	}
-	host := strings.ToLower(u.Host)
-	if host == strings.ToLower(r.Host) {
-		return true
-	}
-	for _, allowed := range s.origins {
-		if host == allowed {
-			return true
-		}
-	}
-	return false
-}
-
-// checkWSOrigin is the WebSocket handshake check (the same rule again, in
-// case the handler is ever reached another way).
-func (s *Server) checkWSOrigin(_ *websocket.Config, r *http.Request) error {
-	if !s.originAllowed(r) {
-		return errors.New("websocket origin not allowed")
-	}
-	return nil
-}
-
-// normalizeOrigins lowercases host[:port] and scheme://host[:port] entries
-// to host[:port]; empty entries are dropped.
-func normalizeOrigins(in []string) []string {
-	var out []string
-	for _, o := range in {
-		o = strings.ToLower(strings.TrimSpace(o))
-		if i := strings.Index(o, "://"); i >= 0 {
-			o = o[i+3:]
-		}
-		o = strings.TrimSuffix(o, "/")
-		if o != "" {
-			out = append(out, o)
-		}
-	}
-	return out
+// hasSessionCookie reports whether r carries the browser session cookie.
+func hasSessionCookie(r *http.Request) bool {
+	_, err := r.Cookie(SessionCookie)
+	return err == nil
 }

@@ -183,7 +183,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	forgetAfter := flags.Duration("forget-after", forgetDefault, "silence after which a client is dropped (0 keeps stale clients until forgotten)")
 	tokenFile := flags.String("token-file", envString(envTokenFile, config.DefaultServerTokenFile()), "private (0600) bearer-token file; created when missing")
 	insecureNoAuth := flags.Bool("insecure-no-auth", false, "serve the API and gRPC without authentication (trusted networks only)")
-	allowedOrigins := flags.StringSlice("allowed-origins", nil, "extra origins (host[:port] or scheme://host[:port]) allowed to attach terminals")
+	allowedOrigins := flags.StringSlice("allowed-origins", nil, "extra origins (http(s)://host[:port]) allowed credentialed CORS, cookie-authenticated changes and terminal attach")
 	doltTLS := flags.String("dolt-tls", envString(envDoltTLS, ""), "TLS mode for shared Dolt trackers: empty (none), true, skip-verify or preferred")
 	dispatchFlags := BindServeFlags(flags)
 	if err := flags.Parse(args); err != nil {
@@ -199,6 +199,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		return usageErr(flags, errors.New("--stale-after must be positive"))
 	case *forgetAfter < 0 || (*forgetAfter > 0 && *forgetAfter <= *staleAfter):
 		return usageErr(flags, errors.New("--forget-after must be 0 or longer than --stale-after"))
+	}
+	if err := hubserver.ValidateAllowedOrigins(*allowedOrigins); err != nil {
+		return usageErr(flags, fmt.Errorf("--allowed-origins: %w", err))
 	}
 	cfg, err := dispatchFlags.Resolve()
 	if err != nil {
