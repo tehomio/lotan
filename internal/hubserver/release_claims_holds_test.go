@@ -193,6 +193,17 @@ func TestOperatorStepClaimHonoursHoldsFreezesAndCollisions(t *testing.T) {
 			if got.Status != hubstore.ReleaseStepDispatched || got.ExternalRef != "" {
 				t.Fatalf("step after a refused claim = %+v, want still dispatched", got)
 			}
+			var detail map[string]any
+			if err := json.Unmarshal([]byte(got.DetailJSON), &detail); err != nil {
+				t.Fatalf("unmarshal step detail: %v", err)
+			}
+			claimHeld, _ := detail[ReleaseStepClaimHeldKey].(string)
+			if tc.code == http.StatusConflict && claimHeld == "" {
+				t.Fatalf("step detail = %v, want %q recorded on 409 hold refusal", detail, ReleaseStepClaimHeldKey)
+			}
+			if tc.code == http.StatusServiceUnavailable && claimHeld != "" {
+				t.Fatalf("step detail = %v, want %q absent on 503 store error", detail, ReleaseStepClaimHeldKey)
+			}
 			if r := f.runs.reported(); len(r) != 0 {
 				t.Fatalf("controller told of %v, want no claimed step", r)
 			}

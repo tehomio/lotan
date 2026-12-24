@@ -1048,6 +1048,7 @@ type rcDetail struct {
 	Stops      []releasecontrol.Stop `json:"stops,omitempty"`
 	NeedsHuman bool                  `json:"needs_human,omitempty"`
 	HandledAt  *time.Time            `json:"handled_at,omitempty"`
+	ResumedAt  *time.Time            `json:"resumed_at,omitempty"`
 
 	// prepare and merge
 	ItemPRs   map[string]int         `json:"item_prs,omitempty"`
@@ -1093,12 +1094,13 @@ type rcDetail struct {
 	DispatchedAt *time.Time `json:"dispatched_at,omitempty"`
 	NonceVoided  bool       `json:"nonce_voided,omitempty"`
 	JobDoneAt    *time.Time `json:"job_done_at,omitempty"`
-	// Claim, Plan and Result are written by the hub's claim and result
-	// routes (hubserver.ReleaseStepClaimKey, ReleaseStepPlanKey and
-	// ReleaseStepResultKey); the controller only keeps them.
-	Claim  json.RawMessage `json:"claim,omitempty"`
-	Plan   json.RawMessage `json:"plan,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
+	// Claim, ClaimHeld, Plan and Result are written by the hub's claim and
+	// result routes (hubserver.ReleaseStepClaimKey, ReleaseStepClaimHeldKey,
+	// ReleaseStepPlanKey and ReleaseStepResultKey); the controller only keeps them.
+	Claim     json.RawMessage `json:"claim,omitempty"`
+	ClaimHeld string          `json:"claim_held,omitempty"`
+	Plan      json.RawMessage `json:"plan,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
 
 	// soak and fleet
 	EarlyGeneration uint32     `json:"early_generation,omitempty"`
@@ -1117,16 +1119,20 @@ type rcDetail struct {
 	// FluxWaitSince is when the rollout first waited for Flux's pull
 	// request of its tag (rolloutPRNumber).
 	FluxWaitSince *time.Time `json:"flux_wait_since,omitempty"`
+	// PinWaitSince is when a staged-monorepo rollout first waited for its
+	// instance pin pull request (rolloutInstancePin).
+	PinWaitSince *time.Time `json:"pin_wait_since,omitempty"`
 
 	// fix
-	FailedStep  string         `json:"failed_step,omitempty"`
-	FailedAt    *time.Time     `json:"failed_at,omitempty"`
-	BaseSHA     string         `json:"base_sha,omitempty"`
-	FixPRs      []int          `json:"fix_prs,omitempty"`
-	RefusedPRs  []int          `json:"refused_fix_prs,omitempty"`
-	FrozenPlans []rcFrozenPlan `json:"frozen_plans,omitempty"`
-	HeldVersion string         `json:"held_version,omitempty"`
-	EscalatedAt *time.Time     `json:"escalated_at,omitempty"`
+	FailedStep  string            `json:"failed_step,omitempty"`
+	FailedAt    *time.Time        `json:"failed_at,omitempty"`
+	BaseSHA     string            `json:"base_sha,omitempty"`
+	FixPRs      []int             `json:"fix_prs,omitempty"`
+	FixPRHeads  map[string]string `json:"fix_pr_heads,omitempty"`
+	RefusedPRs  []int             `json:"refused_fix_prs,omitempty"`
+	FrozenPlans []rcFrozenPlan    `json:"frozen_plans,omitempty"`
+	HeldVersion string            `json:"held_version,omitempty"`
+	EscalatedAt *time.Time        `json:"escalated_at,omitempty"`
 	// Rank numbers the run's failures across its attempts (failureRank).
 	Rank    int             `json:"rank,omitempty"`
 	Changes []rcFixChange   `json:"changes,omitempty"`
@@ -1144,6 +1150,12 @@ func (d *rcDetail) keepRouteKeys(stored string) {
 	} {
 		if v, ok := obj[key]; ok {
 			*dst = v
+		}
+	}
+	if v, ok := obj[hubserver.ReleaseStepClaimHeldKey]; ok {
+		var held string
+		if json.Unmarshal(v, &held) == nil && held != "" {
+			d.ClaimHeld = held
 		}
 	}
 }
@@ -1560,8 +1572,17 @@ func (r *rcRun) planAuthorizationOf(rollback bool) (*releasetrain.PlanAuthorizat
 				a.Reviews = append(a.Reviews, s.detail.combinedReviews()...)
 			case s.row.Kind == stepKindFix:
 				for _, pr := range s.detail.FixPRs {
-					if !slices.Contains(s.detail.RefusedPRs, pr) && !slices.Contains(a.FixPRs, pr) {
+					if slices.Contains(s.detail.RefusedPRs, pr) {
+						continue
+					}
+					if !slices.Contains(a.FixPRs, pr) {
 						a.FixPRs = append(a.FixPRs, pr)
+					}
+					if sha := strings.TrimSpace(s.detail.FixPRHeads[prKey(pr)]); sha != "" {
+						if a.FixPRHeads == nil {
+							a.FixPRHeads = map[int]string{}
+						}
+						a.FixPRHeads[pr] = sha
 					}
 				}
 			case attempt == run.Attempt && s.row.Kind == string(releasecontrol.StepRelease):

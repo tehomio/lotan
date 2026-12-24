@@ -7,11 +7,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -206,5 +209,96 @@ func TestReleaseControlKeepsAnUncheckedFixPROutOfTheRunsFixes(t *testing.T) {
 	auth, err := g.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
 	if err != nil || slices.Contains(auth.FixPRs, 12) {
 		t.Fatalf("authorization = %+v, %v; want the unchecked #12 kept out of the run's fixes", auth, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Only a checked fix pull request passes the run's hold
+// P2-5: A fix PR checked at head A is pinned to head A; if head B touches a gated path
+// and PRFiles fails transiently, CheckPlanAuthorization / hubcloseout.CheckMerge refuses head B
+// through the run's hold while head A remains allowed.
+func TestReleaseControlPinsCheckedFixPRHead(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+
+	const headA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const headB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 12, Title: "fix(hub): safe fix", HeadRef: "fix/safe", BaseRef: "main",
+		HeadSHA: headA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, "internal/hub/fix.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+
+	// Head B modifies a gated path, and PRFiles transiently fails.
+	g.f.setPR(repoID, 12, func(p *fakeRCPR) {
+		p.pr.HeadSHA = headB
+		p.files = []string{"internal/hub/fix.go", ".github/workflows/ci.yml"}
+		p.filesErr = errors.New("GitHub is down")
+	})
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+
+	auth, err := g.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(sha string) error {
+		return hubcloseout.CheckMerge(hubcloseout.MergeRequest{
+			Number: 12, HeadSHA: sha, Title: "fix(hub): safe fix", HeadRef: "fix/safe",
+			PRLabels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID},
+			Mode:     releasetrain.ModePatchOnly, ReleaseHold: true,
+			HoldRunID: run.RunID, HoldSetByHub: true,
+			Plan: auth, ChecksState: "SUCCESS",
+		})
+	}
+	if err := check(headB); err == nil {
+		t.Fatalf("CheckMerge(headB) = nil, want refused (unchecked head B)")
+	}
+	if err := check(headA); err != nil {
+		t.Fatalf("CheckMerge(headA) = %v, want allowed (checked head A)", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+// P3-4: Staged-monorepo rollout with no instance pin PR waits ReleaseMergeWaitTimeout
+// (excluding held time), then fails with stopMergeStuck, moves to needs_human, and emits WakeReleaseNeedsHuman.
+func TestReleaseControlStopsWhenInstancePinPRNeverOpens(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeStagedMonorepo), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 40)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if w, _ := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"])["waiting"].(string); !strings.Contains(w, "awaiting the instance pin pull request") {
+		t.Fatalf("rollout step waits on %q, want instance pin PR", w)
+	}
+
+	// Held time does not count towards the timeout.
+	setPersonHold(t, g, false, true)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	g.clk.t = g.clk.t.Add(2 * time.Hour)
+	g.tick(t)
+	setPersonHold(t, g, false, false)
+	for range int(hubsupervisor.ReleaseMergeWaitTimeout/time.Minute) - 5 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("run = %s before the wait ran out, want still rolling_out", got.State)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+	nh := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(nh[len(nh)-1].Summary, "no instance pin pull request of 0.16.0") {
+		t.Fatalf("needs-human wakes = %+v, want one about missing instance pin PR", nh)
 	}
 }
