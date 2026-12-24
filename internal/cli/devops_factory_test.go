@@ -111,36 +111,28 @@ func TestArchivedFactorySourceFoldsAnArchiveWithoutRecordAndWritesNothing(t *tes
 		archiveDir: func(supervisorflows.DevOpsTarget) string { return root },
 		phases:     func() (runrecord.PhaseMap, error) { return runrecord.PhaseMap{}, nil },
 	}
-	if _, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now); err != nil {
-		t.Fatal(err)
+	got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now)
+	// No summary.json: the folded run did not complete, so all of its wall
+	// time is waste and there is no completed build to take a p90 of.
+	if err != nil || got.Samples != 1 || got.RetryWasteRatio != 1 || got.BuildWallP90Seconds != 0 {
+		t.Fatalf("Velocity = %+v, %v; want the folded run counted as one wasted, uncompleted build", got, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, archive.RecordFilename)); !os.IsNotExist(err) {
 		t.Fatalf("the fold wrote record.json (stat err %v); the supervisor tick must not modify the archive", err)
 	}
 }
 
-func TestArchivedFactorySourceResolvesTheTargetRepoArchive(t *testing.T) {
+func TestStandaloneDevOpsFlowReadsArchivedFactoryVelocity(t *testing.T) {
+	repo, home := homeGitRepo(t)
+	writeLifecycleDevOps(t, repo, "[devops]\nenabled = true\n")
+	cfg := config.DefaultConfig(repo)
+	cfg.StateDir = t.TempDir()
+	cfg.Supervisor.DevOps.Enabled = true
 	now := time.Now().UTC()
-	stateDir := t.TempDir()
-	cfg := config.DefaultConfig(t.TempDir())
-	cfg.StateDir = stateDir
-	kit := newStandaloneDevOpsKit(nil, nil)
-	kit.configs["repo-1"] = cfg
 	writeArchivedRun(t, cfg.ArchiveDir(), "run-1", buildRecord("run-1", runrecord.OutcomeCompleted, now.Add(-time.Hour), 120, nil))
 
-	src := newArchivedFactorySource(kit)
-	got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{HubRepoID: "repo-1"}, now)
-	if err != nil || got.Samples != 1 || got.BuildWallP90Seconds != 120 {
-		t.Fatalf("Velocity = %+v, %v; want one 120s build from the repo's archive", got, err)
-	}
-	if _, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{HubRepoID: "other"}, now); err == nil {
-		t.Fatal("want an error for a repository the kit did not resolve")
-	}
-}
-
-func TestStandaloneDevOpsFlowReadsArchivedFactoryVelocity(t *testing.T) {
-	home := t.TempDir()
-	kit, err := newSupervisorFlowKitWithStore(config.DefaultConfig(t.TempDir()), home, config.Server{}, nil, supervisorrun.NewStore(home), nil, nil)
+	targets := staticTargets{{RepoRoot: repo, Local: true, Config: cfg}}
+	kit, err := newSupervisorFlowKitWithStore(cfg, home, config.Server{}, nil, supervisorrun.NewStore(home), targets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,11 +141,22 @@ func TestStandaloneDevOpsFlowReadsArchivedFactoryVelocity(t *testing.T) {
 		t.Fatal("devops flow is not registered")
 	}
 	flow, ok := f.(*supervisorflows.DevOpsFlow)
-	if !ok {
-		t.Fatalf("devops flow is %T, want *supervisorflows.DevOpsFlow", f)
+	if !ok || flow.Factory == nil {
+		t.Fatalf("devops flow = %T with Factory %v; want a DevOpsFlow wired with a factory velocity source", f, flow)
 	}
-	if _, ok := flow.Factory.(*archivedFactorySource); !ok {
-		t.Fatalf("DevOpsFlow.Factory = %T, want the archived-run factory velocity source", flow.Factory)
+	ctx := context.Background()
+	resolved, err := flow.Targets(ctx)
+	if err != nil || len(resolved) != 1 {
+		t.Fatalf("Targets = %+v, %v; want the one enabled repository", resolved, err)
+	}
+	got, err := flow.Factory.Velocity(ctx, resolved[0], now)
+	if err != nil || got.Samples != 1 || got.BuildWallP90Seconds != 120 {
+		t.Fatalf("Velocity = %+v, %v; want one 120s build from the repo's archive", got, err)
+	}
+	unresolved := resolved[0]
+	unresolved.HubRepoID = "not-a-resolved-repo"
+	if _, err := flow.Factory.Velocity(ctx, unresolved, now); err == nil {
+		t.Fatal("want an error for a repository the supervisor did not resolve")
 	}
 }
 
