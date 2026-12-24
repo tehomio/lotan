@@ -708,8 +708,10 @@ func openChildDir(dirFd int, name, prefix string, mode uint32) (fd int, refusal 
 // judged Unexpected that is a generated file nothing renders any more and
 // that still carries the generated marker: a private Pi wrapper below
 // .lotan/pi-resources/ (legacyPiWrapperPattern), a user render output below
-// RenderedPrefix, or a per-repository overlay agy agent (agy-ovl-*) whose
-// overlay or repository went away. Each removed path joins rep.Retired and
+// RenderedPrefix, a Gemini plugin skill wrapper
+// (adapters.UserGeminiSkillWrapperPath) for a skill the payload no longer
+// carries, or a per-repository overlay agy agent (agy-ovl-*) whose overlay or
+// repository went away. Each removed path joins rep.Retired and
 // leaves rep.Unexpected. An unmarked agy-ovl-* file is never removed: it stays
 // Unexpected for verify to report. No symlink is followed.
 func retireObsolete(t Target, before Report, rep *ReconcileReport) error {
@@ -738,6 +740,11 @@ func retirable(p string) bool {
 	switch {
 	case strings.HasPrefix(p, ".lotan/pi-resources/skills/"), strings.HasPrefix(p, RenderedPrefix):
 		return true
+	case strings.HasPrefix(p, geminiSkillsDir+"/"):
+		// Only the wrapper slot <name>/SKILL.md, as a release that dropped the
+		// skill left it behind; any other file there is not generated output.
+		name, ok := strings.CutSuffix(strings.TrimPrefix(p, geminiSkillsDir+"/"), "/SKILL.md")
+		return ok && name != "" && !strings.Contains(name, "/")
 	case strings.HasPrefix(p, adapters.UserAgyOverlayPrefix):
 		return !strings.Contains(strings.TrimPrefix(p, adapters.UserAgyOverlayPrefix), "/") && strings.HasSuffix(p, ".md")
 	}

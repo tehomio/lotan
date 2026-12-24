@@ -373,8 +373,11 @@ reconcile all share it:
   repository render) lints the owned pair it points at. The private
   `.lotan/pi-resources/` wrappers are no longer rendered: `verify` reports a
   marker-bearing leftover as `unexpected` and a user-scope reconcile retires
-  it. A rendered adapter is owned only while it carries the generated-adapter
-  marker.
+  it. So does a marker-bearing Gemini plugin skill wrapper
+  `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` that an older
+  release installed for a skill the payload no longer carries; an unmarked
+  file there stays `unexpected`. A rendered adapter is owned only while it
+  carries the generated-adapter marker.
 - **Overlay agy agents:** for every repository in `~/.lotan/repos.json` whose
   rendered root exists, each overlay-derived agy agent of its render (an
   add-mode overlay persona, or a core persona an overlay appends to or

@@ -21,6 +21,9 @@ var (
 const (
 	piAgentsDir     = ".lotan/harness/pi/agents/lotan"
 	geminiAgentsDir = ".lotan/harness/gemini/plugins/lotan/agents"
+	// geminiSkillsDir holds the Gemini plugin skill wrappers
+	// (adapters.UserGeminiSkillWrapperPath).
+	geminiSkillsDir = ".lotan/harness/gemini/plugins/lotan/skills"
 )
 
 // RewriteCoreRefs returns a copy of entries in which repo-relative .lotan/
