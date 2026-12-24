@@ -326,7 +326,7 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 	case *hubpb.SupervisorCommand_Escalation:
 		err = d.ResolveEscalation(ctx, k.Escalation.GetEscalationId(), k.Escalation.GetReason(), k.Escalation.GetCauseGone())
 	case *hubpb.SupervisorCommand_EscalationAnswer:
-		err = d.AnswerEscalation(ctx, k.EscalationAnswer.GetEscalationId(), k.EscalationAnswer.GetText())
+		err = d.AnswerEscalation(ctx, k.EscalationAnswer.GetEscalationId(), k.EscalationAnswer.GetText(), k.EscalationAnswer.GetActor(), k.EscalationAnswer.GetRole())
 	case *hubpb.SupervisorCommand_EscalationPark:
 		err = d.ParkEscalation(ctx, k.EscalationPark.GetEscalationId(), k.EscalationPark.GetReason(), k.EscalationPark.GetResumeCondition())
 	case *hubpb.SupervisorCommand_EscalationUnpark:

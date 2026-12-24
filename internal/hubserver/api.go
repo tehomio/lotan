@@ -351,7 +351,8 @@ func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *htt
 // handleSupervisorEscalationAnswer relays an operator's answer to an open
 // escalation (the supervisor marks it answered and remembers the answer for
 // its subject); the id comes from the path and the JSON body ({text}) needs a
-// non-blank text of at most 1 KiB (maxEscalationAnswerBytes).
+// non-blank text of at most 1 KiB (maxEscalationAnswerBytes). The relayed
+// actor and role are the caller's; any sent in the body are overwritten.
 func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http.Request) {
 	id, ok := escalationIDParam(w, r)
 	if !ok {
@@ -370,6 +371,10 @@ func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http
 		return
 	}
 	body.EscalationId = id
+	// Who answered is the authenticated caller, never the body: the runtime
+	// marks a non-admin answer as non-authorizing.
+	p, _ := PrincipalFrom(r.Context())
+	body.Actor, body.Role = p.Name, p.Role
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationAnswer{
 		EscalationAnswer: &body,
 	}})

@@ -82,7 +82,9 @@ var operatorRoutes = map[string]bool{
 // re-authentication window: token administration, terminal start and attach,
 // deploy (and the blanket authorization to deploy), rollback, merge,
 // promotion, opening the release train's capability window (it approves the
-// pending release-train card), waivers and supervisor-held approvals.
+// pending release-train card), waivers, supervisor-held approvals and the
+// routes that steer the supervisor: messages, control (including
+// self_release), release ownership and bead edits such as labels.
 // Dangerous approval cards are checked in handleApprovalDecide. The admin
 // token is never asked.
 var stepUpRoutes = map[string]bool{
@@ -99,6 +101,11 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":       true,
 	"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive": true,
 	"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":    true,
+	"POST /api/v1/supervisors/{supervisorId}/messages":                  true,
+	"POST /api/v1/supervisors/{supervisorId}/control":                   true,
+	"PUT /api/v1/repos/{repoId}/release-owner":                          true,
+	"DELETE /api/v1/repos/{repoId}/release-owner":                       true,
+	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                       true,
 }
 
 // Error codes of the role and re-authentication refusals.
