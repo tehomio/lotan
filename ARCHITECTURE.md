@@ -811,19 +811,22 @@ unavailable instead of running the agent unsandboxed.
   rollback and stays on its current version. `SelfReleaseFlow` in
   `internal/supervisorflows` snapshots before install and rolls back when
   user-scope `lotan init --yes` or `lotan verify` fails after it.
-- **Blanket deploy authorization.** The deploy route re-reads `deploy_hold`
-  and the repository's blanket grant live just before `Execute`. A live grant
-  stands in for a missing approval, but `deploy_hold` always overrides it
-  (`409`), and it never overrides an operator's rejected deploy card. A card
-  the deploy flow settled under a grant counts as the grant, not a person's
-  approval, so it lapses when the grant does. It never
-  stands in for a person on a `needs-spec`, `needs-human` or
-  `never_unattended` bead, never satisfies a release pipeline or
-  `release-pr-merge` card, and runs no hosted deploy while an admin owns the
-  release. A grant or revocation whose audit row cannot be written answers
-  `500`. A
-  failed `DeployAuthState` evaluation pushes nothing to workers; the hub
-  logs a warning and the next push retries.
+- **Blanket deploy authorization.** The deploy route and the hosted
+  `DeployRunner` (`internal/hubsupervisor`) re-read `deploy_hold` and the
+  repository's blanket grant live just before `Execute`. A live grant stands
+  in for a missing approval, but `deploy_hold` always overrides it (`409`),
+  and it never overrides an operator's rejected deploy card. A card
+  `DeployFlow` settled under a grant counts as the grant, not a person's
+  approval, so it lapses when the grant does. `DeployFlow`, the deploy route
+  and `DeployRunner` share one label check
+  (`supervisorflows.UnattendedLabelGuardrail`): a grant never stands in for a
+  person on a `needs-spec`, `needs-human` or `never_unattended` bead, and a
+  bead whose labels cannot be read gets no grant (fail closed). A grant never
+  satisfies a release pipeline or `release-pr-merge` card, and runs no hosted
+  deploy while an admin owns the release. A grant or revocation whose audit
+  row cannot be written answers `500`. A failed `DeployAuthState` evaluation
+  pushes nothing to workers; the hub logs a warning and the next push
+  retries.
 - **Post-deploy rollback.** The deploy route and `DeployRunner` both hand a
   successful hub deploy to `PostDeploy` in `internal/hubserver`. It acts only
   when the adapter declares a verify command or a soak window. When the verify
