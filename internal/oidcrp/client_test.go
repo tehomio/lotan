@@ -452,6 +452,7 @@ func TestAnUnreachableProviderIsRetriedLazilyAfterABriefPause(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+// @spec-drift-reviewed: supervisor-release-control
 func TestReauthenticationAsksTheProviderForAFreshLogin(t *testing.T) {
 	h := newHarness(t, "")
 	for _, force := range []bool{false, true} {
