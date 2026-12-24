@@ -767,7 +767,7 @@ answer "where does X live?".
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, defects, devops, self_release, security) that run without an LLM wake. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. It never merges a `RenovateTarget`'s owner-held PRs (`ReleaseOwnerHeld`, `ReleaseOwnerPRs`, plus Release Please PRs) and merges nothing when `ReleaseOwnerHoldAll` is set. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals. `SecurityFlow`, enabled locally by `[supervisor.security]` and on the hub by `[flows.security]`, polls GitHub Dependabot and Secret Scanning alerts into a `SecurityStore`, triages CVEs at or above `min_severity` against fix PRs (fast-tracking none that a `SecurityTarget`'s admin release owner holds, and none when the owner record is unreadable), contains secret leaks, runs scheduled rotations and files the opt-in AppSec audit bead. Its `SecurityApprovals` (`security-cve-merge`, `security-rotate` cards) and `SecurityRotator` seams are nil in the local supervisor and backed by `HubSecurityAdapter` on the hub; with `poll_github = false` the hub runs it webhook-only, without a forge |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
-| `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, and the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events) |
+| `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events, the per-repository Velocity screen over the DevOps read routes, refreshed by `devops` SSE events, the read-only per-repository Security tab over the security read routes, refreshed by `security` SSE events, and the overview and per-repository deploy authorization panel, refreshed by `deploy-auth` SSE events) |
 
 ### Asset suite and tooling
 
@@ -889,8 +889,15 @@ unavailable instead of running the agent unsandboxed.
   (`supervisorflows.UnattendedLabelGuardrail`): a grant never stands in for a
   person on a `needs-spec`, `needs-human` or `never_unattended` bead, and a
   bead whose labels cannot be read gets no grant (fail closed). A grant never
-  satisfies a release pipeline or `release-pr-merge` card, and runs no hosted
-  deploy while an admin owns the release. A grant or revocation whose audit
+  satisfies a release pipeline, `release-pr-merge`, `security-cve-merge` or
+  `security-rotate` card: the deploy route accepts only a `deploy` card, so a
+  CVE fast-track merge or a credential rotation never runs under a grant. It
+  runs no hosted deploy while an admin owns the release. `lotan drain
+  deploy-auth` grants and revokes through the hub's admin `deploy-auth` routes
+  when the repository is on a hub, and otherwise journals
+  `deploy_auth.granted` and `deploy_auth.revoked` in the `_scheduler` run,
+  which the local `DeployFlow` reads. It refuses to grant or revoke inside a
+  worker pane (`LOTAN_RUN` set). A grant or revocation whose audit
   row cannot be written answers `500`. A failed `DeployAuthState` evaluation
   pushes nothing to workers; the hub logs a warning and the next push
   retries.
@@ -1500,7 +1507,9 @@ unavailable instead of running the agent unsandboxed.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
   numbered and forward-only, with shared DDL plus per-dialect statements in one
-  transaction. Migration v11 adds the three `hub_security_*` tables. A standalone `devops.sqlite` that recorded the DevOps schema as
+  transaction. Migration v11 adds the three `hub_security_*` tables and v12
+  adds `hub_deploy_auth`. Each migration applies when its own version is
+  missing from `schema_migrations`, so a store already at v12 still gains v11. A standalone `devops.sqlite` that recorded the DevOps schema as
   the legacy v5 is re-recorded as v10 without re-running its DDL. A decided approval never reopens: the first decision wins. Both
   `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
   and head SHA, so a rejected card never reappears for the same head.
@@ -1631,6 +1640,9 @@ unavailable instead of running the agent unsandboxed.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`. A server credential rotation runs only a rule and
   adapter from that same file.
+- A blanket deploy grant authorizes deploys only. A credential rotation or a
+  CVE fast-track merge never runs under it, and `deploy_hold` always
+  overrides it.
 - A `RoleSupervisor` token never reaches an admin-only route.
 - An admin token that does not cover every repository never reads or changes
   another repository's data, and never administers tokens.
