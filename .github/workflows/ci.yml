@@ -187,9 +187,9 @@ jobs:
       # parallel multi-process suite keeps the runner) before and after the
       # suite, and a slower runner scales the elapsed time down by
       # probe_ms / ref_ms (never up, capped at 2x). The parallel run catches a
-      # runner whose vCPUs share physical cores: its single thread is fast
-      # but the suite is slow (lotan-drz2g). The step after the record
-      # step warns above the 60s budget (raw), fails above the 75s ceiling
+      # runner whose single thread is fast but whose vCPUs slow down when all
+      # are busy, as the suite keeps them (lotan-drz2g). The step after the
+      # record step warns above the 60s budget (raw), fails above the 75s ceiling
       # (normalized) and fails above the 150s hard stop (raw), so an all-green
       # run never fails only because the shared runner is slow, while a real
       # slowdown and a hang still fail the job. `lotan devops check` has no
@@ -207,10 +207,11 @@ jobs:
           hard_stop=$((limit * 2))
           # Fixed CPU reference workload, a 20M-iteration Python loop. probe_ms N
           # runs N copies of it as separate processes at once and prints the
-          # wall time until the last one ends. ref_ms is that time on a fast
-          # shared runner with one copy per vCPU, where no copy waits for a
-          # core (about the one-copy time there).
-          ref_ms=1500
+          # wall time until the last one ends. ref_ms is that time with one
+          # copy per vCPU on a fast (AWS-hosted, 4 vCPU) shared runner, so such
+          # a runner scales x1.00: measured 2927ms there (one copy 1466ms)
+          # against 4372ms on an Azure-hosted runner (PR #825, run 51650512927).
+          ref_ms=2900
           workers=$(nproc)
           probe_ms() {
             python3 -c '
