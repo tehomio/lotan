@@ -334,6 +334,27 @@ func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// Drain admission reads the same never_unattended tokens as bead unblock and
+// the blanket deploy guardrail, Options.NeverUnattended included.
+func TestHubDrainAddRefusesABeadCarryingAnOptionsNeverUnattendedToken(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records = map[string]beads.Record{"b-pci": {ID: "b-pci", Title: "Card data", Labels: []string{"zone:pci"}}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st,
+		Trackers:        func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		NeverUnattended: func(hubstore.Repo) []string { return []string{"PCI"} }})
+	sup := mint(t, st, "sup", RoleSupervisor, "org/repo")
+	drainsURL := base + "/api/v1/repos/" + url.PathEscape("org/repo") + "/drains"
+	if code, body := apiJSON(t, http.MethodPost, drainsURL, sup, `{"beadId":"b-pci"}`); code != http.StatusConflict || body["error"] != "guardrail-blocked" {
+		t.Fatalf("drain b-pci = %d %v, want 409 guardrail-blocked", code, body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
 // @spec-drift-reviewed: lotan-r8fj3
 func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
 	ctx := context.Background()

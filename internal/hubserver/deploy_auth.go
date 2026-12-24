@@ -430,13 +430,7 @@ func BlanketDeployRefusal(ctx context.Context, st approvalLister, hubRepoID, bea
 // repo (needs-spec, needs-human, a server or repository never_unattended
 // token), or "".
 func (s *Server) beadLabelGuardrail(repo hubstore.Repo, rec beads.Record) string {
-	if why := s.guardrailViolation(repo, rec.Labels); why != "" {
-		return why
-	}
-	if tok := s.neverUnattendedToken(repo, rec); tok != "" {
-		return fmt.Sprintf("matches the never_unattended guardrail %q", tok)
-	}
-	return ""
+	return s.guardrailViolation(repo, rec.Labels)
 }
 
 // attestBlanketDeploy records, best effort, the blanket grant that

@@ -520,14 +520,26 @@ func (s *Server) recordBudget(r *http.Request, st hubstore.Store, e hubstore.Bud
 }
 
 // guardrailViolation names why a bead carrying labels may not be drained for
-// unattended work in repo (needs-spec, needs-human, or a server or repository
-// never_unattended token, matched through selection.LabelTokens), or "".
+// unattended work in repo (needs-spec, needs-human, or a never_unattended
+// token from neverUnattendedTokens, matched through selection.LabelTokens),
+// or "".
 func (s *Server) guardrailViolation(repo hubstore.Repo, labels []string) string {
+	return supervisorflows.UnattendedLabelGuardrail(labels, s.neverUnattendedTokens(repo))
+}
+
+// neverUnattendedTokens returns every never_unattended token that applies to
+// repo: the server's [guardrails], the repository's guardrails
+// (GuardrailsForRepo) and Options.NeverUnattended. Drain admission, dispatch
+// and the blanket deploy guardrail read this one set.
+func (s *Server) neverUnattendedTokens(repo hubstore.Repo) []string {
 	never := slices.Clone(s.opts.Guardrails.NeverUnattended)
 	if s.opts.GuardrailsForRepo != nil {
 		never = append(never, s.opts.GuardrailsForRepo(repo).NeverUnattended...)
 	}
-	return supervisorflows.UnattendedLabelGuardrail(labels, never)
+	if s.opts.NeverUnattended != nil {
+		never = append(never, s.opts.NeverUnattended(repo)...)
+	}
+	return never
 }
 
 // beadReader returns repo's optional tracker read surface, or nil.
