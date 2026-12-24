@@ -91,6 +91,7 @@ func runContract(t *testing.T, open backend) {
 		"release pipeline store":                 testReleasePipeline,
 		"release owner generations":              testReleaseOwnerGenerations,
 		"release owner corrupt record":           testReleaseOwnerCorruptRecord,
+		"release owner generation monotonic":     testReleaseOwnerGenerationMonotonic,
 		"release plan conditional state update":  testUpdateReleasePlanIfState,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })

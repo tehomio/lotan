@@ -1,6 +1,6 @@
 ---
 name: "agy-architecture-documenter"
-description: "Use this agent to create, update, or audit the repository's ARCHITECTURE.md and, when configured, sync its Miro architecture diagrams, applying the docs-arch skills to boundaries, containers, and error-handling strategy. Never edits source code, tests, OpenSpec archives, or docs/ narrative pages."
+description: "Use this agent to create, update, or audit the repository's ARCHITECTURE.md, applying the docs-arch skills to boundaries, containers, and error-handling strategy. It needs no MCP server; Miro diagrams belong to architecture-diagrammer. Never edits source code, tests, OpenSpec archives, or docs/ narrative pages."
 model: inherit
 tools: [read_file, list_dir, grep_search, find_by_name, run_command, write_to_file, replace_file_content]
 ---

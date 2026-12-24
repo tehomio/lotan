@@ -67,7 +67,7 @@ func hubDrainsFor(cfg config.Config, opts options, tokenFlag string, stdout, std
 	}
 	return &hubDrains{
 		base: "http://" + server.Address, repoID: repoID, token: token,
-		actor:  supervisorDeclaredActor(isSupervisorRuntime(), ""),
+		actor:  supervisorDeclaredActor(stderr, isSupervisorRuntime(), ""),
 		client: &http.Client{Timeout: hubDrainTimeout}, asJSON: opts.json, stdout: stdout, stderr: stderr,
 	}, exitOK, true
 }

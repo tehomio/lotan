@@ -321,6 +321,27 @@ func (a *HubDefectsAdapter) DefectBeadClosed(ctx context.Context, t supervisorfl
 	return status == "closed", nil
 }
 
+// AnnotateDefectOrigin implements supervisorflows.DefectBeads through the
+// tracker's supervisorflows.DefectOriginBeadWriter surface
+// (*doltbeads.Client); a tracker without it is an error.
+func (a *HubDefectsAdapter) AnnotateDefectOrigin(ctx context.Context, t supervisorflows.DefectsTarget, id string, o defects.Origin) error {
+	if !beads.ValidID(id) {
+		return fmt.Errorf("defect beads: %q is not a bead id", supervisorflows.Scrub(id, 64))
+	}
+	cli, _, err := a.tracker(ctx, t.RepoID)
+	if err != nil {
+		return err
+	}
+	w, ok := cli.(supervisorflows.DefectOriginBeadWriter)
+	if !ok {
+		return errors.New("defect beads: the tracker cannot record a defect origin")
+	}
+	if err := supervisorflows.AnnotateDefectOrigin(w, id, o); err != nil {
+		return fmt.Errorf("defect beads: %w", err)
+	}
+	return nil
+}
+
 // defectOriginTracker is the optional tracker read surface origin
 // correlation uses; *doltbeads.Client implements it.
 type defectOriginTracker interface {

@@ -1854,6 +1854,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	if body.Override {
 		if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
 			ev.Detail = map[string]any{"headSha": body.HeadSHA, "override": true, "readinessCode": code}
+			applyOwnerConflictDetail(&ev, own)
 			s.deny(w, r, ev, http.StatusConflict, code, reason)
 			return
 		}
@@ -1867,6 +1868,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		detail["override"] = true
 	}
 	ev.Detail = detail
+	applyOwnerConflictDetail(&ev, own)
 	if err := prs.MergePR(r.Context(), repo, req); err != nil {
 		if errors.Is(err, acceptance.ErrAcceptanceBlocked) {
 			s.acceptanceRefusal(w, r, ev, err)
@@ -1983,6 +1985,7 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Detail = map[string]any{"headSha": pr.HeadSHA, "baseRef": pr.BaseRef, "baseSha": pr.BaseSHA}
+	applyOwnerConflictDetail(&ev, own)
 	err := prs.UpdateBranch(r.Context(), repo, pr.Number, pr.HeadSHA)
 	now := s.auth.now()
 	var rl *supervisorforge.RateLimitError
@@ -3137,6 +3140,7 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
+	applyOwnerConflictDetail(&mergeEv, own)
 	// Fast-fail before the forge round trip; re-checked under releaseMergeMu
 	// right before the approval is resolved.
 	if blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber); err != nil {
@@ -3173,6 +3177,7 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	allowNoChecks := s.opts.ReleaseAllowNoChecks != nil && s.opts.ReleaseAllowNoChecks(repo)
 	if ready, code, reason := releasetrain.CheckMergeReadinessWithOptions(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus, allowNoChecks); !ready {
 		mergeEv.Detail = mergeDetail(map[string]any{"readinessCode": code})
+		applyOwnerConflictDetail(&mergeEv, own)
 		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
 		return
 	}

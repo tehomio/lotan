@@ -179,19 +179,64 @@ jobs:
       # The suite runs as `go test -json` into $RUNNER_TEMP/itest.jsonl. The
       # go test exit status is kept (a failing test fails the job after its
       # output is printed readably), and `go test -timeout` plus the job
-      # timeout are the hard stops for a hang. The wall-clock SLO is not a
-      # build gate: a shared runner can double the suite time with every test
-      # green, so a breach of the 60s suite SLO is a warning here, and the
-      # hub's change-point detector judges the pushed history instead.
-      - name: Run the Tier-1 integration suite
+      # timeout are the hard stops for a hang.
+      #
+      # The wall-clock gate normalizes for runner speed: a fixed
+      # single-threaded CPU probe is timed on this runner before and after the
+      # suite, and a slower runner scales the elapsed time down by
+      # probe_ms / ref_ms (never up, capped at 2x). The step after the record
+      # step warns above the 60s budget (raw), fails above the 75s ceiling
+      # (normalized) and fails above the 150s hard stop (raw), so an all-green
+      # run never fails only because the shared runner is slow, while a real
+      # slowdown and a hang still fail the job. `lotan devops check` has no
+      # runner-speed input, so it only warns; the timing lands in
+      # $RUNNER_TEMP/itest-timing.env for the gate step.
+      - name: Run the Tier-1 integration suite (60s budget)
         run: |
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
           export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          budget=60
+          margin=15
+          limit=$((budget + margin))
+          # Hard stop for hangs and gross regressions, independent of the
+          # runner-speed calibration (2x the fail threshold).
+          hard_stop=$((limit * 2))
+          # Fixed single-threaded CPU reference workload. ref_ms is its time on
+          # a fast shared runner.
+          ref_ms=1500
+          probe_ms() {
+            python3 -c '
+          import time
+          t = time.perf_counter()
+          x = 0
+          for i in range(20_000_000):
+              x = (x + i * i) % 1000003
+          print(int((time.perf_counter() - t) * 1000))'
+          }
           jsonl="$RUNNER_TEMP/itest.jsonl"
+          probe_before=$(probe_ms)
+          start=$SECONDS
           set +e
-          GO_TEST_FLAGS="-json -timeout 150s" mise run -q --skip-deps go:test:it > "$jsonl"
+          GO_TEST_FLAGS="-json -timeout ${hard_stop}s" mise run -q --skip-deps go:test:it > "$jsonl"
           status=$?
           set -e
+          elapsed=$((SECONDS - start))
+          probe_after=$(probe_ms)
+          probe=$(((probe_before + probe_after) / 2))
+          scale=$((probe * 100 / ref_ms))
+          if [ "$scale" -lt 100 ]; then scale=100; fi
+          if [ "$scale" -gt 200 ]; then scale=200; fi
+          normalized=$((elapsed * 100 / scale))
+          {
+            echo "budget=$budget"
+            echo "limit=$limit"
+            echo "hard_stop=$hard_stop"
+            echo "ref_ms=$ref_ms"
+            echo "probe=$probe"
+            echo "scale=$scale"
+            echo "elapsed=$elapsed"
+            echo "normalized=$normalized"
+          } > "$RUNNER_TEMP/itest-timing.env"
           # Not every line is JSON (for example a toolchain download notice).
           events="$RUNNER_TEMP/itest-events.jsonl"
           jq -cR 'fromjson? // empty' "$jsonl" > "$events"
@@ -237,6 +282,22 @@ jobs:
             1) echo "::warning::the Tier-1 integration suite is over its [devops.suites.tier1-integration] SLO (see .agents/lifecycle.toml); the hub's change-point detector decides whether this is a regression or runner jitter" ;;
             *) echo "::error::lotan devops check failed (exit $status)"; exit "$status" ;;
           esac
+      # The wall-clock gate runs after the record step so a slow run is still
+      # recorded and pushed (the push step runs unless cancelled).
+      - name: Gate the Tier-1 wall-clock (runner-speed normalized)
+        run: |
+          # shellcheck disable=SC1091
+          . "$RUNNER_TEMP/itest-timing.env"
+          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s, hard stop ${hard_stop}s)"
+          if [ "$elapsed" -gt "$hard_stop" ]; then
+            echo "::error::the Tier-1 integration suite took ${elapsed}s, over the ${hard_stop}s hard stop"
+            exit 1
+          elif [ "$normalized" -gt "$limit" ]; then
+            echo "::error::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${limit}s ceiling (${budget}s budget + $((limit - budget))s margin)"
+            exit 1
+          elif [ "$elapsed" -gt "$budget" ]; then
+            echo "::warning::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${budget}s budget; not failing: normalized time is within the ${limit}s ceiling"
+          fi
       # Pushing needs the ingest secrets, which GitHub withholds from fork PRs;
       # the explicit fork test and the empty-secret test keep the step a no-op
       # there instead of an error. An unreachable hub never fails the build.

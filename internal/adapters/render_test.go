@@ -329,3 +329,81 @@ func TestRenderReviewShellAllowlist(t *testing.T) {
 		})
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Rendered persona adapters carry the default provider binding
+func TestRenderConditionalMiroToolsGrant(t *testing.T) {
+	const miroTools = "read, bash, edit, write, grep, find, ls, mcp:miro/canvas_get_canvas_composer_skill, mcp:miro/canvas_search, mcp:miro/canvas_read_as_svg, mcp:miro/canvas_update_from_svg, mcp:miro/canvas_create_from_svg"
+	const enabledTOML = "[architecture.miro]\nenabled = true\nmode = \"per-repo\"\nboard_url = \"https://miro.com/app/board/x/\"\n"
+	const disabledTOML = "[architecture.miro]\nenabled = false\n"
+
+	miroCfg := baseTOML + fmt.Sprintf("tools = %q\n", miroTools)
+	miroEntries := fixture(map[string]*string{ConfigPath: &miroCfg})
+
+	// Pure Render has no lifecycle layers (miro defaults to disabled), so a
+	// tools allowlist carrying mcp:miro/* selectors is omitted.
+	if got := renderMap(t, miroEntries)[".agents/agents/alpha.md"]; strings.Contains(got, "tools:") {
+		t.Fatalf("Render emitted Miro tools without enabled lifecycle:\n%s", got)
+	}
+
+	// Non-Miro tools allowlists remain unconditional under Render.
+	plainCfg := baseTOML + "tools = \"read, bash\"\n"
+	if got := renderMap(t, fixture(map[string]*string{ConfigPath: &plainCfg}))[".agents/agents/alpha.md"]; !strings.Contains(got, `tools: "read, bash"`) {
+		t.Fatalf("Render dropped non-Miro tools allowlist:\n%s", got)
+	}
+
+	writeLifecycle := func(dir, rel, body string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alphaOf := func(t *testing.T, es []archive.Entry) string {
+		t.Helper()
+		for _, e := range es {
+			if e.Path == ".agents/agents/alpha.md" {
+				return string(e.Content)
+			}
+		}
+		t.Fatal("missing .agents/agents/alpha.md")
+		return ""
+	}
+
+	// Repo with [architecture.miro] enabled = true emits builtins + mcp:miro/*.
+	enabledRepo := t.TempDir()
+	writeLifecycle(enabledRepo, filepath.Join(".agents", "lifecycle.toml"), enabledTOML, 0o644)
+	got, err := RenderRepo(enabledRepo, miroEntries, nil)
+	if err != nil {
+		t.Fatalf("RenderRepo(enabled): %v", err)
+	}
+	if body := alphaOf(t, got); !strings.Contains(body, fmt.Sprintf("tools: %q", miroTools)) {
+		t.Fatalf("RenderRepo(enabled) missing Miro tools grant:\n%s", body)
+	}
+
+	// Repo with [architecture.miro] enabled = false omits tools.
+	disabledRepo := t.TempDir()
+	writeLifecycle(disabledRepo, filepath.Join(".agents", "lifecycle.toml"), disabledTOML, 0o644)
+	got, err = RenderRepo(disabledRepo, miroEntries, nil)
+	if err != nil {
+		t.Fatalf("RenderRepo(disabled): %v", err)
+	}
+	if body := alphaOf(t, got); strings.Contains(body, "tools:") {
+		t.Fatalf("RenderRepo(disabled) emitted Miro tools:\n%s", body)
+	}
+
+	// Home-local enabled = false overrides repo enabled = true.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	repoHomeDir := filepath.Join(fakeHome, ".lotan", "repos", "repo")
+	writeLifecycle(repoHomeDir, "lifecycle.toml", disabledTOML, 0o600)
+	got, err = RenderRepoLayered(RepoOptions{Root: enabledRepo, RepoHomeDir: repoHomeDir}, miroEntries, nil)
+	if err != nil {
+		t.Fatalf("RenderRepoLayered(home-local disable): %v", err)
+	}
+	if body := alphaOf(t, got); strings.Contains(body, "tools:") {
+		t.Fatalf("RenderRepoLayered(home-local disable) emitted Miro tools:\n%s", body)
+	}
+}

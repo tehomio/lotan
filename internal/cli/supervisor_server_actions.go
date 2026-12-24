@@ -229,7 +229,7 @@ var newSupervisorActionClient = func(stderr io.Writer) (*hubAPIClient, error) {
 	return &hubAPIClient{
 		base:  base,
 		token: func() string { return token },
-		actor: supervisorDeclaredActor(inRuntime, ""),
+		actor: supervisorDeclaredActor(stderr, inRuntime, ""),
 		// Redirects are never followed, so the bearer token cannot travel
 		// to another host.
 		http: netutil.NewHTTPClient(supervisorActionTimeout, true),

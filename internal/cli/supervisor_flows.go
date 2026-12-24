@@ -778,6 +778,21 @@ func (b *bdDefectBeads) DefectBeadClosed(_ context.Context, t supervisorflows.De
 	return status == "closed", nil
 }
 
+// AnnotateDefectOrigin implements supervisorflows.DefectBeads.
+func (b *bdDefectBeads) AnnotateDefectOrigin(_ context.Context, t supervisorflows.DefectsTarget, id string, o defects.Origin) error {
+	if !beads.ValidID(id) {
+		return fmt.Errorf("defect beads: %q is not a bead id", supervisorflows.Scrub(id, 64))
+	}
+	cli, _, err := b.client(t.RepoRoot)
+	if err != nil {
+		return fmt.Errorf("defect beads: %w", err)
+	}
+	if err := supervisorflows.AnnotateDefectOrigin(cli, id, o); err != nil {
+		return fmt.Errorf("defect beads: %w", err)
+	}
+	return nil
+}
+
 // Bounds of one inbound revert poll.
 const (
 	defectRevertPollMax     = 100

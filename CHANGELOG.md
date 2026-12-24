@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.20.3](https://github.com/tehomio/lotan/compare/v0.20.2...v0.20.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **adapters:** grant Miro MCP tools only to the Miro sync persona ([#731](https://github.com/tehomio/lotan/issues/731)) ([78a1537](https://github.com/tehomio/lotan/commit/78a1537a42043e97758b12921453cb60d1616907))
+* **ci:** normalize the Tier-1 wall-clock by a same-runner speed probe ([#736](https://github.com/tehomio/lotan/issues/736)) ([9e988fb](https://github.com/tehomio/lotan/commit/9e988fb083bd9d9263ac44460a4a77117a6f028b))
+* **hub:** close Phase 1 release-owner and actor-name gaps ([#733](https://github.com/tehomio/lotan/issues/733)) ([953e9d5](https://github.com/tehomio/lotan/commit/953e9d5308389bbe6a217a7745ab4357761ec8f9))
+
+## [0.20.2](https://github.com/tehomio/lotan/compare/v0.20.1...v0.20.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **adapters:** grant Miro MCP tools to architecture-documenter under Pi ([#728](https://github.com/tehomio/lotan/issues/728)) ([1e6780f](https://github.com/tehomio/lotan/commit/1e6780fd1d3e13c923e1d6b5183f2b1742042e7f))
+* **evals:** stop scope-review git stub leak and accept any git diff read ([#730](https://github.com/tehomio/lotan/issues/730)) ([64d6a36](https://github.com/tehomio/lotan/commit/64d6a3666d6728d63e297153e520b8e337cb00de))
+* **release:** close the nine release pipeline gaps waived for 0.20.0 ([#723](https://github.com/tehomio/lotan/issues/723)) ([f775fea](https://github.com/tehomio/lotan/commit/f775feab4166d5b32d673cd4bb93f24087f7ff8b))
+* **supervisorflows:** defer defect attribution on unreadable soak list ([#729](https://github.com/tehomio/lotan/issues/729)) ([845f012](https://github.com/tehomio/lotan/commit/845f012338f760792f97c8579adb48c9a495a443))
+
 ## [0.20.1](https://github.com/tehomio/lotan/compare/v0.20.0...v0.20.1) (2026-12-23)
 
 

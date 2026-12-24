@@ -783,7 +783,7 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		client:  netutil.NewHTTPClient(supervisorHTTPTimeout, true),
 		baseURL: baseURL,
 		token:   token,
-		actor:   supervisorDeclaredActor(inRuntime, id),
+		actor:   supervisorDeclaredActor(stderr, inRuntime, id),
 	}
 	if offline {
 		return sendSupervisorOffline(hub, id, stderr)
@@ -1371,7 +1371,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 				client:  netutil.NewHTTPClient(supervisorHTTPTimeout, true),
 				baseURL: baseURL,
 				token:   token,
-				actor:   supervisorDeclaredActor(inRuntime, id),
+				actor:   supervisorDeclaredActor(os.Stderr, inRuntime, id),
 			}
 			return hubSupervisorOffline(ctx, hub, id)
 		},

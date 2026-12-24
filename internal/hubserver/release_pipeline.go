@@ -1121,6 +1121,7 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 					own = ownerCheckResult{warnings: []string{"release-owner-unreadable"}}
 				}
 			}
+			applyOwnerConflictDetail(&ev, own)
 		}
 		expectedState := plan.State
 		plan.State = hubstore.ReleasePlanFrozen

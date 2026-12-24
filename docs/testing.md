@@ -138,13 +138,25 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   `max_test_seconds = 30`). The `go-integration` job runs the suite as
   `GO_TEST_FLAGS="-json -timeout 150s" mise run go:test:it` into
   `$RUNNER_TEMP/itest.jsonl` (a failing test fails the job after its output is
-  printed; the `go test` timeout and the job timeout stop a hang), records it
-  with `lotan devops record` and runs `lotan devops check`. A breach of the SLO
-  is a warning annotation, never a failure: GitHub's shared runners can nearly
-  double the wall-clock of a green run, so a single run does not gate the
-  build. When the `LOTAN_DEVOPS_INGEST_URL` and `LOTAN_DEVOPS_INGEST_TOKEN`
+  printed), records it with `lotan devops record` and runs `lotan devops
+  check`, whose SLO breach is only a warning annotation because it cannot see
+  the runner's speed. The wall-clock gate is a later step that measures the
+  suite, not the runner, with one rule: the suite wall-clock is normalised by a
+  same-runner calibration, a fixed single-threaded CPU probe (20M-iteration
+  Python loop) timed before and after the suite and compared with its
+  **1500ms** time on a fast shared runner. `normalized = elapsed / slowness`,
+  where `slowness = probe / 1500ms`, clamped to **1x–2x** (GitHub's shared
+  runners vary about 2x: the same code took 40s to 78s). The step **warns**
+  when the raw wall-clock exceeds **60s**, **fails** when `normalized` exceeds
+  **75s** (the 60s budget plus a **15s** margin), and **fails regardless of
+  calibration** above a **150s** hard stop, which is also the `go test
+  -timeout` that catches hangs. A green run on a slow runner therefore only
+  warns; a real slowdown of the suite still raises `normalized`. If the
+  printed probe time drifts from 1500ms on healthy runners, retune `ref_ms` in
+  the run step. The gate runs after the record step, so a slow run is still
+  recorded. When the `LOTAN_DEVOPS_INGEST_URL` and `LOTAN_DEVOPS_INGEST_TOKEN`
   secrets exist (never on a fork PR) the report is also pushed to the hub,
-  whose change-point detector judges a real slowdown from the run history.
+  whose change-point detector watches the run history for slower drifts.
   Each scenario has a **15s** ceiling enforced by `Register` (doubled under
   `-race`; a `live` scenario may ask for up to 5 minutes). Scenarios run in
   parallel on isolated `Env`s; a scenario's subtests run sequentially (no
