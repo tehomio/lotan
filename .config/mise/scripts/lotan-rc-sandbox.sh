@@ -729,8 +729,10 @@ persona = "senior-engineer"
 engineer_tier = "senior"
 paths = []
 EOF
+  # bd init (1.3.x) commits .beads/ and .gitignore itself; commit whatever it left staged, if anything.
   git -C "$repo" add -A
-  git -C "$repo" commit -q -m "shared tracker"
+  git -C "$repo" diff --cached --quiet || git -C "$repo" commit -q -m "shared tracker"
+  git -C "$repo" rev-parse -q --verify HEAD >/dev/null || { echo "bd init left no commit to push" >&2; return 1; }
   git -C "$repo" push -q origin main
 
   # An epic, a child and a caused-by edge, read back through the real bd.
