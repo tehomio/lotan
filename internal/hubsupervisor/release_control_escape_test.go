@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
 )
@@ -284,7 +286,18 @@ func TestReleaseControlAdminAlwaysHasAWayOut(t *testing.T) {
 			for range 2 {
 				_ = tickAnyway(g)
 			}
-			_, _ = g.c.AttachControl(ctx, repoID, rcPlan, []byte(g.control), supActor)
+			// Contents differing from the seeded ones, so a refusal is the
+			// fixing guard and not the unchanged-contents no-op.
+			changed := strings.Replace(g.control, `"databaseRollback"`, `"soakMinutes":30,"databaseRollback"`, 1)
+			_, err := g.c.AttachControl(ctx, repoID, rcPlan, []byte(changed), supActor)
+			if c.state == releasecontrol.StateFixing && c.freeze != escFreezeOwnPlan && c.ownership == escOwnerNone {
+				if !errors.Is(err, hubsupervisor.ErrReleaseRunState) {
+					t.Errorf("AttachControl on a fixing run = %v, want ErrReleaseRunState", err)
+				}
+				if run := g.run(t, escRun); run.State != string(releasecontrol.StateFixing) || run.ControlJSON != g.control {
+					t.Errorf("fixing run after a refused attach = %s with contents %s, want fixing with the seeded contents", run.State, run.ControlJSON)
+				}
+			}
 			if open := openRuns(t, g); !c.state.Terminal() && (len(open) != 1 || open[0].RunID != escRun) {
 				t.Errorf("runs of plan %s not ended = %+v, want only %s while it is %s", rcPlan, open, escRun, c.state)
 			}
