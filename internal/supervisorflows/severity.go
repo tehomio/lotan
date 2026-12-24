@@ -179,6 +179,36 @@ func Cause(flow, kind, repo, target string, facts map[string]any) string {
 	return ""
 }
 
+// quietClearPrefix marks a cleared cause (FlowReport.Cleared) that is gone
+// only because its alert went quiet, not because it was resolved.
+const quietClearPrefix = "quiet:"
+
+// QuietCleared is the cleared-cause entry for cause when it is gone only
+// because its alert went quiet past the quiet window. A consumer closes the
+// non-sev1 escalations with that cause and keeps a sev1 open: silence is not
+// a fix.
+func QuietCleared(cause string) string { return quietClearPrefix + cause }
+
+// ParseCleared splits a cleared-cause entry into its cause and whether it is a
+// quiet clear (QuietCleared).
+func ParseCleared(entry string) (cause string, quiet bool) {
+	if c, ok := strings.CutPrefix(entry, quietClearPrefix); ok {
+		return c, true
+	}
+	return entry, false
+}
+
+// ClosesOnClear reports whether a cleared-cause entry closes an open
+// escalation with cause and severity sev: the causes must match, and a quiet
+// clear never closes a sev1 (an empty or unknown severity counts as sev1).
+func ClosesOnClear(entry, cause string, sev Severity) bool {
+	c, quiet := ParseCleared(entry)
+	if cause == "" || c != cause {
+		return false
+	}
+	return !quiet || (sev != Sev1 && sev.Rank() != 0)
+}
+
 // Snapshot is the state of an escalation's subject when the operator answered
 // it, kept to tell later whether the state got worse. It is stored in
 // runtime-state.json.

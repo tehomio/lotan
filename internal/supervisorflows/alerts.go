@@ -142,9 +142,10 @@ type AlertsIngestResult struct {
 	// Wakes are the WakeExceptions emitted for this batch.
 	Wakes []WakeException
 	// Cleared lists the causes the batch reported gone (Env.Clear): an alert
-	// resolved in the batch, or one quiet past the quiet window. It is sorted
-	// and without repeats; nil when none. The caller closes the open
-	// escalations whose Cause is listed.
+	// resolved in the batch, or one quiet past the quiet window (marked
+	// QuietCleared). It is sorted and without repeats; nil when none. The
+	// caller closes the open escalations whose Cause is listed
+	// (ClosesOnClear: a quiet clear closes no sev1).
 	Cleared []string
 }
 
@@ -1226,19 +1227,62 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 }
 
 // addSeverityFacts stamps the facts Classify, Subject and Cause read: the
-// alert's cause and key, and, for an alert that pages (alertPages), what it
-// puts at risk. It is fact-driven: a pool or disk fault names redundancy and
-// data, any other paging alert is left to Classify's default (production).
+// alert's cause and key, and what a storage or backup fault puts at risk. It
+// is fact-driven: a failing disk or pool, scrub errors, or a stale or failed
+// backup names redundancy and data whatever severity word the alert carries
+// (missing and unknown words included), so it is a sev1; any other paging
+// alert is left to Classify's default (production).
 func (r *alertsRun) addSeverityFacts(facts map[string]any, m AlertsFeedMessage, channel, key string) {
-	facts[FactCause] = alertCause(r.name, key)
+	addAlertSeverityFacts(facts, r.name, m, channel, key)
+}
+
+func addAlertSeverityFacts(facts map[string]any, source string, m AlertsFeedMessage, channel, key string) {
+	facts[FactCause] = alertCause(source, key)
 	facts[FactAlertKey] = key
-	if !alertPages(m.Severity) {
-		return
-	}
-	if storageFault(channel, m.Title, m.Body) {
+	if storageFault(alertPages(m.Severity), channel, m.Title, m.Body) {
 		facts[FactAtRisk] = []string{AtRiskRedundancy, AtRiskData}
-		facts[FactImpact] = "Storage fault (pool or disk): redundancy or data may be at risk: " + Scrub(m.Title, alertsFieldBytes)
+		facts[FactImpact] = "Storage or backup fault (pool, disk, scrub or backup): redundancy or data may be at risk: " + Scrub(m.Title, alertsFieldBytes)
 	}
+}
+
+// AlertSev1Wake is the wake a firing push alert m of source raises when its
+// facts (AlertsFlow's: severity word, state, storage or backup fault) classify
+// sev1, for a host that hands the alert to another flow (the defects flow)
+// instead of AlertsFlow: a critical alert must still reach the operator. Its
+// cause and subject are the ones AlertsFlow gives the alert, and repo is the
+// alert's repository. ok is false for a resolved or non-sev1 alert.
+func AlertSev1Wake(source string, m AlertsFeedMessage, repo string) (w WakeException, ok bool) {
+	if alertResolved(m) {
+		return WakeException{}, false
+	}
+	channel := cmp.Or(m.ChannelName, m.ChannelID)
+	key := alertKey(source, alertFingerprint(source, m, channel))
+	facts := map[string]any{
+		"source": source, "channel": channel, "message_id": m.ID, "timestamp": m.Timestamp,
+		"title": m.Title, "body": m.Body, "url": m.URL,
+		FactAlertSeverity: m.Severity, FactAlertState: m.State,
+	}
+	addAlertSeverityFacts(facts, source, m, channel, key)
+	if sev, _, _ := Classify(AlertsFlowName, AlertsWakeNewAlert, WakeEscalate, facts); sev != Sev1 {
+		return WakeException{}, false
+	}
+	return WakeException{
+		Kind: AlertsWakeNewAlert, Severity: WakeEscalate, Repo: repo, Target: key,
+		Summary:  fmt.Sprintf("Sev1 alert on %s/%s: %s", source, channel, m.Title),
+		Facts:    facts,
+		DedupKey: strings.Join([]string{AlertsFlowName, "sev1-alert", source, key}, "|"),
+	}, true
+}
+
+// AlertResolvedCause is the cause a resolved push alert m of source clears
+// (the one AlertSev1Wake and AlertsFlow give it); ok is false when m is not
+// resolved.
+func AlertResolvedCause(source string, m AlertsFeedMessage) (cause string, ok bool) {
+	if !alertResolved(m) {
+		return "", false
+	}
+	channel := cmp.Or(m.ChannelName, m.ChannelID)
+	return alertCause(source, alertKey(source, alertFingerprint(source, m, channel))), true
 }
 
 // alertCause is the Cause an alert's wakes carry and the flow clears.
@@ -1251,15 +1295,30 @@ func alertPages(severity string) bool {
 }
 
 // storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
-// from a capacity warning, which risks neither redundancy nor data.
+// from a capacity warning, which risks neither redundancy nor data. A paging
+// alert is a fault on any storageFaultRE word. Any other alert (a warning, or
+// no or an unknown severity word) is one when it names storage or backups
+// (storageThingRE) and something wrong with them (storageWrongRE): a failing
+// disk, scrub errors, a stale or failed backup or verification. Alert names
+// such as ProxmoxSmartSectorErrors or PbsBackupStale are split into words
+// first.
 var (
 	storageFaultRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
+	storageThingRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|sectors?|scrub\w*|resilver\w*|backups?|pbs)\b`)
+	storageWrongRE    = regexp.MustCompile(`(?i)\b(errors?|fail\w*|degraded|faulted|unavail\w*|offline|removed|checksum|corrupt\w*|reallocated|uncorrectable|stale|missing|overdue)\b`)
 	storageCapacityRE = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
+	camelBoundaryRE   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 )
 
-func storageFault(texts ...string) bool {
-	text := strings.Join(texts, "\n")
-	return storageFaultRE.MatchString(text) && !storageCapacityRE.MatchString(text)
+func storageFault(pages bool, texts ...string) bool {
+	text := camelBoundaryRE.ReplaceAllString(strings.Join(texts, "\n"), "$1 $2")
+	if storageCapacityRE.MatchString(text) {
+		return false
+	}
+	if pages && storageFaultRE.MatchString(text) {
+		return true
+	}
+	return storageThingRE.MatchString(text) && storageWrongRE.MatchString(text)
 }
 
 func (r *alertsRun) channelName(m AlertsFeedMessage) string {
@@ -1713,7 +1772,8 @@ func (ss *alertsSourceState) expireQuiet(env Env, source string, now time.Time) 
 		if now.Sub(last) < window {
 			continue
 		}
-		env.ClearCause(alertCause(source, key))
+		// Silence is not a fix: a quiet clear closes no sev1 (QuietCleared).
+		env.ClearCause(QuietCleared(alertCause(source, key)))
 		delete(ss.Alerts, key)
 	}
 }

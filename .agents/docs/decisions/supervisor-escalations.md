@@ -21,14 +21,16 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
 - Severity (`sev1|sev2|sev3`) is derived from facts by
   `supervisorflows.Classify` (at_risk, blocking, alert severity/state), stored
   with those facts on the record and re-derived on every write; a legacy record
-  re-derives it on load. A sev1 wake seeds even when `actionable` and never
+  re-derives it on load, except that a fact-less legacy `needs_decision` record
+  that is not Renovate's stays sev1 until a write gives it facts. A sev1 wake seeds even when `actionable` and never
   triages (`seedsEscalation`, `triageSeedDeadline`); a triaging record that
   becomes sev1 is promoted.
 - One subject is open once: `seedEscalation`, `Record` and
   `upsertQuestionEscalation` merge into the open record with the same id or
   `supervisorflows.Subject` (a missing repo matches any). A merged wake's dedup
   key goes to `MergedKeys`, which the level prune treats as emitted too; the
-  open record takes the new state only when `supervisorflows.Worse`.
+  open record takes the new state only when `supervisorflows.Worse`; a parked
+  record that gets worse reopens `needs_decision` with `what_changed`.
 - Answer memory: `EscalationStore.Answer` (CLI `escalation answer`, hub
   command oneof 9 via `Dispatcher.AnswerEscalation`, which also forwards the
   text to the LLM) marks the record `answered` and stores
@@ -41,7 +43,8 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   forget it.
 - A local flow's `FlowReport.Cleared` causes close (cause_gone) the open
   records with that cause raised by the same flow or by the supervisor (no
-  flow).
+  flow). An entry marked `supervisorflows.QuietCleared` (an alert quiet past
+  its window) closes no sev1, runner- or hub-side (`ClosesOnClear`).
 - Each record carries an additive `disposition` (`needs_decision` default/empty
   or `parked`, plus optional `parked_reason`, `resume_condition`, and
   `parked_at`). `Park` and `Unpark` write the store directly with zero LLM
@@ -71,7 +74,9 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   bead closed or PR merged/closed, and parks (`auto: superseded by active fix
   bead <id>`) those an active fix bead drains, unparking only its own parks.
   It also resolves a duplicate of a pending hub approval card (same repo and
-  PR), a `workflow:<name>` cause whose latest default-branch run passed, and
+  PR; never a sev1, which a PR-mentioning fix bead never parks either), a
+  `workflow:<name>` cause whose latest default-branch run of that workflow
+  passed after the record's `created_at`, and
   (`PruneCleared`) every cause a hub flow run or alert webhook batch reported
   cleared; it stamps every escalation it leaves open checked. The hub counts
   needs-you only for a checked (or 15 s grace) unanswered sev1; a new or

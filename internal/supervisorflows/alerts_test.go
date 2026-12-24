@@ -1390,12 +1390,50 @@ func TestAlertsQuietWebhookAlertClearsNonCriticalOnly(t *testing.T) {
 				t.Fatalf("inside the quiet window cleared %v, want none", got)
 			}
 			warnCause := causeOf[warn.Title]
-			if got := tick(testNow.Add(2 * time.Hour)); !slices.Equal(got, []string{warnCause}) {
-				t.Fatalf("past the quiet window cleared %v, want only the warning [%s]", got, warnCause)
+			if got := tick(testNow.Add(2 * time.Hour)); !slices.Equal(got, []string{QuietCleared(warnCause)}) {
+				t.Fatalf("past the quiet window cleared %v, want only the warning, marked quiet [%s]", got, QuietCleared(warnCause))
 			}
 			if got := tick(testNow.Add(3 * time.Hour)); len(got) != 0 {
 				t.Fatalf("cleared %v again, want the cause reported once", got)
 			}
 		})
+	}
+}
+
+// TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord pins that a
+// failing disk, scrub errors and a stale or failed backup are sev1 with
+// redundancy and data at risk whatever severity word the alert carries (a
+// warning, none, or one the hub does not know), while a slow scrub or a
+// capacity warning is not.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
+	flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}}
+	env := Env{Config: config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}, Now: testNow, Guardrails: config.DefaultGuardrails()}
+	faults := []string{"ProxmoxSmartSectorErrors", "ProxmoxSmartMediaErrors", "ProxmoxSmartSelfTestFailed",
+		"TruenasScrubErrors", "PbsBackupStale", "PbsVerifyFailed"}
+	calm := []string{"Scrub took longer than usual", "PBS datastore usage above 90%", "API p99 latency high"}
+	var msgs []AlertsFeedMessage
+	for _, word := range []string{"warning", "", "unusual"} {
+		for i, title := range append(slices.Clone(faults), calm...) {
+			m := alertMsg(fmt.Sprintf("%s-%d", word, i), "alerts-infra", "firing")
+			m.Fingerprint, m.Severity, m.Title, m.Body = fmt.Sprintf("%s-%d", word, i), word, title, ""
+			msgs = append(msgs, m)
+		}
+	}
+	res, err := flow.IngestMessages(context.Background(), env, "grafana", "webhook:grafana", webhookSource(), msgs)
+	if err != nil || len(res.Wakes) != len(msgs) {
+		t.Fatalf("IngestMessages() = %d wakes, %v, want %d", len(res.Wakes), err, len(msgs))
+	}
+	for _, w := range res.Wakes {
+		title, word := w.Facts["title"].(string), w.Facts["alert_severity"]
+		sev, atRisk, impact := Classify(w.Flow, w.Kind, w.Severity, w.Facts)
+		if slices.Contains(faults, title) {
+			if sev != Sev1 || !slices.Equal(atRisk, []string{AtRiskData, AtRiskRedundancy}) || impact == "" {
+				t.Errorf("%s (%q): Classify = %s %v %q, want sev1 with data and redundancy at risk", title, word, sev, atRisk, impact)
+			}
+		} else if sev == Sev1 {
+			t.Errorf("%s (%q): Classify = sev1, want no sev1 for a non-fault warning", title, word)
+		}
 	}
 }

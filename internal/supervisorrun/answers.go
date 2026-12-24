@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
@@ -105,9 +106,14 @@ func (e EscalationRecord) snapshot() supervisorflows.Snapshot {
 }
 
 // classifyRecord re-derives r's Severity, AtRisk and Impact from its facts;
-// a sev1 never stays triaging.
+// a sev1 never stays triaging. A sev1 with no classification fact (a legacy
+// record held sev1 on load, see deriveLegacy) stays sev1 until a write gives
+// it facts: with nothing to judge by, the hub keeps showing it.
 func classifyRecord(r *EscalationRecord) {
 	sev, atRisk, impact := supervisorflows.Classify(r.Flow, r.Kind, "", recordFacts(*r))
+	if r.Severity == supervisorflows.Sev1 && !hasClassificationFacts(*r) {
+		sev = supervisorflows.Sev1
+	}
 	r.Severity, r.AtRisk = sev, scrubAtRisk(atRisk)
 	r.AlertSeverity = strings.ToLower(strings.TrimSpace(r.AlertSeverity))
 	r.AlertState = strings.ToLower(strings.TrimSpace(r.AlertState))
@@ -127,11 +133,24 @@ func deriveRecord(r *EscalationRecord) {
 	}
 }
 
+// hasClassificationFacts reports whether r carries any fact Classify judges
+// by: at risk, blocking, alert severity or state, or a condition rank.
+func hasClassificationFacts(r EscalationRecord) bool {
+	return len(r.AtRisk) > 0 || r.Blocking || r.AlertSeverity != "" || r.AlertState != "" || r.ConditionRank != 0
+}
+
 // deriveLegacy fills the severity and subject of a record an older binary
 // wrote, leaving its disposition alone (a legacy triaging sev1 is promoted).
+// An older binary stored no facts, so deriving would make every record sev2
+// or sev3 and hide it from the operator: a legacy needs_decision record that
+// is not a Renovate one stays sev1 until a write classifies it again.
 func deriveLegacy(r *EscalationRecord) {
 	if r.Severity == "" {
 		classifyRecord(r)
+		renovate := r.Flow == supervisorflows.RenovateFlowName || strings.HasPrefix(r.Kind, "renovate-")
+		if r.NeedsDecision() && !renovate && !hasClassificationFacts(*r) {
+			r.Severity = supervisorflows.Sev1
+		}
 	}
 	if r.Subject == "" {
 		r.Subject = scrubEscalationText(supervisorflows.Subject(r.Flow, r.Kind, r.Repo, r.Target, recordFacts(*r)), maxEscalationFieldBytes)
@@ -146,18 +165,31 @@ func promoteSev1(r *EscalationRecord) {
 	}
 }
 
-// reopenIfWorse reopens answered record r as needs_decision, with
-// WhatChanged, when its state is worse than the answered one. before is r's
-// state ahead of the change being applied: the baseline when the subject's
-// answer memory is gone (expired or evicted), so a worse change still
-// reopens it instead of comparing the new state with itself.
+// reopenIfWorse reopens answered or parked record r as needs_decision, with
+// WhatChanged, when its state is worse than the answered (or parked) one.
+// before is r's state ahead of the change being applied: the baseline of a
+// parked record, and of an answered one whose subject's answer memory is gone
+// (expired or evicted), so a worse change still reopens it instead of
+// comparing the new state with itself. A parked condition that gets worse is
+// shown again at once: the park covered the state it was parked in.
 func reopenIfWorse(s *RuntimeState, r *EscalationRecord, before supervisorflows.Snapshot) {
-	if !r.IsAnswered() {
-		return
+	switch {
+	case r.IsAnswered():
+		if worse, what := supervisorflows.Worse(answeredSnapshot(s, *r, before), r.snapshot()); worse {
+			r.Disposition, r.WhatChanged = EscalationDispositionNeedsDecision, what
+		}
+	case r.IsParked():
+		if worse, what := supervisorflows.Worse(before, r.snapshot()); worse {
+			reopenParked(r, what)
+		}
 	}
-	if worse, what := supervisorflows.Worse(answeredSnapshot(s, *r, before), r.snapshot()); worse {
-		r.Disposition, r.WhatChanged = EscalationDispositionNeedsDecision, what
-	}
+}
+
+// reopenParked returns parked record r to needs_decision with WhatChanged,
+// clearing its parked metadata as Unpark does.
+func reopenParked(r *EscalationRecord, what string) {
+	r.Disposition, r.WhatChanged = EscalationDispositionNeedsDecision, what
+	r.ParkedReason, r.ResumeCondition, r.ParkedAt = "", "", time.Time{}
 }
 
 // answeredSnapshot is the state the operator answered answered record r in:

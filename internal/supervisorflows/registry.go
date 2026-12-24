@@ -68,7 +68,8 @@ type FlowReport struct {
 	Unobserved map[string]bool
 	// Cleared holds the causes the run reported gone (Env.Clear), sorted and
 	// without repeats; nil when none. A consumer closes the open escalations
-	// whose Cause is listed.
+	// whose Cause is listed (ClosesOnClear: an entry marked QuietCleared
+	// closes no sev1).
 	Cleared []string
 }
 

@@ -441,7 +441,8 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 		return r.wake(WakeReleaseFailed, WakeEscalate, r.e.Epic,
 			"release failed for epic "+r.e.Epic+": "+detail,
 			strings.Join([]string{CloseoutFlowName, WakeReleaseFailed, r.e.Epic, r.e.ReleaseRunURL}, "|"),
-			map[string]any{"detail": detail, "run_url": r.e.ReleaseRunURL}), nil
+			blockingRelease(map[string]any{"detail": detail, "run_url": r.e.ReleaseRunURL},
+				"the release of epic "+r.e.Epic+" failed: nothing behind it ships until it is fixed")), nil
 	case r.e.Stage == model.CloseoutAwaitingReleasePR && r.e.ReleasePRNumber > 0:
 		// Only the PR the scheduler named, and only while it waits on a
 		// release PR; awaiting-release has none to act on.
@@ -770,7 +771,17 @@ func (r *closeoutRun) releasePRFailed(rp *supervisorforge.PRSummary, why string)
 	return r.wake(WakeReleaseFailed, WakeEscalate, target,
 		fmt.Sprintf("Release Please PR #%d: %s", rp.Number, why),
 		strings.Join([]string{CloseoutFlowName, WakeReleaseFailed, r.e.Repo, target, rp.HeadSHA}, "|"),
-		map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL})
+		blockingRelease(map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL},
+			fmt.Sprintf("Release Please PR #%d cannot merge: the release is stuck and nothing behind it ships", rp.Number)))
+}
+
+// blockingRelease stamps facts with a stuck release that blocks everything
+// behind it (release at risk, blocking: a sev1) and the impact sentence.
+func blockingRelease(facts map[string]any, impact string) map[string]any {
+	facts[FactAtRisk] = []string{AtRiskRelease}
+	facts[FactBlocking] = true
+	facts[FactImpact] = impact
+	return facts
 }
 
 func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PRSummary) ([]WakeException, error) {

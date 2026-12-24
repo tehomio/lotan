@@ -793,3 +793,22 @@ func TestCloseoutSkipsOwnedPRMergeAndContinuesSyncAndTracking(t *testing.T) {
 		wantKinds(t, h.tick(t), WakeReleasePRApproval)
 	})
 }
+
+// TestStuckReleaseWakesAreSev1 pins that a closeout release-failed wake, for a
+// failed release run or a Release Please PR whose CI failed, blocks
+// everything behind it and so classifies sev1 with an impact.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestStuckReleaseWakesAreSev1(t *testing.T) {
+	pr := newCoHarness(releaseEpic("auto"))
+	openReleasePR(pr)
+	pr.gh.CI[coHead] = model.CiFailure
+	run := newCoHarness(CloseoutEpic{Epic: "e1", Stage: model.CloseoutReleaseFailed, Detail: "publish failed", ReleaseRunURL: "https://x/run/1"})
+	for name, h := range map[string]*coHarness{"release PR": pr, "release run": run} {
+		w := h.tick(t)
+		wantKinds(t, w, WakeReleaseFailed)
+		if sev, atRisk, impact := Classify(CloseoutFlowName, w[0].Kind, w[0].Severity, w[0].Facts); sev != Sev1 || !slices.Equal(atRisk, []string{AtRiskRelease}) || impact == "" {
+			t.Errorf("%s: Classify = %s %v %q, want sev1 with the release at risk and an impact", name, sev, atRisk, impact)
+		}
+	}
+}

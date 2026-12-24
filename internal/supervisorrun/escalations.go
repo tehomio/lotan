@@ -405,19 +405,24 @@ func closeEscalationsWhere(s *RuntimeState, match func(EscalationRecord) (bool, 
 
 // clearCauses closes, as cause_gone, the open escalations whose cause a run of
 // flow reported cleared (supervisorflows.FlowReport.Cleared): those flow
-// raised, and those the supervisor recorded (no flow). It also forgets the
-// answer memories of those causes, and returns the closed records.
+// raised, and those the supervisor recorded (no flow). A quiet clear
+// (supervisorflows.QuietCleared) closes no sev1: silence is not a fix. It
+// also forgets the answer memories of those causes, and returns the closed
+// records.
 func clearCauses(s *RuntimeState, flow string, causes []string, now time.Time) []EscalationRecord {
 	if len(causes) == 0 {
 		return nil
 	}
 	closed := closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
-		if x.Cause == "" || !slices.Contains(causes, x.Cause) || (x.Flow != flow && x.Flow != "") {
+		if x.Flow != flow && x.Flow != "" {
 			return false, ""
 		}
-		return true, "cause cleared: " + x.Cause
+		closes := slices.ContainsFunc(causes, func(c string) bool { return supervisorflows.ClosesOnClear(c, x.Cause, x.Severity) })
+		return closes, "cause cleared: " + x.Cause
 	}, true, now)
-	maps.DeleteFunc(s.Answers, func(_ string, a AnswerMemory) bool { return a.Cause != "" && slices.Contains(causes, a.Cause) })
+	maps.DeleteFunc(s.Answers, func(_ string, a AnswerMemory) bool {
+		return a.Cause != "" && slices.ContainsFunc(causes, func(c string) bool { cause, _ := supervisorflows.ParseCleared(c); return cause == a.Cause })
+	})
 	return closed
 }
 
@@ -547,9 +552,13 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 			r.Disposition, r.WhatChanged, r.UpdatedAt = EscalationDispositionNeedsDecision, what, now.UTC()
 			return seedResult{ID: r.ID, WhatChanged: what}
 		}
-		if worse, _ := supervisorflows.Worse(r.snapshot(), cand.snapshot()); worse {
+		if worse, what := supervisorflows.Worse(r.snapshot(), cand.snapshot()); worse {
 			takeState(r, cand)
 			r.UpdatedAt = now.UTC()
+			if r.IsParked() {
+				reopenParked(r, what)
+				return seedResult{ID: r.ID, WhatChanged: what}
+			}
 		}
 		return seedResult{ID: r.ID}
 	}

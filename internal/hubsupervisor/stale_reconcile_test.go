@@ -11,6 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -56,7 +57,7 @@ func TestStaleReconcilerClearsWhatNoLongerNeedsAHuman(t *testing.T) {
 		}
 	}
 	esc := func(id, flow, repo, target, bead string) *hubpb.SupervisorEscalation {
-		return &hubpb.SupervisorEscalation{Id: id, Flow: flow, Kind: "k", Repo: repo, Target: target, BeadId: bead}
+		return &hubpb.SupervisorEscalation{Id: id, Flow: flow, Kind: "k", Repo: repo, Target: target, BeadId: bead, Severity: string(supervisorflows.Sev2)}
 	}
 	relay := newFakeEscalations("sup-1",
 		esc("e-bead", "deploy", repoID, "x", "b-closed"),
@@ -545,4 +546,114 @@ func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 			t.Fatalf("after the resolved webhook alert: escalations = %v, want e-disk closed", got)
 		}
 	})
+}
+
+// TestStaleReconcilerNeverHidesASev1OnAPRMention pins that a pending approval
+// card on a PR closes, and an open bead naming the PR parks, only a non-sev1
+// escalation about that PR: a sev1 (or one with no severity, from an older
+// supervisor) stays in front of the operator.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestStaleReconcilerNeverHidesASev1OnAPRMention(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	prs := supervisorforge.NewFakeClient()
+	prs.PRs = []supervisorforge.PRSummary{{Number: 7, HeadSHA: shaA}, {Number: 8, HeadSHA: shaA}}
+	tracker := newFakeDoltTracker("b", beads.Record{ID: "fix-8", Status: beads.StatusInProgress, Title: "fix(ci): repair PR #8"})
+	if _, err := st.PutApproval(ctx, hubstore.Approval{HubRepoID: repoID, ApprovalID: "ap-7", Kind: supervisorflows.RenovateMergeApprovalKind,
+		TargetRef: "#7", Summary: "card", DetailsJSON: `{"head_sha":"` + shaA + `"}`, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	esc := func(id, target, sev string) *hubpb.SupervisorEscalation {
+		return &hubpb.SupervisorEscalation{Id: id, Flow: supervisorflows.CloseoutFlowName, Kind: "k", Repo: repoID, Target: target, Severity: sev}
+	}
+	relay := newFakeEscalations("sup-1",
+		esc("card-sev1", "7", "sev1"), esc("card-legacy", "7", ""), esc("card-sev2", "7", "sev2"),
+		esc("fix-sev1", "8", "sev1"), esc("fix-sev2", "8", "sev2"),
+		&hubpb.SupervisorEscalation{Id: "fix-sev1-parked", Flow: supervisorflows.CloseoutFlowName, Kind: "k2", Repo: repoID, Target: "8", Severity: "sev1",
+			Disposition: "parked", ParkedReason: "auto: superseded by active fix bead fix-8"},
+	)
+	r := &hubsupervisor.StaleReconciler{
+		Repos: st, Approvals: st, Escalations: relay, Forge: fakePRSummaries{prs},
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+	if err := r.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{
+		"card-legacy:needs_decision", "card-sev1:needs_decision", "fix-sev1-parked:needs_decision", "fix-sev1:needs_decision", "fix-sev2:parked",
+	}) {
+		t.Fatalf("escalations = %v, want every sev1 shown, the sev2 duplicate of the card closed and the sev2 the fix drains parked", got)
+	}
+}
+
+// TestStaleReconcilerClosesAWorkflowCauseOnlyOnALaterSuccessOfIt pins that a
+// workflow:<name> cause closes only on a successful run of that workflow
+// that started after the escalation was created; an older success, or runs
+// of two workflows sharing the name, close nothing.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestStaleReconcilerClosesAWorkflowCauseOnlyOnALaterSuccessOfIt(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	created := time.Date(2026, 12, 24, 5, 0, 0, 0, time.UTC)
+	relay := newFakeEscalations("sup-1", &hubpb.SupervisorEscalation{Id: "e-release", Kind: "release-stuck", Repo: repoID, Target: "v1.2.3",
+		Cause: "workflow:release", Severity: "sev1", CreatedAt: created.Format(time.RFC3339)})
+	actions := &fakeActions{}
+	r := &hubsupervisor.StaleReconciler{Repos: st, Escalations: relay, Workflows: actions}
+	tickWith := func(runs ...forge.ActionsRun) []string {
+		t.Helper()
+		actions.mu.Lock()
+		actions.runs = runs
+		actions.mu.Unlock()
+		if err := r.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return relay.state("sup-1")
+	}
+
+	// Yesterday's success on main says nothing about today's failure.
+	if got := tickWith(forge.ActionsRun{ID: 1, WorkflowID: 10, Workflow: "release", Branch: "main", Conclusion: "success", StartedAt: created.Add(-24 * time.Hour)}); len(got) != 1 {
+		t.Fatalf("after an older success: %v, want the escalation open", got)
+	}
+	// Two workflows named release: a later success of one of them is not sure.
+	if got := tickWith(
+		forge.ActionsRun{ID: 3, WorkflowID: 11, Workflow: "release", Branch: "main", Conclusion: "success", StartedAt: created.Add(time.Hour)},
+		forge.ActionsRun{ID: 2, WorkflowID: 10, Workflow: "release", Branch: "main", Conclusion: "failure", StartedAt: created.Add(time.Minute)},
+	); len(got) != 1 {
+		t.Fatalf("after a success of a namesake workflow: %v, want the escalation open", got)
+	}
+	// A success of the workflow that started after the escalation closes it.
+	if got := tickWith(forge.ActionsRun{ID: 4, WorkflowID: 10, Workflow: "release", Branch: "main", Conclusion: "success", StartedAt: created.Add(time.Hour)}); len(got) != 0 {
+		t.Fatalf("after a later success: %v, want the escalation closed", got)
+	}
+}
+
+// TestPruneClearedNeverClosesASev1ForQuiet pins that an alert that went quiet
+// closes only the non-sev1 escalations of its cause; a resolve closes all.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestPruneClearedNeverClosesASev1ForQuiet(t *testing.T) {
+	ctx := context.Background()
+	const cause = "alert:grafana|disk"
+	relay := newFakeEscalations("sup-1",
+		&hubpb.SupervisorEscalation{Id: "e-sev1", Kind: "k", Cause: cause, Severity: "sev1"},
+		&hubpb.SupervisorEscalation{Id: "e-legacy", Kind: "k", Cause: cause},
+		&hubpb.SupervisorEscalation{Id: "e-sev2", Kind: "k", Cause: cause, Severity: "sev2"},
+	)
+	r := &hubsupervisor.StaleReconciler{Escalations: relay}
+	r.PruneCleared(ctx, []string{supervisorflows.QuietCleared(cause)})
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-legacy:needs_decision", "e-sev1:needs_decision"}) {
+		t.Fatalf("after a quiet clear: %v, want only the sev2 closed", got)
+	}
+	r.PruneCleared(ctx, []string{cause})
+	if got := relay.state("sup-1"); len(got) != 0 {
+		t.Fatalf("after a resolve: %v, want every escalation of the cause closed", got)
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -82,6 +83,8 @@ type alertBeadHost struct {
 	st      hubstore.Store
 	tracker *fakeDoltTracker
 	now     time.Time
+	sink    *fakeSink
+	relay   *fakeEscalations
 }
 
 func newAlertBeadHost(t *testing.T, existing ...beads.Record) *alertBeadHost {
@@ -102,6 +105,7 @@ func newAlertBeadHost(t *testing.T, existing ...beads.Record) *alertBeadHost {
 	cfg := config.DefaultSupervisor()
 	cfg.Alerts.Enabled, cfg.Defects.Enabled = true, true
 	cfg.Defects.DrainMode = config.AlertDrainBeadOnly
+	sink, relay := &fakeSink{}, newFakeEscalations("sup-1")
 	h := newHost(t, hubsupervisor.Options{
 		Config: cfg,
 		Flows: []supervisorflows.Flow{
@@ -112,10 +116,11 @@ func newAlertBeadHost(t *testing.T, existing ...beads.Record) *alertBeadHost {
 			"grafana": {Source: config.AlertSource{Enabled: true, Provider: "custom", TargetRepo: repoID}, SecretEnv: "UNUSED"},
 		}},
 		Defects: adapter,
-		Sink:    &fakeSink{},
+		Sink:    sink,
+		Stale:   &hubsupervisor.StaleReconciler{Escalations: relay},
 		Now:     func() time.Time { return now },
 	})
-	return &alertBeadHost{host: h, st: st, tracker: tracker, now: now}
+	return &alertBeadHost{host: h, st: st, tracker: tracker, now: now, sink: sink, relay: relay}
 }
 
 func (a *alertBeadHost) fire(t *testing.T, id string) supervisorflows.AlertsIngestResult {
@@ -129,6 +134,57 @@ func (a *alertBeadHost) fire(t *testing.T, id string) supervisorflows.AlertsInge
 		t.Fatalf("IngestAlertWebhook: %v", err)
 	}
 	return res
+}
+
+// TestDefectManagedCriticalAlertStillRaisesASev1 pins that with the defects
+// flow hosted, a critical webhook alert, which the defects flow files and
+// drains, still wakes the supervisor with a sev1 about the alert, and its
+// resolve closes that card; a warning that is no fault raises none.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestDefectManagedCriticalAlertStillRaisesASev1(t *testing.T) {
+	ctx := context.Background()
+	a := newAlertBeadHost(t)
+	a.fire(t, "wh:1:0")
+	var sev1 []*hubpb.SupervisorWake
+	for _, w := range a.sink.got() {
+		if sev, _, _ := wakeClass(t, w); sev == supervisorflows.Sev1 && w.GetFlow() == supervisorflows.AlertsFlowName {
+			sev1 = append(sev1, w)
+		}
+	}
+	if len(sev1) != 1 {
+		t.Fatalf("wakes = %v, want one sev1 alerts wake for the critical alert", a.sink.got())
+	}
+	var e supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(sev1[0].GetDetailsJson()), &e); err != nil {
+		t.Fatal(err)
+	}
+	cause := supervisorflows.Cause(e.Flow, e.Kind, e.Repo, e.Target, e.Facts)
+	a.relay.sups["sup-1"] = []*hubpb.SupervisorEscalation{{Id: "e-alert", Flow: supervisorflows.AlertsFlowName, Kind: e.Kind, Repo: repoID, Cause: cause, Severity: "sev1"}}
+
+	before := len(a.sink.got())
+	if _, err := a.host.IngestAlertWebhook(ctx, "grafana", []supervisorflows.AlertsFeedMessage{{
+		ID: "wh:3:0", ChannelName: "grafana", Timestamp: a.now.Format(time.RFC3339), State: "firing", Severity: "warning",
+		Title: "API p99 latency high",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range a.sink.got()[before:] {
+		if sev, _, _ := wakeClass(t, w); sev == supervisorflows.Sev1 {
+			t.Fatalf("a plain warning raised sev1 wake %v", w)
+		}
+	}
+
+	if _, err := a.host.IngestAlertWebhook(ctx, "grafana", []supervisorflows.AlertsFeedMessage{{
+		ID: "wh:4:0", ChannelName: "grafana", Timestamp: a.now.Format(time.RFC3339), State: "resolved", Severity: "critical",
+		Title: "VaultPermissionDeniedBurst: too many denials",
+		Body:  "labels: alertname=VaultPermissionDeniedBurst, service=vault, severity=critical",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.relay.state("sup-1"); len(got) != 0 {
+		t.Fatalf("escalations after the resolve = %v, want the alert's card closed", got)
+	}
 }
 
 func TestAlertWebhookGoesToDefectsFlowAndFilesOneBeadPerFingerprint(t *testing.T) {
@@ -312,11 +368,12 @@ func TestDeployRegressionReportedTwiceForOneSoakRecordsBothEvents(t *testing.T) 
 	cfg := config.DefaultSupervisor()
 	cfg.Defects.Enabled, cfg.Defects.DrainMode = true, config.AlertDrainBeadOnly
 	now := time.Now().UTC()
+	sink := &fakeSink{}
 	h := newHost(t, hubsupervisor.Options{
 		Config:  cfg,
 		Flows:   []supervisorflows.Flow{&supervisorflows.DefectsFlow{Store: st, Beads: adapter, Origins: adapter, Targets: adapter.Targets}},
 		Defects: adapter,
-		Sink:    &fakeSink{},
+		Sink:    sink,
 		Now:     func() time.Time { return now },
 	})
 	soak := hubstore.DeploySoak{
@@ -328,6 +385,20 @@ func TestDeployRegressionReportedTwiceForOneSoakRecordsBothEvents(t *testing.T) 
 	}
 	if err := h.DeployRegression(ctx, repoID, soak, "auto-rollback failed"); err != nil {
 		t.Fatal(err)
+	}
+	// A rollback that left no verified runtime puts production at risk: sev1.
+	rollbackFailed := 0
+	for _, w := range sink.got() {
+		if w.GetKind() != defects.WakeRollbackFailed {
+			continue
+		}
+		rollbackFailed++
+		if sev, _, impact := wakeClass(t, w); sev != supervisorflows.Sev1 || impact == "" {
+			t.Fatalf("rollback-failed wake classifies %s %q, want a sev1 with an impact", sev, impact)
+		}
+	}
+	if rollbackFailed != 1 {
+		t.Fatalf("wakes = %v, want one %s", sink.got(), defects.WakeRollbackFailed)
 	}
 	soak.Status = string(defects.SoakRolledBack)
 	if err := h.DeployRegression(ctx, repoID, soak, "auto-rollback failed"); err != nil {

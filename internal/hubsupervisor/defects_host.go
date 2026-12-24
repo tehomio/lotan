@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -147,6 +148,17 @@ func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []sup
 			errs = append(errs, err)
 			continue
 		}
+		// The defects flow files and drains the defect; a sev1 alert (a
+		// critical one, a failing disk, a lost backup) still goes to the
+		// operator, and its resolve closes that card, as with AlertsFlow.
+		if w, ok := supervisorflows.AlertSev1Wake(source, m, t.RepoID); ok {
+			w = w.Normalize(supervisorflows.AlertsFlowName, h.o.Now())
+			h.route(ctx, []supervisorflows.WakeException{w})
+			res.Wakes = append(res.Wakes, w)
+		}
+		if c, ok := supervisorflows.AlertResolvedCause(source, m); ok && !slices.Contains(res.Cleared, c) {
+			res.Cleared = append(res.Cleared, c)
+		}
 		events, err := alertEvents(source, m, h.o.Now())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("alert %s: %w", m.ID, err))
@@ -167,6 +179,8 @@ func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []sup
 		}
 		res.Processed++
 	}
+	slices.Sort(res.Cleared)
+	h.o.Stale.PruneCleared(ctx, res.Cleared)
 	return res, errors.Join(errs...)
 }
 
@@ -228,6 +242,9 @@ func (h *Host) DeployRegression(ctx context.Context, hubRepoID string, soak hubs
 			Facts: map[string]any{
 				"soak_id": soak.SoakID, "deploy_sha": soak.DeploySHA, "previous_sha": soak.PreviousSHA,
 				"adapter": soak.Adapter, "client": t.ClientID,
+				// No verified runtime is left: production is at risk.
+				supervisorflows.FactAtRisk: []string{supervisorflows.AtRiskProduction},
+				supervisorflows.FactImpact: "the rollback of deploy " + shortSHA(soak.DeploySHA) + " did not leave a verified runtime; production may be down until a person acts",
 			},
 		})
 	}

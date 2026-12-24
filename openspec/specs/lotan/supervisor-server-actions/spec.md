@@ -776,16 +776,37 @@ plus the recently closed ones, SHALL count only in the neutral
 stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
 SHALL close by itself, with a reason, when its cause is gone: its bead closed,
 its pull request merged or closed, its `workflow:<name>` cause's latest
-default-branch run passed, or a hub flow run or alert webhook batch reported its
-cause cleared (`StaleReconciler.PruneCleared`); one whose repository and pull
-request a pending hub approval card already covers SHALL be resolved as a
-duplicate. `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer`
+default-branch run of that same workflow (no two workflows sharing the name)
+passed and started after the escalation's `created_at`, or a hub flow run or
+alert webhook batch reported its cause cleared (`StaleReconciler.PruneCleared`);
+one whose repository and pull request a pending hub approval card already covers
+SHALL be resolved as a duplicate. When the hub is not sure, it SHALL show the
+card: a sev1 (or an escalation with the empty severity of an older runner)
+SHALL NOT be closed because its alert only went quiet past the quiet window
+(`supervisorflows.QuietCleared`), nor closed or parked because a pending
+approval card or an open bead mentions its pull request. A parked escalation
+whose state gets worse (`supervisorflows.Worse`) SHALL reopen `needs_decision`
+with `what_changed`, as an answered one does. A legacy record loaded without a
+severity carries no facts; one that is `needs_decision` and not a Renovate one
+SHALL stay sev1 until a write classifies it again. `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer`
 SHALL relay the operator's answer (`SupervisorEscalationAnswer`) under the same
 authentication, scope and id validation as resolve and park, and the hub SHALL
 run the chores flow over its bead trackers with its reset counters. A server
 deploy that ran and failed, or failed its post-deploy check, SHALL raise
 `deploy-failed` with `at_risk` production (sev1); one refused before it ran
-SHALL name only the release (sev2).
+SHALL name only the release (sev2). The server's Vault token needing a person
+to sign in again (`reauth-required`) and a rollback that left no verified
+runtime (`rollback-failed`) SHALL carry `at_risk` production and an impact
+(sev1); a closeout `release-failed` and a `release-soak-freeze` SHALL carry
+`at_risk` release and `blocking` (sev1). An alert naming a storage or backup
+fault (a failing disk or its SMART errors or self-test, a degraded pool, scrub
+errors, a stale or failed backup or backup verification, for example
+`ProxmoxSmartSectorErrors`, `TruenasScrubErrors`, `PbsBackupStale`,
+`PbsVerifyFailed`) SHALL carry `at_risk` redundancy and data (sev1) whatever
+severity word it carries, a missing or unknown one included, so its actionable
+`new-alert` wake opens a card. With the defects flow hosted, a webhook alert
+that is a sev1 SHALL still wake the supervisor with a sev1 alert wake, and its
+resolve SHALL close that card.
 
 #### Scenario: The 20 escalations of 2026-12-24 leave one sev1 waiting
 
@@ -799,6 +820,12 @@ SHALL name only the release (sev2).
 - **WHEN** the operator answers an escalation through the answer route and the same state is raised again
 - **THEN** it stays answered and out of the needs-you count, and an overdue chore bead resurfaces exactly once
 - **AND** when the state gets worse (a higher condition rank, or the same alert key firing at a higher alert severity) the escalation reopens `needs_decision` with `what_changed`, and counts as needs-you once the hub's check confirms it or the check grace passes, which the live `supervisors` event publishes
+
+#### Scenario: Nothing serious goes silent
+
+- **WHEN** a parked card's pool loses a second disk, a failing-disk or stale-backup alert arrives labelled `warning` or with no severity word, the alert behind a sev1 goes quiet for the quiet window, a pending approval card or an open fix bead names a sev1's pull request, a `workflow:<name>` sev1 has only a success from before it was created, the hub's Vault token needs a person, or a release fails or its soak freezes the train
+- **THEN** each of them is, or stays, an open sev1 `needs_decision` escalation that counts as needs-you
+- **AND** the sev1 closes only when its alert resolves, its bead or pull request closes, or a later run of the same workflow passes
 
 #### Scenario: Answer route validates like resolve and park
 

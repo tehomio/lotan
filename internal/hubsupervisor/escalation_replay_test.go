@@ -272,13 +272,13 @@ func TestEscalationReplay20261224(t *testing.T) {
 	clock.advance(7 * time.Hour)
 	setFeed()
 	run(supervisorflows.AlertsFlowName)
-	// The next drift runs pass; the next reconcile tick closes the drift and
-	// re-checks what is still open.
+	// The next drift runs, started after the escalation, pass; the next
+	// reconcile tick closes the drift and re-checks what is still open.
 	checkedBefore := sup.served()[disk.ID].GetCheckedAt()
 	actions.mu.Lock()
 	actions.runs = append([]forge.ActionsRun{
-		{ID: 3, Workflow: "terraform-drift", Branch: "main", Conclusion: "success"},
-		{ID: 2, Workflow: "terraform-drift", Branch: "main", Conclusion: "success"},
+		{ID: 3, Workflow: "terraform-drift", Branch: "main", Conclusion: "success", StartedAt: clock.now()},
+		{ID: 2, Workflow: "terraform-drift", Branch: "main", Conclusion: "success", StartedAt: clock.now()},
 	}, actions.runs...)
 	actions.mu.Unlock()
 	tick()
