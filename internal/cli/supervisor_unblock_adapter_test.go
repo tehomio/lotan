@@ -130,7 +130,7 @@ func TestUnblockAdapterLocalExhaustedAndBlockers(t *testing.T) {
 		t.Fatalf("blocked = %+v, want one entry per upstream blocker", c.Blocked)
 	}
 	one, two := got["up-1"], got["up-2"]
-	if one.Bead != "d-1" || !one.BlockerOpen || one.BlockerAdmitted || one.BlockerNeverUnattended || !slices.Equal(one.BlockerLabels, []string{"needs-human"}) {
+	if one.Bead != "d-1" || !one.BlockerOpen || one.BlockerAdmitted || one.BlockerNeverUnattended || !one.BlockerLabelsKnown || !slices.Equal(one.BlockerLabels, []string{"needs-human"}) {
 		t.Errorf("up-1 = %+v", one)
 	}
 	if !two.BlockerNeverUnattended {
@@ -174,6 +174,74 @@ func TestUnblockAdapterLocalOpenBeadBehindAnOutsideBlocker(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"c-1<-up-1", "d-2<-up-3"}; !slices.Equal(got, want) {
 		t.Errorf("blocked = %v, want %v (the in-epic c-2 is no candidate)", got, want)
+	}
+}
+
+func TestUnblockAdapterLocalReportsABlockerAlreadyInTheDrainAsAdmitted(t *testing.T) {
+	board := unblockBoard()
+	board.Focuses = []model.Focus{{Epic: "d-2", Bead: true}, {Epic: "up-3", Bead: true}}
+	bd := &beads.Fake{
+		Records: map[string]beads.Record{
+			"d-2":  beads.Bead("d-2", "solo", beads.WithBlockedBy("up-3")),
+			"up-3": beads.Bead("up-3", "upstream three", beads.WithLabels([]string{"no-auto"})),
+		},
+		ChildrenByParent: map[string][]beads.Record{"root": {
+			beads.Bead("d-2", "solo", beads.WithBlockedBy("up-3")),
+			beads.Bead("up-3", "upstream three", beads.WithLabels([]string{"no-auto"})),
+		}},
+	}
+	clients, err := localUnblock(board, nil, bd).Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, b := range clients[0].Blocked {
+		if b.Bead != "d-2" || b.Blocker != "up-3" {
+			continue
+		}
+		found = true
+		if !b.BlockerAdmitted || !b.BlockerLabelsKnown || !slices.Equal(b.BlockerLabels, []string{"no-auto"}) {
+			t.Errorf("%+v, want up-3 admitted (a person drained it) with its labels read", b)
+		}
+	}
+	if !found {
+		t.Fatalf("blocked = %+v, want d-2 held back by up-3", clients[0].Blocked)
+	}
+}
+
+func TestUnblockAdapterLocalReportsAFinishedEpicBlockerStillInTheDrainAsAdmitted(t *testing.T) {
+	board := unblockBoard()
+	board.Focuses = []model.Focus{{Epic: "d-3", Bead: true}, {Epic: "up-4"}}
+	bd := &beads.Fake{
+		Statuses: map[string]string{"up-4.1": beads.StatusClosed},
+		Records: map[string]beads.Record{
+			"d-3":  beads.Bead("d-3", "solo", beads.WithBlockedBy("up-4")),
+			"up-4": beads.Bead("up-4", "upstream epic"),
+		},
+		ChildrenByParent: map[string][]beads.Record{
+			"root": {
+				beads.Bead("d-3", "solo", beads.WithBlockedBy("up-4")),
+				beads.Bead("up-4", "upstream epic"),
+			},
+			"up-4": {beads.Bead("up-4.1", "done child")},
+		},
+	}
+	clients, err := localUnblock(board, nil, bd).Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, b := range clients[0].Blocked {
+		if b.Bead != "d-3" || b.Blocker != "up-4" {
+			continue
+		}
+		found = true
+		if !b.BlockerAdmitted {
+			t.Errorf("%+v, want up-4 admitted: its drain entry still exists though every child is closed", b)
+		}
+	}
+	if !found {
+		t.Fatalf("blocked = %+v, want d-3 held back by up-4", clients[0].Blocked)
 	}
 }
 
@@ -376,8 +444,8 @@ func TestUnblockAdapterRemoteClientReadsHubStateAndPaneDigests(t *testing.T) {
 	if len(c.Exhausted) != 1 || c.Exhausted[0].RunID != "run-1" || c.Exhausted[0].Bead != "b-1" || c.Exhausted[0].Reason != "rate limit" {
 		t.Errorf("exhausted = %+v, want only the exhausted attention row", c.Exhausted)
 	}
-	if len(c.Blocked) != 2 || c.Blocked[0].Blocker != "up-1" || c.Blocked[0].Bead != "b-1" || !c.Blocked[0].BlockerOpen || c.Blocked[0].BlockerAdmitted {
-		t.Errorf("blocked = %+v", c.Blocked)
+	if len(c.Blocked) != 2 || c.Blocked[0].Blocker != "up-1" || c.Blocked[0].Bead != "b-1" || !c.Blocked[0].BlockerOpen || c.Blocked[0].BlockerAdmitted || c.Blocked[0].BlockerLabelsKnown {
+		t.Errorf("blocked = %+v, want an open blocker whose labels the board does not carry", c.Blocked)
 	}
 	if c.Blocked[1].Blocker != "up-2" || c.Blocked[1].Bead != "e-3" {
 		t.Errorf("blocked[1] = %+v, want the drain's own id for an open bead behind up-2, and nothing for the done drain", c.Blocked[1])

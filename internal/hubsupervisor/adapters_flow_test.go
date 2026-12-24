@@ -241,6 +241,7 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 		beads.Record{ID: "ub-blocker", Title: "Upstream blocker", Labels: []string{"backend"}},
 		beads.Record{ID: "ub-human", Title: "Needs human", Labels: []string{"needs-human"}},
 		beads.Record{ID: "ub-guard", Title: "Secrets change", Labels: []string{"secrets"}},
+		beads.Record{ID: "ub-noauto", Title: "Held for consent", Labels: []string{"no-auto"}},
 	)
 	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "ub-drained", Kind: string(drains.KindBead), SetAt: time.Now()}); err != nil {
 		t.Fatal(err)
@@ -301,9 +302,13 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	if err != nil || len(drainRows) != 2 {
 		t.Fatalf("drains = %+v, %v; want 2", drainRows, err)
 	}
-	// Refuses needs-human and never_unattended with ErrRelayRefused.
+	// Refuses needs-human, the consent label no-auto and never_unattended
+	// with ErrRelayRefused.
 	if err := relay.DrainAdd(ctx, workerID, "ub-human", "bad"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
 		t.Fatalf("DrainAdd needs-human err = %v, want ErrRelayRefused", err)
+	}
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "ub-noauto", "bad"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+		t.Fatalf("DrainAdd no-auto err = %v, want ErrRelayRefused", err)
 	}
 	if err := relay.DrainAdd(ctx, "hub:"+repoID, "ub-guard", "bad"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
 		t.Fatalf("DrainAdd never_unattended err = %v, want ErrRelayRefused", err)
@@ -356,7 +361,7 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 		if c.ClientID == workerID && len(c.Exhausted) == 1 && c.Exhausted[0].RunID == "run-1" {
 			gotWorker = true
 		}
-		if c.ClientID == "hub:"+repoID && len(c.Blocked) == 1 && c.Blocked[0].Blocker == "ub-blocker" && c.Blocked[0].BlockerAdmitted {
+		if c.ClientID == "hub:"+repoID && len(c.Blocked) == 1 && c.Blocked[0].Blocker == "ub-blocker" && c.Blocked[0].BlockerAdmitted && c.Blocked[0].BlockerLabelsKnown {
 			gotHub = true
 		}
 	}
@@ -368,6 +373,53 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	}
 	if !slices.Equal(resetBranches, []string{workerID + ":feat/x->origin/main"}) {
 		t.Fatalf("resetBranches = %v", resetBranches)
+	}
+}
+
+func TestHubActionRelayRefusesAnyLabelCarryingTheConsentToken(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]string{"ca-upper": "No-Auto", "ca-state": "consent:no-auto", "ca-space": " no-auto "}
+	var recs []beads.Record
+	for id, label := range held {
+		recs = append(recs, beads.Record{ID: id, Title: "held", Labels: []string{label}})
+	}
+	recs = append(recs, beads.Record{ID: "ca-free", Title: "free", Labels: []string{"auto-ok"}})
+	tracker := newFakeDoltTracker("ca", recs...)
+	relay := &hubsupervisor.HubActionRelay{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+
+	for id, label := range held {
+		if err := relay.DrainAdd(ctx, "hub:"+repoID, id, "unblock"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+			t.Errorf("DrainAdd %s (%q) err = %v, want ErrRelayRefused", id, label, err)
+		}
+	}
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "ca-free", "unblock"); err != nil {
+		t.Fatalf("DrainAdd ca-free err = %v, want admitted", err)
+	}
+	rows, err := st.ListDrains(ctx, repoID)
+	if err != nil || len(rows) != 1 || rows[0].BeadID != "ca-free" {
+		t.Fatalf("drains = %+v, %v; want only ca-free", rows, err)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "drain.add"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := map[string]bool{}
+	for _, a := range audits {
+		if a.Outcome == hubstore.AuditDenied {
+			denied[a.Target] = true
+		}
+	}
+	for id := range held {
+		if !denied[id] {
+			t.Errorf("audits = %+v, want %s audited as denied", audits, id)
+		}
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/selection"
 )
 
 // UnblockFlowName is the registry name of the mechanical unblocking flow.
@@ -33,6 +34,25 @@ const (
 	// referenced pull requests) have all resolved, so the supervisor can
 	// unpark it with `lotan supervisor bead unblock`.
 	WakeParkResolved = "park-resolved"
+	// WakeBlockerHeld: auto_admit_blockers holds an open upstream blocker back
+	// instead of draining it, because it carries a consent label (no-auto),
+	// its labels could not be read, or a person removed its drain entry
+	// after the flow saw it in the drain. Only a person can drain it.
+	WakeBlockerHeld = "blocker-held"
+)
+
+// The reasons of a WakeBlockerHeld wake (its "held" fact).
+const (
+	// BlockerHeldConsent: the blocker carries a consent label
+	// (selection.ConsentLabels); draining it would give that consent.
+	BlockerHeldConsent = "consent-label"
+	// BlockerHeldLabelsUnknown: the source could not read the blocker's
+	// labels, so the flow cannot rule a consent label out.
+	BlockerHeldLabelsUnknown = "labels-unknown"
+	// BlockerHeldRemoved: the flow admitted the blocker for a blocked bead,
+	// or saw it in the drain, before and it is no longer in the drain, so a
+	// person removed it.
+	BlockerHeldRemoved = "removed-from-drain"
 )
 
 // The states of an UnblockPRRef.
@@ -71,6 +91,10 @@ type UnblockBlocked struct {
 	BlockerAdmitted bool
 	// BlockerLabels are the blocker's labels.
 	BlockerLabels []string
+	// BlockerLabelsKnown reports that BlockerLabels were read. A blocker
+	// whose labels are unknown may carry a consent label, so it is never
+	// auto-admitted.
+	BlockerLabelsKnown bool
 	// BlockerNeverUnattended reports that the blocker touches a
 	// never_unattended path.
 	BlockerNeverUnattended bool
@@ -201,7 +225,7 @@ func (*UnblockFlow) Interval(cfg config.Supervisor) time.Duration {
 
 // LevelKinds implements LevelFlow.
 func (*UnblockFlow) LevelKinds() []string {
-	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported, WakeEpicWedged, WakeParkResolved}
+	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported, WakeEpicWedged, WakeParkResolved, WakeBlockerHeld}
 }
 
 // Tick implements Flow. A failing action does not stop the others; its error
@@ -347,24 +371,139 @@ func (u *unblockRun) clearExhausted(ctx context.Context, c UnblockClient) {
 }
 
 // admitBlockers drains an eligible open upstream blocker once per tick.
+//
+// Draining a bead counts as consent to work it, which an automatic flow must
+// never give: a blocker carrying a consent label (no-auto), one whose labels
+// the source could not read, and one a person removed from the drain after
+// the flow saw it there are held instead, and reported with one level
+// WakeBlockerHeld per blocker; a consent label wins over the needs-human,
+// needs-spec and never_unattended labels the flow otherwise skips silently.
+// The flow remembers each drain entry it adds or sees in Counters, keyed by
+// the blocked bead, so a removed entry is not added again for the same
+// blocked bead.
 func (u *unblockRun) admitBlockers(ctx context.Context, c UnblockClient) {
 	if !u.cfg.AutoAdmitBlockers {
 		return
 	}
-	done := map[string]bool{}
+	var order []string
+	byBlocker := map[string][]UnblockBlocked{}
 	for _, b := range c.Blocked {
-		if done[b.Blocker] || b.Blocker == "" || !b.BlockerOpen || b.BlockerAdmitted || b.BlockerNeverUnattended {
+		if b.Blocker == "" || !b.BlockerOpen {
 			continue
 		}
-		if slices.ContainsFunc(b.BlockerLabels, func(l string) bool { return slices.Contains(unblockHeldLabels, l) }) {
+		if _, ok := byBlocker[b.Blocker]; !ok {
+			order = append(order, b.Blocker)
+		}
+		byBlocker[b.Blocker] = append(byBlocker[b.Blocker], b)
+	}
+	for _, blocker := range order {
+		group := byBlocker[blocker]
+		first := group[0]
+		beadIDs := make([]string, 0, len(group))
+		for _, b := range group {
+			if !slices.Contains(beadIDs, b.Bead) {
+				beadIDs = append(beadIDs, b.Bead)
+			}
+		}
+		if slices.ContainsFunc(group, func(b UnblockBlocked) bool { return b.BlockerAdmitted }) {
+			// Remember every drain entry the flow sees, whoever added it, so
+			// one a person later removes is not added again.
+			for _, bead := range beadIDs {
+				key := admitKey(c, bead, blocker)
+				if u.env.Counters.Get(key) > 0 {
+					continue
+				}
+				if _, err := u.env.Counters.Add(key, 1); err != nil {
+					u.fail(c, "recording admission of "+blocker, err)
+				}
+			}
 			continue
 		}
-		done[b.Blocker] = true
-		err := u.env.Relay.DrainAdd(ctx, c.ClientID, b.Blocker, reason("supervisor admits blocker of %s", b.Bead))
-		if err != nil && !errors.Is(err, ErrRelayNotFound) && !errors.Is(err, ErrRelayRefused) {
-			u.relayErr(c, "drain-add", b.Blocker, err)
+		consent := slices.ContainsFunc(group, func(b UnblockBlocked) bool { return carriesConsentLabel(b.BlockerLabels) })
+		if !consent && slices.ContainsFunc(group, func(b UnblockBlocked) bool {
+			return b.BlockerNeverUnattended || carriesHeldLabel(b.BlockerLabels)
+		}) {
+			continue
+		}
+		var held string
+		switch {
+		case consent:
+			held = BlockerHeldConsent
+		case !slices.ContainsFunc(group, func(b UnblockBlocked) bool { return b.BlockerLabelsKnown }):
+			held = BlockerHeldLabelsUnknown
+		case slices.ContainsFunc(beadIDs, func(bead string) bool { return u.env.Counters.Get(admitKey(c, bead, blocker)) > 0 }):
+			held = BlockerHeldRemoved
+		}
+		if held != "" {
+			u.wakeHeld(c, blocker, held, first.BlockerLabels, beadIDs)
+			continue
+		}
+		err := u.env.Relay.DrainAdd(ctx, c.ClientID, blocker, reason("supervisor admits blocker of %s", first.Bead))
+		switch {
+		case err == nil:
+			for _, bead := range beadIDs {
+				if _, err := u.env.Counters.Add(admitKey(c, bead, blocker), 1); err != nil {
+					u.fail(c, "recording admission of "+blocker, err)
+				}
+			}
+		case errors.Is(err, ErrRelayNotFound), errors.Is(err, ErrRelayRefused):
+		default:
+			u.relayErr(c, "drain-add", blocker, err)
 		}
 	}
+}
+
+// admitKey is the Counters key that records the flow admitted blocker for
+// the blocked bead, or saw it in the drain while it held that bead back.
+func admitKey(c UnblockClient, bead, blocker string) string {
+	return strings.Join([]string{"admit", c.Repo, bead, blocker}, ":")
+}
+
+func (u *unblockRun) wakeHeld(c UnblockClient, blocker, held string, labels, beadIDs []string) {
+	var why string
+	switch held {
+	case BlockerHeldConsent:
+		why = "it carries a consent label"
+	case BlockerHeldLabelsUnknown:
+		why = "its labels could not be read"
+	default:
+		why = "a person removed it from the drain"
+	}
+	u.wake(c, WakeBlockerHeld, WakeActionable, blocker,
+		fmt.Sprintf("blocker %s of %s is held out of the drain (%s); only a person can drain it", blocker, beadIDs[0], why),
+		map[string]any{"blocker": blocker, "beads": slices.Clone(beadIDs), "held": held, "labels": slices.Clone(labels)})
+}
+
+// carriesHeldLabel reports whether any label carries an unblockHeldLabels
+// label, matched as selection.LabelTokens like the scheduler's gates and the
+// hub's drain admission (so `Needs-Human` or `state:needs-human` hold too),
+// or a control character, which the drain admission refuses as well.
+func carriesHeldLabel(labels []string) bool {
+	if len(selection.ControlBearingLabels(labels)) > 0 {
+		return true
+	}
+	for _, l := range labels {
+		for tok := range selection.LabelTokens(l) {
+			if slices.Contains(unblockHeldLabels, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// carriesConsentLabel reports whether any label carries a consent label
+// (selection.ConsentLabels), matched as selection.LabelTokens like the
+// scheduler's gates.
+func carriesConsentLabel(labels []string) bool {
+	for _, l := range labels {
+		for tok := range selection.LabelTokens(l) {
+			if _, ok := selection.ConsentLabels[tok]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // reapPanes kills panes whose screen has not changed for stall_minutes.

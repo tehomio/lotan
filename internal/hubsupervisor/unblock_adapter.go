@@ -23,6 +23,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/webview"
 )
@@ -35,7 +36,30 @@ const (
 	defaultPaneDigestTimeout = 5 * time.Second
 )
 
-var heldDrainLabels = []string{"needs-spec", "needs-human"}
+// heldDrainLabels keep a bead out of an automatic hub drain admission. The
+// consent label no-auto (selection.ConsentLabels) is among them: draining a
+// bead counts as consent to work it, which only a person may give. They are
+// matched as label tokens (selection.LabelTokens), as the scheduler and the
+// unblock flow match them, so "No-Auto" or "consent:no-auto" hold a bead too.
+var heldDrainLabels = []string{"needs-spec", "needs-human", "no-auto"}
+
+// heldDrainLabel returns the first label whose tokens include a held drain
+// label or a consent label, or else the first label carrying a control
+// character (selection.ControlBearingLabels), which hubclient.Actions.DrainAdd
+// refuses too.
+func heldDrainLabel(labels []string) (string, bool) {
+	for _, l := range labels {
+		for tok := range selection.LabelTokens(l) {
+			if _, consent := selection.ConsentLabels[tok]; consent || slices.Contains(heldDrainLabels, tok) {
+				return l, true
+			}
+		}
+	}
+	if bad := selection.ControlBearingLabels(labels); len(bad) > 0 {
+		return bad[0], true
+	}
+	return "", false
+}
 
 // HubDrainStore is the part of hubstore.Store used by HubActionRelay.
 type HubDrainStore interface {
@@ -213,12 +237,10 @@ func (r *HubActionRelay) admitHubDrain(ctx context.Context, hubRepoID, beadID, r
 	if err != nil {
 		return fmt.Errorf("hubsupervisor: drain add: reading bead %s: %w", beadID, err)
 	}
-	for _, label := range heldDrainLabels {
-		if slices.Contains(rec.Labels, label) {
-			msg := fmt.Sprintf("bead %s carries %s", beadID, label)
-			r.auditDrain(ctx, repo.HubRepoID, beadID, hubstore.AuditDenied, msg, reason)
-			return fmt.Errorf("%w: %s", supervisorflows.ErrRelayRefused, msg)
-		}
+	if label, held := heldDrainLabel(rec.Labels); held {
+		msg := fmt.Sprintf("bead %s carries %s", beadID, supervisorflows.Scrub(label, 64))
+		r.auditDrain(ctx, repo.HubRepoID, beadID, hubstore.AuditDenied, msg, reason)
+		return fmt.Errorf("%w: %s", supervisorflows.ErrRelayRefused, msg)
 	}
 	var repoGuard config.Guardrails
 	if r.GuardrailsForRepo != nil {
@@ -478,6 +500,12 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 			}
 		}
 		if !dispatched {
+			// Every drain entry counts as admitted, done or not: a person
+			// has not removed it.
+			admitted := map[string]bool{}
+			for _, d := range board.GetDrains() {
+				admitted[d.GetId()] = true
+			}
 			for _, d := range board.GetDrains() {
 				if d.GetDone() {
 					continue
@@ -499,9 +527,10 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 				}
 				for _, b := range d.GetOutside() {
 					c.Blocked = append(c.Blocked, supervisorflows.UnblockBlocked{
-						Bead:        bead,
-						Blocker:     b.GetId(),
-						BlockerOpen: b.GetStatus() != beads.StatusClosed,
+						Bead:            bead,
+						Blocker:         b.GetId(),
+						BlockerOpen:     b.GetStatus() != beads.StatusClosed,
+						BlockerAdmitted: admitted[b.GetId()],
 					})
 				}
 			}
@@ -886,6 +915,7 @@ func (v *unblockRepoView) drained(ctx context.Context) ([]supervisorflows.Unbloc
 					BlockerOpen:            known && brec.Status != beads.StatusClosed,
 					BlockerAdmitted:        admitted[blocker],
 					BlockerLabels:          slices.Clone(brec.Labels),
+					BlockerLabelsKnown:     known,
 					BlockerNeverUnattended: carriesToken(brec.Labels, never),
 				})
 			}
