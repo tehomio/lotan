@@ -213,8 +213,10 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
 #                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
 #                                   rollout_repo / rollout_file / rollout_marker (set together), rollout_branch,
-#                                   rollout_workflows, instance_pin_prefix, fleet (versioned-artifact only);
-#                                   [..release_control.operator_targets."<name>"] workflow, repo, ref
+#                                   rollout_workflows, instance_pin_prefix, fleet (versioned-artifact only),
+#                                   require_probes (default true for staged-monorepo/continuous-gitops);
+#                                   [..release_control.operator_targets."<name>"] workflow, repo, ref;
+#                                   [..release_control.probes."<name>"] url (http/https) | workflow, repo, ref
 # [repos."owner/repo".devops]       lifecycle [devops] SLO keys, layered over the repo's committed .agents/lifecycle.toml
 
 [release_train]

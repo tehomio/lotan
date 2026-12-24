@@ -648,10 +648,20 @@ type repoReleaseControlTable struct {
 	InstancePinPrefix   string                         `toml:"instance_pin_prefix"`
 	Fleet               *bool                          `toml:"fleet"`
 	OperatorTargets     map[string]operatorTargetTable `toml:"operator_targets"`
+	RequireProbes       *bool                          `toml:"require_probes"`
+	Probes              map[string]releaseProbeTable   `toml:"probes"`
 }
 
 // operatorTargetTable is one [repos."<id>".release_control.operator_targets."<name>"].
 type operatorTargetTable struct {
+	Workflow string `toml:"workflow"`
+	Repo     string `toml:"repo"`
+	Ref      string `toml:"ref"`
+}
+
+// releaseProbeTable is one [repos."<id>".release_control.probes."<name>"].
+type releaseProbeTable struct {
+	URL      string `toml:"url"`
 	Workflow string `toml:"workflow"`
 	Repo     string `toml:"repo"`
 	Ref      string `toml:"ref"`
@@ -2040,7 +2050,7 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 			ov.ReleasePipeline = rp
 		}
 		if rt.ReleaseControl != nil {
-			rc, err := parseRepoReleaseControl(prefix+".release_control", norm, *rt.ReleaseControl)
+			rc, err := parseRepoReleaseControl(prefix+".release_control", norm, ov.ReleasePipeline.Archetype, *rt.ReleaseControl)
 			if err != nil {
 				return err
 			}

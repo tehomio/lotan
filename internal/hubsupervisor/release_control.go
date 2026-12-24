@@ -123,6 +123,22 @@ type ReleaseOperatorTarget struct {
 	Ref string
 }
 
+// ReleaseProbe is one trusted soak and rollout probe
+// ([repos."<id>".release_control.probes."<name>"]). Exactly one of URL or
+// Workflow is set.
+type ReleaseProbe struct {
+	// URL is an http(s) endpoint probed with GET; a 2xx response passes.
+	URL string
+	// Workflow is a GitHub Actions workflow filename whose latest run on Ref
+	// in Repo must have completed with conclusion "success".
+	Workflow string
+	// Repo is the owner/name repository for Workflow; "" is the plan's
+	// repository.
+	Repo string
+	// Ref is the branch for Workflow; "" is "main".
+	Ref string
+}
+
 // ReleaseControlRepoPolicy is a repository's trusted release control policy
 // ([repos."<id>".release_control] in --supervisor-config). The zero value is
 // disabled. Enabled requires the repository's release pipeline.
@@ -156,7 +172,12 @@ type ReleaseControlRepoPolicy struct {
 	Fleet bool
 	// OperatorTargets are the configured operator targets by name.
 	OperatorTargets map[string]ReleaseOperatorTarget
-	// Soak are the repository's soak signal readers and Soak its thresholds.
+	// RequireProbes requires at least one configured probe for this
+	// repository; missing or unreadable probes never pass rollout or soak.
+	RequireProbes bool
+	// Probes are the configured URL or workflow probes by name.
+	Probes map[string]ReleaseProbe
+	// Soak are the repository's soak signal readers and SoakConfig its thresholds.
 	Soak       releasesoak.Sources
 	SoakConfig releasesoak.Config
 }
