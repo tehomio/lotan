@@ -1396,8 +1396,10 @@ unavailable instead of running the agent unsandboxed.
   configured inside the supervisor runtime, `internal/cli` falls back to the
   admin token order. It prints one warning per process to stderr.
 - **Supervisor denied reads.** Inside the supervisor runtime, a hub `GET`
-  refused with `403` fails the command and records a deduplicated
-  `hub-read-denied` escalation per route (`internal/cli/supervisor_denied_read.go`).
+  refused with `403` fails that read and records a deduplicated
+  `hub-read-denied` escalation per route and repository, with item ids
+  collapsed (`internal/cli/supervisor_denied_read.go`). This covers both the
+  supervisor verbs and the runtime's flow-tick reads.
   A failed escalation write is a warning. `internal/supervisor` remembers a
   token the hub refused the supervisor list for the process lifetime. It warns
   and does not ask the hub again with that token.
