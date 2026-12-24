@@ -85,32 +85,107 @@ func IsSecretName(s string) bool {
 	return false
 }
 
+// toolIdentityKeys are the detail keys (lowercased, separators removed) that
+// name the tool that produced a finding. They are the single source of truth
+// for both classification (detailTools) and display (structuralDetailKeys), so
+// a key that is shown as the tool can never be missed when classifying.
+var toolIdentityKeys = []string{
+	"tool", "toolname", "scanner", "scannername", "driver", "drivername",
+	"engine", "enginename", "analyzer", "analyzername", "producer",
+	"producername", "generator", "generatorname", "scantool",
+}
+
+// toolIdentityHints mark any detail key (squashed) that may identify a tool;
+// classification treats a secret scanner named under such a key as decisive,
+// even when the key is not one of toolIdentityKeys.
+var toolIdentityHints = []string{"tool", "scanner", "driver", "engine", "analyzer", "producer", "generator"}
+
 // structuralDetailKeys are the detail keys (lowercased, separators removed)
 // a tool not known to be a non-secret tool may keep: identifiers, versions and
 // coordinates that never carry text near a match. Every other key, whatever
 // its name, is dropped; a denylist of text-bearing names cannot be complete.
-var structuralDetailKeys = map[string]bool{
-	"tool": true, "toolname": true, "toolversion": true, "reachability": true,
-	"ruleid": true, "rulename": true, "cwe": true, "cve": true, "cvss": true,
-	"cvssscore": true, "cvssvector": true, "category": true, "confidence": true,
-	"package": true, "packagename": true, "ecosystem": true, "version": true,
-	"installedversion": true, "fixedversion": true, "path": true,
-	"filepath": true, "file": true, "linenumber": true, "startline": true,
-	"endline": true, "column": true, "startcolumn": true, "endcolumn": true,
-}
-
-// detailTool returns the detail's tool name, matching the key the way the
-// structural-key check does (case and separators ignored).
-func detailTool(detail map[string]string) string {
-	if v, ok := detail["tool"]; ok {
-		return v
+// The tool identity keys are always structural.
+var structuralDetailKeys = func() map[string]bool {
+	m := map[string]bool{
+		"toolversion": true, "reachability": true,
+		"ruleid": true, "rulename": true, "cwe": true, "cve": true, "cvss": true,
+		"cvssscore": true, "cvssvector": true, "category": true, "confidence": true,
+		"package": true, "packagename": true, "ecosystem": true, "version": true,
+		"installedversion": true, "fixedversion": true, "path": true,
+		"filepath": true, "file": true, "linenumber": true, "startline": true,
+		"endline": true, "column": true, "startcolumn": true, "endcolumn": true,
 	}
-	for k, v := range detail {
-		if squashName(k) == "tool" {
-			return v
+	for _, k := range toolIdentityKeys {
+		m[squashName(k)] = true
+	}
+	return m
+}()
+
+func isToolIdentityKey(squashed string) bool {
+	for _, k := range toolIdentityKeys {
+		if squashName(k) == squashed {
+			return true
 		}
 	}
-	return ""
+	return false
+}
+
+// detailTools returns every tool name in the detail: the values under all
+// tool identity keys (identity) and the values under any key that merely looks
+// like one (hinted, a superset of identity), matched with case and separators
+// ignored.
+func detailTools(detail map[string]string) (identity, hinted []string) {
+	for k, v := range detail {
+		n := squashName(k)
+		if n == "toolversion" {
+			continue
+		}
+		if isToolIdentityKey(n) {
+			identity = append(identity, v)
+			hinted = append(hinted, v)
+			continue
+		}
+		for _, h := range toolIdentityHints {
+			if strings.Contains(n, h) {
+				hinted = append(hinted, v)
+				break
+			}
+		}
+	}
+	return identity, hinted
+}
+
+// detailIsSecretScanner reports whether any tool-identifying detail value
+// names a secret scanner.
+func detailIsSecretScanner(detail map[string]string) bool {
+	_, hinted := detailTools(detail)
+	for _, v := range hinted {
+		if IsSecretScanner(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// detailKnownNonSecret reports whether the detail names at least one tool and
+// every tool it names is known not to be a secret scanner.
+func detailKnownNonSecret(detail map[string]string) bool {
+	identity, hinted := detailTools(detail)
+	named := false
+	for _, v := range hinted {
+		if strings.TrimSpace(v) != "" {
+			named = true
+		}
+	}
+	if !named {
+		return false
+	}
+	for _, v := range hinted {
+		if strings.TrimSpace(v) != "" && !IsKnownNonSecretTool(v) {
+			return false
+		}
+	}
+	return len(identity) > 0
 }
 
 // ScrubDetail returns the detail a finding may keep. A secret leak, and any
@@ -118,10 +193,10 @@ func detailTool(detail map[string]string) string {
 // known to be a non-secret tool keeps only structuralDetailKeys. The rest is
 // scrubbed. The input is not modified.
 func ScrubDetail(kind Kind, source string, detail map[string]string) map[string]string {
-	if len(detail) == 0 || kind == KindSecretLeak || IsSecretScanner(source) || IsSecretScanner(detailTool(detail)) {
+	if len(detail) == 0 || kind == KindSecretLeak || IsSecretScanner(source) || detailIsSecretScanner(detail) {
 		return nil
 	}
-	known := IsKnownNonSecretTool(detailTool(detail))
+	known := detailKnownNonSecret(detail)
 	out := make(map[string]string, len(detail))
 	for k, v := range detail {
 		if len(out) == MaxDetailEntries {
@@ -157,12 +232,13 @@ func ScrubDetailJSON(kind, source, detailJSON string) map[string]string {
 // and advisory names are never consulted, so a CVE on a package such as
 // "jwt-go" stays a cve.
 func isSecretResult(f Finding) bool {
-	if IsSecretScanner(f.Source) || IsSecretScanner(detailTool(f.Detail)) {
+	if IsSecretScanner(f.Source) || detailIsSecretScanner(f.Detail) {
 		return true
 	}
-	if f.Kind == KindCVE && (f.AdvisoryID != "" || f.PackageName != "") {
-		// Advisory metadata from a non-secret scanner: an advisory id such as
-		// SNYK-JS-JSONWEBTOKEN-... names a package, not a credential.
+	if f.Kind == KindCVE {
+		// An advisory is not a secret finding unless a secret scanner produced
+		// it: an id such as SNYK-JS-JSONWEBTOKEN-... names a package, so rule
+		// ids are never matched against credential names for a cve.
 		return false
 	}
 	return IsSecretName(f.RuleID) || IsSecretName(f.SecretType)

@@ -167,6 +167,27 @@ func TestParseSARIFResolvesRuleByIndexWhenResultHasNoRuleID(t *testing.T) {
 	}
 }
 
+func TestParseSARIFResolvesRuleThroughToolComponentAndFailsClosedWhenUnresolved(t *testing.T) {
+	const tc = `"tool":{"driver":{"name":"CodeQL","rules":[{"id":"js/xss"}]},"extensions":[{"name":"codeql/javascript-queries","guid":"g-1","rules":[{"id":"js/hardcoded-credentials"}]}]}`
+	for name, rule := range map[string]string{
+		"extension index": `{"index":0,"toolComponent":{"index":0}}`,
+		"extension guid":  `{"index":0,"toolComponent":{"guid":"g-1"}}`,
+		"unknown comp":    `{"index":0,"toolComponent":{"index":7}}`,
+		"index too big":   `{"index":9}`,
+	} {
+		in := `{"version":"2.1.0","runs":[{` + tc + `,"results":[{"rule":` + rule + `,"message":{"text":"Hard-coded credential ` + unshapedSecret + `"},
+		  "locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":2,"snippet":{"text":"pw = ` + unshapedSecret + `"}}}}]}]}]}`
+		got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.HasPrefix(name, "extension") && (got[0].Kind != KindSecretLeak || got[0].RuleID != "js/hardcoded-credentials") {
+			t.Errorf("%s: finding = %+v, want secret_leak js/hardcoded-credentials", name, got[0])
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret)
+	}
+}
+
 func TestScrubFindingReclassifiesSecretResultsOfAnyKindAndDropsProducerTitle(t *testing.T) {
 	cases := map[string]Finding{
 		"scanner source": {Kind: KindCVE, Source: "trufflehog", RuleID: "Github"},
@@ -193,6 +214,9 @@ func TestScrubFindingNamesEverySecretLeakFromRuleMetadataOnly(t *testing.T) {
 	for name, f := range map[string]Finding{
 		"filed as secret_leak": {Kind: KindSecretLeak, Source: "trufflehog", RuleID: "Slack"},
 		"tool key case":        {Kind: KindSAST, Source: "ci", RuleID: "Slack", Detail: map[string]string{"Tool": "TruffleHog", "RawV2": unshapedSecret}},
+		"tool_name key":        {Kind: KindSAST, Source: "ci", RuleID: "Slack", Detail: map[string]string{"tool_name": "TruffleHog", "RawV2": unshapedSecret}},
+		"toolName key":         {Kind: KindSAST, Source: "ci", RuleID: "Slack", Detail: map[string]string{"toolName": "TruffleHog"}},
+		"scanner key":          {Kind: KindSAST, Source: "ci", RuleID: "Slack", Detail: map[string]string{"scanner": "TruffleHog"}},
 	} {
 		f.Severity, f.Title = SeverityCritical, "Verified Slack "+unshapedSecret
 		got := ScrubFinding(f)
@@ -207,6 +231,10 @@ func TestScrubFindingKeepsCVEWithCredentialNamedAdvisoryRuleID(t *testing.T) {
 	cve := ScrubFinding(Finding{Kind: KindCVE, Severity: SeverityHigh, Title: "t", Source: "snyk", RuleID: "SNYK-JS-JSONWEBTOKEN-3180022", AdvisoryID: "CVE-2022-23529", PackageName: "jsonwebtoken"})
 	if cve.Kind != KindCVE {
 		t.Fatalf("cve with credential-named rule id reclassified: %+v", cve)
+	}
+	bare := ScrubFinding(Finding{Kind: KindCVE, Severity: SeverityHigh, Title: "t", Source: "snyk", RuleID: "SNYK-JS-JSONWEBTOKEN-3180022"})
+	if bare.Kind != KindCVE {
+		t.Fatalf("cve without package metadata reclassified by rule id: %+v", bare)
 	}
 }
 

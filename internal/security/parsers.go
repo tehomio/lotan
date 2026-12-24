@@ -371,13 +371,18 @@ type sarifLog struct {
 	Version string `json:"version"`
 	Runs    []struct {
 		Tool struct {
-			Driver struct {
-				Name  string      `json:"name"`
-				Rules []sarifRule `json:"rules"`
-			} `json:"driver"`
+			Driver     sarifComponent   `json:"driver"`
+			Extensions []sarifComponent `json:"extensions"`
 		} `json:"tool"`
 		Results []sarifResult `json:"results"`
 	} `json:"runs"`
+}
+
+// sarifComponent is a toolComponent: the run's driver or one of its extensions.
+type sarifComponent struct {
+	Name  string      `json:"name"`
+	GUID  string      `json:"guid"`
+	Rules []sarifRule `json:"rules"`
 }
 
 type sarifRule struct {
@@ -403,8 +408,13 @@ type sarifResult struct {
 	// 3.27.5-3.27.6): a reportingDescriptorReference and an index into the
 	// driver's rules array.
 	Rule struct {
-		ID    string `json:"id"`
-		Index *int   `json:"index"`
+		ID            string `json:"id"`
+		Index         *int   `json:"index"`
+		ToolComponent *struct {
+			Name  string `json:"name"`
+			GUID  string `json:"guid"`
+			Index *int   `json:"index"`
+		} `json:"toolComponent"`
 	} `json:"rule"`
 	RuleIndex *int   `json:"ruleIndex"`
 	Level     string `json:"level"`
@@ -447,14 +457,21 @@ func parseSARIF(data []byte) ([]Finding, error) {
 	var out []Finding
 	for _, run := range log.Runs {
 		tool := run.Tool.Driver.Name
+		// The driver and every extension may contribute results. If any of
+		// them is a secret scanner the run is treated as one; a tool is only
+		// known to be non-secret when all of them are.
 		scanner := IsSecretScanner(tool)
 		known := IsKnownNonSecretTool(tool)
-		rules := map[string]sarifRule{}
-		for _, r := range run.Tool.Driver.Rules {
-			rules[r.ID] = r
+		for _, ext := range run.Tool.Extensions {
+			scanner = scanner || IsSecretScanner(ext.Name)
+			known = known && IsKnownNonSecretTool(ext.Name)
 		}
 		for _, res := range run.Results {
-			ruleID, rule := resolveSARIFRule(res, rules, run.Tool.Driver.Rules)
+			ruleID, rule, resolved := resolveSARIFRule(res, run.Tool.Driver, run.Tool.Extensions)
+			// A rule that cannot be resolved may be the credential rule it
+			// refers to: keep no message text and no snippet, even for a known
+			// tool.
+			trusted := known && resolved
 			secret := scanner || isSecretRule(ruleID, rule, res.Properties)
 			f := Finding{
 				Kind:     KindSAST,
@@ -466,7 +483,7 @@ func parseSARIF(data []byte) ([]Finding, error) {
 				loc := res.Locations[0].PhysicalLocation
 				f.FilePath = strings.TrimPrefix(loc.ArtifactLocation.URI, "file://")
 				f.LineNumber = loc.Region.StartLine
-				if !secret && known && loc.Region.Snippet.Text != "" {
+				if !secret && trusted && loc.Region.Snippet.Text != "" {
 					f.Detail["snippet"] = ScrubText(loc.Region.Snippet.Text, maxSnippetBytes)
 				}
 			}
@@ -477,7 +494,7 @@ func parseSARIF(data []byte) ([]Finding, error) {
 				f.Kind = KindSecretLeak
 				f.SecretType = firstNonEmpty(rule.Name, ruleID)
 				f.Title = firstNonEmpty(rule.ShortDescription.Text, strings.TrimSpace("Secret detected: "+ruleID))
-			case known:
+			case trusted:
 				f.Title = firstNonEmpty(firstLine(res.Message.Text), rule.ShortDescription.Text, ruleID)
 			default:
 				// An unknown tool's message may quote a matched value.
@@ -493,19 +510,57 @@ func parseSARIF(data []byte) ([]Finding, error) {
 }
 
 // resolveSARIFRule names a result's rule the way SARIF allows: by ruleId, by
-// rule.id, or by an index (ruleIndex or rule.index) into the driver's rules.
-// It returns the rule id and the driver's rule definition when there is one.
-func resolveSARIFRule(res sarifResult, byID map[string]sarifRule, list []sarifRule) (string, sarifRule) {
+// rule.id, or by an index (ruleIndex or rule.index) into the rules of the
+// component the reference points at: the driver, or the extension named by
+// rule.toolComponent (index, then guid or name). It returns the rule id, the
+// rule definition, and whether the reference could be resolved: a result that
+// names no rule at all, or one that points at a component or index that does
+// not exist, is unresolved.
+func resolveSARIFRule(res sarifResult, driver sarifComponent, exts []sarifComponent) (string, sarifRule, bool) {
 	id := firstNonEmpty(res.RuleID, res.Rule.ID)
-	if r, ok := byID[id]; ok && id != "" {
-		return id, r
-	}
-	for _, idx := range []*int{res.RuleIndex, res.Rule.Index} {
-		if idx != nil && *idx >= 0 && *idx < len(list) {
-			return firstNonEmpty(id, list[*idx].ID), list[*idx]
+	comp, compOK := driver, true
+	explicit := false
+	if tc := res.Rule.ToolComponent; tc != nil {
+		explicit = true
+		comp, compOK = sarifComponent{}, false
+		switch {
+		case tc.Index != nil:
+			if *tc.Index >= 0 && *tc.Index < len(exts) {
+				comp, compOK = exts[*tc.Index], true
+			}
+		case tc.GUID != "" || tc.Name != "":
+			for _, e := range exts {
+				if (tc.GUID != "" && e.GUID == tc.GUID) || (tc.GUID == "" && e.Name == tc.Name) {
+					comp, compOK = e, true
+					break
+				}
+			}
+			if !compOK && (tc.GUID != "" && driver.GUID == tc.GUID || tc.GUID == "" && driver.Name == tc.Name) {
+				comp, compOK = driver, true
+			}
 		}
 	}
-	return id, sarifRule{}
+	if !compOK {
+		return id, sarifRule{}, false
+	}
+	for _, r := range comp.Rules {
+		if id != "" && r.ID == id {
+			return id, r, true
+		}
+	}
+	for _, idx := range []*int{res.RuleIndex, res.Rule.Index} {
+		if idx != nil {
+			if *idx >= 0 && *idx < len(comp.Rules) {
+				return firstNonEmpty(id, comp.Rules[*idx].ID), comp.Rules[*idx], true
+			}
+			return id, sarifRule{}, false
+		}
+	}
+	if explicit && id != "" {
+		return id, sarifRule{}, false
+	}
+	// A bare ruleId the run does not define is the producer's own id.
+	return id, sarifRule{}, id != ""
 }
 
 // isSecretRule reports whether a SARIF result's rule id, name or tags name a
