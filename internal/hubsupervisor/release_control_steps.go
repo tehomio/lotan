@@ -1079,10 +1079,11 @@ func releasedVersion(steps []rcStep) (version, tag string) {
 func (r *rcRun) execRollout(steps []rcStep, s *rcStep) {
 	// A rollout is a deploy: it never starts under a deploy_hold of the
 	// released repository or of the repository it rolls out through. One
-	// already merged is still verified (a rollback ignores the hold, as
-	// hubdeploy.ExecuteRollback does).
-	// Nor while a person's release hold, a frozen plan or an admin's
-	// ownership stops the release.
+	// already merged is still verified. A rollback ignores the deploy_hold,
+	// as hubdeploy.ExecuteRollback does, but waits on a person's
+	// release_hold, a frozen plan or an admin's ownership like every other
+	// release action. Nor does a rollout start while a person's release
+	// hold, a frozen plan or an admin's ownership stops the release.
 	if rolloutRepo := r.repoFor(cmp.Or(r.pol.RolloutRepo, r.repo.HubRepoID)); s.detail.RolloutMergeSHA == "" &&
 		(r.deployHeld(s, r.repo, rolloutRepo) || r.personSaysNo(s, rolloutRepo)) {
 		return

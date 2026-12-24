@@ -287,6 +287,9 @@ func TestNobodyPostsASoakResultForAReleaseControlledRepository(t *testing.T) {
 	if promo, err := st.GetReleasePromotion(ctx, "promo-1"); err != nil || promo.Status != hubstore.ReleasePromoSoaking {
 		t.Fatalf("promotion = %+v, %v; want it still soaking", promo, err)
 	}
+	if plan, err := st.GetReleasePlan(ctx, "plan-1"); err != nil || plan.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("plan = %+v, %v; want it still soaking, not frozen", plan, err)
+	}
 	if rt, err := st.GetReleaseTrain(ctx, actionRepo); err == nil && rt.ReleaseHold {
 		t.Fatalf("release train = %+v, want no hold from a refused soak result", rt)
 	}
