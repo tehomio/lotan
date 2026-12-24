@@ -149,7 +149,10 @@ which journals the agent's lifetime and forwards signals.
   stream. The hub never dials the conductor. On that stream the hub pushes
   a dispatched worker its repository's `DeployAuthState` (blanket deploy
   grant and `deploy_hold`) on connect, after each `LeaseRenew`, every 30
-  seconds, and on every grant, revocation or hold change. A completed acceptance lease
+  seconds, and on every grant, revocation, hold or release-owner change. Its
+  `effective` is true only for an active grant with no `deploy_hold` and no
+  admin release owner (an unreadable owner record counts as owned), and the
+  CLI and workers act on `effective` alone. A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
   `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
@@ -817,9 +820,19 @@ unavailable instead of running the agent unsandboxed.
   `DeployRunner` (`internal/hubsupervisor`) re-read `deploy_hold` and the
   repository's blanket grant live just before `Execute`. A live grant stands
   in for a missing approval, but `deploy_hold` always overrides it (`409`),
-  and it never overrides an operator's rejected deploy card. A card
-  `DeployFlow` settled under a grant counts as the grant, not a person's
-  approval, so it lapses when the grant does. `DeployFlow`, the deploy route
+  and it never overrides an operator's rejected deploy card. On the deploy
+  route the grant binds to the named bead: it applies only to an open,
+  unblocked, `deploy`-labelled bead at a named commit, and not while another
+  bead's deploy card for the same adapter and commit was rejected or is for a
+  guarded or unreadable bead; the `deploy.exec` audit's `blanketRefused`
+  names the reason. A card `DeployFlow` settled under a grant counts as the
+  grant, not a person's approval, so it lapses when the grant does. A newer
+  card for the same bead, adapter and commit governs instead
+  (`hubserver.DeploySuccessor`): `DeployRunner` then refuses the settled card,
+  and the route, when a settled card is refused, opens one fresh pending card
+  for a person. Release ownership is re-read just before the route's
+  executor, and an unreadable `never_unattended` token list refuses the
+  runner's grant. `DeployFlow`, the deploy route
   and `DeployRunner` share one label check
   (`supervisorflows.UnattendedLabelGuardrail`): a grant never stands in for a
   person on a `needs-spec`, `needs-human` or `never_unattended` bead, and a
