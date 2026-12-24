@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -683,7 +684,9 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		b, _ := os.ReadFile(marker)
 		return strings.Count(string(b), "shipped")
 	}
-	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy"), beads.Bead("rp-2", "deploy"), beads.Bead("rp-3", "deploy"), beads.Bead("rp-4", "deploy"),
+	deployLabel := beads.WithLabels([]string{"deploy"})
+	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy", deployLabel), beads.Bead("rp-2", "deploy", deployLabel),
+		beads.Bead("rp-3", "deploy", deployLabel), beads.Bead("rp-4", "deploy", deployLabel),
 		beads.Bead("rp-5", "deploy", beads.WithLabels([]string{"deploy", "destructive"})),
 		beads.Bead("rp-6", "deploy", beads.WithLabels([]string{"deploy", "needs-human"})))
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
@@ -694,9 +697,11 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
 		BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	// Each bead ships its own commit, so no other bead's card shares it.
+	commits := map[string]string{"rp-1": "abc1234", "rp-2": "bbb2222", "rp-3": "ccc3333", "rp-4": "ddd4444", "rp-5": "eee5555", "rp-6": "fff6666"}
 	deploy := func(bead string) (int, map[string]any) {
 		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
-			`{"adapter":"prod","beadId":"`+bead+`","deploySha":"abc1234","changedFiles":["svc/main.go"]}`)
+			`{"adapter":"prod","beadId":"`+bead+`","deploySha":"`+commits[bead]+`","changedFiles":["svc/main.go"]}`)
 	}
 	da := base + actionRepoURL + "/deploy-auth"
 
@@ -829,7 +834,7 @@ func TestDeployOfABlanketSettledCardRechecksTheGrantAndLabelGuardrail(t *testing
 		b, _ := os.ReadFile(marker)
 		return strings.Count(string(b), "shipped")
 	}
-	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy"),
+	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy", beads.WithLabels([]string{"deploy"})),
 		beads.Bead("rp-2", "deploy", beads.WithLabels([]string{"deploy", "needs-human"})))
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
 		"prod": {Command: []string{prog}, RequireApproval: true},
@@ -842,11 +847,13 @@ func TestDeployOfABlanketSettledCardRechecksTheGrantAndLabelGuardrail(t *testing
 	if code, body := apiJSON(t, http.MethodPut, da, testToken, `{"duration":"1h"}`); code != http.StatusOK {
 		t.Fatalf("grant = %d %v", code, body)
 	}
-	// Settle a card per bead the way the deploy flow does under the grant.
+	// Settle a card per bead the way the deploy flow does under the grant,
+	// each at its own commit so neither bead's card holds back the other.
+	commits := map[string]string{"rp-1": "abc1234", "rp-2": "bbb2222"}
 	for _, bead := range []string{"rp-1", "rp-2"} {
 		card, err := st.PutApproval(t.Context(), hubstore.Approval{
 			HubRepoID: actionRepo, Kind: approvalKindDeploy, TargetRef: bead, Summary: "Deploy " + bead,
-			DetailsJSON: `{"adapter":"prod","commit":"abc1234"}`, CreatedAt: time.Now(),
+			DetailsJSON: `{"adapter":"prod","commit":"` + commits[bead] + `"}`, CreatedAt: time.Now(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -859,7 +866,7 @@ func TestDeployOfABlanketSettledCardRechecksTheGrantAndLabelGuardrail(t *testing
 		}
 	}
 	deploy := func(bead string) (int, map[string]any) {
-		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"`+bead+`","deploySha":"abc1234"}`)
+		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"`+bead+`","deploySha":"`+commits[bead]+`"}`)
 	}
 
 	if code, body := deploy("rp-2"); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 0 {
@@ -910,6 +917,244 @@ func TestBlanketGrantNeverStandsInForReleaseApprovalCards(t *testing.T) {
 		if got, err := st.GetApproval(t.Context(), card.ApprovalID); err != nil || got.Status != hubstore.ApprovalPending {
 			t.Fatalf("%s card after a blanket deploy attempt = %q, %v; want pending", kind, got.Status, err)
 		}
+	}
+}
+
+// blanketRoute is a deploy route under a live, no-expiry blanket grant with
+// deploy_hold false: one "prod" adapter that requires approval and counts its
+// runs, over a fake tracker holding beads.
+type blanketRoute struct {
+	t      *testing.T
+	st     hubstore.Store
+	base   string
+	sup    string
+	marker string
+}
+
+func newBlanketRoute(t *testing.T, st hubstore.Store, records ...beads.Record) *blanketRoute {
+	t.Helper()
+	seedRepo(t, st)
+	marker := filepath.Join(t.TempDir(), "deploys")
+	prog := filepath.Join(t.TempDir(), "deploy.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho shipped >> "+marker+"\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+		t.Fatal(err)
+	}
+	writer := newFakeBeadWriter(records...)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st,
+		Deployer:          &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{prog}, RequireApproval: true}}},
+		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+		BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+	b := &blanketRoute{t: t, st: st, base: base, sup: mint(t, st, "sup", RoleSupervisor, actionRepo), marker: marker}
+	b.grant(true)
+	return b
+}
+
+// grant grants (on) or revokes the repository's blanket deploy authorization.
+func (b *blanketRoute) grant(on bool) {
+	b.t.Helper()
+	method, body := http.MethodPut, `{"noExpiry":true}`
+	if !on {
+		method, body = http.MethodDelete, ""
+	}
+	if code, out := apiJSON(b.t, method, b.base+actionRepoURL+"/deploy-auth", testToken, body); code != http.StatusOK {
+		b.t.Fatalf("%s deploy-auth = %d %v", method, code, out)
+	}
+}
+
+// deploy POSTs a supervisor deploy of bead at commit, citing approvalID when set.
+func (b *blanketRoute) deploy(bead, commit, approvalID string) (int, map[string]any) {
+	b.t.Helper()
+	req := `{"adapter":"prod","beadId":"` + bead + `","deploySha":"` + commit + `"`
+	if approvalID != "" {
+		req += `,"approvalId":"` + approvalID + `"`
+	}
+	return apiJSON(b.t, http.MethodPost, b.base+actionRepoURL+"/deploy", b.sup, req+"}")
+}
+
+func (b *blanketRoute) runs() int {
+	out, _ := os.ReadFile(b.marker)
+	return strings.Count(string(out), "shipped")
+}
+
+// card files a deploy card for bead at commit and, unless status is pending,
+// decides it as decidedBy with note.
+func (b *blanketRoute) card(bead, commit, status, decidedBy, note string) hubstore.Approval {
+	b.t.Helper()
+	card, err := b.st.PutApproval(b.t.Context(), hubstore.Approval{
+		HubRepoID: actionRepo, Kind: approvalKindDeploy, TargetRef: bead, Summary: "Deploy " + bead,
+		DetailsJSON: `{"adapter":"prod","commit":"` + commit + `"}`, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if status != hubstore.ApprovalPending {
+		if err := b.st.ResolveApproval(b.t.Context(), hubstore.ApprovalDecision{
+			ApprovalID: card.ApprovalID, Status: status, DecidedBy: decidedBy, Note: note, Now: time.Now(),
+		}); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+	return card
+}
+
+// refusedFor returns the blanketRefused reason of the newest deploy.exec
+// audit row of bead.
+func (b *blanketRoute) refusedFor(bead string) string {
+	b.t.Helper()
+	why := ""
+	for _, r := range auditRows(b.t, b.base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=deploy.exec") {
+		if r["target"] == bead {
+			if s, ok := field(b.t, jsonOf(b.t, r), "detail", "blanketRefused").(string); ok && why == "" {
+				why = s
+			}
+		}
+	}
+	return why
+}
+
+// deployBead is an open, unblocked, deploy-labelled bead with no guardrail
+// label, plus opts.
+func deployBead(id string, opts ...beads.BeadOption) beads.Record {
+	return beads.Bead(id, "Deploy "+id, append([]beads.BeadOption{beads.WithLabels([]string{"deploy"})}, opts...)...)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The route's blanket grant binds to the bead the request names: it must be
+// an open, deploy-labelled bead with no open blocker, or the deploy is
+// decided as with no grant.
+func TestBlanketDeployRouteRequiresAnOpenUnblockedDeployBead(t *testing.T) {
+	b := newBlanketRoute(t, openTestStore(t),
+		deployBead("x-closed", beads.WithStatus(beads.StatusClosed)),
+		beads.Bead("x-plain", "Fix a bug", beads.WithLabels([]string{"bug"})),
+		deployBead("x-blocked", beads.WithField("dependencies", []beads.Dependency{{ID: "b-1", DependencyType: beads.BlockingDependency, Status: beads.StatusOpen}})),
+		deployBead("x-clean"))
+	for _, tc := range []struct{ bead, commit, why string }{
+		{"x-closed", "1111111", "is closed"},
+		{"x-plain", "2222222", "is not a deploy bead"},
+		{"x-blocked", "3333333", "has open blockers b-1"},
+	} {
+		if code, body := b.deploy(tc.bead, tc.commit, ""); code != http.StatusConflict || body["error"] != "approval-required" || b.runs() != 0 {
+			t.Fatalf("deploy of %s under the grant = %d %v (runs=%d), want 409 approval-required and no run", tc.bead, code, body, b.runs())
+		}
+		if got := b.refusedFor(tc.bead); got != tc.why {
+			t.Fatalf("blanketRefused for %s = %q, want %q", tc.bead, got, tc.why)
+		}
+	}
+	if code, body := b.deploy("x-clean", "4444444", ""); code != http.StatusOK || b.runs() != 1 {
+		t.Fatalf("deploy of a clean deploy bead under the grant = %d %v (runs=%d), want it run once", code, body, b.runs())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A supervisor refused for one bead cannot ship the same adapter and commit
+// under the grant by naming another clean bead: a guarded bead's card or a
+// person's rejection at that commit refuses the grant, while a person's
+// approval does not.
+func TestBlanketDeployRouteRefusesTheGrantWhileAnotherBeadsCardHoldsTheCommit(t *testing.T) {
+	b := newBlanketRoute(t, openTestStore(t),
+		deployBead("d-guarded", beads.WithLabels([]string{"deploy", "needs-human"})),
+		deployBead("d-rejected"), deployBead("d-approved", beads.WithLabels([]string{"deploy", "needs-human"})),
+		deployBead("x-1"), deployBead("x-2"), deployBead("x-3"), deployBead("x-4"), deployBead("x-5"), deployBead("x-6"))
+	const guarded, rejected, approved = "aaaa111", "bbbb222", "cccc333"
+
+	// A guarded bead's refused deploy opens its card; a clean bead at the
+	// same adapter and commit is held back by it.
+	code, body := b.deploy("d-guarded", guarded, "")
+	guardedCard, _ := body["approvalId"].(string)
+	if code != http.StatusConflict || guardedCard == "" || b.runs() != 0 {
+		t.Fatalf("deploy of a needs-human bead under the grant = %d %v (runs=%d), want 409 opening its card", code, body, b.runs())
+	}
+	if code, body := b.deploy("x-1", guarded, ""); code != http.StatusConflict || body["error"] != "approval-required" || b.runs() != 0 {
+		t.Fatalf("deploy of clean x-1 at the guarded bead's commit = %d %v (runs=%d), want 409 approval-required", code, body, b.runs())
+	}
+	if got := b.refusedFor("x-1"); !strings.Contains(got, guardedCard) || !strings.Contains(got, "guarded bead") {
+		t.Fatalf("blanketRefused for x-1 = %q, want it to name the guarded card %s", got, guardedCard)
+	}
+	if code, body := b.deploy("x-2", "dddd444", ""); code != http.StatusOK || b.runs() != 1 {
+		t.Fatalf("deploy of clean x-2 at a commit no other card names = %d %v (runs=%d), want it run", code, body, b.runs())
+	}
+
+	// A person's rejection holds the commit even though its bead is clean.
+	b.card("d-rejected", rejected, hubstore.ApprovalRejected, ActorAdminTokenFile, "not this build")
+	if code, body := b.deploy("x-3", rejected, ""); code != http.StatusConflict || body["error"] != "approval-required" || b.runs() != 1 {
+		t.Fatalf("deploy of clean x-3 at a rejected commit = %d %v (runs=%d), want 409 approval-required", code, body, b.runs())
+	}
+	if got := b.refusedFor("x-3"); !strings.Contains(got, "rejected by a person") {
+		t.Fatalf("blanketRefused for x-3 = %q, want the rejection named", got)
+	}
+	if code, body := b.deploy("x-4", "eeee555", ""); code != http.StatusOK || b.runs() != 2 {
+		t.Fatalf("deploy of clean x-4 at another commit = %d %v (runs=%d), want it run", code, body, b.runs())
+	}
+
+	// A person who approved a guarded bead's deploy chose that commit.
+	b.card("d-approved", approved, hubstore.ApprovalApproved, ActorAdminTokenFile, "ship it")
+	if code, body := b.deploy("x-5", approved, ""); code != http.StatusOK || b.runs() != 3 {
+		t.Fatalf("deploy of clean x-5 at a person-approved commit = %d %v (runs=%d), want it run", code, body, b.runs())
+	}
+}
+
+// listFailStore fails ListApprovals once it is armed and the request has
+// read the blanket grant.
+type listFailStore struct {
+	hubstore.Store
+	armed, tripped atomic.Bool
+}
+
+func (s *listFailStore) GetDeployAuth(ctx context.Context, hubRepoID string) (hubstore.DeployAuth, error) {
+	if s.armed.Load() {
+		s.tripped.Store(true)
+	}
+	return s.Store.GetDeployAuth(ctx, hubRepoID)
+}
+
+func (s *listFailStore) ListApprovals(ctx context.Context, f hubstore.ApprovalFilter) ([]hubstore.Approval, error) {
+	if s.tripped.Load() {
+		return nil, errors.New("approvals table unreadable")
+	}
+	return s.Store.ListApprovals(ctx, f)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The grant's card check fails closed: an approval store that cannot be
+// listed answers 500 and runs nothing.
+func TestBlanketDeployRouteFailsClosedWhenTheCardsCannotBeListed(t *testing.T) {
+	st := &listFailStore{Store: openTestStore(t)}
+	b := newBlanketRoute(t, st, deployBead("x-1"))
+	st.armed.Store(true)
+	if code, body := b.deploy("x-1", "1111111", ""); code != http.StatusInternalServerError || b.runs() != 0 {
+		t.Fatalf("deploy while the approvals cannot be listed = %d %v (runs=%d), want 500 and no run", code, body, b.runs())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A card settled under a grant that has since ended is no dead end: the
+// refusal opens one fresh card for a person, retries citing the settled card
+// reuse it, and its approval lets the deploy run.
+func TestBlanketSettledCardWhoseGrantEndedOpensOneFreshCardForAPerson(t *testing.T) {
+	b := newBlanketRoute(t, openTestStore(t), deployBead("x-1"))
+	const commit = "abcdef1"
+	settled := b.card("x-1", commit, hubstore.ApprovalApproved, ActorHubSupervisor, "approved under blanket deploy authorization (grant g)")
+	b.grant(false)
+
+	code, body := b.deploy("x-1", commit, "")
+	fresh, _ := body["approvalId"].(string)
+	if code != http.StatusConflict || body["error"] != "approval-required" || fresh == "" || fresh == settled.ApprovalID || body["approval"] != hubstore.ApprovalPending {
+		t.Fatalf("deploy of a blanket-settled card after revocation = %d %v, want 409 naming a new pending card", code, body)
+	}
+	if code, body := b.deploy("x-1", commit, settled.ApprovalID); code != http.StatusConflict || body["approvalId"] != fresh {
+		t.Fatalf("retry citing the settled card = %d %v, want 409 naming %s", code, body, fresh)
+	}
+	if cards, err := b.st.ListApprovals(t.Context(), hubstore.ApprovalFilter{HubRepoID: actionRepo, Kind: approvalKindDeploy}); err != nil || len(cards) != 2 {
+		t.Fatalf("deploy cards = %d, %v; want the settled card and one fresh card", len(cards), err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, b.base+"/api/v1/approvals/"+fresh+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("approve %s = %d %v", fresh, code, body)
+	}
+	if code, body := b.deploy("x-1", commit, settled.ApprovalID); code != http.StatusOK || b.runs() != 1 {
+		t.Fatalf("deploy citing the settled card once the fresh one is approved = %d %v (runs=%d), want it run", code, body, b.runs())
+	}
+	if code, body := b.deploy("x-1", commit, ""); code != http.StatusOK || b.runs() != 2 {
+		t.Fatalf("deploy citing no card once the fresh one is approved = %d %v (runs=%d), want it run", code, body, b.runs())
 	}
 }
 

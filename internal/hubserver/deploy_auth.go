@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -76,8 +78,22 @@ func evalDeployAuth(ctx context.Context, st hubstore.Store, hubRepoID string, no
 	default:
 		out.Status = deployAuthExpired
 	}
-	out.Effective = out.Active && !out.DeployHold
+	out.Effective = out.Active && !out.DeployHold && !adminOwnsRelease(ctx, st, hubRepoID)
 	return out, &d, nil
+}
+
+// adminOwnsRelease reports whether an admin holds hubRepoID's release
+// ownership, under which no hosted deploy runs whatever the grant. A record
+// that cannot be read counts as held (fail closed).
+func adminOwnsRelease(ctx context.Context, st hubstore.Store, hubRepoID string) bool {
+	own, err := st.GetReleaseOwner(ctx, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return false
+	case err != nil:
+		return true
+	}
+	return own.OwnerRole == RoleAdmin
 }
 
 // deployAuthState flattens an evaluated status into the gRPC push message.
@@ -307,30 +323,90 @@ func (s *Server) liveBlanketGrant(ctx context.Context, st hubstore.Store, hubRep
 }
 
 // blanketGuardrail names why a blanket grant may not stand in for a person's
-// approval of a deploy of beadID in repo: the bead carries needs-spec,
-// needs-human or a server or repository never_unattended token, or its labels
-// cannot be read (fail closed). A deploy naming no bead has no labels to
-// check, so the grant never applies to it (fail closed, no tracker call).
-// "" means the grant may apply.
-func (s *Server) blanketGuardrail(repo hubstore.Repo, beadID string) string {
-	if strings.TrimSpace(beadID) == "" {
-		return "names no bead, so its labels cannot be checked"
+// approval of body's deploy at commit in repo, or "" when the grant may
+// apply. The grant binds to a real deploy bead: the request must name an
+// open, unblocked, deploy-labelled bead that clears the label guardrail
+// (needs-spec, needs-human, a server or repository never_unattended token),
+// and no other deploy card of the same adapter and commit may be rejected or
+// be for a guarded bead, so a caller refused for one bead cannot retry the
+// same deploy under another. A person-approved card of another bead does not
+// count: a person already chose that deploy. Every tracker or bead read
+// failure refuses the grant (fail closed); err is set only when the approval
+// store cannot be listed.
+func (s *Server) blanketGuardrail(ctx context.Context, st hubstore.Store, repo hubstore.Repo, body deployRequest, commit string) (why string, err error) {
+	if strings.TrimSpace(body.BeadID) == "" {
+		return "names no bead, so its labels cannot be checked", nil
 	}
 	bw, err := s.beadWriter(repo)
 	if err != nil {
-		s.log.Warn("blanket deploy guardrail check: tracker unavailable", "bead", beadID, "err", err)
-		return "the bead's labels cannot be read"
+		s.log.Warn("blanket deploy guardrail check: tracker unavailable", "bead", body.BeadID, "err", err)
+		return "the bead's labels cannot be read", nil
 	}
-	rec, err := bw.Show(beadID)
+	rec, err := bw.Show(body.BeadID)
 	if err != nil {
-		s.log.Warn("blanket deploy guardrail check: bead unreadable", "bead", beadID, "err", err)
-		return "the bead's labels cannot be read"
+		s.log.Warn("blanket deploy guardrail check: bead unreadable", "bead", body.BeadID, "err", err)
+		return "the bead's labels cannot be read", nil
 	}
+	if why := s.beadLabelGuardrail(repo, rec); why != "" {
+		return why, nil
+	}
+	if !selection.IsDeployBead(selection.ParseBead(rec)) {
+		return "is not a deploy bead", nil
+	}
+	if _, open := beads.WorkableStatuses[strings.ToLower(strings.TrimSpace(rec.Status))]; !open {
+		return "is " + cmp.Or(strings.TrimSpace(rec.Status), "of unknown status"), nil
+	}
+	if blockers := beads.BlockersOf(rec); len(blockers) > 0 {
+		return "has open blockers " + strings.Join(blockers, ", "), nil
+	}
+	if strings.TrimSpace(commit) == "" {
+		return "names no commit", nil
+	}
+	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy})
+	if err != nil {
+		return "", err
+	}
+	guarded := map[string]bool{}
+	for _, a := range cards {
+		switch {
+		case a.TargetRef == body.BeadID || a.Status == hubstore.ApprovalWithdrawn:
+			continue
+		case a.Status == hubstore.ApprovalApproved && a.DecidedBy != ActorHubSupervisor:
+			continue // a person chose to deploy this adapter at this commit
+		case !commitSHAsMatch(commit, approvalCommit(a)):
+			continue
+		}
+		if recorded := approvalAdapter(a); recorded != "" && recorded != body.Adapter {
+			continue
+		}
+		if a.Status == hubstore.ApprovalRejected {
+			return fmt.Sprintf("deploy card %s for this adapter and commit was rejected by a person", a.ApprovalID), nil
+		}
+		if a.TargetRef == body.Adapter {
+			continue // an ad-hoc card names no bead: only its rejection counts
+		}
+		g, seen := guarded[a.TargetRef]
+		if !seen {
+			other, rerr := bw.Show(a.TargetRef)
+			g = rerr != nil || s.beadLabelGuardrail(repo, other) != ""
+			guarded[a.TargetRef] = g
+		}
+		if g {
+			return fmt.Sprintf("deploy card %s for this adapter and commit is for a guarded bead", a.ApprovalID), nil
+		}
+	}
+	return "", nil
+}
+
+// beadLabelGuardrail names why rec's labels keep it from unattended work in
+// repo (needs-spec, needs-human, a server or repository never_unattended
+// token), or "".
+func (s *Server) beadLabelGuardrail(repo hubstore.Repo, rec beads.Record) string {
 	if why := s.guardrailViolation(repo, rec.Labels); why != "" {
 		return why
 	}
-	if gate := s.unblockGate(repo, rec); strings.HasPrefix(gate, "never_unattended:") {
-		return fmt.Sprintf("matches the never_unattended guardrail %q", strings.TrimPrefix(gate, "never_unattended:"))
+	if tok := s.neverUnattendedToken(repo, rec); tok != "" {
+		return fmt.Sprintf("matches the never_unattended guardrail %q", tok)
 	}
 	return ""
 }
