@@ -405,7 +405,8 @@ reconcile all share it:
   overwriting, after snapshotting `~/.lotan/overlay` to
   `~/.lotan/migrations/user-scope-default-install/overlay.orig/`), and
   `install.RetireCheckoutInstall` removes a consumer checkout's untracked
-  `.lotan/`, `.beads/formulas/{lotan,mol-lotan}-*.formula.toml` and
+  `.lotan/` files that Git also ignores (an untracked, unignored file there is
+  left alone), `.beads/formulas/{lotan,mol-lotan}-*.formula.toml` and
   marker-bearing `.agents/` wrappers when no run is live.
 
 ### User-scope persona agents
@@ -447,7 +448,9 @@ the inlined plugin agents above (`agy-<name>.md` for core personas, plus
 any consumer worktree or home directory with no `.lotan/` or
 `.agents/agy-agents/`. Pi registers `lotan-agy-<persona>` only for a persona
 with a discoverable `agy-<persona>.md` (or matching `agy-ovl-<h8>-<persona>.md`
-in that repository's session).
+in that repository's session). In a consumer session a core persona an overlay
+appends to or overrides runs its `agy-ovl-<h8>-<persona>.md`, not the core
+`agy-<persona>.md`.
 
 **Migration from `.lotan/agy-agents/`.** Source-scope agy agents moved from the
 gitignored `.lotan/agy-agents/agy-<name>.md` to the tracked

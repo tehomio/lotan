@@ -179,7 +179,7 @@ anywhere, never reads the repository for scope, assets, registration, migration 
   `~/.lotan/repos/<hash>/rendered/`;
 - `bd init` runs at `~/.lotan/repos/<hash>/tracker/` **only** when the checkout
   has no `.beads/`; otherwise Lotan uses `<checkout>/.beads/`;
-- `~/.lotan/repos.json` is touched, and untracked legacy checkout `.lotan/`,
+- `~/.lotan/repos.json` is touched, and untracked, ignored legacy checkout `.lotan/`,
   `.beads/formulas/{lotan,mol-lotan}-*` and marker-bearing `.agents/` wrappers
   are retired when no run is live.
 

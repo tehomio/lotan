@@ -688,6 +688,35 @@ func TestHomeConfigRejectsAnUnsafeHomeLayer(t *testing.T) {
 	}
 }
 
+// The overlay config.toml layers (<UserLayerDir>/config.toml and <RepoLayerDir>/config.toml) are
+// private home files too: ResolvedLayerPaths refuses an unsafe one exactly as Load does.
+func TestHomeConfigResolvedLayerPathsRejectsAnUnsafeOverlayConfig(t *testing.T) {
+	for name, dir := range map[string]func(Layout) string{
+		"user layer": func(l Layout) string { return l.UserLayerDir },
+		"repo layer": func(l Layout) string { return l.RepoLayerDir },
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newCommittedRepo(t)
+			path := filepath.Join(dir(mustLayout(t, repo)), "config.toml")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFileMode(t, path, homeSentinel, 0o644)
+			_, loadErr := Load(repo, "")
+			requireConfigError(t, loadErr)
+			_, err := ResolvedLayerPaths(repo, "")
+			requireConfigError(t, err)
+			if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "home-sentinel-value") {
+				t.Errorf("refusal does not name only the path: %v", err)
+			}
+			writeFileMode(t, path, homeSentinel, 0o600)
+			if _, err := ResolvedLayerPaths(repo, ""); err != nil {
+				t.Errorf("private overlay config refused: %v", err)
+			}
+		})
+	}
+}
+
 func writeFileMode(t *testing.T, path, body string, mode os.FileMode) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), mode); err != nil {
@@ -1286,19 +1315,20 @@ func TestHomeLayoutLotanSourceNeedsTheMarkerAndTheLotanRemote(t *testing.T) {
 	const lotan = "https://github.com/tehomio/lotan.git"
 	for _, tc := range []struct {
 		name    string
-		marker  bool
+		marker  string // "file", "symlink" (to a regular file) or "" (none)
 		remotes map[string]string
 		linked  bool
 		want    bool
 	}{
-		{"marker and origin", true, map[string]string{"origin": lotan}, false, true},
-		{"fork with upstream", true, map[string]string{"origin": "git@github.com:someone/lotan.git", "upstream": lotan}, false, true},
-		{"linked worktree", true, map[string]string{"origin": "git@github.com:TehomIO/lotan.git"}, true, true},
-		{"forged marker, other origin", true, map[string]string{"origin": "https://github.com/acme/lotan.git"}, false, false},
-		{"forged marker, lotan on another host", true, map[string]string{"origin": "https://gitlab.com/tehomio/lotan.git"}, false, false},
-		{"forged marker, local origin", true, map[string]string{"origin": "/srv/tehomio/lotan.git"}, false, false},
-		{"forged marker, no remote", true, nil, false, false},
-		{"remote without marker", false, map[string]string{"origin": lotan}, false, false},
+		{"marker and origin", "file", map[string]string{"origin": lotan}, false, true},
+		{"fork with upstream", "file", map[string]string{"origin": "git@github.com:someone/lotan.git", "upstream": lotan}, false, true},
+		{"linked worktree", "file", map[string]string{"origin": "git@github.com:TehomIO/lotan.git"}, true, true},
+		{"forged marker, other origin", "file", map[string]string{"origin": "https://github.com/acme/lotan.git"}, false, false},
+		{"forged marker, lotan on another host", "file", map[string]string{"origin": "https://gitlab.com/tehomio/lotan.git"}, false, false},
+		{"forged marker, local origin", "file", map[string]string{"origin": "/srv/tehomio/lotan.git"}, false, false},
+		{"forged marker, no remote", "file", nil, false, false},
+		{"symlinked marker", "symlink", map[string]string{"origin": lotan}, false, false},
+		{"remote without marker", "", map[string]string{"origin": lotan}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newCommittedRepo(t)
@@ -1310,13 +1340,22 @@ func TestHomeLayoutLotanSourceNeedsTheMarkerAndTheLotanRemote(t *testing.T) {
 				root = filepath.Join(t.TempDir(), "linked")
 				git(t, repo, "worktree", "add", "-q", root, "-b", "side")
 			}
-			if tc.marker {
+			if tc.marker != "" {
 				marker := filepath.Join(root, "internal", "payload", "gen", "main.go")
 				if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(marker, []byte("package gen\n"), 0o644); err != nil {
+				target := marker
+				if tc.marker == "symlink" {
+					target = filepath.Join(t.TempDir(), "main.go")
+				}
+				if err := os.WriteFile(target, []byte("package gen\n"), 0o644); err != nil {
 					t.Fatal(err)
+				}
+				if target != marker {
+					if err := os.Symlink(target, marker); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if got := IsLotanSource(mustLayout(t, root)); got != tc.want {

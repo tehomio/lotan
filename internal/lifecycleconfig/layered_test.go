@@ -436,13 +436,13 @@ func captureLifecycleWarnings(t *testing.T) *bytes.Buffer {
 
 func TestLifecycleUserOverlayPackageOwners(t *testing.T) {
 	opts := layeredFixture(t, "", "", "")
-	writeFixture(t, opts.GlobalDir, "overlay.toml", `
+	writeTestFile(t, filepath.Join(opts.GlobalDir, "overlay.toml"), `
 [personas.global-owner]
 package_owner = true
 tier = "domain"
 owns = ["infra/"]
 `)
-	writeFixture(t, opts.RepoHomeDir, "overlay.toml", `
+	writeTestFile(t, filepath.Join(opts.RepoHomeDir, "overlay.toml"), `
 [personas.z-owner]
 package_owner = true
 tier = "domain"
@@ -472,6 +472,21 @@ owns = ["evil/"]
 	}
 	if !reflect.DeepEqual(got.PackageOwners, want) {
 		t.Fatalf("PackageOwners = %#v, want %#v", got.PackageOwners, want)
+	}
+}
+
+// A user overlay manifest is a private home file: one readable by others is refused before a
+// byte of it is decoded, as the user lifecycle layers are.
+func TestLifecycleUserOverlayManifestMustBePrivate(t *testing.T) {
+	opts := layeredFixture(t, "", "", "")
+	path := filepath.Join(opts.GlobalDir, "overlay.toml")
+	writeTestFile(t, path, "[personas.global-owner]\npackage_owner = true\ntier = \"domain\"\nowns = [\"infra/\"]\n")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ResolveLayered(opts)
+	if err == nil || !strings.Contains(err.Error(), "refusing "+path) || !strings.Contains(err.Error(), "0600") {
+		t.Fatalf("ResolveLayered error = %v, want a private-file refusal naming %s", err, path)
 	}
 }
 
