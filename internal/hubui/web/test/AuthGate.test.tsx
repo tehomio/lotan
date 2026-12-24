@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { api } from "../src/api";
 import { App } from "../src/App";
 
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -15,10 +16,21 @@ class FakeEventSource {
 /**
  * A hub that answers 401 until a session is created with TOKEN (or always
  * 200 when auth is off); DELETE /api/v1/auth/session signs out again.
+ * methods, when set, is what GET /api/v1/auth/methods lists ("fail" answers
+ * 500); unset, the route is unknown (404), as on an older hub.
  */
-function stubHub({ signedIn: initiallySignedIn = false, authOff = false } = {}) {
+function stubHub({
+  signedIn: initiallySignedIn = false,
+  authOff = false,
+  methods,
+}: { signedIn?: boolean; authOff?: boolean; methods?: string[] | "fail" } = {}) {
   let signedIn = initiallySignedIn || authOff;
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/v1/auth/methods" && methods !== undefined) {
+      return methods === "fail"
+        ? new Response(JSON.stringify({ error: "internal", message: "boom" }), { status: 500 })
+        : new Response(JSON.stringify({ serverVersion: "dev", methods, capabilities: ["origin-check"] }), { status: 200 });
+    }
     if (url === "/api/v1/auth/session" && init?.method === "DELETE") {
       signedIn = authOff;
       return new Response(null, { status: 204 });
@@ -51,6 +63,7 @@ beforeEach(() => window.history.replaceState(null, "", "/"));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("AuthGate", () => {
@@ -104,6 +117,38 @@ describe("AuthGate", () => {
     expect((screen.getByLabelText(/Hub token/) as HTMLInputElement).value).toBe(TOKEN);
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy());
+  });
+});
+
+describe("SSO sign-in", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
+  it.each<[string, string[] | "fail"]>([
+    ["the hub offers only the token", ["token"]],
+    ["the methods call fails", "fail"],
+  ])("shows no SSO link when %s", async (_, methods) => {
+    stubHub({ methods });
+    const offersSSO = vi.spyOn(api, "offersSSO");
+    render(<App />);
+
+    await screen.findByLabelText(/Hub token/);
+    await waitFor(() => expect(offersSSO).toHaveBeenCalled());
+    // Settle the answer (or failure) so the absence below follows from it.
+    const answer = offersSSO.mock.results.at(-1)?.value as Promise<boolean>;
+    await act(async () => expect(await answer).toBe(false));
+    expect(screen.queryByRole("link", { name: "Sign in with SSO" })).toBeNull();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+  it("keeps admin-token sign-in working when the hub also offers SSO", async () => {
+    const fetchMock = stubHub({ methods: ["token", "oidc"] });
+    render(<App />);
+
+    await screen.findByRole("link", { name: "Sign in with SSO" });
+    fireEvent.change(screen.getByLabelText(/Hub token/), { target: { value: TOKEN } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy());
+    expect(sessionPosts(fetchMock).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ token: TOKEN }]);
   });
 });
 
