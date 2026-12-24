@@ -10,7 +10,7 @@ Operator (CLI / Hub UI, RoleAdmin)
   │                          ├──▶ Board.DeployAuth (local CLI, status, local DeployFlow)
   │                          └──▶ Worker pane: `lotan drain deploy-auth --json` (reads _scheduler)
   └── Hub mode ─────────▶ PUT/DELETE /api/v1/repos/{repoId}/deploy-auth (RoleAdmin only)
-                             ├──▶ hub_deploy_auth (SQLite / Postgres migration v5)
+                             ├──▶ hub_deploy_auth (SQLite / Postgres migration v12)
                              ├──▶ hub_action_audit + SSE `deploy-auth` (Hub UI Overview & RepoPage)
                              ├──▶ Supervisor DeployFlow / DeployRunner / handleDeploy / hubdeploy.Executor
                              └──▶ gRPC ConnectResponse.deploy_auth_state push
@@ -43,7 +43,7 @@ Instead, we use **gRPC push + read-only directory mirror**:
   - `deploy_auth.granted`: requires non-empty `grant_id` and either `no_expiry == true` or valid RFC 3339 `expires_at` (malformed records are ignored fail-closed). Replaces `state.DeployAuth` with a fresh allocation (clearing prior revocation fields).
   - `deploy_auth.revoked`: no-op if nil or already revoked or if non-empty `grant_id != state.DeployAuth.GrantID`; otherwise allocates a copy setting `RevokedAt`, `RevokedBy`, `RevokeNote`.
 
-### 2. Hub DB Migration v5 (`internal/hubstore`)
+### 2. Hub DB Migration v12 (`internal/hubstore`)
 
 Shared DDL for SQLite and Postgres (`migrations.go` version 5):
 ```sql
@@ -101,7 +101,7 @@ CREATE TABLE hub_deploy_auth (
 - **Supervisor `DeployFlow` & `hubdeploy.Executor` (`internal/supervisorflows`, `internal/hubsupervisor`, `internal/hubdeploy`, `internal/hubserver`):**
   - `DeployDecidedByBlanket = "blanket"`; additive `omitempty` fields `GrantID`, `GrantedBy`, `GrantedAt`, `ExpiresAt` on `DeployAttestation` (`schema: "lotan.supervisor.deploy-approval/v1"`).
   - `DeployBead` carries `DeployHold bool` and `BlanketAuth *BlanketDeployAuth` populated live by `prodDeploySource` (local) and `ServerDeploySource` (hub).
-  - `DeployFlow.one` & `settle`: `DeployHold == true` suppresses blanket settlement and `WakeDeployExec` without spending `execKey`; explicit `DeployRejected` is never overridden; active `BlanketAuth` when `!DeployHold` settles pending cards waiving `require_approval`, `never_unattended`, and `dangerous` `blast_radius`, and `attest` writes `decided_by: "blanket"` + grant provenance.
+  - `DeployFlow.one` & `settle`: `DeployHold == true` suppresses blanket settlement and `WakeDeployExec` without spending `execKey`; explicit `DeployRejected` is never overridden; active `BlanketAuth` when `!DeployHold` settles pending cards waiving `require_approval` and `dangerous` `blast_radius` (never a bead label carrying a `never_unattended` token, which stays pending for a person), and `attest` writes `decided_by: "blanket"` + grant provenance.
   - `DeployRunner.run` and `hubserver.handleDeploy` re-read `hub_release_train` and `hub_deploy_auth` **live** immediately before `hubdeploy.Executor.Execute`, passing `DeployHold`, `BlanketAuth`, `BlanketGrantID`, auditing `decidedBy: "blanket"` + `grantId`, and failing closed (`ErrDeployHold` / `ErrApprovalRequired`) if held, revoked, or expired mid-flight.
   - `hubdeploy.Executor.Execute`: checks `req.DeployHold` unconditionally first (`ErrDeployHold`), then authorizes `(cfg.RequireApproval || blast.Dangerous)` when `req.Approval == ApprovalApproved || req.BlanketAuth`.
 
@@ -124,13 +124,13 @@ CREATE TABLE hub_deploy_auth (
 ## Testing Strategy
 
 Per [`docs/testing.md`](../../../docs/testing.md), tests assert observable behavior through public contracts, never prose/config structure or `time.Sleep`:
-- **Unit tests:** cover every package contract (event/fold/ActiveAt boundaries, migration v5 & hubstore CRUD, `DeployFlow` & `hubdeploy.Executor` precedence matrix, `hubserver` RBAC/TTL/audit/SSE/gRPC push, `hubclient` mirror atomic write & disconnect, `bwrap`/`seatbelt` RO mount + token masking, `cli` flags/`$LOTAN_RUN` guard/mirror fail-closed, `hubsupervisor` live revocation fail-closed).
+- **Unit tests:** cover every package contract (event/fold/ActiveAt boundaries, migration v12 & hubstore CRUD, `DeployFlow` & `hubdeploy.Executor` precedence matrix, `hubserver` RBAC/TTL/audit/SSE/gRPC push, `hubclient` mirror atomic write & disconnect, `bwrap`/`seatbelt` RO mount + token masking, `cli` flags/`$LOTAN_RUN` guard/mirror fail-closed, `hubsupervisor` live revocation fail-closed).
 - **Hub UI gates:** `mise run hubui:build`, `mise run hubui:test`, and `mise run hubui:verify` (Playwright + axe-core WCAG 2.2 AA, dark/light, clean console).
 - **Skill evaluation gate (mandatory per `AGENTS.md`):** modifying `.lotan/skills/lotan-deploy.md` requires `mise run go:adapters:render`, `mise run go:skills:lint`, and `lotan skill eval prepare --affected origin/main`, `run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10`, and `score --plan <dir> --json`.
 
 ## IT Impact
 
-- **Add `IT-HUB-12`** (`internal/itest/seam_hub_test.go`, Boundary: `hub`, Invariant: `isolation:blanket-deploy-auth-hub-mirror` while unarchived; rebind on archive to `openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push` and `openspec/specs/lotan/worker/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold`): real `lotan-server` (SQLite) + real worker-mode `lotan` client verifying RBAC (`admin` vs `supervisor` vs scoped/cross-repo `worker`), live gRPC `DeployAuthState` mirror push on grant/`deploy_hold`/revoke via `WaitFor`, and fail-closed on hub shutdown.
-- **Add `IT-SUP-08`** (`internal/itest/seam_supervisor_test.go`, Boundary: `supervisor`, Invariant: `wiring:blanket-deploy-auth-supervisor` while unarchived; rebind on archive to `openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence`): real `lotan-server` with server-hosted `DeployFlow` + `DeployRunner` + `hubdeploy.Executor` verifying dangerous/`never_unattended` deploy waits without grant, executes + attests `decided_by: "blanket"` + audits `grantId` when granted, and stays blocked (`409 deploy-hold`) under `deploy_hold`.
-- **Update Tier-2 live journeys:** `IT-LIVE-04` (`internal/itest/live/seam_postgres_live_test.go`) adds Postgres `hub_deploy_auth` round-trip after migration v5; `IT-LIVE-03` (`internal/itest/live/seam_sandbox_live_test.go`) verifies sandboxed child sees live host-renamed `<StateDir>/hub-state/deploy-auth.json` and fails with `EROFS`/`EPERM` on write.
-- **Budget check:** Tier-1 count grows from 41 to 43 (within the 25–45 target; below 50 warn / 60 fail). `internal/itaudit/manifests.go` registers `GET`/`PUT`/`DELETE /api/v1/repos/{repoId}/deploy-auth` in Wave 2 (`unitSupActions`) and seals them to `it:IT-HUB-12` in Wave 5.
+- **Add `IT-HUB-18`** (`internal/itest/seam_hub_test.go`, Boundary: `hub`, Invariant: `isolation:blanket-deploy-auth-hub-mirror` while unarchived; rebind on archive to `openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push` and `openspec/specs/lotan/worker/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold`): real `lotan-server` (SQLite) + real worker-mode `lotan` client verifying RBAC (`admin` vs `supervisor` vs scoped/cross-repo `worker`), live gRPC `DeployAuthState` mirror push on grant/`deploy_hold`/revoke via `WaitFor`, and fail-closed on hub shutdown.
+- **Add `IT-SUP-12`** (`internal/itest/seam_supervisor_test.go`, Boundary: `supervisor`, Invariant: `wiring:blanket-deploy-auth-supervisor` while unarchived; rebind on archive to `openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence`): real `lotan-server` with server-hosted `DeployFlow` + `DeployRunner` + `hubdeploy.Executor` verifying dangerous deploy waits without grant, executes + attests `decided_by: "blanket"` + audits `grantId` when granted, and stays blocked (`409 deploy-hold`) under `deploy_hold`.
+- **Update Tier-2 live journeys:** `IT-LIVE-04` (`internal/itest/live/seam_postgres_live_test.go`) adds Postgres `hub_deploy_auth` round-trip after migration v12; `IT-LIVE-03` (`internal/itest/live/seam_sandbox_live_test.go`) verifies sandboxed child sees live host-renamed `<StateDir>/hub-state/deploy-auth.json` and fails with `EROFS`/`EPERM` on write.
+- **Budget check:** Tier-1 journeys grow by two (`IT-HUB-18`, `IT-SUP-12`, IDs left free by #695's renumbering; no new Tier-2 IDs, so `IT-LIVE-05` and `IT-LIVE-06` stay main's); see `mise run go:it:audit` for the live count against the warn/fail budget. `internal/itaudit/manifests.go` registers `GET`/`PUT`/`DELETE /api/v1/repos/{repoId}/deploy-auth` in Wave 2 (`unitSupActions`) and seals them to `it:IT-HUB-18` in Wave 5.

@@ -38,7 +38,7 @@ packages:
       fail-closed), Board.ForDomain preservation, and store.LoadBoard replay.
 
   - id: hubstore-proto-deploy-auth
-    title: Add hub_deploy_auth DB migration v5, store methods, and Hub proto contracts
+    title: Add hub_deploy_auth DB migration v12, store methods, and Hub proto contracts
     owner: mid-engineer
     depends_on: []
     files:
@@ -48,7 +48,7 @@ packages:
       - proto/lotan/hub/v1/http.proto
       - proto/lotan/hub/v1/hub.proto
     spec: |
-      Add migration v5 creating hub_deploy_auth (SQLite + Postgres shared DDL) in
+      Add migration v12 creating hub_deploy_auth (SQLite + Postgres shared DDL) in
       internal/hubstore/migrations.go, and add "hub_deploy_auth" to store_test.go's table
       cleanup list. Add hubstore.DeployAuth (with ActiveAt), GetDeployAuth, PutDeployAuth
       (upserts with fresh grant_id if empty, clears revoked_* fields, returns ErrNotFound on
@@ -61,7 +61,7 @@ packages:
       compiles cleanly (never commit generated *.pb.go).
     acceptance_tests: |
       `mise run go:test`, `mise run go:lint`, and `mise run repo:lint` pass; hubstore tests
-      verify migration v5, PutDeployAuth insert & replace (new grant_id, clears prior
+      verify migration v12, PutDeployAuth insert & replace (new grant_id, clears prior
       revocation), FK refusal on unknown repo, RevokeDeployAuth active vs idempotent
       inactive, and ActiveAt clock boundaries.
 
@@ -81,15 +81,15 @@ packages:
       ExpiresAt on DeployAttestation (keeping schema "lotan.supervisor.deploy-approval/v1").
       Update DeployFlow.one so DeployHold==true prevents blanket settlement and suppresses
       exec dispatch without spending execKey; update settle so active BlanketAuth (when
-      !DeployHold) approves pending cards waiving require_approval, never_unattended, and
-      dangerous blast_radius (while preserving explicit operator DeployRejected); update
+      !DeployHold) approves pending cards waiving require_approval and dangerous blast_radius
+      (never a never_unattended bead label) (while preserving explicit operator DeployRejected); update
       attest to write decided_by="blanket" + grant metadata on supervisor_deploy_approval.
       In internal/hubdeploy/executor.go: add BlanketAuth bool and BlanketGrantID string to
       Request; keep DeployHold returning ErrDeployHold unconditionally first, then authorize
       RequireApproval/dangerous blast_radius when Approval==ApprovalApproved OR BlanketAuth.
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass; unit tests prove BlanketAuth waives
-      require_approval, never_unattended, and dangerous blast_radius; DeployHold overrides
+      require_approval and dangerous blast_radius but never a never_unattended label; DeployHold overrides
       BlanketAuth unconditionally; operator DeployRejected is preserved; expired BlanketAuth
       fails closed; DeployAttestation carries decided_by="blanket" and grant provenance.
 
@@ -337,7 +337,7 @@ packages:
       - internal/itest/live/seam_sandbox_live_test.go
       - internal/itaudit/manifests.go
     spec: |
-      Add IT-HUB-12 and IT-SUP-08 registered via itest.Register (zero
+      Add IT-HUB-18 and IT-SUP-12 registered via itest.Register (zero
       time.Sleep; use WaitFor). The CLI-only journey was dropped: it exercised no
       cross-component seam beyond the `internal/cli` unit tests and the hub mirror loop in
       the hub journey. Because `internal/itaudit` indexes only canonical
@@ -346,11 +346,11 @@ packages:
       `wiring:blanket-deploy-auth-supervisor`)
       following the `IT-TRUST-04` precedent in `internal/itest/seam_trust_test.go` so
       `mise run go:it:audit` passes pre-archive (rebind to canonical SpecRefs when the change
-      archives). Extend IT-LIVE-04 (Postgres hub_deploy_auth CRUD after migration v5) and
+      archives). Extend IT-LIVE-04 (Postgres hub_deploy_auth CRUD after migration v12) and
       IT-LIVE-03 (sandbox RO hub-state live mirror atomic rename + EROFS/EPERM write refusal).
       Update internal/itaudit/manifests.go to bind GET/PUT/DELETE
-      /api/v1/repos/{repoId}/deploy-auth to "it:IT-HUB-12" and POST
-      /api/v1/repos/{repoId}/deploy to "it:IT-SUP-08".
+      /api/v1/repos/{repoId}/deploy-auth to "it:IT-HUB-18" and POST
+      /api/v1/repos/{repoId}/deploy to "it:IT-SUP-12".
     acceptance_tests: |
       `mise run go:test:it`, `mise run go:it:audit` (Tier-1 count <= 45, 0 spec-drift), and
       `mise run go:lint` pass.

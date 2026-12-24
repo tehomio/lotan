@@ -15,12 +15,12 @@ There is no time-bounded, revocable, repo-level blanket deploy authorization tha
 ### In scope
 - **Repo-level blanket deploy authorization data model & persistence:**
   - Standalone mode: `_scheduler` journal events `deploy_auth.granted` and `deploy_auth.revoked`, folded copy-on-write onto `RunState.DeployAuth` / `Board.DeployAuth` (`internal/events`, `internal/model`, `internal/store`).
-  - Hub mode: SQLite + Postgres forward-only migration v5 creating `hub_deploy_auth` (`internal/hubstore`), with one active row per repository (re-granting replaces/extends with a new `grant_id`).
+  - Hub mode: SQLite + Postgres forward-only migration v12 creating `hub_deploy_auth` (`internal/hubstore`), with one active row per repository (re-granting replaces/extends with a new `grant_id`).
 - **Mandatory TTL by default with explicit `--no-expiry` opt-in:**
   - Grants require `--for <duration>` or `--expires <RFC3339>` unless `--no-expiry` is explicitly passed; zero/negative durations and past timestamps are refused. Stored as UTC `expires_at` (`NULL` when `no_expiry = true`).
 - **Live enforcement across both execution paths:**
   - Worker-pane `lotan-deploy` (deploy beads & post-merge Build handoffs): live check via `lotan drain deploy-auth --json` at step 2 (`approve`), fed in hub-worker mode by a gRPC `ConnectResponse.deploy_auth_state` push written atomically to a read-only sandbox directory mirror `<StateDir>/hub-state/deploy-auth.json` (zero worker token exposure).
-  - Supervisor `DeployFlow`, `hubsupervisor.DeployRunner`, `hubserver.handleDeploy`, and `hubdeploy.Executor`: live authorization check waiving `require_approval`, `never_unattended`, and `dangerous` `blast_radius`, while unconditionally honoring `hub_release_train.deploy_hold` and preserving explicit operator card rejections.
+  - Supervisor `DeployFlow`, `hubsupervisor.DeployRunner`, `hubserver.handleDeploy`, and `hubdeploy.Executor`: live authorization check waiving `require_approval` and `dangerous` `blast_radius` (never a `never_unattended` label, a release pipeline or `release-pr-merge` card, or an admin's release ownership), while unconditionally honoring `hub_release_train.deploy_hold` and preserving explicit operator card rejections.
 - **CLI surface (`internal/cli`, `internal/drainstatus`):**
   - `lotan drain deploy-auth [repo]` (positional `[repo]` via `~/.lotan/repos.json` or `--repo`, matching `lotan drain start|stop|logs`): inspect (`--json`, schema `lotan.drain.deploy-auth/v1`), grant/extend (`--for` / `--expires` / `--no-expiry` / `--note`), and revoke (`--revoke` / `--note`).
   - Active/held deploy authorization surfaced in `lotan status` and `lotan drain status` (text and JSON).
@@ -43,7 +43,7 @@ There is no time-bounded, revocable, repo-level blanket deploy authorization tha
 
 1. **Scope:** Repo-level blanket deploy authorization per repository/fleet (e.g. `tevel`), not per-epic drain entry; re-granting replaces/extends the active grant with a new `grant_id`.
 2. **Execution paths:** Covers BOTH worker-pane `lotan-deploy` (deploy beads & post-merge handoffs) AND supervisor `DeployFlow` / Hub `hubdeploy.Executor`.
-3. **Safety rails:** Full deploy auth — waives BOTH `dangerous` `blast_radius` AND `[guardrails] never_unattended`. Only emergency `deploy_hold` (`hub_release_train.deploy_hold`) and genuinely attended step-3 commands (manual VM commands, OIDC login, hardware checks) still stop/ask.
+3. **Safety rails:** Deploy auth waives `require_approval` and a `dangerous` `blast_radius`. Superseded by lotan-q1xvd.13 (merge with main 0.22.0): it never waives a bead label carrying a `[guardrails] never_unattended` token, never satisfies a release pipeline (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and never runs a hosted deploy while an admin owns the release. Only emergency `deploy_hold` (`hub_release_train.deploy_hold`) and genuinely attended step-3 commands (manual VM commands, OIDC login, hardware checks) still stop/ask.
 4. **TTL:** Required by default (`--for <dur>` or `--expires <RFC3339>`); infinite grants allowed only with an explicit `--no-expiry` flag. Stored as UTC `expires_at`.
 5. **Live enforcement:** Checked live at deploy-gate time (both in `lotan-deploy` step 2 and in supervisor `DeployFlow` / `hubdeploy.Executor`), so mid-window revocation or expiry takes effect immediately even for already-running worker panes.
 6. **CLI:** `lotan drain deploy-auth [repo]` (status / `--for` / `--expires` / `--no-expiry` / `--revoke` / `--note` / `--json`), plus status surfacing in `lotan status` and `lotan drain status`.
@@ -52,8 +52,8 @@ There is no time-bounded, revocable, repo-level blanket deploy authorization tha
 
 ## Blast-radius & rollback summary
 
-- **Blast radius:** Expand-only across journal events, `hub_deploy_auth` table (migration v5), additive proto fields (`HubRepoInfo.deploy_auth`, `HubDrainList.deploy_auth`, `ConnectResponse.deploy_auth_state`), additive HTTP routes, RO sandbox mount `<StateDir>/hub-state`, and additive `omitempty` fields on `lotan.supervisor.deploy-approval/v1`. Zero breaking changes to existing tokens, drains, or older binaries.
-- **Rollout order:** Deploy `lotan-server` first (applies migration v5, serves new routes, pushes `DeployAuthState`), then upgrade `lotan` CLI/worker binaries and skills.
+- **Blast radius:** Expand-only across journal events, `hub_deploy_auth` table (migration v12), additive proto fields (`HubRepoInfo.deploy_auth`, `HubDrainList.deploy_auth`, `ConnectResponse.deploy_auth_state`), additive HTTP routes, RO sandbox mount `<StateDir>/hub-state`, and additive `omitempty` fields on `lotan.supervisor.deploy-approval/v1`. Zero breaking changes to existing tokens, drains, or older binaries.
+- **Rollout order:** Deploy `lotan-server` first (applies migration v12, serves new routes, pushes `DeployAuthState`), then upgrade `lotan` CLI/worker binaries and skills.
 - **Rollback:** Completely reversible without data loss. Rolling back `lotan-server` or `lotan` binaries stops honoring blanket grants (every deploy fails closed to per-deploy human approval); `hub_deploy_auth` rows and `_scheduler` `deploy_auth.*` events remain inert.
 
 ## Affected Public Surfaces

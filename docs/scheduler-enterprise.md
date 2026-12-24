@@ -1329,7 +1329,13 @@ re-reads the grant live before running. `deploy_hold`
 always takes precedence over blanket deploy authorization: while `deploy_hold`
 is set, `hubdeploy` refuses execution (`ErrDeployHold` / HTTP `409`) and
 blanket grants are not effective. An explicitly rejected approval card is also
-never overridden by a blanket grant.
+never overridden by a blanket grant. A grant never stands in for a person on a
+deploy bead labelled `needs-spec`, `needs-human` or a `never_unattended` token:
+its card stays pending and `POST .../deploy` answers `409 approval-required`.
+It authorizes deploys only, so it never satisfies a release pipeline
+(`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and the
+hosted flow runs no blanket deploy while an admin owns the repository's
+release (a supervisor's `POST .../deploy` is refused then anyway).
 
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs
