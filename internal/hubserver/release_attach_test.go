@@ -13,6 +13,7 @@ import (
 )
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestTheAttachRouteIsScopedOwnedStrictAndAuditsEveryOutcome(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

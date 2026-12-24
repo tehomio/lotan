@@ -266,6 +266,7 @@ func TestSelfReleaseRunRefusesWhenTheHubControlsTheRepositoryReleases(t *testing
 }
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestReleaseRunAttachSendsThePlansControlDocumentWithTheSupervisorToken(t *testing.T) {
 	hub := startReleaseRunHub(t, true)
 	dir := t.TempDir()

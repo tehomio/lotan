@@ -672,6 +672,9 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// (scenario "A blanket deploy grant does not deploy around the freeze": the
+// release_hold block below.)
 func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

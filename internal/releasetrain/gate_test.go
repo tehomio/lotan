@@ -263,6 +263,7 @@ func TestReleasePleaseComponent(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestCheckHoldRunScopedException(t *testing.T) {
 	tests := []struct {
 		name  string

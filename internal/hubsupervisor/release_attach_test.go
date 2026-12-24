@@ -45,6 +45,7 @@ func controlBody(doc string) string {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestTheAttachRouteCreatesReplacesAndThenRefusesApprovedContents(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)

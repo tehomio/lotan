@@ -66,6 +66,7 @@ func rcCall(t *testing.T, method, url, token, body string) (int, map[string]any)
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestTheHubClaimRouteAcceptsTheNonceTheControllerDispatched(t *testing.T) {
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"databaseRollback"`, 1))
 	run := g.attach(t)
@@ -120,6 +121,7 @@ func TestTheHubClaimRouteAcceptsTheNonceTheControllerDispatched(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestReleaseRunRoutesResumeIntoARetryAndRefuseStaleSteering(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"rollout"}],"databaseRollback"`, 1))
@@ -158,6 +160,7 @@ func TestReleaseRunRoutesResumeIntoARetryAndRefuseStaleSteering(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestReleaseControlRollsTheEarlyGroupBackWithItsHostSettings(t *testing.T) {
 	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"earlyHostGroup":"early","databaseRollback"`, 1))
 	run := g.attach(t)

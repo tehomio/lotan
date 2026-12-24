@@ -15,6 +15,7 @@ func treeFiles(t *testing.T, upstream, ref string) []string {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestRevertCommitRevertsAPlainCommitOntoANewBranch(t *testing.T) {
 	upstream, work, repo := archiveUpstream(t)
 	commitFile(t, work, "main", "version.txt", "v2\n")

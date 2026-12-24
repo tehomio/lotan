@@ -61,6 +61,9 @@ type rcRig struct {
 	wakes   []supervisorflows.WakeException
 	// sides, when set, answers the combined-change review rule.
 	sides *fakeSides
+	// holdPushes is release_hold as the store read at each
+	// DeployHoldChanged call.
+	holdPushes []bool
 }
 
 func newRCRig(t *testing.T, control string) *rcRig {
@@ -120,6 +123,13 @@ func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 		Pipeline: &hubsupervisor.ReleasePipelineManager{Store: g.st, Now: g.clk.now,
 			Policy: func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy { return pipelinePolicy() }},
 		Runtime: g.rt, Fleet: g.fleet, Reverter: noReverter{}, InstanceID: "hub-a", Now: g.clk.now,
+		DeployHoldChanged: func(ctx context.Context, hubRepoID string) {
+			rt, err := g.st.GetReleaseTrain(ctx, hubRepoID)
+			if err != nil || hubRepoID != repoID {
+				t.Errorf("deploy hold pushed for %q: %+v, %v", hubRepoID, rt, err)
+			}
+			g.holdPushes = append(g.holdPushes, rt.ReleaseHold)
+		},
 	}
 	if g.sides != nil {
 		o.Sides = g.sides
@@ -427,7 +437,7 @@ func queueOtherPlan(t *testing.T, g *rcRig) {
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push
 func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -454,9 +464,9 @@ func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testin
 	if len(g.woke(hubsupervisor.WakeReleaseStepFailed)) == 0 {
 		t.Fatal("the supervisor was not woken to diagnose the failed soak")
 	}
-	// The freeze holds the train: a sev1 even while the run retries.
-	if !slices.ContainsFunc(g.woke(hubsupervisor.WakeReleaseStepFailed), isSev1) {
-		t.Fatalf("step-failed wakes = %+v, want the train freeze as a sev1", g.woke(hubsupervisor.WakeReleaseStepFailed))
+	// The freeze is pushed to the deploy authorization's subscribers.
+	if !slices.Equal(g.holdPushes, []bool{true}) {
+		t.Fatalf("deploy hold pushes = %v, want one with release_hold set", g.holdPushes)
 	}
 
 	// The run's fix passes its own hold; then the second attempt goes
@@ -511,6 +521,9 @@ func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testin
 	rt, _ = g.st.GetReleaseTrain(ctx, repoID)
 	if rt.ReleaseHold {
 		t.Fatal("the run's hold stayed after it released")
+	}
+	if !slices.Equal(g.holdPushes, []bool{true, false}) {
+		t.Fatalf("deploy hold pushes = %v, want the lifted hold pushed after the release", g.holdPushes)
 	}
 	if p := g.plan(t, "plan-2"); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
 		t.Fatalf("other plan = %s, want its earlier state back", p.State)
@@ -637,6 +650,70 @@ func TestReleaseControlPausesAnOperatorStepWithoutAWorkflowForAConfirmation(t *t
 		t.Fatal(err)
 	}
 	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// An operator job applies infrastructure: under deploy_hold on the released
+// repository or on the job's own repository it is neither dispatched nor
+// handed to a person, and it goes ahead once when the hold is lifted.
+func TestReleaseControlHoldsAnOperatorStepUnderADeployHold(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, heldRepo string
+		// byHand: the target has no workflow, so a person is asked.
+		byHand bool
+	}{
+		{name: "workflow, released repository held", target: "tf/vault-prod", heldRepo: repoID},
+		{name: "workflow, rollout repository held", target: "tf/vault-prod", heldRepo: rcTevel},
+		{name: "by hand, released repository held", target: "prod/moloch", heldRepo: repoID, byHand: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"`+tc.target+`","after":"merge"}],"databaseRollback"`, 1))
+			if tc.heldRepo != repoID {
+				if err := g.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: tc.heldRepo, RepoName: tc.heldRepo, DefaultBranch: "main"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setHold := func(held bool) {
+				t.Helper()
+				if err := g.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: tc.heldRepo, Mode: hubstore.ModePatchOnly,
+					DeployHold: held, HoldReason: "incident", UpdatedBy: "aaron", UpdatedAt: g.clk.now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setHold(true)
+			run := g.attach(t)
+			for range 10 {
+				g.clk.t = g.clk.t.Add(time.Minute)
+				g.tick(t)
+			}
+			step := g.steps(t, run.RunID, 1)["operator:"+tc.target]
+			var d map[string]any
+			_ = json.Unmarshal([]byte(step.DetailJSON), &d)
+			if w, _ := d["waiting"].(string); step.Status != hubstore.ReleaseStepPending || !strings.Contains(w, "deploy_hold is set for "+tc.heldRepo) {
+				t.Fatalf("operator step = %s %v, want it pending on deploy_hold", step.Status, d)
+			}
+			if g.f.count("dispatch") != 0 || len(g.woke(hubsupervisor.WakeReleaseNeedsHuman)) != 0 {
+				t.Fatalf("calls = %v, wakes = %+v; want no dispatch and no person asked under deploy_hold", g.f.calls, g.wakes)
+			}
+
+			setHold(false)
+			for range 3 {
+				g.clk.t = g.clk.t.Add(time.Minute)
+				g.tick(t)
+			}
+			step = g.steps(t, run.RunID, 1)["operator:"+tc.target]
+			if tc.byHand {
+				if step.Status != hubstore.ReleaseStepWaiting || len(g.woke(hubsupervisor.WakeReleaseNeedsHuman)) != 1 || g.f.count("dispatch") != 0 {
+					t.Fatalf("operator step = %s, wakes = %+v; want one person asked after the hold lifted", step.Status, g.wakes)
+				}
+				return
+			}
+			if step.Status != hubstore.ReleaseStepDispatched || g.f.count("dispatch "+rcTevel+"/release_tf_vault_prod.yml@main") != 1 {
+				t.Fatalf("operator step = %s, calls = %v; want exactly one dispatch after the hold lifted", step.Status, g.f.calls)
+			}
+		})
+	}
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan

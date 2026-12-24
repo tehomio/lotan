@@ -141,6 +141,7 @@ func (f *oidcFixture) stepNow(id string) hubstore.ReleaseStep {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+// @spec-drift-reviewed: lotan-cxpa7.19
 func TestOperatorStepClaimAcceptsOnlyTheDispatchedWorkflowsOIDCTokenOnce(t *testing.T) {
 	f := newOIDCFixture(t, testPlannedControl)
 	claim := `{"nonce":"` + f.nonce + `"}`

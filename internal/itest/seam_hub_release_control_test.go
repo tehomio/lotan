@@ -502,6 +502,7 @@ func (w *rcWorld) passRollback(branch string) string {
 //     `lotan supervisor self-release run` refuses, naming the hub's run.
 func TestITHubReleaseControlRun(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-cxpa7.19
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-21",
 		Boundary: "hub",
