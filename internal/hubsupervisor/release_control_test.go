@@ -70,6 +70,9 @@ type rcRig struct {
 	// st); lock is its LockReleaseState.
 	ctlStore hubstore.Store
 	lock     func(hubRepoID string) func()
+	// clientVersions, when set, is the dispatcher the controller applies a
+	// plan's minClientVersion to.
+	clientVersions hubsupervisor.ReleaseClientVersions
 }
 
 func newRCRig(t *testing.T, control string) *rcRig {
@@ -146,6 +149,9 @@ func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 			}
 			g.holdPushes = append(g.holdPushes, rt.ReleaseHold)
 		},
+	}
+	if g.clientVersions != nil {
+		o.ClientVersions = g.clientVersions
 	}
 	if g.sides != nil {
 		o.Sides = g.sides

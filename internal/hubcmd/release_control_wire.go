@@ -96,6 +96,8 @@ func (p *releasePlans) CheckPlanApproval(ctx context.Context, repo hubstore.Repo
 	return p.c.CheckPlanApproval(ctx, repo, plan)
 }
 
+var _ hubsupervisor.ReleaseClientVersions = (*hubdispatch.Dispatcher)(nil)
+
 // releaseControlDeps are what the controller is built from.
 type releaseControlDeps struct {
 	Store    hubstore.Store
@@ -105,7 +107,10 @@ type releaseControlDeps struct {
 	Pipeline *hubsupervisor.ReleasePipelineManager
 	Fixes    *hubsupervisor.ReleaseFixBeads
 	Relay    supervisorflows.ActionRelay
-	Registry *hubserver.Registry
+	// ClientVersions is the dispatcher, whose minimum client version the
+	// controller applies from the approved plan.
+	ClientVersions hubsupervisor.ReleaseClientVersions
+	Registry       *hubserver.Registry
 	// Server pushes the deploy authorization after a run's hold changed;
 	// nil pushes nothing.
 	Server hubServerBridge
@@ -128,6 +133,8 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 		return nil, errors.New("release control: needs a bead tracker to file fix beads")
 	case d.Link == nil:
 		return nil, errors.New("release control: no link to the hub server")
+	case d.ClientVersions == nil:
+		return nil, errors.New("release control: needs the dispatcher to apply a plan's minimum client version")
 	}
 	soak := &soakReaders{process: d.Link.Process, logs: d.Link.Logs, registry: d.Registry, store: d.Store}
 	o := hubsupervisor.ReleaseControllerOptions{
@@ -151,6 +158,9 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 		},
 		Runtime: d.Link.Process,
 		Relay:   d.Relay,
+		// The dispatcher holds the minimum in memory only, so the controller
+		// applies it again every pass.
+		ClientVersions: d.ClientVersions,
 		OnChange: func(hubRepoID string) {
 			d.Registry.PublishHubChange(hubserver.ChangeReleaseRuns, hubRepoID)
 		},
@@ -185,7 +195,7 @@ func (c SupervisorConfig) wireReleaseControl(deps supervisorHostDeps, o *hubsupe
 	}
 	ctl, err := c.releaseController(releaseControlDeps{
 		Store: deps.Store, Forge: deps.Forge, Mirrors: deps.Mirrors, Trackers: deps.Trackers, Pipeline: pipeline,
-		Fixes: fixes, Relay: relay, Registry: deps.Changes, Server: deps.Server, Fleet: deps.Fleet, Link: deps.ReleaseControl, Host: deps.Host, Log: deps.Log,
+		Fixes: fixes, Relay: relay, ClientVersions: deps.ClientVersions, Registry: deps.Changes, Server: deps.Server, Fleet: deps.Fleet, Link: deps.ReleaseControl, Host: deps.Host, Log: deps.Log,
 	})
 	if err != nil {
 		return nil, err

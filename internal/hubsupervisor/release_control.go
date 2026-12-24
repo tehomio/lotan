@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasesoak"
@@ -330,6 +331,18 @@ type ReleaseMergeAcceptance interface {
 	MergeAcceptance(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary) (required bool, st *acceptance.State, err error)
 }
 
+// ReleaseClientVersions is the hub dispatcher's per-repository minimum client
+// version (supervisor-release-control design §7); *hubdispatch.Dispatcher
+// implements it. The version is held in memory only, so the controller reads
+// it and applies it again on every pass.
+type ReleaseClientVersions interface {
+	// SetMinClientVersion makes the repository's beads lease only to workers
+	// at version or later; "" clears the minimum.
+	SetMinClientVersion(hubRepoID, version string) error
+	// MinClientVersion is the repository's minimum now, "" for none.
+	MinClientVersion(hubRepoID string) string
+}
+
 // ReleaseControllerOptions configures a ReleaseController. Store, Forge and
 // Policy are required; every other dependency is required only by the
 // repositories and steps that use it, which fail closed without it.
@@ -366,6 +379,9 @@ type ReleaseControllerOptions struct {
 	Images ReleaseImageChecker
 	// Relay drains filed fix beads.
 	Relay supervisorflows.ActionRelay
+	// ClientVersions is the dispatcher the plan items' minClientVersion is
+	// applied to while their run is approved; nil applies none.
+	ClientVersions ReleaseClientVersions
 	// InstanceID names this server in step row locks; "" is random.
 	InstanceID string
 	// Actor is the audit name; "" is the hub's own actor.
@@ -408,6 +424,9 @@ type ReleaseController struct {
 	// reraised holds the runs whose stored escalations this process raised
 	// again (rcRun.reraise).
 	reraised map[string]bool
+	// minApplied is the minimum client version this controller applied to
+	// each repository's dispatcher, so one it stops controlling is cleared.
+	minApplied map[string]string
 }
 
 // NewReleaseController validates o and builds a controller.
@@ -434,7 +453,7 @@ func NewReleaseController(o ReleaseControllerOptions) (*ReleaseController, error
 	if o.FixBeads != nil && o.FixBeads.Now == nil {
 		o.FixBeads.Now = o.Now
 	}
-	return &ReleaseController{o: o, adopted: map[string]bool{}, owned: map[string]bool{}, lastState: map[string]string{}, reraised: map[string]bool{}}, nil
+	return &ReleaseController{o: o, adopted: map[string]bool{}, owned: map[string]bool{}, lastState: map[string]string{}, reraised: map[string]bool{}, minApplied: map[string]string{}}, nil
 }
 
 func (c *ReleaseController) actor() string {
@@ -518,6 +537,9 @@ func (c *ReleaseController) TickReport(ctx context.Context) (supervisorflows.Flo
 		if !pol.Enabled {
 			// Not looked at: its runs' escalations are left alone.
 			unobserved(repo.HubRepoID)
+			if err := c.releaseMinClientVersion(repo.HubRepoID); err != nil {
+				errs = append(errs, fmt.Errorf("release control %s: %w", repo.HubRepoID, err))
+			}
 			continue
 		}
 		r := c.newRepoRun(ctx, repo, pol)
@@ -555,6 +577,11 @@ type rcRepo struct {
 	// returned is set when the release came back from an admin since the
 	// last tick: every run looks the outside state up again.
 	returned bool
+	// minClient is the highest minClientVersion of the approved runs' items;
+	// minUnsure is set when a run's contents could not be read, so the
+	// minimum is neither lowered nor cleared this pass.
+	minClient string
+	minUnsure bool
 
 	changed bool
 	wakes   []supervisorflows.WakeException
@@ -608,8 +635,13 @@ func (r *rcRepo) reconcile() {
 	slices.SortStableFunc(runs, func(a, b hubstore.ReleaseRun) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	for _, run := range runs {
 		withRun[run.PlanID] = true
-		r.drive(run)
+		// The run as the pass left it: bound by this pass's approval, or
+		// ended by its last step.
+		if final := r.drive(run); slices.Contains(liveRunStates, final.State) {
+			r.noteMinClientVersion(final)
+		}
 	}
+	r.applyMinClientVersion()
 	plans, err := r.c.o.Store.ListReleasePlans(r.ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID, States: approvedPlanStates})
 	if err != nil {
 		r.fail("listing release plans: %w", err)
@@ -629,6 +661,86 @@ func (r *rcRepo) reconcile() {
 			fmt.Sprintf("Release plan %s of %s is approved but has no release control document: propose its %s contents", p.PlanID, r.repo.HubRepoID, releasecontrol.SchemaV1),
 			p.PlanID, map[string]any{"plan_id": p.PlanID, "state": p.State})
 	}
+}
+
+// noteMinClientVersion folds the minClientVersion of run's items into the
+// repository's minimum once the run's contents are bound (approved): a run
+// still waiting for its approval restricts no worker.
+func (r *rcRepo) noteMinClientVersion(run hubstore.ReleaseRun) {
+	if r.c.o.ClientVersions == nil || strings.TrimSpace(run.ControlDigest) == "" {
+		return
+	}
+	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
+	if err != nil {
+		r.minUnsure = true // drive reports it
+		return
+	}
+	for _, it := range control.Items {
+		v := strings.TrimSpace(it.MinClientVersion)
+		if v == "" {
+			continue
+		}
+		if r.minClient == "" {
+			r.minClient = v
+			continue
+		}
+		order, ok := hubversion.Compare(v, r.minClient)
+		if !ok {
+			r.fail("run %s: item %s has minClientVersion %q that does not compare with %q", run.RunID, it.Name(), v, r.minClient)
+			r.minUnsure = true
+			continue
+		}
+		if order > 0 {
+			r.minClient = v
+		}
+	}
+}
+
+// applyMinClientVersion makes the dispatcher's minimum client version of the
+// repository the one its approved runs call for, and clears it once none is
+// live. The dispatcher keeps it in memory only, so every pass reads it and
+// applies it again after a restart.
+func (r *rcRepo) applyMinClientVersion() {
+	if r.c.o.ClientVersions == nil || r.minUnsure {
+		return
+	}
+	if err := r.c.setMinClientVersion(r.repo.HubRepoID, r.minClient); err != nil {
+		r.errs = append(r.errs, err)
+	}
+}
+
+// releaseMinClientVersion clears the minimum this controller applied to a
+// repository it no longer controls.
+func (c *ReleaseController) releaseMinClientVersion(hubRepoID string) error {
+	c.mu.Lock()
+	applied := c.minApplied[hubRepoID]
+	c.mu.Unlock()
+	if applied == "" || c.o.ClientVersions == nil {
+		return nil
+	}
+	return c.setMinClientVersion(hubRepoID, "")
+}
+
+func (c *ReleaseController) setMinClientVersion(hubRepoID, version string) error {
+	cv := c.o.ClientVersions
+	if cv.MinClientVersion(hubRepoID) != version {
+		if err := cv.SetMinClientVersion(hubRepoID, version); err != nil {
+			return fmt.Errorf("applying the minimum client version %q: %w", version, err)
+		}
+		if version == "" {
+			c.o.Log.Info("release control: cleared the minimum client version", "repo", hubRepoID)
+		} else {
+			c.o.Log.Info("release control: applied the minimum client version", "repo", hubRepoID, "version", version)
+		}
+	}
+	c.mu.Lock()
+	if version == "" {
+		delete(c.minApplied, hubRepoID)
+	} else {
+		c.minApplied[hubRepoID] = version
+	}
+	c.mu.Unlock()
+	return nil
 }
 
 func (r *rcRepo) wake(kind string, sev supervisorflows.WakeSeverity, target, summary, dedupPart string, facts map[string]any) {
@@ -688,16 +800,17 @@ func (r *rcRun) maxAttempts() int {
 	return n
 }
 
-func (r *rcRepo) drive(run hubstore.ReleaseRun) {
+// drive runs one pass of run and returns the run as the pass left it.
+func (r *rcRepo) drive(run hubstore.ReleaseRun) hubstore.ReleaseRun {
 	plan, err := r.c.o.Store.GetReleasePlan(r.ctx, run.PlanID)
 	if err != nil {
 		r.fail("run %s: reading plan %s: %w", run.RunID, run.PlanID, err)
-		return
+		return run
 	}
 	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
 	if err != nil {
 		r.fail("run %s: %w", run.RunID, err)
-		return
+		return run
 	}
 	rr := &rcRun{rcRepo: r, run: run, plan: plan, control: control}
 	r.c.mu.Lock()
@@ -724,6 +837,7 @@ func (r *rcRepo) drive(run hubstore.ReleaseRun) {
 	}
 	r.c.lastState[run.RunID] = rr.run.State
 	r.c.mu.Unlock()
+	return rr.run
 }
 
 // standBehind records the escalations the run still stands behind in its

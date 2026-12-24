@@ -517,9 +517,13 @@ type supervisorHostDeps struct {
 	Mirrors    *hubcloseout.Mirrors
 	Trackers   hubdispatch.TrackerFunc
 	Dispatcher hubsupervisor.DispatcherWaker
-	Server     hubServerBridge
-	Changes    *hubserver.Registry
-	Webhooks   *hubsupervisor.WebhookRegistry
+	// ClientVersions is the dispatcher's minimum client version, which
+	// release control applies from an approved plan; required when a
+	// repository enables release control.
+	ClientVersions hubsupervisor.ReleaseClientVersions
+	Server         hubServerBridge
+	Changes        *hubserver.Registry
+	Webhooks       *hubsupervisor.WebhookRegistry
 	// DefectWebhooks names the defect sources' target repositories.
 	DefectWebhooks *hubsupervisor.DefectWebhookRegistry
 	// Host is the late-bound supervisor host, for the deploy runner's hand-off
