@@ -531,9 +531,10 @@ func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []sup
 	for i := range res.Wakes {
 		res.Wakes[i] = res.Wakes[i].Normalize(supervisorflows.AlertsFlowName, now)
 	}
-	h.route(ctx, res.Wakes)
-	// A resolved alert in the batch closes its escalations now.
+	// A resolved alert in the batch closes its escalations now, before the
+	// batch's wakes go out (see run).
 	h.o.Stale.PruneCleared(ctx, res.Cleared)
+	h.route(ctx, res.Wakes)
 	return res, err
 }
 
@@ -583,18 +584,25 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 	if tc != nil && tc.err != nil {
 		h.o.Log.Warn("supervisor flow read a reset counter it could not load; budgets read as spent", "flow", name, "err", tc.err)
 	}
-	h.route(ctx, rep.Wakes)
+	// The run settles the open escalations before its wakes go out, as the
+	// runner does for its local flows: the supervisor merges a wake into an
+	// open card at once, but the hub sees the merged key only on the
+	// supervisor's next state push, so a prune after the route would close
+	// the card that just took the wake. Pruned first, the old card closes
+	// and the wake opens a fresh one.
+	//
 	// The causes the run reported gone (an alert resolved or quiet past its
-	// window) close their escalations, as the runner does for local flows.
+	// window) close their escalations.
 	h.o.Stale.PruneCleared(ctx, rep.Cleared)
-	if name == supervisorflows.DevOpsFlowName {
-		h.o.DevOps.changed()
-	}
 	if lf, ok := f.(supervisorflows.LevelFlow); ok && err == nil {
 		// A successful run that no longer reports a level condition closes
-		// its escalation, as the runner does for its local flows, except
-		// where the run could not look (rep.Unobserved).
+		// its escalation, except where the run could not look
+		// (rep.Unobserved).
 		h.o.Stale.PruneLevel(ctx, name, lf.LevelKinds(), rep)
+	}
+	h.route(ctx, rep.Wakes)
+	if name == supervisorflows.DevOpsFlowName {
+		h.o.DevOps.changed()
 	}
 	return err
 }

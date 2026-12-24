@@ -449,7 +449,7 @@ func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
 		ResumeCondition: e.ResumeCondition, ParkedAt: ts(e.ParkedAt),
 		Severity: string(e.Severity), Impact: e.Impact, AtRisk: e.AtRisk, Subject: e.Subject, Cause: e.Cause,
 		WhatChanged: e.WhatChanged, Answer: e.Answer, AnsweredAt: ts(e.AnsweredAt),
-		ClosedAt: ts(e.ClosedAt), CloseReason: e.CloseReason,
+		ClosedAt: ts(e.ClosedAt), CloseReason: e.CloseReason, MergedKeys: e.MergedKeys,
 	}
 	// The triage fields are documented empty once the escalation left triage,
 	// whatever the record still carries from it.

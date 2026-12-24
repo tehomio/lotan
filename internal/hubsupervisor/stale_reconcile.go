@@ -359,14 +359,16 @@ func (p *reconcilePass) addCard(hubRepoID string, a hubstore.Approval) {
 // gone (FlowReport.Cleared, AlertsIngestResult.Cleared). A cause names no
 // repository, so it matches the escalations of every repository; flows clear
 // only causes they positively observed, today the alert causes
-// "alert:<source>|<key>" that name their source.
+// "alert:<source>|<key>" that name their source. A quiet clear
+// (supervisorflows.QuietCleared) closes no sev1: silence is not a fix.
 func (r *StaleReconciler) PruneCleared(ctx context.Context, causes []string) {
 	if r == nil || r.Escalations == nil || len(causes) == 0 {
 		return
 	}
 	for _, sup := range r.Escalations.OpenEscalations() {
 		for _, e := range sup.Escalations {
-			if c := e.GetCause(); c != "" && slices.Contains(causes, c) {
+			c, sev := e.GetCause(), supervisorflows.Severity(e.GetSeverity())
+			if slices.ContainsFunc(causes, func(entry string) bool { return supervisorflows.ClosesOnClear(entry, c, sev) }) {
 				r.resolve(ctx, sup.SupervisorID, e, "cause cleared: "+c, true)
 			}
 		}
@@ -558,6 +560,13 @@ func escalationPR(e *hubpb.SupervisorEscalation) int {
 	return 0
 }
 
+// escalationSev1 reports whether e is a sev1; an empty or unknown severity
+// (an older supervisor) counts as one, so the reconciler never hides it.
+func escalationSev1(e *hubpb.SupervisorEscalation) bool {
+	sev := supervisorflows.Severity(e.GetSeverity())
+	return sev == supervisorflows.Sev1 || sev.Rank() == 0
+}
+
 // escalationBead is the bead an escalation is about: its bead id, else its
 // "bead:<id>" cause; "" when none.
 func escalationBead(e *hubpb.SupervisorEscalation) string {
@@ -587,25 +596,31 @@ func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID 
 			r.resolve(ctx, supervisorID, e, fmt.Sprintf("PR #%d is merged or closed", pr), true)
 			return true
 		}
-		if id, ok := p.cards[f.repo.HubRepoID][pr]; ok {
+		// A pending card on the PR covers a duplicate escalation, never a
+		// sev1: the card does not say what the sev1 is about.
+		if id, ok := p.cards[f.repo.HubRepoID][pr]; ok && !escalationSev1(e) {
 			r.resolve(ctx, supervisorID, e, "approval "+id+" pending", false)
 			return true
 		}
 	}
 	if name, ok := strings.CutPrefix(e.GetCause(), "workflow:"); ok && name != "" {
-		if branch, passed := f.workflowPassed(ctx, name); passed {
+		if branch, passed := f.workflowPassed(ctx, name, escalationCreated(e)); passed {
 			r.resolve(ctx, supervisorID, e, "workflow "+name+" passed on "+branch, true)
 			return true
 		}
 	}
 	fix := ""
 	switch {
-	case pr > 0:
+	case pr > 0 && !escalationSev1(e):
+		// An open bead that only mentions the PR never parks a sev1.
 		re := regexp.MustCompile(`PR #` + strconv.Itoa(pr) + `(?:\D|$)`)
 		fix = f.activeFix(func(b beads.Record) bool {
 			return b.ID != bead && re.MatchString(b.Title+"\n"+b.Description)
 		})
-	case closeoutBeadRule(e, bead):
+	case closeoutBeadRule(e, bead) && !escalationSev1(e):
+		// A fix bead never parks a sev1: an open child may be undrained or
+		// itself wait for a person, so the hub is not sure the release is
+		// being fixed.
 		postMerge := f.postMerge(bead)
 		fix = f.activeFix(func(b beads.Record) bool {
 			// An epic container is no fix, nor is a post-merge child: it
@@ -671,8 +686,10 @@ func isHubAlertsEscalation(flow, dedupKey string) bool {
 }
 
 // PruneLevel resolves every open escalation of flow whose kind is one of
-// kinds (the flow's level kinds) and whose dedup key the flow's latest
-// successful run, rep, no longer emitted: the condition no longer holds. An
+// kinds (the flow's level kinds) and whose dedup key, and every key merged
+// into it, the flow's latest successful run, rep, no longer emitted: the
+// condition no longer holds. One holding a key merged from another flow is
+// kept (FlowReport.Keeps): only that flow's run can tell it is gone. An
 // escalation of a repository the run could not observe (rep.Unobserved) is
 // kept, as is every one when the run observed nothing. Only escalations of a
 // hub repository, or of a hub-wide flow with no repository, are touched, so a
@@ -699,7 +716,7 @@ func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []s
 	}
 	for _, sup := range sups {
 		for _, e := range sup.Escalations {
-			if e.GetFlow() != flow || !slices.Contains(kinds, e.GetKind()) || rep.Emitted[e.GetDedupKey()] {
+			if e.GetFlow() != flow || !slices.Contains(kinds, e.GetKind()) || rep.Keeps(flow, e.GetDedupKey(), e.GetMergedKeys()) {
 				continue
 			}
 			if flow == supervisorflows.AlertsFlowName && !isHubAlertsEscalation(flow, e.GetDedupKey()) {
@@ -772,21 +789,49 @@ func (f *repoFacts) prGone(ctx context.Context, n int) bool {
 }
 
 // workflowPassed reports whether the latest completed run of workflow name on
-// the repository's default branch succeeded, and that branch. A run list that
-// cannot be read, or holds no run of name, is not a pass. A conditional poll
+// the repository's default branch succeeded and started after since (the
+// escalation's creation), and that branch. A run list that cannot be read,
+// holds no run of name, holds a run of name with no workflow id, or holds
+// runs of two workflows sharing that name is not a pass, nor is any run when since is unknown (zero): an older success
+// says nothing about the failure the escalation is about. A conditional poll
 // answered "not modified" reuses the runs read last time.
-func (f *repoFacts) workflowPassed(ctx context.Context, name string) (branch string, passed bool) {
+func (f *repoFacts) workflowPassed(ctx context.Context, name string, since time.Time) (branch string, passed bool) {
 	branch = cmpOr(f.repo.DefaultBranch, "main")
 	if !f.runsRead {
 		f.runsRead = true
 		f.runs = f.r.workflowRuns(ctx, f.repo, branch)
 	}
-	for _, run := range f.runs {
-		if strings.EqualFold(strings.TrimSpace(run.Workflow), strings.TrimSpace(name)) && strings.EqualFold(run.Branch, branch) {
-			return branch, strings.EqualFold(run.Conclusion, "success")
+	var latest *forge.ActionsRun
+	for i, run := range f.runs {
+		if !strings.EqualFold(strings.TrimSpace(run.Workflow), strings.TrimSpace(name)) || !strings.EqualFold(run.Branch, branch) {
+			continue
+		}
+		if run.WorkflowID == 0 {
+			return branch, false // an unknown workflow: not sure it is the one that failed
+		}
+		if latest == nil {
+			latest = &f.runs[i]
+		} else if run.WorkflowID != latest.WorkflowID {
+			return branch, false // two workflows share the name: not sure which one failed
 		}
 	}
-	return branch, false
+	if latest == nil || since.IsZero() {
+		return branch, false
+	}
+	started := latest.StartedAt
+	if started.IsZero() {
+		started = latest.CreatedAt
+	}
+	return branch, strings.EqualFold(latest.Conclusion, "success") && started.After(since)
+}
+
+// escalationCreated is e's creation time; zero when missing or unreadable.
+func escalationCreated(e *hubpb.SupervisorEscalation) time.Time {
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(e.GetCreatedAt()))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // workflowRuns reads repo's completed runs on branch, newest first; nil when

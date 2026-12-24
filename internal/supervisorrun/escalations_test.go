@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,53 @@ func TestEscalationRecordPersistsScrubbedAndUpserts(t *testing.T) {
 	}
 	if l, _ := es.List(ctx); len(l) != 1 {
 		t.Fatalf("upsert duplicated: %d records", len(l))
+	}
+}
+
+// TestOneMCPAlertIsOneCard pins that the alert-sev1 an MCP alert is recorded
+// under first (target: the alert key) and the later alert-needs-human record
+// about its bead (target: the bead) are one card: they share the alert's
+// cause, which wins over another card about the bead and leaves that card's
+// cause alone. The merge never lowers the card's severity and unions what is
+// at risk (QA N3). Another alert's record stays a card of its own.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestOneMCPAlertIsOneCard(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+	first, _, err := es.Record(ctx, EscalationFields{
+		Flow: "alerts", Kind: "alert-sev1", Repo: "r", Target: "disk-1", Summary: "pool degraded",
+		AtRisk: []string{"redundancy"}, Impact: "pool lost redundancy", AlertSeverity: "warning", AlertState: "firing",
+		Cause: "alert:discord|disk-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An older card about the same bead, with a cause of its own.
+	beadCard, _, err := es.Record(ctx, EscalationFields{
+		Flow: "defects", Kind: "defect", Repo: "r", Target: "b-1", BeadID: "b-1", Summary: "bead b-1 open", Cause: "bead:b-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, created, err := es.Record(ctx, EscalationFields{
+		Flow: "alerts", Kind: "alert-needs-human", Repo: "r", Target: "b-1", BeadID: "b-1", Summary: "replace disk-1",
+		Diagnosis: "sdb failing", AtRisk: []string{"release"}, Cause: "alert:discord|disk-1",
+	})
+	if err != nil || created || second.ID != first.ID || second.BeadID != "b-1" || second.Severity != supervisorflows.Sev1 ||
+		!slices.Contains(second.AtRisk, "redundancy") || !slices.Contains(second.AtRisk, "release") {
+		t.Fatalf("bead record = %+v, created %v, %v; want it merged into %s, still sev1, at risk redundancy and release", second, created, err, first.ID)
+	}
+	if l, _ := es.List(ctx); slices.ContainsFunc(l, func(x EscalationRecord) bool { return x.ID == beadCard.ID && x.Cause != "bead:b-1" }) {
+		t.Fatalf("records = %+v, want the bead card's cause untouched", l)
+	}
+	if _, created, err := es.Record(ctx, EscalationFields{
+		Flow: "alerts", Kind: "alert-needs-human", Repo: "r", Target: "b-2", BeadID: "b-2", Summary: "other", Cause: "alert:discord|disk-2",
+	}); err != nil || !created {
+		t.Fatalf("another alert's record: created %v, %v; want a card of its own", created, err)
+	}
+	if l, _ := es.List(ctx); len(l) != 3 {
+		t.Fatalf("records = %+v, want three cards", l)
 	}
 }
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.23.1](https://github.com/tehomio/lotan/compare/v0.23.0...v0.23.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **config:** close the lotan-3yyzy acceptance-run user-scope gaps (lotan-erz3r) ([#778](https://github.com/tehomio/lotan/issues/778)) ([cd33cf0](https://github.com/tehomio/lotan/commit/cd33cf010f025350433114c1725bbefb8ab55b5d))
+* **config:** watch and pre-check the overlay config layers ([#779](https://github.com/tehomio/lotan/issues/779)) ([ed77de7](https://github.com/tehomio/lotan/commit/ed77de77745893737567037c619543c8be7595dc))
+* **deploy:** close blanket deploy grant fail-open edges (lotan-cn0uc) ([#784](https://github.com/tehomio/lotan/issues/784)) ([e46f4c7](https://github.com/tehomio/lotan/commit/e46f4c79aa31348f6f883be52617509db5099c81))
+* **hubforge:** name GitHub's merge blockers on blocked PRs ([#783](https://github.com/tehomio/lotan/issues/783)) ([ca40fa5](https://github.com/tehomio/lotan/commit/ca40fa582ab7c93ee5d96ef0fb282bf139275c51))
+* **hubserver:** close three blanket deploy grant bypasses (lotan-r8fj3) ([#805](https://github.com/tehomio/lotan/issues/805)) ([289d748](https://github.com/tehomio/lotan/commit/289d7486164cbeb27e33695defdb664be7b399fd))
+* **hubstore:** serialize Postgres migrations with an advisory lock ([#791](https://github.com/tehomio/lotan/issues/791)) ([f84a2dd](https://github.com/tehomio/lotan/commit/f84a2dd29ac41273605fe92c11b069949fae8b4f))
+* **hubsupervisor:** unique defect event id per deploy-regression report ([#789](https://github.com/tehomio/lotan/issues/789)) ([ac32181](https://github.com/tehomio/lotan/commit/ac32181b6a0c069f83eab228bfa734949cd54680))
+* **rc:** generate embedded files before the golden replay in a fresh checkout ([#785](https://github.com/tehomio/lotan/issues/785)) ([35b725d](https://github.com/tehomio/lotan/commit/35b725d540957f8cd3a1690204869f8ab5e5cb1d))
+* **rc:** let the lotan-wyzs replay pass with bd init auto-commit ([#795](https://github.com/tehomio/lotan/issues/795)) ([03e669b](https://github.com/tehomio/lotan/commit/03e669bdb4fbaa39cf75b43377ec34923ec24caa))
+* **rc:** pass the RC sandbox's live_ui and golden_tier_a stages in CI (lotan-fy738) ([#801](https://github.com/tehomio/lotan/issues/801)) ([6904b44](https://github.com/tehomio/lotan/commit/6904b44aa911480a91db5fb80b290ad8cf724454))
+* **scheduler:** count off-screen work before the spawn-budget backstop parks a pane ([#780](https://github.com/tehomio/lotan/issues/780)) ([02df5fb](https://github.com/tehomio/lotan/commit/02df5fbc0d0003184becff95a3816c7c05bafb03))
+* **scheduler:** hand back stranded claims and hub-held releases ([#788](https://github.com/tehomio/lotan/issues/788)) ([01d527e](https://github.com/tehomio/lotan/commit/01d527ece086ea284685d2771ec9c39a9887efa9))
+* **scheduler:** record drain_epic on run.revived ([#792](https://github.com/tehomio/lotan/issues/792)) ([b070027](https://github.com/tehomio/lotan/commit/b0700274fd1c705440dd04d7802bddd10394a9ad))
+* **supervisor:** nothing serious goes silent (lotan-e0sn4) ([#804](https://github.com/tehomio/lotan/issues/804)) ([825b9fa](https://github.com/tehomio/lotan/commit/825b9fa95d463bfacfb641a0c5562db0d39fc4f5))
+* **supervisor:** page a person only for sev1 escalations (lotan-9zk3e) ([#796](https://github.com/tehomio/lotan/issues/796)) ([8764b91](https://github.com/tehomio/lotan/commit/8764b913d926e2e187490d399f3ea48fd3e92247))
+
 ## [0.23.0](https://github.com/tehomio/lotan/compare/v0.22.0...v0.23.0) (2026-12-24)
 
 

@@ -30,6 +30,16 @@ func (c *replayClock) now() time.Time {
 	return c.t
 }
 
+// replayRuntimeClock is the supervisor runtime's Clock: Now follows the
+// hub's replayClock, tickers and timers run in real time.
+type replayRuntimeClock struct {
+	supervisorrun.SystemClock
+	now func() time.Time
+}
+
+// Now implements supervisorrun.Clock.
+func (c replayRuntimeClock) Now() time.Time { return c.now() }
+
 func (c *replayClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -69,9 +79,12 @@ func newReplaySupervisor(t *testing.T, reg *hubserver.Registry, now func() time.
 	home := t.TempDir()
 	t.Setenv("HOME", home) // the runtime keeps its state under the private home
 	s.store = supervisorrun.NewStore(home)
-	s.esc = supervisorrun.NewEscalationStore(s.store, nil)
+	// The runtime reads the hub's clock, so escalation times and the runs the
+	// hub reports share one timeline; its timers stay real.
+	clk := replayRuntimeClock{now: now}
+	s.esc = supervisorrun.NewEscalationStore(s.store, clk)
 	r, err := supervisorrun.NewRunner(supervisorrun.RunnerConfig{
-		SupervisorID: s.id, Runtime: config.DefaultSupervisorRuntime(), Driver: newFakeHarness(), Store: s.store,
+		SupervisorID: s.id, Clock: clk, Runtime: config.DefaultSupervisorRuntime(), Driver: newFakeHarness(), Store: s.store,
 		Prompts: supervisorrun.PromptConfig{TriageTimeout: -1},
 		OnWake: func(w supervisorrun.Wake) {
 			if w.Source == "operator" {
