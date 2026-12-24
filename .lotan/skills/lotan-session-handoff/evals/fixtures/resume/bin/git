@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mock `git` for the lotan-session-handoff evals, scenario resume: HEAD moved on from the handoff and the tree holds different changes.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/git.sh
+. "$(dirname "$0")/../../lib/git.sh"
+shim_log git "$@"
+
+GIT_HEAD=9d3c1f0a7e5b24c86d1f3a0b9e7c5d2418f6a3b7
+GIT_STATUS=' M internal/auth/refresh.go'
+git_main "$@"
+exit $?
