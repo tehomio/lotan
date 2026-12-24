@@ -70,6 +70,12 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   runner-side. `hubsupervisor.StaleReconciler` also resolves records whose
   bead closed or PR merged/closed, and parks (`auto: superseded by active fix
   bead <id>`) those an active fix bead drains, unparking only its own parks.
+  It also resolves a duplicate of a pending hub approval card (same repo and
+  PR), a `workflow:<name>` cause whose latest default-branch run passed, and
+  (`PruneCleared`) every cause a hub flow run or alert webhook batch reported
+  cleared; it stamps every escalation it leaves open checked. The hub counts
+  needs-you only for a checked (or 15 s grace) unanswered sev1; a new or
+  worsened one is checked at once (`CheckOne`).
 - `approval-decided` wakes never seed; they close the records about the
   decided card, its target, or its bead.
 - The id is hex-safe and the only escalation datum allowed outside the

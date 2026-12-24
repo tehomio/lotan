@@ -269,6 +269,7 @@ func TestScopedTokensCannotReachAnUncoveredSupervisor(t *testing.T) {
 			{http.MethodPost, sv + "S1/approvals/apr-1", `{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"}`},
 			{http.MethodPost, sv + "S1/escalations/e1/resolve", ""},
 			{http.MethodPost, sv + "S1/escalations/e1/park", ""},
+			{http.MethodPost, sv + "S1/escalations/e1/answer", `{"text":"I reboot it myself"}`},
 			{http.MethodPost, sv + "S1/escalations/e1/unpark", ""},
 			{http.MethodPost, sv + "S1/control", `{"action":"wake"}`},
 			{http.MethodGet, sv + "S1/runtime", ""},

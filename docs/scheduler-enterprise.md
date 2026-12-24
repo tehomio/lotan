@@ -987,22 +987,26 @@ empty polls, transient poll errors, and hub ticks), or — in local
 `alerts-state.json` mode,
 where the supervisor shares the state file as an acknowledgement channel — an
 `mcp` source's watermark (`last_acked_at` / `channels`) does not advance for
-three consecutive poll intervals (`stale-watermark`, suppressed while startup
-under `agy` already detects `mcp-server-missing`), and auto-resolves the
-escalation when the condition clears. At `lotan supervisor run` startup under
-the `agy` harness, any enabled `mcp` source whose `server` is absent from
-`[[supervisor.runtime.mcp_servers]]` logs a warning and records one deduplicated
-`alerts` / `alert-source-unavailable` escalation (`--target
-"<source>|mcp-server-missing"`), sharing the same kind as `AlertsFlow` and the
-supervisor LLM so all three paths maintain a single open escalation per
-source+reason. Startup
-auto-resolves `<source>|mcp-server-missing` only when the server is now
-configured under `agy` (or alerts or the source is disabled, removed, or no
-longer `mcp`), never closing an open escalation for an enabled `mcp` source
-under another harness such as `pi`. When the supervisor LLM detects a missing
-MCP server, auth failure, or unroutable source during an `alerts-mcp-poll` wake,
-it records an `alerts` / `alert-source-unavailable` escalation instead of
-skipping silently and resolves it once the source polls cleanly again.
+three consecutive poll intervals (`stale-watermark`), and auto-resolves the
+escalation when the condition clears. When the alerts really cannot be read
+(`poll-failed`, `stale-watermark`, or the supervisor's `mcp-server-missing`)
+the escalation puts `production` at risk, so it is sev1: with the alerts blind
+nothing else would report an incident. `lotan supervisor escalation record
+--kind alert-source-unavailable --target "<source>|<reason>"` applies the same
+default when no `--at-risk` is given. Configuration alone never raises it: at
+`lotan supervisor run` startup an enabled `mcp` source whose `server` is absent
+from `[[supervisor.runtime.mcp_servers]]` only logs a line, because a harness
+(agy) may provide the server from its own configuration; a failed poll is what
+reports the source. Startup resolves a pre-upgrade three-segment
+`alerts|alert-source-unavailable|<source>` key, and an open
+`<source>|mcp-server-missing` escalation when alerts or the source are disabled,
+removed or no longer `mcp`, or under `agy` (older versions raised it there from
+configuration; a real failure comes back as `stale-watermark`). Under another
+harness such as `pi` only the LLM raises it, and startup leaves it open. When
+the supervisor LLM detects a missing MCP server, auth failure, or unroutable
+source during an `alerts-mcp-poll` wake, it records an `alerts` /
+`alert-source-unavailable` escalation instead of skipping silently and resolves
+it once the source polls cleanly again.
 
 ## Supervisor Renovate watch
 
@@ -1054,6 +1058,8 @@ repositories and, the first time one is past its due date, raises one `chore-ove
 (sev2, so the digest, never "needs you"; cause `bead:<id>`). The wake is counted
 in `reset_counters` (`chore-overdue:<repo>:<bead>`) before it is emitted, so a chore
 comes back at most once however long it stays open. The escalation closes when the bead closes.
+`lotan-server` registers the same flow over its bead trackers (every hub
+repository, `hubsupervisor.TrackerChoreBeads`) with `hub_reset_counters`.
 A bare `YYYY-MM-DD` due date is overdue from the end of that UTC day.
 
 ## Supervisor DevOps watch
@@ -1521,7 +1527,35 @@ longer open`), removes its hub drain, aborts its live lease, writes an ok
 and the bead's escalations resolve in that same pass. An open-PR list at the
 forge's 200-PR cap counts as incomplete, so no bead closes; a failed close
 writes a failed audit row, keeps the drain and retries next minute.
+An escalation's pull request may also come from its `pr:#N` cause or its
+`<repo>|pr|#N` subject, and its bead from a `bead:<id>` cause. The pass also
+resolves an escalation whose repository and pull request a pending hub approval
+card already covers (reason `approval <id> pending`: the card is where the
+operator sees it), and one whose `workflow:<name>` cause had its latest
+completed default-branch run succeed (`ListWorkflowRuns`; a `304` reuses the
+last runs). Every escalation the pass leaves open is stamped checked. A cause
+a hub flow run, or an alert webhook batch, reports gone (`FlowReport.Cleared`,
+`AlertsIngestResult.Cleared`) resolves the escalations with that cause at once
+(`StaleReconciler.PruneCleared`). A close because the cause is gone (bead
+closed, PR merged, workflow passed, cause cleared) is sent with `cause_gone`,
+which also forgets the operator's answer for its subject; the duplicate-card
+close is not.
 A read that fails leaves the item for the next pass.
+
+**Needs you.** The hub `Registry` counts an escalation as needs-you
+(`SupervisorInfo.needs_you_escalations`, `SupervisorEscalation.needs_you`) only
+when it is `needs_decision`, sev1 (or carries no severity, from an older
+runner) and not answered, and the hub confirmed its cause still holds:
+`checked_at` is at or after when it appeared or last worsened (a new
+`what_changed`). A new or worsened candidate is handed at once to
+`StaleReconciler.CheckOne` (the `SetOnNewSev1` hook), which runs the rules above
+on it and stamps it; if no check lands within 15 seconds
+(`hubserver.EscalationCheckGrace`) it counts anyway, so a slow or broken check
+never hides a sev1. Every other open escalation that is not triaging, plus the
+recently closed ones, is `digest_escalations`, which never counts as waiting.
+`open_escalations` stays every `needs_decision` one. The operator's answer is
+relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
+(`SupervisorEscalationAnswer`).
 
 The server `unblock` flow also surfaces parked work that will not recover by
 itself: a live client's `blocked` run, and a drained bead that is `blocked` or

@@ -23,6 +23,7 @@ import (
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorforge"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 // fakeSink is a WakeSink with one connected supervisor.
@@ -568,4 +569,37 @@ func (f *fakeEscalations) state(supervisorID string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// fakeHarness is a supervisorrun.HarnessDriver that accepts every call and
+// never runs a turn, so a real Runner processes its inputs (wakes, answers)
+// without an LLM.
+type fakeHarness struct {
+	mu     sync.Mutex
+	events chan supervisorrun.DriverEvent
+	closed bool
+}
+
+func newFakeHarness() *fakeHarness {
+	return &fakeHarness{events: make(chan supervisorrun.DriverEvent, 16)}
+}
+
+func (*fakeHarness) Start(context.Context, []string) error    { return nil }
+func (*fakeHarness) Prompt(context.Context, string) error     { return nil }
+func (*fakeHarness) Steer(context.Context, string) error      { return nil }
+func (*fakeHarness) Abort(context.Context) error              { return nil }
+func (*fakeHarness) NewSession(context.Context, string) error { return nil }
+func (*fakeHarness) TrimContext(context.Context) error        { return nil }
+func (h *fakeHarness) Events() <-chan supervisorrun.DriverEvent {
+	return h.events
+}
+
+func (h *fakeHarness) Close(context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closed {
+		h.closed = true
+		close(h.events)
+	}
+	return nil
 }

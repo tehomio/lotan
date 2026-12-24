@@ -33,7 +33,7 @@ func TestStaleReconcilerClearsWhatNoLongerNeedsAHuman(t *testing.T) {
 		t.Fatal(err)
 	}
 	forge := supervisorforge.NewFakeClient()
-	forge.PRs = []supervisorforge.PRSummary{{Number: 5, HeadSHA: shaB}, {Number: 6, HeadSHA: shaA}}
+	forge.PRs = []supervisorforge.PRSummary{{Number: 5, HeadSHA: shaB}, {Number: 6, HeadSHA: shaA}, {Number: 7, HeadSHA: shaA}}
 	tracker := newFakeDoltTracker("b",
 		beads.Record{ID: "b-open"},
 		beads.Record{ID: "b-closed", Status: beads.StatusClosed},
@@ -46,7 +46,7 @@ func TestStaleReconcilerClearsWhatNoLongerNeedsAHuman(t *testing.T) {
 	for _, a := range []hubstore.Approval{
 		{ApprovalID: "ap-merged", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#4", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
 		{ApprovalID: "ap-moved", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#5", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
-		{ApprovalID: "ap-current", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#6", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
+		{ApprovalID: "ap-current", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#7", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
 		{ApprovalID: "ap-bead", Kind: supervisorflows.DeployCardKind, TargetRef: "b-closed", DetailsJSON: `{"bead":"b-closed"}`},
 		{ApprovalID: "ap-live", Kind: supervisorflows.DeployCardKind, TargetRef: "b-open", DetailsJSON: `{"bead":"b-open"}`},
 	} {

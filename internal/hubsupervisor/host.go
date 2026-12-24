@@ -135,6 +135,9 @@ type Options struct {
 	// Stale, when set, runs its Tick every StaleInterval, and after every
 	// successful run of a level flow closes the escalations of that flow's
 	// level kinds the run stopped reporting (StaleReconciler.PruneLevel).
+	// After every run, and every alert webhook batch, it closes the
+	// escalations whose cause the run reported gone
+	// (StaleReconciler.PruneCleared).
 	Stale         *StaleReconciler
 	StaleInterval time.Duration
 	// ReleaseOwners, when set, is polled every ReleaseOwnerInterval to raise
@@ -529,6 +532,8 @@ func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []sup
 		res.Wakes[i] = res.Wakes[i].Normalize(supervisorflows.AlertsFlowName, now)
 	}
 	h.route(ctx, res.Wakes)
+	// A resolved alert in the batch closes its escalations now.
+	h.o.Stale.PruneCleared(ctx, res.Cleared)
 	return res, err
 }
 
@@ -579,6 +584,9 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 		h.o.Log.Warn("supervisor flow read a reset counter it could not load; budgets read as spent", "flow", name, "err", tc.err)
 	}
 	h.route(ctx, rep.Wakes)
+	// The causes the run reported gone (an alert resolved or quiet past its
+	// window) close their escalations, as the runner does for local flows.
+	h.o.Stale.PruneCleared(ctx, rep.Cleared)
 	if name == supervisorflows.DevOpsFlowName {
 		h.o.DevOps.changed()
 	}

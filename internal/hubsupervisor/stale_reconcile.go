@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -95,6 +97,24 @@ type ObsoleteFixStore interface {
 
 var _ ObsoleteFixStore = hubstore.Store(nil)
 
+// WorkflowRunLister lists a repository's completed GitHub Actions runs,
+// newest first; *hubforge.Client implements it. The workflow cause rule reads
+// it and nothing else of the forge.
+type WorkflowRunLister interface {
+	ListWorkflowRuns(ctx context.Context, repo hubstore.Repo, opts forge.WorkflowRunsOptions) (forge.WorkflowRunsResult, error)
+}
+
+var _ WorkflowRunLister = (*hubforge.Client)(nil)
+
+// EscalationChecker records that the hub confirmed an open escalation's cause
+// still holds; *hubserver.Registry implements it, stamping checked_at and
+// releasing a sev1 waiting on its check to the needs-you count.
+type EscalationChecker interface {
+	MarkEscalationChecked(supervisorID, escalationID string, at time.Time)
+}
+
+var _ EscalationChecker = (*hubserver.Registry)(nil)
+
 // LeaseAborter aborts a live lease; *hubdispatch.Dispatcher implements it.
 type LeaseAborter interface {
 	AbortLease(ctx context.Context, leaseID, reason string) error
@@ -114,6 +134,22 @@ type LeaseAborter interface {
 //     for a closeout escalation, its epic (a child or a title naming it): the
 //     escalation is parked as auto-remediating, and returned to the
 //     operator's queue once no such bead is active.
+//
+// An escalation's pull request is its numeric target (for the flows whose
+// target is one), its "pr:#N" cause or its "<repo>|pr|#N" subject; its bead is
+// its bead id or its "bead:<id>" cause. Two more rules close an escalation:
+//
+//   - a pending hub approval card targets the same repository and pull
+//     request: the card already asks the operator, so the escalation is a
+//     duplicate and is resolved ("approval <id> pending");
+//   - its cause is "workflow:<name>" and the latest completed run of that
+//     workflow on the default branch succeeded (Workflows).
+//
+// Every escalation a pass evaluates and does not close is stamped checked
+// (Checks), so a new sev1 counts as needs-you once its cause is confirmed.
+// CheckOne runs the same rules for one escalation at once, before it is
+// shown. Closing because the cause is gone (a closed bead, a merged pull
+// request, a passed workflow, a cleared cause) is a cause_gone resolve.
 //
 // Before those rules, a "renovate-fix" bead that is open, in_progress or
 // blocked and names a Renovate pull request that is no longer open (merged or
@@ -144,10 +180,20 @@ type StaleReconciler struct {
 	Leases LeaseAborter
 	// Wake, when set, is called once per tick that closed an obsolete fix.
 	Wake DispatcherWaker
+	// Workflows, when set, enables the workflow cause rule; nil disables it.
+	Workflows WorkflowRunLister
+	// Checks, when set, is told of every escalation a pass confirmed still
+	// open; nil stamps nothing (needs-you then waits for the check grace).
+	Checks EscalationChecker
 	// OnApprovalsChange is called once per repository whose cards changed.
 	OnApprovalsChange func(hubRepoID string)
 	Now               func() time.Time
 	Log               *slog.Logger
+
+	// runsMu guards runs, the last completed workflow runs read per hub
+	// repository: a conditional poll answered "not modified" reuses them.
+	runsMu sync.Mutex
+	runs   map[string][]forge.ActionsRun
 }
 
 func (r *StaleReconciler) now() time.Time {
@@ -216,26 +262,115 @@ func (r *StaleReconciler) Tick(ctx context.Context) error {
 	if r.Fixes != nil {
 		errs = append(errs, r.closeObsoleteFixes(ctx, repos, factsOf)...)
 	}
-	withdrawn := map[string]bool{}
+	p := &reconcilePass{withdrawn: map[string]bool{}, cards: map[string]map[int]string{}}
 	if r.Approvals != nil {
-		ws, err := r.reconcileApprovals(ctx, idx, factsOf)
+		ws, cards, err := r.reconcileApprovals(ctx, idx, factsOf)
 		if err != nil {
 			errs = append(errs, err)
 		}
-		withdrawn = ws
+		p.withdrawn, p.cards = ws, cards
 	}
 	if r.Escalations != nil {
 		for _, sup := range r.Escalations.OpenEscalations() {
 			for _, e := range sup.Escalations {
-				repo, ok := idx.lookup(e.GetRepo())
-				if !ok {
-					continue
-				}
-				r.reconcileEscalation(ctx, sup.SupervisorID, e, factsOf(repo), withdrawn)
+				r.checkEscalation(ctx, sup.SupervisorID, e, idx, factsOf, p)
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// reconcilePass is what one pass knows beyond each repository's facts: the
+// cards it withdrew, and the pending cards about a pull request, by hub repo
+// id and PR number.
+type reconcilePass struct {
+	withdrawn map[string]bool
+	cards     map[string]map[int]string
+}
+
+// checkEscalation runs the rules on one open escalation of a hub repository
+// and stamps it checked when it stays open. An escalation of no hub
+// repository is beyond the hub's rules: nothing says its cause is gone, so it
+// is stamped checked as it is.
+func (r *StaleReconciler) checkEscalation(ctx context.Context, supervisorID string, e *hubpb.SupervisorEscalation, idx repoIndex, factsOf func(hubstore.Repo) *repoFacts, p *reconcilePass) {
+	if repo, ok := idx.lookup(e.GetRepo()); ok && r.reconcileEscalation(ctx, supervisorID, e, factsOf(repo), p) {
+		return
+	}
+	if r.Checks != nil {
+		r.Checks.MarkEscalationChecked(supervisorID, e.GetId(), r.now().UTC())
+	}
+}
+
+// CheckOne checks one open escalation at once, the pre-show check of a new or
+// worsened sev1 (the hub Registry's OnNewSev1 hook): it runs every escalation
+// rule of Tick on it alone, then stamps it checked when it stays open, so it
+// reaches the needs-you count without waiting for the check grace. A read
+// that fails leaves it open and stamped, so the check never hides a sev1.
+func (r *StaleReconciler) CheckOne(ctx context.Context, supervisorID string, e *hubpb.SupervisorEscalation) {
+	if r == nil || e == nil || r.Escalations == nil || r.Repos == nil {
+		return
+	}
+	repos, err := r.Repos.ListRepos(ctx)
+	if err != nil {
+		r.log().Debug("stale reconcile: listing repos for an escalation check", "escalation", e.GetId(), "err", err)
+	}
+	idx := newRepoIndex(repos)
+	facts := map[string]*repoFacts{}
+	factsOf := func(repo hubstore.Repo) *repoFacts {
+		f := facts[repo.HubRepoID]
+		if f == nil {
+			f = &repoFacts{r: r, repo: repo}
+			facts[repo.HubRepoID] = f
+		}
+		return f
+	}
+	p := &reconcilePass{withdrawn: map[string]bool{}, cards: map[string]map[int]string{}}
+	if r.Approvals != nil {
+		pending, err := r.Approvals.ListApprovals(ctx, hubstore.ApprovalFilter{Status: hubstore.ApprovalPending})
+		if err != nil {
+			r.log().Debug("stale reconcile: listing pending approvals for an escalation check", "escalation", e.GetId(), "err", err)
+		}
+		for _, a := range pending {
+			if repo, ok := idx.lookup(a.HubRepoID); ok {
+				p.addCard(repo.HubRepoID, a)
+			}
+		}
+	}
+	r.checkEscalation(ctx, supervisorID, e, idx, factsOf, p)
+}
+
+// addCard records pending card a of hub repository hubRepoID when it targets
+// a pull request; the first card (by id) of a PR wins.
+func (p *reconcilePass) addCard(hubRepoID string, a hubstore.Approval) {
+	n := prTarget(a.TargetRef)
+	if n == 0 {
+		return
+	}
+	if p.cards[hubRepoID] == nil {
+		p.cards[hubRepoID] = map[int]string{}
+	}
+	if cur, ok := p.cards[hubRepoID][n]; !ok || a.ApprovalID < cur {
+		p.cards[hubRepoID][n] = a.ApprovalID
+	}
+}
+
+// PruneCleared resolves, as cause_gone, every open escalation whose cause is
+// one of causes: a hub flow's run (or an alert webhook batch) reported it
+// gone (FlowReport.Cleared, AlertsIngestResult.Cleared). A cause names no
+// repository, so it matches the escalations of every repository; flows clear
+// only causes they positively observed, today the alert causes
+// "alert:<source>|<key>" that name their source.
+func (r *StaleReconciler) PruneCleared(ctx context.Context, causes []string) {
+	if r == nil || r.Escalations == nil || len(causes) == 0 {
+		return
+	}
+	for _, sup := range r.Escalations.OpenEscalations() {
+		for _, e := range sup.Escalations {
+			if c := e.GetCause(); c != "" && slices.Contains(causes, c) {
+				r.resolve(ctx, sup.SupervisorID, e, "cause cleared: "+c, true)
+			}
+		}
+	}
 }
 
 var (
@@ -357,13 +492,15 @@ func (r *StaleReconciler) auditObsoleteFix(ctx context.Context, repo hubstore.Re
 }
 
 // reconcileApprovals withdraws every stale pending card and returns the ids it
-// withdrew.
-func (r *StaleReconciler) reconcileApprovals(ctx context.Context, idx repoIndex, factsOf func(hubstore.Repo) *repoFacts) (map[string]bool, error) {
+// withdrew, and the cards still pending about a pull request (by hub repo id
+// and PR number).
+func (r *StaleReconciler) reconcileApprovals(ctx context.Context, idx repoIndex, factsOf func(hubstore.Repo) *repoFacts) (map[string]bool, map[string]map[int]string, error) {
+	p := &reconcilePass{withdrawn: map[string]bool{}, cards: map[string]map[int]string{}}
 	pending, err := r.Approvals.ListApprovals(ctx, hubstore.ApprovalFilter{Status: hubstore.ApprovalPending})
 	if err != nil {
-		return nil, fmt.Errorf("stale reconcile: listing pending approvals: %w", err)
+		return p.withdrawn, p.cards, fmt.Errorf("stale reconcile: listing pending approvals: %w", err)
 	}
-	withdrawn := map[string]bool{}
+	withdrawn := p.withdrawn
 	changed := map[string]bool{}
 	for _, a := range pending {
 		repo, ok := idx.lookup(a.HubRepoID)
@@ -372,6 +509,7 @@ func (r *StaleReconciler) reconcileApprovals(ctx context.Context, idx repoIndex,
 		}
 		why := factsOf(repo).staleApproval(ctx, a)
 		if why == "" {
+			p.addCard(repo.HubRepoID, a)
 			continue
 		}
 		err := r.Approvals.WithdrawApproval(ctx, a.ApprovalID, staleReconcileActor, why, r.now())
@@ -380,6 +518,7 @@ func (r *StaleReconciler) reconcileApprovals(ctx context.Context, idx repoIndex,
 			continue
 		case err != nil:
 			r.log().Warn("stale reconcile: withdrawing approval", "approval", a.ApprovalID, "repo", a.HubRepoID, "err", err)
+			p.addCard(repo.HubRepoID, a)
 			continue
 		}
 		r.log().Info("stale reconcile: approval withdrawn", "approval", a.ApprovalID, "repo", a.HubRepoID, "reason", why)
@@ -396,27 +535,67 @@ func (r *StaleReconciler) reconcileApprovals(ctx context.Context, idx repoIndex,
 			r.OnApprovalsChange(id)
 		}
 	}
-	return withdrawn, nil
+	return withdrawn, p.cards, nil
 }
 
-// reconcileEscalation resolves, parks or unparks one open escalation.
-func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID string, e *hubpb.SupervisorEscalation, f *repoFacts, withdrawn map[string]bool) {
-	bead := e.GetBeadId()
-	pr := 0
+// escalationPR is the pull request an escalation is about: its numeric
+// target for a flow whose target is a PR, else its "pr:#N" cause, else its
+// "<repo>|pr|#N" subject; 0 when none.
+func escalationPR(e *hubpb.SupervisorEscalation) int {
 	if prTargetFlows[e.GetFlow()] {
-		pr = prTarget(e.GetTarget())
+		if n := prTarget(e.GetTarget()); n > 0 {
+			return n
+		}
 	}
+	if c, ok := strings.CutPrefix(e.GetCause(), "pr:"); ok {
+		if n := prTarget(c); n > 0 {
+			return n
+		}
+	}
+	if parts := strings.Split(e.GetSubject(), "|"); len(parts) == 3 && parts[1] == "pr" {
+		return prTarget(parts[2])
+	}
+	return 0
+}
+
+// escalationBead is the bead an escalation is about: its bead id, else its
+// "bead:<id>" cause; "" when none.
+func escalationBead(e *hubpb.SupervisorEscalation) string {
+	if b := strings.TrimSpace(e.GetBeadId()); b != "" {
+		return b
+	}
+	if b, ok := strings.CutPrefix(e.GetCause(), "bead:"); ok {
+		return strings.TrimSpace(b)
+	}
+	return ""
+}
+
+// reconcileEscalation resolves, parks or unparks one open escalation and
+// reports whether it asked to resolve it.
+func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID string, e *hubpb.SupervisorEscalation, f *repoFacts, p *reconcilePass) (resolved bool) {
+	bead := escalationBead(e)
+	pr := escalationPR(e)
 	switch {
-	case withdrawn[e.GetTarget()]:
-		r.resolve(ctx, supervisorID, e, "its approval card was withdrawn as stale")
-		return
+	case p.withdrawn[e.GetTarget()]:
+		r.resolve(ctx, supervisorID, e, "its approval card was withdrawn as stale", true)
+		return true
 	case bead != "" && f.beadClosed(bead):
-		r.resolve(ctx, supervisorID, e, "bead "+bead+" is closed")
-		return
+		r.resolve(ctx, supervisorID, e, "bead "+bead+" is closed", true)
+		return true
 	case pr > 0:
 		if _, open, known := f.openPR(ctx, pr); known && !open {
-			r.resolve(ctx, supervisorID, e, fmt.Sprintf("PR #%d is merged or closed", pr))
-			return
+			r.resolve(ctx, supervisorID, e, fmt.Sprintf("PR #%d is merged or closed", pr), true)
+			return true
+		}
+		if id, ok := p.cards[f.repo.HubRepoID][pr]; ok {
+			r.resolve(ctx, supervisorID, e, "approval "+id+" pending", false)
+			return true
+		}
+	}
+	if name, ok := strings.CutPrefix(e.GetCause(), "workflow:"); ok && name != "" {
+		if branch, passed := f.workflowPassed(ctx, name); passed {
+			r.resolve(ctx, supervisorID, e, "workflow "+name+" passed on "+branch, true)
+			return true
 		}
 	}
 	fix := ""
@@ -453,11 +632,16 @@ func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID 
 			Kind: &hubpb.SupervisorCommand_EscalationUnpark{EscalationUnpark: &hubpb.SupervisorEscalationUnpark{EscalationId: e.GetId()}},
 		})
 	}
+	return false
 }
 
-func (r *StaleReconciler) resolve(ctx context.Context, supervisorID string, e *hubpb.SupervisorEscalation, why string) {
+// resolve closes e with reason why; causeGone says its cause is gone, which
+// also forgets the operator's answer for its subject.
+func (r *StaleReconciler) resolve(ctx context.Context, supervisorID string, e *hubpb.SupervisorEscalation, why string, causeGone bool) {
 	r.call(ctx, supervisorID, e, "resolved: "+why, &hubpb.SupervisorCommand{
-		Kind: &hubpb.SupervisorCommand_Escalation{Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: e.GetId()}},
+		Kind: &hubpb.SupervisorCommand_Escalation{Escalation: &hubpb.SupervisorEscalationResolve{
+			EscalationId: e.GetId(), Reason: why, CauseGone: causeGone,
+		}},
 	})
 }
 
@@ -528,7 +712,7 @@ func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []s
 			} else if repo, ok := idx.lookup(e.GetRepo()); !ok || unseen[repo.HubRepoID] || !rep.Observed(e.GetRepo()) {
 				continue
 			}
-			r.resolve(ctx, sup.SupervisorID, e, "flow "+flow+" no longer reports it")
+			r.resolve(ctx, sup.SupervisorID, e, "flow "+flow+" no longer reports it", true)
 		}
 	}
 }
@@ -550,6 +734,9 @@ type repoFacts struct {
 	unfinished map[string]beads.Record
 	statuses   map[string]string // StatusOf answers, "" when unreadable
 	postMerges map[string]map[string]struct{}
+
+	runsRead bool
+	runs     []forge.ActionsRun // completed default-branch runs; nil when unreadable
 }
 
 // openPR reports the open pull request n; known is false when the forge
@@ -582,6 +769,54 @@ func (f *repoFacts) openPR(ctx context.Context, n int) (pr supervisorforge.PRSum
 func (f *repoFacts) prGone(ctx context.Context, n int) bool {
 	_, open, known := f.openPR(ctx, n)
 	return known && !open && f.prsComplete
+}
+
+// workflowPassed reports whether the latest completed run of workflow name on
+// the repository's default branch succeeded, and that branch. A run list that
+// cannot be read, or holds no run of name, is not a pass. A conditional poll
+// answered "not modified" reuses the runs read last time.
+func (f *repoFacts) workflowPassed(ctx context.Context, name string) (branch string, passed bool) {
+	branch = cmpOr(f.repo.DefaultBranch, "main")
+	if !f.runsRead {
+		f.runsRead = true
+		f.runs = f.r.workflowRuns(ctx, f.repo, branch)
+	}
+	for _, run := range f.runs {
+		if strings.EqualFold(strings.TrimSpace(run.Workflow), strings.TrimSpace(name)) && strings.EqualFold(run.Branch, branch) {
+			return branch, strings.EqualFold(run.Conclusion, "success")
+		}
+	}
+	return branch, false
+}
+
+// workflowRuns reads repo's completed runs on branch, newest first; nil when
+// unreadable or when Workflows is unset.
+func (r *StaleReconciler) workflowRuns(ctx context.Context, repo hubstore.Repo, branch string) []forge.ActionsRun {
+	if r.Workflows == nil {
+		return nil
+	}
+	res, err := r.Workflows.ListWorkflowRuns(ctx, repo, forge.WorkflowRunsOptions{Branch: branch, MaxPages: 1})
+	r.runsMu.Lock()
+	defer r.runsMu.Unlock()
+	switch {
+	case err != nil:
+		r.log().Debug("stale reconcile: listing workflow runs", "repo", repo.HubRepoID, "err", err)
+		return nil
+	case res.NotModified:
+		return r.runs[repo.HubRepoID]
+	}
+	if r.runs == nil {
+		r.runs = map[string][]forge.ActionsRun{}
+	}
+	r.runs[repo.HubRepoID] = res.Runs
+	return res.Runs
+}
+
+func cmpOr(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
 }
 
 // markClosed records bead as closed for the rest of the tick.

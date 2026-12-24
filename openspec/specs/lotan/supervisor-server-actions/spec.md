@@ -726,3 +726,43 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 - **WHEN** a caller sends `POST /api/v1/repos/{repoId}/devops/ingest` with that repo's symlinked `secret_file` token (including after atomic symlink rotation)
 - **THEN** `lotan-server` persists the report, runs incremental SLO/flake evaluation, records an `ok` `devops.ingest` audit row, publishes a `devops` SSE event, and returns `200`
 - **AND** presenting that same token to another repository's ingest route or to `GET /api/v1/repos/{repoId}/devops/summary` fails with HTTP `401`
+
+### Requirement: Severity-tiered supervisor escalations with self-closing causes and answer memory
+
+`lotan-server` SHALL count as "needs you" (`SupervisorInfo.needs_you_escalations`,
+`SupervisorEscalation.needs_you`) only an open supervisor escalation that is
+`needs_decision`, `sev1` (or has the empty severity of an older runner) and not
+answered, and only once the hub checked that its cause still holds or
+`hubserver.EscalationCheckGrace` (15 s) passed since it appeared or worsened, so
+the check never hides a sev1. Every other open escalation that is not triaging,
+plus the recently closed ones, SHALL count only in the neutral
+`digest_escalations`. A new or worsened sev1 SHALL be checked at once
+(`StaleReconciler.CheckOne`), and every escalation SHALL be re-checked on the
+stale reconciler's one-minute tick, which stamps `checked_at`. An escalation
+SHALL close by itself, with a reason, when its cause is gone: its bead closed,
+its pull request merged or closed, its `workflow:<name>` cause's latest
+default-branch run passed, or a hub flow run or alert webhook batch reported its
+cause cleared (`StaleReconciler.PruneCleared`); one whose repository and pull
+request a pending hub approval card already covers SHALL be resolved as a
+duplicate. `POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer`
+SHALL relay the operator's answer (`SupervisorEscalationAnswer`) under the same
+authentication, scope and id validation as resolve and park, and the hub SHALL
+run the chores flow over its bead trackers with its reset counters.
+
+#### Scenario: The 20 escalations of 2026-12-24 leave one sev1 waiting
+
+- **WHEN** the hub replays the 2026-12-24 escalations: ten Renovate pull requests with pending `renovate-merge` cards, a failing disk alert, resolved and stopped alerts, a terraform drift whose next run passed, an open fix pull request, two non-urgent decisions and two answered reboot chores
+- **THEN** the Renovate flow raises no escalation for a PR whose card is pending, and duplicates the supervisor records are resolved as `approval <id> pending`
+- **AND** the resolved and stopped alerts and the passed drift close within one flow or reconcile tick and appear in `recently_closed` with a reason
+- **AND** `needs_you_escalations` is exactly 1, the failing disk, with impact and recommendation, and the rest is digest
+
+#### Scenario: An answered subject stays quiet until it gets worse
+
+- **WHEN** the operator answers an escalation through the answer route and the same state is raised again
+- **THEN** it stays answered and out of the needs-you count, and an overdue chore bead resurfaces exactly once
+- **AND** when the state gets worse (a higher condition rank) the escalation reopens `needs_decision` with `what_changed`, and counts as needs-you once the hub's check confirms it
+
+#### Scenario: Answer route validates like resolve and park
+
+- **WHEN** a caller posts to `.../escalations/{escalationId}/answer` with a blank or oversized text, or a malformed id
+- **THEN** the hub answers `400` or `413` without relaying, a scoped token that does not cover the supervisor gets `403`, and a valid answer is relayed and answered `204`

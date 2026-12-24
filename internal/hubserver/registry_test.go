@@ -2,6 +2,7 @@ package hubserver
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,5 +159,82 @@ func TestRegistrySupervisorLifecycle(t *testing.T) {
 	// Explicit removal of unknown supervisor returns ErrSupervisorNotFound.
 	if err := reg.RemoveSupervisor("missing"); !errors.Is(err, ErrSupervisorNotFound) {
 		t.Fatalf("RemoveSupervisor(missing) = %v, want ErrSupervisorNotFound", err)
+	}
+}
+
+// TestRegistryNeedsYouCountsOnlyCheckedSev1: needs-you holds only an open,
+// unanswered sev1 (or a legacy empty severity), and only once the hub checked
+// it or the check grace passed; everything else open and not triaging, plus
+// the recently closed, is digest. A new or worsened sev1 goes to the hook.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestRegistryNeedsYouCountsOnlyCheckedSev1(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 24, 5, 0, 0, 0, time.UTC)}
+	r := NewRegistry(time.Minute, 0, clock.now)
+	hooked := make(chan string, 8)
+	r.SetOnNewSev1(func(_ string, e *hubpb.SupervisorEscalation) { hooked <- e.GetId() })
+	if _, ok := r.ConnectSupervisorAs("s1", "box", RoleSupervisor, nil, nil); !ok {
+		t.Fatal("connect")
+	}
+	push := func(escs ...*hubpb.SupervisorEscalation) {
+		t.Helper()
+		if err := r.SetSupervisorRuntime("s1", &hubpb.SupervisorRuntimeState{
+			Escalations:    escs,
+			RecentlyClosed: []*hubpb.SupervisorEscalation{{Id: "gone", CloseReason: "cause cleared"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := func() (needsYou, open, digest int32) {
+		info := r.Supervisors().GetSupervisors()[0]
+		return info.GetNeedsYouEscalations(), info.GetOpenEscalations(), info.GetDigestEscalations()
+	}
+	disk := &hubpb.SupervisorEscalation{Id: "disk", Severity: "sev1", Disposition: "needs_decision"}
+	legacy := &hubpb.SupervisorEscalation{Id: "legacy"} // older runner: no severity, counted fail safe
+	rest := []*hubpb.SupervisorEscalation{
+		{Id: "fyi", Severity: "sev3"},
+		{Id: "decide", Severity: "sev2", Disposition: "needs_decision"},
+		{Id: "said", Severity: "sev1", Disposition: "answered", Answer: "replacement on the way"},
+		{Id: "later", Severity: "sev1", Disposition: "parked"},
+		{Id: "verify", Severity: "sev1", Disposition: "triaging"},
+	}
+	push(append([]*hubpb.SupervisorEscalation{disk, legacy}, rest...)...)
+	hooks := []string{<-hooked, <-hooked}
+	if !slices.Contains(hooks, "disk") || !slices.Contains(hooks, "legacy") {
+		t.Fatalf("hooked = %v, want disk and legacy", hooks)
+	}
+	// Before the check, the sev1s wait (and sit in the digest).
+	if n, open, digest := counts(); n != 0 || open != 4 || digest != 7 {
+		t.Fatalf("before the check: needs you %d open %d digest %d, want 0, 4, 7", n, open, digest)
+	}
+	r.MarkEscalationChecked("s1", "disk", clock.t)
+	st, err := r.SupervisorRuntime("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := st.GetEscalations()[0]; !e.GetNeedsYou() || e.GetCheckedAt() != "2026-12-24T05:00:00Z" {
+		t.Fatalf("checked disk = %v, want needs you with checked_at", e)
+	}
+	if n, _, digest := counts(); n != 1 || digest != 6 {
+		t.Fatalf("after the check: needs you %d digest %d, want 1 and 6", n, digest)
+	}
+	// The unchecked legacy one fails open after the grace.
+	clock.t = clock.t.Add(EscalationCheckGrace)
+	if n, _, _ := counts(); n != 2 {
+		t.Fatalf("after the grace: needs you %d, want 2", n)
+	}
+	// The same state again is not new; a worsening re-arms the check.
+	push(append([]*hubpb.SupervisorEscalation{disk, legacy}, rest...)...)
+	worse := &hubpb.SupervisorEscalation{Id: "disk", Severity: "sev1", WhatChanged: "condition 1->2"}
+	push(worse, legacy)
+	if got := <-hooked; got != "disk" {
+		t.Fatalf("hooked = %q, want the worsened disk", got)
+	}
+	select {
+	case got := <-hooked:
+		t.Fatalf("unexpected hook for %q", got)
+	default:
+	}
+	if n, _, _ := counts(); n != 1 {
+		t.Fatalf("after the worsening: needs you %d, want 1 (the legacy one; the disk waits for its check)", n)
 	}
 }

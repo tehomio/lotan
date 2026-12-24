@@ -355,6 +355,7 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 	hub := dial(t, base)
 	sup := newFakeSupervisor(t, srv, hub, supHello("sup-1"), func(cmd *hubpb.SupervisorCommand) *hubpb.SupervisorReply {
 		if cmd.GetEscalation().GetEscalationId() == "esc-gone" ||
+			cmd.GetEscalationAnswer().GetEscalationId() == "esc-gone" ||
 			cmd.GetEscalationPark().GetEscalationId() == "esc-gone" ||
 			cmd.GetEscalationUnpark().GetEscalationId() == "esc-gone" {
 			return &hubpb.SupervisorReply{Result: &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "unknown escalation"}}}
@@ -430,6 +431,29 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 	}
 	if code, body := post(t, url+"esc-a/park", `{"resumeCondition":"`+oversized+`"}`); code != http.StatusRequestEntityTooLarge || field(t, body, "error") != "too-large" {
 		t.Fatalf("park oversized resumeCondition = %d %s, want 413 too-large", code, body)
+	}
+
+	// Answer 204 relays the text; 404, 400 (bad id, blank text, bad JSON),
+	// 413 (oversized text).
+	if code, body := post(t, url+"esc-a/answer", `{"text":"I reboot it myself"}`); code != http.StatusNoContent {
+		t.Fatalf("answer = %d %s, want 204", code, body)
+	}
+	if an := recv(t, sup.commands).GetEscalationAnswer(); an.GetEscalationId() != "esc-a" || an.GetText() != "I reboot it myself" {
+		t.Fatalf("relayed answer = %v", an)
+	}
+	if code, body := post(t, url+"esc-gone/answer", `{"text":"later"}`); code != http.StatusNotFound || field(t, body, "error") != "not-found" {
+		t.Fatalf("answer unknown = %d %s, want 404", code, body)
+	}
+	<-sup.commands
+	for _, tc := range []struct{ id, body string }{
+		{"%20%20", `{"text":"x"}`}, {strings.Repeat("x", 129), `{"text":"x"}`}, {"esc-a", `{"text":"  "}`}, {"esc-a", ``}, {"esc-a", `{not-json`},
+	} {
+		if code, body := post(t, url+tc.id+"/answer", tc.body); code != http.StatusBadRequest {
+			t.Fatalf("answer %q %q = %d %s, want 400", tc.id, tc.body, code, body)
+		}
+	}
+	if code, body := post(t, url+"esc-a/answer", `{"text":"`+oversized+`"}`); code != http.StatusRequestEntityTooLarge || field(t, body, "error") != "too-large" {
+		t.Fatalf("answer oversized = %d %s, want 413 too-large", code, body)
 	}
 
 	// Unpark 204, 404, 400.
