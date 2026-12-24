@@ -312,9 +312,17 @@ func CheckMergeReadinessWithOptions(draft bool, checksState, mergeable, mergeSta
 	case merge == "CONFLICTING" || status == "DIRTY":
 		return false, "pr-conflicting", "pull request has merge conflicts"
 	case merge != "MERGEABLE":
-		return false, "pr-mergeability-unknown", "mergeability is unknown"
+		return false, "pr-mergeability-unknown", "mergeability is unknown (GitHub mergeable=" + rawOr(merge) + ")"
 	case status == "BLOCKED":
-		return false, "pr-blocked", "merging is blocked by branch protection"
+		return false, "pr-blocked", "merging is blocked by branch protection (GitHub mergeable_state=blocked)"
 	}
 	return true, "", ""
+}
+
+// rawOr names a forge value in a refusal: lower-case, "none" when empty.
+func rawOr(v string) string {
+	if v == "" {
+		return "none"
+	}
+	return strings.ToLower(v)
 }

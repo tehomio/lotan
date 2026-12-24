@@ -141,6 +141,52 @@ type OpenPRSummaryLister interface {
 	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
 }
 
+// MergeBlockerExplainer is an optional PullRequests capability: it names, one
+// line each, what the forge reports as unmet for merging pr (ruleset rules,
+// missing approvals, required checks), read with the hub's own credential.
+// *hubforge.PullRequestsAdapter implements it.
+type MergeBlockerExplainer interface {
+	MergeBlockers(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary) ([]string, error)
+}
+
+// mergeBlockerTimeout bounds the forge reads behind a pr-blocked refusal.
+const mergeBlockerTimeout = 10 * time.Second
+
+// readinessRefusal completes a CheckMergeReadiness refusal of pr: it adds the
+// forge's raw mergeable and mergeable_state to detail and, for pr-blocked,
+// what the forge reports as unmet (MergeBlockerExplainer) to both detail
+// ("blockers") and the returned reason, so the refusal says what is missing
+// instead of only "blocked".
+func (s *Server) readinessRefusal(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary, code, reason string, detail map[string]any) string {
+	detail["mergeable"] = strings.ToLower(pr.Mergeable)
+	detail["mergeableState"] = strings.ToLower(pr.MergeStateStatus)
+	if code != "pr-blocked" {
+		return reason
+	}
+	ex, ok := s.opts.PullRequests.(MergeBlockerExplainer)
+	if !ok {
+		return reason
+	}
+	ctx, cancel := context.WithTimeout(ctx, mergeBlockerTimeout)
+	defer cancel()
+	blockers, err := ex.MergeBlockers(ctx, repo, pr)
+	if err != nil {
+		detail["blockersError"] = err.Error()
+	}
+	switch {
+	case len(blockers) > 0:
+		detail["blockers"] = blockers
+		return reason + "; GitHub reports: " + strings.Join(blockers, "; ")
+	case err != nil:
+		return reason + "; the hub could not read what GitHub requires: " + err.Error()
+	default:
+		detail["blockers"] = []string{}
+		return reason + "; every ruleset rule, required review and required check the hub's GitHub credential can read on the base branch is met, " +
+			"so GitHub blocks this merge for the hub alone (it evaluates mergeable_state per viewer): " +
+			"merge it as a person, or see docs/scheduler-web.md \"Merge refusals\""
+	}
+}
+
 // defaultReleaseTrainPRTimeout bounds the forge lookup of GET /release-train.
 const defaultReleaseTrainPRTimeout = 10 * time.Second
 
@@ -1854,7 +1900,9 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Override {
 		if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
-			ev.Detail = map[string]any{"headSha": body.HeadSHA, "override": true, "readinessCode": code}
+			detail := map[string]any{"headSha": body.HeadSHA, "override": true, "readinessCode": code}
+			reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, detail)
+			ev.Detail = detail
 			applyOwnerConflictDetail(&ev, own)
 			s.deny(w, r, ev, http.StatusConflict, code, reason)
 			return
@@ -3003,13 +3051,15 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
-		mergeEv.Detail = map[string]any{
+		detail := map[string]any{
 			"approvalId":    a.ApprovalID,
 			"headSha":       details.HeadSHA,
 			"method":        method,
 			"gate":          details.Gate,
 			"readinessCode": code,
 		}
+		reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, detail)
+		mergeEv.Detail = detail
 		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
 		return
 	}
@@ -3276,7 +3326,9 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	}
 	allowNoChecks := s.opts.ReleaseAllowNoChecks != nil && s.opts.ReleaseAllowNoChecks(repo)
 	if ready, code, reason := releasetrain.CheckMergeReadinessWithOptions(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus, allowNoChecks); !ready {
-		mergeEv.Detail = mergeDetail(map[string]any{"readinessCode": code})
+		extra := map[string]any{"readinessCode": code}
+		reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, extra)
+		mergeEv.Detail = mergeDetail(extra)
 		applyOwnerConflictDetail(&mergeEv, own)
 		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
 		return
