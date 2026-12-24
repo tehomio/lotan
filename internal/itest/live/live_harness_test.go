@@ -58,9 +58,9 @@ const (
 	// envV0190Bin names the published, checksum-verified
 	// lotan-0.19.0-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
 	envV0190Bin = "LOTAN_ITEST_V0190_BIN"
-	// envV0203Bin names the published, checksum-verified
-	// lotan-0.20.3-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
-	envV0203Bin = "LOTAN_ITEST_V0203_BIN"
+	// envV0204Bin names the published, checksum-verified
+	// lotan-0.20.4-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
+	envV0204Bin = "LOTAN_ITEST_V0204_BIN"
 )
 
 // agentArg as the first argument makes this test binary act as an in-pane
