@@ -88,21 +88,23 @@ func sharedTrackerRefusal(repoRoot string) error {
 
 // buildConductConfig is buildConfig for the commands that start a conductor
 // (loop, serve, attach, and drain start|restart for each target) and for
-// `worker`: the
-// per-repository part of the user-layout migration runs first, so a
-// repository upgraded from a release that read the committed [tracker] keys
-// has its server-shape tracker seeded into the user layer before the hub
-// worker-mode check reads it. The migration is best effort: a failure is a
-// warning on stderr and the configuration loads as it is.
+// `worker`: the user-layout migration runs first, so a repository upgraded
+// from a release that read the committed [tracker] keys has its server-shape
+// tracker seeded into the user layer before the hub worker-mode check reads
+// it. The migration is best effort: a failure is a warning on stderr and the
+// configuration loads as it is.
 func buildConductConfig(opts options) (config.Config, error) {
-	migrateRepoLayoutQuietly(opts)
+	migrateUserLayoutQuietly(opts)
 	return buildConfig(opts)
 }
 
-// migrateRepoLayoutQuietly runs install.MigrateRepoLayout for the repository
-// opts selects. Nothing happens outside a Git repository; an error is one
-// warning line on stderr (never stdout, which may carry a --json document).
-func migrateRepoLayoutQuietly(opts options) {
+// migrateUserLayoutQuietly runs the full, idempotent install.MigrateUserLayout
+// for the repository opts selects. The global part runs with it, so the
+// one-time overlay.orig rollback snapshot is taken before the per-repository
+// part first writes below ~/.lotan/overlay/repos/, and the core-root guard
+// applies. Nothing happens outside a Git repository; an error is one warning
+// line on stderr (never stdout, which may carry a --json document).
+func migrateUserLayoutQuietly(opts options) {
 	root, err := discoverRepo(opts.repo)
 	if err != nil {
 		return // buildConfig reports it
@@ -111,7 +113,7 @@ func migrateRepoLayoutQuietly(opts options) {
 	if err != nil || layout.GitCommonDir == "" {
 		return
 	}
-	if _, err := install.MigrateRepoLayout(layout); err != nil {
+	if _, err := install.MigrateUserLayout(layout); err != nil {
 		stderrQuietly(fmt.Sprintf("%s: warning: user-layout migration for %s: %v (run `%s --repo %s update --assets-only` to retry)",
 			config.Program, root, err, config.Program, shellWord(root)))
 	}

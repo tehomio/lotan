@@ -408,7 +408,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		flowCfg.Supervisor = sup
 	} else {
 		if supervisorInRepoScope(opts) {
-			migrateRepoLayoutQuietly(opts)
+			migrateUserLayoutQuietly(opts)
 		}
 		if flowCfg, err = supervisorFlowConfig(opts, home); err != nil {
 			return fail(err)

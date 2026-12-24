@@ -127,7 +127,12 @@ func TestITHubUpgradedWorkerSeedsTrackerBeforeWorkerCheck(t *testing.T) {
 
 	// The consumer's drain daemon (`lotan serve`) is a hub worker that connects.
 	restart := jsonRun("--multiplexer", "headless", "--json", "drain", "restart")
-	if drains, _ := restart["drains"].([]any); len(drains) != 1 || drains[0].(map[string]any)["action"] != "restarted" {
+	drains, _ := restart["drains"].([]any)
+	var first map[string]any
+	if len(drains) == 1 {
+		first, _ = drains[0].(map[string]any)
+	}
+	if first["action"] != "restarted" {
 		t.Fatalf("drain restart = %v; want the one drain restarted", restart)
 	}
 	waitClient(t, s, "the consumer's drain daemon to register as a hub worker", func(c *hubpb.ClientInfo) bool {

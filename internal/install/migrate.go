@@ -110,22 +110,6 @@ func MigrateUserLayout(layout config.Layout) (MigrationReport, error) {
 	return rep, m.repoPart(layout)
 }
 
-// MigrateRepoLayout runs only the per-repository part of MigrateUserLayout
-// for layout (keyed by the same <RepoDir>/migrations marker, so either entry
-// point runs it once). The commands that start or restart a conductor run it
-// before reading their configuration: after an upgrade a hub worker's
-// server-shape tracker is seeded from the committed [tracker] keys before the
-// worker-mode check reads the user layers, without waiting for `update` or
-// the release watch. A layout outside a repository does nothing.
-func MigrateRepoLayout(layout config.Layout) (MigrationReport, error) {
-	var rep MigrationReport
-	if layout.PrivateRoot == "" || layout.UserLayerDir == "" {
-		return rep, errors.New("migration needs a resolved layout (private root and user layer)")
-	}
-	m := migration{rep: &rep}
-	return rep, m.repoPart(layout)
-}
-
 // RepoLayoutMigrated reports whether the per-repository part of the
 // user-layout migration has already run for layout (its marker exists), so a
 // later `update --assets-only` would seed nothing into the user layers.

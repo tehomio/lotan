@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"google.golang.org/protobuf/proto"
 )
@@ -41,11 +42,7 @@ func TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker(t *testing.T)
 				t.Fatal(err)
 			}
 			if tc.migrated {
-				marker := filepath.Join(layout.RepoDir, "migrations", "user-scope-default-install.done")
-				if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(marker, []byte("user-scope-default-install\n"), 0o600); err != nil {
+				if _, err := install.MigrateUserLayout(layout); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -74,6 +71,50 @@ func TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+// A conductor command's early migration takes the overlay.orig rollback
+// snapshot before it seeds a consumer's committed overlay below
+// ~/.lotan/overlay/repos/, so the snapshot a later full migration leaves is
+// the pre-migration overlay an older binary accepts.
+func TestConductorMigrationSnapshotsTheOverlayBeforeSeedingTheRepositoryLayer(t *testing.T) {
+	cfg := workerIdentityRepo(t, "", "", "enabled = false\n", "https://github.com/acme/widget.git", "", "")
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, content := range map[string]string{
+		filepath.Join(layout.UserLayerDir, "user.md"):                     "# user\n",
+		filepath.Join(cfg.RepoRoot, ".agents", "overlay", "overlay.toml"): "[personas.committed]\nrole = \"author\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubConductorRun(t, func(conductor.Seams) {})
+	var stdout, stderr bytes.Buffer
+	_ = run([]string{"--repo", cfg.RepoRoot, "loop", "--hub-mode", "worker", "--max-ticks", "1", "--no-reload"}, &stdout, &stderr)
+	if _, err := os.Stat(filepath.Join(layout.RepoLayerDir, "overlay.toml")); err != nil {
+		t.Fatalf("loop did not seed the committed overlay into the repository layer: %v (stderr=%s)", err, stderr.String())
+	}
+	if _, err := install.MigrateUserLayout(layout); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(layout.PrivateRoot, "migrations", "user-scope-default-install", "overlay.orig")
+	entries, err := os.ReadDir(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"user.md"}) {
+		t.Fatalf("overlay.orig = %v, want the pre-migration overlay [user.md] (no repos/)", names)
 	}
 }
 
