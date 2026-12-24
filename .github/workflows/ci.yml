@@ -142,10 +142,12 @@ jobs:
             .lotan/harness/lotan/package-lock.json
       - run: mise run go:generate
       # Build the race-instrumented test binary and prebuild lotan,
-      # lotan-server and the seam server (-race), shimclient (non-race) and the
-      # release-identical lotan-server of the no-switch proof (built as
-      # lotan-release.sh builds it, stamped with releaseServerVersion of
-      # internal/itest/main_test.go) into $RUNNER_TEMP so the timed run below
+      # lotan-server, the seam server and the two seam lotans (-race; the seam
+      # lotans stamped with seamLotanVersion and seamLotanNextVersion of
+      # internal/itest/main_test.go), shimclient (non-race) and the
+      # release-identical lotan-server and lotan of the no-switch proofs (built
+      # as lotan-release.sh builds them, stamped with releaseServerVersion and
+      # releaseLotanVersion) into $RUNNER_TEMP so the timed run below
       # measures suite execution rather than binary linking.
       - name: Compile the integration suite
         run: |
@@ -161,6 +163,12 @@ jobs:
           pid_seam=$!
           CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-X main.version=0.0.0-itest-release" -o "$bin_dir/lotan-server-release" ./cmd/lotan-server &
           pid_release=$!
+          mise exec -- go build -race -ldflags "-X main.version=0.20.0" -o "$bin_dir/seamlotan" ./internal/itest/seamlotan &
+          pid_seam_lotan=$!
+          mise exec -- go build -race -ldflags "-X main.version=0.21.0" -o "$bin_dir/seamlotan-next" ./internal/itest/seamlotan &
+          pid_seam_lotan_next=$!
+          CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-X main.version=0.0.1-itest" -o "$bin_dir/lotan-release" ./cmd/lotan &
+          pid_release_lotan=$!
           mise exec -- go test -tags integration -race -c -o "$bin_dir/itest.test" ./internal/itest &
           pid_test=$!
           wait "$pid_lotan"
@@ -168,6 +176,9 @@ jobs:
           wait "$pid_shim"
           wait "$pid_seam"
           wait "$pid_release"
+          wait "$pid_seam_lotan"
+          wait "$pid_seam_lotan_next"
+          wait "$pid_release_lotan"
           wait "$pid_test"
           rm -f "$bin_dir/itest.test"
           {
@@ -176,6 +187,9 @@ jobs:
             echo "LOTAN_ITEST_SHIM_BIN=$bin_dir/shimclient"
             echo "LOTAN_SEAM_SERVER_ITEST_BIN=$bin_dir/seamserver"
             echo "LOTAN_RELEASE_SERVER_ITEST_BIN=$bin_dir/lotan-server-release"
+            echo "LOTAN_SEAM_LOTAN_ITEST_BIN=$bin_dir/seamlotan"
+            echo "LOTAN_SEAM_LOTAN_NEXT_ITEST_BIN=$bin_dir/seamlotan-next"
+            echo "LOTAN_RELEASE_LOTAN_ITEST_BIN=$bin_dir/lotan-release"
           } >> "$GITHUB_ENV"
       # The integration tests use a disposable HOME. Carry the same exact
       # checkout trust as setup-ci into their nested git commands, without

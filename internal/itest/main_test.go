@@ -28,6 +28,15 @@ const (
 	// envReleaseServerBin optionally names a prebuilt cmd/lotan-server built
 	// exactly as the release builds it, stamped releaseServerVersion.
 	envReleaseServerBin = "LOTAN_RELEASE_SERVER_ITEST_BIN"
+	// envSeamLotanBin and envSeamLotanNextBin optionally name prebuilt
+	// internal/itest/seamlotan binaries (lotan with cli.MainWith's test
+	// seams), built like envLotanBin and stamped seamLotanVersion and
+	// seamLotanNextVersion.
+	envSeamLotanBin     = "LOTAN_SEAM_LOTAN_ITEST_BIN"
+	envSeamLotanNextBin = "LOTAN_SEAM_LOTAN_NEXT_ITEST_BIN"
+	// envReleaseLotanBin optionally names a prebuilt cmd/lotan built exactly
+	// as the release builds it, stamped releaseLotanVersion.
+	envReleaseLotanBin = "LOTAN_RELEASE_LOTAN_ITEST_BIN"
 	// envShim, set by a shim trampoline, makes this test binary act as that
 	// external tool instead of running tests (see shims_test.go).
 	envShim = "LOTAN_ITEST_SHIM"
@@ -47,6 +56,15 @@ var bins struct {
 	// lotan-release.sh builds it (CGO_ENABLED=0, -trimpath, no tags, no
 	// -race, main.version = releaseServerVersion), for the no-switch proof.
 	ReleaseServer string
+	// SeamLotan and SeamLotanNext are the compiled internal/itest/seamlotan:
+	// lotan with the test seams of cli.MainWith (the hub follow's cadence)
+	// read from its LOTAN_SEAM_* environment, stamped seamLotanVersion and
+	// seamLotanNextVersion, the two releases a following host moves
+	// between. A scenario runs a private copy, never the shared file.
+	SeamLotan, SeamLotanNext string
+	// ReleaseLotan is cmd/lotan built as lotan-release.sh builds it, stamped
+	// releaseLotanVersion, for the no-switch proof.
+	ReleaseLotan string
 	// Self is this test binary, the target of every shim trampoline.
 	Self string
 	// ShimClient and ShimSock accelerate short-lived shims via an in-process
@@ -178,6 +196,9 @@ func resolveBinaries() (func(), error) {
 			return exec.Command("go", append(args, "./internal/itest/seamserver")...)
 		}},
 		{&bins.ReleaseServer, envReleaseServerBin, "lotan-server-release", releaseServerBuild},
+		{&bins.SeamLotan, envSeamLotanBin, "seamlotan", seamLotanBuild(seamLotanVersion)},
+		{&bins.SeamLotanNext, envSeamLotanNextBin, "seamlotan-next", seamLotanBuild(seamLotanNextVersion)},
+		{&bins.ReleaseLotan, envReleaseLotanBin, "lotan-release", releaseLotanBuild},
 	}
 	for _, b := range builds {
 		if pre := os.Getenv(b.env); pre != "" {
@@ -258,6 +279,40 @@ const releaseServerVersion = "0.0.0-itest-release"
 // host platform, writing out.
 func releaseServerBuild(out string) *exec.Cmd {
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-X main.version="+releaseServerVersion, "-o", out, "./cmd/lotan-server")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	return cmd
+}
+
+// seamLotanVersion and seamLotanNextVersion are the versions bins.SeamLotan
+// and bins.SeamLotanNext are stamped with; prebuilt envSeamLotanBin and
+// envSeamLotanNextBin must carry the same.
+const (
+	seamLotanVersion     = "0.20.0"
+	seamLotanNextVersion = "0.21.0"
+)
+
+// seamLotanBuild builds internal/itest/seamlotan stamped version, with -race
+// when this binary has it.
+func seamLotanBuild(version string) func(out string) *exec.Cmd {
+	return func(out string) *exec.Cmd {
+		args := []string{"build", "-ldflags", "-X main.version=" + version, "-o", out}
+		if itest.RaceEnabled() {
+			args = append(args, "-race")
+		}
+		return exec.Command("go", append(args, "./internal/itest/seamlotan")...)
+	}
+}
+
+// releaseLotanVersion is the version bins.ReleaseLotan is stamped with; a
+// prebuilt envReleaseLotanBin must carry the same. It is a release version
+// (update.ParseVersion), so the build follows the hub.
+const releaseLotanVersion = "0.0.1-itest"
+
+// releaseLotanBuild is the release build of cmd/lotan
+// (shachar_release_go_build in .config/mise/scripts/lotan-release.sh) for
+// the host platform, writing out.
+func releaseLotanBuild(out string) *exec.Cmd {
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-X main.version="+releaseLotanVersion, "-o", out, "./cmd/lotan")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	return cmd
 }

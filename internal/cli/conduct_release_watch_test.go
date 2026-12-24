@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
@@ -280,5 +281,40 @@ func TestBuildReleaseWatchBadChannelOffNoNotice(t *testing.T) {
 	out := diag.String()
 	if !strings.Contains(out, `release watch off: unknown release channel "bogus"`) || strings.Contains(out, "running nightly") {
 		t.Fatalf("stderr = %q", out)
+	}
+}
+
+// A hub-following loop steps its follower every update.FollowInterval; only
+// MainWith's WithFollowInterval, which a test build of the CLI passes,
+// changes that.
+func TestConductHubFollowInterval(t *testing.T) {
+	const follow = "[update]\nfollow = \"hub\"\n"
+	for _, tc := range []struct {
+		name string
+		opts []Option
+		want time.Duration
+	}{
+		{"default", nil, update.FollowInterval},
+		{"test build", []Option{WithFollowInterval(40 * time.Millisecond)}, 40 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := followInterval
+			t.Cleanup(func() { followInterval = old })
+			for _, o := range tc.opts {
+				o()
+			}
+			source, err := reload.New(config.DefaultConfig(t.TempDir()), "")
+			if err != nil || source == nil {
+				t.Fatalf("reload.New = %v, %v", source, err)
+			}
+			got, _, _ := conductReleaseWatchServeWith(t, "1.2.0", source, t.TempDir(), t.TempDir(), follow)
+			fw, ok := got.(*update.FollowWatch)
+			if !ok {
+				t.Fatalf("seamsFor got %T, want *update.FollowWatch", got)
+			}
+			if fw.Interval() != tc.want {
+				t.Fatalf("follow watch interval = %s, want %s", fw.Interval(), tc.want)
+			}
+		})
 	}
 }

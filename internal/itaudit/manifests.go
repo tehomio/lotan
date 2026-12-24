@@ -655,7 +655,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/auth/session":                        {Auth: AuthPublic, Coverage: unitSession},
 		"DELETE /api/v1/auth/session":                      {Auth: AuthPublic, Coverage: unitSession},
 		"GET /api/v1/hub":                                  {Auth: AuthAdmin, Coverage: "unit-only:hub summary read; internal/hubserver auth_test.go and server_test.go"},
-		"GET /api/v1/clients":                              {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
+		"GET /api/v1/clients":                              {Auth: AuthAdmin, Coverage: "it:IT-HUB-01,IT-HUB-03"},
 		"GET /api/v1/clients/{clientId}/state":             {Auth: AuthAdmin, Coverage: "it:IT-HUB-04"},
 		"DELETE /api/v1/clients/{clientId}":                {Auth: AuthAdmin, Coverage: "unit-only:forget a disconnected client; internal/hubserver server_test.go"},
 		"POST /api/v1/supervisors/heartbeat":               {Auth: AuthAdmin, Coverage: unitSupRelay},
@@ -684,7 +684,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                        {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/repos/{repoId}/beads/{beadId}/unblock":                      {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/repos/{repoId}/prs":                                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
-		"POST /api/v1/repos/{repoId}/prs/{number}/merge":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
+		"POST /api/v1/repos/{repoId}/prs/{number}/merge":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-03,IT-HUB-11,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/closeout":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/update-branch":                  {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":             {Auth: AuthAdmin, Coverage: "it:IT-HUB-13"},
@@ -696,18 +696,18 @@ var repoManifest = Manifest{
 		"GET /api/v1/repos/{repoId}/release-plans/{planId}":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/promote":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze":               {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
-		"POST /api/v1/repos/{repoId}/release-plans/{planId}/control":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
+		"POST /api/v1/repos/{repoId}/release-plans/{planId}/control":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-03,IT-HUB-12,IT-HUB-21"},
 		"GET /api/v1/repos/{repoId}/release-qualifications":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-qualifications":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive":       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"GET /api/v1/repos/{repoId}/release-promotions":                           {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result":    {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
 		"GET /api/v1/repos/{repoId}/release-runs":                                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
-		"GET /api/v1/repos/{repoId}/release-runs/{runId}":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
+		"GET /api/v1/repos/{repoId}/release-runs/{runId}":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-03,IT-HUB-12,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/reviews":                {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
-		"POST /api/v1/repos/{repoId}/release-runs/{runId}/soak":                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
+		"POST /api/v1/repos/{repoId}/release-runs/{runId}/soak":                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-03,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
-		"POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel":                 {Auth: AuthAdmin, Coverage: unitReleaseRuns},
+		"POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": {Auth: AuthAdmin, Coverage: unitReleaseRuns},
 		"POST /api/v1/release-steps/{stepId}/claim":                               {Auth: AuthOIDC, Coverage: "it:IT-HUB-21"},
 		"POST /api/v1/release-steps/{stepId}/result":                              {Auth: AuthOIDC, Coverage: "it:IT-HUB-21"},
@@ -855,6 +855,6 @@ const (
 	unitSupActions  = "unit-only:server-backed supervisor action API and audit/RBAC; internal/hubserver supervisor_actions_test.go"
 	// IT-HUB-21 walks a release run to released; it never cancels a run, and
 	// its operator step has a workflow, so nobody confirms it.
-	unitReleaseRuns = "unit-only:release run cancel and the confirm of an operator step without a workflow, which IT-HUB-21's run never needs; internal/hubserver release_runs_test.go"
+	unitReleaseRuns = "unit-only:the confirm of an operator step without a workflow, which no release run journey needs; internal/hubserver release_runs_test.go"
 	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
 )

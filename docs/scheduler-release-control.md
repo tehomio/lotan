@@ -243,6 +243,32 @@ passes on a clock the test steps forward, the controller runs every 50ms, each
 restart reports the version the test chose and the operator job's OIDC token
 is signed by a test key. The fake forge's release routes and the GitOps
 repository are in `internal/itest/seam_hub_release_forge_test.go`.
-Cancelling a run and confirming an operator step that has no workflow stay
-covered by `internal/hubserver/release_runs_test.go`. `IT-LIVE-04` covers the
+
+Two legs of other scenarios run their own release run on the same world
+(`rcWorld`; the legs are in
+`internal/itest/seam_hub_release_legs_test.go`). The hub follow leg of
+`IT-HUB-03` runs a `[server] mode = "worker"` loop with
+`[update] follow = "hub"`. The loop runs from a private copy of the test-only
+lotan (`internal/itest/seamlotan`, built as release 0.20.0; the suite's
+shared binaries are never swapped). Once the restarted hub verifies the
+rollout, the controller publishes the early host group's fleet target. The
+worker drains, downloads release v0.21.0 through the `gh` shim, checks its
+`.sha256` sidecar, swaps its binary and restarts onto it. The hub refuses the
+repository's asset PR (`lotan/update-assets-0.21.0`) with
+`asset-workers-behind` while the worker runs 0.20.0, and merges it once the
+worker reports 0.21.0. After the supervisor fails the soak and the rollback
+PR merges, the rollback target takes the worker back to its own 0.20.0
+snapshot and holds 0.21.0. The test-only lotan steps the hub follow every
+50ms through `cli.WithFollowInterval`. A lotan built as the release builds it
+has no such switch (`TestHarnessReleaseLotanHasNoSeamSwitch`).
+
+The release control leg of `IT-HUB-12` runs under `release_pr_merge =
+"human"`. A run's approved plan merges its minor Release Please PR with no
+`release-pr-merge` card, and the merge audit names the plan as the authority.
+The run of a breaking (solo) plan for 1.0.0 is staged and promoted by a
+person, and its major release PR still opens the card and stays unmerged.
+
+The leg cancels its minor run before the major one starts. Confirming an
+operator step that has no workflow stays covered by
+`internal/hubserver/release_runs_test.go`. `IT-LIVE-04` covers the
 release run tables on Postgres and `IT-LIVE-05` the database rollback.

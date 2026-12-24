@@ -172,6 +172,11 @@ type FollowOptions struct {
 	Drain DrainGate
 	// Notify hears every outcome once per change; nil discards it.
 	Notify func(string)
+	// Interval is how often the process runs a follow step; zero is
+	// FollowInterval. Only a test build of the CLI sets it (see
+	// cli.WithFollowInterval); no flag, environment variable or
+	// configuration key reaches it.
+	Interval time.Duration
 }
 
 // Follower runs a process's part of following the hub's target.
@@ -201,6 +206,15 @@ func NewFollower(o FollowOptions) *Follower {
 		o: o, pid: os.Getpid(), apply: Apply, rollback: Rollback,
 		snapshots: ListSnapshots, readHold: ReadHold, alive: processAlive, now: time.Now,
 	}
+}
+
+// Interval is how often the process runs a follow step: FollowOptions.Interval,
+// else FollowInterval.
+func (f *Follower) Interval() time.Duration {
+	if f.o.Interval > 0 {
+		return f.o.Interval
+	}
+	return FollowInterval
 }
 
 // Offer stores t as the host's target when its generation is newer than the
@@ -895,7 +909,7 @@ func processAlive(pid int) bool {
 }
 
 // FollowWatch is the reload.Poller of a loop that follows the hub: every
-// FollowInterval it runs the Follower's step, and it reconciles its own
+// follow interval (Follower.Interval) it runs the Follower's step, and it reconciles its own
 // targets once per process image like ReleaseWatch, but never fetches a
 // release by itself. The wrapped source watch restarts the loop once the
 // updater changed the binary.
@@ -912,8 +926,11 @@ func NewFollowWatch(source reload.Poller, follower *Follower, notify func(string
 	inner := NewReleaseWatch(source, follower.o.Request, notify)
 	inner.apply = func(r Request) (Result, error) { return Result{From: r.Current, To: r.Current}, nil }
 	inner.readHold = nil
-	return &FollowWatch{inner: inner, follower: follower, interval: FollowInterval, now: time.Now}
+	return &FollowWatch{inner: inner, follower: follower, interval: follower.Interval(), now: time.Now}
 }
+
+// Interval is how often the watch runs a follow step.
+func (w *FollowWatch) Interval() time.Duration { return w.interval }
 
 // Poll implements reload.Poller.
 func (w *FollowWatch) Poll() reload.Decision {

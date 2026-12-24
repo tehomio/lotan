@@ -27,6 +27,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/update"
 )
 
 // The seam server's environment (internal/itest/seamserver).
@@ -224,5 +225,93 @@ func TestHarnessReleaseServerHasNoSeamSwitch(t *testing.T) {
 	}
 	if oidc.hits.Load() == 0 {
 		t.Error("seam server never fetched the seam JWKS")
+	}
+}
+
+// seamEnvFollowInterval is the seam lotan's environment
+// (internal/itest/seamlotan): the hub follow's step cadence.
+const seamEnvFollowInterval = "LOTAN_SEAM_FOLLOW_INTERVAL"
+
+// TestHarnessReleaseLotanHasNoSeamSwitch is the no-switch proof of the
+// lotan CLI's test seam (lotan-cxpa7.16): a lotan built exactly as the
+// release builds it, run as a hub-following loop with the seam variable
+// set, keeps the hub follow on update.FollowInterval, while the seam lotan,
+// under the same environment and configuration, follows on the seam's
+// cadence (so the comparison is not vacuous). Each loop's host holds a
+// stored fleet target for a release gh does not publish: a loop acts on it,
+// recording the update failed, only at its second follow step, after one
+// step of draining. It is harness coverage, not a scenario.
+func TestHarnessReleaseLotanHasNoSeamSwitch(t *testing.T) {
+	t.Parallel()
+	harnessContext(t)
+	loop := func(bin string) *Env {
+		e := NewEnv(t)
+		e.InstallShim("bd", &BdState{Actor: "itest"})
+		e.InstallShim("gh", &GhState{})
+		e.Setenv(seamEnvFollowInterval, "50ms")
+		writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"headless\"\n\n[update]\nfollow = \"hub\"\n", 0o600)
+		writeFile(t, filepath.Join(e.Home, ".lotan", update.FleetTargetFile), fmt.Sprintf(`{"schema": %q, "target": {"version": "9.9.9", "generation": 1}}`, update.FollowStateSchema), 0o600)
+		if err := os.Chmod(filepath.Join(e.Home, ".lotan"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.Start("lotan loop", e.Repo, bin, "loop", "--interval", "0.2")
+		return e
+	}
+	// failed reads the generation the host recorded its update failed for.
+	failed := func(e *Env) (uint32, string) {
+		var st update.FollowState
+		b, err := os.ReadFile(filepath.Join(e.Home, ".lotan", update.FleetTargetFile))
+		if err == nil {
+			err = json.Unmarshal(b, &st)
+		}
+		if err != nil {
+			t.Fatalf("read the host's fleet target: %v", err)
+		}
+		return st.Failed, st.Failure
+	}
+	// markers is the follow markers of the host's loops: a following loop
+	// writes its own at every follow step.
+	markers := func(e *Env) []update.FollowMarker {
+		paths, _ := filepath.Glob(filepath.Join(e.Home, ".lotan", "fleet-loops", "*.json"))
+		var out []update.FollowMarker
+		for _, p := range paths {
+			var m update.FollowMarker
+			if b, err := os.ReadFile(p); err == nil && json.Unmarshal(b, &m) == nil {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	start := time.Now()
+	rel := loop(bins.ReleaseLotan)
+	seam := loop(bins.SeamLotan)
+	// The release loop follows the hub: its first step drains it for the
+	// stored target.
+	WaitFor(t, raceScale(5*time.Second), "the release lotan's first follow step", func() bool {
+		m := markers(rel)
+		return len(m) == 1 && m[0].Generation == 1 && m[0].Version == releaseLotanVersion
+	})
+	WaitFor(t, raceScale(5*time.Second), "the seam lotan's second follow step to try the target", func() bool {
+		gen, _ := failed(seam)
+		return gen == 1
+	})
+	if _, why := failed(seam); !strings.Contains(why, "9.9.9") {
+		t.Errorf("seam lotan update failure %q; want it to name the unpublished 9.9.9", why)
+	}
+	// The release loop started first: until update.FollowInterval has
+	// passed since, it cannot have taken its second step.
+	if elapsed := time.Since(start); elapsed >= update.FollowInterval {
+		t.Fatalf("the seam lotan took %s, past the release lotan's follow interval; nothing to compare", elapsed)
+	}
+	if gen, why := failed(rel); gen != 0 {
+		t.Errorf("release lotan acted on the fleet target (failed generation %d: %s) before update.FollowInterval passed; it followed the seam cadence", gen, why)
+	}
+	var gh GhState
+	rel.ReadShimState("gh", &gh)
+	if len(gh.Calls) != 0 {
+		t.Errorf("release lotan ran gh %v before update.FollowInterval passed", gh.Calls)
+	}
+	if m := markers(rel); len(m) != 1 || m[0].Drained {
+		t.Errorf("release lotan follow markers %+v; want one, not yet drained (a second step drains it)", m)
 	}
 }
