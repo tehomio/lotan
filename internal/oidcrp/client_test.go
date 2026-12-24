@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/oidcrp/oidcrptest"
@@ -84,26 +88,294 @@ func TestForgedSignInResponsesAreRefused(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
 func TestSignInStateIsSingleUseAndBoundToTheBrowser(t *testing.T) {
+	h := newHarness(t, "")
+	ctx := context.Background()
+	// begin starts a sign-in on c and plays the browser at the provider.
+	begin := func(c *oidcrp.Client) (oidcrp.Start, string) {
+		t.Helper()
+		start, err := c.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return start, cb.Query().Get("code")
+	}
+	start, code := begin(h.client)
+	other, _ := begin(h.client)
+	// A restarted hub is another Client: it seals under another key.
+	old, oldCode := begin(oidcrp.New(h.client.Config()))
+	altered := []byte(start.Binding)
+	altered[len(altered)/2] ^= 1
+
+	for name, req := range map[string]oidcrp.FinishRequest{
+		"no binding":                      {State: start.State, Code: code},
+		"another browser's binding":       {State: start.State, Code: code, Binding: other.Binding},
+		"an altered binding":              {State: start.State, Code: code, Binding: string(altered)},
+		"another sign-in's state":         {State: other.State, Code: code, Binding: start.Binding},
+		"a binding from before a restart": {State: old.State, Code: oldCode, Binding: old.Binding},
+	} {
+		if _, err := h.client.Finish(ctx, req); !errors.Is(err, oidcrp.ErrInvalidState) {
+			t.Fatalf("%s: %v, want ErrInvalidState", name, err)
+		}
+	}
+	// Neither those attempts nor a callback the provider refuses spends the
+	// sign-in: its own browser finishes it, once.
+	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: "not-a-code", Binding: start.Binding}); !errors.Is(err, oidcrp.ErrProvider) {
+		t.Fatalf("a code the provider refuses: %v, want ErrProvider", err)
+	}
+	own := oidcrp.FinishRequest{State: start.State, Code: code, Binding: start.Binding}
+	if _, err := h.client.Finish(ctx, own); err != nil {
+		t.Fatalf("the sign-in's own callback: %v", err)
+	}
+	if _, err := h.client.Finish(ctx, own); !errors.Is(err, oidcrp.ErrInvalidState) {
+		t.Fatalf("replayed callback: %v, want ErrInvalidState", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestRacingCallbacksForOneSignInSignInOnce(t *testing.T) {
 	h := newHarness(t, "")
 	ctx := context.Background()
 	start, err := h.client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cb, err := h.idp.Authorize(start.AuthURL)
+	// Two codes the provider honours for the same sign-in, so only the hub
+	// can refuse the second.
+	errs := make(chan error, 2)
+	for range 2 {
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: cb.Query().Get("code"), Binding: start.Binding})
+			errs <- err
+		}()
+	}
+	first, second := <-errs, <-errs
+	if first != nil {
+		first, second = second, first
+	}
+	if first != nil || !errors.Is(second, oidcrp.ErrInvalidState) {
+		t.Fatalf("racing callbacks = %v and %v, want one sign-in and one ErrInvalidState", first, second)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestSignInStartsThatNeverFinishDoNotBlockLaterSignIns(t *testing.T) {
+	h := newHarness(t, "")
+	// More than the 4096 unfinished sign-ins that once locked everyone out.
+	for i := range 5000 {
+		if _, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ReturnTo: "/runs"}); err != nil {
+			t.Fatalf("Begin #%d: %v", i, err)
+		}
+	}
+	if _, err := h.signIn(t); err != nil {
+		t.Fatalf("sign-in after the unfinished ones: %v", err)
+	}
+}
+
+func TestASignInExpiresTenMinutesAfterItStarts(t *testing.T) {
+	h := newHarness(t, "")
+	now := time.Now()
+	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(func() time.Time { return now }))
+	for _, c := range []struct {
+		wait time.Duration
+		want error
+	}{{10 * time.Minute, nil}, {10*time.Minute + time.Second, oidcrp.ErrInvalidState}} {
+		start, err := client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(c.wait)
+		_, err = client.Finish(context.Background(), oidcrp.FinishRequest{State: start.State, Code: cb.Query().Get("code"), Binding: start.Binding})
+		if !errors.Is(err, c.want) {
+			t.Fatalf("callback %v after the start: %v, want %v", c.wait, err, c.want)
+		}
+	}
+}
+
+// holdTokenRequest delays the token request that carries code until release
+// is closed, and closes reached once that request is waiting.
+type holdTokenRequest struct {
+	code    string
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (h *holdTokenRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+		if strings.Contains(string(body), "code="+h.code) {
+			close(h.reached)
+			<-h.release
+		}
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
+	h := newHarness(t, "")
+	ctx := context.Background()
+	start0 := time.Now()
+	var offset atomic.Int64
+	clock := func() time.Time { return start0.Add(time.Duration(offset.Load())) }
+	hold := &holdTokenRequest{reached: make(chan struct{}), release: make(chan struct{})}
+	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+
+	start, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := cb.Query()
-	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: q.Get("state"), Code: q.Get("code"), Binding: "another-browser"}); !errors.Is(err, oidcrp.ErrInvalidState) {
-		t.Fatalf("foreign binding: %v, want ErrInvalidState", err)
+	var codes [2]string
+	for i := range codes {
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes[i] = cb.Query().Get("code")
 	}
-	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: q.Get("state"), Code: q.Get("code"), Binding: start.Binding}); !errors.Is(err, oidcrp.ErrInvalidState) {
-		t.Fatalf("reused state: %v, want ErrInvalidState", err)
+	hold.code = codes[1]
+	finish := func(code string) error {
+		_, err := client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: code, Binding: start.Binding})
+		return err
 	}
-	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: "made-up", Code: q.Get("code"), Binding: start.Binding}); !errors.Is(err, oidcrp.ErrInvalidState) {
-		t.Fatalf("unknown state: %v, want ErrInvalidState", err)
+
+	// The second callback passes the expiry check just before the sign-in
+	// expires and waits at the provider.
+	offset.Store(int64(9*time.Minute + 55*time.Second))
+	slow := make(chan error, 1)
+	go func() { slow <- finish(codes[1]) }()
+	<-hold.reached
+	if err := finish(codes[0]); err != nil {
+		t.Fatalf("first callback: %v", err)
+	}
+
+	// Once the sign-in has expired, another sign-in's spend sweeps its entry.
+	offset.Store(int64(10*time.Minute + time.Second))
+	other, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := h.idp.Authorize(other.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Finish(ctx, oidcrp.FinishRequest{State: other.State, Code: cb.Query().Get("code"), Binding: other.Binding}); err != nil {
+		t.Fatalf("other sign-in: %v", err)
+	}
+
+	close(hold.release)
+	if err := <-slow; !errors.Is(err, oidcrp.ErrInvalidState) {
+		t.Fatalf("second callback after the sweep: %v, want ErrInvalidState", err)
+	}
+}
+
+// A spend reads the clock under the used-state lock, so the expiry check and
+// the sweep of used entries are ordered by lock acquisition. Were the time read
+// before the lock, a spend that read it just before the sign-in expired could
+// take the lock after another spend had swept the sign-in's used entry, and
+// accept a replayed code.
+//
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestASpendCannotAcceptAReplayWhileAnotherSpendSweepsItsUsedEntry(t *testing.T) {
+	h := newHarness(t, "")
+	ctx := context.Background()
+	start0 := time.Now()
+	var offset atomic.Int64
+	// onReplayClock runs once, on the first clock read after it is armed: the
+	// replay's read in spend. It returns the time the replay then acts on.
+	var onReplayClock atomic.Pointer[func() time.Time]
+	clock := func() time.Time {
+		if fn := onReplayClock.Swap(nil); fn != nil {
+			return (*fn)()
+		}
+		return start0.Add(time.Duration(offset.Load()))
+	}
+	hold := &holdTokenRequest{reached: make(chan struct{}), release: make(chan struct{})}
+	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+	authorize := func(start oidcrp.Start) string {
+		t.Helper()
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cb.Query().Get("code")
+	}
+	finish := func(start oidcrp.Start, code string) error {
+		_, err := client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: code, Binding: start.Binding})
+		return err
+	}
+
+	// Sign-in S has two codes; the second is held at the provider.
+	s, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sCodes := [2]string{authorize(s), authorize(s)}
+	hold.code = sCodes[1]
+
+	// Sign-in O starts just before S expires.
+	offset.Store(int64(9*time.Minute + 55*time.Second))
+	o, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oCode := authorize(o)
+
+	replay := make(chan error, 1)
+	go func() { replay <- finish(s, sCodes[1]) }()
+	select {
+	case <-hold.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the held token request never reached the transport")
+	}
+	if err := finish(s, sCodes[0]); err != nil {
+		t.Fatalf("first callback: %v", err)
+	}
+
+	// On the replay's clock read in spend, S expires and O finishes. O's spend
+	// sweeps S's used entry, unless it has to wait for the replay's spend.
+	oDone := make(chan error, 1)
+	fn := func() time.Time {
+		pre := start0.Add(time.Duration(offset.Load()))
+		offset.Store(int64(10*time.Minute + time.Second))
+		go func() { oDone <- finish(o, oCode) }()
+		select {
+		case err := <-oDone:
+			oDone <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		return pre
+	}
+	onReplayClock.Store(&fn)
+	close(hold.release)
+
+	if err := <-replay; !errors.Is(err, oidcrp.ErrInvalidState) {
+		t.Fatalf("replayed callback: %v, want ErrInvalidState", err)
+	}
+	select {
+	case err := <-oDone:
+		if err != nil {
+			t.Fatalf("other sign-in: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the other sign-in never finished")
 	}
 }
 
@@ -153,19 +425,11 @@ func TestBeginRefusesACallbackOffTheConfiguredPublicURLs(t *testing.T) {
 	}
 }
 
-func TestBeginRefusesAnOverlongReturnAddressAndHoldsNothingForIt(t *testing.T) {
+func TestBeginRefusesAnOverlongReturnAddress(t *testing.T) {
 	h := newHarness(t, "")
 	long := "/" + strings.Repeat("a", oidcrp.MaxReturnLen)
-	// Far more refusals than the pending cap: none may be retained, so a
-	// sign-in is still accepted afterwards.
-	for i := 0; i < 5000; i++ {
-		_, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ReturnTo: long})
-		if !errors.Is(err, oidcrp.ErrReturnTooLong) {
-			t.Fatalf("Begin(overlong return) #%d: %v, want ErrReturnTooLong", i, err)
-		}
-	}
-	if _, err := h.signIn(t); err != nil {
-		t.Fatalf("sign-in after the refusals: %v", err)
+	if _, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ReturnTo: long}); !errors.Is(err, oidcrp.ErrReturnTooLong) {
+		t.Fatalf("Begin(overlong return): %v, want ErrReturnTooLong", err)
 	}
 }
 

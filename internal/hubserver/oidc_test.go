@@ -230,6 +230,26 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestOIDCSignInStateFitsABrowserCookie(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	// The longest return address a sign-in carries, on the host with the
+	// longest cookie name and attributes.
+	q := "?return=" + url.QueryEscape(longReturn(oidcrp.MaxReturnLen))
+	resp, body := h.call(http.MethodGet, hostTLS, oidcLoginPath+q, "", nil)
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("login = %d %s, want 302", resp.StatusCode, body)
+	}
+	// A browser silently drops a cookie larger than 4096 bytes, and the
+	// sign-in could then never finish.
+	if c := resp.Header.Get("Set-Cookie"); c == "" || len(c) > 4096 {
+		t.Fatalf("the sign-in cookie is %d bytes, want one a browser keeps (at most 4096)", len(c))
+	}
+	if resp, body := h.signIn(hostTLS, ada, q, ""); resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != longReturn(oidcrp.MaxReturnLen) {
+		t.Fatalf("callback = %d %.60q %s, want 302 back to the long address", resp.StatusCode, resp.Header.Get("Location"), body)
+	}
+}
+
 // longReturn is a hub path of exactly n bytes.
 func longReturn(n int) string { return "/" + strings.Repeat("a", n-1) }
 

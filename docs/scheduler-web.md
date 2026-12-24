@@ -426,7 +426,12 @@ reauth_window = "15m"                           # default 15m
   error or an older hub shows the token form alone); it opens
   `GET /api/v1/auth/oidc/login?return=<address>` with the page it was on.
   That route starts the authorization code flow with PKCE and a single-use
-  state and nonce bound to the browser (a short-lived `lotan_oidc` cookie).
+  state and nonce bound to the browser. The short-lived `lotan_oidc`
+  (`__Host-lotan_oidc` on HTTPS) cookie carries the pending sign-in itself
+  (nonce, PKCE verifier, return address), encrypted and authenticated under a
+  key the hub generates at start and keeps only in memory, so the hub holds
+  nothing until a sign-in finishes and unfinished sign-ins cannot lock anyone
+  out.
   The request's host must be one of `public_urls` (otherwise
   `400 unknown-host`); the callback,
   `GET /api/v1/auth/oidc/callback`, is built from that host, and the session
@@ -435,15 +440,18 @@ reauth_window = "15m"                           # default 15m
   browser returns to `return` when it is a path on the hub or a page on the
   hub's own public URL or on an exact `--allowed-origins` origin, and to `/`
   otherwise. The address is checked, and capped at 2 KiB, when the sign-in
-  starts, so a pending sign-in only ever holds a short, safe address (an
-  over-long or unsafe one becomes `/`). A verified person whose groups map to no role gets
+  starts, so a pending sign-in only ever carries a short, safe address (an
+  over-long or unsafe one becomes `/`); the cap keeps the cookie within the
+  4096 bytes a browser keeps. A verified person whose groups map to no role gets
   `403 no-access` ("this account has no access to the hub") and no session; a
   role listed in `[second_factor]` without a matching `amr`/`acr` gets
   `403 second-factor-required`; a forged or stale response (wrong state, nonce,
   issuer, audience or signature) gets `401 sign-in-failed`; an unreachable
   provider gets `503 idp-unavailable`, while existing sessions and the admin
-  token keep working. Pending sign-ins live in memory, so a restart during a
-  sign-in fails it and the person starts again.
+  token keep working. A sign-in must finish within ten minutes on the hub
+  process that started it: a restart during a sign-in fails it and the person
+  starts again, and a callback that already signed someone in is refused when
+  presented again.
 - **Sessions.** A session is a random secret in the cookie; the store
   (`hub_sessions`) keeps only its hash, the person's subject, username and
   role, and its host. The cookie is `HttpOnly` and `SameSite=Lax`; on an HTTPS
