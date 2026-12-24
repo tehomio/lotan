@@ -155,8 +155,11 @@ func parseOperatorTargets(prefix, id string, raw map[string]operatorTargetTable)
 		case !ownerRepoPattern.MatchString(repo):
 			return nil, fmt.Errorf("%s.repo must be an owner/name repository", key)
 		}
-		if t.Ref != "" && (!branchNamePattern.MatchString(t.Ref) || strings.Contains(t.Ref, "..")) {
-			return nil, fmt.Errorf("%s.ref must be a branch name", key)
+		// The controller dispatches on, and the claim route matches, the full
+		// ref "refs/heads/<ref>", so a ref that is already one would be
+		// prefixed twice.
+		if t.Ref != "" && (!branchNamePattern.MatchString(t.Ref) || strings.Contains(t.Ref, "..") || strings.HasPrefix(t.Ref, "refs/")) {
+			return nil, fmt.Errorf("%s.ref must be a branch name, not a full ref", key)
 		}
 		out[name] = hubsupervisor.ReleaseOperatorTarget{Repo: repo, Workflow: t.Workflow, Ref: t.Ref}
 	}

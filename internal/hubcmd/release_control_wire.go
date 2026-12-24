@@ -1,11 +1,14 @@
 package hubcmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/acceptance"
@@ -245,8 +248,13 @@ type releaseItemRisk struct{ forge *hubforge.Client }
 
 var _ hubsupervisor.ReleaseItemRisk = releaseItemRisk{}
 
+// migrationsFile is the hubstore migration list the risk scoring reads.
+const migrationsFile = "internal/hubstore/migrations.go"
+
 func (r releaseItemRisk) ItemRisks(ctx context.Context, repo hubstore.Repo, _ hubstore.ReleasePlan, c releasecontrol.Control) ([]releasecontrol.ItemRisk, error) {
 	var out []releasecontrol.ItemRisk
+	// The versions on a base ref, read once per ref for all the items.
+	bases := map[string][]int{}
 	for _, it := range c.Items {
 		if it.PR <= 0 {
 			continue
@@ -259,10 +267,44 @@ func (r releaseItemRisk) ItemRisks(ctx context.Context, repo hubstore.Repo, _ hu
 		if err != nil {
 			return nil, fmt.Errorf("reading the files of #%d: %w", it.PR, err)
 		}
-		p := releaseplan.ScoreCandidate(releaseplan.Candidate{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels, ChangedFiles: files})
+		cand := releaseplan.Candidate{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels, ChangedFiles: files}
+		if slices.Contains(files, migrationsFile) {
+			// The migration versions the pull request adds are part of the
+			// digest: a migration pushed after approval must change it.
+			head, err := r.forge.GetFile(ctx, repo, pr.HeadSHA, migrationsFile)
+			if err != nil {
+				return nil, fmt.Errorf("reading the migrations of #%d: %w", it.PR, err)
+			}
+			cand.MigrationsContent = head.Content
+			baseRef := cmp.Or(pr.BaseSHA, pr.BaseRef, repo.DefaultBranch, "main")
+			if _, ok := bases[baseRef]; !ok {
+				if bases[baseRef], err = r.baseMigrationVersions(ctx, repo, baseRef); err != nil {
+					return nil, fmt.Errorf("reading the migrations of #%d: %w", it.PR, err)
+				}
+			}
+			cand.MainMigrationVersions = bases[baseRef]
+		}
+		p := releaseplan.ScoreCandidate(cand)
 		out = append(out, releasecontrol.ItemRisk{PR: it.PR, RiskClass: p.TrainKind, MigrationVersions: p.MigrationVersions})
 	}
 	return out, nil
+}
+
+// baseMigrationVersions are the migration versions on ref. A base without the
+// file has none; any other failure to read it is an error, never "none".
+func (r releaseItemRisk) baseMigrationVersions(ctx context.Context, repo hubstore.Repo, ref string) ([]int, error) {
+	f, err := r.forge.GetFile(ctx, repo, ref, migrationsFile)
+	if apiErr := (*hubforge.APIError)(nil); errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s on %s: %w", migrationsFile, ref, err)
+	}
+	versions, err := releaseplan.DetectMigrationVersions(f.Content)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s on %s: %w", migrationsFile, ref, err)
+	}
+	return versions, nil
 }
 
 // releaseMergeAcceptance resolves the epic acceptance gate of a planned

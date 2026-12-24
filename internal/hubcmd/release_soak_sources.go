@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -111,8 +113,24 @@ func (p *hubProcess) ReadRuntime(ctx context.Context) (hubsupervisor.ReleaseRunt
 	}, nil
 }
 
+// probeHost is the host to probe the listener at: the address it is bound to,
+// or loopback when it listens on every interface (a wildcard address is not
+// something to dial) or reports none.
+func probeHost(tcp *net.TCPAddr) string {
+	switch {
+	case len(tcp.IP) == 0:
+		return "127.0.0.1"
+	case tcp.IP.IsUnspecified():
+		if tcp.IP.To4() == nil {
+			return "::1"
+		}
+		return "127.0.0.1"
+	}
+	return tcp.IP.String()
+}
+
 // newHubProcess identifies this process: a fresh boot id and start time, and
-// the loopback address of its own listener for the /healthz probe.
+// the address of its own listener for the /healthz probe.
 func newHubProcess(version string, addr net.Addr) (*hubProcess, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -120,7 +138,7 @@ func newHubProcess(version string, addr net.Addr) (*hubProcess, error) {
 	}
 	url := ""
 	if tcp, ok := addr.(*net.TCPAddr); ok {
-		url = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(tcp.Port)) + "/healthz"
+		url = "http://" + net.JoinHostPort(probeHost(tcp), strconv.Itoa(tcp.Port)) + "/healthz"
 	}
 	return &hubProcess{
 		version: version, bootID: hex.EncodeToString(b[:]), startedAt: time.Now().UTC(),
@@ -236,24 +254,38 @@ func (d *drainReader) ReadDrains(ctx context.Context) ([]releasesoak.RepoDrainRe
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var out []releasesoak.RepoDrainReading
+	nextClosed := maps.Clone(d.closed)
 	for repo, sts := range states {
 		if repo == "" {
 			continue
 		}
-		var workable, closed int
+		// Every live client of the repository reports the same drains, so a
+		// drain counts once however many workers show it: the highest value
+		// any of them reports, not their sum.
+		workableBy, closedBy := map[string]int{}, map[string]int{}
 		for _, st := range sts {
 			for _, dv := range st.GetBoard().GetDrains() {
-				workable += int(dv.GetWorkable())
-				closed += int(dv.GetClosed())
+				workableBy[dv.GetId()] = max(workableBy[dv.GetId()], int(dv.GetWorkable()))
+				closedBy[dv.GetId()] = max(closedBy[dv.GetId()], int(dv.GetClosed()))
 			}
+		}
+		workable, closed := 0, 0
+		for _, n := range workableBy {
+			workable += n
+		}
+		for _, n := range closedBy {
+			closed += n
 		}
 		leases, err := d.store.ListLeases(ctx, hubstore.LeaseFilter{HubRepoID: repo, States: []hubstore.LeaseState{hubstore.LeaseReleased}})
 		if err != nil {
 			return nil, fmt.Errorf("listing leases of %s: %w", repo, err)
 		}
+		// A released lease is not a completed one: a failed, parked or
+		// refused run, or an acknowledgement that timed out, ends released
+		// too. Only the worker's completed outcome is progress.
 		completed := 0
 		for _, l := range leases {
-			if l.UpdatedAt.After(d.last) {
+			if l.ReportOutcome == hubdispatch.OutcomeCompleted && l.UpdatedAt.After(d.last) {
 				completed++
 			}
 		}
@@ -261,10 +293,13 @@ func (d *drainReader) ReadDrains(ctx context.Context) ([]releasesoak.RepoDrainRe
 		if prev, seen := d.closed[repo]; seen && closed > prev {
 			r.BeadsClosed = closed - prev
 		}
-		d.closed[repo] = closed
+		nextClosed[repo] = closed
 		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b releasesoak.RepoDrainReading) int { return strings.Compare(a.Repo, b.Repo) })
+	// A failed read leaves the previous baseline whole, so the next read
+	// still counts what moved since it.
+	d.closed = nextClosed
 	d.last = now
 	return out, nil
 }

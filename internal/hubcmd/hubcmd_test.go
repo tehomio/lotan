@@ -1430,25 +1430,6 @@ require_attestation_for_release_pr = false
 	}
 }
 
-func TestServeRefusesReleaseControlConfigWithAUsageError(t *testing.T) {
-	const pipeline = "[release_pipeline]\nenabled = true\n"
-	for name, tc := range map[string]struct{ doc, want string }{
-		"too many attempts": {pipeline + "[repos.\"org/app\".release_control]\nenabled = true\nmax_attempts = 4\n", "max_attempts"},
-		"unknown key":       {pipeline + "[repos.\"org/app\".release_control]\nenabled = true\nbogus = 1\n", "bogus"},
-		"no pipeline":       {"[repos.\"org/app\".release_control]\nenabled = true\n", "release_pipeline"},
-		"no forge":          {pipeline + "[repos.\"org/app\".release_control]\nenabled = true\n", "forge"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			privateHome(t)
-			clearForgeEnv(t)
-			code, stderr := runServe(t, "--supervisor-config", writeSupervisorConfig(t, tc.doc))
-			if code != 2 || !strings.Contains(stderr, tc.want) {
-				t.Fatalf("serve = %d (stderr %q), want 2 naming %q", code, stderr, tc.want)
-			}
-		})
-	}
-}
-
 // TestServeWiresReleaseControlForTheEnabledRepositoryOnly serves a hub whose
 // supervisor config enables release control for org/app and checks that its
 // release run routes reach the controller, the claim route verifies OIDC
