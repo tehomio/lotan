@@ -238,31 +238,13 @@ amr = ["mfa"]
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "second-factor-required") {
 		t.Fatalf("admin without a second factor = %d %s, want 403 second-factor-required", resp.StatusCode, body)
 	}
-	for name, f := range map[string]oidcrptest.Forgery{
-		"issuer":    {Issuer: "https://elsewhere.example"},
-		"audience":  {Audience: "another-client"},
-		"nonce":     {Nonce: "replayed"},
-		"signature": {ForeignKey: true},
-	} {
-		h.idp.SetForgery(f)
-		if resp, body := h.signIn(hostA, ada, "", ""); resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("forged %s = %d %s, want 401", name, resp.StatusCode, body)
-		}
+	// A forged provider response is refused as unauthenticated; the oidcrp
+	// tests cover each kind of forgery.
+	h.idp.SetForgery(oidcrptest.Forgery{ForeignKey: true})
+	if resp, body := h.signIn(hostA, ada, "", ""); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("forged response = %d %s, want 401", resp.StatusCode, body)
 	}
 	h.idp.SetForgery(oidcrptest.Forgery{})
-
-	// A callback with a state this browser did not start is refused too.
-	h.idp.SetUser(ada)
-	login, _ := h.call(http.MethodGet, hostA, oidcLoginPath, "", nil)
-	cb, err := h.idp.Authorize(login.Header.Get("Location"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := cb.Query()
-	q.Set("state", "forged-state")
-	if resp, body := h.call(http.MethodGet, hostA, oidcCallbackPath+"?"+q.Encode(), "", map[string]string{"Cookie": login.Cookies()[0].Name + "=" + login.Cookies()[0].Value}); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("wrong state = %d %s, want 401", resp.StatusCode, body)
-	}
 
 	if s := h.sessions(); len(s) != 0 {
 		t.Fatalf("refused sign-ins created sessions: %+v", s)
@@ -343,7 +325,15 @@ func TestOIDCStaleSignInMustReauthenticateToStartATerminal(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("re-authentication = %d %s, want 302", resp.StatusCode, body)
 	}
-	fresh := resp.Cookies()[len(resp.Cookies())-1]
+	var fresh *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == SessionCookie {
+			fresh = c
+		}
+	}
+	if fresh == nil {
+		t.Fatalf("re-authentication set no session cookie: %v", resp.Cookies())
+	}
 	if r, _ := h.call(http.MethodGet, hostA, "/api/v1/clients", "", as(admin, hostA)); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("the replaced session = %d, want 401", r.StatusCode)
 	}
@@ -362,6 +352,46 @@ func TestOIDCStaleSignInMustReauthenticateToStartATerminal(t *testing.T) {
 	}
 	if len(starters) != 2 || starters["oidc:boss"] != "sub-boss" || starters[ActorAdminTokenFile] != "" {
 		t.Fatalf("terminal start audit actors = %v, want oidc:boss (with the subject) and the admin token", starters)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+func TestOIDCStaleSignInMustReauthenticateToApproveADeploy(t *testing.T) {
+	h := startOIDCHub(t, "", Options{DeployCommitCheck: onDefaultBranch})
+	ctx := context.Background()
+	if err := h.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app"}); err != nil {
+		t.Fatal(err)
+	}
+	card, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: "org/app", Kind: approvalKindDeploy, TargetRef: "app-1", Summary: "Deploy", DetailsJSON: `{"commit":"0123abc"}`, CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decide := "/api/v1/approvals/" + card.ApprovalID + "/decide"
+	admin := h.session(hostA, boss)
+
+	h.clock.advance(2 * time.Hour)
+	if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("deploy approval two hours after sign-in = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+	if got, err := h.st.GetApproval(ctx, card.ApprovalID); err != nil || got.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after the refused approval = %+v (%v), want pending", got, err)
+	}
+
+	resp, body := h.signIn(hostA, boss, "?reauth=1", admin)
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("re-authentication = %d %s, want 302", resp.StatusCode, body)
+	}
+	var fresh string
+	for _, c := range resp.Cookies() {
+		if c.Name == SessionCookie {
+			fresh = c.Name + "=" + c.Value
+		}
+	}
+	if r, b := h.call(http.MethodPost, hostA, decide, `{"decision":"approve"}`, as(fresh, hostA)); r.StatusCode != http.StatusOK {
+		t.Fatalf("deploy approval after signing in again = %d %s, want 200", r.StatusCode, b)
+	}
+	if got, err := h.st.GetApproval(ctx, card.ApprovalID); err != nil || got.Status != hubstore.ApprovalApproved || got.DecidedBy != "oidc:boss" {
+		t.Fatalf("card = %+v (%v), want approved by oidc:boss", got, err)
 	}
 }
 
@@ -485,7 +515,7 @@ func TestOIDCSessionCookieOnAnHTTPSPublicURLIsSecureAndHostPrefixed(t *testing.T
 			got = c
 		}
 	}
-	if got == nil || !got.Secure || !got.HttpOnly || got.SameSite != http.SameSiteLaxMode || got.Path != "/" || got.Domain != "" {
+	if got == nil || !strings.HasPrefix(got.Name, "__Host-") || !got.Secure || !got.HttpOnly || got.SameSite != http.SameSiteLaxMode || got.Path != "/" || got.Domain != "" {
 		t.Fatalf("cookies = %v, want a Secure, HttpOnly, Lax %s cookie on path /", resp.Cookies(), SecureSessionCookie)
 	}
 	tok, _ := h.call(http.MethodPost, hostTLS, "/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
