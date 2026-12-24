@@ -1627,7 +1627,7 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 // operator decision.
 func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=pr-784
+	// itaudit:drift-reviewed=lotan-r8fj3
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-12",
 		Boundary: "supervisor",
