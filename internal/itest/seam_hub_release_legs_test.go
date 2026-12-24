@@ -17,14 +17,14 @@ import (
 
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/update"
 )
 
-// The release control legs of IT-HUB-03 and IT-HUB-12: only a run the
+// IT-HUB-24 and the release control leg of IT-HUB-12: only a run the
 // release controller walks past its rollout publishes a fleet version
 // target, and only a run's approved plan merges its release pull request on
-// its own authority, so both legs drive one on the world of IT-HUB-21
-// (rcWorld).
+// its own authority, so both drive one on the world of IT-HUB-21 (rcWorld).
 
 // copyExecutable copies the binary src to dst, mode 0755, and returns dst.
 func copyExecutable(t testing.TB, src, dst string) string {
@@ -100,11 +100,14 @@ func hostFollow(t testing.TB, e *Env) update.FollowState {
 	return st
 }
 
-// hubFollowLeg is the hub follow leg of IT-HUB-03: a [server] mode =
-// "worker" loop with [update] follow = "hub", running a private copy of the
-// seam lotan built as release 0.20.0, follows the fleet version target the
-// release controller publishes for the plan's early host group once its
-// rollout of 0.21.0 is verified: it drains, downloads release v0.21.0
+// TestITHubFollowerWorkerMovesWithFleetTarget is IT-HUB-24, once the hub
+// follow leg of IT-HUB-03, which it left because it restarts the hub and
+// swaps the worker's binary twice and so took most of that scenario's
+// budget (and, on a slow runner, more). A [server] mode = "worker" loop with
+// [update] follow = "hub", running a private copy of the seam lotan built as
+// release 0.20.0, follows the fleet version target the release controller
+// publishes for the plan's early host group once its rollout of 0.21.0 is
+// verified: it drains, downloads release v0.21.0
 // through gh, checks its sha256 sidecar, swaps its own binary and restarts
 // onto it. The hub refuses the repository's asset pull request for 0.21.0
 // while the worker runs 0.20.0 and merges it once the worker reports 0.21.0.
@@ -112,7 +115,17 @@ func hostFollow(t testing.TB, e *Env) update.FollowState {
 // merged, the hub publishes the rollback target and the worker goes back to
 // 0.20.0 from its own snapshot, holding 0.21.0. The shared binaries are
 // never touched.
-func hubFollowLeg(t *testing.T) {
+func TestITHubFollowerWorkerMovesWithFleetTarget(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-24",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/worker/spec.md#Hosts follow the hub-approved version safely",
+			"openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers",
+			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
+		},
+	})
 	e := NewEnv(t)
 	dolt := StartDolt(t)
 	host := filepath.Join(e.Root, "host", "bin", "lotan")
@@ -219,7 +232,7 @@ func hubFollowLeg(t *testing.T) {
 		hold.BlockedVersion != seamLotanNextVersion || hold.FailedRollback {
 		t.Fatalf("host rollback hold = %+v (%v); want %s blocked after a healthy rollback", hold, err, seamLotanNextVersion)
 	}
-	if res := e.Run(t.Context(), e.Repo, host, "--version"); strings.TrimSpace(res.Stdout) != seamLotanVersion {
+	if res := e.Run(ctx, e.Repo, host, "--version"); strings.TrimSpace(res.Stdout) != seamLotanVersion {
 		t.Fatalf("the worker's lotan reports %q after the rollback; want %s", res.Stdout, seamLotanVersion)
 	}
 	for bin, before := range shared {

@@ -86,8 +86,8 @@ func rolloutFile(tag string) string {
 	return "image:\n  repository: ghcr.io/org/app\n  tag: " + tag + " # lotan-image\n"
 }
 
-// rcWorld is the world of a release run journey (IT-HUB-21 and the release
-// control legs of IT-HUB-03 and IT-HUB-12): org/app with
+// rcWorld is the world of a release run journey (IT-HUB-21, IT-HUB-24 and the
+// release control leg of IT-HUB-12): org/app with
 // [repos."org/app".release_control] on the seam server, over the release
 // fake forge, the bare upstreams of org/app and of its GitOps rollout
 // repository org/gitops, and its SQLite hub store.
