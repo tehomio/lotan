@@ -1,6 +1,8 @@
 package security
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
@@ -105,10 +107,20 @@ func truncate(s string, limit int) string {
 // the producer's text; a secret scanner's leak is critical. Any other
 // non-cve title is kept only from a known non-secret tool with an identified
 // rule, and only when it names no credential and holds nothing token-like.
-// Detail is dropped entirely for secret leaks, where only coordinates (file,
-// line, commit, rule, secret type) may persist, and keeps only structural
-// keys for any tool not known to be a non-secret tool (see ScrubDetail). The
-// input is not modified.
+// The secret type is normalised onto the closed vocabulary
+// (NormalizeSecretType) for every kind.
+//
+// A secret leak keeps only its coordinates: repo, kind, source, severity,
+// status, file path, line, commit, rule id, secret type, a leak identity token
+// in external_id (see leakExternalID) and the synthesized title. Advisory,
+// alias, package, ecosystem and version fields are cleared, detail is dropped,
+// and a rule id that looks token-like is cleared. A leak is never refused:
+// containment must still file its bead. Detail keeps only structural keys for
+// any tool not known to be a non-secret tool (see ScrubDetail).
+//
+// Titles are built last, from the scrubbed output, so a raw rule id or secret
+// type never reaches one. ScrubFinding is idempotent. The input is not
+// modified.
 func ScrubFinding(f Finding) Finding {
 	s := func(v string, limit int) string { return ScrubLine(v, limit) }
 	out := f
@@ -124,27 +136,6 @@ func ScrubFinding(f Finding) Finding {
 		// the report rated it (gitleaks SARIF carries no level at all).
 		out.Severity = SeverityCritical
 	}
-	// Second line of defence: whatever the kind or tool, a result whose rule
-	// names a credential keeps neither free-text detail nor the producer's
-	// title, which may quote the match. A cve is an advisory, not a result.
-	credWord := out.Kind != KindCVE && mentionsCredential(append([]string{f.RuleID, f.SecretType}, detailRuleIDs(f.Detail)...)...)
-	switch {
-	case out.Kind == KindSecretLeak:
-		// The producer's title may quote the match, whether or not it already
-		// filed a secret leak; name only the rule or secret type.
-		out.Title = s(strings.TrimSuffix(strings.TrimSpace("Secret detected: "+ruleName(f)), ":"), MaxTitleBytes)
-	case out.Kind == KindCVE:
-		// An advisory summary, not text near a match.
-	case strings.TrimSpace(out.Title) == "":
-		// Left empty so Validate rejects a finding filed without a title.
-	case credWord || !trustedTitle(f) || looksSecretBearing(out.Title) || looksSecretBearing(ScrubLine(f.Title, 0)):
-		// The untruncated title is checked too: a token cut at the limit
-		// leaves a prefix too short to look like one.
-		// Only a known tool's title for an identified, credential-free rule
-		// is kept, and only when it carries nothing token-like (as for a
-		// SARIF message): anything else names the rule instead.
-		out.Title = s(ruleTitle(f), MaxTitleBytes)
-	}
 	out.Repo = s(f.Repo, MaxFieldBytes)
 	out.Source = s(f.Source, 64)
 	out.ExternalID = s(f.ExternalID, MaxFieldBytes)
@@ -155,7 +146,7 @@ func ScrubFinding(f Finding) Finding {
 	out.FixedVersion = s(f.FixedVersion, MaxFieldBytes)
 	out.FilePath = s(f.FilePath, MaxFieldBytes)
 	out.RuleID = s(f.RuleID, MaxFieldBytes)
-	out.SecretType = s(f.SecretType, MaxFieldBytes)
+	out.SecretType = NormalizeSecretType(s(f.SecretType, MaxFieldBytes))
 	out.Aliases = nil
 	for i, a := range f.Aliases {
 		if i == MaxAliases {
@@ -163,8 +154,62 @@ func ScrubFinding(f Finding) Finding {
 		}
 		out.Aliases = append(out.Aliases, s(a, MaxFieldBytes))
 	}
+	if out.Kind == KindSecretLeak {
+		// Only coordinates persist for a leak; every other structural field
+		// may carry the value a producer misfiled.
+		out.AdvisoryID, out.Aliases, out.PackageName, out.Ecosystem = "", nil, "", ""
+		out.InstalledVersion, out.FixedVersion = "", ""
+		if hasTokenRun(out.RuleID) || hasSymbolTokenRun(out.RuleID) || structuralSecret(out.RuleID) {
+			out.RuleID = "" // fail closed: a rule id filled with the match
+		}
+		out.ExternalID = leakExternalID(out.ExternalID)
+	}
+	// Second line of defence: whatever the kind or tool, a result whose rule
+	// names a credential keeps neither free-text detail nor the producer's
+	// title, which may quote the match. A cve is an advisory, not a result.
+	credWord := out.Kind != KindCVE && mentionsCredential(append([]string{f.RuleID, f.SecretType, out.SecretType}, detailRuleIDs(f.Detail)...)...)
 	out.Detail = scrubDetail(out.Kind, f.Source, f.RuleID, f.Detail, credWord)
+	// Titles last, from the output: the decisions below classify the input,
+	// but the text they place in a title comes from scrubbed output fields.
+	switch {
+	case out.Kind == KindSecretLeak:
+		// The producer's title may quote the match, whether or not it already
+		// filed a secret leak; name only the rule or secret type.
+		out.Title = s(strings.TrimSuffix(strings.TrimSpace("Secret detected: "+ruleName(out)), ":"), MaxTitleBytes)
+	case out.Kind == KindCVE:
+		// An advisory summary, not text near a match.
+	case strings.TrimSpace(out.Title) == "":
+		// Left empty so Validate rejects a finding filed without a title.
+	case credWord || !trustedTitle(f) || looksSecretBearing(out.Title) || looksSecretBearing(ScrubLine(f.Title, 0)):
+		// The untruncated title is checked too: a token cut at the limit
+		// leaves a prefix too short to look like one.
+		// Only a known tool's title for an identified, credential-free rule
+		// is kept, and only when it carries nothing token-like (as for a
+		// SARIF message): anything else names the rule instead.
+		out.Title = s(ruleTitle(out), MaxTitleBytes)
+	}
 	return out
+}
+
+// Leak identity tokens. A provider alert id ("secret-scanning:12") or lotan's
+// own token is kept verbatim; any other external id may be the leaked value.
+var (
+	providerAlertIDRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}:[0-9]{1,20}$`)
+	leakTokenRE       = regexp.MustCompile(`^leak-[0-9a-f]{16}$`)
+)
+
+// leakExternalID returns the external id a secret leak may keep: a provider
+// alert id or a "leak-<16 hex>" token verbatim, any other non-empty value
+// replaced by "leak-" and the first 16 hex characters of its SHA-256 (under a
+// fixed domain prefix). The token keeps one identity per producer id, so
+// location-less leaks stay distinct (see Fingerprint), without persisting the
+// value; it is stable when re-scrubbed.
+func leakExternalID(v string) string {
+	if v == "" || providerAlertIDRE.MatchString(v) || leakTokenRE.MatchString(v) {
+		return v
+	}
+	sum := sha256.Sum256([]byte("lotan-leak-external-id\x00" + v))
+	return "leak-" + hex.EncodeToString(sum[:8])
 }
 
 // AssertNoRawSecret returns ErrRawSecret when text still carries a credential
@@ -181,7 +226,13 @@ func AssertNoRawSecret(text string) error {
 }
 
 // AssertFindingClean runs AssertNoRawSecret over every text field of f and
-// names the first offending field (never its value).
+// names the first offending field (never its value). It also refuses a
+// secret_type outside the vocabulary (see IsSecretTypeVocabulary) and, for
+// every kind but secret_leak, a structural field (external_id, advisory_id,
+// aliases, package_name, ecosystem, installed_version, fixed_version,
+// rule_id) that still looks like a credential (see structuralSecret). No
+// credential word is checked in a structural field: "jwt-go" or
+// "js/insufficient-password-hash" are legitimate values.
 func AssertFindingClean(f Finding) error {
 	check := func(name, v string) error {
 		if AssertNoRawSecret(v) != nil {
@@ -205,6 +256,26 @@ func AssertFindingClean(f Finding) error {
 	for _, p := range fields {
 		if err := check(p[0], p[1]); err != nil {
 			return err
+		}
+	}
+	if !IsSecretTypeVocabulary(f.SecretType) {
+		return fmt.Errorf("%w in secret_type", ErrRawSecret)
+	}
+	if f.Kind == KindSecretLeak {
+		return nil
+	}
+	structural := [][2]string{
+		{"external_id", f.ExternalID}, {"advisory_id", f.AdvisoryID},
+		{"package_name", f.PackageName}, {"ecosystem", f.Ecosystem},
+		{"installed_version", f.InstalledVersion}, {"fixed_version", f.FixedVersion},
+		{"rule_id", f.RuleID},
+	}
+	for _, a := range f.Aliases {
+		structural = append(structural, [2]string{"aliases", a})
+	}
+	for _, p := range structural {
+		if structuralSecret(p[1]) {
+			return fmt.Errorf("%w in %s", ErrRawSecret, p[0])
 		}
 	}
 	return nil

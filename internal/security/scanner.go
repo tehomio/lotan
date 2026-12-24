@@ -472,7 +472,7 @@ func isSecretResult(f Finding) bool {
 		return false
 	}
 	known := knownToolFinding(f)
-	names := append([]string{f.RuleID, f.SecretType}, detailRuleIDs(f.Detail)...)
+	names := append([]string{f.RuleID, f.SecretType, NormalizeSecretType(f.SecretType)}, detailRuleIDs(f.Detail)...)
 	for _, n := range names {
 		if IsSecretName(n) && (!known || exposedCredentialName(n)) {
 			return true

@@ -20,8 +20,15 @@ const FingerprintLabelPrefix = "security-fp:"
 //	appsec_audit        repo|kind|rule|path|line
 //
 // When a finding has neither advisory nor rule the provider's external_id
-// stands in: repo|kind|external_id. Inputs are trimmed and normalised (kind,
-// advisory and commit case-folded; paths cleaned to forward slashes).
+// stands in: repo|kind|external_id. A secret_leak with a rule (or secret
+// type) but no file, line or commit appends its external_id to the rule
+// parts, so location-less leaks of one type (GitHub secret-scanning alerts,
+// "generic" leaks) keep one identity per alert. Fingerprint runs on scrubbed
+// output, where a leak's external_id is already a provider alert id or a
+// "leak-" token (see ScrubFinding), so the identity is recomputable on every
+// re-scrub without hashing the cleared fields. Inputs are trimmed and
+// normalised (kind, advisory and commit case-folded; paths cleaned to forward
+// slashes).
 func Fingerprint(f Finding) string {
 	repo := strings.ToLower(strings.TrimSpace(f.Repo))
 	kind := string(f.Kind)
@@ -48,6 +55,9 @@ func Fingerprint(f Finding) string {
 		parts = []string{repo, kind, rule, file, line}
 		if f.Kind == KindSecretLeak || f.Kind == KindSAST {
 			parts = append(parts, commit)
+		}
+		if ext := strings.TrimSpace(f.ExternalID); f.Kind == KindSecretLeak && file == "" && line == "" && commit == "" && ext != "" {
+			parts = append(parts, ext)
 		}
 	case strings.TrimSpace(f.ExternalID) != "":
 		parts = []string{repo, kind, strings.TrimSpace(f.ExternalID)}

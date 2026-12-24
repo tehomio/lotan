@@ -435,7 +435,7 @@ func TestScrubFindingTokenChecksKeysStructuralValuesAndRuleNames(t *testing.T) {
 		"dotted token": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Weak hash " + dotTok,
 			Detail: map[string]string{"tool": "semgrep", "lines": dotTok}}, "R7", []string{"tool"}},
 		"rule only in detail": {Finding{Kind: KindSecretLeak, Title: "x",
-			Detail: map[string]string{"rule_id": "aws-key"}}, "Secret detected: aws-key", nil},
+			Detail: map[string]string{"rule_id": "aws-key"}}, "Secret detected", nil}, // a leak's title names only kept output fields
 		"rule id is a token": {Finding{Kind: KindSAST, RuleID: catTok, Title: "x", Detail: map[string]string{"tool": "mystery"}}, "Security finding", nil},
 		"symbol password": {Finding{Kind: KindSAST, RuleID: "R7", Title: "Raw query built with " + symTok,
 			Detail: map[string]string{"tool": "semgrep", "lines": `engine = connect("db", "svc", "` + symTok + `")`, "path": "src/app/handlers/user_db.py"}}, "R7", []string{"tool", "path"}},
