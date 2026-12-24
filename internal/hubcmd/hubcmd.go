@@ -238,7 +238,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			return 1
 		}
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil))
+	// The soak of a release compares the hub's WARN and ERROR rate with its
+	// rate before the rollout, so every line passes the counter.
+	logs := NewLogCounter()
+	log := slog.New(logs.Wrap(slog.NewTextHandler(stderr, nil)))
 	st, err := hubstore.Open(ctx, hubstore.Config{Driver: cfg.DBDriver, DSN: cfg.DBDSN})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: hub store: %v\n", program, err)
@@ -321,6 +324,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		ready(l.Addr())
 	}
 	_, _ = fmt.Fprintf(stderr, "%s %s listening on %s\n", program, version, l.Addr())
+	var releaseLink *releaseControlLink
+	if supCfg != nil && supCfg.releaseControlActive() {
+		proc, err := newHubProcess(version, l.Addr())
+		if err != nil {
+			_ = l.Close()
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
+			return 1
+		}
+		releaseLink = newReleaseControlLink(proc, logs)
+		releaseLink.Ctx = loops
+	}
 	srvOpts := hubserver.Options{
 		ServerVersion: version,
 		StaleAfter:    *staleAfter,
@@ -370,6 +384,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				return pol.Enabled && pol.RequireAttestationForReleasePR
 			}
 		}
+		if releaseLink != nil {
+			srvOpts.ReleaseControlEnabled = func(repo hubstore.Repo) bool { return supCfg.ReleaseControlPolicy(repo).Enabled }
+			srvOpts.ReleaseRuns = releaseLink.API
+			srvOpts.ReleasePlans = releaseLink.Plans
+			srvOpts.ReleaseOIDC = &hubserver.GitHubOIDC{Keys: &hubserver.JWKSKeySet{URL: hubserver.GitHubOIDCJWKSURL}}
+			srvOpts.ReleaseOperatorTargets = supCfg.releaseOperatorTargets()
+		}
 		srvOpts.OnReleaseSoakFailure = func(ctx context.Context, repo hubstore.Repo, promo hubstore.ReleasePromotion, reason string) (hubserver.ReleaseSoakFailureResult, error) {
 			if host == nil || !supCfg.ReleasePipelinePolicy(repo).Enabled {
 				return hubserver.ReleaseSoakFailureResult{}, nil
@@ -418,6 +439,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			Webhooks:       webhooks,
 			DefectWebhooks: defectWebhooks,
 			Host:           func() *hubsupervisor.Host { return host },
+			Fleet:          srv,
+			ReleaseControl: releaseLink,
 			Log:            log,
 		}); err != nil {
 			_ = l.Close()

@@ -1429,3 +1429,91 @@ require_attestation_for_release_pr = false
 		t.Fatalf("POST freeze on non-opted-in repo = %d (%s), want 409 release-pipeline-disabled", code, body)
 	}
 }
+
+func TestServeRefusesReleaseControlConfigWithAUsageError(t *testing.T) {
+	const pipeline = "[release_pipeline]\nenabled = true\n"
+	for name, tc := range map[string]struct{ doc, want string }{
+		"too many attempts": {pipeline + "[repos.\"org/app\".release_control]\nenabled = true\nmax_attempts = 4\n", "max_attempts"},
+		"unknown key":       {pipeline + "[repos.\"org/app\".release_control]\nenabled = true\nbogus = 1\n", "bogus"},
+		"no pipeline":       {"[repos.\"org/app\".release_control]\nenabled = true\n", "release_pipeline"},
+		"no forge":          {pipeline + "[repos.\"org/app\".release_control]\nenabled = true\n", "forge"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			privateHome(t)
+			clearForgeEnv(t)
+			code, stderr := runServe(t, "--supervisor-config", writeSupervisorConfig(t, tc.doc))
+			if code != 2 || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("serve = %d (stderr %q), want 2 naming %q", code, stderr, tc.want)
+			}
+		})
+	}
+}
+
+// TestServeWiresReleaseControlForTheEnabledRepositoryOnly serves a hub whose
+// supervisor config enables release control for org/app and checks that its
+// release run routes reach the controller, the claim route verifies OIDC
+// tokens, and a repository without release control keeps refusing the writes.
+func TestServeWiresReleaseControlForTheEnabledRepositoryOnly(t *testing.T) {
+	privateHome(t)
+	clearForgeEnv(t)
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: hubstore.DriverSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"org/app", "org/off"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{PlanID: "plan-1", HubRepoID: "org/app", State: hubstore.ReleaseRunNeedsHuman})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeGH := newFakeGitHub(t, "release-please--branches--main", "1111111111111111111111111111111111111111")
+	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("a", 30)+"\n")
+	cfgPath := writeSupervisorConfig(t, fmt.Sprintf(`
+[forge]
+token_file = %q
+api_url = %q
+
+[release_pipeline]
+enabled = true
+
+[repos."org/app".release_control]
+enabled = true
+`, tok, fakeGH.srv.URL))
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + addr + "/api/v1"
+
+	// The controller answers what the run waits for: a person's decision.
+	code, body := api(t, http.MethodGet, base+"/repos/org%2Fapp/release-runs/"+run.RunID, admin, "")
+	if code != http.StatusOK || !strings.Contains(body, `"decision"`) {
+		t.Fatalf("GET run = %d (%s), want 200 with the controller's open decision request", code, body)
+	}
+	code, body = api(t, http.MethodPost, base+"/repos/org%2Fapp/release-runs/"+run.RunID+"/cancel", admin, `{"reason":"test"}`)
+	if code != http.StatusOK || !strings.Contains(body, hubstore.ReleaseRunCancelled) {
+		t.Fatalf("POST cancel = %d (%s), want 200 cancelled", code, body)
+	}
+	code, body = api(t, http.MethodPost, base+"/repos/org%2Foff/release-runs/x/cancel", admin, `{"reason":"test"}`)
+	if code != http.StatusConflict || !strings.Contains(body, "release-control-disabled") {
+		t.Fatalf("POST cancel on a repository without release control = %d (%s), want 409 release-control-disabled", code, body)
+	}
+
+	// The claim route is the OIDC tier: a hub token is no credential there.
+	code, body = api(t, http.MethodPost, base+"/release-steps/nope/claim", admin, `{"nonce":"n"}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("POST claim with a hub token = %d (%s), want 401 from the OIDC verifier", code, body)
+	}
+}
