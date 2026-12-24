@@ -214,6 +214,23 @@ func ScoreCandidate(c Candidate) RiskProfile {
 	return p
 }
 
+// IsRiskPath reports whether file is a risk path of rp: a database migration,
+// a proto wire contract or a security, auth or deploy surface, the same
+// paths ScoreCandidate makes a solo train. A combined-change review is
+// required when either side of a planned pull request changed one
+// (releasetrain.CombinedReviewRequired).
+func IsRiskPath(rp RiskPaths, file string) bool {
+	files := normalizePaths([]string{file})
+	if len(files) == 0 {
+		return false
+	}
+	f := files[0]
+	migrationFiles := append(append([]string{}, defaultMigrationFiles...), rp.MigrationFiles...)
+	return containsPath(migrationFiles, f) || hasDirSegment(f, "migrations") ||
+		containsPath(rp.ProtoFiles, f) || (strings.HasPrefix(f, "proto/") && strings.HasSuffix(f, ".proto")) ||
+		isSecuritySurface(f, rp)
+}
+
 // isStagingSurface reports whether f forces a staging soak: a hub surface
 // prefix, or a Dockerfile anywhere in the tree (Dockerfile, Dockerfile.*).
 func isStagingSurface(f string) bool {

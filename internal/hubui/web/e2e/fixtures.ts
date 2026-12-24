@@ -2,9 +2,9 @@
 //
 // - Data builders (hubInfo, client, supervisor, run, question, escalation,
 //   repoState, manyClients, releasePR, deployAuth, releasePlan,
-//   releaseQualification, releasePromotion, devopsSummary, devopsSeries)
-//   produce protojson-shaped fixtures; override any field. DevOps reads
-//   default to a quiet hub (hasData: false).
+//   releaseQualification, releasePromotion, releaseRun, devopsSummary,
+//   devopsSeries) produce protojson-shaped fixtures; override any field.
+//   DevOps reads default to a quiet hub (hasData: false).
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
 //   /api/v1/* REST call is answered from its current data (routes added with
 //   hub.on() take precedence; GET /api/v1/supervisors/{id}/runtime answers
@@ -35,6 +35,7 @@ import type {
   ReleasePRView,
   ReleasePromotionView,
   ReleaseQualificationView,
+  ReleaseRunView,
   RepoState,
   RunView,
   SupervisorEscalation,
@@ -246,6 +247,123 @@ export function releaseQualification(over: Partial<ReleaseQualificationView> = {
     startedAt: before(3_000),
     completedAt: before(1_500),
     updatedAt: before(1_500),
+    ...over,
+  };
+}
+
+/**
+ * A release run of releasePlan() under release control, soaking on its second
+ * attempt: two Terraform roots applied after the rollout (the second waits for
+ * a person), signals against the baseline and one lagging host.
+ */
+export function releaseRun(over: Partial<ReleaseRunView> = {}): ReleaseRunView {
+  const soakStart = before(1_800);
+  return {
+    schema: "lotan.release.run/v1",
+    runId: "run-7",
+    planId: "plan-v019",
+    hubRepoId: "tehomio/atlas",
+    attempt: 2,
+    state: "soaking",
+    controlDigest: "4f1c9a0b7e2d4f1c9a0b7e2d",
+    createdAt: before(14_400),
+    updatedAt: before(60),
+    control: {
+      items: [
+        { pr: 519, epic: "atlas-envxj", coupling: "companion" },
+        { pr: 524, coupling: "none" },
+      ],
+      companions: [{ repo: "tehomio/tevel", pr: 3598, kind: "rollout" }],
+      operatorSteps: [
+        { target: "tevel/tf/vault-prod", after: "rollout" },
+        { target: "tevel/tf/dns", after: "rollout" },
+      ],
+      hostSettings: [{ repo: "tehomio/zaphon", key: "acceptance.mode", value: "off", minVersion: "0.19.0" }],
+      soakMinutes: 120,
+      databaseRollback: "proven",
+    },
+    baseline: {
+      startedAt: before(9_000),
+      completedAt: before(5_400),
+      windowMinutes: 60,
+      samples: 60,
+      logWarnErrorPerMin: 0.4,
+      liveClients: ["w01", "w02", "sup-1"],
+      stuckWork: { stalled: 1, exhausted: 0, overdue: 0, overdueAcceptance: 0 },
+      activeAlertIds: [],
+    },
+    soak: {
+      outcome: "soaking",
+      startedAt: soakStart,
+      plannedMinutes: 120,
+      endAt: new Date(NOW + 90 * 60_000).toISOString(),
+      maxEndAt: new Date(NOW + 210 * 60_000).toISOString(),
+      lastSampleAt: before(30),
+      sampleCount: 30,
+      signals: {
+        service_health: { status: "ok", everRead: true },
+        restarts: { status: "ok", everRead: true },
+        server_log: { status: "borderline", detail: "1.9 WARN/ERROR lines a minute", everRead: true },
+        workers_supervisors: { status: "ok", everRead: true },
+        drains: { status: "ok", everRead: true },
+        stuck_work: { status: "ok", everRead: true },
+        alerts: { status: "ok", everRead: true },
+        probes: { status: "missing", everRead: false, unreadableSince: before(240) },
+      },
+    },
+    steps: [
+      { stepId: "s1", attempt: 2, seq: 1, kind: "prepare", status: "succeeded", detail: {}, createdAt: before(14_000), updatedAt: before(13_000) },
+      { stepId: "s2", attempt: 2, seq: 2, kind: "merge", status: "succeeded", detail: {}, createdAt: before(13_000), updatedAt: before(12_000) },
+      { stepId: "s3", attempt: 2, seq: 3, kind: "main_ci", status: "succeeded", externalRef: "run 9134", detail: {}, createdAt: before(12_000), updatedAt: before(11_000) },
+      { stepId: "s4", attempt: 2, seq: 4, kind: "qualification", status: "succeeded", detail: {}, createdAt: before(11_000), updatedAt: before(9_000) },
+      { stepId: "s5", attempt: 2, seq: 5, kind: "promote", status: "succeeded", detail: { approved_by: "admin" }, createdAt: before(9_000), updatedAt: before(8_000) },
+      { stepId: "s6", attempt: 2, seq: 6, kind: "release", status: "succeeded", detail: { tag: "v0.19.0", release_pr: 527 }, createdAt: before(8_000), updatedAt: before(6_000) },
+      {
+        stepId: "s7",
+        attempt: 2,
+        seq: 7,
+        kind: "rollout",
+        targetRepo: "tehomio/tevel",
+        status: "succeeded",
+        detail: { rollout_repo: "tehomio/tevel", rollout_pr: 3598 },
+        createdAt: before(6_000),
+        updatedAt: before(3_000),
+      },
+      {
+        stepId: "s8",
+        attempt: 2,
+        seq: 8,
+        kind: "operator",
+        targetRepo: "tehomio/tevel",
+        status: "succeeded",
+        externalRef: "12345678901",
+        detail: { target: "tevel/tf/vault-prod", plan: { add: 1, change: 2, destroy: 1, addresses: ["vault_policy.lotan"] }, result: { status: "succeeded", summary: "Apply complete! Resources: 1 added, 2 changed, 1 destroyed." } },
+        createdAt: before(3_000),
+        updatedAt: before(2_400),
+      },
+      {
+        stepId: "s9",
+        attempt: 2,
+        seq: 9,
+        kind: "operator",
+        targetRepo: "tehomio/tevel",
+        status: "waiting",
+        detail: { target: "tevel/tf/dns", waiting: "No workflow is configured for tevel/tf/dns: run it by hand and confirm." },
+        createdAt: before(2_400),
+        updatedAt: before(2_000),
+      },
+      { stepId: "s10", attempt: 2, seq: 10, kind: "soak", status: "running", detail: {}, createdAt: soakStart, updatedAt: before(30) },
+    ],
+    openRequests: [{ kind: "confirm", stepId: "s9", summary: "step operator waits for a person", since: before(2_000) }],
+    fleet: [
+      {
+        group: "default",
+        target: { version: "0.19.0", direction: "up", generation: 3, early: true },
+        onTarget: [{ host: "atlas-build-1", versions: ["0.19.0"], live: true }],
+        lagging: [{ host: "atlas-build-2", versions: ["0.18.2"], live: true }],
+        offline: [{ host: "laptop", versions: ["0.18.1"], live: false }],
+      },
+    ],
     ...over,
   };
 }
@@ -469,6 +587,8 @@ export class HubMock {
   releasePlans: ReleasePlanView[] = [];
   releaseQualifications: ReleaseQualificationView[] = [];
   releasePromotions: ReleasePromotionView[] = [];
+  /** Release runs with their details, served by GET .../release-runs (summaries) and .../release-runs/{runId}. */
+  releaseRuns: ReleaseRunView[] = [];
   /** The sign-in methods GET /api/v1/auth/methods lists (add "oidc" to offer SSO). */
   authMethods: string[] = ["token"];
   /** When true, every call but POST /api/v1/auth/session and GET /api/v1/auth/methods needs a session. */
@@ -591,6 +711,20 @@ export class HubMock {
       if (pipeline[2] === "release-plans") return json(200, { plans: mine(this.releasePlans) });
       if (pipeline[2] === "release-qualifications") return json(200, { qualifications: mine(this.releaseQualifications) });
       return json(200, { promotions: mine(this.releasePromotions) });
+    }
+    const runs = /^\/api\/v1\/repos\/([^/]+)\/release-runs(?:\/([^/]+))?$/.exec(req.path);
+    if (runs) {
+      const repo = decodeURIComponent(runs[1]);
+      const mine = this.releaseRuns.filter((r) => r.hubRepoId === repo);
+      if (runs[2]) {
+        const run = mine.find((r) => r.runId === decodeURIComponent(runs[2]));
+        return run ? json(200, run) : json(404, { error: "release-run-not-found", message: "no such release run" });
+      }
+      const summaries = mine.map((r) => {
+        const { control: _c, soak: _s, baseline: _b, steps: _st, openRequests: _o, fleet: _f, ...summary } = r;
+        return summary;
+      });
+      return json(200, { schema: "lotan.release.run/v1", hubRepoId: repo, runs: summaries });
     }
     const sr = /^\/api\/v1\/supervisors\/([^/]+)\/runtime$/.exec(req.path);
     if (sr) {

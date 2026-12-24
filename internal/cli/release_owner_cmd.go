@@ -120,7 +120,7 @@ func runReleaseOwner(argv []string, opts options, stdout, stderr io.Writer) int 
 		return exitHubRefused
 	}
 
-	hub, err := newReleaseOwnerClient(stderr)
+	hub, err := newReleaseHubClient(stderr, "release ownership")
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -199,11 +199,12 @@ func isUnsupportedReleaseOwnerRoute(e *hubActionError) bool {
 	return (e.status == http.StatusNotFound || e.status == http.StatusMethodNotAllowed) && e.code == ""
 }
 
-// newReleaseOwnerClient builds the hub HTTP client for `lotan release owner`.
+// newReleaseHubClient builds the hub HTTP client for `lotan release owner` and
+// `lotan release run` (feature names what needs lotan-server in the refusal).
 // Outside the supervisor runtime it uses the admin token order unchanged;
 // inside the runtime it uses the supervisor token (so reads carry supervisor
-// identity and writes are refused by the hub).
-func newReleaseOwnerClient(stderr io.Writer) (*hubAPIClient, error) {
+// identity and the human-only writes are refused by the hub).
+func newReleaseHubClient(stderr io.Writer, feature string) (*hubAPIClient, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -213,7 +214,7 @@ func newReleaseOwnerClient(stderr io.Writer) (*hubAPIClient, error) {
 		return nil, err
 	}
 	if !server.Enabled {
-		return nil, errors.New("[server] is not enabled: release ownership requires lotan-server")
+		return nil, fmt.Errorf("[server] is not enabled: %s requires lotan-server", feature)
 	}
 	base, err := supervisorHubURL(server.Address)
 	if err != nil {

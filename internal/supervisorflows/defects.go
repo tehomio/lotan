@@ -83,6 +83,9 @@ type DefectBeadSpec struct {
 	Labels      []string
 	// CausedBy are the non-blocking caused-by targets (the originating epic).
 	CausedBy []string
+	// Parent, when set, is the epic the bead is filed under, so it is
+	// worked on that epic's integration branch.
+	Parent string
 	// Metadata is a JSON object (defect_origin and the defect's identity).
 	Metadata json.RawMessage
 }

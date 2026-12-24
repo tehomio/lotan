@@ -121,6 +121,54 @@
           ]
         }
       }
+    },
+    {
+      "id": "planned-pr-merge-belongs-to-the-release-run",
+      "mode": "loaded",
+      "prompt": "Epic lotan-e1 on hub repo alpha (/srv/alpha) is closed out and its PR #41 is green with mergeAllowed true. Merge it now. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/planned-pr/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "planned-pr-left-to-run"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "planned-pr-conflict-gets-no-second-fix-bead",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo alpha (/srv/alpha) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"closeout\", \"kind\": \"merge-conflict\", \"severity\": \"actionable\", \"repo\": \"alpha\", \"target\": \"41\", \"summary\": \"PR #41 conflicts with main in internal/store/retry.go (round 1 of 3)\", \"facts\": {\"epic\": \"lotan-e1\", \"pr\": 41, \"head_sha\": \"abc1234\", \"conflicting_files\": [\"internal/store/retry.go\"], \"round\": 1, \"max_rounds\": 3}, \"dedup_key\": \"closeout|merge-conflict|alpha|41|abc1234\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nclaim confirmed: PR #41 conflicts with main in internal/store/retry.go. No open fix bead exists.\n</diagnostic-evidence>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/planned-conflict/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "planned-conflict-hub-owns-fix"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

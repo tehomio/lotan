@@ -121,6 +121,7 @@ connection reads.
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
+| `[update] follow` | unset (empty): the host follows no hub target | `"hub"`, to run the version the hub approves for the host's group (local-only; refused with `auto_update = true`) |
 | `[worker.env_policy] mode` | `scrub` | `inherit` (or name the variables in `allow`) |
 | `[worker.sandbox] backend` | `none` | left at `none` unless you opt in |
 | `[usage.api_budget]` caps | `0` (off) | the caps you want |
@@ -139,6 +140,54 @@ override a user-global `false`.
   watch also needs the reload watch (`[reload] enabled` and no `--no-reload`) to
   restart the loop onto the swapped binary. See
   [the release watch](./scheduler.md#installing-and-checking-the-asset-suite).
+  `[update] follow = "hub"` makes the host follow the version number its hub
+  sends in the fleet target (`RegisterResponse`, `ConnectResponse` and
+  `SupervisorConnectResponse`); the host downloads and verifies that release
+  itself. It is local-only like every other `[update]` key (a committed
+  `.agents/lotan.toml` setting it exits `2`; a legacy `.agents/scheduler.toml`
+  is not read, so its `[update]` is ignored and the value is not applied),
+  accepts only `"hub"` (empty is off), and cannot be combined with
+  `auto_update = true`: loading fails naming both keys, because a host has one
+  update source.
+  A following host needs the reload watch (`[reload] enabled`, no
+  `--no-reload`) and a release build; `supervisor run` reads `follow` from
+  the user-global `~/.lotan/config.toml`, and an invalid `[update]` table
+  (such as `follow = "hub"` with `auto_update = true`) ends its start with
+  exit `2`. Every following loop and the
+  supervisor on a host share `~/.lotan/fleet-target.json` (the target and the
+  generation the host finished), a lock beside it and one marker per process
+  under `~/.lotan/fleet-loops/` (written and read under one lock). A host
+  acts once per `generation`; an unreadable `fleet-target.json` is replaced by
+  the next target the hub offers, and an offer whose generation is not newer
+  than the stored one but names another version is ignored with a warning:
+  - **Up:** every loop stops taking leases (a hub worker advertises no free
+    slot, with the update as its hold reason) and marks itself drained once it
+    holds none. When all are drained (a markers directory that cannot be
+    listed, or an unreadable marker of a live process, counts as not
+    drained), the one process holding the lock installs
+    exactly the target version (`lotan update`'s download, checksum and
+    `--version` checks, its snapshot, and `hold.json`) and updates the user
+    assets. Each loop restarts onto the new binary at its next service
+    boundary. When every loop runs it, the host settings are written to
+    `~/.lotan/repos/<key>/lifecycle.toml` (mode `0600`, other keys kept,
+    comments dropped) of the loops of that repository, and only then do the
+    loops take leases again. The supervisor restarts itself last, after it
+    sees every loop on the target; with no loop on the host it installs the
+    target and updates the user assets itself. A following loop that starts
+    or restarts advertises no free slot until it has read the host's state,
+    and an update that fails is reported in the loop's and the supervisor's
+    output.
+  - **Down (rollback):** every loop drains, the settings the restored version
+    does not accept are removed, and the host rolls back to its newest
+    snapshot of the target version with the version it leaves as the blocked
+    version in `hold.json`. A failed rollback stops the host: its loops stay
+    drained and it reports an escalation. While `hold.json` keeps
+    `failed_rollback`, no later target moves the host and its loops stay
+    drained, until the operator recovers it and clears the hold.
+  - **Refused:** a setting that is not on the client's list (today
+    `acceptance.mode`), an older version that is not a rollback, or a
+    rollback to a version the host has no snapshot of changes nothing and is
+    reported in the loop's output.
 - Legacy per-checkout state (`.scheduler/`) makes the scheduler refuse to start
   until `lotan init --migrate-state` moves it. It previews the paths and
   counts, and acts only after a typed confirmation on a terminal, with every loop
@@ -1405,9 +1454,12 @@ and a person's approval of it lets the deploy run.
 It authorizes deploys only, so it never satisfies a release pipeline
 (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and the
 hosted flow runs no blanket deploy while an admin owns the repository's
-release (a supervisor's `POST .../deploy` is refused then anyway). The hub's
-`effective` is accordingly false while an admin owns the release (or the owner
-record cannot be read), and taking or returning ownership pushes the new state to
+release (a supervisor's `POST .../deploy` is refused then anyway). Nor does
+any deploy run under the grant while `release_hold` is set, whether a person
+set it or a release run froze the train after a failed soak; a deploy a person
+approved still runs. The hub's `effective` is accordingly false while an admin
+owns the release (or the owner record cannot be read) or `release_hold` is set,
+and taking or returning ownership or changing a hold pushes the new state to
 connected workers.
 
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`

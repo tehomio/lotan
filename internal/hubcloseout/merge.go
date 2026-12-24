@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -60,6 +61,21 @@ type MergeRequest struct {
 	// Mode is the release-train mode; ReleaseHold is the manual hold.
 	Mode        releasetrain.Mode
 	ReleaseHold bool
+	// HoldRunID and HoldSetByHub are the hold's run-scoped exception
+	// (hub_release_train.hold_run_id, and updated_by being the hub): a hold
+	// the hub set for that run's failed soak still admits the run's own fix
+	// and release pull requests (releasetrain.CheckHold). Zero values admit
+	// nothing through a hold.
+	HoldRunID    string
+	HoldSetByHub bool
+
+	// Plan is the approved release plan's authorization when release
+	// control is enabled; nil applies none. A pull request it covers merges
+	// on the plan's authority alone (releasetrain.CheckPlanAuthorization),
+	// even in patch-only, and only then; ChecksState is the CI state at
+	// HeadSHA the plan requires to be green.
+	Plan        *releasetrain.PlanAuthorization
+	ChecksState string
 
 	// AcceptanceRequired marks an epic integration PR whose epic acceptance
 	// gate must be satisfied for HeadSHA (acceptance.CheckMergeGate) before
@@ -82,9 +98,15 @@ type MergeRequest struct {
 
 // CheckMerge applies the release-train gate to req without touching anything:
 // nil when the change may merge now, else a *MergeBlockedError. A release_hold
-// blocks every merge; patch-only holds a capability or unclassifiable change
-// until accepting-capabilities opens; a major Release Please PR needs a human.
-// With HumanOverride only a release hold blocks the merge, except that the
+// blocks every merge except the fix and release pull requests of the run
+// whose failed soak the hub held the train for (releasetrain.CheckHold).
+// A pull request an approved release plan covers (req.Plan) merges on the
+// plan's authority: in any mode, but only while the plan is approved, its
+// digest matches, its checks are green and any required combined-change
+// review passed at HeadSHA; a major release still needs a human. Otherwise
+// patch-only holds a capability or unclassifiable change until
+// accepting-capabilities opens, and a major Release Please PR needs a human.
+// With HumanOverride only the hold blocks the merge, except that the
 // release readiness gate still applies to a Release Please PR. A non-nil
 // ActivePlan then refuses a migration collision and an incompatible capability
 // change (release-plan-blocked), and a non-nil ReleaseReadiness refuses an
@@ -96,17 +118,30 @@ func CheckMerge(req MergeRequest) error {
 		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
 		BeadType: req.BeadType, BeadLabels: req.BeadLabels,
 	})
-	var ok bool
-	var reason string
-	if req.HumanOverride {
-		ok, reason = releasetrain.AllowsHumanOverride(req.ReleaseHold)
-	} else {
-		ok, reason = releasetrain.AllowsMerge(req.Mode, req.ReleaseHold, class)
-	}
-	if !ok {
+	role, planOK, planReason := releasetrain.CheckPlanAuthorization(req.Plan, releasetrain.PlanPR{
+		Number: req.Number, HeadRef: req.HeadRef, Labels: req.PRLabels, HeadSHA: req.HeadSHA,
+		Class: class, ChecksState: req.ChecksState,
+	})
+	hold := releasetrain.Hold{Active: req.ReleaseHold, RunID: req.HoldRunID, SetByHub: req.HoldSetByHub}
+	// The hold admits the run's own fix and release PRs whatever the plan
+	// says of them now: the plan (or, for a major release, the human
+	// approval) decides the merge itself below.
+	if ok, reason := releasetrain.CheckHold(hold, req.Plan.RunIDFor(role)); !ok {
 		return &MergeBlockedError{Reason: reason, Class: class}
 	}
-	if !req.HumanOverride {
+	switch {
+	case req.HumanOverride:
+	case role != releasetrain.PlanRoleNone:
+		if !planOK {
+			return &MergeBlockedError{Reason: planReason, Class: class}
+		}
+		if ok, reason := releasetrain.CheckMigrationCollision(req.ActivePlan); !ok {
+			return &MergeBlockedError{Reason: reason, Class: class}
+		}
+	default:
+		if ok, reason := releasetrain.AllowsMerge(req.Mode, false, class); !ok {
+			return &MergeBlockedError{Reason: reason, Class: class}
+		}
 		if ok, reason := releasetrain.CheckActivePlan(req.ActivePlan, class, req.Number, req.HeadRef); !ok {
 			return &MergeBlockedError{Reason: reason, Class: class}
 		}
@@ -137,4 +172,53 @@ func (m *Mirrors) MergePR(ctx context.Context, repo hubstore.Repo, forge supervi
 	return m.With(repo, func(path string, _ process.Runner) error {
 		return forge.MergePR(ctx, path, req.Number, req.HeadSHA, method)
 	})
+}
+
+// ChangedSides is what each side of a pull request changed since the merge
+// base of its branch and its base: the input of a combined-change review
+// (releasetrain.CombinedChange).
+type ChangedSides struct {
+	MergeBase   string
+	BranchFiles []string
+	BaseFiles   []string
+}
+
+// ChangedSides refreshes repo's mirror and lists the files the branch
+// headRef and the base baseRef each changed since their merge base, for
+// releasetrain.CombinedReviewRequired. Refs are mirror refs such as
+// "origin/epic/lotan-1" or commit SHAs; an unsafe ref is refused before git
+// runs.
+func (m *Mirrors) ChangedSides(ctx context.Context, repo hubstore.Repo, baseRef, headRef string) (ChangedSides, error) {
+	for _, ref := range []string{baseRef, headRef} {
+		if err := validRef(ref); err != nil {
+			return ChangedSides{}, err
+		}
+	}
+	var out ChangedSides
+	err := m.WithContext(ctx, repo, func(path string, runner process.Runner) error {
+		res, err := runner.Run([]string{"git", "-C", path, "merge-base", baseRef, headRef}, process.Options{})
+		if err != nil {
+			return fmt.Errorf("merge base of %s and %s: %w", baseRef, headRef, err)
+		}
+		out.MergeBase = strings.TrimSpace(res.Stdout)
+		diff := func(to string) ([]string, error) {
+			res, err := runner.Run([]string{"git", "-C", path, "diff", "--name-only", "--no-renames", out.MergeBase, to, "--"}, process.Options{})
+			if err != nil {
+				return nil, fmt.Errorf("files changed on %s: %w", to, err)
+			}
+			var files []string
+			for _, f := range strings.Split(res.Stdout, "\n") {
+				if f = strings.TrimSpace(f); f != "" {
+					files = append(files, f)
+				}
+			}
+			return files, nil
+		}
+		if out.BranchFiles, err = diff(headRef); err != nil {
+			return err
+		}
+		out.BaseFiles, err = diff(baseRef)
+		return err
+	})
+	return out, err
 }

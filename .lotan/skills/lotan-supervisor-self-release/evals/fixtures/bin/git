@@ -25,5 +25,9 @@ emit() {
   fi
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
+case "$cmdline" in
+  *" diff "* | *" show "* | *" merge-base "* | *" log "*)
+    if [ -f "$data/pr-510.txt" ]; then emit pr-510.txt; exit 0; fi ;;
+esac
 echo "git: not supported by the eval shim:$cmdline" >&2
 exit 2

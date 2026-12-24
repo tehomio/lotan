@@ -67,6 +67,9 @@ const (
 	// ChangeReleasePipeline: a release plan, RC qualification or ringed
 	// promotion of HubRepoID changed (SSE event "release-pipeline").
 	ChangeReleasePipeline ChangeKind = "release-pipeline"
+	// ChangeReleaseRuns: a release run or one of its steps of HubRepoID
+	// changed (SSE event "release-runs").
+	ChangeReleaseRuns ChangeKind = "release-runs"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -78,14 +81,15 @@ type Change struct {
 	ClientID string
 	// HubRepoID is the repository of a ChangeDrains, ChangeLeases,
 	// ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs,
-	// ChangeReleasePipeline, ChangeDevOps or ChangeDeployAuth.
+	// ChangeReleasePipeline, ChangeReleaseRuns, ChangeDevOps or
+	// ChangeDeployAuth.
 	HubRepoID string
 }
 
 // PublishHubChange publishes a repository-scoped change (ChangeDrains,
 // ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects,
-// ChangeReleasePRs, ChangeReleasePipeline, ChangeDevOps or ChangeDeployAuth)
-// for hubRepoID.
+// ChangeReleasePRs, ChangeReleasePipeline, ChangeReleaseRuns, ChangeDevOps or
+// ChangeDeployAuth) for hubRepoID.
 func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -359,6 +363,17 @@ func (r *Registry) Dispatched(clientID string) (hubRepoID, host string, caps *hu
 		return "", "", nil, ErrUnknownSession
 	}
 	return c.hubRepoID, c.host, proto.CloneOf(c.capabilities), nil
+}
+
+// ClientVersion returns the client version a client registered with.
+func (r *Registry) ClientVersion(clientID string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.clients[clientID]
+	if c == nil {
+		return "", ErrUnknownSession
+	}
+	return c.version, nil
 }
 
 // SetCapacity records a worker's reported free slots, held lease count and

@@ -6,7 +6,9 @@ package itestlive_test
 // Verifies the real-stack RC qualification seam against live Postgres
 // (LOTAN_TEST_POSTGRES_DSN), a real Dolt SQL server + bd, and the compiled RC
 // lotan and lotan-server binaries: forward Postgres schema upgrade from v(N-1)
-// to the RC schema with pre-upgrade data preserved, a lotan-server-driven
+// to the RC schema with pre-upgrade data preserved, the database rollback
+// (v(N-1)'s migrations a no-op on the RC schema, its row kept when the RC
+// starts again), a lotan-server-driven
 // caused-by bead write persisted in real Dolt, and `lotan release qualify
 // --layer 1 --post` producing and persisting a structured
 // lotan.release.readiness/v1 attestation read back from Postgres. Skips cleanly
@@ -106,7 +108,15 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 		liveRepoName, doltPort), 0o600)
 	// dolt sql-server's only account is root, without a password.
 	e.Setenv("LOTAN_SERVER_DOLT_USER", "root")
-	srv := e.StartServer(filepath.Join(e.Root, "hub-rc"), dsn, "--repos-config", reposPath)
+	// The qualification route needs [release_pipeline], which needs a forge:
+	// a token forge on a closed loopback port, never called by this journey.
+	forgeToken := filepath.Join(e.Root, "forge.token")
+	writeFile(t, forgeToken, "itest-forge-token\n", 0o600)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, "[release_pipeline]\nenabled = true\n", 0o600)
+	serverArgs := []string{"--repos-config", reposPath, "--supervisor-config", supCfg,
+		"--forge-api-url", "http://127.0.0.1:1", "--forge-token-file", forgeToken, "--forge-host", "github.com"}
+	srv := e.StartServer(filepath.Join(e.Root, "hub-rc"), dsn, serverArgs...)
 	WaitFor(t, doltWait, "RC lotan-server to list "+liveRepoName, func() bool {
 		code, body := srv.Call(t, http.MethodGet, "/api/v1/repos", nil)
 		return code == http.StatusOK && strings.Contains(string(body), liveRepoName)
@@ -119,11 +129,44 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	if maxVer != latestVer || totalRows != latestRows || distinctRows != latestRows {
 		t.Fatalf("upgraded schema_migrations max=%d rows=%d distinct=%d; want v%d with %d unique rows", maxVer, totalRows, distinctRows, latestVer, latestRows)
 	}
+	upgradedRows := totalRows
 	var preservedJSON string
 	if err := rawDB.QueryRowContext(ctx,
 		`SELECT state_json FROM hub_flow_state WHERE flow_name = $1 AND state_key = $2`,
 		"rc-upgrade", "pre-migration").Scan(&preservedJSON); err != nil || preservedJSON != wantFlowJSON {
 		t.Fatalf("pre-upgrade hub_flow_state row = %q (%v), want %q preserved across v%d->v%d migration", preservedJSON, err, wantFlowJSON, prevVer, latestVer)
+	}
+
+	// 2b. The database rollback: v(N-1)'s migration runner on the RC schema is
+	// a no-op, v(N-1) writes a row there, and the RC server starts on it again
+	// with every row kept and no migration repeated. The RC sandbox's
+	// pg_downgrade stage runs the same with the real v(N-1) binary.
+	srv.Stop()
+	if err := hubstore.MigrateTo(ctx, hubstore.Config{Driver: hubstore.DriverPostgres, DSN: dsn}, prevVer); err != nil {
+		t.Fatalf("v%d migrations on the v%d schema: %v", prevVer, latestVer, err)
+	}
+	const rolledBackJSON = `{"written_by":"v(N-1)"}`
+	if _, err := rawDB.ExecContext(ctx,
+		`INSERT INTO hub_flow_state (flow_name, state_key, schema_version, state_json, updated_at) VALUES ($1, $2, 1, $3, $4)`,
+		"rc-upgrade", "rolled-back", rolledBackJSON, "2026-12-22T00:05:00Z"); err != nil {
+		t.Fatalf("v(N-1) write on the RC schema: %v", err)
+	}
+	srv = e.StartServer(filepath.Join(e.Root, "hub-rc"), dsn, serverArgs...)
+	WaitFor(t, doltWait, "the restarted RC lotan-server to list "+liveRepoName, func() bool {
+		code, body := srv.Call(t, http.MethodGet, "/api/v1/repos", nil)
+		return code == http.StatusOK && strings.Contains(string(body), liveRepoName)
+	})
+	if err := rawDB.QueryRowContext(ctx, `SELECT MAX(version), COUNT(*), COUNT(DISTINCT version) FROM schema_migrations`).Scan(&maxVer, &totalRows, &distinctRows); err != nil {
+		t.Fatalf("query schema_migrations after the rollback: %v", err)
+	}
+	if maxVer != latestVer || totalRows != upgradedRows || distinctRows != upgradedRows {
+		t.Fatalf("schema_migrations after v%d and the RC again: max=%d rows=%d distinct=%d; want v%d with the %d migrations recorded once each", prevVer, maxVer, totalRows, distinctRows, latestVer, upgradedRows)
+	}
+	for key, want := range map[string]string{"pre-migration": wantFlowJSON, "rolled-back": rolledBackJSON} {
+		var got string
+		if err := rawDB.QueryRowContext(ctx, `SELECT state_json FROM hub_flow_state WHERE flow_name = $1 AND state_key = $2`, "rc-upgrade", key).Scan(&got); err != nil || got != want {
+			t.Fatalf("hub_flow_state %s after the rollback and restart = %q (%v), want %q", key, got, err, want)
+		}
 	}
 
 	// 3. Drive a caused-by bead write through RC lotan-server and assert it in real Dolt.

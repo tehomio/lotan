@@ -72,6 +72,12 @@ type FlowReport struct {
 	// whose Cause is listed (ClosesOnClear: an entry marked QuietCleared
 	// closes no sev1).
 	Cleared []string
+	// Standing holds dedup key prefixes the run found still standing
+	// although it did not emit them again: a flow that raises a condition
+	// once (a release run that needs a human) lists what its stored state
+	// still stands behind, so level pruning keeps those and closes the rest.
+	// A key that starts with an entry counts as emitted.
+	Standing []string
 }
 
 // Observed reports whether the run observed repo, so a level escalation of
@@ -82,12 +88,17 @@ func (r FlowReport) Observed(repo string) bool {
 
 // Keeps reports whether flow's run r keeps an escalation of flow, with dedup
 // key own and the keys merged into it, open by level: the run emitted one of
-// its keys, or a merged key belongs to another flow (DedupKeyFlow), whose run
+// its keys (or found it Standing), or a merged key belongs to another flow (DedupKeyFlow), whose run
 // alone can tell that condition is gone.
 func (r FlowReport) Keeps(flow, own string, merged []string) bool {
-	return r.Emitted[own] || slices.ContainsFunc(merged, func(k string) bool {
-		return r.Emitted[k] || DedupKeyFlow(k) != flow
+	return r.emitted(own) || slices.ContainsFunc(merged, func(k string) bool {
+		return r.emitted(k) || DedupKeyFlow(k) != flow
 	})
+}
+
+// emitted reports whether the run emitted key or found it standing.
+func (r FlowReport) emitted(key string) bool {
+	return r.Emitted[key] || slices.ContainsFunc(r.Standing, func(p string) bool { return p != "" && strings.HasPrefix(key, p) })
 }
 
 // DedupKeyFlow is the flow a dedup key belongs to: its first "|" field, the

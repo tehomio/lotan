@@ -404,6 +404,7 @@ func (t *fakeDoltTracker) Create(req doltbeads.CreateBeadRequest) (beads.Record,
 		Priority:    req.Priority,
 		Labels:      slices.Clone(req.Labels),
 		Metadata:    slices.Clone(req.Metadata),
+		Parent:      req.Parent,
 		Status:      beads.StatusOpen,
 	}
 	for _, c := range req.CausedBy {

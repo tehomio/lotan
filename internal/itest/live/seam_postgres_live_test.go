@@ -107,6 +107,9 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	// itaudit:drift-reviewed=pr-697
 	// itaudit:drift-reviewed=lotan-xc5p6.20
 	// itaudit:drift-reviewed=lotan-6yid.12
+	// Release control's cxpa7.20 changes (a person's no re-read before each
+	// action, failed soak results refused) touch no store schema.
+	// itaudit:drift-reviewed=lotan-cxpa7.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",
@@ -121,6 +124,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts",
 			// The drain-deploy-authorization change's hub_deploy_auth
 			// requirements have no canonical heading until it is archived,
 			// so itaudit cannot resolve a ref to them yet; the persistent
@@ -608,6 +612,76 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertReleasePromotion: %v", err)
 	}
+
+	// Release control tables (hub_release_runs, hub_release_steps and
+	// hub_release_train.hold_run_id): a run written on one connection is
+	// driven on the other, an operator step is claimed exactly once, a step
+	// lock held by one instance refuses the other, and the run-scoped hold
+	// survives across connections until it is cleared.
+	run, err := stores[0].CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: "plan-live-1", HubRepoID: rpRepo, State: hubstore.ReleaseRunPreparing,
+		ControlJSON: `{"items":[{"pr":7,"coupling":"none"}]}`, CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("CreateReleaseRun: %v", err)
+	}
+	read := run.UpdatedAt
+	run.State, run.ControlDigest, run.UpdatedAt = hubstore.ReleaseRunMerging, "sha256:live", now.Add(time.Second)
+	if err := stores[1].UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunPreparing, read); err != nil {
+		t.Fatalf("UpdateReleaseRunIfState on the other connection: %v", err)
+	}
+	if err := stores[0].UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunPreparing, read); !errors.Is(err, hubstore.ErrReleaseRunConflict) {
+		t.Fatalf("a stale UpdateReleaseRunIfState = %v; want ErrReleaseRunConflict", err)
+	}
+	step, err := stores[1].CreateReleaseStep(ctx, hubstore.ReleaseStep{
+		RunID: run.RunID, Seq: 8, Kind: "operator", Status: hubstore.ReleaseStepDispatched, CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("CreateReleaseStep: %v", err)
+	}
+	claims := make(chan error, 2)
+	for i := range stores {
+		go func() {
+			claims <- stores[i].TransitionReleaseStepStatus(ctx, step.StepID, hubstore.ReleaseStepDispatched, hubstore.ReleaseStepRunning,
+				fmt.Sprintf("run-%d", i), "{}", now.Add(2*time.Second))
+		}()
+	}
+	var won, lost int
+	for range stores {
+		switch err := <-claims; {
+		case err == nil:
+			won++
+		case errors.Is(err, hubstore.ErrReleaseStepConflict):
+			lost++
+		default:
+			t.Fatalf("racing claims: %v", err)
+		}
+	}
+	if won != 1 || lost != 1 {
+		t.Fatalf("racing claims of one dispatched step: %d won, %d lost; want exactly one claim", won, lost)
+	}
+	if _, err := stores[0].AcquireReleaseStepLock(ctx, step.StepID, "hub-a", now, time.Minute); err != nil {
+		t.Fatalf("AcquireReleaseStepLock hub-a: %v", err)
+	}
+	if _, err := stores[1].AcquireReleaseStepLock(ctx, step.StepID, "hub-b", now.Add(time.Second), time.Minute); !errors.Is(err, hubstore.ErrReleaseStepLocked) {
+		t.Fatalf("AcquireReleaseStepLock hub-b while hub-a holds it = %v; want ErrReleaseStepLocked", err)
+	}
+	if err := stores[0].UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: rpRepo, Mode: hubstore.ModePatchOnly, ReleaseHold: true, UpdatedAt: now, UpdatedBy: "lotan-server"}); err != nil {
+		t.Fatalf("UpsertReleaseTrain: %v", err)
+	}
+	if err := stores[0].SetReleaseTrainHoldRunID(ctx, rpRepo, run.RunID); err != nil {
+		t.Fatalf("SetReleaseTrainHoldRunID: %v", err)
+	}
+	if got, err := stores[1].GetReleaseTrainHoldRunID(ctx, rpRepo); err != nil || got != run.RunID {
+		t.Fatalf("hold_run_id on the other connection = %q, %v; want %s", got, err, run.RunID)
+	}
+	if err := stores[1].ClearReleaseTrainHoldRunID(ctx, rpRepo); err != nil {
+		t.Fatalf("ClearReleaseTrainHoldRunID: %v", err)
+	}
+	if got, err := stores[0].GetReleaseTrainHoldRunID(ctx, rpRepo); err != nil || got != "" {
+		t.Fatalf("hold_run_id after clearing = %q, %v; want empty", got, err)
+	}
+
 	if err := stores[1].DeleteRepo(ctx, rpRepo); err != nil {
 		t.Fatalf("DeleteRepo %s: %v", rpRepo, err)
 	}
@@ -616,6 +690,12 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	promos, prerr := stores[0].ListReleasePromotions(ctx, hubstore.ReleasePromotionFilter{HubRepoID: rpRepo})
 	if err := errors.Join(perr, qerr, prerr); err != nil || len(plans)+len(quals)+len(promos) != 0 {
 		t.Fatalf("after DeleteRepo(%s): %d plans, %d quals, %d promos (%v); want 0 (ON DELETE CASCADE)", rpRepo, len(plans), len(quals), len(promos), err)
+	}
+	if _, err := stores[0].GetReleaseRun(ctx, run.RunID); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("release run after DeleteRepo(%s) = %v; want ErrNotFound (ON DELETE CASCADE)", rpRepo, err)
+	}
+	if _, err := stores[0].GetReleaseStep(ctx, step.StepID); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("release step after DeleteRepo(%s) = %v; want ErrNotFound (ON DELETE CASCADE)", rpRepo, err)
 	}
 	if kept, err := stores[0].ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: rpOther}); err != nil || len(kept) != 1 {
 		t.Fatalf("other repo release plans after DeleteRepo = %+v, %v; want 1 kept", kept, err)

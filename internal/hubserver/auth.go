@@ -751,6 +751,17 @@ func authorizeClient(ctx context.Context, reg *Registry, clientID string) error 
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && !s.publicAPIRoute(r) {
+			// The oidc tier: the release step routes accept only a GitHub
+			// Actions OIDC token, never a hub credential.
+			if action, ok := releaseStepRoute(r); ok {
+				var admitted bool
+				r, admitted = s.authenticateOIDC(w, r, action)
+				if !admitted {
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 			if s.opts.AlertWebhooks != nil {
 				if source, ok := alertWebhookSource(r); ok {
 					var admitted bool
@@ -1066,8 +1077,8 @@ func apiSegments(r *http.Request) ([]string, bool) {
 // humanOnlyRoute reports whether the method and path segments (api v1 <area>
 // ...) are reserved for a human admin: token admin, client forget, approval
 // decisions, release-train open/holds, release-owner take/return,
-// defects/resume, epic acceptance waivers and deploy-auth grants and
-// revocations.
+// release run resume/cancel/confirm, defects/resume, epic acceptance waivers
+// and deploy-auth grants and revocations.
 func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
 		return false
@@ -1093,6 +1104,13 @@ func humanOnlyRoute(method string, seg []string) bool {
 			return true
 		}
 		if len(seg) == 5 && seg[4] == "release-owner" && method != http.MethodGet {
+			return true
+		}
+		// Resume, cancel and step confirmation of a release run.
+		if len(seg) == 7 && seg[4] == "release-runs" && (seg[6] == "resume" || seg[6] == "cancel") {
+			return true
+		}
+		if len(seg) >= 9 && seg[4] == "release-runs" && seg[6] == "steps" && seg[8] == "confirm" {
 			return true
 		}
 		// Blanket deploy authorization is granted and revoked only by a
@@ -1121,7 +1139,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops":
 				return true, seg[3], "", ""
 			}
 		}

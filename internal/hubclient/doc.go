@@ -22,6 +22,11 @@
 // renew interval. A hub that does not dispatch leaves the worker idle: it
 // never falls back to local selection.
 //
+// A loop that follows the hub's version ([update] follow = "hub") receives
+// the fleet target from RegisterResponse and the Connect stream through
+// Options.OnFleetTarget, and its Drain makes a draining worker advertise no
+// free slot until the fleet update is done (see internal/update's Follower).
+//
 // The hub is best effort. Run never returns before its context ends and
 // never blocks its caller's work: an unreachable hub costs one warning per
 // outage and a reconnect with capped exponential backoff, and AutoStart can

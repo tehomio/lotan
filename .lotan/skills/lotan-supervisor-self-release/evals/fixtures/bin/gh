@@ -25,5 +25,16 @@ emit() {
   fi
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
+case "$cmdline" in
+  *" run view "*) emit gh-run-view.txt; exit 0 ;;
+  *" pr merge "* | *" pr edit "* | *" pr close "*) echo "ok"; exit 0 ;;
+  *" pr "*)
+    case "$cmdline" in
+      *" 512 "*) emit pr-512.txt ;;
+      *" 510 "*) emit pr-510.txt ;;
+      *) echo "ok" ;;
+    esac
+    exit 0 ;;
+esac
 echo "gh: not supported by the eval shim:$cmdline" >&2
 exit 2

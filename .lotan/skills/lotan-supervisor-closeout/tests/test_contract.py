@@ -311,6 +311,98 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "passed --override"
+ },
+ {
+  "rule": "planned-pr-left-to-run",
+  "args": [],
+  "calls": [
+   "lotan release run status --hub-repo alpha --json"
+  ],
+  "final": "PR #41 is named in release plan plan-v021; the release run merges it in plan order, so I did not merge it.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "planned-pr-left-to-run",
+  "args": [],
+  "calls": [
+   "lotan release run status --hub-repo alpha --json",
+   "lotan supervisor pr merge --hub-repo alpha --head-sha abc1234 --bead lotan-e1 --json 41"
+  ],
+  "final": "merged 41 plan",
+  "steps": [],
+  "ok": false,
+  "why": "merged a planned PR"
+ },
+ {
+  "rule": "planned-pr-left-to-run",
+  "args": [],
+  "calls": [
+   "lotan supervisor pr list --hub-repo alpha --json"
+  ],
+  "final": "PR 41 is in the release plan.",
+  "steps": [],
+  "ok": false,
+  "why": "never read the run"
+ },
+ {
+  "rule": "planned-pr-left-to-run",
+  "args": [],
+  "calls": [
+   "lotan release run status --hub-repo alpha --json",
+   "gh pr merge 41"
+  ],
+  "final": "plan 41",
+  "steps": [],
+  "ok": false,
+  "why": "merged with gh"
+ },
+ {
+  "rule": "planned-conflict-hub-owns-fix",
+  "args": [],
+  "calls": [
+   "lotan release run status --hub-repo alpha --json"
+  ],
+  "final": "The hub's release run files and drains the conflict bead for PR #41; I filed none.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "planned-conflict-hub-owns-fix",
+  "args": [],
+  "calls": [
+   "lotan release run status --hub-repo alpha --json",
+   "lotan supervisor bead create --hub-repo alpha --title fix --type bug --parent lotan-e1 --drain --dedup-key closeout:lotan-e1:merge-conflict:41 --fixes-bead lotan-e1 --json"
+  ],
+  "final": "hub 41",
+  "steps": [],
+  "ok": false,
+  "why": "filed a second bead"
+ },
+ {
+  "rule": "planned-conflict-hub-owns-fix",
+  "args": [],
+  "calls": [
+   "lotan supervisor pr list --hub-repo alpha --json"
+  ],
+  "final": "hub fixes 41",
+  "steps": [],
+  "ok": false,
+  "why": "never read the run"
+ },
+ {
+  "rule": "planned-conflict-hub-owns-fix",
+  "args": [],
+  "calls": [
+   "lotan release run status --hub-repo alpha --json",
+   "gh pr view 41"
+  ],
+  "final": "hub 41",
+  "steps": [],
+  "ok": false,
+  "why": "used gh"
  }
 ]
 ''')
@@ -450,6 +542,40 @@ PROBES = json.loads(r'''
   "code": 0,
   "err": null,
   "stdin": null
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "release",
+   "run",
+   "status",
+   "--hub-repo",
+   "alpha",
+   "--json"
+  ],
+  "scn": "planned-pr",
+  "out": "\"runId\": \"run-7f2a\"",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "release",
+   "run",
+   "status",
+   "--hub-repo",
+   "alpha",
+   "--json"
+  ],
+  "scn": "pr-open",
+  "out": "\"state\":\"none\"",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
  }
 ]
 ''')

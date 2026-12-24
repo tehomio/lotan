@@ -261,3 +261,30 @@ func TestReleasePleaseComponent(t *testing.T) {
 		}
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-drift-reviewed: lotan-cxpa7.19
+func TestCheckHoldRunScopedException(t *testing.T) {
+	tests := []struct {
+		name  string
+		hold  Hold
+		runID string
+		want  bool
+	}{
+		{"no hold admits everything", NewHold(false, "run-1", "aaron", "lotan-server"), "", true},
+		{"a hold refuses an ordinary PR", NewHold(true, "run-1", "lotan-server", "lotan-server"), "", false},
+		{"the hub's run hold admits its own run", NewHold(true, "run-1", "lotan-server", "lotan-server"), "run-1", true},
+		{"the hub's run hold refuses another run", NewHold(true, "run-1", "lotan-server", "lotan-server"), "run-2", false},
+		{"a person's hold has no exception", NewHold(true, "", "aaron", "lotan-server"), "run-1", false},
+		{"a stale run id under a person's hold has no exception", NewHold(true, "run-1", "aaron", "lotan-server"), "run-1", false},
+		{"a blank writer is never the hub", NewHold(true, "run-1", " ", "", "lotan-server"), "run-1", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, why := CheckHold(tc.hold, tc.runID)
+			if ok != tc.want || (!ok && why != "release_hold") {
+				t.Fatalf("CheckHold = %v, %q; want %v", ok, why, tc.want)
+			}
+		})
+	}
+}

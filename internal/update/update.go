@@ -49,6 +49,9 @@
 //     explicit CLI reconcile always writes its own payload and records its
 //     own version, older or not; a newer loop's next start brings the scope
 //     back up.
+//   - A pinned Request.Version installs exactly that published release (a hub
+//     fleet target; see Follower in hub_follow.go), still subject to
+//     hold.json and never older than the running version.
 //   - No lock on the swap: concurrent loops each stage their own temp dir;
 //     the last rename wins with identical bytes. Asset reconciles by a
 //     release build (CLI and watch alike) take the scope's record flock and
@@ -78,6 +81,12 @@ type Request struct {
 	JSON     bool             // child prints its JSON document
 	Runner   process.Runner   // nil = process.Default
 	Channel  Channel          // which releases to follow; "" = ChannelStable
+	// Version pins the exact release to install (no leading "v"), as a hub
+	// fleet target names it; "" takes the newest release on Channel. A
+	// pinned version must be a published, non-draft v<Version> release and
+	// is still subject to hold.json; one not newer than Current is never
+	// installed (a downgrade is a Rollback).
+	Version string
 	// BeforeReconcile and AfterReconcile are optional hooks run by the
 	// release watch's start-of-image reconcile (migration before user-core
 	// reconcile; registered consumer renders and checkout retirement after).
@@ -157,7 +166,9 @@ var executable = reload.Executable
 
 // AssetsArgv is the child command that reconciles the user scope's assets.
 // The argv and the child's exit statuses (see ExitRefused) are a stable
-// cross-version contract a release must never renumber or drop.
+// cross-version contract a release must never renumber or drop. With no
+// repository (repoRoot "", a supervisor-only host reconciling the user
+// scope) the argv carries no --repo, as the rollback's reconcile does.
 func AssetsArgv(exe, repoRoot string, _ install.Target, asJSON bool) []string {
 	argv := []string{exe}
 	if repoRoot != "" {
@@ -170,8 +181,8 @@ func AssetsArgv(exe, repoRoot string, _ install.Target, asJSON bool) []string {
 	return argv
 }
 
-// Apply swaps in the newest release on req.Channel when it is newer than
-// req.Current, then has the new binary reconcile each target's assets.
+// Apply swaps in the newest release on req.Channel (or exactly req.Version,
+// when pinned) when it is newer than req.Current, then has the new binary reconcile each target's assets.
 func Apply(req Request) (Result, error) {
 	cur, err := ParseVersion(req.Current)
 	if err != nil {
@@ -189,6 +200,12 @@ func Apply(req Request) (Result, error) {
 		return Result{From: cur.String(), Exe: exe}, err
 	}
 	newest, ok := NewestReleaseIn(rels, req.Channel)
+	if req.Version != "" {
+		if newest, err = pinnedRelease(rels, req.Version); err != nil {
+			return Result{From: cur.String(), Exe: exe}, err
+		}
+		ok = true
+	}
 	if !ok || Compare(newest.Version, cur) <= 0 {
 		return Result{From: cur.String(), To: cur.String(), Exe: exe}, nil
 	}
@@ -274,6 +291,23 @@ func Apply(req Request) (Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// pinnedRelease is the published, non-draft v<version> release among rels.
+func pinnedRelease(rels []Release, version string) (ResolvedRelease, error) {
+	want, err := ParseVersion(version)
+	if err != nil {
+		return ResolvedRelease{}, fmt.Errorf("pinned version: %w", err)
+	}
+	for _, rel := range rels {
+		if rel.Draft {
+			continue
+		}
+		if v, ok := parseTag(rel.Tag); ok && Compare(v, want) == 0 {
+			return ResolvedRelease{Tag: rel.Tag, Version: v}, nil
+		}
+	}
+	return ResolvedRelease{}, fmt.Errorf("pinned version %s is not a published release of %s", version, ReleaseRepo)
 }
 
 // applyDefaults resolves the binary to replace and the runner to use.

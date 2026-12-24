@@ -5,6 +5,7 @@ package hubforge
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1648,6 +1649,320 @@ func (c *Client) CreatePR(ctx context.Context, repo hubstore.Repo, head, base, t
 		return nil, errors.New("hubforge: GitHub did not return the opened pull request's number")
 	}
 	return &CreatedPR{Number: out.Number, URL: out.HTMLURL}, nil
+}
+
+// ---- workflow dispatch and rerun ----
+
+// workflowIDPattern is a workflow's file name (build.yml) or numeric id, the
+// two forms the dispatch and runs endpoints accept; neither can inject into
+// an API path.
+var workflowIDPattern = regexp.MustCompile(`^(?:[A-Za-z0-9._-]+\.ya?ml|[0-9]+)$`)
+
+func checkWorkflow(workflow string) error {
+	if !workflowIDPattern.MatchString(workflow) || strings.HasPrefix(workflow, ".") {
+		return fmt.Errorf("hubforge: %q is not a workflow file name or id", workflow)
+	}
+	return nil
+}
+
+// DispatchWorkflow starts workflow (a file name such as infra_deploy_safe.yml,
+// or its numeric id) on ref (a branch or tag) with the given string inputs
+// (POST /actions/workflows/{workflow}/dispatches). GitHub answers 204 with no
+// run id, so the caller finds the run it started with ListWorkflowFileRuns. The
+// call is never repeated by the client: a dispatch is not idempotent.
+func (c *Client) DispatchWorkflow(ctx context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
+	if err := checkWorkflow(workflow); err != nil {
+		return err
+	}
+	if err := checkBranch(ref); err != nil {
+		return err
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return err
+	}
+	req := map[string]any{"ref": ref}
+	if len(inputs) > 0 {
+		req["inputs"] = inputs
+	}
+	p := c.repoPath(rr, "/actions/workflows/"+workflow+"/dispatches")
+	return c.do(ctx, http.MethodPost, p, nil, req, nil)
+}
+
+// WorkflowRunQuery narrows ListWorkflowFileRuns. Zero fields match everything.
+type WorkflowRunQuery struct {
+	// Event is the triggering event, e.g. "workflow_dispatch".
+	Event string
+	// Branch is the run's head branch.
+	Branch string
+	// Since keeps runs created at or after it.
+	Since time.Time
+}
+
+// workflowListPages is how many pages of 100 ListWorkflowFileRuns reads.
+const workflowListPages = 2
+
+// ListWorkflowFileRuns is the runs of workflow (a file name or numeric id),
+// newest first, up to 200, narrowed by q. It is how a dispatch whose call
+// returned no run id is looked up. A failed read is an error, never an empty
+// success.
+func (c *Client) ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, workflow string, q WorkflowRunQuery) ([]github.WorkflowRun, error) {
+	if err := checkWorkflow(workflow); err != nil {
+		return nil, err
+	}
+	if q.Branch != "" {
+		if err := checkBranch(q.Branch); err != nil {
+			return nil, err
+		}
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	vals := url.Values{"per_page": {strconv.Itoa(perPage)}}
+	if q.Event != "" {
+		vals.Set("event", q.Event)
+	}
+	if q.Branch != "" {
+		vals.Set("branch", q.Branch)
+	}
+	if !q.Since.IsZero() {
+		vals.Set("created", ">="+q.Since.UTC().Format(time.RFC3339))
+	}
+	var runs []runWire
+	start := c.endpoint(c.repoPath(rr, "/actions/workflows/"+workflow+"/runs"), vals)
+	err = c.pages(ctx, start, workflowListPages, func(body []byte) error {
+		var page struct {
+			Runs []runWire `json:"workflow_runs"`
+		}
+		if err := decode(body, &page); err != nil {
+			return err
+		}
+		runs = append(runs, page.Runs...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toWorkflowRuns(runs), nil
+}
+
+// RerunFailedJobs reruns the failed jobs of workflow run runID, and the jobs
+// that depend on them (POST /actions/runs/{id}/rerun-failed-jobs). A run that
+// is still in progress is refused by GitHub (an *APIError).
+func (c *Client) RerunFailedJobs(ctx context.Context, repo hubstore.Repo, runID int64) error {
+	return c.rerun(ctx, repo, runID, "/rerun-failed-jobs")
+}
+
+// RerunWorkflowRun reruns every job of workflow run runID (POST
+// /actions/runs/{id}/rerun), for a run that has no failed job to rerun, such
+// as one that ended with no jobs.
+func (c *Client) RerunWorkflowRun(ctx context.Context, repo hubstore.Repo, runID int64) error {
+	return c.rerun(ctx, repo, runID, "/rerun")
+}
+
+func (c *Client) rerun(ctx context.Context, repo hubstore.Repo, runID int64, suffix string) error {
+	if runID <= 0 {
+		return fmt.Errorf("hubforge: workflow run id %d is not positive", runID)
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, c.repoPath(rr, "/actions/runs/"+strconv.FormatInt(runID, 10)+suffix), nil, nil, nil)
+}
+
+// ---- branch commits ----
+
+// ErrCommitConflict means CommitFile's target moved: the file's blob is no
+// longer the one the caller read, or the branch head moved under the write.
+// Nothing was committed; read the file again and decide.
+var ErrCommitConflict = errors.New("hubforge: the file changed since it was read")
+
+// RepoFile is one file as GetFile read it.
+type RepoFile struct {
+	Path string
+	// Content is the decoded file.
+	Content []byte
+	// BlobSHA is the file's blob id, which CommitFile needs to replace it.
+	BlobSHA string
+}
+
+// checkRepoPath refuses a repo-relative file path that is empty, absolute,
+// relative-escaping or carries control characters.
+func checkRepoPath(p string) error {
+	if p == "" || strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") {
+		return fmt.Errorf("hubforge: file path %q is not a repo-relative file", p)
+	}
+	if strings.IndexFunc(p, unicode.IsControl) >= 0 {
+		return errors.New("hubforge: file path has control characters")
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return errors.New("hubforge: file path has an empty or relative segment")
+		}
+	}
+	return nil
+}
+
+// GetFile reads the file at p on ref (a branch, tag or commit) from the
+// contents API. A directory, a symlink or a file too large for the API
+// (over 1 MB) is an error.
+func (c *Client) GetFile(ctx context.Context, repo hubstore.Repo, ref, p string) (*RepoFile, error) {
+	if err := checkRepoPath(p); err != nil {
+		return nil, err
+	}
+	if err := checkBranch(ref); err != nil {
+		return nil, err
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Type     string `json:"type"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+		SHA      string `json:"sha"`
+	}
+	q := url.Values{"ref": {ref}}
+	if err := c.do(ctx, http.MethodGet, c.repoPath(rr, "/contents/"+escapeBranch(p)), q, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Type != "file" || out.Encoding != "base64" || !isHexSHA(out.SHA) {
+		return nil, fmt.Errorf("hubforge: %s is not a readable file on %s", p, ref)
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.NewReplacer("\n", "", "\r", "").Replace(out.Content))
+	if err != nil {
+		return nil, errors.New("hubforge: a GitHub file body is unreadable")
+	}
+	return &RepoFile{Path: p, Content: data, BlobSHA: out.SHA}, nil
+}
+
+// CommitFile commits content as the whole of file p on branch with message
+// (PUT /contents/{path}) and returns the new commit's id. blobSHA is the blob
+// of the version being replaced (RepoFile.BlobSHA), so a file that changed
+// since it was read is ErrCommitConflict and nothing is written; an empty
+// blobSHA creates a new file. The branch must exist; the commit is made by
+// the forge credential and never forced.
+func (c *Client) CommitFile(ctx context.Context, repo hubstore.Repo, branch, p, message string, content []byte, blobSHA string) (string, error) {
+	if err := checkBranch(branch); err != nil {
+		return "", err
+	}
+	if err := checkRepoPath(p); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(message) == "" {
+		return "", errors.New("hubforge: commit message is empty")
+	}
+	if blobSHA != "" && !isHexSHA(blobSHA) {
+		return "", errors.New("hubforge: commit refused: blob SHA is not an object id")
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return "", err
+	}
+	req := map[string]string{
+		"message": message, "branch": branch,
+		"content": base64.StdEncoding.EncodeToString(content),
+	}
+	if blobSHA != "" {
+		req["sha"] = blobSHA
+	}
+	full := c.endpoint(c.repoPath(rr, "/contents/"+escapeBranch(p)), nil)
+	res, tok, err := c.sendRaw(ctx, http.MethodPut, full, req)
+	if err != nil {
+		return "", err
+	}
+	if res.status < 200 || res.status > 299 {
+		apiErr := newAPIError(res.status, res.body, tok)
+		if res.status == http.StatusConflict {
+			return "", fmt.Errorf("%w: %w", ErrCommitConflict, apiErr)
+		}
+		return "", apiErr
+	}
+	var out struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := decode(res.body, &out); err != nil {
+		return "", err
+	}
+	if !isHexSHA(out.Commit.SHA) {
+		return "", errors.New("hubforge: GitHub returned a commit that is not a commit id")
+	}
+	return out.Commit.SHA, nil
+}
+
+// ---- revert pull request ----
+
+// ErrRevertConflict means the commit does not revert cleanly on its base
+// branch; no branch was pushed and no pull request opened. The wrapped
+// message names the conflicting files.
+var ErrRevertConflict = errors.New("hubforge: the revert conflicts")
+
+// CommitReverter reverts one commit onto a new branch of the forge repository;
+// *hubcloseout.Mirrors is the production one.
+type CommitReverter interface {
+	RevertCommit(ctx context.Context, repo hubstore.Repo, req hubcloseout.RevertRequest) (hubcloseout.RevertResult, error)
+}
+
+// RevertPRRequest is one revert pull request to open.
+type RevertPRRequest struct {
+	// Commit is the commit to revert: the merge (or squash) commit on Base.
+	Commit string
+	// Base is the branch the commit is on and the pull request targets.
+	Base string
+	// Branch is the branch the revert is pushed to and the pull request is
+	// opened from. Its name is the idempotency key: see OpenRevertPR.
+	Branch string
+	Title  string
+	Body   string
+}
+
+// OpenRevertPR opens one pull request that reverts req.Commit, so everything
+// the commit changed goes back together. It first looks for an open pull
+// request from req.Branch and returns that one unchanged, so a caller that
+// restarted after opening it adopts it instead of opening a second. Otherwise
+// it has rev push the revert to req.Branch (reusing a branch an earlier try
+// already pushed) and opens the pull request. A revert that conflicts is
+// ErrRevertConflict, with nothing pushed or opened.
+func (c *Client) OpenRevertPR(ctx context.Context, repo hubstore.Repo, rev CommitReverter, req RevertPRRequest) (*CreatedPR, error) {
+	if rev == nil {
+		return nil, errors.New("hubforge: revert pull request needs a reverter")
+	}
+	if err := checkBranch(req.Branch); err != nil {
+		return nil, err
+	}
+	if err := checkBranch(req.Base); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Title) == "" {
+		return nil, errors.New("hubforge: pull request title is empty")
+	}
+	rr, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	var open []prWire
+	q := url.Values{"state": {"open"}, "head": {rr.owner + ":" + req.Branch}, "per_page": {"2"}}
+	if err := c.do(ctx, http.MethodGet, c.repoPath(rr, "/pulls"), q, nil, &open); err != nil {
+		return nil, err
+	}
+	for _, w := range open {
+		if w.Number > 0 && w.Head.Ref == req.Branch {
+			return &CreatedPR{Number: w.Number, URL: w.HTMLURL}, nil
+		}
+	}
+	res, err := rev.RevertCommit(ctx, repo, hubcloseout.RevertRequest{Commit: req.Commit, Base: req.Base, Branch: req.Branch})
+	if err != nil {
+		return nil, err
+	}
+	if res.Conflict {
+		return nil, fmt.Errorf("%w: %s", ErrRevertConflict, strings.Join(res.Files, ", "))
+	}
+	return c.CreatePR(ctx, repo, req.Branch, req.Base, req.Title, req.Body, false)
 }
 
 // ---- releases ----

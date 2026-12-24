@@ -34,6 +34,8 @@ case "$cmdline" in
   *" supervisor bead list "*) echo '{"beads":[]}' ;;
   *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
   *" supervisor bead create "*) echo '{"id":"lotan-fix1","drained":true}' ;;
+  *" release run status "*)
+    if [ -f "$data/release-run.json" ]; then emit release-run.json; else echo '{"schema":"lotan.release.run/v1","hubRepoId":"alpha","state":"none"}'; fi ;;
   *" supervisor escalation "*) echo '{"id":"esc-1","status":"recorded"}' ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac
