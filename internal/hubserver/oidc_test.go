@@ -551,6 +551,7 @@ absolute_timeout = "4h"
 	}
 }
 
+// @spec-drift-reviewed: lotan-tkyh
 // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestOIDCSessionCookieOnAnHTTPSPublicURLIsSecureAndHostPrefixed(t *testing.T) {
 	h := startOIDCHub(t, "", Options{})
