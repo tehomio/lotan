@@ -337,6 +337,53 @@ func TestScopedTokensCannotReachAnUncoveredSupervisor(t *testing.T) {
 	nothingOn(t, s1.ended, "the all-repo S1 stream")
 }
 
+// TestAllRepoHeartbeatKeepsSupervisorScope: an all-repo admin's heartbeat on
+// an existing supervisor refreshes it without widening its scope, so the
+// supervisor's own scoped token still heartbeats and connects; a refusal
+// names how to recover.
+func TestAllRepoHeartbeatKeepsSupervisorScope(t *testing.T) {
+	h := startScopeHub(t, nil)
+	hb := h.base + "/api/v1/supervisors/heartbeat"
+	for _, step := range []struct{ name, tok string }{
+		{"scoped supervisor creates S7", h.scopedSup},
+		{"all-repo admin refreshes S7", h.all},
+		{"scoped supervisor heartbeats S7", h.scopedSup},
+	} {
+		if code, body := apiJSON(t, http.MethodPost, hb, step.tok, `{"supervisorId":"S7","host":"box-b"}`); code != http.StatusOK {
+			t.Fatalf("%s = %d %v, want 200", step.name, code, body)
+		}
+	}
+	first := h.supervisor(t, h.scopedSup, supHello("S7"))
+	if code, body := apiJSON(t, http.MethodPost, h.base+"/api/v1/supervisors/S7/messages", h.scoped, `{"text":"hello S7"}`); code != http.StatusNoContent {
+		t.Fatalf("scoped admin message to S7 = %d %v, want 204", code, body)
+	}
+	if got := recv(t, first.commands).GetMessage().GetText(); got != "hello S7" {
+		t.Fatalf("S7 received %q", got)
+	}
+	if code, body := apiJSON(t, http.MethodPost, hb, h.all, `{"supervisorId":"S7","host":"box-b"}`); code != http.StatusOK {
+		t.Fatalf("all-repo heartbeat of a connected S7 = %d %v, want 200", code, body)
+	}
+	h.supervisor(t, h.scopedSup, supHello("S7"))
+	if err := recv(t, first.ended); status.Code(err) != codes.Aborted {
+		t.Fatalf("first S7 stream ended with %v, want Aborted (replaced by its own token)", err)
+	}
+
+	// A record an all-repo token created stays out of reach, and the refusal
+	// names the recovery.
+	if code, body := apiJSON(t, http.MethodPost, hb, h.all, `{"supervisorId":"S8"}`); code != http.StatusOK {
+		t.Fatalf("all-repo heartbeat creating S8 = %d %v, want 200", code, body)
+	}
+	recovery := "lotan supervisor heartbeat --id S8 --offline"
+	code, body := apiJSON(t, http.MethodPost, hb, h.scopedSup, `{"supervisorId":"S8"}`)
+	if msg, _ := body["message"].(string); code != http.StatusForbidden || !strings.Contains(msg, recovery) {
+		t.Fatalf("scoped heartbeat of S8 = %d %v, want 403 naming %q", code, body, recovery)
+	}
+	err := supervisorConnectErr(t, h.hub(t, h.scopedSup), supHello("S8"))
+	if status.Code(err) != codes.PermissionDenied || !strings.Contains(status.Convert(err).Message(), recovery) {
+		t.Fatalf("scoped SupervisorConnect as S8 = %v, want PermissionDenied naming %q", err, recovery)
+	}
+}
+
 // TestSupervisorEventsEndWhenScopeWidens: a scoped admin's supervisor event
 // stream ends as soon as an all-repo credential widens the supervisor's
 // scope, without waiting for the supervisor to push anything.
