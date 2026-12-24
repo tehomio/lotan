@@ -618,6 +618,7 @@ func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID 
 			return b.ID != bead && re.MatchString(b.Title+"\n"+b.Description)
 		})
 	case closeoutBeadRule(e, bead):
+		sev1 := escalationSev1(e)
 		postMerge := f.postMerge(bead)
 		fix = f.activeFix(func(b beads.Record) bool {
 			// An epic container is no fix, nor is a post-merge child: it
@@ -628,7 +629,8 @@ func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID 
 			if _, pm := postMerge[b.ID]; pm {
 				return false
 			}
-			return b.Parent == bead || strings.Contains(b.Title, bead)
+			// A bead that only mentions the epic never parks a sev1.
+			return b.Parent == bead || (!sev1 && strings.Contains(b.Title, bead))
 		})
 	}
 	parked := e.GetDisposition() == escalationDispParked
@@ -786,8 +788,8 @@ func (f *repoFacts) prGone(ctx context.Context, n int) bool {
 // workflowPassed reports whether the latest completed run of workflow name on
 // the repository's default branch succeeded and started after since (the
 // escalation's creation), and that branch. A run list that cannot be read,
-// holds no run of name, or holds runs of two workflows sharing that name is
-// not a pass, nor is any run when since is unknown (zero): an older success
+// holds no run of name, holds a run of name with no workflow id, or holds
+// runs of two workflows sharing that name is not a pass, nor is any run when since is unknown (zero): an older success
 // says nothing about the failure the escalation is about. A conditional poll
 // answered "not modified" reuses the runs read last time.
 func (f *repoFacts) workflowPassed(ctx context.Context, name string, since time.Time) (branch string, passed bool) {
@@ -801,9 +803,12 @@ func (f *repoFacts) workflowPassed(ctx context.Context, name string, since time.
 		if !strings.EqualFold(strings.TrimSpace(run.Workflow), strings.TrimSpace(name)) || !strings.EqualFold(run.Branch, branch) {
 			continue
 		}
+		if run.WorkflowID == 0 {
+			return branch, false // an unknown workflow: not sure it is the one that failed
+		}
 		if latest == nil {
 			latest = &f.runs[i]
-		} else if run.WorkflowID != 0 && latest.WorkflowID != 0 && run.WorkflowID != latest.WorkflowID {
+		} else if run.WorkflowID != latest.WorkflowID {
 			return branch, false // two workflows share the name: not sure which one failed
 		}
 	}

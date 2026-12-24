@@ -499,6 +499,74 @@ func TestQuietAlertNeverClosesASev1(t *testing.T) {
 	}
 }
 
+// TestWorseAlertNeverLowersASev1 drives the real alerts flow: the supervisor
+// marks a warning alert redundancy at risk (a sev1), the operator parks or
+// answers it, and the same alert fires again as major. Getting worse reopens
+// the card and keeps it sev1 with redundancy still at risk: the new wake's
+// own facts (a major, nothing named at risk) never lower it.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestWorseAlertNeverLowersASev1(t *testing.T) {
+	for _, settle := range []string{"parked", "answered", "answered and dismissed"} {
+		t.Run(settle, func(t *testing.T) {
+			ctx := context.Background()
+			clock := newFakeClock()
+			es := NewEscalationStore(NewStore(testHome(t)), clock)
+			flow := &supervisorflows.AlertsFlow{StateStore: &supervisorflows.FakeAlertsStateStore{}}
+			src := config.AlertSource{Enabled: true, Provider: "grafana", Transport: "http", TargetRepo: "hub-1", ChannelPatterns: config.StringList{"alerts-*"}}
+			env := supervisorflows.Env{Config: config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}, Guardrails: config.DefaultGuardrails()}
+			seed := func(id, severity string) seedResult {
+				t.Helper()
+				env.Now = clock.Now()
+				msg := supervisorflows.AlertsFeedMessage{ID: id, ChannelName: "alerts-grafana", Timestamp: clock.Now().Format(time.RFC3339),
+					Fingerprint: "nas-fan", Severity: severity, State: "firing", Title: "NAS fan stopped"}
+				res, err := flow.IngestMessages(ctx, env, "grafana", "webhook:grafana", src, []supervisorflows.AlertsFeedMessage{msg})
+				if err != nil || len(res.Wakes) != 1 {
+					t.Fatalf("IngestMessages(%s) = %+v, %v, want one wake", severity, res.Wakes, err)
+				}
+				e := res.Wakes[0].Normalize(supervisorflows.AlertsFlowName, clock.Now())
+				var out seedResult
+				if _, err := es.Store.Update(func(s *RuntimeState) { out = seedEscalation(s, e, false, clock.Now(), time.Time{}) }); err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			first := seed("m1", "warning")
+			rec, err := es.Update(ctx, first.ID, EscalationFields{AtRisk: []string{"redundancy"}, Escalate: true})
+			if err != nil || rec.Severity != supervisorflows.Sev1 {
+				t.Fatalf("Update = %+v, %v, want a sev1", rec, err)
+			}
+			if settle == "parked" {
+				_, err = es.Park(ctx, rec.ID, "replacement fan ordered", "fan replaced")
+			} else {
+				_, err = es.Answer(ctx, rec.ID, "replacement fan ordered", "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if settle == "answered and dismissed" { // only the answer memory is left
+				if _, err := es.Resolve(ctx, rec.ID, "dismissed", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			clock.Advance(10 * time.Minute)
+			res := seed("m2", "major")
+			if res.ID == "" || res.WhatChanged == "" {
+				t.Fatalf("major firing = %+v, want it to reopen the card", res)
+			}
+			st, err := es.Store.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := escalationByID(t, st, res.ID)
+			if !got.NeedsDecision() || got.Severity != supervisorflows.Sev1 || !slices.Contains(got.AtRisk, "redundancy") {
+				t.Fatalf("after the major firing = %+v, want a sev1 needs_decision with redundancy at risk", got)
+			}
+		})
+	}
+}
+
 // TestWarningDiskAlertOpensASev1Card drives the real alerts flow into the
 // runner: a failing-disk alert labelled only "warning" is an actionable
 // new-alert wake, and still opens a sev1 card at once.

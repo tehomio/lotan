@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1403,22 +1404,30 @@ func TestAlertsQuietWebhookAlertClearsNonCriticalOnly(t *testing.T) {
 // TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord pins that a
 // failing disk, scrub errors and a stale or failed backup are sev1 with
 // redundancy and data at risk whatever severity word the alert carries (a
-// warning, none, or one the hub does not know), while a slow scrub or a
-// capacity warning is not.
+// warning, info, none, or one the hub does not know) and whatever capacity
+// words come with it, on AlertsFlow and on the defects path (AlertSev1Wake),
+// while a slow scrub or a capacity warning is not.
 //
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 	flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}}
 	env := Env{Config: config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}, Now: testNow, Guardrails: config.DefaultGuardrails()}
-	faults := []string{"ProxmoxSmartSectorErrors", "ProxmoxSmartMediaErrors", "ProxmoxSmartSelfTestFailed",
-		"TruenasScrubErrors", "PbsBackupStale", "PbsVerifyFailed"}
+	faults := map[string]string{ // title: body
+		"ProxmoxSmartSectorErrors": "disk usage normal", "ProxmoxSmartMediaErrors": "", "ProxmoxSmartSelfTestFailed": "",
+		"ProxmoxSMARTSelfTestFailed": "", "TruenasScrubErrors": "(40 % done)", "PbsBackupStale": "Last backup of vm/101 is 30h old; datastore 81% full",
+		"pbs_backup_stale": "", "PbsVerifyFailed": "quota ok",
+	}
 	calm := []string{"Scrub took longer than usual", "PBS datastore usage above 90%", "API p99 latency high"}
 	var msgs []AlertsFeedMessage
-	for _, word := range []string{"warning", "", "unusual"} {
-		for i, title := range append(slices.Clone(faults), calm...) {
+	for _, word := range []string{"warning", "", "info", "none", "unusual"} {
+		for i, title := range append(slices.Sorted(maps.Keys(faults)), calm...) {
 			m := alertMsg(fmt.Sprintf("%s-%d", word, i), "alerts-infra", "firing")
-			m.Fingerprint, m.Severity, m.Title, m.Body = fmt.Sprintf("%s-%d", word, i), word, title, ""
+			m.Fingerprint, m.Severity, m.Title, m.Body = fmt.Sprintf("%s-%d", word, i), word, title, faults[title]
 			msgs = append(msgs, m)
+			_, fault := faults[title]
+			if _, ok := AlertSev1Wake("grafana", m, "hub-1"); ok != fault {
+				t.Errorf("%s (%q): AlertSev1Wake ok = %v, want a sev1 wake only for a fault", title, word, ok)
+			}
 		}
 	}
 	res, err := flow.IngestMessages(context.Background(), env, "grafana", "webhook:grafana", webhookSource(), msgs)
@@ -1428,7 +1437,7 @@ func TestStorageAndBackupFaultsAreSev1WhateverTheirSeverityWord(t *testing.T) {
 	for _, w := range res.Wakes {
 		title, word := w.Facts["title"].(string), w.Facts["alert_severity"]
 		sev, atRisk, impact := Classify(w.Flow, w.Kind, w.Severity, w.Facts)
-		if slices.Contains(faults, title) {
+		if _, fault := faults[title]; fault {
 			if sev != Sev1 || !slices.Equal(atRisk, []string{AtRiskData, AtRiskRedundancy}) || impact == "" {
 				t.Errorf("%s (%q): Classify = %s %v %q, want sev1 with data and redundancy at risk", title, word, sev, atRisk, impact)
 			}

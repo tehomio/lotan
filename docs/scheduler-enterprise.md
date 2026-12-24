@@ -920,8 +920,10 @@ Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity
 paging alert naming a pool or disk fault, or any alert naming storage or a backup together with
 something wrong with it (errors, failed, degraded, faulted, stale, missing, ...), such as
 `ProxmoxSmartSectorErrors`, `ProxmoxSmartMediaErrors`, `ProxmoxSmartSelfTestFailed`,
-`TruenasScrubErrors`, `PbsBackupStale` or `PbsVerifyFailed` (an alert name is split into words
-first). A capacity warning (space, usage, quota, a percentage) is none. Its actionable `new-alert`
+`TruenasScrubErrors`, `PbsBackupStale` or `PbsVerifyFailed` (an alert name, camel case with
+all-caps runs such as `ProxmoxSMARTSelfTestFailed` or snake case such as `pbs_backup_stale`, is
+split into words first). A named fault wins over capacity words in the same alert (`datastore 81%
+full`); a capacity warning (space, usage, quota, a percentage) with no named fault is none. Its actionable `new-alert`
 wake still opens a card, as every sev1 wake does. With the defects flow hosted, a webhook alert goes
 to `DefectsFlow` instead of `AlertsFlow`; one that is a sev1 still wakes the supervisor with a sev1
 `new-alert` wake (`supervisorflows.AlertSev1Wake`), and its `resolved` message closes that card.
@@ -1445,7 +1447,9 @@ and never as `triaging`. The record also carries `impact`, `at_risk`, a
 a `cause` (`alert:<source>|<key>`, `pr:#N`, `bead:<id>`, `workflow:<name>`,
 `approval:<id>`). One subject is open once: a later wake or record on the
 same subject (another Renovate head SHA, another run of the bead) merges into
-the open record, which takes the new state only when it is worse. A flow
+the open record, which takes the new state only when it is worse; getting
+worse never lowers anything else: the record keeps the higher severity, alert
+severity and `condition_rank`, and the union of the `at_risk` classes. A flow
 that reports a cause cleared (`Env.Clear`) closes the records with that
 cause. An operator's answer (`escalation answer`, or the Hub's answer
 command) marks the record `answered` and is remembered by subject for 30
@@ -1579,9 +1583,10 @@ card already covers (reason `approval <id> pending`: the card is where the
 operator sees it), and one whose `workflow:<name>` cause had its latest
 completed default-branch run of that workflow succeed after the escalation's
 `created_at` (`ListWorkflowRuns`; a `304` reuses the last runs; an older
-success, or runs of two workflows sharing the name, close nothing). A sev1
+success, a run with no workflow id, or runs of two workflows sharing the name, close nothing). A sev1
 (or an escalation with no severity) is never resolved for a pending card nor
-parked for a fix bead that names its pull request; one parked that way before
+parked for a fix bead that names its pull request or its closeout epic (only a
+child of the epic parks it); one parked that way before
 is returned to `needs_decision`. Every escalation the pass leaves open is stamped checked. A cause
 a hub flow run, or an alert webhook batch, reports gone (`FlowReport.Cleared`,
 `AlertsIngestResult.Cleared`) resolves the escalations with that cause at once

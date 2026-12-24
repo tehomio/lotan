@@ -1295,12 +1295,13 @@ func alertPages(severity string) bool {
 }
 
 // storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
-// from a capacity warning, which risks neither redundancy nor data. A paging
-// alert is a fault on any storageFaultRE word. Any other alert (a warning, or
-// no or an unknown severity word) is one when it names storage or backups
+// from a capacity warning, which risks neither redundancy nor data. Any alert
+// whatever its severity word is a fault when it names storage or backups
 // (storageThingRE) and something wrong with them (storageWrongRE): a failing
-// disk, scrub errors, a stale or failed backup or verification. Alert names
-// such as ProxmoxSmartSectorErrors or PbsBackupStale are split into words
+// disk, scrub errors, a stale or failed backup or verification. A named fault
+// wins over capacity words ("datastore 81% full"). Else a paging alert is a
+// fault on any storageFaultRE word unless it speaks of capacity. Alert names
+// such as ProxmoxSMARTSelfTestFailed or pbs_backup_stale are split into words
 // first.
 var (
 	storageFaultRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
@@ -1308,17 +1309,16 @@ var (
 	storageWrongRE    = regexp.MustCompile(`(?i)\b(errors?|fail\w*|degraded|faulted|unavail\w*|offline|removed|checksum|corrupt\w*|reallocated|uncorrectable|stale|missing|overdue)\b`)
 	storageCapacityRE = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
 	camelBoundaryRE   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	acronymBoundaryRE = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
 )
 
 func storageFault(pages bool, texts ...string) bool {
-	text := camelBoundaryRE.ReplaceAllString(strings.Join(texts, "\n"), "$1 $2")
-	if storageCapacityRE.MatchString(text) {
-		return false
-	}
-	if pages && storageFaultRE.MatchString(text) {
+	text := strings.ReplaceAll(strings.Join(texts, "\n"), "_", " ")
+	text = acronymBoundaryRE.ReplaceAllString(camelBoundaryRE.ReplaceAllString(text, "$1 $2"), "$1 $2")
+	if storageThingRE.MatchString(text) && storageWrongRE.MatchString(text) {
 		return true
 	}
-	return storageThingRE.MatchString(text) && storageWrongRE.MatchString(text)
+	return pages && !storageCapacityRE.MatchString(text) && storageFaultRE.MatchString(text)
 }
 
 func (r *alertsRun) channelName(m AlertsFeedMessage) string {

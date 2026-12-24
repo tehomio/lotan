@@ -236,6 +236,10 @@ func NewSnapshot(sev Severity, atRisk []string, facts map[string]any) Snapshot {
 	return s
 }
 
+// AlertRank orders alert severity words, higher is worse; unknown and empty
+// rank 0.
+func AlertRank(word string) int { return alertRank(word) }
+
 // alertRank orders alert severity words; unknown and empty rank 0.
 func alertRank(word string) int {
 	switch normWord(word) {

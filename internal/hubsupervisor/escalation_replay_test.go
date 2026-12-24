@@ -75,7 +75,7 @@ func TestEscalationReplay20261224(t *testing.T) {
 	}
 	// Open, not Renovate's: the fix PR of tevel-9ysr and the parked epic's PR.
 	open := append(slices.Clone(fake.PRs), supervisorforge.PRSummary{Number: 3652}, supervisorforge.PRSummary{Number: 628})
-	actions := &fakeActions{runs: []forge.ActionsRun{{ID: 1, Workflow: "terraform-drift", Branch: "main", Conclusion: "failure"}}}
+	actions := &fakeActions{runs: []forge.ActionsRun{{ID: 1, WorkflowID: 1, Workflow: "terraform-drift", Branch: "main", Conclusion: "failure"}}}
 
 	cfg := config.DefaultSupervisor()
 	cfg.Renovate.Enabled = true
@@ -277,8 +277,8 @@ func TestEscalationReplay20261224(t *testing.T) {
 	checkedBefore := sup.served()[disk.ID].GetCheckedAt()
 	actions.mu.Lock()
 	actions.runs = append([]forge.ActionsRun{
-		{ID: 3, Workflow: "terraform-drift", Branch: "main", Conclusion: "success", StartedAt: clock.now()},
-		{ID: 2, Workflow: "terraform-drift", Branch: "main", Conclusion: "success", StartedAt: clock.now()},
+		{ID: 3, WorkflowID: 1, Workflow: "terraform-drift", Branch: "main", Conclusion: "success", StartedAt: clock.now()},
+		{ID: 2, WorkflowID: 1, Workflow: "terraform-drift", Branch: "main", Conclusion: "success", StartedAt: clock.now()},
 	}, actions.runs...)
 	actions.mu.Unlock()
 	tick()

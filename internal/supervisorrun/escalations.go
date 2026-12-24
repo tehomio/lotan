@@ -567,6 +567,12 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		if !worse {
 			return seedResult{Quiet: true}
 		}
+		// The answered state's severity and at-risk classes carry over.
+		prev := cand
+		prev.Severity, prev.AtRisk, prev.AlertSeverity, prev.ConditionRank, prev.Impact =
+			mem.Snapshot.Severity, mem.Snapshot.AtRisk, mem.Snapshot.AlertSeverity, mem.Snapshot.ConditionRank, ""
+		takeState(&prev, cand)
+		cand = prev
 		cand.Answer, cand.AnsweredAt, cand.WhatChanged = mem.Text, mem.AnsweredAt, what
 		s.Escalations = append(s.Escalations, cand)
 		return seedResult{ID: cand.ID, WhatChanged: what}
@@ -660,14 +666,35 @@ func mergeKey(r *EscalationRecord, key string) {
 	}
 }
 
-// takeState copies next's classification state onto r; a sev1 never stays
-// triaging.
+// takeState merges next's classification state, worse in some way, onto r;
+// getting worse never makes r better on another way: it keeps the higher
+// severity, alert severity and condition rank, the union of the at-risk
+// classes, and blocking once either blocks. The impact follows the higher
+// severity (next's on a tie, when it has one). A sev1 never stays triaging.
 func takeState(r *EscalationRecord, next EscalationRecord) {
-	r.Severity, r.AtRisk, r.Blocking = next.Severity, next.AtRisk, next.Blocking
-	r.AlertSeverity, r.AlertState, r.ConditionRank = next.AlertSeverity, next.AlertState, next.ConditionRank
-	if next.Impact != "" {
+	if next.Severity.Rank() >= r.Severity.Rank() {
+		r.Severity = next.Severity
+		if next.Impact != "" {
+			r.Impact = next.Impact
+		}
+	} else if r.Impact == "" {
 		r.Impact = next.Impact
 	}
+	atRisk := slices.Clone(r.AtRisk)
+	for _, c := range next.AtRisk {
+		if !slices.Contains(atRisk, c) {
+			atRisk = append(atRisk, c)
+		}
+	}
+	r.AtRisk = scrubAtRisk(atRisk)
+	r.Blocking = r.Blocking || next.Blocking
+	if supervisorflows.AlertRank(next.AlertSeverity) >= supervisorflows.AlertRank(r.AlertSeverity) && next.AlertSeverity != "" {
+		r.AlertSeverity = next.AlertSeverity
+	}
+	if next.AlertState != "" {
+		r.AlertState = next.AlertState
+	}
+	r.ConditionRank = max(r.ConditionRank, next.ConditionRank)
 	promoteSev1(r)
 }
 

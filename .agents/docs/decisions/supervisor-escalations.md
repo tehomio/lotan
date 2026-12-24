@@ -74,7 +74,8 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   bead closed or PR merged/closed, and parks (`auto: superseded by active fix
   bead <id>`) those an active fix bead drains, unparking only its own parks.
   It also resolves a duplicate of a pending hub approval card (same repo and
-  PR; never a sev1, which a PR-mentioning fix bead never parks either), a
+  PR; never a sev1, which a bead mentioning its PR or closeout epic never
+  parks either), a
   `workflow:<name>` cause whose latest default-branch run of that workflow
   passed after the record's `created_at`, and
   (`PruneCleared`) every cause a hub flow run or alert webhook batch reported
