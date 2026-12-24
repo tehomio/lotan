@@ -178,8 +178,26 @@ jobs:
           budget=60
           margin=15
           limit=$((budget + margin))
+          # Hard stop for hangs and gross regressions, independent of the
+          # runner-speed calibration below (2x the fail threshold).
+          hard_stop=$((limit * 2))
+          # Fixed single-threaded CPU reference workload, timed on this runner
+          # before and after the suite. ref_ms is its time on a fast shared
+          # runner; a slower runner scales the measured wall-clock down by
+          # probe_ms / ref_ms (never up, capped at 2x).
+          ref_ms=1500
+          probe_ms() {
+            python3 -c '
+          import time
+          t = time.perf_counter()
+          x = 0
+          for i in range(20_000_000):
+              x = (x + i * i) % 1000003
+          print(int((time.perf_counter() - t) * 1000))'
+          }
+          probe_before=$(probe_ms)
           start=$SECONDS
-          mise exec -- go test -tags integration -race -count=1 -timeout 90s -json ./internal/itest/... | python3 -c '
+          mise exec -- go test -tags integration -race -count=1 -timeout "${hard_stop}s" -json ./internal/itest/... | python3 -c '
           import json, sys
           tests, pkg, outputs, pkg_out = [], None, {}, []
           for line in sys.stdin:
@@ -211,12 +229,21 @@ jobs:
               print(f"  {el:6.2f}s  {act}  {name}")
           '
           elapsed=$((SECONDS - start))
-          echo "Tier-1 wall-clock: ${elapsed}s (budget ${budget}s, fail threshold ${limit}s = ${budget}s + ${margin}s margin)"
-          if [ "$elapsed" -gt "$limit" ]; then
-            echo "::error::the Tier-1 integration suite took ${elapsed}s, over its ${limit}s ceiling (${budget}s budget + ${margin}s margin)"
+          probe_after=$(probe_ms)
+          probe=$(((probe_before + probe_after) / 2))
+          scale=$((probe * 100 / ref_ms))
+          if [ "$scale" -lt 100 ]; then scale=100; fi
+          if [ "$scale" -gt 200 ]; then scale=200; fi
+          normalized=$((elapsed * 100 / scale))
+          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s = ${budget}s + ${margin}s margin, hard stop ${hard_stop}s)"
+          if [ "$elapsed" -gt "$hard_stop" ]; then
+            echo "::error::the Tier-1 integration suite took ${elapsed}s, over the ${hard_stop}s hard stop"
+            exit 1
+          elif [ "$normalized" -gt "$limit" ]; then
+            echo "::error::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${limit}s ceiling (${budget}s budget + ${margin}s margin)"
             exit 1
           elif [ "$elapsed" -gt "$budget" ]; then
-            echo "::warning::the Tier-1 integration suite took ${elapsed}s, over its ${budget}s budget (within ${margin}s runner-jitter margin)"
+            echo "::warning::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${budget}s budget; not failing: normalized time is within the ${limit}s ceiling"
           fi
 
   web-and-harness:

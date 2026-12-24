@@ -227,7 +227,7 @@ func TestTelemetryAttributesBoundsRefusedNamingKey(t *testing.T) {
 		{"value bidi", "team = \"" + attributeSentinel + "\\u202emore\"", "telemetry.attributes.team"},
 		{"value line separator", "team = \"" + attributeSentinel + "\\u2028more\"", "telemetry.attributes.team"},
 		{"value paragraph separator", "team = \"" + attributeSentinel + "\\u2029more\"", "telemetry.attributes.team"},
-		{"value integer", "team = 4242424242", "team"},
+		{"value integer", "team = 424242424242", "team"},
 		{"value bool", "team = true", "team"},
 		{"value array", "team = [\"" + attributeSentinel + "\"]", "team"},
 		{"value table", "team = {x = \"" + attributeSentinel + "\"}", "team"},
@@ -241,7 +241,7 @@ func TestTelemetryAttributesBoundsRefusedNamingKey(t *testing.T) {
 			t.Run(tc.name+"/"+class, func(t *testing.T) {
 				_, err := loadAttributeLayers(t, layers[0], layers[1], layers[2], layers[3])
 				requireRefusalNaming(t, body, err, "telemetry.attributes", tc.key)
-				for _, leak := range []string{attributeSentinel, "4242424242"} {
+				for _, leak := range []string{attributeSentinel, "424242424242"} {
 					if strings.Contains(err.Error(), leak) {
 						t.Fatalf("refusal echoes a value: %v", err)
 					}
