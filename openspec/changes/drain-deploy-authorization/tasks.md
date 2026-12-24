@@ -340,13 +340,11 @@ packages:
       Add IT-HUB-18 and IT-SUP-12 registered via itest.Register (zero
       time.Sleep; use WaitFor). The CLI-only journey was dropped: it exercised no
       cross-component seam beyond the `internal/cli` unit tests and the hub mirror loop in
-      the hub journey. Because `internal/itaudit` indexes only canonical
-      `openspec/specs/lotan/*/spec.md` (not unarchived change deltas), bind these two
-      scenarios with `Invariant` (`isolation:blanket-deploy-auth-hub-mirror`,
-      `wiring:blanket-deploy-auth-supervisor`)
-      following the `IT-TRUST-04` precedent in `internal/itest/seam_trust_test.go` so
-      `mise run go:it:audit` passes pre-archive (rebind to canonical SpecRefs when the change
-      archives). Extend IT-LIVE-04 (Postgres hub_deploy_auth CRUD after migration v12) and
+      the hub journey. Bind these two scenarios to the canonical SpecRefs
+      (`openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push`,
+      `openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization` for IT-HUB-18;
+      `openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence` for IT-SUP-12),
+      as `internal/itest` already does, rather than an `Invariant` placeholder. Extend IT-LIVE-04 (Postgres hub_deploy_auth CRUD after migration v12) and
       IT-LIVE-03 (sandbox RO hub-state live mirror atomic rename + EROFS/EPERM write refusal).
       Update internal/itaudit/manifests.go to bind GET/PUT/DELETE
       /api/v1/repos/{repoId}/deploy-auth to "it:IT-HUB-18" and POST

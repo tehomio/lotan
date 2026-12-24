@@ -1,6 +1,6 @@
 # lotan/worker Specification Delta
 
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
 

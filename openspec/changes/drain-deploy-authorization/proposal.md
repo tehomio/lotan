@@ -30,6 +30,8 @@ There is no time-bounded, revocable, repo-level blanket deploy authorization tha
   - Hub UI badge + live remaining countdown + blocked-by-hold callout + preset/custom/no-expiry grant & `ConfirmDialog`-guarded revoke controls in `Overview` and `RepoPage`, verified by `mise run hubui:verify` (WCAG 2.2 AA, dark/light).
 - **Auditability & structured attestation:**
   - Every blanket-authorized deploy still posts/logs its rollout plan, records a `supervisor_deploy_approval` bead attestation (`decided_by: "blanket"`, `grant_id`, `granted_by`, `granted_at`, `expires_at`, `note`), and writes `hub_action_audit` rows on grant, revoke, and execution.
+- **Release-plan migration-gap rule (`internal/releaseplan`):**
+  - `internal/releaseplan/migrations_check.go` no longer treats a gap in `internal/hubstore/migrations.go` versions as a collision: a reserved version may stay empty until a change lands, and a candidate may fill it after higher versions are live; only a version already on main or claimed by two candidates collides (canonical "Deterministic release-plan risk scoring and migration collision gate"). Implemented in commit 41dc08a3 (`internal/releaseplan/migrations_check.go`, `internal/releaseplan/releaseplan_test.go`, `docs/scheduler-release-pipeline.md`).
 - **Tier-1 / Tier-2 integration tests & docs (`internal/itest`, `internal/itaudit`, `docs/`).**
 
 ### Out of scope
@@ -62,4 +64,5 @@ There is no time-bounded, revocable, repo-level blanket deploy authorization tha
 - `lotan/cli` — `lotan drain deploy-auth [repo]` (`lotan.drain.deploy-auth/v1`) and deploy-auth surfacing in `lotan status` and `lotan drain status`.
 - `lotan/worker` — live `lotan drain deploy-auth --json` check and `deploy_hold` stop in `lotan-deploy` step 2, RO `<StateDir>/hub-state` sandbox mount, and `decided_by: "blanket"` bead attestation.
 - `lotan/supervisor-server-actions` — `hub_deploy_auth` persistence, `GET/PUT/DELETE /api/v1/repos/{repoId}/deploy-auth` RBAC/audit/SSE/gRPC push, and live blanket authorization in `DeployFlow`, `DeployRunner`, `handleDeploy`, and `hubdeploy.Executor` under `deploy_hold` precedence.
+- `lotan/supervisor-server-actions` (release-plan gate) — `internal/releaseplan/migrations_check.go` migration-version collision check: a version gap is not a collision; only a version already on main or claimed by two candidates collides. Implemented in commit 41dc08a3.
 - `lotan/web` — `HubRepoInfo.deploy_auth`, `HubDrainList.deploy_auth`, SSE `deploy-auth`, and `Overview` / `RepoPage` deploy-auth badge, countdown, and admin grant/revoke controls.
