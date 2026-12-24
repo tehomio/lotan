@@ -261,7 +261,7 @@ message HubDeployAuthStatus {
   // Whether a grant is currently active (not expired, not revoked).
   bool active = 2;
   // Whether deploys are authorized in effect: an active grant, no deploy
-  // hold and no admin release owner.
+  // or release hold and no admin release owner.
   bool effective = 3;
   // Grant state: none, active, expired or revoked.
   string status = 4;

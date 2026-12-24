@@ -1454,9 +1454,12 @@ and a person's approval of it lets the deploy run.
 It authorizes deploys only, so it never satisfies a release pipeline
 (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and the
 hosted flow runs no blanket deploy while an admin owns the repository's
-release (a supervisor's `POST .../deploy` is refused then anyway). The hub's
-`effective` is accordingly false while an admin owns the release (or the owner
-record cannot be read), and taking or returning ownership pushes the new state to
+release (a supervisor's `POST .../deploy` is refused then anyway). Nor does
+any deploy run under the grant while `release_hold` is set, whether a person
+set it or a release run froze the train after a failed soak; a deploy a person
+approved still runs. The hub's `effective` is accordingly false while an admin
+owns the release (or the owner record cannot be read) or `release_hold` is set,
+and taking or returning ownership or changing a hold pushes the new state to
 connected workers.
 
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`

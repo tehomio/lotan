@@ -90,6 +90,11 @@ The hub SHALL roll out through one pull request in the configured GitOps reposit
 - **WHEN** a soak fails for a release whose database rollback is unproven
 - **THEN** the hub does not roll back, freezes the other plans and escalates with the current state
 
+#### Scenario: A deploy hold stops the rollout
+
+- **WHEN** a person sets `deploy_hold` on the released repository or its rollout repository before the rollout merges, or before an operator step is dispatched
+- **THEN** the hub merges no rollout and dispatches no operator job, records that the step waits on the hold, and continues once the hold is lifted
+
 ### Requirement: Operator steps run only in authorized CI jobs
 
 The hub SHALL run operator steps only as configured GitHub workflows on the default branch, never holding their credentials. A job SHALL claim its step with a valid GitHub OIDC token for the hub and the step's one-time nonce. The hub SHALL release the target once, only when repository, workflow, ref and event match, the approved digest has the target and the run is at that step. Without a configured workflow the run SHALL pause for a person's confirmation. A failed one SHALL NOT be retried.
@@ -141,6 +146,11 @@ A release SHALL have at most 3 attempts including the first. A retry SHALL proce
 
 - **WHEN** an admin sets `release_hold` during a retry
 - **THEN** the run's fix pull requests are refused like all others
+
+#### Scenario: A blanket deploy grant does not deploy around the freeze
+
+- **WHEN** a failed soak froze the train with `release_hold` and the repository has an active blanket deploy grant
+- **THEN** no deploy runs under the grant until the hold is lifted, the grant reads `effective: false`, and a deploy a person approved still runs
 
 ## MODIFIED Requirements
 

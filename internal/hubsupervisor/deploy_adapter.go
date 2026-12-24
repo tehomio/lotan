@@ -207,6 +207,11 @@ func (s *ServerDeploySource) repoDeploys(ctx context.Context, repo hubstore.Repo
 	if err != nil {
 		return nil, fmt.Errorf("reading deploy auth: %w", err)
 	}
+	if rt.ReleaseHold {
+		// A frozen release train (a person's release_hold, or a release
+		// run's freeze after a failed soak) settles no card under the grant.
+		blanketAuth = nil
+	}
 
 	edges := beads.BlockingEdges(unfinished)
 	scope := serverDeployScope(drainRows, leases, unfinished, edges)

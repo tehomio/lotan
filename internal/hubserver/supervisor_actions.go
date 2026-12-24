@@ -2327,7 +2327,7 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		s.failInternal(w, r, ev, err)
 		return
 	}
-	prevHold, prevReason := rt.DeployHold, rt.HoldReason
+	prevHold, prevReason, prevRelease := rt.DeployHold, rt.HoldReason, rt.ReleaseHold
 	if body.DeployHold != nil {
 		rt.DeployHold = *body.DeployHold
 	}
@@ -2356,15 +2356,15 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	if rt.DeployHold != prevHold || (rt.DeployHold && rt.HoldReason != prevReason) {
+	if rt.DeployHold != prevHold || (rt.DeployHold && rt.HoldReason != prevReason) || rt.ReleaseHold != prevRelease {
 		s.deployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
 	}
 	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
 }
 
 // deployHoldChanged tells the dashboard (SSE deploy-auth) and hubRepoID's
-// connected workers (DeployAuthState) that the deploy_hold a blanket deploy
-// authorization is evaluated against changed.
+// connected workers (DeployAuthState) that the deploy_hold or release_hold a
+// blanket deploy authorization is evaluated against changed.
 func (s *Server) deployHoldChanged(ctx context.Context, hubRepoID string) {
 	s.publish(ChangeDeployAuth, hubRepoID)
 	s.svc.BroadcastDeployAuth(ctx, hubRepoID)
@@ -2745,6 +2745,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		blanket = nil
 	case blanketWhy != "":
 		detail["blanketRefused"] = blanketWhy
+		blanket = nil
+	case rt.ReleaseHold:
+		// A frozen release train (a person's release_hold, or a release
+		// run's freeze after a failed soak) stops unattended deploys too:
+		// the grant never deploys around it.
+		detail["blanketRefused"] = "release_hold is set"
 		blanket = nil
 	}
 	req := hubdeploy.Request{

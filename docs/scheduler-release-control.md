@@ -146,7 +146,11 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
 - **Rollout.** For `lotan`, the hub adds the image tag to the companion
   rollout PR (or uses Flux's tag-only PR when nothing ships with the tag),
   merges it, and verifies that it runs the new version, is healthy and has not
-  restarted, within 20 minutes.
+  restarted, within 20 minutes. A rollout is a deploy: under a `deploy_hold`
+  of the released or rollout repository it waits and merges nothing, and an
+  operator job is not dispatched, until the hold is lifted. A blanket deploy
+  grant never deploys while `release_hold` is set, so it cannot deploy
+  around the freeze a failed soak sets.
 - **Operator steps** run only as the configured workflow, dispatched on the
   default branch with a one-time nonce. The job claims its step at
   `POST /api/v1/release-steps/{stepId}/claim` with a GitHub OIDC token

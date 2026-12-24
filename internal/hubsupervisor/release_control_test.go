@@ -367,6 +367,41 @@ func TestReleaseControlFinishesTheStepInFlightButStartsNoneWhileAnAdminOwnsTheRe
 	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 10)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// A rollout is a deploy: under a person's deploy_hold the run merges no
+// rollout and resumes once the hold is lifted.
+func TestReleaseControlStartsNoRolloutUnderADeployHold(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	if err := g.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+		DeployHold: true, HoldReason: "incident", UpdatedBy: "aaron", UpdatedAt: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 40)
+	for range 5 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if n := g.f.count("merge " + rcTevel); n != 0 {
+		t.Fatalf("calls = %v, want no rollout merged under deploy_hold", g.f.calls)
+	}
+	var d map[string]any
+	_ = json.Unmarshal([]byte(g.steps(t, run.RunID, 1)["rollout"].DetailJSON), &d)
+	if w, _ := d["waiting"].(string); !strings.Contains(w, "deploy_hold") {
+		t.Fatalf("rollout detail = %v, want it waiting on deploy_hold", d)
+	}
+	if err := g.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+		UpdatedBy: "aaron", UpdatedAt: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 20)
+	if n := g.f.count("merge " + rcTevel + "#3598"); n != 1 {
+		t.Fatalf("calls = %v, want the rollout merged once after the hold lifted", g.f.calls)
+	}
+}
+
 // soakFailed drives a run into its soak and fails it as the supervisor.
 func soakFailed(t *testing.T, g *rcRig, runID string) {
 	t.Helper()

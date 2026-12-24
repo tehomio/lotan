@@ -295,6 +295,32 @@ func (r *rcRun) hold(repo hubstore.Repo) (hubstore.ReleaseTrain, releasetrain.Ho
 	return rt, h, err
 }
 
+// deployHeld reports, and records as s's wait reason, a deploy_hold on any of
+// repos; a release train that cannot be read counts as held (fail closed).
+func (r *rcRun) deployHeld(s *rcStep, repos ...hubstore.Repo) bool {
+	seen := map[string]bool{}
+	for _, repo := range repos {
+		if repo.HubRepoID == "" || seen[repo.HubRepoID] {
+			continue
+		}
+		seen[repo.HubRepoID] = true
+		rt, err := releaseTrain(r.ctx, r.c.o.Store, repo.HubRepoID)
+		if err != nil {
+			r.wait(s, "reading "+repo.HubRepoID+"'s deploy hold: "+scrubError(err))
+			return true
+		}
+		if rt.DeployHold {
+			why := "deploy_hold is set for " + repo.HubRepoID
+			if rt.HoldReason != "" {
+				why += ": " + rt.HoldReason
+			}
+			r.wait(s, why)
+			return true
+		}
+	}
+	return false
+}
+
 // otherHold reports whether rt's release hold blocks this run's own merges
 // of a rollout or its revert: a hold the hub set for this run does not, any
 // other (a person's) does.
@@ -975,6 +1001,14 @@ func releasedVersion(steps []rcStep) (version, tag string) {
 }
 
 func (r *rcRun) execRollout(steps []rcStep, s *rcStep) {
+	// A rollout is a deploy: it never starts under a deploy_hold of the
+	// released repository or of the repository it rolls out through. One
+	// already merged is still verified (a rollback ignores the hold, as
+	// hubdeploy.ExecuteRollback does).
+	if s.detail.RolloutMergeSHA == "" &&
+		r.deployHeld(s, r.repo, r.repoFor(cmp.Or(r.pol.RolloutRepo, r.repo.HubRepoID))) {
+		return
+	}
 	if strings.TrimSpace(r.run.BaselineJSON) == "" || strings.TrimSpace(r.run.BaselineJSON) == "{}" {
 		// The baseline is the 60 minutes before the rollout acts.
 		b, _ := releasesoak.CaptureBaseline(r.ctx, r.pol.Soak, r.now, releasesoak.DefaultBaselineWindow)
@@ -1509,6 +1543,11 @@ func (r *rcRun) execOperator(s *rcStep) {
 	}
 	switch s.row.Status {
 	case hubstore.ReleaseStepPending:
+		// An operator job applies infrastructure: it is never dispatched,
+		// nor handed to a person, under deploy_hold.
+		if r.deployHeld(s, r.repo, r.repoFor(cmp.Or(cfg.Repo, r.repo.HubRepoID))) {
+			return
+		}
 		if strings.TrimSpace(cfg.Workflow) == "" {
 			// No locked job yet: a person runs the step and confirms it.
 			s.row.Status, s.detail.Waiting = hubstore.ReleaseStepWaiting, "run operator step "+s.detail.Target+" by hand, then confirm it"

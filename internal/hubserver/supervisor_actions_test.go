@@ -797,6 +797,21 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 		t.Fatalf("clear hold = %d", code)
 	}
 
+	// So does a frozen release train: under release_hold (a person's, or a
+	// release run's freeze) the grant is not in effect and deploys nothing.
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":true,"reason":"soak failed"}`); code != http.StatusOK {
+		t.Fatalf("release hold = %d", code)
+	}
+	if code, body := apiJSON(t, http.MethodGet, da, testToken, ""); code != http.StatusOK || body["active"] != true || body["effective"] == true {
+		t.Fatalf("GET deploy-auth under release_hold = %d %v, want active and not effective", code, body)
+	}
+	if code, body := deploy("rp-3"); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 1 {
+		t.Fatalf("deploy under release_hold with a grant = %d %v (runs=%d), want 409 approval-required", code, body, runs())
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":false}`); code != http.StatusOK {
+		t.Fatalf("clear release hold = %d", code)
+	}
+
 	// Revoked, the grant authorizes nothing.
 	if code, _ := apiJSON(t, http.MethodDelete, da, testToken, ""); code != http.StatusOK {
 		t.Fatalf("revoke = %d", code)

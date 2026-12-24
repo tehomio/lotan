@@ -1120,7 +1120,9 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
 			return true, fail("reading deploy authorization: " + err.Error())
 		}
-		if err == nil && auth.ActiveAt(d.now()) && !releaseOwnerHeld(ctx, d.DeployAuth, repo) {
+		// Like an admin release owner, a release hold (a person's, or a
+		// release run's freeze) keeps the unattended grant from deploying.
+		if err == nil && auth.ActiveAt(d.now()) && !rt.ReleaseHold && !releaseOwnerHeld(ctx, d.DeployAuth, repo) {
 			blanketActive = true
 			blanketGrantID = auth.GrantID
 		}

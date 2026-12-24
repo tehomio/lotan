@@ -165,8 +165,9 @@ which journals the agent's lifetime and forwards signals.
   a dispatched worker its repository's `DeployAuthState` (blanket deploy
   grant and `deploy_hold`) on connect, after each `LeaseRenew`, every 30
   seconds, and on every grant, revocation, hold or release-owner change. Its
-  `effective` is true only for an active grant with no `deploy_hold` and no
-  admin release owner (an unreadable owner record counts as owned), and the
+  `effective` is true only for an active grant with no `deploy_hold`, no
+  `release_hold` and no admin release owner (an unreadable owner record
+  counts as owned), and the
   CLI and workers act on `effective` alone. A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
   `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
@@ -991,8 +992,10 @@ unavailable instead of running the agent unsandboxed.
   (`supervisorflows.UnattendedLabelGuardrail`): a grant never stands in for a
   person on a `needs-spec`, `needs-human` or `never_unattended` bead, and a
   bead whose labels cannot be read gets no grant (fail closed). A grant never
-  satisfies a release pipeline or `release-pr-merge` card, and runs no hosted
-  deploy while an admin owns the release. A grant or revocation whose audit
+  satisfies a release pipeline, `release-control-approve` or
+  `release-pr-merge` card, and runs no deploy, on the route or hosted, while
+  an admin owns the release or `release_hold` is set (a person's hold or a
+  release run's freeze after a failed soak). A grant or revocation whose audit
   row cannot be written answers `500`. A failed `DeployAuthState` evaluation
   pushes nothing to workers; the hub logs a warning and the next push
   retries.
