@@ -1375,7 +1375,14 @@ open (`open` or `in_progress`), `deploy`-labelled bead with no open blocker, at 
 named commit, and not while another bead's deploy card for the same adapter and
 commit was rejected or is for a guarded (or unreadable) bead; a card a person
 approved does not count. Otherwise the deploy is decided as with no grant and the
-`deploy.exec` audit's `blanketRefused` says why. A card settled under a grant that
+`deploy.exec` audit's `blanketRefused` says why. The Hub-hosted `DeployFlow` and
+`DeployRunner` run the same check on the card's bead and commit: the flow leaves
+such a card pending for a person, and the runner refuses a card already settled
+under the grant. The route and the runner skip the grant's tracker reads when a
+person approved the deploy, and read `deploy_hold` and the grant last, right
+before the command. A supervisor cannot strip a guardrail label with
+`PATCH .../beads/{beadId}` (`409 guardrail-label`); a parked bead is unparked
+through the governed `unblock`. A card settled under a grant that
 has since ended (or whose bead no longer clears) is not a dead end: the refusal
 opens one fresh pending card, retries citing the settled card name that same card,
 and a person's approval of it lets the deploy run.
