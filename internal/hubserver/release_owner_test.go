@@ -100,6 +100,7 @@ func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 	// 4. Dashboard session cookie with invalid X-Lotan-Actor (must be dropped).
 	if code, body := apiJSONWithHeaders(t, http.MethodPost, base+actionRepoURL+"/beads", `{"title":"from dashboard"}`, map[string]string{
 		"Cookie":         cookieHdr,
+		"Origin":         base, // a cookie-authenticated change is same-origin
 		HeaderLotanActor: "INVALID/bad space",
 	}); code != http.StatusCreated {
 		t.Fatalf("dashboard bead create = %d %v", code, body)

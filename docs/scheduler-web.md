@@ -64,7 +64,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--closeout-interval` | `LOTAN_SERVER_CLOSEOUT_INTERVAL` | `30s` | how often the server-side epic closeout pass runs (positive) |
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
 | `--insecure-no-auth` | none | `false` | serve the API and gRPC without authentication (trusted networks only; logs a warning) |
-| `--allowed-origins` | none | empty | extra origins (`host[:port]` or `scheme://host[:port]`) allowed to attach terminals; repeatable |
+| `--allowed-origins` | none | empty | extra origins (`http(s)://host[:port]`, scheme required, matched exactly) allowed credentialed CORS, cookie-authenticated changes and terminal attach; repeatable |
 | `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker/supervisor-token file, synced on startup |
 | `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
 | `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding the bare git mirrors the server-side epic closeout works in |
@@ -354,8 +354,19 @@ The dashboard shell and `/healthz` stay public so the sign-in screen can load.
 The browser signs in by posting the admin token to `POST /api/v1/auth/session`,
 which sets an `HttpOnly`, `SameSite=Strict` cookie (`lotan_session`, an HMAC
 derived from the token so the raw token never sits in the browser);
-`DELETE /api/v1/auth/session` clears it. Terminal attach and its WebSocket also
-require a same-origin `Origin` (or one listed in `--allowed-origins`).
+`DELETE /api/v1/auth/session` clears it. A state-changing request (any method
+but `GET`/`HEAD`/`OPTIONS`) authenticated by that cookie must carry an `Origin`
+equal to the request host or listed in `--allowed-origins`; otherwise it is
+`403 forbidden-origin` and changes nothing. Bearer requests need no `Origin`,
+and a hub run with `--insecure-no-auth` does not check one. An entry matches on
+exact scheme, host and port (`http://x` never matches an `https://x` entry;
+default ports are elided), and is the only source of allowed origins. Listed
+origins get credentialed CORS (`Access-Control-Allow-Origin` and
+`-Credentials`) on `/api/` responses, the event stream included, and a
+preflight (`OPTIONS`) from one is answered `204` before authentication and
+without credentials; a preflight from any other origin is `403`. Terminal
+attach and its WebSocket also require a same-origin `Origin` (or a listed one).
+An entry without a scheme, or with a path, stops startup.
 `--insecure-no-auth` turns the credential check off. **The hub has no TLS and it
 relays terminals: run it only on a trusted network.**
 
