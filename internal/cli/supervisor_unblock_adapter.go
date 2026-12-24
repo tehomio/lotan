@@ -294,6 +294,18 @@ func (s *prodUnblockSource) localDrains(cfg config.Config, board model.Board) ([
 	edges := beads.BlockingEdges(unfinished)
 	children := beads.IndexChildren(unfinished)
 	never := neverUnattendedTokens(cfg)
+	admitted := map[string]bool{}
+	for _, e := range report.Entries {
+		if e.Done {
+			continue
+		}
+		admitted[e.ID] = true
+		if e.Kind != string(drains.KindBead) {
+			for _, r := range children.Subtree(e.ID) {
+				admitted[r.ID] = true
+			}
+		}
+	}
 	var out []supervisorflows.UnblockBlocked
 	for _, e := range report.Entries {
 		if e.Done {
@@ -321,7 +333,9 @@ func (s *prodUnblockSource) localDrains(cfg config.Config, board model.Board) ([
 				out = append(out, supervisorflows.UnblockBlocked{
 					Bead: bead, Blocker: blocker,
 					BlockerOpen:            known && rec.Status != beads.StatusClosed,
+					BlockerAdmitted:        admitted[blocker],
 					BlockerLabels:          slices.Clone(rec.Labels),
+					BlockerLabelsKnown:     known,
 					BlockerNeverUnattended: carriesToken(rec.Labels, never),
 				})
 			}
@@ -373,6 +387,12 @@ func (s *prodUnblockSource) remote(ctx context.Context, t supervisorTarget) (sup
 			RunID: r.GetRun(), Bead: r.GetBead(), Reason: r.GetReason(),
 		})
 	}
+	admitted := map[string]bool{}
+	for _, d := range board.GetDrains() {
+		if !d.GetDone() {
+			admitted[d.GetId()] = true
+		}
+	}
 	for _, d := range board.GetDrains() {
 		if d.GetDone() {
 			continue
@@ -389,10 +409,10 @@ func (s *prodUnblockSource) remote(ctx context.Context, t supervisorTarget) (sup
 			continue
 		}
 		// The view names a drain's outside blockers but not which bead each
-		// holds up, and not their labels; the loop re-checks labels and
-		// guardrails when it admits one, and refuses what it must. An open
-		// bead behind an outside blocker is not "blocked", so a drain with
-		// none listed is attributed to the drain's own id.
+		// holds up, and not their labels: with BlockerLabelsKnown unset the
+		// flow never auto-admits one (it may carry no-auto) and reports it
+		// instead. An open bead behind an outside blocker is not "blocked",
+		// so a drain with none listed is attributed to the drain's own id.
 		bead := d.GetId()
 		if len(d.GetBlocked()) > 0 {
 			bead = d.GetBlocked()[0]
@@ -400,6 +420,7 @@ func (s *prodUnblockSource) remote(ctx context.Context, t supervisorTarget) (sup
 		for _, b := range d.GetOutside() {
 			c.Blocked = append(c.Blocked, supervisorflows.UnblockBlocked{
 				Bead: bead, Blocker: b.GetId(), BlockerOpen: b.GetStatus() != beads.StatusClosed,
+				BlockerAdmitted: admitted[b.GetId()],
 			})
 		}
 	}

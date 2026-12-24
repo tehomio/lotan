@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -94,7 +95,7 @@ func TestUnblockClearsTransientExhaustionUpToBudget(t *testing.T) {
 
 func TestUnblockAdmitsOnlyEligibleBlockers(t *testing.T) {
 	open := func(bead, blocker string, mod func(*UnblockBlocked)) UnblockBlocked {
-		b := UnblockBlocked{Bead: bead, Blocker: blocker, BlockerOpen: true}
+		b := UnblockBlocked{Bead: bead, Blocker: blocker, BlockerOpen: true, BlockerLabelsKnown: true}
 		if mod != nil {
 			mod(&b)
 		}
@@ -121,6 +122,95 @@ func TestUnblockAdmitsOnlyEligibleBlockers(t *testing.T) {
 	h.tick(t)
 	if len(h.relay.Calls()) != 0 {
 		t.Fatalf("admitted with auto_admit_blockers off: %v", h.relay.Calls())
+	}
+}
+
+// heldWake returns the one blocker-held wake of ws, failing otherwise.
+func heldWake(t *testing.T, ws []WakeException, blocker, held string) WakeException {
+	t.Helper()
+	if len(ws) != 1 || ws[0].Kind != WakeBlockerHeld || ws[0].Target != blocker || ws[0].Facts["held"] != held {
+		t.Fatalf("wakes = %+v; want one %s wake for %s (%s)", ws, WakeBlockerHeld, blocker, held)
+	}
+	return ws[0]
+}
+
+func TestUnblockHoldsABlockerCarryingAConsentLabelAndReportsItOnce(t *testing.T) {
+	for _, label := range []string{"no-auto", "No-Auto"} {
+		h := newUbHarness(t, UnblockClient{Blocked: []UnblockBlocked{
+			{Bead: "a", Blocker: "up1", BlockerOpen: true, BlockerLabelsKnown: true, BlockerLabels: []string{"deploy", label}},
+			{Bead: "b", Blocker: "up1", BlockerOpen: true, BlockerLabelsKnown: true, BlockerLabels: []string{"deploy", label}},
+			{Bead: "c", Blocker: "up2", BlockerOpen: true, BlockerLabelsKnown: true},
+		}})
+		w := heldWake(t, h.tick(t), "up1", BlockerHeldConsent)
+		if fmt.Sprint(w.Facts["beads"]) != "[a b]" {
+			t.Fatalf("beads = %v; want both beads up1 holds back", w.Facts["beads"])
+		}
+		if want := []string{"drain host1 up2"}; !slices.Equal(h.relay.Calls(), want) {
+			t.Fatalf("calls = %v; want only the unlabelled blocker drained", h.relay.Calls())
+		}
+		h.src.List[0].Blocked[2].BlockerAdmitted = true
+		if ws := h.tick(t); len(ws) != 0 {
+			t.Fatalf("second tick woke again: %+v", ws)
+		}
+		if slices.Contains(h.relay.Calls(), "drain host1 up1") {
+			t.Fatalf("drained a %s blocker: %v", label, h.relay.Calls())
+		}
+	}
+}
+
+func TestUnblockNeverAdmitsABlockerWhoseLabelsAreUnknown(t *testing.T) {
+	h := newUbHarness(t, UnblockClient{Blocked: []UnblockBlocked{{Bead: "a", Blocker: "up1", BlockerOpen: true}}})
+	heldWake(t, h.tick(t), "up1", BlockerHeldLabelsUnknown)
+	if len(h.relay.Calls()) != 0 {
+		t.Fatalf("admitted a blocker with unknown labels: %v", h.relay.Calls())
+	}
+
+	// A person drained it: nothing is held any more.
+	h.src.List[0].Blocked[0].BlockerAdmitted = true
+	if ws := h.tick(t); len(ws) != 0 || len(h.relay.Calls()) != 0 {
+		t.Fatalf("wakes = %+v, calls = %v; want nothing for an admitted blocker", ws, h.relay.Calls())
+	}
+}
+
+func TestUnblockDoesNotReAdmitABlockerAPersonRemovedFromTheDrain(t *testing.T) {
+	h := newUbHarness(t, UnblockClient{Blocked: []UnblockBlocked{
+		{Bead: "a", Blocker: "up1", BlockerOpen: true, BlockerLabelsKnown: true},
+	}})
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("admission woke: %+v", ws)
+	}
+	if want := []string{"drain host1 up1"}; !slices.Equal(h.relay.Calls(), want) {
+		t.Fatalf("calls = %v; want %v", h.relay.Calls(), want)
+	}
+
+	// The loop now reports it in the drain.
+	h.src.List[0].Blocked[0].BlockerAdmitted = true
+	if ws := h.tick(t); len(ws) != 0 || len(h.relay.Calls()) != 1 {
+		t.Fatalf("wakes = %+v, calls = %v; want nothing while it is drained", ws, h.relay.Calls())
+	}
+
+	// A person removed it: it stays out, reported once, also for a second
+	// bead it starts holding back.
+	h.src.List[0].Blocked[0].BlockerAdmitted = false
+	heldWake(t, h.tick(t), "up1", BlockerHeldRemoved)
+	h.src.List[0].Blocked = append(h.src.List[0].Blocked,
+		UnblockBlocked{Bead: "b", Blocker: "up1", BlockerOpen: true, BlockerLabelsKnown: true})
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("held blocker woke again: %+v", ws)
+	}
+	if len(h.relay.Calls()) != 1 {
+		t.Fatalf("re-admitted a removed blocker: %v", h.relay.Calls())
+	}
+
+	// A refused admission is no admission: the next tick tries again.
+	h = newUbHarness(t, UnblockClient{Blocked: []UnblockBlocked{
+		{Bead: "a", Blocker: "up1", BlockerOpen: true, BlockerLabelsKnown: true},
+	}})
+	h.relay.Err = map[string]error{"drain": ErrRelayRefused}
+	h.tick(t)
+	h.relay.Err = nil
+	if ws := h.tick(t); len(ws) != 0 || len(h.relay.Calls()) != 2 {
+		t.Fatalf("wakes = %+v, calls = %v; want a second attempt after a refusal", ws, h.relay.Calls())
 	}
 }
 

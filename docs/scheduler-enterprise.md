@@ -721,7 +721,7 @@ poll_interval_seconds = 300       # 60..3600
 max_auto_clears_per_run = 2       # 1..5
 stall_minutes = 15                # 5..120
 max_branch_resets = 1             # 0..3
-auto_admit_blockers = true
+auto_admit_blockers = true         # never a no-auto blocker; see Blocker admission
 transient_patterns = ["429", "rate limit", "rate-limit", "timeout", "temporary failure in name resolution", "no such host", "502", "503", "504", "already merged"]
 
 [supervisor.vault]
@@ -1488,7 +1488,7 @@ first; a sev1 is never evicted. A record ends when the
 supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
 (`non-transient-exhaustion`, `branch-reset-exhausted`,
-`unblock-relay-unsupported` and `park-resolved` from `unblock`; `release-failed`,
+`unblock-relay-unsupported`, `park-resolved` and `blocker-held` from `unblock`; `release-failed`,
 `merge-conflict`, `ci-red`, `research-epic-open`, `release-pr-approval` and
 `epic-acceptance-escalated` from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
@@ -1636,6 +1636,32 @@ recently closed ones, is `digest_escalations`, which never counts as waiting.
 `open_escalations` stays every `needs_decision` one. The operator's answer is
 relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
 (`SupervisorEscalationAnswer`).
+
+**Blocker admission.** With `auto_admit_blockers = true` (the default) the
+`unblock` flow, on the Hub (`[flows.unblock]`) and in a local `lotan supervisor
+run` alike, admits an open upstream blocker of a drained bead to the drain.
+Naming a bead on the drain counts as consent to work it, which an automatic flow
+never gives, so the flow skips a blocker that carries `needs-spec`,
+`needs-human` or a `[guardrails] never_unattended` label, and holds back:
+
+- a blocker carrying a consent label (`no-auto`, matched as a label token,
+  `held: consent-label`);
+- a blocker whose labels it cannot read (`held: labels-unknown`): a standalone
+  loop's board, read through the Hub, does not carry its blockers' labels, so
+  such a blocker is never auto-admitted;
+- a blocker the flow admitted for a blocked bead that is no longer in the
+  drain while still open (`held: removed-from-drain`): a person removed it
+  (`lotan drain remove`), so the flow does not add it again for that bead. The
+  flow remembers each admission in its supervisor counters
+  (`admit:<repo>:<bead>:<blocker>`).
+
+Each held blocker raises one actionable `blocker-held` wake per client
+(`unblock|blocker-held|<client>|<blocker>`, facts `blocker`, `beads`, `held`,
+`labels`), deduplicated while the condition holds and cleared once the blocker
+is drained by a person, closed, or no longer holds a drained bead back; only a
+person can drain it. The Hub's own drain admission for `hub:<hub_repo_id>`
+refuses a `no-auto` bead as well. A person's `lotan drain add` and the hub UI's
+drain-add are unchanged.
 
 The server `unblock` flow also surfaces parked work that will not recover by
 itself: a live client's `blocked` run, and a drained bead that is `blocked` or

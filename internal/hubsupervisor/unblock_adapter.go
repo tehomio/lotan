@@ -35,7 +35,10 @@ const (
 	defaultPaneDigestTimeout = 5 * time.Second
 )
 
-var heldDrainLabels = []string{"needs-spec", "needs-human"}
+// heldDrainLabels keep a bead out of an automatic hub drain admission. The
+// consent label no-auto (selection.ConsentLabels) is among them: draining a
+// bead counts as consent to work it, which only a person may give.
+var heldDrainLabels = []string{"needs-spec", "needs-human", "no-auto"}
 
 // HubDrainStore is the part of hubstore.Store used by HubActionRelay.
 type HubDrainStore interface {
@@ -478,6 +481,12 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 			}
 		}
 		if !dispatched {
+			admitted := map[string]bool{}
+			for _, d := range board.GetDrains() {
+				if !d.GetDone() {
+					admitted[d.GetId()] = true
+				}
+			}
 			for _, d := range board.GetDrains() {
 				if d.GetDone() {
 					continue
@@ -499,9 +508,10 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 				}
 				for _, b := range d.GetOutside() {
 					c.Blocked = append(c.Blocked, supervisorflows.UnblockBlocked{
-						Bead:        bead,
-						Blocker:     b.GetId(),
-						BlockerOpen: b.GetStatus() != beads.StatusClosed,
+						Bead:            bead,
+						Blocker:         b.GetId(),
+						BlockerOpen:     b.GetStatus() != beads.StatusClosed,
+						BlockerAdmitted: admitted[b.GetId()],
 					})
 				}
 			}
@@ -886,6 +896,7 @@ func (v *unblockRepoView) drained(ctx context.Context) ([]supervisorflows.Unbloc
 					BlockerOpen:            known && brec.Status != beads.StatusClosed,
 					BlockerAdmitted:        admitted[blocker],
 					BlockerLabels:          slices.Clone(brec.Labels),
+					BlockerLabelsKnown:     known,
 					BlockerNeverUnattended: carriesToken(brec.Labels, never),
 				})
 			}
