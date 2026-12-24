@@ -639,7 +639,7 @@ var repoManifest = Manifest{
 		"closeout":     "it:IT-SUP-01,IT-SUP-06",
 		"defects":      "it:IT-SUP-09",
 		"deploy":       "it:IT-SUP-01,IT-SUP-02",
-		"devops":       "unit-only:built-in devops supervisor plugin; internal/config supervisor_plugins_test.go and internal/cli supervisor_cmd_test.go",
+		"devops":       "it:IT-SUP-08",
 		"host_hygiene": "it:IT-SUP-01",
 		"renovate":     "it:IT-SUP-01,IT-SUP-06",
 		"self_release": "it:IT-SUP-01,IT-SUP-06",
@@ -703,10 +703,10 @@ var repoManifest = Manifest{
 		"PUT /api/v1/repos/{repoId}/release-owner":                             {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
 		"DELETE /api/v1/repos/{repoId}/release-owner":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
 		"POST /api/v1/repos/{repoId}/deploy":                                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-15"},
-		"POST /api/v1/repos/{repoId}/devops/ingest":                            {Auth: AuthWebhook, Coverage: unitDevOps},
-		"GET /api/v1/repos/{repoId}/devops/summary":                            {Auth: AuthAdmin, Coverage: unitDevOps},
-		"GET /api/v1/repos/{repoId}/devops/series":                             {Auth: AuthAdmin, Coverage: unitDevOps},
-		"GET /api/v1/repos/{repoId}/devops/regressions":                        {Auth: AuthAdmin, Coverage: unitDevOps},
+		"POST /api/v1/repos/{repoId}/devops/ingest":                            {Auth: AuthWebhook, Coverage: "it:IT-HUB-14"},
+		"GET /api/v1/repos/{repoId}/devops/summary":                            {Auth: AuthAdmin, Coverage: "it:IT-HUB-14"},
+		"GET /api/v1/repos/{repoId}/devops/series":                             {Auth: AuthAdmin, Coverage: "it:IT-HUB-14"},
+		"GET /api/v1/repos/{repoId}/devops/regressions":                        {Auth: AuthAdmin, Coverage: "it:IT-HUB-14"},
 		"GET /api/v1/approvals":                                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/approvals/{approvalId}/decide":                           {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"GET /api/v1/release-prs":                                              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
@@ -764,7 +764,7 @@ var repoManifest = Manifest{
 		"compact":               "unit-only:session compaction; internal/cli compact_cmd_test.go",
 		"config":                "it:IT-TRUST-01",
 		"context":               coverOffline,
-		"devops":                "unit-only:devops record/check/status/report CLI; internal/cli devops_cmd_test.go",
+		"devops":                "it:IT-SUP-08",
 		"defect":                "it:IT-SUP-09",
 		"disk":                  "it:IT-THR-05",
 		"done":                  "it:IT-COND-01",
@@ -847,5 +847,4 @@ const (
 	unitClientRelay = "unit-only:dashboard-to-conductor relay verb; internal/hubserver server_test.go"
 	unitSupActions  = "unit-only:server-backed supervisor action API and audit/RBAC; internal/hubserver supervisor_actions_test.go"
 	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
-	unitDevOps      = "unit-only:DevOps ingest scoped auth and read-only query API; internal/hubserver devops_test.go"
 )

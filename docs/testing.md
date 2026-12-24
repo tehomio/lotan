@@ -132,14 +132,24 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   (`go:test:it` runs `-race`; CI prebuilds the `-race` `lotan` and
   `lotan-server` binaries plus the non-race `shimclient` via
   `LOTAN_ITEST_BIN`/`LOTAN_SERVER_ITEST_BIN`/`LOTAN_ITEST_SHIM_BIN` in the
-  compile step so the budget measures suite execution, not linking). The CI
-  step warns above **60s** and fails above **75s** (the 60s budget plus a **15s**
-  runner-jitter margin). Each scenario has a **15s** ceiling enforced by
-  `Register` (doubled under `-race`; a `live` scenario may ask for up to 5
-  minutes). Scenarios run in parallel on isolated `Env`s; a scenario's
-  subtests run sequentially (no `t.Parallel()` inside `t.Run`), because the
-  budget clock starts at `Register` and a queued parallel subtest would spend
-  it waiting for a `-parallel` slot.
+  compile step so the budget measures suite execution, not linking). The
+  budget is the `[devops.suites.tier1-integration]` SLO in
+  `.agents/lifecycle.toml` (`max_duration_seconds = 60`, `p90_seconds = 45`,
+  `max_test_seconds = 30`). The `go-integration` job runs the suite as
+  `GO_TEST_FLAGS="-json -timeout 150s" mise run go:test:it` into
+  `$RUNNER_TEMP/itest.jsonl` (a failing test fails the job after its output is
+  printed; the `go test` timeout and the job timeout stop a hang), records it
+  with `lotan devops record` and runs `lotan devops check`. A breach of the SLO
+  is a warning annotation, never a failure: GitHub's shared runners can nearly
+  double the wall-clock of a green run, so a single run does not gate the
+  build. When the `LOTAN_DEVOPS_INGEST_URL` and `LOTAN_DEVOPS_INGEST_TOKEN`
+  secrets exist (never on a fork PR) the report is also pushed to the hub,
+  whose change-point detector judges a real slowdown from the run history.
+  Each scenario has a **15s** ceiling enforced by `Register` (doubled under
+  `-race`; a `live` scenario may ask for up to 5 minutes). Scenarios run in
+  parallel on isolated `Env`s; a scenario's subtests run sequentially (no
+  `t.Parallel()` inside `t.Run`), because the budget clock starts at `Register`
+  and a queued parallel subtest would spend it waiting for a `-parallel` slot.
 - **Count:** target **25–45** Tier-1 scenarios; `go:it:audit` warns above **50**
   and fails above **60**. A scenario that cannot justify its slot is retired,
   not added alongside.

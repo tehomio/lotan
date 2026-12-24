@@ -6,7 +6,7 @@ package itest_test
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
 // release-train gate and branch sync, the epic acceptance gate, escaped-defect
 // ingest, soak rollback and circuit breakers, and the agentic release pipeline
-// (IT-HUB-01..04, 06, 09..13, 15, 17, 20). Every
+// (IT-HUB-01..04, 06, 09..15, 17, 20). Every
 // scenario runs the compiled lotan-server over a real SQLite hub store and
 // compiled lotan loops, stubbing only the external edges: the shared Dolt
 // tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
@@ -49,6 +49,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+
+	collectormetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
@@ -1389,6 +1393,10 @@ type fakeGitHub struct {
 	comments []map[string]string
 	runs     map[string][]map[string]any
 	heads    int
+
+	// actions is IT-HUB-14's completed workflow-run history, newest first on
+	// the wire; nil leaves the Actions list answering the per-SHA stub.
+	actions []fakeActionsRun
 }
 
 func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub {
@@ -1423,7 +1431,11 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("GET /repos/org/app/git/ref/heads/{branch...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
 		g.json(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": forgeBaseSHA, "type": "commit"}})
 	}))
+	m.HandleFunc("GET /repos/org/app/actions/runs/{id}/attempts/{attempt}/jobs", g.authed(g.actionsJobs))
 	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
+		if g.actionsRunList(w, r) {
+			return
+		}
 		sha := r.URL.Query().Get("head_sha")
 		if custom, ok := g.runsFor(sha); ok {
 			g.json(w, http.StatusOK, map[string]any{"workflow_runs": custom})
@@ -5718,4 +5730,649 @@ func watchHubSSE(t testing.TB, s *Server) func(event string) bool {
 		defer mu.Unlock()
 		return events[event] > 0
 	}
+}
+
+// ---- IT-HUB-14 --------------------------------------------------------------
+
+// fakeActionsRun is one completed GitHub Actions run of the fake: created at
+// Created, picked up QueueMS later and executing for RunMS.
+type fakeActionsRun struct {
+	ID       int64
+	Workflow string
+	SHA      string
+	Created  time.Time
+	QueueMS  int64
+	RunMS    int64
+}
+
+// runWire is the run as GET /actions/runs lists it.
+func (r fakeActionsRun) runWire() map[string]any {
+	started := r.Created.Add(time.Duration(r.QueueMS) * time.Millisecond)
+	return map[string]any{
+		"id": r.ID, "workflow_id": 1, "name": r.Workflow, "head_sha": r.SHA, "head_branch": "main",
+		"event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+		"created_at":     r.Created.Format(time.RFC3339),
+		"run_started_at": started.Format(time.RFC3339),
+		"updated_at":     started.Add(time.Duration(r.RunMS) * time.Millisecond).Format(time.RFC3339),
+	}
+}
+
+// jobWire is the run's one job, which carries its queue wait and execution time.
+func (r fakeActionsRun) jobWire() map[string]any {
+	started := r.Created.Add(time.Duration(r.QueueMS) * time.Millisecond)
+	return map[string]any{
+		"id": r.ID * 10, "run_id": r.ID, "run_attempt": 1, "name": "build", "status": "completed", "conclusion": "success",
+		"labels":     []string{"ubuntu-latest"},
+		"created_at": r.Created.Format(time.RFC3339), "started_at": started.Format(time.RFC3339),
+		"completed_at": started.Add(time.Duration(r.RunMS) * time.Millisecond).Format(time.RFC3339),
+	}
+}
+
+// setActionsRuns replaces the fake's Actions run history.
+func (g *fakeGitHub) setActionsRuns(runs []fakeActionsRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.actions = slices.Clone(runs)
+}
+
+// actionsRunList answers GET /actions/runs from the fake's history, newest
+// first, with an ETag (and a 304 for a matching If-None-Match). It reports
+// false, answering nothing, when no history is set or the call is the
+// per-SHA CI lookup.
+func (g *fakeGitHub) actionsRunList(w http.ResponseWriter, r *http.Request) bool {
+	g.mu.Lock()
+	runs := slices.Clone(g.actions)
+	g.mu.Unlock()
+	if runs == nil || r.URL.Query().Get("head_sha") != "" {
+		return false
+	}
+	wire := make([]map[string]any, 0, len(runs))
+	for i := len(runs) - 1; i >= 0; i-- {
+		wire = append(wire, runs[i].runWire())
+	}
+	body, err := json.Marshal(map[string]any{"workflow_runs": wire})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return true
+	}
+	sum := sha256.Sum256(body)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		g.record("actions runs 304")
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+	return true
+}
+
+// actionsJobs answers GET /actions/runs/{id}/attempts/{attempt}/jobs with the
+// one job that carries the run's queue wait and execution time.
+func (g *fakeGitHub) actionsJobs(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	g.mu.Lock()
+	runs := slices.Clone(g.actions)
+	g.mu.Unlock()
+	for _, run := range runs {
+		if run.ID != id {
+			continue
+		}
+		g.json(w, http.StatusOK, map[string]any{"jobs": []map[string]any{run.jobWire()}})
+		return
+	}
+	http.NotFound(w, r)
+}
+
+// actionsCalls counts the Actions run-list and per-run job requests the fake
+// served, and the run lists it answered 304.
+func (g *fakeGitHub) actionsCalls() (lists, jobs, notModified int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, c := range g.calls {
+		switch {
+		case c == "GET /repos/org/app/actions/runs":
+			lists++
+		case strings.HasPrefix(c, "GET /repos/org/app/actions/runs/") && strings.HasSuffix(c, "/jobs"):
+			jobs++
+		case c == "actions runs 304":
+			notModified++
+		}
+	}
+	return lists, jobs, notModified
+}
+
+// devopsSHA is the deterministic head SHA of run i of workflow.
+func devopsSHA(workflow string, i int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s-%d", workflow, i)))
+	return hex.EncodeToString(sum[:])[:40]
+}
+
+// devopsHistory is the first n completed runs of each named workflow (ci, lint
+// and nightly by default), one every two hours ending hours ago. A workflow
+// executes 55s slower from run 10 on (a code regression, at a different commit
+// for each); nightly executes as before but waits 146s longer for a runner
+// from run 10 on (congestion, not a code change).
+func devopsHistory(n int, now time.Time, names ...string) []fakeActionsRun {
+	if len(names) == 0 {
+		names = []string{"ci", "lint", "nightly"}
+	}
+	base := now.Add(-40 * time.Hour)
+	var runs []fakeActionsRun
+	for w, name := range names {
+		for i := range n {
+			run, queue := int64(40_000+1_000*(i%3)), int64(3_000)
+			switch {
+			case name == "nightly":
+				run = 60_000 + 1_000*int64(i%3)
+				if i >= 10 {
+					queue = 150_000
+				}
+			case i >= 10:
+				run += 55_000
+			}
+			runs = append(runs, fakeActionsRun{
+				ID: int64(1000*(w+1) + i), Workflow: name, SHA: devopsSHA(name, i),
+				Created: base.Add(time.Duration(2*i)*time.Hour + time.Duration(w)*time.Minute), QueueMS: queue, RunMS: run,
+			})
+		}
+	}
+	return runs
+}
+
+// otlpCollector is a loopback OTLP/HTTP metrics collector: it decodes every
+// export and keeps the resource attributes and, per metric, the attribute keys
+// of its data points.
+type otlpCollector struct {
+	*httptest.Server
+
+	mu        sync.Mutex
+	exports   int
+	resources []map[string]string
+	metrics   map[string]map[string]bool // metric name -> attribute keys on its points
+}
+
+func newOTLPCollector(t testing.TB) *otlpCollector {
+	t.Helper()
+	c := &otlpCollector{metrics: map[string]map[string]bool{}}
+	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		if r.URL.Path != "/v1/metrics" {
+			return // traces and logs: accepted, ignored
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req collectormetrics.ExportMetricsServiceRequest
+		if err := proto.Unmarshal(raw, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.exports++
+		for _, rm := range req.GetResourceMetrics() {
+			res := map[string]string{}
+			for _, kv := range rm.GetResource().GetAttributes() {
+				res[kv.GetKey()] = kv.GetValue().GetStringValue()
+			}
+			c.resources = append(c.resources, res)
+			for _, sm := range rm.GetScopeMetrics() {
+				for _, m := range sm.GetMetrics() {
+					keys := c.metrics[m.GetName()]
+					if keys == nil {
+						keys = map[string]bool{}
+						c.metrics[m.GetName()] = keys
+					}
+					for _, attrs := range otlpPointAttributes(m) {
+						for _, kv := range attrs {
+							keys[kv.GetKey()] = true
+						}
+					}
+				}
+			}
+		}
+	}))
+	t.Cleanup(c.Close)
+	return c
+}
+
+// otlpPointAttributes is the attributes of every data point of m.
+func otlpPointAttributes(m *metricspb.Metric) [][]*commonpb.KeyValue {
+	var out [][]*commonpb.KeyValue
+	for _, p := range m.GetGauge().GetDataPoints() {
+		out = append(out, p.GetAttributes())
+	}
+	for _, p := range m.GetSum().GetDataPoints() {
+		out = append(out, p.GetAttributes())
+	}
+	for _, p := range m.GetHistogram().GetDataPoints() {
+		out = append(out, p.GetAttributes())
+	}
+	return out
+}
+
+// snapshot is the metrics received so far.
+func (c *otlpCollector) snapshot() (metrics map[string][]string, resources []map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	metrics = map[string][]string{}
+	for name, keys := range c.metrics {
+		for k := range keys {
+			metrics[name] = append(metrics[name], k)
+		}
+		slices.Sort(metrics[name])
+	}
+	return metrics, slices.Clone(c.resources)
+}
+
+// devopsLifecycle is the committed .agents/lifecycle.toml the hub reads from
+// its bare mirror: generous limits, so only change-point detection fires.
+const devopsLifecycle = `[devops]
+enabled = true
+ci_wall_p50_seconds = 600
+ci_wall_p90_seconds = 1200
+ci_queue_p90_seconds = 900
+`
+
+// devopsReport is a lotan.devops.report/v1 body completed now. A workflow with
+// no suite is a whole CI run; a suite with tests is Layer 2 test timing.
+func devopsReport(runID, workflow, suite string, tests ...devopsTestRow) map[string]any {
+	now := time.Now().UTC()
+	rep := map[string]any{
+		"schema": "lotan.devops.report/v1", "run_id": runID, "attempt": 1, "branch": "main",
+		"head_sha": devopsSHA("ingest", 1), "event": "push", "conclusion": "success", "source": "generic",
+		"started_at": now.Add(-90 * time.Second).Format(time.RFC3339), "completed_at": now.Format(time.RFC3339),
+		"duration_ms": 90_000, "queue_ms": 5_000,
+	}
+	if workflow != "" {
+		rep["workflow"] = workflow
+	}
+	if suite != "" {
+		rep["suite"] = suite
+	}
+	if len(tests) > 0 {
+		rep["tests"] = tests
+	}
+	return rep
+}
+
+type devopsTestRow struct {
+	Name       string `json:"name"`
+	Package    string `json:"package"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+// devopsWakes is the devops wakes of sup, oldest first.
+func devopsWakes(sup *hubSupervisorStream) []*hubpb.SupervisorWake {
+	var out []*hubpb.SupervisorWake
+	for _, w := range sup.snapshot() {
+		if w.GetFlow() == "devops" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// devopsRegression is one row of GET /devops/regressions.
+type devopsRegression struct {
+	Kind, Subject, Status, FirstBadSHA, LastGoodSHA string
+}
+
+func devopsRegressions(t testing.TB, s *Server) (hasData bool, rows []devopsRegression) {
+	t.Helper()
+	var out struct {
+		HasData     bool               `json:"hasData"`
+		Regressions []devopsRegression `json:"regressions"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/devops/regressions?status=open", &out)
+	return out.HasData, out.Regressions
+}
+
+// devopsSummary is the parts of GET /devops/summary a scenario asserts.
+type devopsSummary struct {
+	HasData bool                    `json:"hasData"`
+	Runs    int                     `json:"runs"`
+	Wall    struct{ P90Ms float64 } `json:"wall"`
+	Run     struct{ P90Ms float64 } `json:"run"`
+	Queue   struct{ P90Ms float64 } `json:"queue"`
+	Open    int                     `json:"openRegressions"`
+}
+
+func devopsSummaryOf(t testing.TB, s *Server) devopsSummary {
+	t.Helper()
+	var sum devopsSummary
+	hubGetJSON(t, s, hubRepoPath+"/devops/summary", &sum)
+	return sum
+}
+
+// TestITHub14DevOpsVelocityFlowIngestAndMetrics: a lotan-server hosting
+// [flows.devops] over a loopback GitHub Actions API, a loopback OTLP/HTTP
+// collector and the shared Dolt double refuses to start without a server forge
+// (exit 2), then watches three workflows. A healthy history raises no
+// regression and no wake. When two workflows slow down at different commits
+// and a third waits longer for a runner, the hub reads the committed SLOs from
+// its bare mirror, stores each run's queue wait apart from its execution
+// time, attributes each code regression to its first bad commit (the queue
+// spike to none), and wakes the connected supervisor once per regression: at
+// most max_open_beads_per_repo regressions that the supervisor may drain, then
+// one more once the next tick has room, and the queue congestion at once as
+// needs_human. A restart neither re-imports runs nor repeats a wake. The
+// per-repository ingest secret, a symlink rotated mid-run, admits only its own
+// ingest route; every other credential and route answers 401 or 403, the
+// audit trail keeps the ingest, and the read-only query API stays admin and
+// supervisor only. The server exports bounded-cardinality lotan.devops.*
+// metrics over OTLP, and keeps serving when the collector is gone.
+func TestITHub14DevOpsVelocityFlowIngestAndMetrics(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-14",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped DevOps telemetry ingestion and read-only query API",
+			"openspec/specs/lotan/observability/spec.md#Server-side OTLP telemetry and bounded-cardinality DevOps velocity metrics",
+			"openspec/specs/lotan/configuration/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
+		},
+	})
+	e := NewEnv(t)
+	e.InstallShim("gh", &GhState{}) // poisoned: the hub must never run gh
+	dolt := StartDolt(t)
+	repos := forgeHubRepos(e, dolt, e.Origin)
+
+	// The committed SLOs the hub reads from its mirror of origin/main.
+	writeFile(t, filepath.Join(e.Repo, ".agents", "lifecycle.toml"), devopsLifecycle, 0o644)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "chore: declare the devops SLOs")
+	e.Git("push", "--quiet", "origin", "main")
+
+	keyPath, pub := writeForgeKey(t, e.Root)
+	gh := newFakeGitHub(t, pub, nil)
+	now := time.Now().UTC().Truncate(time.Second)
+	gh.setActionsRuns(devopsHistory(10, now))
+	collector := newOTLPCollector(t)
+
+	secrets := filepath.Join(e.Root, "secrets")
+	writeFile(t, filepath.Join(secrets, "devops-a"), "itest-devops-a\n", 0o600)
+	writeFile(t, filepath.Join(secrets, "devops-b"), "itest-devops-b\n", 0o600)
+	ingestSecret := filepath.Join(secrets, "devops-ingest")
+	swapSymlink(t, ingestSecret, filepath.Join(secrets, "devops-a"))
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+[flows.devops]
+enabled = true
+
+[devops]
+poll_interval = "5m"
+max_open_beads_per_repo = 1
+cooldown = "24h"
+
+[devops.ingest.%q]
+secret_file = %q
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL, hubRepoName, ingestSecret), 0o600)
+
+	// ---- fail closed: no forge, or two ingest secret sources, no start ----
+	res := refuseServe(ctx, e, "refuse-devops", "[flows.devops]\nenabled = true\n")
+	if res.Code != 2 || !strings.Contains(res.Stderr, "flows.devops") || !strings.Contains(res.Stderr, "forge") {
+		t.Errorf("serve with [flows.devops] and no forge: exit %d, stderr %q; want exit 2 naming the missing forge", res.Code, res.Stderr)
+	}
+	res = refuseServe(ctx, e, "refuse-ingest", fmt.Sprintf("[flows.devops]\nenabled = true\n\n[devops]\ngithub_poll = false\n\n[devops.ingest.%q]\nsecret_file = %q\nsecret_env = \"X\"\n", hubRepoName, ingestSecret))
+	if res.Code != 2 || !strings.Contains(res.Stderr, "devops.ingest") {
+		t.Errorf("serve with both secret_file and secret_env: exit %d, stderr %q; want exit 2 naming devops.ingest", res.Code, res.Stderr)
+	}
+	for _, dir := range []string{"refuse-devops", "refuse-ingest"} {
+		if _, err := os.Stat(filepath.Join(e.Root, dir, "hub.sqlite")); err == nil {
+			t.Errorf("%s opened the hub store before refusing", dir)
+		}
+	}
+
+	// ---- run 0: no DevOps wiring. The repository registers; the read API is
+	// empty and ingest is unconfigured. ----
+	unwired := e.StartServer("--strict-worker-auth", "--repos-config", repos)
+	waitHubRepo(t, unwired)
+	if sum := devopsSummaryOf(t, unwired); sum.HasData || sum.Runs != 0 {
+		t.Errorf("an unwired hub's DevOps summary = %+v, want no data", sum)
+	}
+	if code, out := hubCall(t, unwired, http.MethodPost, hubRepoPath+"/devops/ingest", unwired.Token, devopsReport("r0", "ci", "")); code != http.StatusServiceUnavailable {
+		t.Errorf("ingest on a hub without DevOps = %d %s, want 503", code, out)
+	}
+	unwired.Stop()
+
+	// ---- run 1: a healthy history raises nothing ----
+	e.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
+	s1 := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	sup1 := connectHubSupervisor(t, s1, "sup-devops-1")
+	WaitFor(t, hubWait, "the healthy history to be stored", func() bool { return devopsSummaryOf(t, s1).Runs == 30 })
+	WaitFor(t, hubWait, "the first DevOps tick to save its state", func() bool { return len(hubFlowStateKeys(t, s1, "devops")) > 0 })
+	if has, regs := devopsRegressions(t, s1); has || len(regs) != 0 {
+		t.Errorf("a healthy history opened regressions %+v", regs)
+	}
+	if w := devopsWakes(sup1); len(w) != 0 {
+		t.Errorf("a healthy history woke the supervisor: %v", w)
+	}
+	if lists, jobs, _ := gh.actionsCalls(); lists != 1 || jobs != 30 {
+		t.Errorf("run 1 made %d run-list and %d job calls, want 1 and 30 (one per run)", lists, jobs)
+	}
+
+	// Scoped ingest. Only the repository's own secret, on its own route, opens.
+	sse := watchHubSSE(t, s1)
+	wrongRepo := "/api/v1/repos/org%2Fnope/devops/ingest"
+	ingest := hubRepoPath + "/devops/ingest"
+	workerToken := mintWorkerToken(t, s1, "itest-worker", hubRepoName)
+	suiteReport := devopsReport("r-suite", "", "tier1", devopsTestRow{"TestA", "p", "pass", 1200}, devopsTestRow{"TestB", "p", "pass", 800})
+	for _, c := range []struct {
+		name, method, path, token string
+		body                      any
+		want                      int
+	}{
+		{"its own secret", http.MethodPost, ingest, "itest-devops-a", devopsReport("r1", "release", ""), http.StatusOK},
+		{"its own secret, a suite report", http.MethodPost, ingest, "itest-devops-a", suiteReport, http.StatusOK},
+		{"the admin token", http.MethodPost, ingest, s1.Token, devopsReport("r2", "release", ""), http.StatusOK},
+		{"no token", http.MethodPost, ingest, "", devopsReport("r3", "release", ""), http.StatusUnauthorized},
+		{"a wrong token", http.MethodPost, ingest, "itest-devops-nope", devopsReport("r3", "release", ""), http.StatusUnauthorized},
+		{"another repository", http.MethodPost, wrongRepo, "itest-devops-a", devopsReport("r3", "release", ""), http.StatusUnauthorized},
+		{"a worker token", http.MethodPost, ingest, workerToken, devopsReport("r3", "release", ""), http.StatusForbidden},
+		{"its own secret on a read route", http.MethodGet, hubRepoPath + "/devops/summary", "itest-devops-a", nil, http.StatusUnauthorized},
+		{"its own secret on another route", http.MethodGet, "/api/v1/repos", "itest-devops-a", nil, http.StatusUnauthorized},
+		{"an invalid report", http.MethodPost, ingest, "itest-devops-a", map[string]any{"schema": "nope"}, http.StatusBadRequest},
+	} {
+		if code, out := hubCall(t, s1, c.method, c.path, c.token, c.body); code != c.want {
+			t.Errorf("%s %s with %s = %d %s, want %d", c.method, c.path, c.name, code, out, c.want)
+		}
+	}
+	// A rotated mount applies live: the old secret dies, the new one works.
+	swapSymlink(t, ingestSecret, filepath.Join(secrets, "devops-b"))
+	if code, out := hubCall(t, s1, http.MethodPost, ingest, "itest-devops-a", devopsReport("r4", "release", "")); code != http.StatusUnauthorized {
+		t.Errorf("the rotated-away ingest secret = %d %s, want 401", code, out)
+	}
+	if code, out := hubCall(t, s1, http.MethodPost, ingest, "itest-devops-b", devopsReport("r4", "release", "")); code != http.StatusOK {
+		t.Errorf("the rotated ingest secret = %d %s, want 200", code, out)
+	}
+	rows := hubAuditRows(t, s1, "devops.ingest")
+	if n := countPrefix(rows, "ok:"); n != 4 || countPrefix(rows, "failed:") == 0 {
+		t.Errorf("devops.ingest audit rows %v, want 4 ok rows and a failed one", rows)
+	}
+	WaitFor(t, hubWait, "the devops SSE event", func() bool { return sse("devops") })
+	if sum := devopsSummaryOf(t, s1); !sum.HasData || sum.Runs != 33 {
+		t.Errorf("after ingest the summary is %+v, want 30 polled and 3 ingested runs", sum)
+	}
+	if has, regs := devopsRegressions(t, s1); has || len(regs) != 0 {
+		t.Errorf("ingesting healthy reports opened regressions %+v", regs)
+	}
+	s1.Stop()
+
+	// ---- run 2: two code regressions and a runner queue spike ----
+	gh.setActionsRuns(devopsHistory(16, now))
+	s2 := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	sup2 := connectHubSupervisor(t, s2, "sup-devops-2")
+	WaitFor(t, hubWait, "the regressions to be stored", func() bool {
+		_, regs := devopsRegressions(t, s2)
+		return len(regs) == 3
+	})
+	_, regs := devopsRegressions(t, s2)
+	got := map[string]devopsRegression{}
+	for _, r := range regs {
+		got[r.Kind+":"+r.Subject] = r
+	}
+	for _, wf := range []string{"ci", "lint"} {
+		r, ok := got["ci_latency:"+wf]
+		if !ok || r.FirstBadSHA != devopsSHA(wf, 10) || r.LastGoodSHA != devopsSHA(wf, 9) {
+			t.Errorf("regression for %s = %+v (present %v), want ci_latency attributed to run 10 (%s) after run 9 (%s)", wf, r, ok, devopsSHA(wf, 10), devopsSHA(wf, 9))
+		}
+	}
+	if _, ok := got["ci_queue:nightly"]; !ok || len(got) != 3 {
+		t.Errorf("open regressions %v, want ci_latency for ci and lint and ci_queue for nightly only", got)
+	}
+	// Queue wait is split from execution time: nightly's spike is a queue
+	// change point and no latency one; the summary's run p90 stays under its
+	// queue p90.
+	var series struct {
+		HasData      bool `json:"hasData"`
+		ChangePoints []struct {
+			Regression  bool   `json:"regression"`
+			FirstBadSHA string `json:"firstBadSha"`
+		} `json:"changePoints"`
+	}
+	hubGetJSON(t, s2, hubRepoPath+"/devops/series?kind=ci_queue&subject=nightly", &series)
+	if len(series.ChangePoints) != 1 || !series.ChangePoints[0].Regression || series.ChangePoints[0].FirstBadSHA != devopsSHA("nightly", 10) {
+		t.Errorf("nightly queue series change points %+v, want one regression at run 10", series.ChangePoints)
+	}
+	hubGetJSON(t, s2, hubRepoPath+"/devops/series?kind=ci_latency&subject=nightly", &series)
+	if len(series.ChangePoints) != 0 {
+		t.Errorf("nightly execution-time series change points %+v, want none: the spike is queue wait", series.ChangePoints)
+	}
+	if sum := devopsSummaryOf(t, s2); sum.Open != 3 || sum.Queue.P90Ms < 100_000 || sum.Run.P90Ms > 100_000 || sum.Wall.P90Ms < sum.Run.P90Ms+50_000 {
+		t.Errorf("summary %+v, want 3 open regressions, a queue p90 over 100s and a run p90 under it", sum)
+	}
+
+	// The wakes: the bead cap (1) lets one code regression through; the
+	// congested runner is needs_human and bypasses it.
+	WaitFor(t, hubWait, "two devops wakes", func() bool { return len(devopsWakes(sup2)) >= 2 })
+	var human, drainable []*hubpb.SupervisorWake
+	for _, w := range devopsWakes(sup2) {
+		if w.GetKind() != "ci-latency-regression" {
+			t.Errorf("unexpected devops wake %s: %s", w.GetKind(), w.GetDetailsJson())
+		}
+		if wakeFacts(t, w)["needs_human"] == true {
+			human = append(human, w)
+		} else {
+			drainable = append(drainable, w)
+		}
+	}
+	if len(human) != 1 || wakeFacts(t, human[0])["series"] != "ci_queue" || wakeFacts(t, human[0])["subject"] != "nightly" {
+		t.Errorf("needs_human wakes %v, want one for nightly's queue", human)
+	}
+	if len(drainable) != 1 {
+		t.Fatalf("drainable wakes %v, want exactly one (the open-bead cap is 1)", drainable)
+	}
+	first := wakeFacts(t, drainable[0])
+	subject, _ := first["subject"].(string)
+	if first["series"] != "ci_latency" || (subject != "ci" && subject != "lint") || first["first_bad_sha"] != devopsSHA(subject, 10) ||
+		first["last_good_sha"] != devopsSHA(subject, 9) || first["open_devops_beads"] != float64(0) || first["max_open_beads"] != float64(1) {
+		t.Errorf("drainable wake facts %v, want a ci_latency regression attributed to run 10 of ci or lint under a cap of 1", first)
+	}
+	if lists, jobs, _ := gh.actionsCalls(); lists != 2 || jobs != 48 {
+		t.Errorf("after run 2 the hub made %d run-list and %d job calls, want 2 and 48 (jobs only for the 18 new runs)", lists, jobs)
+	}
+	s2.Stop() // flushes the OTLP exporter
+
+	metrics, resources := collector.snapshot()
+	for _, name := range []string{
+		"lotan.devops.ci.runs", "lotan.devops.ci.run.duration", "lotan.devops.ci.queue.duration",
+		"lotan.devops.regressions.detected", "lotan.devops.regressions.open", "lotan.devops.self_heal.wakes",
+	} {
+		if _, ok := metrics[name]; !ok {
+			t.Errorf("the collector never received %s (got %d metrics)", name, len(metrics))
+		}
+	}
+	for name, keys := range metrics {
+		if !strings.HasPrefix(name, "lotan.devops.") {
+			continue
+		}
+		for _, banned := range []string{"head_sha", "run_id", "pr_number", "bead_id", "test_name"} {
+			if slices.Contains(keys, banned) {
+				t.Errorf("metric %s carries the high-cardinality attribute %s", name, banned)
+			}
+		}
+	}
+	if !slices.ContainsFunc(resources, func(r map[string]string) bool {
+		return r["service.name"] == "lotan-server" && r["lotan.component"] == "server"
+	}) {
+		t.Errorf("collector resources %v, want service.name=lotan-server and lotan.component=server", resources)
+	}
+
+	// ---- run 3: restart, the collector gone ----
+	e.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	s3 := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	sup3 := connectHubSupervisor(t, s3, "sup-devops-3")
+	WaitFor(t, hubWait, "the restarted hub to poll again", func() bool {
+		lists, _, _ := gh.actionsCalls()
+		return lists == 3
+	})
+	// Regressions survived the restart, no run was imported twice, no job
+	// fetched twice, and the one regression that the cap held back last time
+	// is woken now; neither of the first two wakes repeats (their cooldown
+	// lives in the hub store).
+	WaitFor(t, hubWait, "the held-back regression's wake", func() bool { return len(devopsWakes(sup3)) >= 1 })
+	if _, regs := devopsRegressions(t, s3); len(regs) != 3 {
+		t.Errorf("after the restart the open regressions are %+v, want the same 3", regs)
+	}
+	if sum := devopsSummaryOf(t, s3); sum.Runs != 33+18 {
+		t.Errorf("after the restart the summary counts %d runs, want %d (no run imported twice)", sum.Runs, 33+18)
+	}
+	if _, jobs, _ := gh.actionsCalls(); jobs != 48 {
+		t.Errorf("after the restart the hub made %d job calls in all, want still 48", jobs)
+	}
+	var held []map[string]any
+	for _, w := range devopsWakes(sup3) {
+		held = append(held, wakeFacts(t, w))
+	}
+	if len(held) != 1 || held[0]["needs_human"] == true || held[0]["series"] != "ci_latency" || held[0]["subject"] == subject {
+		t.Errorf("wakes after the restart %v, want exactly the other code regression (not %s, not the queue spike again)", held, subject)
+	}
+	// The read API keeps answering while the exporter fails.
+	if code, body := hubCall(t, s3, http.MethodGet, hubRepoPath+"/devops/regressions", s3.Token, nil); code != http.StatusOK {
+		t.Errorf("regressions with the OTLP collector down = %d %s, want 200", code, body)
+	}
+	if strings.Contains(s3.Output(), "panic") {
+		t.Errorf("run 3 output:\n%s", s3.Output())
+	}
+	if out := serverOutputs(unwired, s1, s2, s3); strings.Contains(out, "itest-devops-") {
+		t.Errorf("lotan-server output leaked an ingest secret:\n%s", out)
+	}
+	var ranGh GhState
+	e.ReadShimState("gh", &ranGh)
+	if len(ranGh.Calls) != 0 {
+		t.Errorf("lotan-server ran gh %d times: %v", len(ranGh.Calls), ranGh.Calls)
+	}
+}
+
+// countPrefix is how many of rows start with prefix.
+func countPrefix(rows []string, prefix string) int {
+	n := 0
+	for _, r := range rows {
+		if strings.HasPrefix(r, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// serverOutputs joins the output of several servers.
+func serverOutputs(servers ...*Server) string {
+	var b strings.Builder
+	for _, s := range servers {
+		b.WriteString(s.Output())
+	}
+	return b.String()
 }
