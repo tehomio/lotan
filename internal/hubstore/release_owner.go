@@ -27,10 +27,13 @@ const (
 // (ReleaseOwnerFlowName, hubRepoID) when an admin owns a repository's release.
 // No record means the supervisor owns the release.
 type ReleaseOwner struct {
-	Schema       string    `json:"schema"`
-	OwnerRole    string    `json:"ownerRole"`
-	OwnerName    string    `json:"ownerName"`
-	OwnerTokenID string    `json:"ownerTokenId,omitempty"`
+	Schema       string `json:"schema"`
+	OwnerRole    string `json:"ownerRole"`
+	OwnerName    string `json:"ownerName"`
+	OwnerTokenID string `json:"ownerTokenId,omitempty"`
+	// OwnerSubject is the identity provider subject of an admin who took
+	// ownership through an OIDC session; empty for every token admin.
+	OwnerSubject string    `json:"ownerSubject,omitempty"`
 	PRs          []int     `json:"prs"`
 	Epics        []string  `json:"epics"`
 	Note         string    `json:"note,omitempty"`
@@ -45,6 +48,7 @@ type ReleaseOwnerUpdate struct {
 	OwnerRole          string
 	OwnerName          string
 	OwnerTokenID       string
+	OwnerSubject       string
 	PRs                []int
 	Epics              []string
 	Note               string
@@ -214,7 +218,8 @@ func (s *sqlStore) SetReleaseOwner(ctx context.Context, u ReleaseOwnerUpdate) (R
 			return ReleaseOwner{}, ErrReleaseOwnerConflict
 		}
 		nextGen = max(cur.Generation, high) + 1
-		if cur.OwnerRole == u.OwnerRole && cur.OwnerName == u.OwnerName && cur.OwnerTokenID == u.OwnerTokenID && !cur.TakenAt.IsZero() {
+		if cur.OwnerRole == u.OwnerRole && cur.OwnerName == u.OwnerName && cur.OwnerTokenID == u.OwnerTokenID &&
+			cur.OwnerSubject == u.OwnerSubject && !cur.TakenAt.IsZero() {
 			takenAt = cur.TakenAt.UTC()
 		}
 	}
@@ -223,6 +228,7 @@ func (s *sqlStore) SetReleaseOwner(ctx context.Context, u ReleaseOwnerUpdate) (R
 		OwnerRole:    u.OwnerRole,
 		OwnerName:    u.OwnerName,
 		OwnerTokenID: u.OwnerTokenID,
+		OwnerSubject: u.OwnerSubject,
 		PRs:          normalizeOwnerPRs(u.PRs),
 		Epics:        normalizeOwnerEpics(u.Epics),
 		Note:         u.Note,

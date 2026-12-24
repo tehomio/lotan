@@ -24,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubversion"
+	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -49,6 +50,14 @@ const maxActionReasonBytes = 256
 // maxSupervisorStatusBytes bounds a supervisor's status_text.
 const maxSupervisorStatusBytes = 256
 
+// SessionPruneInterval is how often a hub with OIDC sign-in deletes ended
+// sessions from hub_sessions.
+const SessionPruneInterval = time.Hour
+
+// sessionPruneAfter is how long a revoked or expired OIDC session stays
+// listed before the prune deletes it.
+const sessionPruneAfter = 24 * time.Hour
+
 // Options configures a Server.
 type Options struct {
 	// ServerVersion is the hub binary's release version.
@@ -68,7 +77,9 @@ type Options struct {
 	HeartbeatInterval time.Duration
 	// RelayTimeout bounds each relayed request.
 	RelayTimeout time.Duration
-	// KeepAlive is the period of the SSE keepalive comment.
+	// KeepAlive is the period of the SSE keepalive comment, and of the
+	// re-check of the OIDC session behind an open event stream or terminal
+	// attach (session_watch.go).
 	KeepAlive time.Duration
 	// UI is the dashboard served at /; nil serves a placeholder page.
 	UI fs.FS
@@ -83,9 +94,18 @@ type Options struct {
 	// AllowUnauthenticated turns authentication off (--insecure-no-auth).
 	// The WebSocket Origin guard still applies.
 	AllowUnauthenticated bool
-	// AllowedOrigins are extra host[:port] (or scheme://host[:port]) origins
-	// a terminal attach may come from besides the hub's own host.
+	// AllowedOrigins are extra http(s)://host[:port] origins (exact scheme and
+	// host match) allowed credentialed CORS, cookie-authenticated changes and
+	// terminal attach besides the hub's own host.
 	AllowedOrigins []string
+	// OIDC, when set, enables browser sign-in through an OpenID Connect
+	// provider (oidc.go): the sign-in and callback routes, OIDC sessions held
+	// to the role table (tiers.go) and session administration. nil serves no
+	// OIDC route. It is ignored with AllowUnauthenticated.
+	OIDC *oidcrp.Client
+	// SessionPruneTicks drives the prune of ended OIDC sessions (tests); nil
+	// ticks every SessionPruneInterval. It is unused without OIDC sign-in.
+	SessionPruneTicks <-chan time.Time
 	// Store is the hub store holding per-worker tokens; nil disables
 	// per-worker credentials and the /api/v1/tokens routes (503).
 	Store hubstore.Store
@@ -206,10 +226,14 @@ type Server struct {
 	svc  *Service
 	grpc *grpc.Server
 	mux  *http.ServeMux
-	log  *slog.Logger
-	auth *authenticator
-	// origins is AllowedOrigins normalized to lowercase host[:port].
-	origins []string
+	// routeWords is every literal path word of a registered route (api, v1,
+	// repos, security, ...): the only path text an api.request target shows
+	// for a path that matches no route.
+	routeWords map[string]struct{}
+	log        *slog.Logger
+	auth       *authenticator
+	// origins is AllowedOrigins normalized to scheme://host[:port] (origin.go).
+	origins map[string]struct{}
 	// releaseMergeMu serializes the claim step of a release-pr-merge approval
 	// (in-flight re-check, ResolveApproval, row -> merging) across repos; it is
 	// never held across forge I/O.
@@ -219,6 +243,9 @@ type Server struct {
 	// concurrent writers cannot interleave stale snapshots.
 	releaseStateMu    sync.Mutex
 	releaseStateLocks map[string]*sync.Mutex
+	// sessionsChanged wakes the streams watching OIDC sessions when this hub
+	// revokes one (session_watch.go).
+	sessionsChanged changeSignal
 	// deployCardMu serializes the find-then-open of a deploy card that
 	// supersedes a blanket-settled one, so concurrent refused retries open
 	// one fresh card; it is held only across the store list and put.
@@ -276,8 +303,8 @@ func New(opts Options) *Server {
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
 	hubpb.RegisterHubServiceServer(gs, svc)
 	s := &Server{
-		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), log: log,
-		auth: auth, origins: normalizeOrigins(opts.AllowedOrigins),
+		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), routeWords: map[string]struct{}{}, log: log,
+		auth: auth, origins: parseAllowedOrigins(opts.AllowedOrigins),
 	}
 	s.routes()
 	if ns, ok := opts.Store.(*NotifyStore); ok {
@@ -345,7 +372,7 @@ func (s *Server) SupervisorCall(ctx context.Context, supervisorID string, cmd *h
 // http.DefaultServeMux, so the /debug handlers grpc's tracing registers there
 // are not served.
 func (s *Server) Handler() http.Handler {
-	api := s.requireAuth(s.mux)
+	api := s.corsHandler(s.requireAuth(s.mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
 			s.grpc.ServeHTTP(w, r)
@@ -384,6 +411,16 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			}
 		}
 	}()
+	var bg sync.WaitGroup
+	// Background work stops with Serve, even when the listener fails first.
+	bgCtx, stopBG := context.WithCancel(ctx)
+	defer func() {
+		stopBG()
+		bg.Wait()
+	}()
+	if s.opts.OIDC != nil && !s.auth.disabled && s.opts.Store != nil {
+		bg.Go(func() { s.pruneSessions(bgCtx) })
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(l) }()
 	select {
@@ -404,14 +441,71 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	return nil
 }
 
+// pruneSessions deletes the OIDC sessions that ended more than
+// sessionPruneAfter ago, once at start and then on every tick, until ctx ends.
+func (s *Server) pruneSessions(ctx context.Context) {
+	ticks := s.opts.SessionPruneTicks
+	if ticks == nil {
+		t := time.NewTicker(SessionPruneInterval)
+		defer t.Stop()
+		ticks = t.C
+	}
+	for {
+		n, err := s.opts.Store.PruneSessions(ctx, s.auth.now().Add(-sessionPruneAfter))
+		switch {
+		case err != nil && ctx.Err() == nil:
+			s.log.Warn("ended OIDC sessions could not be pruned", "err", err)
+		case n > 0:
+			s.log.Debug("pruned ended OIDC sessions", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+	}
+}
+
+// routeRecorder registers routes on the server's mux and records each literal
+// path word of the pattern in routeWords.
+type routeRecorder struct{ s *Server }
+
+func (m routeRecorder) record(pattern string) {
+	_, path, _ := strings.Cut(pattern, " ")
+	for w := range strings.SplitSeq(path, "/") {
+		if w != "" && !strings.HasPrefix(w, "{") {
+			m.s.routeWords[w] = struct{}{}
+		}
+	}
+}
+
+func (m routeRecorder) Handle(pattern string, h http.Handler) {
+	m.record(pattern)
+	m.s.mux.Handle(pattern, h)
+}
+
+func (m routeRecorder) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.record(pattern)
+	m.s.mux.HandleFunc(pattern, h)
+}
+
 func (s *Server) routes() {
-	m := s.mux
+	m := routeRecorder{s}
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	m.HandleFunc("POST /api/v1/auth/session", s.handleSessionCreate)
 	m.HandleFunc("DELETE /api/v1/auth/session", s.handleSessionDelete)
+	m.HandleFunc("GET /api/v1/auth/methods", s.handleAuthMethods)
+	if s.opts.OIDC != nil && !s.auth.disabled {
+		// OIDC sign-in and session administration (oidc.go); with no OIDC
+		// configuration none of them is served.
+		m.HandleFunc("GET /api/v1/auth/oidc/login", s.handleOIDCLogin)
+		m.HandleFunc("GET /api/v1/auth/oidc/callback", s.handleOIDCCallback)
+		m.HandleFunc("GET /api/v1/sessions", s.handleSessionList)
+		m.HandleFunc("POST /api/v1/sessions/revoke", s.handleSessionRevoke)
+	}
 	m.HandleFunc("GET /api/v1/hub", s.handleHub)
 	m.HandleFunc("GET /api/v1/clients", s.handleClients)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/state", s.handleState)

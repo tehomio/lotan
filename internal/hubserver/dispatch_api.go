@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/selection"
 )
 
@@ -49,7 +50,7 @@ func (s *Server) repoOr404(w http.ResponseWriter, r *http.Request) (hubstore.Sto
 	repo, err := st.GetRepo(r.Context(), r.PathValue("repoId"))
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+r.PathValue("repoId"))
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.SafeIdentifier(r.PathValue("repoId"), 128))
 		return nil, hubstore.Repo{}, false
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())

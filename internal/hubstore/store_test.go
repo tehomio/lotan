@@ -38,7 +38,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_security_audits", "hub_security_rotations", "hub_security_findings", "hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_deploy_auth", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_sessions", "hub_security_audits", "hub_security_rotations", "hub_security_findings", "hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_deploy_auth", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -156,8 +156,12 @@ func runContract(t *testing.T, open backend) {
 		"release pipeline store":                 testReleasePipeline,
 		"release owner generations":              testReleaseOwnerGenerations,
 		"release owner corrupt record":           testReleaseOwnerCorruptRecord,
+		"release owner subject":                  testReleaseOwnerSubject,
 		"release owner generation monotonic":     testReleaseOwnerGenerationMonotonic,
 		"release plan conditional state update":  testUpdateReleasePlanIfState,
+		"session idle and absolute expiry":       testSessionExpiry,
+		"session revocation by id and subject":   testSessionRevocation,
+		"session secret is never stored":         testSessionSecretNotStored,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}

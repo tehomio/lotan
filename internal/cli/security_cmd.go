@@ -1027,10 +1027,17 @@ func recordSecurityLocal(e *securityEnv, findings []security.Finding) (received,
 
 // ---- audit ----
 
-func runSecurityAudit(argv []string, opts options, stdout, stderr io.Writer) int {
+// newSecurityAuditFlags builds the audit verb's flag set and returns the
+// shared flags plus the --list target. The QA probe guard parses with it too.
+func newSecurityAuditFlags(opts options) (*securityFlags, *bool) {
 	f := newSecurityFlags("audit", opts)
-	var list bool
-	f.fs.BoolVar(&list, "list", false, "list recorded AppSec audits instead of triggering one")
+	list := new(bool)
+	f.fs.BoolVar(list, "list", false, "list recorded AppSec audits instead of triggering one")
+	return f, list
+}
+
+func runSecurityAudit(argv []string, opts options, stdout, stderr io.Writer) int {
+	f, listTarget := newSecurityAuditFlags(opts)
 	if code, ok := f.parse("audit", argv, 0, stdout, stderr); !ok {
 		return code
 	}
@@ -1038,7 +1045,7 @@ func runSecurityAudit(argv []string, opts options, stdout, stderr io.Writer) int
 	if e == nil {
 		return code
 	}
-	if list {
+	if *listTarget {
 		return securityAuditList(e)
 	}
 	if e.hub == nil {
@@ -1102,33 +1109,45 @@ func securityAuditList(e *securityEnv) int {
 
 // ---- rotate ----
 
-func runSecurityRotate(argv []string, opts options, stdout, stderr io.Writer) int {
+// securityRotateArgs holds the values of the rotate verb's own flags.
+type securityRotateArgs struct {
+	rule, findingID, leaseID, accessor, rotStatus string
+	force, list                                   bool
+}
+
+// newSecurityRotateFlags builds the rotate verb's flag set and its argument
+// targets. The QA probe guard parses with it too.
+func newSecurityRotateFlags(opts options) (*securityFlags, *securityRotateArgs) {
 	f := newSecurityFlags("rotate", opts)
-	var rule, findingID, leaseID, accessor, rotStatus string
-	var force, list bool
-	f.fs.StringVar(&rule, "rule", "", "rotation rule name declared in the server's --supervisor-config (required to rotate)")
-	f.fs.BoolVar(&force, "force", false, "rotate even inside the rule's cooldown")
-	f.fs.StringVar(&findingID, "finding", "", "secret-leak finding id this rotation answers")
-	f.fs.StringVar(&leaseID, "lease-id", "", "Vault lease id to revoke (lease-revoke rules)")
-	f.fs.StringVar(&accessor, "previous-accessor", "", "previous AppRole secret-id accessor to destroy after verification")
-	f.fs.BoolVar(&list, "list", false, "list recorded rotations instead of rotating")
-	f.fs.StringVar(&rotStatus, "rotation-status", "", "with --list: only rotations in this status")
+	a := &securityRotateArgs{}
+	f.fs.StringVar(&a.rule, "rule", "", "rotation rule name declared in the server's --supervisor-config (required to rotate)")
+	f.fs.BoolVar(&a.force, "force", false, "rotate even inside the rule's cooldown")
+	f.fs.StringVar(&a.findingID, "finding", "", "secret-leak finding id this rotation answers")
+	f.fs.StringVar(&a.leaseID, "lease-id", "", "Vault lease id to revoke (lease-revoke rules)")
+	f.fs.StringVar(&a.accessor, "previous-accessor", "", "previous AppRole secret-id accessor to destroy after verification")
+	f.fs.BoolVar(&a.list, "list", false, "list recorded rotations instead of rotating")
+	f.fs.StringVar(&a.rotStatus, "rotation-status", "", "with --list: only rotations in this status")
+	return f, a
+}
+
+func runSecurityRotate(argv []string, opts options, stdout, stderr io.Writer) int {
+	f, a := newSecurityRotateFlags(opts)
 	if code, ok := f.parse("rotate", argv, 0, stdout, stderr); !ok {
 		return code
 	}
-	if !list && strings.TrimSpace(rule) == "" {
+	if !a.list && strings.TrimSpace(a.rule) == "" {
 		return securityRefuseUsage(stderr, "security rotate: --rule is required", securityVerbUsage("rotate"))
 	}
 	e, code := f.open("rotate", opts, stdout, stderr)
 	if e == nil {
 		return code
 	}
-	if list {
-		return securityRotationList(e, rule, rotStatus)
+	if a.list {
+		return securityRotationList(e, a.rule, a.rotStatus)
 	}
 	raw, err := e.do(http.MethodPost, e.repoPath("rotate"), map[string]any{
-		"rule": strings.TrimSpace(rule), "force": force, "findingId": findingID,
-		"leaseId": leaseID, "previousAccessor": accessor,
+		"rule": strings.TrimSpace(a.rule), "force": a.force, "findingId": a.findingID,
+		"leaseId": a.leaseID, "previousAccessor": a.accessor,
 	})
 	if err != nil {
 		var refused *hubActionError

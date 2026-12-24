@@ -141,10 +141,50 @@ a wake. The guarantees stack:
      describes something else ("Exposed endpoint lacks CSRF token") does not
      count.
 
-   A secret leak keeps only coordinates: no snippet, no message, no detail,
-   and a title built from its rule id, secret type or detail rule id (just
-   `Secret detected` when none is usable). A secret scanner's leak
-   is always `critical` (gitleaks SARIF sets no level).
+   A secret leak keeps only coordinates: repo, kind, source, severity,
+   status, file path, line, commit, rule id, secret type, an `external_id`
+   token and a synthesized title. No snippet, no message, no detail; its
+   advisory id, aliases, package, ecosystem and versions are cleared, and a
+   rule id holding a token-like run or a structural secret (below) is
+   cleared too. The title is `Secret detected: ` plus the kept rule id or
+   secret type (just `Secret detected` when neither is usable), built from
+   the scrubbed values, so a raw rule id or secret type never reaches it. A
+   secret scanner's leak is always `critical` (gitleaks SARIF sets no
+   level). A leak is never refused: containment must still file its bead.
+
+   A leak's `external_id` is kept verbatim only when it is a provider alert
+   id (`secret-scanning:12`, `dependabot:3`: a lower-case name, a colon and
+   up to 20 digits) or lotan's own `leak-<16 hex>` token. Any other value
+   becomes `leak-` plus the first 16 hex characters of its SHA-256, so it
+   keeps one identity per producer id without storing the id. A leak with
+   no file, line or commit adds this token to its fingerprint, so two
+   location-less alerts of the same type (GitHub secret-scanning alerts,
+   `generic` leaks) stay two findings.
+
+   **Secret types** come from a closed vocabulary of lower-kebab names
+   (`github-pat`, `vault-token`, `aws-secret-access-key`, `slack-webhook-url`,
+   `private-key`, ...) plus `generic`. A producer's type is matched with case
+   ignored and `_` or whitespace read as `-`; known aliases (GitHub
+   secret-scanning types such as `github_personal_access_token`, and the
+   gitleaks, Trivy and SARIF rule and category names) map to their canonical
+   name, and any other value becomes `generic`. This applies to every kind,
+   and a stored finding whose secret type is outside the vocabulary is
+   refused.
+
+   **Structural fields of other kinds.** A `cve`, `sast` or `appsec_audit`
+   finding whose external id, advisory id, alias, package, ecosystem,
+   installed or fixed version, or rule id still looks like a credential after
+   scrubbing is refused, naming only the field: `lotan security record` exits
+   `2` and the Hub answers `400 secret-echo-blocked`, and nothing in the
+   report is stored. A value looks like a credential when it holds a run of
+   32 or more base64 characters (no `-`, `.`, `:`, `@` or `~`) mixing upper
+   case, lower case and digits; a run of 20 or more letters and digits mixing
+   all three; a run of 32 or more letters and digits mixing letters and
+   digits; a run of 16 or more digits; or a word of 12 or more bytes holding a
+   letter, a digit and one of `! $ % & * # ?`. No credential word is checked
+   in these fields, so `jwt-go`, `GHSA-8r8j-xvfj-36f9`,
+   `github.com/Masterminds/semver/v3`, `1:2.36.1-8+deb11u1` and
+   `js/insufficient-password-hash` are kept as they are.
 
    Everything else keeps free text only when it is safe to:
    - **Titles.** A producer title or SARIF message is kept only when the tool
@@ -174,9 +214,12 @@ a wake. The guarantees stack:
    stored earlier never print a snippet.
 
 2. **Scrubbed.** `security.ScrubFinding` redacts every text field and strips
-   terminal control sequences before anything is persisted or shown.
+   terminal control sequences before anything is persisted or shown. Every
+   ingest path (the parsers, the Hub, the supervisor host and the CLI) runs
+   it, and running it again changes nothing.
 3. **Asserted.** `AssertNoRawSecret` then blocks any remaining credential
-   signature. The store fails closed with `ErrSecretEchoBlocked`, and an ingest
+   signature, and `AssertFindingClean` adds the secret-type and structural
+   checks above. The store fails closed with `ErrSecretEchoBlocked`, and an ingest
    reply is `400 secret-echo-blocked` that never quotes the input.
 4. **Local first.** `lotan security record` parses and redacts on your machine,
    re-checks every finding, and only then posts to the Hub or writes the
@@ -204,6 +247,50 @@ token cut at the limit is still caught.
 The ingest audit record names the report format only when it is a known one
 (`generic`, `govulncheck`, `trivy`, `gitleaks`, `sarif`), and `unknown`
 otherwise, so a caller's `format` text never reaches the audit log.
+
+### Audit rows and rotation rows
+
+An audit row (repo, target, reason, detail) and a persisted rotation row carry
+one of two things: the server's own value for anything it resolved or
+configured, or the caller's text through `security.SafeIdentifier`. That
+function fails closed: it returns `[REDACTED]` when scrubbing changes the text,
+when it holds a control character, or when it looks like a credential (a
+token-like run, a password-like word), so a legitimate but token-like caller
+string such as a 32-hex ID is redacted too.
+
+- **Ingest.** Until the repository resolves, `hub_repo_id` (or the repo named in
+  a finding) and an invalid `{source}` are recorded through `SafeIdentifier`.
+  Once it resolves, the row keeps the repository's own `hub_repo_id`. A refusal
+  for a resolved repository records its own ID; the response still echoes only
+  the caller's reference, so an unauthorized and an unknown repository stay
+  indistinguishable.
+- **Refused or failed requests (`api.request` rows).** The target is shown
+  against the route the request matched: literal route words (`repos`,
+  `security`, `rotate`) stay readable, the `{repoId}` segment and every other
+  wildcard segment (finding, bead, drain, lease ids) are caller text. A clean
+  repo ID (`qa/alpha`) or one the store resolves is recorded verbatim; any
+  other segment goes through `SafeIdentifier` and is `[REDACTED]` unless clean
+  (`auditRepoRef`, applied to every audit row's repo column). A path that
+  matches no route (extra segments, an unescaped secret containing `/`, a
+  method the route does not serve) keeps only the literal words of registered
+  routes and records every other segment as `[REDACTED]`; its repo column
+  keeps only an ID the store resolves. A `{clientId}` the registry holds stays
+  verbatim. A security-ingest denial for an
+  unconfigured `{source}` records it through `SafeIdentifier`, and the
+  `no such hub repository` and `no such security finding` 404s echo the
+  caller's ID the same way.
+- **Manual rotation.** The rule is caller text until the executor resolves it,
+  and the executor accepts an unknown rule so it can report it. The row's
+  target and `detail.rule`, and every refusal message, carry
+  `SafeIdentifier(rule)` until the executor answers with anything but
+  `unknown rule`; only then does the row keep the configured name verbatim. An
+  unknown rule answers `404 unknown-rule` with the fixed reason
+  `unknown rotation rule <redacted-or-plain name>`, never the executor's quoted
+  error.
+- **Finding ID on a manual rotation.** The audit detail always records
+  `findingId` through `SafeIdentifier`. The rotation row links the finding only
+  when it exists in the repository's findings; an ID that does not exist leaves
+  `finding_id` empty. A store failure answers `500` and an audited failure.
 
 Findings stored before these rules existed are not migrated. The findings store
 has shipped only on the unreleased security epic branch, never on `main` or in a
@@ -283,6 +370,14 @@ The local `[supervisor.security]` table holds only policy (`enabled`,
 committed `.agents/lotan.toml` that declares it is refused with exit `2`.
 `lotan supervisor security [--json]` prints the effective policy
 (`lotan.supervisor.security/v1`) with no secret value.
+
+A rule's `secret_types` entry matches an open leak when it equals the leak's
+rule id (case ignored), or when it and the leak's secret type normalise to the
+same vocabulary name: `github_personal_access_token` and `github-pat` both
+match a `github-pat` leak. An entry outside the vocabulary normalises to
+`generic`, which never matches by type, so it matches only a leak whose rule id
+is that entry. Leak beads and wakes name the leak by its vocabulary secret type
+only.
 
 ## `lotan security`
 

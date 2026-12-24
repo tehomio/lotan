@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -229,7 +230,7 @@ type securitySummaryResponse struct {
 func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	source := strings.TrimSpace(r.PathValue("source"))
 	if err := security.ValidateSource(source); err != nil {
-		s.auditSecurityIngest(r, "", source, AuditFailed, "invalid ingest source", nil)
+		s.auditSecurityIngest(r, "", security.SafeIdentifier(source, 128), AuditFailed, "invalid ingest source", nil)
 		writeError(w, http.StatusBadRequest, "bad-request", "invalid ingest source name")
 		return
 	}
@@ -260,13 +261,16 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 
 	q := r.URL.Query()
 	repoParam := strings.TrimSpace(q.Get("hub_repo_id"))
+	// Until the repository resolves, the caller's text is not a server value:
+	// audit rows carry it only through SafeIdentifier.
+	repoParamRef := security.SafeIdentifier(repoParam, 128)
 	commitSHA := strings.TrimSpace(q.Get("commit_sha"))
 	format := strings.TrimSpace(q.Get("format"))
 	if p.Role == RoleWebhook {
 		configuredFormat := s.defaultSecurityFormat(source)
 		if format != "" && !strings.EqualFold(format, configuredFormat) {
 			msg := fmt.Sprintf("format %q does not match configured webhook format %q", auditFormat(format), configuredFormat)
-			s.auditSecurityIngest(r, repoParam, source, AuditDenied, msg, map[string]any{"format": auditFormat(format)})
+			s.auditSecurityIngest(r, repoParamRef, source, AuditDenied, msg, map[string]any{"format": auditFormat(format)})
 			writeError(w, http.StatusBadRequest, "format-mismatch", msg)
 			return
 		}
@@ -284,7 +288,7 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		safeErr := security.ScrubLine(err.Error(), 256)
-		s.auditSecurityIngest(r, repoParam, source, AuditFailed, safeErr, map[string]any{"format": auditFormat(format)})
+		s.auditSecurityIngest(r, repoParamRef, source, AuditFailed, safeErr, map[string]any{"format": auditFormat(format)})
 		switch {
 		case errors.Is(err, security.ErrTooLarge):
 			writeError(w, http.StatusRequestEntityTooLarge, "too-large", safeErr)
@@ -301,7 +305,7 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(findings) > security.MaxFindingsPerBatch {
 		msg := fmt.Sprintf("batch has %d findings; limit is %d", len(findings), security.MaxFindingsPerBatch)
-		s.auditSecurityIngest(r, repoParam, source, AuditFailed, msg, map[string]any{"format": auditFormat(format), "received": len(findings)})
+		s.auditSecurityIngest(r, repoParamRef, source, AuditFailed, msg, map[string]any{"format": auditFormat(format), "received": len(findings)})
 		writeError(w, http.StatusBadRequest, "too-many-findings", msg)
 		return
 	}
@@ -321,15 +325,20 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	denyRepo := func() {
-		var msg string
-		if p.Role == RoleWebhook {
-			msg = fmt.Sprintf("webhook %q is not authorized for repository %q", source, security.ScrubLine(repoRef, 128))
-		} else {
-			msg = fmt.Sprintf("token is not authorized for repository %q", security.ScrubLine(repoRef, 128))
+	repoRefSafe := security.SafeIdentifier(repoRef, 128)
+	// denyRepo takes the audit repo value: the resolved repo's own ID, or the
+	// caller's text through SafeIdentifier when the repo did not resolve.
+	denyRepo := func(auditRepo string) {
+		text := func(repoText string) string {
+			if p.Role == RoleWebhook {
+				return fmt.Sprintf("webhook %q is not authorized for repository %q", source, repoText)
+			}
+			return fmt.Sprintf("token is not authorized for repository %q", repoText)
 		}
-		s.auditSecurityIngest(r, repoRef, source, AuditDenied, msg, nil)
-		writeError(w, http.StatusForbidden, "forbidden", msg)
+		s.auditSecurityIngest(r, auditRepo, source, AuditDenied, text(auditRepo), nil)
+		// The answer echoes the caller's own reference, never the resolved
+		// ID, so an unauthorized and an unknown repo stay indistinguishable.
+		writeError(w, http.StatusForbidden, "forbidden", text(repoRefSafe))
 	}
 
 	// An all-repository admin is the only caller told a repository is
@@ -342,14 +351,14 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		if !allRepoAdmin {
 			// Indistinguishable from an unauthorized repo: no existence oracle
 			// (matches supervisorRepoAllowed).
-			denyRepo()
+			denyRepo(repoRefSafe)
 			return
 		}
-		s.auditSecurityIngest(r, repoRef, source, AuditDenied, "no such repository", nil)
-		writeError(w, http.StatusNotFound, "repo-not-found", "no such repository: "+security.ScrubLine(repoRef, 128))
+		s.auditSecurityIngest(r, repoRefSafe, source, AuditDenied, "no such repository", nil)
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such repository: "+repoRefSafe)
 		return
 	case err != nil:
-		s.auditSecurityIngest(r, repoRef, source, AuditFailed, "repository lookup failed", nil)
+		s.auditSecurityIngest(r, repoRefSafe, source, AuditFailed, "repository lookup failed", nil)
 		writeError(w, http.StatusInternalServerError, "internal", "repository lookup failed")
 		return
 	}
@@ -358,12 +367,12 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	switch p.Role {
 	case RoleAdmin, RoleSupervisor:
 		if !p.AllowsRepo(repo.RepoName) {
-			denyRepo()
+			denyRepo(repo.HubRepoID)
 			return
 		}
 	case RoleWebhook:
 		if s.opts.SecurityWebhooks != nil && !s.opts.SecurityWebhooks.AllowsRepo(r.Context(), source, repo) {
-			denyRepo()
+			denyRepo(repo.HubRepoID)
 			return
 		}
 	}
@@ -586,7 +595,7 @@ func (s *Server) securityReadRepo(w http.ResponseWriter, r *http.Request) (hubst
 	repo, err := st.GetRepo(r.Context(), r.PathValue("repoId"))
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.ScrubLine(r.PathValue("repoId"), 128))
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.SafeIdentifier(r.PathValue("repoId"), 128))
 		return nil, hubstore.Repo{}, false
 	case err != nil:
 		s.log.Error("security read failed", "op", "get repo", "err", err)
@@ -615,7 +624,7 @@ func (s *Server) securityActionRepo(w http.ResponseWriter, r *http.Request, acti
 	repo, err := st.GetRepo(r.Context(), r.PathValue("repoId"))
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.ScrubLine(r.PathValue("repoId"), 128))
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.SafeIdentifier(r.PathValue("repoId"), 128))
 		return nil, hubstore.Repo{}, false
 	case err != nil:
 		s.log.Error("security action failed", "action", action, "op", "get repo", "err", err)
@@ -752,7 +761,7 @@ func (s *Server) handleSecurityFindingGet(w http.ResponseWriter, r *http.Request
 	row, err := st.GetSecurityFinding(r.Context(), repo.HubRepoID, id)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "finding-not-found", "no such security finding: "+security.ScrubLine(id, 128))
+		writeError(w, http.StatusNotFound, "finding-not-found", "no such security finding: "+security.SafeIdentifier(id, 128))
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "failed to load security finding")
@@ -843,44 +852,51 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "no security rotation executor is configured on this hub")
 		return
 	}
-	if !s.opts.SecurityRotator.AllowsRepo(body.Rule, repo.HubRepoID, repo.RepoName) {
-		msg := fmt.Sprintf("rotation rule %q is not authorized for repository %q", body.Rule, repo.HubRepoID)
-		ev := AuditEvent{
-			Repo:   repo.HubRepoID,
-			Action: actionSecurityRotate,
-			Target: body.Rule,
-			Detail: map[string]any{
-				"rule":      body.Rule,
-				"trigger":   security.RotationTriggerManual,
-				"force":     body.Force,
-				"findingId": body.FindingID,
-			},
+	// Until Execute proves the rule is configured, body.Rule is caller text:
+	// AllowsRepo answers true for an unknown rule and ErrUnknownRule quotes it,
+	// so every audit value and message carries ruleRef instead. The finding ID
+	// is always recorded through SafeIdentifier.
+	ruleRef := security.SafeIdentifier(body.Rule, 128)
+	findingRef := security.SafeIdentifier(body.FindingID, 128)
+	newEvent := func(rule, findingID string, extra map[string]any) AuditEvent {
+		detail := map[string]any{
+			"rule":      rule,
+			"trigger":   security.RotationTriggerManual,
+			"force":     body.Force,
+			"findingId": findingID,
 		}
-		s.deny(w, r, ev, http.StatusForbidden, "forbidden", msg)
+		maps.Copy(detail, extra)
+		return AuditEvent{Repo: repo.HubRepoID, Action: actionSecurityRotate, Target: rule, Detail: detail}
+	}
+	if !s.opts.SecurityRotator.AllowsRepo(body.Rule, repo.HubRepoID, repo.RepoName) {
+		msg := fmt.Sprintf("rotation rule %q is not authorized for repository %q", ruleRef, repo.HubRepoID)
+		s.deny(w, r, newEvent(ruleRef, findingRef, nil), http.StatusForbidden, "forbidden", msg)
 		return
+	}
+
+	// A finding ID links the rotation to a finding only when the repo has it.
+	recFindingID := ""
+	if body.FindingID != "" {
+		switch _, ferr := st.GetSecurityFinding(r.Context(), repo.HubRepoID, body.FindingID); {
+		case ferr == nil:
+			recFindingID = body.FindingID
+		case !errors.Is(ferr, hubstore.ErrNotFound):
+			s.log.Warn("read security finding for rotation failed", "repo", repo.HubRepoID, "err", security.ScrubLine(ferr.Error(), 256))
+			s.fail(w, r, newEvent(ruleRef, findingRef, nil), http.StatusInternalServerError, "internal", "failed to read finding")
+			return
+		}
 	}
 
 	now := s.auth.now().UTC()
 	lastRun, err := lastRotationRun(r.Context(), st, repo.HubRepoID, body.Rule)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "failed to read rotation history")
+		s.fail(w, r, newEvent(ruleRef, findingRef, nil), http.StatusInternalServerError, "internal", "failed to read rotation history")
 		return
 	}
 
 	sum := sha256.Sum256([]byte(repo.HubRepoID + "\x00" + body.Rule + "\x00manual\x00" + now.Format(time.RFC3339Nano) + "\x00" + randomHex(4)))
 	rotID := "rot-" + hex.EncodeToString(sum[:8])
-	ev := AuditEvent{
-		Repo:   repo.HubRepoID,
-		Action: actionSecurityRotate,
-		Target: body.Rule,
-		Detail: map[string]any{
-			"rule":       body.Rule,
-			"trigger":    security.RotationTriggerManual,
-			"force":      body.Force,
-			"rotationId": rotID,
-			"findingId":  body.FindingID,
-		},
-	}
+	ev := newEvent(ruleRef, findingRef, map[string]any{"rotationId": rotID})
 
 	res, rerr := s.opts.SecurityRotator.Execute(r.Context(), hubrotate.Request{
 		Rule:             body.Rule,
@@ -893,16 +909,29 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 		Force:            body.Force,
 		Approval:         hubrotate.ApprovalApproved,
 	})
+	// A refusal quotes the rule it was given; mask the caller's text in it.
+	refusal := func() string {
+		return security.ScrubLine(strings.ReplaceAll(rerr.Error(), body.Rule, ruleRef), 256)
+	}
 	switch {
-	case errors.Is(rerr, hubrotate.ErrUnknownRule), errors.Is(rerr, hubrotate.ErrUnknownAdapter):
-		s.deny(w, r, ev, http.StatusNotFound, "unknown-rule", security.ScrubLine(rerr.Error(), 256))
+	case errors.Is(rerr, hubrotate.ErrUnknownRule):
+		s.deny(w, r, ev, http.StatusNotFound, "unknown-rule", "unknown rotation rule "+ruleRef)
+		return
+	case errors.Is(rerr, hubrotate.ErrUnknownAdapter):
+		s.deny(w, r, ev, http.StatusNotFound, "unknown-rule", refusal())
 		return
 	case errors.Is(rerr, hubrotate.ErrInvalidRequest):
-		s.deny(w, r, ev, http.StatusBadRequest, "bad-request", security.ScrubLine(rerr.Error(), 256))
+		s.deny(w, r, ev, http.StatusBadRequest, "bad-request", refusal())
 		return
 	case errors.Is(rerr, hubrotate.ErrApprovalRequired):
-		s.deny(w, r, ev, http.StatusConflict, "approval-required", security.ScrubLine(rerr.Error(), 256))
+		s.deny(w, r, ev, http.StatusConflict, "approval-required", refusal())
 		return
+	}
+	// Execute resolved the rule, so body.Rule is a configured name.
+	configured := security.ScrubLine(body.Rule, 128)
+	ev.Target = configured
+	if detail, ok := ev.Detail.(map[string]any); ok {
+		detail["rule"] = configured
 	}
 
 	backend := string(res.Backend)
@@ -915,7 +944,7 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 		HubRepoID:    repo.HubRepoID,
 		RuleName:     body.Rule,
 		TriggerKind:  security.RotationTriggerManual,
-		FindingID:    body.FindingID,
+		FindingID:    recFindingID,
 		Backend:      backend,
 		Status:       rotationStatusFromResult(res, rerr),
 		VerifyPassed: res.VerifyPassed,

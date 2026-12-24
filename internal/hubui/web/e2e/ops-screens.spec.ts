@@ -2,7 +2,7 @@
 // collision-free labels, tooltip and arm-table sync, the candidate diff),
 // Terminals (Kill and Remove behind a confirmation dialog, an attached
 // xterm.js that follows the theme live), Tokens (copy-once secret,
-// the Revoke dialog) and a repository's read-only Defects tab (soak windows,
+// the Revoke dialog, the step-up "Sign in again" link) and a repository's read-only Defects tab (soak windows,
 // breaker banners, caused-by badges, the retro drawer, live SSE updates and
 // its standalone, 501, empty and retryable error states). Screen data lives here; builders come from ./fixtures.
 // Runs in desktop/mobile x dark/light projects (playwright.config.ts).
@@ -561,6 +561,38 @@ test.describe("tokens", () => {
     await snapViewport(page, testInfo, "token-revoke-dialog");
     await page.keyboard.press("Escape");
     await expect(revoke).toBeFocused();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+  test("offers to sign in again when an action needs a recent sign-in", async ({ page, hub }, testInfo) => {
+    tokens(hub);
+    const stepUp = {
+      status: 403,
+      json: {
+        error: "step-up-required",
+        message: "this action needs a sign-in within the last 15m0s; sign in again (/api/v1/auth/oidc/login?reauth=1)",
+      },
+    };
+    hub.on("POST", "/api/v1/tokens", () => stepUp).on("DELETE", /^\/api\/v1\/tokens\//, () => stepUp);
+    hub.allowConsole(/403 \(Forbidden\)/);
+    await page.goto("/tokens");
+
+    await page.getByRole("textbox", { name: "Name" }).fill("ci-linux");
+    await page.getByRole("textbox", { name: "Repositories" }).fill("tehomio/tevel");
+    await page.getByRole("button", { name: "Mint token" }).click();
+    const signIn = page.getByRole("alert").getByRole("link", { name: "Sign in again" });
+    await expect(signIn).toHaveAttribute("href", "/api/v1/auth/oidc/login?reauth=1&return=%2Ftokens");
+    await signIn.focus();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "tokens-step-up");
+    await snap(page, testInfo, "tokens-step-up");
+
+    await page.getByRole("button", { name: "Revoke ci-mac" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Revoke token ci-mac?" });
+    await dialog.getByRole("button", { name: "Revoke token" }).click();
+    await expect(dialog.getByRole("link", { name: "Sign in again" })).toBeVisible();
+    await expectAccessible(page, testInfo, "token-revoke-step-up");
+    await snapViewport(page, testInfo, "token-revoke-step-up");
   });
 });
 

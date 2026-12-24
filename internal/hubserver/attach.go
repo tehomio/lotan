@@ -69,7 +69,8 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden-origin", "terminal attach needs a same-origin Origin header (or one in --allowed-origins)")
 		return
 	}
-	if p, err := s.auth.httpPrincipal(r); err != nil {
+	p, err := s.auth.httpPrincipal(r)
+	if err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 		return
 	} else if p.Role != RoleAdmin {
@@ -91,6 +92,10 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "terminal attach needs an HTTP/1.1 WebSocket upgrade")
 		return
 	}
+	// The attached terminal is closed when the OIDC session that opened it
+	// is revoked or expires (session_watch.go).
+	session, stop := s.sessionBound(r.Context(), p)
+	defer stop()
 	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RelayTimeout)
 	ts, err := s.svc.OpenTerminal(ctx, r.PathValue("clientId"), &hubpb.TerminalAttach{
 		Machine:  q.Get("machine"),
@@ -99,21 +104,28 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		Rows:     rows,
 	})
 	cancel()
+	ev := AuditEvent{Action: actionTermAttach, Target: r.PathValue("clientId"), Outcome: AuditOK,
+		Detail: map[string]any{"machine": q.Get("machine"), "terminal": q.Get("terminal")}}
 	if err != nil {
+		ev.Outcome, ev.Reason = AuditFailed, err.Error()
+		s.auditTerminal(r, ev)
 		writeErr(w, err)
 		return
 	}
+	s.auditTerminal(r, ev)
 	upgraded := false
 	websocket.Server{Handshake: s.checkWSOrigin, Handler: func(ws *websocket.Conn) {
 		upgraded = true
-		pumpTerminal(ws, ts)
+		pumpTerminal(session, ws, ts)
 	}}.ServeHTTP(w, r)
 	if !upgraded {
 		ts.Close(ReasonBrowserClosed)
 	}
 }
 
-func pumpTerminal(ws *websocket.Conn, ts *TerminalStream) {
+// pumpTerminal relays until the terminal closes, the browser goes or
+// session ends; an ended session closes the terminal with ReasonSessionEnded.
+func pumpTerminal(session context.Context, ws *websocket.Conn, ts *TerminalStream) {
 	ws.MaxPayloadBytes = maxBodyBytes
 	readDone := make(chan struct{})
 	go func() {
@@ -143,8 +155,12 @@ func pumpTerminal(ws *websocket.Conn, ts *TerminalStream) {
 		_ = ws.Close()
 		<-readDone
 	}()
+	ended := session.Done()
 	for {
 		select {
+		case <-ended:
+			ended = nil
+			ts.Close(ReasonSessionEnded) // Closed() then tells the browser why
 		case b := <-ts.Recv():
 			if frameCodec.Send(ws, wsFrame{typ: websocket.BinaryFrame, data: b}) != nil {
 				ts.Close(ReasonBrowserClosed)

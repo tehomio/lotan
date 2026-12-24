@@ -178,7 +178,7 @@ func (s *replaySupervisor) SupervisorCall(ctx context.Context, supervisorID stri
 	case *hubpb.SupervisorCommand_Escalation:
 		err = s.d.ResolveEscalation(ctx, k.Escalation.GetEscalationId(), k.Escalation.GetReason(), k.Escalation.GetCauseGone())
 	case *hubpb.SupervisorCommand_EscalationAnswer:
-		err = s.d.AnswerEscalation(ctx, k.EscalationAnswer.GetEscalationId(), k.EscalationAnswer.GetText())
+		err = s.d.AnswerEscalation(ctx, k.EscalationAnswer.GetEscalationId(), k.EscalationAnswer.GetText(), k.EscalationAnswer.GetActor(), k.EscalationAnswer.GetRole())
 	case *hubpb.SupervisorCommand_EscalationPark:
 		err = s.d.ParkEscalation(ctx, k.EscalationPark.GetEscalationId(), k.EscalationPark.GetReason(), k.EscalationPark.GetResumeCondition())
 	case *hubpb.SupervisorCommand_EscalationUnpark:

@@ -8,3 +8,4 @@ Curated highlights for agents working in `tehomio/lotan`:
 - [Documentation Conventions](./conventions/documentation.md)
 - [Eval Trials Borrow the Host Pi Login](./decisions/eval-host-pi-login.md)
 - [Supervisor Escalations Live in Runtime State](./decisions/supervisor-escalations.md)
+- [Pending OIDC Sign-ins Travel Sealed in the Binding Cookie](./decisions/oidc-sign-in-state.md)
