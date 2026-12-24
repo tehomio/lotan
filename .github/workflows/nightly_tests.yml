@@ -136,9 +136,9 @@ jobs:
       # distribution; dolt and bd as pinned, checksum-verified release
       # binaries (neither is a mise tool of this repository). herdr-core is
       # optional and not installed: its leg skips. On x86_64 also the
-      # published lotan-0.19.0-linux-amd64 and lotan-0.20.4-linux-amd64
+      # published lotan-0.19.0-linux-amd64 and lotan-0.21.0-linux-amd64
       # (public; SHA-256 pinned below), exported as LOTAN_ITEST_V0190_BIN and
-      # LOTAN_ITEST_V0204_BIN for the IT-LIVE-06 upgrade journey, which is not
+      # LOTAN_ITEST_V0210_BIN for the IT-LIVE-06 upgrade journey, which is not
       # applicable on arm64.
       - id: live_deps
         name: Install the Tier-2 live dependencies
@@ -154,14 +154,14 @@ jobs:
               dolt_sha=869924ec6a47681cef5d722015cb11e89582909fae6ea5b7403d445eadcd56d8
               bd_sha=175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a
               v0190_sha=18854f4099d1709a70daddbd4ee37499767d43d11b89d89f04f863752224275b
-              v0204_sha=dfe5ea912033104eed23b9bd8e7751abf21d5d423ccf8ced1d776809e5e2b2b1
+              v0210_sha=d365121c58534245817ddbf7c07fbb219ad965dd466b398dcc58d3fac86f4452
               ;;
             aarch64 | arm64)
               arch=arm64
               dolt_sha=9e646f6c552ac5d9118d86bf758b6db3abd6279dcced5613ebf628cdfa3c1a6d
               bd_sha=f4ee6eb3ec79bb2d7eb9d717c73efbcb6fa763cc70f726b4d055b72afdd68ad5
               v0190_sha=""
-              v0204_sha=""
+              v0210_sha=""
               ;;
             *) echo "no pinned dolt/bd for $(uname -m)" >&2; exit 1 ;;
           esac
@@ -175,10 +175,10 @@ jobs:
               https://github.com/tehomio/lotan/releases/download/v0.19.0/lotan-0.19.0-linux-amd64
             sums+=("$v0190_sha" "$dir/lotan-0.19.0-linux-amd64")
           fi
-          if [ -n "$v0204_sha" ]; then
-            curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -o "$dir/lotan-0.20.4-linux-amd64" \
-              https://github.com/tehomio/lotan/releases/download/v0.20.4/lotan-0.20.4-linux-amd64
-            sums+=("$v0204_sha" "$dir/lotan-0.20.4-linux-amd64")
+          if [ -n "$v0210_sha" ]; then
+            curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -o "$dir/lotan-0.21.0-linux-amd64" \
+              https://github.com/tehomio/lotan/releases/download/v0.21.0/lotan-0.21.0-linux-amd64
+            sums+=("$v0210_sha" "$dir/lotan-0.21.0-linux-amd64")
           fi
           printf '%s  %s\n' "${sums[@]}" | sha256sum -c -
           tar -xzf "$dir/dolt.tar.gz" -C "$dir"
@@ -189,9 +189,9 @@ jobs:
             chmod 0755 "$dir/lotan-0.19.0-linux-amd64"
             echo "LOTAN_ITEST_V0190_BIN=$dir/lotan-0.19.0-linux-amd64" >> "$GITHUB_ENV"
           fi
-          if [ -n "$v0204_sha" ]; then
-            chmod 0755 "$dir/lotan-0.20.4-linux-amd64"
-            echo "LOTAN_ITEST_V0204_BIN=$dir/lotan-0.20.4-linux-amd64" >> "$GITHUB_ENV"
+          if [ -n "$v0210_sha" ]; then
+            chmod 0755 "$dir/lotan-0.21.0-linux-amd64"
+            echo "LOTAN_ITEST_V0210_BIN=$dir/lotan-0.21.0-linux-amd64" >> "$GITHUB_ENV"
           fi
           bd_ver=$("$dir/bin/bd" version)
           [[ "$bd_ver" == *"1.3.4"* ]] || { echo "bd version '$bd_ver', want 1.3.4" >&2; exit 1; }

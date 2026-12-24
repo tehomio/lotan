@@ -58,9 +58,9 @@ const (
 	// envV0190Bin names the published, checksum-verified
 	// lotan-0.19.0-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
 	envV0190Bin = "LOTAN_ITEST_V0190_BIN"
-	// envV0204Bin names the published, checksum-verified
-	// lotan-0.20.4-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
-	envV0204Bin = "LOTAN_ITEST_V0204_BIN"
+	// envV0210Bin names the published, checksum-verified
+	// lotan-0.21.0-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
+	envV0210Bin = "LOTAN_ITEST_V0210_BIN"
 )
 
 // agentArg as the first argument makes this test binary act as an in-pane
@@ -153,7 +153,7 @@ func buildBinaries() (func(), error) {
 
 // releaseVersion is the version releaseLotan stamps: newer than every
 // published release a journey upgrades from.
-const releaseVersion = "0.21.0"
+const releaseVersion = "0.22.0"
 
 // releaseBuild is cmd/lotan as a release build, made once by releaseLotan.
 var releaseBuild struct {
