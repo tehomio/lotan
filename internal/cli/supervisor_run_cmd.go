@@ -337,7 +337,7 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 		if rec.Kind == supervisorflows.AlertsWakeSourceDown &&
 			strings.HasPrefix(rec.DedupKey, legacySourcePrefix) &&
 			strings.Count(rec.DedupKey, "|") == 2 {
-			if _, err := esc.Resolve(ctx, rec.ID); err != nil {
+			if _, err := esc.Resolve(ctx, rec.ID, "legacy pre-upgrade key", true); err != nil {
 				logf("alerts: resolving legacy alert-source-unavailable escalation %s: %v", rec.ID, err)
 			} else {
 				logf("alerts: resolved legacy pre-upgrade escalation %s (%s)", rec.ID, rec.DedupKey)
@@ -359,7 +359,7 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 		if !shouldResolve {
 			continue
 		}
-		if _, err := esc.Resolve(ctx, rec.ID); err != nil {
+		if _, err := esc.Resolve(ctx, rec.ID, "startup MCP server check cleared", true); err != nil {
 			logf("alerts: resolving startup escalation %s for source %q: %v", rec.ID, srcName, err)
 		} else {
 			logf("alerts: resolved escalation %s: startup MCP server check cleared for source %q", rec.ID, srcName)

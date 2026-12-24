@@ -347,7 +347,7 @@ func TestResolvedTrackedEscalationStaysClosedUntilTheConditionReturns(t *testing
 
 	// The operator dismisses it while the bead's state is unchanged: the flow
 	// keeps emitting the same key, and neither the escalation nor a wake returns.
-	if _, err := NewEscalationStore(g.store, g.clock).Resolve(ctx, EscalationID(unclosed.DedupKey)); err != nil {
+	if _, err := NewEscalationStore(g.store, g.clock).Resolve(ctx, EscalationID(unclosed.DedupKey), "", false); err != nil {
 		t.Fatal(err)
 	}
 	g.clock.Advance(time.Minute)
