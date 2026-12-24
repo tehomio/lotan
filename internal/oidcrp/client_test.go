@@ -234,9 +234,20 @@ func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
 	ctx := context.Background()
 	start0 := time.Now()
 	var offset atomic.Int64
-	clock := func() time.Time { return start0.Add(time.Duration(offset.Load())) }
+	// After the hold is released, the only clock read is the spend's. It must
+	// happen under the used-state lock: a time read before the lock can be
+	// stale by the time the lock is taken, after another spend has swept this
+	// sign-in's used entry.
+	var spending, clockOutsideLock atomic.Bool
+	var client *oidcrp.Client
+	clock := func() time.Time {
+		if spending.Load() && !oidcrp.UsedStateLockHeld(client) {
+			clockOutsideLock.Store(true)
+		}
+		return start0.Add(time.Duration(offset.Load()))
+	}
 	hold := &holdTokenRequest{reached: make(chan struct{}), release: make(chan struct{})}
-	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+	client = oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
 
 	start, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
 	if err != nil {
@@ -280,9 +291,13 @@ func TestARacingCallbackCannotSpendAStateOnceItsUsedEntryIsSwept(t *testing.T) {
 		t.Fatalf("other sign-in: %v", err)
 	}
 
+	spending.Store(true)
 	close(hold.release)
 	if err := <-slow; !errors.Is(err, oidcrp.ErrInvalidState) {
 		t.Fatalf("second callback after the sweep: %v, want ErrInvalidState", err)
+	}
+	if clockOutsideLock.Load() {
+		t.Fatal("spend read the clock before taking the used-state lock")
 	}
 }
 

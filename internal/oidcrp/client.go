@@ -451,14 +451,16 @@ func (c *Client) open(state, binding string) (pendingSignIn, error) {
 // someone in. It returns false when the state was spent before, or when the
 // sign-in has expired since open checked it: a callback slow at the provider
 // must not spend a state whose used entry was already swept. Expired states
-// are dropped: their bindings no longer open.
+// are dropped: their bindings no longer open. The clock is read under the
+// lock, so the expiry check and the sweep are ordered by lock acquisition: a
+// state is never accepted once its used entry could have been swept.
 func (c *Client) spend(state string, created time.Duration) bool {
+	c.usedMu.Lock()
+	defer c.usedMu.Unlock()
 	now := c.elapsed()
 	if now-created > pendingTTL {
 		return false
 	}
-	c.usedMu.Lock()
-	defer c.usedMu.Unlock()
 	if _, used := c.used[state]; used {
 		return false
 	}
