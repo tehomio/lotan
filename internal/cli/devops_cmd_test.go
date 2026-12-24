@@ -14,7 +14,9 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/devops"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/process"
 )
 
 func writeLifecycleDevOps(t *testing.T, repo, body string) {
@@ -235,5 +237,52 @@ func TestDevOpsStatusFromHubAndUsage(t *testing.T) {
 
 	if code, _, errOut := runCapture(t, "devops"); code != exitUsage || !strings.Contains(errOut, "needs a verb") {
 		t.Fatalf("missing verb = %d stderr=%q", code, errOut)
+	}
+}
+
+// TestCollectForgeActionsStoresQueuePlusExecutionAsDuration pins the
+// queue-vs-run split of the standalone collector: forge.ActionsRun.DurationMS
+// excludes the runner queue, so the stored DurationMS must add QueueMS back
+// (as the hub's devopsRunOf does) for devops.RunMS to recover the execution
+// time instead of subtracting the queue twice.
+func TestCollectForgeActionsStoresQueuePlusExecutionAsDuration(t *testing.T) {
+	runner := &process.RecordingRunner{}
+	// One completed run: queued 30s (created -> run_started), executed 300s.
+	runner.Register([]string{"gh", "api", "--include"},
+		"HTTP/2.0 200 OK\r\n\r\n"+`{"workflow_runs":[{"id":11,"name":"ci","workflow_id":5,"head_sha":"abc1234","head_branch":"main","event":"push",`+
+			`"status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-01-01T10:00:00Z",`+
+			`"run_started_at":"2026-01-01T10:00:30Z","updated_at":"2026-01-01T10:05:30Z"}]}`, 0)
+	gh := forge.NewGitHub(config.DefaultForge(), runner, t.TempDir())
+	st, err := hubstore.OpenDevOpsSQLite(context.Background(), filepath.Join(t.TempDir(), "devops.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	col, err := collectForgeActions(context.Background(), gh, st, "repo-1", "main", time.Now().UTC())
+	if err != nil || len(col.Runs) != 1 {
+		t.Fatalf("collectForgeActions = %+v, %v; want one run", col, err)
+	}
+	run := col.Runs[0]
+	if run.QueueMS != 30_000 || run.DurationMS != 330_000 {
+		t.Fatalf("run queue/duration = %d/%d ms, want 30000/330000 (queue + execution)", run.QueueMS, run.DurationMS)
+	}
+	if got := devops.RunMS(run.DurationMS, run.QueueMS); got != 300_000 {
+		t.Fatalf("RunMS = %d ms, want the 300000 ms execution time", got)
+	}
+}
+
+func TestRenderDevOpsViewPrintsDeltaPctAsAlreadyPercent(t *testing.T) {
+	doc := devopsViewDocument{
+		Source:  "local",
+		Summary: devopsSummaryBody{Window: "7d", HasData: true, Runs: 1},
+		Regressions: []devopsRegressionItem{{
+			Kind: devops.KindCILatency, Subject: "ci", Severity: "critical",
+			BeforeValue: 600, AfterValue: 1100, DeltaPct: 83.3, FirstBadSHA: "abcdef1",
+		}},
+	}
+	out := renderDevOpsView(doc, true)
+	if !strings.Contains(out, "(+83.3%)") || strings.Contains(out, "8330") {
+		t.Fatalf("render = %q, want DeltaPct printed as +83.3%% (it is already a percentage)", out)
 	}
 }

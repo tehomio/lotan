@@ -786,10 +786,14 @@ var errNoServerForge = errors.New("devops source: no server forge is configured"
 
 // IngestDevOpsReport stores one validated lotan.devops.report/v1 report for
 // hubRepoID (idempotent upserts), then, when the DevOps flow is registered and
-// enabled, runs it once for that repository alone (no forge poll) under the
-// flow's run slot, records its metrics, and routes any confirmed wake. The
-// run row is stored only for a whole-run report (a workflow and no suite), so
-// a suite's test timing never overwrites the CI run Layer 1 recorded.
+// enabled, records the CI run and test suite metrics of what it newly stored,
+// runs the flow once for that repository alone (no forge poll) under the
+// flow's run slot, and routes any confirmed wake. The run row is stored only
+// for a whole-run report (a workflow and no suite), so a suite's test timing
+// never overwrites the CI run Layer 1 recorded. A report completed more than
+// devops.MaxClockSkew in the future is invalid. Once the report is stored the
+// ingest succeeds: an evaluation failure (the open-bead count, a store read)
+// is logged and left to the next tick, never reported as a failed ingest.
 func (h *Host) IngestDevOpsReport(ctx context.Context, hubRepoID string, rep devops.Report) (hubserver.DevOpsIngestResult, error) {
 	res := hubserver.DevOpsIngestResult{RunID: rep.RunID, Attempt: rep.Attempt}
 	if err := devops.ValidateReport(rep); err != nil {
@@ -798,31 +802,59 @@ func (h *Host) IngestDevOpsReport(ctx context.Context, hubRepoID string, rep dev
 	if strings.TrimSpace(rep.RunID) == "" {
 		return res, &devops.ValidationError{Field: "run_id", Reason: "is required for ingest"}
 	}
+	now := h.o.Now().UTC()
+	if err := devops.ValidateReportTimes(rep, now); err != nil {
+		return res, err
+	}
 	targets := h.o.DevOps
 	if targets == nil || targets.Store == nil {
 		return res, errors.New("hubsupervisor: devops ingest is not configured")
 	}
-	now := h.o.Now().UTC()
-	if err := storeReport(ctx, targets.Store, hubRepoID, rep, now); err != nil {
+	df := h.devopsFlow()
+	evaluate := df != nil && df.Enabled(h.o.Config)
+	var seen reportSeen
+	if evaluate && df.Metrics != nil {
+		seen = storedBefore(ctx, targets.Store, hubRepoID, rep)
+	}
+	stored, err := storeReport(ctx, targets.Store, hubRepoID, rep, now)
+	if err != nil {
 		return res, err
 	}
 	res.JobsStored, res.TestsStored = len(rep.Jobs), len(rep.Tests)
-
-	df := h.devopsFlow()
-	if df == nil || !df.Enabled(h.o.Config) {
+	if !evaluate {
 		return res, nil
 	}
-	t, err := targets.Target(ctx, hubRepoID)
+	if err := h.evaluateDevOpsReport(ctx, df, hubRepoID, stored, seen, now, &res); err != nil {
+		h.o.Log.Warn("devops ingest: report stored, evaluation failed", "repo", hubRepoID, "run", rep.RunID, "err", err)
+	}
+	return res, nil
+}
+
+// evaluateDevOpsReport records a stored report's metrics and runs the flow
+// once for its repository, filling res with the wakes and new regressions.
+func (h *Host) evaluateDevOpsReport(ctx context.Context, df *supervisorflows.DevOpsFlow, hubRepoID string, stored storedReport, seen reportSeen, now time.Time, res *hubserver.DevOpsIngestResult) error {
+	t, err := h.o.DevOps.Target(ctx, hubRepoID)
 	if err != nil {
-		return res, fmt.Errorf("hubsupervisor: devops target: %w", err)
+		return fmt.Errorf("hubsupervisor: devops target: %w", err)
+	}
+	if m := df.Metrics; m != nil && t.DevOps.Enabled && t.SLO.Enabled.Value {
+		// Recorded once: a re-sent report adds no run or suite observation.
+		if stored.run != nil && !seen.run {
+			m.RecordEvent(ctx, supervisorflows.DevOpsRunEvent(t.Repo, *stored.run))
+		}
+		for _, ev := range supervisorflows.DevOpsSuiteEvents(t.Repo, stored.tests) {
+			if !seen.suites[ev.Suite] {
+				m.RecordEvent(ctx, ev)
+			}
+		}
 	}
 	if err := h.acquire(ctx, supervisorflows.DevOpsFlowName); err != nil {
-		return res, err
+		return err
 	}
 	defer h.release(supervisorflows.DevOpsFlowName)
 	before, err := openFingerprints(ctx, t)
 	if err != nil {
-		return res, err
+		return err
 	}
 	once := *df
 	once.Source = nil
@@ -842,7 +874,39 @@ func (h *Host) IngestDevOpsReport(ctx context.Context, hubRepoID string, rep dev
 			}
 		}
 	}
-	return res, err
+	return err
+}
+
+// reportSeen is which parts of a report were already stored before it was
+// ingested (a retried or re-sent report): the run attempt, and the suites
+// whose tests it already holds for that attempt.
+type reportSeen struct {
+	run    bool
+	suites map[string]bool
+}
+
+// storedBefore reports which parts of rep the store already holds, matched
+// on their stored keys: the run by (run_id, attempt), each suite's tests by
+// (run_id, attempt, suite), so sibling suite reports of one CI run are each
+// new. A failed read counts as not stored.
+func storedBefore(ctx context.Context, store hubstore.DevOpsStore, hubRepoID string, rep devops.Report) reportSeen {
+	var seen reportSeen
+	if rep.Workflow != "" && rep.Suite == "" {
+		runs, err := store.ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: hubRepoID, RunID: rep.RunID, Attempt: rep.Attempt, Limit: 1})
+		seen.run = err == nil && len(runs) > 0
+	}
+	for _, tc := range rep.Tests {
+		suite := cmp.Or(tc.Suite, rep.Suite, defaultSuite)
+		if _, done := seen.suites[suite]; done {
+			continue
+		}
+		tests, err := store.ListDevOpsTests(ctx, hubstore.DevOpsTestFilter{HubRepoID: hubRepoID, RunID: rep.RunID, Attempt: rep.Attempt, Suite: suite, Limit: 1})
+		if seen.suites == nil {
+			seen.suites = map[string]bool{}
+		}
+		seen.suites[suite] = err == nil && len(tests) > 0
+	}
+	return seen
 }
 
 // devopsFlow is the registered DevOps flow, or nil.
@@ -867,22 +931,31 @@ func openFingerprints(ctx context.Context, t supervisorflows.DevOpsTarget) (map[
 	return out, nil
 }
 
+// storedReport is the rows storeReport wrote: the run (nil for a suite
+// report) and the tests.
+type storedReport struct {
+	run   *hubstore.DevOpsRun
+	tests []hubstore.DevOpsTest
+}
+
 // storeReport persists rep's run (whole-run reports only), jobs and tests.
-func storeReport(ctx context.Context, store hubstore.DevOpsStore, hubRepoID string, rep devops.Report, now time.Time) error {
+func storeReport(ctx context.Context, store hubstore.DevOpsStore, hubRepoID string, rep devops.Report, now time.Time) (storedReport, error) {
+	var out storedReport
 	at := rep.CompletedAt
 	if at.IsZero() {
 		at = now
 	}
 	if rep.Workflow != "" && rep.Suite == "" {
-		err := store.UpsertDevOpsRun(ctx, hubstore.DevOpsRun{
+		run := hubstore.DevOpsRun{
 			HubRepoID: hubRepoID, RunID: rep.RunID, Attempt: rep.Attempt, Workflow: rep.Workflow,
 			Branch: rep.Branch, HeadSHA: rep.HeadSHA, Event: rep.Event, Conclusion: rep.Conclusion,
 			Source: cmp.Or(rep.Source, devops.SourceGeneric), StartedAt: timeOr(rep.StartedAt, at), CompletedAt: at,
 			DurationMS: rep.DurationMS, QueueMS: rep.QueueMS, CacheHit: rep.CacheHit, IngestedAt: now,
-		})
-		if err != nil {
-			return fmt.Errorf("hubsupervisor: store run: %w", err)
 		}
+		if err := store.UpsertDevOpsRun(ctx, run); err != nil {
+			return out, fmt.Errorf("hubsupervisor: store run: %w", err)
+		}
+		out.run = &run
 	}
 	if len(rep.Jobs) > 0 {
 		jobs := make([]hubstore.DevOpsJob, 0, len(rep.Jobs))
@@ -895,7 +968,7 @@ func storeReport(ctx context.Context, store hubstore.DevOpsStore, hubRepoID stri
 			})
 		}
 		if err := store.UpsertDevOpsJobs(ctx, jobs); err != nil {
-			return fmt.Errorf("hubsupervisor: store jobs: %w", err)
+			return out, fmt.Errorf("hubsupervisor: store jobs: %w", err)
 		}
 	}
 	if len(rep.Tests) > 0 {
@@ -909,10 +982,11 @@ func storeReport(ctx context.Context, store hubstore.DevOpsStore, hubRepoID stri
 			})
 		}
 		if err := store.UpsertDevOpsTests(ctx, tests); err != nil {
-			return fmt.Errorf("hubsupervisor: store tests: %w", err)
+			return out, fmt.Errorf("hubsupervisor: store tests: %w", err)
 		}
+		out.tests = tests
 	}
-	return nil
+	return out, nil
 }
 
 // timeOr is t, or def when t is zero.

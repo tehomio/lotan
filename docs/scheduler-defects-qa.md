@@ -293,7 +293,10 @@ scheduler, drop a hub lease, or wipe the host's shared Go build cache:
 2. **Probe mutating-verb guard:** whenever `$LOTAN_QA_PROBE` is set, `lotan`
    refuses mutating subcommands (`release`, `blocked`, `ask`, `drain`, `disk`,
    `update`, and other state-mutating verbs) fail-closed with exit code `2`
-   before opening any config, store, or telemetry pipeline.
+   before opening any config, store, or telemetry pipeline. `lotan devops` is
+   refused only for `devops record --store` / `--push`, and `lotan supervisor` only
+   outside `supervisor plugins` and `supervisor devops`, so `devops check`,
+   `status --local`, `report` and `supervisor devops|plugins --json` stay probe-able.
 3. **Live-agent `lotan release` guard:** `lotan release` without `--run` refuses
    to release a run whose worker has not exited (`!WorkerExited()`) and is still
    alive—either because its recorded `WorkerPID` exists or because the caller

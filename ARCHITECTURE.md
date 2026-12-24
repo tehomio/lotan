@@ -193,11 +193,15 @@ which journals the agent's lifetime and forwards signals.
   `--supervisor-config` enables `[flows.devops]` or declares a
   `[devops.ingest."owner/repo"]` secret, and otherwise the route answers
   `503`. Its `IngestDevOpsReport` calls `hubsupervisor.Host.IngestDevOpsReport`,
-  which stores the report and, with the flow enabled, runs the `devops` flow
-  once for that repository without a forge poll. Admin and supervisor tokens
-  whose repository scope covers the repository read the stored series through
-  `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`, which
-  read `Options.Store` directly. A stored report publishes a `devops` change
+  which rejects a report completed more than `devops.MaxClockSkew` ahead of
+  its clock, stores the report and, with the flow enabled, records the newly
+  stored run and suite metrics and runs the `devops` flow once for that
+  repository without a forge poll. Once the report is stored, an evaluation
+  failure is logged, not returned, so the ingest still answers `200`. Admin
+  and supervisor tokens whose repository scope covers the repository read the
+  stored series through
+  `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`, which read
+  `Options.Store` directly. A stored report publishes a `devops` change
   (`ChangeDevOps`) on the server-sent event stream. `lotan devops status`,
   `report`, and `check` read either those routes (`--hub-repo`) or the local
   store.
@@ -335,7 +339,9 @@ which journals the agent's lifetime and forwards signals.
   `principalAllowsHubRepo`, so a repository-scoped admin token reaches only
   its own repositories, as a supervisor token does. An
   out-of-scope token and a worker token get `403`. An unknown repository, a repository without a secret, and a wrong
-  secret all answer the same `401`, so the route is no existence oracle.
+  secret all answer the same `401`, so the route is no existence oracle. A
+  configured secret that cannot be read also answers `401`: the hub logs it
+  and fails closed.
   `hubsupervisor.DevOpsIngestRegistry` takes each secret from exactly one of
   `secret_file` and `secret_env` in `[devops.ingest."owner/repo"]`. It re-reads
   the secret on every check, so a rotated symlinked file applies live, and no
@@ -1017,13 +1023,16 @@ unavailable instead of running the agent unsandboxed.
   stops the sequence, and the audit row records the steps already applied.
   Resolving the bead's open supervisor escalations is best effort.
   `lotan supervisor bead unblock` is its CLI.
-- The DevOps ingest route answers `401` to a missing or unmatched secret,
-  `403` to a worker or out-of-scope token, `413` to a body over 4 MiB, `400` to
-  a report that fails `devops.ParseGenericJSON` or `devops.ErrInvalidReport`,
-  and `503` when `Options.DevOps` is unset or the store or secret lookup is
-  unavailable. Each refusal stores nothing. An ingest error answers `500`. Every
-  request that reaches body parsing records a `devops.ingest` row in
-  `hub_action_audit`, best effort. The DevOps read routes answer
+- The DevOps ingest route answers `401` to a missing, unmatched or unreadable
+  secret, `403` to a worker or out-of-scope token, `413` to a body over 4 MiB,
+  `400` to a report that fails `devops.ParseGenericJSON` or
+  `devops.ErrInvalidReport` (including a time more than `devops.MaxClockSkew`
+  in the future), and `503` when `Options.DevOps` is unset or the store is
+  unavailable. Each refusal stores nothing. A failure to store the report
+  answers `500`. Once it is stored the ingest answers `200`: a failure to
+  record metrics or run the `devops` flow is logged and left to the next
+  tick. Every request that reaches body parsing records a `devops.ingest` row
+  in `hub_action_audit`, best effort. The DevOps read routes answer
   `501 unsupported` without a hub store, `403` to an out-of-scope token, and
   `503` on a store read error. A `503` names no store error; the hub logs it.
 - A DevOps SLO table read from a mirror that exceeds 64 KiB or fails

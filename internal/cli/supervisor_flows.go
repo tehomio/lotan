@@ -127,6 +127,7 @@ func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config
 			StateStore: &fileDevOpsStateStore{path: config.SupervisorDevOpsStatePath(home)},
 			Source:     devopsKit,
 			Beads:      devopsKit,
+			Factory:    newArchivedFactorySource(devopsKit),
 			Metrics:    &standaloneDevOpsMetrics{limiter: telemetry.NewDevOpsLabelLimiter()},
 		},
 		&supervisorflows.DefectsFlow{
@@ -503,11 +504,14 @@ func collectForgeActions(ctx context.Context, gh *forge.GitHub, store hubstore.D
 			Source:      "github-actions",
 			StartedAt:   r.StartedAt,
 			CompletedAt: r.CompletedAt,
-			DurationMS:  r.DurationMS,
-			QueueMS:     r.QueueMS,
-			CacheHit:    cacheHit,
-			HTMLURL:     r.URL,
-			IngestedAt:  now,
+			// DurationMS stores queue + execution, as the hub's devopsRunOf
+			// does: forge.ActionsRun.DurationMS excludes the queue, and
+			// devops.RunMS subtracts QueueMS again to recover run time.
+			DurationMS: max(0, r.DurationMS) + max(0, r.QueueMS),
+			QueueMS:    max(0, r.QueueMS),
+			CacheHit:   cacheHit,
+			HTMLURL:    r.URL,
+			IngestedAt: now,
 		})
 	}
 	return col, nil

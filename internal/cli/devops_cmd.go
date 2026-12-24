@@ -1291,7 +1291,7 @@ func renderDevOpsView(doc devopsViewDocument, full bool) string {
 		b.WriteString("  open regressions:\n")
 		for _, r := range doc.Regressions {
 			fmt.Fprintf(&b, "    - [%s] %s %s: %.1f -> %.1f (%+.1f%%) sha=%s\n",
-				r.Severity, r.Kind, r.Subject, r.BeforeValue, r.AfterValue, r.DeltaPct*100, r.FirstBadSHA)
+				r.Severity, r.Kind, r.Subject, r.BeforeValue, r.AfterValue, r.DeltaPct, r.FirstBadSHA)
 		}
 	}
 	return b.String()

@@ -40,6 +40,10 @@ const (
 	AttrDevOpsSuite    attribute.Key = "lotan.devops.suite"
 	AttrDevOpsOutcome  attribute.Key = "lotan.devops.outcome"
 	AttrDevOpsSignal   attribute.Key = "lotan.devops.signal"
+	// AttrDevOpsSLOKind is the SLO indicator (ci_wall, ci_queue, cache_hit,
+	// test_suite, flake_rate, flake_waste, factory_*) a slo.* gauge measures:
+	// a closed set, so it is bounded.
+	AttrDevOpsSLOKind attribute.Key = "lotan.devops.slo_kind"
 )
 
 // MaxDevOpsLabelsPerRepo caps distinct workflow or suite label values per repo
@@ -120,18 +124,22 @@ type DevOpsEvent struct {
 	CIRuns             int64
 	CIReruns           int64
 	TestSuiteDurSec    float64
-	FlakeWasteMin      float64
 	RegressionsDetect  int64
 	SelfHealWakes      int64
 }
 
 // DevOpsSnapshot carries point-in-time gauge observations for a repo/workflow/suite.
+// The slo.* gauges carry SLOKind and, when set, the bounded Workflow and Suite
+// their SLO is scoped to; FlakeWasteMin is the repository's rolling wasted
+// minutes (a gauge, not a running total).
 type DevOpsSnapshot struct {
 	Repo                    string
 	Workflow                string
 	Suite                   string
+	SLOKind                 string
 	CICacheHitRatio         *float64
 	TestFlakeRate           *float64
+	FlakeWasteMin           *float64
 	SLOComplianceRatio      *float64
 	SLOErrorBudgetRemaining *float64
 	SLOTargetSec            *float64
@@ -183,26 +191,14 @@ func RecordDevOpsEvent(ctx context.Context, m metric.Meter, ev DevOpsEvent, limi
 			}
 		}
 	}
-	if ev.TestSuiteDurSec > 0 || ev.FlakeWasteMin > 0 {
-		suite := limiter.BoundSuite(ev.Repo, ev.Suite)
-		if ev.TestSuiteDurSec > 0 {
-			suiteAttrs := metric.WithAttributes(
-				AttrDevOpsRepo.String(ev.Repo),
-				AttrDevOpsSuite.String(suite),
-				AttrDevOpsOutcome.String(ev.Outcome),
-			)
-			if h, err := m.Float64Histogram(MetricDevOpsTestSuiteDuration, metric.WithUnit("s")); err == nil {
-				h.Record(ctx, ev.TestSuiteDurSec, suiteAttrs)
-			}
-		}
-		if ev.FlakeWasteMin > 0 {
-			suiteAttrs := metric.WithAttributes(
-				AttrDevOpsRepo.String(ev.Repo),
-				AttrDevOpsSuite.String(suite),
-			)
-			if c, err := m.Float64Counter(MetricDevOpsFlakeWaste, metric.WithUnit("min")); err == nil {
-				c.Add(ctx, ev.FlakeWasteMin, suiteAttrs)
-			}
+	if ev.TestSuiteDurSec > 0 {
+		suiteAttrs := metric.WithAttributes(
+			AttrDevOpsRepo.String(ev.Repo),
+			AttrDevOpsSuite.String(limiter.BoundSuite(ev.Repo, ev.Suite)),
+			AttrDevOpsOutcome.String(ev.Outcome),
+		)
+		if h, err := m.Float64Histogram(MetricDevOpsTestSuiteDuration, metric.WithUnit("s")); err == nil {
+			h.Record(ctx, ev.TestSuiteDurSec, suiteAttrs)
 		}
 	}
 	if ev.RegressionsDetect > 0 {
@@ -239,19 +235,30 @@ func RecordDevOpsSnapshot(ctx context.Context, m metric.Meter, snap DevOpsSnapsh
 	}
 
 	repoOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo))
-	if snap.CICacheHitRatio != nil || snap.SLOComplianceRatio != nil || snap.SLOErrorBudgetRemaining != nil || snap.SLOTargetSec != nil {
+	if snap.CICacheHitRatio != nil {
 		wf := limiter.BoundWorkflow(snap.Repo, snap.Workflow)
 		wfOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo), AttrDevOpsWorkflow.String(wf))
 		recordF64Gauge(ctx, m, MetricDevOpsCICacheHitRatio, "1", snap.CICacheHitRatio, wfOpt)
-		recordF64Gauge(ctx, m, MetricDevOpsSLOComplianceRatio, "1", snap.SLOComplianceRatio, wfOpt)
-		recordF64Gauge(ctx, m, MetricDevOpsSLOErrorBudgetRemaining, "1", snap.SLOErrorBudgetRemaining, wfOpt)
-		recordF64Gauge(ctx, m, MetricDevOpsSLOTarget, "s", snap.SLOTargetSec, wfOpt)
+	}
+	if snap.SLOComplianceRatio != nil || snap.SLOErrorBudgetRemaining != nil || snap.SLOTargetSec != nil {
+		attrs := []attribute.KeyValue{AttrDevOpsRepo.String(snap.Repo), AttrDevOpsSLOKind.String(snap.SLOKind)}
+		if snap.Workflow != "" {
+			attrs = append(attrs, AttrDevOpsWorkflow.String(limiter.BoundWorkflow(snap.Repo, snap.Workflow)))
+		}
+		if snap.Suite != "" {
+			attrs = append(attrs, AttrDevOpsSuite.String(limiter.BoundSuite(snap.Repo, snap.Suite)))
+		}
+		sloOpt := metric.WithAttributes(attrs...)
+		recordF64Gauge(ctx, m, MetricDevOpsSLOComplianceRatio, "1", snap.SLOComplianceRatio, sloOpt)
+		recordF64Gauge(ctx, m, MetricDevOpsSLOErrorBudgetRemaining, "1", snap.SLOErrorBudgetRemaining, sloOpt)
+		recordF64Gauge(ctx, m, MetricDevOpsSLOTarget, "s", snap.SLOTargetSec, sloOpt)
 	}
 	if snap.TestFlakeRate != nil {
 		suite := limiter.BoundSuite(snap.Repo, snap.Suite)
 		suiteOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo), AttrDevOpsSuite.String(suite))
 		recordF64Gauge(ctx, m, MetricDevOpsTestFlakeRate, "1", snap.TestFlakeRate, suiteOpt)
 	}
+	recordF64Gauge(ctx, m, MetricDevOpsFlakeWaste, "min", snap.FlakeWasteMin, repoOpt)
 	recordI64Gauge(ctx, m, MetricDevOpsRegressionsOpen, "{regression}", snap.RegressionsOpen, repoOpt)
 	recordI64Gauge(ctx, m, MetricDevOpsSelfHealOpenBeads, "{bead}", snap.SelfHealOpenBeads, repoOpt)
 	recordF64Gauge(ctx, m, MetricDevOpsFactoryCIMergeWaitP90, "s", snap.FactoryCIMergeWaitP90, repoOpt)
