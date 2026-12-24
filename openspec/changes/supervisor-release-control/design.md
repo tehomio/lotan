@@ -83,7 +83,7 @@ An operator step runs where its `after` field says.
 3. Merge at the green head. Flux applies it.
 4. Verified when the hub itself runs the new version, `/healthz` is good and it has not restarted since. The hub reads this from its own process, so it needs no cluster access. Not verified within 20 minutes is a failed attempt.
 
-**`zaphon`:** merge the generated instance pin PR; `asherah_deploy.yml` deploys it. **`tevel`:** wait for `infra_deploy_safe.yml`, `hosts_apply.yml` and the configured probes.
+**`zaphon`:** merge the generated instance pin PR; `asherah_deploy.yml` deploys it. **`tevel`:** wait for `infra_deploy_safe.yml`, `hosts_apply.yml` and the configured probes (probes are deferred, see section 8).
 
 **Rollback** is one PR that reverts the rollout merge, so the tag and its settings go back together. Host settings the old version would refuse are removed before the host is downgraded (§7). Automatic rollback is not possible when:
 - `databaseRollback` is `unproven`;
@@ -139,7 +139,7 @@ The hub records a baseline for 60 minutes before the rollout and samples every m
 | Drains | no bead closed or lease completed in a repository that had workable beads for the whole soak |
 | Stuck work | stalled, exhausted or overdue runs above the baseline, including acceptance runs past their time limit |
 | Alerts | a new alert or defect for the released service |
-| Probes | a configured URL or workflow fails (`zaphon`, `tevel`) |
+| Probes | a configured URL or workflow fails (`zaphon`, `tevel`). **Deferred** to `lotan-8fzqm`, approved by the owner on 2026-12-24: until it lands, no release control may be switched on (`lotan-cxpa7.15`) |
 
 - Missing data is never a pass. If a signal cannot be read for 10 minutes, the soak is extended, and after twice its length it escalates.
 - The supervisor gets a `release-soak-check` wake at the start, halfway and at the end, and on any borderline signal. It may call `soak extend` (up to twice the planned length in total) or `soak fail`, each with a reason.
@@ -231,7 +231,7 @@ Filed as epics in the other repositories at publish and blocked on this one wher
 | Hub restarts in any step | lookup, then adopt or repeat (§3) |
 | GitHub rate limit or outage | the step waits; the soak treats it as missing data |
 | Flux does not apply | not verified after 20 minutes: failed attempt; the rollback PR is still opened |
-| The hub is down after its rollout | it cannot roll itself back. The supervisor sees the lost connection for 10 minutes and escalates locally with the revert command. This stays a manual step. |
+| The hub is down after its rollout | it cannot roll itself back. The supervisor sees the lost connection for 10 minutes and escalates locally with the revert command. This stays a manual step. **Deferred** to `lotan-uwhsg`, approved by the owner on 2026-12-24: until it lands, no release control may be switched on (`lotan-cxpa7.15`). |
 | Supervisor offline | fixed steps continue; a needed review or diagnosis waits 30 minutes and then escalates |
 | Two servers during a rolling update | steps take a row lock with the instance id and expire after 2 minutes |
 | Flux reopens its PR after a rollback | the hub closes it while the version is held |
@@ -243,16 +243,13 @@ Unit tests cover the step table for each repository type, adoption after a crash
 
 ## IT Impact
 
-Tier 1 has 48 scenarios and reaches 60, its limit, with the epics planned before this one. So two are added and one retired: `IT-HUB-24` is the hub follow journey, split out of `IT-HUB-03` to keep that scenario inside its budget.
+Tier 1 has 48 scenarios and reaches 60, its limit, with the epics planned before this one. So two are added: `IT-HUB-24` is the hub follow journey, split out of `IT-HUB-03` to keep that scenario inside its budget.
 
 | Action | ID | Protects |
 |---|---|---|
-| `add` | `IT-HUB-21` | a `lotan` run from approved plan to `released` with a fake forge; a server restart mid-rollout without a repeated step; a failed soak, rollback, retry through the hold and success; an operator step claimed once |
-| `update` | `IT-HUB-17` | the three changed `lotan-xc5p6` rules |
+| `add` | `IT-HUB-21` | a `lotan` run from approved plan to `released` with a fake forge; a server restart mid-rollout without a repeated step; a failed soak, rollback, retry through the hold and success; an operator step claimed once; the `lotan release run` verbs and the refused local self-release |
 | `update` | `IT-HUB-12` | the approved plan replaces the release PR card, except for a major version |
-| `update` | `IT-SUP-11` | `lotan release run` verbs and the refused local self-release |
 | `add` | `IT-HUB-24` | a worker follows the hub's version target, up and down; it was a leg of `IT-HUB-03` and left it because it restarts the hub and swaps the worker's binary twice, which took most of that scenario's budget on a slow runner |
 | `update` | `IT-LIVE-04`, `IT-LIVE-05` | the migration on Postgres; the old-new-old-new database test |
-| `retire` | `IT-SUP-02` | its deploy-scope check moves into `IT-SUP-03`, which protects the same requirement; `manifests.go` drops it from the `deploy` plugin |
 
-Spec bindings: `supervisor-server-actions`, `configuration` and `web` requirements to `IT-HUB-21`, with modified ones to `IT-HUB-17` and `IT-HUB-12`; `cli` to `IT-SUP-11`; `worker` to `IT-HUB-24`. No waivers. The `supervisor-server-actions` requirements `lotan-cxpa7.25` adds (cancel and resume, rollback, holds, admin escape and unfreeze) are deliberately bound to unit tests in `internal/hubserver` and `internal/hubsupervisor`, not to an IT.
+Spec bindings: `supervisor-server-actions`, `configuration`, `cli` and `web` requirements to `IT-HUB-21`, with modified ones to `IT-HUB-12`; `worker` to `IT-HUB-24`. No waivers. The two `testing` requirements (the integration journey and the database rollback) are edited directly in the main spec, without a delta, because the journey text is longer than the strict delta validation allows. The `supervisor-server-actions` requirements `lotan-cxpa7.25` adds (cancel and resume, rollback, holds, admin escape and unfreeze) are deliberately bound to unit tests in `internal/hubserver` and `internal/hubsupervisor`, not to an IT.

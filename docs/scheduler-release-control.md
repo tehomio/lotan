@@ -215,8 +215,9 @@ invalid-release-run-state`) until an admin cancels it.
   not claimed within 15 minutes fails; a failed operator step never retries.
 - **Soak.** The hub compares fixed signals with a baseline taken before the
   rollout: health, restarts, WARN and ERROR rate, live workers and
-  supervisors, drains, stuck work, alerts and configured probes. Missing data
-  extends the soak and never passes it. The supervisor may extend a soak (up to
+  supervisors, drains, stuck work and alerts. Missing data extends the soak and
+  never passes it. Probes of a configured URL or workflow (for `zaphon` and
+  `tevel`) are not built yet; release control stays off until they are. The supervisor may extend a soak (up to
   twice its planned length) or fail it, never shorten or pass it; under
   release control `POST .../release-promotions/{promoId}/soak-result`
   answers `403 release-control-soak` for `healthy` and `failed` alike: a soak

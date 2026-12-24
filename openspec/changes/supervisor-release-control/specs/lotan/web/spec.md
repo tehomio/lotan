@@ -12,8 +12,9 @@ The Releases tab SHALL show the run's steps, attempt, soak signals against the b
 ## MODIFIED Requirements
 
 ### Requirement: Dangerous actions need a recent sign-in
-Token administration, terminal start and attach, deploy, rollback, merge, waiver, release-run resume, release step confirm and dangerous
-approval, including approval of release contents, SHALL require a sign-in within a configured recent period for OIDC sessions.
+Token administration, terminal start and attach, deploy, rollback, merge, waiver, approving any card (including approval of release
+contents), supervisor messages and control, an admin's escalation answer, release-owner changes, bead edits (create, update, close),
+release-run resume and release step confirm SHALL require a sign-in within a configured recent period for OIDC sessions.
 
 #### Scenario: Stale sign-in
 - **WHEN** an `admin` who signed in two hours ago starts a terminal
