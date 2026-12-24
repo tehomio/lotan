@@ -168,6 +168,7 @@ func testReleaseRunsCRUD(t *testing.T, s Store) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-cxpa7.20
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
 func testReleaseRunPerPlan(t *testing.T, s Store) {
 	ctx := context.Background()

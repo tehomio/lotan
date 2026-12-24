@@ -116,6 +116,7 @@ func TestRenovateBehindGreenPRMergesDirectlyWithoutRebase(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-cxpa7.20
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestRenovateSkipsMergesWhileReleaseOwnerHolds(t *testing.T) {
 	unlisted := greenMinor("bbb2222")

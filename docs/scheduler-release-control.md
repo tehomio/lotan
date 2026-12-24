@@ -59,6 +59,12 @@ A release run carries the plan's `lotan.release.control/v1` document:
   hub opens a `release-control-approve` card for it. A changed digest (a new
   migration or a higher risk class) stops the run until a person approves the
   new card. The document itself changes only before its approval (below).
+- An auto-admitted patch plan is bound without a card only when it names no
+  companion, operator step or host setting, and every item is a pull request
+  the plan lists (by number, or by its epic for the epic's own branch) that
+  scores `patch` with no migration and has no `needs-human` or
+  `claim-replication-halted` label. An epic-only item has no score, so it
+  always gets a card.
 - Operator targets and host setting keys must come from the trusted config.
 - `databaseRollback` is `proven` only on evidence: the RC sandbox's
   `pg_downgrade` stage (below). Anything else is `unproven`, and an unproven
@@ -141,7 +147,16 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   minute, and at once after any release approval decision or operator step
   report.
 - **Ownership.** While an admin owns the release, the step in flight finishes
-  and no new step starts.
+  and no new step starts. The step merges, reverts, dispatches and publishes
+  nothing more until the release is returned.
+- **A person's no.** Directly before every merge, revert, operator dispatch
+  and fleet target, the run reads the release owner, the `release_hold` of the
+  released and the target repository and the plan again. While an admin owns
+  the release, a person's hold stands, the plan is frozen or cancelled, or a
+  migration collision is unresolved, the step waits with that reason. A
+  waiting rollback also wakes the supervisor `release-needs-human`. A frozen
+  or cancelled plan and a migration collision also take the plan's authority
+  from every merge it covers, at the hub's merge gate too.
 - **Merges.** A planned PR merges in `patch-only` on the plan's authority
   once its checks are green, the acceptance gate passes at that head and any
   required combined-change review passed at that head. The train stays in
@@ -177,8 +192,10 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   supervisors, drains, stuck work, alerts and configured probes. Missing data
   extends the soak and never passes it. The supervisor may extend a soak (up to
   twice its planned length) or fail it, never shorten or pass it; under
-  release control `POST .../release-promotions/{promoId}/soak-result` with
-  `healthy` answers `403 release-control-soak`.
+  release control `POST .../release-promotions/{promoId}/soak-result`
+  answers `403 release-control-soak` for `healthy` and `failed` alike: a soak
+  fails through its run (`lotan release run soak fail`, or
+  `POST .../release-runs/{runId}/soak` with `fail`).
 - **Rollback.** A failure after rollout opens one revert PR of the rollout
   merge, so the tag and its settings go back together, sets `release_hold`
   with the run in `hold_run_id` and freezes the other plans. Rollback is not
@@ -189,7 +206,16 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   `needs_decision` escalation that counts as needs-you. Each failure of the
   run, across attempts, carries the next `condition_rank`, so a later failure
   (a new attempt, or the same attempt after a person resumed it) reopens an
-  answered escalation instead of staying quiet.
+  answered escalation instead of staying quiet. These escalations close by
+  themselves: every controller pass reports what each live run still stands
+  behind (its `release-needs-human` escalations while it is `needs_human`;
+  its freeze while it is `retrying` or `rolling_back`; its missing-diagnosis
+  escalation while it retries with no fix PR, raised again once its last
+  fix PR closes unmerged; a combined-change review that
+  never arrived until a verdict for that head does; an operator step until a
+  person confirms it), and the hub closes the rest as `cause_gone` before
+  the pass's wakes go out. A released, cancelled or resumed run's sev1 thus
+  closes on the next pass; a repository whose pass failed keeps its own.
 - **A person's hold wins.** When a person's `release_hold` is active (the
   train was last written by anyone but the hub) as the soak fails, the run
   leaves the row unchanged: no `hold_run_id`, the person's name and reason

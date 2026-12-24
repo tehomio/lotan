@@ -723,8 +723,9 @@ which journals the agent's lifetime and forwards signals.
   supplies an approved plan (`releasetrain.PlanAuthorization`), that plan is
   the merge authority for the pull requests, epics, fix PRs and patch or minor
   Release Please PR it names. Such a PR may merge even in `patch-only` and
-  without a `release-pr-merge` card, but only while the plan is approved, its
-  approved digest still matches the plan's contents, checks are green at the
+  without a `release-pr-merge` card, but only while the plan is approved and
+  neither frozen nor cancelled, no open plan of the repository has an
+  unresolved migration collision, its approved digest still matches the plan's contents, checks are green at the
   head, and any required combined-change review
   (`releasetrain.CombinedReviewRequired`) passed at exactly that head. A major
   release still needs its card. A `release_hold` blocks every merge, with one
@@ -1216,13 +1217,23 @@ unavailable instead of running the agent unsandboxed.
   [the release control reference](./docs/scheduler-release-control.md).
   A run starts no step and merges nothing
   until an approval covers the current digest of its contents, risk class and
-  migrations; a changed digest stops it until a person approves a new card. A
+  migrations; a changed digest stops it until a person approves a new card.
+  Only an auto-admitted patch plan binds without a card, and only when every
+  item is a pull request the plan lists that scores `patch` with no
+  migration, carries no `needs-human` or `claim-replication-halted` label,
+  and no person rejected the run's contents card. A
   step persists its intent before it acts and its result after, and takes the
   step row lock with the server's instance ID, so two servers never run one
   step. After a restart, a returned release or a resume, the controller looks
   up the outside effect of an unfinished step (merged PR, revert branch,
-  workflow run, fleet target) before it acts again. While an admin owns the
-  release, the step in flight finishes and no new step starts. Rollout
+  workflow run, fleet target) before it acts again. Directly before every
+  merge, revert, operator dispatch and fleet target, the run reads the
+  release owner, a person's `release_hold` on the released and the target
+  repository, and the plan again. While an admin owns the release, such a
+  hold stands, the plan is frozen or cancelled, or a migration collision is
+  unresolved, the step acts on nothing and waits with that reason; an
+  unreadable record counts as a no. A rollback that waits this way wakes the
+  supervisor `release-needs-human`. Rollout
   verification (20 minutes), operator-step claims (15 minutes) and supervisor
   waits (30 minutes) are bounded; an expired bound fails the attempt or
   escalates. A rollout or revert PR with failed checks, or one not merged an
@@ -1231,7 +1242,7 @@ unavailable instead of running the agent unsandboxed.
   is set (or cannot be read) on the released repository or the one the step
   acts through, the run merges no rollout PR and dispatches no operator job,
   and waits; a rollout already merged is still verified, and its rollback
-  ignores the hold. A failure after rollout
+  ignores `deploy_hold`. A failure after rollout
   opens one revert PR of the rollout merge,
   records the other plans it will freeze on the attempt's fix step, then
   sets `release_hold` with the run in `hold_run_id` and freezes them, so a
@@ -1272,8 +1283,9 @@ unavailable instead of running the agent unsandboxed.
   invalid control document `400` and an unknown plan, or a plan of another
   repository, `404 release-plan-not-found`. Any other error answers `500`
   without its text. Under release control,
-  only the hub's own soak measurement records a promotion healthy:
-  `POST /soak-result` with `healthy` answers `403 release-control-soak`.
+  only the hub's own soak measurement records a promotion's soak result:
+  `POST /soak-result` answers `403 release-control-soak` for `healthy` and
+  `failed` alike (a soak fails through its release run).
   `POST .../resume` with `"retry": true` starts the next attempt instead of
   continuing at the stored step. Approving a `release-plan-approve` card
   first asks the plan source (`ReleasePlanApprovalChecker`); a refused plan

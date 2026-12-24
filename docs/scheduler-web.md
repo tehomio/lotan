@@ -1155,9 +1155,10 @@ is audited as `denied`.
     running — never falling back to another soak — and otherwise records/audits
     the failure, engages `release_hold` and `patch-only`, freezes queued plans,
     and wakes a person without changing what is deployed, staying idempotent on
-    repeats). For a repository under release control, `healthy` is refused
-    `403 release-control-soak` for every caller: only the hub's own soak
-    measurement records it. Without a configured plan checker, approving a
+    repeats). For a repository under release control, `healthy` and `failed`
+    are refused `403 release-control-soak` for every caller: only the hub's
+    own soak measurement records a result, and a soak fails through its
+    release run (`POST .../release-runs/{runId}/soak`). Without a configured plan checker, approving a
     plan under release control answers `503`.
   - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
     readiness gates (`409 release-plan-blocked`, `migration-version-collision`,

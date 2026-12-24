@@ -107,6 +107,9 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	// itaudit:drift-reviewed=pr-697
 	// itaudit:drift-reviewed=lotan-xc5p6.20
 	// itaudit:drift-reviewed=lotan-6yid.12
+	// Release control's cxpa7.20 changes (a person's no re-read before each
+	// action, failed soak results refused) touch no store schema.
+	// itaudit:drift-reviewed=lotan-cxpa7.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",
