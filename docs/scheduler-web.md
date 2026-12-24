@@ -1094,10 +1094,13 @@ is audited as `denied`.
 
 #### Merge refusals
 
-The admin override merge and the approved `release-pr-merge` and
-release-promotion merges check readiness before they call GitHub. A refusal
-names what GitHub reported to the hub's credential (the GitHub App), both in
-the `409` message and in the `pr.merge` audit row's detail:
+Three merges check readiness before they call GitHub: the admin override
+merge (`POST .../prs/{number}/merge` with `override`), an approved Renovate
+merge approval, and an approved `release-pr-merge` approval. A refusal names
+what GitHub reported to the hub's credential (the GitHub App), both in the
+`409` message and in the `pr.merge` audit row's detail. A merge without
+`override` does not check readiness: GitHub itself refuses it, and the hub
+answers `502 forge-error` with GitHub's message and no `blockers`.
 
 - `mergeable` and `mergeableState`: GitHub's raw `mergeable` and
   `mergeable_state` for the pull request (also in the message, for example
@@ -1109,10 +1112,16 @@ the `409` message and in the `pr.merge` audit row's detail:
   the head. For example `ruleset 29077275 (tehomio/lotan): required check "ci"
   is in_progress on 3fd8c7f` or `requires 1 approving review(s); the pull
   request has 0`. A code-owner review, resolved review threads, required
-  deployments and the merge queue are named as "not checked by the hub".
-  `blockersError` records a read that failed.
-- An empty `blockers` list means every requirement the App can read is met and
-  GitHub still blocks the merge for the App alone. The message then says so.
+  deployments, the merge queue, signed commits, restricted updates and every
+  other rule type the hub does not judge (named by type, for example
+  `ruleset 6 has a "code_scanning" rule`) are named as "not checked by the
+  hub". Rule types that cannot block merging an existing pull request
+  (`creation`, `deletion`, `non_fast_forward`, `required_linear_history`, the
+  name patterns and `copilot_code_review`) are skipped. `blockersError`
+  records a read that failed.
+- An empty `blockers` list means every rule on the base branch that can block
+  the merge was judged met, so GitHub blocks the merge for the App alone. The
+  message then says so. Classic branch protection is not read.
 
 GitHub evaluates `mergeable_state` per viewer. On 2026-12-24 the App read
 `blocked` for `tehomio/lotan#753` (epic `lotan-3yyzy`, head `3fd8c7fe`) while

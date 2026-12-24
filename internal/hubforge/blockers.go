@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -51,8 +50,10 @@ type approvalWire struct {
 // requirement the pull request does not meet, judged from its reviews,
 // check runs and commit statuses at pr.HeadSHA. A requirement the hub cannot
 // read (code-owner review, review thread resolution, deployments, merge
-// queue) is named as such. An empty answer means no ruleset rule explains a
-// "blocked" mergeable_state (classic branch protection, which an App needs
+// queue, signatures and every other rule type that can block a merge; see
+// mergeIrrelevantRules) is named as such. An empty answer means every
+// applicable ruleset rule was judged met, so none explains a "blocked"
+// mergeable_state (classic branch protection, which an App needs
 // Administration access to read, is not consulted). A read failure is an
 // error; the caller keeps its refusal either way.
 func (c *Client) MergeBlockers(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary) ([]string, error) {
@@ -66,8 +67,8 @@ func (c *Client) MergeBlockers(ctx context.Context, repo hubstore.Repo, pr super
 	if err := checkBranch(pr.BaseRef); err != nil {
 		return nil, err
 	}
-	var rules []ruleWire
-	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/rules/branches/"+escapeBranch(pr.BaseRef)), url.Values{"per_page": {strconv.Itoa(perPage)}}, nil, &rules); err != nil {
+	rules, err := listInto[ruleWire](c, ctx, c.endpoint(c.repoPath(ref, "/rules/branches/"+escapeBranch(pr.BaseRef)), url.Values{"per_page": {strconv.Itoa(perPage)}}), 10)
+	if err != nil {
 		return nil, err
 	}
 	var out []string
@@ -90,9 +91,35 @@ func (c *Client) MergeBlockers(ctx context.Context, repo hubstore.Repo, pr super
 			out = append(out, fmt.Sprintf("%s requires successful deployments to %s (not checked by the hub)", src, scrubText(strings.Join(r.Parameters.RequiredDeploymentEnvironments, ", "))))
 		case "merge_queue":
 			out = append(out, src+" requires merging through the merge queue")
+		case "required_signatures":
+			out = append(out, src+" requires signed commits (not checked by the hub)")
+		case "update":
+			out = append(out, src+" restricts updates of the branch to bypass actors (not checked by the hub)")
+		default:
+			if !mergeIrrelevantRules[r.Type] {
+				out = append(out, fmt.Sprintf("%s has a %q rule (not checked by the hub)", src, scrubText(r.Type)))
+			}
 		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// mergeIrrelevantRules are the ruleset rule types that cannot block merging
+// an existing pull request into its base: creation and the name patterns
+// govern refs being created, deletion governs removing the base, a merge
+// into the base is never a force push (non_fast_forward), linear history
+// refuses only a merge-commit merge at merge time rather than making the pull
+// request "blocked", and copilot_code_review only requests a review. Every
+// other type, including ones GitHub adds later, is named as unchecked, so an
+// empty MergeBlockers answer means every rule that applies was judged met.
+var mergeIrrelevantRules = map[string]bool{
+	"creation":                true,
+	"deletion":                true,
+	"non_fast_forward":        true,
+	"required_linear_history": true,
+	"branch_name_pattern":     true,
+	"tag_name_pattern":        true,
+	"copilot_code_review":     true,
 }
 
 // reviewBlockers judges a pull_request rule against the pull request's
@@ -155,16 +182,23 @@ func (c *Client) checkBlockers(ctx context.Context, ref repoRef, sha string, r r
 	}
 	short := sha[:min(len(sha), 7)]
 	q := url.Values{"per_page": {strconv.Itoa(perPage)}}
-	var runs struct {
-		CheckRuns []checkRunWire `json:"check_runs"`
-	}
-	runsErr := c.do(ctx, http.MethodGet, c.repoPath(ref, "/commits/"+sha+"/check-runs"), q, nil, &runs)
+	var runs []checkRunWire
+	runsErr := c.pages(ctx, c.endpoint(c.repoPath(ref, "/commits/"+sha+"/check-runs"), q), 10, func(body []byte) error {
+		var page struct {
+			CheckRuns []checkRunWire `json:"check_runs"`
+		}
+		if err := decode(body, &page); err != nil {
+			return err
+		}
+		runs = append(runs, page.CheckRuns...)
+		return nil
+	})
 	combined, statusErr := c.combinedStatus(ctx, ref, sha)
 	if runsErr != nil && statusErr != nil {
 		return nil, errors.Join(runsErr, statusErr)
 	}
 	newest := map[string]checkRunWire{}
-	for _, cr := range runs.CheckRuns {
+	for _, cr := range runs {
 		if prev, ok := newest[cr.Name]; !ok || cr.ID > prev.ID {
 			newest[cr.Name] = cr
 		}

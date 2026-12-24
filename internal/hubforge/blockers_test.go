@@ -2,6 +2,7 @@ package hubforge
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -68,5 +69,50 @@ func TestMergeBlockersNamesUnmetRulesetRequirements(t *testing.T) {
 				t.Fatalf("MergeBlockers =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
+	}
+}
+
+func TestMergeBlockersNamesRuleTypesTheHubDoesNotJudge(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/rules/branches/main", http.StatusOK, []map[string]any{
+		{"type": "deletion", "ruleset_id": 5},
+		{"type": "non_fast_forward", "ruleset_id": 5},
+		{"type": "required_signatures", "ruleset_id": 5},
+		{"type": "code_scanning", "ruleset_id": 6},
+	})
+	got, err := newTestClient(t, g).PullRequests().MergeBlockers(context.Background(), repoLotan,
+		supervisorforge.PRSummary{Number: 753, BaseRef: "main", HeadSHA: sha40})
+	if err != nil {
+		t.Fatalf("MergeBlockers: %v", err)
+	}
+	want := []string{
+		"ruleset 5 requires signed commits (not checked by the hub)",
+		`ruleset 6 has a "code_scanning" rule (not checked by the hub)`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("MergeBlockers =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestMergeBlockersReadsEveryCheckRunPage(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/rules/branches/main", http.StatusOK, []map[string]any{
+		{"type": "required_status_checks", "ruleset_id": 5, "parameters": map[string]any{
+			"required_status_checks": []map[string]any{{"context": "ci"}},
+		}},
+	})
+	g.handle("GET /repos/tehomio/lotan/commits/"+sha40+"/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			writeJSON(w, http.StatusOK, map[string]any{"check_runs": []map[string]any{{"id": 2, "name": "ci", "status": "completed", "conclusion": "success"}}})
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/tehomio/lotan/commits/%s/check-runs?per_page=100&page=2>; rel="next"`, g.srv.URL, sha40))
+		writeJSON(w, http.StatusOK, map[string]any{"check_runs": []map[string]any{{"id": 1, "name": "other", "status": "completed", "conclusion": "success"}}})
+	})
+	g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", http.StatusOK, map[string]any{"state": "pending", "statuses": []any{}})
+	got, err := newTestClient(t, g).PullRequests().MergeBlockers(context.Background(), repoLotan,
+		supervisorforge.PRSummary{Number: 753, BaseRef: "main", HeadSHA: sha40})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("MergeBlockers = %q, %v; want none (ci passed on page 2)", got, err)
 	}
 }
