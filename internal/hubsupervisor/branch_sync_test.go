@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -294,6 +295,35 @@ func TestHostRunFiresShortSyncIntervalPromptly(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// A release run's failed soak holds the train for that run: closeout merges
+// the run's own fix pull request through ServerForge like the hub server's
+// merge route does, and every other pull request stays held.
+func TestServerForgeMergesOnlyTheRunsOwnFixPRThroughItsHold(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	forge := supervisorforge.NewFakeClient()
+	forge.PRs = []supervisorforge.PRSummary{
+		{Number: 7, Title: "fix: soak regression", HeadRef: "fix/soak", HeadSHA: shaA, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 8, Title: "fix: unrelated", HeadRef: "fix/other", HeadSHA: shaB, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+	}
+	plan := approvedPlan()
+	plan.FixPRs = []int{7}
+	sf := hubsupervisor.ServerForge{Forges: fakeForges{forge}, Trains: st, Holds: st, Repos: st, Plans: &fakePlanSource{plan: plan}}
+	if err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sf.MergePR(ctx, repoID, 8, shaB, supervisorforge.MergeSquash); !errors.Is(err, hubcloseout.ErrMergeBlocked) {
+		t.Fatalf("unrelated PR merge error = %v, want it held by the release hold", err)
+	}
+	if err := sf.MergePR(ctx, repoID, 7, shaA, supervisorforge.MergeSquash); err != nil {
+		t.Fatalf("the run's fix PR merge error = %v, want it merged through its run's hold", err)
+	}
+	if len(forge.Merges) != 1 || forge.Merges[0].Number != 7 {
+		t.Fatalf("merges = %+v, want only the run's fix PR #7", forge.Merges)
+	}
 }
 
 func TestServerForgeGatesReleasePleasePRsByBump(t *testing.T) {
