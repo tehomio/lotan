@@ -215,7 +215,7 @@ func daemonTarget(opts options, root string, create bool) (drainctl.Target, erro
 	var cfg config.Config
 	var err error
 	if create {
-		cfg, err = buildConfig(o)
+		cfg, err = buildConductConfig(o)
 	} else {
 		cfg, err = resolveConfig(o)
 	}

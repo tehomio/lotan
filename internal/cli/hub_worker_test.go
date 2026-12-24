@@ -23,8 +23,8 @@ func TestLoopHubWorkerModeRefusesToStartWithoutAHubOrSharedTracker(t *testing.T)
 		name, server, flag, want string
 	}{
 		{name: "server disabled", server: "enabled = false\n", flag: "worker", want: "enabled = true"},
-		{name: "local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", want: "shared tracker"},
-		{name: "config mode, local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\nmode = \"worker\"\n", want: "shared tracker"},
+		{name: "local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\n", flag: "worker", want: "update --assets-only"},
+		{name: "config mode, local tracker", server: "enabled = true\naddress = \"127.0.0.1:1\"\nmode = \"worker\"\n", want: "update --assets-only"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

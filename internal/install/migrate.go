@@ -107,18 +107,39 @@ func MigrateUserLayout(layout config.Layout) (MigrationReport, error) {
 			return rep, err
 		}
 	}
+	return rep, m.repoPart(layout)
+}
+
+// MigrateRepoLayout runs only the per-repository part of MigrateUserLayout
+// for layout (keyed by the same <RepoDir>/migrations marker, so either entry
+// point runs it once). The commands that start or restart a conductor run it
+// before reading their configuration: after an upgrade a hub worker's
+// server-shape tracker is seeded from the committed [tracker] keys before the
+// worker-mode check reads the user layers, without waiting for `update` or
+// the release watch. A layout outside a repository does nothing.
+func MigrateRepoLayout(layout config.Layout) (MigrationReport, error) {
+	var rep MigrationReport
+	if layout.PrivateRoot == "" || layout.UserLayerDir == "" {
+		return rep, errors.New("migration needs a resolved layout (private root and user layer)")
+	}
+	m := migration{rep: &rep}
+	return rep, m.repoPart(layout)
+}
+
+// repoPart runs the per-repository part once, keyed by its marker.
+func (m migration) repoPart(layout config.Layout) error {
 	if layout.RepoDir == "" || layout.RepoLayerDir == "" || layout.RepoRoot == "" {
-		return rep, nil
+		return nil
 	}
 	repoMarker := filepath.Join(layout.RepoDir, migrationsDirName, migrationName+".done")
 	if exists(repoMarker) {
-		rep.RepoDone = true
-		return rep, nil
+		m.rep.RepoDone = true
+		return nil
 	}
 	if err := m.repo(layout); err != nil {
-		return rep, err
+		return err
 	}
-	return rep, writeMarker(repoMarker)
+	return writeMarker(repoMarker)
 }
 
 type migration struct{ rep *MigrationReport }

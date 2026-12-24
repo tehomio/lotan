@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/pressure"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/worktrees"
@@ -58,10 +60,40 @@ func hubWorkerMode(cfg config.Config, flagMode string) (bool, error) {
 		return false, err
 	}
 	if identity.Shape != config.TrackerShapeServer {
-		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host and server_port in %s (or a per-repository user layer), with the database named by dolt_database in %s (this repository's tracker is local)`,
-			config.TrackerShapeServer, config.UserTrackerConfigHint, config.TrackerMetadataRelPath)
+		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host and server_port in %s (or a per-repository user layer), with the database named by dolt_database in %s (this repository's tracker is local); to seed them from the committed [tracker] keys run: %s --repo %s update --assets-only`,
+			config.TrackerShapeServer, config.UserTrackerConfigHint, config.TrackerMetadataRelPath, config.Program, cfg.RepoRoot)
 	}
 	return true, nil
+}
+
+// buildConductConfig is buildConfig for the commands that start a conductor
+// (loop, serve, attach, and drain start|restart for each target): the
+// per-repository part of the user-layout migration runs first, so a
+// repository upgraded from a release that read the committed [tracker] keys
+// has its server-shape tracker seeded into the user layer before the hub
+// worker-mode check reads it. The migration is best effort: a failure is a
+// warning on stderr and the configuration loads as it is.
+func buildConductConfig(opts options) (config.Config, error) {
+	migrateRepoLayoutQuietly(opts)
+	return buildConfig(opts)
+}
+
+// migrateRepoLayoutQuietly runs install.MigrateRepoLayout for the repository
+// opts selects. Nothing happens outside a Git repository; an error is one
+// warning line on stderr (never stdout, which may carry a --json document).
+func migrateRepoLayoutQuietly(opts options) {
+	root, err := discoverRepo(opts.repo)
+	if err != nil {
+		return // buildConfig reports it
+	}
+	layout, err := config.ResolveLayout(root)
+	if err != nil || layout.GitCommonDir == "" {
+		return
+	}
+	if _, err := install.MigrateRepoLayout(layout); err != nil {
+		stderrQuietly(fmt.Sprintf("%s: warning: user-layout migration for %s: %v (run `%s --repo %s update --assets-only` to retry)",
+			config.Program, root, err, config.Program, root))
+	}
 }
 
 // applyHubWorker binds a worker-mode conductor to hw: every scheduler it
