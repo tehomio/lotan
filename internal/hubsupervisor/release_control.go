@@ -365,7 +365,8 @@ type ReleaseControllerOptions struct {
 	// OnChange is called once per repository after its runs changed.
 	OnChange func(hubRepoID string)
 	// OnStepReported is called when the hub's claim or result route
-	// changed a step of run runID (StepReported), so the host can run the
+	// changed a step of run runID (StepReported), or a control document
+	// was attached to it (AttachControl), so the host can run the
 	// controller early; it must not block.
 	OnStepReported func(hubRepoID, runID string)
 	Now            func() time.Time

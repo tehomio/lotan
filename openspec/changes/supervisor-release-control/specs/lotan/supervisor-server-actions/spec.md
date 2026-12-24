@@ -28,6 +28,30 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 - **WHEN** a planned pull request gains a database migration after approval
 - **THEN** the hub does not merge it and opens a new approval card showing the change
 
+### Requirement: The release control document is attached to a plan through the hub
+
+`lotan-server` SHALL accept the `lotan.release.control/v1` document of a release plan at `POST /api/v1/repos/{repoId}/release-plans/{planId}/control`, from the supervisor or a person, within the token's repositories and obeying the release owner. It SHALL decode the request strictly, validate the document against the trusted configuration, audit every outcome as `release_run.attach`, and answer a failure without database error text. The first document of a plan SHALL create its release run in `preparing`, and a plan SHALL have at most one live run, also when two documents arrive at once. The same document again SHALL change nothing. A changed document SHALL replace the contents of a run no person has approved yet and SHALL withdraw that run's pending contents cards for other contents, so an approval of older contents binds nothing. Once a person's approval is bound to the run's contents, attaching SHALL be refused with `409 release-contents-approved`; changing approved contents takes an admin cancel and a new attach. A released, cancelled or frozen plan SHALL be refused with `409 release-plan-state`, and an unknown plan and another repository's plan SHALL get the same `404`.
+
+#### Scenario: The supervisor attaches the contents of an approved plan
+
+- **WHEN** the supervisor posts the control document of an approved plan that has no release run
+- **THEN** the hub creates the plan's run in `preparing`, audits the attach and opens a `release-control-approve` card for the contents (a patch plan that names nothing outside its repository is bound without one)
+
+#### Scenario: The document changes while its card is pending
+
+- **WHEN** the supervisor posts a changed document before a person approved the first one
+- **THEN** the hub replaces the run's contents, withdraws the card for the old contents and opens a card for the new ones, and an approval of the old contents binds nothing
+
+#### Scenario: A plan card binds only the contents it showed
+
+- **WHEN** the plan approval card was opened with the attached contents, the document is replaced, and a person then approves the plan card
+- **THEN** the plan is approved, the new contents are not bound, and a `release-control-approve` card for the new contents opens
+
+#### Scenario: Approved contents are not replaced
+
+- **WHEN** a document is posted for a run whose contents a person approved
+- **THEN** the hub answers `409 release-contents-approved`, audits the refusal and leaves the run unchanged
+
 ### Requirement: Planned pull requests get conflicts resolved and combined changes reviewed
 
 After approval, the hub SHALL file one drained fix bead for a planned pull request that conflicts with its base, and SHALL escalate after 2 failed tries. When a sync had conflicts, or both sides changed the same package, or one side changed a risk path, the merge SHALL also require a passing combined-change review at the exact head.

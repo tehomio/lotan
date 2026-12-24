@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -39,6 +40,15 @@ const (
 	CodeReleaseRunConflict  = "release-run-conflict"
 	CodeReleaseSoakCapped   = "release-soak-extension-capped"
 	CodeReleaseSoakFinished = "release-soak-finished"
+	// CodeReleaseContentsApproved refuses a control document for a run
+	// whose contents a person approved.
+	CodeReleaseContentsApproved = "release-contents-approved"
+	// CodeReleasePlanState refuses a control document for a released,
+	// cancelled or frozen plan.
+	CodeReleasePlanState = "release-plan-state"
+	// CodeReleasePlanNotFound answers an unknown plan and another
+	// repository's plan alike.
+	CodeReleasePlanNotFound = "release-plan-not-found"
 )
 
 // ReleaseRunAPI maps the hub's release run routes onto a ReleaseController.
@@ -63,7 +73,7 @@ func releaseActorOf(by hubserver.ReleaseRunActor) ReleaseActor {
 // run transition refusal stays a *releasecontrol.RunTransitionError, the
 // controller's state and owner refusals become a
 // *hubserver.ReleaseRunRefusal (both 409), anything else is returned as is
-// (500).
+// (500, answered without its text).
 func routeRefusal(err error) error {
 	if err == nil {
 		return nil
@@ -74,6 +84,10 @@ func routeRefusal(err error) error {
 	}
 	code := ""
 	switch {
+	case errors.Is(err, ErrReleaseContentsApproved):
+		code = CodeReleaseContentsApproved
+	case errors.Is(err, ErrReleasePlanState):
+		code = CodeReleasePlanState
 	case errors.Is(err, ErrReleaseRunState):
 		code = releasecontrol.CodeInvalidRunState
 	case errors.Is(err, ErrReleaseRunOwned):
@@ -90,6 +104,26 @@ func routeRefusal(err error) error {
 		return err
 	}
 	return &hubserver.ReleaseRunRefusal{Code: code, Message: err.Error()}
+}
+
+// Attach implements hubserver.ReleaseRunController.
+func (a *ReleaseRunAPI) Attach(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan, control []byte, by hubserver.ReleaseRunActor) (hubserver.ReleaseRunAttachment, error) {
+	out, err := a.Controller.AttachControl(ctx, repo.HubRepoID, plan.PlanID, control, releaseActorOf(by))
+	return out, attachRefusal(err)
+}
+
+// attachRefusal is routeRefusal for AttachControl: a refused document is a
+// 400 with its releasecontrol code, and an unknown plan or a plan of
+// another repository is the same 404.
+func attachRefusal(err error) error {
+	var invalid *releasecontrol.Error
+	switch {
+	case errors.As(err, &invalid):
+		return &hubserver.ReleaseRunRefusal{Status: http.StatusBadRequest, Code: invalid.Code, Message: err.Error()}
+	case errors.Is(err, hubstore.ErrNotFound):
+		return &hubserver.ReleaseRunRefusal{Status: http.StatusNotFound, Code: CodeReleasePlanNotFound, Message: "no such release plan"}
+	}
+	return routeRefusal(err)
 }
 
 // Review implements hubserver.ReleaseRunController.
