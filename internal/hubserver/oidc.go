@@ -258,7 +258,14 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.auth.now()
 	authTime := id.AuthTime
-	if authTime.IsZero() || authTime.After(now) {
+	switch {
+	case authTime.IsZero():
+		// The provider did not say when the person authenticated: the
+		// sign-in may have been a silent single sign-on, so it is not a
+		// recent one (recentSignIn) and a dangerous action needs a
+		// re-authentication. The store needs a non-zero time.
+		authTime = notAuthenticatedAt
+	case authTime.After(now):
 		authTime = now
 	}
 	secret, hash, err := hubstore.NewSessionSecret()
@@ -309,6 +316,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	})
 	http.Redirect(w, r, s.safeReturn(id.ReturnTo, pub), http.StatusFound)
 }
+
+// notAuthenticatedAt is the authentication time stored for a session whose
+// ID token carried no auth_time: long before any re-authentication window.
+var notAuthenticatedAt = time.Unix(0, 0).UTC()
 
 // refuseIdentity audits a verified identity's refused sign-in and answers
 // 403 with code and msg; no session is created.

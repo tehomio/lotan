@@ -25,8 +25,9 @@ import (
 // Errors returned by Client. Callers match them with errors.Is; none of
 // their messages carries a secret, a code or a token.
 var (
-	// ErrUnavailable means the provider could not be discovered; discovery
-	// is retried on the next call.
+	// ErrUnavailable means the provider could not be discovered (discovery
+	// is retried once a few seconds have passed) or too many sign-ins are
+	// being finished at once.
 	ErrUnavailable = errors.New("oidc: provider unavailable")
 	// ErrUnknownPublicURL means a callback is not on a configured public URL.
 	ErrUnknownPublicURL = errors.New("oidc: callback is not on a configured public URL")
@@ -56,10 +57,18 @@ const MaxReturnLen = 2048
 
 // Bounds of a sign-in.
 const (
-	pendingTTL        = 10 * time.Minute
-	discoveryTimeout  = 10 * time.Second
-	exchangeTimeout   = 15 * time.Second
-	randomValueLength = 32
+	pendingTTL       = 10 * time.Minute
+	discoveryTimeout = 10 * time.Second
+	exchangeTimeout  = 15 * time.Second
+	// maxExchanges bounds the code exchanges (and ID token checks) running
+	// at once, so unauthenticated callbacks cannot load the provider
+	// through the hub.
+	maxExchanges = 8
+	// discoveryRetryAfter is how long a failed discovery is remembered:
+	// sign-ins in that time fail at once instead of each waiting on the
+	// provider.
+	discoveryRetryAfter = 5 * time.Second
+	randomValueLength   = 32
 	// maxBindingLen bounds a presented binding before it is decoded: no
 	// browser returns a larger cookie.
 	maxBindingLen = 4096
@@ -70,7 +79,8 @@ const (
 
 // Client is an OIDC relying party: it starts sign-ins (authorization code
 // flow with PKCE, single-use state and nonce bound to the browser) and
-// finishes them by exchanging the code and verifying the ID token. A pending
+// finishes them by exchanging the code and verifying the ID token, at most
+// maxExchanges at once. A pending
 // sign-in is not held here: it travels sealed in Start.Binding, so starting
 // sign-ins costs the Client no memory. Only the states of finished sign-ins
 // are remembered, until they expire. It is safe for concurrent use.
@@ -89,6 +99,13 @@ type Client struct {
 	discoverMu sync.Mutex
 	provider   *oidc.Provider
 	verifier   *oidc.IDTokenVerifier
+	// discoverErr is the last failed discovery, at discoverFailed; it is
+	// answered without asking the provider for discoveryRetryAfter.
+	discoverErr    error
+	discoverFailed time.Time
+
+	// exchanges holds a slot for each code exchange in flight.
+	exchanges chan struct{}
 
 	usedMu sync.Mutex
 	// used holds the state of every finished sign-in, with the time it
@@ -118,9 +135,13 @@ func WithHTTPClient(hc *http.Client) Option {
 
 // New returns a Client for cfg. It does not contact the provider: discovery
 // happens on first use and is retried until it succeeds, so the hub starts
-// while the provider is unreachable.
+// while the provider is unreachable. A failed discovery is retried no sooner
+// than discoveryRetryAfter later; calls in between fail at once.
 func New(cfg *Config, opts ...Option) *Client {
-	c := &Client{cfg: cfg, http: http.DefaultClient, now: time.Now, sealKey: new([32]byte), used: map[string]time.Duration{}}
+	c := &Client{
+		cfg: cfg, http: http.DefaultClient, now: time.Now, sealKey: new([32]byte), used: map[string]time.Duration{},
+		exchanges: make(chan struct{}, maxExchanges),
+	}
 	_, _ = rand.Read(c.sealKey[:])
 	for _, o := range opts {
 		o(c)
@@ -145,12 +166,19 @@ func (c *Client) discover(ctx context.Context) (*oidc.Provider, *oidc.IDTokenVer
 	if c.provider != nil {
 		return c.provider, c.verifier, nil
 	}
+	if c.discoverErr != nil {
+		if since := c.now().Sub(c.discoverFailed); since >= 0 && since < discoveryRetryAfter {
+			return nil, nil, c.discoverErr
+		}
+	}
 	dctx, cancel := context.WithTimeout(oidc.ClientContext(ctx, c.http), discoveryTimeout)
 	defer cancel()
 	p, err := oidc.NewProvider(dctx, c.cfg.Issuer)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		c.discoverErr, c.discoverFailed = fmt.Errorf("%w: %v", ErrUnavailable, err), c.now()
+		return nil, nil, c.discoverErr
 	}
+	c.discoverErr = nil
 	// The key set outlives this request; its context only carries the client.
 	c.verifier = p.VerifierContext(oidc.ClientContext(context.WithoutCancel(ctx), c.http), &oidc.Config{ClientID: c.cfg.ClientID})
 	c.provider = p
@@ -165,7 +193,8 @@ type BeginRequest struct {
 	// ReturnTo is handed back unchanged by Finish; the caller validates it.
 	ReturnTo string
 	// ForceLogin asks the provider to authenticate the user again
-	// (prompt=login), for re-authentication.
+	// (prompt=login and max_age=0, which also obliges the provider to
+	// send auth_time), for re-authentication.
 	ForceLogin bool
 }
 
@@ -205,7 +234,7 @@ func (c *Client) Begin(ctx context.Context, req BeginRequest) (Start, error) {
 	}
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce)}
 	if req.ForceLogin {
-		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"))
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
 	}
 	authURL := c.oauth2Config(p, req.RedirectURL, "").AuthCodeURL(state, opts...)
 	return Start{AuthURL: authURL, State: state, Binding: binding}, nil
@@ -252,8 +281,10 @@ type Identity struct {
 	// SecondFactor reports whether the sign-in carried a configured second
 	// factor.
 	SecondFactor bool
-	// AuthTime is when the user authenticated at the provider ("auth_time",
-	// else the token's issue time).
+	// AuthTime is when the user authenticated at the provider (the
+	// "auth_time" claim); zero when the token does not carry one. The
+	// token's issue time is no substitute: a silent single sign-on issues a
+	// fresh token without authenticating anyone.
 	AuthTime time.Time
 	// PublicURL is the configured public URL the sign-in began on; the
 	// session belongs to that host.
@@ -288,6 +319,15 @@ func (c *Client) Finish(ctx context.Context, req FinishRequest) (*Identity, erro
 	p, verifier, err := c.discover(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// Only the exchange is bounded, not started sign-ins: a sign-in that
+	// never comes back holds no slot. A callback over the bound fails at
+	// once without spending its state, so the browser can retry it.
+	select {
+	case c.exchanges <- struct{}{}:
+		defer func() { <-c.exchanges }()
+	default:
+		return nil, fmt.Errorf("%w: too many sign-ins are being finished; try again", ErrUnavailable)
 	}
 	secret := ""
 	if c.cfg.ClientSecretFile != "" {
@@ -347,7 +387,7 @@ func (c *Client) identity(idt *oidc.IDToken) (*Identity, error) {
 	if (len(idt.Audience) > 1 || azp != "") && azp != c.cfg.ClientID {
 		return nil, fmt.Errorf("%w: authorized party is not this client", ErrInvalidToken)
 	}
-	id := &Identity{Subject: idt.Subject, AuthTime: idt.IssuedAt}
+	id := &Identity{Subject: idt.Subject}
 	id.Username, _ = claims[c.cfg.UsernameClaim].(string)
 	if id.Username == "" {
 		id.Username = idt.Subject

@@ -814,3 +814,34 @@ func TestOIDCOperatorApprovesOnlyAllowlistedApprovalKinds(t *testing.T) {
 		}
 	}
 }
+
+// A provider that sends no auth_time says nothing about when the person last
+// authenticated: a silent single sign-on round trip must not count as a
+// recent sign-in, so the session cannot take a dangerous action until a
+// re-authentication, which asks the provider for a fresh login.
+//
+// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+func TestOIDCSignInWithoutAuthTimeMustReauthenticateForADangerousAction(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	h.idp.SetOmitAuthTime(true)
+	admin := h.session(hostA, boss)
+	if r, b := h.call(http.MethodGet, hostA, "/api/v1/clients", "", as(admin, hostA)); r.StatusCode != http.StatusOK {
+		t.Fatalf("read with the session = %d %s, want 200", r.StatusCode, b)
+	}
+	mint := `{"name":"w1","role":"admin","repos":[]}`
+	if r, b := h.call(http.MethodPost, hostA, "/api/v1/tokens", mint, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("token mint by a session without auth_time = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+
+	resp, body := h.call(http.MethodGet, hostA, oidcLoginPath+"?reauth=1", "", nil)
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("re-authentication login = %d %s, want 302", resp.StatusCode, body)
+	}
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := loc.Query(); q.Get("prompt") != "login" || !q.Has("max_age") || q.Get("max_age") != "0" {
+		t.Fatalf("re-authentication sends the provider %v, want prompt=login and max_age=0", q)
+	}
+}
