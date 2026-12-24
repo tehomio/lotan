@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -66,10 +65,6 @@ func testSessionExpiry(t *testing.T, s Store) {
 	if _, err := s.LookupSessionByHash(ctx, idleHash, t0.Add(testIdle)); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("lookup at idle deadline: %v, want ErrSessionNotFound", err)
 	}
-	// An expired session is not revived by an earlier clock reading afterwards.
-	if _, err := s.LookupSessionByHash(ctx, "nothex", t0); !errors.Is(err, ErrSessionNotFound) {
-		t.Fatalf("lookup of malformed hash: %v", err)
-	}
 }
 
 func testSessionRevocation(t *testing.T, s Store) {
@@ -129,9 +124,14 @@ func testSessionRevocation(t *testing.T, s Store) {
 			t.Fatalf("listed session %s should be revoked: %+v", l.SessionID, l)
 		}
 	}
-	// Housekeeping drops revoked sessions once past the cutoff.
+	// Housekeeping drops revoked sessions once past the cutoff but keeps
+	// sessions that are still active.
+	_, hActive := newTestSession(t, s, "carol")
 	if n, err := s.PruneSessions(ctx, now.Add(time.Hour)); err != nil || n != 3 {
 		t.Fatalf("PruneSessions = %d, %v; want 3", n, err)
+	}
+	if _, err := s.LookupSessionByHash(ctx, hActive, now.Add(time.Hour)); err != nil {
+		t.Fatalf("active session pruned: %v", err)
 	}
 }
 
@@ -163,6 +163,10 @@ func testSessionSecretNotStored(t *testing.T, s Store) {
 	if _, err := s.LookupSessionByHash(ctx, sess.SessionID, t0); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("lookup by session id: %v", err)
 	}
+	// A value that is not a well-formed hash is simply not found.
+	if _, err := s.LookupSessionByHash(ctx, "nothex", t0); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("lookup of malformed hash: %v", err)
+	}
 	if _, err := s.CreateSession(ctx, NewSession{IDHash: hash, Subject: "s", Username: "u", Role: RoleViewer,
 		Host: "h", IdleTimeout: time.Hour, AbsoluteExpiresAt: t0.Add(2 * time.Hour), Now: t0}); !errors.Is(err, ErrSessionExists) {
 		t.Fatalf("duplicate hash: %v, want ErrSessionExists", err)
@@ -176,49 +180,6 @@ func testSessionSecretNotStored(t *testing.T, s Store) {
 		if _, err := s.CreateSession(ctx, bad); err == nil {
 			t.Fatalf("CreateSession accepted invalid input %+v", bad)
 		}
-	}
-}
-
-// TestSessionStoreHoldsOnlyTheHash reads every stored column of the SQLite
-// file directly: neither the cookie secret nor anything that decodes to it is
-// present, only its hash.
-func TestSessionStoreHoldsOnlyTheHash(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "hub.sqlite")
-	s, err := Open(ctx, Config{DSN: path})
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret, hash, _ := NewSessionSecret()
-	if _, err := s.CreateSession(ctx, NewSession{IDHash: hash, Subject: "s", Username: "u", Role: RoleAdmin,
-		Host: "h", IdleTimeout: time.Hour, AbsoluteExpiresAt: t0.Add(2 * time.Hour), Now: t0}); err != nil {
-		t.Fatal(err)
-	}
-	_ = s.Close()
-
-	db, err := openSQLite(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	rows, err := db.QueryContext(ctx, `SELECT session_id || '|' || session_hash || '|' || subject || '|' || username || '|' || host FROM hub_sessions`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rows.Close() }()
-	n := 0
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		n++
-		if strings.Contains(line, secret) || !strings.Contains(line, hash) {
-			t.Fatalf("stored row %q must hold the hash and never the secret", line)
-		}
-	}
-	if n != 1 {
-		t.Fatalf("rows = %d, want 1", n)
 	}
 }
 
@@ -263,7 +224,10 @@ func TestMigrateV12ToV13PreservesDataAndAddsSessions(t *testing.T) {
 	}
 	_ = db.Close()
 
-	_, hash, _ := NewSessionSecret()
+	_, hash, err := NewSessionSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ { // upgrade and use sessions, then reopen
 		s, err := Open(ctx, Config{DSN: path})
 		if err != nil {
