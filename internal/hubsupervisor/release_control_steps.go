@@ -238,6 +238,20 @@ func (r *rcRun) wait(s *rcStep, why string) {
 	r.putStep(s)
 }
 
+// heldWait records why s waits while a person holds it: a deploy_hold, a
+// release_hold, a frozen plan or an admin's ownership. Held time does not
+// count towards a merge or Flux wait (mergeStuck, rolloutPRNumber): both
+// start again once the hold is lifted.
+func (r *rcRun) heldWait(s *rcStep, why string) {
+	if s.detail.MergeSince != nil || s.detail.MergeHead != "" || s.detail.FluxWaitSince != nil {
+		s.detail.MergeSince, s.detail.MergeHead, s.detail.FluxWaitSince = nil, "", nil
+		s.detail.Waiting = supervisorflows.Scrub(why, 400)
+		r.putStep(s)
+		return
+	}
+	r.wait(s, why)
+}
+
 // failStep records a failed step. needsHuman sends the failure straight to a
 // person with stops; otherwise the failure rules decide (OnFailure).
 func (r *rcRun) failStep(s *rcStep, why string, needsHuman bool, stops ...releasecontrol.Stop) {
@@ -312,7 +326,7 @@ func (r *rcRun) deployHeld(s *rcStep, repos ...hubstore.Repo) bool {
 		seen[repo.HubRepoID] = true
 		rt, err := releaseTrain(r.ctx, r.c.o.Store, repo.HubRepoID)
 		if err != nil {
-			r.wait(s, "reading "+repo.HubRepoID+"'s deploy hold: "+scrubError(err))
+			r.heldWait(s, "reading "+repo.HubRepoID+"'s deploy hold: "+scrubError(err))
 			return true
 		}
 		if rt.DeployHold {
@@ -320,7 +334,7 @@ func (r *rcRun) deployHeld(s *rcStep, repos ...hubstore.Repo) bool {
 			if rt.HoldReason != "" {
 				why += ": " + rt.HoldReason
 			}
-			r.wait(s, why)
+			r.heldWait(s, why)
 			return true
 		}
 	}
@@ -353,7 +367,7 @@ func (r *rcRun) personSaysNo(s *rcStep, repos ...hubstore.Repo) bool {
 	if why == "" {
 		return false
 	}
-	r.wait(s, why)
+	r.heldWait(s, why)
 	return true
 }
 
@@ -1211,6 +1225,17 @@ func (r *rcRun) rolloutPRNumber(repo hubstore.Repo, tag string, s *rcStep) (int,
 		} else if ok {
 			return pr.Number, true
 		}
+	}
+	// The wait is bounded: Flux that never opens the pull request stops
+	// the run for a person. Time a person held the run does not count
+	// (heldWait).
+	if s.detail.FluxWaitSince == nil {
+		s.detail.FluxWaitSince = new(r.now)
+		r.putStep(s)
+	} else if r.now.Sub(*s.detail.FluxWaitSince) >= ReleaseMergeWaitTimeout {
+		why := fmt.Sprintf("no Flux pull request of %s within %s", tag, ReleaseMergeWaitTimeout)
+		r.failStep(s, why, true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+		return 0, false
 	}
 	r.wait(s, "awaiting Flux's pull request of "+tag)
 	return 0, false

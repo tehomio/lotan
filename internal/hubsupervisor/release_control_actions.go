@@ -292,8 +292,9 @@ func (c *ReleaseController) FailSoak(ctx context.Context, runID, reason string, 
 }
 
 // Resume is a person resuming a run that needs a human: at its stored step
-// (the failed step starts again after a lookup), or into retrying to start
-// the next attempt. warn is set when an admin who is not the owner acts.
+// (the failed step starts again after a lookup), into its rollback when that
+// failed (the rollback starts again), or into retrying to start the next
+// attempt. warn is set when an admin who is not the owner acts.
 func (c *ReleaseController) Resume(ctx context.Context, runID string, retry bool, a ReleaseActor) (warn bool, err error) {
 	run, repo, err := c.runOf(ctx, runID)
 	if err != nil {
@@ -310,10 +311,16 @@ func (c *ReleaseController) Resume(ctx context.Context, runID string, retry bool
 			return false, err
 		}
 		to = ""
-		for _, s := range steps {
-			if isForward(s.row.Kind) && !rcStatus(s.row.Status).Done() {
-				to = stepStateOf(steps, s)
-				break
+		if rb := findStep(steps, releasecontrol.StepRollback); rb != nil && rb.row.Status == hubstore.ReleaseStepFailed {
+			// The failed version may still run: the rollback starts again,
+			// never the forward step that failed before it.
+			to = hubstore.ReleaseRunRollingBack
+		} else {
+			for _, s := range steps {
+				if isForward(s.row.Kind) && !rcStatus(s.row.Status).Done() {
+					to = stepStateOf(steps, s)
+					break
+				}
 			}
 		}
 		if to == "" {

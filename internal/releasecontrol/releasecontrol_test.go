@@ -340,6 +340,40 @@ func TestRunStateMachine(t *testing.T) {
 	}
 }
 
+// A person always has a way out: every stored run state that is not final
+// cancels, and a run whose rollback failed resumes into its rollback.
+func TestRunStateMachineLetsAPersonLeaveEveryLiveState(t *testing.T) {
+	hub, admin := releaseplan.ActorHub, releaseplan.ActorAdmin
+	if !slices.Contains(releasecontrol.RunStates, releasecontrol.StateFixing) {
+		t.Fatalf("RunStates = %v, want the stored fixing state listed", releasecontrol.RunStates)
+	}
+	for _, from := range releasecontrol.RunStates {
+		_, err := releasecontrol.CheckRun(releasecontrol.RunRequest{From: from, Event: releasecontrol.EventCancel, To: releasecontrol.StateCancelled, Actor: admin})
+		if from.Terminal() != (err != nil) {
+			t.Errorf("admin cancel from %s: %v; want allowed exactly when the state is not final", from, err)
+		}
+	}
+	for _, tt := range []struct {
+		name  string
+		actor releaseplan.Actor
+		ok    bool
+	}{
+		{"a person resumes a failed rollback", admin, true},
+		{"the hub does not", hub, false},
+	} {
+		_, err := releasecontrol.CheckRun(releasecontrol.RunRequest{From: releasecontrol.StateNeedsHuman, Event: releasecontrol.EventResume,
+			To: releasecontrol.StateRollingBack, Actor: tt.actor})
+		if (err == nil) != tt.ok {
+			t.Errorf("%s: %v, want allowed %t", tt.name, err, tt.ok)
+		}
+	}
+	d, err := releasecontrol.CheckRun(releasecontrol.RunRequest{From: releasecontrol.StateNeedsHuman, Event: releasecontrol.EventResume,
+		To: releasecontrol.StateRollingBack, Actor: admin, Owned: true})
+	if err != nil || !d.WarnOwner {
+		t.Errorf("another admin resumes an owned rollback: %+v, %v; want allowed with a warning", d, err)
+	}
+}
+
 func stopCodes(o releasecontrol.Outcome) []releasecontrol.StopCode {
 	var out []releasecontrol.StopCode
 	for _, s := range o.Stops {

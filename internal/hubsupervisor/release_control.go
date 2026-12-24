@@ -769,6 +769,7 @@ func (r *rcRun) step() {
 		r.retrying()
 	case hubstore.ReleaseRunNeedsHuman:
 		r.closeHeldFluxPRs()
+		r.ensureNeedsHumanCard()
 	default:
 		r.walk()
 	}
@@ -991,6 +992,9 @@ type rcDetail struct {
 	// (mergeStuck).
 	MergeHead  string     `json:"merge_head,omitempty"`
 	MergeSince *time.Time `json:"merge_since,omitempty"`
+	// FluxWaitSince is when the rollout first waited for Flux's pull
+	// request of its tag (rolloutPRNumber).
+	FluxWaitSince *time.Time `json:"flux_wait_since,omitempty"`
 
 	// fix
 	FailedStep  string         `json:"failed_step,omitempty"`

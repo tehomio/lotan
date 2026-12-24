@@ -54,6 +54,8 @@ type fakeRCForge struct {
 	onRevert func(repo string, n int)
 	// revertChecks, when set, is the checks state of every revert PR.
 	revertChecks string
+	// mergeErrs fails the next mergeErrs merges with a passing GitHub error.
+	mergeErrs int
 }
 
 func newFakeRCForge() *fakeRCForge {
@@ -163,6 +165,11 @@ func (f *fakeRCForge) MergePR(_ context.Context, repo hubstore.Repo, req hubclos
 		return err
 	}
 	f.mu.Lock()
+	if f.mergeErrs > 0 {
+		f.mergeErrs--
+		f.mu.Unlock()
+		return errors.New("GitHub answered 502 Bad Gateway")
+	}
 	p := f.prs[repo.HubRepoID][req.Number]
 	if p == nil || p.merged || p.closed || p.pr.HeadSHA != req.HeadSHA {
 		f.mu.Unlock()
