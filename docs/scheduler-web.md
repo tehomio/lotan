@@ -1180,7 +1180,10 @@ before.
   repositories of every token that connected (`SupervisorConnect`) or
   heartbeated (`POST /api/v1/supervisors/heartbeat`) as it; it resets only when
   the supervisor is forgotten (`DELETE /api/v1/supervisors/{id}` or the forget
-  timeout). An empty scope or one with `*` is covered by all-repo tokens only;
+  timeout). An all-repo token's heartbeat on an existing supervisor with a
+  non-empty scope refreshes it without widening the scope, so an operator's
+  `lotan supervisor heartbeat` does not lock the supervisor's own scoped token
+  out. An empty scope or one with `*` is covered by all-repo tokens only;
   the supervisor's self-declared `managedRepos` is never trusted. A scoped
   token (admin or supervisor) may create a new supervisor id, but reaches an
   existing one (relay, runtime, events, delete, heartbeat, `SupervisorConnect`)
@@ -1192,8 +1195,9 @@ before.
   message. A supervisor events stream ends once the scope widens past the
   caller. A scoped supervisor refused a reconnect after an all-repo credential
   used its id recovers once no all-repo stream is open for the id and an
-  all-repo admin forgets it, or after `DefaultSupervisorForgetAfter` (30
-  minutes).
+  all-repo admin forgets it (`lotan supervisor heartbeat --id <id> --offline`),
+  after a hub restart, or after `DefaultSupervisorForgetAfter` (30 minutes);
+  the refusal message names this recovery.
 - **Token administration** (`GET|POST /api/v1/tokens`,
   `DELETE /api/v1/tokens/{tokenId}`) needs an all-repo admin token.
 - **gRPC.** `PaneDigest`, a worker `Connect` hello, and a `SupervisorConnect`
