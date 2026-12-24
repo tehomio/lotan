@@ -189,7 +189,10 @@ human's approval card, never to a merge by you.
   words>" [--chore-bead <bead>] <id>`. The subject stays quiet until its state
   gets worse (a higher severity, a new at-risk class, a worse alert severity or
   condition rank); then the escalation reopens and says what changed. Never
-  re-ask a question the person has answered.
+  re-ask a question the person has answered. `answer` alone is the whole
+  record: it moves the escalation to `answered` (quiet), so do not also
+  `resolve` it and do not file a chore bead for an answer that gives no task
+  for the person to do (a delivery or a wait is not a chore).
 - **An accepted chore is a bead with a due date, not an escalation.** When the
   person accepts a chore only they can do (a reboot, a part swap), file it:
   `lotan supervisor bead create --hub-repo R --type chore --title T
