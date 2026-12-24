@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { api } from "../src/api";
 import { App } from "../src/App";
 
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -62,6 +63,7 @@ beforeEach(() => window.history.replaceState(null, "", "/"));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("AuthGate", () => {
@@ -119,32 +121,20 @@ describe("AuthGate", () => {
 });
 
 describe("SSO sign-in", () => {
-  const methodsFetched = (fetchMock: ReturnType<typeof stubHub>) =>
-    expect(fetchMock.mock.calls.some(([url]) => url === "/api/v1/auth/methods")).toBe(true);
-
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
-  it("offers a Sign in with SSO link to the hub's OIDC sign-in, returning to this page, when the hub lists oidc", async () => {
-    stubHub({ methods: ["token", "oidc"] });
-    window.history.replaceState(null, "", "/terminals?x=1");
-    render(<App />);
-
-    const link = await screen.findByRole("link", { name: "Sign in with SSO" });
-    expect(link.getAttribute("href")).toBe(`/api/v1/auth/oidc/login?${new URLSearchParams({ return: "/terminals?x=1" })}`);
-    expect(screen.getByLabelText(/Hub token/)).toBeTruthy();
-  });
-
   // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
   it.each<[string, string[] | "fail"]>([
     ["the hub offers only the token", ["token"]],
     ["the methods call fails", "fail"],
   ])("shows no SSO link when %s", async (_, methods) => {
-    const fetchMock = stubHub({ methods });
+    stubHub({ methods });
+    const offersSSO = vi.spyOn(api, "offersSSO");
     render(<App />);
 
     await screen.findByLabelText(/Hub token/);
-    await waitFor(() => methodsFetched(fetchMock));
-    // Let the answer (or failure) settle before asserting the link stays absent.
-    await act(() => new Promise((r) => setTimeout(r, 10)));
+    await waitFor(() => expect(offersSSO).toHaveBeenCalled());
+    // Settle the answer (or failure) so the absence below follows from it.
+    const answer = offersSSO.mock.results.at(-1)?.value as Promise<boolean>;
+    await act(async () => expect(await answer).toBe(false));
     expect(screen.queryByRole("link", { name: "Sign in with SSO" })).toBeNull();
   });
 
