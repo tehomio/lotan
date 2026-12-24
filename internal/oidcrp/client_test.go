@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/oidcrp/oidcrptest"
@@ -84,26 +85,120 @@ func TestForgedSignInResponsesAreRefused(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
 func TestSignInStateIsSingleUseAndBoundToTheBrowser(t *testing.T) {
+	h := newHarness(t, "")
+	ctx := context.Background()
+	// begin starts a sign-in on c and plays the browser at the provider.
+	begin := func(c *oidcrp.Client) (oidcrp.Start, string) {
+		t.Helper()
+		start, err := c.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return start, cb.Query().Get("code")
+	}
+	start, code := begin(h.client)
+	other, _ := begin(h.client)
+	// A restarted hub is another Client: it seals under another key.
+	old, oldCode := begin(oidcrp.New(h.client.Config()))
+	altered := []byte(start.Binding)
+	altered[len(altered)/2] ^= 1
+
+	for name, req := range map[string]oidcrp.FinishRequest{
+		"no binding":                      {State: start.State, Code: code},
+		"another browser's binding":       {State: start.State, Code: code, Binding: other.Binding},
+		"an altered binding":              {State: start.State, Code: code, Binding: string(altered)},
+		"another sign-in's state":         {State: other.State, Code: code, Binding: start.Binding},
+		"a binding from before a restart": {State: old.State, Code: oldCode, Binding: old.Binding},
+	} {
+		if _, err := h.client.Finish(ctx, req); !errors.Is(err, oidcrp.ErrInvalidState) {
+			t.Fatalf("%s: %v, want ErrInvalidState", name, err)
+		}
+	}
+	// Neither those attempts nor a callback the provider refuses spends the
+	// sign-in: its own browser finishes it, once.
+	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: "not-a-code", Binding: start.Binding}); !errors.Is(err, oidcrp.ErrProvider) {
+		t.Fatalf("a code the provider refuses: %v, want ErrProvider", err)
+	}
+	own := oidcrp.FinishRequest{State: start.State, Code: code, Binding: start.Binding}
+	if _, err := h.client.Finish(ctx, own); err != nil {
+		t.Fatalf("the sign-in's own callback: %v", err)
+	}
+	if _, err := h.client.Finish(ctx, own); !errors.Is(err, oidcrp.ErrInvalidState) {
+		t.Fatalf("replayed callback: %v, want ErrInvalidState", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestRacingCallbacksForOneSignInSignInOnce(t *testing.T) {
 	h := newHarness(t, "")
 	ctx := context.Background()
 	start, err := h.client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cb, err := h.idp.Authorize(start.AuthURL)
-	if err != nil {
-		t.Fatal(err)
+	// Two codes the provider honours for the same sign-in, so only the hub
+	// can refuse the second.
+	errs := make(chan error, 2)
+	for range 2 {
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: cb.Query().Get("code"), Binding: start.Binding})
+			errs <- err
+		}()
 	}
-	q := cb.Query()
-	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: q.Get("state"), Code: q.Get("code"), Binding: "another-browser"}); !errors.Is(err, oidcrp.ErrInvalidState) {
-		t.Fatalf("foreign binding: %v, want ErrInvalidState", err)
+	first, second := <-errs, <-errs
+	if first != nil {
+		first, second = second, first
 	}
-	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: q.Get("state"), Code: q.Get("code"), Binding: start.Binding}); !errors.Is(err, oidcrp.ErrInvalidState) {
-		t.Fatalf("reused state: %v, want ErrInvalidState", err)
+	if first != nil || !errors.Is(second, oidcrp.ErrInvalidState) {
+		t.Fatalf("racing callbacks = %v and %v, want one sign-in and one ErrInvalidState", first, second)
 	}
-	if _, err := h.client.Finish(ctx, oidcrp.FinishRequest{State: "made-up", Code: q.Get("code"), Binding: start.Binding}); !errors.Is(err, oidcrp.ErrInvalidState) {
-		t.Fatalf("unknown state: %v, want ErrInvalidState", err)
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestSignInStartsThatNeverFinishDoNotBlockLaterSignIns(t *testing.T) {
+	h := newHarness(t, "")
+	// More than the 4096 unfinished sign-ins that once locked everyone out.
+	for i := range 5000 {
+		if _, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ReturnTo: "/runs"}); err != nil {
+			t.Fatalf("Begin #%d: %v", i, err)
+		}
+	}
+	if _, err := h.signIn(t); err != nil {
+		t.Fatalf("sign-in after the unfinished ones: %v", err)
+	}
+}
+
+func TestASignInExpiresTenMinutesAfterItStarts(t *testing.T) {
+	h := newHarness(t, "")
+	now := time.Now()
+	client := oidcrp.New(h.client.Config(), oidcrp.WithClock(func() time.Time { return now }))
+	for _, c := range []struct {
+		wait time.Duration
+		want error
+	}{{10 * time.Minute, nil}, {10*time.Minute + time.Second, oidcrp.ErrInvalidState}} {
+		start, err := client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(c.wait)
+		_, err = client.Finish(context.Background(), oidcrp.FinishRequest{State: start.State, Code: cb.Query().Get("code"), Binding: start.Binding})
+		if !errors.Is(err, c.want) {
+			t.Fatalf("callback %v after the start: %v, want %v", c.wait, err, c.want)
+		}
 	}
 }
 
@@ -153,19 +248,11 @@ func TestBeginRefusesACallbackOffTheConfiguredPublicURLs(t *testing.T) {
 	}
 }
 
-func TestBeginRefusesAnOverlongReturnAddressAndHoldsNothingForIt(t *testing.T) {
+func TestBeginRefusesAnOverlongReturnAddress(t *testing.T) {
 	h := newHarness(t, "")
 	long := "/" + strings.Repeat("a", oidcrp.MaxReturnLen)
-	// Far more refusals than the pending cap: none may be retained, so a
-	// sign-in is still accepted afterwards.
-	for i := 0; i < 5000; i++ {
-		_, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ReturnTo: long})
-		if !errors.Is(err, oidcrp.ErrReturnTooLong) {
-			t.Fatalf("Begin(overlong return) #%d: %v, want ErrReturnTooLong", i, err)
-		}
-	}
-	if _, err := h.signIn(t); err != nil {
-		t.Fatalf("sign-in after the refusals: %v", err)
+	if _, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ReturnTo: long}); !errors.Is(err, oidcrp.ErrReturnTooLong) {
+		t.Fatalf("Begin(overlong return): %v, want ErrReturnTooLong", err)
 	}
 }
 

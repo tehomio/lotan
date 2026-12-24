@@ -27,8 +27,10 @@ const (
 	oidcLoginPath    = "/api/v1/auth/oidc/login"
 	oidcCallbackPath = "/api/v1/auth/oidc/callback"
 
-	// bindingCookie carries the browser binding of a pending sign-in from
-	// the login route to the callback; secureBindingCookie on HTTPS.
+	// bindingCookie carries a pending sign-in, sealed by oidcrp
+	// (Start.Binding), from the login route to the callback: the hub itself
+	// holds nothing for a sign-in that has not finished. secureBindingCookie
+	// on HTTPS.
 	bindingCookie       = "lotan_oidc"
 	secureBindingCookie = "__Host-" + bindingCookie
 	bindingCookieMaxAge = 10 * 60
@@ -158,9 +160,9 @@ func (s *Server) handleAuthMethods(w http.ResponseWriter, _ *http.Request) {
 // it starts a sign-in on the public URL r came to and redirects the browser
 // to the provider. reauth asks the provider to authenticate the person again
 // (step-up). The return address is bounded (oidcrp.MaxReturnLen) and
-// validated (safeReturn) here, before the sign-in is held in memory: a
-// missing, over-long or unsafe address becomes the hub's root. It is checked
-// again when the sign-in finishes.
+// validated (safeReturn) here, before it is sealed into the binding cookie:
+// a missing, over-long or unsafe address becomes the hub's root. It is
+// checked again when the sign-in finishes.
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	pub, ok := s.publicURL(r)
 	if !ok {
@@ -176,9 +178,6 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, oidcrp.ErrUnavailable):
 		s.log.Warn("OIDC sign-in unavailable", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "idp-unavailable", "the identity provider is unavailable; try again, or sign in with the admin token")
-		return
-	case errors.Is(err, oidcrp.ErrTooManyPending):
-		writeError(w, http.StatusTooManyRequests, "too-many-sign-ins", err.Error())
 		return
 	case err != nil:
 		writeError(w, http.StatusBadRequest, "sign-in-failed", err.Error())
@@ -316,7 +315,7 @@ func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, id *oidc
 	writeError(w, http.StatusForbidden, code, msg)
 }
 
-// boundedReturn is the return address a sign-in may hold while pending: raw
+// boundedReturn is the return address a pending sign-in may carry: raw
 // when it is within oidcrp.MaxReturnLen and safeReturn accepts it, otherwise
 // the hub's root. The length is checked first so an oversized address is never
 // parsed, and again on safeReturn's result because normalizing an absolute URL
