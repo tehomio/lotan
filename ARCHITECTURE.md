@@ -131,8 +131,9 @@ which journals the agent's lifetime and forwards signals.
   `hub_sessions`, hub migration v13) are hub-wide, not per repository. Each
   row holds a non-secret session ID, the identity provider subject, a fixed
   `viewer`, `operator`, or `admin` role, and caller-chosen idle and absolute
-  deadlines; a lookup slides the idle deadline but never past the absolute
-  one. Sessions are revoked by ID, by secret hash, or for every session of a
+  deadlines; a lookup by secret slides the idle deadline but never past the
+  absolute one, and `GetSession` reads a row by ID without sliding it.
+  Sessions are revoked by ID, by secret hash, or for every session of a
   subject. Audit rows carry `actor_subject` for signed-in people. The hub
   keeps registered clients and their last pushed state in memory only.
 - **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
@@ -169,7 +170,12 @@ which journals the agent's lifetime and forwards signals.
   (`internal/hubserver/oidc.go`), and the admin session routes
   `GET /api/v1/sessions` and `POST /api/v1/sessions/revoke`
   (`HubSessionList`, `RevokeSessionsRequest`); without it none of the four
-  is registered.
+  is registered. An event stream or attached terminal opened by an OIDC
+  session stays bound to that session (`internal/hubserver/session_watch.go`):
+  it ends once the session is revoked or reaches its idle or absolute
+  deadline. An open stream does not slide the idle deadline. Streams opened
+  with a bearer token, the admin-token cookie, or `--insecure-no-auth` are
+  not bound.
 - **Supervisor to hub.** A supervisor holds a gRPC `SupervisorConnect`
   stream and calls the HTTP supervisor action API
   (`internal/hubserver/supervisor_actions.go`). That API covers repository
@@ -387,7 +393,8 @@ which journals the agent's lifetime and forwards signals.
   HTTP, `SameSite=Lax` so the provider redirect carries it). The admin token
   stays a full-rights fallback. `lotan-server session list|revoke`
   (`internal/hubcmd/session_cmd.go`) and the session API revoke one session
-  or every session of a subject; the next request is `401`.
+  or every session of a subject; the next request is `401`, and the
+  session's open streams end.
 - **Human role tiers.** `requireAuth` holds an OIDC session to the route
   table in `internal/hubserver/tiers.go`, keyed by the matched `ServeMux`
   pattern and default deny: a `viewer` reaches `viewerRoutes` (hub state
@@ -1252,7 +1259,13 @@ unavailable instead of running the agent unsandboxed.
   whose audit row cannot be written is undone (the new session is revoked, or
   the admin-token cookie is not set) and answers `503 audit-failed`.
 - `requireAuth` answers `503 unavailable` when the session store cannot be
-  read, never falling through to a weaker credential. An OIDC session reaches
+  read, never falling through to a weaker credential. A session-bound stream
+  re-reads its session every keepalive (15 seconds by default) and at once
+  when this hub revokes a session or signs one out. A revocation through the
+  offline `lotan-server session revoke` takes effect at the next keepalive.
+  A failed re-read is logged and keeps the stream open, while the absolute
+  deadline is still enforced from memory. An attached terminal whose session
+  ends closes with reason `session ended`. An OIDC session reaches
   only the routes `tiers.go` lists for its role; a new route is admin-only
   until it is classified there. A dangerous route without a recent sign-in
   answers `403 step-up-required` and runs nothing.
