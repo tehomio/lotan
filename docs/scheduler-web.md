@@ -487,17 +487,25 @@ reauth_window = "15m"                           # default 15m
   shows it as `1970-01-01T00:00:00Z` and every action under Re-authentication
   needs a fresh sign-in.
 - **Roles.** `viewer` reads hub state and streams (every listed read except
-  token and session administration and terminal attach); `operator` adds the
-  routine actions: answering questions, approval cards and escalations
-  (resolve, park, unpark), adding and removing drains, `unblock`, lease
-  `abort` and `clear-exhausted`; `admin` (the existing admin role) may do
+  token and session administration and terminal attach), including a
+  repository's security summary, findings, single finding and rotations
+  (`GET .../security/summary`, `.../security/findings`,
+  `.../security/findings/{findingId}`, `.../security/rotations`); `operator`
+  adds the routine actions: answering questions, approval cards and
+  escalations (resolve, park, unpark), adding and removing drains, `unblock`,
+  lease `abort`, `clear-exhausted` and triggering an on-demand security audit
+  (`POST .../security/audit`); `admin` (the existing admin role) may do
   everything the admin token can in the browser. The table is checked before
   any handler and is **default deny: a route not classified for viewer or
-  operator is admin-only**, answered `403 forbidden-role` and audited. An
+  operator is admin-only**, answered `403 forbidden-role` and audited.
+  Rotating a credential (`POST .../security/rotate`) is admin-only, and the
+  security ingest route (`POST /api/v1/security/ingest/{source}`) is an
+  admin-only machine route for CI and scanners, not a person's. An
   operator may reject any card but approves only cards of allowlisted kinds,
   and none is allowlisted today: approving any card (`deploy`, `release-train`,
   `renovate-merge`, `release-pr-merge`, `release-plan-approve`,
-  `release-promote`, `self_release` or an unknown kind) is admin-only. An
+  `release-promote`, `security-cve-merge`, `security-rotate`, `self_release`
+  or an unknown kind) is admin-only. An
   operator's answer to a supervisor escalation reaches the supervisor marked as
   information only: it names the answering person and role, which the hub sets
   (values sent by the client are ignored), quotes the answer text (so a line in
@@ -508,10 +516,11 @@ reauth_window = "15m"                           # default 15m
   steers on an operator's answer as before.
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
-  authorization), rollback, merging a pull request, promoting a release plan, opening the
+  authorization), rollback, rotating a credential
+  (`POST .../security/rotate`), merging a pull request, promoting a release plan, opening the
   release train's capability window (`POST .../release-train/open`),
   acceptance and qualification waivers, supervisor-held approvals, approving
-  any card, supervisor messages, supervisor control (including `self_release`),
+  any card (including `security-cve-merge` and `security-rotate`), supervisor messages, supervisor control (including `self_release`),
   an admin's answer to a supervisor escalation (it steers like a message; an
   operator's non-authorizing answer needs none), setting or clearing the
   release owner, and creating, editing or closing beads need a sign-in within

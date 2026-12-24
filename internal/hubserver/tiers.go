@@ -16,53 +16,61 @@ import (
 // not listed is admin-only until it is classified here. The admin token and
 // an OIDC admin reach every route; a viewer reaches only viewerRoutes; an
 // operator reaches viewerRoutes and operatorRoutes.
+//
+// POST /api/v1/security/ingest/{source} is deliberately unlisted: it is an
+// admin-only machine route for CI and scanner webhooks, never a person's.
 
 // viewerRoutes are the reads of hub state and its streams. Token and session
 // administration and terminal attach are not reads a viewer may make.
 var viewerRoutes = map[string]bool{
-	"GET /api/v1/hub":                                        true,
-	"GET /api/v1/clients":                                    true,
-	"GET /api/v1/clients/{clientId}/state":                   true,
-	"GET /api/v1/supervisors":                                true,
-	"GET /api/v1/supervisors/{supervisorId}/runtime":         true,
-	"GET /api/v1/supervisors/{supervisorId}/events":          true,
-	"GET /api/v1/repos":                                      true,
-	"GET /api/v1/repos/{repoId}/drains":                      true,
-	"GET /api/v1/leases":                                     true,
-	"GET /api/v1/repos/{repoId}/beads":                       true,
-	"GET /api/v1/repos/{repoId}/beads/{beadId}":              true,
-	"GET /api/v1/repos/{repoId}/prs":                         true,
-	"GET /api/v1/repos/{repoId}/release-train":               true,
-	"GET /api/v1/repos/{repoId}/release-plans":               true,
-	"GET /api/v1/repos/{repoId}/release-plans/{planId}":      true,
-	"GET /api/v1/repos/{repoId}/release-qualifications":      true,
-	"GET /api/v1/repos/{repoId}/release-promotions":          true,
-	"GET /api/v1/repos/{repoId}/release-owner":               true,
-	"GET /api/v1/repos/{repoId}/deploy-auth":                 true,
-	"GET /api/v1/repos/{repoId}/devops/summary":              true,
-	"GET /api/v1/repos/{repoId}/devops/series":               true,
-	"GET /api/v1/repos/{repoId}/devops/regressions":          true,
-	"GET /api/v1/approvals":                                  true,
-	"GET /api/v1/release-prs":                                true,
-	"GET /api/v1/audit":                                      true,
-	"GET /api/v1/repos/{repoId}/defects":                     true,
-	"GET /api/v1/repos/{repoId}/defects/{defectId}":          true,
-	"GET /api/v1/repos/{repoId}/soaks":                       true,
-	"GET /api/v1/events":                                     true,
-	"GET /api/v1/clients/{clientId}/backlog":                 true,
-	"GET /api/v1/clients/{clientId}/benchmarks":              true,
-	"GET /api/v1/clients/{clientId}/benchmarks/runs/{runId}": true,
-	"GET /api/v1/clients/{clientId}/benchmarks/compare":      true,
-	"GET /api/v1/clients/{clientId}/pane-digests":            true,
-	"GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail":  true,
-	"GET /api/v1/clients/{clientId}/runs/{runId}/events":     true,
-	"GET /api/v1/clients/{clientId}/terminals":               true,
+	"GET /api/v1/hub":                                          true,
+	"GET /api/v1/clients":                                      true,
+	"GET /api/v1/clients/{clientId}/state":                     true,
+	"GET /api/v1/supervisors":                                  true,
+	"GET /api/v1/supervisors/{supervisorId}/runtime":           true,
+	"GET /api/v1/supervisors/{supervisorId}/events":            true,
+	"GET /api/v1/repos":                                        true,
+	"GET /api/v1/repos/{repoId}/drains":                        true,
+	"GET /api/v1/leases":                                       true,
+	"GET /api/v1/repos/{repoId}/beads":                         true,
+	"GET /api/v1/repos/{repoId}/beads/{beadId}":                true,
+	"GET /api/v1/repos/{repoId}/prs":                           true,
+	"GET /api/v1/repos/{repoId}/release-train":                 true,
+	"GET /api/v1/repos/{repoId}/release-plans":                 true,
+	"GET /api/v1/repos/{repoId}/release-plans/{planId}":        true,
+	"GET /api/v1/repos/{repoId}/release-qualifications":        true,
+	"GET /api/v1/repos/{repoId}/release-promotions":            true,
+	"GET /api/v1/repos/{repoId}/release-owner":                 true,
+	"GET /api/v1/repos/{repoId}/deploy-auth":                   true,
+	"GET /api/v1/repos/{repoId}/devops/summary":                true,
+	"GET /api/v1/repos/{repoId}/devops/series":                 true,
+	"GET /api/v1/repos/{repoId}/devops/regressions":            true,
+	"GET /api/v1/repos/{repoId}/security/summary":              true,
+	"GET /api/v1/repos/{repoId}/security/findings":             true,
+	"GET /api/v1/repos/{repoId}/security/findings/{findingId}": true,
+	"GET /api/v1/repos/{repoId}/security/rotations":            true,
+	"GET /api/v1/approvals":                                    true,
+	"GET /api/v1/release-prs":                                  true,
+	"GET /api/v1/audit":                                        true,
+	"GET /api/v1/repos/{repoId}/defects":                       true,
+	"GET /api/v1/repos/{repoId}/defects/{defectId}":            true,
+	"GET /api/v1/repos/{repoId}/soaks":                         true,
+	"GET /api/v1/events":                                       true,
+	"GET /api/v1/clients/{clientId}/backlog":                   true,
+	"GET /api/v1/clients/{clientId}/benchmarks":                true,
+	"GET /api/v1/clients/{clientId}/benchmarks/runs/{runId}":   true,
+	"GET /api/v1/clients/{clientId}/benchmarks/compare":        true,
+	"GET /api/v1/clients/{clientId}/pane-digests":              true,
+	"GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail":    true,
+	"GET /api/v1/clients/{clientId}/runs/{runId}/events":       true,
+	"GET /api/v1/clients/{clientId}/terminals":                 true,
 }
 
 // operatorRoutes are the routine actions an operator adds to a viewer's
 // reads: answer (questions, approval cards and escalations), drain, unblock,
-// abort and clear. Approving a card is further held to the admin role in the
-// handler (dangerousApprovalAdmitted) unless its kind is in
+// abort, clear and an on-demand security audit. Approving a card (any kind,
+// including security-cve-merge and security-rotate) is further held to the
+// admin role in the handler (dangerousApprovalAdmitted) unless its kind is in
 // operatorApprovableKinds, which is empty today; an operator may reject any
 // card.
 var operatorRoutes = map[string]bool{
@@ -78,6 +86,7 @@ var operatorRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/beads/{beadId}/unblock":                         true,
 	"POST /api/v1/leases/{leaseId}/abort":                                        true,
 	"POST /api/v1/clients/{clientId}/clear-exhausted":                            true,
+	"POST /api/v1/repos/{repoId}/security/audit":                                 true,
 }
 
 // stepUpRoutes need, from an OIDC session, a sign-in within the configured
@@ -86,8 +95,10 @@ var operatorRoutes = map[string]bool{
 // promotion, opening the release train's capability window (it approves the
 // pending release-train card), waivers, supervisor-held approvals and the
 // routes that steer the supervisor: messages, control (including
-// self_release), release ownership and bead edits (create, labels, close).
-// Dangerous approval cards are checked in handleApprovalDecide and an
+// self_release), release ownership, bead edits (create, labels, close) and
+// credential rotation (admin-only: it is in neither viewerRoutes nor
+// operatorRoutes). Dangerous approval cards, including security-cve-merge
+// and security-rotate, are checked in handleApprovalDecide and an
 // admin's escalation answer, which steers like a message, in
 // handleSupervisorEscalationAnswer. The admin token is never asked.
 var stepUpRoutes = map[string]bool{
@@ -111,6 +122,7 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/beads":                                 true,
 	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                       true,
 	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                  true,
+	"POST /api/v1/repos/{repoId}/security/rotate":                       true,
 }
 
 // Error codes of the role and re-authentication refusals.
