@@ -1451,11 +1451,15 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A live blanket grant never stands in for a person on a needs-human deploy
 // bead in DeployRunner: neither a flow auto-approval nor a card the flow
-// settled under the grant runs it, while a person's approval still does.
+// settled under the grant runs it, while a person's approval still does. A
+// refused grant never adds a gate either: a deploy that needs no approval runs
+// as it would with no grant.
 func TestDeployRunnerBlanketGrantSkipsGuardedBeads(t *testing.T) {
 	cases := []struct {
 		name            string
 		requireApproval bool
+		// adapterOpen runs the adapter with RequireApproval=false.
+		adapterOpen bool
 		// decidedBy resolves the pending card after a first tick without a
 		// grant; "" grants up front and runs a single tick.
 		decidedBy, note string
@@ -1467,6 +1471,7 @@ func TestDeployRunnerBlanketGrantSkipsGuardedBeads(t *testing.T) {
 			note: "approved under blanket deploy authorization (grant g by alice)", wantExecs: 0,
 		},
 		{name: "person-approved card", requireApproval: true, decidedBy: "alice", wantExecs: 1},
+		{name: "auto-approved deploy needing no approval", requireApproval: false, adapterOpen: true, wantExecs: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1516,7 +1521,7 @@ func TestDeployRunnerBlanketGrantSkipsGuardedBeads(t *testing.T) {
 				Sink:     &fakeSink{},
 				Deploy: &hubsupervisor.DeployRunner{
 					Executor: &hubdeploy.Executor{
-						Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{"/bin/true"}, RequireApproval: true}},
+						Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{"/bin/true"}, RequireApproval: !tc.adapterOpen}},
 						Runner:   execRunner,
 					},
 					Approvals:  approvals,

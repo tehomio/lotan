@@ -1016,11 +1016,20 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	}
 	blanketRefused := ""
 	if blanketActive && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
-		// A blanket grant never stands in for a person on a guarded bead.
+		// A blanket grant never stands in for a person on a guarded bead. A
+		// refused grant only drops out: the deploy is then decided exactly as
+		// with no grant, so a grant never adds a gate (matching handleDeploy).
 		if why := d.blanketGuardrail(repo, bead); why != "" {
 			blanketRefused = why
 			blanketActive = false
 		}
+	}
+	// withRefusal names why the grant did not apply on an approval refusal.
+	withRefusal := func(err error) error {
+		if blanketRefused == "" || !errors.Is(err, hubdeploy.ErrApprovalRequired) {
+			return err
+		}
+		return fmt.Errorf("%w (blanket deploy authorization does not apply: the bead %s)", err, blanketRefused)
 	}
 	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && !blanketActive {
 		switch {
@@ -1028,15 +1037,15 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			// The flow auto-approves a dangerous blast radius when
 			// require_approval is false; only a person or an active blanket
 			// grant may approve one.
-			err := fmt.Errorf("%w: the card's blast radius is dangerous and no person or active blanket grant approved it", hubdeploy.ErrApprovalRequired)
-			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
-			return true, fail(err.Error())
-		case blanketRefused != "":
-			err := fmt.Errorf("%w: blanket deploy authorization does not apply: the bead %s", hubdeploy.ErrApprovalRequired, blanketRefused)
+			err := withRefusal(fmt.Errorf("%w: the card's blast radius is dangerous and no person or active blanket grant approved it", hubdeploy.ErrApprovalRequired))
 			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
 			return true, fail(err.Error())
 		case isBlanketSettled(card, e.Facts):
-			err := fmt.Errorf("%w: blanket deploy authorization is no longer active", hubdeploy.ErrApprovalRequired)
+			why := "is no longer active"
+			if blanketRefused != "" {
+				why = "does not apply: the bead " + blanketRefused
+			}
+			err := fmt.Errorf("%w: blanket deploy authorization %s", hubdeploy.ErrApprovalRequired, why)
 			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
 			return true, fail(err.Error())
 		}
@@ -1055,6 +1064,7 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		BlanketAuth: useBlanket, BlanketGrantID: grantID,
 		DeploySHA: details.Commit,
 	})
+	err = withRefusal(err)
 	d.audit(ctx, repo, bead, adapter, cardID, decidedBy, grantID, res, err)
 	if err != nil {
 		return true, fail(err.Error())
