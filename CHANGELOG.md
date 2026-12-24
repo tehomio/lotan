@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.26.0](https://github.com/tehomio/lotan/compare/v0.25.0...v0.26.0) (2026-12-24)
+
+
+### Features
+
+* **releasesoak:** configured URL/workflow soak probes (lotan-8fzqm) ([#835](https://github.com/tehomio/lotan/issues/835)) ([dfb47f6](https://github.com/tehomio/lotan/commit/dfb47f665070739e5fed986a1db2af4c3a55801e))
+* **supervisor:** escalate hub loss during rollout with revert command ([#836](https://github.com/tehomio/lotan/issues/836)) ([4db5a3e](https://github.com/tehomio/lotan/commit/4db5a3e9e75a292d81b8216c2829f5518b3e5232))
+
+
+### Bug Fixes
+
+* **hubserver:** answer the supervisor's scoped token on skill reads ([#832](https://github.com/tehomio/lotan/issues/832)) ([f843a5a](https://github.com/tehomio/lotan/commit/f843a5aace7c378398cb296ac4998199ee01c10c))
+
 ## [0.25.0](https://github.com/tehomio/lotan/compare/v0.24.0...v0.25.0) (2026-12-24)
 
 
