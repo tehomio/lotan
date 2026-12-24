@@ -180,7 +180,8 @@ func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
 			"openspec/specs/lotan/admission/spec.md#Centralized hub bead dispatch and capability-aware routing",
 		},
-		MaxDuration: 4 * time.Minute,
+		RegressionBead: "lotan-wyzs",
+		MaxDuration:    4 * time.Minute,
 	})
 	needTool(t, "dolt", "the shared Dolt SQL server the hub dispatches from", "version")
 	needTool(t, "bd", "the beads CLI over that server", "version")
@@ -303,8 +304,8 @@ command = [%q]
 		t.Fatalf("DELETE %s/drains/%s = %d %s, want 204", liveRepoPath, bead, code, body)
 	}
 	if code, body := s.Call(t, http.MethodPost, "/api/v1/leases/"+lease.GetLeaseId()+"/abort",
-		&hubpb.LeaseAbortRequest{Reason: "live release"}); code != http.StatusOK && code != http.StatusNoContent {
-		t.Fatalf("POST abort of lease 1 = %d %s, want success", code, body)
+		&hubpb.LeaseAbortRequest{Reason: "live release"}); code != http.StatusOK {
+		t.Fatalf("POST abort of lease 1 = %d %s, want 200", code, body)
 	}
 	leaseWith(t, s, bead, 1, "aborted", "live release")
 	if got := bdShow(t, e, bead); got.Status != "open" || got.Assignee != "" {
