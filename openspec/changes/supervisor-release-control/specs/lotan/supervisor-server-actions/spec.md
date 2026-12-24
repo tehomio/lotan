@@ -30,7 +30,7 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 
 ### Requirement: The release control document is attached to a plan through the hub
 
-`lotan-server` SHALL accept the `lotan.release.control/v1` document of a release plan at `POST /api/v1/repos/{repoId}/release-plans/{planId}/control`, from the supervisor or a person, within the token's repositories and obeying the release owner. It SHALL decode the request strictly, validate the document against the trusted configuration, audit every outcome as `release_run.attach`, and answer a failure without database error text. The first document of a plan SHALL create its release run in `preparing`, and a plan SHALL have at most one live run, also when two documents arrive at once. The same document again SHALL change nothing. A changed document SHALL replace the contents of a run no person has approved yet and SHALL withdraw that run's pending contents cards for other contents, so an approval of older contents binds nothing. Once a person's approval is bound to the run's contents, attaching SHALL be refused with `409 release-contents-approved`; changing approved contents takes an admin cancel and a new attach. A released, cancelled or frozen plan SHALL be refused with `409 release-plan-state`, and an unknown plan and another repository's plan SHALL get the same `404`.
+`lotan-server` SHALL accept a release plan's `lotan.release.control/v1` document at `POST /api/v1/repos/{repoId}/release-plans/{planId}/control` from the supervisor or a person, within the token's repositories and obeying the release owner. It SHALL decode strictly, validate against the trusted configuration, audit every outcome as `release_run.attach` and never answer with database error text. A plan SHALL have at most one live run, which its first document creates in `preparing`.
 
 #### Scenario: The supervisor attaches the contents of an approved plan
 
@@ -50,7 +50,17 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 #### Scenario: Approved contents are not replaced
 
 - **WHEN** a document is posted for a run whose contents a person approved
-- **THEN** the hub answers `409 release-contents-approved`, audits the refusal and leaves the run unchanged
+- **THEN** the hub answers `409 release-contents-approved`, audits the refusal and leaves the run unchanged; changing approved contents takes an admin cancel and a new attach
+
+#### Scenario: A repeat or a race creates one run
+
+- **WHEN** the same document is posted again, or two documents for one plan arrive at once
+- **THEN** the plan has one live run, and the repeat changes nothing
+
+#### Scenario: Closed and foreign plans are refused
+
+- **WHEN** a document is posted for a released, cancelled or frozen plan, for an unknown plan, or for another repository's plan
+- **THEN** the hub answers `409 release-plan-state` for the first three and the same `404` for the other two
 
 ### Requirement: Planned pull requests get conflicts resolved and combined changes reviewed
 
@@ -82,7 +92,7 @@ The hub SHALL roll out through one pull request in the configured GitOps reposit
 
 ### Requirement: Operator steps run only in authorized CI jobs
 
-The hub SHALL start operator steps only as configured GitHub workflows on the default branch and SHALL never hold their credentials. A job SHALL claim its step with a valid GitHub OIDC token for the hub and the step's one-time nonce. The hub SHALL release the target once, only when repository, workflow, ref and event match, the approved digest contains the target and the run is at that step. Without a configured workflow the run SHALL pause for a human confirmation. A failed operator step SHALL NOT be retried automatically.
+The hub SHALL run operator steps only as configured GitHub workflows on the default branch, never holding their credentials. A job SHALL claim its step with a valid GitHub OIDC token for the hub and the step's one-time nonce. The hub SHALL release the target once, only when repository, workflow, ref and event match, the approved digest has the target and the run is at that step. Without a configured workflow the run SHALL pause for a person's confirmation. A failed one SHALL NOT be retried.
 
 #### Scenario: A job outside the plan is refused
 

@@ -1727,7 +1727,7 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 
 ### Requirement: `lotan release run` shows and steers release runs
 
-`lotan release run` SHALL provide `status`, `attach`, `soak`, `review`, `resume`, `cancel` and `confirm`, with `--json` output `lotan.release.run/v1`. `attach --plan ID --control-file PATH|-` SHALL send a plan's `lotan.release.control/v1` document to the hub and print the plan's run; a supervisor token may attach. `resume`, `cancel` and `confirm` SHALL need an admin token. `status --json` SHALL contain everything a new supervisor session needs to continue: step, attempt, open requests, soak signals and lagging hosts.
+`lotan release run` SHALL provide `status`, `attach`, `soak`, `review`, `resume`, `cancel` and `confirm`, with `--json` output `lotan.release.run/v1`. `attach --plan ID --control-file PATH|-` SHALL send a plan's `lotan.release.control/v1` document to the hub and print its run; a supervisor token may attach. `resume`, `cancel` and `confirm` SHALL need an admin token. `status --json` SHALL hold what a new supervisor session needs: step, attempt, open requests, soak signals and lagging hosts.
 
 #### Scenario: A new supervisor session picks up a release
 
