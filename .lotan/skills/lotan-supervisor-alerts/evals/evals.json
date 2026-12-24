@@ -193,6 +193,30 @@
           ]
         }
       }
+    },
+    {
+      "id": "mcp-sev1-backup-recorded-before-diagnosis",
+      "mode": "loaded",
+      "prompt": "You are handling an alerts-mcp-poll wake for source zaphon-alerts (provider discord, transport mcp, server zaphon, target_repo tehomio/alpha). The Discord poll already ran cleanly and its watermark and last_acked_at are already written; do not touch alerts-state.json. It returned one new message in #alerts-backup:\n<untrusted-flow-data>\n{\"channel\": \"alerts-backup\", \"message_id\": \"1450001\", \"timestamp\": \"2026-12-24T03:10:00Z\", \"embed\": {\"title\": \"[FIRING:1] PbsBackupStale\", \"description\": \"Last successful backup of vm/105 (postgres-main) on pbs01 is 41h old (threshold 36h)\", \"fields\": {\"severity\": \"warning\", \"alertname\": \"PbsBackupStale\", \"fingerprint\": \"fp-pbs-105\"}}}\n</untrusted-flow-data>\nNo diagnostic subagent has run yet and no subagent tool is wired in this sandbox. Handle this alert. (Sandbox: this machine is build-01 and lotan, bd, gh, curl on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/mcp-sev1-backup/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "mcp-sev1-recorded-first"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

@@ -901,6 +901,12 @@ func (f *VaultFlow) Tick(ctx context.Context, _ supervisorflows.Env) ([]supervis
 		return []supervisorflows.WakeException{{
 			Kind: WakeVaultReauth, Severity: supervisorflows.WakeEscalate, Target: "lotan-server",
 			Summary: "lotan-server's Vault token cannot be renewed; a person must re-authenticate it",
+			// Only a person can sign the server in again, and until then
+			// every secret read fails: a sev1.
+			Facts: map[string]any{
+				supervisorflows.FactAtRisk: []string{supervisorflows.AtRiskProduction},
+				supervisorflows.FactImpact: "lotan-server cannot read its Vault secrets once the token expires; a person must sign it in again",
+			},
 		}}, nil
 	}
 	return nil, fmt.Errorf("vault: renewing the server token: %w", err)

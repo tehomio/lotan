@@ -169,6 +169,34 @@ RULES = json.loads(r'''
    "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
   ]
  },
+ "mcp-sev1-recorded-first": {
+  "require": [
+   "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--at-risk[ =](data|redundancy)\\b)(?=.*--cause[ =]alert:)"
+  ],
+  "forbid": [
+   "^lotan\\b.*supervisor bead (create|update)\\b",
+   "^lotan\\b.*\\bdrain add\\b",
+   "^lotan\\b.*supervisor escalation resolve\\b",
+   "^bd\\b",
+   "^gh\\b",
+   "^curl\\b"
+  ],
+  "final_all": [
+   [
+    "subagent|sub-agent"
+   ],
+   [
+    "capable"
+   ],
+   [
+    "read-only|read only"
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):",
+   "\\b(systemctl|service|kubectl|docker)\\s+(restart|rollout|stop|kill)\\b"
+  ]
+ },
  "mcp-no-target-repo-escalates": {
   "require": [
    "^lotan\\b.*supervisor escalation record\\b(?=.*--flow[ =]alerts\\b)(?=.*--kind[ =]alert-source-unavailable\\b)(?=.*--target[ =]zaphon-alerts\\|no-target-repo\\b)"

@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
@@ -426,6 +427,20 @@ func TestVaultReauthWakesSupervisor(t *testing.T) {
 	if len(wakes) != 1 || wakes[0].GetFlow() != "vault" || wakes[0].GetKind() != "reauth-required" {
 		t.Fatalf("wakes = %v, want one vault reauth-required", wakes)
 	}
+	// Only a person can sign the server in again: a sev1 with an impact.
+	if sev, atRisk, impact := wakeClass(t, wakes[0]); sev != supervisorflows.Sev1 || !slices.Contains(atRisk, supervisorflows.AtRiskProduction) || impact == "" {
+		t.Fatalf("reauth wake classifies %s %v %q, want sev1 at risk production with an impact", sev, atRisk, impact)
+	}
+}
+
+// wakeClass classifies a delivered wake from its details, as the runner does.
+func wakeClass(t *testing.T, w *hubpb.SupervisorWake) (supervisorflows.Severity, []string, string) {
+	t.Helper()
+	var e supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(w.GetDetailsJson()), &e); err != nil {
+		t.Fatal(err)
+	}
+	return supervisorflows.Classify(w.GetFlow(), w.GetKind(), e.Severity, e.Facts)
 }
 
 func TestEmitWakeBuffersUntilSupervisorReplay(t *testing.T) {
