@@ -129,9 +129,10 @@ func probeHost(tcp *net.TCPAddr) string {
 	return tcp.IP.String()
 }
 
-// newHubProcess identifies this process: a fresh boot id and start time, and
-// the address of its own listener for the /healthz probe.
-func newHubProcess(version string, addr net.Addr) (*hubProcess, error) {
+// newHubProcess identifies this process: a fresh boot id, its start time on
+// the release control clock now, and the address of its own listener for the
+// /healthz probe.
+func newHubProcess(version string, addr net.Addr, now func() time.Time) (*hubProcess, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, fmt.Errorf("drawing a boot id: %w", err)
@@ -141,7 +142,7 @@ func newHubProcess(version string, addr net.Addr) (*hubProcess, error) {
 		url = "http://" + net.JoinHostPort(probeHost(tcp), strconv.Itoa(tcp.Port)) + "/healthz"
 	}
 	return &hubProcess{
-		version: version, bootID: hex.EncodeToString(b[:]), startedAt: time.Now().UTC(),
+		version: version, bootID: hex.EncodeToString(b[:]), startedAt: now().UTC(),
 		healthURL: func() string { return url }, client: &http.Client{Timeout: healthProbeTimeout},
 	}, nil
 }
@@ -153,7 +154,10 @@ type soakReaders struct {
 	logs     *LogCounter
 	registry soakRegistry
 	store    soakStore
-	now      func() time.Time
+	// now is real time in lotan-server, never the WithClock seam: the drain
+	// and stuck-work readers compare it with lease timestamps the dispatcher
+	// and hubserver write on real time.
+	now func() time.Time
 
 	mu     sync.Mutex
 	drains map[string]*drainReader

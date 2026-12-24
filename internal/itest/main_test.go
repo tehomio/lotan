@@ -22,6 +22,12 @@ const (
 	envServerBin = "LOTAN_SERVER_ITEST_BIN"
 	// envShimClientBin optionally names a prebuilt non-race shimclient binary.
 	envShimClientBin = "LOTAN_ITEST_SHIM_BIN"
+	// envSeamServerBin optionally names a prebuilt internal/itest/seamserver
+	// (lotan-server with hubcmd's test seams), built like envServerBin.
+	envSeamServerBin = "LOTAN_SEAM_SERVER_ITEST_BIN"
+	// envReleaseServerBin optionally names a prebuilt cmd/lotan-server built
+	// exactly as the release builds it, stamped releaseServerVersion.
+	envReleaseServerBin = "LOTAN_RELEASE_SERVER_ITEST_BIN"
 	// envShim, set by a shim trampoline, makes this test binary act as that
 	// external tool instead of running tests (see shims_test.go).
 	envShim = "LOTAN_ITEST_SHIM"
@@ -33,6 +39,14 @@ const (
 var bins struct {
 	// Lotan and Server are the compiled cmd/lotan and cmd/lotan-server.
 	Lotan, Server string
+	// SeamServer is the compiled internal/itest/seamserver: lotan-server
+	// with the test seams of hubcmd.Main (clock, release control interval,
+	// OIDC key source, version) read from its LOTAN_SEAM_* environment.
+	SeamServer string
+	// ReleaseServer is cmd/lotan-server built as .config/mise/scripts/
+	// lotan-release.sh builds it (CGO_ENABLED=0, -trimpath, no tags, no
+	// -race, main.version = releaseServerVersion), for the no-switch proof.
+	ReleaseServer string
 	// Self is this test binary, the target of every shim trampoline.
 	Self string
 	// ShimClient and ShimSock accelerate short-lived shims via an in-process
@@ -148,6 +162,49 @@ func resolveBinaries() (func(), error) {
 		}
 	}
 
+	// The seam server is built like lotan-server (with -race when this binary
+	// has it); the release-identical lotan-server never has -race.
+	builds := []struct {
+		dst  *string
+		env  string
+		name string
+		cmd  func(out string) *exec.Cmd
+	}{
+		{&bins.SeamServer, envSeamServerBin, "seamserver", func(out string) *exec.Cmd {
+			args := []string{"build", "-o", out}
+			if itest.RaceEnabled() {
+				args = append(args, "-race")
+			}
+			return exec.Command("go", append(args, "./internal/itest/seamserver")...)
+		}},
+		{&bins.ReleaseServer, envReleaseServerBin, "lotan-server-release", releaseServerBuild},
+	}
+	for _, b := range builds {
+		if pre := os.Getenv(b.env); pre != "" {
+			abs, err := filepath.Abs(pre)
+			if err != nil {
+				cleanup()
+				return nil, fmt.Errorf("prebuilt binary %s: %w", pre, err)
+			}
+			if st, err := os.Stat(abs); err != nil || st.IsDir() {
+				cleanup()
+				return nil, fmt.Errorf("prebuilt binary %s is not a file", abs)
+			}
+			*b.dst = abs
+			continue
+		}
+		*b.dst = filepath.Join(dir, b.name)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmd := b.cmd(*b.dst)
+			cmd.Dir = root
+			if out, err := cmd.CombinedOutput(); err != nil {
+				recordErr(fmt.Errorf("go build %s: %w\n%s", b.name, err, out))
+			}
+		}()
+	}
+
 	if preShim := os.Getenv(envShimClientBin); preShim != "" {
 		abs, err := filepath.Abs(preShim)
 		if err != nil {
@@ -190,6 +247,19 @@ func resolveBinaries() (func(), error) {
 		return nil, err
 	}
 	return cleanup, nil
+}
+
+// releaseServerVersion is the version bins.ReleaseServer is stamped with; a
+// prebuilt envReleaseServerBin must carry the same.
+const releaseServerVersion = "0.0.0-itest-release"
+
+// releaseServerBuild is the release build of cmd/lotan-server
+// (shachar_release_go_build in .config/mise/scripts/lotan-release.sh) for the
+// host platform, writing out.
+func releaseServerBuild(out string) *exec.Cmd {
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-X main.version="+releaseServerVersion, "-o", out, "./cmd/lotan-server")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	return cmd
 }
 
 func initTemplateRepo(baseDir, origin, repo string) error {

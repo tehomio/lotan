@@ -765,6 +765,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			return nil, err
 		}
 		o.ReleaseControl = ctl
+		if deps.ReleaseControl.Interval > 0 {
+			o.ReleaseControlInterval = deps.ReleaseControl.Interval
+		}
 	}
 	return hubsupervisor.New(o)
 }

@@ -129,9 +129,11 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 ### Budgets
 
 - **Runtime:** Tier 1 stays within a **60s** wall-clock budget on PR CI
-  (`go:test:it` runs `-race`; CI prebuilds the `-race` `lotan` and
-  `lotan-server` binaries plus the non-race `shimclient` via
-  `LOTAN_ITEST_BIN`/`LOTAN_SERVER_ITEST_BIN`/`LOTAN_ITEST_SHIM_BIN` in the
+  (`go:test:it` runs `-race`; CI prebuilds the `-race` `lotan`,
+  `lotan-server` and seam server binaries plus the non-race `shimclient` and
+  release-identical `lotan-server` via
+  `LOTAN_ITEST_BIN`/`LOTAN_SERVER_ITEST_BIN`/`LOTAN_SEAM_SERVER_ITEST_BIN`/
+  `LOTAN_ITEST_SHIM_BIN`/`LOTAN_RELEASE_SERVER_ITEST_BIN` in the
   compile step so the budget measures suite execution, not linking). The CI
   step warns above **60s** and fails above **75s** (the 60s budget plus a **15s**
   runner-jitter margin). Each scenario has a **15s** ceiling enforced by
@@ -145,6 +147,20 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   not added alongside.
 - **Fixtures:** every file under `internal/itest/testdata/` (except its
   `README.md`) must be referenced by a test; orphans fail the audit.
+
+### Test seams of lotan-server
+
+A scenario that needs to control the hub's time, the release controller
+cadence, the reported version or the release claim route's OIDC keys starts
+`bins.SeamServer` (`Env.StartSeamServer`), the test-only main
+`internal/itest/seamserver`. It passes `hubcmd.Main` constructor options and
+reads its own `LOTAN_SEAM_*` environment. The clock is real time plus an
+offset that the test only ever advances, written to a file, so it stays
+continuous across a server restart. It reaches release control only;
+hubserver, the dispatcher and the release pipeline keep real time. The
+released `lotan-server` has no such switch: no flag, environment variable or
+configuration key. `TestHarnessReleaseServerHasNoSeamSwitch` proves this on a
+binary built exactly as the release builds it (`bins.ReleaseServer`).
 
 ### No fixed sleeps
 
