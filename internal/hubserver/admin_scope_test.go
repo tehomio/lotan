@@ -525,6 +525,44 @@ func TestWebhooksFollowAdminTokenScope(t *testing.T) {
 	}
 }
 
+// TestSecurityIngestWebhooksFollowAdminTokenScope: with security webhooks
+// configured, a scoped admin's ingest is refused on a foreign repository and
+// on an unknown one alike (no existence oracle), audited as denied, and
+// accepted on its own repository.
+func TestSecurityIngestWebhooksFollowAdminTokenScope(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertRepo(context.Background(), hubstore.Repo{HubRepoID: ownRepo, RepoName: ownRepo}); err != nil {
+		t.Fatal(err)
+	}
+	wh := &fakeSecurityWebhook{tokens: map[string]string{"ci-sec": "whsec-ci-sec-0123456789abcdef"}, store: st}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
+	scoped := mint(t, st, "scoped-admin", RoleAdmin, ownRepo)
+	ingest := func(repo string) (int, map[string]any) {
+		body, err := json.Marshal(security.Batch{Schema: security.SchemaFinding, Repo: repo, Findings: []security.Finding{{
+			Kind: security.KindCVE, Severity: security.SeverityHigh, Title: "CVE", AdvisoryID: "GHSA-aaaa-bbbb-cccc", PackageName: "example/pkg",
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apiJSON(t, http.MethodPost, base+"/api/v1/security/ingest/ci-sec?hub_repo_id="+url.QueryEscape(repo), scoped, string(body))
+	}
+	foreignCode, foreign := ingest(actionRepo)
+	unknownCode, unknown := ingest("org/nope")
+	if foreignCode != http.StatusForbidden || unknownCode != http.StatusForbidden || foreign["error"] != unknown["error"] {
+		t.Fatalf("scoped admin on foreign = %d %v, on unknown = %d %v, want the same 403", foreignCode, foreign, unknownCode, unknown)
+	}
+	if rows := auditRows(t, base, testToken, "action="+actionSecurityIngest); !hasAudit(rows, actionSecurityIngest, AuditDenied, RoleAdmin, "ci-sec") {
+		t.Fatalf("no denied security ingest audit row: %v", rows)
+	}
+	if n := wh.ingestedCount(); n != 0 {
+		t.Fatalf("security webhook ingested %d findings after refusals, want 0", n)
+	}
+	if code, body := ingest(ownRepo); code != http.StatusOK || wh.ingestedCount() != 1 {
+		t.Fatalf("scoped admin on its own repository = %d %v, want 200 and one finding ingested", code, body)
+	}
+}
+
 // TestAuditListFollowsTokenScope: a scoped admin reads only the audit rows of
 // its repositories, a full page of them, and never the global rows.
 func TestAuditListFollowsTokenScope(t *testing.T) {

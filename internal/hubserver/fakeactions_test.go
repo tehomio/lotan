@@ -496,6 +496,12 @@ func (f *fakeSecurityWebhook) AllowsRepo(_ context.Context, source string, repo 
 	return slices.Contains(allowed, repo.HubRepoID) || slices.Contains(allowed, repo.RepoName)
 }
 
+func (f *fakeSecurityWebhook) ingestedCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.ingested)
+}
+
 func (f *fakeSecurityWebhook) Format(source string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
