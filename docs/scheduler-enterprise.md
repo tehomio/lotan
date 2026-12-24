@@ -909,7 +909,8 @@ alert with an open bead, and the minimum minutes since its last wake, precede an
 non-critical alert may stay quiet, with no new firing message, before `AlertsFlow` reports its
 cause gone and its escalation closes by itself; a `resolved` message closes it at once. An alert
 whose provider severity pages (`critical`, `emergency`, `alert`, `fatal`, `disaster`, `page`,
-`p1`, `sev1`) never clears by being quiet: it closes only on a `resolved` message or when its bead closes.
+`p1`, `sev1`), or that carries no severity at all, never clears by being quiet: it closes only on a
+`resolved` message or when its bead closes.
 Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity` and
 `alert_state`; a paging alert that names a pool or disk fault also carries `at_risk`
 `redundancy` and `data`, which is what makes it a sev1.

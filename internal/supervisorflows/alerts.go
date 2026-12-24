@@ -1659,7 +1659,10 @@ func mcpServerMissingForAgy(sup config.Supervisor, src config.AlertSource) bool 
 // non-critical alert with no firing message for the quiet window
 // (supervisor.alerts.quiet_clear_minutes; an unset value keeps the default). An
 // alert whose severity pages never clears this way: it closes only on an
-// explicit resolve or when its bead closes. source is the alert source's name.
+// explicit resolve or when its bead closes. Nor does an alert with no stored
+// severity (state written before alert_severity existed, or a provider that
+// sends none): it may be critical, so only resolve, bead close or the lookback
+// prune forgets it. source is the alert source's name.
 func (ss *alertsSourceState) expireQuiet(env Env, source string, now time.Time) {
 	if len(ss.Alerts) == 0 {
 		return
@@ -1672,7 +1675,7 @@ func (ss *alertsSourceState) expireQuiet(env Env, source string, now time.Time) 
 	for _, key := range slices.Sorted(maps.Keys(ss.Alerts)) {
 		a := ss.Alerts[key]
 		last, ok := parseTime(a.LastSeen)
-		if !ok || alertPages(a.AlertSeverity) {
+		if !ok || a.AlertSeverity == "" || alertPages(a.AlertSeverity) {
 			continue
 		}
 		// A late-delivered message carries an old timestamp; a wake just sent

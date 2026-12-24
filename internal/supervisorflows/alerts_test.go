@@ -1290,6 +1290,48 @@ func TestAlertsResolvedMessageReportsCauseCleared(t *testing.T) {
 	}
 }
 
+// TestAlertsLateFiringIsNotClearedInTheRunThatRaisedIt: a warning delivered
+// with a timestamp already past the quiet window still wakes, and the wake
+// counts as activity so the same run does not clear it.
+func TestAlertsLateFiringIsNotClearedInTheRunThatRaisedIt(t *testing.T) {
+	flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}}
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	cfg.Alerts.Enabled = true
+	env := Env{Config: cfg, Now: testNow, Guardrails: config.DefaultGuardrails()}
+
+	late := alertMsg("l-1", "alerts-truenas", "firing")
+	late.Severity, late.Timestamp = "warning", testNow.Add(-7*time.Hour).Format(time.RFC3339)
+	res, err := flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", webhookSource(), []AlertsFeedMessage{late})
+	if err != nil || len(res.Wakes) != 1 || len(res.Cleared) != 0 {
+		t.Fatalf("IngestMessages() = %+v, %v, want one wake and nothing cleared", res, err)
+	}
+}
+
+// TestAlertsQuietAlertWithoutSeverityIsNotCleared: an alert with no stored
+// severity (legacy state, or a provider sending none) may be critical, so the
+// quiet window never closes it.
+func TestAlertsQuietAlertWithoutSeverityIsNotCleared(t *testing.T) {
+	flow := &AlertsFlow{StateStore: &FakeAlertsStateStore{}}
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.QuietClearMinutes = 60
+	env := Env{Config: cfg, Now: testNow, Guardrails: config.DefaultGuardrails(), RepoRoot: "/repos/self"}
+
+	bare := alertMsg("n-1", "alerts-truenas", "firing")
+	bare.Severity = ""
+	res, err := flow.IngestMessages(context.Background(), env, "truenas", "webhook:truenas", webhookSource(), []AlertsFeedMessage{bare})
+	if err != nil || len(res.Wakes) != 1 {
+		t.Fatalf("IngestMessages() = %+v, %v, want one wake", res, err)
+	}
+	var cleared []string
+	e := env
+	e.Now = testNow.Add(2 * time.Hour)
+	e.Clear = func(c string) { cleared = append(cleared, c) }
+	if _, err := flow.Tick(context.Background(), e); err != nil || len(cleared) != 0 {
+		t.Fatalf("Tick past the quiet window = %v, cleared %v, want none", err, cleared)
+	}
+}
+
 // TestAlertsQuietWebhookAlertClearsNonCriticalOnly covers webhook:* state in
 // both the hub store and the local state file: Tick alone, with no unroutable
 // channel, expires a quiet non-critical alert; a quiet critical one stays.
