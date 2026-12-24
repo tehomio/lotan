@@ -288,6 +288,36 @@ func TestLoadSupervisorLaunch(t *testing.T) {
 	}
 }
 
+// Out-of-repository supervisor configuration is machine-local: the standalone loaders never read
+// the shareable ~/.lotan/overlay/config.toml, which only a repository config.Load layers.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified standalone user-global supervisor loader
+func TestStandaloneSupervisorLoadersReadOnlyTheMachineLocalFile(t *testing.T) {
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
+	overlayConfig := filepath.Join(UserLayout(home).UserLayerDir, homeConfigName)
+	if err := os.MkdirAll(filepath.Dir(overlayConfig), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlayConfig, []byte("[supervisor]\npane_name = \"overlay-sup\"\n"+
+		"[supervisor.alerts]\nlookback_hours = 48\n[supervisor.runtime]\nidle_recycle_minutes = 5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sup, err := LoadSupervisor(home)
+	if err != nil || sup.PaneName != "lotan-supervisor" {
+		t.Fatalf("LoadSupervisor = %+v, %v; want the default pane, the overlay layer unread", sup, err)
+	}
+	if alerts, err := LoadSupervisorAlerts(home); err != nil || alerts.LookbackHours == 48 {
+		t.Fatalf("LoadSupervisorAlerts = %+v, %v; want the overlay layer unread", alerts, err)
+	}
+	if rt, err := LoadSupervisorRuntime(home); err != nil || rt.IdleRecycleMinutes == 5 {
+		t.Fatalf("LoadSupervisorRuntime = %+v, %v; want the overlay layer unread", rt, err)
+	}
+	writeUserGlobal(t, "[supervisor]\npane_name = \"local-sup\"\n")
+	if sup, err = LoadSupervisor(home); err != nil || sup.PaneName != "local-sup" {
+		t.Fatalf("LoadSupervisor = %+v, %v; want the machine-local pane", sup, err)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.runtime]` is strictly local-only configuration
 func TestSupervisorRuntimeDefaults(t *testing.T) {
 	r := mustLoad(t, "").Supervisor.Runtime

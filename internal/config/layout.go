@@ -549,31 +549,25 @@ func listWorktrees(root string) ([]string, error) {
 }
 
 // LayerPaths returns the config files to layer, lowest precedence first, existing or not: the
-// user-global config.toml under the private root, the root's committed policy (NeutralConfigRelPath), this layout's home-local layer,
-// $LOTAN_CONFIG when set and
-// non-empty, then explicit when non-empty. An unexpandable ~name in the environment value is an
-// error.
+// shareable user-global overlay layer (<UserLayerDir>/config.toml), the machine-local user-global
+// config.toml under the private root, the root's committed policy (NeutralConfigRelPath), the
+// shareable per-repository overlay layer (<RepoLayerDir>/config.toml), this layout's home-local
+// layer, $LOTAN_CONFIG when set and non-empty, then explicit when non-empty. It is exactly the
+// layer list Load reads. An unexpandable ~name in the environment value is an error.
 func (l Layout) LayerPaths(explicit string) ([]string, error) {
-	if err := requireExpandableConfigEnv(); err != nil {
+	layers, err := l.layers(explicit)
+	if err != nil {
 		return nil, err
 	}
-	paths := []string{
-		l.UserConfigPath,
-		filepath.Join(l.RepoRoot, NeutralConfigRelPath),
-		l.LocalConfigPath,
-	}
-	if env := os.Getenv(ConfigPathEnv); env != "" {
-		expanded, _ := fspath.ExpandUser(env)
-		paths = append(paths, filepath.Clean(expanded))
-	}
-	if explicit != "" {
-		paths = append(paths, explicit)
+	paths := make([]string, 0, len(layers))
+	for _, layer := range layers {
+		paths = append(paths, layer.path)
 	}
 	return paths, nil
 }
 
 // ResolvedLayerPaths names the files Load layers for repoRoot and reports the same layout,
-// legacy-state and home-layer trust failures Load does, without reading any layer's contents.
+// legacy-state and user/home-layer trust failures Load does, without reading any layer's contents.
 func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
@@ -591,7 +585,9 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	paths := make([]string, 0, len(layers))
 	for _, layer := range layers {
+		paths = append(paths, layer.path)
 		var open func(string, bool) (*os.File, error)
 		switch layer.kind {
 		case layerUserGlobal:
@@ -609,7 +605,7 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 			_ = f.Close()
 		}
 	}
-	return layout.LayerPaths(explicit)
+	return paths, nil
 }
 
 // LayerPaths returns the config files to layer for repoRoot, lowest precedence first, or nil when

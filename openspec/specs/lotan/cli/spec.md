@@ -782,7 +782,7 @@ The tick report SHALL carry `epic-closed` actions in close order, `epic-integrat
 - **THEN** `lotan --json status` includes `lifecycle.architecture.path.value == "ARCHITECTURE.md"`, `lifecycle.architecture.miro.enabled.value == true`, and `lifecycle.architecture.miro.section.value == "lotan"`, and `lotan status` text renders the `architecture` line under `lifecycle:`
 
 ### Requirement: Worker CLI confinement resilience
-Worker-invoked CLI subcommands (`report`, `pr`, `done`, `blocked`, `exhausted`, `ask`, `molecule`) SHALL succeed when `~/.lotan/config.toml` and `~/.lotan/repos/<key>/config.toml` are absent or unreadable and `$LOTAN_SCHEDULER_REPO` + `$LOTAN_SCHEDULER_STATE_DIR` are supplied. `lotan molecule` SHALL read ignored beads from the `_scheduler` journal directly without enumerating sibling run directories under `<StateDir>/runs/`.
+Worker-invoked CLI subcommands (`report`, `pr`, `done`, `blocked`, `exhausted`, `ask`, `molecule`) SHALL succeed when `~/.lotan/config.toml`, `~/.lotan/overlay/config.toml`, `~/.lotan/overlay/repos/<key>/config.toml`, and `~/.lotan/repos/<key>/config.toml` are absent or unreadable and `$LOTAN_SCHEDULER_REPO` + `$LOTAN_SCHEDULER_STATE_DIR` are supplied. `lotan molecule` SHALL read ignored beads from the `_scheduler` journal directly without enumerating sibling run directories under `<StateDir>/runs/`.
 
 #### Scenario: Worker CLI subcommands succeed inside a confined sandbox
 - **WHEN** `lotan report`, `lotan pr`, `lotan done`, `lotan ask`, or `lotan molecule` runs with `$LOTAN_SCHEDULER_REPO`, `$LOTAN_SCHEDULER_STATE_DIR`, and `$LOTAN_RUN` set while `~/.lotan/config.toml` and sibling run directories under `<StateDir>/runs/` are unreadable
@@ -1429,6 +1429,11 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 
 - **WHEN** a checkout with the marker has `origin` `github.com/someone/lotan` and `upstream` `github.com/tehomio/lotan`
 - **THEN** the scope is `source`
+
+#### Scenario: Source-scope init refuses a refused config layer like consumer init
+
+- **WHEN** `lotan init --yes` runs in the source checkout while a home config layer such as `~/.lotan/overlay/config.toml` is group-readable, or the configuration still does not load once the checkout's core is current
+- **THEN** init exits `2` and its stderr names the refused layer or the load error, rather than exiting `0` with only the telemetry reason `config-error`; an unsafe layer is refused before anything is written
 
 #### Scenario: Removed scope flags exit 2
 

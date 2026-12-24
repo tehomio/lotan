@@ -552,7 +552,12 @@ func TestHomeConfigTolerateUnreadableHomeTreatsPermissionDeniedAsAbsent(t *testi
 	}
 	repo := newCommittedRepo(t)
 	layout := mustLayout(t, repo)
-	for name, path := range map[string]string{"home-local": layout.LocalConfigPath, "user-global": layout.UserConfigPath} {
+	for name, path := range map[string]string{
+		"home-local":          layout.LocalConfigPath,
+		"user-global":         layout.UserConfigPath,
+		"user-global-overlay": filepath.Join(layout.UserLayerDir, homeConfigName),
+		"per-repo-overlay":    filepath.Join(layout.RepoLayerDir, homeConfigName),
+	} {
 		t.Run(name, func(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
@@ -690,6 +695,7 @@ func TestHomeConfigRejectsAnUnsafeHomeLayer(t *testing.T) {
 
 // The overlay config.toml layers (<UserLayerDir>/config.toml and <RepoLayerDir>/config.toml) are
 // private home files too: ResolvedLayerPaths refuses an unsafe one exactly as Load does.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestHomeConfigResolvedLayerPathsRejectsAnUnsafeOverlayConfig(t *testing.T) {
 	for name, dir := range map[string]func(Layout) string{
 		"user layer": func(l Layout) string { return l.UserLayerDir },
@@ -865,8 +871,11 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		filepath.Join(layout.HomeDir, ".lotan", "overlay", "config.toml"),
 		filepath.Join(layout.HomeDir, ".lotan", "config.toml"),
-		filepath.Join(layout.RepoRoot, NeutralConfigRelPath), layout.LocalConfigPath, f.env, f.explicit,
+		filepath.Join(layout.RepoRoot, NeutralConfigRelPath),
+		filepath.Join(layout.RepoLayerDir, "config.toml"),
+		layout.LocalConfigPath, f.env, f.explicit,
 	}
 	if !equalStrings(got, want) {
 		t.Fatalf("ResolvedLayerPaths = %v, want %v", got, want)
@@ -877,9 +886,9 @@ func TestHomeConfigResolvedLayerPathsNameTheFilesLoadReads(t *testing.T) {
 	if viaLayout, err := layout.LayerPaths(f.explicit); err != nil || !equalStrings(viaLayout, want) {
 		t.Fatalf("Layout.LayerPaths = %v, %v, want %v", viaLayout, err, want)
 	}
-	// No environment layer and no explicit one: just the three automatic layers.
+	// No environment layer and no explicit one: just the five automatic layers.
 	t.Setenv(ConfigPathEnv, "")
-	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 3 {
+	if got, _ := ResolvedLayerPaths(f.repo, ""); len(got) != 5 {
 		t.Fatalf("ResolvedLayerPaths without env/explicit = %v", got)
 	}
 	// A ~name environment value cannot be expanded: an error, not a skipped layer.

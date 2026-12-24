@@ -519,8 +519,10 @@ func SupervisorRenovateStatePath(home string) string {
 
 // LoadSupervisor resolves the whole [supervisor] table (launch keys,
 // [supervisor.runtime], every built-in plugin and [supervisor.plugins.<name>])
-// from the user-global config file under home, for callers without a
-// repository root (`lotan supervisor start`, `lotan up --all`). The file is
+// from the machine-local user-global config file under home (~/.lotan/config.toml,
+// never the shareable ~/.lotan/overlay/config.toml: out-of-repository supervisor
+// configuration is machine-local), for callers without a repository root
+// (`lotan supervisor start`, `lotan up --all`). The file is
 // opened through the private-file rule Load applies to the user-global layer
 // (owner-owned, 0600, regular, single-link, no symlink) before any byte is
 // decoded. A missing file, or one without [supervisor], yields

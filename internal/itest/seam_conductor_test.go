@@ -755,6 +755,7 @@ type condQuestion struct {
 
 func TestITCond02AskAnswerQuestionsScrubbing(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-7xqnj
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-02",
 		Boundary: "conductor",

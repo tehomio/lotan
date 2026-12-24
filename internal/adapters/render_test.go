@@ -110,6 +110,7 @@ func TestRenderNativeAgentsAndManifest(t *testing.T) {
 // A repo-scope agy pointer to a canonical persona also names the user-scope
 // copy for worktrees without .lotan/; a stealth render has no such copy and
 // names the absolute core path alone.
+// @spec-drift-reviewed: lotan-7xqnj
 // @spec-ref: openspec/specs/lotan/payload/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement
 func TestRenderAgyPointerWorktreeFallback(t *testing.T) {
 	config := baseTOML + "\n[targets.agy]\npersonas = \".agents/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
