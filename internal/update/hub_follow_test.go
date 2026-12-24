@@ -340,8 +340,8 @@ func TestFollowWatchStepsOnTheFollowerInterval(t *testing.T) {
 				now = start.Add(at)
 				w.Poll()
 			}
-			if w.Interval() != tc.want || drain.steps != 3 {
-				t.Fatalf("watch interval %s, %d follow steps over two intervals; want %s and 3 (one per interval boundary)", w.Interval(), drain.steps, tc.want)
+			if drain.steps != 3 {
+				t.Fatalf("%d follow steps over two intervals; want 3 (one per interval boundary)", drain.steps)
 			}
 		})
 	}

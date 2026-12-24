@@ -929,9 +929,6 @@ func NewFollowWatch(source reload.Poller, follower *Follower, notify func(string
 	return &FollowWatch{inner: inner, follower: follower, interval: follower.Interval(), now: time.Now}
 }
 
-// Interval is how often the watch runs a follow step.
-func (w *FollowWatch) Interval() time.Duration { return w.interval }
-
 // Poll implements reload.Poller.
 func (w *FollowWatch) Poll() reload.Decision {
 	if now := w.now(); !now.Before(w.next) {
