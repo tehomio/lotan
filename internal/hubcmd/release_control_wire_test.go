@@ -115,7 +115,7 @@ func riskForgeFixture(t *testing.T, headVersions []int, baseStatus int, baseVers
 	return client
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
 func TestReleaseItemRiskReadsTheMigrationsTheChangeAddsToItsBase(t *testing.T) {
 	repo := hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", DefaultBranch: "main"}
 	ctl := releasecontrol.Control{Items: []releasecontrol.Item{{PR: 7}}}
