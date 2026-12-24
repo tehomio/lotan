@@ -696,6 +696,7 @@ var repoManifest = Manifest{
 		"GET /api/v1/repos/{repoId}/release-plans/{planId}":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/promote":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze":               {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
+		"POST /api/v1/repos/{repoId}/release-plans/{planId}/control":              {Auth: AuthAdmin, Coverage: unitReleaseAttach},
 		"GET /api/v1/repos/{repoId}/release-qualifications":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-qualifications":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive":       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
@@ -857,5 +858,6 @@ const (
 	// step, which lotan-cxpa7.16's full journey drives.
 	unitReleaseRuns   = "unit-only:release run cancel and step confirm until lotan-cxpa7.16's full IT-HUB-21 journey; internal/hubserver release_runs_test.go"
 	unitReleaseClaims = "unit-only:operator step result until lotan-cxpa7.16's full IT-HUB-21 journey; internal/hubserver release_claims_test.go"
+	unitReleaseAttach = "unit-only:release control document attach until lotan-cxpa7.16's full IT-HUB-21 journey; internal/hubserver release_attach_test.go and internal/hubsupervisor release_attach_test.go"
 	unitTerminals     = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
 )

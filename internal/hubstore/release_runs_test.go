@@ -14,6 +14,9 @@ func testReleaseRunsContract(t *testing.T, s Store) {
 	t.Run("runs crud, filter, cas, cascade", func(t *testing.T) {
 		testReleaseRunsCRUD(t, s)
 	})
+	t.Run("one live run per plan, control replaced only while unbound", func(t *testing.T) {
+		testReleaseRunPerPlan(t, s)
+	})
 	t.Run("steps intent, result, transition, adoption", func(t *testing.T) {
 		testReleaseStepsCRUD(t, s)
 	})
@@ -146,6 +149,79 @@ func testReleaseRunsCRUD(t *testing.T, s Store) {
 	}
 	if _, err := s.GetReleaseStep(ctx, step.StepID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("step survived DeleteRepo cascade: %v", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The release control document is attached to a plan through the hub
+func testReleaseRunPerPlan(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/attach")
+	live := []string{ReleaseRunPreparing, ReleaseRunSoaking}
+
+	// Concurrent attaches of one plan create exactly one run.
+	const n = 8
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		created []ReleaseRun
+		exists  int
+	)
+	wg.Add(n)
+	for range n {
+		go func() {
+			defer wg.Done()
+			r, err := s.CreateReleaseRunForPlan(ctx, ReleaseRun{PlanID: "plan-a", HubRepoID: "o/attach", State: ReleaseRunPreparing, CreatedAt: t0}, live)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				created = append(created, r)
+			case errors.Is(err, ErrReleaseRunExists):
+				exists++
+			default:
+				t.Errorf("CreateReleaseRunForPlan: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(created) != 1 || exists != n-1 {
+		t.Fatalf("concurrent create: %d created, %d refused; want 1 and %d", len(created), exists, n-1)
+	}
+	runs, err := s.ListReleaseRuns(ctx, ReleaseRunFilter{HubRepoID: "o/attach", PlanID: "plan-a"})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs of plan-a = %+v, %v; want one", runs, err)
+	}
+	run := created[0]
+
+	// Replacing the control works while unbound and is refused once a digest is bound.
+	if err := s.ReplaceReleaseRunControl(ctx, run.RunID, ReleaseRunPreparing, `{"items":[{"pr":2}]}`, t0.Add(time.Minute)); err != nil {
+		t.Fatalf("ReplaceReleaseRunControl unbound: %v", err)
+	}
+	if got, _ := s.GetReleaseRun(ctx, run.RunID); got.ControlJSON != `{"items":[{"pr":2}]}` {
+		t.Fatalf("control after replace = %s", got.ControlJSON)
+	}
+	if err := s.ReplaceReleaseRunControl(ctx, run.RunID, ReleaseRunSoaking, `{}`, t0); !errors.Is(err, ErrReleaseRunConflict) {
+		t.Fatalf("replace with a stale state = %v, want ErrReleaseRunConflict", err)
+	}
+	bound, _ := s.GetReleaseRun(ctx, run.RunID)
+	bound.ControlDigest = "sha256:bound"
+	if err := s.UpdateReleaseRun(ctx, bound); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceReleaseRunControl(ctx, run.RunID, ReleaseRunPreparing, `{}`, t0); !errors.Is(err, ErrReleaseRunConflict) {
+		t.Fatalf("replace of a bound run = %v, want ErrReleaseRunConflict", err)
+	}
+	if err := s.ReplaceReleaseRunControl(ctx, "no-such-run", ReleaseRunPreparing, `{}`, t0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("replace of a missing run = %v, want ErrNotFound", err)
+	}
+
+	// A finished run does not block a new one for the same plan.
+	bound.State = ReleaseRunCancelled
+	if err := s.UpdateReleaseRun(ctx, bound); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateReleaseRunForPlan(ctx, ReleaseRun{PlanID: "plan-a", HubRepoID: "o/attach", State: ReleaseRunPreparing}, live); err != nil {
+		t.Fatalf("create after the live run was cancelled: %v", err)
 	}
 }
 

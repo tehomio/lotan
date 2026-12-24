@@ -57,17 +57,49 @@ A release run carries the plan's `lotan.release.control/v1` document:
 - The approval covers a digest of the document, the items' risk classes and
   their migrations. When the plan's own card did not cover that digest, the
   hub opens a `release-control-approve` card for it. A changed digest (a new
-  migration, a higher risk class, a new companion or operator step) stops the
-  run until a person approves the new card.
+  migration or a higher risk class) stops the run until a person approves the
+  new card. The document itself changes only before its approval (below).
 - Operator targets and host setting keys must come from the trusted config.
 - `databaseRollback` is `proven` only on evidence: the RC sandbox's
   `pg_downgrade` stage (below). Anything else is `unproven`, and an unproven
   database rollback is never automatic.
 
-**Attaching the document.** No route or CLI verb attaches the document to a
-plan yet; `lotan-cxpa7.16` adds them. Until then, an approved plan without a
-run only wakes the supervisor `release-plan-needed`, and the release skill
-records the proposed document in an escalation for a person.
+**Attaching the document.** An approved plan without a run wakes the
+supervisor `release-plan-needed`. The supervisor proposes the contents and
+attaches them, and a person approves the contents card:
+
+```bash
+lotan release run attach --plan PLAN_ID --control-file contents.json --hub-repo tehomio/lotan --json
+```
+
+The verb posts `{"control": <document>}` to
+`POST /api/v1/repos/{repoId}/release-plans/{planId}/control`. A supervisor
+token may attach within its repositories, and the release owner is obeyed. The
+hub decodes the request strictly and validates the document against the
+trusted config (`400` with the `releasecontrol` code, for example
+`unknown-operator-target`). An undeclared coupling is stored and blocks the
+approval later.
+
+- The first document creates the plan's run in `preparing`. A plan has at most
+  one live run, also when two attaches race (the second gets
+  `409 release-run-conflict`).
+- The same document again changes nothing (`"unchanged": true`).
+- A changed document replaces the contents of a run no person has approved
+  yet and withdraws its pending `release-control-approve` cards for other
+  contents, so an approval of the old contents binds nothing. A plan card
+  opened before the change pins the old digest: approving it approves the
+  plan, not the new contents, which get their own card.
+- Once a person's approval is bound to the run's contents, attaching is
+  refused with `409 release-contents-approved`. To change approved contents, a
+  person cancels the run (`lotan release run cancel`) and the document is
+  attached again, which creates a new run.
+- A released, cancelled or frozen plan is refused with `409 release-plan-state`;
+  an unknown plan and another repository's plan both get
+  `404 release-plan-not-found`.
+
+Every outcome is audited as `release_run.attach`, and a failure answers
+without database error text. The reply is
+`{"run": <lotan.release.run/v1>, "created", "unchanged"}`.
 
 ## The run
 
@@ -153,6 +185,7 @@ target; offline hosts are listed as lagging.
 
 ```text
 lotan release run status [--hub-repo R] [--run ID] [--json]
+lotan release run attach --plan ID --control-file PATH|- [--hub-repo R] [--json]
 lotan release run soak extend --minutes N --reason TEXT
 lotan release run soak fail --reason TEXT
 lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH]
@@ -193,8 +226,11 @@ undeclared-coupling refusal and the contents approval, the planned merge in
 `patch-only` while an unplanned capability PR stays refused, a restart that
 adopts the merge, the supervisor's review, soak and resume limits, the claim
 route refusing hub and forged tokens, `lotan release run status --json` and
-the refused local self-release. It stores the run with its document in the hub
-store, because nothing attaches one yet. The full journey (rollout, a restart
+the refused local self-release. It still stores the run with its document in
+the hub store; the attach route is covered by unit tests
+(`internal/hubserver/release_attach_test.go`,
+`internal/hubsupervisor/release_attach_test.go`) until IT-HUB-21 attaches
+through it. The full journey (rollout, a restart
 during it, soak, rollback, a retry through the hold, `released`, and an
 operator step claimed once) is not an integration journey yet;
 `lotan-cxpa7.16` completes it. The controller's unit tests in

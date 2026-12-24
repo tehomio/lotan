@@ -236,6 +236,24 @@ func (n *NotifyStore) CreateReleaseRun(ctx context.Context, r hubstore.ReleaseRu
 	return out, err
 }
 
+// CreateReleaseRunForPlan implements hubstore.Store.
+func (n *NotifyStore) CreateReleaseRunForPlan(ctx context.Context, r hubstore.ReleaseRun, liveStates []string) (hubstore.ReleaseRun, error) {
+	out, err := n.Store.CreateReleaseRunForPlan(ctx, r, liveStates)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, out.HubRepoID)
+	}
+	return out, err
+}
+
+// ReplaceReleaseRunControl implements hubstore.Store.
+func (n *NotifyStore) ReplaceReleaseRunControl(ctx context.Context, runID, expectedState, controlJSON string, now time.Time) error {
+	err := n.Store.ReplaceReleaseRunControl(ctx, runID, expectedState, controlJSON, now)
+	if err == nil {
+		n.notify(ChangeReleaseRuns, n.releaseRunRepo(ctx, runID))
+	}
+	return err
+}
+
 // UpdateReleaseRun implements hubstore.Store.
 func (n *NotifyStore) UpdateReleaseRun(ctx context.Context, r hubstore.ReleaseRun) error {
 	err := n.Store.UpdateReleaseRun(ctx, r)

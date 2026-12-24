@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -30,6 +31,12 @@ var (
 	// ErrReleaseRunOwned is returned when an admin other than the actor owns
 	// the release and the actor is not an admin.
 	ErrReleaseRunOwned = errors.New("the release is owned by an admin")
+	// ErrReleaseContentsApproved is returned by AttachControl for a run
+	// whose contents a person's approval is bound to.
+	ErrReleaseContentsApproved = errors.New("the release run's contents are approved; cancel it and attach again to change them")
+	// ErrReleasePlanState is returned by AttachControl for a plan that is
+	// released, cancelled or frozen.
+	ErrReleasePlanState = errors.New("the release plan is not in a state a control document applies to")
 )
 
 // ReleaseActor is who causes a release run action.
@@ -72,60 +79,123 @@ func (c *ReleaseController) ownerCheck(ctx context.Context, hubRepoID string, a 
 }
 
 // AttachControl stores the lotan.release.control/v1 document of plan
-// planID as its release run, before or after the plan's approval. A run
-// whose contents change after its approval keeps the old approval digest:
-// it starts no new step and merges nothing until a person approves the new
-// contents. The document is validated against the trusted configuration;
-// undeclared coupling is stored but blocks approval.
-func (c *ReleaseController) AttachControl(ctx context.Context, hubRepoID, planID string, raw []byte, a ReleaseActor) (hubstore.ReleaseRun, error) {
+// planID as the contents of its release run, before or after the plan's
+// approval (design §2, §10). The first document creates the plan's run in
+// preparing, at most one live run per plan (Created is set); the same
+// normalized document again changes nothing (Unchanged). A changed document replaces
+// the contents of a run no person has approved yet and withdraws the run's
+// pending release-control-approve cards for other contents, so an approval
+// of older contents binds nothing. Once an approval is bound to the run's
+// contents (its control digest is set) the document is refused with
+// ErrReleaseContentsApproved: changing approved contents takes an admin
+// cancel and a new attach. A risk class that rises or a new migration
+// still voids the bound approval through the digest (bindApproval).
+//
+// The document is validated against the trusted configuration; an
+// undeclared coupling is stored but blocks approval. A plan of another
+// repository is ErrNotFound, like an unknown one; a released, cancelled
+// or frozen plan is ErrReleasePlanState.
+func (c *ReleaseController) AttachControl(ctx context.Context, hubRepoID, planID string, raw []byte, a ReleaseActor) (hubserver.ReleaseRunAttachment, error) {
+	var out hubserver.ReleaseRunAttachment
 	repo, err := resolveRepo(ctx, c.o.Store, hubRepoID)
 	if err != nil {
-		return hubstore.ReleaseRun{}, err
+		return out, err
 	}
 	pol := c.policy(repo)
 	if !pol.Enabled {
-		return hubstore.ReleaseRun{}, ErrReleaseControlOff
+		return out, ErrReleaseControlOff
 	}
 	if _, err := c.ownerCheck(ctx, repo.HubRepoID, a); err != nil {
-		return hubstore.ReleaseRun{}, err
+		return out, err
 	}
 	plan, err := c.o.Store.GetReleasePlan(ctx, planID)
 	if err != nil {
-		return hubstore.ReleaseRun{}, err
+		return out, err
 	}
 	if plan.HubRepoID != repo.HubRepoID {
-		return hubstore.ReleaseRun{}, fmt.Errorf("plan %s is not a plan of %s", planID, repo.HubRepoID)
+		return out, hubstore.ErrNotFound
+	}
+	switch plan.State {
+	case hubstore.ReleasePlanReleased, hubstore.ReleasePlanCancelled, hubstore.ReleasePlanFrozen:
+		return out, fmt.Errorf("%w: plan %s is %s", ErrReleasePlanState, planID, plan.State)
 	}
 	control, err := releasecontrol.Parse(raw)
 	if err != nil {
-		return hubstore.ReleaseRun{}, err
+		return out, err
 	}
 	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, pol), plan: plan, control: control}
 	if err := releasecontrol.Validate(control, r.controlOptions()); err != nil {
-		return hubstore.ReleaseRun{}, err
+		return out, err
 	}
 	norm, err := releasecontrol.Marshal(control)
 	if err != nil {
-		return hubstore.ReleaseRun{}, err
+		return out, err
 	}
 	runs, err := c.o.Store.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{HubRepoID: repo.HubRepoID, PlanID: planID, States: liveRunStates})
 	if err != nil {
-		return hubstore.ReleaseRun{}, err
+		return out, err
 	}
 	now := c.o.Now()
 	if len(runs) == 0 {
-		return c.o.Store.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		run, err := c.o.Store.CreateReleaseRunForPlan(ctx, hubstore.ReleaseRun{
 			PlanID: planID, HubRepoID: repo.HubRepoID, Attempt: 1, State: hubstore.ReleaseRunPreparing,
 			ControlJSON: string(norm), CreatedAt: now, UpdatedAt: now,
-		})
+		}, liveRunStates)
+		if errors.Is(err, hubstore.ErrReleaseRunExists) {
+			return out, fmt.Errorf("%w: plan %s got a release run meanwhile", hubstore.ErrReleaseRunConflict, planID)
+		}
+		if err != nil {
+			return out, err
+		}
+		c.attached(repo.HubRepoID, run.RunID)
+		return hubserver.ReleaseRunAttachment{Run: run, Created: true}, nil
 	}
 	run := runs[0]
-	prev := run.State
-	run.ControlJSON, run.UpdatedAt = string(norm), now
-	if err := c.o.Store.UpdateReleaseRunIfState(ctx, run, prev); err != nil {
-		return hubstore.ReleaseRun{}, err
+	out.Run = run
+	if run.ControlDigest != "" {
+		return out, fmt.Errorf("%w: run %s", ErrReleaseContentsApproved, run.RunID)
 	}
-	return run, nil
+	if run.ControlJSON == string(norm) {
+		out.Unchanged = true
+		return out, nil
+	}
+	if err := c.o.Store.ReplaceReleaseRunControl(ctx, run.RunID, run.State, string(norm), now); err != nil {
+		return out, err
+	}
+	run.ControlJSON, run.UpdatedAt = string(norm), now
+	out.Run = run
+	if err := c.withdrawControlCards(ctx, repo.HubRepoID, run.RunID, norm, now); err != nil {
+		return out, err
+	}
+	c.attached(repo.HubRepoID, run.RunID)
+	return out, nil
+}
+
+// withdrawControlCards withdraws run's pending release-control-approve
+// cards that show contents other than norm.
+func (c *ReleaseController) withdrawControlCards(ctx context.Context, hubRepoID, runID string, norm []byte, now time.Time) error {
+	pending, err := c.o.Store.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: hubRepoID, Kind: ReleaseControlApproveKind, Status: hubstore.ApprovalPending})
+	if err != nil {
+		return err
+	}
+	for _, card := range pending {
+		if card.TargetRef != runID || string(parseControlCard(card.DetailsJSON).Control) == string(norm) {
+			continue
+		}
+		if err := c.o.Store.WithdrawApproval(ctx, card.ApprovalID, c.actor(), "the release contents were replaced", now); err != nil &&
+			!errors.Is(err, hubstore.ErrApprovalNotPending) {
+			return err
+		}
+	}
+	return nil
+}
+
+// attached lets the host run the controller before its next interval
+// after a document was stored.
+func (c *ReleaseController) attached(hubRepoID, runID string) {
+	if c.o.OnStepReported != nil {
+		c.o.OnStepReported(hubRepoID, runID)
+	}
 }
 
 // RecordReview records the supervisor's combined-change review verdict of

@@ -462,6 +462,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-plans/{planId}", s.handleReleasePlanGet)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/promote", s.handleReleasePlanPromote)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze", s.handleReleasePlanFreeze)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/control", s.handleReleaseRunAttach)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationRecord)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive", s.handleReleaseQualificationWaive)

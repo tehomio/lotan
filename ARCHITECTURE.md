@@ -847,10 +847,14 @@ unavailable instead of running the agent unsandboxed.
   others, and its errors are joined. Its first run comes one interval
   (`DefaultReleaseControlInterval`) after the hub starts, so a restart never
   runs a step early. It then runs on that interval and after every release
-  approval decision or operator step report. No API route calls
-  `ReleaseController.AttachControl` yet, so no run starts from a plan's
-  control document. An approved plan without a run only wakes the supervisor
-  with `release-plan-needed`. See
+  approval decision, operator step report or attached control document. An
+  approved plan without a run wakes the supervisor with
+  `release-plan-needed`; the supervisor attaches the plan's control document
+  (`POST /api/v1/repos/{repoId}/release-plans/{planId}/control`, `lotan
+  release run attach`, `ReleaseController.AttachControl`), which creates the
+  run, at most one live run per plan. A changed document replaces only
+  contents no person has approved yet; after that, changing them takes a
+  cancel and a new attach. See
   [the release control reference](./docs/scheduler-release-control.md).
   A run starts no step and merges nothing
   until an approval covers the current digest of its contents, risk class and
