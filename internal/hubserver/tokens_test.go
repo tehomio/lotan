@@ -3,10 +3,12 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +64,9 @@ func connectErr(t *testing.T, hub hubpb.HubServiceClient, tok string, reg *hubpb
 		t.Fatal(err)
 	}
 	hello := &hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}}}
-	if err := stream.Send(hello); err != nil {
+	// Send reports io.EOF once the server has already ended the stream; the
+	// real status is only available from Recv, so fall through on EOF.
+	if err := stream.Send(hello); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	// A refused stream ends promptly; an admitted one idles until the timeout.
@@ -102,8 +106,32 @@ func TestWorkerTokenIsRestrictedToItsRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Re-registering another repository's client identity under an
+	// authorized repo name is refused and leaves its session and repository
+	// intact (the Connect checks below still see it in org/repo-b); the
+	// token's own client re-registers as before.
+	takeover := registerFor("org/repo-b")
+	takeover.RepoName = "org/repo-a"
+	_, takeoverErr := hub.Register(withBearer(scoped), takeover)
+	again, err := hub.Register(withBearer(scoped), registerFor("ORG/repo-a"))
+	if status.Code(takeoverErr) != codes.PermissionDenied || err != nil || again.GetClientId() != reg.GetClientId() || connectErr(t, hub, testToken, regB) != nil {
+		t.Fatalf("takeover Register = %v (want PermissionDenied); own re-register = %v, %v; the foreign session must survive", takeoverErr, again, err)
+	}
 	if err := connectErr(t, hub, scoped, regB); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Connect to another repo's session = %v, want PermissionDenied", err)
+	}
+	// A foreign client answers like an unknown one whatever its session, so
+	// a scoped token learns nothing about clients outside its repositories.
+	unknown := status.Convert(connectErr(t, hub, scoped, &hubpb.RegisterResponse{ClientId: "nobody", SessionId: "nothing"}))
+	for name, r := range map[string]*hubpb.RegisterResponse{
+		"live session":  regB,
+		"wrong session": {ClientId: regB.GetClientId(), SessionId: "nothing"},
+	} {
+		got := status.Convert(connectErr(t, hub, scoped, r))
+		if got.Code() != codes.PermissionDenied || got.Code() != unknown.Code() ||
+			strings.ReplaceAll(got.Message(), regB.GetClientId(), "nobody") != unknown.Message() {
+			t.Fatalf("Connect to a foreign client's %s = %v, want the unknown-client answer %v", name, got.Err(), unknown.Err())
+		}
 	}
 
 	// Workers never reach supervisor streams.
@@ -342,6 +370,7 @@ token_hash = "`+hubstore.HashToken("raw-sup-secret-0123456789abcdef0123456789")+
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
 func TestSupervisorTokenOnGRPC(t *testing.T) {
 	st := openTestStore(t)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -379,6 +408,8 @@ func TestSupervisorTokenOnGRPC(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Dedicated `RoleSupervisor` authentication and durable action audit
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
 func TestSupervisorTokenOnHTTPIsRoleAndRepoScoped(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -528,5 +559,64 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 	}
 	if code, body := apiJSON(t, http.MethodPost, abortURL, testToken, `{"override":true}`); code != http.StatusOK {
 		t.Fatalf("admin override = %d %v, want 200", code, body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
+func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
+	st := openTestStore(t)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	for _, name := range []string{
+		"lotan-server\u200b",
+		"\ufeffadmin-token-file",
+		"hubsupervisor\u200d",
+		"lotan-server\ufe0f",
+		"lotan-server\U000e0100",
+		"lotan-server\u034f",
+		"lotan-server\u180b",
+		"lotan-server\u3164",
+		"lotan-server\uffa0",
+		"lotan-server\u115f",
+		"lotan-server\u2800",
+		"worker\ufe0f",
+		"ｄａｓｈｂｏａｒｄ",
+		"worker\x1b",
+	} {
+		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken,
+			`{"name":`+strconv.Quote(name)+`,"role":"supervisor","repos":["*"]}`)
+		if code != http.StatusBadRequest {
+			t.Fatalf("POST /api/v1/tokens name=%q = %d %v, want 400", name, code, body)
+		}
+		if _, _, err := MintToken(context.Background(), st, name, RoleSupervisor, []string{"*"}, time.Now()); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("MintToken(%q) err = %v, want ErrInvalidToken", name, err)
+		}
+	}
+
+	toks, err := st.ListTokens(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(toks) != 0 {
+		t.Fatalf("refused names stored %d tokens, want 0", len(toks))
+	}
+
+	for _, name := range []string{
+		"lotan-server\u200b",
+		"lotan-server\ufe0f",
+		"lotan-server\u2800",
+		"build\u200bbot",
+		"ｄａｓｈｂｏａｒｄ",
+	} {
+		cfg := writeAuthConfig(t, `
+[[workers]]
+name = `+strconv.Quote(name)+`
+role = "supervisor"
+repos = ["org/repo-a"]
+token_hash = "`+hubstore.HashToken("raw-secret-0123456789abcdef0123456789abcdef")+`"
+`)
+		if _, err := LoadAuthConfig(cfg, nil); err == nil {
+			t.Fatalf("LoadAuthConfig accepted reserved actor name %q with invisible character", name)
+		}
 	}
 }

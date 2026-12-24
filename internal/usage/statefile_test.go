@@ -63,6 +63,7 @@ func readFixture(t *testing.T, keys ...string) map[string]StateReading {
 	return m
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Readings identify their windows by length
 func TestReadFailoverStateMapsWindowsByWindowSeconds(t *testing.T) {
 	r, ok := readFixture(t, "anthropic")["anthropic"]
 	if !ok || r.Key != "anthropic" {
@@ -139,6 +140,7 @@ func TestReadFailoverStateSameWindowPrimaryWins(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Readings identify their windows by length
 func TestReadFailoverStateSevenDayOnlyAccount(t *testing.T) {
 	r, ok := readFixture(t, "anthropic-account-2")["anthropic-account-2"]
 	if !ok {

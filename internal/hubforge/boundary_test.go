@@ -16,6 +16,8 @@ const (
 // TestSchedulerNeverImportsHubForge pins the boundary: the hub's forge client
 // can merge and edit pull requests, so nothing the scheduler can reach may
 // import it, directly or transitively.
+//
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestSchedulerNeverImportsHubForge(t *testing.T) {
 	// -e keeps the walk going past a package whose generated embed files are
 	// not built yet; only the import graph matters here.

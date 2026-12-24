@@ -93,6 +93,7 @@ func requireConfigError(t *testing.T, err error) {
 
 // ── identity ───────────────────────────────────────────────────────────
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestHomeLayoutSharesOneIdentityAcrossWorktreesRoutesAndSubdirectories(t *testing.T) {
 	primary := newCommittedRepo(t)
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -126,6 +127,7 @@ func TestHomeLayoutSharesOneIdentityAcrossWorktreesRoutesAndSubdirectories(t *te
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
 func TestHomeLayoutPathShapeIsUnderTheCanonicalHome(t *testing.T) {
 	repo := newCommittedRepo(t)
 	realHome := t.TempDir()
@@ -156,6 +158,7 @@ func TestHomeLayoutPathShapeIsUnderTheCanonicalHome(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestHomeLayoutAnIndependentCloneGetsItsOwnRepoDir(t *testing.T) {
 	origin := newCommittedRepo(t)
 	parent1, parent2 := t.TempDir(), t.TempDir()
@@ -294,6 +297,7 @@ func TestHomeLayoutKeepsPathWhitespaceIntact(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestHomeLayoutRelocatingStateDoesNotMoveGlobalUsagePaths(t *testing.T) {
 	a, b := newCommittedRepo(t), newCommittedRepo(t)
 	before := mustLayout(t, a)
@@ -368,6 +372,7 @@ func TestHomeLayoutRequiresAnAbsoluteUsableHome(t *testing.T) {
 
 // ── usage-writer record ────────────────────────────────────────────────
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
 func TestHomeUsageWriterDoesNotCreateOrReadAnythingMerelyResolving(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")
@@ -391,6 +396,7 @@ func TestHomeUsageWriterDoesNotCreateOrReadAnythingMerelyResolving(t *testing.T)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#User-wide usage, lease, and pricing paths under `~/.lotan/`
 func TestHomeUsageWriterTwoWorktreesShareTheUsagePaths(t *testing.T) {
 	primary := newCommittedRepo(t)
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -435,6 +441,7 @@ func (f layerFixture) put(t *testing.T, layer, body string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestHomeConfigLayersApplyInPrecedenceOrder(t *testing.T) {
 	f := newLayerFixture(t)
 	steps := []struct {
@@ -475,6 +482,7 @@ func TestHomeConfigLayersApplyInPrecedenceOrder(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestHomeConfigDefaultStateDirIsTheLayoutsAndKeysAnchorAtTheRepoRoot(t *testing.T) {
 	f := newLayerFixture(t)
 	layout := mustLayout(t, f.repo)
@@ -505,6 +513,7 @@ func TestHomeConfigDefaultStateDirIsTheLayoutsAndKeysAnchorAtTheRepoRoot(t *test
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Private home root is `~/.lotan/`
 func TestHomeConfigLoadCreatesNothingAndUsesNoLegacyPath(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")
@@ -536,6 +545,7 @@ func TestHomeConfigMissingHomeLayerIsNormalOnlyOnENOENT(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker-client config load permission tolerance
 func TestHomeConfigTolerateUnreadableHomeTreatsPermissionDeniedAsAbsent(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
@@ -563,6 +573,7 @@ func TestHomeConfigTolerateUnreadableHomeTreatsPermissionDeniedAsAbsent(t *testi
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker-client config load permission tolerance
 func TestHomeConfigTolerateUnreadableHomeStillRefusesUnsafeLayers(t *testing.T) {
 	repo := newCommittedRepo(t)
 	path := mustLayout(t, repo).LocalConfigPath
@@ -1027,6 +1038,8 @@ func TestHomeLayoutGitProbesIgnoreInheritedRepositorySelection(t *testing.T) {
 
 // A home directory other users can write to controls the ~/.lotan entry; loading refuses it
 // whether or not ~/.lotan exists.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Private home root is `~/.lotan/`
 func TestHomeConfigUnsafeHomeDirectoryIsRefused(t *testing.T) {
 	repo := newCommittedRepo(t)
 	home := os.Getenv("HOME")
@@ -1214,5 +1227,101 @@ func TestHomeConfigLayersWithOtherNamesAreCommitted(t *testing.T) {
 	}
 	if isCommittedLayer(configLayer{layerHome, two}, stat(two), nil) {
 		t.Error("the home layer must never be classified committed (it is validated separately)")
+	}
+}
+
+// ── owner/repo key, user layer dirs and source detection ──────────────
+
+func TestHomeLayoutOwnerRepoKeyNamesTheRepoLayerDir(t *testing.T) {
+	for _, tc := range []struct{ name, origin, key string }{
+		{"case folded scp", "git@GitHub.com:TehomIO/Lotan.git", "tehomio/lotan"},
+		{"other host gets a host segment, port stripped", "ssh://git@Git.Example.com:2222/acme/app.git", "git.example.com/acme/app"},
+		{"traversal falls back", "https://github.com/acme/..", ""},
+		{"unsafe segment falls back", "git@github.com:acme/_app", ""},
+		{"no origin", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newGitRepo(t)
+			if tc.origin != "" {
+				git(t, repo, "remote", "add", "origin", tc.origin)
+			}
+			l := mustLayout(t, repo)
+			if l.OwnerRepoKey != tc.key {
+				t.Errorf("OwnerRepoKey = %q, want %q", l.OwnerRepoKey, tc.key)
+			}
+			layerKey := tc.key
+			if layerKey == "" {
+				layerKey = l.RepoKey
+			}
+			if want := filepath.Join(l.PrivateRoot, "overlay", "repos", filepath.FromSlash(layerKey)); l.RepoLayerDir != want {
+				t.Errorf("RepoLayerDir = %s, want %s", l.RepoLayerDir, want)
+			}
+		})
+	}
+}
+
+func TestHomeLayoutUserFieldsAreUnderTheHome(t *testing.T) {
+	l := mustLayout(t, newGitRepo(t))
+	for name, got := range map[string]Layout{"ResolveLayout": l, "UserLayout": UserLayout(l.HomeDir)} {
+		app := filepath.Join(l.HomeDir, ".lotan")
+		for field, pair := range map[string][2]string{
+			"PrivateRoot":      {got.PrivateRoot, app},
+			"UserConfigPath":   {got.UserConfigPath, filepath.Join(app, "config.toml")},
+			"UserLayerDir":     {got.UserLayerDir, filepath.Join(app, "overlay")},
+			"UserCoreRoot":     {got.UserCoreRoot, filepath.Join(app, "user-assets")},
+			"UserRenderedRoot": {got.UserRenderedRoot, filepath.Join(app, "user-assets", "rendered")},
+			"FormulasDir":      {got.FormulasDir, filepath.Join(l.HomeDir, ".beads", "formulas")},
+		} {
+			if pair[0] != pair[1] {
+				t.Errorf("%s: %s = %s, want %s", name, field, pair[0], pair[1])
+			}
+		}
+	}
+	if u := UserLayout(l.HomeDir); u.RepoKey != "" || u.RepoLayerDir != "" || u.LotanSource {
+		t.Errorf("UserLayout carries repository fields: %+v", u)
+	}
+}
+
+func TestHomeLayoutLotanSourceNeedsTheMarkerAndTheLotanRemote(t *testing.T) {
+	const lotan = "https://github.com/tehomio/lotan.git"
+	for _, tc := range []struct {
+		name    string
+		marker  bool
+		remotes map[string]string
+		linked  bool
+		want    bool
+	}{
+		{"marker and origin", true, map[string]string{"origin": lotan}, false, true},
+		{"fork with upstream", true, map[string]string{"origin": "git@github.com:someone/lotan.git", "upstream": lotan}, false, true},
+		{"linked worktree", true, map[string]string{"origin": "git@github.com:TehomIO/lotan.git"}, true, true},
+		{"forged marker, other origin", true, map[string]string{"origin": "https://github.com/acme/lotan.git"}, false, false},
+		{"forged marker, lotan on another host", true, map[string]string{"origin": "https://gitlab.com/tehomio/lotan.git"}, false, false},
+		{"forged marker, local origin", true, map[string]string{"origin": "/srv/tehomio/lotan.git"}, false, false},
+		{"forged marker, no remote", true, nil, false, false},
+		{"remote without marker", false, map[string]string{"origin": lotan}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newCommittedRepo(t)
+			for name, url := range tc.remotes {
+				git(t, repo, "remote", "add", name, url)
+			}
+			root := repo
+			if tc.linked {
+				root = filepath.Join(t.TempDir(), "linked")
+				git(t, repo, "worktree", "add", "-q", root, "-b", "side")
+			}
+			if tc.marker {
+				marker := filepath.Join(root, "internal", "payload", "gen", "main.go")
+				if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(marker, []byte("package gen\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := IsLotanSource(mustLayout(t, root)); got != tc.want {
+				t.Errorf("IsLotanSource = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

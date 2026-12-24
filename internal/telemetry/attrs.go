@@ -190,6 +190,7 @@ const (
 	ComponentCLI       = "cli"
 	ComponentWorker    = "worker"
 	ComponentAgent     = "agent"
+	ComponentServer    = "server"
 )
 
 // Agent metric names.

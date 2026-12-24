@@ -46,6 +46,8 @@ func TestExpectedEntriesSelectsSyntheticGeminiByScope(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin carries inlined canonical `agy` persona agents
 func TestGeminiInstallAndVerify(t *testing.T) {
 	home := harnessEnv(t)
 	entries := geminiEntries(t)

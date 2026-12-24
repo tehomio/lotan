@@ -292,6 +292,7 @@ func TestRunConductPassesNotifyToWiring(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#API billing mode builds no subscription usage machinery
 func TestAPIModeLoopWritesNoUsageDirectory(t *testing.T) {
 	reads := useCountingUsageWiring(t)
 	stubConductSeams(t, &recordingFleet{})

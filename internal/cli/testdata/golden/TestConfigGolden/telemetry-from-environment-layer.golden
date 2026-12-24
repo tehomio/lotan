@@ -168,12 +168,14 @@
   "prompts": {
     "supervisor": [
       ".lotan/skills/lotan-scheduler.md",
-      ".lotan/skills/lotan-epic-drain.md"
+      ".lotan/skills/lotan-drain.md"
     ],
     "worker": [
       ".lotan/workflows/lotan-build.md",
+      ".lotan/skills/lotan-research.md",
       ".beads/formulas/lotan-build.formula.toml",
-      ".beads/formulas/lotan-build-direct.formula.toml"
+      ".beads/formulas/lotan-build-direct.formula.toml",
+      ".beads/formulas/lotan-research.formula.toml"
     ]
   },
   "usage": {
@@ -203,7 +205,9 @@
   },
   "update": {
     "channel": "stable",
-    "auto_update": false
+    "auto_update": false,
+    "soak_seconds": 0,
+    "rollback_keep_snapshots": 3
   },
   "telemetry": {
     "otlp_endpoint": "https://otlp.example.test/otlp",
@@ -234,9 +238,6 @@
     "mode": "standalone",
     "worker_tags": [],
     "lease_renew_interval": ""
-  },
-  "repo": {
-    "mode": "auto"
   },
   "git": {
     "merge_strategy": "squash",
@@ -347,6 +348,39 @@
       "prune_percent": 70,
       "alert_percent": 80,
       "min_age_minutes": 120
+    },
+    "devops": {
+      "enabled": false,
+      "poll_interval_minutes": 30,
+      "retention_days": 90,
+      "max_open_beads_per_repo": 3,
+      "cooldown_hours": 24,
+      "drain_mode": "auto",
+      "max_drain_priority": null,
+      "parent_epic": "",
+      "cpd_min_samples": 5,
+      "cpd_window_size": 50,
+      "cpd_max_p_value": 0.005,
+      "cpd_min_relative_delta": 0.15,
+      "cpd_min_absolute_ms": 0,
+      "ingest_url": "",
+      "ingest_token_file": "",
+      "ingest_token_env": ""
+    },
+    "defects": {
+      "enabled": false,
+      "poll_interval": "1m",
+      "retention_days": 90,
+      "drain_mode": "auto",
+      "max_drain_priority": null,
+      "max_open_defects_per_repo": 5,
+      "max_daily_auto_prs_per_repo": 3,
+      "storm_window": "5m",
+      "storm_threshold": 10,
+      "storm_cooldown": "30m",
+      "max_fix_attempts": 2,
+      "recurrence_window": "168h",
+      "inbound_revert_poll": true
     },
     "plugins": {}
   },

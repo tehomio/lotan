@@ -45,7 +45,7 @@ func (s initSubmodes) flag() string {
 }
 
 // runInitSubmode runs the selected submode; handled is false when none was selected.
-func runInitSubmode(modes initSubmodes, user, yes bool, opts options, stdout, stderr io.Writer) (code int, handled bool) {
+func runInitSubmode(modes initSubmodes, yes bool, opts options, stdout, stderr io.Writer) (code int, handled bool) {
 	if modes.count() == 0 {
 		return 0, false
 	}
@@ -62,7 +62,7 @@ func runInitSubmode(modes initSubmodes, user, yes bool, opts options, stdout, st
 		set  bool
 		name string
 	}{
-		{yes, "--yes"}, {user, "--user"}, {opts.json, "--json"}, {opts.config != "", "--config"}, {opts.stateDir != "", "--state-dir"},
+		{yes, "--yes"}, {opts.json, "--json"}, {opts.config != "", "--config"}, {opts.stateDir != "", "--state-dir"},
 	} {
 		if refused.set {
 			return usage("%s does not accept %s", flag, refused.name)

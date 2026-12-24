@@ -23,10 +23,10 @@ var trackerCommit = func(runner process.Runner, req tracker.Request) tracker.Res
 
 // runTrackerSubcommand makes the tracker durable at a defined point. It is
 // loop-independent by contract: it reads only the tracker identity of --repo
-// (the committed .agents/lotan.toml or, when that declares none, the
-// repository's home-local config layer, through tracker.CommitConfigured) and
-// no other config layer, scheduler state, election or TEVEL_SCHEDULER_RUN, so a
-// manually invoked workflow commits identically.
+// (shape, host and port from the user config layers and the database from
+// .beads/metadata.json, through tracker.CommitConfigured) and no other config
+// layer, scheduler state, election or TEVEL_SCHEDULER_RUN, so a manually
+// invoked workflow commits identically.
 // stdout carries exactly one JSON document on success and on not-durable;
 // usage errors write nothing to stdout.
 func runTrackerSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {

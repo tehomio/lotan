@@ -12,18 +12,13 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-SERVER_MODE, EMBEDDED_MODE = "external", "embedded"
 HALT_LABEL = "claim-replication-halted"
 HUB_LEASE_ENV = "LOTAN_HUB_LEASE"
 HUB_ACTOR = "lotan-hub"
-COMMITTED_POLICY = Path(".agents") / "lotan.toml"
-LEGACY_COMMITTED_POLICY = Path(".agents") / "scheduler.toml"
-LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 RELEASE_STATUSES = ("open", "blocked", "in_progress")
 WORKFLOWS = ("build", "deploy", "research")
 POINTS = ("claim", "handoff", "interval")
@@ -164,55 +159,22 @@ def _actor(repo: Path, bead: str) -> str:
     return os.environ.get("USER", "").strip()
 
 
-def _verify_probe(repo: Path, rep: Replication) -> Replication:
-    """When `lotan` is missing/too old, verify `bd dolt status` against `[tracker]`."""
+def _identity_unavailable(rep: Replication) -> Replication:
+    """`lotan` is missing or too old: fail closed, probing nothing.
+
+    Only `lotan tracker commit` resolves the tracker identity (shape, host and
+    port from the user config layers, the database from .beads/metadata.json);
+    no committed [tracker] is read here.
+    """
     unavailable = rep.reason
-    policy = COMMITTED_POLICY
-    if not (repo / policy).exists() and (repo / LEGACY_COMMITTED_POLICY).exists():
-        policy = LEGACY_COMMITTED_POLICY
-    try:
-        tbl = tomllib.loads((repo / policy).read_bytes().decode("utf-8")).get("tracker")
-    except FileNotFoundError:
-        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no {policy}"
-        return rep
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        rep.reason, rep.failure = "identity-invalid", f"{unavailable}: {exc}"
-        return rep
-    if not isinstance(tbl, dict) or "shape" not in tbl:
-        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no [tracker] shape"
-        return rep
-    shape = tbl.get("shape")
-    if shape not in ("local", "server"):
-        rep.reason, rep.failure = "identity-invalid", f"{unavailable}: bad shape {shape!r}"
-        return rep
-    probe = _bd(repo, "dolt", "status", "--json")
-    rep.attempts.append(probe.describe())
-    parsed = _parse_json(probe.stdout) if probe.returncode == 0 else None
-    mode = str(parsed.get("mode", "")) if isinstance(parsed, dict) else ""
-    if mode == SERVER_MODE and shape == "server":
-        host, port, db = tbl.get("server_host"), tbl.get("server_port"), tbl.get("server_database")
-        phost, pport = parsed.get("host"), parsed.get("port")
-        same_host = isinstance(phost, str) and (
-            phost == host or (phost in LOOPBACK_HOSTS and host in LOOPBACK_HOSTS)
-        )
-        ok = (
-            parsed.get("running") is True
-            and same_host
-            and type(pport) in (int, float)
-            and pport == port
-            and isinstance(db, str)
-            and bool(db)
-            and parsed.get("database") == db
-        )
-        rep.replicated = ok
-        rep.reason, rep.failure = (unavailable, "") if ok else ("server-mismatch", probe.describe())
-    elif mode == EMBEDDED_MODE and shape == "local":
-        rep.replicated, rep.failure = True, ""
-    elif mode in (SERVER_MODE, EMBEDDED_MODE):
-        rep.reason = "shape-mismatch"
-        rep.failure = f"{unavailable}: committed {shape} vs bd {mode}\n{probe.describe()}"
-    else:
-        rep.reason, rep.failure = "mode-probe-failed", probe.describe()
+    rep.replicated = False
+    rep.reason = "identity-unavailable"
+    rep.failure = (
+        f"{unavailable}: only `lotan tracker commit` resolves the tracker identity "
+        "(shape, server_host and server_port from ~/.lotan/overlay/config.toml, "
+        "the database from .beads/metadata.json); install or update lotan. "
+        "Nothing probed."
+    )
     return rep
 
 
@@ -227,7 +189,7 @@ def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replicati
     binary = binary or shutil.which("lotan") or shutil.which("shachar") or ""
     if not binary:
         rep.reason = "lotan-unavailable"
-        return _verify_probe(repo, rep)
+        return _identity_unavailable(rep)
     argv = [
         binary,
         "tracker",
@@ -246,7 +208,7 @@ def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replicati
     parsed = _parse_json(ran.stdout)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("durable"), bool):
         rep.reason = "lotan-too-old"
-        return _verify_probe(repo, rep)
+        return _identity_unavailable(rep)
     rep.replicated = parsed["durable"]
     rep.reason = str(parsed.get("reason", ""))
     if isinstance(extra := parsed.get("attempts"), list):

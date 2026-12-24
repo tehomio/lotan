@@ -27,6 +27,7 @@ func openStore(t *testing.T) (*bench.Store, string) {
 	return s, state
 }
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Local SQLite Store & Committed Compact Golden Snapshots
 func TestOpenCreatesPrivateWALStoreAtSchemaV1(t *testing.T) {
 	s, state := openStore(t)
 	path := bench.StorePath(state)
@@ -60,6 +61,7 @@ func TestOpenCreatesPrivateWALStoreAtSchemaV1(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Local SQLite Store & Committed Compact Golden Snapshots
 func TestSaveRunRoundTripsThroughListAndGet(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openStore(t)
@@ -122,6 +124,7 @@ func TestSaveRunRefusesTrialOnUnknownArm(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Local SQLite Store & Committed Compact Golden Snapshots
 func TestOpenReadOnlySeesRunsButRefusesWrites(t *testing.T) {
 	ctx := context.Background()
 	s, state := openStore(t)

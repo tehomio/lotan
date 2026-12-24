@@ -20,8 +20,10 @@ import (
 var ownedKinds = []string{"skills", "workflows"}
 
 // ownedPair is one neutral source and the wrapper linted with it: the repo
-// wrapper unless wrapper names another slot (the user-scope private one).
-type ownedPair struct{ kind, name, wrapper, core string }
+// wrapper unless wrapper names another slot (a rendered one). core is the
+// core asset directory relative to the lint root; anchor, for a pair of an
+// installed core, is the absolute core root its text names.
+type ownedPair struct{ kind, name, wrapper, core, anchor string }
 
 // coreDir is the core asset directory the pair's source lives under: .lotan,
 // or the legacy .shachar when the checkout holds only that.
@@ -35,9 +37,11 @@ func (p ownedPair) coreDir() string {
 func (p ownedPair) canonical() string { return p.coreDir() + "/" + p.kind + "/" + p.name + ".md" }
 func wrapperPath(name string) string  { return ".agents/skills/" + name + "/" + skillFile }
 
-// privateWrapperPath is the user-scope private wrapper slot of a skill.
-func privateWrapperPath(core, name string) string {
-	return core + "/pi-resources/skills/" + name + "/" + skillFile
+// renderedWrapperPath is the slot of a skill's wrapper in a rendered root
+// (rendered/ below a user core root or a repository home), relative to the
+// rendered root's parent.
+func renderedWrapperPath(name string) string {
+	return "rendered/" + wrapperPath(name)
 }
 
 func (p ownedPair) wrapperRel() string {
@@ -77,10 +81,6 @@ func (t *tree) ownedPairs(tolerateMissing bool) ([]ownedPair, error) {
 // lintOwnedPair checks one neutral source and its generated wrapper. Every
 // problem is a finding, so one bad pair never hides another.
 func (t *tree) lintOwnedPair(p ownedPair) {
-	if p.wrapperless() {
-		t.lintUserOnlySource(p)
-		return
-	}
 	wrapper, wrapperOK := t.lintWrapper(p)
 	rel := p.canonical()
 	data, ok := t.readFinding(rel, "source-missing")
@@ -113,36 +113,6 @@ func (t *tree) lintOwnedPair(p ownedPair) {
 	t.checkResources(rel, targets, resourceDirs(pkg))
 }
 
-// wrapperless reports whether p is a user-only skill source linted directly: a
-// user-only skill has no repo wrapper, so none is required beside its source.
-func (p ownedPair) wrapperless() bool {
-	return p.kind == "skills" && adapters.IsUserOnlySkill(p.name) && p.wrapper == ""
-}
-
-// lintUserOnlySource checks a user-only skill's neutral source, whose own
-// frontmatter is the advertised header, without requiring a wrapper.
-func (t *tree) lintUserOnlySource(p ownedPair) {
-	rel := p.canonical()
-	data, ok := t.readFinding(rel, "source-missing")
-	if !ok {
-		return
-	}
-	h, body, headerOK := t.checkHeader(rel, p.name, data)
-	if body == nil {
-		return
-	}
-	d := newDoc(rel, data, body)
-	pkg := path.Join(p.coreDir(), p.kind, p.name)
-	t.report.Skills = append(t.report.Skills, Skill{
-		Name: p.name, Owned: true, Path: rel,
-		Header: h, HasHeader: headerOK,
-		Body: body, BodyOffset: d.offset, Doc: d.md, Size: len(data), Package: pkg,
-	})
-	t.checkLength(d)
-	targets := t.lintMarkdown(d)
-	t.checkResources(rel, targets, resourceDirs(pkg))
-}
-
 // lintWrapper checks the wrapper's frontmatter, name, description cost and
 // that its body points at the canonical source. It returns the wrapper's
 // header and whether that header was usable.
@@ -167,15 +137,14 @@ func (t *tree) lintWrapper(p ownedPair) (skillmeta.Header, bool) {
 // Advertised is what a harness lists for a skill: its discovery metadata.
 type Advertised struct {
 	Name   string
-	Path   string // the wrapper (or a user-only skill's source), relative to the root
+	Path   string // the wrapper, relative to the root
 	Header skillmeta.Header
 }
 
 // OwnedAdvertised returns the advertised headers of every owned skill below
 // the Shachar source root or install root, reading each pair's wrapper (the
-// repo one, else the user-scope private one). A pair whose wrapper is missing
-// or has no usable header is left out: lint reports that separately, except a
-// user-only skill with neither wrapper, which advertises its own source header.
+// repo one, else the user render's). A pair whose wrapper is missing
+// or has no usable header is left out: lint reports that separately.
 func OwnedAdvertised(root string) ([]Advertised, error) {
 	var report Report
 	t, err := openTree(root, &report)
@@ -191,12 +160,9 @@ func OwnedAdvertised(root string) ([]Advertised, error) {
 	for _, p := range pairs {
 		rel := p.wrapperRel()
 		if !isRegular(filepath.Join(root, filepath.FromSlash(rel))) {
-			if private := privateWrapperPath(p.coreDir(), p.name); isRegular(filepath.Join(root, filepath.FromSlash(private))) {
-				rel = private
+			if rendered := renderedWrapperPath(p.name); isRegular(filepath.Join(root, filepath.FromSlash(rendered))) {
+				rel = rendered
 			}
-		}
-		if p.kind == "skills" && adapters.IsUserOnlySkill(p.name) && !isRegular(filepath.Join(root, filepath.FromSlash(rel))) {
-			rel = p.canonical()
 		}
 		data, err := t.read(rel)
 		if err != nil {

@@ -53,6 +53,7 @@ func exportedResources(t *testing.T, add, set map[string]string) (*resource.Reso
 	return spans.GetSpans()[0].Resource, logs.Records()[0].Resource(), metrics.Resource
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Configured resource attribute precedence (R13)
 func TestResourceAttributesExportPrecedence(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "")
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "base.key=base,keep.key=base,lotan.bead.id=old,lotan.run.id=old")
@@ -77,6 +78,7 @@ func TestResourceAttributesExportPrecedence(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Configured resource attributes (R13)
 func TestResourceAttributesNoConfigMatchesBaseline(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "")
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "base.key=base")

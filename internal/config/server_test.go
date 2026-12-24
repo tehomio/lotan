@@ -93,3 +93,34 @@ func TestLoadServerWorkerKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisorTokenFile(t *testing.T) {
+	t.Setenv(SupervisorTokenFileEnv, "")
+	for _, tc := range []struct {
+		name, body, env, want, wantErr string
+	}{
+		{name: "unset is empty", want: ""},
+		{name: "config key honoured", body: "[server]\nsupervisor_token_file = \"/run/sup.token\"\n", want: "/run/sup.token"},
+		{name: "env wins over config", body: "[server]\nsupervisor_token_file = \"/run/sup.token\"\n", env: "/run/env-sup.token", want: "/run/env-sup.token"},
+		{name: "env alone", env: "/run/env-sup.token", want: "/run/env-sup.token"},
+		{name: "blank config refused", body: "[server]\nsupervisor_token_file = \"  \"\n", wantErr: "server.supervisor_token_file must be"},
+		{name: "control character refused", body: "[server]\nsupervisor_token_file = \"/run/a\\u0007b\"\n", wantErr: "server.supervisor_token_file must be"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(SupervisorTokenFileEnv, tc.env)
+			got, err := LoadServer(writeServerConfig(t, tc.body))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadServer: %v", err)
+			}
+			if resolved := got.ResolvedSupervisorTokenFile(); resolved != tc.want {
+				t.Errorf("ResolvedSupervisorTokenFile = %q, want %q", resolved, tc.want)
+			}
+		})
+	}
+}

@@ -54,8 +54,7 @@ recording of a live screen.
 - A host tool or a required secret is missing: report the install or
   provisioning step and stop; never fake output or switch voice engine silently.
 - A sibling this file links is missing: the install is damaged. Report it and
-  repair the same scope (`lotan verify`, then `lotan update --assets-only`, with
-  `--user` for the home install).
+  repair the same scope (`lotan verify`, then `lotan update --assets-only`).
 
 </stop-conditions>
 

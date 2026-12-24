@@ -245,6 +245,7 @@ func TestRecordRunEndMapsValuesOutsideTheClosedSetsAway(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Build run summary carries its lane
 func TestRecordRunEndLane(t *testing.T) {
 	for _, tc := range []struct{ workflow, lane, want string }{
 		{"build", "direct", "direct"}, {"build", "single", "single"}, {"build", "multi", "multi"},

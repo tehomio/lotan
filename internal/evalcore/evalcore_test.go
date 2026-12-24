@@ -457,3 +457,24 @@ func TestFixtureBinRefusesPi(t *testing.T) {
 		t.Fatalf("err = %v, want a refusal that the fixture must not provide pi", err)
 	}
 }
+
+func TestPiRunnerResolvesRelativeGraderRoot(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "inputs", "evals", "check.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "echo")}
+	out, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p", GraderRoot: "inputs",
+		Graders: []CodeGrader{{ID: "pkg-script", Command: []string{"sh", "evals/check.sh"}, TimeoutS: 10}}})
+	if err != nil || out.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	if len(out.Graders) != 1 || !out.Graders[0].Passed {
+		t.Fatalf("graders = %+v, want pkg-script to pass with relative GraderRoot", out.Graders)
+	}
+}

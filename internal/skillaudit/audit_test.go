@@ -233,11 +233,12 @@ func TestSiblingCollisionsSkipHiddenAndGenericSkills(t *testing.T) {
 	r = audit(t, filepath.Join(root, ".lotan/skills/audit-b.md"), Options{})
 	wantFindings(t, r, "warning .agents/skills/audit-b/SKILL.md sibling-vocabulary-collision")
 
-	// A user-scope install with only .lotan/skills (no workflows dir) audits.
+	// A user core root with only .lotan/skills (no workflows dir) and the user
+	// render's wrapper audits.
 	home := t.TempDir()
 	write(t, home, map[string]string{
-		".lotan/skills/alpha.md":                    cleanBody,
-		".lotan/pi-resources/skills/alpha/SKILL.md": wrapper("alpha", goodDesc, false),
+		".lotan/skills/alpha.md":                 cleanBody,
+		"rendered/.agents/skills/alpha/SKILL.md": wrapper("alpha", goodDesc, false),
 	})
 	wantFindings(t, audit(t, filepath.Join(home, ".lotan/skills/alpha.md"), Options{}))
 }
@@ -408,17 +409,4 @@ func TestEveryBuiltinMachineRuleHasAnImplementation(t *testing.T) {
 	if _, err := Audit(standalone(t, goodBody, nil), Options{Standards: std}); !errors.Is(err, skillstd.ErrInvalid) {
 		t.Errorf("an unimplemented check must refuse the audit: %v", err)
 	}
-}
-
-func TestUserOnlySourceAuditsWithoutAWrapperAndCollidesWithSiblings(t *testing.T) {
-	const near = "Audits skill packages for standards violations and reports findings. Not for tests."
-	src := ".lotan/skills/lotan-session-handoff.md"
-	root := ownedRoot(t, map[string][2]string{"zz-audit": {near, cleanBody}})
-	write(t, root, map[string]string{src: skillFile("lotan-session-handoff", near+" Also lists costs.", cleanBody)})
-	// The advertised-description finding names the source, not an empty wrapper path.
-	wantFindings(t, audit(t, root, Options{}),
-		"warning "+src+" sibling-vocabulary-collision")
-
-	write(t, root, map[string]string{src: skillFile("lotan-session-handoff", "Adapter for the canonical lotan-session-handoff skill.", cleanBody)})
-	wantFindings(t, audit(t, root, Options{}), "warning "+src+" description-generic")
 }

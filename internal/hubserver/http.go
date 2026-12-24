@@ -121,12 +121,16 @@ type Options struct {
 	// epic merge gate of POST /prs/{number}/merge; nil applies the defaults
 	// (mode "required", max_remediation_rounds 2).
 	AcceptanceResolver AcceptanceResolverFunc
-	// Closeout starts the deterministic archive, rebase and merge pass for
-	// one pull request.
+	// Closeout starts the deterministic archive, conflict-only merge, and push
+	// pass for one pull request.
 	Closeout CloseoutTrigger
 	// Deployer runs trusted server-config deploy adapters
 	// (*hubdeploy.Executor).
 	Deployer Deployer
+	// DeployCommitCheck verifies that a deploy's commit SHA is an ancestor of
+	// the repository's default branch. When nil, deploy and deploy-approval
+	// routes refuse 503 unavailable (fail closed).
+	DeployCommitCheck func(ctx context.Context, repo hubstore.Repo, commit string) error
 	// MaxBranchResets caps the ResetBranch relays per repository branch
 	// (hub_reset_counters) that a supervisor may make; an admin may
 	// override it. Zero means DefaultMaxBranchResets.
@@ -139,6 +143,22 @@ type Options struct {
 	// accepts a Release Please PR with no CI checks (allow_no_checks); nil
 	// means false for every repository.
 	ReleaseAllowNoChecks func(repo hubstore.Repo) bool
+	// ReleasePipelineEnabled reports whether repo has [release_pipeline]
+	// enabled. When nil or returning false for repo, the release pipeline has
+	// no effect on merges, Release Please PRs, approvals or deploys, and
+	// writing calls to the release-plan, qualification and promotion routes
+	// are refused with 409; read routes remain available.
+	ReleasePipelineEnabled func(repo hubstore.Repo) bool
+	// ReleasePipelineRequireAttestation reports whether repo requires a
+	// head_sha-pinned RC qualification attestation before merging a Release
+	// Please PR when ReleasePipelineEnabled is true. When nil, defaults to
+	// true for opted-in repositories.
+	ReleasePipelineRequireAttestation func(repo hubstore.Repo) bool
+	// OnReleaseSoakFailure, when set, is called when a Ring 1 promotion soak
+	// reports failed so the host can run the trusted rollback adapter, file a
+	// caused-by fix bead, and emit supervisor wakes without hubserver importing
+	// hubsupervisor.
+	OnReleaseSoakFailure ReleaseSoakFailureFunc
 	// ApprovalDecided, when set, is called after a human decides a
 	// server-held approval, to wake the server flow waiting on it.
 	ApprovalDecided func(ctx context.Context, a hubstore.Approval)
@@ -148,6 +168,17 @@ type Options struct {
 	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
 	// for Grafana Unified Alerting and Alertmanager push webhooks.
 	AlertWebhooks AlertWebhookHandler
+	// DevOps, when set, authenticates per-repo ingest credentials and
+	// persists reports for POST /api/v1/repos/{repoId}/devops/ingest; nil
+	// answers that route 503. The read routes (GET .../devops/summary,
+	// series, regressions) read Store and answer 501 without one.
+	DevOps DevOpsIngester
+	// DefectWebhooks, when set, enables POST /api/v1/defects/ingest/{source}
+	// for the configured defect webhook sources.
+	DefectWebhooks DefectWebhookHandler
+	// Defects is the server's escaped-defect flow behind the defect, soak,
+	// retro, resume and rollback routes; nil answers them 501.
+	Defects DefectsBackend
 	// Budgets are the rolling 24h caps on governed supervisor actions
 	// (hub_supervisor_budgets); nil means DefaultBudgets.
 	Budgets *Budgets
@@ -173,6 +204,11 @@ type Server struct {
 	// (in-flight re-check, ResolveApproval, row -> merging) across repos; it is
 	// never held across forge I/O.
 	releaseMergeMu sync.Mutex
+	// releaseStateMu guards releaseStateLocks, which serializes per-repository
+	// release-plan, soak-result, and release-train hold/window transitions so
+	// concurrent writers cannot interleave stale snapshots.
+	releaseStateMu    sync.Mutex
+	releaseStateLocks map[string]*sync.Mutex
 }
 
 // New builds a Server with an empty registry.
@@ -398,11 +434,37 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-train", s.handleReleaseTrain)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/holds", s.handleReleaseTrainHolds)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-plans", s.handleReleasePlanList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans", s.handleReleasePlanCreate)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-plans/{planId}", s.handleReleasePlanGet)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/promote", s.handleReleasePlanPromote)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze", s.handleReleasePlanFreeze)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications", s.handleReleaseQualificationRecord)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive", s.handleReleaseQualificationWaive)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-promotions", s.handleReleasePromotionList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result", s.handleReleasePromotionSoakResult)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerGet)
+	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
+	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/devops/ingest", s.handleDevOpsIngest)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/summary", s.handleDevOpsSummary)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/series", s.handleDevOpsSeries)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/regressions", s.handleDevOpsRegressions)
 	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
 	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)
 	m.HandleFunc("GET /api/v1/release-prs", s.handleReleasePRList)
 	m.HandleFunc("GET /api/v1/audit", s.handleAuditList)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/defects", s.handleDefectList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/defects/resume", s.handleDefectResume)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/defects/{defectId}", s.handleDefectGet)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/defects/{defectId}/retro", s.handleDefectRetro)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/soaks", s.handleSoakList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/rollback", s.handleRollback)
+	if s.opts.DefectWebhooks != nil {
+		m.HandleFunc("POST /api/v1/defects/ingest/{source}", s.handleDefectIngest)
+	}
 	if s.opts.AlertWebhooks != nil {
 		m.HandleFunc("POST /api/v1/alerts/webhook/{source}", s.handleAlertWebhook)
 	}

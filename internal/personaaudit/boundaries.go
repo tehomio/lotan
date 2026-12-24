@@ -60,6 +60,9 @@ func (a *auditor) boundaries(p personalint.Persona, scope string) {
 	}
 	if review && p.Agy != nil {
 		for _, tool := range agyMutating {
+			if tool == "run_command" && p.ReviewShell {
+				continue
+			}
 			if containsFold(p.Agy.Tools, tool) {
 				a.addRule(scope, boundaryStandard, p.Agy.Path, 0, "review-agy-mutating-tool",
 					"review persona %q is granted %s in its Agy adapter; a reviewer is read-only", p.Name, tool)

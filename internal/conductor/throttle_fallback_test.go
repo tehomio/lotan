@@ -94,6 +94,7 @@ func healthyProviders(keys ...string) []throttle.ProviderDecision {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Anthropic 95% halt pauses google-ai-ultra fallback admission
 func TestAgyFallbackAnthropicHaltPausesGoogleAIUltra(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -134,6 +135,7 @@ func TestAgyFallbackAnthropicHaltPausesGoogleAIUltra(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Immediate recycling of running native google-ai-ultra Build panes on latch activation
 func TestAgyFallbackRecyclesOnlyNativeGoogleBuildRuns(t *testing.T) {
 	tw := fallbackWorld(t, 6, events.ProviderAnthropic, events.ProviderGoogleAIUltra)
 	tw.manualLatch()

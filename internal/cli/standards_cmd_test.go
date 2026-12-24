@@ -6,6 +6,7 @@ import (
 	"time"
 )
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
 func TestStandardsCheckCleanOnBuiltinManifests(t *testing.T) {
 	if code, out, errs := runCapture(t, "standards", "check"); code != exitOK || errs != "" || !strings.Contains(out, "0 errors") {
 		t.Fatalf("text: code=%d out=%q err=%q", code, out, errs)
@@ -16,6 +17,7 @@ func TestStandardsCheckCleanOnBuiltinManifests(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan standards` cross-suite integrity and staleness subcommand family
 func TestStandardsStatusReportsStaleness(t *testing.T) {
 	t.Cleanup(func(old func() time.Time) func() { return func() { standardsNow = old } }(standardsNow))
 	standardsNow = func() time.Time { return time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC) }

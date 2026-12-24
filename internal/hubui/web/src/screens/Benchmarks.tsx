@@ -484,7 +484,7 @@ export function segmentBoxes(pts: readonly (readonly [number, number])[]): Box[]
 const decimals = (step: number) => Math.min(6, (String(Number(step.toPrecision(3))).split(".")[1] ?? "").length);
 
 /** "Nice" ticks from 0 covering max (steps of 1, 2, 2.5 or 5 x 10^k). */
-function niceTicks(max: number, count: number): number[] {
+export function niceTicks(max: number, count: number): number[] {
   if (!(max > 0)) return [0, 1];
   const raw = max / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -495,7 +495,7 @@ function niceTicks(max: number, count: number): number[] {
 }
 
 /** The element's content width, following resizes; fallback until laid out. */
-function useWidth(ref: RefObject<HTMLElement | null>, fallback: number): number {
+export function useWidth(ref: RefObject<HTMLElement | null>, fallback: number): number {
   const [width, setWidth] = useState(fallback);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -1022,6 +1022,14 @@ interface CompareRef {
   datasetVersion: string;
 }
 
+/** errorText, but a client too old for the benchmark requests gets an upgrade hint. */
+function benchErrorText(err: unknown): string {
+  if (err instanceof ApiError && err.code === "unsupported") {
+    return "This client's lotan version cannot show benchmarks; upgrade it to see them here.";
+  }
+  return errorText(err);
+}
+
 /**
  * Whether a failed compare is the client refusing entries of different dataset
  * versions, which the user may opt to compare anyway: a bad-request naming the
@@ -1067,7 +1075,7 @@ function DiffPanel({ clientId, refs }: { clientId: string; refs: CompareRef[] })
       .then((res) => !stale && setCmp(res))
       .catch((err) => {
         if (stale) return;
-        setError(errorText(err));
+        setError(benchErrorText(err));
         const find = (key: string) => refs.find((r) => refKey(r.ref) === key);
         setMismatch(versionMismatch(err, find(base), find(head)));
       })
@@ -1203,7 +1211,7 @@ export function Benchmarks({ clientId, live }: { clientId: string; live: boolean
             : null;
         setSelected(first);
       })
-      .catch((err) => !stale && setError(errorText(err)));
+      .catch((err) => !stale && setError(benchErrorText(err)));
     return () => {
       stale = true;
     };
@@ -1217,7 +1225,7 @@ export function Benchmarks({ clientId, live }: { clientId: string; live: boolean
     api
       .benchmarkRun(clientId, selected.id, selected.kind)
       .then((res) => !stale && setDetail(res))
-      .catch((err) => !stale && setDetailError(errorText(err)));
+      .catch((err) => !stale && setDetailError(benchErrorText(err)));
     return () => {
       stale = true;
     };

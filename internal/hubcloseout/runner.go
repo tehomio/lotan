@@ -110,7 +110,8 @@ var errStopTick = errors.New("hub epic closeout: rate limited")
 
 // Runner is the server-side closeout loop.
 type Runner struct {
-	o Options
+	o    Options
+	wake chan struct{}
 
 	mu         sync.Mutex
 	retryAfter time.Time
@@ -127,10 +128,19 @@ func New(o Options) *Runner {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &Runner{o: o}
+	return &Runner{o: o, wake: make(chan struct{}, 1)}
 }
 
-// Run runs Tick every Interval until ctx ends.
+// Wake makes Run tick at once rather than at the next Interval, as when a
+// mirror a tick skipped (NoCloneWait) finished its first clone.
+func (r *Runner) Wake() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run runs Tick every Interval, and on Wake, until ctx ends.
 func (r *Runner) Run(ctx context.Context) {
 	t := time.NewTicker(r.o.Interval)
 	defer t.Stop()
@@ -142,6 +152,7 @@ func (r *Runner) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-r.wake:
 		}
 	}
 }
@@ -181,8 +192,12 @@ func (r *Runner) noteRateLimit(err error, fg forge.Forge, now time.Time) bool {
 
 // Tick runs one closeout pass over every repo with an epic drain. A failing
 // repo does not stop the others; the errors are joined. A rate-limited forge
-// ends the tick cleanly and pauses the runner until its retry time.
+// ends the tick cleanly and pauses the runner until its retry time. A repo
+// whose mirror is still being cloned (or backing off after a failed clone)
+// is skipped quietly without waiting, so a slow first clone never delays the
+// repos after it; the mirror logs its own failures.
 func (r *Runner) Tick(ctx context.Context) error {
+	ctx = NoCloneWait(ctx)
 	now := r.o.Now()
 	if r.backingOff(now) {
 		return nil
@@ -200,7 +215,7 @@ func (r *Runner) Tick(ctx context.Context) error {
 		if errors.Is(err, errStopTick) {
 			break
 		}
-		if err != nil {
+		if err != nil && !OnlyMirrorNotReady(err) {
 			errs = append(errs, fmt.Errorf("repo %s: %w", repo.HubRepoID, err))
 		}
 	}
@@ -225,7 +240,7 @@ func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo, now time.Tim
 	if err != nil {
 		return fmt.Errorf("tracker: %w", err)
 	}
-	return r.o.Mirrors.With(repo, func(path string, runner process.Runner) error {
+	return r.o.Mirrors.WithContext(ctx, repo, func(path string, runner process.Runner) error {
 		fg, err := r.o.Forge(repo, path)
 		if err != nil {
 			return fmt.Errorf("forge: %w", err)
@@ -604,8 +619,8 @@ func (k *drainSink) Passed(f closeout.Facts) {
 // Upsert stamps the closeout as the Scheduler's journal fold does (StartedAt
 // carries across same-stage updates, UpdatedAt is now) and persists it. A
 // pr-open closeout of an epic under the acceptance gate is projected onto its
-// acceptance stage first (acceptance-running, -remediating or -escalated
-// while unsatisfied) with the acceptance status, head and round.
+// acceptance stage first (acceptance-queued, -running, -remediating or
+// -escalated while unsatisfied) with the acceptance status, head and round.
 func (k *drainSink) Upsert(next model.EpicCloseout) error {
 	if !k.own {
 		return nil
@@ -756,7 +771,10 @@ func (v *acceptanceView) satisfied() bool {
 }
 
 // stage is the closeout stage an unsatisfied gate projects; "" when
-// satisfied.
+// satisfied. It is acceptance-running only while acceptance_json is running at
+// this head: the dispatcher stamps running when it leases the run and turns
+// it back to pending when the lease drops. A run that is due but not leased
+// yet (no state, an older head, pending) is acceptance-queued.
 func (v *acceptanceView) stage() model.CloseoutStage {
 	switch {
 	case v.corrupt != nil:
@@ -764,13 +782,15 @@ func (v *acceptanceView) stage() model.CloseoutStage {
 	case v.satisfied():
 		return ""
 	case v.state == nil, v.tip != "" && !strings.EqualFold(v.state.HeadSHA, v.tip):
-		return model.CloseoutAcceptanceRunning // not yet run at this head
+		return model.CloseoutAcceptanceQueued // not yet run at this head
 	case v.state.Status == acceptance.StatusEscalated:
 		return model.CloseoutAcceptanceEscalated
 	case v.state.Status == acceptance.StatusRemediating:
 		return model.CloseoutAcceptanceRemediating
-	default:
+	case v.state.Status == acceptance.StatusRunning:
 		return model.CloseoutAcceptanceRunning
+	default:
+		return model.CloseoutAcceptanceQueued
 	}
 }
 
@@ -788,7 +808,13 @@ func (v *acceptanceView) project(next *model.EpicCloseout) {
 		return
 	}
 	next.Stage = stage
-	if stage == model.CloseoutAcceptanceEscalated {
+	if stage == model.CloseoutAcceptanceQueued && v.tip != "" {
+		// Queued at this tip: an older head's status no longer applies.
+		next.AcceptanceStatus, next.AcceptanceHeadSHA = string(acceptance.StatusPending), v.tip
+	}
+	if stage != model.CloseoutAcceptanceEscalated {
+		next.Detail = "" // drop a stale escalation reason
+	} else {
 		switch {
 		case v.corrupt != nil:
 			next.Detail = "corrupt acceptance_json: " + v.corrupt.Error()
@@ -831,7 +857,7 @@ func sameCloseout(a, b model.EpicCloseout) bool {
 
 func isAcceptanceStage(s model.CloseoutStage) bool {
 	switch s {
-	case model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated:
+	case model.CloseoutAcceptanceQueued, model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated:
 		return true
 	}
 	return false

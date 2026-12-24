@@ -129,6 +129,7 @@ func TestDrainAddValidatesAndWithholdsConsentLabels(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain allow` releases a `no-auto` bead inside an epic drain
 func TestDrainAllowWithNoDrainIsRefused(t *testing.T) {
 	opts := admissionOptions(t)
 	expectDrainRefusalText(t, opts, "no drain is active — there is nothing for an allowance to apply to\n", "allow", "x")
@@ -137,6 +138,7 @@ func TestDrainAllowWithNoDrainIsRefused(t *testing.T) {
 	expectDrainRefusalText(t, jsonOpts, "no drain is active — there is nothing for an allowance to apply to\n", "allow", "x")
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan focus` is removed
 func TestFocusCommandIsRemoved(t *testing.T) {
 	opts := admissionOptions(t)
 	fake := beads.NewFake()

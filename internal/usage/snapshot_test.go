@@ -142,6 +142,7 @@ func TestCanonicalSnapshotRoundTripsThroughTheRealCodec(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Each polled account is in exactly one state each poll
 func TestSnapshotFreshnessVectors(t *testing.T) {
 	snap, _, _ := loadCanonical(t)
 	before, _ := EncodeSnapshot(snap, time.UnixMilli(loadVectors(t).Canonical.NowMs))
@@ -176,6 +177,7 @@ func TestSnapshotFreshnessVectors(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Each polled account is in exactly one state each poll
 func TestAtNeverPromotesAndCopiesSamples(t *testing.T) {
 	snap, _, _ := loadCanonical(t)
 	aged := snap.At(time.UnixMilli(1760000000000-1000), 24*time.Hour)
@@ -192,6 +194,7 @@ func TestAtNeverPromotesAndCopiesSamples(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#An unusable or unmatched snapshot yields no fresh readings
 func TestSnapshotMatchVectors(t *testing.T) {
 	snap, _, _ := loadCanonical(t)
 	for _, v := range loadVectors(t).Matches {

@@ -13,10 +13,13 @@ import {
   CloseoutLinks,
   closeoutTone,
   Ids,
+  isWaiting,
   isWedged,
   Pill,
   SharedDrainForms,
   SharedDrainList,
+  WaitingOn,
+  WaitingPill,
   WedgedPill,
   WedgedReason,
 } from "./SharedDrains";
@@ -82,7 +85,10 @@ function Closeout({ c }: { c: DrainCloseout }) {
 
 function DrainItem({ d }: { d: DrainView }) {
   const done = d.done && !d.closeout;
-  const wedged = isWedged(d);
+  // A drain whose epic is blocked waits on its blockers; should a wedged flag
+  // arrive with it, waiting wins, as on a shared drain row.
+  const waiting = isWaiting(d);
+  const wedged = !waiting && isWedged(d);
   return (
     <li className="flex gap-3 px-4 py-3">
       <span
@@ -97,6 +103,7 @@ function DrainItem({ d }: { d: DrainView }) {
           <span className={cx("min-w-0 font-medium break-words", done && "text-muted")}>{d.title}</span>
           <Pill tone="neutral">{d.kind}</Pill>
           <Pill tone="neutral">{d.status}</Pill>
+          {waiting && <WaitingPill />}
           {wedged && <WedgedPill />}
           {done && (
             <Pill tone="ok">
@@ -125,6 +132,11 @@ function DrainItem({ d }: { d: DrainView }) {
           <Ids label="No-auto" ids={d.noAuto ?? []} />
           <Ids label="Post-merge" ids={d.postMerge ?? []} />
         </dl>
+        {waiting && (
+          <div className="mt-2">
+            <WaitingOn beadId={d.id} blockers={d.waitingOn ?? []} />
+          </div>
+        )}
         {wedged && d.wedgedReason && (
           <div className="mt-2">
             <WedgedReason reason={d.wedgedReason} />

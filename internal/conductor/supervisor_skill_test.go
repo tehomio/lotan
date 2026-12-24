@@ -41,6 +41,7 @@ func baselineOf(t *testing.T, f *serveFixture) string {
 
 // TestSupervisorSkillFirstTickWritesBaselineAndBriefsNobody: the first
 // sighting is a baseline, not a change; a private file holds it.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Baseline-first conductor tracking of supervisor skill updates
 func TestSupervisorSkillFirstTickWritesBaselineAndBriefsNobody(t *testing.T) {
 	f := newServeFixture(t)
 	d := &fakeSkillDelivery{}
@@ -66,6 +67,7 @@ func TestSupervisorSkillFirstTickWritesBaselineAndBriefsNobody(t *testing.T) {
 
 // TestSupervisorSkillChangeBriefsOnceAndAdvancesTheBaseline: a moved digest is
 // delivered once, and the next tick with the same digest delivers nothing.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Deduped non-destructive soft-refresh pane brief
 func TestSupervisorSkillChangeBriefsOnceAndAdvancesTheBaseline(t *testing.T) {
 	f := newServeFixture(t)
 	d := &fakeSkillDelivery{}

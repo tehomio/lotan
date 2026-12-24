@@ -61,6 +61,12 @@ type Counts struct{ Matches, Modified, Missing, Unexpected int }
 type Report struct {
 	Target Target
 	Assets []Asset
+	// LegacyUserCore lists, as absolute paths, the files of the legacy
+	// home-root user core (~/.lotan/{skills,scripts,...}, see LegacyUserCore)
+	// still present beside a user Target that carries the user render: each is
+	// reported as a DetailLegacyUserCore warning. It never changes Clean, which
+	// judges the install itself, and never fails verify.
+	LegacyUserCore []string
 }
 
 // Counts tallies the report's assets by state.
@@ -148,9 +154,8 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 		expected[e.Path] = e
 	}
 	var assets []Asset
-	tracking := formulaTracking{root: t.Root}
 	for _, e := range entries {
-		a, err := judgeExpected(t, e, &tracking)
+		a, err := judgeEntry(t, e)
 		if err != nil {
 			return Report{}, err
 		}
@@ -161,14 +166,14 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 		if archive.IsFileRoot(r) {
 			continue
 		}
-		extra, err := unexpectedUnder(t, r, expected, &tracking)
+		extra, err := unexpectedUnder(t, r, expected)
 		if err != nil {
 			return Report{}, err
 		}
 		assets = append(assets, extra...)
 	}
 	if t.Scope == ScopeUser && !slices.Contains(roots, adapters.UserPiAgentsRoot) {
-		extra, err := unexpectedUnder(t, adapters.UserPiAgentsRoot, expected, &tracking)
+		extra, err := unexpectedUnder(t, adapters.UserPiAgentsRoot, expected)
 		if err != nil {
 			return Report{}, err
 		}
@@ -209,7 +214,13 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 		}
 	}
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Path < assets[j].Path })
-	return Report{Target: t, Assets: assets}, nil
+	rep := Report{Target: t, Assets: assets}
+	if home := t.legacyHome(); home != "" {
+		if rep.LegacyUserCore, err = LegacyUserCore(home); err != nil {
+			return Report{}, err
+		}
+	}
+	return rep, nil
 }
 
 // dirAt is a directory reached below a destination root without following a
@@ -444,7 +455,7 @@ func judgeContent(f *os.File, p string, e archive.Entry) (Asset, error) {
 // a symlink, or sits behind a symlinked directory, is one Unexpected asset
 // ("symlink") and is not walked, so a link to a large or foreign tree cannot
 // make verify walk it.
-func unexpectedUnder(t Target, root string, expected map[string]archive.Entry, tracking *formulaTracking) ([]Asset, error) {
+func unexpectedUnder(t Target, root string, expected map[string]archive.Entry) ([]Asset, error) {
 	dest, rel := t.Split(root)
 	if dest == "" { // a harness root whose directory was never resolved
 		return nil, nil
@@ -470,12 +481,7 @@ func unexpectedUnder(t Target, root string, expected map[string]archive.Entry, t
 	case fd < 0:
 		return nil, nil
 	}
-	// A payload source checkout carries the user-only skill sources as
-	// canonical payload that no repo scope installs; a consumer repo does not.
-	w := unexpectedWalk{root: root, expected: expected, skipUserOnly: t.Scope == ScopeRepo && IsPayloadSource(t.Root)}
-	if root == formulasRoot && t.Scope == ScopeRepo {
-		w.formulas = tracking
-	}
+	w := unexpectedWalk{root: root, expected: expected}
 	out, err := w.walk(fd, "", 0)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", dir, err)
@@ -505,12 +511,9 @@ func openRoot(d dirAt, name, dir string) (fd int, detail string, err error) {
 
 // unexpectedWalk holds the state that stays fixed across one walk for
 // unexpected files: the walked root and the payload entries that are expected.
-// skipUserOnly leaves adapters.IsUserOnlySkillPath sources unreported.
 type unexpectedWalk struct {
-	root         string
-	expected     map[string]archive.Entry
-	formulas     *formulaTracking
-	skipUserOnly bool
+	root     string
+	expected map[string]archive.Entry
 }
 
 // walk lists the unexpected files under the directory fd (which it
@@ -534,9 +537,6 @@ func (w unexpectedWalk) walk(fd int, prefix string, depth int) (_ []Asset, err e
 			if archive.IsSkippedDir(ent.Name()) || archive.IsSkillTestPath(root+"/"+r) {
 				continue
 			}
-			if w.skipUserOnly && adapters.IsUserOnlySkillPath(root+"/"+r) {
-				continue
-			}
 			if depth+1 > maxWalkDepth {
 				out = append(out, Asset{Path: root + "/" + r, State: Unexpected, Detail: detailTooDeep})
 				continue
@@ -549,24 +549,6 @@ func (w unexpectedWalk) walk(fd int, prefix string, depth int) (_ []Asset, err e
 				out = append(out, more...)
 				continue
 			}
-		}
-		if w.formulas != nil && ent.Type().IsRegular() {
-			rel := root + "/" + r
-			if _, carried := expected[rel]; !carried {
-				a, handled, err := w.formulas.unexpected(fd, ent.Name(), rel)
-				if err != nil {
-					return nil, err
-				}
-				if handled {
-					if a.State != "" {
-						out = append(out, a)
-					}
-					continue
-				}
-			}
-		}
-		if w.skipUserOnly && adapters.IsUserOnlySkillPath(root+"/"+r) {
-			continue
 		}
 		if a, ok := unexpectedAsset(root, r, !ent.Type().IsRegular(), expected); ok {
 			out = append(out, a)

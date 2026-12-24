@@ -49,9 +49,9 @@ func (a *auditor) auditSkill(s skilllint.Skill) {
 }
 
 // advertisedPath is where a skill's description lives: the wrapper of an
-// owned skill, else SKILL.md (or the source of a wrapperless user-only skill).
+// owned skill, else SKILL.md.
 func advertisedPath(s skilllint.Skill) string {
-	if s.Owned && s.Wrapper != "" {
+	if s.Owned {
 		return s.Wrapper
 	}
 	return s.Path

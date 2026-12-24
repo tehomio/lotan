@@ -23,6 +23,7 @@ func sessionTID(t *testing.T, h string) trace.TraceID {
 	return id
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Session trace per work session (R1)
 func TestSessionFromRecordsPicksTheLastOpeningWithATraceID(t *testing.T) {
 	t1, t2 := sessionTID(t, sessionT1), sessionTID(t, sessionT2)
 	prevSpan := telemetry.DeriveSpanID(t1, telemetry.IdentityRun)
@@ -81,6 +82,7 @@ func TestSessionFromRecordsPicksTheLastOpeningWithATraceID(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Previous-session link (R1)
 func TestSessionPreviousRequiresBothValidIDs(t *testing.T) {
 	validSpan := telemetry.DeriveSpanID(sessionTID(t, sessionT1), telemetry.IdentityRun).String()
 	cases := map[string]map[string]any{

@@ -47,6 +47,7 @@ func TestPersonaFromLabels(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Persona labels are data labels
 func TestPersonaLabelIsData(t *testing.T) {
 	t.Run("tokens", func(t *testing.T) {
 		for _, l := range []string{
@@ -112,6 +113,7 @@ func TestPersonaLabelIsData(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Persona labels are data labels
 func TestPersonaLabelControlBearing(t *testing.T) {
 	for _, l := range []string{"persona:mid\x1c", "persona\u0085:mid", "persona\x1c:mid"} {
 		t.Run(fmt.Sprintf("%q", l), func(t *testing.T) {

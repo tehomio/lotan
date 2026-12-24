@@ -2,38 +2,55 @@
 
 Lotan was built for one solo operator on a trusted LAN. This page covers the
 settings that make it safe on a corporate workstation and in a company
-repository: zero-commit stealth onboarding, hardened defaults, enterprise LLM
-bindings, layered overlays, review policy, the forge review loop, API spend
-caps, OS sandboxing and notifications. Every key named here is read by the Go
-code under `internal/` and `cmd/`; the detailed reference for each table stays
-in the linked page.
+repository: consumer zero-commit onboarding, dotfiles backup of
+`~/.lotan/overlay`, hardened defaults, enterprise LLM bindings, layered
+overlays, review policy, the forge review loop, API spend caps, OS sandboxing
+and notifications. Every key named here is read by the Go code under `internal/`
+and `cmd/`; the detailed reference for each table stays in the linked page.
 
 ## Where settings may live
 
-Layers, lowest precedence first (`internal/config/load.go`):
+Only `config.toml` has machine-local layers, because only it carries machine
+paths (worker commands, token files). Layers, lowest precedence first
+(`internal/config/load.go`):
 
 1. built-in defaults;
-2. `~/.lotan/config.toml`, the user-global file (private `0600`, a regular
-   file, never a symlink; refused otherwise without decoding). It lives under
-   `~/.lotan`;
-3. `.agents/lotan.toml`, the committed policy (the legacy
+2. `~/.lotan/overlay/config.toml` — portable user-global layer (private `0600`,
+   regular file, never a symlink; backed up in dotfiles);
+3. `~/.lotan/config.toml` — machine-local user-global layer (private `0600`,
+   regular file, never a symlink);
+4. `.agents/lotan.toml` — optional committed policy (the legacy
    `.agents/scheduler.toml` is read while `lotan.toml` is absent; both present
    is refused);
-4. `~/.lotan/repos/<key>/config.toml`, the per-repository home-local layer
-   (`lotan config --paths` prints the exact path);
-5. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
-6. `--config PATH`.
+5. `~/.lotan/overlay/repos/<key>/config.toml` — portable per-repository user
+   layer, keyed by lowercase `owner/repo` from `origin` (`<owner>/<repo>` on
+   `github.com`, `<host>/<owner>/<repo>` with port stripped on other hosts;
+   falls back to the 64-hex `repo_key` path hash when `origin` is absent, local,
+   unparseable or unsafe). Same `0600` private regular-file rule;
+6. `~/.lotan/repos/<hash>/config.toml` — machine-local per-repository layer
+   (`local_config` in `lotan config --paths`, keyed by the 64-hex SHA-256 of the
+   Git common dir);
+7. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
+8. `--config PATH`.
 
 `$LOTAN_WORKER_CMD` (legacy `$TEVEL_SCHEDULER_WORKER_CMD`) overrides
-`[worker] command` only. A `LOTAN_*` variable wins over its legacy spelling. Tier, lifecycle,
-overlay and price files have their own layers, described in their sections below.
+`[worker] command` only. A `LOTAN_*` variable wins over its legacy spelling.
 
-A committed `.agents/scheduler.toml` is judged by an explicit **allowlist**, not a
+`lifecycle.toml`, `tiers.toml`, `agy-tiers.toml` and `blast-radius.toml` have
+no machine-local layer; they resolve in four layers, lowest precedence first:
+core (`~/.lotan/user-assets/.lotan/adapters/` in consumer/user scope, or the
+checkout in `tehomio/lotan`), `~/.lotan/overlay/<file>`, optional committed
+`.agents/<file>`, and `~/.lotan/overlay/repos/<key>/<file>`. Overlays resolve in
+two user layers only: `~/.lotan/overlay/` then `~/.lotan/overlay/repos/<key>/`
+(there is no committed `.agents/overlay/` layer). Price files and other
+per-feature layers are described in their sections below.
+
+A committed `.agents/lotan.toml` is judged by an explicit **allowlist**, not a
 denylist. Every key it may define is listed in `committableKeys`
 (`internal/config/enterprise.go`); every other key the schema knows, and every key a
 future release adds, is local-only. A committed layer that defines one is refused
 before it is decoded (exit code `2`), naming the file, the dotted key and
-`~/.shachar/repos/<key>/config.toml`, never the value. Empty table headers and retired
+`~/.lotan/repos/<hash>/config.toml`, never the value. Empty table headers and retired
 keys keep their existing behaviour.
 
 The committable keys are the policy a repository legitimately shares: the poll
@@ -41,16 +58,25 @@ interval, `[git]`, `[forge.review_loop]`, `[forge] type`, `[worktree]` branch an
 templates (`branch_template`, `base_ref`, `epic_branch_template`, `remove_on_archive`,
 sweep settings), `[selection]`, `[stall]`, `[reap]`, `[reload] enabled`, `[refresh]`,
 `[prompts]` (relative repo globs only), `[telemetry] enabled` and `attributes`,
-`[spawn_budget]`, `[top_tier]`, `[tracker] shape`, its commit interval and its
-`server_host`, `server_port` and `server_database`, the `[zellij]` markers,
+`[spawn_budget]`, `[top_tier]`, the `[tracker]` commit interval, the `[zellij]` markers,
 `[worker] orchestrator_persona` and `research_persona`, `antigravity.default_family`,
 and the `[usage]` rotation keys (`auth_keys`, `provider_weights`, `discover_accounts`,
 `poll_seconds`, `stale_after_seconds`, `handoff_grace_seconds`). This list is a
 summary: `committableKeys` in `internal/config/enterprise.go` is authoritative.
+The `[repo]` table (`mode`), committed `[tracker]` `shape`, `server_host` and
+`server_port`, and `server_database` in any layer are retired (warned about once
+per layer and ignored): the tracker identity comes from the user config layers
+and `.beads/metadata.json` (see [`[tracker]`](./scheduler-configuration-zellij-1.md#tracker)).
+Placing any lifecycle table (`quality_gates`, `prepare`, `terminal_gate`,
+`handoff`, `deploy_adapter`, `security_trigger`, `package_owners`, `review`,
+`hooks`, `release`, `acceptance`, `spec_tests`, `architecture`, `ux`) in a
+`config.toml` or `.agents/lotan.toml` layer emits one warning per layer naming
+the table and `lifecycle.toml`, and is reported by `lotan verify` (exit `1`),
+without blocking config load.
 
 These are local-only, and a committed layer that sets them is refused:
 
-- `state_dir`, `[repo] mode`, `[server]`, `[update]`, `[notifications]`,
+- `state_dir`, `[server]`, `[update]`, `[notifications]`,
   `[tracker.external]`, `[guardrails]`, `[compact]`, `[multiplexer]`, `[supervisor]`
   (including every `[supervisor.<plugin>]` table, `[supervisor.plugins.<name>]` and
   `[supervisor.runtime]`, see [Supervisor plugins](#supervisor-plugins) and
@@ -65,8 +91,9 @@ These are local-only, and a committed layer that sets them is refused:
 
 Committed `.agents/tiers.toml` refuses the whole `[providers.*]` table (see
 [Enterprise LLM bindings](#enterprise-llm-bindings)). A committed
-`.agents/lifecycle.toml` refuses `release.command` and `release.mode = "command"`,
-and `"command"` in `release.allowed` (see [Review stances and lifecycle hooks](#review-stances-and-lifecycle-hooks)).
+`.agents/lifecycle.toml` refuses `release.command`, `release.mode = "command"`,
+and `"command"` in `release.allowed`, and warns on and ignores `deploy_adapter`
+(see [Review stances and lifecycle hooks](#review-stances-and-lifecycle-hooks)).
 Lifecycle hooks are the exception: a committed `[hooks]` table is allowed and runs
 only inside the sandboxed worktree, so review it like code.
 
@@ -90,6 +117,7 @@ connection reads.
 | `[server] auto_start` | `false` | `true`, to start a missing hub |
 | `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.lotan/server.token` | unchanged |
 | `[server] admin_token_file` | unset: supervisor and admin commands read `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else this, else `token_file` | the hub's admin token file when `token_file` holds a per-worker token (strict worker auth); worker loops never read it (local-only) |
+| `[server] supervisor_token_file` | unset: the supervisor's hub token is this file, overridden by `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` (a path, not a secret); same file rules as `admin_token_file` (non-empty path, no control characters) | a `0600` file holding the supervisor's named token; local-only (a committed `.agents/lotan.toml` setting it is refused with exit code 2); unreadable inside a worker sandbox, like the admin token files |
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
@@ -116,66 +144,105 @@ override a user-global `false`.
   counts, and acts only after a typed confirmation on a terminal, with every loop
   and `lotan-server` stopped first. `--rollback-state` reverses it.
 
-## Stealth solo-IC setup
+## Consumer zero-commit onboarding
 
-Use stealth when the company checkout must not contain Lotan files. Run this
-inside the repository, once per checkout:
+Every repository except `tehomio/lotan` (detected by `config.IsLotanSource`: a
+regular `internal/payload/gen/main.go` plus a `github.com` `tehomio/lotan`
+`origin` or `upstream` remote) is a consumer and runs from user scope with
+nothing committed. Run this inside the repository, once per checkout:
 
 ```sh
-lotan init --stealth --yes
+lotan init --yes
 ```
 
-It writes nothing in the checkout (`git status --porcelain` stays empty and
-`.gitignore` is untouched). Under `~/.lotan/`:
+The `--stealth` flag was removed and exits `2` naming the plain command, as does
+`--user` on `activate` and `tiers resolve`. On `init`, `update` and `verify` the hidden
+`--user` is a deprecated alias for the user scope (older releases still send it): it works
+anywhere, never reads the repository for scope, assets, registration, migration guards or configuration, and prints one deprecation line. Only the process-wide telemetry export policy still honours the repository's `[telemetry] enabled = false` opt-out, read-only; `init --user`'s `telemetry` report covers the user layers alone, not that policy. `[repo] mode` is retired (warned about once and ignored).
 
-- core assets go to `user-assets/`, and harness assets to the harness's user
-  directory, as `--user` places them;
-- `bd` is initialized at `repos/<key>/tracker/` with the core and overlay
-  formulas;
-- adapters are rendered to `repos/<key>/rendered/`, with core pointers rewritten
-  to absolute `user-assets/.lotan/...` paths, plus an activated
-  `.pi/settings.json`;
-- `[repo] mode = "stealth"` and `[tracker] shape = "local"` are added to
-  `repos/<key>/config.toml` when unset.
+`lotan init --yes` writes nothing in the checkout (`HEAD`, `git ls-files`,
+`git status --porcelain` and `.gitignore` stay untouched). Under `~/.lotan/` and
+`~/.beads/`:
 
-`--stealth` does not combine with `--user`, `--migrate-state`, `--rollback-state`
-or `--seed-local-telemetry`. Init writes no `[server]` table: the hub opt-ins stay
-in `~/.lotan/config.toml`, not in `repos/<key>/config.toml`. Without `--yes` it asks on a terminal and refuses when stdin is not one.
+- one-time migration (`install.MigrateUserLayout`) snapshots `~/.lotan/overlay`
+  and copies forward any legacy user layer files (and seeds committed overlay /
+  deploy / blast-radius / `[tracker]` settings once when user layers set none);
+- core assets go to `~/.lotan/user-assets/` with repo-relative `.lotan/`
+  references rewritten to absolute paths, formulas go to `~/.beads/formulas/`,
+  and harness assets (Pi extension, inlined Pi and agy persona agents, plus
+  per-repository agy overlay agents `agy-ovl-<h8>-<name>.md`) go to the
+  harness user directories;
+- the user-wide suite renders to `~/.lotan/user-assets/rendered/` (and user Pi
+  bindings merge into `$PI_CODING_AGENT_DIR/settings.json`);
+- the repository's adapters (composing `~/.lotan/overlay/` and
+  `~/.lotan/overlay/repos/<key>/`) and activated `.pi/settings.json` render to
+  `~/.lotan/repos/<hash>/rendered/`;
+- `bd init` runs at `~/.lotan/repos/<hash>/tracker/` **only** when the checkout
+  has no `.beads/`; otherwise Lotan uses `<checkout>/.beads/`;
+- `~/.lotan/repos.json` is touched, and untracked legacy checkout `.lotan/`,
+  `.beads/formulas/{lotan,mol-lotan}-*` and marker-bearing `.agents/` wrappers
+  are retired when no run is live.
+
+Init writes no `[server]` table and no `[tracker]` shape: hub opt-ins stay in
+`~/.lotan/config.toml` and tracker identity comes from the user config layers
+(default `local`) plus `.beads/metadata.json`. Without `--yes` it asks on a
+terminal and refuses when stdin is not one.
 
 Setup also probes the host for a sandbox. When a backend is available, init
-writes `[worker.sandbox] backend = "auto"` to `repos/<key>/config.toml` if the
-key is unset (and on Linux, when both `bwrap` and `pasta` are detected, also
-writes `network = "isolated"` if `network` is unset). When none is available, it leaves `backend` unset and prints a
-warning that workers run unconfined until you install one. Re-running init
-does not change an existing value. The output and JSON carry `sandbox_backend`
-and `sandbox_warning`. See [OS sandboxing](#os-sandboxing).
+writes `[worker.sandbox] backend = "auto"` to `~/.lotan/repos/<hash>/config.toml`
+if the key is unset (and on Linux, when both `bwrap` and `pasta` are detected,
+also writes `network = "isolated"` if `network` is unset). When none is
+available, it leaves `backend` unset and prints a warning that workers run
+unconfined until you install one. Re-running init does not change an existing
+value. The output and JSON carry `sandbox_backend` and `sandbox_warning`. See
+[OS sandboxing](#os-sandboxing).
 
-At runtime `lotan worker` exports `LOTAN_STEALTH=1`, `BEADS_DIR`,
-`LOTAN_TRACKER_DIR`, `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT` and
-`LOTAN_OPENSPEC_ROOT`, so the agent finds its assets and tracker outside the
-checkout. The sandbox must list the tracker in `extra_rw_paths` if an agent
-writes there (see [OS sandboxing](#os-sandboxing)). `LOTAN_OPENSPEC_ROOT` points at
-`repos/<key>/openspec/`; init does not create it.
+At runtime `lotan worker` in any consumer repository exports
+`LOTAN_ASSETS_ROOT` (`~/.lotan/user-assets`), `LOTAN_RENDERED_ROOT`
+(`~/.lotan/repos/<hash>/rendered`), `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT`
+(`<checkout>/openspec`) and, only when the tracker is externalized, `BEADS_DIR`,
+so the agent finds its assets and tracker outside the checkout (`LOTAN_STEALTH`
+was removed). An externalized tracker is writable inside the sandbox
+automatically (see [OS sandboxing](#os-sandboxing)).
 
-`[repo] mode` is `auto` (default), `stealth` or `committed`. Under `auto`, a
-checkout with `.lotan/` is committed and resolves as before; one without it
-reads its suite and tier ladder from `user-assets/`. Use `mode = "committed"` to
-pin the repository-local layout.
+**What a consumer repository may commit vs what is ignored.** Lotan ships sane
+defaults so a consumer repository needs zero committed Lotan files. A repository
+*may* optionally commit allowlisted settings in `.agents/lotan.toml`,
+`.agents/lifecycle.toml` (for code-coupled settings such as `[ux]` or
+`[architecture]`) and `.agents/tiers.toml` (no `[providers.*]`). A committed
+`.agents/overlay/` and a committed `.pi/settings.json` are **never read** in a
+consumer repository, and a forged `internal/payload/gen/main.go` without a
+`tehomio/lotan` remote stays in consumer scope. `lotan verify` reports leftover
+committed `.lotan/**`, marker-bearing `.agents/{agents,agy-agents,skills}`,
+`.beads/formulas/lotan-*`, `.agents/overlay/`, Lotan keys in `.pi/settings.json`,
+non-allowlisted committed keys, misplaced lifecycle tables, legacy user core
+files, unmigrated legacy layer files and per-repo overlay formulas.
 
-**What stealth ignores.** Once trusted local layers resolve `[repo] mode = "stealth"`
-(and during `init --stealth` before that key is written), Shachar reads nothing from
-the checkout's Shachar files. It skips the committed `.agents/scheduler.toml`,
-`.agents/lifecycle.toml`, `.agents/tiers.toml`, `.agents/overlay/` and `.pi/settings.json`
-in every loader: config, tracker, telemetry, lifecycle (including `status` and `verify`),
-tiers, adapter render, orchestrator binding and epic closeout. It loads only
-`~/.shachar/user-assets`, `~/.shachar/*` and `~/.shachar/repos/<key>/*`. A hostile or
-malformed committed file therefore cannot stop `shachar init --stealth --yes` or
-`shachar status`, and `git status --porcelain` stays empty. Trusted home overlays and
-home tier files still apply in stealth mode; only `.agents/overlay/` is ignored.
+### Dotfiles backup of `~/.lotan/overlay`
+
+`~/.lotan/overlay/` holds all portable user-level Lotan configuration and
+overlays, keyed by `owner/repo` under `repos/<owner>/<repo>/` rather than
+machine-specific checkout path hashes:
+
+- `~/.lotan/overlay/config.toml` — portable global settings (for example
+  `[usage] auth_keys` and `[tracker]` `shape`, `server_host`, `server_port`)
+- `~/.lotan/overlay/{lifecycle,tiers,agy-tiers,blast-radius,overlay}.toml` and
+  global `personas/`, `skills/`, `workflows/`, `scripts/`
+- `~/.lotan/overlay/repos/<owner>/<repo>/` — per-repository portable settings
+  (`config.toml`, `lifecycle.toml`, `tiers.toml`, `agy-tiers.toml`,
+  `blast-radius.toml`, `overlay.toml`, `personas/`, `deploy/`, and so on)
+
+Back up `~/.lotan/overlay/` in a private dotfiles repository and **copy** files
+into place with directories `0700` and files `0600` (never symlink: Lotan
+enforces the private regular-file rule on user layers). In the personal dotfiles
+repository, `--personal` (replacing `--personal-pi`) copies `lotan/overlay/`
+into `~/.lotan/overlay/` with `0700`/`0600` permissions. Never back up
+machine-local files (`~/.lotan/config.toml`, `~/.lotan/repos/<hash>/config.toml`,
+runtime state, tokens or rendered outputs) in dotfiles.
 
 For the file-level detail of each step, see
 [Installing and checking the asset suite](./scheduler.md#installing-and-checking-the-asset-suite)
-and [the payload roots](./scheduler-payload.md#overlays-and-stealth-asset-roots).
+and [the payload roots](./scheduler-payload.md#overlays-and-asset-roots).
 
 ## Multi-harness workers
 
@@ -184,9 +251,9 @@ retired `agy` value reads as `pi` with a warning.
 
 | `harness` | Command must start with | Harness-specific flags and mounts |
 |---|---|---|
-| `pi` | `pi` or a literal absolute path to it | `--skill <rendered>/.agents/skills`; model and effort come from `<rendered>/.pi/settings.json` |
-| `claude` | `claude` or a literal absolute path | `--add-dir <rendered>/.claude` |
-| `codex` | `codex` or a literal absolute path | `CODEX_HOME=<rendered>/.codex`; `-c model=…` and `-c model_reasoning_effort=…` when placeholders resolve |
+| `pi` | `pi` or a literal absolute path to it | one `--skill <rendered>/.agents/skills/<name>` per rendered skill the worktree does not commit as `.agents/skills/<name>/SKILL.md`; model and effort come from `<rendered>/.pi/settings.json`, else the tier ladder (a consumer's committed `.pi/settings.json` is never read) |
+| `claude` | `claude` or a literal absolute path | `--add-dir <rendered>/.claude` when it exists |
+| `codex` | `codex` or a literal absolute path | `CODEX_HOME=<rendered>/.codex` when it exists; `-c model=…` and `-c model_reasoning_effort=…` when placeholders resolve |
 | `generic` | any literal executable with no `{`/`}` and no `..` element | none |
 
 Command validation is `requireHarnessCommand` in `internal/config/types.go`.
@@ -196,27 +263,31 @@ enforce the orchestrator floor (`[worker] orchestrator_persona`).
 
 ### Enterprise LLM bindings
 
-Tiers are four layers, merged key by key (`internal/tiers/load.go`): the shipped
-`.lotan/adapters/tiers.toml`, `~/.lotan/tiers.toml`, the committed
-`.agents/tiers.toml`, and `~/.lotan/repos/<key>/tiers.toml`. Each provider is a
-`[providers.<name>]` table, and a tier binding refers to it by name. `[providers.*]`
-is local-only: it is refused in `.agents/tiers.toml`, in `.lotan/adapters/tiers.toml`
-whenever the core root is the repository itself, and by `Parse`. Define providers only in
-the two home files:
+Tiers are four layers, merged key by key (`internal/tiers/load.go`): core
+(`~/.lotan/user-assets/.lotan/adapters/tiers.toml` in consumer/user scope, or
+the checkout's `.lotan/adapters/tiers.toml` in `tehomio/lotan`),
+`~/.lotan/overlay/tiers.toml`, optional committed `.agents/tiers.toml`, and
+`~/.lotan/overlay/repos/<key>/tiers.toml` (`agy-tiers.toml` follows the same
+four layers). Each provider is a `[providers.<name>]` table, and a tier binding
+refers to it by name. `[providers.*]` is local-only: it is refused in
+`.agents/tiers.toml`, in `.lotan/adapters/tiers.toml` whenever the core root is
+the repository itself, and by `Parse`. Define providers only in the two user
+layers:
 
 ```toml
-# ~/.lotan/tiers.toml (trusted, user-global)
+# ~/.lotan/overlay/tiers.toml (trusted, user-global)
 [providers.corp-bedrock]
 backend = "bedrock"
 region = "us-east-1"
 auth_env = ["AWS_PROFILE"]   # names copied from the launching environment
 ```
 
-The two home files, `~/.shachar/tiers.toml` and `~/.shachar/repos/<key>/tiers.toml`,
-are read only when they are private regular files: mode `0600`, owned by you, not a
-symlink and not hard-linked. Any other mode or ownership fails closed naming the file.
-Directories below `~/.shachar` must be `0700` and owned by you; `~/.shachar` and your home
-directory must be owned by you and not writable by group or others (`~/.shachar` itself may
+The two user files, `~/.lotan/overlay/tiers.toml` and
+`~/.lotan/overlay/repos/<key>/tiers.toml`, are read only when they are private
+regular files: mode `0600`, owned by you, not a symlink and not hard-linked. Any
+other mode or ownership fails closed naming the file. Directories below
+`~/.lotan` must be `0700` and owned by you; `~/.lotan` and your home directory
+must be owned by you and not writable by group or others (`~/.lotan` itself may
 be `0755`).
 
 Accepted `backend` values: `anthropic`, `openai`, `google`, `bedrock`, `vertex`,
@@ -254,8 +325,17 @@ The environment a pane gets is then built in this order, later entries winning:
 2. the provider binding's harness variables for the pane's provider
    (`harnessEnv`, from `[providers.*]`), so a tier binding is never clobbered by a
    local `env` key;
-3. the stealth variables (`SHACHAR_STEALTH`, `BEADS_DIR`, `SHACHAR_ASSETS_ROOT` and
-   so on), in stealth mode only.
+3. the consumer asset-root variables (`LOTAN_ASSETS_ROOT`,
+   `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT`, and
+   `BEADS_DIR` when the tracker is externalized), in consumer scope;
+4. `LOTAN_TRACKER_IDENTITY`, in every scope: the tracker shape, host and port the
+   launcher resolved from the user layers, as `{"shape":"local"}` or
+   `{"shape":"server","server_host":"...","server_port":N}` (empty when the identity is
+   invalid). A sandbox masks `~/.lotan`, so a pane's `lotan tracker commit` reads this
+   instead of the user layers; `config.toml` itself, which may hold `[worker.env]`
+   secrets, is never bound into a pane. It is honoured only with `LOTAN_RUN` set and
+   `LOTAN_REPO` naming the same repository, and a malformed value is refused as
+   `identity-invalid`.
 
 A `[worker] env` key that matches `[worker.env_policy] deny` is refused at load, naming
 `worker.env.<key>` and not its value. Because that refusal happens at load, a local
@@ -264,12 +344,18 @@ A `[worker] env` key that matches `[worker.env_policy] deny` is refused at load,
 ## Layered overlays
 
 An overlay replaces or extends a core skill, workflow, persona, formula or
-script without editing the core tree. Three layers compose in order:
-`~/.lotan/overlay/` (trusted), `.agents/overlay/` (committed, untrusted) and
-`~/.lotan/repos/<key>/overlay/` (trusted). Each layer has an `overlay.toml`
-whose entries are keyed by kind (`[skills.<name>]`, `[workflows.<name>]`,
-`[personas.<name>]`, `[formulas.<name>]`, `[scripts.<name>]`) and whose bodies
-sit beside it (`skills/<name>.md`, `personas/<name>.md`, and so on).
+script without editing the core tree. Overlays are user-level only and compose
+in two layers: `~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/` (there is
+no committed `.agents/overlay/` layer; a committed `.agents/overlay/` is never
+read and is reported by `lotan verify`). The overlay walker ignores the reserved
+root entries `repos/`, `config.toml`, `lifecycle.toml`, `tiers.toml`,
+`agy-tiers.toml` and `blast-radius.toml`. `deploy/` is allowed only in the
+per-repository user layer, and per-repository overlay formulas are refused
+(global overlay formulas go to `~/.beads/formulas/`). Each layer has an
+`overlay.toml` whose entries are keyed by kind (`[skills.<name>]`,
+`[workflows.<name>]`, `[personas.<name>]`, `[formulas.<name>]`,
+`[scripts.<name>]`) and whose bodies sit beside it (`skills/<name>.md`,
+`personas/<name>.md`, and so on).
 
 | `mode` | Kinds | Behaviour |
 |---|---|---|
@@ -303,31 +389,39 @@ Team checklist: every migration has a rollback step; secrets never appear in log
 ## Review stances and lifecycle hooks
 
 `lifecycle.toml` controls how a run is reviewed and which gates it passes
-through. Its layers resolve in this order (`internal/lifecycleconfig`):
-core `.lotan/adapters/lifecycle.toml`, then `~/.lotan/lifecycle.toml`, then
-`.agents/lifecycle.toml`, then `~/.lotan/repos/<key>/lifecycle.toml`, then the
-bead's `gate:*` and `handoff:*` labels. The two home files must be `0600`, owned by you,
-and not symlinks or hard links; otherwise resolution fails closed naming the file. The
+through. Its layers resolve in this order (`internal/lifecycleconfig`): core
+(`.lotan/adapters/lifecycle.toml` under `~/.lotan/user-assets/` in consumer/user
+scope, or the checkout in `tehomio/lotan`), then
+`~/.lotan/overlay/lifecycle.toml`, then optional committed
+`.agents/lifecycle.toml`, then `~/.lotan/overlay/repos/<key>/lifecycle.toml`,
+then the bead's `gate:*` and `handoff:*` labels. `deploy_adapter` is local-only
+in user lifecycle layers (`"deploy"`, or the legacy alias
+`".agents/overlay/deploy"` with a warning; resolves to `<RepoLayerDir>/deploy`,
+which must be a directory; warned and ignored if committed). The two user files
+must be `0600`, owned by you, and not symlinks or hard links; otherwise
+resolution fails closed naming the file. The
 directories above them follow the same rule as the tier files: every directory below
 `~/.lotan` must be `0700` and owned by you, and `~/.lotan` and your home directory
 must not be writable by group or others.
 
-A committed `.agents/lifecycle.toml` is tighten-only against the user-global file. It
-cannot weaken `terminal_gate.default` (order: `commit` > `draft-pr` > `ready-pr` >
-`merged-pr`), re-admit a token that `~/.lotan/lifecycle.toml`'s `terminal_gate.allowed`
-excludes, weaken `review.stance` (`regulated` > `enterprise` > `pragmatic`), or lower
+A committed `.agents/lifecycle.toml` is tighten-only against the user-global file
+(`~/.lotan/overlay/lifecycle.toml`). It cannot weaken `terminal_gate.default`
+(order: `commit` > `draft-pr` > `ready-pr` > `merged-pr`), re-admit a token that
+`~/.lotan/overlay/lifecycle.toml`'s `terminal_gate.allowed` excludes, weaken
+`review.stance` (`regulated` > `enterprise` > `pragmatic`), or lower
 `review.rounds`. When it attempts one, the value stays at the user-global setting and
-its source reads `global`. A stricter committed value still applies. The home-local
-layer keeps full override power.
+its source reads `global`. A stricter committed value still applies. The
+per-repository user layer (`~/.lotan/overlay/repos/<key>/lifecycle.toml`) keeps full
+override power.
 
 Command-mode release is local-only. `release.command` and `release.mode = "command"`
 are refused in `.agents/lifecycle.toml` and in a repo-backed
 `.lotan/adapters/lifecycle.toml`, and `"command"` in `release.allowed` is refused in
-`.agents/lifecycle.toml`. The command must come from `~/.lotan/lifecycle.toml` or
-`~/.lotan/repos/<key>/lifecycle.toml`. At closeout it runs as `sh -c` with the worker
-environment policy applied (`[worker.env_policy]`, default `scrub`), plus the five
-`LOTAN_*` probe variables, so ambient credentials such as `AWS_SECRET_ACCESS_KEY` are
-not inherited.
+`.agents/lifecycle.toml`. The command must come from
+`~/.lotan/overlay/lifecycle.toml` or `~/.lotan/overlay/repos/<key>/lifecycle.toml`.
+At closeout it runs as `sh -c` with the worker environment policy applied
+(`[worker.env_policy]`, default `scrub`), plus the five `LOTAN_*` probe variables,
+so ambient credentials such as `AWS_SECRET_ACCESS_KEY` are not inherited.
 
 Server-side Release Please automation is also trusted-only: per-repository
 release policy (`mode`, `workflow_name`, `release_pr_merge`, `allow_no_checks`,
@@ -506,7 +600,7 @@ backend = "auto"          # none (default) | auto | sandbox-exec | bwrap | comma
 network = "none"          # full (default) | isolated | none | proxy-only
 allow_host_ports = []     # local-only TCP ports (1..65535) forwarded into network = "isolated"
 proxy = "http://proxy.corp.example:3128"   # upstream for network = "proxy-only"
-extra_rw_paths = ["~/shared-assets"]    # a directory outside ~/.lotan the agent writes (stealth tracker/OpenSpec roots are exposed automatically)
+extra_rw_paths = ["~/shared-assets"]    # a directory outside ~/.lotan the agent writes (consumer externalized tracker and OpenSpec roots are exposed automatically)
 allow_credential_paths = []                # masked credentials to re-expose read-only
 ```
 
@@ -532,7 +626,9 @@ allow_credential_paths = []                # masked credentials to re-expose rea
 - `proxy` and `allow_credential_paths` are local-only. A committed
   `.agents/scheduler.toml` that sets either is refused. `allow_credential_paths`
   re-exposes a masked credential read-only, and it refuses `~`, the Shachar or
-  Lotan home directories, `server.token` and a custom `token_file`.
+  Lotan home directories, `server.token`, a custom `token_file` and the hub admin and
+  supervisor token files (`[server] admin_token_file` and `supervisor_token_file`, or their
+  `$LOTAN_HUB_ADMIN_TOKEN_FILE` and `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` values).
 - `.git` metadata (hooks, config, info, modules, `config.worktree`, and a linked
   worktree's `.git` file) is read-only inside the sandbox. Under `bwrap`, a
   protected path that does not exist yet is not created on the host, so it is
@@ -544,16 +640,17 @@ allow_credential_paths = []                # masked credentials to re-expose rea
   agent from starting. It never runs unsandboxed by accident.
 - `worker.sandbox` is journaled before the agent starts and does not count as the
   agent's first report, so a sandboxed pane still gets the first-report grace.
-- `shachar verify` (repo and stealth scopes) checks the configured sandbox. A
+- `lotan verify` (source and consumer scopes) checks the configured sandbox. A
   configured backend that fails host validation is a fatal finding (missing
   binary, unsupported OS, an unusable `proxy-only` upstream, or a forbidden
-  `allow_credential_paths` entry), exit `1`. A non-stealth repository with
-  `backend` unset or `none` is not checked. Any configured non-`none` backend
-  is validated in every repo mode. A stealth repository with `backend` unset or
-  `none` gets a non-fatal `warning [sandbox]`.
-- `shachar loop`, `serve` and `attach` print one stderr warning when a stealth
-  repository runs with no sandbox (`backend` unset or `none`). Committed and
-  sandboxed repositories stay silent.
+  `allow_credential_paths` entry), exit `1`. The source repository
+  (`tehomio/lotan`) with `backend` unset or `none` is not checked. Any
+  configured non-`none` backend is validated in every scope. A consumer
+  repository with `backend` unset or `none` gets a non-fatal
+  `warning [sandbox]`.
+- `lotan loop`, `serve` and `attach` print one stderr warning when a consumer
+  repository runs with no sandbox (`backend` unset or `none`). The source
+  repository and sandboxed repositories stay silent.
 
 ## Notifications
 
@@ -579,7 +676,7 @@ without the URL, and never fails `ask` or a tick.
 
 ## Supervisor plugins
 
-The supervisor's optional workflows are plugins. Eight built-in plugins each own a
+The supervisor's optional workflows are plugins. Nine built-in plugins each own a
 local-only `[supervisor.<name>]` table, and any number of custom plugins live under
 `[supervisor.plugins.<name>]`. Every plugin defaults to `enabled = false`, so an
 unconfigured repository runs none of them. Plugins are agent-executed: lotan runs no
@@ -592,6 +689,7 @@ plugin itself, and a supervisor loads a plugin's skill only when
 | `[supervisor.renovate]` | `renovate` | `lotan-supervisor-renovate.md` | [Supervisor Renovate watch](#supervisor-renovate-watch) |
 | `[supervisor.closeout]` | `closeout` | `lotan-supervisor-closeout.md` | below |
 | `[supervisor.deploy]` | `deploy` | `lotan-supervisor-deploy.md` | below |
+| `[supervisor.defects]` | `defects` | `lotan-supervisor-defects.md` | [Supervisor defects flow](#supervisor-defects-flow) |
 | `[supervisor.self_release]` | `self-release` | `lotan-supervisor-self-release.md` | below |
 | `[supervisor.unblock]` | `unblock` | `lotan-supervisor-unblock.md` | below |
 | `[supervisor.vault]` | `vault` | `lotan-supervisor-vault.md` | below |
@@ -639,6 +737,21 @@ tmp_dir = "/tmp"
 prune_percent = 70                # 1..99
 alert_percent = 80                # 1..99, at least prune_percent
 min_age_minutes = 120             # 1..10080
+
+[supervisor.defects]
+enabled = false
+poll_interval = "1m"              # 15s..1h
+retention_days = 90               # 7..365
+drain_mode = "auto"               # auto | ask | bead-only
+# max_drain_priority = 1          # 0..4; unset = every priority auto-drains
+max_open_defects_per_repo = 5     # 1..20
+max_daily_auto_prs_per_repo = 3   # 1..10
+storm_window = "5m"               # 1m..1h
+storm_threshold = 10              # 3..100 distinct fingerprints
+storm_cooldown = "30m"            # 5m..24h
+max_fix_attempts = 2              # 1..5
+recurrence_window = "168h"        # 1h..720h
+inbound_revert_poll = true
 ```
 
 Validation refuses, naming the dotted key and never the value, any value outside the
@@ -648,8 +761,8 @@ carries control characters or uses `~user`; a `tmp_dir` that is neither absolute
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
 
-**Deterministic flows.** `lotan supervisor run` also runs six Go flows (`closeout`,
-`renovate`, `unblock`, `self_release`, `alerts`, `deploy`) for the plugins that are
+**Deterministic flows.** `lotan supervisor run` also runs seven Go flows (`closeout`,
+`renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `defects`) for the plugins that are
 enabled: periodic ones on their cadence, and only an exception that needs judgment
 wakes the model with a `lotan.supervisor.wake/v1` envelope. Flow settings are read once
 when `supervisor run` starts. `self_release` has no cadence: `lotan supervisor
@@ -675,6 +788,60 @@ decoded.
 field keeps its global value. Outside a repository, `lotan supervisor <verb>` reads
 the user-global file alone.
 
+### Supervisor defects flow
+
+`[supervisor.defects]` (plugin `defects`, schema `lotan.supervisor.defects/v1`) runs
+the deterministic escaped-defect flow. `lotan supervisor defects [--json]` prints its
+effective settings and, inside a repository, the standalone store path
+`~/.lotan/repos/<key>/defects.sqlite` (read-only: nothing is created). Under
+`lotan supervisor run` the flow opens that store, with the same migration v7 tables
+`lotan-server` uses, the first time an enabled repository ticks.
+
+Every event is a sanitized `lotan.defect.event/v1` (secret and PII redaction and
+control scrubbing happen at ingest). The flow records it, deduplicates it by
+fingerprint and files one forward-fix bead per defect: type `bug`, priority from the
+severity (`p0` → `0`), labels `defect`, `defect:repro-required` and
+`defect-fp:<fp>`, the `lotan.defect.evidence/v1` bundle inside
+`<untrusted-flow-data>` delimiters as its description, and `metadata.defect_id`.
+When the defect's deploy maps to an epic (its soak's deploy bead, an approval
+attestation naming the commit, or the merge commit's bead ids, each confirmed with
+`bd`), the bead also carries a non-blocking `caused-by` edge to that epic and
+`metadata.defect_origin`. A deploy that maps to none falls back to `origin_commit`
+plus the `legacy-unattributed` label (see
+[Originating-epic attribution](./scheduler-defects-qa.md#originating-epic-attribution)). `drain_mode = "auto"` admits the bead to a drain, `"ask"`
+wakes the model to ask the operator, `"bead-only"` only files it; a defect less urgent
+than `max_drain_priority` is filed bead-only.
+
+Four breakers gate every drain:
+
+- **Soak collapse and rollback.** An event inside an active `soaking` deploy window
+  (matching its `deploy_sha` when it names one) collapses onto that deploy's single
+  regression defect and counts against the soak's error threshold. At the threshold
+  the flow rolls the runtime back to the soak's `previous_sha` through the trusted
+  rollback capability (`lotan-server` wires it; standalone mode has none and wakes
+  `defect-soak-breach` instead). A successful rollback wakes `defect-soak-rolled-back`;
+  a failed one marks the soak `rollback_failed`, halts every autonomous action for the
+  repository and wakes `defect-rollback-failed`. Lotan never reverts commits on `main`.
+- **Storm pause.** `storm_threshold` distinct fingerprints within `storm_window`
+  pause new drains, wake `defect-storm-paused` once, and resume after `storm_cooldown`
+  or an operator resume. Held defects drain, most urgent first, once the pause lifts.
+- **Caps.** At `max_open_defects_per_repo` remediating defects or
+  `max_daily_auto_prs_per_repo` automatic drains today (UTC), new drains wait and the
+  flow keeps reporting `defect-cap-reached` while one waits.
+- **Oscillation.** A fingerprint that fires again within `recurrence_window` after its
+  fix deployed, or that reached `max_fix_attempts`, is marked `oscillating`, wakes
+  `defect-oscillation` (needs a human) and is never drained again autonomously. A
+  recurrence outside the window reopens the defect.
+
+Each tick also prunes events and resolved defects older than `retention_days`,
+promotes a soak past its window to `healthy`, moves a defect whose bead closed to
+`fixed`, onto the deploy that ships the fix (`soaking`), and to `resolved` once that
+deploy is healthy (immediately when the repository has no deploy soaks), waking
+`defect-retro-due` for the read-only escape retro. With `inbound_revert_poll` the tick
+reads revert commits that reached the checkout's `HEAD` since the previous tick (the
+first tick only records where to start) as `git-revert` defects whose origin commit is
+the reverted one.
+
 ### Custom plugins
 
 `[supervisor.plugins.<name>]` defines an operator plugin whose workflow lives in a
@@ -692,8 +859,9 @@ config = { bucket = "prod" }          # freeform table, read by the skill
 ```
 
 - **Name:** `^[a-z0-9][a-z0-9._-]{0,63}$`. It may not collide with a built-in name or
-  verb (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `self-release`,
-  `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or `heartbeat`.
+  verb (`alerts`, `renovate`, `closeout`, `deploy`, `defects`, `self_release`,
+  `self-release`, `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or
+  `heartbeat`.
 - **Skill:** `~` expands to the home directory; a relative path resolves against the
   repository root. The path must not carry control characters or `~user`, and it must
   be a regular file. Enabled skills are fingerprinted, so editing one soft-refreshes
@@ -796,6 +964,37 @@ fields merge field by field across local layers; `scopes` and `audience` are opt
 A committed layer that declares `[...oidc]` is refused before decode (exit `2`). The
 token cache is `~/.lotan/supervisor/oidc-tokens.json` (`0600`).
 
+**Unavailable and unroutable sources.** `AlertsFlow` raises one deduplicated
+`alert-source-unavailable` (`LevelFlow`) escalation per source and reason when an
+HTTP/command source fails three consecutive polls (`poll-failed`), an enabled
+source has neither `target_repo` nor `channel_repos` (and no supervisor repo
+fallback, `no-target-repo`), a polled or webhook message arrives in a wanted
+channel that matches no `channel_repos` pattern with no `target_repo` or repo
+fallback (`no-target-repo`; the message is marked processed so the poll cursor
+advances normally and routable channels are never stalled, while the dropped
+count, channel, and any overflow beyond 32 channels are persisted and reported
+in the escalation until routing or channel exclusion clears them, even across
+empty polls, transient poll errors, and hub ticks), or — in local
+`alerts-state.json` mode,
+where the supervisor shares the state file as an acknowledgement channel — an
+`mcp` source's watermark (`last_acked_at` / `channels`) does not advance for
+three consecutive poll intervals (`stale-watermark`, suppressed while startup
+under `agy` already detects `mcp-server-missing`), and auto-resolves the
+escalation when the condition clears. At `lotan supervisor run` startup under
+the `agy` harness, any enabled `mcp` source whose `server` is absent from
+`[[supervisor.runtime.mcp_servers]]` logs a warning and records one deduplicated
+`alerts` / `alert-source-unavailable` escalation (`--target
+"<source>|mcp-server-missing"`), sharing the same kind as `AlertsFlow` and the
+supervisor LLM so all three paths maintain a single open escalation per
+source+reason. Startup
+auto-resolves `<source>|mcp-server-missing` only when the server is now
+configured under `agy` (or alerts or the source is disabled, removed, or no
+longer `mcp`), never closing an open escalation for an enabled `mcp` source
+under another harness such as `pi`. When the supervisor LLM detects a missing
+MCP server, auth failure, or unroutable source during an `alerts-mcp-poll` wake,
+it records an `alerts` / `alert-source-unavailable` escalation instead of
+skipping silently and resolves it once the source polls cleanly again.
+
 ## Supervisor Renovate watch
 
 `[supervisor.renovate]` (local-only) lets the interactive supervisor watch
@@ -830,6 +1029,54 @@ Outside a repository, `lotan supervisor renovate --json` reads the user-global
 file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
+
+## Supervisor DevOps watch
+
+`[supervisor.devops]` (local-only) is the policy of the deterministic `devops`
+flow, which watches CI velocity: it prunes the time series daily, scores CI runs,
+test telemetry and delivery velocity for change-point regressions, SLO breaches
+and flake waste, and wakes the supervisor only for a confirmed exception. A
+healthy tick emits no wake and spends no LLM tokens. It is off by default. The
+numeric SLO targets are committable in `lifecycle.toml` `[devops]`; everything
+operational lives here. A committed `.agents/lotan.toml` that sets
+`[supervisor.devops]` is refused before decode with exit code `2`, naming the key
+and never its value.
+
+```toml
+# ~/.lotan/config.toml  (or ~/.lotan/repos/<key>/config.toml to override one repo)
+[supervisor.devops]
+enabled = false                # the default: the flow is off
+poll_interval_minutes = 30     # 5..1440
+retention_days = 90            # 7..365; the daily prune deletes older rows
+max_open_beads_per_repo = 3    # 1..20; no auto-drain wake at the cap
+cooldown_hours = 24            # 1..168; per regression fingerprint
+drain_mode = "auto"            # auto | ask | bead-only
+# max_drain_priority = 2       # 0..4; unset means no bound
+# parent_epic = "proj-123"     # [A-Za-z0-9._:-]+
+cpd_min_samples = 5            # 5..50 per side of a change point
+cpd_window_size = 50           # 10..200, at least twice cpd_min_samples
+cpd_max_p_value = 0.005        # 0.0001..0.05
+cpd_min_relative_delta = 0.15  # 0.05..2.0
+cpd_min_absolute_ms = 0        # 0 keeps the per-series defaults
+# ingest_url = "https://hub.example/api/v1/repos/<id>/devops/ingest"
+# ingest_token_file = "/run/secrets/devops-token"   # XOR ingest_token_env
+```
+
+A per-repository file overrides only the keys it sets. Validation refuses, naming
+the dotted key: any value outside its range, a `cpd_window_size` below twice
+`cpd_min_samples`, an unknown `drain_mode`, a `parent_epic` outside the pattern,
+an `ingest_url` that is not `https://` (or loopback `http://`) or carries user
+info, an `ingest_url` without exactly one token source (or a token source without
+`ingest_url`), both `ingest_token_file` and `ingest_token_env`, and any unknown
+key under `[supervisor.devops]`. The schema holds no secret: the token is read from
+the named file (through symlinks, so a mounted rotation applies live) or
+environment variable.
+
+A regression wakes at most once per `cooldown_hours` per fingerprint, and never
+beyond `max_open_beads_per_repo` open `devops-velocity` beads. A regression that
+matches a `[guardrails]` `never_unattended` token, and any runner-queue
+regression, is stamped `needs_human` and never drained. Change points the engine
+attributes to the same commit share one wake.
 
 ## Supervisor launch settings
 
@@ -1526,32 +1773,35 @@ Lotan reads the same file through `LOTAN_OTLP_CONFIG_FILE`. Exporter setup is in
 
 ## Migrating a committed configuration
 
-An upgrade can make `shachar` refuse a committed file that worked before. The refusal
+An upgrade can make `lotan` refuse a committed file that worked before. The refusal
 names the file and key and exits `2`, and nothing is read from the refused layer. Run
-this checklist on each repository whose `.agents/scheduler.toml`, `.agents/tiers.toml`
-or `.agents/lifecycle.toml` set a key listed under
+this checklist on each repository whose `.agents/lotan.toml` (or `.agents/scheduler.toml`),
+`.agents/tiers.toml` or `.agents/lifecycle.toml` set a key listed under
 [Where settings may live](#where-settings-may-live) or
 [Enterprise LLM bindings](#enterprise-llm-bindings).
 
-1. **Find the home directory.** Run `shachar config --paths` in the checkout. Its
-   `repo_key` names `~/.shachar/repos/<repo_key>/`, and its `local_config` is the
-   `config.toml` inside that directory. Nothing is written by the command.
-2. **Move each refused key.** Copy every local-only key from `.agents/scheduler.toml` to
-   `local_config`. Put shared provider bindings in `~/.shachar/tiers.toml` (every
-   repository on the machine) or `~/.shachar/repos/<repo_key>/tiers.toml` (this one only).
-   Put `[release] command` or `mode = "command"` in
-   `~/.shachar/repos/<repo_key>/lifecycle.toml`. Each home file must be `0600`, owned
-   by you, and not a symlink or hard link, and every directory below `~/.shachar` must be
-   `0700` and owned by you. `-m` on `mkdir -p` applies only to the last directory, so
-   create the path under a `077` umask instead:
+1. **Find the user layer and machine-local directories.** Run `lotan config --paths`
+   in the checkout. `user_layer_dir` is `~/.lotan/overlay`, `repo_layer_dir` is
+   `~/.lotan/overlay/repos/<owner_repo_key or repo_key>`, and `local_config` is
+   `~/.lotan/repos/<repo_key>/config.toml`. Nothing is written by the command.
+2. **Move each refused key.** Copy machine-local keys from `.agents/lotan.toml` to
+   `local_config` (or portable user keys such as `[usage] auth_keys` and `[tracker]`
+   host/port to `~/.lotan/overlay/config.toml` or `<repo_layer_dir>/config.toml`).
+   Put shared provider bindings in `~/.lotan/overlay/tiers.toml` (every repository)
+   or `<repo_layer_dir>/tiers.toml` (this one only). Put `[release] command`,
+   `mode = "command"`, or `deploy_adapter = "deploy"` in
+   `<repo_layer_dir>/lifecycle.toml`. Each user file must be `0600`, owned by you,
+   and not a symlink or hard link, and every directory below `~/.lotan` must be
+   `0700` and owned by you. `-m` on `mkdir -p` applies only to the last directory,
+   so create the path under a `077` umask instead:
    ```sh
-   (umask 077 && mkdir -p ~/.shachar/repos/<repo_key>)
-   install -m 0600 /dev/null ~/.shachar/repos/<repo_key>/tiers.toml   # then edit it
+   (umask 077 && mkdir -p ~/.lotan/overlay/repos/<owner>/<repo>)
+   install -m 0600 /dev/null ~/.lotan/overlay/repos/<owner>/<repo>/tiers.toml   # then edit it
    ```
 3. **Remove the key from the committed file** and commit that change through the
    repository's normal review. Until the key is gone, the committed layer is refused.
-4. **Confirm the effective values.** Run `shachar config` and `shachar verify` and check
-   that the moved keys read from the home files, and that `git status --porcelain` is
+4. **Confirm the effective values.** Run `lotan config` and `lotan verify` and check
+   that the moved keys read from the user files, and that `git status --porcelain` is
    empty.
 
 The committed `[prompts]`, `[worktree] base_ref` and `branch_template` rules also apply
@@ -1564,6 +1814,5 @@ committed file, not moved home.
   have had less exercise than `pi`. Try a new one on a disposable repository
   first.
 - `[git] pr_title_template` is accepted and not yet applied.
-- Overlay `append` and `override` bodies render through the adapter path;
-  `lotan init`, `update` and `verify` render the repository layer only (see
-  [Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)).
+- Per-repository overlay formulas are refused; global overlay formulas go to
+  `~/.beads/formulas/`. Overlay personas have no agy agent outside a repository.

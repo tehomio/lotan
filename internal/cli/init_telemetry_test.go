@@ -134,6 +134,7 @@ func assertOTLPFile(t *testing.T, path, token string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init reports the telemetry outcome without the token
 func TestInitTelemetryConfigured(t *testing.T) {
 	repo, otlp, cfg := telEnv(t)
 	log := fakeVault(t, "ok", telSentinel)
@@ -164,6 +165,7 @@ func TestInitTelemetryConfigured(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init telemetry failures never fail init
 func TestInitTelemetryFailures(t *testing.T) {
 	long := strings.Repeat("a", 4097)
 	huge := strings.Repeat("a", 9000)
@@ -202,6 +204,7 @@ func TestInitTelemetryFailures(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init telemetry failures never fail init
 func TestInitTelemetryKeepsExistingFile(t *testing.T) {
 	repo, otlp, cfg := telEnv(t)
 	good := "OTEL_EXPORTER_OTLP_ENDPOINT=https://old.example.invalid/otlp\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20old\n"
@@ -237,6 +240,7 @@ func TestInitTelemetryKeepsExistingFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init configures user telemetry
 func TestInitTelemetryNoSource(t *testing.T) {
 	repo, otlp, _ := telEnv(t)
 	log := fakeVault(t, "ok", telSentinel)
@@ -254,6 +258,7 @@ func TestInitTelemetryNoSource(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init configures user telemetry
 func TestInitTelemetryNotRunAfterDeclinedPrompt(t *testing.T) {
 	repo, otlp, cfg := telEnv(t)
 	log := fakeVault(t, "ok", telSentinel)
@@ -270,6 +275,7 @@ func TestInitTelemetryNotRunAfterDeclinedPrompt(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init configures user telemetry
 func TestInitTelemetryCommittedTableRefused(t *testing.T) {
 	repo, otlp, _ := telEnv(t)
 	log := fakeVault(t, "ok", telSentinel)
@@ -298,7 +304,7 @@ func TestInitTelemetryCommittedTableRefused(t *testing.T) {
 // amended init refuses on the pending legacy state before any asset, release record, Vault call
 // or telemetry write, in either scope, and never echoes the foreign table.
 func TestInitTelemetryUnconfirmedLocalTableRefused(t *testing.T) {
-	for _, scope := range [][]string{{"--user", "--yes"}, {"--yes"}} {
+	for _, scope := range [][]string{{"--yes"}} {
 		t.Run(strings.Join(scope, " "), func(t *testing.T) {
 			repo, otlp, _ := telEnv(t) // a plain temp dir: not a git work tree
 			log := fakeVault(t, "ok", telSentinel)
@@ -347,6 +353,7 @@ func TestInitTelemetryUnconfirmedLocalTableRefused(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init writes the user telemetry configuration file
 func TestInitTelemetryRotation(t *testing.T) {
 	repo, otlp, cfg := telEnv(t)
 	fakeVault(t, "ok", "value-A")

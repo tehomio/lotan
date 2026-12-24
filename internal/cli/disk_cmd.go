@@ -79,8 +79,12 @@ func newDiskManager(cfg config.Config, st *store.Store, bc beads.Client, sweep b
 // and acts (with Apply) only outside a dry run. A sweep turned off with
 // [worktree] sweep_enabled is skipped, as the loop would skip it.
 func diskSweepHook(cfg *config.Config, sweeper worktreeSweeper) disk.WorktreeReclaimFunc {
-	return func(_ context.Context, dryRun bool) (disk.CategoryReport, error) {
+	return func(ctx context.Context, dryRun bool) (disk.CategoryReport, error) {
 		rep := disk.CategoryReport{Category: disk.CategoryWorktree}
+		if err := ctx.Err(); err != nil {
+			rep.Error = err.Error()
+			return rep, err
+		}
 		if !cfg.Worktree.SweepEnabled {
 			rep.Skipped, rep.SkipReason = true, "[worktree] sweep_enabled is off"
 			return rep, nil
@@ -127,8 +131,12 @@ func diskSweepHook(cfg *config.Config, sweeper worktreeSweeper) disk.WorktreeRec
 // rather than failing the pass; a directory the strip could not judge or
 // remove is a failure.
 func diskStripHook(cfg *config.Config, st *store.Store) disk.WorktreeReclaimFunc {
-	return func(_ context.Context, dryRun bool) (disk.CategoryReport, error) {
+	return func(ctx context.Context, dryRun bool) (disk.CategoryReport, error) {
 		rep := disk.CategoryReport{Category: disk.CategoryArtifacts}
+		if err := ctx.Err(); err != nil {
+			rep.Error = err.Error()
+			return rep, err
+		}
 		if !cfg.Worktree.StripArtifactsEnabled || len(cfg.Worktree.ArtifactDirs) == 0 {
 			rep.Skipped, rep.SkipReason = true, "[worktree] strip_artifacts_enabled is off"
 			return rep, nil
@@ -140,6 +148,11 @@ func diskStripHook(cfg *config.Config, st *store.Store) disk.WorktreeReclaimFunc
 		}
 		var failed []string
 		for _, tree := range trees {
+			if err := ctx.Err(); err != nil {
+				rep.BytesBefore = rep.ReclaimedBytes
+				rep.Error = err.Error()
+				return rep, err
+			}
 			res := worktreesweep.StripWorktreeArtifacts(worktreesweep.ArtifactStripOptions{
 				Tree: tree.Path, RepoRoot: cfg.RepoRoot, ArtifactDirs: cfg.Worktree.ArtifactDirs, DryRun: dryRun,
 			})

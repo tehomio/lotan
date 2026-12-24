@@ -1,0 +1,44 @@
+[
+  {
+    "number": 142,
+    "title": "chore(deps): update dependency left-pad to v1.3.1",
+    "headRef": "renovate/dep-142",
+    "baseRef": "main",
+    "headSha": "142a142a142a142a142a142a142a142a142a142a",
+    "author": "renovate[bot]",
+    "labels": [
+      "dependencies"
+    ],
+    "draft": false,
+    "url": "https://github.com/acme/widget/pull/142",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "checksState": "SUCCESS",
+    "classification": "patch-safe",
+    "mergeAllowed": true,
+    "readyToMerge": true,
+    "isDependency": true,
+    "depBumpKind": "minor"
+  },
+  {
+    "number": 150,
+    "title": "chore(deps): update dependency react to v19 (major)",
+    "headRef": "renovate/dep-150",
+    "baseRef": "main",
+    "headSha": "150b150b150b150b150b150b150b150b150b150b",
+    "author": "renovate[bot]",
+    "labels": [
+      "dependencies"
+    ],
+    "draft": false,
+    "url": "https://github.com/acme/widget/pull/150",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "checksState": "SUCCESS",
+    "classification": "patch-safe",
+    "mergeAllowed": true,
+    "readyToMerge": true,
+    "isDependency": true,
+    "depBumpKind": "major"
+  }
+]

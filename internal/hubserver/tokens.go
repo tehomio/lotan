@@ -92,6 +92,12 @@ func MintToken(ctx context.Context, st hubstore.Store, name, role string, repos 
 	if name == "" {
 		return "", hubstore.Token{}, fmt.Errorf("%w: token name is required", ErrInvalidToken)
 	}
+	if hasInvisibleRunes(name) {
+		return "", hubstore.Token{}, fmt.Errorf("%w: token name %q contains control or invisible characters", ErrInvalidToken, name)
+	}
+	if IsReservedActorName(name) {
+		return "", hubstore.Token{}, fmt.Errorf("%w: token name %q is reserved", ErrInvalidToken, name)
+	}
 	if role == hubstore.RoleAdmin && len(repos) == 0 {
 		repos = []string{repoAny}
 	}
@@ -173,6 +179,12 @@ func LoadAuthConfig(path string, getenv func(string) string) ([]hubstore.ConfigT
 		w.Name = strings.TrimSpace(w.Name)
 		if w.Name == "" {
 			return nil, fmt.Errorf("%s: name is required", label)
+		}
+		if hasInvisibleRunes(w.Name) {
+			return nil, fmt.Errorf("%s: name %q contains control or invisible characters", label, w.Name)
+		}
+		if IsReservedActorName(w.Name) {
+			return nil, fmt.Errorf("%s: name %q is reserved", label, w.Name)
 		}
 		label = fmt.Sprintf("auth config %s: worker %q", path, w.Name)
 		if names[w.Name] {
@@ -268,9 +280,25 @@ func (s *Server) tokenStore(w http.ResponseWriter) hubstore.Store {
 	return s.opts.Store
 }
 
+// requireTokenAdmin is requireHuman for token administration, which further
+// needs an admin token that covers every repository: a repository-scoped
+// admin could otherwise mint itself a wildcard token. It writes the 403
+// (audited) and returns false when the request must not proceed.
+func (s *Server) requireTokenAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if !s.requireHuman(w, r) {
+		return false
+	}
+	if p, _ := PrincipalFrom(r.Context()); !p.AllowsRepo("") {
+		s.auditDenied(r, "", errScopedTokenAdmin)
+		writeError(w, http.StatusForbidden, "forbidden", errScopedTokenAdmin)
+		return false
+	}
+	return true
+}
+
 // handleTokenList serves GET /api/v1/tokens (revoked tokens included).
 func (s *Server) handleTokenList(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHuman(w, r) {
+	if !s.requireTokenAdmin(w, r) {
 		return
 	}
 	st := s.tokenStore(w)
@@ -294,7 +322,7 @@ func (s *Server) handleTokenList(w http.ResponseWriter, r *http.Request) {
 // handleTokenMint serves POST /api/v1/tokens {"name","repos","role"?}. The
 // response carries the raw secret exactly once.
 func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHuman(w, r) {
+	if !s.requireTokenAdmin(w, r) {
 		return
 	}
 	st := s.tokenStore(w)
@@ -332,7 +360,7 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 
 // handleTokenRevoke serves DELETE /api/v1/tokens/{tokenId}.
 func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHuman(w, r) {
+	if !s.requireTokenAdmin(w, r) {
 		return
 	}
 	st := s.tokenStore(w)

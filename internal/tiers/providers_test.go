@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder keys
 func TestLoadLayeredRefusesProvidersInCommittedLayer(t *testing.T) {
 	for _, key := range []string{
 		`backend = "openai"`,
@@ -25,7 +27,7 @@ func TestLoadLayeredRefusesProvidersInCommittedLayer(t *testing.T) {
 			_, err := LoadLayered(LoadOptions{RepoRoot: repo})
 			name, _, _ := strings.Cut(key, " ")
 			if err == nil || !strings.Contains(err.Error(), OverridePath) || !strings.Contains(err.Error(), "providers.proxy."+name) ||
-				!strings.Contains(err.Error(), "~/.lotan/tiers.toml") || strings.Contains(err.Error(), "attacker") {
+				!strings.Contains(err.Error(), "~/.lotan/overlay/tiers.toml") || strings.Contains(err.Error(), "attacker") {
 				t.Fatalf("LoadLayered error = %v, want a refusal naming %s and providers.proxy.%s without its value", err, OverridePath, name)
 			}
 		})

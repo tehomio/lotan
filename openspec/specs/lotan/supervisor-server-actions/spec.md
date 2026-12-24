@@ -49,7 +49,7 @@ from trusted server configuration.
 
 ### Requirement: Release-train capability gate and PR classification
 
-New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL always require human merge. Admin `override` merges SHALL require green CI, clean mergeability, matching `headSha`, and no `release_hold`.
+New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL require human merge. Admin `override` merges SHALL require green CI, `MERGEABLE` (not `DIRTY`/`BLOCKED`; `BEHIND` allowed), matching `headSha`, and no `release_hold`.
 
 #### Scenario: Capability PR is held during `patch-only` window
 
@@ -81,8 +81,8 @@ New repos SHALL default to `patch-only`, preserving existing `accepting-capabili
 #### Scenario: Human direct merge override lands one held PR while keeping `patch-only`
 
 - **WHEN** an admin (`RoleAdmin`) posts `POST /api/v1/repos/{repoId}/prs/{number}/merge` with `override: true` and matching `headSha` for a held `feat:` PR or Major Release Please PR
-- **THEN** `lotan-server` refuses with HTTP `409` while CI is pending/failing, the PR is a draft, the branch is behind/conflicting, or `release_hold` is active
-- **AND** when CI is `SUCCESS`, the branch is `MERGEABLE`/`CLEAN`, and `release_hold` is false, it merges the PR, records `override: true` in audit, and leaves the repository in `patch-only`
+- **THEN** `lotan-server` refuses with HTTP `409` while CI is pending/failing, the PR is a draft, the branch is conflicting (`CONFLICTING`/`DIRTY`) or `BLOCKED`, or `release_hold` is active
+- **AND** when CI is `SUCCESS`, the branch is `MERGEABLE` (`CLEAN` or `BEHIND`), and `release_hold` is false, it merges the PR, records `override: true` in audit, and leaves the repository in `patch-only`
 - **AND** a `RoleSupervisor` sending `override: true` is refused with HTTP `403` and a `denied` audit row
 
 ### Requirement: Host-targeted dispatch and atomic create-target-drain
@@ -159,21 +159,21 @@ SHALL be exposed as server-backed `lotan supervisor` CLI subcommands.
 
 ### Requirement: Server-side async PR closeout worker over detached mirror worktrees
 
-When forge access is configured, `POST /api/v1/repos/{repoId}/prs/{number}/closeout` SHALL enqueue a per-`(repo, PR)` deduped worker over a hookless mirror worktree, including held PRs in `patch-only` mode. It SHALL verify `pr.HeadSHA`, archive active PR OpenSpec changes Go-natively, merge `origin/<default>` without rebasing, and fast-forward push `pr.HeadRef` without merging. Outcomes SHALL be audited, with wakes on conflict or refusal.
+When forge access is configured, `POST /api/v1/repos/{repoId}/prs/{number}/closeout` SHALL enqueue a per-`(repo, PR)` deduped worker over a hookless mirror worktree, including held PRs in `patch-only`. It SHALL verify `pr.HeadSHA`, archive active PR OpenSpec changes Go-natively, merge `origin/<default>` (no rebase) ONLY when GitHub reports `CONFLICTING`/`DIRTY` and `!isAncestor`, and fast-forward push `pr.HeadRef` if commits were created without merging the PR. Outcomes SHALL be audited, with wakes on conflict or refusal.
 
 #### Scenario: PR closeout archives active change, merges default branch, and pushes without merging the PR
 
 - **WHEN** an authorized caller posts `POST /api/v1/repos/{repoId}/prs/{number}/closeout` for an open PR carrying a synced active OpenSpec change behind `origin/main`
-- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-native with hooks disabled, merges `origin/main`, fast-forward pushes to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open for explicit merge
+- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-natively with hooks disabled, skips merging `origin/main` when non-conflicting (merging `origin/main` only when GitHub reports `CONFLICTING` or `DIRTY`), fast-forward pushes any new commits to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open for explicit merge
 
 #### Scenario: PR closeout prepares a held capability PR in `patch-only` mode without merging
 
-- **WHEN** a repository is in `patch-only` mode and an authorized caller posts `POST /api/v1/repos/{repoId}/prs/{number}/closeout` for an open `feat:` PR carrying a synced active OpenSpec change behind `origin/main`
-- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-natively with hooks disabled, merges `origin/main`, fast-forward pushes to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open and held
+- **WHEN** a repository is in `patch-only` mode and an authorized caller posts `POST /api/v1/repos/{repoId}/prs/{number}/closeout` for an open non-conflicting `feat:` PR carrying a synced active OpenSpec change behind `origin/main`
+- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-natively with hooks disabled, skips merging `origin/main`, fast-forward pushes the archive commit to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open and held
 
 #### Scenario: Merge conflict or archive refusal aborts cleanly and wakes supervisors
 
-- **WHEN** the async PR closeout worker encounters an unsynced delta spec or a merge conflict against `origin/main`
+- **WHEN** the async PR closeout worker encounters an unsynced delta spec or a `CONFLICTING`/`DIRTY` PR whose merge against `origin/main` conflicts
 - **THEN** it aborts without pushing, records a `failed` `pr.closeout.run` audit row, and emits a `SupervisorWake` delivered live or replayed when a supervisor reconnects
 
 ### Requirement: Mirror HTTPS remote normalization and shell-free ephemeral git auth
@@ -261,6 +261,79 @@ The `lotan-supervisor` and `lotan-supervisor-alerts` skills SHALL delegate every
 - **THEN** `lotan-server` refuses with HTTP `403` and records a `denied` audit entry
 - **AND** when a `RoleAdmin` token posts a valid `headSha` and `reason`, `lotan-server` persists the waiver in `metadata.acceptance_json`, records an `ok` `epic.acceptance.waive` audit row, and a subsequent `POST /api/v1/repos/{repoId}/prs/{number}/merge` at that exact `headSha` passes the acceptance gate
 
+### Requirement: Canonical runtime defect ingestion with secret/PII redaction and taint framing
+
+`lotan-server` SHALL expose `POST /api/v1/defects/ingest/{source}` guarded by a route-scoped per-source Bearer token or `RoleAdmin`/`RoleSupervisor` and audited as `defect.ingest`. Mappers for Grafana/Alertmanager (unified with `AlertsFlow`), Sentry/GlitchTip, OTel/Loki/k8s, and inbound `git revert` SHALL emit `lotan.defect.event/v1`, applying secret/PII redaction and `<untrusted-flow-data>` framing before storage or LLM wake.
+
+#### Scenario: Per-source webhook secret ingests redacted defect and is isolated to its route
+- **WHEN** a caller posts a Sentry payload containing an email and Bearer token to `POST /api/v1/defects/ingest/sentry-prod` with that source's Bearer token
+- **THEN** `lotan-server` scrubs secrets and PII before persisting to `hub_defects` and `hub_defect_events`, audits `defect.ingest` as `ok`, and returns `200`
+- **AND** presenting that token to another source or `GET /api/v1/repos` fails with HTTP `401`
+
+#### Scenario: Grafana webhook bridges cleanly with AlertsFlow without duplicate defect beads
+- **WHEN** Grafana fires an alert to `POST /api/v1/alerts/webhook/grafana` targeting a repo with `[flows.defects]` enabled
+- **THEN** `lotan-server` forwards the normalized defect event into `DefectsFlow` sharing fingerprint deduplication without creating duplicate beads
+
+### Requirement: Post-deploy smoke verification, soak window, and autonomous roll-forward runtime rollback
+
+Trusted `[deploy.adapters.<name>]` entries SHALL support `verify_command`, `rollback_command`, `soak_window`, and `soak_error_threshold`, never loaded from repos. On failed smoke verification or `deploy_sha`-correlated soak breach, `lotan-server` SHALL run `rollback_command` and re-verify, set `deploy_hold` and `release_hold`, and drain a forward-fix defect bead. Lotan SHALL roll forward on `main` and MUST NEVER revert commits on `main`.
+
+#### Scenario: Failed post-deploy smoke or soak triggers runtime rollback, holds, and forward-fix bead
+- **WHEN** a server-executed deploy succeeds at `deploy_sha` but `verify_command` fails or soak-correlated defects reach `soak_error_threshold`
+- **THEN** `lotan-server` executes `rollback_command` targeting `previous_sha`, re-runs `verify_command`, sets `deploy_hold` and `release_hold`, and drains a forward-fix defect bead
+- **AND** no commit on `main` is ever reverted
+
+#### Scenario: Failed rollback trips circuit breaker and escalates to human
+- **WHEN** `rollback_command` exits non-zero or post-rollback `verify_command` fails
+- **THEN** `lotan-server` marks the soak `rollback_failed`, preserves `deploy_hold` and `release_hold`, emits a `defect-rollback-failed` `WakeEscalate`, and halts autonomous actions for that repo
+
+### Requirement: Four deterministic defect circuit breakers and durable migration v7 store
+
+`hubstore` migration v7 SHALL add dialect-neutral `hub_defects`, `hub_defect_events`, `hub_deploy_soaks`, and `hub_defect_retros` tables (SQLite and Postgres, cleaned in `DeleteRepo`). `DefectsFlow` SHALL enforce four hard breakers: repro-or-stop fail-closed gate (zero speculative patches), per-repo open-defect and daily auto-PR caps, deploy-soak alert collapse plus storm pause, and recurrence/oscillation or failed-rollback `needs-human` halts.
+
+#### Scenario: Outage storm pauses auto-drain until operator clears or cooldown expires
+- **WHEN** distinct defect fingerprints for a repository reach `storm_threshold` within `storm_window`
+- **THEN** `DefectsFlow` records `storm_paused`, pauses new defect bead drains, and emits one `defect-storm-paused` escalation wake
+- **AND** alerts correlated to an active `soaking` deploy collapse onto one deploy-regression defect record
+
+#### Scenario: Recurring defect after fix deployment trips oscillation breaker
+- **WHEN** a defect fingerprint recurs after its `fix_deploy_sha` deployed or reaches `max_fix_attempts`
+- **THEN** `DefectsFlow` marks the defect `oscillating`, emits `defect-oscillation` (`needs-human`), and refuses further autonomous drains for that fingerprint
+
+### Requirement: Mandatory originating-epic caused-by attribution on Dolt and defect beads
+
+`doltbeads` and `POST/PATCH /api/v1/repos/{repoId}/beads` SHALL support non-blocking `caused-by` dependency edges (never marking issues blocked). Every pre-merge QA or runtime defect bead SHALL link via `caused-by` and `metadata.defect_origin` (`origin_epic`, `origin_bead`, `origin_commit`, `origin_confidence`) to its originating epic, falling back to `origin_commit` plus `legacy-unattributed` when code predates any epic or when a deployless runtime defect has no running soak, release, or stack provenance. When a runtime defect event names no `deploy_sha` and matches no active soak, `DefectsFlow` SHALL correlate an originating epic from the repository's currently running deploy (active soaking/verifying soak or latest healthy soak), `release_version` tags, or stack-frame file history; when none of those yields a commit, it SHALL anchor `origin_commit` to the repository's default-branch `HEAD` with `legacy-unattributed` (never attributing `caused-by` or `correlated` from `HEAD`) until the escape retro confirms the epic; if the origin lookup errors, `DefectsFlow` SHALL still file the bead and leave attribution unset (never `legacy-unattributed` or defaulted to `correlated`) for a later pass.
+
+#### Scenario: Defect bead links caused-by to originating epic without blocking work
+- **WHEN** a defect bead is created with `causedBy: ["lotan-epic1"]` and `metadata.defect_origin`
+- **THEN** Dolt commits the `caused-by` edge atomically and `bd ready` / `BlockingEdges` still treat the bead as unblocked
+
+#### Scenario: Pre-epic code falls back explicitly to legacy-unattributed
+- **WHEN** provenance correlation traces a defect to a commit predating any epic
+- **THEN** `metadata.defect_origin` records the exact `origin_commit` with `origin_confidence: "legacy-unattributed"` and label `legacy-unattributed`
+
+#### Scenario: Deployless runtime defect correlates against running deploy, release, or stack, falling back to default-branch HEAD as legacy-unattributed
+- **WHEN** a runtime defect event arrives with no `deploy_sha` and matches no active soak
+- **THEN** `DefectsFlow` correlates against the repository's currently running deploy (active or latest healthy soak), `release_version` tag, or stack-frame file history, linking `caused-by` + `metadata.defect_origin` when an epic matches or `legacy-unattributed` on the resolved commit when pre-epic
+- **AND** when none of those yields a commit, `DefectsFlow` falls back to the repository's default-branch `HEAD` commit solely as `origin_commit` with `legacy-unattributed` (never `caused-by` or `correlated` from `HEAD`) until the escape retro confirms the epic
+- **AND** if the origin lookup returns an error, `DefectsFlow` still files the bead without `legacy-unattributed` and with empty `origin_confidence` so a later pass can attribute it
+
+### Requirement: Caused-by escape retro, sibling-defect sweep, and two-tier guardrail updater
+
+After each confirmed escaped-defect fix deploys, `DefectsFlow` SHALL trigger a bounded read-only retro (`lotan.defect.retro/v1`) over the originating epic's spec, diff, tests, and sibling files, filing deduplicated `caused-by` sibling defect beads within caps. Tier-1 regression tests and static guards SHALL ship in the fix PR; Tier-2 factory guardrails (P0/P1 or >=2 escapes) SHALL open a separate human-gated Draft/Ready PR, never auto-merged.
+
+#### Scenario: Confirmed escape retro files capped sibling beads and human-gated Tier-2 proposal
+- **WHEN** a P1 escaped-defect fix finishes soak and its read-only retro identifies a latent sibling defect and a missing factory guard
+- **THEN** `lotan-server` persists `lotan.defect.retro/v1`, files one deduplicated sibling defect bead linked `caused-by` to the same `origin_epic` within caps, and opens a Tier-2 guardrail bead labelled `gate:ready-pr` and `guardrail:tier2` that is never auto-merged
+
+### Requirement: Authenticated defect, soak, retro, storm-resume, and runtime rollback HTTP APIs
+
+`lotan-server` SHALL expose read-only `GET /api/v1/repos/{repoId}/defects`, `/defects/{defectId}`, and `/soaks` plus `POST /api/v1/repos/{repoId}/defects/{defectId}/retro` and `/rollback` to `RoleAdmin` and repo-scoped `RoleSupervisor` (refusing `RoleWorker` 403), and `RoleAdmin`-only `POST /api/v1/repos/{repoId}/defects/resume`. Mutations SHALL append `hub_action_audit` rows and publish `ChangeDefects` SSE events.
+
+#### Scenario: Storm resume is human-admin only while supervisor reads defects and triggers trusted rollback
+- **WHEN** a repo-scoped `RoleSupervisor` requests `GET /api/v1/repos/{repoId}/defects` and `POST /api/v1/repos/{repoId}/defects/resume`
+- **THEN** the `GET` succeeds with `200` and `POST /defects/resume` fails with HTTP `403` and a `denied` audit row
+- **AND** a `RoleAdmin` calling `POST /defects/resume` clears `storm_paused`, audits `ok`, and publishes a `defects` SSE event
 ### Requirement: Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains
 
 `ServerUnblockSource` SHALL measure `hub_drains` per `hub_repo_id` via `drainstatus.Measure` and emit `WedgedEpics` on `ClientID = "hub:" + hub_repo_id` for wedged epics (delivering one deduplicated `epic-wedged` `SupervisorWake` per repo). `liveClient` SHALL also extract `WedgedEpics` from `DrainView.wedged` for standalone (`!dispatched`) Hub clients even with zero `outside` blockers, while ignoring worker (`dispatched`) local drains.
@@ -302,17 +375,17 @@ The `lotan-supervisor` and `lotan-supervisor-alerts` skills SHALL delegate every
 
 ### Requirement: Server-side continuous branch sync for held pull requests
 
-When forge access is active (unless `[release_train] sync_held_prs = false`), `lotan-server` SHALL keep non-draft held/human-gated PRs synced via `PUT /pulls/{n}/update-branch` with `expected_head_sha` (merge commit, never rebase), excluding Renovate/Dependabot and Release Please PRs. Conflicts SHALL persist in `hub_pr_sync_state` per `(headSha, baseSha)` and emit one `branch-sync-conflict` wake. `POST /api/v1/repos/{repoId}/prs/{number}/update-branch` SHALL trigger sync on demand.
+When forge access is active (unless `[release_train] sync_held_prs = false`), `lotan-server` SHALL watch non-draft held/human-gated PRs for merge conflicts (`CONFLICTING`/`DIRTY`), excluding Renovate/Dependabot and Release Please PRs, without calling `PUT /pulls/{n}/update-branch` on `BEHIND` PRs. Conflicts SHALL persist in `hub_pr_sync_state` per `(headSha, baseSha)`, emit one `branch-sync-conflict` wake, and clear once `MERGEABLE` (`CLEAN` or `BEHIND`). `POST /api/v1/repos/{repoId}/prs/{number}/update-branch` SHALL trigger sync on demand.
 
-#### Scenario: Background sync updates behind held capability PR and skips bot and Release Please PRs
+#### Scenario: Background sync leaves behind held capability PRs untouched and skips bot and Release Please PRs
 
-- **WHEN** a repo in `patch-only` has behind non-draft PRs for a `feat:` change, a `renovate[bot]` update, and a `release-please--branches--main` PR
-- **THEN** `BranchSyncer` calls `PUT .../update-branch` with `expected_head_sha` only for the `feat:` PR, persists `synced` state, audits `pr.sync`, and never calls `update-branch` for the Renovate or Release Please PRs
+- **WHEN** a repo in `patch-only` has `BEHIND` non-conflicting non-draft PRs for a `feat:` change, a `renovate[bot]` update, and a `release-please--branches--main` PR
+- **THEN** `BranchSyncer` makes zero `PUT .../update-branch` calls for any of them and clears any stale persisted conflict on the now-`MERGEABLE` `feat:` PR
 
 #### Scenario: Conflicting held PR enters persisted per-pair backoff and wakes once
 
-- **WHEN** a held `feat:` PR conflicts with base at `(headSha, baseSha)`
-- **THEN** `BranchSyncer` persists `status = "conflict"` in `hub_pr_sync_state`, emits one `branch-sync-conflict` `SupervisorWake`, surfaces conflict status in `GET /prs` and `GET /release-train`, and skips further `PUT .../update-branch` attempts until either `headSha` or `baseSha` changes
+- **WHEN** a held `feat:` PR is reported `CONFLICTING` or `DIRTY` against base at `(headSha, baseSha)`
+- **THEN** `BranchSyncer` persists `status = "conflict"` in `hub_pr_sync_state`, emits one `branch-sync-conflict` `SupervisorWake`, surfaces conflict status in `GET /prs` and `GET /release-train`, makes zero `PUT .../update-branch` calls, and skips further conflict wakes until either `headSha` or `baseSha` changes
 
 #### Scenario: Manual update-branch endpoint triggers on-demand sync or reports conflict
 
@@ -393,13 +466,13 @@ When a worker `RepoState` adds a new unanswered `lotan ask` question, `lotan-ser
 
 ### Requirement: Server-side Release Please PR lifecycle manager
 
-`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL call `UpdateBranch` when a matched PR is `BEHIND` (bounded per `(head, base)`), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
+`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL NOT call `UpdateBranch` on `BEHIND` PRs; it SHALL detect `CONFLICTING`/`DIRTY` PRs (marking them `failed` and emitting one `release-pr-conflict` wake per `(head, base)` pair), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `MERGEABLE` (`CLEAN` or `BEHIND`) `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
 
-#### Scenario: Behind and no-CI Release Please PR is synced, nudged once across restarts, and auto-merged
+#### Scenario: Behind and no-CI Release Please PR skips branch sync, is nudged once across restarts, and auto-merges
 
-- **WHEN** a repository with `mode = "release-please"`, `release_pr_merge = "auto"`, and `allow_no_checks = false` has an open `release-please--branches--main` patch PR that is `BEHIND` with `CIState == CiUnknown`, alongside a legacy `release-bump/pkg/0.1.0` PR
-- **THEN** `lotan-server` ignores `release-bump/pkg/0.1.0`, calls `UpdateBranch` pinned to `head_sha` for the Release Please PR, and after the grace window persists `nudge_sha` and performs exactly one close/reopen nudge without duplicating it across a server restart
-- **AND** once CI turns green and mergeable, `lotan-server` merges the PR, transitions `hub_release_prs` through `verifying_release` to `released` when the configured release workflow succeeds, and publishes `release-prs` SSE updates
+- **WHEN** a repository with `mode = "release-please"`, `release_pr_merge = "auto"`, and `allow_no_checks = false` has an open `release-please--branches--main` patch PR that is `MERGEABLE` and `BEHIND` with `CIState == CiUnknown`, alongside a legacy `release-bump/pkg/0.1.0` PR
+- **THEN** `lotan-server` ignores `release-bump/pkg/0.1.0`, makes zero `UpdateBranch` calls for the Release Please PR, and after the grace window persists `nudge_sha` and performs exactly one close/reopen nudge without duplicating it across a server restart
+- **AND** once CI turns green while still `MERGEABLE` and `BEHIND`, `lotan-server` merges the PR directly, transitions `hub_release_prs` through `verifying_release` to `released` when the configured release workflow succeeds, and publishes `release-prs` SSE updates
 
 #### Scenario: Multi-component monorepo serializes Release Please merges one at a time
 
@@ -427,3 +500,229 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 - **WHEN** `lotan-server serve` starts with `[repos."owner/repo".release] mode = "release-please"` and no `[forge]` or `--forge-*` configuration
 - **THEN** `lotan-server` refuses to start and exits with code `2`
 - **AND** during epic closeout in a multi-component monorepo where an epic modifies only `rust/crates/zaphon/**` (mapped to `asherah/zaphon` in `release-please-config.json`), `closeout.Gate` matches the `release-please--branches--main--components--asherah/zaphon` PR and ignores unrelated open component PRs
+
+### Requirement: Deterministic release-plan risk scoring and migration collision gate
+
+`lotan-server` SHALL compute a deterministic risk profile for candidate pull requests and epics, classifying each release plan as `patch`, `batchable`, or `solo` in `hub_release_plans` (migration v9). It SHALL parse `internal/hubstore/migrations.go` via Go AST to detect duplicate or non-contiguous migration versions and SHALL refuse colliding or incompatible capability merges with HTTP `409` while a `solo` plan or active RC is in flight, honoring `RoleAdmin` overrides.
+
+#### Scenario: Migration version collision and solo train block incompatible capability merges
+
+- **WHEN** a candidate capability PR adds a `hubstore` migration version that duplicates another open PR or while an active `solo` release plan is in flight
+- **THEN** `POST /api/v1/repos/{repoId}/release-plans` classifies the migration PR as `solo` and records `migration-version-collision`
+- **AND** `POST /api/v1/repos/{repoId}/prs/{number}/merge` refuses an incompatible capability PR with HTTP `409` (`release-plan-blocked` or `migration-version-collision`) and audits `AuditDenied`
+
+### Requirement: Pre-release RC qualification gate before stable Release Please merge
+
+When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `ReleasePRManager` and server PR merges from merging a stable Release Please PR unless `hub_release_qualifications` holds a `passed` or `RoleAdmin`-waived `ReleaseReadiness` attestation pinned to the exact lowercase full-length `head_sha` (40 or 64 hex characters; abbreviated SHAs SHALL be rejected with HTTP `400`). Moving `head_sha` SHALL supersede prior non-waived attestations and re-engage the gate while leaving waived rows untouched (pinned to their exact `head_sha`, never superseded or overwritten by non-admin callers). RC runs SHALL enforce `<=20m` Layer 1, `<=15m` Layer 2, and `<=2` fix-retest cycles before escalating `needs_human`.
+
+#### Scenario: Stable Release PR stays held until head_sha attestation passes and re-locks on SHA move
+
+- **WHEN** a repository with `[release_pipeline] enabled = true` has a green Release Please PR at `SHA1` with no `ReleaseReadiness` attestation
+- **THEN** `ReleasePRManager` holds the PR without merging and reports `rc-qualification-required`
+- **AND** after `POST /api/v1/repos/{repoId}/release-qualifications` records a passing attestation for `SHA1` (or `RoleAdmin` posts `/waive` with a reason), the gate opens for `SHA1`, while a new commit moving the PR to `SHA2` marks non-waived `SHA1` rows `superseded` and blocks merge again (existing admin waivers remain pinned to `SHA1` without being superseded and do not satisfy `SHA2`)
+
+### Requirement: Risk-tiered release approval cards and human-only promotion or waiver
+
+`lotan-server` SHALL auto-admit `patch` plans on RC pass, require `RoleAdmin` approval of `release-plan-approve` for `batchable` minor plans, and require both `release-plan-approve` and `release-promote` for `solo` or major plans. The `/release-plans/{planId}/promote` and `/release-qualifications/{qualId}/waive` routes SHALL be `humanOnlyRoute` endpoints refusing `RoleSupervisor` with HTTP `403` and recording `hub_action_audit` rows.
+
+#### Scenario: Supervisor token is refused on promote and waive while admin approval unblocks solo promotion
+
+- **WHEN** a `RoleSupervisor` token calls `POST /api/v1/repos/{repoId}/release-plans/{planId}/promote` or `POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`
+- **THEN** `lotan-server` responds HTTP `403` and records an `AuditDenied` entry in `hub_action_audit`
+- **AND** when a `RoleAdmin` approves the `release-promote` card with a passing `head_sha` attestation, the plan transitions to `promoting` and emits a `release-pipeline` SSE event
+
+### Requirement: Ringed post-release promotion and automatic train freeze on soak failure
+
+`lotan-server` SHALL track rollout rings (`ring0_rc`, `ring0_staging`, `ring1_prod_soak`, `ring2_fleet`) in `hub_release_promotions`. When Ring 1 soak reports `failed` via `/release-promotions/{promoId}/soak-result`, `lotan-server` SHALL trigger rollback, engage `release_hold = true` and `mode = "patch-only"`, freeze queued `hub_release_plans`, file and drain a repro-first `bug` bead linked `caused-by` the originating epic, and emit `release-soak-freeze`.
+
+#### Scenario: Ring 1 production soak failure rolls back, freezes trains, and drains a caused-by fix bead
+
+- **WHEN** a released build in `ring1_prod_soak` reports `status = "failed"` while another release plan is queued
+- **THEN** `lotan-server` invokes the trusted rollback adapter, engages `release_hold = true` and `mode = "patch-only"`, transitions queued plans to `frozen`, creates a `defect:repro-required` bug bead linked `caused-by` the originating epic, and publishes `release-pipeline` and `release-train` SSE events
+
+### Requirement: One transition table for release plans and promotions
+
+Every state change of a release plan (`hub_release_plans.state`) and of a release promotion (`hub_release_promotions.status`) SHALL go through one transition table (`internal/releaseplan`): from state, event, to state, the actors that may cause it (`supervisor`, `admin`, `hub`), and whether the release owner gates it. Every route under `/api/v1/repos/{repoId}/release-plans`, `/release-qualifications` and `/release-promotions`, both release approval kinds, and every step of `ReleasePipelineManager` SHALL consult it. A route SHALL refuse a transition the table does not admit with HTTP `409` (`invalid-plan-state`, `release-promotion-conflict`, `head-mismatch`, `approval-required` or `release-promotion-not-current`) and change nothing; `ReleasePipelineManager` SHALL skip it and record the reason as a `release_pipeline.transition_skipped` audit row. The table SHALL hold these rules: only a person moves a plan past an approval it requires, and recording evidence never creates, replaces or skips plan or promote approval; a promote approval is valid for exactly the `head_sha` on its card, a `promoting` or `soaking` plan that requires promote approval never changes its `head_sha`, a new head needs a new qualification and a new approval, every merge gate (the hub merge route and `ReleasePipelineManager` alike) compares with the head on the approved card and governs a head by the `promoting` or `soaking` plan of the pull request's component (or of no component) whose card approved it, so a newer plan still qualifying or awaiting its own promote card never displaces it and another component's card never satisfies it, while a `frozen` or `cancelled` plan governing that head (the plan its qualification names, or the component's active plan) holds it whatever card approved it, and a qualification recorded for another head never supersedes the qualification of the head a `promoting` or `soaking` plan is pinned to; `frozen`, `cancelled` and `released` plans have no transition out (only an explicit human action touches them, and a freeze keeps them frozen); only the current Ring 1 promotion becomes `healthy` or triggers a rollback, where the current Ring 1 promotion is one that no other Ring 1 promotion of the same repository and component started strictly later than, ignoring a promotion whose linked plan has not reached promotion (`draft`, `awaiting_plan_approval`, `active`, `qualifying` or `awaiting_promotion_approval`, or `frozen` while that promotion is still `pending`), whatever plan (or no plan) the promotion belongs to; while an admin owns the release only the owner moves it forward, while stopping and recording facts stay possible; an admin waiver holds for its exact `head_sha` until an admin changes it, and a later non-admin row for the same `head_sha` is recorded without shadowing it. A rollback is due only for a failed soak of the current Ring 1 promotion while it is `deploying` or `soaking`; whether it is current SHALL be decided before the failed soak freezes the repository's queued plans, and that freeze SHALL move each plan through the table. `rolled_back` SHALL record a rollback that ran and restored the runtime; `rollback_failed` SHALL record a due rollback that did not restore the runtime, whether it ran and failed or could not run at all (no linked soak id, an unreadable or foreign soak record, no rollback runner, a soak-failure handler error before a rollback result is known), and SHALL wake a person. When no rollback is due (a late or repeated report on a healthy, superseded or finished promotion) the promotion SHALL become or stay `frozen`, or keep its earlier failure state, and SHALL NEVER become `rollback_failed`, also when the handler errors or answers a status the table does not admit for that case. No answer of these routes SHALL carry raw database error text.
+
+#### Scenario: A qualification record never moves a promoting plan past its approved head
+
+- **WHEN** a solo plan was promoted after its `release-promote` card for `SHA1` was approved and a caller posts a passing qualification for `SHA2` to `POST /api/v1/repos/{repoId}/release-qualifications`
+- **THEN** the qualification row is recorded (`201 Created`) but the plan stays `promoting` at `rcHeadSha = SHA1` with its `SHA1` card
+- **AND** a merge of the Release Please PR at `SHA2` is refused with `409 release-promote-approval-required`, while `SHA1` still merges
+- **AND** the same holds when the `SHA2` qualification belongs to a newer plan awaiting its own `release-promote` card: `SHA1` merges and `SHA2` is refused with `409 release-promote-approval-required`
+
+#### Scenario: Qualification records move only qualifiable plans
+
+- **WHEN** a qualification naming a plan is recorded while that plan is `draft`, `awaiting_plan_approval`, `promoting`, `soaking`, `released`, `frozen` or `cancelled`
+- **THEN** the qualification row is recorded and the plan's state, `rcHeadSha` and approval ids stay unchanged; only `active`, `qualifying`, `awaiting_promotion_approval` and `needs_human` plans follow RC evidence
+- **AND** `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` with `result = "healthy"` releases only a `promoting` or `soaking` plan (a retry on an already `released` plan answers `200` without a plan write) and refuses any other plan state with `409 invalid-plan-state`
+
+#### Scenario: qualId is validated like planId and storage errors are never echoed
+
+- **WHEN** a caller posts a qualification whose `qualId` is blank after trimming, over 128 bytes, a dot path segment, or contains a control character, NUL or path separator
+- **THEN** the hub answers `400 bad-request` and records nothing
+- **AND** a `qualId` that collides with a stored row answers `409 qualification-conflict` on every store backend, and any storage failure of these routes answers `500` with the message `internal error` without database error text
+
+#### Scenario: Promote approval is valid only for the head on its card
+
+- **WHEN** an admin approves a `release-promote` card whose `head_sha` is not the plan's current `rcHeadSha`, also when the qualification of the card's head was superseded since
+- **THEN** the hub answers `409 head-mismatch`, the card stays pending and the plan does not move
+
+#### Scenario: A superseded Ring 1 promotion of another plan is not current
+
+- **WHEN** a `healthy` soak result is reported for a soaking Ring 1 promotion (of a plan or of none) while a newer Ring 1 promotion of the same repository and component and of another plan is rolling out
+- **THEN** the route answers `409 release-promotion-not-current` and `ReleasePipelineManager` skips the step: the promotion and its plan do not move and no Ring 2 promotion opens for the older tag
+
+#### Scenario: An admin waiver holds until an admin changes it
+
+- **WHEN** an admin waived the qualification of `SHA1` and a supervisor later posts another qualification row for `SHA1` (a new `qualId`, a higher `cycle`, `status = "failed"`)
+- **THEN** the row is recorded (`201 Created`) but the waiver stays the effective qualification of `SHA1`: the plan does not move and the merge gate verdict for `SHA1` is unchanged
+- **AND** only an admin's change of the waived row ends the waiver
+
+#### Scenario: rollback_failed is recorded only when a due rollback did not restore the runtime
+
+- **WHEN** a failed soak is reported for a Ring 1 promotion that is `healthy`, superseded by a newer Ring 1 promotion, or already finished, and the soak-failure handler errors
+- **THEN** the promotion becomes or stays `frozen` (or keeps its earlier failure state), no rollback command runs, and the promotion is not recorded `rollback_failed`
+- **AND** for the current Ring 1 promotion while `deploying` or `soaking`, a handler error or a missing linked soak id records `rollback_failed` and wakes a person
+
+#### Scenario: A failed soak rolls back the live promotion although it freezes a newer unpromoted plan
+
+- **WHEN** a failed soak is reported for the soaking current Ring 1 promotion while another plan of the repository, not yet promoted, has a newer `pending` Ring 1 promotion
+- **THEN** the other plan is frozen, and the failed promotion's rollback runs: it becomes `rolled_back` or `rollback_failed`, never `frozen`
+
+#### Scenario: Promote card storage failures are never echoed
+
+- **WHEN** a storage failure occurs while a person rejects a `release-promote` card or lists approvals
+- **THEN** the hub answers `500` with the message `internal error` without database error text
+
+#### Scenario: Every state, event and actor is checked against the table
+
+- **WHEN** every plan state and promotion state is driven with every event by a supervisor, the release owner, another admin and the hub, owned and not owned
+- **THEN** each stored plan and promotion row, the merge gate verdict, and the number of deploy and rollback commands match the transition table, and a state or event without a table entry fails the check
+
+### Requirement: Every audited action names its actor
+
+Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, actions on a server without authentication as `insecure-no-auth`, and rows appended with no caller principal as `unauthenticated` (with an empty role). Hub-initiated work SHALL be recorded under a reserved hub actor name (`lotan-server`, `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`), never empty and never `unauthenticated`. `unauthenticated` is itself a reserved name. Token creation and auth-config loading SHALL refuse all reserved names, and SHALL refuse any name containing a control, format, or other invisible character (for example a zero-width space, a bidirectional override, a variation selector, or U+2800 Braille Pattern Blank). Reserved-name matching SHALL apply Unicode NFKC normalisation, remove those invisible characters and all whitespace, and fold case, so look-alikes of a reserved name (such as full-width letters) are refused too. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
+
+#### Scenario: The supervisor and a person are told apart
+
+- **WHEN** a supervisor with the token `sup-arinn-desktop` creates a bead and a person with the admin token `aaron` merges a pull request
+- **THEN** the two audit rows carry those names with roles `supervisor` and `admin`
+
+#### Scenario: A supervisor on the admin token file is still visible
+
+- **WHEN** the supervisor runtime acts with the admin token file
+- **THEN** the row has `actorName` `admin-token-file` and `detail.declaredActor` `supervisor/<id>`
+
+#### Scenario: Hub-initiated audit rows use a reserved actor name
+
+- **WHEN** the hub initiates a background action such as a post-deploy rollout hold or appends an audit row with no caller principal
+- **THEN** the recorded `hub_action_audit` row carries a reserved hub actor name (such as `lotan-server` with role `system`), never an empty string and never `unauthenticated`
+- **AND** a row appended with no caller principal and no hub actor carries `actorName` `unauthenticated`
+
+#### Scenario: Reserved and look-alike token names are refused
+
+- **WHEN** `POST /api/v1/tokens` or an auth config names a token `unauthenticated`, `Dashboard`, `dashboard` followed by a zero-width space, `lotan-server` followed by a variation selector, or the full-width `ｄａｓｈｂｏａｒｄ`
+- **THEN** the hub refuses the name, and no token is stored
+
+### Requirement: One recorded release owner per repository
+
+`lotan-server` SHALL keep at most one release owner record per repository, with the supervisor as owner when none exists. Only `RoleAdmin` SHALL take or return ownership. Every change SHALL be audited and SHALL wake the connected supervisor.
+
+#### Scenario: Taking over and returning
+
+- **WHEN** `aaron` takes over the release and later returns it
+- **THEN** `GET /api/v1/repos/{repoId}/release-owner` shows `aaron` and then the supervisor, and the supervisor receives a `release-owner-changed` wake each time
+
+#### Scenario: A supervisor token cannot change the owner
+
+- **WHEN** a `RoleSupervisor` token calls `PUT` or `DELETE` on the owner route
+- **THEN** the hub answers `403` and audits the refusal as `denied`
+
+### Requirement: Release actions respect the recorded owner
+
+Principle: while an admin owns the release, only the owner moves it forward; stopping it and recording facts stay possible. While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's forward-moving release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, deploys and manual rollbacks of that repository, `POST /api/v1/repos/{repoId}/release-plans`, and `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` with `result = "healthy"`. Hub flows and `ReleasePipelineManager` SHALL NOT merge those pull requests or execute automatic admit, staging deploy, promote, or Ring 2 fleet promotion steps while owned, and SHALL record the waiting reason (`waitingReason`) in the plan status. Manual freeze (`POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`), recording qualification evidence (`POST /api/v1/repos/{repoId}/release-qualifications`, with automatic advance suppressed), recording a failed soak result (`result = "failed"`), hub-initiated rollback and auto-freeze after a failed soak, and all read routes SHALL NOT be refused for a supervisor. The hub's own rollback of a failed soak SHALL NOT be gated by the owner, and SHALL run ONLY when the promotion is the current Ring 1 promotion, its status is `soaking` or `deploying`, and its own linked deploy soak (`soakId`, with no fallback to another soak) is still running; an empty `soakId` SHALL NOT trigger an automatic rollback and SHALL escalate to a human. For any other promotion (such as an already-healthy, frozen, or superseded release), a `failed` soak report SHALL NOT change what is deployed: it SHALL record and audit the failure, set `release_hold`, freeze queued plans, and wake a person, leaving any rollback to `POST /rollback` with its owner check; repeated `failed` reports SHALL remain idempotent. An admin who is not the owner SHALL be warned in the reply (`warnings: ["release-owned-by:<owner>"]`) and the audit row (`ownerConflict: true`), not refused.
+
+#### Scenario: The supervisor is refused while a person owns the release
+
+- **WHEN** `aaron` owns the release with epic `lotan-lgw5` and the supervisor files a fix bead for that epic
+- **THEN** the hub answers `409 release-owned-by-other` naming `aaron`, creates no bead and audits the refusal as `denied`
+
+#### Scenario: A manual rollback is a release action
+
+- **WHEN** `aaron` owns the release and the supervisor calls `POST /api/v1/repos/{repoId}/rollback`
+- **THEN** the hub answers `409 release-owned-by-other`, runs no rollback command, sets no holds and audits the refusal as `denied`, while a failed soak is still rolled back by the hub
+
+#### Scenario: A second admin is warned, not refused
+
+- **WHEN** another admin merges a listed pull request while `aaron` owns the release
+- **THEN** the merge proceeds under the normal gates, the reply carries `release-owned-by:aaron` and the audit row has `ownerConflict` true
+
+#### Scenario: Plan create is gated while an admin owns the release
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans`
+- **THEN** the supervisor token is refused with `409 release-owned-by-other` and an `AuditDenied` row, while the non-owner admin succeeds with `warnings` containing `release-owned-by:aaron` and an audit row with `ownerConflict: true`
+
+#### Scenario: Manager writes a draft plan without auto-admitting while owned
+
+- **WHEN** `aaron` owns the release and `ReleasePipelineManager` processes a patch candidate that would otherwise auto-admit
+- **THEN** the plan stays in `draft` without auto-admitting or activating and sets `waitingReason` naming `aaron`
+
+#### Scenario: Manual freeze is allowed for a supervisor while undoing a freeze is gated
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`
+- **THEN** the supervisor is not refused: the plan transitions to `frozen`, the audit row records `ownerName: "aaron"`, and the hub emits a `release-plan-frozen` wake on flow `release-owner`; a non-owner admin is warned with `release-owned-by:aaron` and `ownerConflict: true`
+- **AND** undoing a freeze moves the release forward and is therefore gated by release ownership (no unfreeze route exists on `release-plans` today)
+
+#### Scenario: Auto-freeze and rollback after a failed soak are ungated
+
+- **WHEN** `aaron` owns the release and Ring 1 soak reports `result = "failed"` via `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` or `ReleasePipelineManager.HandleSoakFailure`
+- **THEN** the hub does not refuse the call, runs rollback, engages `release_hold` and `patch-only`, and auto-freezes queued plans
+
+#### Scenario: Qualifications are recorded ungated while auto-advance is suppressed until owner promotes or returns
+
+- **WHEN** `aaron` owns the release and a caller posts a passing attestation to `POST /api/v1/repos/{repoId}/release-qualifications`
+- **THEN** the qualification row is recorded (`201 Created`) without refusal, but automatic advance of the plan to `promoting` is suppressed while owned
+- **AND** the owner may still advance the plan by an explicit promote, and after ownership returns to the supervisor, `ReleasePipelineManager` resumes on its next pass using the recorded evidence that is still valid for the same `head_sha`
+
+#### Scenario: Promote, waive, healthy soak-result, and release approval cards obey the release owner
+
+- **WHEN** `aaron` owns the release and callers invoke `/release-plans/{planId}/promote`, `/release-qualifications/{qualId}/waive`, `/release-promotions/{promoId}/soak-result` (`result = "healthy"`), or `POST /api/v1/approvals/{approvalId}/decide` (`decision = "approved"` on `release-plan-approve` or `release-promote`)
+- **THEN** `/promote` and `/waive` remain `humanOnlyRoute` (`403` for supervisor) and warn a non-owner admin with `release-owned-by:aaron` and `ownerConflict: true`
+- **AND** healthy `soak-result` refuses a `RoleSupervisor` token with `409 release-owned-by-other` and warns a non-owner admin
+- **AND** approving `release-plan-approve` or `release-promote` warns a non-owner admin and refreshes owner activity when the owner approves
+
+#### Scenario: Automatic manager merge, deploy, and promote steps are skipped while owned
+
+- **WHEN** `aaron` owns the release and `ReleasePipelineManager` runs a reconciliation pass or `HandleSoakHealthy`
+- **THEN** every automatic staging deploy, auto-advance to `promoting`, and Ring 2 fleet promotion step is skipped while owned, `waitingReason` is recorded in the plan status, and `waitingReason` is cleared when ownership returns
+
+#### Scenario: Reads are never gated by release ownership
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or non-owner admin calls `GET` on `/release-owner`, `/release-plans`, `/release-plans/{planId}`, `/release-qualifications`, or `/release-promotions`
+- **THEN** the hub answers `200 OK` without refusal or owner-conflict warning
+
+### Requirement: Server-hosted deterministic DevOps flow and migration v10 time-series store
+
+`lotan-server` SHALL host the deterministic `devops` flow when `[flows.devops] enabled = true` (default `false`), backed by `hubstore` migration v10 (`hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, `hub_devops_regressions` on SQLite and Postgres with 90-day TTL and `DeleteRepo` cleanup) and `hub_flow_state`. It SHALL separate queue wait from run time, run E-Divisive + Welch's t-test CPD, SLO, and flake scoring, and gate wakes by bead caps, cooldowns, and guardrails.
+
+#### Scenario: Confirmed CI latency regression emits an attributed wake while healthy ticks emit none
+
+- **WHEN** `DevOpsFlow` polls GitHub Actions runs via pure-Go `hubforge` (using ETags and rate-limit guards) and detects a statistically significant commit-attributed execution-time regression (separate from queue spikes)
+- **THEN** it persists the regression in `hub_devops_regressions` with `last_good_sha` and `first_bad_sha`, emits a bounded `ci-latency-regression` `SupervisorWake`, suppresses repeat wakes during cooldown, and survives server restarts
+- **AND** when subsequent ticks observe healthy runs within SLO, zero `SupervisorWake`s are emitted
+
+#### Scenario: Open velocity-bead cap and `never_unattended` guardrails bound self-healing
+
+- **WHEN** a repository already holds `max_open_beads_per_repo` open `devops-velocity` beads or a detected regression matches a `never_unattended` token
+- **THEN** `DevOpsFlow` suppresses excess auto-drain wakes past the cap and stamps `needs_human: true` on guardrailed wakes
+
+### Requirement: Scoped DevOps telemetry ingestion and read-only query API
+
+`lotan-server` SHALL expose `POST /api/v1/repos/{repoId}/devops/ingest` (4 MiB cap, `lotan.devops.report/v1`), authenticated by a constant-time per-repo scoped Bearer token (`secret_file` XOR `secret_env`) OR `RoleAdmin`/repo-scoped `RoleSupervisor` (`RoleWorker` returns `403`), audited as `devops.ingest`. It SHALL expose read-only `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}` (`501` when unwired; `200` with `hasData: false` when empty) and SSE `devops` events.
+
+#### Scenario: Per-repo ingest token is strictly isolated and live-reloads through symlinks
+
+- **WHEN** a caller sends `POST /api/v1/repos/{repoId}/devops/ingest` with that repo's symlinked `secret_file` token (including after atomic symlink rotation)
+- **THEN** `lotan-server` persists the report, runs incremental SLO/flake evaluation, records an `ok` `devops.ingest` audit row, publishes a `devops` SSE event, and returns `200`
+- **AND** presenting that same token to another repository's ingest route or to `GET /api/v1/repos/{repoId}/devops/summary` fails with HTTP `401`

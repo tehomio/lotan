@@ -202,16 +202,26 @@ func TestUnresolvableTargetIsAnError(t *testing.T) {
 	}
 }
 
-func TestUserScopePrivateWrapperResolvesTheOwnedPair(t *testing.T) {
-	home := t.TempDir()
-	write(t, home, map[string]string{
-		".lotan/skills/alpha.md":                     "# Alpha\n\n[ref](alpha/references/one.md)\n",
-		".lotan/skills/alpha/references/one.md":      "# One\n",
-		".lotan/pi-resources/skills/alpha/SKILL.md":  "---\nname: alpha\ndescription: Alpha.\n---\n\nRead [`.lotan/skills/alpha.md`](../../../skills/alpha.md).\n",
-		".lotan/pi-resources/skills/orphan/SKILL.md": "---\nname: orphan\ndescription: Orphan.\n---\n\nNo source.\n",
+// A rendered wrapper (the user render below the user core root, or a
+// repository render below its repository home) pairs with the canonical source
+// its absolute pointer names; a rendered wrapper without one is standalone.
+func TestRenderedWrapperResolvesTheOwnedPair(t *testing.T) {
+	lotan := t.TempDir()
+	core := filepath.Join(lotan, "user-assets")
+	wrapper := "---\nname: alpha\ndescription: Alpha.\n---\n\nRead [`" + core + "/.lotan/skills/alpha.md`](" + core + "/.lotan/skills/alpha.md).\n"
+	write(t, lotan, map[string]string{
+		"user-assets/.lotan/skills/alpha.md":                  "# Alpha\n\n[ref](alpha/references/one.md)\n",
+		"user-assets/.lotan/skills/alpha/references/one.md":   "# One\n",
+		"user-assets/rendered/.agents/skills/alpha/SKILL.md":  wrapper,
+		"repos/abc/rendered/.agents/skills/alpha/SKILL.md":    wrapper,
+		"user-assets/rendered/.agents/skills/orphan/SKILL.md": "---\nname: orphan\ndescription: Orphan.\n---\n\nNo source.\n",
 	})
-	for _, target := range []string{".lotan/pi-resources/skills/alpha/SKILL.md", ".lotan/skills/alpha.md"} {
-		r, err := Lint(filepath.Join(home, filepath.FromSlash(target)))
+	for _, target := range []string{
+		"user-assets/rendered/.agents/skills/alpha/SKILL.md",
+		"repos/abc/rendered/.agents/skills/alpha/SKILL.md",
+		"user-assets/.lotan/skills/alpha.md",
+	} {
+		r, err := Lint(filepath.Join(lotan, filepath.FromSlash(target)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,9 +229,9 @@ func TestUserScopePrivateWrapperResolvesTheOwnedPair(t *testing.T) {
 			t.Errorf("Lint(%s) = %s %q costs %+v, want a clean owned pair", target, r.Kind, rules(r), r.Costs)
 		}
 	}
-	r, err := Lint(filepath.Join(home, ".lotan/pi-resources/skills/orphan/SKILL.md"))
+	r, err := Lint(filepath.Join(lotan, "user-assets/rendered/.agents/skills/orphan/SKILL.md"))
 	if err != nil || r.Kind != "standalone" {
-		t.Errorf("a private wrapper without a source: %s, %v; want a standalone lint", r.Kind, err)
+		t.Errorf("a rendered wrapper without a source: %s, %v; want a standalone lint", r.Kind, err)
 	}
 }
 
@@ -345,70 +355,5 @@ func TestResourceReachabilityCoversScriptsAndAssetsButNotEvals(t *testing.T) {
 	}
 	if got := rules(r); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("findings = %q, want %q", got, want)
-	}
-}
-
-func TestUserOnlySourceLintsWithoutARepoWrapper(t *testing.T) {
-	const name = "lotan-session-handoff"
-	src := ".lotan/skills/" + name + ".md"
-	root := t.TempDir()
-	write(t, root, map[string]string{
-		"cmd/lotan/main.go":         "module x\n",
-		".lotan/workflows/keep.txt": "x\n",
-		src:                         "---\nname: " + name + "\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n\n[tpl](" + name + "/references/template.md)\n",
-		".lotan/skills/" + name + "/references/template.md": "# Template\n",
-	})
-	r, err := Lint(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.Findings) != 0 {
-		t.Fatalf("findings = %v, want none and no wrapper-missing", rules(r))
-	}
-	if len(r.Skills) != 1 || !r.Skills[0].Owned || r.Skills[0].Wrapper != "" || !r.Skills[0].HasHeader || r.Skills[0].Header.Name != name {
-		t.Fatalf("skills = %+v, want one wrapperless owned skill with its source header", r.Skills)
-	}
-
-	// The source's own frontmatter is enforced, and its links and resources are checked.
-	write(t, root, map[string]string{
-		src: "---\nname: other\ndescription: Hands off sessions.\n---\n\n[gone](" + name + "/references/gone.md)\n",
-	})
-	r, err = Lint(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"error " + src + " link-missing",
-		"error " + src + " name-mismatch",
-		"warning .lotan/skills/" + name + "/references/template.md resource-unreachable",
-	}
-	if got := rules(r); strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("findings = %q, want %q", got, want)
-	}
-
-	// Malformed frontmatter is one finding, not a panic or a wrapper error.
-	write(t, root, map[string]string{src: "---\nname: [\n---\n"})
-	r, err = Lint(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := rules(r); len(got) != 1 || got[0] != "error "+src+" frontmatter-invalid" {
-		t.Fatalf("findings = %q, want one frontmatter-invalid", got)
-	}
-}
-
-func TestOwnedAdvertisedFallsBackToAUserOnlySource(t *testing.T) {
-	root := t.TempDir()
-	write(t, root, map[string]string{
-		"cmd/lotan/main.go":                      "module x\n",
-		".lotan/skills/lotan-session-handoff.md": "---\nname: lotan-session-handoff\ndescription: Hands off sessions.\n---\n\n# Handoff\n",
-		".lotan/skills/orphan.md":                "---\nname: orphan\ndescription: No wrapper.\n---\n",
-	})
-	got, err := OwnedAdvertised(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].Name != "lotan-session-handoff" || got[0].Path != ".lotan/skills/lotan-session-handoff.md" || got[0].Header.Description != "Hands off sessions." {
-		t.Fatalf("OwnedAdvertised = %+v, want only the user-only source's header", got)
 	}
 }

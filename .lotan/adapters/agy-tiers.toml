@@ -51,6 +51,14 @@ effort = "high"
 model = "claude-opus-5-5-high"
 effort = "high"
 
+[personas.qa-breaker.gemini]
+model = "gemini-4-neon-high"
+effort = "high"
+
+[personas.qa-breaker.claude]
+model = "claude-opus-5-5-high"
+effort = "high"
+
 [personas.review-senior-engineer.gemini]
 model = "gemini-4-neon-high"
 effort = "high"
@@ -88,6 +96,14 @@ model = "gemini-4-neon-medium"
 effort = "medium"
 
 [personas.senior-engineer.claude]
+model = "claude-opus-5-5-medium"
+effort = "medium"
+
+[personas.architecture-diagrammer.gemini]
+model = "gemini-4-neon-medium"
+effort = "medium"
+
+[personas.architecture-diagrammer.claude]
 model = "claude-opus-5-5-medium"
 effort = "medium"
 

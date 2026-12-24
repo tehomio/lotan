@@ -20,15 +20,18 @@ mode = "drains"
 ```
 
 Any configuration layer may set the key, under the ordinary layer precedence:
-the committed `.agents/lotan.toml` (or legacy `.agents/scheduler.toml`), the
-home-local layer, the file named by `$LOTAN_CONFIG` (legacy
+`~/.lotan/overlay/config.toml`, `~/.lotan/config.toml`, the optional committed
+`.agents/lotan.toml` (or legacy `.agents/scheduler.toml`),
+`~/.lotan/overlay/repos/<key>/config.toml`, the machine-local
+`~/.lotan/repos/<hash>/config.toml`, the file named by `$LOTAN_CONFIG` (legacy
 `$TEVEL_SCHEDULER_CONFIG`) and the `--config` file. The value is trimmed and
 matched case-insensitively; a value the loader does not recognise is a
-configuration error naming `[selection] mode`. Tevel sets it in the committed
-`.agents/scheduler.toml`. `lotan config --paths` prints, as JSON, the
-repository root and key, the home-local config path, the state-directory and
-usage-file paths and whether a configuration migration is pending; it reads no config
-value.
+configuration error naming `[selection] mode`. `lotan config --paths` prints, as
+JSON, the repository root, `repo_key`, `owner_repo_key`, resolved `scope`,
+`core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`,
+`repo_layer_dir`, the machine-local config path, the state-directory and
+usage-file paths and whether a configuration migration is pending; it reads no
+config value.
 
 In drains mode the repository has exactly one fleet. It owns every run on the
 board and stamps no domain. The keys that used to configure several fleets are
@@ -102,6 +105,15 @@ active runs and two workable beads. Four slots are free:
 If A's remaining beads were all held for consent, the next tick would give every
 free slot to B and C instead of idling: C first, because it then holds fewer
 runs than B.
+
+A member bead's own priority orders it only within its drain; it never lifts
+the drain past another one. A P0 bead under a P2 epic waits while a P1 drain
+has workable beads. There is no command that moves a drain: to reorder
+drains, change the drain bead's own priority with
+`bd update <drain> --priority N`; the next tick uses it. The Hub's dispatcher
+uses the same ordering for hub drains, and it leases a finished epic's pending
+acceptance run before any drained bead (see
+[Hub bead dispatch](./scheduler-web.md#hub-bead-dispatch-worker-mode)).
 
 ## Epic drains and one-bead drains
 
@@ -225,7 +237,11 @@ Release confirmation by mode:
   `awaiting-release` (one release pull request can cover several epics); an
   open one keeps it waiting (with its CI and merge policy, `auto` or
   `human`); no release pull request at all means the epic released nothing,
-  and it closes. In `awaiting-release` the newest release-please run on the
+  and it closes. Workflow runs GitHub only holds for approval
+  (`action_required` with no jobs, usual on the bot's Release Please PR) are
+  not a red CI: the PR's CI is unknown, it waits and gets the single
+  close-and-reopen nudge instead of `release-failed`; a real failing run still
+  is. In `awaiting-release` the newest release-please run on the
   release merge commit decides: `success` confirms and records the tag
   pointing at that commit, any other conclusion is `release-failed`, and a
   later successful re-run recovers it.
@@ -244,6 +260,15 @@ the tick report carries the closeout on the drain's `focuses[]` entry as
 `closeout`. A closeout waiting on a person (`release-failed`, or a Release
 Please pull request awaiting a `human` merge) is listed for the home-pane
 alert, even on a paused tick or one with no free slot.
+
+When the lifecycle requires acceptance, an OpenSpec epic with `epic/<id>`
+ahead of the base ref is also held until its acceptance passes (or is waived)
+at the branch tip. Its closeout reads `acceptance-queued` (status `pending`)
+while the audit is due but no acceptance run is live at that tip: a paused
+tick, no free slot, a held claim, a missing `acceptance_command` or a run
+still on an older head all leave it queued. It reads `acceptance-running` only
+once an acceptance run is live at the tip; a run that fails to start puts
+`acceptance_json` back to `pending`.
 
 An epic whose OpenSpec change is still active on the base ref is not held by
 the OpenSpec guard while its closeout is in flight or `epic/<id>` is ahead of
@@ -268,9 +293,12 @@ The gate itself lives in `internal/closeout`, shared with the Hub's server-side
 closeout (`internal/hubcloseout`), so a hub-drained epic goes through the same
 integration-pull-request, release and OpenSpec-guard stages. The Hub keeps its
 bare full mirrors under `--workspace-dir` (a blobless mirror left by an older
-version is re-cloned in full on its next sync) and stores the drain epic's
-closeout and consecutive failed-close count in `hub_drains`; a nested epic's
-closeout is not persisted there, so its release timeout restarts each pass.
+version is re-cloned in full on its next sync; a missing mirror's first clone
+runs in the background and the pass skips that repository until it is ready,
+see [mirror persistence](./scheduler-web.md#running-the-hub-in-k3s)) and
+stores the drain epic's closeout and consecutive failed-close count in
+`hub_drains`; a nested epic's closeout is not persisted there, so its release
+timeout restarts each pass.
 The Hub's closeout pass runs every `--closeout-interval`
 (`LOTAN_SERVER_CLOSEOUT_INTERVAL`, default `30s`), and the drain's `post-merge`
 stage is what lets its dispatcher lease post-merge beads against the default
@@ -479,7 +507,7 @@ drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
   0/3 closed, 3 workable
 ```
 
-The `blocked`, `needs-human`, `no-auto`, `post-merge`, `pulled in above ceiling`,
+The `waiting on`, `blocked`, `needs-human`, `no-auto`, `post-merge`, `pulled in above ceiling`,
 `blocked from outside`, `wedged` and `note` lines appear only when non-empty; `, done` ends
 the second line once every bead in scope is closed (never while a closeout is
 in flight: see [Closing a finished epic](#closing-a-finished-epic)). A closeout
@@ -489,6 +517,22 @@ line lists the drain's unfinished post-merge set (see
 [Post-merge children](#post-merge-children)); like any closeout, the stage
 `post-merge` keeps `, done` off. With an empty list the report is the
 single line `no drain is active`.
+
+Workable counts follow `bd ready`: a bead is not workable while any ancestor
+epic up to and including the drained epic has an unfinished `blocks` blocker,
+however deep it sits. When the drained epic itself is blocked, nothing in it is
+workable and the report adds a `waiting on:` line naming each unfinished blocker
+with its title, status and priority, for example
+`waiting on: lotan-1k5ri "Release pipeline" (open, P1), lotan-xc5p6 (in_progress, P1)`
+(`lotan drain status` prints the same line for hub drains; the JSON carries
+`waiting_on`, and the hub's `progress.waitingOn`, with the same fields). A
+blocked sub-epic inside the tree gates only its own descendants, and its
+blockers stay in `blocked from outside`. Ancestors above the drained bead, and
+the parent of a one-bead drain, are not considered.
+
+A drain that is waiting on its own epic's blockers is **not wedged**: it resumes
+by itself once they close, and the supervisor's `unblock` flow already reports
+those blockers, so `wedged` stays off while `waiting on` is set.
 
 A **wedged** epic drain is one that cannot move by itself: it is not done, no
 bead in scope is workable (a post-merge bead still withheld does not count),
@@ -532,14 +576,16 @@ approval card and no deploy run, until its epic's closeout reaches
 #### Worker-mode `lotan drain status`
 
 In a hub-worker repository `lotan drain status` reads the Hub's
-`GET /api/v1/repos/{repoId}/drains` and prints one summary line per drain,
-followed by the same two-space indented detail lines when present:
+`GET /api/v1/repos/{repoId}/drains` and prints one summary line per drain in
+dispatch order (see [Ordering](#ordering)), each with its drain bead's priority
+`P<n>` as the standalone report shows it, followed by the same two-space
+indented detail lines when present:
 
 ```text
-app-5 [epic] 1/3 closed, 1 workable, 0 blocked, 0 need a person
+app-5 [epic] P1 1/3 closed, 1 workable, 0 blocked, 0 need a person
   closeout: post-merge (PR #100 <url>)
   post-merge: app-5.2, app-5.3
-app-7 [epic] 11/15 closed, 0 workable, 1 blocked, 3 need a person
+app-7 [epic] P2 11/15 closed, 0 workable, 1 blocked, 3 need a person
   blocked: app-7.15
   needs-human: app-7.12, app-7.14, app-7.15
   wedged: 0 workable, 0 in_progress; remaining beads held (blocked: app-7.15; needs-human: app-7.12, app-7.14, app-7.15)

@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier deprecated alias
 func TestRetiredTopTierPersonaPerLayer(t *testing.T) {
 	for _, tc := range []struct {
 		name, policy, local, want string
@@ -39,17 +40,21 @@ func TestRetiredTopTierPersonaPerLayer(t *testing.T) {
 			if len(lines) != tc.warnings {
 				t.Fatalf("warnings = %q", warnings.String())
 			}
+			layout, err := ResolveLayout(repo)
+			if err != nil {
+				t.Fatalf("ResolveLayout(%s): %v", repo, err)
+			}
 			for i, line := range lines {
 				path := NeutralConfigRelPath
 				if i == 1 {
-					path = homeLayerPath(t, repo)
+					path = layout.LocalConfigPath
 				}
-				if !strings.Contains(line, func() string {
-					if filepath.IsAbs(path) {
-						return path
-					}
-					return filepath.Join(repo, path)
-				}()) || !strings.Contains(line, "frontier_persona") || !strings.Contains(line, "ignored") || strings.Contains(line, "secret_BAD") || strings.Contains(line, "987654") {
+				fullPath := path
+				if !filepath.IsAbs(fullPath) {
+					fullPath = filepath.Join(layout.RepoRoot, fullPath)
+				}
+				withoutPath := strings.ReplaceAll(line, fullPath, "")
+				if !strings.Contains(line, fullPath) || !strings.Contains(line, "frontier_persona") || !strings.Contains(line, "ignored") || strings.Contains(withoutPath, "secret_BAD") || strings.Contains(withoutPath, "987654") {
 					t.Errorf("unexpected warning %q", line)
 				}
 			}

@@ -118,7 +118,9 @@ recorded (`base_ref`, for example `origin/epic/<id>`), not unconditionally
 
 **Agent-facing paths decide whether a branch is touched, and bound what moves.**
 `refresh.paths` is a list of git pathspecs. The effective pathspec adds
-`.agents/overlay` and `.agents/lifecycle.toml` whenever `.lotan` (or its legacy
+`.agents/overlay` (legacy pathspec; committed overlays are no longer read at
+runtime, since overlays live under `~/.lotan/overlay/`) and
+`.agents/lifecycle.toml` whenever `.lotan` (or its legacy
 `.shachar` spelling) is watched; a custom list that omits `.lotan` is kept as
 written. A base ref carrying no commit that touches the effective pathspec
 moves nothing. Because only the watched paths are written, an unrelated commit
@@ -226,28 +228,41 @@ toward the base ref's branch, in this order:
    base ref. A repository sitting on somebody's feature branch is a standing
    choice about their own checkout, so nothing is reported when the ref cannot
    move for that reason.
-3. **On `<baseBranch>` itself.** Refresh tries a deterministic
-   `git merge --ff-only <baseRef>` first. If that cannot fast-forward, it tries a
-   clean three-way `git merge --no-edit <baseRef>`. A local commit on the base
-   branch is a *choice*, and a merge keeps it rather than discarding it.
-4. **Blocking state.** If the merge conflicts, or tracked dirty files would be
-   overwritten, the merge is aborted and the outcome is `NeedsMainSync`. Nothing
-   is forced, reset, stashed or cleaned.
+3. **On `<baseBranch>` itself.** Refresh compares dirty working-tree paths
+   (excluding untracked `.beads/` and `.pi/`) against paths touched by incoming
+   commits (`HEAD...<baseRef>`). When no dirty path overlaps the incoming paths,
+   a deterministic `git merge --ff-only <baseRef>` still advances the branch
+   while leaving disjoint dirty files untouched; if `<baseBranch>` has diverged
+   and carries disjoint tracked dirty files, refresh skips silently rather than
+   running a 3-way merge or spawning `main-sync`. On a clean (or untracked-only
+   disjoint) diverged branch, refresh tries a clean three-way
+   `git merge --no-edit <baseRef>`. A local commit on the base branch is a
+   *choice*, and a merge keeps it rather than discarding it.
+4. **Blocking state.** If the merge conflicts, or tracked/untracked dirty files
+   overlap incoming paths (or git refuses the fast-forward), the merge is
+   aborted and the outcome is `NeedsMainSync`. Nothing is forced, reset,
+   stashed or cleaned.
 
 `NeedsMainSync` is the only way the primary checkout reaches an LLM. It starts
 the short-lived `main-sync` pane described in [docs/scheduler.md](./scheduler.md)
 (at most one at a time). Its lifecycle:
 
 - **Success** (the base SHA is an ancestor of `HEAD` and no `MERGE_HEAD` is
-  present) closes the pane and journals `main_sync.completed`.
+  present) closes the pane, resets consecutive failures, and journals
+  `main_sync.completed`.
 - **Failure** (the agent exits without merging) or a **timeout** keeps the pane
   open for a human and journals `main_sync.failed`. The timeout is
   `[refresh] main_sync_timeout_seconds`, default `600`, and a non-positive value
   disables the pane so the need is reported only.
-- **Backoff** is per `(HEAD, base)` SHA pair. After a failure or timeout the same
-  pair is not retried; a new attempt happens only when either SHA advances.
-  Restarts read the state back from the `_scheduler` journal, so a restarted
-  scheduler does not spawn a second pane.
+- **Backoff and circuit breaker.** After a failure or timeout, the same
+  `(HEAD, base)` SHA pair is backed off silently until either SHA moves. In
+  addition, a journal-backed circuit breaker opens after 3 consecutive failures
+  on the same `HEAD` (preventing unbounded spawns as `origin/main` advances) and
+  caps total spawns at 3 per sliding hour across any SHA changes, alerting via
+  tick errors until `main-sync` succeeds or `HEAD` advances outside the rate
+  window. Restarts read the state back from the `_scheduler` journal, so a
+  restarted scheduler enforces the same active guard, backoff, and circuit
+  breaker.
 - The need and any alert are reported in the tick output and journalled.
 
 Journal events are `main_sync.started`, `main_sync.completed` and

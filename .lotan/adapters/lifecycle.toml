@@ -37,6 +37,23 @@ allowed = ["none", "release-please", "workflow", "command"]
 release_pr_merge = "auto"
 timeout_minutes = 45
 
+[release.pipeline]
+archetype = "versioned-artifact"
+deterministic_timeout_minutes = 20
+agentic_timeout_minutes = 15
+max_rc_cycles = 2
+staging_required_for = []
+golden_dataset_dir = ".agents/benchmarks/release-regression"
+tier_a_timeout_minutes = 5
+tier_b_max_tasks = 8
+tier_b_max_cost_usd = 5.0
+
+[release.pipeline.risk_paths]
+solo_prefixes = []
+solo_tokens = []
+migration_files = []
+proto_files = []
+
 # Epic acceptance gate. mode: required | off; max_remediation_rounds: 0..5.
 [acceptance]
 mode = "required"
@@ -61,6 +78,30 @@ path = "ARCHITECTURE.md"
 
 [architecture.miro]
 enabled = false
+
+# Committable numeric-only CI and SLO limits. 0 means no limit. Repositories
+# and home-local layers set the workflows and suites tables and any threshold.
+[devops]
+enabled = false
+default_branch = ""
+ci_wall_p50_seconds = 0
+ci_wall_p90_seconds = 0
+ci_queue_p90_seconds = 0
+min_cache_hit_ratio = 0
+max_flake_rate = 0
+max_flake_waste_minutes_per_week = 0
+max_ci_merge_wait_p90_seconds = 0
+max_build_wall_p90_seconds = 0
+min_slo_compliance_ratio = 0.95
+
+# Data-only adversarial QA probe contract, executed only inside worker sandboxes.
+# enabled = true requires non-empty repository-relative paths; commands are never
+# run by lotan-server.
+[qa]
+enabled = false
+paths = []
+max_probes = 6
+timeout_seconds = 300
 
 [security_trigger]
 tokens = []

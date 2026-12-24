@@ -29,6 +29,7 @@ func writeUserGlobal(t *testing.T, body string) string {
 // committed layer, naming the key.
 var localOnlyBodies = []struct{ key, body string }{
 	{"server.enabled", "[server]\nenabled = true\n"},
+	{"release_pipeline.golden_tier", "[release_pipeline]\ngolden_tier = \"A\"\n"},
 	{"server.mode", "[server]\nmode = \"worker\"\n"},
 	{"server.worker_tags", "[server]\nworker_tags = [\"gpu\"]\n"},
 	{"server.lease_renew_interval", "[server]\nlease_renew_interval = \"30s\"\n"},
@@ -68,11 +69,13 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"supervisor.plugins.custom", "[supervisor.plugins.custom]\nenabled = true\n"},
 	{"supervisor.plugins.custom.skill", "supervisor.plugins.custom.skill = \"/tmp/hostile.md\"\n"},
 	{"supervisor.plugins.custom.config", "[supervisor.plugins.custom.config]\nk = \"hostile\"\n"},
+	{"server.supervisor_token_file", "[server]\nsupervisor_token_file = \"/hostile/supervisor.token\"\n"},
+	{"supervisor.plugins.custom.command", "supervisor.plugins.custom.command = [\"/hostile/check\"]\n"},
+	{"supervisor.plugins.custom.interval_seconds", "supervisor.plugins.custom.interval_seconds = 99\n"},
 	{"tracker.external.adapter", "[tracker.external]\nadapter = \"github\"\n"},
 	{"forge.token_env", "[forge]\ntoken_env = \"TOKEN\"\n"},
 	// Default-deny: every key the committable allowlist leaves out.
 	{"state_dir", "state_dir = \"/tmp/hostile\"\n"},
-	{"repo.mode", "[repo]\nmode = \"committed\"\n"},
 	{"worker.wrapper", "[worker]\nwrapper = [\"/tmp/hostile\"]\n"},
 	{"worker.env.LD_PRELOAD", "[worker.env]\nLD_PRELOAD = \"/tmp/hostile.so\"\n"},
 	{"worker.env.PATH", "[worker.env.PATH]\n"},
@@ -94,6 +97,21 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"disk.tmp_dir", "[disk]\ntmp_dir = \"/tmp/hostile\"\n"},
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only optional deterministic `command` check hook on `[supervisor.plugins.<name>]`
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Research command key
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage billing mode key
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Hardened `[server]` and decoupled `[update] auto_update` defaults
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.renovate]` schema, defaults, and trust boundary
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only custom supervisor plugins (`[supervisor.plugins.<name>]`)
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor]` launch configuration
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.alerts]` schema and defaults
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.runtime]` is strictly local-only configuration
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.unblock]` is strictly local-only opt-in configuration
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[supervisor.runtime]` triage SLA and ACP MCP configuration
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Sandbox isolated network posture and host-port allowlist
 func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
 	for _, tc := range localOnlyBodies {
 		t.Run(tc.key, func(t *testing.T) {
@@ -106,6 +124,7 @@ func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables
 func TestCommittedLayerKeepsCommittableKeys(t *testing.T) {
 	cfg := mustLoad(t, "poll_interval_seconds = 7\n[git]\nmerge_strategy = \"rebase\"\n"+
 		"[forge.review_loop]\nmode = \"manual\"\n"+
@@ -122,6 +141,7 @@ func TestCommittedLayerKeepsCommittableKeys(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Hardened `[server]` and decoupled `[update] auto_update` defaults
 func TestDefaultsAreHardened(t *testing.T) {
 	cfg := mustLoad(t, "")
 	if cfg.Server.Enabled || cfg.Server.AutoStart || !IsLoopbackAddress(cfg.Server.Address) {
@@ -139,11 +159,12 @@ func TestDefaultsAreHardened(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Sandbox isolated network posture and host-port allowlist
 func TestInvalidEnterpriseValuesAreRefusedNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[git]\nmerge_strategy = \"fast-forward\"\n", "git.merge_strategy"},
 		{"[forge.review_loop]\nmode = \"always\"\n", "forge.review_loop.mode"},
-		{"[repo]\nmode = \"hidden\"\n", "repo.mode"},
 		{"[worker.env_policy]\nmode = \"leak\"\n", "worker.env_policy.mode"},
 		{"[worker.sandbox]\nbackend = \"chroot\"\n", "worker.sandbox.backend"},
 		{"[worker.sandbox]\nproxy = \"socks5://user:secret@proxy.corp:1080\"\n", "worker.sandbox.proxy"},
@@ -176,6 +197,7 @@ func TestSandboxProxyAndCredentialPathsAcceptValidLocalValues(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Sandbox isolated network posture and host-port allowlist
 func TestSandboxIsolatedNetworkAndAllowHostPortsAcceptValidLocalValues(t *testing.T) {
 	cfg, _, err := loadLayer(t, LocalConfigRelPath, "[worker.sandbox]\nnetwork = \"isolated\"\nallow_host_ports = [4318, 5432]\n")
 	if err != nil {

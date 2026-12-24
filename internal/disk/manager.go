@@ -410,6 +410,9 @@ func (m *Manager) executeReclaimOrder(
 	}
 
 	// 1. Optional worktree sweep hook (T5/T8/T9).
+	if ctx.Err() != nil {
+		return cats, totalReclaimed, append(errs, ctx.Err())
+	}
 	if m.cfg.SweepWorktrees != nil {
 		rep, err := m.cfg.SweepWorktrees(ctx, dryRun)
 		if rep.Category == "" {
@@ -419,6 +422,9 @@ func (m *Manager) executeReclaimOrder(
 	}
 
 	// 2. Optional idle artifact strip hook (T5/T8/T9).
+	if ctx.Err() != nil {
+		return cats, totalReclaimed, append(errs, ctx.Err())
+	}
 	if m.cfg.StripArtifacts != nil {
 		rep, err := m.cfg.StripArtifacts(ctx, dryRun)
 		if rep.Category == "" {
@@ -428,6 +434,9 @@ func (m *Manager) executeReclaimOrder(
 	}
 
 	// 3. Ambient toolchain caches (proactive 75% trim, or hard-floor emergency clean).
+	if ctx.Err() != nil {
+		return cats, totalReclaimed, append(errs, ctx.Err())
+	}
 	cacheReps, cacheErr := TrimCaches(ctx, CacheOptions{
 		Paths:     m.cachePaths(),
 		Disk:      m.cfg.Disk,
@@ -445,6 +454,9 @@ func (m *Manager) executeReclaimOrder(
 	}
 
 	// 4. Archive retention pruning.
+	if ctx.Err() != nil {
+		return cats, totalReclaimed, append(errs, ctx.Err())
+	}
 	archRep, archErr := PruneArchive(ctx, ArchiveOptions{
 		ArchiveDir: m.archiveDir(),
 		MaxDays:    m.cfg.Disk.ArchiveMaxDays,
@@ -464,15 +476,24 @@ func (m *Manager) executeReclaimOrder(
 	addReport(handoffRep, handoffErr)
 
 	// 5. Bench SQLite pruning with AllowVacuum free-space guard.
+	if ctx.Err() != nil {
+		return cats, totalReclaimed, append(errs, ctx.Err())
+	}
 	benchRep, benchErr := m.pruneBench(ctx, before, dryRun, now)
 	addReport(benchRep, benchErr)
 
 	// 6. Unified /tmp dead-tree cleanup (host lock is already held by Manager).
+	if ctx.Err() != nil {
+		return cats, totalReclaimed, append(errs, ctx.Err())
+	}
 	cutoff := now.Add(-time.Duration(m.cfg.Disk.TmpMinAgeMinutes) * time.Minute)
 	tmpRep, tmpErr := (TmpFS{Root: m.tmpDir(), StatFS: m.statfs()}).PruneDetailed(ctx, cutoff, dryRun, false)
 	addReport(tmpRep, tmpErr)
 
 	// 7. Serialized Git maintenance.
+	if ctx.Err() != nil {
+		return cats, totalReclaimed, append(errs, ctx.Err())
+	}
 	if m.cfg.Disk.GitMaintenanceEnabled && m.cfg.RepoRoot != "" {
 		gitRep, gitErr := RunGitMaintenance(ctx, GitMaintOptions{
 			RepoRoot:      m.cfg.RepoRoot,

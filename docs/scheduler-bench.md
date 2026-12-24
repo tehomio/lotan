@@ -16,13 +16,15 @@ model call.
 |---|---|
 | `internal/cli/bench_cmd.go` | The `lotan bench` subcommands, flags, JSON documents and exit codes |
 | `internal/bench/` | Dataset schema and offline validator (`manifest.go`), matrices (`matrix.go`), tier binding (`tierbind.go`), trial execution (`executor.go`), grading, Pareto and verdict (`grade.go`), reports (`report.go`), snapshots (`snapshot.go`), the SQLite store (`store.go`) and the scaffolder (`init.go`) |
+| `internal/releasegolden/` | Two-tier Golden Bug-Bead Regression Suite engine (`RunTierA` deterministic replay, `SelectTierBSlice` / `RunTierB` sliced agentic replay, `ScaffoldTask`, `GraduateTask`) |
 | `internal/evalcore/` | The shared engine: `AssignMatrixTrials`, `PiRunner`, `RunParallel`, the blinded `Judge`, Wilson and pass@k / pass^k statistics |
 | `internal/pricing/` | The versioned USD-per-million-token table (`prices.toml`) |
 | `.agents/benchmarks/golden/` | Lotan's own dataset: `bench.toml`, `tasks/`, `fixtures/`, `snapshots/` |
+| `.agents/benchmarks/release-regression/` | Bug-bead regression dataset (`kind = "release-regression"`): one `tasks/<bead>.toml` with a `[regression]` table per escape, and for Tier A tasks a `fixtures/<bead>/replay.sh`. Each Tier A replay exits 0 only while its bug stays fixed; they run against every release candidate |
 | `internal/hubserver/bench.go`, `internal/hubclient/bench.go`, `internal/hubui/web/src/screens/Benchmarks.tsx` | The read-only Hub view, see [Reading results in the Hub](#reading-results-in-the-hub) |
 
 The mise task `mise run go:bench:validate` runs `lotan bench validate` over
-the golden dataset and is a CI gate. It depends on `go:generate`.
+the golden and the release-regression datasets and is a CI gate. It depends on `go:generate`.
 
 ## Commands
 
@@ -67,6 +69,7 @@ until it reports `valid`.
 schema_version = 1                               # must be 1
 dataset_id = "lotan-golden"                      # lowercase letters, digits, '.', '_', '-'; starts with a lowercase letter or digit
 dataset_version = "2026.12.2"                    # required, free text
+kind = "golden"                                  # optional: "" | "golden" | "release-regression"
 default_matrix = "ablation-4"                    # built-in, or a [[matrices]] name in this file
 default_repeats = 3                              # >= 1
 default_judge_model = "anthropic/claude-sonnet-5-6" # optional judge model for rubric tasks
@@ -97,6 +100,18 @@ dir = "fixtures/ctx-01-fake-go-file"
 
 [persona]                          # required when surface = "persona"; optional otherwise
 name = "mid-engineer"              # needs .lotan/personas/<name>.md in the repository
+
+[regression]                       # optional (required when bench.toml kind = "release-regression")
+bead_id = "lotan-ymbx"             # confirmed bug bead id
+commit_sha = ""                    # optional 40-char lowercase hex SHA (provenance on micro tasks)
+escaped_version = "v0.14.7"        # required version in which the bug escaped
+regression_tier = "deterministic"  # deterministic (Tier A) | agentic (Tier B)
+status = "active"                  # active | graduated
+graduated_test = ""                # required non-empty when status = "graduated"
+components = ["hubsupervisor"]     # optional subsystem tags for Tier B slicing
+risk_weight = 5                    # 1..10 (default 5)
+created_at = "2026-12-22T00:00:00Z" # optional RFC3339 timestamp
+replay_command = ["fixtures/lotan-ymbx/replay.sh"] # required for deterministic tier; dataset-relative file
 
 [expect.outcome]                   # what the agent produced
 contains = []
@@ -273,7 +288,9 @@ lotan bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
 
 ### Cost guardrails
 
-There is no absolute spend ceiling flag in v1. Cost is controlled in three ways:
+Pass `--max-cost-usd <USD>` on `lotan bench run` for a fail-closed absolute USD
+spend cap (halting unstarted trials and refusing unpriced models once the cap is
+reached). In addition, cost is controlled in three ways:
 
 1. **Shape the spend before the run.** Fewer arms (`--arms`), fewer repeats
    (`--repeats`), fewer or cheaper tasks, a lower `--parallel`, and a tighter
@@ -406,8 +423,18 @@ verdict. A client that predates the benchmark messages answers
   skills arrive only as explicit `--skill` paths. `--no-context-files` is dropped only
   for arms that mount context files. Only the arm's own surfaces are mounted.
 
+## Golden Bug-Bead Regression Suite (`.agents/benchmarks/release-regression/`)
+
+Confirmed escaped release defects live in `.agents/benchmarks/release-regression/`, a sibling dataset validated alongside `.agents/benchmarks/golden/` by `mise run go:bench:validate` with zero changes to `lotan.bench.*/v1` schemas or `bench.sqlite` schema v1:
+
+- **Additive metadata:** `bench.toml` sets `kind = "release-regression"` and each task carries a `[regression]` table (`bead_id`, `escaped_version`, `regression_tier = "deterministic" | "agentic"`, `status = "active" | "graduated"`, `graduated_test`, `components`, `risk_weight`, `created_at`, and dataset-relative `replay_command` for Tier A). `bench.Validate` rejects missing required fields and requires a non-empty `graduated_test` whenever `status = "graduated"`.
+- **Tier A (Deterministic Replay, zero LLM, every RC, `<= 5m`):** `lotan release golden run --tier deterministic --rc-bin <lotan> --rc-server-bin <lotan-server>` executes every active deterministic task in an isolated temp workdir with scrubbed environment and fails closed on any non-zero replay or code-grader exit.
+- **Tier B (Agentic Replay, sliced on RC / full suite nightly):** `lotan release golden run --tier agentic --approve-model-run [--max-tasks 8] [--max-cost-usd 5.0]` refuses exit `2` without `--approve-model-run`, ranks active agentic tasks deterministically by risk weight, changed-file component match, and recency, and enforces fail-closed `--max-cost-usd` via `bench.Execute`. The nightly `nightly_golden_tier_b` job in `.github/workflows/nightly_tests.yml` runs the full suite (`--max-tasks 0 --repeats 3 --max-cost-usd 15.0`) when `LOTAN_RC_LLM_API_KEY` is configured and skips cleanly with a notice otherwise.
+- **Auto-scaffold & graduation:** `lotan release golden scaffold --bead <id> --escaped <ver> --tier deterministic|agentic --title <t>` creates and validates a new regression entry (invoked from `lotan-defect-retro` / `lotan-defect-fix`). Once a permanent fast unit or Tier-1 integration test protects the bug, `lotan release golden graduate --task <id> --test <symbol>` marks it `graduated` so it stays validated for traceability while skipping RC runtime budgets.
+
 ## Related
 
+- [Release pipeline & RC qualification](./scheduler-release-pipeline.md)
 - [Scheduler reference](./scheduler.md) — overview and the detailed references
 - [Hub dashboard](./scheduler-web.md) — the Benchmarks tab
 - [Agent tooling](./agent-tooling.md#15-persona-sdlc-roster) — personas, skills and the tier ladder the suite exercises

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -213,6 +214,37 @@ func TestAFailingActionsRunBeatsGreenStatuses(t *testing.T) {
 
 	if got := client.CIState("abc123", "sched/a1"); got != model.CiFailure {
 		t.Fatalf("CIState = %s, want %s", got, model.CiFailure)
+	}
+}
+
+// A run the forge holds for approval (action_required, no job ran) is not a
+// red CI: with nothing else failing the verdict is unknown, so the closeout
+// nudges instead of escalating. A genuine failure beside it, or a failing
+// commit status, still reads as failure.
+func TestHeldActionRequiredRunsAreUnknownNotFailure(t *testing.T) {
+	held := `{"headSha":"abc123","status":"completed","conclusion":"action_required","databaseId":%d,"workflowDatabaseId":%d}`
+	failed := `{"headSha":"abc123","status":"completed","conclusion":"failure","databaseId":%d,"workflowDatabaseId":%d}`
+	cases := []struct {
+		name     string
+		statuses string
+		runs     string
+		want     model.CiState
+	}{
+		{"held only", `{"state":"pending","statuses":[]}`, "[" + fmt.Sprintf(held, 1, 1) + "," + fmt.Sprintf(held, 2, 2) + "]", model.CiUnknown},
+		{"held with green status", statusesJSON("success"), "[" + fmt.Sprintf(held, 1, 1) + "]", model.CiUnknown},
+		{"held with real failure", `{"state":"pending","statuses":[]}`, "[" + fmt.Sprintf(held, 1, 1) + "," + fmt.Sprintf(failed, 2, 2) + "]", model.CiFailure},
+		{"held with failing status", statusesJSON("failure"), "[" + fmt.Sprintf(held, 1, 1) + "]", model.CiFailure},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &process.RecordingRunner{}
+			runner.Register([]string{"gh", "api"}, tc.statuses, 0)
+			runner.Register([]string{"gh", "run", "list"}, tc.runs, 0)
+			client := NewCLI(runner, "")
+			if got := client.CIState("abc123", "sched/a1"); got != tc.want {
+				t.Fatalf("CIState = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -921,8 +953,8 @@ func TestActionsStatusJudgesEachWorkflowByItsNewestRunForTheCommit(t *testing.T)
 			`[` + run(11, 1, "completed", "success") + `,` + run(10, 1, "completed", "cancelled") + `]`, model.CiSuccess},
 		{"newest run of a workflow cancelled",
 			`[` + run(10, 1, "completed", "success") + `,` + run(11, 1, "completed", "cancelled") + `]`, model.CiFailure},
-		{"newest run action_required",
-			`[` + run(11, 1, "completed", "action_required") + `]`, model.CiFailure},
+		{"older failure superseded by a newer held run is held, not failed",
+			`[` + run(10, 1, "completed", "failure") + `,` + run(11, 1, "completed", "action_required") + `]`, model.CiUnknown},
 		{"newest run startup_failure",
 			`[` + run(11, 1, "completed", "startup_failure") + `]`, model.CiFailure},
 		{"newer run in progress supersedes an older green one",

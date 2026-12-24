@@ -14,7 +14,8 @@ import (
 // claims, closes and releases hub-leased beads as lotan-hub even when `bd
 // config get actor` names a different local user, while still refusing beads
 // held by a third actor (never blanket --force) and keeping standalone runs
-// unchanged.
+// unchanged, and that close sweeps the matching session handoffs.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Best-effort bead-close handoff cleanup in `bead_tracker.py`
 func TestBeadTrackerHubLeaseActor(t *testing.T) {
 	script, err := filepath.Abs(filepath.Join("..", "..", ".lotan", "scripts", "bead_tracker.py"))
 	if err != nil {
@@ -34,6 +35,9 @@ from pathlib import Path
 state_path = Path(os.environ["FAKE_BD_STATE"])
 state = json.loads(state_path.read_text())
 args = sys.argv[1:]
+if os.environ.get("FAKE_BD_CALL_LOG"):
+    with open(os.environ["FAKE_BD_CALL_LOG"], "a") as f:
+        f.write(" ".join(args) + "\n")
 if os.environ.get("FAKE_BD_ENV_LOG") and args and args[0] in ("update", "close"):
     with open(os.environ["FAKE_BD_ENV_LOG"], "a") as f:
         f.write(json.dumps({"args": args, "beads_actor": os.environ.get("BEADS_ACTOR", "")}) + "\n")
@@ -92,6 +96,18 @@ sys.stderr.write(f"unexpected bd args: {args}\n")
 sys.exit(2)
 `
 
+	// fakeLotan records its argv to $FAKE_LOTAN_LOG (when set) and reports a
+	// durable commit: the tracker identity is lotan's to resolve.
+	const fakeLotan = `#!/usr/bin/env python3
+import json, os, sys
+if os.environ.get("FAKE_LOTAN_LOG"):
+    with open(os.environ["FAKE_LOTAN_LOG"], "a") as f:
+        f.write(" ".join(sys.argv[1:]) + "\n")
+print(json.dumps({"durable": True, "reason": ""}))
+`
+	// setup makes a repository whose committed policy still carries a local
+	// [tracker] shape (which nothing reads any more), a fake bd and a fake
+	// lotan on PATH.
 	setup := func(t *testing.T, beads map[string]map[string]any) (repo, binDir, statePath string) {
 		t.Helper()
 		tmp := t.TempDir()
@@ -107,6 +123,9 @@ sys.exit(2)
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(fakeBD), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "lotan"), []byte(fakeLotan), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		statePath = filepath.Join(tmp, "state.json")
@@ -197,13 +216,6 @@ sys.exit(2)
 		}
 	})
 
-	// fakeLotan records its argv to $FAKE_LOTAN_LOG and reports a durable commit.
-	const fakeLotan = `#!/usr/bin/env python3
-import json, os, sys
-with open(os.environ["FAKE_LOTAN_LOG"], "a") as f:
-    f.write(" ".join(sys.argv[1:]) + "\n")
-print(json.dumps({"durable": True, "reason": ""}))
-`
 	installLotan := func(t *testing.T, dir, name string) string {
 		t.Helper()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -272,34 +284,44 @@ print(json.dumps({"durable": True, "reason": ""}))
 		}
 	})
 
-	t.Run("without a lotan binary the probe reads lotan.toml, then legacy scheduler.toml", func(t *testing.T) {
+	t.Run("without lotan the claim fails closed as identity-unavailable and probes nothing", func(t *testing.T) {
 		for _, tc := range []struct {
-			name     string
-			rename   string // policy file to rename lotan.toml to; "" keeps it, "-" removes it
-			wantCode int
-			wantText string
+			name   string
+			lotan  string // the binary left at binDir/lotan; "" removes it
+			reason string
 		}{
-			{"lotan.toml", "", 0, `"replicated": true`},
-			{"legacy scheduler.toml", "scheduler.toml", 0, `"replicated": true`},
-			{"no policy file", "-", 2, "identity-missing"},
+			{"no lotan binary", "", "lotan-unavailable"},
+			{"lotan too old", "#!/bin/sh\necho 'usage: lotan'\n", "lotan-too-old"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				repo, binDir, statePath := setup(t, heldBead("lotan-p1", "aaron"))
-				agents := filepath.Join(repo, ".agents")
-				switch tc.rename {
-				case "":
-				case "-":
-					if err := os.Remove(filepath.Join(agents, "lotan.toml")); err != nil {
-						t.Fatal(err)
-					}
-				default:
-					if err := os.Rename(filepath.Join(agents, "lotan.toml"), filepath.Join(agents, tc.rename)); err != nil {
+				if err := os.Remove(filepath.Join(binDir, "lotan")); err != nil {
+					t.Fatal(err)
+				}
+				if tc.lotan != "" {
+					if err := os.WriteFile(filepath.Join(binDir, "lotan"), []byte(tc.lotan), 0o755); err != nil {
 						t.Fatal(err)
 					}
 				}
-				code, out := run(t, repo, binDir, statePath, nil, "claim", "--bead", "lotan-p1")
-				if code != tc.wantCode || !strings.Contains(out, tc.wantText) {
-					t.Fatalf("claim = exit %d:\n%s\nwant exit %d containing %q", code, out, tc.wantCode, tc.wantText)
+				calls := filepath.Join(t.TempDir(), "bd-calls.log")
+				code, out := run(t, repo, binDir, statePath, []string{"FAKE_BD_CALL_LOG=" + calls}, "claim", "--bead", "lotan-p1")
+				var doc struct {
+					Replicated bool   `json:"replicated"`
+					Reason     string `json:"reason"`
+					Failure    string `json:"failure"`
+				}
+				if err := json.Unmarshal([]byte(out), &doc); err != nil {
+					t.Fatalf("claim printed %q: %v", out, err)
+				}
+				if code != 2 || doc.Replicated || doc.Reason != "identity-unavailable" || !strings.Contains(doc.Failure, tc.reason) {
+					t.Fatalf("claim = exit %d %+v, want exit 2, not replicated, identity-unavailable after %s", code, doc, tc.reason)
+				}
+				logged, err := os.ReadFile(calls)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(logged), "dolt") {
+					t.Fatalf("bd calls %q include a dolt probe; the fallback must probe nothing", logged)
 				}
 			})
 		}

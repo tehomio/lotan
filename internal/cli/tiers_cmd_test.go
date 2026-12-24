@@ -53,7 +53,6 @@ func tiersHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("LOTAN_STEALTH", "")
 	t.Setenv("LOTAN_ASSETS_ROOT", "")
 	t.Setenv("GIT_AUTHOR_NAME", "t")
 	t.Setenv("GIT_AUTHOR_EMAIL", "t@example.test")
@@ -81,16 +80,6 @@ func tiersCore(t *testing.T) string {
 	core := activateCheckout(t)
 	tiersWrite(t, core, ".lotan/adapters/agy-tiers.toml", tiersAgyCore, 0o644)
 	return core
-}
-
-// tiersPrimary is a git primary checkout carrying the core tree untracked, so a
-// linked worktree of it has no .lotan/.
-func tiersPrimary(t *testing.T) string {
-	t.Helper()
-	primary := tiersCore(t)
-	tiersGit(t, primary, "init", "-q", "-b", "main")
-	tiersGit(t, primary, "commit", "-q", "--allow-empty", "-m", "init")
-	return primary
 }
 
 func tiersGit(t *testing.T, dir string, args ...string) {
@@ -123,6 +112,7 @@ func tiersResolve(t *testing.T, argv ...string) (int, tiersResolvePayload, strin
 	return code, p, out, errs
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
 func TestTiersResolvePiBindingTextAndJSON(t *testing.T) {
 	tiersHome(t)
 	core := tiersCore(t)
@@ -235,13 +225,21 @@ func mustRead(t *testing.T, root, rel string) string {
 	return string(data)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
 func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
-	tiersHome(t)
-	primary := tiersPrimary(t)
+	home := tiersHome(t)
+	core := tiersCore(t)
+	userCore := config.UserLayout(home).UserCoreRoot
+	for _, rel := range []string{".lotan/adapters/adapter.toml", ".lotan/adapters/tiers.toml", ".lotan/adapters/agy-tiers.toml"} {
+		tiersWrite(t, userCore, rel, mustRead(t, core, rel), 0o644)
+	}
+	primary := t.TempDir()
+	tiersGit(t, primary, "init", "--quiet", "--initial-branch=main")
+	tiersGit(t, primary, "commit", "--quiet", "--allow-empty", "-m", "chore: empty root")
 	wt := tiersWorktree(t, primary)
 	t.Chdir(wt)
 
-	// Core defaults come from the primary checkout; the worktree's own
+	// Core defaults come from ~/.lotan/user-assets; the worktree's own
 	// .agents/agy-tiers.toml layers over them.
 	_, p, _, errs := tiersResolve(t, "tiers", "resolve", "--agy", "--json", "review-sdet")
 	if p.Model != "worktree-gemini-sdet" || p.Effort != "high" || errs != "" {
@@ -249,11 +247,11 @@ func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 	}
 	_, p, _, _ = tiersResolve(t, "tiers", "resolve", "--agy", "--json", "release-mechanic")
 	if p.Model != "core-gemini-efficient" {
-		t.Errorf("primary core default = %+v", p)
+		t.Errorf("user core default = %+v", p)
 	}
 
-	// $LOTAN_REPO names the primary as the core, but the git toplevel of the
-	// cwd still decides the repo layers.
+	// Even when $LOTAN_REPO names primary, the git toplevel of cwd still
+	// decides the repo layers.
 	t.Setenv("LOTAN_REPO", primary)
 	_, p, _, _ = tiersResolve(t, "tiers", "resolve", "--agy", "--json", "review-sdet")
 	if p.Model != "worktree-gemini-sdet" {
@@ -261,53 +259,32 @@ func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 	}
 }
 
-func TestTiersResolveStealthIgnoresCheckoutAgents(t *testing.T) {
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
+func TestTiersResolveConsumerLayersUserOverlayOverCore(t *testing.T) {
 	home := tiersHome(t)
-	primary := tiersPrimary(t)
-	wt := tiersWorktree(t, primary)
-	tiersWrite(t, wt, ".agents/tiers.toml", "[personas.review-sdet]\ntier = \"frontier\"\n", 0o644)
-	t.Chdir(wt)
-	t.Setenv("LOTAN_STEALTH", "1")
-	t.Setenv("LOTAN_ASSETS_ROOT", primary)
-	// A trusted home layer still applies.
-	tiersWrite(t, home, ".lotan/agy-tiers.toml", "[tiers.efficient.gemini]\nmodel = \"home-gemini-efficient\"\neffort = \"low\"\n", 0o600)
-
-	_, p, _, errs := tiersResolve(t, "tiers", "resolve", "--agy", "--json", "review-sdet")
-	if p.Model != "core-gemini-balanced" || p.Tier != "balanced" || errs != "" {
-		t.Errorf("stealth read the checkout: %+v, stderr %q", p, errs)
-	}
-	_, p, _, _ = tiersResolve(t, "tiers", "resolve", "--agy", "--json", "release-mechanic")
-	if p.Model != "home-gemini-efficient" {
-		t.Errorf("stealth skipped the home layer: %+v", p)
-	}
-}
-
-func TestTiersResolveLocalStealthModeIgnoresCheckoutAgents(t *testing.T) {
-	home := tiersHome(t)
-	primary := tiersPrimary(t)
-	wt := tiersWorktree(t, primary)
-	layout, err := config.ResolveLayout(wt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tiersWrite(t, layout.RepoDir, "config.toml", "[repo]\nmode = \"stealth\"\n", 0o600)
-	// Stealth's core is ~/.lotan/user-assets, not the checkout.
-	userCore := config.UserAssetsDir(home)
+	core := tiersCore(t)
+	userCore := config.UserLayout(home).UserCoreRoot
 	for _, rel := range []string{".lotan/adapters/adapter.toml", ".lotan/adapters/tiers.toml", ".lotan/adapters/agy-tiers.toml"} {
-		tiersWrite(t, userCore, rel, mustRead(t, primary, rel), 0o644)
+		tiersWrite(t, userCore, rel, mustRead(t, core, rel), 0o644)
 	}
+	primary := t.TempDir()
+	tiersGit(t, primary, "init", "--quiet", "--initial-branch=main")
+	tiersGit(t, primary, "commit", "--quiet", "--allow-empty", "-m", "chore: empty root")
+	wt := tiersWorktree(t, primary)
 	t.Chdir(wt)
+	// A trusted user layer under ~/.lotan/overlay/ applies.
+	tiersWrite(t, home, ".lotan/overlay/agy-tiers.toml", "[tiers.efficient.gemini]\nmodel = \"home-gemini-efficient\"\neffort = \"low\"\n", 0o600)
 
-	_, p, _, errs := tiersResolve(t, "tiers", "resolve", "--agy", "--json", "review-sdet")
-	if p.Model != "core-gemini-balanced" || errs != "" {
-		t.Errorf("[repo] mode = stealth read the checkout: %+v, stderr %q", p, errs)
+	_, p, _, errs := tiersResolve(t, "tiers", "resolve", "--agy", "--json", "release-mechanic")
+	if p.Model != "home-gemini-efficient" || errs != "" {
+		t.Errorf("user layer = %+v, stderr %q", p, errs)
 	}
 }
 
 func TestTiersResolveOutsideRepoFallsBackToUserScope(t *testing.T) {
 	home := tiersHome(t)
-	userCore := config.UserAssetsDir(home)
-	core, repo := tiersCore(t), tiersPrimary(t)
+	userCore := config.UserLayout(home).UserCoreRoot
+	core := tiersCore(t)
 	for _, rel := range []string{".lotan/adapters/adapter.toml", ".lotan/adapters/tiers.toml", ".lotan/adapters/agy-tiers.toml"} {
 		tiersWrite(t, userCore, rel, mustRead(t, core, rel), 0o644)
 	}
@@ -317,20 +294,11 @@ func TestTiersResolveOutsideRepoFallsBackToUserScope(t *testing.T) {
 	if p.Model != "core-gemini-balanced" || errs != "" {
 		t.Errorf("outside a repo = %+v, stderr %q", p, errs)
 	}
-
-	// --user resolves the same ladder from inside a repository whose own
-	// checkout assets and .agents/* are ignored.
-	tiersWrite(t, repo, ".agents/agy-tiers.toml", tiersWorktreeOverride, 0o644)
-	t.Chdir(repo)
-	_, p, _, _ = tiersResolve(t, "tiers", "resolve", "--user", "--agy", "--json", "review-sdet")
-	if p.Model != "core-gemini-balanced" {
-		t.Errorf("--user read the checkout: %+v", p)
-	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
 func TestTiersResolveUsageErrors(t *testing.T) {
 	tiersHome(t)
-	core := tiersCore(t)
 	for name, argv := range map[string][]string{
 		"no verb":                  {"tiers"},
 		"unknown verb":             {"tiers", "list"},
@@ -339,7 +307,6 @@ func TestTiersResolveUsageErrors(t *testing.T) {
 		"invalid persona":          {"tiers", "resolve", "Review_SDET"},
 		"family without agy":       {"tiers", "resolve", "--family", "gemini", "review-sdet"},
 		"provider with agy":        {"tiers", "resolve", "--agy", "--provider", "anthropic", "review-sdet"},
-		"user with explicit repo":  {"--repo", core, "tiers", "resolve", "--user", "review-sdet"},
 		"unknown flag":             {"tiers", "resolve", "--bogus", "review-sdet"},
 		"persona with path escape": {"tiers", "resolve", "../review-sdet"},
 	} {

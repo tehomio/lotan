@@ -11,6 +11,7 @@ import {
   expect,
   expectAccessible,
   question,
+  releaseOwner,
   releasePR,
   repoState,
   run,
@@ -278,8 +279,7 @@ function releaseTrain(over: Partial<ReleaseTrainView> = {}): ReleaseTrainView {
         isDependency: true,
         depBumpKind: "patch",
         mergeStateStatus: "BEHIND",
-        readyToMerge: false,
-        notReadyReason: "branch is behind its base",
+        readyToMerge: true,
         syncStatus: undefined,
         lastSyncedAt: undefined,
       }),
@@ -500,6 +500,7 @@ async function expectNoHorizontalScroll(page: Page) {
 }
 
 test.describe("overview", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
   test("summarizes the fleet above supervisors, shared repositories and registered loops", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/");
@@ -522,6 +523,8 @@ test.describe("overview", () => {
     await snap(page, testInfo, "overview-full");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("Abort asks in an accessible dialog and sends the reason", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/");
@@ -545,6 +548,8 @@ test.describe("overview", () => {
     expect(sent["POST /api/v1/leases/lease-1/abort"]).toEqual([{ reason: "worker is wedged" }]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("Forget removes a stale loop after confirmation", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/");
@@ -563,6 +568,7 @@ test.describe("overview", () => {
 });
 
 test.describe("repository", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   test("Active work ranks attention with severity and gates its controls", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/repos/c01");
@@ -591,6 +597,8 @@ test.describe("repository", () => {
     await snapViewport(page, testInfo, "kill-pane-error");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
   test("Closed & drains shows progress, closeouts and wedged drains and admits a drain", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     hub.states.c01.board!.drains.push(
@@ -629,6 +637,8 @@ test.describe("repository", () => {
     expect(sent["POST /api/v1/clients/c01/drain-add"]).toEqual([{ beadId: "tevel-epic9" }]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
   test("a worker's Closed & drains shows the hub's shared drains, counted on its tab badge and card", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     // The worker's local journal still lists a pre-worker drain; the hub's shared drains replace it.
@@ -730,6 +740,52 @@ test.describe("repository", () => {
     await snap(page, testInfo, "overview-shared-drains-completed-expanded");
   });
 
+  test("a shared drain whose epic is blocked shows a waiting pill and its blockers, not a wedged callout", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    const waiting: HubDrainEntry = {
+      ...sharedDrains()[0],
+      beadId: "atlas-e5",
+      rank: 3,
+      allowed: [],
+      setAt: before(600),
+      progress: drainView({
+        id: "atlas-e5",
+        title: "Tile server v3 cutover",
+        total: 4,
+        closed: 0,
+        workable: 0,
+        waitingOn: [
+          { id: "atlas-e1", title: "Tile cache rewrite", status: "in_progress", priority: 1 },
+          { id: "ops-12", status: "open", priority: 2 },
+        ],
+      }),
+    };
+    hub.on("GET", `${HUB_REPO_PATH}/drains`, { json: { hubRepoId: HUB_REPO, drains: [...sharedDrains(), waiting] } });
+    await page.goto("/repos/w01/drains");
+
+    const panel = page.getByRole("region", { name: /^Shared drains/ });
+    const row = panel.getByRole("listitem").filter({ hasText: "Tile server v3 cutover" });
+    await expect(row.getByText("waiting", { exact: true })).toBeVisible();
+    await expect(row.getByText("wedged", { exact: true })).toHaveCount(0);
+    await expect(row.getByText("Waiting on", { exact: true })).toBeVisible();
+    const blockers = row.getByRole("list", { name: "Blockers of atlas-e5" }).getByRole("listitem");
+    await expect(blockers).toHaveText(["Tile cache rewrite (atlas-e1),", "ops-12"]);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains-waiting");
+    await snap(page, testInfo, "repo-worker-drains-waiting");
+
+    // Overview card: the same row inside the shared repository article.
+    await page.goto("/");
+    const shared = page.getByRole("article", { name: new RegExp(HUB_REPO) });
+    const card = shared.getByRole("listitem").filter({ hasText: "Tile server v3 cutover" });
+    await expect(card.getByText("waiting", { exact: true })).toBeVisible();
+    await expect(card.getByRole("list", { name: "Blockers of atlas-e5" })).toContainText("Tile cache rewrite (atlas-e1)");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-shared-drains-waiting");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "overview-shared-drains-waiting");
+  });
+
   test("Backlog lists epics, searches and drains a bead in one click", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/repos/c01/backlog");
@@ -748,6 +804,7 @@ test.describe("repository", () => {
     await expect(page.getByText("Crash when the cache directory is read-only")).toBeVisible();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   test("Questions & research renders approval findings inline", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/repos/c01/questions");
@@ -782,6 +839,7 @@ test.describe("repository", () => {
     await snap(page, testInfo, "repo-worker");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   test("the release train is patch-only by default and offers held pull requests for a person to merge", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     pullRequests(hub, sent);
@@ -837,6 +895,89 @@ test.describe("repository", () => {
     await expect(panel.getByRole("list", { name: /Held for a person/ }).getByRole("listitem")).toHaveCount(1);
   });
 
+  test("release owner shows who owns the release, confirms take over and return, and updates live on SSE", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    let owner = releaseOwner({ hubRepoId: HUB_REPO });
+    hub
+      .on("GET", `${HUB_REPO_PATH}/release-owner`, () => ({ json: owner }))
+      .on("PUT", `${HUB_REPO_PATH}/release-owner`, (req) => {
+        record(sent, req);
+        const body = req.body as { note?: string; expectedGeneration?: number };
+        owner = releaseOwner({
+          hubRepoId: HUB_REPO,
+          ownerRole: "admin",
+          ownerName: "dashboard",
+          note: body.note,
+          takenAt: before(1),
+          lastActiveAt: before(1),
+          generation: (body.expectedGeneration ?? 0) + 1,
+        });
+        return { json: owner };
+      })
+      .on("DELETE", `${HUB_REPO_PATH}/release-owner`, (req) => {
+        record(sent, req);
+        owner = releaseOwner({ hubRepoId: HUB_REPO });
+        return { json: owner };
+      });
+    await page.goto("/repos/w01");
+
+    const panel = page.getByRole("region", { name: /Release train/ });
+    await expect(panel.getByText("Release owner")).toBeVisible();
+    await expect(panel.getByText("Supervisor", { exact: true })).toBeVisible();
+    const takeOver = panel.getByRole("button", { name: "Take over" });
+    await expect(takeOver).toBeEnabled();
+
+    await takeOver.click();
+    const takeDialog = page.getByRole("alertdialog", { name: `Take over release ownership for ${HUB_REPO}?` });
+    await expect(takeDialog).toBeVisible();
+    await expectAccessible(page, testInfo, "repo-release-owner-takeover-dialog");
+    await snapViewport(page, testInfo, "repo-release-owner-takeover-dialog");
+    await page.keyboard.press("Escape");
+    await expect(takeDialog).toBeHidden();
+    await expect(takeOver).toBeFocused();
+    expect(sent[`PUT ${HUB_REPO_PATH}/release-owner`]).toBeUndefined();
+
+    await takeOver.click();
+    await takeDialog.getByLabel(/^Note/).fill("0.17.0 by hand");
+    await takeDialog.getByRole("button", { name: "Take over" }).click();
+    await expect(takeDialog).toBeHidden();
+    expect(sent[`PUT ${HUB_REPO_PATH}/release-owner`]).toEqual([{ note: "0.17.0 by hand", expectedGeneration: 0 }]);
+    await expect(panel.getByText("dashboard", { exact: true })).toBeVisible();
+    await expect(panel.getByText(/since/)).toBeVisible();
+    await expect(panel.getByText(/0\.17\.0 by hand/)).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-release-owner-admin");
+    await snap(page, testInfo, "repo-release-owner-admin");
+
+    // Ownership changes live when an admin takes over from the CLI (hub emits release-train SSE).
+    owner = releaseOwner({
+      hubRepoId: HUB_REPO,
+      ownerRole: "admin",
+      ownerName: "aaron",
+      prs: [510],
+      epics: ["lotan-lgw5"],
+      note: "cutting from CLI",
+      takenAt: before(120),
+      lastActiveAt: before(30),
+      generation: 2,
+    });
+    await hub.emit(page, "release-train", { hubRepoId: HUB_REPO });
+    await expect(panel.getByText("aaron", { exact: true })).toBeVisible();
+    await expect(panel.getByText("#510")).toBeVisible();
+    await expect(panel.getByText("lotan-lgw5")).toBeVisible();
+    await expect(panel.getByText(/cutting from CLI/)).toBeVisible();
+
+    const returnBtn = panel.getByRole("button", { name: "Return to supervisor" });
+    await returnBtn.click();
+    const returnDialog = page.getByRole("alertdialog", { name: `Return release ownership for ${HUB_REPO} to supervisor?` });
+    await expect(returnDialog).toContainText("aaron");
+    await expectAccessible(page, testInfo, "repo-release-owner-return-dialog");
+    await returnDialog.getByRole("button", { name: "Return to supervisor" }).click();
+    await expect(returnDialog).toBeHidden();
+    expect(sent[`DELETE ${HUB_REPO_PATH}/release-owner`]).toHaveLength(1);
+    await expect(panel.getByText("Supervisor", { exact: true })).toBeVisible();
+  });
+
   test("Release PRs lists the tracked Release Please pull requests below the release train and follows release-prs events", async ({ page, hub }, testInfo) => {
     fleet(hub);
     hub.releasePRs = [...atlasReleasePRs(), releasePR({ hubRepoId: "tehomio/other", prNumber: 5 })];
@@ -887,6 +1028,7 @@ test.describe("repository", () => {
     await expect(panel.getByRole("heading", { name: "Release PRs 3 in flight" })).toBeVisible();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates
   test("Dependencies lists pending dependency updates with bump kinds and admin controls", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     pullRequests(hub, sent);
@@ -933,6 +1075,7 @@ test.describe("repository", () => {
     await expect(tab).toContainText("3");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates
   test("Dependencies explains a standalone loop and a quiet repository", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/repos/c01/dependencies");

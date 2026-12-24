@@ -53,6 +53,7 @@ func untrackedLocalLayer(t *testing.T, body string) string {
 	return root
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source table
 func TestTelemetryDefaultsAreNoSource(t *testing.T) {
 	want := Telemetry{
 		Enabled: true, OTLPProtocol: "http/protobuf",
@@ -69,6 +70,8 @@ func TestTelemetryDefaultsAreNoSource(t *testing.T) {
 }
 
 // absent: a configuration without the table loads and reports no source.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source table
 func TestTelemetryAbsentTableIsNoSource(t *testing.T) {
 	cfg := mustLoad(t, "")
 	if !reflect.DeepEqual(cfg.Telemetry, DefaultTelemetry()) || cfg.Telemetry.Configured() {
@@ -86,6 +89,8 @@ func TestTelemetryAbsentTableIsNoSource(t *testing.T) {
 }
 
 // committed-refused: every key, in every TOML spelling, refused before decode.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source is local-only
 func TestTelemetryCommittedLayerRefusedInEveryForm(t *testing.T) {
 	isolateEnv(t)
 	for _, key := range localOnlyTelemetryKeys {
@@ -121,6 +126,8 @@ func TestTelemetryCommittedEmptyTableLoads(t *testing.T) {
 // committed-refused, second half: the home-local layer accepts it. It sits
 // outside every repository tree and is trusted by ownership, type, path and
 // mode, so there is no tracked-layer question left to confirm.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#A local telemetry source needs a confirmed untracked layer
 func TestTelemetryConfirmedUntrackedLocalLayerLoads(t *testing.T) {
 	buf := captureLocalLayerWarnings(t)
 	for _, body := range []string{
@@ -146,6 +153,8 @@ func TestTelemetryConfirmedUntrackedLocalLayerLoads(t *testing.T) {
 
 // A tracked legacy local layer is refused outright, telemetry or not: normal
 // loading refuses beside it, and a migration may not read it.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#A local telemetry source needs a confirmed untracked layer
 func TestTelemetryTrackedLegacyLayerRefused(t *testing.T) {
 	root := newGitRepo(t)
 	writeLegacy(t, root, completeTelemetryTable)
@@ -183,6 +192,8 @@ func TestTelemetryEnvironmentAndExplicitLayersAccepted(t *testing.T) {
 }
 
 // refusals: each bad value fails naming the key and never echoing the value.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryInvalidValuesRefused(t *testing.T) {
 	isolateEnv(t)
 	table := func(endpoint, protocol, vault, secret, field string) string {
@@ -248,6 +259,7 @@ func TestTelemetryInvalidValuesRefused(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryUnknownKeyRefused(t *testing.T) {
 	isolateEnv(t)
 	body := completeTelemetryTable + "token = \"sentinel-token\"\n"
@@ -263,6 +275,8 @@ func TestTelemetryUnknownKeyRefused(t *testing.T) {
 // A partial vault source names every missing key, not only the first. (An
 // endpoint alone is no longer partial: it is a destination without a
 // credential source.)
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source table
 func TestTelemetryPartialSourceNamesEveryMissingKey(t *testing.T) {
 	isolateEnv(t)
 	body := "[telemetry]\notlp_endpoint = \"" + telemetryEndpoint + "\"\nvault_field = \"" + telemetryField + "\"\n"
@@ -275,6 +289,8 @@ func TestTelemetryPartialSourceNamesEveryMissingKey(t *testing.T) {
 
 // Layers merge key by key, so a source may be assembled from several layers;
 // completeness is judged on the merged result.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source table
 func TestTelemetrySourceAssembledAcrossLayers(t *testing.T) {
 	isolateEnv(t)
 	repo := newRepo(t)
@@ -334,6 +350,8 @@ func TestTelemetryProtocolAloneIsNoSource(t *testing.T) {
 
 // Configured is true exactly when any endpoint is set: a credential source
 // alone is no destination, and otlp_protocol plays no part.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source table
 func TestTelemetryConfiguredWhenAnyEndpointIsSet(t *testing.T) {
 	vaultOnly := Telemetry{VaultAddress: telemetryVault, VaultSecret: telemetrySecret, VaultField: telemetryField,
 		OTLPProtocol: TelemetryProtocolGRPC}
@@ -357,6 +375,8 @@ func TestTelemetryConfiguredWhenAnyEndpointIsSet(t *testing.T) {
 // Every key below [telemetry], however deep and in whatever spelling, makes
 // the table defined: refused in the committed layer, accepted in the trusted
 // home-local one. A scalar telemetry is left to the decoder, and still fails.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryNestedKeysRefused(t *testing.T) {
 	isolateEnv(t)
 	bodies := []string{
@@ -410,6 +430,7 @@ func TestTelemetryRefusedEscapesCoverBidiControl(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryDisplayUnsafeRefused(t *testing.T) {
 	isolateEnv(t)
 	table := func(endpoint, vault string) string {
@@ -482,6 +503,8 @@ func loadTelemetry(t *testing.T, body string) (Telemetry, error) {
 }
 
 // Every new key decodes; an endpoint alone takes every other default.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryNewKeysDecode(t *testing.T) {
 	got, err := loadTelemetry(t, "[telemetry]\notlp_endpoint = \""+telemetryEndpoint+"\"\n")
 	if err != nil {
@@ -541,6 +564,8 @@ authorization = "static"
 
 // Each refusal names the key and never echoes the value (every value below
 // carries "sentinel" or is otherwise distinctive).
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryRoutingRefusals(t *testing.T) {
 	const ep = "otlp_endpoint = \"https://otlp.example.test\"\n"
 	for _, tc := range []struct {
@@ -584,8 +609,8 @@ func TestTelemetryRoutingRefusals(t *testing.T) {
 			[]string{"telemetry.logs_endpoint"}, "sentinel"},
 		{"unknown protocol", ep + "otlp_protocol = \"sentinel/json\"\n",
 			[]string{"telemetry.otlp_protocol"}, "sentinel"},
-		{"negative local_log_max_bytes", "local_log_max_bytes = -424242\n",
-			[]string{"telemetry.local_log_max_bytes"}, "424242"},
+		{"negative local_log_max_bytes", "local_log_max_bytes = -424242424242\n",
+			[]string{"telemetry.local_log_max_bytes"}, "424242424242"},
 		{"credential_env not a variable name", ep + "credential_env = \"SENTINEL-VAR\"\n",
 			[]string{"telemetry.credential_env"}, "SENTINEL"},
 		{"relative credential_file", ep + "credential_file = \"sentinel/file\"\n",
@@ -640,6 +665,8 @@ func TestTelemetryHeaderAndLoopbackAccepted(t *testing.T) {
 // grpc-go would reject (a key outside 0-9, a-z, '-', '_', '.' after ASCII
 // lowercasing, or a non-binary value outside printable ASCII) is refused,
 // naming the key and not the value; the same table loads under http/protobuf.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryGRPCRefusesHeadersMetadataCannotCarry(t *testing.T) {
 	const ep = "otlp_endpoint = \"https://gw.example.test:4317\"\n"
 	for _, tc := range []struct {
@@ -694,6 +721,8 @@ func TestTelemetryGRPCAcceptsHeadersMetadataCarries(t *testing.T) {
 // enabled (and [telemetry.attributes]) are committable; every local-only key
 // stays refused in the committed layer in every spelling (pinned by
 // TestTelemetryCommittedLayerRefusedInEveryForm over localOnlyTelemetryKeys).
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source is local-only
 func TestTelemetryCommittedKillSwitchLoads(t *testing.T) {
 	for _, body := range []string{
 		"[telemetry]\nenabled = false\n",
@@ -718,6 +747,8 @@ func TestTelemetryCommittedKillSwitchLoads(t *testing.T) {
 // Only telemetry.enabled itself is committable: a key nested below it is
 // refused by the committed-layer rule, naming the key and never its value, in
 // every TOML spelling.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source is local-only
 func TestTelemetryCommittedKeyBelowEnabledRefused(t *testing.T) {
 	isolateEnv(t)
 	for _, body := range []string{
@@ -753,6 +784,8 @@ func TestTelemetryAttributesCommittable(t *testing.T) {
 
 // enabled resolves by ordinary layer order: a local false beats a committed
 // true, and a local true beats a committed false.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source is local-only
 func TestTelemetryEnabledLayerOrder(t *testing.T) {
 	for _, tc := range []struct {
 		committed, local string
@@ -820,6 +853,8 @@ func TestTelemetryValidateTodaysKeysOnly(t *testing.T) {
 // telemetry.otlpEndpointProtected: the validator must give config_allowed and
 // the mirror allowed (the telemetry package's own verdict, which its tests
 // pin), so the config rule and the runtime rule cannot drift.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source keys are validated
 func TestTelemetryEndpointRuleAgreesWithSharedVectors(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "telemetry", "testdata", "user-config-vectors.json"))
 	if err != nil {
@@ -922,6 +957,8 @@ func TestTelemetryHeadersAgreeWithRenderOTLPFile(t *testing.T) {
 
 // The retired [telemetry] namespace key is an unknown key in every layer: Load refuses it
 // naming telemetry.namespace, whatever the value.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry has one namespace and no `[telemetry] namespace` key
 func TestTelemetryNamespaceKeyIsRefused(t *testing.T) {
 	for _, rel := range []string{NeutralConfigRelPath, LocalConfigRelPath} {
 		repo := newRepo(t)

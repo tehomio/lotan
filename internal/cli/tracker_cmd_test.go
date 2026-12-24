@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -90,44 +89,5 @@ func TestTrackerCommitIsLoopIndependent(t *testing.T) {
 	entries, _ := os.ReadDir(".")
 	if len(entries) != 0 {
 		t.Fatalf("command wrote to cwd: %v", entries)
-	}
-}
-
-// committedRepo is a temp repository whose .agents/lotan.toml holds body.
-func committedRepo(t *testing.T, body string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".agents"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".agents", "lotan.toml"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-func TestTrackerCommitSeamFollowsACommittedLocalIdentity(t *testing.T) {
-	t.Setenv("DOLT_REMOTE_USER", "")
-	runner := &process.RecordingRunner{}
-	runner.Register([]string{"bd", "dolt", "status"}, `{"mode":"embedded"}`, 0)
-	runner.Register([]string{"bd", "dolt", "commit"}, "", 0)
-	res := trackerCommit(runner, tracker.Request{
-		Point: tracker.PointClaim, Message: "m", Repo: committedRepo(t, "[tracker]\nshape = \"local\"\n"),
-	})
-	if !res.Durable || !res.Committed || res.Mode != "embedded" || res.Pushed || res.Reason != "" {
-		t.Fatalf("result %+v", res)
-	}
-	if len(runner.CallsMatching("bd", "dolt", "remote")) != 0 || len(runner.CallsMatching("bd", "dolt", "push")) != 0 {
-		t.Fatalf("ran a remote or push command: %v", runner.Calls)
-	}
-}
-
-func TestTrackerCommitSeamRefusesAnInvalidCommittedIdentity(t *testing.T) {
-	runner := &process.RecordingRunner{}
-	res := trackerCommit(runner, tracker.Request{
-		Point: tracker.PointClaim, Message: "m", Repo: committedRepo(t, "[tracker]\nserver_host = \"h\"\n"),
-	})
-	if res.Durable || res.Reason != "identity-invalid" || len(runner.Calls) != 0 {
-		t.Fatalf("result %+v calls %v", res, runner.Calls)
 	}
 }

@@ -70,6 +70,7 @@ func listed(t *testing.T, c *Client, id string) bool {
 	return ok
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Native macOS limits/pressure and `tmux` / `headless` multiplexers
 func TestHeadlessPaneRunsDetachedAndIsTrackedAcrossClients(t *testing.T) {
 	c := newClient(t)
 	id := spawn(t, c, `echo "I am $LOTAN_HEADLESS_PANE_ID"; sleep 60`)

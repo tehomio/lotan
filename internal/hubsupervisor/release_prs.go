@@ -17,6 +17,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -41,8 +42,8 @@ const (
 	// DefaultReleasePRNudgeAfter is how long a PR with no CI signal waits
 	// before its one close/reopen nudge.
 	DefaultReleasePRNudgeAfter = 60 * time.Second
-	// DefaultReleasePRSyncCooldown is the least time between update-branch
-	// calls for one PR at one (head, base) pair.
+	// DefaultReleasePRSyncCooldown is retained for config compatibility; the
+	// manager no longer calls update-branch.
 	DefaultReleasePRSyncCooldown = 2 * time.Minute
 	// DefaultReleaseWorkflowName is the release workflow verified after a merge.
 	DefaultReleaseWorkflowName = "release-please"
@@ -63,8 +64,6 @@ const (
 	AuditActionReleasePRReleased = "release_pr.released"
 	AuditActionReleasePRFailed   = "release_pr.failed"
 
-	// maxReleasePRSyncsPerRepo caps update-branch calls per repo per tick.
-	maxReleasePRSyncsPerRepo = 3
 	// releasePRMergingStale is how long a row may sit in merging before the
 	// manager assumes the merge call died and treats it as retryable.
 	releasePRMergingStale = 5 * time.Minute
@@ -150,6 +149,7 @@ func (p ReleaseRepoPolicy) mergeMode(component string) string {
 type ReleasePRStore interface {
 	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
 	ReleaseTrainReader
+	ReleaseOwnerReader
 	ApprovalStore
 	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
 	GetReleasePR(ctx context.Context, hubRepoID string, prNumber int) (hubstore.ReleasePR, error)
@@ -169,7 +169,6 @@ type ReleasePRForge interface {
 	// it was merged.
 	GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error)
 	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
-	UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error
 	ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error
 	ReopenPR(ctx context.Context, repo hubstore.Repo, number int) error
 	MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error
@@ -182,13 +181,17 @@ type ReleasePRForge interface {
 //	discovered -> syncing -> nudged -> awaiting_ci -> awaiting_approval |
 //	merging -> verifying_release -> released
 //
-// plus failed and held. A BEHIND branch gets one update-branch call per
-// (head, base) pair; a PR with no CI signal gets one durable close/reopen
+// plus failed and held (a syncing row from before the manager stopped
+// updating branches moves on at its next tick). A BEHIND branch is left alone
+// and merges directly once green; a CONFLICTING or DIRTY one fails with one
+// wake per (head, base) pair. A PR with no CI signal gets one durable close/reopen
 // nudge per head SHA; a major bump or a human policy raises a deterministic
 // release-pr-merge approval card; anything else merges unattended, one PR per
 // repository at a time, and is verified through the release workflow's run on
-// the merge commit. A rate limit pauses the whole manager until the forge's
-// retry time.
+// the merge commit. With an Attestation gate, a ready PR is held (last_error
+// "awaiting RC qualification for <sha7>") until its exact head SHA is
+// qualified, before either path. A rate limit pauses the whole manager until
+// the forge's retry time.
 type ReleasePRManager struct {
 	Store  ReleasePRStore
 	Forge  ReleasePRForge
@@ -203,9 +206,14 @@ type ReleasePRManager struct {
 	// NudgeAfter is how long a PR without CI signal waits before its nudge;
 	// <= 0 is DefaultReleasePRNudgeAfter.
 	NudgeAfter time.Duration
-	// SyncCooldown is the least gap between update-branch calls at one
-	// (head, base) pair; <= 0 is DefaultReleasePRSyncCooldown.
+	// SyncCooldown is retained so existing configs keep loading; the manager
+	// no longer calls update-branch and reads it not.
 	SyncCooldown time.Duration
+	// Attestation, when set, holds every Release Please PR until its exact
+	// head SHA holds a passing or waived RC qualification (and, for a solo
+	// plan or a major release, an approved release-promote card) before it
+	// merges or raises its merge card; nil is the ungated #519 behavior.
+	Attestation AttestationGate
 	// Actor is the audit and approval actor name; "" is DefaultActor.
 	Actor string
 	Now   func() time.Time
@@ -227,13 +235,6 @@ func (m *ReleasePRManager) nudgeAfter() time.Duration {
 		return m.NudgeAfter
 	}
 	return DefaultReleasePRNudgeAfter
-}
-
-func (m *ReleasePRManager) syncCooldown() time.Duration {
-	if m.SyncCooldown > 0 {
-		return m.SyncCooldown
-	}
-	return DefaultReleasePRSyncCooldown
 }
 
 func (m *ReleasePRManager) actor() string {
@@ -308,15 +309,16 @@ func (m *ReleasePRManager) Tick(ctx context.Context) ([]supervisorflows.WakeExce
 
 // prRun is one repository's pass.
 type prRun struct {
-	m    *ReleasePRManager
-	repo hubstore.Repo
-	pol  ReleaseRepoPolicy
-	rt   hubstore.ReleaseTrain
-	now  time.Time
+	m          *ReleasePRManager
+	repo       hubstore.Repo
+	pol        ReleaseRepoPolicy
+	rt         hubstore.ReleaseTrain
+	owner      *hubstore.ReleaseOwner
+	now        time.Time
+	observedAt time.Time
 
 	rows     map[int]hubstore.ReleasePR
 	baseSHA  map[string]string
-	syncs    int
 	inflight bool // a row of the repo is merging or verifying_release
 
 	changed, approvalsChanged, trainChanged bool
@@ -329,11 +331,20 @@ func (m *ReleasePRManager) repo(ctx context.Context, repo hubstore.Repo, pol Rel
 	if err != nil {
 		return nil, err
 	}
+	var owner *hubstore.ReleaseOwner
+	ownerRec, err := m.Store.GetReleaseOwner(ctx, repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		return nil, fmt.Errorf("reading release owner: %w", err)
+	case ownerRec.OwnerRole == hubserver.RoleAdmin:
+		owner = &ownerRec
+	}
 	rows, err := m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repo.HubRepoID})
 	if err != nil {
 		return nil, fmt.Errorf("reading release PRs: %w", err)
 	}
-	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
+	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, owner: owner, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
 	for _, row := range rows {
 		r.rows[row.PRNumber] = row
 	}
@@ -369,7 +380,10 @@ func (r *prRun) run(ctx context.Context) error {
 		}
 	}
 
-	// 2. Discover: list cheaply, hydrate only the matches.
+	// 2. Discover: list cheaply, hydrate only the matches. Capture observedAt
+	// before listing so an in-flight tick with a stale head SHA never
+	// supersedes qualifications recorded after this observation.
+	r.observedAt = r.m.now()
 	listed, err := r.m.Forge.ListOpenPRSummaries(ctx, r.repo)
 	if err != nil {
 		return r.m.forgeError(err, r.now)
@@ -799,12 +813,9 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	status := strings.ToUpper(strings.TrimSpace(pr.MergeStateStatus))
 	mergeable := strings.ToUpper(strings.TrimSpace(pr.Mergeable))
 
-	// Branch freshness.
+	// Branch conflicts: a BEHIND branch is mergeable and needs no update.
 	if mergeable == "CONFLICTING" || status == "DIRTY" {
 		return r.conflict(ctx, pr, &next, "")
-	}
-	if status == "BEHIND" {
-		return r.behind(ctx, pr, &next)
 	}
 
 	// CI.
@@ -829,6 +840,12 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	}
 	next.LastError = ""
 
+	// Pre-release qualification: the exact head must be attested.
+	readiness, held, err := r.attest(ctx, pr, &next, component, class)
+	if held {
+		return err
+	}
+
 	// Ready: a person or the manager merges.
 	if class == releasetrain.ClassReleaseMajor || r.pol.mergeMode(component) != ReleasePRMergeAuto {
 		gate := "human-policy"
@@ -837,7 +854,30 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 		}
 		return r.requestApproval(ctx, pr, &next, gate)
 	}
-	return r.merge(ctx, pr, &next, class)
+	if r.owner != nil {
+		next.State, next.LastError = hubstore.ReleasePRHeld, "release owned by "+r.owner.OwnerName
+		return nil
+	}
+	return r.merge(ctx, pr, &next, class, readiness)
+}
+
+// attest consults the attestation gate: held is true (the row recorded held
+// with the reason) unless pr's exact head is qualified. readiness is the gate
+// the merge request carries so CheckMerge enforces it too.
+func (r *prRun) attest(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, component string, class releasetrain.Classification) (readiness *releasetrain.ReadinessGate, held bool, err error) {
+	if r.m.Attestation == nil {
+		return nil, false, nil
+	}
+	v, err := r.m.Attestation.CheckReleasePR(ctx, r.repo, component, pr.HeadSHA, class, r.observedAt)
+	if err != nil {
+		next.State, next.LastError = hubstore.ReleasePRHeld, "RC attestation unavailable: "+scrubError(err)
+		return nil, true, err
+	}
+	if !v.Satisfied {
+		next.State, next.LastError = hubstore.ReleasePRHeld, scrubText(v.Reason)
+		return nil, true, nil
+	}
+	return v.Readiness, false, nil
 }
 
 // conflict records a branch that cannot take its base: failed, one wake per
@@ -856,49 +896,6 @@ func (r *prRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, next
 	next.State, next.LastError = hubstore.ReleasePRFailed, msg
 	if announce && r.put(ctx, *next) {
 		r.wake(WakeReleasePRConflict, *next, fmt.Sprintf("Release PR #%d (%s) conflicts with %s; resolve it by hand", pr.Number, pr.HeadRef, pr.BaseRef), pair)
-	}
-	return nil
-}
-
-// behind updates a BEHIND branch, bounded per (head, base) pair.
-func (r *prRun) behind(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR) error {
-	baseSHA, err := r.base(ctx, pr)
-	if err != nil {
-		return err
-	}
-	pair := pr.HeadSHA + ":" + baseSHA
-	if next.SyncPair != pair {
-		next.SyncPair, next.SyncAttempts, next.LastSyncAt = pair, 0, nil
-	} else if next.State == hubstore.ReleasePRFailed {
-		return nil // a conflict at this pair waits until a SHA moves
-	} else if next.SyncAttempts >= 1 || (next.LastSyncAt != nil && r.now.Sub(*next.LastSyncAt) < r.m.syncCooldown()) {
-		next.State = hubstore.ReleasePRSyncing
-		return nil
-	}
-	next.State = hubstore.ReleasePRSyncing
-	if r.syncs >= maxReleasePRSyncsPerRepo {
-		return nil
-	}
-	r.syncs++
-	err = r.m.Forge.UpdateBranch(ctx, r.repo, pr.Number, pr.HeadSHA)
-	at := r.now
-	switch {
-	case err == nil:
-		next.SyncAttempts, next.LastSyncAt, next.LastError = next.SyncAttempts+1, &at, ""
-		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditOK, "branch updated", map[string]any{"pair": pair})
-	case errors.Is(err, supervisorforge.ErrUpdateBranchConflict):
-		next.SyncAttempts, next.LastSyncAt = next.SyncAttempts+1, &at
-		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditFailed, "merge-conflict", map[string]any{"pair": pair})
-		return r.conflict(ctx, pr, next, "merge conflict updating branch from "+pr.BaseRef)
-	case errors.Is(err, supervisorforge.ErrUpdateBranchHeadMismatch):
-		// The head moved under the call; the next tick reads the new one.
-		r.syncs--
-	case rateLimit(err) != nil:
-		return r.m.forgeError(err, r.now)
-	default:
-		msg := scrubError(err)
-		next.SyncAttempts, next.LastSyncAt, next.LastError = next.SyncAttempts+1, &at, msg
-		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditFailed, msg, map[string]any{"pair": pair})
 	}
 	return nil
 }
@@ -966,7 +963,7 @@ func (r *prRun) requestApproval(ctx context.Context, pr supervisorforge.PRSummar
 
 // merge merges a ready PR unattended unless another release of the repository
 // is still in flight.
-func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, class releasetrain.Classification) error {
+func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, class releasetrain.Classification, readiness *releasetrain.ReadinessGate) error {
 	if r.inflight {
 		next.State = hubstore.ReleasePRAwaitingCI
 		return nil
@@ -974,6 +971,7 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 	req := hubcloseout.MergeRequest{
 		Number: pr.Number, HeadSHA: pr.HeadSHA, Method: r.pol.method(), Title: pr.Title, PRLabels: pr.Labels,
 		HeadRef: pr.HeadRef, Mode: releasetrain.Mode(r.rt.Mode), ReleaseHold: r.rt.ReleaseHold,
+		ReleaseReadiness: readiness,
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		next.State, next.LastError = hubstore.ReleasePRHeld, scrubError(err)

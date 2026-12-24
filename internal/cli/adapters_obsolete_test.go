@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,6 +15,7 @@ import (
 // file without the marker in the same directories is never judged.
 func TestObsoleteAdaptersReportedNotDeleted(t *testing.T) {
 	repo, _ := verifyEnv(t)
+	makeSourceRepo(t, repo)
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
@@ -68,19 +68,6 @@ func TestObsoleteAdaptersReportedNotDeleted(t *testing.T) {
 
 	if err := os.Remove(strayFull); err != nil {
 		t.Fatal(err)
-	}
-	if c, out, e := runCapture(t, "--repo", repo, "--json", "update", "--assets-only"); c != exitOK {
-		t.Fatalf("update --assets-only %d %s", c, e)
-	} else {
-		var u struct {
-			Unexpected []string `json:"unexpected"`
-		}
-		if err := json.Unmarshal([]byte(out), &u); err != nil {
-			t.Fatalf("decode update %q: %v", out, err)
-		}
-		if len(u.Unexpected) != len(obsolete) || !obsolete[u.Unexpected[0]] || !obsolete[u.Unexpected[1]] {
-			t.Fatalf("update unexpected = %v, want the obsolete adapters %v", u.Unexpected, obsolete)
-		}
 	}
 	if c, d, e := initJSON(t, initArgv(repo, false, []string{"--json"}, "--yes")); c != exitOK {
 		t.Fatalf("second init %d %s", c, e)

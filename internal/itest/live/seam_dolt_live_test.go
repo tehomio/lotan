@@ -192,15 +192,23 @@ func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 	e.Must(e.Repo, "bd", "metrics", "off")
 	e.Must(e.Repo, "bd", "init", "--server", "--external", "--server-host", "127.0.0.1",
 		"--server-port", strconv.Itoa(port), "--prefix", "app", "--non-interactive", "--skip-agents", "--skip-hooks", "--quiet")
-	writeFile(t, filepath.Join(e.Repo, ".agents", "lotan.toml"), fmt.Sprintf(
-		"[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = %d\nserver_database = \"app\"\n", port), 0o644)
+	// The tracker identity: shape, host and port in the user layer, the
+	// database in the .beads/metadata.json bd just wrote (and lotan only reads).
+	writeFile(t, filepath.Join(e.Home, ".lotan", "overlay", "config.toml"), fmt.Sprintf(
+		"[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = %d\n", port), 0o600)
+	var meta struct {
+		DoltDatabase string `json:"dolt_database"`
+	}
+	if raw, err := os.ReadFile(filepath.Join(e.Repo, ".beads", "metadata.json")); err != nil || json.Unmarshal(raw, &meta) != nil || meta.DoltDatabase != "app" {
+		t.Fatalf("bd init's .beads/metadata.json = %q (%v), want dolt_database \"app\"", raw, err)
+	}
 	e.Git("add", "-A")
-	e.Git("commit", "--quiet", "-m", "shared tracker")
+	e.Git("commit", "--quiet", "--allow-empty", "-m", "shared tracker")
 	e.Git("push", "--quiet", "origin", "main")
 	// origin is a local bare path naming no owner/repo; the loop falls back
 	// to the next remote for its repository name.
 	e.Git("remote", "add", "hub", "git@example.com:"+liveRepoName+".git")
-	writeFile(t, filepath.Join(e.Repo, ".lotan", "adapters", "lifecycle.toml"), liveLifecycle, 0o644)
+	writeFile(t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), liveLifecycle, 0o644)
 
 	var created bdIssue
 	out := e.Must(e.Repo, "bd", "create", "live dispatch", "-p", "1", "--json")

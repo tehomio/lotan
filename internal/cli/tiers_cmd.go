@@ -13,7 +13,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -63,8 +62,11 @@ func runTiersSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 	flags.BoolVar(&agy, "agy", false, "resolve the Antigravity (agy) family binding instead of the Pi provider binding")
 	flags.StringVar(&family, "family", "", "agy family (default: the ladder's default family; needs --agy)")
 	flags.StringVar(&provider, "provider", "", "Pi provider (default: the ladder's default provider; not with --agy)")
-	user := addScopeFlag(flags)
+	removed := addRemovedScopeFlags(flags)
 	if code, ok := parseSubcommand(flags, argv, tiersUsage, stdout, stderr); !ok {
+		return code
+	}
+	if code, ok := removed.check(tiersSubcommand+" "+tiersVerbResolve, stderr); !ok {
 		return code
 	}
 	usageErr := func(format string, args ...any) int {
@@ -92,19 +94,16 @@ func runTiersSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 		return usageErr("--family applies to --agy only")
 	case flags.Changed("provider") && agy:
 		return usageErr("--provider does not apply to --agy (use --family)")
-	case *user && opts.repo != "":
-		return usageErr("--user cannot be combined with --repo")
 	}
 
-	loadOpts, tolerant, err := resolveTierLoadOptions(opts, *user)
+	loadOpts, err := resolveTierLoadOptions(opts)
 	if err != nil {
 		return tiersFailure(stderr, err)
 	}
 	ladder, err := loadTierLadder(loadOpts, agy)
-	if err != nil && tolerant && errors.Is(err, fs.ErrPermission) {
-		// A stealth worker in an OS sandbox that hides ~/.lotan was handed its
-		// core explicitly through $LOTAN_ASSETS_ROOT: the home layers are
-		// absent rather than fatal. Anything else stays fatal.
+	if err != nil && os.Getenv(assetroots.EnvAssetsRoot) != "" && errors.Is(err, fs.ErrPermission) {
+		// A sandboxed consumer worker may mask ~/.lotan while exposing the core
+		// explicitly through $LOTAN_ASSETS_ROOT: drop unreadable home layers.
 		loadOpts.GlobalDir, loadOpts.RepoHomeDir = "", ""
 		ladder, err = loadTierLadder(loadOpts, agy)
 	}
@@ -188,153 +187,58 @@ func bindTierPersona(ladder *tiers.Ladder, persona string, agy bool, family, pro
 	return out, nil
 }
 
-// resolveTierLoadOptions maps the invocation onto the four-layer load options.
-//
-//   - --user: the core is the user's home (else ~/.lotan/user-assets), no repo.
-//   - stealth (LOTAN_STEALTH=1 or the trusted local [repo] mode = "stealth"):
-//     RepoRoot is blank so no checkout .agents/* file is read, and the core is
-//     $LOTAN_ASSETS_ROOT, else ~/.lotan/user-assets, else home.
-//   - otherwise the workspace repoRoot (--repo, else the git toplevel of the
-//     cwd so a linked worktree honors its own .agents/*, else $LOTAN_REPO,
-//     else none) is the repo layer, and the core is the first of repoRoot,
-//     $LOTAN_REPO, the primary checkout, $LOTAN_ASSETS_ROOT, home and
-//     ~/.lotan/user-assets that carries an adapter manifest.
-//
-// tolerant reports that unreadable home layers may be dropped (LOTAN_STEALTH=1
-// with an explicitly passed, valid $LOTAN_ASSETS_ROOT).
-func resolveTierLoadOptions(opts options, user bool) (load tiers.LoadOptions, tolerant bool, err error) {
-	home, err := registryHome()
-	if err != nil {
-		return tiers.LoadOptions{}, false, err
-	}
-	global := fspath.PrivateRootUnder(home)
-	userAssets := config.UserAssetsDir(home)
-	envStealth := os.Getenv(assetroots.EnvStealth) == "1"
-	assets := os.Getenv(assetroots.EnvAssetsRoot)
-	if user {
-		return tiers.LoadOptions{CoreRoot: firstTierCore(home, userAssets), GlobalDir: global}, false, nil
-	}
-
-	repoRoot, err := tierWorkspaceRoot(opts)
-	if err != nil {
-		return tiers.LoadOptions{}, false, err
-	}
-	var layout config.Layout
-	var layoutErr error
-	if repoRoot != "" {
-		layout, layoutErr = config.ResolveLayout(repoRoot)
-	}
-	stealth := envStealth
-	if !stealth && repoRoot != "" {
-		if layoutErr != nil {
-			return tiers.LoadOptions{}, false, layoutErr
-		}
-		if stealth, err = localTierStealth(repoRoot, opts); err != nil {
-			return tiers.LoadOptions{}, false, err
+// resolveTierLoadOptions maps the invocation's detected scope onto the four-layer
+// load options using config.Layout. For tiers resolve, a linked worktree's own
+// git toplevel takes precedence over $LOTAN_REPO so branch-local .agents/*
+// overrides apply.
+func resolveTierLoadOptions(opts options) (tiers.LoadOptions, error) {
+	if opts.repo == "" {
+		lastGitFailure = nil
+		if out, ok := runGit("rev-parse", "--show-toplevel"); ok && strings.TrimSpace(out) != "" {
+			if top, err := fspath.ResolvePrefix(strings.TrimSuffix(out, "\n")); err == nil {
+				opts.repo = top
+			}
 		}
 	}
-	if stealth {
-		repoHome := ""
-		if layoutErr == nil {
-			repoHome = layout.RepoDir
+	rs, err := resolveDetectedScope(opts)
+	if err != nil {
+		return tiers.LoadOptions{}, err
+	}
+	switch rs.scope {
+	case scopeSource:
+		return tiers.LoadOptions{
+			CoreRoot:    rs.layout.RepoRoot,
+			GlobalDir:   rs.layout.UserLayerDir,
+			RepoRoot:    rs.layout.RepoRoot,
+			RepoHomeDir: rs.layout.RepoLayerDir,
+		}, nil
+	case scopeConsumer:
+		core := rs.layout.UserCoreRoot
+		if env := os.Getenv(assetroots.EnvAssetsRoot); env != "" {
+			core = env
 		}
 		return tiers.LoadOptions{
-			CoreRoot:    firstTierCore(assets, userAssets, home),
-			GlobalDir:   global,
-			RepoHomeDir: repoHome,
-		}, envStealth && hasTierAdapter(assets), nil
+			CoreRoot:    core,
+			GlobalDir:   rs.layout.UserLayerDir,
+			RepoRoot:    rs.layout.RepoRoot,
+			RepoHomeDir: rs.layout.RepoLayerDir,
+		}, nil
+	default:
+		return tiers.LoadOptions{
+			CoreRoot:  rs.layout.UserCoreRoot,
+			GlobalDir: rs.layout.UserLayerDir,
+		}, nil
 	}
-	if repoRoot != "" && layoutErr != nil {
-		return tiers.LoadOptions{}, false, layoutErr
-	}
-	candidates := []string{repoRoot, os.Getenv(repoEnv)}
-	if layout.GitCommonDir != "" {
-		candidates = append(candidates, filepath.Dir(layout.GitCommonDir))
-	}
-	candidates = append(candidates, assets, home, userAssets)
-	return tiers.LoadOptions{
-		CoreRoot:    firstTierCore(candidates...),
-		GlobalDir:   global,
-		RepoRoot:    repoRoot,
-		RepoHomeDir: layout.RepoDir,
-	}, false, nil
-}
-
-// tierWorkspaceRoot is the repository whose .agents/* layers apply: --repo,
-// else the git toplevel of the cwd, else $LOTAN_REPO, else "" (outside any
-// repository, the user scope). An ambiguous git failure with no $LOTAN_REPO
-// refuses rather than quietly reading no repository layers.
-func tierWorkspaceRoot(opts options) (string, error) {
-	if opts.repo != "" {
-		return resolveRepoTarget(opts.repo, "--repo")
-	}
-	lastGitFailure = nil
-	out, ok := runGit("rev-parse", "--show-toplevel")
-	if ok && strings.TrimSpace(out) != "" {
-		return fspath.ResolvePrefix(strings.TrimSuffix(out, "\n"))
-	}
-	if env := os.Getenv(repoEnv); env != "" {
-		return fspath.ResolvePrefix(env)
-	}
-	if !ok && lastGitFailure != nil {
-		return "", fmt.Errorf("cannot determine the repository root (%w); pass --repo to choose it", lastGitFailure)
-	}
-	return "", nil
-}
-
-// localTierStealth reports whether the trusted local layers resolve
-// [repo] mode = "stealth" for repoRoot. Only the explicit mode isolates the
-// checkout; "auto" (a repository that merely lacks .lotan/) does not.
-func localTierStealth(repoRoot string, opts options) (bool, error) {
-	explicit := ""
-	if opts.config != "" {
-		expanded, ok := expandUser(opts.config)
-		if !ok {
-			return false, homeDirError("--config", opts.config)
-		}
-		explicit = expanded
-	}
-	cfg, err := config.LoadWithOptions(repoRoot, explicit, config.LoadOptions{TolerateUnreadableHome: true})
-	if err != nil {
-		return false, err
-	}
-	return cfg.Repo.Mode == config.RepoModeStealth, nil
-}
-
-// hasTierAdapter reports whether root carries an adapter manifest.
-func hasTierAdapter(root string) bool {
-	if root == "" {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(tiers.AdapterPath)))
-	return err == nil && info.Mode().IsRegular()
-}
-
-// firstTierCore is the first non-blank candidate carrying an adapter manifest,
-// else the last candidate (whose absent ladder then refuses the persona).
-func firstTierCore(candidates ...string) string {
-	last := ""
-	for _, c := range candidates {
-		if c == "" {
-			continue
-		}
-		last = c
-		if hasTierAdapter(c) {
-			return c
-		}
-	}
-	return last
 }
 
 func tiersUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [--repo TARGET] [--json] tiers resolve [--agy] [--family FAMILY] [--provider PROVIDER] [--user] [--json] <persona>\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s [--repo TARGET] [--json] tiers resolve [--agy] [--family FAMILY] [--provider PROVIDER] [--json] <persona>\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprint(w, `Print one persona's tier binding from the layered ladder (offline, read-only).
 
   resolve  Pi provider binding by default; --agy resolves the Antigravity family
-           binding (default family unless --family); --user reads the user scope
-           (no repository layers)
+           binding (default family unless --family)
 
 Exit 0 resolved, 1 the ladder could not satisfy the request, 2 usage.
 `); err != nil {

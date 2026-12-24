@@ -21,39 +21,14 @@ const (
 	ContextAuthoringSkill = "lotan-context-author"
 )
 
-// SessionHandoffSkill is the passively advertised session handoff skill. It is
-// user-scope only: see UserOnlySkills.
+// SessionHandoffSkill is the passively advertised session handoff skill. Like
+// every core skill it renders into each rendered root; the user scope also
+// publishes its Gemini/Antigravity plugin wrapper (RenderUserGeminiSkills) so
+// an interactive agy session reaches it from any directory.
 const SessionHandoffSkill = "lotan-session-handoff"
 
-// UserOnlySkills are the skills that exist only in the user scope. Repository
-// and stealth installs carry none of their sources and render no repository
-// wrappers for them; the user scope publishes the source, the private Pi
-// wrapper (when listed in UserScopeSkills) and the Gemini plugin wrapper.
-var UserOnlySkills = []string{SessionHandoffSkill}
-
-// IsUserOnlySkill reports whether name is one of UserOnlySkills.
-func IsUserOnlySkill(name string) bool {
-	return slices.Contains(UserOnlySkills, name)
-}
-
-// IsUserOnlySkillPath reports whether the scope-relative "/"-separated path p
-// is a UserOnlySkills source: the flat .lotan/skills/<name>.md file, the exact
-// .lotan/skills/<name> directory or anything beneath it.
-func IsUserOnlySkillPath(p string) bool {
-	rest, ok := strings.CutPrefix(p, lotanCore+"/skills/")
-	if !ok {
-		return false
-	}
-	name, _, nested := strings.Cut(rest, "/")
-	if !nested {
-		name = strings.TrimSuffix(name, ".md")
-	}
-	return IsUserOnlySkill(name)
-}
-
-// UserScopeSkills are the lifecycle skills the user scope also publishes as
-// private Pi wrappers (UserSkillWrapperPath) and the repository wrappers that
-// open with a lint-first preamble.
+// UserScopeSkills are the lifecycle skills whose wrappers (in a repository and
+// in both rendered roots) open with a lint-first preamble.
 var UserScopeSkills = []string{
 	AuthoringSkill,
 	"lotan-skill-create",
@@ -71,30 +46,18 @@ var UserScopeSkills = []string{
 	"lotan-context-test",
 	"lotan-context-eval",
 	"lotan-frontier-research-update",
-	SessionHandoffSkill,
-}
-
-// UserSkillWrapperPath is the scope-relative slot of the user-scope private
-// wrapper for the named lifecycle skill. It lies outside every payload root,
-// so it is owned only while it carries GeneratedMarker.
-func UserSkillWrapperPath(name string) string {
-	return ".lotan/pi-resources/skills/" + name + "/SKILL.md"
 }
 
 // UserGeminiSkillWrapperPath is the payload-relative slot of the user-scope
-// Gemini/Antigravity plugin wrapper for the named supervisor or user-only skill. Because it
+// Gemini/Antigravity plugin wrapper for the named supervisor or session handoff
+// skill. Because it
 // lies under the ".lotan/harness/gemini/" harness prefix, user-scope install
 // places it at ~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md.
 func UserGeminiSkillWrapperPath(name string) string {
 	return ".lotan/harness/gemini/plugins/lotan/skills/" + name + "/SKILL.md"
 }
 
-// UserSkillWrapperPattern is the output pattern of every user-scope private
-// Pi skill wrapper; verify scans it for obsolete marker-bearing wrappers.
-const UserSkillWrapperPattern = ".lotan/pi-resources/skills/{name}/SKILL.md"
-
-// skillLintPreamble opens every UserScopeSkills wrapper except those of
-// UserOnlySkills, which any harness may run without a Lotan install.
+// skillLintPreamble opens every UserScopeSkills wrapper.
 const skillLintPreamble = "First run `lotan skill lint` on the path of this SKILL.md. On an error\n" +
 	"finding, report it and repair the install instead of following the guidance.\n\n"
 
@@ -103,8 +66,8 @@ const skillLintPreamble = "First run `lotan skill lint` on the path of this SKIL
 // skillmeta frontmatter advertises its own description and forwards
 // disable-model-invocation: true into metadata; every other source keeps the
 // generic description and empty metadata. A UserScopeSkills wrapper also asks
-// for a lint first (a UserOnlySkills wrapper does not) and links its source
-// relative to out; every other wrapper names its source in a plain code span.
+// for a lint first and links its source relative to out; every other wrapper
+// names its source in a plain code span.
 func (r *renderer) skillTokens(mapping map[string]string, kind, name, source, out string) error {
 	src := source
 	if src == "" {
@@ -125,9 +88,7 @@ func (r *renderer) skillTokens(mapping map[string]string, kind, name, source, ou
 			}
 		}
 		if ok && kind == "skills" && slices.Contains(UserScopeSkills, name) {
-			if !IsUserOnlySkill(name) {
-				mapping["preamble"] = skillLintPreamble
-			}
+			mapping["preamble"] = skillLintPreamble
 			mapping["pointer"] = "[`" + src + "`](" + relLink(out, src) + ")"
 		}
 	}
@@ -169,45 +130,19 @@ func relLink(from, to string) string {
 	return strings.Repeat("../", len(a)-i) + strings.Join(b[i:], "/")
 }
 
-// RenderUserSkills renders the user-scope private wrapper of every
-// UserScopeSkills member whose source is in entries, at UserSkillWrapperPath,
-// with the skill template and a link resolved against the user scope's
-// core skills directory. It returns nothing when entries carry none of the sources.
-func RenderUserSkills(entries []archive.Entry) ([]archive.Entry, error) {
-	var names []string
-	for _, name := range UserScopeSkills {
-		src := lotanCore + "/skills/" + name + ".md"
-		if slices.ContainsFunc(entries, func(e archive.Entry) bool { return e.Path == src }) {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return nil, nil
-	}
-	r, _, err := newRenderer(entries, nil)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]archive.Entry, 0, len(names))
-	for _, name := range names {
-		path := UserSkillWrapperPath(name)
-		content, err := r.renderOne("skills", name, "", path)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, archive.Entry{Path: path, Content: []byte(content)})
-	}
-	return out, nil
-}
-
 // RenderUserGeminiSkills renders the user-scope Gemini/Antigravity plugin
 // wrapper for every supervisor skill (.lotan/skills/lotan-supervisor.md and
-// .lotan/skills/lotan-supervisor-*.md, flat files only) and every
-// UserOnlySkills member present in entries, at UserGeminiSkillWrapperPath,
-// sorted by path. Each wrapper uses the skill template with an explicit
-// `~/.lotan/skills/<name>.md` pointer so agy resolves the user-scope file from
-// cwd = ~. It returns nothing when entries carry none of those sources.
-func RenderUserGeminiSkills(entries []archive.Entry) ([]archive.Entry, error) {
+// .lotan/skills/lotan-supervisor-*.md, flat files only) and the session handoff
+// skill (SessionHandoffSkill) present in entries, at UserGeminiSkillWrapperPath,
+// sorted by path. Each wrapper uses the skill template with an absolute
+// `<coreRoot>/.lotan/skills/<name>.md` pointer, so agy resolves the user core
+// from any cwd; a blank coreRoot names the default user core root,
+// `~/.lotan/user-assets`. It returns nothing when entries carry none of those
+// sources.
+func RenderUserGeminiSkills(entries []archive.Entry, coreRoot string) ([]archive.Entry, error) {
+	if coreRoot == "" {
+		coreRoot = "~/.lotan/user-assets"
+	}
 	const prefix = lotanCore + "/skills/"
 	var names []string
 	for _, e := range entries {
@@ -216,7 +151,7 @@ func RenderUserGeminiSkills(entries []archive.Entry) ([]archive.Entry, error) {
 			continue
 		}
 		name := strings.TrimSuffix(rest, ".md")
-		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") && !IsUserOnlySkill(name) {
+		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") && name != SessionHandoffSkill {
 			continue
 		}
 		names = append(names, name)
@@ -236,7 +171,7 @@ func RenderUserGeminiSkills(entries []archive.Entry) ([]archive.Entry, error) {
 		if err := r.skillTokens(mapping, "skills", name, "", dest); err != nil {
 			return nil, err
 		}
-		mapping["pointer"] = "`~/.lotan/skills/" + name + ".md`"
+		mapping["pointer"] = "`" + coreRoot + "/" + lotanCore + "/skills/" + name + ".md`"
 		content, err := renderTemplate(r.tmpls["skills"], mapping)
 		if err != nil {
 			return nil, err

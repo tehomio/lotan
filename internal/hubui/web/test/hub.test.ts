@@ -75,6 +75,14 @@ describe("hubReducer", () => {
     expect(s.terminalsVersion.a).toBe(2);
   });
 
+  it("bumps only the named repository's defects version on each defects event", () => {
+    let s = hubReducer(initialHubState, { type: "defects", data: { hubRepoId: "org/app" } });
+    s = hubReducer(s, { type: "defects", data: { hubRepoId: "org/app" } });
+    s = hubReducer(s, { type: "defects", data: { hubRepoId: "org/other" } });
+
+    expect(s.defectsVersion).toEqual({ "org/app": 2, "org/other": 1 });
+  });
+
   it("replaces and sorts supervisors on supervisors events", () => {
     let s = hubReducer(initialHubState, {
       type: "supervisors",
@@ -145,6 +153,7 @@ describe("supervisorAttentionCount", () => {
     expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(0);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("never counts triaging escalations", () => {
     const supervisors = [supervisor({ openEscalations: 1, triagingEscalations: 6 })];
     expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(1);
@@ -152,6 +161,7 @@ describe("supervisorAttentionCount", () => {
 });
 
 describe("escalation dispositions", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("needs a decision unless parked or triaging, failing open on empty, absent or unknown dispositions", () => {
     const needs = (disposition?: string) =>
       isEscalationNeedsDecision(escalation({ disposition: disposition as "needs_decision" | undefined }));

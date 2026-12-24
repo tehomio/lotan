@@ -312,13 +312,19 @@ func (r *benchRunFlags) resolveMatrix(d *bench.Dataset) (bench.Matrix, error) {
 }
 
 // bind resolves the model; a request naming neither tier nor model binds nothing.
+// A tier binds from repo's layered ladder (config.TierLoadOptions): the core,
+// the user layers and the checkout's committed layer.
 func (r *benchRunFlags) bind(repo string, required bool) (*bench.ModelBinding, error) {
 	if r.tier == "" && r.model == "" && !required {
 		return nil, nil
 	}
 	var ladder *tierladder.Ladder
 	if r.tier != "" {
-		l, err := tierladder.Load(repo)
+		opts, err := config.TierLoadOptions(repo)
+		if err != nil {
+			return nil, err
+		}
+		l, err := tierladder.LoadLayered(opts)
 		if err != nil {
 			return nil, err
 		}
@@ -460,6 +466,7 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		judgeModel, pi, keyEnv   string
 		parallel                 int
 		timeout                  time.Duration
+		maxCostUSD               float64
 	)
 	f.fs.BoolVar(&approve, "approve-model-run", false, "the operator approves spending model calls")
 	f.fs.StringVar(&judgeModel, "judge-model", "", "the model that judges rubric tasks (default: dataset default_judge_model, else --model)")
@@ -467,6 +474,7 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.StringVar(&keyEnv, "api-key-env", "", "environment variable holding the provider API key (default: the provider's standard variable, or the local pi login when present)")
 	f.fs.IntVar(&parallel, "parallel", 4, "trials run at once (1-8)")
 	f.fs.DurationVar(&timeout, "timeout", 0, "per-trial timeout overriding each task's timeout_s")
+	f.fs.Float64Var(&maxCostUSD, "max-cost-usd", 0, "fail-closed USD spend cap across the run (0 = uncapped)")
 	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run trials and code graders without OS sandboxing")
 	if code, ok := benchParse(f, argv, 0, 1, stdout, stderr); !ok {
 		return code
@@ -524,7 +532,7 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	run, err := bench.Execute(ctx, d, m, bench.ExecOptions{
 		ApproveModelRun: approve, Runner: newBenchRunner(pi, keys, hostDir, unsafeNoSandbox), Binding: *binding, JudgeModel: judgeModel,
 		RepoRoot: cfg.RepoRoot, Repeats: rf.repeats, Parallel: parallel, Timeout: timeout,
-		Prices: prices, GitSHA: strings.TrimSpace(gitSHA), Progress: stderr,
+		Prices: prices, MaxCostUSD: maxCostUSD, GitSHA: strings.TrimSpace(gitSHA), Progress: stderr,
 	})
 	if err != nil {
 		return admissionError(stderr, err)
@@ -861,8 +869,8 @@ func benchUsage(w io.Writer) {
                         [--tier <t>] [--provider <p>] [--model <p/m>] [--repeats N] [--json]
        %[1]s bench run [<path>] --approve-model-run [--dataset <dir>] [--matrix <name|file.toml>] [--arms a,b]
                        [--candidate <dir>] [--tier <t>] [--provider <p>] [--model <p/m>] [--judge-model <m>]
-                       [--repeats N] [--parallel N] [--timeout <dur>] [--api-key-env <VAR>] [--pi <path>]
-                       [--unsafe-no-sandbox] [--json]
+                       [--repeats N] [--parallel N] [--timeout <dur>] [--max-cost-usd USD] [--api-key-env <VAR>]
+                       [--pi <path>] [--unsafe-no-sandbox] [--json]
        %[1]s bench report [<run-id>] [--run-id <id>] [--format table|md] [--dataset <dir>] [--json]
        %[1]s bench compare <base> <head> [--format table|md] [--dataset <dir>] [--allow-version-mismatch] [--json]
        %[1]s bench snapshot <run-id> [--out <dir>] [--name <id>] [--dataset <dir>] [--force] [--json]

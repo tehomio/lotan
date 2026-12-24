@@ -26,6 +26,8 @@ type FakeDeploySource struct {
 	AttestCalls int
 	Attested    []DeployAttestation
 	AttestErr   error
+	// HeadErr, when set, fails HeadCommit.
+	HeadErr error
 }
 
 // Deploys implements DeploySource.
@@ -41,6 +43,9 @@ func (f *FakeDeploySource) BlastRadius(context.Context, DeployBead) (*DeployBlas
 
 // HeadCommit implements DeployAttester.
 func (f *FakeDeploySource) HeadCommit(context.Context, DeployBead) (string, error) {
+	if f.HeadErr != nil {
+		return "", f.HeadErr
+	}
 	if f.Commit == "" {
 		return "", errors.New("no HEAD commit")
 	}

@@ -21,7 +21,8 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
 <inputs>
 
 - The `lotan.supervisor.alerts/v1` document (`lotan supervisor alerts --json`),
-  re-read each cycle: `enabled`, `active`, `sources[]` (`name`, `provider`,
+  re-read each cycle: `enabled`, `active`, `state_file` (default
+  `~/.lotan/supervisor/alerts-state.json`), `sources[]` (`name`, `provider`,
   `transport`, `channel_patterns`, `exclude_channels`, `target_repo`,
   `channel_repos`, `drain_mode`, `max_drain_priority`, `parent_epic`). Use only
   these values; never guess a server, channel or repo.
@@ -35,20 +36,52 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
   - `alert-recurring-noise` `facts` carry `bead` (also `target`), `bead_label`,
     `occurrences_since_wake`, `total_occurrences`, `first_seen`, `last_seen`,
     and optional `last_wake_at`.
-- The hub repository `R` (the wake's `repo`, or the matching `channel_repos`
-  entry, else `target_repo`; skip with a note if none is set).
+  - `alerts-mcp-poll` `facts` carry `source`, `provider`, `server`,
+    `poll_interval_seconds`, `lookback_hours`, `drain_mode`, `never_unattended`,
+    `state_lock`, optional `state_file`, optional `target_repo`, optional
+    `channel_repos`, optional `max_drain_priority`, and optional `parent_epic`.
+- The hub repository `R`: for server-hosted wakes, resolve from the wake first
+  — the first `facts.channel_repos` glob in sorted (lexicographic) order that
+  matches the alert's channel, else `facts.target_repo`, else the wake's
+  `repo`. Fall back to the local `lotan supervisor alerts --json` document's
+  `channel_repos` / `target_repo` only when the wake omits them; if all are
+  empty, escalate the source as unavailable with reason `no-target-repo` —
+  never skip silently.
 
 </inputs>
 
 <workflow>
 
-1. **Poll and read (MCP sources only).** For a `provider == "discord"` source
-   with `transport == "mcp"`, follow
+1. **Poll and read (MCP sources only) and escalate unusable sources.** For a
+   `provider == "discord"` source with `transport == "mcp"`, follow
    [Discord over MCP](./lotan-supervisor-alerts/references/discord-mcp.md) to
    read messages newer than the watermark. HTTP feeds and Grafana webhooks
    arrive directly as `new-alert` or `alert-recurring-noise` wakes. Any other
    unhandled transport: report once that no reference covers it and move on.
-   Skip a source whose required field is empty and say so in one line.
+   - **Unavailable or unroutable source (never skip silently):** if an MCP
+     source's server is missing/unavailable in this session
+     (`mcp-server-missing`), authentication/credentials fail (`auth-failed`),
+     or no target repository can be resolved because `repo`, `target_repo`, and
+     `channel_repos` are all empty (`no-target-repo`), do **not** advance the
+     watermark and do **not** leave it in chat prose alone. Record ONE
+     deduplicated escalation (deduplicated on `flow+kind+target`, sharing the
+     same `alert-source-unavailable` kind as `AlertsFlow` and the startup MCP
+     check):
+     `lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target "<source>|<reason>" --summary "<one line>" --diagnosis "<what failed>" --recommendation "<operator fix>" --json`
+     (`record` updates an existing open record in place; always quote
+     `"<source>|<reason>"`). Do not file a bead, probe other endpoints, or
+     guess a replacement server or repo.
+   - **Recovery and quiet-poll ack:** after every clean MCP poll (even when zero
+     messages or zero matching channels are returned), update the source's
+     `last_acked_at` (and each polled channel's `last_polled_at`) in
+     `alerts-state.json` using the locked atomic write procedure in
+     [Discord over MCP](./lotan-supervisor-alerts/references/discord-mcp.md) so
+     local stale-watermark detection knows the source is healthy. When a
+     previously unavailable source polls cleanly again with a resolved target
+     repo, run `lotan supervisor escalation list --json` and resolve any open
+     `flow == "alerts"`, `kind == "alert-source-unavailable"` escalation whose
+     `target` starts with `"<source>|"` via `lotan supervisor escalation
+     resolve --json <id>`.
 2. **Delegate read-only diagnosis (`capable` tier) before any bead write.** On
    every `new-alert` and `alert-recurring-noise` wake — covering both Grafana
    alerts (for example `VaultPermissionDeniedBurst` or latency/error bursts) and
@@ -126,8 +159,22 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
   update the bead via `lotan supervisor bead update` (no duplicate bead, never
   drain), and record or update a durable escalation via `lotan supervisor
   escalation record|update`.
-- `alerts-mcp-poll`: run the poll cycle for the named source.
-- `alert-source-unavailable`: report the source once; do not file a bead, probe
+- `alerts-mcp-poll`: run the poll cycle for the named source. On a clean poll
+  (even with zero messages), update `last_acked_at` (and polled channel
+  `last_polled_at`) in `alerts-state.json` under the state lock (see
+  [Discord over MCP](./lotan-supervisor-alerts/references/discord-mcp.md)). If
+  the MCP server is missing in the session (`mcp-server-missing`), auth fails
+  (`auth-failed`), or no target repo is resolvable (`no-target-repo`), record
+  ONE deduped escalation (`lotan supervisor escalation record --flow alerts
+  --kind alert-source-unavailable --target "<source>|<reason>" ...`) without
+  advancing the watermark; resolve it via `lotan supervisor escalation resolve
+  <id>` once the source polls cleanly again.
+- `alert-source-unavailable`: if the wake summary carries `[escalation <id>]`,
+  enrich it once with `lotan supervisor escalation update --diagnosis "..."
+  --recommendation "..." --json <id>`; otherwise record one deduped escalation
+  with `lotan supervisor escalation record --flow alerts --kind
+  alert-source-unavailable --target "<source>|<reason>" --summary "..."
+  --diagnosis "..." --recommendation "..." --json`. Do not file a bead, probe
   other endpoints, or guess a replacement server or channel.
 
 Act once per `dedup_key`.
@@ -155,12 +202,15 @@ Follow it with one line per skipped source.
   writes.
 - Never file or update a bead before the isolated read-only `capable`-tier
   diagnostic subagent returns live evidence.
-- Never leave a `needs-human`, held-plan, or `alert-recurring-noise` alert only
-  in chat prose; always call `lotan supervisor escalation record|update`.
+- Never leave a `needs-human`, held-plan, `alert-recurring-noise`, or
+  unavailable/unroutable alert source only in chat prose; always call `lotan
+  supervisor escalation record|update`.
 - Never drain a `needs-human`, held-plan, or `never_unattended` bead, and never
   raise `drain_mode` beyond what the document allows.
-- An MCP server, credential or transport that fails: report it in one line and
-  do not advance the watermark, so the next cycle retries.
+- An MCP server, credential, transport, or target-repo routing failure: record
+  ONE deduped escalation (`--flow alerts --kind alert-source-unavailable
+  --target "<source>|<reason>"`), do not advance the watermark, and resolve it
+  once the source polls cleanly again.
 - Never file a duplicate of an open `alert` bead, and never hardcode a server
   name, channel or repo in this skill or a bead.
 - Never run `bd`, `gh`, `ssh` or `terraform` yourself, and admit a bead only

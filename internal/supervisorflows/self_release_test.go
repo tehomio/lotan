@@ -113,7 +113,7 @@ func TestSelfReleaseTagsInstallsAndClearsRuns(t *testing.T) {
 	if err != nil || len(wakes) != 0 {
 		t.Fatalf("tick: wakes=%+v err=%v, want a quiet release", wakes, err)
 	}
-	want := []string{"tag " + srTag + "@" + srSHA, "install " + srVer, "init", "verify /src", "verify --user"}
+	want := []string{"tag " + srTag + "@" + srSHA, "snapshot snap-1", "install " + srVer, "init", "verify /src", "verify --user"}
 	if !slices.Equal(h.fake.Calls, want) {
 		t.Fatalf("calls = %v, want %v (next patch tagged, checksum-verified install, init, verify)", h.fake.Calls, want)
 	}
@@ -197,6 +197,54 @@ func TestSelfReleaseKeepsRunsOfConductorThatDidNotReexec(t *testing.T) {
 	if got := h.flow.Last(); got.Outcome != SelfReleaseReexecTimeout || !slices.Equal(got.Lagging, []string{"/b"}) {
 		t.Fatalf("Last = %+v", got)
 	}
+}
+
+func TestSelfReleaseAutoRollbacksOnFailedInitUserAndVerify(t *testing.T) {
+	t.Run("failed init user rolls back snapshot", func(t *testing.T) {
+		h := newSRHarness()
+		h.fake.SnapshotID = "snap-pre-1.2.4"
+		h.fake.InitUserErr = errors.New("init boom")
+
+		wakes, err := h.tick(TriggerExplicit)
+		if err != nil || len(wakes) != 1 || wakes[0].Kind != WakeReleaseFailed {
+			t.Fatalf("wakes=%+v err=%v, want release-failed", wakes, err)
+		}
+		want := []string{"tag " + srTag + "@" + srSHA, "snapshot snap-pre-1.2.4", "install " + srVer, "init", "rollback snap-pre-1.2.4 " + srVer}
+		if !slices.Equal(h.fake.Calls, want) {
+			t.Fatalf("calls = %v, want %v", h.fake.Calls, want)
+		}
+		if !strings.Contains(wakes[0].Summary, "rolled back using snapshot snap-pre-1.2.4") {
+			t.Fatalf("summary = %q", wakes[0].Summary)
+		}
+	})
+
+	t.Run("failed verify user with failed rollback surfaces both errors", func(t *testing.T) {
+		h := newSRHarness()
+		h.fake.SnapshotID = "snap-pre-1.2.4"
+		h.fake.VerifyUserErr = errors.New("verify boom")
+		h.fake.RollbackErr = errors.New("rollback boom")
+
+		wakes, err := h.tick(TriggerExplicit)
+		if err != nil || len(wakes) != 1 || wakes[0].Kind != WakeReleaseFailed {
+			t.Fatalf("wakes=%+v err=%v, want release-failed", wakes, err)
+		}
+		if !strings.Contains(wakes[0].Summary, "verify boom") || !strings.Contains(wakes[0].Summary, "rollback boom") {
+			t.Fatalf("summary = %q, want both verify and rollback errors", wakes[0].Summary)
+		}
+	})
+
+	t.Run("snapshot failure aborts before install", func(t *testing.T) {
+		h := newSRHarness()
+		h.fake.SnapshotErr = errors.New("disk full")
+
+		wakes, err := h.tick(TriggerExplicit)
+		if err != nil || len(wakes) != 1 || wakes[0].Kind != WakeReleaseFailed {
+			t.Fatalf("wakes=%+v err=%v, want release-failed", wakes, err)
+		}
+		if len(h.fake.Installed) != 0 {
+			t.Fatalf("installed despite snapshot failure: %v", h.fake.Calls)
+		}
+	})
 }
 
 func TestRunningVersionProbesTheProcessImage(t *testing.T) {

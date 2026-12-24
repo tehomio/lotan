@@ -908,6 +908,7 @@ func TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
 func TestAgyContextWatermarkDefersRecycleUntilDrain(t *testing.T) {
 	t.Run("agy defers while active and recycles on drain", func(t *testing.T) {
 		g := newRig(t, func(c *RunnerConfig) {

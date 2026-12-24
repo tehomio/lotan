@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +22,7 @@ func isolateEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(ConfigPathEnv, "")
 	t.Setenv(WorkerCmdEnv, "")
+	t.Setenv(EnvTrackerIdentity, "")
 }
 
 // privateTempHome is a fresh directory fit to be a HOME: t.TempDir is 0777 before the umask, and
@@ -195,6 +197,7 @@ func TestDefaultsApplyWithNoConfigAtAll(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Configuration environment variables and runtime defaults
 func TestTheWorkerCommandEnvVarWinsOverEveryFile(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, LocalConfigRelPath, "[worker]\ncommand = [\"from-file\"]\n")
@@ -224,6 +227,7 @@ func TestAnUnterminatedQuoteInTheWorkerCommandEnvVarNamesTheVariable(t *testing.
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Configuration environment variables and runtime defaults
 func TestTheConfigPathEnvVarLayersAboveTheFilesAndBelowAnExplicitOne(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "[zellij]\ntitle_max_length = 1\n")
@@ -666,6 +670,7 @@ func TestRefreshPathsRefusal(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[refresh] main_sync_timeout_seconds` configures the LLM `main-sync` pane timeout
 func TestRefreshMainSyncTimeoutSeconds(t *testing.T) {
 	if got := mustLoad(t, "").Refresh.MainSyncTimeoutSeconds; got != 600 {
 		t.Errorf("default main_sync_timeout_seconds = %v, want 600", got)
@@ -708,6 +713,7 @@ func TestWorktreeRefAndBranchTemplateRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local `[worker] env` keys must not contradict `[worker.env_policy] deny`
 func TestWorkerEnvDeniedByEnvPolicyIsRefused(t *testing.T) {
 	message := mustRefuseLocal(t, "[worker.env_policy]\ndeny = [\"AWS_*\"]\n[worker.env]\nAWS_SECRET_ACCESS_KEY = \"supersecret\"\n",
 		"worker.env.AWS_SECRET_ACCESS_KEY")
@@ -768,6 +774,8 @@ func TestPromptPatterns(t *testing.T) {
 // TestFleetsAreRetiredWhateverTheyHold: every [[fleets]] input, including the
 // ones that used to be refused, loads, warns once for the table and leaves
 // Fleets nil.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestFleetsAreRetiredWhateverTheyHold(t *testing.T) {
 	for _, body := range []string{
 		"[[fleets]]\ndomain = \"rust\"\ntab = \"Rust\"\n\n[[fleets]]\ndomain = \"infra\"\ntab = \"Infra\"\n",
@@ -796,6 +804,8 @@ func TestFleetsAreRetiredWhateverTheyHold(t *testing.T) {
 // TestRetiredKeysOfTheWrongTypeNeverFailTheLoad: a retired key is accepted
 // whatever TOML type it holds, warned once and cleared; the type refusal of a
 // key that is not retired stands beside it.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestRetiredKeysOfTheWrongTypeNeverFailTheLoad(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"fleets = \"rust\"\n", "fleets"},
@@ -827,6 +837,8 @@ func TestRetiredKeysOfTheWrongTypeNeverFailTheLoad(t *testing.T) {
 // TestSelectionDomainIsRetiredWhateverItHolds: a selection.domain no fleet
 // could be registered under used to be refused; it now loads, warns and is
 // cleared.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestSelectionDomainIsRetiredWhateverItHolds(t *testing.T) {
 	for _, body := range []string{
 		"[selection]\ndomain = \"infra\\u001c\"\n",
@@ -952,6 +964,7 @@ func TestTrackerCommitInterval(t *testing.T) {
 	mustRefuse(t, "[tracker]\nbogus = 1\n", "bogus")
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestUserGlobalLayerSitsBelowTheCommittedAndHomeLayers(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, "poll_interval_seconds = 11\n[worker.env_policy]\nallow = [\"CORP_*\"]\n"+
@@ -969,6 +982,7 @@ func TestUserGlobalLayerSitsBelowTheCommittedAndHomeLayers(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestUnsafeUserGlobalLayerIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1002,6 +1016,7 @@ func TestUnsafeUserGlobalLayerIsRefused(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source is local-only
 func TestCommittedTelemetryCannotLiftAUserGlobalOptOut(t *testing.T) {
 	for _, tc := range []struct {
 		name, home string
@@ -1061,6 +1076,8 @@ func TestResolveTelemetryPolicyNamesOnlyAPrivateRepoOTLPFile(t *testing.T) {
 
 // The LOTAN_* config-path and worker-command variables apply; the pre-Lotan TEVEL_SCHEDULER_*
 // spellings are ignored.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Configuration environment variables and runtime defaults
 func TestLotanEnvVarsApplyAndLegacySpellingsAreIgnored(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 1\n")
@@ -1093,6 +1110,8 @@ func TestLotanEnvVarsApplyAndLegacySpellingsAreIgnored(t *testing.T) {
 }
 
 // The committed policy is .agents/lotan.toml; a legacy .agents/scheduler.toml is never read.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Committed policy file is `.agents/lotan.toml`
 func TestCommittedPolicyIsLotanTomlOnly(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, ".agents/scheduler.toml", "poll_interval_seconds = 6\n")
@@ -1104,5 +1123,187 @@ func TestCommittedPolicyIsLotanTomlOnly(t *testing.T) {
 	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 5\n")
 	if cfg, err := Load(repo, ""); err != nil || cfg.PollIntervalSeconds != 5 {
 		t.Fatalf("both files: Load poll_interval_seconds %v, err %v; want 5 from %s", cfg.PollIntervalSeconds, err, NeutralConfigRelPath)
+	}
+}
+
+func writePrivateConfig(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestUserAndRepoConfigLayerPrecedence(t *testing.T) {
+	repo := newRepo(t)
+	layout := mustLayout(t, repo)
+	envFile := filepath.Join(t.TempDir(), "env.toml")
+	explicitFile := filepath.Join(t.TempDir(), "explicit.toml")
+
+	check := func(step string, explicit string, want float64) {
+		t.Helper()
+		cfg, err := Load(repo, explicit)
+		if err != nil {
+			t.Fatalf("%s: Load: %v", step, err)
+		}
+		if cfg.PollIntervalSeconds != want {
+			t.Fatalf("%s: poll_interval_seconds = %v, want %v", step, cfg.PollIntervalSeconds, want)
+		}
+	}
+
+	// 1. <UserLayerDir>/config.toml (user-global)
+	writePrivateConfig(t, filepath.Join(layout.UserLayerDir, homeConfigName),
+		"poll_interval_seconds = 11\n[worker.env_policy]\nmode = \"inherit\"\n")
+	check("user layer", "", 11)
+
+	// 2. ~/.lotan/config.toml (user-global)
+	writePrivateConfig(t, layout.UserConfigPath, "poll_interval_seconds = 22\n")
+	check("user config", "", 22)
+
+	// 3. committed .agents/lotan.toml overrides both user layers for allowlisted keys
+	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 33\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("committed layer: Load: %v", err)
+	}
+	if cfg.PollIntervalSeconds != 33 || cfg.Worker.EnvPolicy.Mode != EnvPolicyInherit {
+		t.Fatalf("committed layer: poll_interval_seconds=%v env_policy.mode=%q, want 33 and inherit",
+			cfg.PollIntervalSeconds, cfg.Worker.EnvPolicy.Mode)
+	}
+
+	// 4. <RepoLayerDir>/config.toml (home)
+	writePrivateConfig(t, filepath.Join(layout.RepoLayerDir, homeConfigName), "poll_interval_seconds = 44\n")
+	check("repo layer", "", 44)
+
+	// 5. <RepoDir>/config.toml (home)
+	writePrivateConfig(t, layout.LocalConfigPath, "poll_interval_seconds = 55\n")
+	check("repo local", "", 55)
+
+	// 6. $LOTAN_CONFIG
+	if err := os.WriteFile(envFile, []byte("poll_interval_seconds = 66\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(ConfigPathEnv, envFile)
+	check("LOTAN_CONFIG", "", 66)
+
+	// 7. --config
+	if err := os.WriteFile(explicitFile, []byte("poll_interval_seconds = 77\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("--config", explicitFile, 77)
+}
+
+func TestRepoLayerConfigRefusesSymlinkAndNonPrivateMode(t *testing.T) {
+	t.Run("symlinked", func(t *testing.T) {
+		repo := newRepo(t)
+		layout := mustLayout(t, repo)
+		target := filepath.Join(t.TempDir(), "target.toml")
+		if err := os.WriteFile(target, []byte("poll_interval_seconds = 10\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(layout.RepoLayerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(layout.RepoLayerDir, homeConfigName)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(repo, "")
+		if err == nil || !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), link) {
+			t.Fatalf("Load(symlinked RepoLayerDir/config.toml) = %v, want config error naming %s", err, link)
+		}
+	})
+
+	t.Run("not private", func(t *testing.T) {
+		repo := newRepo(t)
+		layout := mustLayout(t, repo)
+		path := filepath.Join(layout.RepoLayerDir, homeConfigName)
+		writePrivateConfig(t, path, "poll_interval_seconds = 10\n")
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(repo, "")
+		if err == nil || !errors.Is(err, errs.ErrConfig) || !strings.Contains(err.Error(), path) {
+			t.Fatalf("Load(0644 RepoLayerDir/config.toml) = %v, want config error naming %s", err, path)
+		}
+	})
+}
+
+func TestMisplacedLifecycleTablesWarnOncePerLayerAndLoad(t *testing.T) {
+	var buf bytes.Buffer
+	old := retiredKeyWarnings
+	retiredKeyWarnings = &buf
+	t.Cleanup(func() { retiredKeyWarnings = old })
+
+	t.Run("ux in committed policy warns once and loads", func(t *testing.T) {
+		buf.Reset()
+		repo := newRepo(t)
+		write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 9\n[ux]\nsurface = \"web\"\npaths = [\"internal/hubui/\"]\n")
+		cfg, err := Load(repo, "")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.PollIntervalSeconds != 9 {
+			t.Fatalf("poll_interval_seconds = %v, want 9", cfg.PollIntervalSeconds)
+		}
+		lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("warnings = %q (%d lines), want 1 line", buf.String(), len(lines))
+		}
+		if !strings.Contains(lines[0], "ux") || !strings.Contains(lines[0], ".agents/lifecycle.toml") {
+			t.Fatalf("warning = %q, want ux and .agents/lifecycle.toml", lines[0])
+		}
+	})
+
+	t.Run("multiple lifecycle tables in one user layer warn once", func(t *testing.T) {
+		buf.Reset()
+		repo := newRepo(t)
+		layout := mustLayout(t, repo)
+		writePrivateConfig(t, filepath.Join(layout.UserLayerDir, homeConfigName),
+			"poll_interval_seconds = 12\n[review]\nrounds = 2\n[hooks]\n")
+		cfg, err := Load(repo, "")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.PollIntervalSeconds != 12 {
+			t.Fatalf("poll_interval_seconds = %v, want 12", cfg.PollIntervalSeconds)
+		}
+		lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("warnings = %q (%d lines), want 1 line", buf.String(), len(lines))
+		}
+		for _, want := range []string{"review", "hooks", "lifecycle.toml"} {
+			if !strings.Contains(lines[0], want) {
+				t.Errorf("warning = %q, want %q", lines[0], want)
+			}
+		}
+	})
+}
+
+func TestRetiredRepoTableWarnsOnceAndReadsCommittedLayer(t *testing.T) {
+	var buf bytes.Buffer
+	old := retiredKeyWarnings
+	retiredKeyWarnings = &buf
+	t.Cleanup(func() { retiredKeyWarnings = old })
+
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 17\n")
+	write(t, repo, LocalConfigRelPath, "[repo]\nmode = \"stealth\"\n")
+
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PollIntervalSeconds != 17 {
+		t.Fatalf("poll_interval_seconds = %v, want 17 from the committed layer", cfg.PollIntervalSeconds)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("warnings = %q (%d lines), want 1 line", buf.String(), len(lines))
+	}
+	if !strings.Contains(lines[0], "[repo]") || !strings.Contains(lines[0], "retired") {
+		t.Fatalf("warning = %q, want [repo] and retired", lines[0])
 	}
 }

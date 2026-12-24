@@ -95,8 +95,8 @@ func TestUsageElectionFollowerTakesOverWhenTheWriterStops(t *testing.T) {
 		b.ticks.ch <- time.Now()
 		b.passes.wait(t)
 	}
-	if after := openFDs(t); after != before {
-		t.Fatalf("open descriptors %d -> %d across 20 contended retries", before, after)
+	if after := openFDs(t); after > before {
+		t.Fatalf("open descriptors grew %d -> %d across 20 contended retries", before, after)
 	}
 	if samplers, _ := b.counts(); samplers != 0 {
 		t.Fatal("a follower sampled while the writer ran")

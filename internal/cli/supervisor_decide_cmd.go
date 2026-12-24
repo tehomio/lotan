@@ -179,7 +179,7 @@ func runSupervisorAnswer(argv []string, opts options, stdout, stderr io.Writer) 
 	if err != nil {
 		return fail("%v", err)
 	}
-	hub, err := newHubAPIClient(server, nil)
+	hub, err := newHubAPIClientFor(server, isSupervisorRuntime(), "", nil, stderr)
 	if err != nil {
 		return fail("%v", err)
 	}

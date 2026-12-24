@@ -91,7 +91,7 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 
 	// A drain is admitted once, announced on the event stream and listed.
 	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1","note":"go"}`); code != http.StatusCreated ||
-		field(t, body, "kind") != "bead" || field(t, body, "setBy") != "admin" {
+		field(t, body, "kind") != "bead" || field(t, body, "setBy") != ActorInsecureNoAuth {
 		t.Fatalf("POST drain = %d %s, want 201 bead drain", code, body)
 	}
 	awaitEvent(t, events, "drains", "org/repo")
@@ -241,6 +241,89 @@ func TestHubDrainListCarriesPostMergeWedgedAndCloseout(t *testing.T) {
 	}
 }
 
+func TestHubDrainListShowsABlockedEpicAsWaitingNotWedged(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records["E"] = beads.Bead("E", "blocked epic", beads.WithField("issue_type", "epic"), beads.WithBlockedBy("X"))
+	tracker.Records["X"] = beads.Bead("X", "Release pipeline", beads.WithPriority(1))
+	tracker.ChildrenByParent["E"] = []beads.Record{beads.Bead("c1", "child", beads.WithPriority(1))}
+	_, base := startServer(t, Options{AllowUnauthenticated: true, Store: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil }})
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/repo", BeadID: "E", Kind: "epic", SetBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := fetch(t, base+"/api/v1/repos/"+url.PathEscape("org/repo")+"/drains")
+	if code != http.StatusOK {
+		t.Fatalf("GET drains = %d %s, want 200", code, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "workable"); got != float64(0) {
+		t.Errorf("progress.workable = %v, want 0: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "waitingOn", 0, "id"); got != "X" {
+		t.Errorf("progress.waitingOn[0].id = %v, want X: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "waitingOn", 0, "title"); got != "Release pipeline" {
+		t.Errorf("progress.waitingOn[0].title = %v, want Release pipeline: %s", got, body)
+	}
+	// The hub emits unpopulated fields, so a waiting drain reads wedged == false.
+	if got := field(t, body, "drains", 0, "progress", "wedged"); got != false {
+		t.Errorf("progress.wedged = %v, want false: %s", got, body)
+	}
+}
+
+func TestHubDrainListIsInDispatchOrder(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records["old"] = beads.Bead("old", "added first", beads.WithPriority(2))
+	tracker.Records["new"] = beads.Bead("new", "added later", beads.WithPriority(0))
+	var down atomic.Bool
+	trackers := func(hubstore.Repo) (beads.Client, error) {
+		if down.Load() {
+			return nil, beads.ErrUnreachable
+		}
+		return tracker, nil
+	}
+	_, base := startServer(t, Options{AllowUnauthenticated: true, Store: st, Trackers: trackers})
+	for i, id := range []string{"old", "new"} {
+		if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/repo", BeadID: id, Kind: "bead", Rank: i, SetBy: "test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listURL := base + "/api/v1/repos/" + url.PathEscape("org/repo") + "/drains"
+
+	// The P0 drain is dispatched first whatever its rank, and the list says so.
+	_, body := fetch(t, listURL)
+	for i, want := range []struct {
+		id             string
+		rank, progress float64
+	}{{"new", 0, 1}, {"old", 1, 2}} {
+		if got := field(t, body, "drains", i, "beadId"); got != want.id {
+			t.Fatalf("drains[%d] = %v, want %s: %s", i, got, want.id, body)
+		}
+		if got, _ := field(t, body, "drains", i, "rank").(float64); got != want.rank {
+			t.Errorf("drains[%d].rank = %v, want %v: %s", i, got, want.rank, body)
+		}
+		if got := field(t, body, "drains", i, "progress", "rank"); got != want.progress {
+			t.Errorf("drains[%d].progress.rank = %v, want %v: %s", i, got, want.progress, body)
+		}
+	}
+
+	// Unmeasured, the list falls back to rank order.
+	down.Store(true)
+	_, body = fetch(t, listURL)
+	if a, b := field(t, body, "drains", 0, "beadId"), field(t, body, "drains", 1, "beadId"); a != "old" || b != "new" {
+		t.Fatalf("drains with the tracker down = %v, %v, want old, new: %s", a, b, body)
+	}
+}
+
 func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true})
 	for _, p := range []string{"/api/v1/repos", "/api/v1/leases", "/api/v1/repos/x/drains"} {
@@ -250,6 +333,7 @@ func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
 func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

@@ -83,15 +83,6 @@ func DefaultSandbox() Sandbox {
 	}
 }
 
-// RepoConfig is [repo]: whether Shachar's assets live in the checkout
-// ("committed"), outside it ("stealth"), or are detected ("auto", default).
-type RepoConfig struct {
-	Mode string `toml:"mode"`
-}
-
-// DefaultRepoConfig returns the built-in [repo] defaults.
-func DefaultRepoConfig() RepoConfig { return RepoConfig{Mode: "auto"} }
-
 // GitPolicy is [git]: the corporate git hygiene workers follow.
 type GitPolicy struct {
 	MergeStrategy   string `toml:"merge_strategy"`
@@ -175,8 +166,9 @@ func DefaultNotifications() Notifications {
 // key from silently becoming one.
 //
 // The retired [selection] keys are listed so they keep their warning and are
-// ignored rather than refused; the other retired keys have no Config field and
-// are skipped through the retired set. [telemetry] is judged by
+// ignored rather than refused; the other retired keys (including the committed
+// tracker shape, server_host and server_port, which only the user layers set) are
+// skipped through the retired set. [telemetry] is judged by
 // refuseCommittedTelemetry (which also refuses keys the schema does not know).
 var committableKeys = func() [][]string {
 	dotted := []string{
@@ -195,8 +187,7 @@ var committableKeys = func() [][]string {
 		"reload.enabled",
 		"refresh.enabled", "refresh.interval_seconds", "refresh.paths", "refresh.include_repo_root",
 		"refresh.main_sync_timeout_seconds",
-		"tracker.commit_interval_seconds", "tracker.shape", "tracker.server_host", "tracker.server_port",
-		"tracker.server_database",
+		"tracker.commit_interval_seconds",
 		"stall.enabled", "stall.grace_seconds", "stall.first_report_grace_seconds", "stall.settle_seconds",
 		"prompts.supervisor", "prompts.worker",
 		"usage.auth_keys", "usage.provider_weights", "usage.discover_accounts", "usage.poll_seconds",
@@ -382,10 +373,6 @@ func validateSandboxProxy(raw string) error {
 		}
 	}
 	return nil
-}
-
-func validateRepoConfig(section RepoConfig) error {
-	return oneOf("repo.mode", section.Mode, "auto", "stealth", "committed")
 }
 
 func validateGitPolicy(section GitPolicy) error {

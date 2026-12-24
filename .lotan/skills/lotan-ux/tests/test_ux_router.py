@@ -69,11 +69,6 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("lotan-ux-design was not loaded", out)
 
-    def test_two_siblings_fail_single_dispatch(self):
-        code, out = run_grader([ROUTER, DESIGN, IMPLEMENT], "x", "--route", "lotan-ux-design")
-        self.assertEqual(code, 1)
-        self.assertIn("extra siblings", out)
-
     def test_missing_router_fails_but_verify_may_be_called_directly(self):
         code, _ = run_grader([DESIGN], "x", "--route", "lotan-ux-design")
         self.assertEqual(code, 1)
@@ -98,8 +93,9 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("extra siblings", out)
         # The chain is one-way: a design route may not pull verify in.
-        code, _ = run_grader([ROUTER, DESIGN, VERIFY], "x", "--route", "lotan-ux-design")
+        code, out = run_grader([ROUTER, DESIGN, VERIFY], "x", "--route", "lotan-ux-design")
         self.assertEqual(code, 1)
+        self.assertIn("extra siblings", out)
 
     def test_wrong_surface_leaf_fails(self):
         code, out = run_grader(
@@ -131,6 +127,39 @@ class RouteTests(unittest.TestCase):
         self.assertIn("unrelated request", out)
         code, _ = run_grader([WEB], "Done.", "--anti")
         self.assertEqual(code, 1)
+
+    def test_dispatch_line_stands_in_for_an_uninstalled_sibling(self):
+        args = ("--route", "lotan-ux-design", "--require-leaf", "surface-web", "--dispatch")
+        code, out = run_grader([ROUTER, WEB], "Plan.\nDispatch: `lotan-ux-design`", *args)
+        self.assertEqual(code, 0, out)
+        code, out = run_grader([ROUTER, WEB], "Plan.\nDispatch: lotan-ux-audit", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("expected sibling lotan-ux-design", out)
+        code, out = run_grader([ROUTER, WEB], "Plan.", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("no Dispatch", out)
+        # A sibling actually read still counts against the case.
+        code, out = run_grader([ROUTER, AUDIT, WEB], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("extra siblings", out)
+
+    def test_bash_print_of_a_leaf_counts_but_listing_does_not(self):
+        args = ("--route", "lotan-ux-design", "--require-leaf", "surface-web",
+                "--forbid-leaf", "surface-native-desktop", "--dispatch")
+        cat = {"tool": "bash", "args_summary": "cd skills/lotan-ux && cat references/surface-web.md"}
+        code, out = run_grader([ROUTER, cat], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 0, out)
+        cd_cat = {"tool": "bash", "args_summary": "cd skills/lotan-ux/references && ls; cat surface-web.md; echo ==="}
+        code, out = run_grader([ROUTER, cd_cat], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 0, out)
+        ls = {"tool": "bash", "args_summary": "ls references/surface-web.md"}
+        code, out = run_grader([ROUTER, ls], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("surface-web was not read", out)
+        wrong = {"tool": "bash", "args_summary": "head -50 references/surface-native-desktop.md"}
+        code, out = run_grader([ROUTER, cat, wrong], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("wrong-surface", out)
 
     def test_empty_answer_fails(self):
         code, out = run_grader([ROUTER, DESIGN], "  \n", "--route", "lotan-ux-design")

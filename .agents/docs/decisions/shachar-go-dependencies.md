@@ -32,6 +32,18 @@ unimported requires. Remove the `tool` line when the first consumer lands.
   vendored, so no obligations beyond keeping the upstream license intact).
   Hashes pinned in `go.sum`.
 
+## golang.org/x/text v0.45.0
+
+- **Replaces:** nothing in-tree. `unicode/norm` (NFKC) normalises actor names
+  in `hubserver.IsReservedActorName` so full-width and other compatibility
+  look-alikes of reserved names are caught; the standard library has no
+  normalisation.
+- **Why the tree:** already in the module graph as an indirect require of
+  `golang.org/x/net`/grpc; promoting it to direct adds no new modules. Only
+  the `unicode/norm` package is imported.
+- **Supply chain:** BSD-3-Clause, Go project (`golang.org/x`). Hashes pinned in
+  `go.sum`.
+
 ## Transitive additions (registered with their parent)
 
 | Module | Version | License | Pulled in by |

@@ -1,0 +1,37 @@
+{
+  "findings": [
+    {
+      "severity": "error",
+      "rule": "spec-ref",
+      "file": "internal/itest/journey_drain_test.go",
+      "line": 15,
+      "message": "SpecRefs anchor \"Resume picks the oldest parked bead\" not found in openspec/specs/lotan/drain/spec.md",
+      "scenarios": [
+        "IT-DRN-01"
+      ]
+    },
+    {
+      "severity": "error",
+      "rule": "no-sleep",
+      "file": "internal/itest/journey_lease_test.go",
+      "line": 34,
+      "message": "time.Sleep in a scenario; wait on an observable condition instead",
+      "scenarios": [
+        "IT-LSE-02"
+      ]
+    },
+    {
+      "severity": "warn",
+      "rule": "quarantine",
+      "file": "internal/itest/journey_lease_test.go",
+      "line": 39,
+      "message": "quarantined behind lotan-q7 until 2026-12-24 (flaky: reclaim races the lease sweeper)",
+      "scenarios": [
+        "IT-LSE-03"
+      ]
+    }
+  ],
+  "tier1_scenarios": 5,
+  "live_scenarios": 0,
+  "exit_code": 1
+}

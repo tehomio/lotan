@@ -23,6 +23,8 @@ enabled = true
 enabled = true
 [supervisor.deploy]
 enabled = true
+[supervisor.devops]
+enabled = true
 [supervisor.self_release]
 enabled = true
 require_approval = true
@@ -37,6 +39,8 @@ command = ["probe-alerts"]
 enabled = true
 address = "http://127.0.0.1:1"
 [supervisor.host_hygiene]
+enabled = true
+[supervisor.defects]
 enabled = true
 [supervisor.plugins.mine]
 enabled = true
@@ -100,6 +104,7 @@ func TestAllBuiltinSupervisorPluginsHaveProductionBackings(t *testing.T) {
 			}
 			deploy := flowOf[*supervisorflows.DeployFlow](t, &rc, supervisorflows.DeployFlowName)
 			release := flowOf[*supervisorflows.SelfReleaseFlow](t, &rc, supervisorflows.SelfReleaseFlowName)
+			flowOf[*supervisorflows.DefectsFlow](t, &rc, supervisorflows.DefectsFlowName)
 			card := supervisorflows.DeployCard{ID: "contract-card", Kind: "deploy", Repo: "/r", Summary: "s"}
 			if err := deploy.Approvals.Publish(context.Background(), card); err != nil {
 				t.Fatalf("publish approval card: %v", err)

@@ -1,6 +1,6 @@
 // Package overlay loads the layered overlay trees: the user-global
-// ~/.lotan/overlay, the repository's committed .agents/overlay and the
-// repository's home-local ~/.lotan/repos/<key>/overlay, in that order.
+// ~/.lotan/overlay and the repository's home-local
+// ~/.lotan/overlay/repos/<key>, in that order.
 // By default (mode = "add") an asset never replaces a core asset or an
 // earlier layer's asset, nor shares a render destination with one. An entry
 // may opt into mode = "append" (skills, workflows, personas) or
@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -84,6 +85,16 @@ var layouts = map[Kind]layout{
 var assetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 const manifestName = "overlay.toml"
+
+// userLayerReservedFiles are root-level configuration files ignored by
+// overlay discovery in user layers ("global" and "repo-user").
+var userLayerReservedFiles = map[string]bool{
+	"config.toml":       true,
+	"lifecycle.toml":    true,
+	"tiers.toml":        true,
+	"agy-tiers.toml":    true,
+	"blast-radius.toml": true,
+}
 
 // CoreIndex lists the slash-separated repository-relative render destinations
 // reserved by core assets, irrespective of their kinds or source locations.
@@ -150,11 +161,14 @@ func (e *LoadError) Error() string {
 	return fmt.Sprintf("overlay: %q: %s", e.Path, e.Detail)
 }
 
-// Load discovers and validates the repository overlay alone without writing
-// anything. A missing overlay is valid. The caller validates tiers against its
-// effective ladder. Use LoadLayered for the global and home-local layers.
+// Load discovers and validates the committed repository overlay alone without
+// writing anything (used by the authoring lints). A missing overlay is valid.
+// Runtime readers use LoadLayered with UserLayers.
 func Load(repoRoot string, core CoreIndex) (Overlay, error) {
-	return LoadLayered(Layers("", repoRoot, ""), core)
+	if repoRoot == "" {
+		return Overlay{}, nil
+	}
+	return LoadLayered([]LayerSpec{{LayerRepo, filepath.Join(repoRoot, filepath.FromSlash(RootPath))}}, core)
 }
 
 func discover(tree fs.FS, spec LayerSpec) (result Overlay, hasManifest bool, err error) {
@@ -163,16 +177,27 @@ func discover(tree fs.FS, spec LayerSpec) (result Overlay, hasManifest bool, err
 			return err
 		}
 		source := spec.display(rel)
+		dir, file, nested := strings.Cut(rel, "/")
+		if spec.isUserLayer() && !nested {
+			if dir == "repos" && entry.IsDir() {
+				return fs.SkipDir
+			}
+			if userLayerReservedFiles[rel] {
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return &LoadError{InvalidPath, source, "symlinks are not allowed"}
 		}
-		dir, file, nested := strings.Cut(rel, "/")
 		if dir == "deploy" {
 			if !nested {
 				if !entry.IsDir() {
 					return &LoadError{InvalidPath, source, "deploy must be a directory"}
 				}
-				if spec.Name != LayerRepo {
+				if spec.Name != LayerRepo && spec.Name != LayerRepoUser {
 					return &LoadError{InvalidPath, source, "deploy is only allowed in the repository overlay"}
 				}
 				result.HasDeploy = true

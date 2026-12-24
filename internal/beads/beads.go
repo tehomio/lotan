@@ -37,6 +37,10 @@ const BlockingDependency = "blocks"
 // epic, the only edge FocusTree walks down.
 const parentChildDependency = "parent-child"
 
+// CausedByDependency is the non-blocking dependency type linking a defect or
+// follow-up bead back to the epic or bead that caused it.
+const CausedByDependency = "caused-by"
+
 // The four `bd` status values this package reads or writes. Named for the
 // same reason Bin and BlockingDependency are: SatisfiedStatuses,
 // WorkableStatuses, Release, Block, and Fake's status transitions all have
@@ -232,6 +236,22 @@ func BlockersOf(record Record) []string {
 			continue
 		}
 		out = append(out, dep.ID)
+	}
+	return out
+}
+
+// CausedByIDs returns the target ids of record's non-blocking "caused-by"
+// dependencies, supporting both the `bd list --json` shape (Type / DependsOnID)
+// and the `bd show --json` shape (DependencyType / ID).
+func CausedByIDs(rec Record) []string {
+	out := []string{}
+	for _, dep := range rec.Dependencies {
+		switch {
+		case strings.ToLower(dep.Type) == CausedByDependency && dep.DependsOnID != "":
+			out = append(out, dep.DependsOnID)
+		case strings.ToLower(dep.DependencyType) == CausedByDependency && dep.ID != "":
+			out = append(out, dep.ID)
+		}
 	}
 	return out
 }
@@ -907,6 +927,19 @@ func (c *CLI) Note(beadID, text string) error {
 // Adding a label the bead already carries exits 0 (bd 1.2.2), so callers may retry it.
 func (c *CLI) AddLabel(beadID, label string) error {
 	_, err := c.text(beadArgv("label", []string{"add"}, beadID, label))
+	return err
+}
+
+// AddDep makes issueID depend on dependsOnID with edge type depType
+// (`bd dep add --type=<type> -- <issue> <depends-on>`): "blocks",
+// "parent-child" or the non-blocking "caused-by".
+func (c *CLI) AddDep(issueID, dependsOnID, depType string) error {
+	switch depType {
+	case "blocks", "parent-child", CausedByDependency:
+	default:
+		return errs.Beadsf("add dep: unsupported dependency type %q", depType)
+	}
+	_, err := c.text(beadArgv("dep", []string{"add", "--type=" + depType}, issueID, dependsOnID))
 	return err
 }
 

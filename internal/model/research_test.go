@@ -21,6 +21,7 @@ func requested(ts, bead, domain string) events.Event {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Pending research requests fold
 func TestFoldResearchRequests(t *testing.T) {
 	const t1, t2, t3 = "2026-07-28T12:00:00Z", "2026-07-28T12:01:00Z", "2026-07-28T12:02:00Z"
 
@@ -151,6 +152,7 @@ func TestFoldResearchRequests(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Additive run data keys
 func TestFoldRunClaimedWorkflowDefaultsToBuild(t *testing.T) {
 	claim := func(data d) RunState {
 		data["bead"] = "tevel-a1"
@@ -209,6 +211,7 @@ func TestFoldRunClaimedWorkflowDefaultsToBuild(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Pending research requests fold
 func TestBoardPendingResearch(t *testing.T) {
 	board := Board{ResearchRequests: []ResearchRequest{{Bead: "tevel-a"}, {Bead: "tevel-b"}}}
 	for bead, want := range map[string]bool{"tevel-a": true, "tevel-b": true, "tevel-c": false, "": false} {

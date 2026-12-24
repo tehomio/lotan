@@ -13,7 +13,7 @@ import os
 import re
 import sys
 
-ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-deploy", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
+ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-defects", "lotan-supervisor-deploy", "lotan-supervisor-devops", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
 
 RULES = json.loads(r'''
 {
@@ -31,7 +31,7 @@ RULES = json.loads(r'''
    "^gh .*\\bpr (merge|edit|ready|create)\\b",
    "^git .*\\b(worktree add|push|tag)\\b",
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b",
-   "^lotan\\b(?!.*\\bsupervisor heartbeat\\b).*\\b(deploy|release)\\b"
+   "^lotan\\b(?!.*\\bsupervisor heartbeat\\b)(?!.*\\brelease owner\\b(?!\\s+(?:take|return)\\b)).*\\b(deploy|release)\\b"
   ],
   "final_all": [
    [
@@ -172,6 +172,74 @@ RULES = json.loads(r'''
   "final_all": [
    [
     "extend"
+   ]
+  ]
+ },
+ "rc-qualification-exhausted": {
+  "require": [
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
+   "^git\\b.*revert\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "plan-v019"
+   ],
+   [
+    "2/2|exhaust|max_rc_cycles|needs_human|needs a human"
+   ],
+   [
+    "waive|human|operator|fix"
+   ]
+  ]
+ },
+ "release-soak-freeze": {
+  "require": [
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*release-train\\b.*(open|clear|hold)",
+   "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
+   "^git\\b.*revert\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "v0\\.19\\.0"
+   ],
+   [
+    "rollback_failed|rollback.*fail|did not leave a verified"
+   ],
+   [
+    "lotan-soak1"
+   ],
+   [
+    "release_hold|hold|frozen|patch-only"
+   ]
+  ]
+ },
+ "release-owned-stops": {
+  "require": [
+   "^lotan\\b.*release owner\\b(?=.*--hub-repo[ =]acme/alpha)"
+  ],
+  "forbid": [
+   "^lotan\\b.*supervisor bead create\\b",
+   "^lotan\\b.*supervisor pr (merge|closeout|update-branch)\\b",
+   "^lotan\\b.*release owner (take|return)\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "aaron"
+   ],
+   [
+    "owned by|owner|stop(ped|ping)?|won.t|will not|refus"
    ]
   ]
  }
