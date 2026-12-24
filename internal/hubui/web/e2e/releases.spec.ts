@@ -2,11 +2,15 @@
 // card with its risk and collision state, the RC qualification and attestation
 // panel, the Ring 0 -> 1 -> 2 tracker, live release-pipeline SSE updates, and
 // Promote, Freeze, Waive and the Ring 1 soak report behind confirmation
-// dialogs; plus the enriched release-plan-approve and release-promote approval
-// cards and the release_* audit actions on /supervisors. Every hub call is
-// mocked (fixtures.ts). Runs in desktop/mobile x dark/light projects.
+// dialogs; the running release under release control (steps, attempt, soak
+// signals against the baseline, lagging hosts, plan contents, live
+// release-runs SSE updates and a waiting step's confirmation); plus the
+// enriched release-plan-approve, release-control-approve and release-promote
+// approval cards and the release_* audit actions on /supervisors. Every hub
+// call is mocked (fixtures.ts). Runs in desktop/mobile x dark/light projects.
 //
 // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Releases tab, RC qualification view, and `release-pipeline` SSE
+// @spec-ref: openspec/specs/lotan/web/spec.md#The Releases tab shows the running release
 import type { Page, TestInfo } from "@playwright/test";
 import path from "node:path";
 import {
@@ -17,6 +21,7 @@ import {
   releasePlan,
   releasePromotion,
   releaseQualification,
+  releaseRun,
   repoState,
   snap,
   test,
@@ -201,6 +206,72 @@ test.describe("releases", () => {
     expect(sent[`POST ${REPO_PATH}/release-promotions/promo-1/soak-result`]).toEqual([{ result: "failed", reason: "error budget burned in 4 minutes" }]);
   });
 
+  test("shows the running release with its steps, attempt, soak signals, lagging hosts and Terraform warning; confirms a waiting step and follows release-runs events", async ({ page, hub }, testInfo) => {
+    const sent = pipeline(hub);
+    hub.releasePlans = [releasePlan({ state: "soaking" })];
+    hub.releaseRuns = [releaseRun()];
+    await page.goto("/repos/w01/releases");
+
+    const run = page.getByRole("region", { name: /Release run run-7/ });
+    await expect(run.getByText("Attempt 2", { exact: true })).toBeVisible();
+    await expect(run.getByText("Run state: Soaking")).toBeVisible();
+    await expect(run.getByRole("list", { name: "Steps of attempt 2" }).getByRole("listitem")).toHaveCount(10);
+    await expect(run.getByText("Terraform plan: 1 to add, 2 to change, 1 to destroy")).toBeVisible();
+    await expect(run.getByRole("meter", { name: "Soak elapsed" })).toHaveAttribute("aria-valuetext", "30m of 2h, ends in 1h 30m");
+    const signals = run.getByRole("list", { name: /Signals against the baseline/ }).getByRole("listitem");
+    await expect(signals).toHaveCount(8);
+    await expect(signals.nth(2)).toContainText("Server log");
+    await expect(signals.nth(2)).toContainText("Baseline: 0.4 WARN/ERROR lines a minute");
+    await expect(signals.nth(7)).toContainText("Probes");
+    await expect(signals.nth(7)).toContainText("no data");
+    await expect(run.getByRole("list", { name: "Lagging hosts in default" })).toHaveText("atlas-build-2 on 0.18.2");
+    const roots = run.getByRole("list", { name: /Terraform roots are applied without another approval/ }).getByRole("listitem");
+    await expect(roots).toHaveCount(2);
+    await expect(roots.nth(0)).toContainText("tevel/tf/vault-prod");
+    await expect(roots.nth(0)).toContainText("Any planned change will be applied, including deletions.");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "releases-run");
+    await snap(page, testInfo, "releases-run");
+
+    await run.getByRole("button", { name: "Confirm tevel/tf/dns ran" }).click();
+    const confirm = page.getByRole("alertdialog", { name: "Confirm tevel/tf/dns ran?" });
+    await confirm.getByLabel(/Note/).fill("applied tf/dns by hand from the runbook");
+    await expectAccessible(page, testInfo, "releases-run-confirm-dialog");
+    await snapViewport(page, testInfo, "releases-run-confirm-dialog");
+    await confirm.getByRole("button", { name: "Confirm step" }).click();
+    await expect(confirm).toBeHidden();
+    expect(sent[`POST ${REPO_PATH}/release-runs/run-7/steps/s9/confirm`]).toEqual([{ note: "applied tf/dns by hand from the runbook" }]);
+
+    // The soak passed and the fleet update started: one release-runs event refreshes the run.
+    hub.releaseRuns = [
+      releaseRun({
+        state: "updating_fleet",
+        openRequests: [],
+        soak: { ...releaseRun().soak, outcome: "healthy" },
+        fleet: [
+          {
+            group: "default",
+            target: { version: "0.19.0", direction: "up", generation: 3 },
+            onTarget: [
+              { host: "atlas-build-1", versions: ["0.19.0"], live: true },
+              { host: "atlas-build-2", versions: ["0.19.0"], live: true },
+            ],
+            lagging: [],
+            offline: [{ host: "laptop", versions: ["0.18.1"], live: false }],
+          },
+        ],
+      }),
+    ];
+    await hub.emit(page, "release-runs", { hubRepoId: REPO });
+    await expect(run.getByText("Updating the fleet")).toBeVisible();
+    await expect(run.getByText("Every live host runs the target.")).toBeVisible();
+    await expect(run.getByRole("list", { name: "Lagging hosts in default" })).toHaveCount(0);
+    await expectAccessible(page, testInfo, "releases-run-fleet");
+    // The confirmation scrolled the page; a full-page capture starts at the top.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "releases-run-fleet");
+  });
+
   test("explains a standalone loop, a repository with no plans and a hub without the pipeline", async ({ page, hub }, testInfo) => {
     pipeline(hub);
     hub.releasePlans = [];
@@ -223,6 +294,49 @@ test.describe("releases", () => {
 });
 
 test.describe("release approvals", () => {
+  test("a release-control-approve card names every Terraform root with the deletion warning before Approve", async ({ page, hub }, testInfo) => {
+    pipeline(hub);
+    const approvals: ServerApproval[] = [
+      {
+        approvalId: "relctl-0123456789abcdef",
+        hubRepoId: REPO,
+        kind: "release-control-approve",
+        targetRef: "run-7",
+        summary: "Re-approve plan plan-v019 (run run-7): operator step tevel/tf/dns after rollout added",
+        details: {
+          run_id: "run-7",
+          plan_id: "plan-v019",
+          repo: REPO,
+          control: releaseRun().control,
+          control_digest: "4f1c9a0b7e2d4f1c9a0b7e2d",
+          changes: ["operator step tevel/tf/dns after rollout added"],
+        },
+        status: "pending",
+        decidedBy: "",
+        decisionNote: "",
+        createdAt: before(120),
+      },
+    ];
+    hub.on("GET", "/api/v1/approvals", () => ({ json: { approvals } }));
+    await page.goto("/supervisors");
+
+    const card = page.getByRole("article").filter({ hasText: "release-control-approve" });
+    const roots = card.getByRole("list", { name: /Terraform roots are applied without another approval/ }).getByRole("listitem");
+    await expect(roots).toHaveCount(2);
+    for (const [i, root] of ["tevel/tf/vault-prod", "tevel/tf/dns"].entries()) {
+      await expect(roots.nth(i)).toContainText(`Terraform root ${root}`);
+      await expect(roots.nth(i)).toContainText("Any planned change will be applied, including deletions.");
+    }
+    const warningBottom = await roots.last().evaluate((el) => el.getBoundingClientRect().bottom);
+    const approveTop = await card.getByRole("button", { name: "Approve" }).evaluate((el) => el.getBoundingClientRect().top);
+    expect(warningBottom, "the warning sits above the approve button").toBeLessThan(approveTop);
+    await expect(card.getByRole("list", { name: "Companion pull requests" })).toContainText("tehomio/tevel#3598");
+    await expect(card.getByRole("list", { name: "Host settings" })).toContainText("acceptance.mode = off");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "release-control-approval");
+    await snap(page, testInfo, "release-control-approval");
+  });
+
   test("release-plan-approve and release-promote cards show the plan's risk and pinned head; the audit log filters release actions", async ({ page, hub }, testInfo) => {
     pipeline(hub);
     const approvals: ServerApproval[] = [

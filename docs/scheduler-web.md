@@ -1376,7 +1376,8 @@ action disabled.
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Take over release ownership, Return release
   ownership to supervisor, Kill and Remove terminal, Revoke token, and the
-  Releases tab's Promote, Freeze, Waive, Mark healthy and Report failure.
+  Releases tab's Promote, Freeze, Waive, Mark healthy and Report failure, and
+  a release run's Resume, Retry, Cancel run and step Confirm.
 - **Overview** (`/`): a KPI strip, the **Supervisor** section (each supervisor's
   liveness, host, status text, last-seen age, and an Attach link when its
   terminal is on a live client), the **Shared repositories** section (one panel
@@ -1401,11 +1402,20 @@ action disabled.
   the pinned PR, component, version, bump kind, and head SHA; a
   `release-plan-approve` card shows the plan, its train kind (`patch`,
   `batchable`, `solo`), risk score and reasons, target version and admitted
-  items; a `release-promote` card shows the plan and the exact head SHA and RC
-  tag it promotes. Both link to the repository's Releases tab when a loop on
-  it is registered. The action audit log's filter offers the `release_plan.*`,
-  `release_qual.*` and `release_promo.*` actions and re-fetches on
-  `release-pipeline` events.
+  items, and under release control the release contents of the plan's run; a
+  `release-control-approve` card shows the plan, run and digest it binds, what
+  changed since the last approval, and the release contents; a
+  `release-promote` card shows the plan and the exact head SHA and RC tag it
+  promotes. Release contents list the planned items with their coupling (an
+  undeclared one in red), companion pull requests, operator steps, host
+  settings, the soak length and the database rollback proof; above them, in
+  text before the Approve button, every operator target is named (as a
+  Terraform root when its path has a `tf` or `terraform` segment) with the
+  warning "Any planned change will be applied, including deletions." These
+  cards link to the repository's Releases tab when a loop on it is
+  registered. The action audit log's filter offers the `release_plan.*`,
+  `release_qual.*`, `release_promo.*` and `release_run.*` actions and
+  re-fetches on `release-pipeline` and `release-runs` events.
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
   `GET /api/v1/supervisors/{id}/events`, keeps its place while you read
@@ -1508,18 +1518,34 @@ action disabled.
     repository and a failed load (with Retry) each show their own state.
   - *Releases* (`/repos/{client}/releases`): the agentic release pipeline of
     the hub repository. A banner when the release train is frozen (release
-    hold, with its reason). The **release plan** card (the newest plan still
-    in flight; *All release plans* switches to another): train kind and state,
-    the risk score against the solo threshold with its reasons, a migration
-    version collision as a blocking banner, a frozen plan's reason, exhausted
-    RC cycles, the plan-approval, promotion-approval and Ring 0b staging gates,
-    claimed migration versions, the RC cycle count and the admitted items, with
-    **Promote** (enabled once the plan's RC head has a passing or admin-waived
-    attestation) and **Freeze**. The **RC qualification & attestation** panel:
-    status and whether it attests the plan's head, RC tag, head and cycle
-    `N/max`, Layer 1 and Layer 2 elapsed against their `20m` and `15m` caps,
-    Ring 0b staging, Golden Tier A and B with cost, filed beads, any waiver,
-    earlier qualifications, and **Waive**. The **promotion rings** tracker:
+    hold, with its reason). Under release control the **release run** panel
+    leads: the newest run still in progress (else the newest), its state,
+    attempt, plan and approved digest; open requests (a person's decision or
+    step confirmation, the supervisor's review or diagnosis); the current
+    attempt's steps with their status, target, release tag and pull requests,
+    an operator step's reported Terraform plan counts and result, and
+    **Confirm** on a step waiting for a person; the soak's elapsed time
+    against its planned window, sample count and extensions, with each signal
+    (ok, borderline, failed or no data) beside the baseline it is judged
+    against or its fixed rule; each fleet host group's target with its
+    lagging and offline hosts; and the release contents. **Resume** and
+    **Retry** (the next attempt) appear on a run that needs a person, and
+    **Cancel run** on any run in progress; all are admin-only on the hub. It
+    reads `GET .../release-runs` and `.../release-runs/{runId}`, re-fetched on
+    the repository's `release-runs` events and on a reconnect, and stays
+    hidden on a hub without release control. The **release plan** card (the
+    newest plan still in flight; *All release plans* switches to another):
+    train kind and state, the risk score against the solo threshold with its
+    reasons, a migration version collision as a blocking banner, a frozen
+    plan's reason, exhausted RC cycles, the plan-approval, promotion-approval
+    and Ring 0b staging gates, claimed migration versions, the RC cycle count
+    and the admitted items, with **Promote** (enabled once the plan's RC head
+    has a passing or admin-waived attestation) and **Freeze**. The **RC
+    qualification & attestation** panel: status and whether it attests the
+    plan's head, RC tag, head and cycle `N/max`, Layer 1 and Layer 2 elapsed
+    against their `20m` and `15m` caps, Ring 0b staging, Golden Tier A and B
+    with cost, filed beads, any waiver, earlier qualifications, and **Waive**.
+    The **promotion rings** tracker:
     Ring 0 (RC sandbox), Ring 0b (staging, or not required), Ring 1
     (production soak) and Ring 2 (fleet rollout), each with its release tag,
     commit, failure reason and fix bead; a soaking Ring 1 offers **Mark
