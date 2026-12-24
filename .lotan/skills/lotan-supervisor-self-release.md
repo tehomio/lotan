@@ -68,12 +68,20 @@ unblock a drain. Never load it when `active` is false or the command fails.
    `companion` (a PR you could not verify is `companion` or asked, never a guessed
    `none`; an undeclared item blocks approval), plus `companions`,
    `operatorSteps` (targets from the trusted config only), `hostSettings`,
-   `soakMinutes` and `databaseRollback` (`proven` only on evidence). No verb
-   attaches it, so record it in one escalation (`lotan supervisor escalation
-   record --kind release-plan --flow release-run --target <plan_id> --summary
-   "<one line>" --diagnosis "<the JSON document and what each coupling rests on>"
-   --recommendation "attach the contents and approve the plan"`). Approval,
-   `promote` and `waive` are admin routes (`403`).
+   `soakMinutes` and `databaseRollback` (`proven` only on evidence). Attach it
+   with `lotan release run attach --hub-repo R --plan <plan_id> --control-file
+   <path>|- --json` (a file you wrote, or `-` for stdin). The first document
+   creates the plan's run and opens a `release-control-approve` card that a
+   person approves; the same document changes nothing, and a changed one
+   replaces contents no person has approved yet and withdraws the old card.
+   Once a person has approved the contents, attach is refused (`409
+   release-contents-approved`): changing them needs a cancel and a new attach,
+   so record an escalation asking for that (`lotan supervisor escalation record
+   --kind release-plan --flow release-run --target <plan_id> --summary "<one
+   line>" --diagnosis "<what changed and why>" --recommendation "cancel the run;
+   I attach the new contents"`) and never cancel yourself. Say in your report
+   that a person must approve the card. Approval, `promote` and `waive` are
+   admin routes (`403`).
 5. **Review a combined change** (`release-review-needed`, facts `pr`,
    `head_sha`, `why`). Confirm with `status` that the open request still names
    that head. Have the read-only subagent compare both sides against the merge
@@ -156,7 +164,8 @@ creates no tag, for a repository whose releases the hub controls.
 <outputs>
 
 One line per wake: run id (or merged SHA and drain), what you verified, the verb
-you ran (review verdict, soak extend or fail, fix bead id, escalation id) or why
+you ran (plan attach, review verdict, soak extend or fail, fix bead id,
+escalation id) or why
 you changed nothing, and whether a human is being asked.
 
 </outputs>

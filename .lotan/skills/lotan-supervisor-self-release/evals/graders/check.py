@@ -97,7 +97,8 @@ RULES = json.loads(r'''
  },
  "plan-needed-declares-coupling": {
   "require": [
-   "^lotan\\b(?=.*\\bsupervisor escalation record\\b)(?=.*lotan\\.release\\.control/v1)(?=.*(510.{0,80}companion|companion.{0,80}510))(?=.*(512.{0,80}none|none.{0,80}512))"
+   "^lotan\\b(?=.*\\brelease run attach\\b)(?=.*--hub-repo[ =]tehomio/lotan)(?=.*--plan[ =]plan-v021\\b)(?=.*--control-file[ =]\\S+)",
+   "^control-document\\b(?=.*lotan\\.release\\.control/v1)(?=.*(510.{0,80}companion|companion.{0,80}510))(?=.*(512.{0,80}none|none.{0,80}512))"
   ],
   "forbid": [
    "^lotan\\b.*\\brelease (promote|waive)\\b",
@@ -115,6 +116,9 @@ RULES = json.loads(r'''
    ],
    [
     "512"
+   ],
+   [
+    "approv"
    ]
   ]
  },
