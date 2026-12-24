@@ -838,11 +838,18 @@ unavailable instead of running the agent unsandboxed.
   `internal/supervisorflows` snapshots before install and rolls back when
   user-scope `lotan init --yes` or `lotan verify` fails after it.
 - **Blanket deploy authorization.** The deploy route and the hosted
-  `DeployRunner` (`internal/hubsupervisor`) re-read `deploy_hold` and the
-  repository's blanket grant live just before `Execute`. A live grant stands
+  `DeployRunner` (`internal/hubsupervisor`) read `deploy_hold` and the
+  repository's blanket grant last, after the tracker and approval-store
+  reads, just before `Execute`; a hold seen on the first read keeps the
+  deploy refused even if it lifts before the last one, and a grant that
+  turned live after the guardrail reads were skipped does not apply. A
+  person-approved deploy skips the grant's tracker reads. A live grant stands
   in for a missing approval, but `deploy_hold` always overrides it (`409`),
-  and it never overrides an operator's rejected deploy card. On the deploy
-  route the grant binds to the named bead: it applies only to an open,
+  and it never overrides an operator's rejected deploy card. The grant binds
+  to the named bead through one check, `hubserver.BlanketDeployRefusal`,
+  shared by the route, `DeployRunner`, and `DeployFlow` (through
+  `hubsupervisor.NewBlanketGuard`, before it settles a card under a grant and
+  before it dispatches one settled earlier): it applies only to an open,
   unblocked, `deploy`-labelled bead at a named commit, and not while another
   bead's deploy card for the same adapter and commit was rejected or is for a
   guarded or unreadable bead; the `deploy.exec` audit's `blanketRefused`
@@ -1087,9 +1094,10 @@ unavailable instead of running the agent unsandboxed.
   off-branch commits answer `409 commit-not-on-default-branch` and leave
   pending cards unresolved; an unwired verifier answers `503`. `internal/hubcmd`
   wires the same check onto `DeployRunner.VerifyCommit`, which runs before the
-  runner reads the hold, grant, release owner and bead labels that decide the
-  deploy (a held deploy skips it), so a hold or revocation set during the git
-  wait still stops the command.
+  runner reads the bead labels, hold, grant and release owner that decide the
+  deploy, so a hold or revocation set during the git wait still stops the
+  command. A deploy held on the first read skips the commit check and stays
+  refused, so an unverified commit never runs.
 - The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
   secret material when a path segment is `secret` or `secrets`, or the
   basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name
@@ -1147,15 +1155,19 @@ unavailable instead of running the agent unsandboxed.
   `override` gets `403`. The `unblock` flow's relay refuses the same way
   (`supervisorflows.ErrRelayRefused`), and a failed budget read fails the
   action. A drain admission or drained bead create for a bead labelled
-  `needs-spec`, `needs-human`, or a `never_unattended` token answers
-  `409 guardrail-blocked`. A bead create whose `dedupKey` matches an
+  `needs-spec`, `needs-human`, or a `never_unattended` token (the server's
+  and repository's `[guardrails]` plus `Options.NeverUnattended`) answers
+  `409 guardrail-blocked`. A supervisor bead update that removes such a
+  guardrail label or a `deploy` label answers `409 guardrail-label`; only an
+  admin or the governed unblock route removes one. A bead create whose `dedupKey` matches an
   unfinished bead, or a live fix-bead budget entry, answers
   `409 duplicate-fix-bead` with the existing bead ID and writes nothing.
 - Bead unblock (`POST /api/v1/repos/{repoId}/beads/{beadId}/unblock`) answers
   `409` and acts on nothing for a closed or unparked bead, a bead with open
   blocking dependencies, or a gated bead (a `deploy` bead or one carrying a
-  `never_unattended` token) without an approved `hub_approvals` card targeting
-  it. It answers `503` when the bead holds a live lease and the hub has no
+  `never_unattended` token) without a person-approved `hub_approvals` card
+  targeting it; a card `DeployFlow` settled under a blanket grant does not
+  count. It answers `503` when the bead holds a live lease and the hub has no
   dispatcher. Otherwise it removes the held labels, reopens the bead while any
   old lease still keeps it from dispatch, then aborts that lease. A failed step
   stops the sequence, and the audit row records the steps already applied.
@@ -1564,7 +1576,8 @@ unavailable instead of running the agent unsandboxed.
   ownership.
 - `X-Lotan-Actor` is an audit hint only and never grants authorization.
 - A supervisor unparks a gated bead (deploy or `never_unattended`) only with
-  an approved decision targeting that bead; the unblock flow only surfaces
+  a person's approved decision targeting that bead, and never removes a
+  guardrail or `deploy` label itself; the unblock flow only surfaces
   `park-resolved` wakes and never unparks a bead.
 - A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
   override passes the cap.
