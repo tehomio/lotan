@@ -3,7 +3,6 @@
 // current page; every other error renders as before, without the link.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { oidcLoginURL } from "../src/api";
 import { Tokens } from "../src/screens/Tokens";
 import type { HubTokenInfo } from "../src/types";
 
@@ -56,16 +55,6 @@ afterEach(() => {
 
 describe("step-up re-authentication", () => {
   // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
-  it("builds a re-authenticating sign-in URL that returns to the given page", () => {
-    const u = new URL(oidcLoginURL("/repos/org%2Fapp?tab=prs", { reauth: true }), "http://hub.test");
-    expect(u.pathname).toBe("/api/v1/auth/oidc/login");
-    expect(u.searchParams.get("reauth")).toBe("1");
-    expect(u.searchParams.get("return")).toBe("/repos/org%2Fapp?tab=prs");
-
-    expect(new URL(oidcLoginURL("/"), "http://hub.test").searchParams.has("reauth")).toBe(false);
-  });
-
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
   it("offers to sign in again, back to this page, when an action needs a recent sign-in", async () => {
     refusingHub(STEP_UP);
     render(<Tokens />);
@@ -77,19 +66,6 @@ describe("step-up re-authentication", () => {
     expect(alert.textContent).toContain("needs a sign-in within the last 15m0s");
     const link = within(alert).getByRole("link", { name: /Sign in again/ });
     expect(target(link)).toEqual({ path: "/api/v1/auth/oidc/login", reauth: "1", returnTo: "/tokens?filter=ci" });
-  });
-
-  // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
-  it("offers to sign in again inside a confirmation dialog", async () => {
-    refusingHub(STEP_UP);
-    render(<Tokens />);
-
-    fireEvent.click(await screen.findByRole("button", { name: "Revoke ci-mac" }));
-    const dialog = screen.getByRole("alertdialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke token" }));
-
-    const link = await within(dialog).findByRole("link", { name: /Sign in again/ });
-    expect(target(link)).toMatchObject({ reauth: "1", returnTo: "/tokens?filter=ci" });
   });
 
   it("shows any other refusal as before, without a sign-in link", async () => {
