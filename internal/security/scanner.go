@@ -192,7 +192,8 @@ var toolIdentityHints = []string{"tool", "scanner", "driver", "engine", "analyze
 // a tool not known to be a non-secret tool may keep: identifiers, versions and
 // coordinates that never carry text near a match. Every other key, whatever
 // its name, is dropped; a denylist of text-bearing names cannot be complete.
-// The tool identity keys are always structural.
+// The tool identity keys are structural, but their values are only kept when
+// they name a known non-secret tool (see scrubDetail).
 var structuralDetailKeys = func() map[string]bool {
 	m := map[string]bool{
 		"toolversion": true, "reachability": true,
@@ -324,12 +325,22 @@ func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, cre
 		if len(out) == MaxDetailEntries {
 			break
 		}
-		structural := structuralDetailKeys[squashName(k)]
+		n := squashName(k)
+		structural := structuralDetailKeys[n]
 		if !known && !structural {
 			continue
 		}
 		v = ScrubText(v, MaxFieldBytes)
-		if !structural && looksSecretBearing(v) {
+		switch {
+		case isToolIdentityKey(n):
+			// A tool identity value classifies whatever it holds, but is
+			// only kept when it names a known non-secret tool: under keys
+			// such as source or product a producer may put code (ESLint's
+			// per-message source) or the match itself.
+			if !IsKnownNonSecretTool(v) || looksSecretBearing(v) {
+				continue
+			}
+		case !structural && looksSecretBearing(v):
 			continue
 		}
 		out[ScrubLine(k, 64)] = v

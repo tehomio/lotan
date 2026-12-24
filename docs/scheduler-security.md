@@ -154,7 +154,9 @@ a wake. The guarantees stack:
      a non-secret tool, an unresolved rule, or a rule naming a credential word
      keeps only structural keys (tool identity, version, rule, CWE/CVE,
      package, path and line coordinates); every other key is dropped whatever
-     its name. A known tool's other keys (`snippet`, `lines`, ...) are kept
+     its name. A tool identity value (`tool`, `source`, `product`, ...) always
+     classifies the finding but is kept only when it names a known non-secret
+     tool: ESLint's per-message `source` is code, not a tool. A known tool's other keys (`snippet`, `lines`, ...) are kept
      only when their value passes the same credential-word and token check.
    - **Known tools** match on the whole lowercased name with separators
      removed, or a prefix of it (`Semgrep OSS`, `SonarQube`), never on a

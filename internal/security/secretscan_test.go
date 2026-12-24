@@ -169,7 +169,7 @@ func TestScrubFindingTreatsSecretScannerSourceAsLeakAndDropsMatchedText(t *testi
 	if got := ScrubDetailJSON("sast", "gitleaks-sarif", "", `{"snippet":"`+fakeShopifyToken+`","tool":"gitleaks"}`); got != nil {
 		t.Fatalf("legacy secret-scanner detail shown: %v", got)
 	}
-	if got := ScrubDetailJSON("sast", "ci", "js/xss", `{"snippet":"`+fakeShopifyToken+`","tool":"mystery"}`); got["snippet"] != "" || got["tool"] != "mystery" {
+	if got := ScrubDetailJSON("sast", "ci", "js/xss", `{"snippet":"`+fakeShopifyToken+`","tool":"mystery"}`); len(got) != 0 {
 		t.Fatalf("legacy unknown-tool detail = %v", got)
 	}
 }
@@ -323,10 +323,27 @@ func TestScrubFindingKeepsCVEWithCredentialNamedAdvisoryRuleID(t *testing.T) {
 func TestScrubDetailOfUnknownToolKeepsOnlyStructuralKeys(t *testing.T) {
 	detail := map[string]string{"tool": "mystery", "reachability": "symbol", "RawV2": unshapedSecret, "found": unshapedSecret, "sample": unshapedSecret}
 	got := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "x", Source: "ci", RuleID: "js/xss", Detail: detail})
-	if len(got.Detail) != 2 || got.Detail["tool"] != "mystery" || got.Detail["reachability"] != "symbol" {
-		t.Fatalf("detail = %v, want only tool and reachability", got.Detail)
+	if len(got.Detail) != 1 || got.Detail["reachability"] != "symbol" {
+		t.Fatalf("detail = %v, want only reachability", got.Detail)
 	}
 	shown := ScrubDetailJSON("sast", "ci", "js/xss", `{"tool":"mystery","RawV2":"`+unshapedSecret+`","found":"`+unshapedSecret+`"}`)
+	assertNoSecrets(t, marshal(t, got)+marshal(t, shown), unshapedSecret)
+}
+
+// Values under tool identity keys classify the finding but are kept only when
+// they name a known non-secret tool: ESLint's per-message "source" is code.
+func TestToolIdentityDetailValuesAreKeptOnlyAsKnownToolNames(t *testing.T) {
+	batch := `{"schema":"lotan.security.finding/v1","repo":"o/r","source":"ci","findings":[
+	  {"kind":"sast","severity":"low","title":"eval","rule_id":"no-eval","detail":{"tool":"eslint","source":"eval(fetchWith(` + unshapedSecret + `))"}},
+	  {"kind":"sast","severity":"low","title":"r2","rule_id":"R2","detail":{"tool":"mystery","product":"x` + unshapedSecret + `","detected_by":"conn(` + unshapedSecret + `)"}}]}`
+	got, err := Parse(SourceGeneric, []byte(batch), ParseOptions{Repo: "o/r", Source: "ci"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Parse = %+v, %v", got, err)
+	}
+	if got[0].Detail["tool"] != "eslint" || len(got[0].Detail) != 1 || len(got[1].Detail) != 0 {
+		t.Fatalf("detail = %v / %v, want only the known tool name", got[0].Detail, got[1].Detail)
+	}
+	shown := ScrubDetailJSON("sast", "ci", "R2", `{"tool":"mystery","product":"x`+unshapedSecret+`","detected_by":"conn(`+unshapedSecret+`)"}`)
 	assertNoSecrets(t, marshal(t, got)+marshal(t, shown), unshapedSecret)
 }
 
