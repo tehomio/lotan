@@ -2,9 +2,13 @@ package hubsupervisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/defects"
@@ -132,6 +136,19 @@ func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []sup
 	if !ok {
 		return res, fmt.Errorf("hubsupervisor: unknown alert webhook %q", source)
 	}
+	// A resolved alert in the batch closes its escalations before the
+	// batch's wakes go out (see Host.run): a wake merged into a card the
+	// clear then closed would be lost.
+	for _, m := range msgs {
+		if _, ok := supervisorflows.AlertRoute(src, m); !ok {
+			continue
+		}
+		if c, ok := supervisorflows.AlertResolvedCause(source, m); ok && !slices.Contains(res.Cleared, c) {
+			res.Cleared = append(res.Cleared, c)
+		}
+	}
+	slices.Sort(res.Cleared)
+	h.o.Stale.PruneCleared(ctx, res.Cleared)
 	var errs []error
 	for _, m := range msgs {
 		repoRef, ok := supervisorflows.AlertRoute(src, m)
@@ -143,6 +160,14 @@ func (h *Host) ingestAlertDefects(ctx context.Context, source string, msgs []sup
 		if err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		// The defects flow files and drains the defect; a sev1 alert (a
+		// critical one, a failing disk, a lost backup) still goes to the
+		// operator, and its resolve closes that card, as with AlertsFlow.
+		if w, ok := supervisorflows.AlertSev1Wake(source, m, t.RepoID); ok {
+			w = w.Normalize(supervisorflows.AlertsFlowName, h.o.Now())
+			h.route(ctx, []supervisorflows.WakeException{w})
+			res.Wakes = append(res.Wakes, w)
 		}
 		events, err := alertEvents(source, m, h.o.Now())
 		if err != nil {
@@ -225,6 +250,9 @@ func (h *Host) DeployRegression(ctx context.Context, hubRepoID string, soak hubs
 			Facts: map[string]any{
 				"soak_id": soak.SoakID, "deploy_sha": soak.DeploySHA, "previous_sha": soak.PreviousSHA,
 				"adapter": soak.Adapter, "client": t.ClientID,
+				// No verified runtime is left: production is at risk.
+				supervisorflows.FactAtRisk: []string{supervisorflows.AtRiskProduction},
+				supervisorflows.FactImpact: "the rollback of deploy " + shortSHA(soak.DeploySHA) + " did not leave a verified runtime; production may be down until a person acts",
 			},
 		})
 	}
@@ -245,7 +273,12 @@ func shortSHA(sha string) string {
 
 // deployRegressionEvent is the defect event of a deploy whose smoke check
 // failed: one stable fingerprint per adapter, so repeats of the same
-// regression collapse onto one defect.
+// regression collapse onto one defect. The event id, though, is unique per
+// report: one soak is legitimately reported more than once (a failed
+// auto-rollback, then the operator's rollback), and a reused id would trip
+// hub_defect_events.event_id UNIQUE. The delivery id therefore carries the
+// soak's status at report time, the reason and the report time on top of the
+// soak id.
 func deployRegressionEvent(soak hubstore.DeploySoak, reason string, now time.Time) (defects.Event, error) {
 	body, err := json.Marshal(map[string]any{
 		"source_kind": string(defects.SourceGeneric), "service": soak.Adapter, "severity": string(defects.SeverityP1),
@@ -257,7 +290,7 @@ func deployRegressionEvent(soak hubstore.DeploySoak, reason string, now time.Tim
 		return defects.Event{}, err
 	}
 	events, err := defects.NormalizeWebhook(defects.SourceGeneric, body, defects.NormalizeOptions{
-		Source: "lotan-deploy", DeliveryID: soak.SoakID, Now: now,
+		Source: "lotan-deploy", DeliveryID: deployRegressionDeliveryID(soak, reason, now), Now: now,
 	})
 	if err != nil {
 		return defects.Event{}, fmt.Errorf("deploy regression event: %w", err)
@@ -266,6 +299,14 @@ func deployRegressionEvent(soak hubstore.DeploySoak, reason string, now time.Tim
 		return defects.Event{}, fmt.Errorf("deploy regression event: normalized to %d events, want 1", len(events))
 	}
 	return events[0], nil
+}
+
+// deployRegressionDeliveryID discriminates the reports of one soak: its status
+// (an operator rollback after a failed auto-rollback differs even within the
+// same instant), the reason and the report time.
+func deployRegressionDeliveryID(soak hubstore.DeploySoak, reason string, now time.Time) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{soak.SoakID, soak.Status, reason, now.UTC().Format(time.RFC3339Nano)}, "\x00")))
+	return soak.SoakID + "@" + hex.EncodeToString(sum[:8])
 }
 
 // hostDefectsBackend is the hubserver.DefectsBackend over a (late-bound) Host.

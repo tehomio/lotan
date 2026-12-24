@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/herdrcore"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/supervisorrun"
@@ -343,6 +346,7 @@ func decodeJSON(t testing.TB, what, raw string, v any) {
 func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-622
+	// itaudit:drift-reviewed=lotan-7xqnj
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-01",
 		Boundary: "supervisor",
@@ -654,7 +658,7 @@ type selfReleaseDoc struct {
 
 func TestITSup06ReleaseRenovateCloseout(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=pr-622
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-06",
 		Boundary: "supervisor",
@@ -1344,7 +1348,7 @@ max_open_defects_per_repo = 3
 	if out, _ := os.ReadFile(install); string(out) != good {
 		t.Errorf("installed binary after the restore:\n%s\nwant the snapshot's", out)
 	}
-	if out, _ := os.ReadFile(reconcileLog); !strings.Contains(string(out), "v1.4.0 update --assets-only --user") {
+	if out, _ := os.ReadFile(reconcileLog); !strings.Contains(string(out), "v1.4.0 update --assets-only") {
 		t.Errorf("reconcile log %q, want the restored binary to reset the user assets", out)
 	}
 	// A restored binary that fails its health check pins failed_rollback.
@@ -1607,6 +1611,389 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	p.terminate()
 }
 
+// ---- IT-SUP-12 --------------------------------------------------------------
+
+// TestITSup12BlanketDeployAuthSupervisorDeploys: a lotan-server hosting a
+// trusted deploy adapter that requires approval, over the Dolt double. A
+// supervisor's POST /deploy needs a person's approval until a human admin
+// grants the repository a blanket deploy authorization; then it deploys with
+// no approval card decided, the grant is attested on the deploy bead
+// (decided_by "blanket" with its grant id) and audited. The grant is read live:
+// revoking it stops the next deploy, and an operator's explicit rejection of
+// the deploy's card is never overridden by it. deploy_hold beats the grant on
+// that route too and in the server-hosted deploy flow, which leaves a drained
+// deploy bead's card pending while the hold stands and, once it clears, settles
+// the card under the grant, runs the adapter and closes the bead with no
+// operator decision.
+func TestITSup12BlanketDeployAuthSupervisorDeploys(t *testing.T) {
+	t.Parallel()
+	// itaudit:drift-reviewed=lotan-r8fj3
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-SUP-12",
+		Boundary: "supervisor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence",
+		},
+	})
+	e := NewEnv(t)
+	const routeBead, flowBead = "app-route", "app-flow"
+	dolt := StartDolt(t,
+		DoltIssue{ID: routeBead, Title: "Deploy the api", Labels: []string{"deploy"}},
+		DoltIssue{ID: flowBead, Title: "Deploy the web", Labels: []string{"deploy"}},
+	)
+	// The trusted adapter logs one line per run.
+	deployLog := filepath.Join(e.Root, "deploy.log")
+	deployScript := filepath.Join(e.Root, "deploy-adapter")
+	writeFile(t, deployScript, "#!/bin/sh\nprintf 'deployed\\n' >> \"$1\"\n", 0o700)
+	runs := func() int {
+		out, _ := os.ReadFile(deployLog)
+		return strings.Count(string(out), "deployed\n")
+	}
+	supervisorConfig := func(flows bool) string {
+		path := filepath.Join(e.Root, "supervisor.toml")
+		body := fmt.Sprintf("[deploy]\ndefault_adapter = \"marker\"\n\n[deploy.adapters.marker]\ncommand = [%q, %q]\ntimeout = \"30s\"\nrequire_approval = true\n", deployScript, deployLog)
+		if flows {
+			body = "[flows.deploy]\nenabled = true\n\n" + body
+		}
+		writeFile(t, path, body, 0o600)
+		return path
+	}
+	repos := forgeHubRepos(e, dolt, e.Origin)
+	// The hub deploys only commits that are on the default branch.
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+
+	// ---- the deploy route ----
+	s := e.StartServer("--repos-config", repos, "--supervisor-config", supervisorConfig(false))
+	waitHubRepo(t, s)
+	supToken := mintToken(t, s, "sup-deploy", "supervisor", hubRepoName)
+	type deployReply struct {
+		Error      string `json:"error"`
+		ApprovalID string `json:"approvalId"`
+	}
+	deploy := func(bead string) (int, deployReply) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{"adapter": "marker", "beadId": bead, "deploySha": mainSHA})
+		var out deployReply
+		_ = json.Unmarshal(body, &out)
+		return code, out
+	}
+	setGrant := func(body map[string]any) hubDeployAuthView {
+		t.Helper()
+		code, view := hubDeployAuthCall(t, s, http.MethodPut, s.Token, body)
+		if code != http.StatusOK || !view.Effective || view.Grant == nil {
+			t.Fatalf("PUT deploy-auth %v = %d %+v, want an effective grant", body, code, view)
+		}
+		return view
+	}
+	revoke := func() {
+		t.Helper()
+		if code, view := hubDeployAuthCall(t, s, http.MethodDelete, s.Token, map[string]any{"note": "freeze"}); code != http.StatusOK || view.Active {
+			t.Fatalf("DELETE deploy-auth = %d %+v, want a revoked grant", code, view)
+		}
+	}
+
+	deployCard := func(id string) (card struct{ ApprovalID, Status, DecidedBy, DecisionNote string }) {
+		t.Helper()
+		var out struct {
+			Approvals []struct {
+				ApprovalID   string `json:"approvalId"`
+				Status       string `json:"status"`
+				DecidedBy    string `json:"decidedBy"`
+				DecisionNote string `json:"decisionNote"`
+			} `json:"approvals"`
+		}
+		hubGetJSON(t, s, "/api/v1/approvals?kind=deploy", &out)
+		for _, a := range out.Approvals {
+			if a.ApprovalID == id {
+				return struct{ ApprovalID, Status, DecidedBy, DecisionNote string }(a)
+			}
+		}
+		return card
+	}
+
+	// No grant: a person must approve, and the refusal opens the card.
+	code, refused := deploy(routeBead)
+	if code != http.StatusConflict || refused.Error != "approval-required" || refused.ApprovalID == "" || runs() != 0 {
+		t.Fatalf("deploy without a grant = %d %+v after %d runs, want 409 approval-required with a card and no run", code, refused, runs())
+	}
+	// With a blanket grant the same deploy runs, undecided card and all.
+	grant := setGrant(map[string]any{"duration": "1h", "note": "ship the week"})
+	if code, out := deploy(routeBead); code != http.StatusOK || runs() != 1 {
+		t.Fatalf("deploy under the grant = %d %+v after %d runs, want 200 and one run", code, out, runs())
+	}
+	if card := deployCard(refused.ApprovalID); card.Status != "pending" {
+		t.Errorf("the deploy card is %+v after a blanket deploy, want it still pending (no person decided)", card)
+	}
+	var attested map[string]struct {
+		DecidedBy string                  `json:"decided_by"`
+		GrantID   string                  `json:"grant_id"`
+		GrantedBy string                  `json:"granted_by"`
+		Scope     struct{ Commit string } `json:"scope"`
+	}
+	bead, _ := dolt.Issue(routeBead)
+	if err := json.Unmarshal([]byte(bead.Metadata), &attested); err != nil ||
+		attested["supervisor_deploy_approval"].DecidedBy != "blanket" || attested["supervisor_deploy_approval"].GrantID != grant.Grant.GrantID ||
+		attested["supervisor_deploy_approval"].GrantedBy == "" || attested["supervisor_deploy_approval"].Scope.Commit != mainSHA {
+		t.Errorf("%s metadata %q (%v), want the blanket grant %s attested at the deployed commit", routeBead, bead.Metadata, err, grant.Grant.GrantID)
+	}
+	blanketRun := func(target string) bool {
+		for _, row := range gateAudit(t, s, "deploy.exec") {
+			if row.Target == target && row.Outcome == "ok" && strings.Contains(string(row.Detail), `"decidedBy":"blanket"`) {
+				return true
+			}
+		}
+		return false
+	}
+	if !blanketRun(routeBead) {
+		t.Errorf("deploy.exec audit %+v, want an ok row for %s naming decidedBy blanket", gateAudit(t, s, "deploy.exec"), routeBead)
+	}
+
+	// The grant is read live: revoked, the next deploy needs a person again.
+	revoke()
+	if code, out := deploy(routeBead); code != http.StatusConflict || out.Error != "approval-required" || runs() != 1 {
+		t.Errorf("deploy after the revocation = %d %+v after %d runs, want 409 approval-required and no new run", code, out, runs())
+	}
+	// An explicit rejection is never overridden by a blanket grant.
+	if code, body := hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+refused.ApprovalID+"/decide", s.Token, map[string]string{"decision": "reject", "note": "not this one"}); code != http.StatusOK {
+		t.Fatalf("POST approvals/%s/decide reject = %d %s, want 200", refused.ApprovalID, code, body)
+	}
+	setGrant(map[string]any{"noExpiry": true})
+	if code, out := deploy(routeBead); code != http.StatusConflict || runs() != 1 {
+		t.Errorf("deploy of a rejected card under a grant = %d %+v after %d runs, want 409 and no new run", code, out, runs())
+	}
+	// deploy_hold beats the grant (the adapter-level deploy has no rejected card).
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]any{"deployHold": true, "reason": "incident"}); code != http.StatusOK {
+		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
+	}
+	if code, out := deploy(""); code != http.StatusConflict || out.Error != "deploy-hold" || runs() != 1 {
+		t.Errorf("deploy under deploy_hold and a grant = %d %+v after %d runs, want 409 deploy-hold and no new run", code, out, runs())
+	}
+	if _, view := hubDeployAuthCall(t, s, http.MethodGet, s.Token, nil); !view.Active || view.Effective || !view.DeployHold {
+		t.Errorf("deploy-auth under a hold = %+v, want the grant active but not effective", view)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: flowBead}); code != http.StatusCreated {
+		t.Fatalf("POST drains %s = %d %s, want 201", flowBead, code, body)
+	}
+	s.Stop()
+	// The person's rejection above holds mainSHA back from every blanket
+	// deploy, the hosted flow's included (another bead's rejected card of the
+	// same adapter and commit), so the flow's deploy is of a newer commit.
+	e.Git("commit", "--quiet", "--allow-empty", "-m", "chore: the web release")
+	e.Git("push", "--quiet", "origin", "main")
+	flowSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+
+	// ---- the server-hosted deploy flow ----
+	// Started under the hold, its first tick cards the drained deploy bead and
+	// leaves it pending whatever the grant says.
+	s = e.StartServer("--repos-config", repos, "--supervisor-config", supervisorConfig(true))
+	var flowCard struct {
+		ApprovalID, Status, DecidedBy string
+	}
+	WaitFor(t, hubWait, "DeployFlow to publish the card of "+flowBead, func() bool {
+		code, body := hubCall(t, s, http.MethodGet, "/api/v1/approvals?kind=deploy", s.Token, nil)
+		var out struct {
+			Approvals []struct {
+				ApprovalID string `json:"approvalId"`
+				Status     string `json:"status"`
+				DecidedBy  string `json:"decidedBy"`
+			} `json:"approvals"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+			return false
+		}
+		for _, a := range out.Approvals {
+			if strings.HasPrefix(a.ApprovalID, "deploy-"+flowBead+"-") {
+				flowCard.ApprovalID, flowCard.Status, flowCard.DecidedBy = a.ApprovalID, a.Status, a.DecidedBy
+				return true
+			}
+		}
+		return false
+	})
+	if flowCard.Status != "pending" || runs() != 1 {
+		t.Fatalf("flow card %+v after %d runs under deploy_hold, want pending and no new run", flowCard, runs())
+	}
+	if is, _ := dolt.Issue(flowBead); is.Status == "closed" {
+		t.Fatalf("%s closed under deploy_hold", flowBead)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]any{"deployHold": false, "reason": "all clear"}); code != http.StatusOK {
+		t.Fatalf("clearing deploy_hold = %d %s, want 200", code, body)
+	}
+	s.Stop()
+
+	// The next start settles the pending card under the grant: no person
+	// decides it, the server runs the adapter and closes the bead.
+	s = e.StartServer("--repos-config", repos, "--supervisor-config", supervisorConfig(true))
+	WaitFor(t, hubWait, "the blanket-authorized deploy to close "+flowBead, func() bool {
+		is, _ := dolt.Issue(flowBead)
+		return is.Status == "closed"
+	})
+	if runs() != 2 {
+		t.Errorf("deploy adapter ran %d times, want 2 (the route's and the flow's)", runs())
+	}
+	if settled := deployCard(flowCard.ApprovalID); settled.Status != "approved" || !strings.Contains(settled.DecisionNote, "blanket deploy authorization") {
+		t.Errorf("flow card %s = %+v, want approved under the blanket deploy authorization", flowCard.ApprovalID, settled)
+	}
+	if !slices.ContainsFunc(dolt.Comments(), func(c string) bool {
+		return strings.HasPrefix(c, flowBead+": supervisor deploy approval:") && strings.Contains(c, "decided_by=blanket") && strings.Contains(c, "grant_id=")
+	}) {
+		t.Errorf("Dolt comments %v, want the blanket grant attested on %s", dolt.Comments(), flowBead)
+	}
+	if !blanketRun(flowBead) {
+		t.Errorf("deploy.exec audit %+v, want an ok row for %s naming decidedBy blanket", gateAudit(t, s, "deploy.exec"), flowBead)
+	}
+	flowIssue, _ := dolt.Issue(flowBead)
+	attested = nil
+	if err := json.Unmarshal([]byte(flowIssue.Metadata), &attested); err != nil ||
+		attested["supervisor_deploy_approval"].DecidedBy != "blanket" || attested["supervisor_deploy_approval"].Scope.Commit != flowSHA {
+		t.Errorf("%s metadata %q (%v), want the blanket grant attested at %s, the commit no rejected card holds", flowBead, flowIssue.Metadata, err, flowSHA)
+	}
+}
+
+func TestITSup15AlertSourceUnavailableEscalationAndRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:             "IT-SUP-15",
+		Boundary:       "supervisor",
+		Invariant:      "resilience:alert-source-unavailable-escalation-and-recovery",
+		RegressionBead: "lotan-nkxcs",
+	})
+	w := newSupWorld(t, ctx, nil, nil)
+	outsideDir := t.TempDir()
+	const supID = "sup-alerts-unavail"
+
+	listEscalations := func() []supervisorrun.EscalationRecord {
+		t.Helper()
+		res := w.lotan(outsideDir, "supervisor", "escalation", "list", "--json")
+		if res.Code != 0 {
+			t.Fatalf("supervisor escalation list: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+		}
+		var doc struct {
+			Escalations []supervisorrun.EscalationRecord `json:"escalations"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			t.Fatalf("parse escalation list %q: %v", res.Stdout, err)
+		}
+		return doc.Escalations
+	}
+
+	// ---- Phase 1: missing MCP server + no target_repo/channel_repos ----
+	brokenCfg := `[supervisor.runtime]
+harness = "agy"
+
+[supervisor.alerts]
+enabled = true
+poll_interval_seconds = 60
+
+[supervisor.alerts.sources.zaphon-alerts]
+enabled = true
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts*"]
+`
+	w.userConfig(brokenCfg)
+
+	// Startup no longer raises mcp-server-missing from configuration alone
+	// (agy may provide the server itself): only the flow's no-target-repo
+	// escalation appears, and the LLM's record after a failed poll adds the
+	// second, as sev1.
+	p := w.startSupervisor(supID, outsideDir)
+	WaitFor(t, supFlowTimeout, "flow no-target-repo escalation", func() bool {
+		for _, r := range listEscalations() {
+			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|no-target-repo" {
+				return true
+			}
+		}
+		return false
+	})
+	if recs := listEscalations(); len(recs) != 1 {
+		t.Fatalf("after first run: escalations = %+v, want only no-target-repo (no startup mcp-server-missing)", recs)
+	}
+	// The skill's LLM record command: mcp-server-missing (its poll failed) is
+	// created once as sev1; no-target-repo deduplicates with the flow's.
+	for _, tc := range []struct {
+		target      string
+		summary     string
+		wantCreated bool
+	}{
+		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon", true},
+		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon again", false},
+		{"zaphon-alerts|no-target-repo", "LLM observed missing target repo for zaphon-alerts", false},
+	} {
+		res := w.lotan(outsideDir, "supervisor", "escalation", "record",
+			"--flow", "alerts",
+			"--kind", "alert-source-unavailable",
+			"--target", tc.target,
+			"--summary", tc.summary,
+			"--json")
+		if res.Code != 0 {
+			t.Fatalf("LLM escalation record (%s): exit %d\n%s%s", tc.target, res.Code, res.Stdout, res.Stderr)
+		}
+		var d struct {
+			Created    bool                           `json:"created"`
+			Escalation supervisorrun.EscalationRecord `json:"escalation"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &d); err != nil {
+			t.Fatalf("parse LLM escalation record %q: %v", res.Stdout, err)
+		}
+		if d.Created != tc.wantCreated {
+			t.Fatalf("LLM escalation record (%s) created = %v, want %v: %s", tc.target, d.Created, tc.wantCreated, res.Stdout)
+		}
+		if strings.HasSuffix(tc.target, "|mcp-server-missing") && d.Escalation.Severity != "sev1" {
+			t.Fatalf("unreadable alerts escalation severity = %q, want sev1: %s", d.Escalation.Severity, res.Stdout)
+		}
+	}
+	if recs := listEscalations(); len(recs) != 2 {
+		t.Fatalf("after LLM records: escalations = %+v, want still exactly 2", recs)
+	}
+	stBeforeRestart, err := w.loadState()
+	if err != nil {
+		t.Fatalf("load state before restart: %v", err)
+	}
+	runsBeforeRestart := stBeforeRestart.Flows["alerts"].Runs
+	p.terminate()
+
+	// Restarting with the same broken config must keep exactly 1 open
+	// escalation per source+reason (zero duplicates).
+	p = w.startSupervisor(supID, outsideDir)
+	w.waitState(supFlowTimeout, "alerts flow tick after restart", func(s supervisorrun.RuntimeState) bool {
+		return s.Flows["alerts"].Runs > runsBeforeRestart
+	})
+	if recs := listEscalations(); len(recs) != 2 {
+		t.Fatalf("after restart with broken config: escalations = %+v, want still exactly 2", recs)
+	}
+	p.terminate()
+
+	// ---- Phase 2: recovery auto-resolves both escalations ----
+	fixedCfg := fmt.Sprintf(`[supervisor.runtime]
+harness = "agy"
+
+[[supervisor.runtime.mcp_servers]]
+name = "zaphon"
+type = "stdio"
+command = "mcp-zaphon"
+
+[supervisor.alerts]
+enabled = true
+poll_interval_seconds = 60
+
+[supervisor.alerts.sources.zaphon-alerts]
+enabled = true
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts*"]
+target_repo = %q
+`, w.Repo)
+	w.userConfig(fixedCfg)
+
+	p = w.startSupervisor(supID, outsideDir)
+	WaitFor(t, supFlowTimeout, "both alert-source-unavailable escalations to auto-resolve on recovery", func() bool {
+		return len(listEscalations()) == 0
+	})
+	p.terminate()
+}
+
 // ---- IT-SUP-11 --------------------------------------------------------------
 
 // TestITSup11ReleasePipelineCLIGoldenSuiteAndConfig exercises the release
@@ -1843,5 +2230,337 @@ max_sign_test_p = 0.10
 	writeFile(t, taskPath, broken, 0o644)
 	if bad := w.lotan(w.Repo, "bench", "validate", datasetDir); bad.Code == 0 || !strings.Contains(bad.Stdout+bad.Stderr, "graduated_test") {
 		t.Fatalf("lotan bench validate accepted graduated task with empty graduated_test (exit %d):\nstdout: %s\nstderr: %s", bad.Code, bad.Stdout, bad.Stderr)
+	}
+}
+
+// ---- IT-SUP-08 --------------------------------------------------------------
+
+// goTestJSON is a `go test -json` stream of one package: tests run back to
+// back from start, each for the given seconds. Its wall-clock is their sum.
+func goTestJSON(start time.Time, tests ...struct {
+	Name    string
+	Seconds float64
+},
+) string {
+	var b strings.Builder
+	emit := func(at time.Time, action, test string, elapsed float64) {
+		ev := map[string]any{"Time": at.Format(time.RFC3339Nano), "Action": action, "Package": "example.com/app"}
+		if test != "" {
+			ev["Test"] = test
+		}
+		if elapsed > 0 {
+			ev["Elapsed"] = elapsed
+		}
+		raw, _ := json.Marshal(ev)
+		b.Write(raw)
+		b.WriteByte('\n')
+	}
+	at := start
+	for _, tc := range tests {
+		emit(at, "run", tc.Name, 0)
+		at = at.Add(time.Duration(tc.Seconds * float64(time.Second)))
+		emit(at, "pass", tc.Name, tc.Seconds)
+	}
+	emit(at, "pass", "", at.Sub(start).Seconds())
+	return b.String()
+}
+
+type goTestRow = struct {
+	Name    string
+	Seconds float64
+}
+
+// devopsWakeRE finds the flow-data envelope of a devops wake in a harness prompt.
+var devopsWakeRE = regexp.MustCompile(`(?s)<untrusted-flow-data>\s*(\{[^\n]*"flow":"devops"[^\n]*\})\s*</untrusted-flow-data>`)
+
+// devopsCheckDoc is the part of `lotan devops check --json` a scenario reads.
+type devopsCheckDoc struct {
+	Schema     string `json:"schema"`
+	Enabled    bool   `json:"enabled"`
+	Passed     bool   `json:"passed"`
+	Violations []struct {
+		Indicator string `json:"indicator"`
+		Test      string `json:"test"`
+		ValueMS   int64  `json:"value_ms"`
+		LimitMS   int64  `json:"limit_ms"`
+	} `json:"violations"`
+	OpenRegressions int `json:"open_regressions"`
+}
+
+// TestITSup08DevOpsRecordCheckAndStandaloneFlow: the DevOps velocity plugin
+// and CLI through the compiled lotan against a private HOME and the gh shim.
+// [supervisor.devops] is honoured from the local layer and refused (exit 2)
+// from the committed .agents/lotan.toml, and the committable lifecycle
+// [devops] SLOs show in `lotan status`. `devops record` turns `go test -json`
+// and JUnit into lotan.devops.report/v1 and stores them in the repository's
+// local devops.sqlite; `devops check` passes a suite inside its SLO and fails
+// exit 1 naming the suite and the test over theirs. A standalone supervisor
+// polls the Actions history of the gh shim and wakes its harness once for a
+// confirmed commit-attributed regression and, stamped needs_human, once for
+// one that matches a never_unattended token; `devops status`, `report` and
+// `check --fail-on-regression` then read the same local store.
+func TestITSup08DevOpsRecordCheckAndStandaloneFlow(t *testing.T) {
+	t.Parallel()
+	// itaudit:drift-reviewed=pr-750
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-SUP-08",
+		Boundary: "supervisor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#DevOps velocity record, check, status, and report subcommands",
+			"openspec/specs/lotan/configuration/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
+		},
+	})
+	now := time.Now().UTC().Truncate(time.Second)
+	gh := &GhState{}
+	history := devopsHistory(16, now, "ci", "secrets-sync")
+	gh.ActionsJobs = map[string][]map[string]any{}
+	for i := len(history) - 1; i >= 0; i-- { // the shim lists newest first
+		gh.ActionsRuns = append(gh.ActionsRuns, history[i].runWire())
+		gh.ActionsJobs[strconv.FormatInt(history[i].ID, 10)] = []map[string]any{history[i].jobWire()}
+	}
+	w := newSupWorld(t, ctx, nil, gh)
+	installLifecycle(w.Env)
+	writeFile(t, filepath.Join(w.Repo, ".agents", "lifecycle.toml"), `[devops]
+enabled = true
+ci_wall_p90_seconds = 1200
+
+[devops.suites.tier1-integration]
+max_duration_seconds = 60
+p90_seconds = 45
+max_test_seconds = 30
+`, 0o644)
+	w.Git("add", "-A")
+	w.Git("commit", "--quiet", "-m", "chore: declare the devops SLOs")
+	w.userConfig("[supervisor.devops]\nenabled = true\nmax_open_beads_per_repo = 2\n")
+	lotanJSON := func(what string, v any, args ...string) {
+		t.Helper()
+		res := w.lotan(w.Repo, args...)
+		if res.Code != 0 {
+			t.Fatalf("lotan %s: exit %d\nstdout %s\nstderr %s", strings.Join(args, " "), res.Code, res.Stdout, res.Stderr)
+		}
+		decodeJSON(t, what, res.Stdout, v)
+	}
+
+	// ---- the devops plugin: local-only policy, committable SLOs ----
+	var plugins struct {
+		Plugins []struct {
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+		} `json:"plugins"`
+	}
+	lotanJSON("supervisor plugins --json", &plugins, "supervisor", "plugins", "--json")
+	var devopsPlugin bool
+	for _, p := range plugins.Plugins {
+		devopsPlugin = devopsPlugin || (p.Name == "devops" && p.Enabled)
+	}
+	if !devopsPlugin {
+		t.Errorf("supervisor plugins %+v, want the devops built-in plugin present and enabled", plugins.Plugins)
+	}
+	var policy struct {
+		Schema              string `json:"schema"`
+		Enabled             bool   `json:"enabled"`
+		Active              bool   `json:"active"`
+		MaxOpenBeadsPerRepo int    `json:"max_open_beads_per_repo"`
+		PollIntervalMinutes int    `json:"poll_interval_minutes"`
+	}
+	lotanJSON("supervisor devops --json", &policy, "supervisor", "devops", "--json")
+	if policy.Schema != "lotan.supervisor.devops/v1" || !policy.Enabled || !policy.Active || policy.MaxOpenBeadsPerRepo != 2 || policy.PollIntervalMinutes != 30 {
+		t.Fatalf("supervisor devops %+v, want the local [supervisor.devops] layer applied over its defaults", policy)
+	}
+	if res := w.lotan(w.Repo, "status"); res.Code != 0 || !strings.Contains(res.Stdout, "devops") || !strings.Contains(res.Stdout, "ci_wall_p90_seconds") {
+		t.Errorf("lotan status: exit %d\n%s%s\nwant the resolved lifecycle [devops] policy", res.Code, res.Stdout, res.Stderr)
+	}
+	committed := filepath.Join(w.Repo, ".agents", "lotan.toml")
+	writeFile(t, committed, "[supervisor.devops]\nenabled = true\n", 0o644)
+	if res := w.lotan(w.Repo, "supervisor", "devops", "--json"); res.Code != 2 || !strings.Contains(res.Stderr, "supervisor.devops") {
+		t.Errorf("committed [supervisor.devops]: exit %d, stderr %q; want exit 2 naming it", res.Code, res.Stderr)
+	}
+	if err := os.Remove(committed); err != nil {
+		t.Fatal(err)
+	}
+	// A bad committed SLO table fails closed naming the key.
+	lifecycle := filepath.Join(w.Repo, ".agents", "lifecycle.toml")
+	good, err := os.ReadFile(lifecycle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, lifecycle, "[devops]\nenabled = true\nci_wall_p50_seconds = 600\nci_wall_p90_seconds = 300\n", 0o644)
+	if res := w.lotan(w.Repo, "devops", "check", "--json"); res.Code != 2 || !strings.Contains(res.Stderr, "ci_wall_p90_seconds") {
+		t.Errorf("devops check with p90 below p50: exit %d, stderr %q; want a failure naming ci_wall_p90_seconds", res.Code, res.Stderr)
+	}
+	writeFile(t, lifecycle, string(good), 0o644)
+
+	// ---- record: go test -json and JUnit, into reports and the local store ----
+	fast := filepath.Join(w.Root, "fast.jsonl")
+	slow := filepath.Join(w.Root, "slow.jsonl")
+	writeFile(t, fast, goTestJSON(now.Add(-time.Hour), goTestRow{"TestA", 2}, goTestRow{"TestB", 3}), 0o644)
+	writeFile(t, slow, goTestJSON(now.Add(-time.Hour), goTestRow{"TestA", 2}, goTestRow{"TestSlowest", 41}, goTestRow{"TestC", 27}), 0o644)
+	fastReport := filepath.Join(w.Root, "fast.json")
+	slowReport := filepath.Join(w.Root, "slow.json")
+	record := func(input, output, runID string, extra ...string) {
+		t.Helper()
+		args := append([]string{"devops", "record", "--format", "go-test-json", "--suite", "tier1-integration", "--workflow", "local-tier1",
+			"--run-id", runID, "--sha", devopsSHA("record", 1), "--input", input, "--output", output}, extra...)
+		if res := w.lotan(w.Repo, args...); res.Code != 0 {
+			t.Fatalf("lotan %s: exit %d\nstdout %s\nstderr %s", strings.Join(args, " "), res.Code, res.Stdout, res.Stderr)
+		}
+	}
+	record(fast, fastReport, "fast-1", "--store")
+	record(slow, slowReport, "slow-1")
+	var rep struct {
+		Schema     string `json:"schema"`
+		Source     string `json:"source"`
+		Suite      string `json:"suite"`
+		DurationMS int64  `json:"duration_ms"`
+		Tests      []struct {
+			Name       string `json:"name"`
+			DurationMS int64  `json:"duration_ms"`
+		} `json:"tests"`
+	}
+	raw, err := os.ReadFile(slowReport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeJSON(t, "slow report", string(raw), &rep)
+	if rep.Schema != "lotan.devops.report/v1" || rep.Source != "go-test-json" || rep.Suite != "tier1-integration" || rep.DurationMS != 70_000 || len(rep.Tests) != 3 {
+		t.Errorf("slow report %+v, want a 70s go-test-json report of 3 tests for tier1-integration", rep)
+	}
+	junit := filepath.Join(w.Root, "unit.xml")
+	writeFile(t, junit, `<testsuites><testsuite name="unit" tests="2"><testcase classname="pkg/a" name="TestOne" time="1.5"/><testcase classname="pkg/a" name="TestTwo" time="0.5"><failure message="boom"/></testcase></testsuite></testsuites>`, 0o644)
+	if res := w.lotan(w.Repo, "devops", "record", "--format", "junit", "--suite", "unit", "--workflow", "local-unit", "--run-id", "junit-1", "--input", junit, "--store", "--output", filepath.Join(w.Root, "unit.json")); res.Code != 0 {
+		t.Fatalf("devops record junit: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
+
+	// The local store holds the recorded tests: 2 (fast) + 2 (junit).
+	var local struct {
+		Summary struct {
+			HubRepoID      string `json:"hubRepoId"`
+			TestExecutions int    `json:"testExecutions"`
+		} `json:"summary"`
+	}
+	lotanJSON("devops status --local", &local, "devops", "status", "--local", "--json")
+	store := filepath.Join(w.Home, ".lotan", "repos", local.Summary.HubRepoID, "devops.sqlite")
+	st, err := hubstore.OpenDevOpsSQLite(ctx, store)
+	if err != nil {
+		t.Fatalf("open %s: %v", store, err)
+	}
+	tests, err := st.ListDevOpsTests(ctx, hubstore.DevOpsTestFilter{HubRepoID: local.Summary.HubRepoID, Limit: 100})
+	_ = st.Close()
+	if err != nil || len(tests) != 4 {
+		t.Errorf("the local devops.sqlite holds %d tests (err %v), want the 4 recorded by --store", len(tests), err)
+	}
+	if local.Summary.TestExecutions != 4 {
+		t.Errorf("devops status --local counts %d test executions, want 4", local.Summary.TestExecutions)
+	}
+
+	// ---- check: a suite inside its SLO passes, one over it exits 1 ----
+	var doc devopsCheckDoc
+	lotanJSON("devops check fast", &doc, "devops", "check", "--suite", "tier1-integration", "--input", fastReport, "--json")
+	if doc.Schema != "lotan.devops.check/v1" || !doc.Enabled || !doc.Passed || len(doc.Violations) != 0 {
+		t.Errorf("devops check of the 5s suite %+v, want a pass", doc)
+	}
+	res := w.lotan(w.Repo, "devops", "check", "--suite", "tier1-integration", "--input", slowReport, "--json")
+	decodeJSON(t, "devops check slow", res.Stdout, &doc)
+	var suiteBreach, testBreach bool
+	for _, v := range doc.Violations {
+		suiteBreach = suiteBreach || (v.Test == "" && v.ValueMS == 70_000 && v.LimitMS == 60_000)
+		testBreach = testBreach || (strings.HasSuffix(v.Test, "TestSlowest") && v.ValueMS == 41_000 && v.LimitMS == 30_000)
+	}
+	if res.Code != 1 || doc.Passed || !suiteBreach || !testBreach {
+		t.Errorf("devops check of the 70s suite: exit %d %+v, want exit 1 with the suite (70s > 60s) and TestSlowest (41s > 30s) breaches", res.Code, doc)
+	}
+	if res := w.lotan(w.Repo, "devops", "check", "--window", "3d"); res.Code != 2 {
+		t.Errorf("devops check --window 3d: exit %d, want 2 (usage)", res.Code)
+	}
+
+	// ---- the standalone flow: a supervisor polling the gh shim ----
+	p := w.startSupervisor("sup-devops", w.Repo)
+	fl := w.waitFlowRuns(supStepTimeout, "devops", 1)
+	if fl.LastError != "" {
+		t.Errorf("devops flow after its first run = %+v, want a clean run", fl)
+	}
+	wakes := func() []map[string]any {
+		var out []map[string]any
+		for _, m := range devopsWakeRE.FindAllStringSubmatch(strings.Join(w.prompts(), "\n"), -1) {
+			var wake struct {
+				Kind  string         `json:"kind"`
+				Facts map[string]any `json:"facts"`
+			}
+			if err := json.Unmarshal([]byte(m[1]), &wake); err != nil || wake.Kind != "ci-latency-regression" {
+				t.Fatalf("devops wake %q: %v", m[1], err)
+			}
+			out = append(out, wake.Facts)
+		}
+		return out
+	}
+	WaitFor(t, supStepTimeout, "the two devops regression wakes to reach the harness", func() bool { return len(wakes()) >= 2 })
+	p.terminate()
+	byWorkflow := map[string]map[string]any{}
+	for _, f := range wakes() {
+		byWorkflow[f["subject"].(string)] = f
+	}
+	plain, guarded := byWorkflow["ci"], byWorkflow["secrets-sync"]
+	if len(byWorkflow) != 2 || plain == nil || guarded == nil {
+		t.Fatalf("devops wakes %v, want one for ci and one for secrets-sync", byWorkflow)
+	}
+	if plain["needs_human"] != false || plain["first_bad_sha"] != devopsSHA("ci", 10) || plain["last_good_sha"] != devopsSHA("ci", 9) || plain["drain_mode"] != "auto" {
+		t.Errorf("the ci wake facts %v, want a drainable ci_latency regression attributed to run 10 after run 9", plain)
+	}
+	if guarded["needs_human"] != true || guarded["never_unattended_hit"] != "secrets" || guarded["drain_mode"] != "bead-only" || guarded["first_bad_sha"] != devopsSHA("secrets-sync", 10) {
+		t.Errorf("the secrets-sync wake facts %v, want needs_human, bead-only and a never_unattended hit on \"secrets\"", guarded)
+	}
+	// Jobs are fetched once per run, never repeated.
+	var polled GhState
+	w.ReadShimState("gh", &polled)
+	jobCalls := 0
+	for _, c := range polled.Calls {
+		if len(c.Args) > 0 && c.Args[0] == "api" && strings.Contains(c.Args[len(c.Args)-1], "/jobs") {
+			jobCalls++
+		}
+	}
+	if jobCalls != 32 {
+		t.Errorf("the supervisor made %d gh job calls, want 32 (one per run)", jobCalls)
+	}
+
+	// ---- the same store, read back ----
+	var status struct {
+		Schema  string `json:"schema"`
+		Source  string `json:"source"`
+		Summary struct {
+			HasData         bool `json:"hasData"`
+			Runs            int  `json:"runs"`
+			OpenRegressions int  `json:"openRegressions"`
+		} `json:"summary"`
+		Regressions []struct {
+			Kind        string `json:"kind"`
+			Subject     string `json:"subject"`
+			Status      string `json:"status"`
+			FirstBadSHA string `json:"firstBadSha"`
+			LastGoodSHA string `json:"lastGoodSha"`
+		} `json:"regressions"`
+	}
+	lotanJSON("devops report --local", &status, "devops", "report", "--local", "--json")
+	if status.Schema != "lotan.devops.report-view/v1" {
+		t.Errorf("devops report schema %q, want lotan.devops.report-view/v1", status.Schema)
+	}
+	if status.Source != "local" || !status.Summary.HasData || status.Summary.Runs != 34 || status.Summary.OpenRegressions != 2 || len(status.Regressions) != 2 {
+		t.Errorf("devops report --local %+v, want 32 polled and 2 recorded runs and the 2 open regressions", status)
+	}
+	for _, r := range status.Regressions {
+		if r.Kind != "ci_latency" || r.Status != "open" || r.FirstBadSHA != devopsSHA(r.Subject, 10) || r.LastGoodSHA != devopsSHA(r.Subject, 9) {
+			t.Errorf("regression %+v, want an open ci_latency attributed to run 10 of its workflow", r)
+		}
+	}
+	lotanJSON("devops status --local", &status, "devops", "status", "--local", "--json")
+	if status.Summary.OpenRegressions != 2 {
+		t.Errorf("devops status --local reports %d open regressions, want 2", status.Summary.OpenRegressions)
+	}
+	res = w.lotan(w.Repo, "devops", "check", "--local", "--fail-on-regression", "--json")
+	decodeJSON(t, "devops check --fail-on-regression", res.Stdout, &doc)
+	if res.Code != 1 || doc.Passed || doc.OpenRegressions != 2 {
+		t.Errorf("devops check --local --fail-on-regression: exit %d %+v, want exit 1 on the 2 open regressions", res.Code, doc)
+	}
+	if res := w.lotan(w.Repo, "devops", "check", "--local", "--json"); res.Code != 0 {
+		t.Errorf("devops check --local without --fail-on-regression: exit %d\n%s%s, want 0 (no SLO breached)", res.Code, res.Stdout, res.Stderr)
 	}
 }

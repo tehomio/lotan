@@ -34,6 +34,12 @@ export interface HubState {
   /** Bumped on every release-prs event, to re-fetch the tracked Release Please pull requests. */
   releasePRsVersion: number;
   /**
+   * Bumped on every deploy-auth event (a grant or revocation) and every
+   * release-train event (its deploy hold gates the grant), to re-fetch the
+   * blanket deploy authorization.
+   */
+  deployAuthVersion: number;
+  /**
    * Bumped per hub repository on every defects event (a defect, deploy soak
    * or retro changed), to re-fetch that repository's Defects tab.
    */
@@ -44,6 +50,8 @@ export interface HubState {
    * repository's Releases tab.
    */
   releasePipelineVersion: Record<string, number>;
+  /** Bumped per hub repository on every devops event, to re-fetch its velocity views. */
+  devopsVersion: Record<string, number>;
   /**
    * Bumped per hub repository on every release-runs event (a release run or
    * one of its steps changed: a step, the soak's minute sample, the fleet),
@@ -73,7 +81,9 @@ export type HubEvent =
   | { type: "defects"; data: { hubRepoId: string } }
   | { type: "release-prs"; data: { hubRepoId: string } }
   | { type: "release-pipeline"; data: { hubRepoId: string } }
-  | { type: "release-runs"; data: { hubRepoId: string } };
+  | { type: "release-runs"; data: { hubRepoId: string } }
+  | { type: "devops"; data: { hubRepoId: string } }
+  | { type: "deploy-auth"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
   connected: false,
@@ -89,6 +99,8 @@ export const initialHubState: HubState = {
   releasePipelineVersion: {},
   releaseRunsVersion: {},
   releasePRsVersion: 0,
+  deployAuthVersion: 0,
+  devopsVersion: {},
   reconnectVersion: 0,
 };
 
@@ -163,7 +175,9 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
     case "leases":
       return { ...s, sharedVersion: s.sharedVersion + 1 };
     case "release-train":
-      return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1 };
+      return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1, deployAuthVersion: s.deployAuthVersion + 1 };
+    case "deploy-auth":
+      return { ...s, deployAuthVersion: s.deployAuthVersion + 1 };
     case "approvals":
       return { ...s, approvalsVersion: s.approvalsVersion + 1 };
     case "defects": {
@@ -183,6 +197,10 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
       const id = ev.data.hubRepoId;
       return { ...s, releaseRunsVersion: { ...s.releaseRunsVersion, [id]: (s.releaseRunsVersion[id] ?? 0) + 1 } };
     }
+    case "devops": {
+      const id = ev.data.hubRepoId;
+      return { ...s, devopsVersion: { ...s.devopsVersion, [id]: (s.devopsVersion[id] ?? 0) + 1 } };
+    }
     case "terminals": {
       const id = ev.data.clientId;
       return {
@@ -201,7 +219,7 @@ export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status ===
 export const isSupervisorAdminToken = (s: SupervisorInfo | undefined) =>
   Boolean(s && isSupervisorLive(s) && s.managedRuntime !== false && s.credentialRole === "admin");
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs", "release-pipeline", "release-runs"] as const;
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs", "release-pipeline", "release-runs", "devops", "deploy-auth"] as const;
 
 /** How long to wait before reopening a stream the browser gave up on, by attempt. */
 export const STREAM_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
@@ -351,22 +369,83 @@ export const isEscalationParked = (e: Pick<SupervisorEscalation, "disposition">)
 /** Whether the supervisor's LLM is still triaging an escalation; it is not the operator's until it fails open. */
 export const isEscalationTriaging = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "triaging";
 
-/**
- * Whether an escalation waits on the operator: anything neither parked nor
- * triaging, so an empty or unrecognized disposition fails open to needing a
- * decision, as the hub counts it.
- */
-export const isEscalationNeedsDecision = (e: Pick<SupervisorEscalation, "disposition">) =>
-  !isEscalationParked(e) && !isEscalationTriaging(e);
+/** Whether the operator answered an escalation: it stays quiet until its state gets worse. */
+export const isEscalationAnswered = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "answered";
 
 /**
- * Everything on the supervisors waiting on the operator right now: pending
- * worker questions, open (needs_decision) escalations and pending approvals.
- * Parked and triaging escalations are not the operator's yet, so they never
- * count (the hub's openEscalations already excludes both).
+ * Whether an escalation waits on a decision: anything neither parked,
+ * triaging nor answered, so an empty or unrecognized disposition fails open
+ * to needing a decision, as the hub counts it.
  */
-export function supervisorAttentionCount(s: Pick<HubState, "clients" | "states" | "supervisors">): number {
-  let n = activeQuestions(s).length;
-  for (const sup of s.supervisors) n += (sup.openEscalations ?? 0) + (sup.pendingApprovals ?? 0);
-  return n;
+export const isEscalationNeedsDecision = (e: Pick<SupervisorEscalation, "disposition">) =>
+  !isEscalationParked(e) && !isEscalationTriaging(e) && !isEscalationAnswered(e);
+
+/**
+ * Whether an escalation needs the operator now. The hub decides (sev1,
+ * needs_decision, not answered, its cause confirmed or past the check grace)
+ * and stamps needsYou; the UI never upgrades anything else to needs-you.
+ */
+export const isEscalationNeedsYou = (e: Pick<SupervisorEscalation, "disposition" | "needsYou">) =>
+  e.needsYou === true && isEscalationNeedsDecision(e);
+
+/** The runtime kind of an overdue human chore (a bead with a due date that came back once). */
+export const CHORE_OVERDUE_KIND = "chore-overdue";
+
+/** The digest's groups, in display order. */
+export type DigestGroup = "decision" | "chores" | "inHand" | "answered" | "closed";
+
+/**
+ * A supervisor's escalations split for display. needsYou is the only part
+ * that waits on a person; digest, parked and triaging never count as waiting.
+ */
+export interface EscalationBuckets {
+  needsYou: SupervisorEscalation[];
+  digest: Record<DigestGroup, SupervisorEscalation[]>;
+  parked: SupervisorEscalation[];
+  triaging: SupervisorEscalation[];
+}
+
+/**
+ * Splits open escalations (and the recently closed ones) into needs-you,
+ * the digest groups, parked and triaging. In the digest: an overdue chore,
+ * a sev3 the supervisor handles itself ("in hand"), an answered one, and any
+ * other open decision that is not needs-you ("your decision, not urgent").
+ * Needs-you items keep the runtime's order, except that one whose state got
+ * worse (whatChanged) comes first.
+ */
+export function bucketEscalations(
+  open: readonly SupervisorEscalation[] = [],
+  recentlyClosed: readonly SupervisorEscalation[] = [],
+): EscalationBuckets {
+  const b: EscalationBuckets = {
+    needsYou: [],
+    digest: { decision: [], chores: [], inHand: [], answered: [], closed: [...recentlyClosed] },
+    parked: [],
+    triaging: [],
+  };
+  for (const e of open) {
+    if (isEscalationTriaging(e)) b.triaging.push(e);
+    else if (isEscalationParked(e)) b.parked.push(e);
+    else if (isEscalationAnswered(e)) b.digest.answered.push(e);
+    else if (isEscalationNeedsYou(e)) b.needsYou.push(e);
+    else if (e.kind === CHORE_OVERDUE_KIND) b.digest.chores.push(e);
+    else if (e.severity === "sev3") b.digest.inHand.push(e);
+    else b.digest.decision.push(e);
+  }
+  b.needsYou.sort((x, y) => Number(Boolean(y.whatChanged)) - Number(Boolean(x.whatChanged)));
+  return b;
+}
+
+/** How many items a set of digest groups holds. */
+export const digestSize = (d: Record<DigestGroup, SupervisorEscalation[]>) =>
+  d.decision.length + d.chores.length + d.inHand.length + d.answered.length + d.closed.length;
+
+/**
+ * What waits on the operator across the supervisors: only the sev1
+ * escalations the hub flags as needs-you. Worker questions, approvals and
+ * every digest, parked or triaging escalation keep their own neutral counts
+ * and never raise this one.
+ */
+export function supervisorAttentionCount(s: Pick<HubState, "supervisors">): number {
+  return s.supervisors.reduce((n, sup) => n + (sup.needsYouEscalations ?? 0), 0);
 }

@@ -128,10 +128,10 @@ func settingsDefaultProvider(root string) string {
 	return doc.DefaultProvider
 }
 
-// DriftReport is the outcome of Check and CheckStealth.
+// DriftReport is the outcome of Check and CheckRendered.
 type DriftReport struct {
-	// Profile is the resolved persona profile; empty in stealth mode, which
-	// synthesizes one, and when Skipped.
+	// Profile is the resolved persona profile; empty for a rendered root,
+	// which synthesizes one, and when Skipped.
 	Profile string
 	// Skipped is true when the checkout has no persona profile, so there is
 	// nothing to compare against.
@@ -187,13 +187,13 @@ func Check(root string, authKeys []string) (DriftReport, error) {
 	return report, nil
 }
 
-// CheckStealth is Check for a stealth repository: it compares
-// roots.RenderedRoot/SettingsPath with the settings ActivateStealth would
-// write (stealth carries no persona profile, so Render synthesizes one) and
-// never reports Skipped. It is read-only.
-func CheckStealth(roots assetroots.Roots, authKeys []string) (DriftReport, error) {
+// CheckRendered is Check for a consumer repository: it compares
+// roots.RenderedRoot/SettingsPath with the settings ActivateRendered would
+// write (a rendered root carries no persona profile, so Render synthesizes
+// one) and never reports Skipped. It is read-only.
+func CheckRendered(roots assetroots.Roots, authKeys []string) (DriftReport, error) {
 	if roots.RenderedRoot == "" || !filepath.IsAbs(roots.RenderedRoot) {
-		return DriftReport{}, fmt.Errorf("activation: stealth check needs an absolute rendered root, got %q", roots.RenderedRoot)
+		return DriftReport{}, fmt.Errorf("activation: rendered check needs an absolute rendered root, got %q", roots.RenderedRoot)
 	}
 	ladder, err := tiers.LoadLayered(roots.TierLoadOptions())
 	if err != nil {
@@ -213,7 +213,7 @@ func CheckStealth(roots assetroots.Roots, authKeys []string) (DriftReport, error
 		return DriftReport{}, err
 	}
 	if !report.Clean() {
-		report.Remediation = "lotan init --stealth"
+		report.Remediation = "lotan init"
 	}
 	return report, nil
 }

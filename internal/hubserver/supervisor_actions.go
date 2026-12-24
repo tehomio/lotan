@@ -141,6 +141,52 @@ type OpenPRSummaryLister interface {
 	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
 }
 
+// MergeBlockerExplainer is an optional PullRequests capability: it names, one
+// line each, what the forge reports as unmet for merging pr (ruleset rules,
+// missing approvals, required checks), read with the hub's own credential.
+// *hubforge.PullRequestsAdapter implements it.
+type MergeBlockerExplainer interface {
+	MergeBlockers(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary) ([]string, error)
+}
+
+// mergeBlockerTimeout bounds the forge reads behind a pr-blocked refusal.
+const mergeBlockerTimeout = 10 * time.Second
+
+// readinessRefusal completes a CheckMergeReadiness refusal of pr: it adds the
+// forge's raw mergeable and mergeable_state to detail and, for pr-blocked,
+// what the forge reports as unmet (MergeBlockerExplainer) to both detail
+// ("blockers") and the returned reason, so the refusal says what is missing
+// instead of only "blocked".
+func (s *Server) readinessRefusal(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary, code, reason string, detail map[string]any) string {
+	detail["mergeable"] = strings.ToLower(pr.Mergeable)
+	detail["mergeableState"] = strings.ToLower(pr.MergeStateStatus)
+	if code != "pr-blocked" {
+		return reason
+	}
+	ex, ok := s.opts.PullRequests.(MergeBlockerExplainer)
+	if !ok {
+		return reason
+	}
+	ctx, cancel := context.WithTimeout(ctx, mergeBlockerTimeout)
+	defer cancel()
+	blockers, err := ex.MergeBlockers(ctx, repo, pr)
+	if err != nil {
+		detail["blockersError"] = err.Error()
+	}
+	switch {
+	case len(blockers) > 0:
+		detail["blockers"] = blockers
+		return reason + "; GitHub reports: " + strings.Join(blockers, "; ")
+	case err != nil:
+		return reason + "; the hub could not read what GitHub requires: " + err.Error()
+	default:
+		detail["blockers"] = []string{}
+		return reason + "; every ruleset rule, required review and required check the hub's GitHub credential can read on the base branch is met, " +
+			"so GitHub blocks this merge for the hub alone (it evaluates mergeable_state per viewer): " +
+			"merge it as a person, or see docs/scheduler-web.md \"Merge refusals\""
+	}
+}
+
 // defaultReleaseTrainPRTimeout bounds the forge lookup of GET /release-train.
 const defaultReleaseTrainPRTimeout = 10 * time.Second
 
@@ -473,34 +519,27 @@ func (s *Server) recordBudget(r *http.Request, st hubstore.Store, e hubstore.Bud
 	}
 }
 
-// guardedLabels refuse drain admission whatever the configured guardrails.
-var guardedLabels = []string{"needs-spec", "needs-human"}
-
 // guardrailViolation names why a bead carrying labels may not be drained for
-// unattended work in repo (needs-spec, needs-human, or a server or repository
-// never_unattended token, matched through selection.LabelTokens), or "".
+// unattended work in repo (needs-spec, needs-human, or a never_unattended
+// token from neverUnattendedTokens, matched through selection.LabelTokens),
+// or "".
 func (s *Server) guardrailViolation(repo hubstore.Repo, labels []string) string {
-	for _, g := range guardedLabels {
-		if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), g) }) {
-			return "carries " + g
-		}
-	}
+	return supervisorflows.UnattendedLabelGuardrail(labels, s.neverUnattendedTokens(repo))
+}
+
+// neverUnattendedTokens returns every never_unattended token that applies to
+// repo: the server's [guardrails], the repository's guardrails
+// (GuardrailsForRepo) and Options.NeverUnattended. Drain admission, dispatch
+// and the blanket deploy guardrail read this one set.
+func (s *Server) neverUnattendedTokens(repo hubstore.Repo) []string {
 	never := slices.Clone(s.opts.Guardrails.NeverUnattended)
 	if s.opts.GuardrailsForRepo != nil {
 		never = append(never, s.opts.GuardrailsForRepo(repo).NeverUnattended...)
 	}
-	for _, tok := range never {
-		tok = strings.ToLower(strings.TrimSpace(tok))
-		if tok == "" {
-			continue
-		}
-		for _, l := range labels {
-			if _, hit := selection.LabelTokens(l)[tok]; hit {
-				return fmt.Sprintf("matches the never_unattended guardrail %q", tok)
-			}
-		}
+	if s.opts.NeverUnattended != nil {
+		never = append(never, s.opts.NeverUnattended(repo)...)
 	}
-	return ""
+	return never
 }
 
 // beadReader returns repo's optional tracker read surface, or nil.
@@ -1202,6 +1241,30 @@ type depEdit struct {
 }
 
 // updateStep is one tracker edit of a bead update, named for the audit row.
+// guardrailLabelRemoval returns the first of remove that is a guardrail
+// label (needs-spec, needs-human, or a server or repository
+// never_unattended token, in any form the label guardrail matches) or a
+// deploy label (any form selection.IsDeployBead matches) with why, when the
+// caller is not a person (RoleAdmin), or "". A guardrail label holds a bead
+// back from unattended work and from a blanket deploy grant, so only the
+// governed unblock route (with its approval) or a person removes it. The
+// deploy label gates that unblock route: removing it would let a supervisor
+// unblock the bead ungated and then add it back.
+func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remove []string) (label, why string) {
+	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
+		return "", ""
+	}
+	for _, l := range remove {
+		if why := s.beadLabelGuardrail(repo, beads.Record{Labels: []string{l}}); why != "" {
+			return l, why
+		}
+		if selection.IsDeployBead(selection.ParseBead(beads.Record{Labels: []string{l}})) {
+			return l, "marks a deploy bead, which the unblock route gates on a person's approval"
+		}
+	}
+	return "", ""
+}
+
 type updateStep struct {
 	name string
 	fn   func() error
@@ -1257,6 +1320,14 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad-request", "labels must be non-blank single-line strings")
 			return
 		}
+	}
+	if label, why := s.guardrailLabelRemoval(r, repo, body.RemoveLabels); label != "" {
+		ev := AuditEvent{Repo: repo.HubRepoID, Action: actionBeadUpdate, Target: r.PathValue("beadId"),
+			Detail: map[string]any{"removeLabels": body.RemoveLabels, "guardrailLabel": label}}
+		s.deny(w, r, ev, http.StatusConflict, "guardrail-label", fmt.Sprintf(
+			"removing label %q (it %s) is not a plain bead update: a parked bead is unparked through "+
+				"POST /api/v1/repos/{repoId}/beads/{beadId}/unblock with its approval, and any other guardrail label is a person's to remove", label, why))
+		return
 	}
 	bw := s.beadWriterOr503(w, repo)
 	if bw == nil {
@@ -1395,6 +1466,15 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 	if selection.IsDeployBead(selection.ParseBead(rec)) {
 		return "deploy"
 	}
+	if tok := s.neverUnattendedToken(repo, rec); tok != "" {
+		return "never_unattended:" + tok
+	}
+	return ""
+}
+
+// neverUnattendedToken returns the first of repo's never_unattended tokens
+// (Options.NeverUnattended) that one of rec's labels carries, or "".
+func (s *Server) neverUnattendedToken(repo hubstore.Repo, rec beads.Record) string {
 	if s.opts.NeverUnattended == nil {
 		return ""
 	}
@@ -1405,7 +1485,7 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 		}
 		for _, l := range rec.Labels {
 			if _, ok := selection.LabelTokens(l)[tok]; ok {
-				return "never_unattended:" + tok
+				return tok
 			}
 		}
 	}
@@ -1414,20 +1494,39 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 
 // unblockApproval checks a gated bead's approved decision: an approved
 // approval of repo whose TargetRef is the bead (approvalID, when set, must be
-// that card). It returns the 409 code and message of a refusal, or "" with
+// that card), approved by a person: a card the deploy flow settled under a
+// blanket grant (blanketSettledCard) never admits an unblock. It returns the 409 code and message of a refusal, or "" with
 // the approval id that admits the unblock.
-func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo, beadID, approvalID string) (id, code, msg string, err error) {
+//
+// allowed, when set, reports whether the caller may see a card of another
+// repository: a card it may not see is answered exactly like an unknown id,
+// so the refusal names neither its repository nor its target.
+func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo, beadID, approvalID string, allowed func(hubRepoID string) (bool, error)) (id, code, msg string, err error) {
 	if approvalID != "" {
+		notFound := "no such approval: " + approvalID
 		a, gerr := st.GetApproval(ctx, approvalID)
 		switch {
 		case errors.Is(gerr, hubstore.ErrApprovalNotFound):
-			return "", "approval-mismatch", "no such approval: " + approvalID, nil
+			return "", "approval-mismatch", notFound, nil
 		case gerr != nil:
 			return "", "", "", gerr
+		}
+		if a.HubRepoID != repo.HubRepoID && allowed != nil {
+			ok, aerr := allowed(a.HubRepoID)
+			switch {
+			case aerr != nil:
+				return "", "", "", aerr
+			case !ok:
+				return "", "approval-mismatch", notFound, nil
+			}
+		}
+		switch {
 		case a.HubRepoID != repo.HubRepoID || a.TargetRef != beadID:
 			return "", "approval-mismatch", fmt.Sprintf("approval %s targets %s in %s, not %s in %s", a.ApprovalID, a.TargetRef, a.HubRepoID, beadID, repo.HubRepoID), nil
 		case a.Status != hubstore.ApprovalApproved:
 			return "", "approval-required", fmt.Sprintf("approval %s for %s is %s, not approved", a.ApprovalID, beadID, a.Status), nil
+		case blanketSettledCard(a):
+			return "", "approval-required", fmt.Sprintf("approval %s for %s was settled under the blanket deploy grant, not by a person", a.ApprovalID, beadID), nil
 		}
 		return a.ApprovalID, "", "", nil
 	}
@@ -1436,7 +1535,7 @@ func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo,
 		return "", "", "", lerr
 	}
 	for _, a := range list {
-		if a.TargetRef == beadID {
+		if a.TargetRef == beadID && !blanketSettledCard(a) {
 			return a.ApprovalID, "", "", nil
 		}
 	}
@@ -1506,7 +1605,11 @@ func (s *Server) handleBeadUnblock(w http.ResponseWriter, r *http.Request) {
 	}
 	if gate := s.unblockGate(repo, rec); gate != "" {
 		detail["gate"] = gate
-		approval, code, msg, err := unblockApproval(r.Context(), st, repo, id, body.ApprovalID)
+		var allowed func(string) (bool, error)
+		if p, _ := PrincipalFrom(r.Context()); !p.AllowsRepo("") {
+			allowed = func(hubRepoID string) (bool, error) { return principalAllowsHubRepo(r, st, hubRepoID) }
+		}
+		approval, code, msg, err := unblockApproval(r.Context(), st, repo, id, body.ApprovalID, allowed)
 		switch {
 		case err != nil:
 			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
@@ -1874,7 +1977,10 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Override {
 		if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
-			ev.Detail = map[string]any{"headSha": body.HeadSHA, "override": true, "readinessCode": code}
+			detail := map[string]any{"headSha": body.HeadSHA, "override": true, "readinessCode": code}
+			reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, detail)
+			ev.Detail = detail
+			applyOwnerConflictDetail(&ev, own)
 			s.deny(w, r, ev, http.StatusConflict, code, reason)
 			return
 		}
@@ -1888,6 +1994,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		detail["override"] = true
 	}
 	ev.Detail = detail
+	applyOwnerConflictDetail(&ev, own)
 	if err := prs.MergePR(r.Context(), repo, req); err != nil {
 		if errors.Is(err, acceptance.ErrAcceptanceBlocked) {
 			s.acceptanceRefusal(w, r, ev, err)
@@ -2004,6 +2111,7 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Detail = map[string]any{"headSha": pr.HeadSHA, "baseRef": pr.BaseRef, "baseSha": pr.BaseSHA}
+	applyOwnerConflictDetail(&ev, own)
 	err := prs.UpdateBranch(r.Context(), repo, pr.Number, pr.HeadSHA)
 	now := s.auth.now()
 	var rl *supervisorforge.RateLimitError
@@ -2219,6 +2327,7 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		s.failInternal(w, r, ev, err)
 		return
 	}
+	prevHold, prevReason := rt.DeployHold, rt.HoldReason
 	if body.DeployHold != nil {
 		rt.DeployHold = *body.DeployHold
 	}
@@ -2247,7 +2356,18 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	if rt.DeployHold != prevHold || (rt.DeployHold && rt.HoldReason != prevReason) {
+		s.deployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
+	}
 	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
+}
+
+// deployHoldChanged tells the dashboard (SSE deploy-auth) and hubRepoID's
+// connected workers (DeployAuthState) that the deploy_hold a blanket deploy
+// authorization is evaluated against changed.
+func (s *Server) deployHoldChanged(ctx context.Context, hubRepoID string) {
+	s.publish(ChangeDeployAuth, hubRepoID)
+	s.svc.BroadcastDeployAuth(ctx, hubRepoID)
 }
 
 // ---- deploy ----
@@ -2326,6 +2446,24 @@ func deployApproval(ctx context.Context, st hubstore.Store, hubRepoID, target, a
 	return hubstore.Approval{}, false, nil
 }
 
+// deployRejected reports whether an operator explicitly rejected the deploy:
+// the cited card (state) is rejected, or, when the supervisor named an
+// approvalID, the newest non-withdrawn deploy card of target and adapter is.
+// Citing an older card never sidesteps a newer rejection.
+func deployRejected(ctx context.Context, st hubstore.Store, hubRepoID, target, adapter string, state hubdeploy.ApprovalState, approvalID string) (bool, error) {
+	if state == hubdeploy.ApprovalRejected {
+		return true, nil
+	}
+	if approvalID == "" {
+		return false, nil
+	}
+	newest, found, err := deployApproval(ctx, st, hubRepoID, target, adapter, "")
+	if err != nil {
+		return false, err
+	}
+	return found && newest.Status == hubstore.ApprovalRejected, nil
+}
+
 // approvalAdapter is the deploy adapter recorded on a deploy approval card,
 // or "" when none is recorded.
 func approvalAdapter(a hubstore.Approval) string {
@@ -2400,8 +2538,11 @@ func deployApprovalMatches(a hubstore.Approval, hubRepoID, target, adapter strin
 // handleDeploy serves POST /api/v1/repos/{repoId}/deploy: run one trusted
 // server-config deploy adapter. It is refused 409 while deploy_hold is set,
 // or while the deploy needs approval (adapter require_approval or a
-// high-blast-radius change) and its card is not approved; a deploy refused
-// for want of any card opens a pending one for a human to decide.
+// high-blast-radius change) and neither its card is approved nor a live
+// blanket deploy authorization covers it; a deploy refused for want of any
+// card opens a pending one for a human to decide. deploy_hold and the blanket
+// grant are both re-read live immediately before the executor runs, and an
+// explicitly rejected card is never overridden by a blanket grant.
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.actionRepo(w, r, actionDeploy)
 	if !ok {
@@ -2455,6 +2596,20 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
+	}
+	if p, _ := PrincipalFrom(r.Context()); found && approval.HubRepoID != repo.HubRepoID && !p.AllowsRepo("") {
+		// A card the caller may not see answers like an unknown id.
+		visible, aerr := principalAllowsHubRepo(r, st, approval.HubRepoID)
+		switch {
+		case aerr != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", aerr.Error())
+			return
+		case !visible:
+			s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+body.ApprovalID)
+			return
+		}
+	}
+	switch {
 	case found && !deployApprovalMatches(approval, repo.HubRepoID, target, body.Adapter):
 		s.deny(w, r, ev, http.StatusConflict, "approval-mismatch",
 			fmt.Sprintf("approval %s is not a deploy approval of adapter %s for %s in %s", approval.ApprovalID, body.Adapter, target, repo.HubRepoID))
@@ -2473,7 +2628,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if commit != "" {
 		detail["commit"] = commit
 	}
-	if !rt.DeployHold {
+	// held is the first read's hold: the commit check is skipped under it,
+	// so the deploy stays refused with deploy-hold even if the hold is
+	// lifted before the last read (fail closed: an unverified commit never
+	// runs).
+	held := rt
+	if !held.DeployHold {
 		if commit == "" {
 			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", "deploy requires a commit SHA on the default branch")
 			return
@@ -2495,14 +2655,112 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := hubdeploy.ApprovalNone
+	blanketSettled := false
 	if found {
+		if blanketSettledCard(approval) {
+			// A settled card a person cannot decide defers to the fresh
+			// card a refusal opened after it, so retries citing it reuse
+			// that one card and a person's decision of it governs.
+			successor, ok, err := deploySuccessor(r.Context(), st, repo.HubRepoID, target, body.Adapter, commit, approval)
+			if err != nil {
+				s.failInternal(w, r, ev, err)
+				return
+			}
+			if ok {
+				approval = successor
+			}
+		}
 		state = hubdeploy.ApprovalState(approval.Status)
 		detail["approvalId"], detail["approval"] = approval.ApprovalID, approval.Status
+		if blanketSettledCard(approval) {
+			// A card the deploy flow settled under a blanket grant is no
+			// person's approval: it stands only while the grant is live and
+			// the bead clears the label guardrail, both re-checked below.
+			state = hubdeploy.ApprovalNone
+			detail["blanketSettled"] = true
+			blanketSettled = true
+		}
 	}
-	res, err := s.opts.Deployer.Execute(r.Context(), hubdeploy.Request{
+	rejected, err := deployRejected(r.Context(), st, repo.HubRepoID, target, body.Adapter, state, strings.TrimSpace(body.ApprovalID))
+	if err != nil {
+		s.failInternal(w, r, ev, err) // never echo database error text
+		return
+	}
+	// A person's approval needs no blanket grant, so its deploy skips the
+	// grant's tracker reads. Otherwise, when a grant is live now, vet it
+	// first: those reads may wait on a slow tracker, so the hold and the
+	// grant that decide the deploy are read again after them, below.
+	blanketChecked, blanketWhy := false, ""
+	if state != hubdeploy.ApprovalApproved {
+		pre, err := s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected)
+		if err != nil {
+			s.failInternal(w, r, ev, err)
+			return
+		}
+		if pre != nil {
+			// A blanket grant never stands in for a person on a guarded
+			// bead, nor for one another bead's guarded or rejected card
+			// holds back.
+			blanketWhy, err = s.blanketGuardrail(r.Context(), st, repo, body, commit)
+			if err != nil {
+				s.failInternal(w, r, ev, err) // never echo database error text
+				return
+			}
+			blanketChecked = true
+		}
+	}
+	// Release ownership was read before the commit check, which may wait on
+	// git: an admin taking ownership meanwhile must still stop this deploy.
+	// An unreadable record refuses a non-admin caller (fail closed).
+	own, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
+	// Live reads last, right before the executor: a hold set or a grant
+	// revoked since the card settled, or during the reads above, must stop
+	// this deploy.
+	rt, err = releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.failInternal(w, r, ev, err)
+		return
+	}
+	if held.DeployHold && !rt.DeployHold {
+		rt = held
+	}
+	var blanket *hubstore.DeployAuth
+	if state != hubdeploy.ApprovalApproved {
+		if blanket, err = s.liveBlanketGrant(r.Context(), st, repo.HubRepoID, rejected); err != nil {
+			s.failInternal(w, r, ev, err)
+			return
+		}
+	}
+	switch {
+	case blanket == nil:
+	case !blanketChecked:
+		// The grant became live after the guardrail reads were skipped:
+		// it is not vetted, so it does not apply (fail closed).
+		detail["blanketRefused"] = "the grant became active while the deploy was being checked"
+		blanket = nil
+	case blanketWhy != "":
+		detail["blanketRefused"] = blanketWhy
+		blanket = nil
+	}
+	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
-	})
+	}
+	if blanket != nil {
+		req.BlanketAuth, req.BlanketGrantID = true, blanket.GrantID
+		if state != hubdeploy.ApprovalApproved && !rt.DeployHold {
+			detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
+		}
+	}
+	res, err := s.opts.Deployer.Execute(r.Context(), req)
+	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
+		s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
+	}
 	var failed *hubdeploy.FailedError
 	switch {
 	case errors.Is(err, hubdeploy.ErrDeployHold):
@@ -2519,7 +2777,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusNotFound, "unknown-adapter", err.Error())
 		return
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
-		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found, res, err)
+		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found && !blanketSettled, res, err)
 		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut
@@ -2577,7 +2835,11 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.BeadID != "" {
 		if bw, berr := s.beadWriter(repo); berr == nil {
-			if nerr := bw.Note(body.BeadID, fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))); nerr != nil {
+			msg := fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))
+			if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket {
+				msg += fmt.Sprintf(" under blanket deploy authorization (grant %s)", req.BlanketGrantID)
+			}
+			if nerr := bw.Note(body.BeadID, msg); nerr != nil {
 				s.log.Warn("deploy bead note failed", "bead", body.BeadID, "err", nerr)
 			}
 		}
@@ -2586,26 +2848,69 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
+// blanketSettledCard reports whether a is a deploy card the deploy flow
+// approved under a blanket grant rather than a person's decision.
+func blanketSettledCard(a hubstore.Approval) bool {
+	return a.Status == hubstore.ApprovalApproved && a.DecidedBy == ActorHubSupervisor &&
+		supervisorflows.IsBlanketApprovalNote(a.DecisionNote)
+}
+
+// approvalLister lists hub_approvals rows oldest first.
+type approvalLister interface {
+	ListApprovals(ctx context.Context, f hubstore.ApprovalFilter) ([]hubstore.Approval, error)
+}
+
+// DeploySuccessor finds the card that supersedes the blanket-settled deploy
+// card settled for the server-hosted DeployRunner, as the deploy route does:
+// the newest non-withdrawn deploy card of target, adapter and commit listed
+// after settled that is not itself settled under a grant. ok=false means none
+// exists, and settled still governs.
+func DeploySuccessor(ctx context.Context, st approvalLister, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
+	successor, ok, err := deploySuccessor(ctx, st, hubRepoID, target, adapter, commit, settled)
+	if err != nil || !ok || blanketSettledCard(successor) {
+		return hubstore.Approval{}, false, err
+	}
+	return successor, true, nil
+}
+
+// deploySuccessor finds the card that supersedes a blanket-settled deploy
+// card: the newest non-withdrawn deploy card of target, adapter and commit
+// listed after settled. ok=false means none exists yet.
+func deploySuccessor(ctx context.Context, st approvalLister, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
+	list, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: hubRepoID, Kind: approvalKindDeploy})
+	if err != nil {
+		return hubstore.Approval{}, false, err
+	}
+	after := slices.IndexFunc(list, func(a hubstore.Approval) bool { return a.ApprovalID == settled.ApprovalID })
+	if after < 0 {
+		return hubstore.Approval{}, false, nil
+	}
+	for i := len(list) - 1; i > after; i-- {
+		a := list[i]
+		if a.TargetRef != target || a.Status == hubstore.ApprovalWithdrawn || !commitSHAsMatch(commit, approvalCommit(a)) {
+			continue
+		}
+		if recorded := approvalAdapter(a); recorded != "" && recorded != adapter {
+			continue
+		}
+		return a, true, nil
+	}
+	return hubstore.Approval{}, false, nil
+}
+
 // deployNeedsApproval answers a deploy refused for want of approval: 409,
-// opening a pending card when the target has none yet.
+// opening a pending card when found is false (the target has no card yet, or
+// its governing card was settled under a blanket grant and so cannot be
+// decided by a person).
 func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
 	body deployRequest, commit, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
 ) {
 	if !found {
-		details, _ := json.Marshal(map[string]any{
-			"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
-			"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
-		})
-		created, err := st.PutApproval(r.Context(), hubstore.Approval{
-			HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy, TargetRef: target,
-			Summary: fmt.Sprintf("Deploy %s for %s", body.Adapter, target), DetailsJSON: string(details), CreatedAt: s.auth.now(),
-		})
-		if err != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "deploy needs approval and no approval card could be opened: "+err.Error())
+		opened, ok := s.openDeployCard(w, r, st, repo, ev, body, commit, target, approval, res)
+		if !ok {
 			return
 		}
-		approval = created
-		s.publish(ChangeApprovals, repo.HubRepoID)
+		approval = opened
 	}
 	ev.Outcome, ev.Reason = AuditDenied, cause.Error()
 	if m, ok := ev.Detail.(map[string]any); ok {
@@ -2620,11 +2925,93 @@ func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st 
 	}{"approval-required", cause.Error(), approval.ApprovalID, approval.Status})
 }
 
+// openDeployCard returns the pending card a deploy refused for want of
+// approval names. When the refused card was settled under a blanket grant,
+// it reuses a fresh card a concurrent retry opened after it; otherwise it
+// opens one. ok=false means it already answered 500.
+func (s *Server) openDeployCard(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
+	body deployRequest, commit, target string, settled hubstore.Approval, res hubdeploy.Result,
+) (hubstore.Approval, bool) {
+	// Serialize find-then-open so concurrent retries past the same settled
+	// card open one fresh card; held only across the store list and put.
+	s.deployCardMu.Lock()
+	defer s.deployCardMu.Unlock()
+	if blanketSettledCard(settled) {
+		successor, ok, err := deploySuccessor(r.Context(), st, repo.HubRepoID, target, body.Adapter, commit, settled)
+		if err != nil {
+			s.failInternal(w, r, ev, err)
+			return hubstore.Approval{}, false
+		}
+		if ok && !blanketSettledCard(successor) {
+			return successor, true
+		}
+	}
+	details, _ := json.Marshal(map[string]any{
+		"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
+		"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
+	})
+	created, err := st.PutApproval(r.Context(), hubstore.Approval{
+		HubRepoID: repo.HubRepoID, Kind: approvalKindDeploy, TargetRef: target,
+		Summary: fmt.Sprintf("Deploy %s for %s", body.Adapter, target), DetailsJSON: string(details), CreatedAt: s.auth.now(),
+	})
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", "deploy needs approval and no approval card could be opened: "+err.Error())
+		return hubstore.Approval{}, false
+	}
+	s.publish(ChangeApprovals, repo.HubRepoID)
+	return created, true
+}
+
 // ---- approvals ----
+
+// principalAllowsHubRepo reports whether r's principal may act for the hub
+// repository hubRepoID, resolved to its owner/repo name. A wildcard scope
+// allows every id; otherwise an unknown repository is refused (fail closed,
+// no existence oracle).
+func principalAllowsHubRepo(r *http.Request, st hubstore.Store, hubRepoID string) (bool, error) {
+	p, ok := PrincipalFrom(r.Context())
+	if !ok {
+		return false, nil
+	}
+	if p.AllowsRepo("") {
+		return true, nil
+	}
+	if st == nil || hubRepoID == "" {
+		// No store to resolve it, or a row without a repository: only an
+		// all-repo token sees it.
+		return false, nil
+	}
+	repo, err := st.GetRepo(r.Context(), hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return p.AllowsRepo(repo.RepoName), nil
+}
+
+// hubRepoScope returns a filter for list routes keyed by hub_repo_id: it
+// reports whether r's principal may see rows of a hub repository, resolving
+// each repository once. A lookup error hides the rows (fail closed).
+func hubRepoScope(r *http.Request, st hubstore.Store) func(hubRepoID string) bool {
+	verdicts := map[string]bool{}
+	return func(hubRepoID string) bool {
+		ok, seen := verdicts[hubRepoID]
+		if !seen {
+			var err error
+			ok, err = principalAllowsHubRepo(r, st, hubRepoID)
+			ok = ok && err == nil
+			verdicts[hubRepoID] = ok
+		}
+		return ok
+	}
+}
 
 var approvalStatuses = []string{hubstore.ApprovalPending, hubstore.ApprovalApproved, hubstore.ApprovalRejected, hubstore.ApprovalWithdrawn}
 
-// handleApprovalList serves GET /api/v1/approvals?hub_repo_id=&status=&kind=.
+// handleApprovalList serves GET /api/v1/approvals?hub_repo_id=&status=&kind=,
+// filtered to the cards whose repository the caller's token allows.
 func (s *Server) handleApprovalList(w http.ResponseWriter, r *http.Request) {
 	st := s.tokenStore(w)
 	if st == nil {
@@ -2641,11 +3028,14 @@ func (s *Server) handleApprovalList(w http.ResponseWriter, r *http.Request) {
 		s.writeInternal(w, err)
 		return
 	}
+	allowed := hubRepoScope(r, st)
 	out := struct {
 		Approvals []approvalView `json:"approvals"`
 	}{Approvals: make([]approvalView, 0, len(list))}
 	for _, a := range list {
-		out.Approvals = append(out.Approvals, newApprovalView(a))
+		if allowed(a.HubRepoID) {
+			out.Approvals = append(out.Approvals, newApprovalView(a))
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -2657,8 +3047,10 @@ type approvalDecideRequest struct {
 }
 
 // handleApprovalDecide serves POST /api/v1/approvals/{approvalId}/decide
-// (human only). The first decision wins (409 afterwards). Approving a
-// release-train card opens the capability window. The decision wakes the
+// (human only). The token's repository scope must cover the card's
+// repository; otherwise, for every kind, it answers 404 approval-not-found
+// like an unknown id (audited denied). The first decision wins (409
+// afterwards). Approving a release-train card opens the capability window. The decision wakes the
 // connected supervisors and the server flow waiting on it.
 func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	if !s.requireHuman(w, r) {
@@ -2698,6 +3090,17 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Repo = a.HubRepoID
+	// One repository-scope check for every card kind, before any
+	// kind-specific path can act on the card or its plan. A card the caller
+	// may not see answers exactly like an unknown id (no existence oracle).
+	switch allowed, aerr := principalAllowsHubRepo(r, st, a.HubRepoID); {
+	case aerr != nil:
+		s.failInternal(w, r, ev, aerr)
+		return
+	case !allowed:
+		s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+id)
+		return
+	}
 	if a.Kind == approvalKindRenovateMerge && status == hubstore.ApprovalApproved {
 		s.decideRenovateMergeApproval(w, r, st, a, body.Note, ev)
 		return
@@ -2873,13 +3276,15 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
-		mergeEv.Detail = map[string]any{
+		detail := map[string]any{
 			"approvalId":    a.ApprovalID,
 			"headSha":       details.HeadSHA,
 			"method":        method,
 			"gate":          details.Gate,
 			"readinessCode": code,
 		}
+		reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, detail)
+		mergeEv.Detail = detail
 		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
 		return
 	}
@@ -2895,7 +3300,11 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		HumanOverride: true,
 	}
 	if err := s.applyReleaseControl(r.Context(), st, repo, rt, pr.ChecksState, &req); err != nil {
-		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", "internal error")
+		s.failInternal(w, r, mergeEv, err)
+		return
+	}
+	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
+		s.failInternal(w, r, mergeEv, err)
 		return
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
@@ -3028,22 +3437,12 @@ func (s *Server) handleReleasePRList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	p, _ := PrincipalFrom(r.Context())
-	allowed := map[string]bool{} // hubRepoID -> verdict, so each repo is resolved once
+	allowed := hubRepoScope(r, st)
 	out := struct {
 		ReleasePRs []releasePRView `json:"releasePrs"`
 	}{ReleasePRs: make([]releasePRView, 0, len(list))}
 	for _, row := range list {
-		ok, seen := allowed[row.HubRepoID]
-		if !seen {
-			ok = p.AllowsRepo("")
-			if !ok {
-				repo, gerr := st.GetRepo(r.Context(), row.HubRepoID)
-				ok = gerr == nil && p.AllowsRepo(repo.RepoName)
-			}
-			allowed[row.HubRepoID] = ok
-		}
-		if ok {
+		if allowed(row.HubRepoID) {
 			out.ReleasePRs = append(out.ReleasePRs, newReleasePRView(row))
 		}
 	}
@@ -3120,6 +3519,7 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
+	applyOwnerConflictDetail(&mergeEv, own)
 	// Fast-fail before the forge round trip; re-checked under releaseMergeMu
 	// right before the approval is resolved.
 	if blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber); err != nil {
@@ -3164,7 +3564,10 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	}
 	allowNoChecks := s.opts.ReleaseAllowNoChecks != nil && s.opts.ReleaseAllowNoChecks(repo)
 	if ready, code, reason := releasetrain.CheckMergeReadinessWithOptions(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus, allowNoChecks); !ready {
-		mergeEv.Detail = mergeDetail(map[string]any{"readinessCode": code})
+		extra := map[string]any{"readinessCode": code}
+		reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, extra)
+		mergeEv.Detail = mergeDetail(extra)
+		applyOwnerConflictDetail(&mergeEv, own)
 		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
 		return
 	}
@@ -3182,6 +3585,10 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		HoldSetByHub:  holdReq.HoldSetByHub,
 		Plan:          holdReq.Plan,
 		ChecksState:   holdReq.ChecksState,
+	}
+	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
+		s.failInternal(w, r, mergeEv, err)
+		return
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		s.gateRefusal(w, r, mergeEv, err)
@@ -3386,7 +3793,7 @@ func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Limit = n
 	}
-	rows, err := st.ListAudit(r.Context(), f)
+	rows, err := s.scopedAudit(r, st, f)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -3402,6 +3809,50 @@ func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// scopedAudit lists the audit rows f matches that r's principal may see. An
+// all-repo token sees every row, including the global ones without a
+// repository. A narrower token sees only the rows of its repositories: a
+// named repository outside its scope is an empty list, and without one each
+// allowed repository is queried and the pages merged newest first, so the
+// limit still fills.
+func (s *Server) scopedAudit(r *http.Request, st hubstore.Store, f hubstore.AuditFilter) ([]hubstore.AuditEntry, error) {
+	p, ok := PrincipalFrom(r.Context())
+	if ok && p.AllowsRepo("") {
+		return st.ListAudit(r.Context(), f)
+	}
+	if f.HubRepoID != "" {
+		allowed, err := principalAllowsHubRepo(r, st, f.HubRepoID)
+		if err != nil || !allowed {
+			return nil, err
+		}
+		return st.ListAudit(r.Context(), f)
+	}
+	repos, err := st.ListRepos(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	var rows []hubstore.AuditEntry
+	for _, repo := range repos {
+		if !p.AllowsRepo(repo.RepoName) {
+			continue
+		}
+		rf := f
+		rf.HubRepoID = repo.HubRepoID
+		page, err := st.ListAudit(r.Context(), rf)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+	}
+	slices.SortFunc(rows, func(a, b hubstore.AuditEntry) int {
+		return cmp.Or(b.At.Compare(a.At), cmp.Compare(b.AuditID, a.AuditID))
+	})
+	if f.Limit > 0 && len(rows) > f.Limit {
+		rows = rows[:f.Limit]
+	}
+	return rows, nil
 }
 
 // ---- branch reset ----

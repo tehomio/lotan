@@ -45,7 +45,7 @@ type fakeRCForge struct {
 	commits  int
 	// onMerge runs after a merge, outside the lock.
 	onMerge func(repo string, n int)
-	// onListRuns runs before ListWorkflowRuns answers, outside the lock.
+	// onListRuns runs before ListWorkflowFileRuns answers, outside the lock.
 	onListRuns func()
 }
 
@@ -194,7 +194,7 @@ func (f *fakeRCForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha
 	return slices.Clone(f.shaRuns[sha]), nil
 }
 
-func (f *fakeRCForge) ListWorkflowRuns(_ context.Context, repo hubstore.Repo, workflow string, _ hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
+func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo, workflow string, _ hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
 	f.mu.Lock()
 	hook := f.onListRuns
 	f.mu.Unlock()

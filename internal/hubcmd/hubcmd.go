@@ -16,7 +16,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -26,7 +25,6 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/forge"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
@@ -38,6 +36,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -74,6 +73,12 @@ const (
 	envDoltPassword serverEnv = "LOTAN_SERVER_DOLT_PASSWORD"
 	envDoltTLS      serverEnv = "LOTAN_SERVER_DOLT_TLS"
 )
+
+// serverServiceName is lotan-server's default OTel service.name.
+const serverServiceName = "lotan-server"
+
+// telemetryShutdownTimeout bounds the final OTLP flush on exit.
+const telemetryShutdownTimeout = 5 * time.Second
 
 // defaultListen is loopback-only: exposing the hub beyond this machine is an
 // explicit --listen choice.
@@ -243,6 +248,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	// rate before the rollout, so every line passes the counter.
 	logs := NewLogCounter()
 	log := slog.New(logs.Wrap(slog.NewTextHandler(stderr, nil)))
+	// OTLP export is silent unless OTEL_EXPORTER_OTLP_* (or the user OTLP
+	// file) configures it, and never fatal: Install already reported its one
+	// line and returned disabled providers on error.
+	tel, _ := telemetry.Install(ctx, telemetry.Options{
+		Mode: telemetry.LongLived, ServiceName: serverServiceName, Component: telemetry.ComponentServer, Version: version,
+	})
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryShutdownTimeout)
+		defer cancel()
+		_ = tel.Shutdown(sctx)
+	}()
 	st, err := hubstore.Open(ctx, hubstore.Config{Driver: cfg.DBDriver, DSN: cfg.DBDSN})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: hub store: %v\n", program, err)
@@ -266,7 +282,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
-	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
+	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir, Log: log}
 	mirrorsFor(mirrors, forgeClient, forgeCfg)
 	loops, stopLoops := context.WithCancel(ctx)
 	defer stopLoops()
@@ -275,9 +291,25 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	// assigned before srv.Serve and the loops start, ahead of any request or
 	// loop that runs them.
 	var (
-		srv  *hubserver.Server
-		host *hubsupervisor.Host
+		srv      *hubserver.Server
+		host     *hubsupervisor.Host
+		closer   *hubcloseout.Runner
+		epicTips *epicTips
 	)
+	// A first clone completed: the supervisor's periodic runs, the epic
+	// closeout and the acceptance tip reads skipped that repository while it
+	// cloned, so they run again now.
+	mirrors.OnReady = func(hubRepoID string) {
+		if host != nil {
+			host.MirrorReady()
+		}
+		if closer != nil {
+			closer.Wake()
+		}
+		if epicTips != nil {
+			epicTips.mirrorReady(hubRepoID)
+		}
+	}
 	effectiveSup := DefaultSupervisorConfig()
 	if supCfg != nil {
 		effectiveSup = *supCfg
@@ -293,7 +325,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	// The dispatcher does not exist yet; a finished tip read wakes it through
 	// wakeDispatch, which is set before its loop (the only tip reader) starts.
 	var wakeDispatch func()
-	epicTips := newEpicTips(loops, mirrors, func() { wakeDispatch() }, log)
+	epicTips = newEpicTips(loops, mirrors, func() { wakeDispatch() }, log)
 	dispatchOpts := hubdispatch.Options{
 		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, AckTimeout: cfg.LeaseAckTimeout,
 		Interval: cfg.DispatchInterval, Log: log,
@@ -374,8 +406,21 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		prCloseout     *hubcloseout.PRCloseoutWorker
 		webhooks       *hubsupervisor.WebhookRegistry
 		defectWebhooks *hubsupervisor.DefectWebhookRegistry
+		devopsTargets  *hubsupervisor.ServerDevOpsTargets
 	)
 	if supCfg != nil {
+		devopsTargets = supCfg.devopsTargets(store, mirrors, func(hubRepoID string) {
+			if srv != nil {
+				srv.PublishDevOps(hubRepoID)
+			}
+		}, log)
+		if devopsTargets != nil {
+			srvOpts.DevOps = &devopsIngestHandler{
+				reg:     &hubsupervisor.DevOpsIngestRegistry{Repos: supCfg.DevOpsIngest},
+				targets: devopsTargets,
+				host:    func() *hubsupervisor.Host { return host },
+			}
+		}
 		srvOpts.Deployer = supCfg.deployer()
 		if supCfg.releasePipelineActive() {
 			srvOpts.ReleasePipelineEnabled = func(repo hubstore.Repo) bool {
@@ -428,7 +473,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srvOpts.Closeout = prCloseout
 	}
 	srv = hubserver.New(srvOpts)
-	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
+	closer = closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
 			Forge:          forgeClient,
@@ -443,7 +488,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			Host:           func() *hubsupervisor.Host { return host },
 			Fleet:          srv,
 			ReleaseControl: releaseLink,
-			Log:            log,
+			DevOps:         devopsTargets,
+			DevOpsMetrics: &hubsupervisor.MeterDevOpsMetrics{
+				Meter: tel.Meter(), Limiter: telemetry.NewDevOpsLabelLimiter(),
+			},
+			Log: log,
 		}); err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
@@ -478,12 +527,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 // bare full mirrors, the server's pure-Go GitHub forge (forgeClient; nil
 // means none is configured),
 // and the trusted release policy of sup, then the built-in and user-global
-// release policy (the hub holds no checkout, so a repository's own files are
-// never read), and sup's epic acceptance policy.
+// release policy (~/.lotan/overlay/lifecycle.toml; the hub holds no checkout,
+// so a repository's own files are never read), and sup's epic acceptance
+// policy.
 func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, sup SupervisorConfig, interval time.Duration, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
-		globalDir = filepath.Join(home, fspath.AppDirName)
+		globalDir = config.UserLayout(home).UserLayerDir
 	}
 	return hubcloseout.New(hubcloseout.Options{
 		Store:   st,

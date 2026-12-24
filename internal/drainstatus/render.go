@@ -11,7 +11,7 @@ import (
 // Text renders the report in its fixed human format.
 func (r Report) Text() string {
 	if len(r.Entries) == 0 {
-		return "no drain is active\n"
+		return "no drain is active\n" + r.DeployAuth.Line()
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "mode: %s, %d drain(s)\n", r.Mode, len(r.Entries))
@@ -26,6 +26,13 @@ func (r Report) Text() string {
 			b.WriteString(", done")
 		}
 		b.WriteString("\n")
+		if len(e.WaitingOn) > 0 {
+			parts := make([]string, len(e.WaitingOn))
+			for i, w := range e.WaitingOn {
+				parts[i] = w.Waiting()
+			}
+			fmt.Fprintf(&b, "  waiting on: %s\n", strings.Join(parts, ", "))
+		}
 		if e.Closeout != nil {
 			b.WriteString("  " + e.Closeout.Line() + "\n")
 		}
@@ -59,7 +66,63 @@ func (r Report) Text() string {
 			fmt.Fprintf(&b, "  note: %s\n", e.Note)
 		}
 	}
+	b.WriteString(r.DeployAuth.Line())
 	return b.String()
+}
+
+// Line renders the deploy authorization as one `deploy-auth: ...` line with a
+// trailing newline: its expiry (or no expiry) and note, or BLOCKED BY DEPLOY
+// HOLD when a hold stops an active grant. A nil receiver renders "".
+func (d *DeployAuth) Line() string {
+	if d == nil {
+		return ""
+	}
+	return LineFor(d.Active, d.DeployHold, d.HoldReason, d.GrantID, d.ExpiresAt, d.NoExpiry, d.Note) + "\n"
+}
+
+// LineFor is the one deploy-auth summary line, without a newline, shared by
+// every surface (standalone and hub status). A hold with no active grant
+// still reads as held.
+func LineFor(active, hold bool, holdReason, grantID, expiresAt string, noExpiry bool, note string) string {
+	var b strings.Builder
+	b.WriteString("deploy-auth: ")
+	switch {
+	case hold:
+		b.WriteString("BLOCKED BY DEPLOY HOLD")
+		if holdReason != "" {
+			b.WriteString(" (" + holdReason + ")")
+		}
+		if !active {
+			return b.String()
+		}
+		b.WriteString("; grant active, ")
+	case active:
+		b.WriteString("active, ")
+	default:
+		return b.String() + "none"
+	}
+	if noExpiry {
+		b.WriteString("no expiry")
+	} else {
+		b.WriteString("expires " + expiresAt)
+	}
+	if grantID != "" {
+		b.WriteString(" [" + grantID + "]")
+	}
+	if note != "" {
+		b.WriteString(" — " + note)
+	}
+	return b.String()
+}
+
+// Waiting renders a blocker the drain waits on as `id "Title" (status, Pn)`, or
+// `id (status, Pn)` when it has no title.
+func (b Blocker) Waiting() string {
+	ref := b.ID
+	if b.Title != "" {
+		ref += fmt.Sprintf(" %q", b.Title)
+	}
+	return fmt.Sprintf("%s (%s, P%d)", ref, b.Status, b.Priority)
 }
 
 // Line renders the closeout as one `closeout: <stage> ...` line: the stage,

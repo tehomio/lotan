@@ -66,8 +66,9 @@ func buildTiersReport(root string, top config.TopTier) *tiersPayload {
 }
 
 // tierOptionsFor is the four-layer ladder stack of cfg's repository: the core
-// ladder from its asset roots (the checkout, or ~/.lotan/user-assets in
-// stealth mode), the user-global, committed and home-local layers.
+// ladder from its asset roots (the source checkout, or ~/.lotan/user-assets in
+// a consumer repository), the user-global ~/.lotan/overlay layer, the
+// committed layer and the per-repository ~/.lotan/overlay/repos/<key> layer.
 func tierOptionsFor(cfg config.Config) tiers.LoadOptions {
 	roots, _ := assetroots.Load(cfg) // a layout failure yields the checkout's roots
 	return roots.TierLoadOptions()

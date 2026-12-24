@@ -35,6 +35,6 @@ context; not to follow the guidance those files already carry.
 - The need is a procedure or a role, not context: route to the skill or persona
   lifecycle and stop.
 - A linked sibling is missing: run `lotan verify`, then `lotan update
-  --assets-only` (`--user` for a home install).
+  --assets-only`.
 
 </stop-conditions>

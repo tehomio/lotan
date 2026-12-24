@@ -14,10 +14,12 @@ import (
 
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/devops"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -58,6 +60,26 @@ func deployCommitCheck(mirrors *hubcloseout.Mirrors) func(context.Context, hubst
 			return fmt.Errorf("%w: %w", hubdeploy.ErrCommitNotOnDefaultBranch, err)
 		}
 		return err
+	}
+}
+
+// neverUnattendedFor resolves a repository's never_unattended guardrail
+// tokens (top-level and per-repository) through repos. A failed repository
+// lookup is returned as an error rather than the top-level tokens alone: the
+// repository's own tokens are keyed by its owner/name, so dropping them would
+// let a guarded bead pass (the caller fails closed).
+func (c SupervisorConfig) neverUnattendedFor(repos interface {
+	GetRepo(ctx context.Context, id string) (hubstore.Repo, error)
+},
+) func(string) ([]string, error) {
+	return func(hubRepoID string) ([]string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
+		defer cancel()
+		repo, err := repos.GetRepo(ctx, hubRepoID)
+		if err != nil {
+			return nil, fmt.Errorf("looking up repository %s: %w", hubRepoID, err)
+		}
+		return c.neverUnattended(repo), nil
 	}
 }
 
@@ -137,6 +159,61 @@ func (h *alertWebhookHandler) Ingest(ctx context.Context, source string, msgs []
 		}
 	}
 	return host.IngestAlertWebhook(ctx, source, filled)
+}
+
+// devopsTargets builds the DevOps flow's server targets (committed SLOs read
+// from the bare mirrors under the [repos."owner/repo".devops] overrides), or
+// nil when neither [flows.devops] nor any [devops.ingest] entry is
+// configured. onChange is told of every repository a DevOps run evaluated.
+func (c SupervisorConfig) devopsTargets(store hubstore.Store, mirrors *hubcloseout.Mirrors, onChange func(string), log *slog.Logger) *hubsupervisor.ServerDevOpsTargets {
+	if !c.DevOpsFlow && len(c.DevOpsIngest) == 0 {
+		return nil
+	}
+	return &hubsupervisor.ServerDevOpsTargets{
+		Repos: store,
+		Store: store,
+		SLO: &hubsupervisor.MirrorDevOpsSLOResolver{
+			Mirrors: mirrors,
+			Override: func(repo hubstore.Repo) map[string]any {
+				ov, _ := c.repoOverride(repo)
+				return ov.DevOps
+			},
+		},
+		Policy:     c.Supervisor.DevOps,
+		Guardrails: c.repoGuardrails,
+		OnChange:   onChange,
+		Log:        log,
+	}
+}
+
+// devopsIngestHandler bridges hubserver's DevOpsIngester (and its optional
+// DevOpsSLOSource) to the ingest registry, the DevOps targets and the
+// late-bound hubsupervisor.Host.
+type devopsIngestHandler struct {
+	reg     *hubsupervisor.DevOpsIngestRegistry
+	targets *hubsupervisor.ServerDevOpsTargets
+	host    func() *hubsupervisor.Host
+}
+
+var (
+	_ hubserver.DevOpsIngester  = (*devopsIngestHandler)(nil)
+	_ hubserver.DevOpsSLOSource = (*devopsIngestHandler)(nil)
+)
+
+func (h *devopsIngestHandler) AuthenticateIngest(ctx context.Context, repoName, token string) (bool, error) {
+	return h.reg.AuthenticateIngest(ctx, repoName, token)
+}
+
+func (h *devopsIngestHandler) IngestDevOpsReport(ctx context.Context, hubRepoID string, rep devops.Report) (hubserver.DevOpsIngestResult, error) {
+	host := h.host()
+	if host == nil {
+		return hubserver.DevOpsIngestResult{RunID: rep.RunID, Attempt: rep.Attempt}, errors.New("hubcmd: supervisor host is not initialized")
+	}
+	return host.IngestDevOpsReport(ctx, hubRepoID, rep)
+}
+
+func (h *devopsIngestHandler) DevOpsSLOTargets(ctx context.Context, hubRepoID string) ([]devops.SLOTarget, error) {
+	return h.targets.SLOTargets(ctx, hubRepoID)
 }
 
 // vaultMinter adapts the server's Vault client to the deploy executor's
@@ -448,11 +525,15 @@ type supervisorHostDeps struct {
 	// the controller built here; required when a repository enables release
 	// control.
 	ReleaseControl *releaseControlLink
-	Log            *slog.Logger
+	// DevOps is the DevOps flow's targets (nil without [flows.devops] or
+	// [devops.ingest]); DevOpsMetrics records its lotan.devops.* metrics.
+	DevOps        *hubsupervisor.ServerDevOpsTargets
+	DevOpsMetrics supervisorflows.DevOpsMetrics
+	Log           *slog.Logger
 }
 
 // supervisorHost builds the server-hosted flow host for all enabled flows
-// (vault, alerts, unblock, closeout, renovate, deploy), the release-train
+// (vault, alerts, unblock, closeout, renovate, deploy, devops), the release-train
 // watcher, the held-PR branch syncer and the Release Please PR manager, delivering wakes to connected supervisors through deps.Server and
 // publishing SSE updates through deps.Changes.
 func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor.Host, error) {
@@ -480,12 +561,16 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		flows = append(flows, &hubsupervisor.VaultFlow{Renewer: c.Vault})
 	}
 	if c.AlertsFlow {
-		flows = append(flows, &supervisorflows.AlertsFlow{
+		af := &supervisorflows.AlertsFlow{
 			StateStore:        &hubsupervisor.HubAlertsStateStore{Store: deps.Store},
 			Beads:             &hubsupervisor.DoltAlertBeads{Repos: deps.Store, Trackers: deps.Trackers},
 			FeedClient:        &supervisorflows.AlertsFeedClient{Home: ""},
 			GuardrailsForRepo: c.guardrailsForRepoRef(deps.Store),
-		})
+		}
+		if deps.Webhooks != nil {
+			af.WebhookSource = deps.Webhooks.Source
+		}
+		flows = append(flows, af)
 	}
 	if c.UnblockFlow {
 		src := &hubsupervisor.ServerUnblockSource{
@@ -534,6 +619,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Config:     sup.Renovate,
 			Guardrails: c.Guardrails,
 			Override:   c.renovateOverride,
+			Owners:     deps.Store,
 		}
 		flows = append(flows, &supervisorflows.RenovateFlow{
 			StateStore: &hubsupervisor.HubRenovateStateStore{Store: deps.Store},
@@ -588,6 +674,23 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
 			},
 		}
+		deployBeads := func(hubRepoID string) (hubsupervisor.DeployBeads, error) {
+			if deps.Trackers == nil {
+				return nil, errors.New("no bead tracker is configured")
+			}
+			bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
+			defer cancel()
+			repo, err := deps.Store.GetRepo(bctx, hubRepoID)
+			if err != nil {
+				return nil, err
+			}
+			return deps.Trackers(repo)
+		}
+		deployAdapter := c.deployAdapterForRepo(deps.Store)
+		// The flow settles a card under a blanket grant only past the deploy
+		// route's own check, so a deploy a person refused for one bead is
+		// never settled for another bead at the same commit.
+		approvals.BlanketGuard = hubsupervisor.NewBlanketGuard(deps.Store, deployBeads, c.neverUnattendedFor(deps.Store), deployAdapter)
 		flows = append(flows, &supervisorflows.DeployFlow{
 			Source: &hubsupervisor.ServerDeploySource{
 				Store:    deps.Store,
@@ -602,19 +705,23 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		})
 		if exec := c.deployExecutor(); exec != nil {
 			check := deployCommitCheck(deps.Mirrors)
-			exec.VerifyCommit = func(ctx context.Context, hubRepoID, commit string) error {
-				repo, err := deps.Store.GetRepo(ctx, hubRepoID)
-				if err != nil {
-					return err
-				}
-				return check(ctx, repo, commit)
-			}
 			deployRunner = &hubsupervisor.DeployRunner{
-				Executor:   exec,
+				Executor: exec,
+				// The runner, not the executor, verifies the commit: it waits on
+				// git before it reads the hold, grant, owner and labels that
+				// decide the deploy, so none of them goes stale during the wait.
+				VerifyCommit: func(ctx context.Context, hubRepoID, commit string) error {
+					repo, err := deps.Store.GetRepo(ctx, hubRepoID)
+					if err != nil {
+						return err
+					}
+					return check(ctx, repo, commit)
+				},
 				Approvals:  approvals,
 				Trains:     deps.Store,
+				DeployAuth: deps.Store,
 				Audit:      deps.Store,
-				Adapter:    c.deployAdapterForRepo(deps.Store),
+				Adapter:    deployAdapter,
 				PostDeploy: postDeployRun,
 				OnRegression: func(ctx context.Context, hubRepoID string, soak hubstore.DeploySoak, reason string) {
 					if h := lateHost(deps.Host); h != nil && defectsAdapt != nil {
@@ -623,17 +730,34 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 						}
 					}
 				},
-				Beads: func(hubRepoID string) (hubsupervisor.DeployBeads, error) {
-					bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
-					defer cancel()
-					repo, err := deps.Store.GetRepo(bctx, hubRepoID)
-					if err != nil {
-						return nil, err
-					}
-					return deps.Trackers(repo)
-				},
+				Beads:           deployBeads,
+				NeverUnattended: c.neverUnattendedFor(deps.Store),
 			}
 		}
+	}
+
+	if c.DevOpsFlow && deps.DevOps != nil {
+		flow := &supervisorflows.DevOpsFlow{
+			Targets:    deps.DevOps.Targets,
+			StateStore: &hubsupervisor.HubDevOpsStateStore{Store: deps.Store},
+			Factory:    &hubsupervisor.HubFactoryVelocitySource{Store: deps.Store},
+			Beads:      &hubsupervisor.DoltDevOpsBeads{Repos: deps.Store, Trackers: deps.Trackers},
+			Metrics:    deps.DevOpsMetrics,
+		}
+		if c.DevOpsGitHubPoll && deps.Forge != nil {
+			flow.Source = &hubsupervisor.HubForgeDevOpsSource{
+				Repos: deps.Store, Actions: deps.Forge, MaxAPICallsPerTick: c.DevOpsMaxAPICallsPerTick,
+			}
+		}
+		flows = append(flows, flow)
+	}
+
+	if deps.Trackers != nil {
+		// A chore only a person can do is a bead with a due date; the flow
+		// raises one chore-overdue wake per chore once it is overdue, counted
+		// in hub_reset_counters so it resurfaces at most once.
+		chores := &hubsupervisor.TrackerChoreBeads{Repos: deps.Store, Trackers: deps.Trackers}
+		flows = append(flows, &supervisorflows.ChoresFlow{Beads: chores, Repos: chores.RepoIDs})
 	}
 
 	o := hubsupervisor.Options{
@@ -646,6 +770,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Sink:       deps.Server,
 		Deploy:     deployRunner,
 		Webhooks:   deps.Webhooks,
+		DevOps:     deps.DevOps,
 		Defects:    defectsAdapt,
 		Log:        deps.Log,
 	}
@@ -661,6 +786,18 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	}
 	if deps.Forge != nil {
 		o.Stale.Forge = deps.Forge
+		o.Stale.Workflows = deps.Forge
+	}
+	if deps.Changes != nil {
+		// A new or worsened sev1 is checked at once, before it counts as
+		// needs-you; the Registry fails open after its check grace.
+		o.Stale.Checks = deps.Changes
+		stale := o.Stale
+		deps.Changes.SetOnNewSev1(func(supervisorID string, e *hubpb.SupervisorEscalation) {
+			ctx, cancel := context.WithTimeout(context.Background(), sev1CheckTimeout)
+			defer cancel()
+			stale.CheckOne(ctx, supervisorID, e)
+		})
 	}
 	o.Stale.Fixes = deps.Store
 	o.Stale.Wake = deps.Dispatcher
@@ -772,6 +909,11 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	return hubsupervisor.New(o)
 }
 
+// sev1CheckTimeout bounds the pre-show check of one new or worsened sev1
+// escalation; the Registry's check grace (hubserver.EscalationCheckGrace)
+// shows it anyway when the check is slower.
+const sev1CheckTimeout = 30 * time.Second
+
 // epicTipTTL is how long a fetched epic branch tip may be used to dispatch an
 // acceptance run: an older one is refreshed first, so a run is rarely pinned
 // to a head the branch already moved past (the worker's report would then
@@ -791,6 +933,9 @@ const epicTipTimeout = time.Minute
 // than at the next interval tick, and a slow tick can never find the result
 // already expired and hold again. A failed refresh answers "" (not known)
 // until epicTipTTL passes, so a broken mirror does not keep a slot held back.
+// A read never waits out a mirror's first clone, so mirrorReady drops the
+// repository's cached answers when that clone completes: the next Tip reads
+// the cloned mirror instead of serving "" for the rest of the TTL.
 type epicTips struct {
 	ctx     context.Context
 	read    func(ctx context.Context, repo hubstore.Repo, epicID string) (string, error)
@@ -808,6 +953,9 @@ type epicTip struct {
 	refreshing bool
 	// served is false from a refresh until the next Tip call returns it.
 	served bool
+	// stale is set by mirrorReady during a refresh: its result may predate
+	// the clone, so it is not cached.
+	stale bool
 }
 
 // newEpicTips reads tips from mirrors; onReady may be nil.
@@ -841,28 +989,62 @@ func (t *epicTips) Tip(_ context.Context, repo hubstore.Repo, epicID string) (st
 		return e.sha, nil
 	}
 	if !e.refreshing {
-		e.refreshing = true
+		e.refreshing, e.stale = true, false
 		go t.refresh(key, repo, epicID)
 	}
 	return "", hubdispatch.ErrEpicTipPending
 }
 
 func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
-	ctx, cancel := context.WithTimeout(t.ctx, epicTipTimeout)
+	// Never wait out a mirror's first clone: the read fails at once with
+	// hubcloseout.ErrMirrorNotReady and answers "" until the next refresh.
+	ctx, cancel := context.WithTimeout(hubcloseout.NoCloneWait(t.ctx), epicTipTimeout)
 	defer cancel()
 	sha, err := t.read(ctx, repo, epicID)
 	t.mu.Lock()
 	e := t.entries[key]
 	e.refreshing, e.served = false, false
 	if err != nil {
-		if t.log != nil && ctx.Err() == nil {
+		switch {
+		case t.log == nil || ctx.Err() != nil:
+		case hubcloseout.OnlyMirrorNotReady(err):
+			// The mirror logs its own first-clone failures once per episode.
+			t.log.Debug("hub acceptance: epic branch tip unknown until the mirror is cloned", "repo", repo.HubRepoID, "epic", epicID, "err", err)
+		default:
 			t.log.Warn("hub acceptance: reading epic branch tip", "repo", repo.HubRepoID, "epic", epicID, "err", err)
 		}
 		sha = ""
 	}
 	e.sha, e.at = sha, t.now()
+	if e.stale {
+		e.sha, e.at, e.stale = "", time.Time{}, false
+	}
 	t.mu.Unlock()
 	if t.onReady != nil && t.ctx.Err() == nil {
+		t.onReady()
+	}
+}
+
+// mirrorReady is told that hubRepoID's mirror finished its first clone: every
+// tip cached or being read for it is dropped, and the dispatcher is woken to
+// read them again from the cloned mirror.
+func (t *epicTips) mirrorReady(hubRepoID string) {
+	prefix := hubRepoID + "\x00"
+	dropped := false
+	t.mu.Lock()
+	for key, e := range t.entries {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		dropped = true
+		if e.refreshing {
+			e.stale = true
+			continue
+		}
+		e.sha, e.at = "", time.Time{}
+	}
+	t.mu.Unlock()
+	if dropped && t.onReady != nil && t.ctx.Err() == nil {
 		t.onReady()
 	}
 }

@@ -120,7 +120,17 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `review.stance`, `review.extra_personas` (spawn each extra persona too).
 - **Skill-eval gate:** a diff touching `.lotan/skills/` or `.lotan/workflows/`
   needs a passing blast-radius `lotan skill eval` score report
-  (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing).
+  (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing)
+  from `prepare --affected origin/main` (the only reference; content identical
+  to `origin/main` is never re-evaluated), `run --approve-model-run --parallel 4
+  --max-cost-usd 25`, `score --json`. Reuse is the default: only skills that
+  passed with 0 invalid/0 missing and identical inputs are reused, a failed
+  skill reruns all cases, any doubt reruns, `--no-reuse` forces a full run, and
+  `score` re-checks reused evidence and marks each skill `run`/`reused` with
+  source suite and commit. Any diff touching `internal/skilleval/` (the suite
+  engine) needs a full-corpus `prepare --all` report (`--max-cost-usd 50`,
+  reusing earlier passes of unchanged skills is allowed,
+  `failed_skills`/`invalid`/`missing` all 0), which replaces the affected one.
   `implement` (direct) and each arm's `implement`/`verify` (full) run it under
   standing approval and record it in step notes; `review-verify` / `review-gate`
   block without it; `pr` quotes it. No credentials or budget: stop and block.
@@ -159,11 +169,12 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct
   `arch-docs`, Full `docs-archive`) a scope check on the branch diff either
   records `arch_changed=false` and spawns nothing, or runs `docs-arch-update`
-  and records `arch_changed=true`. After merge, `deploy-close` runs
+  and records `arch_changed=true`. After merge, `deploy-close` spawns
+  `architecture-diagrammer`, the only persona with the Miro canvas tools, for
   `docs-arch-miro-sync` only under `merged-pr` with
   `architecture.miro.enabled.value` true and `arch_changed=true` (or the merged
-  diff touched the document). Unmerged work never changes a board; a Miro
-  failure is a warning, never a blocker.
+  diff touched the document). Unmerged work never changes a board; a refused
+  launch or Miro outage is a warning, never a blocker.
 - **UX verify:** the required `ux-verify` step (Direct after `implement`, Full
   after `packages-barrier`) is a fast no-op, recording `ux_changed=false` and
   spawning nothing, when `lotan --json status | jq .lifecycle.ux` is absent

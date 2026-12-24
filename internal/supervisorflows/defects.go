@@ -97,6 +97,9 @@ type DefectBeads interface {
 	FileDefectBead(ctx context.Context, t DefectsTarget, spec DefectBeadSpec) (string, error)
 	// DefectBeadClosed reports whether bead id is closed (its fix merged).
 	DefectBeadClosed(ctx context.Context, t DefectsTarget, id string) (bool, error)
+	// AnnotateDefectOrigin records an origin a later pass attributed on the
+	// already-filed bead id exactly as filing would have (AnnotateDefectOrigin).
+	AnnotateDefectOrigin(ctx context.Context, t DefectsTarget, id string, o defects.Origin) error
 }
 
 // DefectsRollback rolls a deploy's runtime back to the soak's previous_sha
@@ -495,7 +498,13 @@ func (r *defectsRun) ingest(ctx context.Context, ev defects.Event) (DefectsInges
 		r.applyRecurrence(ctx, &d, ev)
 	}
 	if d.BeadID == "" {
-		r.attribute(ctx, &d, &ev)
+		if isNew {
+			r.attribute(ctx, &d, &ev)
+		} else {
+			// A held defect firing again: its origin is the deploy it
+			// first fired in, not this event's.
+			r.reattribute(ctx, &d)
+		}
 	}
 
 	r.recordSighting(fp)
@@ -508,7 +517,7 @@ func (r *defectsRun) ingest(ctx context.Context, ev defects.Event) (DefectsInges
 	}
 
 	if d.Status == string(defects.DefectOpen) && d.BeadID == "" {
-		r.drain(ctx, &d, &ev)
+		r.drain(ctx, &d, &ev, false)
 	}
 	saved, err := r.store.UpsertDefect(ctx, d)
 	if err != nil {
@@ -530,16 +539,23 @@ func (r *defectsRun) loadDefect(ctx context.Context, fp string) (hubstore.Defect
 }
 
 func newDefectRecord(repo, id, fp string, ev defects.Event, now time.Time) hubstore.Defect {
-	first := ev.OccurredAt.UTC()
-	if first.IsZero() || first.After(now) {
-		first = now
-	}
+	first := firstSeenOf(ev, now)
 	return hubstore.Defect{
 		DefectID: id, HubRepoID: repo, Fingerprint: fp, SourceKind: string(ev.SourceKind),
 		Service: ev.Service, Severity: string(ev.Severity), Status: string(defects.DefectOpen),
 		Title: ev.Title, OccurrenceCount: 1,
 		FirstSeenAt: first, LastSeenAt: now,
 	}
+}
+
+// firstSeenOf is when a defect first ingested at now with ev was first
+// seen: the event's occurrence time, clamped to now.
+func firstSeenOf(ev defects.Event, now time.Time) time.Time {
+	first := ev.OccurredAt.UTC()
+	if first.IsZero() || first.After(now) {
+		first = now
+	}
+	return first
 }
 
 // applyRecurrence is Breaker 4 for a firing event on a known defect: a
@@ -713,8 +729,10 @@ func (r *defectsRun) saveSoak(ctx context.Context, s hubstore.DeploySoak) error 
 
 // drain files the forward-fix bead of an open defect unless a breaker holds
 // it (halt, storm pause, caps), then admits, offers or only files it per the
-// drain mode. ev is the defect's latest event, for the evidence bundle.
-func (r *defectsRun) drain(ctx context.Context, d *hubstore.Defect, ev *defects.Event) {
+// drain mode. ev is the defect's latest event, for the evidence bundle. held
+// marks a defect a breaker held back earlier: its still unset attribution is
+// retried (reattribute) against the deploy context it first fired in.
+func (r *defectsRun) drain(ctx context.Context, d *hubstore.Defect, ev *defects.Event, held bool) {
 	if r.st.Halted || r.st.StormPaused {
 		return
 	}
@@ -743,9 +761,8 @@ func (r *defectsRun) drain(ctx context.Context, d *hubstore.Defect, ev *defects.
 		})
 		return
 	}
-	if d.OriginConfidence == "" {
-		// A defect recorded before its attribution ran (a held drain or prior lookup error).
-		r.attribute(ctx, d, ev)
+	if held {
+		r.reattribute(ctx, d)
 	}
 	spec, err := r.beadSpec(*d, ev)
 	if err != nil {
@@ -874,46 +891,92 @@ func OriginCausedBy(o defects.Origin) []string {
 	return nil
 }
 
-// attribute correlates an unattributed defect with its originating epic from
-// the deploy it fired against: the commit an inbound revert named or the
-// defect's deploy_sha, the soak it collapsed onto, the repository's currently
-// running deploy (active soaking/verifying soak or latest healthy soak), and
-// the event's release_version or stack frames; when none yields a commit,
-// repository default-branch HEAD supplies only origin_commit for the
-// legacy-unattributed fallback (never epic/bead attribution). An epic or
-// bead the tracker confirms makes the origin "correlated"; a resolved commit
-// that maps to none falls back to origin_commit plus legacy-unattributed. A
-// failed lookup is logged and leaves attribution unset for a later pass rather
-// than applying legacy-unattributed, and never stops the defect being filed.
+// attribute correlates a new, unattributed defect at ingest with its
+// originating epic from the deploy it fired against: the commit an inbound
+// revert named or the defect's deploy_sha, the soak it collapsed onto, the
+// repository's currently running deploy (active soaking/verifying soak or
+// latest healthy soak), and the event's release_version or stack frames;
+// when none yields a commit, repository default-branch HEAD supplies only
+// origin_commit for the legacy-unattributed fallback (never epic/bead
+// attribution). An epic or bead the tracker confirms makes the origin
+// "correlated"; a resolved commit that maps to none falls back to
+// origin_commit plus legacy-unattributed. A failed lookup (the soak list
+// included) is logged and leaves attribution unset for a later pass
+// (reattribute) rather than applying legacy-unattributed or the HEAD
+// fallback, and never stops the defect being filed. An unreadable soak list
+// skips correlation entirely: without the soak's deploy bead, a
+// lower-priority source (a merge-commit subject, a release, a stack frame, or
+// HEAD) may name the wrong origin, and an attributed defect is never
+// re-attributed.
 func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defects.Event) {
+	r.attributeIn(ctx, d, originContext{commit: cmp.Or(d.OriginCommit, d.DeploySHA), soakID: d.SoakID, ev: ev})
+}
+
+// originContext is the deploy context a defect is attributed against.
+type originContext struct {
+	// commit is the deploy (or reverted) commit the event named.
+	commit string
+	// soakID is the soak the event collapsed onto.
+	soakID string
+	// ev supplies the release_version and stack frames.
+	ev *defects.Event
+	// firstSeen, set on a later pass, is when the defect first fired: a
+	// defect naming no deploy takes the deploy running then, not now, and
+	// the HEAD fallback never applies.
+	firstSeen time.Time
+	// noStackFrames drops the stack-frame lookup: a defect whose fix bead
+	// is filed may have its file history name the fix.
+	noStackFrames bool
+}
+
+// attributeIn is attribute against oc. A soak oc names (by ID or deploy
+// commit) supplies its deploy bead whenever it started; only the
+// running-deploy guess of a defect naming neither is tied to a time.
+func (r *defectsRun) attributeIn(ctx context.Context, d *hubstore.Defect, oc originContext) {
 	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != "" {
 		return
 	}
-	commit := cmp.Or(d.OriginCommit, d.DeploySHA)
-	q := DeployOriginQuery{DeploySHA: commit}
-	if ev != nil {
-		q.ReleaseVersion = ev.ReleaseVersion
-		q.StackFrames = stackFramesOf(*ev)
+	later := !oc.firstSeen.IsZero()
+	q := DeployOriginQuery{DeploySHA: oc.commit, NoHeadFallback: later}
+	if oc.ev != nil {
+		q.ReleaseVersion = oc.ev.ReleaseVersion
+		if !oc.noStackFrames {
+			q.StackFrames = stackFramesOf(*oc.ev)
+		}
 	}
-	soaks, soakErr := r.store.ListDeploySoaks(ctx, r.t.RepoID, defectsSoakScan)
-	if soakErr != nil {
-		logf(r.env, "defects: %s: reading soaks for %s: %v", r.t.RepoID, d.DefectID, soakErr)
+	soaks, err := r.store.ListDeploySoaks(ctx, r.t.RepoID, defectsSoakScan)
+	if err != nil {
+		logf(r.env, "defects: %s: reading soaks for %s: %v", r.t.RepoID, d.DefectID, err)
+		return
 	}
-	if commit != "" || d.SoakID != "" {
+	if oc.commit != "" || oc.soakID != "" {
+		matched := false
 		for _, s := range soaks {
-			if (d.SoakID != "" && s.SoakID == d.SoakID) || (d.SoakID == "" && sameCommit(s.DeploySHA, commit)) {
+			if (oc.soakID != "" && s.SoakID == oc.soakID) || (oc.soakID == "" && sameCommit(s.DeploySHA, oc.commit)) {
 				q.DeployBeadID = s.DeployBeadID
 				if q.DeploySHA == "" {
 					q.DeploySHA = s.DeploySHA
 				}
+				matched = true
 				break
 			}
 		}
-	} else if running, ok := runningDeploySoak(soaks); ok {
-		q.DeployBeadID = running.DeployBeadID
-		q.DeploySHA = running.DeploySHA
+		if later && oc.soakID != "" && !matched {
+			// The soak it collapsed onto is no longer listed: its deploy is unknown.
+			return
+		}
+	} else {
+		running, ok := runningDeploySoak(soaks)
+		if later {
+			running, ok = runningDeploySoakAt(soaksStartedBy(soaks, oc.firstSeen))
+		}
+		if ok {
+			q.DeployBeadID = running.DeployBeadID
+			q.DeploySHA = running.DeploySHA
+		}
 	}
-	if q.DeploySHA == "" && q.DeployBeadID == "" && q.ReleaseVersion == "" && len(q.StackFrames) == 0 && r.f.Origins == nil {
+	noContext := q.DeploySHA == "" && q.DeployBeadID == "" && q.ReleaseVersion == "" && len(q.StackFrames) == 0
+	if noContext && (later || r.f.Origins == nil) {
 		return
 	}
 	var (
@@ -938,7 +1001,7 @@ func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defe
 		d.OriginEpic, d.OriginBead = origin.Epic, origin.Bead
 		d.OriginCommit = cmp.Or(d.OriginCommit, resolvedCommit)
 		d.OriginConfidence = string(defects.ConfidenceCorrelated)
-	case lookupErr != nil || (soakErr != nil && resolvedCommit == ""):
+	case lookupErr != nil:
 		// Do not label legacy-unattributed when the origin lookup errored:
 		// keep filing the bead and leave attribution for a later pass.
 	case resolvedCommit != "":
@@ -960,6 +1023,31 @@ func runningDeploySoak(soaks []hubstore.DeploySoak) (hubstore.DeploySoak, bool) 
 		if s.Status == string(defects.SoakHealthy) {
 			return s, true
 		}
+	}
+	return hubstore.DeploySoak{}, false
+}
+
+// soaksStartedBy keeps the newest-first soaks started at or before t.
+func soaksStartedBy(soaks []hubstore.DeploySoak, t time.Time) []hubstore.DeploySoak {
+	var out []hubstore.DeploySoak
+	for _, s := range soaks {
+		if !s.StartedAt.After(t) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// runningDeploySoakAt returns the deploy that was running when the newest of
+// newest-first soaks (all started by then) was current: that soak, unless it
+// was since rolled back, which leaves the running deploy unknown.
+func runningDeploySoakAt(soaks []hubstore.DeploySoak) (hubstore.DeploySoak, bool) {
+	if len(soaks) == 0 {
+		return hubstore.DeploySoak{}, false
+	}
+	switch defects.SoakStatus(soaks[0].Status) {
+	case defects.SoakSoaking, defects.SoakVerifying, defects.SoakHealthy:
+		return soaks[0], true
 	}
 	return hubstore.DeploySoak{}, false
 }
@@ -1035,10 +1123,14 @@ func (r *defectsRun) advanceFixes(ctx context.Context, soaks []hubstore.DeploySo
 			return fmt.Errorf("listing %s defects: %w", status, err)
 		}
 		for _, d := range list {
+			attributed := r.reattribute(ctx, &d)
+			// advance leaves d untouched when it errors, so a recovered
+			// attribution is still saved.
 			changed, err := r.advance(ctx, &d, soaks)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("defect %s: %w", d.DefectID, err))
-			} else if changed {
+			}
+			if changed || attributed {
 				if _, err := r.store.UpsertDefect(ctx, d); err != nil {
 					errs = append(errs, fmt.Errorf("saving defect %s: %w", d.DefectID, err))
 				}
@@ -1121,6 +1213,88 @@ func (r *defectsRun) advance(ctx context.Context, d *hubstore.Defect, soaks []hu
 	return false, nil
 }
 
+// reattribute retries, on a later pass, the attribution a failed or held
+// ingest left unset, so the bead and the escape retro see its origin. It uses
+// only the context the defect first fired in (firstFiredContext), never the
+// current deploy or fields filled in after filing, and leaves attribution
+// unset when that context cannot be established. It reports whether the
+// attribution changed.
+func (r *defectsRun) reattribute(ctx context.Context, d *hubstore.Defect) bool {
+	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != "" {
+		return false
+	}
+	oc, ok := r.firstFiredContext(ctx, *d)
+	if !ok {
+		return false
+	}
+	if d.Status != string(defects.DefectOpen) {
+		// Stack frames resolve to the latest commit touching the file now,
+		// which once a fix bead is out may be the fix itself.
+		oc.noStackFrames = true
+	}
+	before := *d
+	r.attributeIn(ctx, d, oc)
+	if d.OriginConfidence == "" {
+		return false
+	}
+	if d.BeadID != "" && !r.annotateFiledBead(ctx, *d) {
+		// Retry the whole attribution next pass rather than record an
+		// origin the bead does not carry.
+		d.OriginEpic, d.OriginBead = before.OriginEpic, before.OriginBead
+		d.OriginCommit, d.OriginConfidence = before.OriginCommit, before.OriginConfidence
+		return false
+	}
+	return true
+}
+
+// annotateFiledBead records d's newly attributed origin on its already-filed
+// bead (caused-by, metadata.defect_origin, legacy-unattributed), as filing
+// does. It reports false when the bead could not be updated.
+func (r *defectsRun) annotateFiledBead(ctx context.Context, d hubstore.Defect) bool {
+	origin := defects.Origin{
+		Schema: defects.OriginSchema, OriginEpic: d.OriginEpic, OriginBead: d.OriginBead,
+		OriginCommit: d.OriginCommit, OriginConfidence: defects.Confidence(d.OriginConfidence),
+	}
+	if origin.Validate() != nil {
+		// Filing would not have recorded it either.
+		return true
+	}
+	if r.f.Beads == nil {
+		return false
+	}
+	if err := r.f.Beads.AnnotateDefectOrigin(ctx, r.t, d.BeadID, origin); err != nil {
+		logf(r.env, "defects: %s: recording the origin of %s on %s: %v", r.t.RepoID, d.DefectID, d.BeadID, err)
+		return false
+	}
+	return true
+}
+
+// firstFiredContext is the deploy context of d's first firing event row: its
+// deploy_sha, soak_id, release_version and stack frames, as of d.FirstSeenAt.
+// The row is the oldest firing one whose occurrence time is d.FirstSeenAt;
+// none (pruned, unreadable) leaves the context unknown.
+func (r *defectsRun) firstFiredContext(ctx context.Context, d hubstore.Defect) (originContext, bool) {
+	if d.FirstSeenAt.IsZero() {
+		return originContext{}, false
+	}
+	rows, err := r.store.ListDefectEvents(ctx, d.DefectID, 0)
+	if err != nil {
+		logf(r.env, "defects: %s: reading events of %s: %v", r.t.RepoID, d.DefectID, err)
+		return originContext{}, false
+	}
+	for _, row := range slices.Backward(rows) { // oldest first
+		var ev defects.Event
+		if json.Unmarshal([]byte(row.PayloadJSON), &ev) != nil {
+			continue
+		}
+		if ev.State != defects.StateFiring || !firstSeenOf(ev, row.IngestedAt).Equal(d.FirstSeenAt) {
+			continue
+		}
+		return originContext{commit: row.DeploySHA, soakID: row.SoakID, ev: &ev, firstSeen: d.FirstSeenAt}, true
+	}
+	return originContext{}, false
+}
+
 // markFixed records now as when defect id's fix became eligible to ship: a
 // deploy started before it never carries the fix.
 func (r *defectsRun) markFixed(id string) {
@@ -1189,7 +1363,7 @@ func (r *defectsRun) drainPending(ctx context.Context) error {
 	for _, d := range pending {
 		ev := r.latestEvent(ctx, d.DefectID)
 		before := len(r.wakes)
-		r.drain(ctx, &d, ev)
+		r.drain(ctx, &d, ev, true)
 		if d.BeadID == "" {
 			if len(r.wakes) > before && r.wakes[len(r.wakes)-1].Kind == defects.ReasonCapReached {
 				break // one cap wake per tick; the rest wait on the same cap

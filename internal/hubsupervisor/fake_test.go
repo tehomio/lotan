@@ -12,14 +12,20 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/doltbeads"
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 // fakeSink is a WakeSink with one connected supervisor.
@@ -90,6 +96,24 @@ type fakeTags map[string]string
 
 func (t fakeTags) LatestReleaseTag(_ context.Context, repo hubstore.Repo) (string, error) {
 	return t[repo.HubRepoID], nil
+}
+
+// cloningTags answers ErrMirrorNotReady, as a mirror still being cloned
+// does, until ready is set, then tag. Every call is sent on calls with
+// whether the mirror was ready.
+type cloningTags struct {
+	tag   string
+	ready atomic.Bool
+	calls chan bool
+}
+
+func (t *cloningTags) LatestReleaseTag(context.Context, hubstore.Repo) (string, error) {
+	ready := t.ready.Load()
+	t.calls <- ready
+	if !ready {
+		return "", fmt.Errorf("%w: still cloning", hubcloseout.ErrMirrorNotReady)
+	}
+	return t.tag, nil
 }
 
 // fakeRenewer fails every renewal with err.
@@ -214,6 +238,10 @@ type fakeDoltTracker struct {
 	closed   []string
 	nextID   int
 	prefix   string
+	// onShow, when set, runs at the start of every Show, outside the lock:
+	// a hook standing in for something that changes while a slow tracker
+	// read is under way.
+	onShow func(beadID string)
 }
 
 func newFakeDoltTracker(prefix string, recs ...beads.Record) *fakeDoltTracker {
@@ -261,6 +289,9 @@ func (t *fakeDoltTracker) List(f doltbeads.ListFilter) ([]beads.Record, error) {
 }
 
 func (t *fakeDoltTracker) Show(beadID string) (beads.Record, error) {
+	if t.onShow != nil {
+		t.onShow(beadID)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r, ok := t.records[beadID]
@@ -422,6 +453,60 @@ func (t *fakeDoltTracker) closedIDs() []string {
 	return slices.Clone(t.closed)
 }
 
+// fakeActions scripts the server forge's GitHub Actions surface: every
+// ListWorkflowRuns answers runs (newest first) and every ListRunJobs answers
+// one job per run with a cache verdict. It counts the calls.
+type fakeActions struct {
+	mu        sync.Mutex
+	runs      []forge.ActionsRun
+	quotaLow  bool
+	runCalls  int
+	jobCalls  int
+	cacheHits bool
+}
+
+func (f *fakeActions) ListWorkflowRuns(context.Context, hubstore.Repo, forge.WorkflowRunsOptions) (forge.WorkflowRunsResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runCalls++
+	if f.quotaLow {
+		return forge.WorkflowRunsResult{}, &forge.QuotaLowError{RetryAfter: time.Minute}
+	}
+	return forge.WorkflowRunsResult{Runs: slices.Clone(f.runs)}, nil
+}
+
+func (f *fakeActions) ListRunJobs(_ context.Context, _ hubstore.Repo, runID int64, attempt int) (forge.RunJobsResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobCalls++
+	hit := f.cacheHits
+	return forge.RunJobsResult{Jobs: []forge.ActionsJob{{
+		ID: runID * 10, RunID: runID, Attempt: attempt, Name: "build", Conclusion: "success",
+		RunnerClass: forge.RunnerUbuntu, QueueMS: 1000, RunMS: 60000, CacheHit: &hit,
+	}}}, nil
+}
+
+// fakeSLO resolves every repository to one fixed SLO table.
+type fakeSLO struct{ slo lifecycleconfig.DevOps }
+
+func (f fakeSLO) ResolveDevOps(context.Context, hubstore.Repo) (lifecycleconfig.DevOps, error) {
+	return f.slo, nil
+}
+
+// fakeFactoryStore serves fixed leases and drains.
+type fakeFactoryStore struct {
+	leases []hubstore.Lease
+	drains []hubstore.Drain
+}
+
+func (f fakeFactoryStore) ListLeases(context.Context, hubstore.LeaseFilter) ([]hubstore.Lease, error) {
+	return f.leases, nil
+}
+
+func (f fakeFactoryStore) ListDrains(context.Context, string) ([]hubstore.Drain, error) {
+	return f.drains, nil
+}
+
 // fakeEscalations is an EscalationRelay over in-memory supervisor runtimes: it
 // applies the resolve, park and unpark commands as a connected supervisor
 // would, so the next OpenEscalations reflects them.
@@ -494,4 +579,51 @@ func (f *fakeEscalations) state(supervisorID string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// fakeWakeFlow emits one preset WakeException on Tick, letting tests drive
+// DeployRunner directly with a specific wake (including stale wake facts).
+type fakeWakeFlow struct {
+	name string
+	wake supervisorflows.WakeException
+}
+
+func (f fakeWakeFlow) Name() string                             { return f.name }
+func (f fakeWakeFlow) Enabled(config.Supervisor) bool           { return true }
+func (f fakeWakeFlow) Interval(config.Supervisor) time.Duration { return time.Minute }
+func (f fakeWakeFlow) Tick(context.Context, supervisorflows.Env) ([]supervisorflows.WakeException, error) {
+	return []supervisorflows.WakeException{f.wake}, nil
+}
+
+// fakeHarness is a supervisorrun.HarnessDriver that accepts every call and
+// never runs a turn, so a real Runner processes its inputs (wakes, answers)
+// without an LLM.
+type fakeHarness struct {
+	mu     sync.Mutex
+	events chan supervisorrun.DriverEvent
+	closed bool
+}
+
+func newFakeHarness() *fakeHarness {
+	return &fakeHarness{events: make(chan supervisorrun.DriverEvent, 16)}
+}
+
+func (*fakeHarness) Start(context.Context, []string) error    { return nil }
+func (*fakeHarness) Prompt(context.Context, string) error     { return nil }
+func (*fakeHarness) Steer(context.Context, string) error      { return nil }
+func (*fakeHarness) Abort(context.Context) error              { return nil }
+func (*fakeHarness) NewSession(context.Context, string) error { return nil }
+func (*fakeHarness) TrimContext(context.Context) error        { return nil }
+func (h *fakeHarness) Events() <-chan supervisorrun.DriverEvent {
+	return h.events
+}
+
+func (h *fakeHarness) Close(context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closed {
+		h.closed = true
+		close(h.events)
+	}
+	return nil
 }

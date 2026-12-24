@@ -138,8 +138,9 @@ func TestDetectMigrationVersions(t *testing.T) {
 	if _, err := DetectMigrationVersions(src("2")); !errors.Is(err, ErrMigrationSequence) {
 		t.Fatalf("duplicate version err = %v, want ErrMigrationSequence", err)
 	}
-	if got, err := DetectMigrationVersions(src("5")); !errors.Is(err, ErrMigrationSequence) || !reflect.DeepEqual(got, []int{1, 2, 5}) {
-		t.Fatalf("jump = %v, %v, want sorted versions and ErrMigrationSequence", got, err)
+	// A gap is a version reserved for a change that has not landed yet.
+	if got, err := DetectMigrationVersions(src("5")); err != nil || !reflect.DeepEqual(got, []int{1, 2, 5}) {
+		t.Fatalf("jump = %v, %v, want sorted versions and no error", got, err)
 	}
 	if _, err := DetectMigrationVersions([]byte("package hubstore\nvar other = 1\n")); err == nil {
 		t.Fatalf("missing migrations literal succeeded")
@@ -152,39 +153,12 @@ func TestDetectMigrationVersionsOnRealHubstore(t *testing.T) {
 		t.Fatal(err)
 	}
 	versions, err := DetectMigrationVersions(raw)
-	if len(versions) == 0 || versions[0] != 1 {
+	if err != nil || len(versions) == 0 || versions[0] != 1 {
 		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
-	}
-	// lotan-cxpa7.2 reserved schema versions 10, 11, and 12 for parallel
-	// in-flight epics before landing v13. Tolerate only missing versions within
-	// {10, 11, 12} so any other gap fails and the check tightens naturally to
-	// err == nil once those reserved migrations land.
-	reserved := map[int]bool{10: true, 11: true, 12: true}
-	var missing []int
-	for i := 1; i < len(versions); i++ {
-		if versions[i] <= versions[i-1] {
-			t.Fatalf("DetectMigrationVersions(hubstore) has duplicate or unsorted version: %v (err=%v)", versions, err)
-		}
-		for v := versions[i-1] + 1; v < versions[i]; v++ {
-			missing = append(missing, v)
-		}
-	}
-	if len(missing) == 0 {
-		if err != nil {
-			t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
-		}
-		return
-	}
-	if !errors.Is(err, ErrMigrationSequence) {
-		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
-	}
-	for _, v := range missing {
-		if !reserved[v] {
-			t.Fatalf("DetectMigrationVersions(hubstore) has unreserved gap %v (versions=%v, err=%v)", missing, versions, err)
-		}
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate
 func TestCheckMigrationCollisions(t *testing.T) {
 	main := []int{1, 2, 3, 4}
 	tests := []struct {
@@ -196,7 +170,7 @@ func TestCheckMigrationCollisions(t *testing.T) {
 		{"no migrations", []MigrationCandidate{{Ref: "a", Versions: []int{1, 2, 3, 4}}}, nil},
 		{"two candidates claim the same version", []MigrationCandidate{{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 5}}}, []string{"lgw5:5"}},
 		{"candidate rewrites a version main already has", []MigrationCandidate{{Ref: "old", BaseVersions: []int{1, 2, 3}, Versions: []int{1, 2, 3, 4}}}, []string{"old:4"}},
-		{"candidate skips an integer", []MigrationCandidate{{Ref: "far", Versions: []int{1, 2, 3, 4, 7}}}, []string{"far:7"}},
+		{"candidate skips a reserved integer", []MigrationCandidate{{Ref: "far", Versions: []int{1, 2, 3, 4, 7}}}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,6 +185,14 @@ func TestCheckMigrationCollisions(t *testing.T) {
 				t.Fatalf("collisions = %v, want %v", got, tc.want)
 			}
 		})
+	}
+	// main reserved 3 and went on to 4: a late 3 fills the gap; a second 4 collides.
+	gappy := []int{1, 2, 4}
+	if got := CheckMigrationCollisions(gappy, []MigrationCandidate{{Ref: "late", BaseVersions: []int{1, 2}, Versions: []int{1, 2, 3}}}); len(got) != 0 {
+		t.Fatalf("late gap-fill collisions = %+v, want none", got)
+	}
+	if got := CheckMigrationCollisions(gappy, []MigrationCandidate{{Ref: "dup", BaseVersions: []int{1, 2}, Versions: []int{1, 2, 4}}}); len(got) != 1 || got[0].Ref != "dup" || got[0].Version != 4 || got[0].Conflict != "main" {
+		t.Fatalf("already-on-main collisions = %+v, want dup:4 against main", got)
 	}
 	order := MigrationRebaseOrder(main, []MigrationCandidate{
 		{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "noop", Versions: main}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 5}},

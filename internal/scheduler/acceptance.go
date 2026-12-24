@@ -26,7 +26,6 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
@@ -222,39 +221,15 @@ func (s *Scheduler) resolveAcceptanceHeadSHA(worktree, baseRef string) string {
 }
 
 // resolveAcceptance resolves the layered lifecycle [acceptance] policy for
-// labels, mirroring resolveRelease.
+// labels over the repository's lifecycle layers (config.LifecycleOptions),
+// mirroring resolveRelease.
 func (s *Scheduler) resolveAcceptance(labels []string) (lifecycleconfig.Acceptance, error) {
-	repo := s.Config.RepoRoot
-	stealth := s.Config.Repo.Mode == config.RepoModeStealth
-	switch {
-	case s.Roots != nil:
-		repoRoot := repo
-		if stealth {
-			repoRoot = ""
-		}
-		return lifecycleconfig.ResolveAcceptanceLayered(lifecycleconfig.ResolveOptions{
-			CoreRoot:    s.Roots.CoreRoot,
-			GlobalDir:   s.Roots.GlobalDir,
-			RepoRoot:    repoRoot,
-			RepoHomeDir: s.Roots.RepoHomeDir,
-			Labels:      labels,
-		})
-	case stealth:
-		layout, err := config.ResolveLayout(repo)
-		if err != nil {
-			return lifecycleconfig.Acceptance{}, err
-		}
-		return lifecycleconfig.ResolveAcceptanceLayered(lifecycleconfig.ResolveOptions{
-			CoreRoot:    config.UserAssetsDir(layout.HomeDir),
-			GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
-			RepoHomeDir: layout.RepoDir,
-			Labels:      labels,
-		})
+	opts, err := config.LifecycleOptions(s.Config.RepoRoot)
+	if err != nil {
+		return lifecycleconfig.Acceptance{}, err
 	}
-	return lifecycleconfig.ResolveAcceptanceLayered(lifecycleconfig.ResolveOptions{
-		RepoRoot: repo,
-		Labels:   labels,
-	})
+	opts.Labels = labels
+	return lifecycleconfig.ResolveAcceptanceLayered(opts)
 }
 
 // checkStandaloneAcceptance enforces the epic acceptance gate in standalone

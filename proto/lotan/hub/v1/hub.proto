@@ -134,10 +134,51 @@ message ConnectResponse {
     LeaseRenewed lease_renewed = 6;
     // An order to abort a stale or revoked lease.
     AbortLease abort_lease = 7;
-    // The fleet's current version target. Numbers 8 and 9 belong to other
-    // planned messages (deploy_auth_state, vault_probe_result).
+    // The repository's current deploy authorization state.
+    DeployAuthState deploy_auth_state = 8;
+    // The fleet's current version target. Number 9 belongs to a planned
+    // message (vault_probe_result).
     FleetTarget fleet_target = 10;
   }
+}
+
+// DeployAuthState is a hub-managed repository's deploy authorization as
+// pushed to workers. It is flat because http.proto imports this file. Times
+// are RFC 3339 UTC.
+message DeployAuthState {
+  // Canonical cross-host repository id.
+  string hub_repo_id = 1;
+  // Opaque id of the stored grant; empty when none.
+  string grant_id = 2;
+  // Who granted the authorization.
+  string granted_by = 3;
+  // When the grant was made.
+  string granted_at = 4;
+  // When the grant expires; empty when no_expiry.
+  string expires_at = 5;
+  // Whether the grant never expires.
+  bool no_expiry = 6;
+  // Operator note on the grant.
+  string note = 7;
+  // Who revoked the grant; empty when not revoked.
+  string revoked_by = 8;
+  // When the grant was revoked; empty when not revoked.
+  string revoked_at = 9;
+  // Operator note recorded at revocation.
+  string revoke_note = 10;
+  // Whether the repository's release train holds deploys.
+  bool deploy_hold = 11;
+  // Why deploys are held; empty when not held.
+  string hold_reason = 12;
+  // Whether a grant is currently active (not expired, not revoked).
+  bool active = 13;
+  // Whether deploys are authorized in effect: an active grant, no deploy
+  // hold and no admin release owner.
+  bool effective = 14;
+  // Grant state: none, active, expired or revoked.
+  string status = 15;
+  // The instant the state was evaluated.
+  string evaluated_at = 16;
 }
 
 // FleetTarget is the release a hub-followed host moves to. The hub sends only
@@ -908,6 +949,8 @@ message DrainView {
   bool wedged = 22;
   // Deterministic one-line summary of what holds a wedged drain.
   string wedged_reason = 23;
+  // Unfinished blockers of the drain's own epic; nothing is workable while any remains.
+  repeated DrainBlocker waiting_on = 24;
 }
 
 // DrainCloseout mirrors drainstatus.Closeout, the closeout of one drain's epic.
@@ -950,6 +993,8 @@ message DrainBlocker {
   string status = 2;
   // Blocker priority.
   int32 priority = 3;
+  // Blocker bead title.
+  string title = 4;
 }
 
 // FleetView mirrors webview.FleetView.
@@ -1400,6 +1445,8 @@ message SupervisorCommand {
     SupervisorEscalationPark escalation_park = 7;
     // Return a parked escalation to needs_decision.
     SupervisorEscalationUnpark escalation_unpark = 8;
+    // Record an operator's answer to an open escalation.
+    SupervisorEscalationAnswer escalation_answer = 9;
   }
 }
 
@@ -1425,6 +1472,23 @@ message SupervisorWake {
 message SupervisorEscalationResolve {
   // Id of the open escalation, from SupervisorEscalation.id.
   string escalation_id = 1;
+  // Optional reason the escalation is closed, kept as the close_reason of the
+  // recently closed record.
+  string reason = 2;
+  // Whether the escalation closed because its cause is gone (alert resolved,
+  // check passed, PR or bead closed). A cause_gone close also forgets the
+  // remembered answer for the subject, so a recurrence is a new episode.
+  bool cause_gone = 3;
+}
+
+// SupervisorEscalationAnswer records an operator's answer to one open
+// escalation. The runtime marks it "answered", remembers the answer for its
+// subject and forwards the text to the supervisor as operator input.
+message SupervisorEscalationAnswer {
+  // Id of the open escalation, from SupervisorEscalation.id.
+  string escalation_id = 1;
+  // The operator's answer, for example "I reboot it myself".
+  string text = 2;
 }
 
 // SupervisorEscalationPark parks one open escalation out of the active queue.
@@ -1599,7 +1663,8 @@ message SupervisorEscalation {
   string created_at = 14;
   // When it last changed, RFC 3339 UTC.
   string updated_at = 15;
-  // Disposition: "needs_decision" (default/empty), "parked", or "triaging".
+  // Disposition: "needs_decision" (default/empty), "parked", "triaging", or
+  // "answered" (the operator answered; quiet until the state gets worse).
   string disposition = 16;
   // Why the escalation was parked; empty when not parked.
   string parked_reason = 17;
@@ -1615,6 +1680,40 @@ message SupervisorEscalation {
   string triage_deadline_at = 21;
   // Whether the triage deadline was extended once.
   bool triage_extended = 22;
+  // Severity: "sev1" (needs a person now), "sev2" or "sev3" (FYI). Empty from
+  // an older runner, which the hub treats as sev1 (fail safe).
+  string severity = 23;
+  // What is at risk, one sentence; empty when unknown.
+  string impact = 24;
+  // Classes at risk: production, data, redundancy, security or release.
+  repeated string at_risk = 25;
+  // What the escalation is about, so one subject appears once, for example
+  // "owner/repo|pr|#3604".
+  string subject = 26;
+  // The condition whose disappearance closes the escalation, for example
+  // "alert:truenas|disk-1" or "pr:#3604"; empty when none.
+  string cause = 27;
+  // What got worse since the operator's answer, for example "severity
+  // sev2->sev1"; empty unless it was reopened.
+  string what_changed = 28;
+  // The operator's answer; empty when not answered.
+  string answer = 29;
+  // When it was answered, RFC 3339 UTC; empty when not answered.
+  string answered_at = 30;
+  // When it was closed, RFC 3339 UTC; set only on recently closed records.
+  string closed_at = 31;
+  // Why it was closed; set only on recently closed records.
+  string close_reason = 32;
+  // When the hub last confirmed its cause still holds, RFC 3339 UTC; set by
+  // the hub, empty when never checked.
+  string checked_at = 33;
+  // Whether it counts as needing the operator now: needs_decision, sev1, not
+  // answered, and checked (or past the check grace). Set by the hub.
+  bool needs_you = 34;
+  // Dedup keys of later wakes merged into it (a different condition on the
+  // same subject or alert); it stays open while its own or any merged key is
+  // still emitted.
+  repeated string merged_keys = 35;
 }
 
 // SupervisorStatusSnapshot is the latest periodic status snapshot.
@@ -1660,6 +1759,9 @@ message SupervisorRuntimeState {
   SupervisorStatusSnapshot last_status_snapshot = 14;
   // Open escalations awaiting an operator decision, oldest first.
   repeated SupervisorEscalation escalations = 15;
+  // Escalations closed in the last 24 hours, newest first, with closed_at and
+  // close_reason set.
+  repeated SupervisorEscalation recently_closed = 16;
 }
 
 // SupervisorEventKind classifies a SupervisorEvent.

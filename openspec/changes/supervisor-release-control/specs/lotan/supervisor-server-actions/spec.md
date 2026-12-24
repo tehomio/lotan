@@ -136,7 +136,7 @@ A release SHALL have at most 3 attempts including the first. A retry SHALL proce
 
 ### Requirement: Release-train capability gate and PR classification
 
-New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL always require human merge. A capability PR named in an approved release plan with release control enabled SHALL be mergeable in `patch-only`, and approving that plan SHALL NOT open `accepting-capabilities`. Admin `override` merges SHALL require green CI, clean mergeability, matching `headSha`, and no `release_hold`. A hold set by a failed soak SHALL admit only the fix and release PRs of the run that caused it.
+New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL require human merge. A capability PR named in an approved release plan with release control enabled SHALL be mergeable in `patch-only`, and approving that plan SHALL NOT open `accepting-capabilities`. Admin `override` merges SHALL require green CI, `MERGEABLE` (not `DIRTY`/`BLOCKED`; `BEHIND` allowed), matching `headSha`, and no `release_hold`. A hold set by a failed soak SHALL admit only the fix and release PRs of the run that caused it.
 
 #### Scenario: Capability PR is held during `patch-only` window
 
@@ -168,8 +168,8 @@ New repos SHALL default to `patch-only`, preserving existing `accepting-capabili
 #### Scenario: Human direct merge override lands one held PR while keeping `patch-only`
 
 - **WHEN** an admin (`RoleAdmin`) posts `POST /api/v1/repos/{repoId}/prs/{number}/merge` with `override: true` and matching `headSha` for a held `feat:` PR or Major Release Please PR
-- **THEN** `lotan-server` refuses with HTTP `409` while CI is pending/failing, the PR is a draft, the branch is behind/conflicting, or `release_hold` is active
-- **AND** when CI is `SUCCESS`, the branch is `MERGEABLE`/`CLEAN`, and `release_hold` is false, it merges the PR, records `override: true` in audit, and leaves the repository in `patch-only`
+- **THEN** `lotan-server` refuses with HTTP `409` while CI is pending/failing, the PR is a draft, the branch is conflicting (`CONFLICTING`/`DIRTY`) or `BLOCKED`, or `release_hold` is active
+- **AND** when CI is `SUCCESS`, the branch is `MERGEABLE` (`CLEAN` or `BEHIND`), and `release_hold` is false, it merges the PR, records `override: true` in audit, and leaves the repository in `patch-only`
 - **AND** a `RoleSupervisor` sending `override: true` is refused with HTTP `403` and a `denied` audit row
 
 #### Scenario: A planned capability PR merges while the train stays closed
@@ -195,13 +195,13 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 
 ### Requirement: Pre-release RC qualification gate before stable Release Please merge
 
-When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `ReleasePRManager` and server PR merges from merging a stable Release Please PR unless `hub_release_qualifications` holds a `passed` or `RoleAdmin`-waived `ReleaseReadiness` attestation pinned to the exact `head_sha`. Moving `head_sha` SHALL supersede prior attestations and re-engage the gate. RC runs SHALL enforce `<=20m` Layer 1, `<=15m` Layer 2, and `<=2` fix-retest cycles before escalating `needs_human`. For a repository with release control enabled, the release run's limit of 3 attempts SHALL replace the fix-retest cycle limit.
+When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `ReleasePRManager` and server PR merges from merging a stable Release Please PR unless `hub_release_qualifications` holds a `passed` or `RoleAdmin`-waived `ReleaseReadiness` attestation pinned to the exact lowercase full-length `head_sha` (40 or 64 hex characters; abbreviated SHAs SHALL be rejected with HTTP `400`). Moving `head_sha` SHALL supersede prior non-waived attestations and re-engage the gate while leaving waived rows untouched (pinned to their exact `head_sha`, never superseded or overwritten by non-admin callers). RC runs SHALL enforce `<=20m` Layer 1, `<=15m` Layer 2, and `<=2` fix-retest cycles before escalating `needs_human`. For a repository with release control enabled, the release run's limit of 3 attempts SHALL replace the fix-retest cycle limit.
 
 #### Scenario: Stable Release PR stays held until head_sha attestation passes and re-locks on SHA move
 
 - **WHEN** a repository with `[release_pipeline] enabled = true` has a green Release Please PR at `SHA1` with no `ReleaseReadiness` attestation
 - **THEN** `ReleasePRManager` holds the PR without merging and reports `rc-qualification-required`
-- **AND** after `POST /api/v1/repos/{repoId}/release-qualifications` records a passing attestation for `SHA1` (or `RoleAdmin` posts `/waive` with a reason), the gate opens for `SHA1`, while a new commit moving the PR to `SHA2` marks `SHA1` `superseded` and blocks merge again
+- **AND** after `POST /api/v1/repos/{repoId}/release-qualifications` records a passing attestation for `SHA1` (or `RoleAdmin` posts `/waive` with a reason), the gate opens for `SHA1`, while a new commit moving the PR to `SHA2` marks non-waived `SHA1` rows `superseded` and blocks merge again (existing admin waivers remain pinned to `SHA1` without being superseded and do not satisfy `SHA2`)
 
 #### Scenario: Release control counts qualification failures as attempts
 
@@ -224,13 +224,13 @@ When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `Release
 
 ### Requirement: Server-side Release Please PR lifecycle manager
 
-`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL call `UpdateBranch` when a matched PR is `BEHIND` (bounded per `(head, base)`), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false or was set by the failed soak of the release run that owns the PR (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
+`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL NOT call `UpdateBranch` on `BEHIND` PRs; it SHALL detect `CONFLICTING`/`DIRTY` PRs (marking them `failed` and emitting one `release-pr-conflict` wake per `(head, base)` pair), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `MERGEABLE` (`CLEAN` or `BEHIND`) `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false or was set by the failed soak of the release run that owns the PR (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
 
-#### Scenario: Behind and no-CI Release Please PR is synced, nudged once across restarts, and auto-merged
+#### Scenario: Behind and no-CI Release Please PR skips branch sync, is nudged once across restarts, and auto-merges
 
-- **WHEN** a repository with `mode = "release-please"`, `release_pr_merge = "auto"`, and `allow_no_checks = false` has an open `release-please--branches--main` patch PR that is `BEHIND` with `CIState == CiUnknown`, alongside a legacy `release-bump/pkg/0.1.0` PR
-- **THEN** `lotan-server` ignores `release-bump/pkg/0.1.0`, calls `UpdateBranch` pinned to `head_sha` for the Release Please PR, and after the grace window persists `nudge_sha` and performs exactly one close/reopen nudge without duplicating it across a server restart
-- **AND** once CI turns green and mergeable, `lotan-server` merges the PR, transitions `hub_release_prs` through `verifying_release` to `released` when the configured release workflow succeeds, and publishes `release-prs` SSE updates
+- **WHEN** a repository with `mode = "release-please"`, `release_pr_merge = "auto"`, and `allow_no_checks = false` has an open `release-please--branches--main` patch PR that is `MERGEABLE` and `BEHIND` with `CIState == CiUnknown`, alongside a legacy `release-bump/pkg/0.1.0` PR
+- **THEN** `lotan-server` ignores `release-bump/pkg/0.1.0`, makes zero `UpdateBranch` calls for the Release Please PR, and after the grace window persists `nudge_sha` and performs exactly one close/reopen nudge without duplicating it across a server restart
+- **AND** once CI turns green while still `MERGEABLE` and `BEHIND`, `lotan-server` merges the PR directly, transitions `hub_release_prs` through `verifying_release` to `released` when the configured release workflow succeeds, and publishes `release-prs` SSE updates
 
 #### Scenario: Multi-component monorepo serializes Release Please merges one at a time
 

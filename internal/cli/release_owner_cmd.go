@@ -228,7 +228,7 @@ func newReleaseHubClient(stderr io.Writer, feature string) (*hubAPIClient, error
 	return &hubAPIClient{
 		base:  base,
 		token: func() string { return token },
-		actor: supervisorDeclaredActor(inRuntime, ""),
+		actor: supervisorDeclaredActor(stderr, inRuntime, ""),
 		http:  netutil.NewHTTPClient(releaseOwnerTimeout, true),
 	}, nil
 }

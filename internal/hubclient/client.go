@@ -161,7 +161,14 @@ func (c *client) warnOnce(msg string) {
 	}
 }
 
+func (c *client) markDeployAuthDisconnected() {
+	if err := MarkDeployAuthDisconnected(c.o.Identity.GetStateDir(), time.Now().UTC()); err != nil {
+		c.warnOnce(fmt.Sprintf("could not mark hub deploy authorization disconnected: %v", err))
+	}
+}
+
 func (c *client) loop(ctx context.Context) {
+	c.markDeployAuthDisconnected()
 	wait := c.o.backoffMin
 	reachable := true
 	for ctx.Err() == nil {
@@ -169,6 +176,7 @@ func (c *client) loop(ctx context.Context) {
 		reg, err := c.hub.Register(rctx, c.o.Identity)
 		cancel()
 		if err != nil {
+			c.markDeployAuthDisconnected()
 			if ctx.Err() != nil {
 				return
 			}
@@ -254,6 +262,7 @@ func (s *session) send(m *hubpb.ConnectRequest) error {
 
 // session runs one Connect stream until it ends.
 func (c *client) session(ctx context.Context, reg *hubpb.RegisterResponse) error {
+	defer c.markDeployAuthDisconnected()
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := c.hub.Connect(sctx)
@@ -312,6 +321,10 @@ func (c *client) session(ctx context.Context, reg *hubpb.RegisterResponse) error
 			}
 		case *hubpb.ConnectResponse_FleetTarget:
 			c.fleetTarget(body.FleetTarget)
+		case *hubpb.ConnectResponse_DeployAuthState:
+			if err := SaveDeployAuthMirror(c.o.Identity.GetStateDir(), body.DeployAuthState, reg.GetStaleAfter(), time.Now().UTC()); err != nil {
+				c.warnOnce(fmt.Sprintf("could not mirror hub deploy authorization state: %v", err))
+			}
 		}
 	}
 }

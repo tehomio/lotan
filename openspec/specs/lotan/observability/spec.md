@@ -1360,7 +1360,7 @@ User OTLP config SHALL resolve `$XDG_CONFIG_HOME/lotan/otlp.env` and local logs 
 
 ### Requirement: Host disk gauges and reclaim counters (R5)
 
-When telemetry is enabled, the scheduler SHALL export observable gauges `lotan.host.disk.{available_bytes,total_bytes,free_inodes,total_inodes,hold}` keyed by bounded `lotan.disk.mount` (`repo`|`state`|`cache`|`tmp`) without `lotan.domain`, paths, or session IDs, and SHALL increment `lotan.disk.reclaimed_bytes` and `lotan.disk.reclaim_runs` with closed-set `category`, `tier`, and `outcome` attributes.
+When telemetry is enabled, the scheduler SHALL export observable gauges `lotan.host.disk.{available_bytes,total_bytes,free_inodes,total_inodes,hold}` keyed by bounded `lotan.disk.mount` (`repo`|`state`|`cache`|`tmp`) without `lotan.domain`, paths, or session IDs, and SHALL increment `lotan.disk.reclaimed_bytes` and `lotan.disk.reclaim_runs` with closed-set `category`, `tier`, and `outcome` attributes (including `handoff_archive` in the closed `lotan.disk.category` set).
 
 #### Scenario: Host disk gauges omit inode series on zero-inode mounts
 
@@ -1369,5 +1369,15 @@ When telemetry is enabled, the scheduler SHALL export observable gauges `lotan.h
 
 #### Scenario: Reclaim counters record reclaimed bytes and pass outcome
 
-- **WHEN** a soft-tier reclaim pass frees bytes from `artifacts` and `gocache` without errors
-- **THEN** `lotan.disk.reclaimed_bytes` increments per category (`lotan.disk.category` in `worktree|artifacts|gocache|golangci_lint|uv|npm|cargo|archive|bench|tmp|git_maint|hub_mirror`) with `lotan.disk.tier = "soft"`, and `lotan.disk.reclaim_runs` increments by 1 with `lotan.disk.tier = "soft"` and `lotan.disk.outcome = "ok"`
+- **WHEN** a soft-tier reclaim pass frees bytes from `artifacts`, `gocache`, and `handoff_archive` without errors
+- **THEN** `lotan.disk.reclaimed_bytes` increments per category (`lotan.disk.category` in `worktree|artifacts|gocache|golangci_lint|uv|npm|cargo|archive|handoff_archive|bench|tmp|git_maint|hub_mirror`) with `lotan.disk.tier = "soft"`, and `lotan.disk.reclaim_runs` increments by 1 with `lotan.disk.tier = "soft"` and `lotan.disk.outcome = "ok"`
+
+### Requirement: Server-side OTLP telemetry and bounded-cardinality DevOps velocity metrics
+
+`lotan-server` SHALL install `internal/telemetry` with `service.name="lotan-server"`, `lotan.component="server"`, and `lotan.version`, silent when unconfigured and never-fatal on exporter errors. Both `lotan-server` and `lotan` SHALL export 18 bounded-cardinality, unit-normalized `lotan.devops.*` metrics covering CI latency/queue/runs/reruns/cache, test duration/flakes, SLO compliance/budget/targets, regressions, self-heal wakes/beads, and factory velocity.
+
+#### Scenario: `lotan-server` exports bounded-cardinality DevOps metrics and stays alive if OTLP fails
+
+- **WHEN** `lotan-server` runs with `OTEL_EXPORTER_OTLP_ENDPOINT` pointed at a collector and `DevOpsFlow` evaluates CI runs, tests, SLOs, and regressions
+- **THEN** the collector receives `lotan.devops.*` points carrying `service.name="lotan-server"`, `lotan.component="server"`, `lotan.version`, closed-set labels capped at 32 workflows/suites per repo (`"other"` overflow), and zero `head_sha`, `run_id`, `pr_number`, `bead_id`, or `test_name` attributes
+- **AND** when the collector is unreachable, `lotan-server` continues serving requests and running flows without error

@@ -275,3 +275,33 @@ func TestSupervisorServerActionPrintsOwnerWarningsAndRefusalHint(t *testing.T) {
 		}
 	})
 }
+
+func TestSupervisorDeclaredActorWarnsOnceForOverlongID(t *testing.T) {
+	invalidDeclaredActorWarnMu.Lock()
+	prev := invalidDeclaredActorWarned
+	invalidDeclaredActorWarned = false
+	invalidDeclaredActorWarnMu.Unlock()
+	t.Cleanup(func() {
+		invalidDeclaredActorWarnMu.Lock()
+		invalidDeclaredActorWarned = prev
+		invalidDeclaredActorWarnMu.Unlock()
+	})
+
+	// A valid id must not warn; checked first, while the once-flag is still unset.
+	var ok bytes.Buffer
+	_ = supervisorDeclaredActor(&ok, true, "good-id")
+	if ok.Len() != 0 {
+		t.Fatalf("valid id warned: %q", ok.String())
+	}
+
+	id := strings.Repeat("h", 70)
+	var buf bytes.Buffer
+	for range 2 {
+		if got := supervisorDeclaredActor(&buf, true, id); got != "supervisor/"+id {
+			t.Fatalf("supervisorDeclaredActor = %q, want the untruncated id", got)
+		}
+	}
+	if n := strings.Count(buf.String(), "not a valid declared actor"); n != 1 {
+		t.Fatalf("warning count = %d, want 1; output %q", n, buf.String())
+	}
+}

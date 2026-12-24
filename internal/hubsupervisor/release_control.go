@@ -206,7 +206,7 @@ type ReleaseControlForge interface {
 	ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error
 	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
 	WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error)
-	ListWorkflowRuns(ctx context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error)
+	ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error)
 	DispatchWorkflow(ctx context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error
 	RerunWorkflowRun(ctx context.Context, repo hubstore.Repo, runID int64) error
 	GetFile(ctx context.Context, repo hubstore.Repo, ref, path string) (*hubforge.RepoFile, error)

@@ -20,7 +20,7 @@ Every repository opts into one of three archetypes via data-only `[release.pipel
 - **`batchable`** (score `< 50`, zero solo triggers): requires `RoleAdmin` approval of `release-plan-approve` before opening the capability window, then auto-releases on green RC.
 - **`solo`** (score `>= 50` or any solo trigger: DB migration, `proto/`, security/auth/Vault/sandbox/deploy/update paths, cross-repo coupling, major/breaking change): requires both `release-plan-approve` AND `release-promote` approvals, and automatically triggers Ring 0b staging when touching server, migration, UI, deploy, or proto surfaces.
 
-For Go repositories with `internal/hubstore/migrations.go`, `releaseplan.DetectMigrationVersions` parses `var migrations = []migration{...}` via `go/parser` + `go/ast` and refuses duplicate or non-contiguous migration versions with HTTP `409 migration-version-collision`. While an active `solo` plan or in-flight RC is active, incompatible capability merges are refused with HTTP `409 release-plan-blocked`.
+For Go repositories with `internal/hubstore/migrations.go`, `releaseplan.DetectMigrationVersions` parses `var migrations = []migration{...}` via `go/parser` + `go/ast` and refuses a duplicate migration version, a version main already has, or one two candidates both add with HTTP `409 migration-version-collision`. A gap is allowed: the hubstore runner applies each version by its own `schema_migrations` row, so a version may stay reserved for a change that lands later (for example `hub_deploy_auth` is v12 whether or not v11 exists yet) and that change may fill it after higher versions are live. While an active `solo` plan or in-flight RC is active, incompatible capability merges are refused with HTTP `409 release-plan-blocked`.
 
 ## 3. Configuration & Trust Boundaries
 
@@ -66,9 +66,9 @@ Push-triggered runs of `.github/workflows/rc_qualify.yml` on `main` are gated be
    - `v(N-1) -> RC` Postgres forward migration in the real distroless `lotan-server` container + concurrent startup race check (`lotan-71za`);
    - Real `dolt sql-server` (`v2.8.6`) + checksum-pinned `bd v1.3.4` tracker and worker lease cycle (`lotan-wyzs`);
    - `v(N-1) -> RC` CLI asset upgrade and `lotan verify --user`;
-   - Unmocked live Playwright verification (`mise run hubui:verify:live`) against the running RC container;
+   - Unmocked live Playwright verification (`mise run hubui:verify:live`) against the running RC container, started with a `--supervisor-config` that enables `[release_pipeline]` and the loopback fake forge as its server forge (the suite's release-plan journey answers `409 release-pipeline-disabled` otherwise);
    - Loopback rate-limited fake forge (`X-RateLimit-Remaining`, `304` ETags);
-   - **Tier A Golden Bug-Bead Deterministic Replay** (`lotan release golden run --tier deterministic`, zero LLM, `<= 5m`).
+   - **Tier A Golden Bug-Bead Deterministic Replay** (`lotan release golden run --tier deterministic`, zero LLM, `<= 5m`). Replays run with a scrubbed environment (scratch `HOME`, no `MISE_*`), so the sandbox puts the real tool directories from `mise bin-paths` first on `PATH`; a mise shim would refuse the checkout's untrusted `mise.toml` there.
 3. **Layer 2 `qa-breaker` Agentic QA & Tier B Golden Slice (`rc_agentic_layer2`, `<= 15m`):** Installs pinned `pi` and reads `LOTAN_RC_LLM_API_KEY`, failing closed when `run_agentic_qa=true` or `run_tier_b=true` without credentials and skipping cleanly with a notice otherwise. Boots the RC `lotan-server` against an ephemeral scratch database with an ephemeral probe token and runs `lotan release qualify --layer 2 --approve-model-run --rc-endpoint-url <url> --rc-probe-token-file <file> --max-tasks 8 --max-cost-usd 5.0`, executing:
    - The context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA agent (`internal/releaseqa`) targeting `git diff <last-stable-tag>..<rc-head-sha>`, active `ReleasePlan` risk, and affected OpenSpec requirements against the booted RC (`git status --porcelain` verified unchanged before/after, ephemeral probes under `${TMPDIR:-/tmp}/lotan-rc-qa-XXXXXX`);
    - The Tier B Golden Bug-Bead agentic slice (`internal/releasegolden`), folded into `golden_tier_b` (`skipped` on an empty selection, never passing Layer 2 without a passing `qa-breaker` verdict).
@@ -78,7 +78,7 @@ Push-triggered runs of `.github/workflows/rc_qualify.yml` on `main` are gated be
 
 ### CLI (`lotan release`)
 
-Legacy run teardown (`lotan release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]`) is preserved unchanged alongside six release-pipeline sub-verbs emitting `lotan.release.*/v1` JSON under `--json`:
+Legacy run teardown (`lotan release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]`) is preserved (a run leased from lotan-server hands its lease back to the hub instead of calling `bd release`; see [hub-worker mode](scheduler-web.md)) alongside six release-pipeline sub-verbs emitting `lotan.release.*/v1` JSON under `--json`:
 
 - `lotan release plan [--local | --propose] [--hub-repo R] [--base origin/main] [--component C] [--json]`
 - `lotan release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P] [--base REF] [--rc-endpoint-url URL] [--rc-probe-token T | --rc-probe-token-file P] [--readiness-out P] [--approve-model-run] [--max-cost-usd F] [--post] [--json]`

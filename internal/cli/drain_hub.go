@@ -67,7 +67,7 @@ func hubDrainsFor(cfg config.Config, opts options, tokenFlag string, stdout, std
 	}
 	return &hubDrains{
 		base: "http://" + server.Address, repoID: repoID, token: token,
-		actor:  supervisorDeclaredActor(isSupervisorRuntime(), ""),
+		actor:  supervisorDeclaredActor(stderr, isSupervisorRuntime(), ""),
 		client: &http.Client{Timeout: hubDrainTimeout}, asJSON: opts.json, stdout: stdout, stderr: stderr,
 	}, exitOK, true
 }
@@ -85,11 +85,11 @@ func hubRepoIDFor(cfg config.Config) (string, error) {
 	if id := hubdispatch.CanonicalRepoID(hubclient.RepoName(context.Background(), cfg.RepoRoot), "", 0, ""); id != "" {
 		return id, nil
 	}
-	identity, ok, err := config.ReadTrackerIdentity(cfg.RepoRoot)
+	identity, err := config.ReadTrackerIdentity(cfg.RepoRoot)
 	if err != nil {
 		return "", err
 	}
-	if ok {
+	if identity.Shape == config.TrackerShapeServer {
 		if id := hubdispatch.CanonicalRepoID("", identity.ServerHost, identity.ServerPort, identity.ServerDatabase); id != "" {
 			return id, nil
 		}
@@ -206,6 +206,32 @@ func (h *hubDrains) emitJSON(m proto.Message) {
 	_, _ = fmt.Fprintf(h.stdout, "%s\n", data)
 }
 
+// deployAuthPath is the repository's deploy-auth API path.
+func (h *hubDrains) deployAuthPath() string {
+	return "/api/v1/repos/" + url.PathEscape(h.repoID) + "/deploy-auth"
+}
+
+// deployAuth is one call to the deploy-auth API (GET, PUT with a
+// HubDeployAuthGrantRequest or DELETE with a HubDeployAuthRevokeRequest); the
+// hub answers the repository's evaluated status for each.
+func (h *hubDrains) deployAuth(method string, body proto.Message) (*hubpb.HubDeployAuthStatus, error) {
+	var status hubpb.HubDeployAuthStatus
+	if _, _, err := h.call(method, h.deployAuthPath(), body, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
+// hubDeployAuthLine is the `drain status` summary line of the hub's deploy
+// authorization, "" unless a grant is active or the repository is deploy-held.
+func hubDeployAuthLine(s *hubpb.HubDeployAuthStatus) string {
+	if !s.GetActive() && !s.GetDeployHold() {
+		return ""
+	}
+	g := s.GetGrant()
+	return drainstatus.LineFor(s.GetActive(), s.GetDeployHold(), s.GetHoldReason(), g.GetGrantId(), g.GetExpiresAt(), g.GetNoExpiry(), g.GetNote()) + "\n"
+}
+
 // add is `drain add`. lotan-server answers 201 with the admitted
 // HubDrainEntry, or — with if_absent, when the bead is already drained or
 // covered by an epic drain — 200 with the unchanged HubDrainList.
@@ -315,8 +341,13 @@ func (h *hubDrains) list(only string, status bool) int {
 		h.emitJSON(&list)
 		return exitOK
 	}
+	authLine := ""
+	if status {
+		authLine = hubDeployAuthLine(list.GetDeployAuth())
+	}
 	if len(list.GetDrains()) == 0 {
 		scrubbedPrintf(h.stdout, "no hub drain is active on %s\n", h.repoID)
+		_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(authLine))
 		return exitOK
 	}
 	lines := make([]string, 0, len(list.GetDrains()))
@@ -341,6 +372,13 @@ func (h *hubDrains) list(only string, status bool) int {
 		if p == nil {
 			continue
 		}
+		if len(p.GetWaitingOn()) > 0 {
+			waiting := make([]string, len(p.GetWaitingOn()))
+			for i, w := range p.GetWaitingOn() {
+				waiting[i] = drainstatus.Blocker{ID: w.GetId(), Status: w.GetStatus(), Priority: int(w.GetPriority()), Title: w.GetTitle()}.Waiting()
+			}
+			lines = append(lines, "  waiting on: "+strings.Join(waiting, ", "))
+		}
 		for _, detail := range []struct {
 			label string
 			ids   []string
@@ -361,6 +399,7 @@ func (h *hubDrains) list(only string, status bool) int {
 		}
 	}
 	_, _ = fmt.Fprintln(h.stdout, term.ScrubTerminalText(strings.Join(lines, "\n")))
+	_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(authLine))
 	return exitOK
 }
 

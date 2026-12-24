@@ -69,7 +69,9 @@ type fakeClient struct {
 	leases chan *hubpb.ConnectResponse
 	// fleet receives the hub's FleetTarget messages.
 	fleet chan *hubpb.FleetTarget
-	ended chan error
+	// deployAuth receives the hub's DeployAuthState pushes.
+	deployAuth chan *hubpb.DeployAuthState
+	ended      chan error
 }
 
 func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *hubpb.RegisterRequest, handle func(*hubpb.Request) *hubpb.Reply) *fakeClient {
@@ -87,13 +89,14 @@ func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *h
 	}
 	f := &fakeClient{
 		t: t, reg: reg, stream: stream, cancel: cancel,
-		requests: make(chan *hubpb.Request, 16),
-		data:     make(chan *hubpb.TerminalData, 16),
-		resizes:  make(chan *hubpb.TerminalResize, 16),
-		closes:   make(chan *hubpb.TerminalClosed, 16),
-		leases:   make(chan *hubpb.ConnectResponse, 16),
-		fleet:    make(chan *hubpb.FleetTarget, 16),
-		ended:    make(chan error, 1),
+		requests:   make(chan *hubpb.Request, 16),
+		data:       make(chan *hubpb.TerminalData, 16),
+		resizes:    make(chan *hubpb.TerminalResize, 16),
+		closes:     make(chan *hubpb.TerminalClosed, 16),
+		leases:     make(chan *hubpb.ConnectResponse, 16),
+		fleet:      make(chan *hubpb.FleetTarget, 16),
+		deployAuth: make(chan *hubpb.DeployAuthState, 16),
+		ended:      make(chan error, 1),
 	}
 	t.Cleanup(f.Close)
 	f.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}}})
@@ -121,6 +124,8 @@ func newFakeClient(t *testing.T, srv *Server, hub hubpb.HubServiceClient, req *h
 				f.leases <- msg
 			case *hubpb.ConnectResponse_FleetTarget:
 				f.fleet <- body.FleetTarget
+			case *hubpb.ConnectResponse_DeployAuthState:
+				f.deployAuth <- body.DeployAuthState
 			}
 		}
 	}()

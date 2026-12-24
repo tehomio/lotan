@@ -152,8 +152,9 @@ func TestMainIsolatesHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPi := filepath.Join(resolved, ".pi", "agent")
-	if tg.Root != resolved || tg.Harness.Pi != wantPi {
-		t.Fatalf("Resolve(user) = root %q pi %q, want root %q pi %q", tg.Root, tg.Harness.Pi, resolved, wantPi)
+	wantRoot := filepath.Join(resolved, ".lotan", "user-assets")
+	if tg.Root != wantRoot || tg.Harness.Pi != wantPi {
+		t.Fatalf("Resolve(user) = root %q pi %q, want root %q pi %q", tg.Root, tg.Harness.Pi, wantRoot, wantPi)
 	}
 }
 

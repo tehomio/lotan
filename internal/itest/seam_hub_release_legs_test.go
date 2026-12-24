@@ -153,9 +153,9 @@ func hubFollowLeg(t *testing.T) {
 	assetSHA := fmt.Sprintf("%040x", 0x03000040)
 	gh.add(forgePR{Number: 21, Title: "feat: ship the widget", Ref: "feat/widget", SHA: featSHA, Files: []string{"docs/widget.md"}})
 	gh.add(releasePR(30, "0.21.0", relSHA))
-	// The repository's asset pull request for 0.21.0, as a host's update
-	// publishes it (update.UpdateAssetsBranch).
-	gh.add(forgePR{Number: 40, Title: "chore(lotan): update repo assets to " + seamLotanNextVersion, Ref: update.UpdateAssetsBranch(seamLotanNextVersion),
+	// The repository's asset pull request for 0.21.0, on the
+	// lotan/update-assets-<version> branch the hub's asset gate recognizes.
+	gh.add(forgePR{Number: 40, Title: "chore(lotan): update repo assets to " + seamLotanNextVersion, Ref: "lotan/update-assets-" + seamLotanNextVersion,
 		SHA: assetSHA, Files: []string{".lotan/adapters/lifecycle.toml"}})
 	forge.gitops.add(fluxPR(5, "v0.21.0", fluxSHA, rolloutMerge))
 	forge.setFile(fluxSHA, rolloutFile("v0.21.0"))

@@ -142,6 +142,9 @@ type Options struct {
 	// Stale, when set, runs its Tick every StaleInterval, and after every
 	// successful run of a level flow closes the escalations of that flow's
 	// level kinds the run stopped reporting (StaleReconciler.PruneLevel).
+	// After every run, and every alert webhook batch, it closes the
+	// escalations whose cause the run reported gone
+	// (StaleReconciler.PruneCleared).
 	Stale         *StaleReconciler
 	StaleInterval time.Duration
 	// ReleaseOwners, when set, is polled every ReleaseOwnerInterval to raise
@@ -151,9 +154,13 @@ type Options struct {
 	ReleaseOwners         ReleaseOwnerStore
 	ReleaseOwnerInterval  time.Duration
 	ReleaseOwnerIdleAfter time.Duration
-	Tick                  time.Duration
-	Now                   func() time.Time
-	Log                   *slog.Logger
+	// DevOps, when set, resolves the DevOps flow's targets and stores the
+	// reports Host.IngestDevOpsReport receives; after every DevOps run it
+	// tells OnChange which repositories the run evaluated.
+	DevOps *ServerDevOpsTargets
+	Tick   time.Duration
+	Now    func() time.Time
+	Log    *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -168,6 +175,8 @@ type Host struct {
 	// approvalDecided carries decided deploy approvals queued by
 	// QueueApprovalDecided and drained asynchronously inside Run.
 	approvalDecided chan hubstore.Approval
+	// mirrorReady wakes Run when MirrorReady re-armed the periodic runs.
+	mirrorReady chan struct{}
 
 	mu        sync.Mutex
 	last      map[string]time.Time
@@ -194,6 +203,13 @@ func New(o Options) (*Host, error) {
 	reg, err := supervisorflows.NewRegistry(o.Flows...)
 	if err != nil {
 		return nil, err
+	}
+	if o.Webhooks != nil {
+		if f, ok := reg.Get(supervisorflows.AlertsFlowName); ok {
+			if af, ok := f.(*supervisorflows.AlertsFlow); ok && af.WebhookSource == nil {
+				af.WebhookSource = o.Webhooks.Source
+			}
+		}
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -270,6 +286,7 @@ func New(o Options) (*Host, error) {
 		reg:               reg,
 		sems:              sems,
 		approvalDecided:   make(chan hubstore.Approval, approvalQueueCap),
+		mirrorReady:       make(chan struct{}, 1),
 		last:              map[string]time.Time{},
 		ownerIdleNotified: map[string]string{},
 		syncedAt:          o.Now(),
@@ -309,15 +326,51 @@ func (h *Host) Run(ctx context.Context) {
 	defer wg.Wait()
 	t := time.NewTicker(h.o.Tick)
 	defer t.Stop()
+	// A periodic run walks repositories in turn, so it never waits for a
+	// mirror's first clone: that repository is skipped until it is ready.
+	// An explicit trigger (an approval, an operator) still waits for it.
+	periodic := hubcloseout.NoCloneWait(ctx)
 	for {
-		h.startDue(ctx, &wg)
+		h.startDue(periodic, &wg)
 		select {
 		case <-ctx.Done():
 			return
 		case a := <-h.approvalDecided:
 			wg.Go(func() { h.ApprovalDecided(ctx, a) })
+		case <-h.mirrorReady:
 		case <-t.C:
 		}
+	}
+}
+
+// MirrorReady is told that a repository's mirror finished its first clone.
+// A periodic run never waits for one and skips that repository, so every
+// periodic flow and the release-train watcher are made due again and Run is
+// woken to start them at once, not an interval later. A run still in flight
+// runs again as soon as it ends.
+func (h *Host) MirrorReady() {
+	h.mu.Lock()
+	clear(h.last)
+	h.watchedAt = time.Time{}
+	h.mu.Unlock()
+	h.wake()
+}
+
+func (h *Host) wake() {
+	select {
+	case h.mirrorReady <- struct{}{}:
+	default:
+	}
+}
+
+// wakeIfRearmed wakes Run when MirrorReady made a periodic run due again
+// while it was in flight (rearmed reads that, under h.mu).
+func (h *Host) wakeIfRearmed(rearmed func() bool) {
+	h.mu.Lock()
+	due := rearmed()
+	h.mu.Unlock()
+	if due {
+		h.wake()
 	}
 }
 
@@ -363,13 +416,19 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
-			defer h.release(name)
+			defer func() {
+				h.release(name)
+				h.wakeIfRearmed(func() bool { return h.last[name].IsZero() })
+			}()
 			h.logRun(name, h.run(ctx, name, supervisorflows.TriggerPeriodic))
 		})
 	}
 	if watch {
 		wg.Go(func() {
-			defer h.release(ReleaseTrainFlowName)
+			defer func() {
+				h.release(ReleaseTrainFlowName)
+				h.wakeIfRearmed(func() bool { return h.watchedAt.IsZero() })
+			}()
 			h.logRun(ReleaseTrainFlowName, h.watchReleases(ctx))
 		})
 	}
@@ -422,6 +481,9 @@ func (h *Host) logRun(name string, err error) {
 	case err == nil:
 	case errors.Is(err, hubcloseout.ErrMergeBlocked):
 		h.o.Log.Info("supervisor flow held a merge for the release train", "flow", name, "detail", err)
+	case hubcloseout.OnlyMirrorNotReady(err):
+		// The mirror logs its own first-clone failures once per episode.
+		h.o.Log.Debug("supervisor flow skipped repositories whose mirror is not cloned yet", "flow", name, "detail", err)
 	default:
 		h.o.Log.Warn("supervisor flow failed", "flow", name, "err", err)
 	}
@@ -496,6 +558,9 @@ func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []sup
 	for i := range res.Wakes {
 		res.Wakes[i] = res.Wakes[i].Normalize(supervisorflows.AlertsFlowName, now)
 	}
+	// A resolved alert in the batch closes its escalations now, before the
+	// batch's wakes go out (see run).
+	h.o.Stale.PruneCleared(ctx, res.Cleared)
 	h.route(ctx, res.Wakes)
 	return res, err
 }
@@ -531,11 +596,7 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	env := supervisorflows.Env{
-		Config: h.o.Config, Now: h.o.Now(), Trigger: trigger, Forge: h.o.Forge, Guardrails: h.o.Guardrails,
-		Relay: h.o.Relay,
-		Logf:  func(format string, args ...any) { h.o.Log.Info(fmt.Sprintf(format, args...), "flow", name) },
-	}
+	env := h.env(name, trigger)
 	var tc *tickCounters
 	if h.o.Counters != nil {
 		// A store that cannot be read skips the run rather than letting
@@ -550,14 +611,36 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 	if tc != nil && tc.err != nil {
 		h.o.Log.Warn("supervisor flow read a reset counter it could not load; budgets read as spent", "flow", name, "err", tc.err)
 	}
-	h.route(ctx, rep.Wakes)
+	// The run settles the open escalations before its wakes go out, as the
+	// runner does for its local flows: the supervisor merges a wake into an
+	// open card at once, but the hub sees the merged key only on the
+	// supervisor's next state push, so a prune after the route would close
+	// the card that just took the wake. Pruned first, the old card closes
+	// and the wake opens a fresh one.
+	//
+	// The causes the run reported gone (an alert resolved or quiet past its
+	// window) close their escalations.
+	h.o.Stale.PruneCleared(ctx, rep.Cleared)
 	if lf, ok := f.(supervisorflows.LevelFlow); ok && err == nil {
 		// A successful run that no longer reports a level condition closes
-		// its escalation, as the runner does for its local flows, except
-		// where the run could not look (rep.Unobserved).
+		// its escalation, except where the run could not look
+		// (rep.Unobserved).
 		h.o.Stale.PruneLevel(ctx, name, lf.LevelKinds(), rep)
 	}
+	h.route(ctx, rep.Wakes)
+	if name == supervisorflows.DevOpsFlowName {
+		h.o.DevOps.changed()
+	}
 	return err
+}
+
+// env is the Env of one run of flow name.
+func (h *Host) env(name, trigger string) supervisorflows.Env {
+	return supervisorflows.Env{
+		Config: h.o.Config, Now: h.o.Now(), Trigger: trigger, Forge: h.o.Forge, Guardrails: h.o.Guardrails,
+		Relay: h.o.Relay,
+		Logf:  func(format string, args ...any) { h.o.Log.Info(fmt.Sprintf(format, args...), "flow", name) },
+	}
 }
 
 // WatchReleases runs the release-train watcher once and routes its wakes. It

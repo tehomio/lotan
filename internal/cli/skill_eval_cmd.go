@@ -11,6 +11,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -146,11 +149,17 @@ func runEvalPrepare(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.StringArrayVar(&suite.Filters, "filter", nil, "corpus mode: owned skill names matching this glob; repeatable, narrows --all and --affected")
 	f.fs.StringVar(&suite.Affected, "affected", "", "corpus mode: the blast radius of the changes since this git ref")
 	f.fs.StringVar(&suite.Root, "root", ".", "corpus mode: the source root holding .lotan/{skills,workflows}")
+	f.fs.BoolVar(&suite.NoReuse, "no-reuse", false, "corpus mode: force a full run; reuse no earlier passing result")
+	f.fs.StringArrayVar(&suite.ReuseFrom, "reuse-from", nil, "corpus mode: an earlier suite directory to reuse passing results from; repeatable (default: every .lotan/eval-runs/*/ suite)")
 	if code, ok := evalParse(f, argv, nil, stdout, stderr); !ok {
 		return code
 	}
 	corpus := suite.All || f.fs.Changed("filter") || f.fs.Changed("affected")
 	switch {
+	case !corpus && (suite.NoReuse || len(suite.ReuseFrom) > 0):
+		return evalUsage(stderr, "--no-reuse and --reuse-from apply to corpus mode (--all, --filter or --affected)")
+	case suite.NoReuse && len(suite.ReuseFrom) > 0:
+		return evalUsage(stderr, "--no-reuse and --reuse-from contradict; pass one")
 	case corpus && o.Skill != "":
 		return evalUsage(stderr, "--skill cannot be combined with --all, --filter or --affected")
 	case corpus && (o.Baseline != "" || o.Cases != ""):
@@ -167,6 +176,21 @@ func runEvalPrepare(argv []string, opts options, stdout, stderr io.Writer) int {
 			return admissionError(stderr, err)
 		}
 		text := fmt.Sprintf("suite %s (%s): %d skills, %d cases, %d trials\n", res.Dir, res.Mode, len(res.Skills), res.TotalCases, res.TotalTrials)
+		if len(res.Skills) == 0 {
+			text = fmt.Sprintf("suite %s (%s): 0 skills: no owned skill differs from %s (or %s)\n", res.Dir, res.Mode, res.AffectedRef, skilleval.MainRef)
+		}
+		reused := 0
+		for _, e := range res.Skills {
+			if e.ReuseCandidate != nil {
+				reused++
+			}
+		}
+		if reused > 0 {
+			text += fmt.Sprintf("%d skills staged for reuse of an earlier passing result\n", reused)
+		}
+		if len(res.ExcludedIdenticalToMain) > 0 {
+			text += fmt.Sprintf("excluded, identical to %s: %s\n", skilleval.MainRef, strings.Join(res.ExcludedIdenticalToMain, ", "))
+		}
 		if !evalEmit(f.json(opts), res, text, stdout, stderr) {
 			return exitError
 		}
@@ -249,6 +273,7 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	ro := skilleval.RunOptions{
 		ApproveModelRun: approve, Runner: newTrialRunner(pi, keys, hostDir, unsafeNoSandbox), Model: model, JudgeModel: judgeModel,
 		Timeout: timeout, JudgeOnly: judgeOnly, Parallel: parallel, MaxCostUSD: maxCost, Progress: stderr,
+		RunnerVersion: evalRunnerVersion(), UnsafeNoSandbox: unsafeNoSandbox, Credentials: evalCredentials(keyEnv, hostDir),
 	}
 	if isSuite {
 		sum, err := skilleval.RunSuite(ctx, plan, ro)
@@ -278,6 +303,45 @@ func runEvalRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		return exitLintFindings
 	}
 	return exitOK
+}
+
+// evalRunnerVersion is the eval runner's identity for skill eval reuse:
+// the stamped build version, else dev+<vcs.revision> of a clean build, else
+// "" (unknown: go run and dirty builds never reuse).
+func evalRunnerVersion() string {
+	if version != "" && version != "dev" {
+		return version
+	}
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	var rev, modified string
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			modified = s.Value
+		}
+	}
+	if rev == "" || modified != "false" {
+		return ""
+	}
+	return "dev+" + rev
+}
+
+// evalCredentials names the trials' credential source without any value.
+func evalCredentials(keyEnv []string, hostDir string) string {
+	switch {
+	case len(keyEnv) > 0:
+		names := slices.Clone(keyEnv)
+		slices.Sort(names)
+		return "key-env:" + strings.Join(slices.Compact(names), ",")
+	case hostDir != "":
+		return "host-login"
+	}
+	return "none"
 }
 
 func runEvalScore(argv []string, opts options, stdout, stderr io.Writer) int {

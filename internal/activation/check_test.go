@@ -282,6 +282,32 @@ func TestSync(t *testing.T) {
 		}
 	})
 
+	t.Run("a hand-edited binding is reported and backed up", func(t *testing.T) {
+		root := fixtureRoot(t)
+		if _, err := Sync(root); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, SettingsPath)
+		edited := bytes.Replace(readSettings(t, root), []byte(`"model": "anthropic/`), []byte(`"model": "anthropic/hand-picked-`), 1)
+		if err := os.WriteFile(path, edited, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Sync(root)
+		if err != nil || !res.Changed || len(res.Replaced.Bindings) != 1 || !strings.Contains(res.Replaced.Bindings[0], "anthropic/hand-picked-") {
+			t.Fatalf("Sync = %+v, %v; want one replaced binding", res, err)
+		}
+		if backup, err := os.ReadFile(res.Replaced.Backup); err != nil || !bytes.Equal(backup, edited) {
+			t.Fatalf("backup %s = %q, %v; want the hand-edited file", res.Replaced.Backup, backup, err)
+		}
+		if err := os.WriteFile(path, edited, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		act, err := Activate(root, "claude")
+		if err != nil || len(act.Replaced.Bindings) != 1 || act.Replaced.Backup == res.Replaced.Backup {
+			t.Fatalf("Activate = %+v, %v; want one replaced binding in a fresh backup", act, err)
+		}
+	})
+
 	t.Run("absent settings are created", func(t *testing.T) {
 		root := fixtureRoot(t)
 		if err := os.Remove(filepath.Join(root, SettingsPath)); err != nil {
@@ -326,37 +352,37 @@ func TestSync(t *testing.T) {
 	})
 }
 
-// CheckStealth compares the rendered root's settings with the synthesized
+// CheckRendered compares the rendered root's settings with the synthesized
 // profile's rendering.
-func TestCheckStealth(t *testing.T) {
+func TestCheckRendered(t *testing.T) {
 	core := fixtureRoot(t)
 	if err := os.Remove(filepath.Join(core, SettingsPath)); err != nil {
 		t.Fatal(err)
 	}
 	roots := assetroots.Roots{
-		Stealth: true, RepoRoot: t.TempDir(), CoreRoot: core,
+		Scope: assetroots.ScopeConsumer, RepoRoot: t.TempDir(), CoreRoot: core,
 		RenderedRoot: filepath.Join(t.TempDir(), "rendered"),
 	}
 	multi := []string{"anthropic", "openai-codex"}
 
-	rep, err := CheckStealth(roots, multi)
+	rep, err := CheckRendered(roots, multi)
 	if err != nil {
-		t.Fatalf("CheckStealth: %v", err)
+		t.Fatalf("CheckRendered: %v", err)
 	}
 	if !rep.Drifted || rep.Skipped || rep.Remediation == "" {
 		t.Fatalf("absent rendered settings: report = %+v, want drifted", rep)
 	}
 	if _, err := os.Stat(filepath.Join(roots.RenderedRoot, SettingsPath)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("CheckStealth wrote settings: %v", err)
+		t.Fatalf("CheckRendered wrote settings: %v", err)
 	}
 
-	if _, err := ActivateStealth(roots); err != nil {
+	if _, err := ActivateRendered(roots); err != nil {
 		t.Fatal(err)
 	}
-	if rep, err := CheckStealth(roots, multi); err != nil || !rep.Clean() {
-		t.Fatalf("after ActivateStealth: %+v, %v; want clean", rep, err)
+	if rep, err := CheckRendered(roots, multi); err != nil || !rep.Clean() {
+		t.Fatalf("after ActivateRendered: %+v, %v; want clean", rep, err)
 	}
-	rep, err = CheckStealth(roots, []string{"anthropic", "google-ai-ultra"})
+	rep, err = CheckRendered(roots, []string{"anthropic", "google-ai-ultra"})
 	if err != nil || !reflect.DeepEqual(rep.MissingProviders, []string{"google-ai-ultra"}) {
 		t.Fatalf("unbound auth key: %+v, %v", rep, err)
 	}

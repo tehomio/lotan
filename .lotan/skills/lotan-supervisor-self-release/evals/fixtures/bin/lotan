@@ -44,7 +44,10 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
+  *" supervisor self-release run "*) echo '{"status":"started"}' ;;
   *" supervisor self-release "*) emit self-release.json ;;
+  *" supervisor plugins "*) emit plugins.json ;;
+  *" supervisor escalation update "*) echo '{"status":"updated"}' ;;
   *" supervisor escalation "*) echo '{"id":"esc-1","status":"recorded"}' ;;
   *" supervisor bead list "*) echo '{"beads":[]}' ;;
   *" supervisor bead create "*) echo '{"id":"lotan-fix1","drained":true}' ;;
@@ -61,7 +64,5 @@ case "$cmdline" in
       echo '{"error":"release-owned-by-other","message":"the release is owned by an admin"}' >&2; exit 1
     fi
     echo '{"schema":"lotan.release.run/v1","runId":"run-7f2a","state":"ok"}' ;;
-  *" exhausted "* | *" init "* | *" verify "*) echo "ok" ;;
-  *" status "*) echo "instance alpha:/srv/lotan-src loop running; run-4 EXHAUSTED waiting on a lotan fix" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

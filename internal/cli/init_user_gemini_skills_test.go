@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan install` publishes supervisor skills for `agy`
 func TestUserScopeInitPublishesSupervisorSkillWrappersForAgy(t *testing.T) {
 	repo, home := initBare(t)
@@ -20,8 +21,9 @@ func TestUserScopeInitPublishesSupervisorSkillWrappersForAgy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the lotan-supervisor wrapper is not published for agy: %v", err)
 	}
-	if !strings.Contains(string(body), "`~/.lotan/skills/lotan-supervisor.md`") {
-		t.Errorf("wrapper does not point at the user-level skill:\n%s", body)
+	wantSkill := filepath.Join(home, ".lotan", "user-assets", ".lotan", "skills", "lotan-supervisor.md")
+	if !strings.Contains(string(body), "`"+wantSkill+"`") {
+		t.Errorf("wrapper does not point at the user-level skill %s:\n%s", wantSkill, body)
 	}
 	plugins, err := filepath.Glob(filepath.Join(skills, "lotan-supervisor-*", "SKILL.md"))
 	if err != nil || len(plugins) == 0 {

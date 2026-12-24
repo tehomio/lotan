@@ -9,9 +9,10 @@ import (
 )
 
 // NotifyStore wraps a hubstore.Store and reports every drain, lease, deploy
-// soak, defect, defect retro, release pipeline or release run write that
-// succeeds as a ChangeDrains, ChangeLeases, ChangeDefects,
-// ChangeReleasePipeline or ChangeReleaseRuns, so the SSE stream tells
+// soak, defect, defect retro, release pipeline, release run or deploy
+// authorization write that succeeds as a ChangeDrains, ChangeLeases,
+// ChangeDefects, ChangeReleasePipeline, ChangeReleaseRuns or
+// ChangeDeployAuth, so the SSE stream tells
 // the dashboard without the writers (the dispatcher, the closeout runner, the
 // admin API) knowing about it. Hand the same NotifyStore to the Server
 // (Options.Store) and to whatever else writes: New binds it to the server's
@@ -130,6 +131,25 @@ func (n *NotifyStore) UpsertDefectRetro(ctx context.Context, r hubstore.DefectRe
 		n.notify(ChangeDefects, r.HubRepoID)
 	}
 	return err
+}
+
+// PutDeployAuth implements hubstore.Store.
+func (n *NotifyStore) PutDeployAuth(ctx context.Context, d hubstore.DeployAuth) (hubstore.DeployAuth, error) {
+	out, err := n.Store.PutDeployAuth(ctx, d)
+	if err == nil {
+		n.notify(ChangeDeployAuth, out.HubRepoID)
+	}
+	return out, err
+}
+
+// RevokeDeployAuth implements hubstore.Store. A no-op revocation (no grant,
+// or one already inactive) publishes nothing.
+func (n *NotifyStore) RevokeDeployAuth(ctx context.Context, hubRepoID, by, note string, now time.Time) (hubstore.DeployAuth, bool, error) {
+	out, revoked, err := n.Store.RevokeDeployAuth(ctx, hubRepoID, by, note, now)
+	if err == nil && revoked {
+		n.notify(ChangeDeployAuth, hubRepoID)
+	}
+	return out, revoked, err
 }
 
 // PutReleasePlan implements hubstore.Store.

@@ -2,6 +2,7 @@ package lifecycleconfig
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,7 +11,7 @@ import (
 // uxPersona is the core persona bound to the effective ux.paths.
 const uxPersona = "ux-designer"
 
-func resolveOwners(root string, core []any, ux UX) ([]Owner, error) {
+func resolveOwners(globalDir, repoHomeDir string, core []any, ux UX) ([]Owner, error) {
 	owners := make([]Owner, 0, len(core))
 	names := make(map[string]bool)
 	for _, item := range core {
@@ -23,13 +24,9 @@ func resolveOwners(root string, core []any, ux UX) ([]Owner, error) {
 		owners = append(owners, Owner{name, text(entry["engineer_tier"]), texts(entry["paths"]), Core})
 	}
 
-	// Stealth has no repository root, so no repository overlay to read; the
-	// user's layers can still bind ux.paths below.
-	if root != "" {
-		var err error
-		if owners, err = appendOverlayOwners(root, owners, names); err != nil {
-			return nil, err
-		}
+	var err error
+	if owners, err = appendOverlayOwners(globalDir, repoHomeDir, owners, names); err != nil {
+		return nil, err
 	}
 	if owner := uxOwner(ux); owner != nil {
 		for _, existing := range owners {
@@ -42,41 +39,55 @@ func resolveOwners(root string, core []any, ux UX) ([]Owner, error) {
 	return owners, nil
 }
 
-// appendOverlayOwners adds the owners registered in the overlay manifest.
-func appendOverlayOwners(root string, owners []Owner, names map[string]bool) ([]Owner, error) {
-	manifest, keys, err := readTable(root, overlayFile)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := manifest["personas"]; !ok {
-		return owners, nil
-	}
-	personas := manifest.child("personas")
-	if personas == nil {
-		return nil, fmt.Errorf("%s: personas must be a table", overlayFile)
-	}
-	// TOML's key metadata retains declaration order, including implied tables
-	// from dotted keys. Visit each persona once, in that order as in Python.
-	visited := make(map[string]bool)
-	for _, key := range keys {
-		if len(key) < 2 || key[0] != "personas" || visited[key[1]] {
+// appendOverlayOwners adds the owners registered in the user overlay manifests
+// (GlobalDir/overlay.toml, then RepoHomeDir/overlay.toml).
+func appendOverlayOwners(globalDir, repoHomeDir string, owners []Owner, names map[string]bool) ([]Owner, error) {
+	for _, spec := range []struct {
+		source Source
+		dir    string
+	}{
+		{Global, globalDir},
+		{HomeLocal, repoHomeDir},
+	} {
+		if spec.dir == "" {
 			continue
 		}
-		name := key[1]
-		visited[name] = true
-		owner, err := overlayOwner(name, personas[name], names[name])
+		path := filepath.Join(spec.dir, overlayFile)
+		manifest, keys, err := readFile(path, path, true)
 		if err != nil {
 			return nil, err
 		}
-		if owner != nil {
-			owners = append(owners, *owner)
+		if _, ok := manifest["personas"]; !ok {
+			continue
+		}
+		personas := manifest.child("personas")
+		if personas == nil {
+			return nil, fmt.Errorf("%s: personas must be a table", path)
+		}
+		// TOML's key metadata retains declaration order, including implied tables
+		// from dotted keys. Visit each persona once, in that order as in Python.
+		visited := make(map[string]bool)
+		for _, key := range keys {
+			if len(key) < 2 || key[0] != "personas" || visited[key[1]] {
+				continue
+			}
+			name := key[1]
+			visited[name] = true
+			owner, err := overlayOwner(path, name, personas[name], names[name], spec.source)
+			if err != nil {
+				return nil, err
+			}
+			if owner != nil {
+				names[name] = true
+				owners = append(owners, *owner)
+			}
 		}
 	}
 	return owners, nil
 }
 
-func overlayOwner(name string, value any, coreClash bool) (*Owner, error) {
-	where := fmt.Sprintf("%s: persona %q", overlayFile, name)
+func overlayOwner(manifestPath, name string, value any, clash bool, source Source) (*Owner, error) {
+	where := fmt.Sprintf("%s: persona %q", manifestPath, name)
 	entry, ok := value.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("%s: invalid persona table or package_owner flag", where)
@@ -92,7 +103,7 @@ func overlayOwner(name string, value any, coreClash bool) (*Owner, error) {
 	if !registered {
 		return nil, nil
 	}
-	if !personaName.MatchString(name) || coreClash {
+	if !personaName.MatchString(name) || clash {
 		return nil, fmt.Errorf("%s: invalid owner name or core owner clash", where)
 	}
 	if !nonBlank(text(entry["tier"])) {
@@ -102,7 +113,7 @@ func overlayOwner(name string, value any, coreClash bool) (*Owner, error) {
 	if !validOwnerPrefixes(paths) {
 		return nil, fmt.Errorf("%s: package owner requires non-empty relative owns prefixes", where)
 	}
-	return &Owner{name, "none", paths, Repo}, nil
+	return &Owner{name, "none", paths, source}, nil
 }
 
 func validOwnerPrefixes(paths []string) bool {

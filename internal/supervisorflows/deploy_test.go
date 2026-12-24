@@ -413,6 +413,29 @@ func TestDeployOperatorApprovalIsAttestedOnTheBeadAndHandedToTheWorker(t *testin
 	}
 }
 
+func TestDeployPublishesNoCommitlessCardWhileTheHeadIsNotReadyYet(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true, Files: []string{"infra/prod"}})
+	h.cfg.Deploy.RequireApproval = false
+	h.src.Commit = "abc123"
+	notReady := errors.New("mirror is still being cloned")
+	h.src.HeadErr = &NotReadyError{Err: notReady}
+	var logged []string
+	ws, err := h.reg.Run(context.Background(), DeployFlowName, Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Relay: h.relay, Counters: h.counters, Guardrails: h.guard,
+		Logf: func(f string, a ...any) { logged = append(logged, f) },
+	})
+	if !errors.Is(err, notReady) || len(ws) != 0 || len(h.cards.Cards) != 0 || len(logged) != 0 {
+		t.Fatalf("not-ready tick: wakes %+v, err %v, cards %+v, logs %q; want a quiet skip with no card", ws, err, h.cards.Cards, logged)
+	}
+
+	// Once the HEAD is readable the card carries it and the deploy goes ahead.
+	h.src.HeadErr = nil
+	ws = h.tick(t)
+	if _, card, _ := h.only(t); !strings.Contains(card.Details, "abc123") || len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("card %+v, wakes %+v; want a card at the HEAD and one deploy-exec", card, ws)
+	}
+}
+
 func TestDeployAutoApprovalIsNotAttestedAndAttestFailureStillDispatches(t *testing.T) {
 	h := newDpHarness(t, DeployBead{Unblocked: true})
 	h.cfg.Deploy.RequireApproval = false
@@ -554,4 +577,339 @@ func TestDeployPerRepoRequireApprovalAndNeverUnattendedFailClosed(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestBlanketDeployAuthActiveAtBoundaries(t *testing.T) {
+	now := testNow
+	cases := []struct {
+		name string
+		auth *BlanketDeployAuth
+		at   time.Time
+		want bool
+	}{
+		{"nil receiver", nil, now, false},
+		{"empty grant id", &BlanketDeployAuth{NoExpiry: true}, now, false},
+		{"revoked timed grant", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now.Add(time.Hour), RevokedAt: now.Add(-time.Minute)}, now, false},
+		{"revoked no-expiry grant", &BlanketDeployAuth{GrantID: "g1", NoExpiry: true, RevokedAt: now.Add(-time.Minute)}, now, false},
+		{"missing expires_at without no_expiry", &BlanketDeployAuth{GrantID: "g1"}, now, false},
+		{"zero now with timed grant", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now.Add(time.Hour)}, time.Time{}, false},
+		{"active before expiry", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now.Add(time.Second)}, now, true},
+		{"expired at exact boundary", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now}, now, false},
+		{"active no-expiry grant", &BlanketDeployAuth{GrantID: "g1", NoExpiry: true}, now, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.auth.ActiveAt(tc.at); got != tc.want {
+				t.Fatalf("ActiveAt = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeployBlanketAuthWaivesGuardrailsAndAttestsGrantProvenance(t *testing.T) {
+	grantedAt := testNow.Add(-15 * time.Minute)
+	expiresAt := testNow.Add(2 * time.Hour)
+
+	cases := []struct {
+		name     string
+		auth     *BlanketDeployAuth
+		blastErr error
+		wantExp  bool
+	}{
+		{
+			name: "timed grant waives require_approval and dangerous blast radius",
+			auth: &BlanketDeployAuth{
+				GrantID: "grant-123", GrantedBy: "aaron", GrantedAt: grantedAt, ExpiresAt: expiresAt, Note: "release window",
+			},
+			wantExp: true,
+		},
+		{
+			name: "no-expiry grant waives failed blast_radius and omits expires_at in JSON",
+			auth: &BlanketDeployAuth{
+				GrantID: "grant-456", GrantedBy: "aaron", GrantedAt: grantedAt, NoExpiry: true,
+			},
+			blastErr: errors.New("blast script failed"),
+			wantExp:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDpHarness(t, DeployBead{
+				Unblocked:   true,
+				Labels:      []string{"deploy"},
+				Files:       []string{"deploy/secrets/prod.yaml"},
+				BlanketAuth: tc.auth,
+			})
+			h.cfg.Deploy.RequireApproval = true
+			h.src.Commit = "deadbeef"
+			h.src.Blast = &DeployBlastRadius{Dangerous: true, Matches: []string{"deploy/secrets/prod.yaml"}, Callout: "touches prod secrets"}
+			h.src.BlastErr = tc.blastErr
+
+			ws := h.tick(t)
+			id, _, dec := h.only(t)
+			if dec != DeployApproved {
+				t.Fatalf("decision = %q, want %q", dec, DeployApproved)
+			}
+			if !strings.Contains(h.cards.Notes[id], tc.auth.GrantID) {
+				t.Fatalf("card resolve note = %q, want grant id %q", h.cards.Notes[id], tc.auth.GrantID)
+			}
+			if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+				t.Fatalf("wakes = %+v, want one deploy-exec", ws)
+			}
+			if len(h.src.Attested) != 1 {
+				t.Fatalf("attested = %+v, want 1", h.src.Attested)
+			}
+			a := h.src.Attested[0]
+			if a.Schema != DeployAttestationSchema || a.DecidedBy != DeployDecidedByBlanket ||
+				a.GrantID != tc.auth.GrantID || a.GrantedBy != tc.auth.GrantedBy ||
+				!a.GrantedAt.Equal(grantedAt.UTC()) || !a.Scope.Dangerous {
+				t.Fatalf("attestation = %+v, want blanket provenance on dangerous scope", a)
+			}
+			if tc.wantExp && !a.ExpiresAt.Equal(expiresAt.UTC()) {
+				t.Fatalf("ExpiresAt = %v, want %v", a.ExpiresAt, expiresAt.UTC())
+			}
+			if !tc.wantExp && !a.ExpiresAt.IsZero() {
+				t.Fatalf("ExpiresAt = %v, want zero for no-expiry grant", a.ExpiresAt)
+			}
+			raw, err := json.Marshal(a)
+			if err != nil {
+				t.Fatalf("marshal attestation: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("unmarshal attestation: %v", err)
+			}
+			if decoded["decided_by"] != DeployDecidedByBlanket || decoded["grant_id"] != tc.auth.GrantID || decoded["granted_by"] != tc.auth.GrantedBy {
+				t.Fatalf("attestation JSON = %s", raw)
+			}
+			if _, hasExp := decoded["expires_at"]; hasExp != tc.wantExp {
+				t.Fatalf("expires_at presence = %v, want %v in %s", hasExp, tc.wantExp, raw)
+			}
+			facts, _ := ws[0].Facts["approval_attestation"].(map[string]any)
+			if facts["decided_by"] != DeployDecidedByBlanket || facts["grant_id"] != tc.auth.GrantID {
+				t.Fatalf("wake attestation facts = %+v", facts)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// @spec-drift-reviewed: lotan-r8fj3
+func TestDeployBlanketAuthNeverWaivesANeverUnattendedLabel(t *testing.T) {
+	auth := &BlanketDeployAuth{GrantID: "grant-nu", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
+	for name, d := range map[string]DeployBead{
+		"server token":     {Unblocked: true, Labels: []string{"deploy", "destructive"}, BlanketAuth: auth},
+		"repository token": {Unblocked: true, Labels: []string{"deploy", "area:prod"}, NeverUnattended: []string{"prod"}, BlanketAuth: auth},
+		"dimension token":  {Unblocked: true, Labels: []string{"deploy", "destructive:yes"}, BlanketAuth: auth},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDpHarness(t, d)
+			h.cfg.Deploy.RequireApproval = false
+			h.src.Commit = "deadbeef"
+			ws := h.tick(t)
+			if _, _, dec := h.only(t); dec != DeployPending {
+				t.Fatalf("decision = %q, want %q: a blanket grant must not settle a never_unattended bead", dec, DeployPending)
+			}
+			if len(ws) != 0 || len(h.src.Attested) != 0 {
+				t.Fatalf("wakes = %+v, attested = %+v; want no deploy-exec and no attestation", ws, h.src.Attested)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+func TestDeployBlanketAuthNeverSettlesANeedsHumanOrNeedsSpecBead(t *testing.T) {
+	auth := &BlanketDeployAuth{GrantID: "grant-nh", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
+	for _, label := range []string{"needs-human", "Needs-Spec", "needs-human:yes"} {
+		t.Run(label, func(t *testing.T) {
+			h := newDpHarness(t, DeployBead{Unblocked: true, Labels: []string{"deploy", label}, BlanketAuth: auth})
+			h.cfg.Deploy.RequireApproval = true
+			h.src.Commit = "deadbeef"
+			ws := h.tick(t)
+			if _, _, dec := h.only(t); dec != DeployPending {
+				t.Fatalf("decision = %q, want %q: a blanket grant must not settle a %s bead", dec, DeployPending, label)
+			}
+			if len(ws) != 0 || len(h.src.Attested) != 0 {
+				t.Fatalf("wakes = %+v, attested = %+v; want no deploy-exec and no attestation", ws, h.src.Attested)
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+func TestDeployRechecksTheGrantBeforeDispatchingACardSettledUnderIt(t *testing.T) {
+	auth := &BlanketDeployAuth{GrantID: "grant-re", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), NoExpiry: true}
+	revoked := *auth
+	revoked.RevokedAt = testNow.Add(-time.Second)
+	// seed leaves a card approved under auth on an earlier tick, its
+	// deploy-exec not yet spent, marked blanket by its note or, when
+	// byDecidedBy, by its decided_by alone.
+	seedMarked := func(t *testing.T, d DeployBead, byDecidedBy bool) (*dpHarness, string) {
+		t.Helper()
+		h := newDpHarness(t, d)
+		h.cfg.Deploy.RequireApproval = true
+		h.src.Commit = "deadbeef"
+		bead := h.src.List[0]
+		id := DeployCardID(bead)
+		details := `{"commit":"deadbeef","files":[]}`
+		h.cards.Cards = map[string]DeployCard{id: {ID: id, Kind: DeployCardKind, Details: details}}
+		h.cards.Decisions = map[string]DeployDecision{id: DeployApproved}
+		if byDecidedBy {
+			h.cards.DecidedBy = map[string]string{id: DeployDecidedByBlanket}
+		} else {
+			h.cards.Notes = map[string]string{id: blanketApprovalNote(auth)}
+		}
+		return h, DeployExecKey(bead)
+	}
+	seed := func(t *testing.T, d DeployBead) (*dpHarness, string) { return seedMarked(t, d, false) }
+	held := map[string]DeployBead{
+		"grant revoked":                   {Unblocked: true, Labels: []string{"deploy"}, BlanketAuth: &revoked},
+		"bead labelled needs-human since": {Unblocked: true, Labels: []string{"deploy", "needs-human"}, BlanketAuth: auth},
+	}
+	for name, d := range held {
+		for mark, byDecidedBy := range map[string]bool{"note": false, "decided_by": true} {
+			t.Run(name+"/"+mark, func(t *testing.T) {
+				h, execKey := seedMarked(t, d, byDecidedBy)
+				if ws := h.tick(t); len(ws) != 0 {
+					t.Fatalf("wakes = %+v, want no deploy-exec", ws)
+				}
+				if got := h.counters.Get(execKey); got != 0 {
+					t.Fatalf("exec key = %d, want 0", got)
+				}
+			})
+		}
+	}
+	for name, tc := range map[string]struct {
+		d    DeployBead
+		want string
+	}{
+		"grant live and labels clear":   {DeployBead{Unblocked: true, Labels: []string{"deploy"}, BlanketAuth: auth}, DeployDecidedByBlanket},
+		"ask approved after revocation": {DeployBead{AskApproved: true, Labels: []string{"deploy"}, BlanketAuth: &revoked}, DeployDecidedByAsk},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, execKey := seed(t, tc.d)
+			ws := h.tick(t)
+			if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+				t.Fatalf("wakes = %+v, want one deploy-exec", ws)
+			}
+			if got := h.counters.Get(execKey); got != 1 {
+				t.Fatalf("exec key = %d, want 1", got)
+			}
+			facts, _ := ws[0].Facts["approval_attestation"].(map[string]any)
+			if facts["decided_by"] != tc.want {
+				t.Fatalf("attestation facts = %+v, want decided_by %q", facts, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeployHoldOverridesBlanketAuthAndDoesNotSpendExecKey(t *testing.T) {
+	auth := &BlanketDeployAuth{
+		GrantID: "grant-hold", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), ExpiresAt: testNow.Add(time.Hour),
+	}
+	h := newDpHarness(t, DeployBead{
+		Unblocked:   true,
+		DeployHold:  true,
+		BlanketAuth: auth,
+	})
+	h.cfg.Deploy.RequireApproval = true
+	h.src.Commit = "abc123"
+
+	// Under deploy_hold, card stays pending, no exec wake, execKey not spent.
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("wakes under deploy_hold = %+v, want none", ws)
+	}
+	id, _, dec := h.only(t)
+	if dec != DeployPending {
+		t.Fatalf("decision under deploy_hold = %q, want pending", dec)
+	}
+	execKey := DeployExecKey(h.src.List[0])
+	if got := h.counters.Get(execKey); got != 0 {
+		t.Fatalf("execKey count under deploy_hold = %d, want 0", got)
+	}
+
+	// Even if an operator approves the card while deploy_hold is active,
+	// dispatch is still suppressed and execKey stays unspent.
+	h.cards.Decisions[id] = DeployApproved
+	h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
+	if ws := h.tick(t); len(ws) != 0 {
+		t.Fatalf("wakes for operator-approved card under deploy_hold = %+v, want none", ws)
+	}
+	if got := h.counters.Get(execKey); got != 0 {
+		t.Fatalf("execKey count after operator approval under hold = %d, want 0", got)
+	}
+
+	// Lifting deploy_hold allows the pending/approved deploy to dispatch.
+	h.cards.Decisions[id] = DeployPending
+	h.cards.DecidedBy = nil
+	h.src.List[0].DeployHold = false
+	ws := h.tick(t)
+	if len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("wakes after lifting deploy_hold = %+v, want one deploy-exec", ws)
+	}
+	if got := h.counters.Get(execKey); got != 1 {
+		t.Fatalf("execKey count after dispatch = %d, want 1", got)
+	}
+}
+
+func TestDeployBlanketAuthPreservesOperatorRejectionAndFailsClosedWhenExpired(t *testing.T) {
+	active := &BlanketDeployAuth{
+		GrantID: "grant-active", GrantedBy: "aaron", GrantedAt: testNow.Add(-time.Minute), ExpiresAt: testNow.Add(time.Hour),
+	}
+
+	t.Run("operator rejection preserved despite active blanket grant", func(t *testing.T) {
+		h := newDpHarness(t, DeployBead{Unblocked: true})
+		h.cfg.Deploy.RequireApproval = true
+		h.tick(t)
+		id, _, _ := h.only(t)
+		h.cards.Decisions[id] = DeployRejected
+		h.cards.DecidedBy = map[string]string{id: DeployDecidedByOperator}
+
+		h.src.List[0].BlanketAuth = active
+		if ws := h.tick(t); len(ws) != 0 {
+			t.Fatalf("rejected deploy dispatched under blanket auth: %+v", ws)
+		}
+		if _, _, dec := h.only(t); dec != DeployRejected {
+			t.Fatalf("decision = %q, want %q", dec, DeployRejected)
+		}
+	})
+
+	t.Run("expired blanket grant fails closed", func(t *testing.T) {
+		expired := &BlanketDeployAuth{
+			GrantID: "grant-expired", GrantedBy: "aaron", GrantedAt: testNow.Add(-2 * time.Hour), ExpiresAt: testNow,
+		}
+		h := newDpHarness(t, DeployBead{Unblocked: true, BlanketAuth: expired})
+		h.cfg.Deploy.RequireApproval = true
+		if ws := h.tick(t); len(ws) != 0 {
+			t.Fatalf("expired blanket grant dispatched: %+v", ws)
+		}
+		if _, _, dec := h.only(t); dec != DeployPending {
+			t.Fatalf("decision = %q, want pending", dec)
+		}
+		if len(h.src.Attested) != 0 {
+			t.Fatalf("attested = %+v, want none", h.src.Attested)
+		}
+	})
+
+	t.Run("operator attestation JSON omits blanket provenance fields", func(t *testing.T) {
+		a := DeployAttestation{
+			Schema: DeployAttestationSchema, ApprovalID: "dep-1", Verdict: string(DeployApproved),
+			DecidedBy: DeployDecidedByOperator, ApprovedAt: testNow.UTC(),
+			Scope: DeployApprovalScope{Repo: "/repo", Bead: "lotan-dep1", Commit: "abc123"},
+		}
+		raw, err := json.Marshal(a)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		for _, k := range []string{"grant_id", "granted_by", "granted_at", "expires_at"} {
+			if _, ok := decoded[k]; ok {
+				t.Fatalf("operator attestation unexpectedly serialized %q in %s", k, raw)
+			}
+		}
+	})
 }

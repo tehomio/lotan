@@ -59,6 +59,7 @@ type ResearchEndSignal struct {
 // Everything else takes its zero default — "", 0, false — with the two
 // exceptions NewRunState exists for.
 type RunState struct {
+	DeployAuth       *DeployAuth
 	Generation       int
 	Retired          bool
 	RetiredRoot      string

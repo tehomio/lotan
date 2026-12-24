@@ -118,7 +118,9 @@ recorded (`base_ref`, for example `origin/epic/<id>`), not unconditionally
 
 **Agent-facing paths decide whether a branch is touched, and bound what moves.**
 `refresh.paths` is a list of git pathspecs. The effective pathspec adds
-`.agents/overlay` and `.agents/lifecycle.toml` whenever `.lotan` (or its legacy
+`.agents/overlay` (legacy pathspec; committed overlays are no longer read at
+runtime, since overlays live under `~/.lotan/overlay/`) and
+`.agents/lifecycle.toml` whenever `.lotan` (or its legacy
 `.shachar` spelling) is watched; a custom list that omits `.lotan` is kept as
 written. A base ref carrying no commit that touches the effective pathspec
 moves nothing. Because only the watched paths are written, an unrelated commit

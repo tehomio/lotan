@@ -33,6 +33,23 @@ type fakeBeadWriter struct {
 	// edge and each create request.
 	deps    []string
 	created []doltbeads.CreateBeadRequest
+	// onShow, when set (setOnShow), runs at the start of every Show outside
+	// the lock: a hook standing in for something that changes while a slow
+	// tracker read is under way. shows counts Show calls.
+	onShow func(id string)
+	shows  int
+}
+
+func (f *fakeBeadWriter) setOnShow(fn func(id string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onShow = fn
+}
+
+func (f *fakeBeadWriter) showCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.shows
 }
 
 func newFakeBeadWriter(existing ...beads.Record) *fakeBeadWriter {
@@ -53,6 +70,13 @@ func (f *fakeBeadWriter) get(id string) (beads.Record, error) {
 }
 
 func (f *fakeBeadWriter) Show(id string) (beads.Record, error) {
+	f.mu.Lock()
+	hook := f.onShow
+	f.shows++
+	f.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.get(id)
@@ -186,6 +210,15 @@ type fakePullRequests struct {
 	mergeErr   error
 	updated    []fakeUpdateBranchCall
 	updateErr  error
+	// blockers is what MergeBlockers reports GitHub requires and is unmet.
+	blockers []string
+}
+
+// MergeBlockers answers the configured blockers (MergeBlockerExplainer).
+func (f *fakePullRequests) MergeBlockers(context.Context, hubstore.Repo, supervisorforge.PRSummary) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.blockers), nil
 }
 
 func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {

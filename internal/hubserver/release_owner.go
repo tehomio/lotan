@@ -193,6 +193,7 @@ func (s *Server) handleReleaseOwnerPut(w http.ResponseWriter, r *http.Request) {
 	view := newReleaseOwnerView(repo.HubRepoID, rec)
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.wakeReleaseOwnerChanged(r.Context(), repo, view, "taken")
+	s.deployAuthChanged(r, repo.HubRepoID) // effective follows admin release ownership
 	s.succeed(w, r, ev, http.StatusOK, view)
 }
 
@@ -218,6 +219,7 @@ func (s *Server) handleReleaseOwnerDelete(w http.ResponseWriter, r *http.Request
 	view := defaultReleaseOwnerView(repo.HubRepoID)
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.wakeReleaseOwnerChanged(r.Context(), repo, view, "returned")
+	s.deployAuthChanged(r, repo.HubRepoID) // effective follows admin release ownership
 	s.succeed(w, r, ev, http.StatusOK, view)
 }
 
@@ -277,15 +279,24 @@ func (s *Server) wakeReleasePlanFrozen(ctx context.Context, repo hubstore.Repo, 
 	}
 }
 
-func releaseOwnedByAdmin(ctx context.Context, st hubstore.Store, hubRepoID string) (bool, error) {
+const waitingReleaseOwnerPrefix = "waiting: release owned by "
+
+func waitingReleaseOwnerReason(ownerName string) string {
+	return waitingReleaseOwnerPrefix + ownerName
+}
+
+func releaseAdminOwner(ctx context.Context, st hubstore.Store, hubRepoID string) (*hubstore.ReleaseOwner, error) {
 	owner, err := st.GetReleaseOwner(ctx, hubRepoID)
 	if errors.Is(err, hubstore.ErrNotFound) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return owner.OwnerRole == RoleAdmin, nil
+	if owner.OwnerRole != RoleAdmin {
+		return nil, nil
+	}
+	return &owner, nil
 }
 
 // ownerCheckResult describes how an action relates to the repository's current
@@ -341,9 +352,13 @@ func (s *Server) checkReleaseOwner(
 	}
 	matched, err := applies(owner)
 	if err != nil {
-		s.log.Warn("release owner scope check failed", "repo", repo.HubRepoID, "err", err)
-		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner scope could not be checked")
-		return ownerCheckResult{}, false
+		if !isAdmin(r) {
+			s.log.Warn("release owner scope check failed", "repo", repo.HubRepoID, "err", err)
+			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner scope could not be checked")
+			return ownerCheckResult{}, false
+		}
+		s.log.Warn("release owner scope check failed; admin action proceeding with warning", "repo", repo.HubRepoID, "err", err)
+		return ownerCheckResult{warnings: []string{"release-owner-scope-unchecked"}}, true
 	}
 	if !matched {
 		return ownerCheckResult{}, true
@@ -362,11 +377,13 @@ func (s *Server) checkReleaseOwner(
 		s.deny(w, r, *ev, http.StatusConflict, codeReleaseOwnedByOther, msg)
 		return ownerCheckResult{}, false
 	}
-	return ownerCheckResult{
+	res := ownerCheckResult{
 		warnings:  []string{"release-owned-by:" + owner.OwnerName},
 		conflict:  true,
 		ownerName: owner.OwnerName,
-	}, true
+	}
+	applyOwnerConflictDetail(ev, res)
+	return res, true
 }
 
 func applyOwnerConflictDetail(ev *AuditEvent, res ownerCheckResult) {

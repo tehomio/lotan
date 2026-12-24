@@ -1,6 +1,7 @@
 package hubsupervisor_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1154,6 +1155,808 @@ func TestCloseoutSourceEnumeratesAcceptanceStagesWithTheirGate(t *testing.T) {
 	}
 }
 
+func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
+	t.Run("executes dangerous deploy under live blanket grant and records attestation and audit", func(t *testing.T) {
+		ctx := context.Background()
+		bare, headSHA := initBareUpstream(t, "")
+		st := newStore(t)
+		if err := st.UpsertRepo(ctx, hubstore.Repo{
+			HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"dep-danger", "dep-guarded"} {
+			if err := st.PutDrain(ctx, hubstore.Drain{
+				HubRepoID: repoID, BeadID: id, Kind: string(drains.KindBead), SetAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		exp := now.Add(2 * time.Hour)
+		if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+			HubRepoID: repoID, GrantID: "grant-live", GrantedBy: "alice",
+			GrantedAt: now, ExpiresAt: &exp, Note: "approved window",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		meta, _ := json.Marshal(map[string]any{"files": []string{"terraform/main.tf"}})
+		tracker := newFakeDoltTracker("dep",
+			beads.Record{ID: "dep-danger", Title: "Apply prod Terraform", Labels: []string{"deploy", "infra"}, Metadata: meta},
+			beads.Record{ID: "dep-guarded", Title: "Rotate prod Terraform", Labels: []string{"deploy", "prod"}, Metadata: meta},
+		)
+		approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+		counters := &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }}
+		execRunner := &fakeRunner{}
+		sink := &fakeSink{}
+
+		cfg := config.DefaultSupervisor()
+		cfg.Deploy.Enabled = true
+		cfg.Deploy.RequireApproval = true
+
+		deploySrc := &hubsupervisor.ServerDeploySource{
+			Store:    st,
+			Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+			Mirrors:  &hubcloseout.Mirrors{Dir: t.TempDir()},
+			Counters: counters,
+			Policy: func(hubstore.Repo) hubsupervisor.DeployRepoPolicy {
+				return hubsupervisor.DeployRepoPolicy{
+					RequireApproval: boolPtr(true),
+					NeverUnattended: []string{"prod"},
+				}
+			},
+			Now: func() time.Time { return now },
+		}
+		h := newHost(t, hubsupervisor.Options{
+			Config:   cfg,
+			Flows:    []supervisorflows.Flow{&supervisorflows.DeployFlow{Source: deploySrc, Approvals: approvals}},
+			Counters: counters,
+			Sink:     sink,
+			Deploy: &hubsupervisor.DeployRunner{
+				Executor: &hubdeploy.Executor{
+					Adapters: map[string]hubdeploy.DeployAdapterConfig{
+						"tf": {Command: []string{"/usr/bin/terraform"}, RequireApproval: true},
+					},
+					Runner: execRunner,
+				},
+				Approvals:  approvals,
+				Trains:     st,
+				DeployAuth: st,
+				Audit:      st,
+				Adapter:    func(string, string) string { return "tf" },
+				Beads:      func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+				Now:        func() time.Time { return now },
+			},
+			Now: func() time.Time { return now },
+		})
+
+		if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatal(err)
+		}
+		if execRunner.count() != 1 {
+			t.Fatalf("deploy exec count = %d, want 1 (dangerous deploy authorized by live blanket grant)", execRunner.count())
+		}
+		if !slices.Contains(tracker.closedIDs(), "dep-danger") || slices.Contains(tracker.closedIDs(), "dep-guarded") {
+			t.Fatalf("closed = %v, want dep-danger closed and dep-guarded (never_unattended prod) left for a person", tracker.closedIDs())
+		}
+
+		// Attestation metadata and comment carry blanket grant provenance.
+		rec, err := tracker.Show("dep-danger")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var beadMeta map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Metadata, &beadMeta); err != nil {
+			t.Fatalf("unmarshal bead metadata: %v", err)
+		}
+		var att supervisorflows.DeployAttestation
+		if err := json.Unmarshal(beadMeta[supervisorflows.DeployAttestationMetadataKey], &att); err != nil {
+			t.Fatalf("unmarshal attestation: %v", err)
+		}
+		if att.DecidedBy != supervisorflows.DeployDecidedByBlanket || att.GrantID != "grant-live" ||
+			att.GrantedBy != "alice" || att.Scope.Commit != headSHA {
+			t.Fatalf("attestation = %+v, want blanket grant-live by alice at %s", att, headSHA)
+		}
+		comments := tracker.getComments("dep-danger")
+		if len(comments) != 1 || !strings.Contains(comments[0], "grant_id=grant-live") || !strings.Contains(comments[0], "granted_by=alice") {
+			t.Fatalf("comments = %v, want blanket comment with grant_id and granted_by", comments)
+		}
+
+		// Audit entry records decidedBy="blanket" and grantId.
+		audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 {
+			t.Fatalf("audits = %+v, %v; want 1", audits, err)
+		}
+		if audits[0].Outcome != hubstore.AuditOK {
+			t.Fatalf("audit outcome = %q (reason %q), want ok", audits[0].Outcome, audits[0].Reason)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(audits[0].DetailJSON), &detail); err != nil {
+			t.Fatalf("unmarshal audit detail: %v", err)
+		}
+		if detail["decidedBy"] != supervisorflows.DeployDecidedByBlanket || detail["grantId"] != "grant-live" {
+			t.Fatalf("audit detail = %v, want decidedBy=blanket grantId=grant-live", detail)
+		}
+	})
+
+	t.Run("fails closed when blanket grant is revoked or expired mid-flight or under deploy_hold", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			setup      func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time
+			wantReason string
+		}{
+			{
+				name: "revoked mid-flight",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					exp := now.Add(time.Hour)
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-rev", GrantedBy: "alice", GrantedAt: now, ExpiresAt: &exp,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := st.RevokeDeployAuth(ctx, repoID, "alice", "stop", now.Add(time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+					return now.Add(2 * time.Minute)
+				},
+				wantReason: hubdeploy.ErrApprovalRequired.Error(),
+			},
+			{
+				name: "expired mid-flight",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					exp := now.Add(time.Minute)
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-exp", GrantedBy: "alice", GrantedAt: now, ExpiresAt: &exp,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return exp // exactly at expiry -> inactive
+				},
+				wantReason: hubdeploy.ErrApprovalRequired.Error(),
+			},
+			{
+				name: "an admin release owner holds blanket deploys",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-owned", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{
+						HubRepoID: repoID, OwnerRole: hubserver.RoleAdmin, OwnerName: "aaron", Now: now,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return now
+				},
+				wantReason: hubdeploy.ErrApprovalRequired.Error(),
+			},
+			{
+				name: "deploy_hold overrides live blanket grant",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					exp := now.Add(time.Hour)
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-held", GrantedBy: "alice", GrantedAt: now, ExpiresAt: &exp,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+						HubRepoID: repoID, Mode: hubstore.ModePatchOnly, DeployHold: true, HoldReason: "freeze",
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return now
+				},
+				wantReason: hubdeploy.ErrDeployHold.Error(),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				st := newStore(t)
+				if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+					t.Fatal(err)
+				}
+				baseNow := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+				runNow := tc.setup(t, ctx, st, baseNow)
+
+				approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return baseNow }}
+				cardID := "deploy-midflight-1"
+				details, _ := json.Marshal(supervisorflows.DeployCardDetails{
+					Dangerous: true,
+					Matches:   []string{"terraform/main.tf"},
+					Bead:      "dep-mf",
+					Files:     []string{"terraform/main.tf"},
+					Commit:    shaA,
+				})
+				if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+					ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID,
+					Summary: "Deploy Terraform", Details: string(details),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant stale)"); err != nil {
+					t.Fatal(err)
+				}
+
+				execRunner := &fakeRunner{}
+				sink := &fakeSink{}
+				// Stale wake facts claim decided_by="blanket"; DeployRunner must re-check live store state.
+				staleWake := supervisorflows.WakeException{
+					Kind:     supervisorflows.WakeDeployExec,
+					Severity: supervisorflows.WakeActionable,
+					Repo:     repoID,
+					Target:   "dep-mf",
+					Summary:  "deploy dep-mf is approved",
+					Facts: map[string]any{
+						"card_id": cardID,
+						"approval_attestation": map[string]any{
+							"decided_by": supervisorflows.DeployDecidedByBlanket,
+							"grant_id":   "grant-stale",
+						},
+					},
+					DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+				}
+				h := newHost(t, hubsupervisor.Options{
+					Config:   config.DefaultSupervisor(),
+					Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: staleWake}},
+					Counters: &hubsupervisor.Counters{Store: st, Now: func() time.Time { return runNow }},
+					Sink:     sink,
+					Deploy: &hubsupervisor.DeployRunner{
+						Executor: &hubdeploy.Executor{
+							Adapters: map[string]hubdeploy.DeployAdapterConfig{
+								"tf": {Command: []string{"/usr/bin/terraform"}, RequireApproval: true},
+							},
+							Runner: execRunner,
+						},
+						Approvals:  approvals,
+						Trains:     st,
+						DeployAuth: st,
+						Audit:      st,
+						Adapter:    func(string, string) string { return "tf" },
+						Now:        func() time.Time { return runNow },
+					},
+					Now: func() time.Time { return runNow },
+				})
+
+				if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+					t.Fatal(err)
+				}
+				if execRunner.count() != 0 {
+					t.Fatalf("deploy executed %d time(s), want 0 (fail closed)", execRunner.count())
+				}
+				failedWakes := 0
+				for _, w := range sink.got() {
+					if w.GetKind() == hubsupervisor.WakeDeployFailed {
+						failedWakes++
+					}
+				}
+				if failedWakes != 1 {
+					t.Fatalf("wakes = %v, want 1 %s", sink.got(), hubsupervisor.WakeDeployFailed)
+				}
+				audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+				if err != nil || len(audits) != 1 {
+					t.Fatalf("audits = %+v, %v; want 1", audits, err)
+				}
+				if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, tc.wantReason) {
+					t.Fatalf("audit = outcome=%q reason=%q, want denied containing %q", audits[0].Outcome, audits[0].Reason, tc.wantReason)
+				}
+			})
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A live blanket grant never stands in for a person on a needs-human deploy
+// bead in DeployRunner: neither a flow auto-approval nor a card the flow
+// settled under the grant runs it, while a person's approval still does. A
+// refused grant never adds a gate either: a deploy that needs no approval runs
+// as it would with no grant.
+func TestDeployRunnerBlanketGrantSkipsGuardedBeads(t *testing.T) {
+	cases := []struct {
+		name            string
+		requireApproval bool
+		// adapterOpen runs the adapter with RequireApproval=false.
+		adapterOpen bool
+		// decidedBy resolves the pending card after a first tick without a
+		// grant; "" grants up front and runs a single tick.
+		decidedBy, note string
+		wantExecs       int
+	}{
+		{name: "flow auto-approval under a grant", requireApproval: false, wantExecs: 0},
+		{
+			name: "card settled under a grant", requireApproval: true, decidedBy: hubsupervisor.DefaultActor,
+			note: "approved under blanket deploy authorization (grant g by alice)", wantExecs: 0,
+		},
+		{name: "person-approved card", requireApproval: true, decidedBy: "alice", wantExecs: 1},
+		{name: "auto-approved deploy needing no approval", requireApproval: false, adapterOpen: true, wantExecs: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			bare, _ := initBareUpstream(t, "")
+			st := newStore(t)
+			if err := st.UpsertRepo(ctx, hubstore.Repo{
+				HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.PutDrain(ctx, hubstore.Drain{
+				HubRepoID: repoID, BeadID: "dep-x", Kind: string(drains.KindBead), SetAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+			grant := func() {
+				if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+					HubRepoID: repoID, GrantID: "g", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			meta, _ := json.Marshal(map[string]any{"files": []string{"README.md"}})
+			tracker := newFakeDoltTracker("dep",
+				beads.Record{ID: "dep-x", Title: "Ship docs", Labels: []string{"deploy", "needs-human"}, Metadata: meta})
+			approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+			counters := &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }}
+			execRunner := &fakeRunner{}
+			cfg := config.DefaultSupervisor()
+			cfg.Deploy.Enabled = true
+			cfg.Deploy.RequireApproval = tc.requireApproval
+			h := newHost(t, hubsupervisor.Options{
+				Config: cfg,
+				Flows: []supervisorflows.Flow{&supervisorflows.DeployFlow{Source: &hubsupervisor.ServerDeploySource{
+					Store:    st,
+					Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+					Mirrors:  &hubcloseout.Mirrors{Dir: t.TempDir()},
+					Counters: counters,
+					Policy: func(hubstore.Repo) hubsupervisor.DeployRepoPolicy {
+						return hubsupervisor.DeployRepoPolicy{RequireApproval: boolPtr(tc.requireApproval)}
+					},
+					Now: func() time.Time { return now },
+				}, Approvals: approvals}},
+				Counters: counters,
+				Sink:     &fakeSink{},
+				Deploy: &hubsupervisor.DeployRunner{
+					Executor: &hubdeploy.Executor{
+						Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{"/bin/true"}, RequireApproval: !tc.adapterOpen}},
+						Runner:   execRunner,
+					},
+					Approvals:  approvals,
+					Trains:     st,
+					DeployAuth: st,
+					Audit:      st,
+					Adapter:    func(string, string) string { return "prod" },
+					Beads:      func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+					Now:        func() time.Time { return now },
+				},
+				Now: func() time.Time { return now },
+			})
+			if tc.decidedBy == "" {
+				grant()
+			}
+			if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			if tc.decidedBy != "" {
+				pending, err := approvals.Pending(ctx)
+				if err != nil || len(pending) != 1 {
+					t.Fatalf("pending deploy cards = %+v, %v; want 1", pending, err)
+				}
+				if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+					ApprovalID: pending[0].ID, Status: hubstore.ApprovalApproved, DecidedBy: tc.decidedBy, Note: tc.note, Now: now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				grant()
+				if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := execRunner.count(); got != tc.wantExecs {
+				t.Fatalf("deploy execs = %d, want %d", got, tc.wantExecs)
+			}
+		})
+	}
+}
+
+// grantOnlyReader reads deploy grants but not release owners.
+type grantOnlyReader struct{ st hubstore.Store }
+
+func (g grantOnlyReader) GetDeployAuth(ctx context.Context, hubRepoID string) (hubstore.DeployAuth, error) {
+	return g.st.GetDeployAuth(ctx, hubRepoID)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// DeployRunner fails closed on an active grant it cannot fully vet: a grant
+// reader that cannot read release owners.
+func TestDeployRunnerBlanketGrantFailsClosedWithoutOwnerReader(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+		HubRepoID: repoID, GrantID: "g", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+	cardID := "deploy-fc-1"
+	details, _ := json.Marshal(supervisorflows.DeployCardDetails{
+		Dangerous: true, Matches: []string{"terraform/main.tf"}, Bead: "dep-ok",
+		Files: []string{"terraform/main.tf"}, Commit: shaA,
+	})
+	if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+		ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID, Summary: "Deploy Terraform", Details: string(details),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newFakeDoltTracker("dep", beads.Record{ID: "dep-ok", Title: "Apply Terraform", Labels: []string{"deploy"}})
+	execRunner := &fakeRunner{}
+	wake := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: repoID, Target: "dep-ok",
+		Summary: "deploy is approved", Facts: map[string]any{"card_id": cardID},
+		DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+	}
+	h := newHost(t, hubsupervisor.Options{
+		Config:   config.DefaultSupervisor(),
+		Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: wake}},
+		Counters: &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }},
+		Sink:     &fakeSink{},
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"tf": {Command: []string{"/usr/bin/terraform"}, RequireApproval: true}},
+				Runner:   execRunner,
+			},
+			Approvals:  approvals,
+			Trains:     st,
+			DeployAuth: grantOnlyReader{st: st}, // cannot read release owners
+			Audit:      st,
+			Adapter:    func(string, string) string { return "tf" },
+			Beads:      func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+			Now:        func() time.Time { return now },
+		},
+		Now: func() time.Time { return now },
+	})
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if execRunner.count() != 0 {
+		t.Fatalf("deploy executed %d time(s), want 0 (fail closed)", execRunner.count())
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(audits) != 1 {
+		t.Fatalf("audits = %+v, %v; want 1", audits, err)
+	}
+	if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, hubdeploy.ErrApprovalRequired.Error()) {
+		t.Fatalf("audit = outcome=%q reason=%q, want denied approval-required", audits[0].Outcome, audits[0].Reason)
+	}
+}
+
+// verifyRunnerFixture is a blanket-settled deploy card for a clean bead under a
+// live grant, handed to a DeployRunner with a real executor (fake process
+// runner) whose VerifyCommit hook is verify.
+type verifyRunnerFixture struct {
+	st        hubstore.Store
+	tracker   *fakeDoltTracker
+	execs     *fakeRunner
+	sink      *fakeSink
+	host      *hubsupervisor.Host
+	verifies  int
+	verifyErr error
+	// during runs inside VerifyCommit, while the server would wait on git.
+	during func(t *testing.T)
+	// onTrainRead, when set, runs after the runner's n-th release-train read.
+	onTrainRead func(n int)
+	trainReads  int
+}
+
+// hookedTrains counts the runner's release-train reads and runs the fixture's
+// onTrainRead hook after each one.
+type hookedTrains struct{ f *verifyRunnerFixture }
+
+func (h hookedTrains) GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error) {
+	rt, err := h.f.st.GetReleaseTrain(ctx, hubRepoID)
+	h.f.trainReads++
+	if h.f.onTrainRead != nil {
+		h.f.onTrainRead(h.f.trainReads)
+	}
+	return rt, err
+}
+
+func newVerifyRunnerFixture(t *testing.T) *verifyRunnerFixture {
+	t.Helper()
+	return newVerifyRunnerFixtureDecidedBy(t, "")
+}
+
+// newVerifyRunnerFixtureDecidedBy is newVerifyRunnerFixture with the card
+// approved by decider, a person; "" settles it under the blanket grant.
+func newVerifyRunnerFixtureDecidedBy(t *testing.T, decider string) *verifyRunnerFixture {
+	t.Helper()
+	ctx := context.Background()
+	f := &verifyRunnerFixture{st: newStore(t), execs: &fakeRunner{}, sink: &fakeSink{}}
+	if err := f.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	if _, err := f.st.PutDeployAuth(ctx, hubstore.DeployAuth{
+		HubRepoID: repoID, GrantID: "g", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	approvals := &hubsupervisor.Approvals{Store: f.st, Now: func() time.Time { return now }}
+	cardID := "deploy-verify-1"
+	details, _ := json.Marshal(supervisorflows.DeployCardDetails{Bead: "dep-v", Files: []string{"README.md"}, Commit: shaA})
+	if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+		ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID, Summary: "Deploy", Details: string(details),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func() error {
+		return approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant g by alice)")
+	}
+	if decider != "" {
+		resolve = func() error {
+			person := &hubsupervisor.Approvals{Store: f.st, Actor: decider, Now: func() time.Time { return now }}
+			return person.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved by "+decider)
+		}
+	}
+	if err := resolve(); err != nil {
+		t.Fatal(err)
+	}
+	f.tracker = newFakeDoltTracker("dep", beads.Record{ID: "dep-v", Title: "Ship", Labels: []string{"deploy"}})
+	wake := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: repoID, Target: "dep-v",
+		Summary: "deploy is approved", Facts: map[string]any{"card_id": cardID},
+		DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+	}
+	f.host = newHost(t, hubsupervisor.Options{
+		Config:   config.DefaultSupervisor(),
+		Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: wake}},
+		Counters: &hubsupervisor.Counters{Store: f.st, Now: func() time.Time { return now }},
+		Sink:     f.sink,
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{"/bin/true"}, RequireApproval: true}},
+				Runner:   f.execs,
+			},
+			Approvals:  approvals,
+			Trains:     hookedTrains{f},
+			DeployAuth: f.st,
+			Audit:      f.st,
+			Adapter:    func(string, string) string { return "prod" },
+			Beads:      func(string) (hubsupervisor.DeployBeads, error) { return f.tracker, nil },
+			VerifyCommit: func(_ context.Context, hubRepoID, commit string) error {
+				f.verifies++
+				if hubRepoID != repoID || commit != shaA {
+					t.Errorf("VerifyCommit(%q, %q), want (%q, %q)", hubRepoID, commit, repoID, shaA)
+				}
+				if f.during != nil {
+					f.during(t)
+				}
+				return f.verifyErr
+			},
+			Now: func() time.Time { return now },
+		},
+		Now: func() time.Time { return now },
+	})
+	return f
+}
+
+func (f *verifyRunnerFixture) setHold(t *testing.T) {
+	t.Helper()
+	if err := f.st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{
+		HubRepoID: repoID, Mode: hubstore.ModePatchOnly, DeployHold: true, HoldReason: "incident",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// refused asserts the adapter never ran, one deploy.exec audit is denied with
+// a reason containing want, and one deploy-failed wake was raised.
+func (f *verifyRunnerFixture) refused(t *testing.T, want string) {
+	t.Helper()
+	if n := f.execs.count(); n != 0 {
+		t.Fatalf("deploy executed %d time(s), want 0", n)
+	}
+	audits, err := f.st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(audits) != 1 {
+		t.Fatalf("deploy.exec audits = %+v, %v; want 1", audits, err)
+	}
+	if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, want) {
+		t.Fatalf("audit = outcome %q reason %q, want denied containing %q", audits[0].Outcome, audits[0].Reason, want)
+	}
+	failed := 0
+	for _, w := range f.sink.got() {
+		if w.GetKind() == hubsupervisor.WakeDeployFailed {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("wakes = %v, want 1 %s", f.sink.got(), hubsupervisor.WakeDeployFailed)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// DeployRunner verifies the commit first and reads the hold, the grant and the
+// bead's labels only after it, right before the command: a hold, a revocation
+// or a guardrail label set while the server waits on git stops the deploy.
+func TestDeployRunnerRereadsHoldGrantAndLabelsAfterVerifyingTheCommit(t *testing.T) {
+	cases := []struct {
+		name   string
+		during func(t *testing.T, f *verifyRunnerFixture)
+		want   string // "" means the deploy runs
+	}{
+		{name: "nothing changes", want: ""},
+		{name: "deploy_hold set", during: func(t *testing.T, f *verifyRunnerFixture) { f.setHold(t) }, want: hubdeploy.ErrDeployHold.Error()},
+		{name: "grant revoked", during: func(t *testing.T, f *verifyRunnerFixture) {
+			if _, _, err := f.st.RevokeDeployAuth(context.Background(), repoID, "alice", "stop", time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatal(err)
+			}
+		}, want: hubdeploy.ErrApprovalRequired.Error()},
+		{name: "needs-human added", during: func(t *testing.T, f *verifyRunnerFixture) {
+			if err := f.tracker.AddLabel("dep-v", "needs-human"); err != nil {
+				t.Fatal(err)
+			}
+		}, want: hubdeploy.ErrApprovalRequired.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVerifyRunnerFixture(t)
+			if tc.during != nil {
+				f.during = func(t *testing.T) { tc.during(t, f) }
+			}
+			if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			if f.verifies != 1 {
+				t.Fatalf("VerifyCommit calls = %d, want 1", f.verifies)
+			}
+			if tc.want == "" {
+				if n := f.execs.count(); n != 1 {
+					t.Fatalf("deploy executed %d time(s), want 1", n)
+				}
+				return
+			}
+			f.refused(t, tc.want)
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A held deploy is refused with ErrDeployHold without waiting on git.
+func TestDeployRunnerHeldDeploySkipsCommitVerification(t *testing.T) {
+	f := newVerifyRunnerFixture(t)
+	f.setHold(t)
+	// A verification refusal would win if VerifyCommit ran first, so the
+	// deploy_hold refusal below proves hold precedence observably.
+	f.verifyErr = fmt.Errorf("%w", hubdeploy.ErrCommitNotOnDefaultBranch)
+	if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if f.verifies != 0 {
+		t.Fatalf("VerifyCommit calls = %d, want 0 under deploy_hold", f.verifies)
+	}
+	f.refused(t, hubdeploy.ErrDeployHold.Error())
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A hold seen on the first release-train read skips the commit check, so the
+// deploy stays refused with ErrDeployHold even when the hold is lifted before
+// the last read: an unverified commit never runs.
+func TestDeployRunnerHoldLiftedAfterTheFirstReadStaysRefused(t *testing.T) {
+	for _, decider := range []string{"", "bob"} {
+		t.Run("decided by "+cmp.Or(decider, "blanket grant"), func(t *testing.T) {
+			testHoldLiftedAfterTheFirstRead(t, newVerifyRunnerFixtureDecidedBy(t, decider))
+		})
+	}
+}
+
+func testHoldLiftedAfterTheFirstRead(t *testing.T, f *verifyRunnerFixture) {
+	t.Helper()
+	f.setHold(t)
+	f.onTrainRead = func(n int) {
+		if n == 1 {
+			if err := f.st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{
+				HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if f.trainReads < 2 {
+		t.Fatalf("release-train reads = %d, want the hold re-read before the command", f.trainReads)
+	}
+	if f.verifies != 0 {
+		t.Fatalf("VerifyCommit calls = %d, want 0 under the first read's deploy_hold", f.verifies)
+	}
+	f.refused(t, hubdeploy.ErrDeployHold.Error())
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A newer deploy card of the same bead, adapter and commit (one a refused
+// POST /deploy opened for a person) governs instead of the card the flow
+// settled under a live grant: a person's rejection is never overridden, and a
+// pending or person-approved card is the route's to run, so the settled card
+// never deploys that commit on its own.
+func TestDeployRunnerDefersASettledCardToANewerCard(t *testing.T) {
+	cases := []struct {
+		name   string
+		status string // "" leaves the newer card pending
+		want   string
+	}{
+		{name: "rejected", status: hubstore.ApprovalRejected, want: "a person rejected deploy card"},
+		{name: "approved", status: hubstore.ApprovalApproved, want: "superseded by deploy card"},
+		{name: "pending", want: "superseded by deploy card"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newVerifyRunnerFixture(t)
+			later := time.Date(2026, 12, 24, 13, 0, 0, 0, time.UTC)
+			newer, err := f.st.PutApproval(ctx, hubstore.Approval{
+				HubRepoID: repoID, Kind: supervisorflows.DeployCardKind, TargetRef: "dep-v", Summary: "Deploy prod for dep-v",
+				DetailsJSON: `{"adapter":"prod","bead":"dep-v","commit":"` + shaA + `"}`, CreatedAt: later,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.status != "" {
+				if err := f.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+					ApprovalID: newer.ApprovalID, Status: tc.status, DecidedBy: "admin-token-file", Now: later,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			f.refused(t, tc.want)
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A staging run whose commit is not on the default branch is refused and
+// audited as a denied release_plan.staging.exec without running the adapter.
+func TestRunStagingAuditsAVerifyCommitRefusal(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	execs := &fakeRunner{}
+	runner := &hubsupervisor.DeployRunner{
+		Executor: &hubdeploy.Executor{
+			Adapters: map[string]hubdeploy.DeployAdapterConfig{"staging": {Command: []string{"/bin/true"}}},
+			Runner:   execs,
+		},
+		Trains: st,
+		Audit:  st,
+		VerifyCommit: func(context.Context, string, string) error {
+			return fmt.Errorf("%w: commit is on epic/x", hubdeploy.ErrCommitNotOnDefaultBranch)
+		},
+	}
+	_, err := runner.RunStaging(ctx, hubsupervisor.StagingRequest{
+		Adapter: "staging", HubRepoID: repoID, PlanID: "plan-1", RCTag: "v1.0.0-rc.1", HeadSHA: shaA,
+	})
+	if !errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch) {
+		t.Fatalf("RunStaging err = %v, want ErrCommitNotOnDefaultBranch", err)
+	}
+	if n := execs.count(); n != 0 {
+		t.Fatalf("staging adapter ran %d time(s), want 0", n)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "release_plan.staging.exec"})
+	if err != nil || len(audits) != 1 || audits[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("staging audits = %+v, %v; want 1 denied", audits, err)
+	}
+}
+
 func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -1200,5 +2003,212 @@ func TestServerCloseoutSourceStampsReleaseOwnerAndFailsClosedOnCorruptRecord(t *
 	}
 	if epics, err := src.Epics(ctx); err == nil || len(epics) != 0 {
 		t.Fatalf("corrupt release owner Epics = %+v, %v; want fail-closed error", epics, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The runner applies the deploy route's cross-bead check before it deploys a
+// card settled under a live grant: another bead's deploy card of the same
+// adapter (or none) and commit that a person rejected, or that is for a
+// guarded bead, refuses the grant, and so does a deploy bead that is closed.
+// A person-approved card of another bead does not hold the deploy back.
+func TestDeployRunnerRefusesTheGrantWhenAnotherBeadsCardHoldsTheCommit(t *testing.T) {
+	cases := []struct {
+		name  string
+		other string // bead of the other card
+		// labels of the other bead; nil leaves it out of the tracker.
+		labels  []string
+		adapter string // recorded on the other card; "" records none
+		status  string // "" leaves the other card pending
+		by      string
+		closeX  bool
+		want    string // "" means the deploy runs
+	}{
+		{name: "another bead's card rejected by a person", other: "dep-d", labels: []string{"deploy"}, adapter: "prod",
+			status: hubstore.ApprovalRejected, by: "alice", want: "was rejected by a person"},
+		{name: "a rejected card naming no adapter", other: "dep-d", labels: []string{"deploy"},
+			status: hubstore.ApprovalRejected, by: "alice", want: "was rejected by a person"},
+		{name: "a pending card for a guarded bead", other: "dep-g", labels: []string{"deploy", "needs-human"}, adapter: "prod",
+			want: "is for a guarded bead"},
+		{name: "the deploy bead is closed", closeX: true, want: "is closed"},
+		{name: "another adapter's rejection", other: "dep-d", labels: []string{"deploy"}, adapter: "staging",
+			status: hubstore.ApprovalRejected, by: "alice"},
+		{name: "a person approved another bead's card", other: "dep-g", labels: []string{"deploy", "needs-human"}, adapter: "prod",
+			status: hubstore.ApprovalApproved, by: "alice"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newVerifyRunnerFixture(t)
+			if tc.other != "" {
+				f.tracker.mu.Lock()
+				f.tracker.records[tc.other] = beads.Record{ID: tc.other, Status: beads.StatusOpen, Labels: tc.labels}
+				f.tracker.mu.Unlock()
+				details := `{"bead":"` + tc.other + `","commit":"` + shaA + `"}`
+				if tc.adapter != "" {
+					details = `{"adapter":"` + tc.adapter + `","bead":"` + tc.other + `","commit":"` + shaA + `"}`
+				}
+				card, err := f.st.PutApproval(ctx, hubstore.Approval{
+					HubRepoID: repoID, Kind: supervisorflows.DeployCardKind, TargetRef: tc.other, Summary: "Deploy " + tc.other,
+					DetailsJSON: details,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.status != "" {
+					if err := f.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+						ApprovalID: card.ApprovalID, Status: tc.status, DecidedBy: tc.by, Now: time.Now(),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.closeX {
+				if err := f.tracker.Close("dep-v", "done"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if n := f.execs.count(); n != 1 {
+					t.Fatalf("deploy executed %d time(s), want 1", n)
+				}
+				return
+			}
+			f.refused(t, tc.want)
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The deploy flow does not settle a clean deploy bead's card under a live
+// grant while another bead's deploy card of the same commit was rejected by
+// a person: under require_approval the card stays pending for a person, and
+// nothing reaches the runner.
+func TestDeployFlowKeepsTheCardPendingWhenAnotherBeadsRejectedCardHoldsTheCommit(t *testing.T) {
+	ctx := context.Background()
+	bare, headSHA := initBareUpstream(t, "")
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{
+		HubRepoID: repoID, BeadID: "dep-x", Kind: string(drains.KindBead), SetAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+		HubRepoID: repoID, GrantID: "g", GrantedBy: "alice", GrantedAt: now, NoExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: repoID, Kind: supervisorflows.DeployCardKind, TargetRef: "dep-d", Summary: "Deploy dep-d",
+		DetailsJSON: `{"bead":"dep-d","commit":"` + headSHA + `"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: rejected.ApprovalID, Status: hubstore.ApprovalRejected, DecidedBy: "alice", Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(map[string]any{"files": []string{"README.md"}})
+	tracker := newFakeDoltTracker("dep",
+		beads.Record{ID: "dep-x", Title: "Ship docs", Labels: []string{"deploy"}, Metadata: meta},
+		beads.Record{ID: "dep-d", Title: "Ship docs too", Labels: []string{"deploy"}, Status: beads.StatusClosed})
+	beadsFor := func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil }
+	adapter := func(string, string) string { return "prod" }
+	approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+	approvals.BlanketGuard = hubsupervisor.NewBlanketGuard(st, beadsFor, nil, adapter)
+	counters := &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }}
+	execRunner := &fakeRunner{}
+	cfg := config.DefaultSupervisor()
+	cfg.Deploy.Enabled = true
+	cfg.Deploy.RequireApproval = true
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.DeployFlow{Source: &hubsupervisor.ServerDeploySource{
+			Store:    st,
+			Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+			Mirrors:  &hubcloseout.Mirrors{Dir: t.TempDir()},
+			Counters: counters,
+			Policy: func(hubstore.Repo) hubsupervisor.DeployRepoPolicy {
+				return hubsupervisor.DeployRepoPolicy{RequireApproval: boolPtr(true)}
+			},
+			Now: func() time.Time { return now },
+		}, Approvals: approvals}},
+		Counters: counters,
+		Sink:     &fakeSink{},
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"prod": {Command: []string{"/bin/true"}, RequireApproval: true}},
+				Runner:   execRunner,
+			},
+			Approvals: approvals, Trains: st, DeployAuth: st, Audit: st, Adapter: adapter, Beads: beadsFor,
+			Now: func() time.Time { return now },
+		},
+		Now: func() time.Time { return now },
+	})
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := approvals.Pending(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending deploy cards = %+v, %v; want dep-x's card left pending for a person", pending, err)
+	}
+	if d, _ := supervisorflows.ParseDeployCardDetails(pending[0].Details); d.Bead != "dep-x" || d.Commit != headSHA {
+		t.Fatalf("pending card details = %+v, want dep-x at %s", d, headSHA)
+	}
+	if n := execRunner.count(); n != 0 {
+		t.Fatalf("deploy executed %d time(s), want 0", n)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(audits) != 0 {
+		t.Fatalf("deploy.exec audits = %+v, %v; want none (nothing settled, nothing dispatched)", audits, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// The runner reads the hold and the grant last, after the tracker reads of
+// the blanket guardrail: a hold or a revocation set while the tracker is
+// slow still stops the command.
+func TestDeployRunnerReadsHoldAndGrantAfterTheTrackerReads(t *testing.T) {
+	cases := []struct {
+		name   string
+		during func(t *testing.T, f *verifyRunnerFixture)
+		want   string
+	}{
+		{name: "deploy_hold set", during: func(t *testing.T, f *verifyRunnerFixture) { f.setHold(t) }, want: hubdeploy.ErrDeployHold.Error()},
+		{name: "grant revoked", during: func(t *testing.T, f *verifyRunnerFixture) {
+			if _, _, err := f.st.RevokeDeployAuth(context.Background(), repoID, "alice", "stop", time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatal(err)
+			}
+		}, want: hubdeploy.ErrApprovalRequired.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVerifyRunnerFixture(t)
+			once := false
+			f.tracker.onShow = func(string) {
+				if !once {
+					once = true
+					tc.during(t, f)
+				}
+			}
+			if err := f.host.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			if !once {
+				t.Fatal("the runner never read the bead from the tracker")
+			}
+			f.refused(t, tc.want)
+		})
 	}
 }

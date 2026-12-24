@@ -1457,7 +1457,7 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 // commit and the configured probes.
 func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since time.Time) {
 	for _, wf := range r.pol.rolloutWorkflows(r.archetype()) {
-		runs, err := r.c.o.Forge.ListWorkflowRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{Since: since.Add(-time.Minute)})
+		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{Since: since.Add(-time.Minute)})
 		if err != nil {
 			r.wait(s, wf+": "+scrubError(err))
 			return
@@ -1564,7 +1564,7 @@ func (r *rcRun) awaitClaim(s *rcStep, cfg ReleaseOperatorTarget) {
 		return
 	}
 	repo := r.repoFor(s.detail.WorkflowRepo)
-	runs, err := r.c.o.Forge.ListWorkflowRuns(r.ctx, repo, cfg.Workflow, hubforge.WorkflowRunQuery{Event: "workflow_dispatch", Since: *s.detail.DispatchedAt})
+	runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, cfg.Workflow, hubforge.WorkflowRunQuery{Event: "workflow_dispatch", Since: *s.detail.DispatchedAt})
 	if err != nil {
 		r.wait(s, "looking up the dispatched job: "+scrubError(err))
 		return
@@ -1596,7 +1596,7 @@ func (r *rcRun) watchOperatorJob(s *rcStep, cfg ReleaseOperatorTarget) {
 		return
 	}
 	repo := r.repoFor(s.detail.WorkflowRepo)
-	runs, err := r.c.o.Forge.ListWorkflowRuns(r.ctx, repo, cfg.Workflow, hubforge.WorkflowRunQuery{Event: "workflow_dispatch", Since: *s.detail.DispatchedAt})
+	runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, cfg.Workflow, hubforge.WorkflowRunQuery{Event: "workflow_dispatch", Since: *s.detail.DispatchedAt})
 	if err != nil {
 		return
 	}

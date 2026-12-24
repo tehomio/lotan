@@ -56,15 +56,18 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	e.InitRepo()
 
 	// 1. Seed live Postgres at schema v(N-1) with pre-upgrade data before starting the RC server.
-	latestVer := hubstore.LatestSchemaVersion()
-	if latestVer < 2 {
-		t.Fatalf("hubstore.LatestSchemaVersion() = %d, want >= 2", latestVer)
+	// Registered versions may have gaps: v(N-1) is the next-lower registered version.
+	versions := hubstore.SchemaVersions()
+	if len(versions) < 2 {
+		t.Fatalf("hubstore.SchemaVersions() = %v, want >= 2 versions", versions)
 	}
-	// Migration versions need not be contiguous (numbers are reserved for
-	// queued changes), so v(N-1) is whatever the runner applies below the
-	// latest version.
-	if err := hubstore.MigrateTo(ctx, hubstore.Config{Driver: hubstore.DriverPostgres, DSN: dsn}, latestVer-1); err != nil {
-		t.Fatalf("seed postgres schema below v%d: %v", latestVer, err)
+	latestVer, prevVer := versions[len(versions)-1], versions[len(versions)-2]
+	if got := hubstore.LatestSchemaVersion(); got != latestVer {
+		t.Fatalf("hubstore.LatestSchemaVersion() = %d, want %d (highest of %v)", got, latestVer, versions)
+	}
+	prevRows, latestRows := len(versions)-1, len(versions)
+	if err := hubstore.MigrateTo(ctx, hubstore.Config{Driver: hubstore.DriverPostgres, DSN: dsn}, prevVer); err != nil {
+		t.Fatalf("seed postgres schema at v%d: %v", prevVer, err)
 	}
 	rawDB, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -75,9 +78,8 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	if err := rawDB.QueryRowContext(ctx, `SELECT MAX(version), COUNT(*) FROM schema_migrations`).Scan(&seededMax, &seededRows); err != nil {
 		t.Fatalf("query seeded schema_migrations: %v", err)
 	}
-	prevVer := seededMax
-	if seededMax < 1 || seededMax >= latestVer || seededRows < 1 {
-		t.Fatalf("seeded schema_migrations max=%d rows=%d; want a schema below v%d", seededMax, seededRows, latestVer)
+	if seededMax != prevVer || seededRows != prevRows {
+		t.Fatalf("seeded schema_migrations max=%d rows=%d; want v%d (%d rows)", seededMax, seededRows, prevVer, prevRows)
 	}
 	const wantFlowJSON = `{"preserved":true}`
 	if _, err := rawDB.ExecContext(ctx,
@@ -124,8 +126,8 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	if err := rawDB.QueryRowContext(ctx, `SELECT MAX(version), COUNT(*), COUNT(DISTINCT version) FROM schema_migrations`).Scan(&maxVer, &totalRows, &distinctRows); err != nil {
 		t.Fatalf("query upgraded schema_migrations: %v", err)
 	}
-	if maxVer != latestVer || totalRows != distinctRows || totalRows <= seededRows {
-		t.Fatalf("upgraded schema_migrations max=%d rows=%d distinct=%d; want v%d with unique rows beyond the %d seeded", maxVer, totalRows, distinctRows, latestVer, seededRows)
+	if maxVer != latestVer || totalRows != latestRows || distinctRows != latestRows {
+		t.Fatalf("upgraded schema_migrations max=%d rows=%d distinct=%d; want v%d with %d unique rows", maxVer, totalRows, distinctRows, latestVer, latestRows)
 	}
 	upgradedRows := totalRows
 	var preservedJSON string

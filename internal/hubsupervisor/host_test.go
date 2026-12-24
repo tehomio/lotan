@@ -14,10 +14,12 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -154,6 +156,43 @@ func TestDotZeroReleaseReturnsToPatchOnlySilently(t *testing.T) {
 	}
 	if changes != 1 {
 		t.Fatalf("OnChange called %d times, want once (a repeat tick changes nothing)", changes)
+	}
+}
+
+// TestMirrorReadyRerunsAWatcherThatSkippedACloningMirror: a periodic
+// watcher run that met a mirror still being cloned runs again as soon as the
+// mirror is ready, not a watch interval later.
+func TestMirrorReadyRerunsAWatcherThatSkippedACloningMirror(t *testing.T) {
+	st := newStore(t)
+	setMode(t, st, hubstore.ModeAcceptingCapabilities)
+	tags := &cloningTags{tag: "v1.4.0", calls: make(chan bool, 8)}
+	h := newHost(t, hubsupervisor.Options{
+		Sink:          &fakeSink{},
+		Watcher:       &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: tags},
+		WatchInterval: time.Hour,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); h.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-stopped })
+	next := func() bool {
+		t.Helper()
+		select {
+		case ready := <-tags.calls:
+			return ready
+		case <-time.After(10 * time.Second):
+			t.Fatal("the watcher did not run")
+			return false
+		}
+	}
+
+	if next() {
+		t.Fatal("first watcher run saw a ready mirror")
+	}
+	tags.ready.Store(true)
+	h.MirrorReady()
+	if !next() {
+		t.Fatal("re-run watcher saw the mirror still cloning")
 	}
 }
 
@@ -309,6 +348,50 @@ func TestDeployRefusesDangerousCardNoPersonApproved(t *testing.T) {
 	}
 }
 
+// A server deploy that ran and failed puts production at risk, so its
+// deploy-failed wake classifies sev1; one refused before it ran only holds up
+// the release (sev2).
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+func TestDeployFailedWakeTagsWhatIsAtRisk(t *testing.T) {
+	cases := []struct {
+		name      string
+		dangerous bool
+		exit      int
+		want      supervisorflows.Severity
+	}{
+		{name: "deploy ran and failed", exit: 1, want: supervisorflows.Sev1},
+		{name: "deploy refused", dangerous: true, want: supervisorflows.Sev2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &supervisorflows.FakeDeploySource{Blast: &supervisorflows.DeployBlastRadius{Dangerous: tc.dangerous, Matches: []string{"live rollout"}}}
+			h, runner, sink := deployHost(t, newStore(t), src, false)
+			runner.hook = func(argv []string) (process.CommandResult, error) {
+				return process.CommandResult{Argv: argv, ReturnCode: tc.exit}, nil
+			}
+			if err := h.RunFlow(context.Background(), supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			var got []supervisorflows.Severity
+			for _, w := range sink.got() {
+				if w.GetKind() != hubsupervisor.WakeDeployFailed {
+					continue
+				}
+				var e supervisorflows.WakeException
+				if err := json.Unmarshal([]byte(w.GetDetailsJson()), &e); err != nil {
+					t.Fatal(err)
+				}
+				sev, _, _ := supervisorflows.Classify(w.GetFlow(), w.GetKind(), e.Severity, e.Facts)
+				got = append(got, sev)
+			}
+			if !slices.Equal(got, []supervisorflows.Severity{tc.want}) {
+				t.Fatalf("deploy-failed severities = %v, want [%s]; wakes %v", got, tc.want, sink.got())
+			}
+		})
+	}
+}
+
 func TestDeployTickKeepsHubOpenedDeployCards(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -344,6 +427,20 @@ func TestVaultReauthWakesSupervisor(t *testing.T) {
 	if len(wakes) != 1 || wakes[0].GetFlow() != "vault" || wakes[0].GetKind() != "reauth-required" {
 		t.Fatalf("wakes = %v, want one vault reauth-required", wakes)
 	}
+	// Only a person can sign the server in again: a sev1 with an impact.
+	if sev, atRisk, impact := wakeClass(t, wakes[0]); sev != supervisorflows.Sev1 || !slices.Contains(atRisk, supervisorflows.AtRiskProduction) || impact == "" {
+		t.Fatalf("reauth wake classifies %s %v %q, want sev1 at risk production with an impact", sev, atRisk, impact)
+	}
+}
+
+// wakeClass classifies a delivered wake from its details, as the runner does.
+func wakeClass(t *testing.T, w *hubpb.SupervisorWake) (supervisorflows.Severity, []string, string) {
+	t.Helper()
+	var e supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(w.GetDetailsJson()), &e); err != nil {
+		t.Fatal(err)
+	}
+	return supervisorflows.Classify(w.GetFlow(), w.GetKind(), e.Severity, e.Facts)
 }
 
 func TestEmitWakeBuffersUntilSupervisorReplay(t *testing.T) {

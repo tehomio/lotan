@@ -118,6 +118,9 @@ type Client struct {
 	now     func() time.Time // nil means time.Now; overridable in tests
 
 	cache *etagCache
+	// actionsGuard closes Actions polling while the quota is below
+	// forge.ActionsRateLimitFloor (actions.go).
+	actionsGuard forge.RateGuard
 
 	rlMu             sync.Mutex
 	rateLimitedUntil time.Time
@@ -395,6 +398,8 @@ type apiResult struct {
 	// token is the credential the call was made with, kept so a 200-OK body
 	// that echoes it can be scrubbed by the caller.
 	token string
+	// notModified is set when the answer is a cached body served for a 304.
+	notModified bool
 }
 
 // endpoint is apiURL + p (already path-escaped) + the query.
@@ -555,7 +560,7 @@ func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) 
 					if len(hdr.Values("Link")) == 0 && len(cached.link) > 0 {
 						hdr["Link"] = slices.Clone(cached.link)
 					}
-					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok}, tok, nil
+					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok, notModified: true}, tok, nil
 				}
 			case http.StatusOK:
 				if etag := strings.TrimSpace(res.header.Get("ETag")); etag != "" {
@@ -1663,7 +1668,7 @@ func checkWorkflow(workflow string) error {
 // DispatchWorkflow starts workflow (a file name such as infra_deploy_safe.yml,
 // or its numeric id) on ref (a branch or tag) with the given string inputs
 // (POST /actions/workflows/{workflow}/dispatches). GitHub answers 204 with no
-// run id, so the caller finds the run it started with ListWorkflowRuns. The
+// run id, so the caller finds the run it started with ListWorkflowFileRuns. The
 // call is never repeated by the client: a dispatch is not idempotent.
 func (c *Client) DispatchWorkflow(ctx context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
 	if err := checkWorkflow(workflow); err != nil {
@@ -1684,7 +1689,7 @@ func (c *Client) DispatchWorkflow(ctx context.Context, repo hubstore.Repo, workf
 	return c.do(ctx, http.MethodPost, p, nil, req, nil)
 }
 
-// WorkflowRunQuery narrows ListWorkflowRuns. Zero fields match everything.
+// WorkflowRunQuery narrows ListWorkflowFileRuns. Zero fields match everything.
 type WorkflowRunQuery struct {
 	// Event is the triggering event, e.g. "workflow_dispatch".
 	Event string
@@ -1694,14 +1699,14 @@ type WorkflowRunQuery struct {
 	Since time.Time
 }
 
-// workflowListPages is how many pages of 100 ListWorkflowRuns reads.
+// workflowListPages is how many pages of 100 ListWorkflowFileRuns reads.
 const workflowListPages = 2
 
-// ListWorkflowRuns is the runs of workflow (a file name or numeric id),
+// ListWorkflowFileRuns is the runs of workflow (a file name or numeric id),
 // newest first, up to 200, narrowed by q. It is how a dispatch whose call
 // returned no run id is looked up. A failed read is an error, never an empty
 // success.
-func (c *Client) ListWorkflowRuns(ctx context.Context, repo hubstore.Repo, workflow string, q WorkflowRunQuery) ([]github.WorkflowRun, error) {
+func (c *Client) ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, workflow string, q WorkflowRunQuery) ([]github.WorkflowRun, error) {
 	if err := checkWorkflow(workflow); err != nil {
 		return nil, err
 	}

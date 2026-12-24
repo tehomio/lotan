@@ -73,6 +73,37 @@ describe("api", () => {
     ]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("posts an escalation answer to its answer route", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.supervisorAnswerEscalation("sup/1", "esc 1", "replacement is on the way");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/v1/supervisors/sup%2F1/escalations/esc%201/answer");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ text: "replacement is on the way" });
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("reads a supervisor's runtime, as null before its first push (404) or while offline (409)", async () => {
+    const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reply(200, { supervisorId: "sup-1", escalations: [] }))
+      .mockResolvedValueOnce(reply(404, { error: "no-state", message: "no state yet" }))
+      .mockResolvedValueOnce(reply(409, { error: "supervisor-offline", message: "offline" }))
+      .mockResolvedValueOnce(reply(500, { error: "internal", message: "boom" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await api.supervisorRuntime("sup-1")).toMatchObject({ supervisorId: "sup-1" });
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/runtime");
+    expect(await api.supervisorRuntime("sup-1")).toBeNull();
+    expect(await api.supervisorRuntime("sup-1")).toBeNull();
+    await expect(api.supervisorRuntime("sup-1")).rejects.toMatchObject({ status: 500, code: "internal" });
+  });
+
   it("returns a standalone control's result and surfaces its refusal", async () => {
     vi.stubGlobal(
       "fetch",

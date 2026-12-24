@@ -31,6 +31,11 @@ const dispatchSendTimeout = 2 * time.Second
 // sendBuffer is the per-connection buffer of hub-to-client messages.
 const sendBuffer = 256
 
+// DefaultDeployAuthRefresh is how often a hub-dispatched worker's Connect
+// stream is re-sent its repository's DeployAuthState, so the worker's mirror
+// stays fresh (observed_at) between grant, revoke and deploy_hold changes.
+const DefaultDeployAuthRefresh = 30 * time.Second
+
 // ServiceOptions configures a Service.
 type ServiceOptions struct {
 	// HeartbeatInterval is announced to clients; zero means StaleAfter/3.
@@ -59,6 +64,12 @@ type ServiceOptions struct {
 	// FleetGroup maps a host to its fleet host group; nil places every host
 	// in DefaultFleetGroup.
 	FleetGroup FleetGroupFunc
+	// DeployAuthState evaluates a hub repository's deploy authorization for
+	// the push to its dispatched workers; nil pushes nothing.
+	DeployAuthState func(ctx context.Context, hubRepoID string) (*hubpb.DeployAuthState, error)
+	// DeployAuthRefresh is the period of the DeployAuthState re-push to a
+	// connected dispatched worker; zero means DefaultDeployAuthRefresh.
+	DeployAuthRefresh time.Duration
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -89,6 +100,9 @@ func NewService(reg *Registry, serverVersion string, opts ServiceOptions) *Servi
 	}
 	if opts.RelayTimeout <= 0 {
 		opts.RelayTimeout = DefaultRelayTimeout
+	}
+	if opts.DeployAuthRefresh <= 0 {
+		opts.DeployAuthRefresh = DefaultDeployAuthRefresh
 	}
 	log := opts.Log
 	if log == nil {
@@ -121,7 +135,19 @@ func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hu
 		}
 		hubRepoID = id
 	}
-	clientID, sessionID := s.reg.RegisterDispatched(req, hubRepoID)
+	// A scoped token may only re-register a client already recorded under a
+	// repository it covers: the check runs under the registry lock, so a
+	// foreign client's session is never superseded or renamed into scope.
+	// The refusal names only the caller-derived client id.
+	var admit func(string) bool
+	if p, _ := PrincipalFrom(ctx); !p.AllowsRepo("") {
+		admit = p.AllowsRepo
+	}
+	clientID, sessionID, ok := s.reg.RegisterDispatchedAs(req, hubRepoID, admit)
+	if !ok {
+		s.log.Info("client refused", "repo", req.GetRepoName(), "host", req.GetHost(), "client", clientID)
+		return nil, status.Errorf(codes.PermissionDenied, "token is not authorized for the repository of client %q", clientID)
+	}
 	s.log.Info("client registered", "client", clientID, "repo", req.GetRepoKey(), "host", req.GetHost(),
 		"version", req.GetClientVersion(), "hub_repo", hubRepoID)
 	resp := &hubpb.RegisterResponse{
@@ -161,19 +187,18 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 	if hello == nil {
 		return status.Error(codes.InvalidArgument, "first Connect message must be hello")
 	}
+	// A scoped token is checked before the session lookup, so it cannot
+	// probe client ids outside its scope (NotFound vs Aborted): an unknown
+	// client and a foreign one answer the same PermissionDenied.
+	if err := authorizeClient(stream.Context(), s.reg, hello.GetClientId()); err != nil {
+		return err
+	}
 	done, err := s.reg.Session(hello.GetClientId(), hello.GetSessionId())
 	switch {
 	case errors.Is(err, ErrSupersededSession):
 		return status.Error(codes.Aborted, err.Error())
 	case err != nil:
 		return status.Error(codes.NotFound, err.Error())
-	}
-	repoName, err := s.reg.RepoName(hello.GetClientId())
-	if err != nil {
-		return status.Error(codes.NotFound, err.Error())
-	}
-	if err := authorizeRepo(stream.Context(), repoName); err != nil {
-		return err
 	}
 	c := newConn(hello.GetClientId(), hello.GetSessionId())
 	s.attach(c)
@@ -222,8 +247,10 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 // attachDispatch attaches a hub-dispatched worker's stream to the
 // dispatcher and starts the goroutine that feeds it the worker's lease
 // messages in order, off the receive loop so a dispatch tick never delays
-// heartbeats. It returns that goroutine's queue and the func detaching the
-// stream; the queue is nil for a client the hub does not dispatch to.
+// heartbeats. It sends the worker its repository's DeployAuthState at once,
+// again after every LeaseRenew and every DeployAuthRefresh. It returns that
+// goroutine's queue and the func detaching the stream; the queue is nil for a
+// client the hub does not dispatch to.
 func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.ConnectRequest, func()) {
 	d := s.opts.Dispatch
 	if d == nil {
@@ -243,12 +270,20 @@ func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.Co
 			return c.send(sctx, msg)
 		},
 	})
+	s.pushDeployAuth(ctx, hubRepoID, c)
 	q := make(chan *hubpb.ConnectRequest, sendBuffer)
 	go func() {
+		refresh := time.NewTicker(s.opts.DeployAuthRefresh)
+		defer refresh.Stop()
 		for {
 			select {
 			case msg := <-q:
 				s.dispatchMessage(ctx, c, msg)
+				if msg.GetLeaseRenew() != nil {
+					s.pushDeployAuth(ctx, hubRepoID, c)
+				}
+			case <-refresh.C:
+				s.pushDeployAuth(ctx, hubRepoID, c)
 			case <-c.gone:
 				return
 			case <-ctx.Done():
@@ -257,6 +292,70 @@ func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.Co
 		}
 	}()
 	return q, detach
+}
+
+// deployAuthMessage evaluates hubRepoID's DeployAuthState as a Connect
+// message; nil when the hub has no evaluator or the evaluation failed.
+func (s *Service) deployAuthMessage(ctx context.Context, hubRepoID string) *hubpb.ConnectResponse {
+	if s.opts.DeployAuthState == nil {
+		return nil
+	}
+	st, err := s.opts.DeployAuthState(ctx, hubRepoID)
+	if err != nil || st == nil {
+		if err != nil {
+			s.log.Warn("deploy auth state unavailable for worker push", "hub_repo", hubRepoID, "err", err)
+		}
+		return nil
+	}
+	return &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_DeployAuthState{DeployAuthState: st}}
+}
+
+// pushDeployAuth sends hubRepoID's current DeployAuthState to the given
+// connections, bounded by dispatchSendTimeout each.
+func (s *Service) pushDeployAuth(ctx context.Context, hubRepoID string, conns ...*conn) {
+	if len(conns) == 0 {
+		return
+	}
+	msg := s.deployAuthMessage(ctx, hubRepoID)
+	if msg == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, c := range conns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
+			defer cancel()
+			if err := c.send(sctx, msg); err != nil {
+				s.log.Debug("deploy auth push dropped", "client", c.clientID, "err", err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// BroadcastDeployAuth pushes hubRepoID's current DeployAuthState to every
+// connected worker the hub dispatches that repository to. It returns how
+// many connections were targeted.
+func (s *Service) BroadcastDeployAuth(ctx context.Context, hubRepoID string) int {
+	if hubRepoID == "" {
+		return 0
+	}
+	s.mu.Lock()
+	all := make([]*conn, 0, len(s.conns))
+	for _, c := range s.conns {
+		all = append(all, c)
+	}
+	s.mu.Unlock()
+	var targets []*conn
+	for _, c := range all {
+		if id, _, _, err := s.reg.Dispatched(c.clientID); err == nil && id == hubRepoID {
+			targets = append(targets, c)
+		}
+	}
+	s.pushDeployAuth(ctx, hubRepoID, targets...)
+	return len(targets)
 }
 
 // dispatchMessage hands one worker lease message to the dispatcher.
@@ -366,10 +465,15 @@ func (s *Service) live(clientID string) (*conn, error) {
 // PaneDigest relays req to its client and returns the screen digests of the
 // client's active runs. Relay failures map to gRPC codes: an unknown client is
 // NOT_FOUND, an offline one UNAVAILABLE, a silent one DEADLINE_EXCEEDED, and a
-// client that predates PaneDigest (ERROR_CODE_UNSUPPORTED) UNIMPLEMENTED.
+// client that predates PaneDigest (ERROR_CODE_UNSUPPORTED) UNIMPLEMENTED. A
+// repository-scoped token gets PERMISSION_DENIED for a client outside its
+// scope and for an unknown one alike.
 func (s *Service) PaneDigest(ctx context.Context, req *hubpb.PaneDigestRequest) (*hubpb.PaneDigestResponse, error) {
 	if req.GetClientId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
+	}
+	if err := authorizeClient(ctx, s.reg, req.GetClientId()); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.opts.RelayTimeout)
 	defer cancel()

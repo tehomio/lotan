@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/tiers"
 )
@@ -48,16 +49,21 @@ type UserResult struct {
 	Settings string
 	// Changed is true when ActivateUser wrote Settings.
 	Changed bool
+	// Replaced reports the model bindings the write overwrote (a hand edit
+	// differing from the tier ladder) and their backup; zero when none.
+	Replaced Replacement
 }
 
 // ActivateUser merges the user-scope tier ladder's subagent bindings into the
 // Pi settings file (see RenderUser). The ladder is the user-scope stack: the
-// core defaults of the user core root (<home>, else <home>/.lotan/user-assets),
-// the trusted ~/.lotan/tiers.toml and the ~/.lotan/overlay personas; no
-// repository file is read. A symlinked, non-regular or malformed settings file
+// core defaults of the user core root (Layout.UserCoreRoot,
+// ~/.lotan/user-assets), the trusted ~/.lotan/overlay/tiers.toml and the
+// ~/.lotan/overlay personas (Layout.UserLayerDir); no repository file is read. A symlinked, non-regular or malformed settings file
 // is refused and left untouched, as is any refusal before the write. The file
 // is rewritten atomically, with its existing mode (group/other write bits
-// dropped) or 0600 when new, and only when the rendered bytes differ.
+// dropped) or 0600 when new, and only when the rendered bytes differ. When the
+// rewrite changes or drops a model binding the file held, the previous file is
+// first copied to settings.json.bak-<UTC stamp> and the result reports it.
 func ActivateUser(opts UserOptions) (UserResult, error) {
 	home, err := resolveUserHome(opts.HomeDir)
 	if err != nil {
@@ -69,11 +75,12 @@ func ActivateUser(opts UserOptions) (UserResult, error) {
 	}
 	settingsFile := filepath.Join(piDir, userSettingsName)
 
-	coreRoot, err := userCoreRoot(home)
+	layout := config.UserLayout(home)
+	coreRoot, err := userCoreRoot(layout)
 	if err != nil {
 		return UserResult{}, err
 	}
-	ladder, err := tiers.LoadLayered(tiers.LoadOptions{CoreRoot: coreRoot, GlobalDir: filepath.Join(home, ".lotan")})
+	ladder, err := tiers.LoadLayered(tiers.LoadOptions{CoreRoot: coreRoot, GlobalDir: layout.UserLayerDir})
 	if err != nil {
 		return UserResult{}, err
 	}
@@ -92,6 +99,11 @@ func ActivateUser(opts UserOptions) (UserResult, error) {
 	res := UserResult{Settings: settingsFile}
 	if settingsData != nil && bytes.Equal(rendered, settingsData) {
 		return res, nil
+	}
+	if settingsData != nil {
+		if res.Replaced, err = backupReplaced(settingsFile, settingsData, rendered); err != nil {
+			return UserResult{}, err
+		}
 	}
 	if err := writeUserSettings(home, piDir, rendered, mode); err != nil {
 		return UserResult{}, err
@@ -130,20 +142,18 @@ func resolvePiDir(home, override string) (string, error) {
 	return resolved, nil
 }
 
-// userCoreRoot finds the checkout-shaped root holding the user's adapter
-// manifest: home when it carries one, else the stealth user-assets root.
-func userCoreRoot(home string) (string, error) {
-	for _, root := range []string{home, filepath.Join(home, ".lotan", "user-assets")} {
-		ok, err := fspath.IsRegularFile(filepath.Join(root, filepath.FromSlash(tiers.AdapterPath)))
-		if err != nil {
-			return "", fmt.Errorf("activation: %w", err)
-		}
-		if ok {
-			return root, nil
-		}
+// userCoreRoot is the user core root of layout (Layout.UserCoreRoot) when it
+// holds the adapter manifest; the home directory itself is never probed.
+func userCoreRoot(layout config.Layout) (string, error) {
+	root := layout.UserCoreRoot
+	ok, err := fspath.IsRegularFile(filepath.Join(root, filepath.FromSlash(tiers.AdapterPath)))
+	if err != nil {
+		return "", fmt.Errorf("activation: %w", err)
 	}
-	return "", fmt.Errorf("activation: no user-scope %s under %s or %s; run `lotan init --user` (or `lotan init --stealth`) first",
-		tiers.AdapterPath, home, filepath.Join(home, ".lotan", "user-assets"))
+	if !ok {
+		return "", fmt.Errorf("activation: no user-scope %s under %s; run `lotan init` first", tiers.AdapterPath, root)
+	}
+	return root, nil
 }
 
 // readUserSettings reads settings without following a symlink: nil bytes when

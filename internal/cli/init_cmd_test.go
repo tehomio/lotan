@@ -43,13 +43,10 @@ func initBare(t *testing.T) (repo, home string) {
 	return repo, home
 }
 
-func initArgv(repo string, user bool, pre []string, post ...string) []string {
+func initArgv(repo string, _ bool, pre []string, post ...string) []string {
 	argv := append([]string{"--repo", repo}, pre...)
 	argv = append(argv, "init")
 	argv = append(argv, post...)
-	if user {
-		argv = append(argv, "--user")
-	}
 	return argv
 }
 
@@ -81,21 +78,26 @@ func initEmpty(t *testing.T, dir string) bool {
 	return len(es) == 0
 }
 
+func initScopeEnv(t *testing.T, user bool) (repo, home string) {
+	t.Helper()
+	repo, home = initBare(t)
+	if !user {
+		makeSourceRepo(t, repo)
+	}
+	return repo, home
+}
+
 func TestInitBareScopeYesInstallsAndVerifyPasses(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, home := initBare(t)
+			repo, home := initScopeEnv(t, user)
 			n := initPayloadLen(t, user)
 			code, d, errs := initJSON(t, initArgv(repo, user, []string{"--json"}, "--yes"))
 			if code != exitOK || errs != "" || !d.OK || d.AlreadyInstalled || len(d.Written) != n ||
 				len(d.Refused) != 0 || len(d.Unexpected) != 0 {
 				t.Fatalf("code=%d stderr=%q doc=%+v", code, errs, d)
 			}
-			vargs := []string{"--repo", repo, "verify"}
-			if user {
-				vargs = append(vargs, "--user")
-			}
-			if c, _, e := runCapture(t, vargs...); c != exitOK {
+			if c, _, e := runCapture(t, "--repo", repo, "verify"); c != exitOK {
 				t.Fatalf("verify = %d %s", c, e)
 			}
 			_, p := runVerifyJSON(t, repo, user)
@@ -116,7 +118,7 @@ func TestInitBareScopeYesInstallsAndVerifyPasses(t *testing.T) {
 func TestInitRerunIsANoOp(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, home := initBare(t)
+			repo, home := initScopeEnv(t, user)
 			updateSetVersion(t, "1.3.0")
 			if c, _, e := runCapture(t, initArgv(repo, user, nil, "--yes")...); c != exitOK {
 				t.Fatalf("first init %d %s", c, e)
@@ -171,7 +173,7 @@ func TestInitPromptAccepts(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		for _, in := range []string{"y\n", "YES\n"} {
 			t.Run(fmt.Sprintf("user=%v/%s", user, strings.TrimSpace(in)), func(t *testing.T) {
-				repo, _ := initBare(t)
+				repo, _ := initScopeEnv(t, user)
 				updateSetVersion(t, "1.3.0")
 				initSeams(t, true, strings.NewReader(in))
 				code, _, errs := runCapture(t, initArgv(repo, user, nil)...)
@@ -181,11 +183,7 @@ func TestInitPromptAccepts(t *testing.T) {
 				if updateRecorded(t, targetFor(t, repo, user)) != "1.3.0" {
 					t.Error("no record written")
 				}
-				vargs := []string{"--repo", repo, "verify"}
-				if user {
-					vargs = append(vargs, "--user")
-				}
-				if c, _, e := runCapture(t, vargs...); c != exitOK {
+				if c, _, e := runCapture(t, "--repo", repo, "verify"); c != exitOK {
 					t.Errorf("verify after accepted prompt = %d %s", c, e)
 				}
 			})
@@ -214,7 +212,7 @@ func TestInitPromptDeclines(t *testing.T) {
 func TestInitRecordsTheRelease(t *testing.T) {
 	for v, want := range map[string]string{"1.3.0": "1.3.0", "dev": ""} {
 		t.Run(v, func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, false)
 			updateSetVersion(t, v)
 			if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 				t.Fatalf("init %d %s", c, e)
@@ -259,7 +257,7 @@ func TestInitTextScrubsFilesystemNames(t *testing.T) {
 // ESC-named stray under a payload root must not reach either stream raw. The
 // prompt only lists payload paths (no ESC possible) so it is checked as a whole.
 func TestInitTextWritePathScrubsFilesystemNames(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
@@ -291,7 +289,7 @@ func TestInitTextWritePathScrubsFilesystemNames(t *testing.T) {
 
 func TestInitUsageAndArgv(t *testing.T) {
 	code, out, _ := runCapture(t, "init", "-h")
-	for _, w := range []string{"usage:", "--yes", "--user"} {
+	for _, w := range []string{"usage:", "--yes"} {
 		if code != exitOK || !strings.Contains(out, w) {
 			t.Errorf("init -h: code=%d missing %q", code, w)
 		}
@@ -314,7 +312,7 @@ func TestInitUsageAndArgv(t *testing.T) {
 // initPlan's Missing arm turns it red (counted under create, no refuse line, and the
 // refusal-only run prompts).
 func TestInitPlanListsNotADirectoryInPathAsRefuse(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	tg := initFullYes(t, repo, false)
 	entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
 	if err != nil {
@@ -404,7 +402,7 @@ func TestInitNoOpRecordsTheRelease(t *testing.T) {
 			{"release-then-dev", "1.3.0", "dev", "1.3.0"},
 		} {
 			t.Run(fmt.Sprintf("user=%v/%s", user, tc.name), func(t *testing.T) {
-				repo, _ := initBare(t)
+				repo, _ := initScopeEnv(t, user)
 				updateSetVersion(t, tc.first)
 				initFullYes(t, repo, user)
 				updateSetVersion(t, tc.second)
@@ -424,7 +422,7 @@ func TestInitChecksTheScopeRootBeforePrompting(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "missing\x1b[31m")
 	initSeams(t, true, initFailReader{t})
 	code, _, errs := runCapture(t, "--repo", repo, "init")
-	if code != exitError || !strings.Contains(errs, "scope root") || strings.Contains(errs, "\x1b") || strings.Contains(errs, "Proceed?") {
+	if code != exitError || errs == "" || strings.Contains(errs, "\x1b") || strings.Contains(errs, "Proceed?") {
 		t.Fatalf("code=%d err=%q", code, errs)
 	}
 }
@@ -456,7 +454,7 @@ func initProfile(t *testing.T, repo string) string {
 }
 
 func TestInitYesActivatesSettingsAfterInstall(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	settings := initProfile(t, repo)
 	code, d, errs := initJSON(t, initArgv(repo, false, []string{"--json"}, "--yes"))
 	if code != exitOK || !d.OK || d.Activation == nil || !d.Activation.Changed || d.Activation.Profile != "claude" {
@@ -472,7 +470,7 @@ func TestInitYesActivatesSettingsAfterInstall(t *testing.T) {
 }
 
 func TestInitYesActivatesSettingsWhenOnlySettingsDrifted(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	if c, _, e := runCapture(t, initArgv(repo, false, nil, "--yes")...); c != exitOK {
 		t.Fatalf("first init %d %s", c, e)
 	}
@@ -487,7 +485,7 @@ func TestInitYesActivatesSettingsWhenOnlySettingsDrifted(t *testing.T) {
 }
 
 func TestInitPromptPlansAndGatesSettingsActivation(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	if c, _, e := runCapture(t, initArgv(repo, false, nil, "--yes")...); c != exitOK {
 		t.Fatalf("first init %d %s", c, e)
 	}
@@ -518,5 +516,81 @@ func TestInitUserScopeNeverActivatesSettings(t *testing.T) {
 	}
 	if _, err := os.Stat(settings); err == nil {
 		t.Fatal("--user wrote .pi/settings.json")
+	}
+}
+
+// unsafeHomeEnv points HOME at a fresh directory whose path holds a space and
+// returns it with an empty directory outside any repository.
+func unsafeHomeEnv(t *testing.T) (home, outside string) {
+	t.Helper()
+	_, _ = verifyEnv(t)
+	home = filepath.Join(t.TempDir(), "a b")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	return home, t.TempDir()
+}
+
+// wantUnsafeHomeRefused checks one refused unsafe-home run: exit 1, stderr
+// naming HOME, and nothing written under HOME or the working directory.
+func wantUnsafeHomeRefused(t *testing.T, home, outside string, argv ...string) {
+	t.Helper()
+	code, _, errs := runCapture(t, argv...)
+	if code != 1 || !strings.Contains(errs, home) {
+		t.Fatalf("%v: exit %d stderr %q, want 1 naming %s", argv, code, errs, home)
+	}
+	for _, d := range []string{home, outside} {
+		if es, err := os.ReadDir(d); err != nil || len(es) != 0 {
+			t.Fatalf("%v wrote %v under %s (%v), want nothing", argv, es, d, err)
+		}
+	}
+}
+
+// TestInitRefusesAnUnsafeHome: `init --yes` with a HOME needing shell quoting
+// exits 1, names the path and writes nothing.
+func TestInitRefusesAnUnsafeHome(t *testing.T) {
+	home, outside := unsafeHomeEnv(t)
+	wantUnsafeHomeRefused(t, home, outside, "--repo", outside, "init", "--yes")
+}
+
+// Source-scope init treats a refused config layer as consumer init does: an unsafe home layer
+// exits 2 naming it before anything is written, and a layer that is safe but does not load
+// exits 2 naming it, never only telemetry's "config-error".
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+func TestInitSourceScopeRefusesARefusedConfigLayer(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		mode       os.FileMode
+		written    bool
+		want       string
+	}{
+		{name: "unsafe layer", body: "poll_interval_seconds = 5\n", mode: 0o644, want: "refusing the user-global config layer"},
+		{name: "invalid layer", body: "[worker\n", mode: 0o600, written: true, want: "the configuration does not load"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, home := initScopeEnv(t, false)
+			layer := filepath.Join(home, ".lotan", "overlay", "config.toml")
+			if err := os.MkdirAll(filepath.Dir(layer), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(home, ".lotan"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(layer, []byte(tc.body), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(layer, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			initSeams(t, false, initFailReader{t})
+			code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...)
+			if code != exitError || !strings.Contains(errs, layer) || !strings.Contains(errs, tc.want) {
+				t.Fatalf("code=%d stderr=%q, want exit %d naming %s and %q", code, errs, exitError, layer, tc.want)
+			}
+			if _, err := os.Lstat(filepath.Join(repo, ".lotan")); (err == nil) != tc.written {
+				t.Fatalf("checkout .lotan present=%v, want %v", err == nil, tc.written)
+			}
+		})
 	}
 }

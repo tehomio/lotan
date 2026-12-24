@@ -484,7 +484,7 @@ export function segmentBoxes(pts: readonly (readonly [number, number])[]): Box[]
 const decimals = (step: number) => Math.min(6, (String(Number(step.toPrecision(3))).split(".")[1] ?? "").length);
 
 /** "Nice" ticks from 0 covering max (steps of 1, 2, 2.5 or 5 x 10^k). */
-function niceTicks(max: number, count: number): number[] {
+export function niceTicks(max: number, count: number): number[] {
   if (!(max > 0)) return [0, 1];
   const raw = max / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -495,7 +495,7 @@ function niceTicks(max: number, count: number): number[] {
 }
 
 /** The element's content width, following resizes; fallback until laid out. */
-function useWidth(ref: RefObject<HTMLElement | null>, fallback: number): number {
+export function useWidth(ref: RefObject<HTMLElement | null>, fallback: number): number {
   const [width, setWidth] = useState(fallback);
   useLayoutEffect(() => {
     const el = ref.current;

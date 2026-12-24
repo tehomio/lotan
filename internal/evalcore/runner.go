@@ -29,6 +29,14 @@ type VersionedHarnessRunner interface {
 	HarnessVersion() string
 }
 
+// DefaultModelHarnessRunner is a HarnessRunner that resolves the effective
+// default model ("<provider>/<model>") its harness will run when
+// TrialSpec.Model is empty. It returns "" when unresolved.
+type DefaultModelHarnessRunner interface {
+	HarnessRunner
+	DefaultModel(ctx context.Context) string
+}
+
 // PreflightRunner checks, before any model call is spent, that every trial
 // of a run can execute: the harness resolves, the OS sandbox works and every
 // code grader tool is present. A failure is an ErrRefused.

@@ -17,7 +17,12 @@ func writeRel(t *testing.T, root, rel, content string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+	// A user overlay manifest is a private file (0600); the rest stay 0644.
+	mode := os.FileMode(0o644)
+	if filepath.Base(p) == "overlay.toml" {
+		mode = 0o600
+	}
+	if err := os.WriteFile(p, []byte(content), mode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -66,7 +71,7 @@ func TestLoadEmptyRootIsEmptyLadder(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers
 func TestLoadReadsAllThreeFiles(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, AdapterPath, testAdapter)
@@ -122,8 +127,7 @@ func TestLoadReportsStructuralErrorWithFile(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Four-layer tier ladder paths under `.lotan/` and `~/.lotan/`
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers
 func TestLoadLayeredMergesHomeLayersInOrder(t *testing.T) {
 	repo := t.TempDir()
 	global, home := privateHome(t)
@@ -175,7 +179,7 @@ func TestLoadLayeredSkipsAbsentHomeLayers(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers
 func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -218,6 +222,7 @@ func TestLoadLayeredRefusesUnsafeHomeTiersFile(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
 // @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder keys
 func TestLoadLayeredRefusesProvidersInRepoBackedCoreLayer(t *testing.T) {
 	repo := t.TempDir()

@@ -41,7 +41,8 @@ act when `active` is false or the command fails.
    <merge_method> --json N`. A refused merge (`head-moved`) means Renovate pushed
    again; re-survey and do not merge the old SHA.
 3. **Major with `auto_merge_majors` false.** Never merge. Report PR `N` and its
-   changelog link to the human once per head SHA.
+   changelog link in the digest once per head SHA; its approval card is the
+   person's decision, not an escalation.
 4. **Failing checks.** The hub files the fix bead and drives bounded attempts.
    When it wakes you with `renovate-fix-exhausted`, record an escalation with
    the red check summary and stop. Filing a fix bead by hand is
@@ -56,13 +57,32 @@ act when `active` is false or the command fails.
 
 ## Wake exceptions
 
-- `renovate-major-approval`: report the PR and its changelog link; never merge a
-  major yourself.
+- `renovate-major-approval`: report the PR and its changelog link in the digest;
+  its pending approval card is the decision, so record no escalation, and never
+  merge a major yourself.
 - `renovate-guardrail`: report and escalate as above.
 - `renovate-fix-exhausted`: escalate with the red check and the PR URL.
 - `renovate-conflict` / `renovate-ci-red`: bounded retries only; escalate after.
 
-Act once per `dedup_key`; a repeat wake for the same SHA means escalate.
+Act once per `dedup_key`; a repeat wake for the same SHA means record it.
+
+**Never escalate a Renovate PR that has a pending approval card.** The card
+(`renovate-merge-<pr>`, which the flow creates for a gated PR such as a green
+major with `auto_merge_majors` false, and which a `renovate-major-approval`
+wake or the wake's `facts` name) is already the person's decision on that PR; a
+second escalation lists it twice. Leave it to the card: report it in the digest
+and record nothing. A Renovate PR is at most a digest item (never a sev1) unless its
+failure is a stuck release that blocks everything else.
+
+**Escalate** (only a PR with no pending card, and only to record it for the
+digest) means a durable hub record, never prose only: with a seeded
+`[escalation <id>]`, `lotan supervisor escalation update --diagnosis "<red
+check or guardrail reason>" --recommendation "<next step>" --escalate <id>`;
+otherwise `lotan supervisor escalation record --kind <wake kind> --flow renovate
+--repo R --target "#N" --summary "<one line>" --diagnosis "<red check, path or
+label>" --recommendation "<next step>" --cause "pr:#N" --json`. Resolve it with
+`lotan supervisor escalation resolve --cause-gone <id>` once the PR merges or
+closes. Then stop.
 
 </workflow>
 
@@ -84,6 +104,7 @@ bead requested`, `notified human`, `escalated` or `skipped`.
 
 - `active` is false, the command exits non-zero, or the hub refuses the action:
   skip the repo and say so in one line; never fall back to defaults.
+- Never escalate a PR that already has a pending approval card.
 - Never merge a major PR when `auto_merge_majors` is false, a `never_unattended`
   PR, a draft, or a `needs-human` PR.
 - Never run `gh`, `bd` or `git` locally; never edit `renovate.json` or Renovate

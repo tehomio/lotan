@@ -135,8 +135,8 @@ func runReleasePlanPropose(opts options, hubRepo, base, component, title, target
 		return admissionError(stderr, err)
 	}
 	payload := map[string]any{
-		"component":      component,
-		"target_version": targetVersion,
+		"component":     component,
+		"targetVersion": targetVersion,
 	}
 	var localDoc *releasePlanDoc
 	if repoRoot, repoErr := discoverRepo(opts.repo); repoErr == nil {
@@ -150,9 +150,8 @@ func runReleasePlanPropose(opts options, hubRepo, base, component, title, target
 		if d, err := buildLocalReleasePlan(repoRoot, base, component, title, pipeline); err == nil {
 			localDoc = &d
 			payload["archetype"] = d.Archetype
-			payload["head_sha"] = d.HeadSHA
-			payload["changed_files"] = d.ChangedFiles
-			payload["diff_lines"] = d.DiffLines
+			payload["changedFiles"] = d.ChangedFiles
+			payload["diffLines"] = d.DiffLines
 			payload["title"] = title
 			if title == "" {
 				if subj, ok := runGit("-C", repoRoot, "log", "-1", "--format=%s", "HEAD"); ok {
@@ -805,15 +804,17 @@ type releasePromoteDoc struct {
 	Schema  string          `json:"schema"`
 	HubRepo string          `json:"hub_repo"`
 	PlanID  string          `json:"plan_id"`
+	HeadSHA string          `json:"head_sha,omitempty"`
 	Note    string          `json:"note,omitempty"`
 	Result  json.RawMessage `json:"result"`
 }
 
 func runReleasePromote(argv []string, opts options, stdout, stderr io.Writer) int {
 	f := newSkillFlags(releaseSubcommand + " " + releasePromoteVerb)
-	var hubRepo, planID, note string
+	var hubRepo, planID, headSHA, note string
 	f.fs.StringVar(&hubRepo, "hub-repo", "", "hub repository id (required)")
 	f.fs.StringVar(&planID, "plan", "", "release plan id (required)")
+	f.fs.StringVar(&headSHA, "head-sha", "", "optional commit SHA to promote (defaults to plan RC head)")
 	f.fs.StringVar(&note, "note", "", "optional promotion note")
 	if code, ok := releaseParseFlags(f, argv, stdout, stderr); !ok {
 		return code
@@ -828,12 +829,17 @@ func runReleasePromote(argv []string, opts options, stdout, stderr io.Writer) in
 	if err != nil {
 		return admissionError(stderr, err)
 	}
+	headSHA = strings.TrimSpace(headSHA)
+	body := map[string]string{"note": note}
+	if headSHA != "" {
+		body["headSha"] = headSHA
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), supervisorActionTimeout)
 	defer cancel()
 	raw, err := client.call(ctx, serverAction{
 		method: "POST",
 		path:   releaseHubPath(hubRepo, "release-plans", planID, "promote"),
-		body:   map[string]string{"note": note},
+		body:   body,
 	})
 	if err != nil {
 		return releaseHubFailure(err, f.json(opts), stdout, stderr)
@@ -842,6 +848,7 @@ func runReleasePromote(argv []string, opts options, stdout, stderr io.Writer) in
 		Schema:  releasePromoteSchema,
 		HubRepo: hubRepo,
 		PlanID:  planID,
+		HeadSHA: headSHA,
 		Note:    note,
 		Result:  json.RawMessage(raw),
 	}
@@ -895,7 +902,7 @@ func runReleaseWaive(argv []string, opts options, stdout, stderr io.Writer) int 
 	raw, err := client.call(ctx, serverAction{
 		method: "POST",
 		path:   releaseHubPath(hubRepo, "release-qualifications", qualID, "waive"),
-		body:   map[string]string{"head_sha": headSHA, "reason": reason},
+		body:   map[string]string{"headSha": headSHA, "reason": reason},
 	})
 	if err != nil {
 		return releaseHubFailure(err, f.json(opts), stdout, stderr)

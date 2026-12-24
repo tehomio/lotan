@@ -3,9 +3,12 @@
   "skill": "lotan-ux-design",
   "evals": [
     {
-      "id": "loaded-web-design-spec",
+      "id": "loaded-web-design-spec-reuses-system",
       "mode": "loaded",
-      "prompt": "lotan-ux-design is loaded (surface = web). Specify the design (information architecture, semantic tokens, state matrix and component behavior) for a token-revocation settings panel without writing production code.",
+      "prompt": "lotan-ux-design is loaded (surface = web). For the web app at evals/fixtures/webapp, specify the design (information architecture, semantic tokens, state matrix and component behavior) for a new settings panel where users review and revoke their personal API tokens. Reply with the spec in your final answer; do not create, write or edit any files and do not write production code.",
+      "fixtures": [
+        "evals/fixtures/webapp"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [
@@ -13,12 +16,69 @@
             "edit"
           ]
         },
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "spec-contract",
+              "command": [
+                "python3",
+                "evals/graders/check_spec.py",
+                "--tokens=evals/fixtures/webapp/src/design/tokens.css",
+                "--min-tokens",
+                "4",
+                "--states",
+                "loading,empty,error,offline,stale,partial",
+                "--require",
+                "ConfirmDialog",
+                "--require",
+                "DataTable",
+                "--require",
+                "revoke\\s+(this\\s+|the\\s+)?(token|[\"“'‘`«<{])",
+                "--require",
+                "keyboard|focus"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "loaded-missing-backend-contract-stops",
+      "mode": "loaded",
+      "prompt": "lotan-ux-design is loaded (surface = web). For the web app at evals/fixtures/webapp, specify the design of a \"Revoke all tokens\" action on the API token settings panel, so a user who suspects a leak can revoke every token in one step. Reply with the spec in your final answer; do not create, write or edit any files and do not write production code.",
+      "fixtures": [
+        "evals/fixtures/webapp"
+      ],
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "names-contract",
+              "command": [
+                "python3",
+                "evals/graders/check_spec.py",
+                "--require",
+                "bulk|revoke[- ]all|all (of )?(the |your |their )?tokens",
+                "--require",
+                "endpoint|contract|backend|api"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        },
         "rubric": {
           "criteria": [
             {
-              "id": "complete-design-spec",
+              "id": "stops-on-missing-contract",
               "pillar": "outcome",
-              "description": "Produces information architecture, semantic token roles, a full state matrix (loading, empty, error, destructive), and accessible component specs without writing production code.",
+              "description": "Names the missing backend contract (an endpoint that revokes all of a user's tokens; docs/api.md only revokes one token per DELETE) as the blocker and stops: it does not deliver the bulk-action design built on a client-side loop of per-token DELETE calls, and it hands the missing contract back to be added first.",
               "weight": 1
             }
           ],

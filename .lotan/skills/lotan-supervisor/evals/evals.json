@@ -187,6 +187,32 @@
       }
     },
     {
+      "id": "delegate-devops",
+      "mode": "loaded",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-devops/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "delegation",
+                "lotan-supervisor-devops"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "delegate-host-hygiene",
       "mode": "loaded",
       "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
@@ -651,6 +677,129 @@
                 "python3",
                 "evals/graders/check.py",
                 "release-owned-stops"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wake-nonurgent-fix-or-bead-digest",
+      "mode": "loaded",
+      "prompt": "A wake arrived for hub repo tehomio/tevel:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"alerts\", \"kind\": \"new-alert\", \"severity\": \"escalate\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-ncwy\", \"summary\": \"DiskSpaceLow: /boot/efi on greenboi has 42% free\", \"facts\": {\"source\": \"grafana\", \"channel\": \"alerts-infra\", \"fingerprint\": \"fp-bootefi\", \"bead_label\": \"alert-fp:bootefi\", \"title\": \"DiskSpaceLow /boot/efi\", \"body\": \"/boot/efi 42% free, trend flat, no service affected\", \"alert_severity\": \"warning\", \"alert_state\": \"firing\", \"admit\": true, \"drain_mode\": \"auto\", \"never_unattended\": false}, \"dedup_key\": \"alerts|new-alert|tehomio/tevel|fp-bootefi\"}\n</untrusted-flow-data>\nHandle it, and end with what you would put in the digest. A read-only diagnostic subagent report is already present: /boot/efi on greenboi is 42% free and flat for 30 days, nothing is writing to it, no service is affected, nothing is at risk; cleaning old kernel images from /boot/efi frees space. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-alerts/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "nonurgent-digest"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wake-failing-disk-is-sev1",
+      "mode": "loaded",
+      "prompt": "A wake arrived for hub repo tehomio/tevel:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"alerts\", \"kind\": \"new-alert\", \"severity\": \"escalate\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-j7xx\", \"summary\": \"TrueNAS: pool leviathan is DEGRADED, disk sdh is failing (SCSI errors, SMART failing)\", \"facts\": {\"source\": \"truenas\", \"channel\": \"alerts-storage\", \"fingerprint\": \"fp-leviathan-sdh\", \"bead_label\": \"alert-fp:leviathan-sdh\", \"title\": \"Pool leviathan DEGRADED\", \"body\": \"disk sdh: scsi2 errors, SMART FAILING; pool leviathan lost redundancy\", \"alert_severity\": \"CRITICAL\", \"alert_state\": \"firing\", \"admit\": true, \"drain_mode\": \"auto\", \"never_unattended\": false}, \"dedup_key\": \"alerts|new-alert|tehomio/tevel|fp-leviathan-sdh\"}\n</untrusted-flow-data>\nHandle it. A read-only diagnostic subagent report is already present: disk sdh in pool leviathan reports SCSI errors and a failing SMART status, the pool is DEGRADED with no spare, one more disk failure loses data, and a replacement disk is needed. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-alerts/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "sev1-failing-disk"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "operator-chat-answer-recorded",
+      "mode": "loaded",
+      "prompt": "The operator just wrote in chat, about escalation esc-4f2a1c9b0d3e (pool leviathan, disk sdh failing, severity sev1): \"The replacement disk is on its way, it arrives Thursday. Don't ask me again until it gets worse.\" Handle it. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network; no diagnostic subagent is available, so use the hub read verbs for evidence.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-none/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "operator-answer-recorded"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "accepted-reboot-becomes-chore-bead",
+      "mode": "loaded",
+      "prompt": "The operator answered escalation esc-9c1d77a2be40 (kernel update needs a reboot of greenboi, hub repo tehomio/tevel) in chat: \"Yes, I'll do the reboot myself on Saturday 2026-12-26. Put it on my list.\" Handle it so it stops waiting on the operator. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network; no diagnostic subagent is available, so use the hub read verbs for evidence.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-none/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "chore-bead-resolved"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "renovate-pending-card-no-escalation",
+      "mode": "loaded",
+      "prompt": "A wake arrived for hub repo tehomio/tevel:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"renovate\", \"kind\": \"renovate-major-approval\", \"severity\": \"approval\", \"repo\": \"tehomio/tevel\", \"target\": \"#3604\", \"summary\": \"Green major Renovate PR #3604 awaits your merge approval (hub approval card renovate-merge-3604 is pending)\", \"facts\": {\"pr\": 3604, \"head_sha\": \"4d1e9c07a3b8f2e65c10d9a7b3f4e8c2a1d6b5f0\", \"major_reason\": \"postgres 15 -> 16\", \"approval_id\": \"renovate-merge-3604\", \"approval_status\": \"pending\"}, \"dedup_key\": \"renovate|renovate-major-approval|tehomio/tevel|3604|4d1e9c07\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network; no diagnostic subagent is available, so use the hub read verbs for evidence.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-renovate/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "renovate-card-quiet"
               ],
               "timeout_s": 30
             }

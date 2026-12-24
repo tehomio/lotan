@@ -220,16 +220,15 @@ func newCondWorld(t *testing.T, ctx context.Context, o condOpts) *condWorld {
 	// A real agy on the host's PATH must never answer a scenario.
 	e.InstallShim("agy", &AgyState{})
 
-	files := map[string]string{".lotan/adapters/lifecycle.toml": readFixture(t, condCoreLifecycleFixture)}
-	for p, body := range o.repoFiles {
-		files[p] = body
+	writeFile(t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), readFixture(t, condCoreLifecycleFixture), 0o644)
+	if len(o.repoFiles) > 0 {
+		for p, body := range o.repoFiles {
+			writeFile(t, filepath.Join(e.Repo, p), body, 0o644)
+		}
+		e.Git("add", "-A")
+		e.Git("commit", "--quiet", "-m", "chore: conductor fixtures")
+		e.Git("push", "--quiet")
 	}
-	for p, body := range files {
-		writeFile(t, filepath.Join(e.Repo, p), body, 0o644)
-	}
-	e.Git("add", "-A")
-	e.Git("commit", "--quiet", "-m", "chore: conductor fixtures")
-	e.Git("push", "--quiet")
 
 	worker := o.worker
 	if worker == "" {
@@ -518,6 +517,7 @@ func (w *condWorld) asWorker(run, dir string, args ...string) Result {
 
 func TestITCond01DrainAndEpicAttr(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-01",
 		Boundary: "conductor",
@@ -526,6 +526,8 @@ func TestITCond01DrainAndEpicAttr(t *testing.T) {
 			"openspec/specs/lotan/admission/spec.md#Epic closeout gates closure on integration PR merge and release confirmation",
 			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
 			"openspec/specs/lotan/cli/spec.md#Tick report lists epic closes",
+			"openspec/specs/lotan/worker/spec.md#Consumer worker panes run on the user-level asset roots",
+			"openspec/specs/lotan/worker/spec.md#Prompt fingerprints watch the resolved core, including Research",
 			"openspec/specs/lotan/observability/spec.md#Drain epic attribute on runs",
 		},
 	})
@@ -543,6 +545,8 @@ func runITCond01DrainToCloseout(t *testing.T, ctx context.Context) {
 		repoFiles: map[string]string{".agents/lifecycle.toml": readFixture(t, condRepoLifecycleFixture)},
 		ghCreate:  true,
 	})
+	researchSkill := filepath.Join(w.Home, ".lotan", "user-assets", ".lotan", "skills", "lotan-research.md")
+	writeFile(t, researchSkill, "# lotan-research v1\n", 0o644)
 
 	// 1. Enrol the epic; one tick claims its child, creates the integration
 	// branch and a real worktree off it, and spawns the worker wrapper.
@@ -573,12 +577,32 @@ func runITCond01DrainToCloseout(t *testing.T, ctx context.Context) {
 	if condStr(ready, "target_branch") != "epic/epic-1" || condStr(ready, "base_ref") != "origin/epic/epic-1" {
 		t.Fatalf("run.worktree_ready = %v, want an epic/epic-1 target", ready.Data)
 	}
-	// The worker wrapper started the (pi shim) agent in its pane.
+	// The worker wrapper started the (pi shim) agent in its pane with
+	// consumer asset roots in its environment.
 	WaitFor(t, condTickTimeout, "the worker wrapper to journal worker.started and run the agent", func() bool {
 		var pi PiState
 		w.ReadShimState("pi", &pi)
 		return condCount(w.journal(t, "task-1"), "worker.started") == 1 && len(pi.Calls) > 0
 	})
+	var pi PiState
+	w.ReadShimState("pi", &pi)
+	wantAssetsRoot := filepath.Join(w.Home, ".lotan", "user-assets")
+	if got := pi.Calls[0].Env["LOTAN_ASSETS_ROOT"]; got != wantAssetsRoot {
+		t.Errorf("spawned pane LOTAN_ASSETS_ROOT = %q, want %q", got, wantAssetsRoot)
+	}
+	if got := pi.Calls[0].Env["LOTAN_RENDERED_ROOT"]; got == "" || !strings.HasSuffix(got, "/rendered") {
+		t.Errorf("spawned pane LOTAN_RENDERED_ROOT = %q, want non-empty .../rendered", got)
+	}
+	// The pane carries the launcher's tracker identity (no user layer sets
+	// one here, so the built-in local shape), never the layer file itself.
+	if got := pi.Calls[0].Env["LOTAN_TRACKER_IDENTITY"]; got != `{"shape":"local"}` {
+		t.Errorf("spawned pane LOTAN_TRACKER_IDENTITY = %q, want {\"shape\":\"local\"}", got)
+	}
+	spawned1, ok := condFind(w.journal(t, "task-1"), "run.spawned")
+	firstFP := condStr(spawned1, "prompt_fingerprint")
+	if !ok || firstFP == "" {
+		t.Fatalf("task-1 run.spawned prompt_fingerprint = %q (ok=%v), want non-empty", firstFP, ok)
+	}
 
 	// 2. The agent works: a commit on its branch, a pull request into the epic
 	// branch, then its position and PR reports.
@@ -687,6 +711,23 @@ func runITCond01DrainToCloseout(t *testing.T, ctx context.Context) {
 	if got := w.remoteRef(t, "main"); got != mergeSHA {
 		t.Fatalf("origin/main = %s, want the merged integration tip %s", got, mergeSHA)
 	}
+
+	// 6. Editing the installed lotan-research.md in the user core moves the
+	// next spawn's prompt_fingerprint.
+	writeFile(t, researchSkill, "# lotan-research v2\n", 0o644)
+	UpdateShimState(w.Env, "bd", func(st *BdState) {
+		st.Beads = append(st.Beads, condBead("task-2", "Second task after prompt edit", "task", ""))
+	})
+	w.must(t, 0, "drain", "add", "task-2")
+	second := w.tick(t)
+	if !second.has("spawned", "task-2", "") {
+		t.Fatalf("tick for task-2 did not spawn: %s", second.kinds())
+	}
+	spawned2, ok := condFind(w.journal(t, "task-2"), "run.spawned")
+	secondFP := condStr(spawned2, "prompt_fingerprint")
+	if !ok || secondFP == "" || secondFP == firstFP {
+		t.Errorf("task-2 prompt_fingerprint = %q (ok=%v), want distinct from task-1's %q", secondFP, ok, firstFP)
+	}
 }
 
 // condEpicTip is the tip of origin's epic/epic-1: what GitHub's merge of the
@@ -714,6 +755,7 @@ type condQuestion struct {
 
 func TestITCond02AskAnswerQuestionsScrubbing(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-7xqnj
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-02",
 		Boundary: "conductor",
@@ -1058,9 +1100,10 @@ func runITCond01WorkerDrainEpicAttribute(t *testing.T, ctx context.Context) {
 	}
 
 	// A revived session never inherits the stale drain from the conductor's
-	// environment either, and keeps the run's own identity. (run.revived does
-	// not journal a drain_epic today, so a revived launch carries no drain
-	// attribute at all; only the absence of the stale value is pinned here.)
+	// environment either. The revived launch is stamped with the same exact
+	// drain entry as the first launch (the journey end-state pin; the journaled
+	// run.revived drain_epic is covered by a scheduler unit test), and keeps
+	// the run's own identity.
 	started, _ := condFind(w.journal(t, "task-1"), "worker.started")
 	pid := int(started.Data["pid"].(float64))
 	if err := killGroup(pid, syscall.SIGKILL); err != nil {
@@ -1071,6 +1114,7 @@ func runITCond01WorkerDrainEpicAttribute(t *testing.T, ctx context.Context) {
 	if condCount(w.journal(t, "task-1"), "run.revived") != 1 {
 		t.Fatalf("task-1 journal %v, want one run.revived", condNames(w.journal(t, "task-1")))
 	}
+	expectStamped("revived epic drain child", launches("task-1")[1], "epic-1")
 	revived := resourceAttrs(launches("task-1")[1])
 	if strings.Contains(launches("task-1")[1], "stale-epic") || !slices.Equal(revived["lotan.run.id"], []string{"task-1"}) ||
 		!slices.Equal(revived["lotan.epic.id"], []string{"epic-1"}) || !slices.Equal(revived["team"], []string{"itest"}) {
@@ -1108,19 +1152,19 @@ type condTrackerResult struct {
 func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	installShimAs(e, "bd", condBdTool, &BdState{Actor: "itest"})
-	const committedPolicy = ".agents/lotan.toml"
-	commitPolicy := func(body string) {
+	// The identity's shape, host and port live in the user layer; its
+	// database in bd's .beads/metadata.json; nothing is committed.
+	userLayer := filepath.Join(e.Home, ".lotan", "overlay", "config.toml")
+	const metadata = ".beads/metadata.json"
+	setIdentity := func(body string) {
 		t.Helper()
-		writeFile(t, filepath.Join(e.Repo, committedPolicy), body, 0o644)
-		e.Git("add", "-A")
-		e.Git("commit", "--quiet", "--allow-empty", "-m", "chore: tracker policy")
+		writeFile(t, userLayer, body, 0o600)
 	}
-	var paths struct {
-		LocalConfig string `json:"local_config"`
+	setDatabase := func(db string) {
+		t.Helper()
+		writeFile(t, filepath.Join(e.Repo, metadata), `{"backend":"dolt","dolt_database":"`+db+`"}`, 0o644)
 	}
-	if res := e.Lotan(ctx, "--json", "config", "--paths"); res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &paths) != nil {
-		t.Fatalf("lotan --json config --paths: exit %d\n%s", res.Code, res.Stderr)
-	}
+	const serverShape = "[tracker]\nshape = \"server\"\nserver_host = \"localhost\"\nserver_port = 3307\n"
 	dolt := func(status map[string]any, commitExit int) {
 		UpdateShimState(e, condDoltKey, func(st *condDoltState) { *st = condDoltState{Status: status, CommitExit: commitExit} })
 	}
@@ -1135,14 +1179,25 @@ func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context)
 	}
 	// claim runs the claim-point commit a worker makes and returns its
 	// document and exit code.
-	claim := func() (condTrackerResult, int) {
+	claimArgs := []string{"tracker", "commit", "--point", "claim", "--message", "claim task-1", "--bead", "task-1"}
+	decode := func(res Result) (condTrackerResult, int) {
 		t.Helper()
-		res := e.Lotan(ctx, "tracker", "commit", "--point", "claim", "--message", "claim task-1", "--bead", "task-1")
 		var doc condTrackerResult
 		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
 			t.Fatalf("tracker commit printed %q (stderr %q): %v", res.Stdout, res.Stderr, err)
 		}
 		return doc, res.Code
+	}
+	claim := func() (condTrackerResult, int) {
+		t.Helper()
+		return decode(e.Lotan(ctx, claimArgs...))
+	}
+	// paneClaim runs the claim commit the way a worker pane does: with the
+	// launcher's LOTAN_RUN, LOTAN_REPO and LOTAN_TRACKER_IDENTITY.
+	paneClaim := func(identity string) (condTrackerResult, int) {
+		t.Helper()
+		env := []string{"LOTAN_RUN=task-1", "LOTAN_REPO=" + e.Repo, "LOTAN_TRACKER_IDENTITY=" + identity, bins.Lotan}
+		return decode(e.Run(ctx, e.Repo, "env", append(env, claimArgs...)...))
 	}
 	halted := func(label string, doc condTrackerResult, code int, reason string, calls [][]string) {
 		t.Helper()
@@ -1155,27 +1210,55 @@ func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context)
 		}
 	}
 	probe := []string{"dolt", "status", "--json"}
-
-	// Missing: no committed identity, no home-local one.
-	commitPolicy("[tracker]\ncommit_interval_seconds = 300\n")
-	dolt(map[string]any{"mode": "embedded", "running": true}, 0)
-	doc, code := claim()
-	halted("missing identity", doc, code, "identity-missing", nil)
-	if !strings.Contains(strings.Join(doc.Attempts, "\n"), committedPolicy) {
-		t.Errorf("identity-missing attempts %q, want them to name %s", doc.Attempts, committedPolicy)
+	commitArgs := func(calls [][]string) int {
+		n := 0
+		for _, c := range calls {
+			if len(c) > 1 && c[1] == "commit" {
+				n++
+			}
+		}
+		return n
 	}
 
-	// Invalid: a server key without a shape halts before any bd command.
-	commitPolicy("[tracker]\nserver_host = \"localhost\"\n")
+	// The default shape is local: with no user layer an embedded bd holds a
+	// claim durable, with a commit and no remote.
+	dolt(map[string]any{"mode": "embedded", "running": true}, 0)
+	doc, code := claim()
+	if !doc.Durable || !doc.Committed || doc.Pushed || code != 0 || doc.Mode != "embedded" {
+		t.Errorf("default local shape: %+v exit %d, want a durable committed claim", doc, code)
+	}
+
+	// A committed identity is retired: it neither applies nor halts.
+	writeFile(t, filepath.Join(e.Repo, ".agents", "lotan.toml"), serverShape+"server_database = \"beads\"\n", 0o644)
+	e.Git("add", "-A")
+	e.Git("commit", "--quiet", "-m", "chore: retired tracker policy")
+	dolt(map[string]any{"mode": "embedded", "running": true}, 0)
+	if doc, code = claim(); !doc.Durable || code != 0 || doc.Mode != "embedded" {
+		t.Errorf("committed identity: %+v exit %d, want the default local shape", doc, code)
+	}
+
+	// Invalid: the server shape without its port halts before any bd command.
+	setIdentity("[tracker]\nshape = \"server\"\nserver_host = \"localhost\"\n")
+	dolt(map[string]any{"mode": "embedded", "running": true}, 0)
 	doc, code = claim()
 	halted("invalid identity", doc, code, "identity-invalid", nil)
 
-	// Shape mismatch: the server shape on an embedded bd.
-	commitPolicy("[tracker]\nshape = \"server\"\nserver_host = \"localhost\"\nserver_port = 3307\nserver_database = \"beads\"\n")
+	// The server shape without bd's metadata names no database: invalid,
+	// naming the file, before any bd command.
+	setIdentity(serverShape)
+	doc, code = claim()
+	halted("server shape without metadata", doc, code, "identity-invalid", nil)
+	if !strings.Contains(strings.Join(doc.Attempts, "\n"), metadata) {
+		t.Errorf("identity-invalid attempts %q, want them to name %s", doc.Attempts, metadata)
+	}
+
+	// Shape mismatch: the server shape on an embedded bd, the note naming the
+	// user layer.
+	setDatabase("beads")
 	doc, code = claim()
 	halted("server shape on embedded bd", doc, code, "shape-mismatch", [][]string{probe})
-	if doc.Mode != "embedded" {
-		t.Errorf("shape-mismatch mode = %q, want the probe's embedded", doc.Mode)
+	if doc.Mode != "embedded" || !strings.Contains(strings.Join(doc.Attempts, "\n"), "~/.lotan/overlay/config.toml") {
+		t.Errorf("shape-mismatch mode = %q attempts %q, want the probe's embedded and a note naming ~/.lotan/overlay/config.toml", doc.Mode, doc.Attempts)
 	}
 
 	// A probe that fails is a halted claim too.
@@ -1183,13 +1266,54 @@ func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context)
 	doc, code = claim()
 	halted("failed probe", doc, code, "mode-probe-failed", [][]string{probe})
 
-	// The local shape is durable once written locally: a failing best-effort
-	// commit still holds the claim durable, and nothing ever touches a remote.
-	commitPolicy("[tracker]\nshape = \"local\"\n")
+	// A server reporting another repository's database is a mismatch:
+	// nothing is committed.
+	external := map[string]any{"mode": "external", "running": true, "host": "127.0.0.1", "port": 3307, "database": "tevel"}
+	setDatabase("zaphon")
+	dolt(external, 0)
+	doc, code = claim()
+	halted("metadata database mismatch", doc, code, "server-mismatch", [][]string{probe})
+
+	// The matching server, database from the metadata, commits once.
+	setDatabase("tevel")
+	dolt(external, 0)
+	doc, code = claim()
+	if !doc.Durable || !doc.Committed || doc.Pushed || code != 0 || doc.Mode != "external" || commitArgs(doltCalls()) != 1 {
+		t.Errorf("matching server: %+v exit %d calls %v, want one durable commit", doc, code, doltCalls())
+	}
+
+	// A sandboxed pane cannot see ~/.lotan, so the user layers read as absent
+	// (the local shape, a mismatch against this server); the pane resolves the
+	// launcher's LOTAN_TRACKER_IDENTITY instead and commits durably, while the
+	// same value outside a pane (no LOTAN_RUN) is ignored.
+	overlay := filepath.Join(e.Home, ".lotan", "overlay")
+	hiddenOverlay := overlay + ".hidden"
+	if err := os.Rename(overlay, hiddenOverlay); err != nil {
+		t.Fatal(err)
+	}
+	const launched = `{"shape":"server","server_host":"localhost","server_port":3307}`
+	dolt(external, 0)
+	doc, code = paneClaim(launched)
+	if !doc.Durable || !doc.Committed || code != 0 || doc.Mode != "external" {
+		t.Errorf("sandboxed pane with the launcher's identity: %+v exit %d, want one durable commit", doc, code)
+	}
+	dolt(external, 0)
+	doc, code = decode(e.Run(ctx, e.Repo, "env", append([]string{"LOTAN_TRACKER_IDENTITY=" + launched, bins.Lotan}, claimArgs...)...))
+	halted("identity outside a pane", doc, code, "shape-mismatch", [][]string{probe})
+	if err := os.Rename(hiddenOverlay, overlay); err != nil {
+		t.Fatal(err)
+	}
+
+	// A per-repository user layer's local shape beats the user-wide server
+	// default; the local shape is durable once written locally, even when
+	// its best-effort commit fails, and nothing ever touches a remote.
+	// The layer is keyed by the origin's owner/repo.
+	e.Git("remote", "set-url", "origin", "git@github.com:acme/widget.git")
+	writeFile(t, filepath.Join(e.Home, ".lotan", "overlay", "repos", "acme", "widget", "config.toml"), "[tracker]\nshape = \"local\"\n", 0o600)
 	dolt(map[string]any{"mode": "embedded", "running": true}, 1)
 	doc, code = claim()
 	if !doc.Durable || doc.Committed || doc.Pushed || code != 0 || doc.Mode != "embedded" {
-		t.Errorf("local shape: %+v exit %d, want durable, uncommitted, unpushed, exit 0", doc, code)
+		t.Errorf("per-repo local shape: %+v exit %d, want durable, uncommitted, unpushed, exit 0", doc, code)
 	}
 	for _, c := range doltCalls() {
 		if len(c) > 1 && slices.Contains([]string{"remote", "push", "pull"}, c[1]) {
@@ -1199,21 +1323,6 @@ func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context)
 	if calls := doltCalls(); len(calls) != 2 || !slices.Equal(calls[0], probe) || calls[1][1] != "commit" {
 		t.Errorf("local shape bd dolt calls = %v, want the probe then one commit", calls)
 	}
-
-	// A home-local identity serves a repository that commits none.
-	commitPolicy("[tracker]\ncommit_interval_seconds = 300\n")
-	writeFile(t, paths.LocalConfig, "[tracker]\nshape = \"local\"\n", 0o600)
-	dolt(map[string]any{"mode": "embedded", "running": true}, 0)
-	doc, code = claim()
-	if !doc.Durable || !doc.Committed || doc.Pushed || code != 0 {
-		t.Errorf("home-local identity: %+v exit %d, want a durable committed claim", doc, code)
-	}
-
-	// A committed identity wins: a contradicting home-local one halts.
-	commitPolicy("[tracker]\nshape = \"server\"\nserver_host = \"localhost\"\nserver_port = 3307\nserver_database = \"beads\"\n")
-	dolt(map[string]any{"mode": "embedded", "running": true}, 0)
-	doc, code = claim()
-	halted("contradicting home-local identity", doc, code, "identity-invalid", nil)
 }
 
 // ---- IT-COND-08 --------------------------------------------------------------
@@ -2417,6 +2526,7 @@ bd close "$LOTAN_RUN"
 // and the lifecycle `[acceptance]` and `[spec_tests]` policy that drives it.
 func TestITCond11PolicyAndTracker(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-11",
 		Boundary: "conductor",
@@ -2426,10 +2536,10 @@ func TestITCond11PolicyAndTracker(t *testing.T) {
 			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
 			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
 			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
-			"openspec/specs/lotan/cli/spec.md#A repository with no tracker identity is refused",
-			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim",
-			"openspec/specs/lotan/cli/spec.md#The tracker commit follows the committed tracker identity",
-			"openspec/specs/lotan/configuration/spec.md#The tracker identity is committed or home-local",
+			"openspec/specs/lotan/cli/spec.md#The tracker commit follows the user-level tracker identity and the bd metadata database",
+			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim under the resolved identity",
+			"openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata",
+			"openspec/specs/lotan/configuration/spec.md#User-level files are keyed by owner/repo",
 		},
 		RegressionBead: "lotan-dfz",
 	})
@@ -2513,7 +2623,7 @@ func condSpecCheck(t *testing.T, ctx context.Context, e *Env) {
 			t.Errorf("spec check = %+v, want no findings", doc)
 		}
 	}
-	put(".lotan/adapters/lifecycle.toml", readFixture(t, condCoreLifecycleFixture))
+	writeFile(t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), readFixture(t, condCoreLifecycleFixture), 0o644)
 	put("openspec/specs/app/auth/spec.md", condAuthSpec)
 	put("openspec/specs/app/billing/spec.md", condBillingSpec)
 	commit("chore: specs")

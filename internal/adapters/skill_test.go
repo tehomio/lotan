@@ -42,29 +42,7 @@ func TestSkillWrapperRefusesMismatchedFrontmatter(t *testing.T) {
 	}
 }
 
-func TestRenderUserSkills(t *testing.T) {
-	files := routerFixture(s(routerSource))
-	files[".lotan/skills/lotan-skill-eval.md"] = s(strings.ReplaceAll(routerSource, AuthoringSkill, "lotan-skill-eval"))
-	out, err := RenderUserSkills(fixture(files))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(out) != 2 || out[0].Path != UserSkillWrapperPath(AuthoringSkill) || out[1].Path != UserSkillWrapperPath("lotan-skill-eval") {
-		t.Fatalf("RenderUserSkills = %+v, want the author and eval wrappers in lifecycle order", out)
-	}
-	for i, name := range []string{AuthoringSkill, "lotan-skill-eval"} {
-		body := string(out[i].Content)
-		if !strings.Contains(body, "](../../../skills/"+name+".md)") || !strings.Contains(body, GeneratedMarker) {
-			t.Errorf("user wrapper %s does not link the user-scope source:\n%s", name, body)
-		}
-	}
-	out, err = RenderUserSkills(fixture(nil))
-	if err != nil || len(out) != 0 {
-		t.Fatalf("RenderUserSkills without lifecycle sources = %+v, %v; want nothing", out, err)
-	}
-}
-
-func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
+func TestRenderUserGeminiSkills(t *testing.T) {
 	sup := "---\nname: lotan-supervisor\ndescription: Manage \"fleet\" runs.\n---\n\n# Supervisor\n"
 	deploy := "---\nname: lotan-supervisor-deploy\ndescription: Request deploys.\ndisable-model-invocation: true\n---\n\n# Deploy\n"
 	files := map[string]*string{
@@ -75,14 +53,14 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		".lotan/skills/lotan-supervisory.md":                         s("---\nname: lotan-supervisory\ndescription: Not supervisor.\n---\n"),
 		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
 	}
-	out, err := RenderUserGeminiSupervisorSkills(fixture(files))
+	out, err := RenderUserGeminiSkills(fixture(files), "/u/core")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(out) != 2 ||
 		out[0].Path != UserGeminiSkillWrapperPath("lotan-supervisor-deploy") ||
 		out[1].Path != UserGeminiSkillWrapperPath("lotan-supervisor") {
-		t.Fatalf("RenderUserGeminiSupervisorSkills = %+v, want sorted supervisor wrappers", out)
+		t.Fatalf("RenderUserGeminiSkills = %+v, want sorted supervisor wrappers", out)
 	}
 	deployBody := string(out[0].Content)
 	for _, want := range []string{
@@ -90,7 +68,7 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		`description: "Request deploys."`,
 		"disable-model-invocation: true\n---\n",
 		GeneratedMarker,
-		"Read `~/.lotan/skills/lotan-supervisor-deploy.md` now.",
+		"Read `/u/core/.lotan/skills/lotan-supervisor-deploy.md` now.",
 	} {
 		if !strings.Contains(deployBody, want) {
 			t.Errorf("deploy wrapper lacks %q:\n%s", want, deployBody)
@@ -104,7 +82,7 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		`name: "lotan-supervisor"`,
 		`description: "Manage \"fleet\" runs."`,
 		GeneratedMarker,
-		"Read `~/.lotan/skills/lotan-supervisor.md` now.",
+		"Read `/u/core/.lotan/skills/lotan-supervisor.md` now.",
 	} {
 		if !strings.Contains(supBody, want) {
 			t.Errorf("supervisor wrapper lacks %q:\n%s", want, supBody)
@@ -117,21 +95,52 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		t.Errorf("supervisor wrapper leaks repo-relative pointer:\n%s", supBody)
 	}
 
-	empty, err := RenderUserGeminiSupervisorSkills(fixture(nil))
+	empty, err := RenderUserGeminiSkills(fixture(nil), "/u/core")
 	if err != nil || len(empty) != 0 {
-		t.Fatalf("RenderUserGeminiSupervisorSkills without supervisor sources = %+v, %v; want nothing", empty, err)
+		t.Fatalf("RenderUserGeminiSkills without supervisor sources = %+v, %v; want nothing", empty, err)
 	}
 
 	bad := strings.Replace(sup, "name: lotan-supervisor", "name: other", 1)
-	if _, err := RenderUserGeminiSupervisorSkills(fixture(map[string]*string{
+	if _, err := RenderUserGeminiSkills(fixture(map[string]*string{
 		templateFiles["skills"]:             s(tokenSkillTmpl),
 		".lotan/skills/lotan-supervisor.md": &bad,
-	})); err == nil || !strings.Contains(err.Error(), "does not match") {
-		t.Fatalf("RenderUserGeminiSupervisorSkills with mismatched name: err = %v", err)
+	}), "/u/core"); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("RenderUserGeminiSkills with mismatched name: err = %v", err)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan offers user-scope `context-*` and `frontier-research-update` wrappers outside repository installs
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Core `lotan-session-handoff` skill in the payload and every render
+// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish `lotan-session-handoff` for `agy`
+func TestRenderUserGeminiSkillsIncludesSessionHandoff(t *testing.T) {
+	handoff := "---\nname: lotan-session-handoff\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n"
+	out, err := RenderUserGeminiSkills(fixture(map[string]*string{
+		templateFiles["skills"]:                                      s(tokenSkillTmpl),
+		".lotan/skills/lotan-session-handoff.md":                     s(handoff),
+		".lotan/skills/lotan-session-handoff/references/template.md": s("# t\n"),
+		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
+	}), "/u/core")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Path != UserGeminiSkillWrapperPath(SessionHandoffSkill) {
+		t.Fatalf("RenderUserGeminiSkills = %+v, want only the handoff wrapper", out)
+	}
+	body := string(out[0].Content)
+	for _, want := range []string{
+		`description: "Hands off sessions. Not for commits."`,
+		GeneratedMarker,
+		"Read `/u/core/.lotan/skills/lotan-session-handoff.md` now.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("handoff wrapper lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "disable-model-invocation") || strings.Contains(body, "lotan skill lint") {
+		t.Errorf("handoff wrapper is hidden or carries the lint preamble:\n%s", body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan offers the rendered skill suite outside the source repository
 // @spec-ref: openspec/specs/lotan/payload/spec.md#Five extracted hidden built-in supervisor plugin skills
 // @spec-ref: openspec/specs/lotan/payload/spec.md#Bundled hidden secondary skill `lotan-supervisor-alerts`
 func TestSkillWrapperForwardsDisableModelInvocation(t *testing.T) {
@@ -140,10 +149,6 @@ func TestSkillWrapperForwardsDisableModelInvocation(t *testing.T) {
 	router := got[".agents/skills/lotan-skill-author/SKILL.md"]
 	if !strings.Contains(router, "description: \"Route authoring.\"\ndisable-model-invocation: true\n---\n") {
 		t.Errorf("router wrapper does not forward disable-model-invocation:\n%s", router)
-	}
-	user, err := RenderUserSkills(fixture(routerFixture(s(src))))
-	if err != nil || len(user) != 1 || !strings.Contains(string(user[0].Content), "disable-model-invocation: true\n---\n") {
-		t.Fatalf("user wrapper does not forward disable-model-invocation: %+v, %v", user, err)
 	}
 }
 

@@ -52,12 +52,18 @@ const (
 	// ChangeApprovals: a server-held approval card of HubRepoID was created
 	// or decided.
 	ChangeApprovals ChangeKind = "approvals"
+	// ChangeDevOps: HubRepoID's DevOps telemetry (runs, tests or regressions)
+	// changed.
+	ChangeDevOps ChangeKind = "devops"
 	// ChangeDefects: a defect, deploy soak or retro of HubRepoID changed (SSE
 	// event "defects").
 	ChangeDefects ChangeKind = "defects"
 	// ChangeReleasePRs: a tracked Release Please PR of HubRepoID changed
 	// state.
 	ChangeReleasePRs ChangeKind = "release-prs"
+	// ChangeDeployAuth: HubRepoID's blanket deploy authorization (or the
+	// deploy_hold it is evaluated against) changed (SSE event "deploy-auth").
+	ChangeDeployAuth ChangeKind = "deploy-auth"
 	// ChangeReleasePipeline: a release plan, RC qualification or ringed
 	// promotion of HubRepoID changed (SSE event "release-pipeline").
 	ChangeReleasePipeline ChangeKind = "release-pipeline"
@@ -75,14 +81,15 @@ type Change struct {
 	ClientID string
 	// HubRepoID is the repository of a ChangeDrains, ChangeLeases,
 	// ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs,
-	// ChangeReleasePipeline or ChangeReleaseRuns.
+	// ChangeReleasePipeline, ChangeReleaseRuns, ChangeDevOps or
+	// ChangeDeployAuth.
 	HubRepoID string
 }
 
 // PublishHubChange publishes a repository-scoped change (ChangeDrains,
 // ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects,
-// ChangeReleasePRs, ChangeReleasePipeline or ChangeReleaseRuns) for
-// hubRepoID.
+// ChangeReleasePRs, ChangeReleasePipeline, ChangeReleaseRuns, ChangeDevOps or
+// ChangeDeployAuth) for hubRepoID.
 func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -158,6 +165,45 @@ type supervisor struct {
 	// credentialRole is the authenticated Principal.Role of the supervisor's
 	// SupervisorConnect stream (e.g. "supervisor" or "admin").
 	credentialRole string
+	// credentialRepos is the credential scope: the union of the Repos of
+	// every authenticated principal that connected or heartbeated as this
+	// supervisor. Empty or holding "*" is a wildcard that only an all-repo
+	// principal covers. An all-repo heartbeat never widens a non-empty scope
+	// (see HeartbeatSupervisorAs). It resets only when the record is
+	// forgotten.
+	credentialRepos []string
+	// checks is the hub's check state of each open escalation, by id: when a
+	// needs-you candidate was first seen (or last worsened) and when the hub
+	// last confirmed its cause still holds. Pruned on every runtime push.
+	checks map[string]*escalationCheck
+}
+
+// escalationCheck is the hub's check state of one open escalation.
+type escalationCheck struct {
+	// since is when the escalation became a needs-you candidate: first seen,
+	// or seen with a new what_changed (a worsening). Zero when it is not one.
+	since time.Time
+	// whatChanged is the what_changed last seen, so a new worsening re-arms
+	// the check.
+	whatChanged string
+	// checkedAt is when the hub last confirmed the cause still holds.
+	checkedAt time.Time
+	// published is the needs-you state the hub last published for it, so a
+	// flip nobody pushed (the check grace running out) is still published.
+	published bool
+}
+
+// unionScopeLocked adds each of repos not already in sv's credential scope
+// (case-insensitively) and reports whether anything was added.
+func unionScopeLocked(sv *supervisor, repos []string) (widened bool) {
+	for _, r := range repos {
+		if r == "" || slices.ContainsFunc(sv.credentialRepos, func(have string) bool { return strings.EqualFold(have, r) }) {
+			continue
+		}
+		sv.credentialRepos = append(sv.credentialRepos, r)
+		widened = true
+	}
+	return widened
 }
 
 // Registry is the hub's in-memory client and supervisor registry. All methods
@@ -174,6 +220,10 @@ type Registry struct {
 	supervisors map[string]*supervisor
 	subs        map[chan Change]struct{}
 	supSubs     map[string]map[chan SupervisorUpdate]struct{} // by supervisor id
+	// onNewSev1, when set, is called (on its own goroutine) for every new or
+	// worsened needs-you candidate a runtime push brings, so its cause is
+	// checked before it is shown (SetOnNewSev1).
+	onNewSev1 func(supervisorID string, e *hubpb.SupervisorEscalation)
 }
 
 // NewRegistry returns an empty registry. A client silent for longer than
@@ -229,12 +279,25 @@ func (r *Registry) Register(req *hubpb.RegisterRequest) (clientID, sessionID str
 // standalone client). Free slots and held leases reset until the client
 // reports capacity again.
 func (r *Registry) RegisterDispatched(req *hubpb.RegisterRequest, hubRepoID string) (clientID, sessionID string) {
+	clientID, sessionID, _ = r.RegisterDispatchedAs(req, hubRepoID, nil)
+	return clientID, sessionID
+}
+
+// RegisterDispatchedAs is RegisterDispatched for a caller limited by admit:
+// when the derived client already exists and admit (when set) refuses its
+// registered repository name, nothing changes (the existing session is not
+// superseded) and ok is false; clientID is still returned. admit runs under
+// the registry lock: it must be pure.
+func (r *Registry) RegisterDispatchedAs(req *hubpb.RegisterRequest, hubRepoID string, admit func(repoName string) bool) (clientID, sessionID string, ok bool) {
 	clientID = ClientID(req.GetMachineId(), req.GetHost(), req.GetRepoKey(), req.GetStateDir())
-	sessionID = randomHex(16)
-	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.clients[clientID]
+	if c != nil && admit != nil && !admit(c.repoName) {
+		return clientID, "", false
+	}
+	sessionID = randomHex(16)
+	now := r.now()
 	if c == nil {
 		c = &client{id: clientID, registeredAt: now}
 		r.clients[clientID] = c
@@ -249,7 +312,7 @@ func (r *Registry) RegisterDispatched(req *hubpb.RegisterRequest, hubRepoID stri
 	c.lastSeen = now
 	c.live = true
 	r.publishLocked(Change{Kind: ChangeClients, ClientID: clientID})
-	return clientID, sessionID
+	return clientID, sessionID, true
 }
 
 // lookupLocked resolves the current session of clientID.
@@ -503,28 +566,33 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
 		info.ContextHighTokens = sv.runtime.GetContext().GetTrimHighTokens()
 		info.PendingApprovals = int32(min(len(sv.runtime.GetPendingApprovals()), math.MaxInt32))
-		var openEsc, parkedEsc, triagingEsc int
-		for _, e := range sv.runtime.GetEscalations() {
-			switch e.GetDisposition() {
-			case "parked":
-				parkedEsc++
-			case "triaging":
-				triagingEsc++
-			default:
-				openEsc++
-			}
-		}
-		info.OpenEscalations = int32(min(openEsc, math.MaxInt32))
-		info.ParkedEscalations = int32(min(parkedEsc, math.MaxInt32))
-		info.TriagingEscalations = int32(min(triagingEsc, math.MaxInt32))
+		n := countEscalations(r.stampedRuntimeLocked(sv, now))
+		info.OpenEscalations = int32(min(n.open, math.MaxInt32))
+		info.ParkedEscalations = int32(min(n.parked, math.MaxInt32))
+		info.TriagingEscalations = int32(min(n.triaging, math.MaxInt32))
+		info.NeedsYouEscalations = int32(min(n.needsYou, math.MaxInt32))
+		info.DigestEscalations = int32(min(n.digest, math.MaxInt32))
 		info.InFlightSubagents = int32(min(len(sv.runtime.GetInFlightSubagents()), math.MaxInt32))
 	}
 	return info
 }
 
 // HeartbeatSupervisor upserts a supervisor record, refreshes its liveness, and
-// publishes ChangeSupervisors.
+// publishes ChangeSupervisors. It records no credential scope.
 func (r *Registry) HeartbeatSupervisor(hb *hubpb.SupervisorHeartbeat) *hubpb.SupervisorInfo {
+	info, _ := r.HeartbeatSupervisorAs(hb, nil, nil)
+	return info
+}
+
+// HeartbeatSupervisorAs is HeartbeatSupervisor on behalf of a principal
+// scoped to repos. When the record exists and admit (when set) refuses its
+// credential scope, nothing is written and ok is false. Otherwise repos join
+// the scope; a widened scope of an existing record publishes a Resync to the
+// supervisor's subscribers. An all-repo principal (repos holding "*") only
+// refreshes an existing record with a non-empty scope: an operator's
+// heartbeat must not lock the supervisor's own scoped token out. admit runs
+// under the registry lock: it must be pure.
+func (r *Registry) HeartbeatSupervisorAs(hb *hubpb.SupervisorHeartbeat, repos []string, admit func(scope []string) bool) (*hubpb.SupervisorInfo, bool) {
 	now := r.now()
 	id := hb.GetSupervisorId()
 	machine := hb.GetTerminalMachine()
@@ -534,7 +602,11 @@ func (r *Registry) HeartbeatSupervisor(hb *hubpb.SupervisorHeartbeat) *hubpb.Sup
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	sv := r.supervisors[id]
-	if sv == nil {
+	existed := sv != nil
+	if existed && admit != nil && !admit(slices.Clone(sv.credentialRepos)) {
+		return nil, false
+	}
+	if !existed {
 		sv = &supervisor{id: id, registeredAt: now}
 		r.supervisors[id] = sv
 	}
@@ -546,8 +618,12 @@ func (r *Registry) HeartbeatSupervisor(hb *hubpb.SupervisorHeartbeat) *hubpb.Sup
 	sv.managedRepos = slices.Clone(hb.GetManagedRepos())
 	sv.lastSeen = now
 	sv.live = true
+	keepScope := existed && len(sv.credentialRepos) > 0 && slices.Contains(repos, repoAny)
+	if !keepScope && unionScopeLocked(sv, repos) && existed {
+		r.publishSupervisorLocked(id, SupervisorUpdate{Resync: true})
+	}
 	r.publishLocked(Change{Kind: ChangeSupervisors})
-	return r.supervisorInfoLocked(sv, now)
+	return r.supervisorInfoLocked(sv, now), true
 }
 
 // SupervisorUpdate is one change to a managed supervisor's live view.
@@ -564,16 +640,24 @@ type SupervisorUpdate struct {
 // supervisorUpdateBuffer is the per-subscriber update buffer.
 const supervisorUpdateBuffer = 256
 
-// ConnectSupervisor upserts the supervisor as a managed runtime holding a
+// ConnectSupervisorAs upserts the supervisor as a managed runtime holding a
 // SupervisorConnect stream, refreshes its liveness, records its authenticated
-// credential role, and publishes ChangeSupervisors. An empty host keeps the
-// known one.
-func (r *Registry) ConnectSupervisor(id, host, credentialRole string) *hubpb.SupervisorInfo {
+// credential role and joins repos to its credential scope, and publishes
+// ChangeSupervisors. An empty host keeps the known one. When the record exists
+// and admit (when set) refuses its credential scope, nothing is written and
+// ok is false. A widened scope of an existing record publishes a Resync to the
+// supervisor's subscribers. admit runs under the registry lock: it must be
+// pure.
+func (r *Registry) ConnectSupervisorAs(id, host, credentialRole string, repos []string, admit func(scope []string) bool) (*hubpb.SupervisorInfo, bool) {
 	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	sv := r.supervisors[id]
-	if sv == nil {
+	existed := sv != nil
+	if existed && admit != nil && !admit(slices.Clone(sv.credentialRepos)) {
+		return nil, false
+	}
+	if !existed {
 		sv = &supervisor{id: id, registeredAt: now, terminalMachine: "local"}
 		r.supervisors[id] = sv
 	}
@@ -586,8 +670,23 @@ func (r *Registry) ConnectSupervisor(id, host, credentialRole string) *hubpb.Sup
 	sv.managed = true
 	sv.lastSeen = now
 	sv.live = true
+	if unionScopeLocked(sv, repos) && existed {
+		r.publishSupervisorLocked(id, SupervisorUpdate{Resync: true})
+	}
 	r.publishLocked(Change{Kind: ChangeSupervisors})
-	return r.supervisorInfoLocked(sv, now)
+	return r.supervisorInfoLocked(sv, now), true
+}
+
+// SupervisorScope returns a copy of the supervisor's credential scope, or
+// ErrSupervisorNotFound.
+func (r *Registry) SupervisorScope(id string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil {
+		return nil, ErrSupervisorNotFound
+	}
+	return slices.Clone(sv.credentialRepos), nil
 }
 
 // DisconnectSupervisor marks the supervisor's managed stream gone. The record
@@ -621,8 +720,10 @@ func (r *Registry) TouchSupervisor(id string) error {
 }
 
 // SetSupervisorRuntime stores a copy of the managed supervisor's runtime
-// state, counts it as a heartbeat, and publishes it to the supervisor's
-// subscribers and ChangeSupervisors (the summary counts changed).
+// state, counts it as a heartbeat, and publishes it, stamped with the hub's
+// escalation checks, to the supervisor's subscribers and ChangeSupervisors
+// (the summary counts changed). Every new or worsened needs-you candidate it
+// brings is handed to the SetOnNewSev1 hook on its own goroutine.
 func (r *Registry) SetSupervisorRuntime(id string, st *hubpb.SupervisorRuntimeState) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -630,13 +731,21 @@ func (r *Registry) SetSupervisorRuntime(id string, st *hubpb.SupervisorRuntimeSt
 	if sv == nil {
 		return ErrSupervisorNotFound
 	}
+	now := r.now()
 	st = proto.CloneOf(st)
 	st.SupervisorId = id
 	sv.runtime = st
-	sv.lastSeen = r.now()
+	sv.lastSeen = now
 	sv.live = true
+	fresh := r.trackChecksLocked(sv, st, now)
+	r.syncNeedsYouLocked(sv, now)
 	r.publishLocked(Change{Kind: ChangeSupervisors})
-	r.publishSupervisorLocked(id, SupervisorUpdate{State: proto.CloneOf(st)})
+	r.publishSupervisorLocked(id, SupervisorUpdate{State: r.stampedRuntimeLocked(sv, now)})
+	if hook := r.onNewSev1; hook != nil {
+		for _, e := range fresh {
+			go hook(id, e)
+		}
+	}
 	return nil
 }
 
@@ -654,8 +763,9 @@ func (r *Registry) PublishSupervisorEvent(id string, ev *hubpb.SupervisorEvent) 
 	return nil
 }
 
-// SupervisorRuntime returns a copy of the supervisor's last runtime state:
-// ErrSupervisorNotFound for an unknown supervisor and ErrSupervisorNoState
+// SupervisorRuntime returns a copy of the supervisor's last runtime state,
+// with checked_at and needs_you stamped on its escalations from the hub's
+// checks: ErrSupervisorNotFound for an unknown supervisor and ErrSupervisorNoState
 // before its first push. The state is kept while the supervisor is offline.
 func (r *Registry) SupervisorRuntime(id string) (*hubpb.SupervisorRuntimeState, error) {
 	r.mu.Lock()
@@ -667,7 +777,7 @@ func (r *Registry) SupervisorRuntime(id string) (*hubpb.SupervisorRuntimeState, 
 	case sv.runtime == nil:
 		return nil, ErrSupervisorNoState
 	}
-	return proto.CloneOf(sv.runtime), nil
+	return r.stampedRuntimeLocked(sv, r.now()), nil
 }
 
 // SubscribeSupervisor returns a channel of updates for one supervisor and a
@@ -720,12 +830,20 @@ func (r *Registry) publishSupervisorLocked(id string, u SupervisorUpdate) {
 }
 
 // Supervisors returns every registered supervisor sorted by host, then id.
-func (r *Registry) Supervisors() *hubpb.SupervisorList {
+func (r *Registry) Supervisors() *hubpb.SupervisorList { return r.SupervisorsWhere(nil) }
+
+// SupervisorsWhere is Supervisors limited to the records whose credential
+// scope keep (when set) accepts. keep runs under the registry lock: it must
+// be pure.
+func (r *Registry) SupervisorsWhere(keep func(scope []string) bool) *hubpb.SupervisorList {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	out := &hubpb.SupervisorList{}
 	for _, sv := range r.supervisors {
+		if keep != nil && !keep(slices.Clone(sv.credentialRepos)) {
+			continue
+		}
 		out.Supervisors = append(out.Supervisors, r.supervisorInfoLocked(sv, now))
 	}
 	slices.SortFunc(out.Supervisors, func(a, b *hubpb.SupervisorInfo) int {
@@ -736,10 +854,21 @@ func (r *Registry) Supervisors() *hubpb.SupervisorList {
 
 // RemoveSupervisor removes a registered supervisor and publishes ChangeSupervisors.
 func (r *Registry) RemoveSupervisor(supervisorID string) error {
+	return r.RemoveSupervisorIf(supervisorID, nil)
+}
+
+// RemoveSupervisorIf is RemoveSupervisor when admit (when set) accepts the
+// supervisor's credential scope, and errSupervisorNotCovered otherwise. admit
+// runs under the registry lock: it must be pure.
+func (r *Registry) RemoveSupervisorIf(supervisorID string, admit func(scope []string) bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.supervisors[supervisorID] == nil {
+	sv := r.supervisors[supervisorID]
+	if sv == nil {
 		return ErrSupervisorNotFound
+	}
+	if admit != nil && !admit(slices.Clone(sv.credentialRepos)) {
+		return errSupervisorNotCovered
 	}
 	delete(r.supervisors, supervisorID)
 	r.publishLocked(Change{Kind: ChangeSupervisors})
@@ -784,7 +913,9 @@ func (r *Registry) removeLocked(c *client) {
 
 // Sweep publishes ChangeClients once for every client that crossed from live
 // to stale since the last sweep, and drops clients silent for longer than
-// forgetAfter. The server calls it on a ticker.
+// forgetAfter. It publishes ChangeSupervisors, and the stamped state to the
+// supervisor's subscribers, when a supervisor's needs-you count changed with
+// no push (a sev1 whose check grace ran out). The server calls it on a ticker.
 func (r *Registry) Sweep() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -814,6 +945,10 @@ func (r *Registry) Sweep() {
 		}
 		if sv.live && !r.isSupervisorLive(sv, now) {
 			sv.live = false
+			svChanged = true
+		}
+		if r.syncNeedsYouLocked(sv, now) {
+			r.publishSupervisorLocked(id, SupervisorUpdate{State: r.stampedRuntimeLocked(sv, now)})
 			svChanged = true
 		}
 	}

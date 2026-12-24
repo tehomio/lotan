@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
@@ -26,7 +27,8 @@ import (
 )
 
 const (
-	// deployBlastScript is where a checkout keeps the blast-radius helper.
+	// deployBlastScript is the blast-radius helper below the repository's
+	// core root (assetroots.Roots.CoreRoot).
 	deployBlastScript = ".lotan/scripts/blast_radius.py"
 	// deployBlastTimeout bounds one blast_radius.py run.
 	deployBlastTimeout = 30 * time.Second
@@ -55,6 +57,14 @@ type prodDeploySource struct {
 	// Seams for tests; nil uses the production implementation.
 	beadsFor func(cfg config.Config) beads.Client
 	board    func(cfg config.Config) (model.Board, error)
+	now      func() time.Time
+}
+
+func (s *prodDeploySource) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 var (
@@ -233,6 +243,7 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 	for _, rec := range unfinished {
 		titles[rec.ID] = rec.Title
 	}
+	blanketAuth := blanketDeployAuthFromBoard(board.DeployAuth, s.clock())
 
 	var out []supervisorflows.DeployBead
 	listed := map[string]bool{}
@@ -251,7 +262,7 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 			ClientID: clientID, Repo: t.RepoRoot, Bead: rec.ID, Title: rec.Title, Labels: slices.Clone(rec.Labels),
 			Files: deployFiles(rec), Unblocked: !blocked && len(edges[rec.ID]) == 0 && !withheld[rec.ID], AskApproved: !blocked && !withheld[rec.ID] && askApproved(board, rec.ID),
 			Finished: !running[rec.ID], Description: rec.Description, Parent: rec.Parent, ParentTitle: titles[rec.Parent],
-			ExternalRef: rec.ExternalRef, Running: worked[rec.ID], InDrain: scope[rec.ID],
+			ExternalRef: rec.ExternalRef, Running: worked[rec.ID], InDrain: scope[rec.ID], BlanketAuth: blanketAuth,
 		}
 		if !scope[rec.ID] && !d.AskApproved && !running[rec.ID] && !dispatched(counters, d) {
 			continue // undrained backlog: no card, no prompt pane
@@ -286,6 +297,31 @@ func (s *prodDeploySource) repoDeploys(t supervisorTarget, running map[string]bo
 		}
 	}
 	return out, nil
+}
+
+func blanketDeployAuthFromBoard(auth *model.DeployAuth, now time.Time) *supervisorflows.BlanketDeployAuth {
+	if !auth.ActiveAt(now) {
+		return nil
+	}
+	out := &supervisorflows.BlanketDeployAuth{
+		GrantID:   auth.GrantID,
+		GrantedBy: auth.GrantedBy,
+		NoExpiry:  auth.NoExpiry,
+		Note:      auth.Note,
+	}
+	if auth.GrantedAt != "" {
+		if t, err := time.Parse(time.RFC3339, auth.GrantedAt); err == nil {
+			out.GrantedAt = t.UTC()
+		}
+	}
+	if !auth.NoExpiry && auth.ExpiresAt != "" {
+		t, err := time.Parse(time.RFC3339, auth.ExpiresAt)
+		if err != nil {
+			return nil
+		}
+		out.ExpiresAt = t.UTC()
+	}
+	return out
 }
 
 // dispatched reports whether the flow dispatched d's deploy and has not yet
@@ -428,6 +464,14 @@ func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.D
 	}
 	comment := fmt.Sprintf("supervisor deploy approval: approval_id=%s verdict=%s decided_by=%s at=%s commit=%s",
 		a.ApprovalID, a.Verdict, a.DecidedBy, a.ApprovedAt.Format(time.RFC3339), a.Scope.Commit)
+	if a.DecidedBy == supervisorflows.DeployDecidedByBlanket {
+		if a.GrantID != "" {
+			comment += " grant_id=" + a.GrantID
+		}
+		if a.GrantedBy != "" {
+			comment += " granted_by=" + strings.Join(strings.Fields(a.GrantedBy), " ")
+		}
+	}
 	if a.Note != "" {
 		comment += " note=" + strings.Join(strings.Fields(a.Note), " ")
 	}
@@ -441,7 +485,11 @@ func (s *prodDeploySource) AttestDeploy(ctx context.Context, d supervisorflows.D
 // repository's blast_radius.py over the deploy's files and parses the JSON it
 // prints. A repository without the script has no blast radius to report.
 func (s *prodDeploySource) BlastRadius(_ context.Context, d supervisorflows.DeployBead) (*supervisorflows.DeployBlastRadius, error) {
-	script := filepath.Join(d.Repo, deployBlastScript)
+	roots, err := assetroots.Load(config.Config{RepoRoot: d.Repo})
+	if err != nil {
+		return nil, err
+	}
+	script := filepath.Join(roots.CoreRoot, deployBlastScript)
 	if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			return nil, nil

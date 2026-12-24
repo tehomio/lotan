@@ -47,6 +47,7 @@ Changes are audited (`release_owner.take`, `release_owner.return`), publish the 
 - merge, closeout and update-branch on a listed PR, and on any Release Please PR of the repository;
 - `bead create` with `fixesBead` equal to a listed epic or one of its children. This is the `lotan-9p9s` case. The hub looks up the bead's parent in the tracker; if that lookup fails, the request is refused with `503`;
 - `deploy run` for the repository.
+- manual rollback. Added by commit fb520bf3; the canonical specs are authoritative where this list differs.
 
 Reads, escalations, answers and unrelated work are not affected.
 

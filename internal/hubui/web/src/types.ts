@@ -78,6 +78,14 @@ export interface SupervisorInfo {
   parkedEscalations?: number;
   /** Escalations still under the supervisor's LLM triage, never waiting on the operator; absent from older hubs. */
   triagingEscalations?: number;
+  /**
+   * Escalations that need the operator now: needs_decision, sev1, not
+   * answered and checked by the hub. The only escalation count that waits on
+   * a person; a subset of openEscalations.
+   */
+  needsYouEscalations?: number;
+  /** Escalations in the digest (open but not needs-you or triaging, plus recently closed); never waiting. */
+  digestEscalations?: number;
   /** Role of the credential the supervisor authenticated with ("supervisor" or "admin"); empty or absent when unknown. */
   credentialRole?: string;
 }
@@ -122,6 +130,8 @@ export interface DrainBlocker {
   id: string;
   status: string;
   priority: number;
+  /** Blocker bead title; empty on outside blockers and from older hubs. */
+  title?: string;
 }
 
 // The epic's closeout in flight (its PR, then its release). protojson omits
@@ -171,6 +181,8 @@ export interface DrainView {
   wedged?: boolean;
   /** One line on what holds a wedged drain. */
   wedgedReason?: string;
+  /** Unfinished blockers of the drain's own epic; nothing is workable while any remains. */
+  waitingOn?: DrainBlocker[];
 }
 
 export interface RunTerminal {
@@ -462,11 +474,15 @@ export interface SupervisorApproval {
 export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
 
 /**
- * Whether an escalation waits on the operator, was parked, or is still under
+ * Whether an escalation waits on the operator, was parked, is still under
  * the supervisor's LLM triage (it fails open to needs_decision at its
- * deadline); empty means needs_decision.
+ * deadline), or was answered (quiet until its state gets worse); empty means
+ * needs_decision.
  */
-export type SupervisorEscalationDisposition = "needs_decision" | "parked" | "triaging";
+export type SupervisorEscalationDisposition = "needs_decision" | "parked" | "triaging" | "answered";
+
+/** Escalation severity: sev1 needs a person now, sev2 is not urgent, sev3 is FYI; empty from an older runner. */
+export type SupervisorEscalationSeverity = "sev1" | "sev2" | "sev3";
 
 /** A condition the supervisor could not resolve and handed to the operator. */
 export interface SupervisorEscalation {
@@ -502,6 +518,30 @@ export interface SupervisorEscalation {
   triageDeadlineAt?: string;
   /** Whether the triage deadline was already extended (at most once). */
   triageExtended?: boolean;
+  /** Severity; empty or absent from an older runner. */
+  severity?: SupervisorEscalationSeverity | "";
+  /** What is at risk, one sentence; empty when unknown. */
+  impact?: string;
+  /** Classes at risk: production, data, redundancy, security or release. */
+  atRisk?: string[];
+  /** What the escalation is about, so one subject appears once (e.g. "owner/repo|pr|#3604"). */
+  subject?: string;
+  /** The condition whose disappearance closes it (e.g. "alert:truenas|disk-1"); empty when none. */
+  cause?: string;
+  /** What got worse since the operator's answer (e.g. "severity sev2->sev1"); empty unless reopened. */
+  whatChanged?: string;
+  /** The operator's answer; empty when not answered. */
+  answer?: string;
+  /** When it was answered, RFC 3339 UTC; empty when not answered. */
+  answeredAt?: string;
+  /** When it closed, RFC 3339 UTC; set only on recently closed records. */
+  closedAt?: string;
+  /** Why it closed; set only on recently closed records. */
+  closeReason?: string;
+  /** When the hub last confirmed its cause still holds, RFC 3339 UTC; empty when never checked. */
+  checkedAt?: string;
+  /** Set by the hub: needs_decision, sev1, not answered and checked (or past the check grace). */
+  needsYou?: boolean;
 }
 
 export interface SupervisorStatusSnapshot {
@@ -527,6 +567,8 @@ export interface SupervisorRuntimeState {
   lastStatusSnapshot: SupervisorStatusSnapshot | null;
   /** Open escalations, oldest first; absent from older runners. */
   escalations?: SupervisorEscalation[];
+  /** Escalations closed in the last 24 hours, newest first, with closedAt and closeReason; absent from older runners. */
+  recentlyClosed?: SupervisorEscalation[];
 }
 
 export type SupervisorEventKind =
@@ -578,6 +620,56 @@ export interface HubRepoInfo {
   updatedAt: string;
   /** Unset when the hub has no tracker access. */
   tracker: TrackerView | null;
+  /** The repository's blanket deploy authorization; unset when it could not be evaluated (or an older hub). */
+  deployAuth?: HubDeployAuthStatus | null;
+}
+
+// Repo-level blanket deploy authorization (GET/PUT/DELETE
+// /api/v1/repos/{id}/deploy-auth). Times are RFC 3339 UTC.
+
+/** A grant's state: none, active, expired or revoked. */
+export type DeployAuthState = "none" | "active" | "expired" | "revoked";
+
+/** A repository's stored blanket deploy grant. */
+export interface HubDeployAuthGrant {
+  /** Opaque id; changes whenever the grant is replaced. */
+  grantId: string;
+  grantedBy: string;
+  grantedAt: string;
+  /** Empty when noExpiry. */
+  expiresAt: string;
+  noExpiry: boolean;
+  note: string;
+}
+
+/** A repository's deploy authorization, evaluated live against its release train's deploy hold. */
+export interface HubDeployAuthStatus {
+  hubRepoId: string;
+  /** Whether a grant is active now (not expired, not revoked). */
+  active: boolean;
+  /** Whether deploys are authorized in effect: an active grant and no deploy hold. */
+  effective: boolean;
+  status: DeployAuthState | (string & {});
+  deployHold: boolean;
+  /** Why deploys are held; empty when not held. */
+  holdReason: string;
+  /** The stored grant; null when status is none. */
+  grant: HubDeployAuthGrant | null;
+  revokedBy: string;
+  revokedAt: string;
+  revokeNote: string;
+  evaluatedAt: string;
+}
+
+/** The body of PUT deploy-auth: exactly one of duration, expiresAt or noExpiry. */
+export interface HubDeployAuthGrantRequest {
+  /** Go duration text, e.g. "4h" or "90m". */
+  duration?: string;
+  /** Absolute expiry, RFC 3339, in the future. */
+  expiresAt?: string;
+  noExpiry?: boolean;
+  /** Operator note, at most 256 bytes. */
+  note?: string;
 }
 
 export interface HubRepoList {
@@ -603,6 +695,8 @@ export interface HubDrainEntry {
 export interface HubDrainList {
   hubRepoId: string;
   drains: HubDrainEntry[];
+  /** The repository's blanket deploy authorization; unset when it could not be evaluated. */
+  deployAuth?: HubDeployAuthStatus | null;
 }
 
 export type LeaseState = "pending_ack" | "active" | "completing" | "released" | "expired" | "aborted";
@@ -906,6 +1000,145 @@ export interface DrainAddResult {
 
 export interface KillPaneResult {
   killed: boolean;
+}
+
+// DevOps velocity (GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}):
+// read-only CI telemetry, SLO verdicts and confirmed change-point regressions.
+// Durations are milliseconds; ratios are in [0, 1]. 501 unsupported means the
+// hub has no DevOps store.
+
+export type DevOpsWindow = "7d" | "14d" | "30d";
+
+/** A series ?kind= the hub accepts (suite_latency also needs ?subject=). */
+export type DevOpsSeriesKind = "ci_latency" | "ci_queue" | "cache_hit" | "suite_latency";
+
+export interface DevOpsLatency {
+  p50Ms: number;
+  p90Ms: number;
+}
+
+/** One SLO's verdict over the window. */
+export interface DevOpsSLO {
+  /** ci_wall, ci_queue or cache_hit. */
+  indicator: string;
+  /** A workflow for a per-workflow objective; empty for the repository. */
+  subject: string;
+  samples: number;
+  /** Too few samples to judge: never breached, full budget. */
+  insufficient: boolean;
+  p50Ms: number;
+  p90Ms: number;
+  cacheHitRatio: number;
+  complianceRatio: number;
+  targetCompliance: number;
+  errorBudgetRemaining: number;
+  breached: boolean;
+  reasons: string[];
+}
+
+export interface DevOpsFlake {
+  suite: string;
+  package: string;
+  name: string;
+  executions: number;
+  flakyExecutions: number;
+  flakeRate: number;
+  wastedMinutes: number;
+}
+
+export interface DevOpsSummary {
+  hubRepoId: string;
+  window: DevOpsWindow;
+  generatedAt: string;
+  /** False when the window holds no runs and no tests. */
+  hasData: boolean;
+  runs: number;
+  /** Wall time (queue wait included). */
+  wall: DevOpsLatency;
+  /** Execution time (queue wait excluded). */
+  run: DevOpsLatency;
+  queue: DevOpsLatency;
+  /** Null when no run reported a cache result. */
+  cacheHitRatio: number | null;
+  rerunRate: number;
+  flakeRate: number;
+  flakeWasteMinutes: number;
+  topFlakes: DevOpsFlake[];
+  openRegressions: number;
+  slos: DevOpsSLO[];
+  testExecutions: number;
+  flakyExecutions: number;
+  rerunWasteMinutes: number;
+}
+
+export interface DevOpsPoint {
+  at: string;
+  runId: string;
+  headSha: string;
+  value: number;
+}
+
+export interface DevOpsChangePoint {
+  /** Index into points of the first sample after the shift. */
+  index: number;
+  /** True for a shift the wrong way (slower, or fewer cache hits). */
+  regression: boolean;
+  firstBadSha: string;
+  lastGoodSha: string;
+  firstBadRunId: string;
+  firstBadAt: string;
+  beforeMean: number;
+  afterMean: number;
+  deltaPct: number;
+  pValue: number;
+  severity: string;
+  fingerprint: string;
+}
+
+/** One commit-ordered series (oldest first) and its detected change points. */
+export interface DevOpsSeries {
+  hubRepoId: string;
+  kind: DevOpsSeriesKind;
+  subject: string;
+  window: DevOpsWindow;
+  hasData: boolean;
+  points: DevOpsPoint[];
+  changePoints: DevOpsChangePoint[];
+}
+
+export type DevOpsRegressionStatus = "open" | "resolved" | "suppressed";
+
+export interface DevOpsRegression {
+  regressionId: string;
+  fingerprint: string;
+  kind: string;
+  subject: string;
+  status: DevOpsRegressionStatus;
+  severity: string;
+  firstBadSha: string;
+  lastGoodSha: string;
+  firstBadRunId: string;
+  beforeValue: number;
+  afterValue: number;
+  deltaPct: number;
+  pValue: number;
+  wastedMinutes: number;
+  beadId: string;
+  detectedAt: string;
+  lastSeenAt: string;
+  resolvedAt: string | null;
+}
+
+export interface DevOpsRegressionList {
+  hubRepoId: string;
+  hasData: boolean;
+  regressions: DevOpsRegression[];
+}
+
+export interface DevOpsRegressionFilter {
+  status?: DevOpsRegressionStatus;
+  kind?: string;
+  limit?: number;
 }
 
 // Escaped defects, deploy soaks and escape retros (read-only GETs under

@@ -38,6 +38,7 @@ type ManagerConfig struct {
 	WorktreeParent string
 	StateDir       string
 	ArchiveDir     string
+	HandoffsDir    string
 	BenchDir       string
 	HomeDir        string
 	Env            func(string) string
@@ -181,6 +182,9 @@ func (m *Manager) Inspect(ctx context.Context) (InspectReport, error) {
 
 	archRep, _ := InspectArchive(ctx, m.archiveDir())
 	cats = append(cats, archRep)
+
+	handoffRep, _ := InspectHandoffArchive(ctx, m.handoffsDir())
+	cats = append(cats, handoffRep)
 
 	cats = append(cats, m.inspectBench())
 
@@ -381,7 +385,7 @@ func (m *Manager) CheckAndReclaim(ctx context.Context) (ReclaimResult, error) {
 }
 
 // executeReclaimOrder runs the documented reclaim sequence:
-// worktree sweep -> idle artifact strip -> ambient caches -> archive -> bench -> /tmp -> git maintenance.
+// worktree sweep -> idle artifact strip -> ambient caches -> archive -> handoff archive -> bench -> /tmp -> git maintenance.
 func (m *Manager) executeReclaimOrder(
 	ctx context.Context,
 	before PolicyDecision,
@@ -461,6 +465,15 @@ func (m *Manager) executeReclaimOrder(
 		Now:        now,
 	})
 	addReport(archRep, archErr)
+
+	// 4b. Archived session handoff TTL pruning.
+	handoffRep, handoffErr := PruneHandoffArchive(ctx, HandoffArchiveOptions{
+		HandoffsDir: m.handoffsDir(),
+		MaxDays:     m.cfg.Disk.HandoffArchiveMaxDays,
+		DryRun:      dryRun,
+		Now:         now,
+	})
+	addReport(handoffRep, handoffErr)
 
 	// 5. Bench SQLite pruning with AllowVacuum free-space guard.
 	if ctx.Err() != nil {
@@ -692,6 +705,16 @@ func (m *Manager) archiveDir() string {
 	}
 	if m.cfg.StateDir != "" {
 		return filepath.Join(m.cfg.StateDir, "archive")
+	}
+	return ""
+}
+
+func (m *Manager) handoffsDir() string {
+	if m.cfg.HandoffsDir != "" {
+		return m.cfg.HandoffsDir
+	}
+	if h := m.homeDir(); h != "" {
+		return filepath.Join(h, ".lotan", "handoffs")
 	}
 	return ""
 }

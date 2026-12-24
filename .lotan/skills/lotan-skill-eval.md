@@ -51,8 +51,17 @@ exemption. Elsewhere the operator approves spending model time.
    skills, and every advertised skill when a frontmatter header changes; also
    `--all` or `--filter <glob>`), then `lotan skill eval run --plan <dir>
    --approve-model-run --parallel 4 --max-cost-usd 25`, then `lotan skill eval
-   score --plan <dir> --json`. It passes only with `passed: true`, 0 invalid and
-   0 missing; attach the report to the PR or bead.
+   score --plan <dir> --json`. The reference is always `origin/main`; content
+   identical to it is never re-evaluated, and an empty selection is a passing
+   no-op. Reuse is the default: only a skill that passed with 0 invalid, 0
+   missing and identical inputs (package, sandbox, catalog, trial count,
+   explicit or resolved default model, harness and runner versions) is reused;
+   a failed skill reruns all of its cases, any doubt reruns, and `--no-reuse`
+   forces a full run. `score`
+   re-checks reused evidence with the same tamper checks and marks each skill
+   `run` or `reused` with its source suite and commit; never hand-assemble a
+   report. It passes only with `passed: true`, 0 invalid and 0 missing; attach
+   the report to the PR or bead.
 7. **Record** the target result, each guardrail, the run count, the uncertainty,
    cost and the verdict in the PR body or bead notes.
 

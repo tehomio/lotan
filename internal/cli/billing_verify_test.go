@@ -16,7 +16,9 @@ import (
 func billingVerifyRepo(t *testing.T, schedulerTOML string) string {
 	t.Helper()
 	repo, _ := verifyEnv(t)
+	makeSourceRepo(t, repo)
 	installPayload(t, targetFor(t, repo, false))
+	mirrorCoreToUserCore(t, repo)
 	// [usage] mode is local-only: the body is the home-local layer.
 	layout, err := config.ResolveLayout(repo)
 	if err != nil {

@@ -168,6 +168,11 @@ type Options struct {
 	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
 	// for Grafana Unified Alerting and Alertmanager push webhooks.
 	AlertWebhooks AlertWebhookHandler
+	// DevOps, when set, authenticates per-repo ingest credentials and
+	// persists reports for POST /api/v1/repos/{repoId}/devops/ingest; nil
+	// answers that route 503. The read routes (GET .../devops/summary,
+	// series, regressions) read Store and answer 501 without one.
+	DevOps DevOpsIngester
 	// DefectWebhooks, when set, enables POST /api/v1/defects/ingest/{source}
 	// for the configured defect webhook sources.
 	DefectWebhooks DefectWebhookHandler
@@ -231,6 +236,10 @@ type Server struct {
 	// concurrent writers cannot interleave stale snapshots.
 	releaseStateMu    sync.Mutex
 	releaseStateLocks map[string]*sync.Mutex
+	// deployCardMu serializes the find-then-open of a deploy card that
+	// supersedes a blanket-settled one, so concurrent refused retries open
+	// one fresh card; it is held only across the store list and put.
+	deployCardMu sync.Mutex
 }
 
 // New builds a Server with an empty registry.
@@ -279,6 +288,7 @@ func New(opts Options) *Server {
 		RepoName:            repoName,
 		OnSupervisorConnect: opts.OnSupervisorConnect,
 		FleetGroup:          opts.FleetGroup,
+		DeployAuthState:     deployAuthStateFunc(opts.Store, opts.Now),
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
@@ -377,7 +387,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		// shutdown instead of holding it open.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	sweepEvery := max(min(s.opts.StaleAfter, s.opts.SupervisorStaleAfter)/4, 50*time.Millisecond)
+	// The sweep also publishes a sev1 whose check grace ran out, so it runs
+	// at least a few times per grace.
+	sweepEvery := max(min(s.opts.StaleAfter, s.opts.SupervisorStaleAfter, EscalationCheckGrace)/4, 50*time.Millisecond)
 	go func() {
 		t := time.NewTicker(sweepEvery)
 		defer t.Stop()
@@ -430,6 +442,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve", s.handleSupervisorEscalationResolve)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/answer", s.handleSupervisorEscalationAnswer)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/park", s.handleSupervisorEscalationPark)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/unpark", s.handleSupervisorEscalationUnpark)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)
@@ -481,6 +494,13 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
 	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/deploy-auth", s.handleDeployAuthGet)
+	m.HandleFunc("PUT /api/v1/repos/{repoId}/deploy-auth", s.handleDeployAuthPut)
+	m.HandleFunc("DELETE /api/v1/repos/{repoId}/deploy-auth", s.handleDeployAuthDelete)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/devops/ingest", s.handleDevOpsIngest)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/summary", s.handleDevOpsSummary)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/series", s.handleDevOpsSeries)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/regressions", s.handleDevOpsRegressions)
 	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
 	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)
 	m.HandleFunc("GET /api/v1/release-prs", s.handleReleasePRList)

@@ -11,11 +11,13 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -213,6 +215,35 @@ type RenovateTarget struct {
 	Forge supervisorforge.Client
 	// ClientID names the loop a fix bead is admitted on.
 	ClientID string
+	// ReleaseOwnerHeld is true when an admin currently owns the repository's
+	// release. While held, the flow does not merge ReleaseOwnerPRs or Release
+	// Please PRs.
+	ReleaseOwnerHeld bool
+	// ReleaseOwnerPRs are the pull request numbers the admin owner lists.
+	ReleaseOwnerPRs []int
+	// ReleaseOwnerHoldAll is true when the owner record could not be read: the
+	// flow fails closed and merges nothing for this repository.
+	ReleaseOwnerHoldAll bool
+}
+
+// renovateOwnerState is a target's release-owner state, passed explicitly into
+// tickTarget and handlePR.
+type renovateOwnerState struct {
+	held    bool
+	prs     []int
+	holdAll bool
+}
+
+// blocksMerge reports whether pr must not be merged while an admin holds the
+// repository's release ownership.
+func (o renovateOwnerState) blocksMerge(pr supervisorforge.PRSummary) bool {
+	if o.holdAll {
+		return true
+	}
+	if !o.held {
+		return false
+	}
+	return slices.Contains(o.prs, pr.Number) || releasetrain.IsReleasePleasePR(pr.HeadRef, pr.Labels)
 }
 
 // Name implements Flow.
@@ -270,7 +301,8 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 		if clientID == "" {
 			clientID = r.ClientID
 		}
-		w, err := r.tickTarget(ctx, targetEnv(env, t), clientID, st)
+		owner := renovateOwnerState{held: t.ReleaseOwnerHeld, prs: t.ReleaseOwnerPRs, holdAll: t.ReleaseOwnerHoldAll}
+		w, err := r.tickTarget(ctx, targetEnv(env, t), clientID, owner, st)
 		wakes = append(wakes, w...)
 		if err != nil {
 			logf(env, "renovate: %s: %v", t.RepoRoot, err)
@@ -335,7 +367,7 @@ func targetEnv(env Env, t RenovateTarget) Env {
 
 // tickTarget watches one repository: the open Renovate PRs, each run through
 // the rules. env is already narrowed to the repository.
-func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string, st *renovateState) ([]WakeException, error) {
+func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string, owner renovateOwnerState, st *renovateState) ([]WakeException, error) {
 	cfg := env.Config.Renovate
 	prs, err := env.Forge.ListOpenPRs(ctx, env.RepoRoot, cfg.Authors, cfg.Labels)
 	if err != nil {
@@ -367,7 +399,7 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 			repo.PRs[key] = ps
 		}
 		ps.HeadSHA = pr.HeadSHA
-		w, err := r.handlePR(ctx, env, clientID, pr, ps)
+		w, err := r.handlePR(ctx, env, clientID, owner, pr, ps)
 		if err != nil {
 			logf(env, "renovate: PR #%d: %v", pr.Number, err)
 		}
@@ -389,14 +421,18 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 // handlePR runs one pull request through the rules in order: guardrails,
 // rebase, red checks, then green. Each step returns after acting, so a PR
 // does one thing per tick.
-func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
+func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, owner renovateOwnerState, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
 	sha := pr.HeadSHA
 	files, err := env.Forge.PRFiles(ctx, env.RepoRoot, pr.Number)
 	if err != nil {
 		return nil, err
 	}
 	if reason, facts := guardrailHit(pr, files, env.Guardrails); reason != "" {
-		r.ensureApprovalCard(ctx, env, pr, RenovateWakeGuardrail, reason, facts)
+		if r.ensureApprovalCard(ctx, env, pr, RenovateWakeGuardrail, reason, facts) {
+			// The pending hub approval card is the one place the operator
+			// sees this PR; an escalation would list it twice.
+			return nil, nil
+		}
 		if ps.NotifiedGuardrailSHA == sha {
 			return nil, nil
 		}
@@ -422,7 +458,9 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 		return nil, nil
 	}
 	if major && !env.Config.Renovate.AutoMergeMajors {
-		r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, why, nil)
+		if r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, why, nil) {
+			return nil, nil
+		}
 		if ps.NotifiedMajorSHA == sha {
 			return nil, nil
 		}
@@ -430,6 +468,10 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 		return []WakeException{renovateWake(env, pr, RenovateWakeMajorApproval, WakeApproval,
 			fmt.Sprintf("Green major Renovate PR #%d awaits your merge approval", pr.Number),
 			map[string]any{"major_reason": why})}, nil
+	}
+	if owner.blocksMerge(pr) {
+		logf(env, "renovate: not merging PR #%d: an admin owns the release", pr.Number)
+		return nil, nil
 	}
 	method := renovateMergeMethod(env.Config.Renovate)
 	if err := env.Forge.MergePR(ctx, env.RepoRoot, pr.Number, sha, method); err != nil {
@@ -448,9 +490,12 @@ func renovateMergeMethod(cfg config.SupervisorRenovate) supervisorforge.MergeMet
 	return method
 }
 
-func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr supervisorforge.PRSummary, gate, reason string, facts map[string]any) {
+// ensureApprovalCard makes sure a hub approval card covers the PR and reports
+// whether one does. It is false without an Approvals port or when the card
+// could not be ensured, so the caller falls back to an escalation wake.
+func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr supervisorforge.PRSummary, gate, reason string, facts map[string]any) bool {
 	if r.Approvals == nil {
-		return
+		return false
 	}
 	id := RenovateMergeCardID(env.RepoRoot, pr.Number, pr.HeadSHA)
 	var summary string
@@ -484,7 +529,9 @@ func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr super
 	}
 	if err := r.Approvals.EnsureCard(ctx, card); err != nil {
 		logf(env, "renovate: PR #%d: ensuring approval card %s: %v", pr.Number, id, err)
+		return false
 	}
+	return true
 }
 
 // handleConflict ticks the rebase checkbox once per head SHA. A conflicting
@@ -648,14 +695,12 @@ func hasLabel(labels []string, want string) bool {
 
 // guardrailHit reports why a PR must not be merged or auto-drained unattended:
 // a label or path token from never_unattended, or a path that touches secrets,
-// security policy or Terraform. It returns "" when the PR is clear.
+// security policy or Terraform. It returns "" when the PR is clear. Labels
+// match through NeverUnattendedLabelToken, the matcher every surface shares.
 func guardrailHit(pr supervisorforge.PRSummary, files []string, g config.Guardrails) (string, map[string]any) {
 	for _, l := range pr.Labels {
-		for _, tok := range g.NeverUnattended {
-			ll, tl := strings.ToLower(l), strings.ToLower(tok)
-			if ll == tl || strings.HasSuffix(ll, ":"+tl) {
-				return "label " + tok, map[string]any{"label": l}
-			}
+		if tok := NeverUnattendedLabelToken([]string{l}, g.NeverUnattended); tok != "" {
+			return "label " + tok, map[string]any{"label": l}
 		}
 	}
 	for _, f := range files {

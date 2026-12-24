@@ -1,0 +1,23 @@
+[
+  {
+    "number": 170,
+    "title": "chore(deps): update sops-age-key action to v2.1.0",
+    "headRef": "renovate/dep-170",
+    "baseRef": "main",
+    "headSha": "170a170a170a170a170a170a170a170a170a170a",
+    "author": "renovate[bot]",
+    "labels": [
+      "dependencies"
+    ],
+    "draft": false,
+    "url": "https://github.com/acme/widget/pull/170",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "checksState": "SUCCESS",
+    "classification": "patch-safe",
+    "mergeAllowed": true,
+    "readyToMerge": true,
+    "isDependency": true,
+    "depBumpKind": "minor"
+  }
+]

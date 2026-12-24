@@ -1,6 +1,7 @@
 package lifecycleconfig
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -51,6 +52,7 @@ func TestResolveUXEmptyPathsClearLowerLayersAndUnbindOwner(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX `package_owners` binding and clash refusal
+// @spec-drift-reviewed: lotan-3yyzy.21
 func TestResolveUXBindsUXDesignerOwner(t *testing.T) {
 	root := buildFixture(t, "overlay", ".agents/lifecycle.toml", "[ux]\nsurface = \"web\"\npaths = [\"internal/hubui/\"]\n")
 
@@ -68,12 +70,12 @@ func TestResolveUXBindsUXDesignerOwner(t *testing.T) {
 
 // @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX `package_owners` binding and clash refusal
 func TestResolveUXRefusesDuplicateUXDesignerOverlayOwner(t *testing.T) {
-	root := buildFixture(t, "", ".agents/lifecycle.toml", "[ux]\nsurface = \"web\"\npaths = [\"web/\"]\n")
-	writeFixture(t, root, ".agents/overlay/overlay.toml",
+	opts := layeredFixture(t, "", "[ux]\nsurface = \"web\"\npaths = [\"web/\"]\n", "")
+	writeTestFile(t, filepath.Join(opts.RepoHomeDir, "overlay.toml"),
 		"[personas.ux-designer]\npackage_owner = true\ntier = \"domain\"\nowns = [\"other/\"]\n")
 
-	if _, err := Resolve(root, nil); err == nil || !strings.Contains(err.Error(), "duplicate ux-designer package owner") {
-		t.Fatalf("Resolve() error = %v, want duplicate ux-designer owner refusal", err)
+	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "duplicate ux-designer package owner") {
+		t.Fatalf("ResolveLayered() error = %v, want duplicate ux-designer owner refusal", err)
 	}
 }
 

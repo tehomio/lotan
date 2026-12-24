@@ -165,8 +165,12 @@ func killHeadlessPanes(e *Env) {
 // TestITLiveDoltHubDispatchClaimsAndClosesRealBeads: a bead created with the
 // real bd in a real Dolt SQL server is drained on a strict-auth lotan-server,
 // which selects it, claims it in Dolt through internal/doltbeads and leases
-// it (fencing token 1) to a worker-mode lotan loop; the worker's agent closes
-// it with the real bd, and the hub releases the lease as completed.
+// it (fencing token 1) to a worker-mode lotan loop. An operator abort of that
+// live lease hands the bead back open with no assignee in Dolt (lotan-wyzs: a
+// release that left assignee=lotan-hub refused the re-dispatch claim); once
+// drained again it is re-claimed and leased with fencing token 2, the
+// worker's agent closes it with the real bd, and the hub releases the lease as
+// completed.
 func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -176,7 +180,8 @@ func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
 			"openspec/specs/lotan/admission/spec.md#Centralized hub bead dispatch and capability-aware routing",
 		},
-		MaxDuration: 4 * time.Minute,
+		RegressionBead: "lotan-wyzs",
+		MaxDuration:    4 * time.Minute,
 	})
 	needTool(t, "dolt", "the shared Dolt SQL server the hub dispatches from", "version")
 	needTool(t, "bd", "the beads CLI over that server", "version")
@@ -192,15 +197,23 @@ func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 	e.Must(e.Repo, "bd", "metrics", "off")
 	e.Must(e.Repo, "bd", "init", "--server", "--external", "--server-host", "127.0.0.1",
 		"--server-port", strconv.Itoa(port), "--prefix", "app", "--non-interactive", "--skip-agents", "--skip-hooks", "--quiet")
-	writeFile(t, filepath.Join(e.Repo, ".agents", "lotan.toml"), fmt.Sprintf(
-		"[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = %d\nserver_database = \"app\"\n", port), 0o644)
+	// The tracker identity: shape, host and port in the user layer, the
+	// database in the .beads/metadata.json bd just wrote (and lotan only reads).
+	writeFile(t, filepath.Join(e.Home, ".lotan", "overlay", "config.toml"), fmt.Sprintf(
+		"[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = %d\n", port), 0o600)
+	var meta struct {
+		DoltDatabase string `json:"dolt_database"`
+	}
+	if raw, err := os.ReadFile(filepath.Join(e.Repo, ".beads", "metadata.json")); err != nil || json.Unmarshal(raw, &meta) != nil || meta.DoltDatabase != "app" {
+		t.Fatalf("bd init's .beads/metadata.json = %q (%v), want dolt_database \"app\"", raw, err)
+	}
 	e.Git("add", "-A")
-	e.Git("commit", "--quiet", "-m", "shared tracker")
+	e.Git("commit", "--quiet", "--allow-empty", "-m", "shared tracker")
 	e.Git("push", "--quiet", "origin", "main")
 	// origin is a local bare path naming no owner/repo; the loop falls back
 	// to the next remote for its repository name.
 	e.Git("remote", "add", "hub", "git@example.com:"+liveRepoName+".git")
-	writeFile(t, filepath.Join(e.Repo, ".lotan", "adapters", "lifecycle.toml"), liveLifecycle, 0o644)
+	writeFile(t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), liveLifecycle, 0o644)
 
 	var created bdIssue
 	out := e.Must(e.Repo, "bd", "create", "live dispatch", "-p", "1", "--json")
@@ -285,9 +298,36 @@ command = [%q]
 		return strings.Count(string(b), "start\n") == 1
 	})
 
+	// Release -> re-dispatch -> claim (lotan-wyzs). The drain is removed first
+	// so the released bead is observable before the hub claims it again.
+	if code, body := s.Call(t, http.MethodDelete, liveRepoPath+"/drains/"+bead, nil); code != http.StatusNoContent {
+		t.Fatalf("DELETE %s/drains/%s = %d %s, want 204", liveRepoPath, bead, code, body)
+	}
+	if code, body := s.Call(t, http.MethodPost, "/api/v1/leases/"+lease.GetLeaseId()+"/abort",
+		&hubpb.LeaseAbortRequest{Reason: "live release"}); code != http.StatusOK {
+		t.Fatalf("POST abort of lease 1 = %d %s, want 200", code, body)
+	}
+	leaseWith(t, s, bead, 1, "aborted", "live release")
+	if got := bdShow(t, e, bead); got.Status != "open" || got.Assignee != "" {
+		t.Fatalf("bd show %s after the hub released its lease = %+v, want open with no assignee", bead, got)
+	}
+	if code, body := s.Call(t, http.MethodPost, liveRepoPath+"/drains", &hubpb.HubDrainAddRequest{BeadId: bead}); code != http.StatusCreated {
+		t.Fatalf("POST %s/drains again = %d %s, want 201", liveRepoPath, code, body)
+	}
+	if lease2 := leaseWith(t, s, bead, 2, "active", ""); lease2.GetWorkerClientId() != worker.GetClientId() {
+		t.Fatalf("lease 2 = %v, want it held by worker %s", lease2, worker.GetClientId())
+	}
+	if got := bdShow(t, e, bead); got.Status != "in_progress" || got.Assignee != "lotan-hub" {
+		t.Fatalf("bd show %s after re-dispatch = %+v, want in_progress claimed by lotan-hub", bead, got)
+	}
+	WaitFor(t, doltWait, "the worker to spawn the re-leased pane", func() bool {
+		b, _ := os.ReadFile(filepath.Join(agentDir, "starts"))
+		return strings.Count(string(b), "start\n") == 2
+	})
+
 	// The agent closes the bead with the real bd; the hub sees it done.
 	writeFile(t, filepath.Join(agentDir, "finish"), "", 0o600)
-	leaseWith(t, s, bead, 1, "released", "completed")
+	leaseWith(t, s, bead, 2, "released", "completed")
 	if got := bdShow(t, e, bead); got.Status != "closed" {
 		t.Fatalf("bd show %s after completion = %+v, want closed", bead, got)
 	}

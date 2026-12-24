@@ -427,8 +427,11 @@ func (s *Server) postDeploy() *PostDeploy {
 		// Without the defects flow nothing promotes a soak, so a verified
 		// deploy is recorded healthy at once.
 		NoSoakWatch: s.opts.Defects == nil,
-		OnHold:      func(hubRepoID string) { s.publish(ChangeReleaseTrain, hubRepoID) },
-		Lock:        s.lockReleaseState,
+		OnHold: func(hubRepoID string) {
+			s.publish(ChangeReleaseTrain, hubRepoID)
+			s.deployHoldChanged(context.Background(), hubRepoID)
+		},
+		Lock: s.lockReleaseState,
 		Audit: func(ctx context.Context, ev AuditEvent) error {
 			return s.audit(WithHubActor(ctx, ActorHubServer), ev)
 		},
@@ -1099,47 +1102,9 @@ func (s *Server) backfillDefectOrigin(ctx context.Context, st hubstore.Store, re
 			return
 		}
 	}
-	if err := annotateDefectOrigin(bw, beadID, o); err != nil {
+	if err := supervisorflows.AnnotateDefectOrigin(bw, beadID, o); err != nil {
 		s.log.Warn("retro origin backfill: updating the primary defect bead failed", "defect", d.DefectID, "bead", beadID, "err", err)
 	}
-}
-
-// annotateDefectOrigin links beadID caused-by its origin and records
-// metadata.defect_origin, keeping the legacy-unattributed label in step.
-func annotateDefectOrigin(bw BeadWriter, beadID string, o defects.Origin) error {
-	var errs []error
-	for _, target := range supervisorflows.OriginCausedBy(o) {
-		if target == beadID {
-			continue
-		}
-		if err := bw.AddDep(beadID, target, beads.CausedByDependency); err != nil {
-			errs = append(errs, fmt.Errorf("caused-by %s: %w", target, err))
-		}
-	}
-	rec, err := bw.Show(beadID)
-	if err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	meta, err := beads.MergeMetadataJSON(rec.Metadata, defects.OriginMetadataKey, o)
-	if err == nil {
-		err = bw.SetMetadata(beadID, meta)
-	}
-	if err != nil {
-		errs = append(errs, fmt.Errorf("metadata: %w", err))
-	}
-	legacy := o.OriginConfidence == defects.ConfidenceLegacy
-	switch has := slices.Contains(rec.Labels, defects.LabelLegacyUnattributed); {
-	case legacy && !has:
-		err = bw.AddLabel(beadID, defects.LabelLegacyUnattributed)
-	case !legacy && has:
-		err = bw.RemoveLabel(beadID, defects.LabelLegacyUnattributed)
-	default:
-		err = nil
-	}
-	if err != nil {
-		errs = append(errs, fmt.Errorf("label: %w", err))
-	}
-	return errors.Join(errs...)
 }
 
 func hasTier2(proposals []defects.GuardrailProposal) bool {

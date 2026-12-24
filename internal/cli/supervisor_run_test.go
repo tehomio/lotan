@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
@@ -579,9 +581,11 @@ func TestSupervisorHarnessDispatchesOnRuntimeHarness(t *testing.T) {
 	}
 }
 
-// TestSupervisorSkillAppendNamesTheResolvedSkill: the agy session is told to
-// follow the repo skill, else the user install, else the stealth user init's,
-// else the user install's path even before it exists.
+// TestSupervisorSkillAppendNamesTheResolvedSkill: an agy supervisor session
+// follows the skill below the core root: the user core
+// (~/.lotan/user-assets) for a consumer — never the consumer checkout's own
+// copy — else the legacy home-root install, else the user core's path even
+// before it exists.
 func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 	write := func(t *testing.T, path string) {
 		t.Helper()
@@ -592,32 +596,35 @@ func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	userCore := func(home string) string { return filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel) }
 	for _, tc := range []struct {
 		name  string
 		files func(home, repo string) []string
 		want  func(home, repo string) string
 	}{
-		{"none present falls back to the user install",
+		{"none present falls back to the user core",
 			func(string, string) []string { return nil },
+			func(home, _ string) string { return userCore(home) }},
+		{"legacy home-root install",
+			func(home, _ string) []string { return []string{filepath.Join(home, supervisorSkillRel)} },
 			func(home, _ string) string { return filepath.Join(home, supervisorSkillRel) }},
-		{"stealth user init",
+		{"user core beats the legacy install",
 			func(home, _ string) []string {
-				return []string{filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel)}
+				return []string{filepath.Join(home, supervisorSkillRel), userCore(home)}
 			},
-			func(home, _ string) string { return filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel) }},
-		{"user install beats stealth",
-			func(home, _ string) []string {
-				return []string{filepath.Join(home, supervisorSkillRel), filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel)}
-			},
-			func(home, _ string) string { return filepath.Join(home, supervisorSkillRel) }},
-		{"repo beats user",
+			func(home, _ string) string { return userCore(home) }},
+		{"a consumer checkout's copy is never read",
 			func(home, repo string) []string {
-				return []string{filepath.Join(repo, supervisorSkillRel), filepath.Join(home, supervisorSkillRel)}
+				return []string{filepath.Join(repo, supervisorSkillRel), userCore(home)}
 			},
-			func(_, repo string) string { return filepath.Join(repo, supervisorSkillRel) }},
+			func(home, _ string) string { return userCore(home) }},
+		{"a consumer checkout's lone copy is not a fallback",
+			func(_, repo string) []string { return []string{filepath.Join(repo, supervisorSkillRel)} },
+			func(home, _ string) string { return userCore(home) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home, repo := t.TempDir(), t.TempDir()
+			home := adapterHome(t)
+			repo := t.TempDir()
 			for _, f := range tc.files(home, repo) {
 				write(t, f)
 			}
@@ -657,5 +664,90 @@ func TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts(t *testing.T) {
 				t.Errorf("Prompts.Harness = %q, want %q", rc.Prompts.Harness, h)
 			}
 		})
+	}
+}
+
+// TestReconcileStartupAlertMCPServersRaisesNothingFromConfig: an MCP server
+// absent from [supervisor.runtime.mcp_servers] no longer raises
+// alert-source-unavailable at startup (agy may have it from its own
+// configuration); only a failed poll does, and that record is sev1. Startup
+// still resolves legacy keys and the records older startups raised, and keeps
+// one the LLM raised.
+func TestReconcileStartupAlertMCPServersRaisesNothingFromConfig(t *testing.T) {
+	ctx := context.Background()
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	store := supervisorrun.NewStore(home)
+	esc := supervisorrun.NewEscalationStore(store, nil)
+	discard := func(string, ...any) {}
+
+	agy := config.DefaultSupervisor()
+	agy.Runtime.Harness = config.SupervisorHarnessAgy
+	agy.Alerts.Enabled = true
+	agy.Alerts.Sources = map[string]config.AlertSource{
+		"discord": {Enabled: true, Provider: "discord", Transport: "mcp", Server: "zaphon"},
+	}
+	reconcileStartupAlertMCPServers(ctx, store, agy, discard)
+	if recs, err := esc.List(ctx); err != nil || len(recs) != 0 {
+		t.Fatalf("after agy startup with the server only in the harness config: %+v, %v; want no escalation", recs, err)
+	}
+
+	// The LLM's poll really failed: its record is sev1.
+	code, out, errOut := runCapture(t, "supervisor", "escalation", "record", "--flow", "alerts", "--kind", supervisorflows.AlertsWakeSourceDown,
+		"--target", "discord|mcp-server-missing", "--summary", "MCP server zaphon missing in this session", "--json")
+	if code != exitOK {
+		t.Fatalf("record = %d stderr=%q", code, errOut)
+	}
+	var doc struct {
+		Escalation supervisorrun.EscalationRecord
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Escalation.Severity != supervisorflows.Sev1 || doc.Escalation.Impact == "" {
+		t.Fatalf("unreadable alerts escalation = %+v, want sev1 with an impact", doc.Escalation)
+	}
+
+	// Under pi it stays open (only a failed poll raised it); a legacy
+	// three-segment key is pruned.
+	if _, err := store.Update(func(s *supervisorrun.RuntimeState) {
+		s.Escalations = append(s.Escalations, supervisorrun.EscalationRecord{
+			ID: "esc-legacy", DedupKey: "alerts|alert-source-unavailable|norepo",
+			Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+			Target: "norepo", Summary: "legacy pre-upgrade source down",
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pi := agy
+	pi.Runtime.Harness = config.SupervisorHarnessPi
+	reconcileStartupAlertMCPServers(ctx, store, pi, discard)
+	recs, err := esc.List(ctx)
+	if err != nil || len(recs) != 1 || recs[0].ID != doc.Escalation.ID {
+		t.Fatalf("after pi startup = %+v, %v; want only the LLM's record", recs, err)
+	}
+
+	// Under agy too the LLM's record stays; the one an older startup raised
+	// from configuration alone is resolved, as is any once the server is
+	// configured.
+	if _, err := store.Update(func(s *supervisorrun.RuntimeState) {
+		s.Escalations = append(s.Escalations, supervisorrun.EscalationRecord{
+			ID: "esc-old-startup", DedupKey: "alerts|alert-source-unavailable||other|mcp-server-missing",
+			Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown, Target: "other|mcp-server-missing",
+			Summary:        "Alert source other requires MCP server zaphon, which is absent from supervisor.runtime.mcp_servers",
+			Recommendation: `Add [[supervisor.runtime.mcp_servers]] with name = "zaphon" to ~/.lotan/config.toml and restart supervisor run.`,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agy.Alerts.Sources["other"] = agy.Alerts.Sources["discord"]
+	reconcileStartupAlertMCPServers(ctx, store, agy, discard)
+	if recs, err := esc.List(ctx); err != nil || len(recs) != 1 || recs[0].ID != doc.Escalation.ID {
+		t.Fatalf("after agy startup = %+v, %v; want only the LLM's record", recs, err)
+	}
+	agy.Runtime.MCPServers = []config.SupervisorMCPServer{{Name: "zaphon", Type: "stdio", Command: "mcp-zaphon"}}
+	reconcileStartupAlertMCPServers(ctx, store, agy, discard)
+	if recs, err := esc.List(ctx); err != nil || len(recs) != 0 {
+		t.Fatalf("after agy startup with the server configured = %+v, %v; want none", recs, err)
 	}
 }

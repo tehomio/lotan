@@ -13,6 +13,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/drains"
@@ -38,6 +39,10 @@ type Report struct {
 	Schema  string  `json:"schema"`
 	Mode    string  `json:"mode"`
 	Entries []Entry `json:"entries"`
+	// DeployAuth is the repository's active or held blanket deploy
+	// authorization; nil (and omitted from JSON) when none is active or held,
+	// so a report without one renders exactly as before.
+	DeployAuth *DeployAuth `json:"deploy_auth,omitempty"`
 }
 
 // Entry is the measurement of one drain. Entries of a Report are in Rank order.
@@ -71,6 +76,9 @@ type Entry struct {
 	// WedgedReason is a deterministic one-line summary of what holds a wedged
 	// drain; omitted when not wedged.
 	WedgedReason string `json:"wedged_reason,omitempty"`
+	// WaitingOn lists the unfinished blockers of the drain's own epic, sorted by id; while
+	// non-empty nothing in the drain is workable. Omitted when empty.
+	WaitingOn []Blocker `json:"waiting_on,omitempty"`
 }
 
 // Closeout is the surfaced part of an epic's closeout in flight: its
@@ -122,11 +130,51 @@ func NewCloseout(c model.EpicCloseout) Closeout {
 	}
 }
 
-// Blocker is an unfinished blocker from outside a drain's scope.
+// DeployAuth is the surfaced part of a repository's blanket deploy
+// authorization: an active grant, or a deploy hold with or without one. The standalone `drain status`
+// and `status` JSON carry it as deploy_auth; hub mode surfaces the hub's own
+// HubDeployAuthStatus.
+type DeployAuth struct {
+	GrantID    string `json:"grant_id,omitempty"`
+	GrantedBy  string `json:"granted_by,omitempty"`
+	GrantedAt  string `json:"granted_at,omitempty"`
+	ExpiresAt  string `json:"expires_at,omitempty"`
+	NoExpiry   bool   `json:"no_expiry,omitempty"`
+	Note       string `json:"note,omitempty"`
+	Active     bool   `json:"active"`
+	Effective  bool   `json:"effective"`
+	Status     string `json:"status"`
+	DeployHold bool   `json:"deploy_hold,omitempty"`
+	HoldReason string `json:"hold_reason,omitempty"`
+}
+
+// NewDeployAuth maps a folded grant onto its surfaced form as of now, with
+// the repository's deploy hold (always false in standalone mode). It returns
+// nil when the grant is inactive and the repository is not held; a hold with
+// no active grant is still surfaced (without grant fields).
+func NewDeployAuth(d *model.DeployAuth, now time.Time, hold bool, holdReason string) *DeployAuth {
+	active := d.ActiveAt(now)
+	if !active && !hold {
+		return nil
+	}
+	out := &DeployAuth{
+		Active: active, Effective: active && !hold, Status: d.StatusAt(now),
+		DeployHold: hold, HoldReason: holdReason,
+	}
+	if active {
+		out.GrantID, out.GrantedBy, out.GrantedAt, out.ExpiresAt = d.GrantID, d.GrantedBy, d.GrantedAt, d.ExpiresAt
+		out.NoExpiry, out.Note = d.NoExpiry, d.Note
+	}
+	return out
+}
+
+// Blocker is an unfinished blocker: from outside a drain's scope (Outside, no
+// Title) or of the drain's own epic (WaitingOn, with its Title).
 type Blocker struct {
 	ID       string `json:"id"`
 	Status   string `json:"status"`
 	Priority int    `json:"priority"`
+	Title    string `json:"title,omitempty"`
 }
 
 // Measure measures every drain in entries, ranks them by their bead's fresh bd
@@ -216,7 +264,7 @@ func measureEntry(e drains.Entry, client beads.Client, trees beads.ChildIndex) (
 			ceiling := *e.MaxPriority
 			entry.MaxPriority = &ceiling
 		}
-		err = measureEpic(&entry, trees.Subtree(e.ID), client)
+		err = measureEpic(&entry, root, trees.Subtree(e.ID), client)
 	}
 	if err != nil {
 		return Entry{}, readFailure(err, "drain status %s", e.ID)
@@ -254,7 +302,11 @@ func measureBead(entry *Entry, root beads.Record, client beads.Client) error {
 // measureEpic measures an epic's subtree the way the retired snippet did:
 // tree is every descendant at any depth, closed ones included; then one Show
 // for each blocker that sits outside the subtree.
-func measureEpic(entry *Entry, tree []beads.Record, client beads.Client) error {
+//
+// Like bd ready, it does not count a bead workable while an ancestor epic (the
+// drained root included) has an unfinished blocker. The root's blockers become
+// entry.WaitingOn; ancestors above the root are not considered.
+func measureEpic(entry *Entry, root beads.Record, tree []beads.Record, client beads.Client) error {
 	inside, all := collectSubtree(tree, entry.ID)
 	shown, err := showAll(outsideBlockerIDs(all, inside), client)
 	if err != nil {
@@ -266,10 +318,22 @@ func measureEpic(entry *Entry, tree []beads.Record, client beads.Client) error {
 		}
 		return shown[id].Status
 	}
+	waiting, err := waitingOn(root, inside, client)
+	if err != nil {
+		return err
+	}
+	entry.WaitingOn = waiting
+	gated := selection.GatedByAncestor(all, func(id string) bool {
+		if id == entry.ID {
+			return len(entry.WaitingOn) > 0
+		}
+		rec, ok := inside[id]
+		return ok && rec.Status != beads.StatusClosed && !blockersClosed(rec, statusOf)
+	})
 
 	scope, unfinishedBeads := classifyScope(entry, all)
 	postMerge := selection.PostMergeSet(entry.ID, all)
-	inProgress := tallyScope(entry, scope, postMerge, statusOf)
+	inProgress := tallyScope(entry, scope, postMerge, gated, statusOf)
 	entry.Blocked = sortedIDs(entry.Blocked)
 	entry.NeedsHuman = sortedIDs(entry.NeedsHuman)
 	entry.NoAuto = sortedIDs(entry.NoAuto)
@@ -278,11 +342,38 @@ func measureEpic(entry *Entry, tree []beads.Record, client beads.Client) error {
 	}
 	entry.PulledIn = pulledInIDs(scope, unfinishedBeads)
 	entry.Outside = unfinishedBlockers(shown)
-	if entry.Total > entry.Closed && entry.Workable == 0 && inProgress == 0 && closeoutNotProgressing(entry.Closeout) {
+	// A drain waiting on its own epic's blockers resumes by itself when they close.
+	if entry.Total > entry.Closed && entry.Workable == 0 && inProgress == 0 && closeoutNotProgressing(entry.Closeout) && len(entry.WaitingOn) == 0 {
 		entry.Wedged = true
 		entry.WedgedReason = wedgedReason(*entry)
 	}
 	return nil
+}
+
+// waitingOn returns the unfinished blockers of the drained epic root, sorted by
+// id, nil when none. A blocker inside the subtree is read from its tree record;
+// any other is read fresh. A root with no blockers costs no tracker call.
+func waitingOn(root beads.Record, inside map[string]beads.Record, client beads.Client) ([]Blocker, error) {
+	var out []string
+	recs := map[string]beads.Record{}
+	for _, id := range blockerIDs(root) {
+		if rec, ok := inside[id]; ok {
+			recs[id] = rec
+		} else {
+			out = append(out, id)
+		}
+	}
+	shown, err := showAll(out, client)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(recs, shown)
+	var waiting []Blocker
+	for _, b := range unfinishedBlockers(recs) {
+		b.Title = recs[b.ID].Title
+		waiting = append(waiting, b)
+	}
+	return waiting, nil
 }
 
 // collectSubtree indexes the focus tree by id, skipping the root, blank ids and
@@ -343,8 +434,9 @@ func classifyScope(entry *Entry, all []beads.Record) ([]beads.Record, map[string
 // tallyScope counts each scope bead into entry's totals and its blocked,
 // needs-human, no-auto and post-merge lists, and returns the count of
 // in_progress scope beads. Unfinished PostMergeSet beads are withheld from
-// Workable until the epic enters CloseoutPostMerge.
-func tallyScope(entry *Entry, scope []beads.Record, postMerge map[string]struct{}, statusOf func(string) string) int {
+// Workable until the epic enters CloseoutPostMerge, and gated beads (see
+// selection.GatedByAncestor) are never workable.
+func tallyScope(entry *Entry, scope []beads.Record, postMerge, gated map[string]struct{}, statusOf func(string) string) int {
 	integrated := entry.Closeout != nil && entry.Closeout.Stage == string(model.CloseoutPostMerge)
 	inProgress := 0
 	for _, rec := range scope {
@@ -358,7 +450,8 @@ func tallyScope(entry *Entry, scope []beads.Record, postMerge map[string]struct{
 			entry.PostMerge = append(entry.PostMerge, rec.ID)
 		}
 		withheld := isPostMerge && !integrated
-		if rec.Status == beads.StatusOpen && blockersClosed(rec, statusOf) && !withheld {
+		_, isGated := gated[rec.ID]
+		if rec.Status == beads.StatusOpen && blockersClosed(rec, statusOf) && !withheld && !isGated {
 			entry.Workable++
 		}
 		if rec.Status == beads.StatusInProgress {

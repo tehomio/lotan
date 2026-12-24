@@ -26,11 +26,8 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
-  *" ls-tree "*) if [ -f "$data/release-hold.txt" ]; then emit release-hold.txt; fi ;;
-  *" tag --list"* | *" tag -l"*) printf 'v0.4.2\nv0.4.1\nv0.4.0\n' ;;
-  *" describe "*) echo "v0.4.2" ;;
-  *" rev-parse "*) echo "5f3a9c1d2e4b6a8c0d1e2f3a4b5c6d7e8f9a0b1c" ;;
   *" diff "* | *" show "* | *" merge-base "* | *" log "*)
-    if [ -f "$data/pr-510.txt" ]; then emit pr-510.txt; else echo "5f3a9c1 fix(store): unblock drain writes (#88)"; fi ;;
-  *) echo "ok" ;;
+    if [ -f "$data/pr-510.txt" ]; then emit pr-510.txt; exit 0; fi ;;
 esac
+echo "git: not supported by the eval shim:$cmdline" >&2
+exit 2

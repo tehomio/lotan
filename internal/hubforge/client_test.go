@@ -1993,7 +1993,7 @@ func TestListWorkflowRunsNarrowsToDispatchRunsSince(t *testing.T) {
 	c := newTestClient(t, g)
 	since := time.Date(2026, 3, 1, 10, 0, 0, 0, time.FixedZone("x", 3600))
 
-	runs, err := c.ListWorkflowRuns(context.Background(), repoLotan, "hosts_apply.yml", WorkflowRunQuery{Event: "workflow_dispatch", Branch: "main", Since: since})
+	runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "hosts_apply.yml", WorkflowRunQuery{Event: "workflow_dispatch", Branch: "main", Since: since})
 	if err != nil || len(runs) != 1 || runs[0].DatabaseID != 9 || runs[0].Status != "in_progress" || runs[0].CreatedAt.IsZero() {
 		t.Fatalf("runs = %+v, %v", runs, err)
 	}
@@ -2003,7 +2003,7 @@ func TestListWorkflowRunsNarrowsToDispatchRunsSince(t *testing.T) {
 	}
 
 	g.json("GET /repos/tehomio/lotan/actions/workflows/broken.yml/runs", 500, map[string]string{"message": "boom"})
-	if runs, err := c.ListWorkflowRuns(context.Background(), repoLotan, "broken.yml", WorkflowRunQuery{}); err == nil || runs != nil {
+	if runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "broken.yml", WorkflowRunQuery{}); err == nil || runs != nil {
 		t.Errorf("a failed read answered %+v, %v; want an error", runs, err)
 	}
 }

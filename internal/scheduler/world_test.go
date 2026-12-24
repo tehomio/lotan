@@ -241,6 +241,13 @@ const worldMuxEndpoint = "session:world"
 func buildWorld(t *testing.T, herdr bool, opts []worldOption) *world {
 	t.Helper()
 	tmp := t.TempDir()
+	// A private HOME: the lifecycle and tier layers resolve under ~/.lotan,
+	// never the developer's own.
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("make home: %v", err)
+	}
+	t.Setenv("HOME", home)
 	repo := filepath.Join(tmp, "repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatalf("make repo root: %v", err)

@@ -21,9 +21,14 @@ const (
 	ContextAuthoringSkill = "lotan-context-author"
 )
 
-// UserScopeSkills are the lifecycle skills the user scope also publishes as
-// private Pi wrappers (UserSkillWrapperPath) and the repository wrappers that
-// open with a lint-first preamble.
+// SessionHandoffSkill is the passively advertised session handoff skill. Like
+// every core skill it renders into each rendered root; the user scope also
+// publishes its Gemini/Antigravity plugin wrapper (RenderUserGeminiSkills) so
+// an interactive agy session reaches it from any directory.
+const SessionHandoffSkill = "lotan-session-handoff"
+
+// UserScopeSkills are the lifecycle skills whose wrappers (in a repository and
+// in both rendered roots) open with a lint-first preamble.
 var UserScopeSkills = []string{
 	AuthoringSkill,
 	"lotan-skill-create",
@@ -43,24 +48,14 @@ var UserScopeSkills = []string{
 	"lotan-frontier-research-update",
 }
 
-// UserSkillWrapperPath is the scope-relative slot of the user-scope private
-// wrapper for the named lifecycle skill. It lies outside every payload root,
-// so it is owned only while it carries GeneratedMarker.
-func UserSkillWrapperPath(name string) string {
-	return ".lotan/pi-resources/skills/" + name + "/SKILL.md"
-}
-
 // UserGeminiSkillWrapperPath is the payload-relative slot of the user-scope
-// Gemini/Antigravity plugin wrapper for the named supervisor skill. Because it
+// Gemini/Antigravity plugin wrapper for the named supervisor or session handoff
+// skill. Because it
 // lies under the ".lotan/harness/gemini/" harness prefix, user-scope install
 // places it at ~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md.
 func UserGeminiSkillWrapperPath(name string) string {
 	return ".lotan/harness/gemini/plugins/lotan/skills/" + name + "/SKILL.md"
 }
-
-// UserSkillWrapperPattern is the output pattern of every user-scope private
-// Pi skill wrapper; verify scans it for obsolete marker-bearing wrappers.
-const UserSkillWrapperPattern = ".lotan/pi-resources/skills/{name}/SKILL.md"
 
 // skillLintPreamble opens every UserScopeSkills wrapper.
 const skillLintPreamble = "First run `lotan skill lint` on the path of this SKILL.md. On an error\n" +
@@ -135,45 +130,19 @@ func relLink(from, to string) string {
 	return strings.Repeat("../", len(a)-i) + strings.Join(b[i:], "/")
 }
 
-// RenderUserSkills renders the user-scope private wrapper of every
-// UserScopeSkills member whose source is in entries, at UserSkillWrapperPath,
-// with the skill template and a link resolved against the user scope's
-// core skills directory. It returns nothing when entries carry none of the sources.
-func RenderUserSkills(entries []archive.Entry) ([]archive.Entry, error) {
-	var names []string
-	for _, name := range UserScopeSkills {
-		src := lotanCore + "/skills/" + name + ".md"
-		if slices.ContainsFunc(entries, func(e archive.Entry) bool { return e.Path == src }) {
-			names = append(names, name)
-		}
+// RenderUserGeminiSkills renders the user-scope Gemini/Antigravity plugin
+// wrapper for every supervisor skill (.lotan/skills/lotan-supervisor.md and
+// .lotan/skills/lotan-supervisor-*.md, flat files only) and the session handoff
+// skill (SessionHandoffSkill) present in entries, at UserGeminiSkillWrapperPath,
+// sorted by path. Each wrapper uses the skill template with an absolute
+// `<coreRoot>/.lotan/skills/<name>.md` pointer, so agy resolves the user core
+// from any cwd; a blank coreRoot names the default user core root,
+// `~/.lotan/user-assets`. It returns nothing when entries carry none of those
+// sources.
+func RenderUserGeminiSkills(entries []archive.Entry, coreRoot string) ([]archive.Entry, error) {
+	if coreRoot == "" {
+		coreRoot = "~/.lotan/user-assets"
 	}
-	if len(names) == 0 {
-		return nil, nil
-	}
-	r, _, err := newRenderer(entries, nil)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]archive.Entry, 0, len(names))
-	for _, name := range names {
-		path := UserSkillWrapperPath(name)
-		content, err := r.renderOne("skills", name, "", path)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, archive.Entry{Path: path, Content: []byte(content)})
-	}
-	return out, nil
-}
-
-// RenderUserGeminiSupervisorSkills renders the user-scope Gemini/Antigravity
-// plugin wrapper for every supervisor skill (.lotan/skills/lotan-supervisor.md
-// and .lotan/skills/lotan-supervisor-*.md, flat files only) present in entries,
-// at UserGeminiSkillWrapperPath, sorted by path. Each wrapper uses the skill
-// template with an explicit `~/.lotan/skills/<name>.md` pointer so agy resolves
-// the user-scope file from cwd = ~. It returns nothing when entries carry no
-// supervisor skill sources.
-func RenderUserGeminiSupervisorSkills(entries []archive.Entry) ([]archive.Entry, error) {
 	const prefix = lotanCore + "/skills/"
 	var names []string
 	for _, e := range entries {
@@ -182,7 +151,7 @@ func RenderUserGeminiSupervisorSkills(entries []archive.Entry) ([]archive.Entry,
 			continue
 		}
 		name := strings.TrimSuffix(rest, ".md")
-		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") {
+		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") && name != SessionHandoffSkill {
 			continue
 		}
 		names = append(names, name)
@@ -202,7 +171,7 @@ func RenderUserGeminiSupervisorSkills(entries []archive.Entry) ([]archive.Entry,
 		if err := r.skillTokens(mapping, "skills", name, "", dest); err != nil {
 			return nil, err
 		}
-		mapping["pointer"] = "`~/.lotan/skills/" + name + ".md`"
+		mapping["pointer"] = "`" + coreRoot + "/" + lotanCore + "/skills/" + name + ".md`"
 		content, err := renderTemplate(r.tmpls["skills"], mapping)
 		if err != nil {
 			return nil, err

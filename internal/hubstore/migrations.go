@@ -3,7 +3,10 @@ package hubstore
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -474,11 +477,117 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 		},
 	},
 	{
+		version: 10,
+		statements: []string{
+			`CREATE TABLE hub_devops_runs (
+  hub_repo_id   TEXT NOT NULL,
+  run_id        TEXT NOT NULL,
+  attempt       INTEGER NOT NULL DEFAULT 1,
+  workflow      TEXT NOT NULL,
+  branch        TEXT NOT NULL DEFAULT '',
+  head_sha      TEXT NOT NULL DEFAULT '',
+  event         TEXT NOT NULL DEFAULT '',
+  conclusion    TEXT NOT NULL DEFAULT '',
+  source        TEXT NOT NULL DEFAULT 'github-actions',
+  started_at    TEXT NOT NULL,
+  completed_at  TEXT NOT NULL,
+  duration_ms   INTEGER NOT NULL DEFAULT 0,
+  queue_ms      INTEGER NOT NULL DEFAULT 0,
+  cache_hit     INTEGER,
+  html_url      TEXT NOT NULL DEFAULT '',
+  ingested_at   TEXT NOT NULL,
+  PRIMARY KEY (hub_repo_id, run_id, attempt)
+)`,
+			`CREATE INDEX idx_hub_devops_runs_repo_wf_time ON hub_devops_runs (hub_repo_id, workflow, completed_at DESC)`,
+			`CREATE INDEX idx_hub_devops_runs_repo_sha ON hub_devops_runs (hub_repo_id, head_sha)`,
+			`CREATE INDEX idx_hub_devops_runs_completed ON hub_devops_runs (completed_at)`,
+			`CREATE TABLE hub_devops_jobs (
+  hub_repo_id     TEXT NOT NULL,
+  run_id          TEXT NOT NULL,
+  attempt         INTEGER NOT NULL DEFAULT 1,
+  job_id          TEXT NOT NULL,
+  job_name        TEXT NOT NULL,
+  runner_class    TEXT NOT NULL DEFAULT '',
+  conclusion      TEXT NOT NULL DEFAULT '',
+  started_at      TEXT NOT NULL,
+  completed_at    TEXT NOT NULL,
+  queue_ms        INTEGER NOT NULL DEFAULT 0,
+  run_ms          INTEGER NOT NULL DEFAULT 0,
+  cache_hit       INTEGER,
+  slowest_step    TEXT NOT NULL DEFAULT '',
+  slowest_step_ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (hub_repo_id, run_id, attempt, job_id)
+)`,
+			`CREATE INDEX idx_hub_devops_jobs_repo_name_time ON hub_devops_jobs (hub_repo_id, job_name, completed_at DESC)`,
+			`CREATE INDEX idx_hub_devops_jobs_completed ON hub_devops_jobs (completed_at)`,
+			`CREATE TABLE hub_devops_tests (
+  hub_repo_id   TEXT NOT NULL,
+  run_id        TEXT NOT NULL,
+  attempt       INTEGER NOT NULL DEFAULT 1,
+  suite         TEXT NOT NULL,
+  test_name     TEXT NOT NULL,
+  package_name  TEXT NOT NULL DEFAULT '',
+  status        TEXT NOT NULL CHECK (status IN ('pass','fail','skip','flaky')),
+  duration_ms   INTEGER NOT NULL DEFAULT 0,
+  retry_count   INTEGER NOT NULL DEFAULT 0,
+  head_sha      TEXT NOT NULL DEFAULT '',
+  recorded_at   TEXT NOT NULL,
+  PRIMARY KEY (hub_repo_id, run_id, attempt, suite, test_name)
+)`,
+			`CREATE INDEX idx_hub_devops_tests_repo_suite_time ON hub_devops_tests (hub_repo_id, suite, recorded_at DESC)`,
+			`CREATE INDEX idx_hub_devops_tests_repo_name_time ON hub_devops_tests (hub_repo_id, test_name, recorded_at DESC)`,
+			`CREATE INDEX idx_hub_devops_tests_recorded ON hub_devops_tests (recorded_at)`,
+			`CREATE TABLE hub_devops_regressions (
+  regression_id    TEXT PRIMARY KEY,
+  hub_repo_id      TEXT NOT NULL,
+  fingerprint      TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  subject          TEXT NOT NULL,
+  status           TEXT NOT NULL CHECK (status IN ('open','resolved','suppressed')),
+  severity         TEXT NOT NULL CHECK (severity IN ('warn','critical')),
+  first_bad_sha    TEXT NOT NULL DEFAULT '',
+  last_good_sha    TEXT NOT NULL DEFAULT '',
+  first_bad_run_id TEXT NOT NULL DEFAULT '',
+  before_value     REAL NOT NULL DEFAULT 0,
+  after_value      REAL NOT NULL DEFAULT 0,
+  delta_pct        REAL NOT NULL DEFAULT 0,
+  p_value          REAL NOT NULL DEFAULT 1,
+  wasted_minutes   REAL NOT NULL DEFAULT 0,
+  bead_id          TEXT NOT NULL DEFAULT '',
+  detected_at      TEXT NOT NULL,
+  last_seen_at     TEXT NOT NULL,
+  resolved_at      TEXT,
+  detail_json      TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (hub_repo_id, fingerprint)
+)`,
+			`CREATE INDEX idx_hub_devops_regressions_repo_status ON hub_devops_regressions (hub_repo_id, status, detected_at DESC)`,
+		},
+	},
+	{
+		version: 12,
+		// Repo-level blanket deploy authorization: one grant row per repo.
+		statements: []string{
+			`CREATE TABLE hub_deploy_auth (
+  hub_repo_id  TEXT PRIMARY KEY REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  grant_id     TEXT NOT NULL,
+  granted_by   TEXT NOT NULL,
+  granted_at   TEXT NOT NULL,
+  expires_at   TEXT,
+  no_expiry    INTEGER NOT NULL DEFAULT 0,
+  note         TEXT NOT NULL DEFAULT '',
+  revoked_by   TEXT NOT NULL DEFAULT '',
+  revoked_at   TEXT,
+  revoke_note  TEXT NOT NULL DEFAULT ''
+)`,
+		},
+	},
+	{
 		version: 13,
 		// Supervisor release control (design §3, §9, §12): release runs,
 		// ordered steps with instance row locks, and nullable
-		// hub_release_train.hold_run_id. Versions 10-12 are reserved for
-		// other in-flight epics.
+		// hub_release_train.hold_run_id. Version 11 is reserved for
+		// lotan-rmmq and may apply after this one: versions need not be
+		// contiguous or applied in order.
 		statements: []string{
 			`CREATE TABLE hub_release_runs (
   run_id          TEXT PRIMARY KEY,
@@ -539,6 +648,17 @@ func LatestSchemaVersion() int {
 	return maxVer
 }
 
+// SchemaVersions returns every registered migration version, ascending. The
+// versions need not be contiguous.
+func SchemaVersions() []int {
+	vers := make([]int, 0, len(migrations))
+	for _, m := range migrations {
+		vers = append(vers, m.version)
+	}
+	slices.Sort(vers)
+	return vers
+}
+
 // MigrateTo applies pending migrations up to and including maxVersion on the
 // configured database. It is used by forward-upgrade tests to seed a schema at
 // v(N-1) before starting an RC server.
@@ -557,8 +677,32 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, now time.Time) error {
 	return migrateUpTo(ctx, db, d, LatestSchemaVersion(), now)
 }
 
-func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now time.Time) error {
-	if _, err := db.ExecContext(ctx,
+// migrationLockKey is the Postgres session-level advisory lock key that
+// serializes hubstore migrations across processes: replicas starting at the
+// same moment on a fresh database would otherwise race creating
+// schema_migrations and applying the same version (lotan-71za). It is an
+// arbitrary but fixed value ("lotanmig" as ASCII bytes); never change it, or an
+// old and a new binary migrating together would not exclude each other.
+const migrationLockKey int64 = 0x6c6f74616e6d6967
+
+// migrationExecer is what a migration runs on: a pooled *sql.DB or, on
+// Postgres, the one *sql.Conn holding the migration lock.
+type migrationExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now time.Time) (err error) {
+	var ex migrationExecer = db
+	if d.postgres {
+		conn, unlock, lerr := lockMigrations(ctx, db)
+		if lerr != nil {
+			return lerr
+		}
+		defer func() { err = errors.Join(err, unlock()) }()
+		ex = conn
+	}
+	if _, err := ex.ExecContext(ctx,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("hubstore: create schema_migrations: %w", err)
 	}
@@ -566,14 +710,52 @@ func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now
 		if m.version > maxVersion {
 			continue
 		}
-		if err := applyMigration(ctx, db, d, m, now); err != nil {
+		if err := applyMigration(ctx, ex, d, m, now); err != nil {
 			return fmt.Errorf("hubstore: migration v%d: %w", m.version, err)
 		}
 	}
 	return nil
 }
 
-func applyMigration(ctx context.Context, db *sql.DB, d dialect, m migration, now time.Time) (err error) {
+// lockMigrations takes the Postgres migration advisory lock on a dedicated
+// connection, so the lock and its release hit the same session. The returned
+// unlock releases it and hands the connection back to the pool; when the
+// release fails the connection is discarded instead, which ends the session
+// and with it the lock.
+func lockMigrations(ctx context.Context, db *sql.DB) (*sql.Conn, func() error, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("hubstore: migration lock connection: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+		discardConn(conn)
+		return nil, nil, fmt.Errorf("hubstore: take migration lock: %w", err)
+	}
+	unlock := func() error {
+		// The release runs even when ctx is already canceled.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		var released bool
+		if err := conn.QueryRowContext(uctx, `SELECT pg_advisory_unlock($1)`, migrationLockKey).Scan(&released); err != nil || !released {
+			discardConn(conn)
+			if err == nil {
+				err = errors.New("lock not held")
+			}
+			return fmt.Errorf("hubstore: release migration lock: %w", err)
+		}
+		return conn.Close()
+	}
+	return conn, unlock, nil
+}
+
+// discardConn closes conn's underlying session rather than returning it to the
+// pool, so a session-level advisory lock it may hold goes with it.
+func discardConn(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+}
+
+func applyMigration(ctx context.Context, db migrationExecer, d dialect, m migration, now time.Time) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

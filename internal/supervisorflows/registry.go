@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,12 +67,34 @@ type FlowReport struct {
 	// Unobserved holds what the run could not observe (Env.Unobserved): a
 	// repository, or "" for the whole flow. Nil when it saw everything.
 	Unobserved map[string]bool
+	// Cleared holds the causes the run reported gone (Env.Clear), sorted and
+	// without repeats; nil when none. A consumer closes the open escalations
+	// whose Cause is listed (ClosesOnClear: an entry marked QuietCleared
+	// closes no sev1).
+	Cleared []string
 }
 
 // Observed reports whether the run observed repo, so a level escalation of
 // it that the run no longer emitted may be closed.
 func (r FlowReport) Observed(repo string) bool {
 	return !r.Unobserved[""] && !r.Unobserved[repo]
+}
+
+// Keeps reports whether flow's run r keeps an escalation of flow, with dedup
+// key own and the keys merged into it, open by level: the run emitted one of
+// its keys, or a merged key belongs to another flow (DedupKeyFlow), whose run
+// alone can tell that condition is gone.
+func (r FlowReport) Keeps(flow, own string, merged []string) bool {
+	return r.Emitted[own] || slices.ContainsFunc(merged, func(k string) bool {
+		return r.Emitted[k] || DedupKeyFlow(k) != flow
+	})
+}
+
+// DedupKeyFlow is the flow a dedup key belongs to: its first "|" field, the
+// hub AlertsFlow's "alerts@hub" (AlertsHubDedupPrefix) read as AlertsFlowName.
+func DedupKeyFlow(key string) string {
+	flow, _, _ := strings.Cut(key, "|")
+	return strings.TrimSuffix(flow, "@hub")
 }
 
 // Counters is the supervisor's persisted reset-counter map (runtime-state.json
@@ -108,12 +131,27 @@ type Env struct {
 	// flow (a rate-limit backoff). Level pruning never closes an escalation
 	// on what the run did not see.
 	Unobserved func(repo string)
+	// Clear, set by RunReport, is told that a cause is gone: an alert
+	// resolved, a check passed, a PR or bead closed. The cause uses the
+	// format of Cause ("alert:<source>|<key>", "pr:#N", ...). A flow reports
+	// only what it positively observed; it never clears a cause it could not
+	// check. Unlike Unobserved it is not about absence: the run's report lists
+	// the cause so the escalations it names close at once.
+	Clear func(cause string)
 }
 
 // unobserved reports a gap in this run's observation; see Env.Unobserved.
 func (e Env) unobserved(repo string) {
 	if e.Unobserved != nil {
 		e.Unobserved(repo)
+	}
+}
+
+// ClearCause reports that cause is gone; see Env.Clear. It is a no-op when
+// Clear is unset or cause is empty, so a flow calls it without a nil check.
+func (e Env) ClearCause(cause string) {
+	if e.Clear != nil && cause != "" {
+		e.Clear(cause)
 	}
 }
 
@@ -221,6 +259,24 @@ func (r *Registry) RunReport(ctx context.Context, name string, env Env) (rep Flo
 			outer(repo)
 		}
 	}
+	var (
+		clearedMu sync.Mutex
+		cleared   map[string]bool
+	)
+	outerClear := env.Clear
+	env.Clear = func(cause string) {
+		if cause != "" {
+			clearedMu.Lock()
+			if cleared == nil {
+				cleared = map[string]bool{}
+			}
+			cleared[cause] = true
+			clearedMu.Unlock()
+		}
+		if outerClear != nil {
+			outerClear(cause)
+		}
+	}
 	excs, err := f.Tick(ctx, env)
 	if err != nil {
 		return FlowReport{}, err
@@ -228,6 +284,11 @@ func (r *Registry) RunReport(ctx context.Context, name string, env Env) (rep Flo
 	gapsMu.Lock()
 	rep.Unobserved = maps.Clone(gaps)
 	gapsMu.Unlock()
+	clearedMu.Lock()
+	if len(cleared) > 0 {
+		rep.Cleared = slices.Sorted(maps.Keys(cleared))
+	}
+	clearedMu.Unlock()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

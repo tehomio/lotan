@@ -19,28 +19,38 @@ and generated adapters.
   `mise run go:adapters:check`. The agy agents moved from the retired
   gitignored `.lotan/agy-agents/`; `init`/`update` retire the old generated
   files.
-- User scope (`lotan init --user`): inlined persona agents at
-  `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` (agy) and
-  `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` (Pi), for worktrees and
-  stealth checkouts without `.lotan/`. `lotan activate --user` merges the
-  ladder's `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}`
-  into `$PI_CODING_AGENT_DIR/settings.json` and nothing else.
-- `lotan tiers resolve [--agy] [--family F | --provider P] [--user] [--json]
-  <persona>` — offline, read-only binding lookup over the layered ladder (the
-  reader `launch.mjs` calls); `--agy` reads `agy-tiers.toml` (core, `~/.lotan`,
-  the checkout's `.agents/agy-tiers.toml`, the repo home layer) and honors the
-  checkout's `.agents/overlay/`. In a linked worktree without `.lotan/` the
-  core comes from the primary checkout; under `LOTAN_STEALTH=1` or
-  `[repo] mode = "stealth"` no checkout `.agents/*` is read. Exit 1 when the
-  ladder cannot satisfy the request.
+- User and consumer scope (plain `lotan init` in any consumer repository or
+  outside a repository): core suite at `~/.lotan/user-assets/`, formulas at
+  `~/.beads/formulas/`, user render at `~/.lotan/user-assets/rendered/`,
+  per-repository consumer render at `~/.lotan/repos/<hash>/rendered/`, and
+  inlined persona agents at `~/.gemini/config/plugins/lotan/agents/agy-<name>.md`
+  (agy, plus `agy-ovl-<h8>-<name>.md` for per-repository overlay personas) and
+  `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` (Pi), with repo-relative
+  `.lotan/` references rewritten to absolute paths. Plain `lotan activate`
+  outside a repository merges the user ladder's
+  `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}` into
+  `$PI_CODING_AGENT_DIR/settings.json`; in a consumer repository it also
+  re-renders `~/.lotan/repos/<hash>/rendered/.pi/settings.json`. The `--user`
+  and `--stealth` flags were removed and exit `2`.
+- `lotan tiers resolve [--agy] [--family F | --provider P] [--json]
+  <persona>` — offline, read-only binding lookup over the detected scope's
+  layered ladder (the reader `launch.mjs` calls). `--agy` reads
+  `agy-tiers.toml` instead of `tiers.toml`. Layers compose core
+  (`~/.lotan/user-assets/.lotan/adapters/` in consumer/user scope, or the
+  checkout in `tehomio/lotan`), `~/.lotan/overlay/`, committed `.agents/`
+  (inside a repository), and `~/.lotan/overlay/repos/<key>/` (inside a
+  repository). Committed `.agents/overlay/` is never read. Exit `1` when the
+  ladder cannot satisfy the request; exit `2` on usage errors (including removed
+  `--user`/`--stealth`).
 
 ## 15-Persona SDLC Roster
 
 The core neutral suite ships 14 personas under `.lotan/personas/` across four
 capability tiers (`frontier`, `capable`, `balanced`, `efficient`) defined in
 `.lotan/adapters/tiers.toml`. Consumer repositories may add domain-specific
-overlay personas under `.agents/overlay/personas/` (for example, an
-infrastructure seat) and override tier bindings in `.agents/tiers.toml`.
+overlay personas under `~/.lotan/overlay/repos/<key>/personas/` (for example, an
+infrastructure seat) and override tier bindings in `~/.lotan/overlay/tiers.toml`,
+`.agents/tiers.toml` or `~/.lotan/overlay/repos/<key>/tiers.toml`.
 
 ## Skill test suite
 
@@ -82,9 +92,33 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   narrows `--all` or `--affected`; `--all` with `--affected`, or `--skill`
   with any corpus selector, exits `2`. `--affected` expands to edited skills, the parent
   routers of edited hidden skills, and every advertised skill when a
-  frontmatter description or adapter template changes. It writes
+  frontmatter description or adapter template changes. Content identical to
+  `origin/main` is never re-evaluated, whatever the PR's base branch: when
+  `origin/main` resolves to a commit other than the `--affected` ref, only
+  skills also affected relative to `origin/main` are kept (the rest are listed
+  in `excluded_identical_to_main`); when `origin/main` does not resolve, the
+  selection stays unnarrowed. An `--affected` selection that resolves to no
+  skill is a passing no-op (`skills: []`; `run` makes no model call, `score`
+  passes with `skills: 0`); every other empty selection exits `2`. It writes
   `suite.json` (`lotan.skill.eval.suite/v1`) with a frozen `plan_sha256` per
   child plan.
+- **Reuse is the default** in corpus mode. `prepare` stages, per skill, the
+  newest earlier passing result with an identical reuse key from
+  `.lotan/eval-runs/*/` (or repeatable `--reuse-from <suite-dir>`), and always
+  stages the fresh child plan too. Only a skill that passed with `0` invalid
+  and `0` missing trials and identical inputs is reused: its package (body,
+  frontmatter, references, evals, fixtures, graders), the sandbox `inputs/`
+  (including `bin/` shims), the case and rubric digests, the trial counts, the
+  catalog descriptions and visibility, and at `run` time the same model
+  (explicit `--model`, or when omitted the harness's resolved default model
+  probed at preflight), judge model, harness and eval-runner version, sandbox
+  mode, timeout, Pi flags and credential source. A failed, invalid, partial or
+  budget-stopped result is never reused, and a failed skill reruns all of its
+  cases, never only the failing case. Any doubt (a missing or unparsable record
+  or manifest, a digest mismatch, an unknown harness or runner version such as
+  a dirty dev build, an unresolvable default model, mixed models) means the
+  skill runs again. `--no-reuse` forces a full run. Reused skills run no trial
+  and spend nothing against the cap.
 - `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
   (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
   closed: spend is priced from Pi usage and `internal/pricing`, an unpriced
@@ -92,7 +126,12 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   (`budget_exceeded: true`, exit `1`; unstarted trials score as `missing`).
 - `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
   `passed: true`) only with zero invalid and missing trials, `with_skill` pass
-  rate `1.0` for every skill, and no `reject` verdict.
+  rate `1.0` for every skill, and no `reject` verdict. It re-checks reused
+  evidence with the same tamper checks as fresh trials (plus its record,
+  judgment and snapshot digests and reuse key; tamper exits `2`) and marks
+  each result `evidence.source` `run` or `reused` with the source suite and
+  commit (`run_skills`, `reused_skills`). A reused skill counts only through
+  `score`; never hand-assemble a report.
 - A trial the runner could not finish is `invalid`, never a pass, and is
   never retried; a run cannot be resumed. See *Invalid trials* below.
 - Fixture `bin/` (or `*/bin/`) directories are prepended to the trial `PATH`
@@ -103,12 +142,15 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
 under `.lotan/skills/` or `.lotan/workflows/` carries standing approval to run
 `prepare --affected origin/main`, `run --approve-model-run --parallel 4
 --max-cost-usd 25` and `score --json`; the score must pass before merge, with
-no lint-only exemption, and the report is attached to the PR or bead. Without
+no lint-only exemption, and the report is attached to the PR or bead. The
+reference is always `origin/main`, never the PR's base or run branch, and
+unchanged passing skills are reused automatically. Without
 credentials or budget, stop and block rather than skip. The Build review gate
 blocks a skill-touching diff that lacks a passing blast-radius score. Before
-a change to the suite itself merges, run the full corpus
-(`prepare --all`, `--max-cost-usd 30`); it must score `passed: true` with
-`failed_skills`, `invalid` and `missing` all `0`.
+a change to the suite itself (`internal/skilleval/`) merges, run the full
+corpus (`prepare --all`, `--max-cost-usd 50`); it may reuse earlier passes of
+unchanged skills and must score `passed: true` with `failed_skills`, `invalid`
+and `missing` all `0`.
 
 **Invalid trials.** A score with `invalid > 0` has not passed, whatever the
 other trials show, and its affected skills score `run-more`. Never edit,
@@ -123,11 +165,13 @@ delete or re-score records to get around it. Instead:
 2. **Transient failure** (`truncated:error` from a provider API error, a
    `runner-error` or `cancelled` from a cancelled or killed run, or a
    one-off timeout):
-   prepare a fresh suite with the same selection (`--affected` and the same
-   ref), then run and score it again. The gate needs one passing report for
+   prepare a fresh suite with the same selection (`--affected origin/main`),
+   then run and score it again. Skills that already passed are reused when
+   their inputs and run identity are unchanged; the incomplete skill reruns
+   all of its cases. The gate needs one passing report for
    the current head. A `--filter <skill>` run of only the incomplete skills is
    useful for diagnosis, but it does not replace that report. If the fresh
-   run would take total spend past the standing `--max-cost-usd 10`, ask the
+   run would take total spend past the standing `--max-cost-usd 25`, ask the
    operator before you start it (`lotan ask` in a pane).
 3. **Repeatable failure** (the same case is invalid again, or the reason is
    `no-final-text`, `output-cap` or `nonzero-exit`): treat it as a case
@@ -147,16 +191,30 @@ Otherwise a correct agent stops on the empty sandbox and the case fails.
 
 ## Overlay layers and modes
 
-Overlays compose in three layers, in order: the user-global
-`~/.lotan/overlay/` (trusted), the committed `.agents/overlay/` (untrusted)
-and the per-repository home-local `~/.lotan/repos/<key>/overlay/` (trusted).
+Overlays are user-level only and compose in two layers, in order: the
+user-global `~/.lotan/overlay/` and the per-repository
+`~/.lotan/overlay/repos/<key>/` (where `<key>` is the lowercase `owner/repo`
+key parsed from `origin`, `<host>/<owner>/<repo>` for non-GitHub hosts, or the
+64-hex path hash when `origin` is absent or unusable). There is no committed
+`.agents/overlay/` layer: a committed `.agents/overlay/` is never read at
+runtime, and `lotan verify` reports it as a leftover.
+
+Both user overlay layers enforce the private-file rule (owner-owned, regular
+files, mode `0600`, no symlinks); a layer's `overlay.toml` and `config.toml`
+that break it are refused before they are read. The overlay walker ignores the reserved root
+entries `repos/`, `config.toml`, `lifecycle.toml`, `tiers.toml`,
+`agy-tiers.toml` and `blast-radius.toml`. `deploy/` (the local deploy adapter)
+is allowed only in the per-repository user layer
+`~/.lotan/overlay/repos/<key>/deploy/`. Per-repository overlay formulas are
+refused at render and reported by `lotan verify` because `bd` has no
+per-repository formula search path outside the checkout; global overlay
+formulas go to `~/.beads/formulas/`.
+
 Each layer has its own `overlay.toml`; an entry may set `mode`:
 
 - `add` (the default) declares a new asset. It is refused (`shadowing`) when
-  core or an earlier layer already renders to its destination. A repository
-  `add` asset renders the same pointer stub as before
-  (``Read `.agents/overlay/...` ``); a home-layer `add` asset points at its
-  absolute file.
+  core or an earlier layer already renders to its destination. An `add` asset
+  points at its absolute file under `~/.lotan/overlay/`.
 - `append` (skills, workflows, personas) adds a body after the target's. The
   target must exist in core or an earlier layer (`missing-target`). The
   rendered adapter inlines the target's source body (frontmatter stripped)
@@ -168,25 +226,26 @@ Each layer has its own `overlay.toml`; an entry may set `mode`:
   body in place of everything before it. The installer does not support
   formula overrides yet, so rendering refuses them.
 
-A materialised formula's first-line `# lotan-overlay-source:` marker is the only
-spelling recognised; the pre-rename `lotan` spelling is not.
-
 Scripts are `add`-only. An `append` or `override` entry may set only `mode`
 and, for a persona, `exclude_tools`. A composed persona keeps its generated
 frontmatter and `## Context brief` ahead of the inlined body. Core personas
 with `role = "review"` in `adapter.toml` `[roles]` are read-only seats: an
 overlay entry whose `exclude_tools` for one of them drops `edit` or `write` is
-refused in every layer, trusted home layers included, not only the untrusted
-repository layer. `lotan init`, `update` and `verify` render the
-repository layer only for now; `adapters.RenderRepoLayered` composes all three.
+refused in every layer. `lotan init`, `update` and `verify` compose the user
+layers into `~/.lotan/user-assets/rendered/` (global layer) and
+`~/.lotan/repos/<hash>/rendered/` (both layers) through
+`adapters.RenderRepoLayered`.
 
 ## Tier ladder layers and enterprise providers
 
-`tiers.LoadLayered` merges four ladders key by key: the shipped
-`.lotan/adapters/tiers.toml`, the user-global `~/.lotan/tiers.toml`, the
-committed `.agents/tiers.toml` and the home-local
-`~/.lotan/repos/<key>/tiers.toml`. Config load checks `[top_tier]`,
-`[spawn_budget.tiers]` and `usage.auth_keys` against that merged ladder.
+`tiers.LoadLayered` merges four ladders key by key: core
+(`~/.lotan/user-assets/.lotan/adapters/tiers.toml` in consumer/user scope, or
+the checkout's `.lotan/adapters/tiers.toml` in `tehomio/lotan`), the
+user-global `~/.lotan/overlay/tiers.toml`, the committed `.agents/tiers.toml`
+(optional), and the per-repository user layer
+`~/.lotan/overlay/repos/<key>/tiers.toml` (`agy-tiers.toml` follows the same
+four layers). Config load checks `[top_tier]`, `[spawn_budget.tiers]` and
+`usage.auth_keys` against that merged ladder.
 
 `[providers.<name>]` binds a provider name used in tier bindings to a backend
 (`anthropic`, `openai`, `google`, `bedrock`, `vertex`, `azure-openai`,
@@ -197,16 +256,16 @@ needs `region`; `vertex` needs `project` and `region`; `azure-openai` needs
 `base_url` must be `https://`, or `http://` on a loopback host.
 
 The whole `[providers.*]` table is local-only. It is refused in the committed
-`.agents/tiers.toml`, and in `.shachar/adapters/tiers.toml` whenever the core root is
+`.agents/tiers.toml`, and in `.lotan/adapters/tiers.toml` whenever the core root is
 the repository itself, naming the file and the dotted key (never the value). A
 repository therefore cannot redirect endpoints or credentials. Define providers in
-`~/.shachar/tiers.toml` or `~/.shachar/repos/<key>/tiers.toml`. Both must be `0600`,
+`~/.lotan/overlay/tiers.toml` or `~/.lotan/overlay/repos/<key>/tiers.toml`. Both must be `0600`,
 owned by you, and not symlinks or hard links; otherwise `tiers.LoadLayered` fails closed
-naming the file. Every directory below `~/.shachar` must be `0700` and owned by you, and
-`~/.shachar` and your home directory must not be writable by group or others.
+naming the file. Every directory below `~/.lotan` must be `0700` and owned by you, and
+`~/.lotan` and your home directory must not be writable by group or others.
 
-In stealth mode (`RepoRoot` blank) the repo tier file and `.agents/overlay/` are skipped,
-but the two home tier files and the home overlays still load.
+Outside a repository (user scope), only the core ladder and
+`~/.lotan/overlay/tiers.toml` (or `agy-tiers.toml`) are read.
 
 ## Scheduler integration test suite
 

@@ -247,7 +247,7 @@ func TestEnvSetsTheFourKeysAndSortsByKey(t *testing.T) {
 // LOTAN_* name, that the pre-Lotan TEVEL_SCHEDULER_* / SHACHAR_* names are not
 // exported alongside, and that an empty spawn token leaves no EnvSpawn behind.
 func TestEnvExportsLotanNamesOnly(t *testing.T) {
-	ambient := map[string]string{"LOTAN_RUN": "stale-parent", "LOTAN_STEALTH": "1"}
+	ambient := map[string]string{"LOTAN_RUN": "stale-parent", "LOTAN_RENDERED_ROOT": "/rendered"}
 	rendered := Env(ambient, "r1", "/s", "/j", "/repo", "tok", map[string]string{
 		"LOTAN_EPIC_ID":         "epic-1",
 		"LOTAN_PR_URL":          "https://pr/2",
@@ -271,7 +271,7 @@ func TestEnvExportsLotanNamesOnly(t *testing.T) {
 		"LOTAN_EPIC_ID":       "epic-1",
 		"LOTAN_PR_URL":        "https://pr/2",
 		"LOTAN_ASSETS_ROOT":   "/canonical",
-		"LOTAN_STEALTH":       "1",
+		"LOTAN_RENDERED_ROOT": "/rendered",
 		"LOTAN_COMPACT_NONCE": "n1",
 	} {
 		if got[name] != want {

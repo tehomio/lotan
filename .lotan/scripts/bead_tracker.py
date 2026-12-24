@@ -8,27 +8,29 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-SERVER_MODE, EMBEDDED_MODE = "external", "embedded"
 HALT_LABEL = "claim-replication-halted"
 HUB_LEASE_ENV = "LOTAN_HUB_LEASE"
 HUB_ACTOR = "lotan-hub"
-COMMITTED_POLICY = Path(".agents") / "lotan.toml"
-LEGACY_COMMITTED_POLICY = Path(".agents") / "scheduler.toml"
-LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 RELEASE_STATUSES = ("open", "blocked", "in_progress")
 WORKFLOWS = ("build", "deploy", "research")
 POINTS = ("claim", "handoff", "interval")
 SAFE_BEAD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 EXIT_OK, EXIT_UNREPLICATED, EXIT_PRIOR_HALT, EXIT_REFUSED = 0, 2, 3, 4
+
+_FRONTMATTER_CAP = 8192
+_BEAD_KEY = re.compile(r"^bead[ \t]*:[ \t]*(.*)$")
+_DOUBLE_QUOTED = re.compile(r'^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$')
+_SINGLE_QUOTED = re.compile(r"^'((?:[^']|'')*)'[ \t]*(?:#.*)?$")
+_INLINE_COMMENT = re.compile(r"[ \t]#.*$")
 
 _OUTPUT_CAP, _SCRUB_WINDOW = 2000, 4000
 _TRANSPORT_MARKERS = (
@@ -157,55 +159,22 @@ def _actor(repo: Path, bead: str) -> str:
     return os.environ.get("USER", "").strip()
 
 
-def _verify_probe(repo: Path, rep: Replication) -> Replication:
-    """When `lotan` is missing/too old, verify `bd dolt status` against `[tracker]`."""
+def _identity_unavailable(rep: Replication) -> Replication:
+    """`lotan` is missing or too old: fail closed, probing nothing.
+
+    Only `lotan tracker commit` resolves the tracker identity (shape, host and
+    port from the user config layers, the database from .beads/metadata.json);
+    no committed [tracker] is read here.
+    """
     unavailable = rep.reason
-    policy = COMMITTED_POLICY
-    if not (repo / policy).exists() and (repo / LEGACY_COMMITTED_POLICY).exists():
-        policy = LEGACY_COMMITTED_POLICY
-    try:
-        tbl = tomllib.loads((repo / policy).read_bytes().decode("utf-8")).get("tracker")
-    except FileNotFoundError:
-        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no {policy}"
-        return rep
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        rep.reason, rep.failure = "identity-invalid", f"{unavailable}: {exc}"
-        return rep
-    if not isinstance(tbl, dict) or "shape" not in tbl:
-        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no [tracker] shape"
-        return rep
-    shape = tbl.get("shape")
-    if shape not in ("local", "server"):
-        rep.reason, rep.failure = "identity-invalid", f"{unavailable}: bad shape {shape!r}"
-        return rep
-    probe = _bd(repo, "dolt", "status", "--json")
-    rep.attempts.append(probe.describe())
-    parsed = _parse_json(probe.stdout) if probe.returncode == 0 else None
-    mode = str(parsed.get("mode", "")) if isinstance(parsed, dict) else ""
-    if mode == SERVER_MODE and shape == "server":
-        host, port, db = tbl.get("server_host"), tbl.get("server_port"), tbl.get("server_database")
-        phost, pport = parsed.get("host"), parsed.get("port")
-        same_host = isinstance(phost, str) and (
-            phost == host or (phost in LOOPBACK_HOSTS and host in LOOPBACK_HOSTS)
-        )
-        ok = (
-            parsed.get("running") is True
-            and same_host
-            and type(pport) in (int, float)
-            and pport == port
-            and isinstance(db, str)
-            and bool(db)
-            and parsed.get("database") == db
-        )
-        rep.replicated = ok
-        rep.reason, rep.failure = (unavailable, "") if ok else ("server-mismatch", probe.describe())
-    elif mode == EMBEDDED_MODE and shape == "local":
-        rep.replicated, rep.failure = True, ""
-    elif mode in (SERVER_MODE, EMBEDDED_MODE):
-        rep.reason = "shape-mismatch"
-        rep.failure = f"{unavailable}: committed {shape} vs bd {mode}\n{probe.describe()}"
-    else:
-        rep.reason, rep.failure = "mode-probe-failed", probe.describe()
+    rep.replicated = False
+    rep.reason = "identity-unavailable"
+    rep.failure = (
+        f"{unavailable}: only `lotan tracker commit` resolves the tracker identity "
+        "(shape, server_host and server_port from ~/.lotan/overlay/config.toml, "
+        "the database from .beads/metadata.json); install or update lotan. "
+        "Nothing probed."
+    )
     return rep
 
 
@@ -220,7 +189,7 @@ def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replicati
     binary = binary or shutil.which("lotan") or shutil.which("shachar") or ""
     if not binary:
         rep.reason = "lotan-unavailable"
-        return _verify_probe(repo, rep)
+        return _identity_unavailable(rep)
     argv = [
         binary,
         "tracker",
@@ -239,7 +208,7 @@ def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replicati
     parsed = _parse_json(ran.stdout)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("durable"), bool):
         rep.reason = "lotan-too-old"
-        return _verify_probe(repo, rep)
+        return _identity_unavailable(rep)
     rep.replicated = parsed["durable"]
     rep.reason = str(parsed.get("reason", ""))
     if isinstance(extra := parsed.get("attempts"), list):
@@ -376,12 +345,137 @@ def close(repo: Path, bead: str, reason: str, note_file: Path | None = None) -> 
         args += ["--reason", reason]
     reread = _write_or_reread(repo, args, bead, "closed", "close-failed")
     rep = replicate(repo, f"close {bead}", "handoff", bead)
-    return (EXIT_OK if rep.replicated else EXIT_UNREPLICATED), {
-        "action": "close",
-        "bead": bead,
-        **asdict(rep),
-        **reread,
-    }
+    result = {"action": "close", "bead": bead, **asdict(rep), **reread}
+    try:  # best-effort: handoff cleanup must never change close's outcome
+        removed, errors = _cleanup_bead_handoffs(bead)
+    except Exception as exc:
+        removed, errors = [], [f"handoff cleanup failed: {exc}"]
+    if removed:
+        result["handoffs_removed"] = removed
+    if errors:
+        result["handoff_cleanup_errors"] = [_scrub(e) for e in errors]
+    return (EXIT_OK if rep.replicated else EXIT_UNREPLICATED), result
+
+
+def _read_frontmatter_bead(path: str) -> str | None:
+    """Return the top-level `bead:` scalar of a `---` YAML frontmatter block, else None."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:  # includes ELOOP when a symlink was swapped in
+        return None
+    try:
+        chunks: list[bytes] = []
+        remaining = _FRONTMATTER_CAP
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    lines = data.decode("utf-8", errors="replace").split("\n")
+    if len(data) >= _FRONTMATTER_CAP:
+        lines.pop()  # the read hit the cap: the last line may be cut off mid-way
+    if not lines or lines[0].rstrip("\r \t") != "---":
+        return None
+    found: str | None = None
+    for raw in lines[1:]:
+        line = raw.rstrip("\r \t")
+        if line in ("---", "..."):
+            return found  # only a closed frontmatter block is trusted
+        if found is not None or not (match := _BEAD_KEY.match(line)):
+            continue
+        value = match.group(1).strip()
+        if quoted := _DOUBLE_QUOTED.match(value):
+            found = re.sub(r"\\(.)", r"\1", quoted.group(1))
+        elif quoted := _SINGLE_QUOTED.match(value):
+            found = quoted.group(1).replace("''", "'")
+        else:
+            found = _INLINE_COMMENT.sub("", value).strip()
+    return None  # unterminated (or cut off by the read cap): never trust
+
+
+def _cleanup_handoffs_dir(
+    directory: str, root_real: Path, bead: str, removed: list[str], errors: list[str]
+) -> None:
+    try:
+        with os.scandir(directory) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError as exc:
+        errors.append(f"scan {directory}: {exc}")
+        return
+    for entry in entries:
+        if not entry.name.endswith(".md"):
+            continue
+        try:
+            if entry.is_symlink():
+                errors.append(f"refused symlink {entry.path}")
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            if not Path(os.path.realpath(entry.path)).is_relative_to(root_real):
+                errors.append(f"refused path outside handoffs root {entry.path}")
+                continue
+            if _read_frontmatter_bead(entry.path) != bead:
+                continue
+            try:
+                os.unlink(entry.path)
+            except FileNotFoundError:
+                continue
+            removed.append(entry.path)
+        except OSError as exc:
+            errors.append(f"{entry.path}: {exc}")
+
+
+def _cleanup_bead_handoffs(bead: str) -> tuple[list[str], list[str]]:
+    """Delete session handoffs whose frontmatter `bead:` equals `bead` (never follows symlinks)."""
+    removed: list[str] = []
+    errors: list[str] = []
+    lotan_dir = Path.home() / ".lotan"
+    root = lotan_dir / "handoffs"
+    try:
+        root_stat = root.lstat()
+    except FileNotFoundError:
+        return removed, errors
+    except OSError as exc:
+        return removed, [f"{root}: {exc}"]
+    if lotan_dir.is_symlink() or stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+        return removed, [f"refused handoffs root {root}: symlink or not a directory"]
+    root_real = Path(os.path.realpath(root))
+    try:
+        with os.scandir(root) as it:
+            projects = sorted(it, key=lambda e: e.name)
+    except OSError as exc:
+        return removed, [f"scan {root}: {exc}"]
+    for project in projects:
+        try:
+            if project.is_symlink():
+                errors.append(f"refused symlink {project.path}")
+                continue
+            if not project.is_dir(follow_symlinks=False):
+                continue
+        except OSError as exc:
+            errors.append(f"{project.path}: {exc}")
+            continue
+        _cleanup_handoffs_dir(project.path, root_real, bead, removed, errors)
+        archive = os.path.join(project.path, "archive")
+        try:
+            archive_mode = os.lstat(archive).st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            errors.append(f"{archive}: {exc}")
+            continue
+        if stat.S_ISLNK(archive_mode):
+            errors.append(f"refused symlink {archive}")
+        elif stat.S_ISDIR(archive_mode):
+            _cleanup_handoffs_dir(archive, root_real, bead, removed, errors)
+    return removed, errors
 
 
 def sync(repo: Path, message: str, point: str = "handoff", bead: str = "") -> tuple[int, dict]:

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -41,8 +42,29 @@ const (
 	// AlertsWakeMCPPoll: a transport "mcp" source is due; Go does not speak
 	// MCP, so the LLM polls it on the flow's cadence.
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
-	// AlertsWakeSourceDown: a source failed several polls in a row.
+	// AlertsWakeSourceDown: a source failed several polls in a row, has a stale
+	// MCP watermark, has no resolvable target repository, or is reported
+	// unavailable by the supervisor LLM after its MCP poll failed. Flow and
+	// LLM share this kind so they deduplicate into one open escalation per
+	// source+reason. When the alerts really cannot be read (AlertsReasonBlind) it is
+	// sev1: nothing else would report an incident.
 	AlertsWakeSourceDown = "alert-source-unavailable"
+	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
+	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
+	// resolves only escalations the hub's own AlertsFlow emitted and never
+	// closes escalations emitted by a local supervisor's AlertsFlow or CLI. The
+	// "alerts@hub|" origin marker sits outside the local "alerts|..." key
+	// grammar, so no local source name (including "hub") can collide with it.
+	AlertsHubDedupPrefix = AlertsFlowName + "@hub|" + AlertsWakeSourceDown + "|"
+)
+
+// Standard reasons carried in Target "<source>|<reason>" and Facts["reason"]
+// for unavailable or unroutable alert sources.
+const (
+	AlertsReasonPollFailed       = "poll-failed"
+	AlertsReasonStaleWatermark   = "stale-watermark"
+	AlertsReasonNoTargetRepo     = "no-target-repo"
+	AlertsReasonMCPServerMissing = "mcp-server-missing"
 )
 
 const (
@@ -67,6 +89,8 @@ const (
 	alertBeadLabelPrefix = "alert-fp:"
 	// alertsFieldBytes caps untrusted text stored in state or a comment.
 	alertsFieldBytes = 256
+	// alertsMaxUnroutableChannels caps tracked unroutable channel names per source.
+	alertsMaxUnroutableChannels = 32
 )
 
 // AlertBead is one open bead as the flow reads it for dedup.
@@ -113,10 +137,16 @@ type AlertsIngestResult struct {
 	// Received is the number of messages supplied to IngestMessages.
 	Received int
 	// Processed is the number of messages newly handled without error,
-	// including filtered ones (excluded channels or unmapped repos).
+	// including excluded channels and dropped unroutable-channel alerts.
 	Processed int
 	// Wakes are the WakeExceptions emitted for this batch.
 	Wakes []WakeException
+	// Cleared lists the causes the batch reported gone (Env.Clear): an alert
+	// resolved in the batch, or one quiet past the quiet window (marked
+	// QuietCleared). It is sorted and without repeats; nil when none. The
+	// caller closes the open escalations whose Cause is listed
+	// (ClosesOnClear: a quiet clear closes no sev1).
+	Cleared []string
 }
 
 // AlertsFlow is the deterministic Alert Watch: it polls http and command
@@ -143,6 +173,11 @@ type AlertsFlow struct {
 	// GuardrailsForRepo, when non-nil, returns per-repository guardrails whose
 	// NeverUnattended tokens apply alongside env.Guardrails.NeverUnattended.
 	GuardrailsForRepo func(repo string) config.Guardrails
+	// WebhookSource, when non-nil, returns the current AlertSource routing
+	// config for a push webhook name (and false when disabled or removed).
+	// Tick uses it to reconcile stored webhook:* unroutable-channel state and
+	// keep no-target-repo level wakes emitted until routing is fixed.
+	WebhookSource func(name string) (config.AlertSource, bool)
 
 	mu       sync.Mutex
 	localMu  sync.Mutex
@@ -160,6 +195,13 @@ func (a *AlertsFlow) Enabled(cfg config.Supervisor) bool { return cfg.Alerts.Ena
 func (a *AlertsFlow) Interval(cfg config.Supervisor) time.Duration {
 	return time.Duration(cfg.Alerts.PollIntervalSeconds) * time.Second
 }
+
+// LevelKinds implements LevelFlow: alert-source-unavailable is re-emitted on
+// every tick while the source remains unavailable, so the runner or hub closes
+// its escalation automatically once the source recovers.
+func (*AlertsFlow) LevelKinds() []string { return []string{AlertsWakeSourceDown} }
+
+var _ LevelFlow = (*AlertsFlow)(nil)
 
 // Tick implements Flow. It polls every enabled source once and returns only
 // the exceptions that need the LLM; a quiet tick returns nil, nil.
@@ -194,13 +236,28 @@ func (a *AlertsFlow) tickStore(ctx context.Context, env Env, now time.Time) ([]W
 		}
 	}
 
-	// Prune only disabled poll:* keys; webhook:* state is never pruned by Tick.
+	// Reconcile stored webhook:* unroutable-channel state so hub level pruning
+	// never closes an open webhook no-target-repo escalation while routing is
+	// still missing, and prune disabled poll:* keys (webhook:* state is never
+	// pruned by Tick).
 	keys, err := a.StateStore.ListSources(ctx)
 	if err != nil {
 		logf(env, "alerts: listing stored sources: %v", err)
+		env.unobserved("")
 		errs = append(errs, fmt.Errorf("listing stored sources: %w", err))
 	} else {
+		slices.Sort(keys)
 		for _, k := range keys {
+			if strings.HasPrefix(k, alertsWebhookKeyPrefix) {
+				w, werr := a.tickStoreWebhook(ctx, env, k, now)
+				wakes = append(wakes, w...)
+				if werr != nil {
+					logf(env, "alerts: webhook %s: %v", k, werr)
+					env.unobserved("")
+					errs = append(errs, fmt.Errorf("webhook %s: %w", k, werr))
+				}
+				continue
+			}
 			if !strings.HasPrefix(k, alertsPollKeyPrefix) {
 				continue
 			}
@@ -229,6 +286,7 @@ func (a *AlertsFlow) tickStoreSource(ctx context.Context, env Env, name, stateKe
 
 	ss, err := loadAlertSourceState(ctx, a.StateStore, stateKey, env)
 	if err != nil {
+		env.unobserved("")
 		return nil, err
 	}
 	before, _ := json.Marshal(ss)
@@ -238,9 +296,7 @@ func (a *AlertsFlow) tickStoreSource(ctx context.Context, env Env, name, stateKe
 		pollErr error
 	)
 	if src.Transport == "mcp" {
-		if w, ok := a.mcpWake(env, name, src, ss, now); ok {
-			wakes = append(wakes, w)
-		}
+		wakes = a.tickMCPSource(env, name, src, ss, now)
 	} else {
 		wakes, pollErr = a.pollSource(ctx, env, a.Home, name, src, ss, now)
 	}
@@ -248,10 +304,62 @@ func (a *AlertsFlow) tickStoreSource(ctx context.Context, env Env, name, stateKe
 	after, _ := json.Marshal(ss)
 	if string(before) != string(after) {
 		if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+			env.unobserved("")
 			return nil, err
 		}
 	}
 	return wakes, pollErr
+}
+
+func (a *AlertsFlow) tickStoreWebhook(ctx context.Context, env Env, stateKey string, now time.Time) ([]WakeException, error) {
+	name := strings.TrimPrefix(stateKey, alertsWebhookKeyPrefix)
+	unlock := a.lockKey(stateKey)
+	defer unlock()
+
+	ss, err := loadAlertSourceState(ctx, a.StateStore, stateKey, env)
+	if err != nil {
+		return nil, err
+	}
+	before, _ := json.Marshal(ss)
+	// Webhook alerts are pushed, never polled, so a quiet alert is the only
+	// way a non-critical one ends without a resolve message.
+	ss.expireQuiet(env, name, now)
+	if !ss.hasUnroutable() {
+		after, _ := json.Marshal(ss)
+		if string(before) != string(after) {
+			if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}
+	src, ok := a.lookupWebhookSource(env, name)
+	if !ok {
+		ss.UnroutableChannels = nil
+		ss.UnroutableOverflow = 0
+	} else {
+		ss.reconcileUnroutableChannels(src, env.RepoRoot)
+	}
+	after, _ := json.Marshal(ss)
+	if string(before) != string(after) {
+		if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+			return nil, err
+		}
+	}
+	if !ss.hasUnroutable() {
+		return nil, nil
+	}
+	return []WakeException{a.unroutableChannelsWake(env.RepoRoot, name, src, ss)}, nil
+}
+
+func (a *AlertsFlow) lookupWebhookSource(env Env, name string) (config.AlertSource, bool) {
+	if a.WebhookSource != nil {
+		return a.WebhookSource(name)
+	}
+	if s, ok := env.Config.Alerts.Sources[name]; ok && s.Enabled {
+		return s, true
+	}
+	return config.AlertSource{}, false
 }
 
 func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]WakeException, error) {
@@ -286,9 +394,7 @@ func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]W
 		src := cfg.Sources[name]
 		ss := st.source(name)
 		if src.Transport == "mcp" {
-			if w, ok := a.mcpWake(env, name, src, ss, now); ok {
-				wakes = append(wakes, w)
-			}
+			wakes = append(wakes, a.tickMCPSource(env, name, src, ss, now)...)
 			continue
 		}
 		w, err := a.pollSource(ctx, env, home, name, src, ss, now)
@@ -299,14 +405,39 @@ func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]W
 		}
 	}
 	// A poll source configured out of existence takes its watermark with it;
-	// webhook:* keys are never pruned by Tick.
+	// webhook:* keys are never pruned by Tick, and any stored unroutable
+	// webhook channels keep their no-target-repo escalation open until fixed.
+	var webhookKeys []string
 	for key := range st.Sources {
 		if strings.HasPrefix(key, alertsWebhookKeyPrefix) {
+			webhookKeys = append(webhookKeys, key)
 			continue
 		}
 		name := strings.TrimPrefix(key, alertsPollKeyPrefix)
 		if s, ok := cfg.Sources[name]; !ok || !s.Enabled {
 			delete(st.Sources, key)
+		}
+	}
+	slices.Sort(webhookKeys)
+	for _, key := range webhookKeys {
+		ss := st.Sources[key]
+		if ss == nil {
+			continue
+		}
+		name := strings.TrimPrefix(key, alertsWebhookKeyPrefix)
+		ss.expireQuiet(env, name, now)
+		if !ss.hasUnroutable() {
+			continue
+		}
+		src, ok := a.lookupWebhookSource(env, name)
+		if !ok {
+			ss.UnroutableChannels = nil
+			ss.UnroutableOverflow = 0
+			continue
+		}
+		ss.reconcileUnroutableChannels(src, env.RepoRoot)
+		if ss.hasUnroutable() {
+			wakes = append(wakes, a.unroutableChannelsWake(env.RepoRoot, name, src, ss))
 		}
 	}
 
@@ -342,6 +473,24 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 	}
 	lookback := alertsLookback(env.Config.Alerts)
 
+	// Collect the causes this batch clears for the result, and still tell the
+	// caller's own Clear.
+	var cleared []string
+	outerClear := env.Clear
+	env.Clear = func(cause string) {
+		if cause != "" && !slices.Contains(cleared, cause) {
+			cleared = append(cleared, cause)
+		}
+		if outerClear != nil {
+			outerClear(cause)
+		}
+	}
+	finish := func(res AlertsIngestResult) AlertsIngestResult {
+		slices.Sort(cleared)
+		res.Cleared = slices.Clone(cleared)
+		return res
+	}
+
 	if a.StateStore != nil {
 		unlock := a.lockKey(stateKey)
 		defer unlock()
@@ -352,6 +501,8 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 		}
 		before, _ := json.Marshal(ss)
 		res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+		ss.expireQuiet(env, sourceName, now)
+		res = finish(res)
 		ss.prune(now, lookback)
 		after, _ := json.Marshal(ss)
 		if string(before) != string(after) {
@@ -383,6 +534,8 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 	before, _ := json.Marshal(st)
 	ss := st.source(stateKey)
 	res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+	ss.expireQuiet(env, sourceName, now)
+	res = finish(res)
 	ss.prune(now, lookback)
 	after, _ := json.Marshal(st)
 	if string(before) != string(after) {
@@ -450,15 +603,172 @@ func (a *AlertsFlow) feedClient(home string) *AlertsFeedClient {
 	return a.FeedClient
 }
 
-// mcpWake emits the scheduled alerts-mcp-poll wake when the source's cadence
-// has elapsed. The wake's dedup key carries the poll time so the registry
-// never suppresses a due poll.
-func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) (WakeException, bool) {
-	interval := time.Duration(env.Config.Alerts.PollIntervalSeconds) * time.Second
-	if last, ok := parseTime(ss.LastPolledAt); ok && now.Sub(last) < interval-interval/10 {
-		return WakeException{}, false
+// sourceHasNoTargetRepo reports whether src has no target_repo, no non-empty
+// channel_repos entry, and no supervisor RepoRoot fallback.
+func sourceHasNoTargetRepo(src config.AlertSource, repoRoot string) bool {
+	if strings.TrimSpace(src.TargetRepo) != "" || strings.TrimSpace(repoRoot) != "" {
+		return false
 	}
+	for _, repo := range src.ChannelRepos {
+		if strings.TrimSpace(repo) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *AlertsFlow) sourceUnavailableWake(repo, name, reason, summary string, facts map[string]any) WakeException {
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	facts["source"] = name
+	facts["reason"] = reason
+	if AlertsReasonBlind(reason) {
+		// Alerts that cannot be read hide every other incident: nothing else
+		// would report a sev1, so this one is.
+		facts[FactAtRisk] = []string{AtRiskProduction}
+		facts[FactImpact] = "Alerts from source " + name + " cannot be read: a new incident would go unreported"
+	}
+	dedupKey := strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name, reason}, "|")
+	if a.StateStore != nil {
+		dedupKey = AlertsHubDedupPrefix + name + "|" + reason
+	}
+	return WakeException{
+		Kind:     AlertsWakeSourceDown,
+		Severity: WakeEscalate,
+		Repo:     repo,
+		Target:   name + "|" + reason,
+		Summary:  summary,
+		Facts:    facts,
+		DedupKey: dedupKey,
+	}
+}
+
+// AlertsReasonBlind reports whether an alert-source-unavailable reason means the
+// source's alerts really cannot be read (a poll failed, or the supervisor's MCP
+// poll never advanced the watermark), as opposed to a configuration gap such
+// as no target repository.
+func AlertsReasonBlind(reason string) bool {
+	switch reason {
+	case AlertsReasonPollFailed, AlertsReasonStaleWatermark, AlertsReasonMCPServerMissing:
+		return true
+	}
+	return false
+}
+
+// mcpWatermarkSignature returns a canonical digest of the supervisor-owned MCP
+// watermark fields (channels, last_acked_at, cursor), or "" when no watermark
+// has been recorded yet.
+func mcpWatermarkSignature(ss *alertsSourceState) string {
+	payload := map[string]any{}
+	if ss.Cursor != "" {
+		payload["cursor"] = ss.Cursor
+	}
+	for _, key := range []string{"channels", "last_acked_at"} {
+		raw, ok := ss.Extra[key]
+		if !ok || len(raw) == 0 {
+			continue
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			if strings.TrimSpace(tv) == "" {
+				continue
+			}
+		case map[string]any:
+			if len(tv) == 0 {
+				continue
+			}
+		}
+		payload[key] = v
+	}
+	if len(payload) == 0 {
+		return ""
+	}
+	canonical, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:8])
+}
+
+// tickMCPSource checks target-repo routability, tracks whether the supervisor
+// advanced the MCP source's watermark since the last alerts-mcp-poll wake on
+// the local path (StateStore == nil, where alerts-state.json is shared as the
+// ack channel), and emits the scheduled alerts-mcp-poll wake plus any
+// alert-source-unavailable level wake when the source has no target repo or
+// its watermark stays stale for alertsSourceDownAfter poll intervals.
+func (a *AlertsFlow) tickMCPSource(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) []WakeException {
+	if sourceHasNoTargetRepo(src, env.RepoRoot) {
+		ss.MCPWakePending = false
+		ss.MCPUnackedPolls = 0
+		ss.LastAckWatermark = mcpWatermarkSignature(ss)
+		return []WakeException{a.sourceUnavailableWake(
+			env.RepoRoot, name, AlertsReasonNoTargetRepo,
+			fmt.Sprintf("Alert source %s has no target_repo or channel_repos configured", name),
+			map[string]any{"transport": src.Transport, "server": src.Server},
+		)}
+	}
+
+	// Hub-hosted AlertsFlow (StateStore != nil) has no supervisor-to-hub ack
+	// channel writing hub_flow_state, so stale-watermark tracking applies only
+	// to local alerts-state.json mode. A watermark that stops advancing is how
+	// a failed MCP poll shows, whatever [supervisor.runtime.mcp_servers] says:
+	// a harness (agy) may get the server from its own configuration.
+	trackStale := a.StateStore == nil
+	curWM := ""
+	if trackStale {
+		curWM = mcpWatermarkSignature(ss)
+		if curWM != "" && curWM != ss.LastAckWatermark {
+			ss.MCPWakePending = false
+			ss.MCPUnackedPolls = 0
+			ss.LastAckWatermark = curWM
+		}
+	}
+
+	var wakes []WakeException
+	interval := time.Duration(env.Config.Alerts.PollIntervalSeconds) * time.Second
+	last, hasLast := parseTime(ss.LastPolledAt)
+	if !hasLast || now.Sub(last) >= interval-interval/10 {
+		if trackStale {
+			if !hasLast {
+				ss.LastAckWatermark = curWM
+				ss.MCPUnackedPolls = 0
+			} else if ss.MCPWakePending {
+				ss.MCPUnackedPolls++
+			}
+		}
+		wakes = append(wakes, a.buildMCPWake(env, name, src, ss, now, trackStale))
+	}
+
+	if trackStale && ss.MCPUnackedPolls >= alertsSourceDownAfter {
+		wakes = append(wakes, a.sourceUnavailableWake(
+			env.RepoRoot, name, AlertsReasonStaleWatermark,
+			fmt.Sprintf("Alert source %s watermark has not advanced for %d poll intervals", name, ss.MCPUnackedPolls),
+			map[string]any{
+				"transport":      src.Transport,
+				"server":         src.Server,
+				"unacked_polls":  ss.MCPUnackedPolls,
+				"last_polled_at": ss.LastPolledAt,
+			},
+		))
+	}
+	return wakes
+}
+
+// buildMCPWake builds the scheduled alerts-mcp-poll wake and, when trackStale
+// is true, marks a poll wake pending until the supervisor advances the
+// source's watermark. The wake's dedup key carries the poll time so the
+// registry never suppresses a due poll.
+func (a *AlertsFlow) buildMCPWake(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time, trackStale bool) WakeException {
 	ss.LastPolledAt = now.Format(time.RFC3339)
+	if trackStale {
+		ss.MCPWakePending = true
+	}
 	mode, maxPrio := effectiveDrain(env.Config.Alerts, src)
 	repo := targetRepo(src, "", env.RepoRoot)
 	neverUnattended := a.neverUnattendedForRepo(env, repo)
@@ -471,6 +781,11 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		"drain_mode":            mode,
 		"never_unattended":      neverUnattended,
 		"state_lock":            alertsLockName,
+	}
+	if a.StateStore == nil {
+		if home, err := a.localHome(); err == nil {
+			facts["state_file"] = config.SupervisorAlertsStatePath(home)
+		}
 	}
 	if src.TargetRepo != "" {
 		facts["target_repo"] = src.TargetRepo
@@ -492,12 +807,22 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		Summary:  "Alert source " + name + " uses the mcp transport; poll it per the alerts skill",
 		Facts:    facts,
 		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeMCPPoll, name, ss.LastPolledAt}, "|"),
-	}, true
+	}
 }
 
 // pollSource polls one http or command source and applies every message in
-// it. It advances the watermark only when every message was handled.
+// it. It advances the watermark when all messages were applied without error.
 func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) ([]WakeException, error) {
+	if sourceHasNoTargetRepo(src, env.RepoRoot) {
+		ss.Failures = 0
+		ss.UnroutableChannels = nil
+		ss.UnroutableOverflow = 0
+		return []WakeException{a.sourceUnavailableWake(
+			env.RepoRoot, name, AlertsReasonNoTargetRepo,
+			fmt.Sprintf("Alert source %s has no target_repo or channel_repos configured", name),
+			map[string]any{"transport": src.Transport},
+		)}, nil
+	}
 	poll := a.Poll
 	if poll == nil {
 		client := a.feedClient(home)
@@ -513,18 +838,19 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 	feed, err := poll(ctx, src, since)
 	if err != nil {
 		ss.Failures++
-		if ss.Failures == alertsSourceDownAfter {
-			return []WakeException{{
-				Kind:     AlertsWakeSourceDown,
-				Severity: WakeEscalate,
-				Repo:     env.RepoRoot,
-				Target:   name,
-				Summary:  fmt.Sprintf("Alert source %s failed %d polls in a row", name, ss.Failures),
-				Facts:    map[string]any{"source": name, "transport": src.Transport, "error": Scrub(err.Error(), alertsFieldBytes)},
-				DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name}, "|"),
-			}}, err
+		var wakes []WakeException
+		if ss.Failures >= alertsSourceDownAfter {
+			wakes = append(wakes, a.sourceUnavailableWake(
+				env.RepoRoot, name, AlertsReasonPollFailed,
+				fmt.Sprintf("Alert source %s failed %d polls in a row", name, ss.Failures),
+				map[string]any{"transport": src.Transport, "error": Scrub(err.Error(), alertsFieldBytes), "failures": ss.Failures},
+			))
 		}
-		return nil, err
+		ss.reconcileUnroutableChannels(src, env.RepoRoot)
+		if ss.hasUnroutable() {
+			wakes = append(wakes, a.unroutableChannelsWake(env.RepoRoot, name, src, ss))
+		}
+		return wakes, err
 	}
 	ss.Failures = 0
 	ss.LastPolledAt = now.Format(time.RFC3339)
@@ -533,6 +859,9 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 	if applyErr == nil && feed.Cursor != "" {
 		ss.Cursor = feed.Cursor
 	}
+	// Only a successful poll observed the source, so only then is silence
+	// evidence that a non-critical alert is over.
+	ss.expireQuiet(env, name, now)
 	ss.prune(now, lookback)
 	return res.Wakes, applyErr
 }
@@ -551,11 +880,75 @@ func (a *AlertsFlow) applyMessages(ctx context.Context, env Env, name string, sr
 			processed++
 		}
 	}
+	ss.reconcileUnroutableChannels(src, env.RepoRoot)
+	if ss.hasUnroutable() {
+		run.wakes = append(run.wakes, a.unroutableChannelsWake(env.RepoRoot, name, src, ss))
+	}
 	return AlertsIngestResult{
 		Received:  len(feed.Messages),
 		Processed: processed,
 		Wakes:     run.wakes,
 	}, errors.Join(errs...)
+}
+
+func (a *AlertsFlow) unroutableChannelsWake(repo, name string, src config.AlertSource, ss *alertsSourceState) WakeException {
+	keys := make([]string, 0, len(ss.UnroutableChannels))
+	for ch := range ss.UnroutableChannels {
+		keys = append(keys, ch)
+	}
+	slices.Sort(keys)
+
+	totalDropped := ss.UnroutableOverflow
+	display := make([]string, 0, len(keys))
+	details := make([]map[string]any, 0, len(keys))
+	for _, ch := range keys {
+		entry := ss.UnroutableChannels[ch]
+		if entry == nil {
+			continue
+		}
+		disp := ch
+		if disp == "" {
+			disp = "(unnamed)"
+		}
+		display = append(display, disp)
+		totalDropped += entry.Dropped
+		d := map[string]any{
+			"channel": disp,
+			"dropped": entry.Dropped,
+		}
+		if entry.LastAlertName != "" {
+			d["last_alert_name"] = entry.LastAlertName
+		}
+		if entry.LastAlertID != "" {
+			d["last_alert_id"] = entry.LastAlertID
+		}
+		details = append(details, d)
+	}
+
+	var summary string
+	switch {
+	case len(display) == 1 && ss.UnroutableOverflow == 0:
+		summary = fmt.Sprintf("Alert source %s: %d alert(s) dropped in channel %s: no target repo", name, totalDropped, display[0])
+	case len(display) > 1 && ss.UnroutableOverflow == 0:
+		summary = fmt.Sprintf("Alert source %s: %d alert(s) dropped in channels %s: no target repo", name, totalDropped, strings.Join(display, ", "))
+	case len(display) > 0 && ss.UnroutableOverflow > 0:
+		summary = fmt.Sprintf("Alert source %s: %d alert(s) dropped in channels %s (+%d overflow alert(s) in unlisted channels): no target repo", name, totalDropped, strings.Join(display, ", "), ss.UnroutableOverflow)
+	default:
+		summary = fmt.Sprintf("Alert source %s: %d overflow alert(s) dropped in unlisted channels: no target repo", name, ss.UnroutableOverflow)
+	}
+
+	facts := map[string]any{
+		"transport":     src.Transport,
+		"channels":      display,
+		"dropped_count": totalDropped,
+	}
+	if len(details) > 0 {
+		facts["unroutable_channels"] = details
+	}
+	if ss.UnroutableOverflow > 0 {
+		facts["overflow_dropped"] = ss.UnroutableOverflow
+	}
+	return a.sourceUnavailableWake(repo, name, AlertsReasonNoTargetRepo, summary, facts)
 }
 
 func (a *AlertsFlow) neverUnattendedForRepo(env Env, repo string) []string {
@@ -622,7 +1015,8 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 	}
 	repo := targetRepo(r.src, channel, r.env.RepoRoot)
 	if repo == "" {
-		logf(r.env, "alerts: source %s: no target repo for channel %q; skipping", r.name, channel)
+		logf(r.env, "alerts: source %s: no target repo for channel %q; dropping alert and escalating", r.name, channel)
+		r.ss.recordUnroutable(channel, m.Title, id, r.now)
 		r.ss.markProcessed(id, r.now)
 		return true, nil
 	}
@@ -660,8 +1054,18 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 			}
 		}
 		delete(r.ss.Alerts, key)
+		r.env.ClearCause(alertCause(r.name, key))
 		r.ss.markProcessed(id, r.now)
 		return true, nil
+	}
+	// A firing alert whose severity rank rose under the same key is worse:
+	// it wakes again (so an answered escalation of it reopens with what
+	// changed) whatever the branch below would otherwise do.
+	prevSeverity := as.AlertSeverity
+	worsened := false
+	if sev := normWord(m.Severity); sev != "" {
+		worsened = prevSeverity != "" && alertRank(sev) > alertRank(prevSeverity)
+		as.AlertSeverity = sev
 	}
 
 	as.Pending++
@@ -691,7 +1095,15 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 				r.wakes = append(r.wakes, r.recurringNoiseWake(m, channel, repo, fp, key, bead, as))
 				as.OccurrencesSinceWake = 0
 				as.LastWakeAt = r.now.Format(time.RFC3339)
+				worsened = false // this wake already carries the worse severity
 			}
+		}
+		if worsened {
+			w := r.recurringNoiseWake(m, channel, repo, fp, key, bead, as)
+			markWorsened(&w, prevSeverity, as.AlertSeverity)
+			r.wakes = append(r.wakes, w)
+			as.OccurrencesSinceWake = 0
+			as.LastWakeAt = r.now.Format(time.RFC3339)
 		}
 	case !as.Woken:
 		as.Woken = true
@@ -699,11 +1111,27 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 		as.OccurrencesSinceWake = 0
 		as.LastWakeAt = r.now.Format(time.RFC3339)
 		r.wakes = append(r.wakes, r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen))
+	case worsened:
+		as.TotalOccurrences++
+		as.LastWakeAt = r.now.Format(time.RFC3339)
+		w := r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen)
+		markWorsened(&w, prevSeverity, as.AlertSeverity)
+		r.wakes = append(r.wakes, w)
 	default:
 		as.TotalOccurrences++
 	}
 	r.ss.markProcessed(id, r.now)
 	return true, nil
+}
+
+// markWorsened turns w into the wake of an alert whose severity rose from
+// prev to next under the same key: it says so, records the previous severity
+// and gets a dedup key of its own, so the registry does not suppress it as a
+// repeat of the episode's first wake.
+func markWorsened(w *WakeException, prev, next string) {
+	w.Summary = fmt.Sprintf("Alert severity rose %s->%s: %s", prev, next, w.Summary)
+	w.Facts["previous_alert_severity"] = prev
+	w.DedupKey += "|worse:" + next
 }
 
 // newAlertWake builds the one-shot wake for a brand-new firing alert. The
@@ -741,6 +1169,7 @@ func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, fi
 		facts["never_unattended_hit"] = tok
 	}
 	facts["admit"] = admit
+	r.addSeverityFacts(facts, m, key)
 	return WakeException{
 		Kind:     AlertsWakeNewAlert,
 		Severity: WakeActionable,
@@ -785,6 +1214,7 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 	if r.src.ParentEpic != "" {
 		facts["parent_epic"] = r.src.ParentEpic
 	}
+	r.addSeverityFacts(facts, m, key)
 	return WakeException{
 		Kind:     AlertsWakeRecurringNoise,
 		Severity: WakeEscalate,
@@ -794,6 +1224,104 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 		Facts:    facts,
 		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeRecurringNoise, r.name, bead.ID, key, nowStr}, "|"),
 	}
+}
+
+// addSeverityFacts stamps the facts Classify, Subject and Cause read: the
+// alert's cause and key, and what a storage or backup fault puts at risk. It
+// is fact-driven: a failing disk or pool, scrub errors, or a stale or failed
+// backup names redundancy and data whatever severity word the alert carries
+// (missing and unknown words included), so it is a sev1; any other paging
+// alert is left to Classify's default (production).
+func (r *alertsRun) addSeverityFacts(facts map[string]any, m AlertsFeedMessage, key string) {
+	addAlertSeverityFacts(facts, r.name, m, key)
+}
+
+func addAlertSeverityFacts(facts map[string]any, source string, m AlertsFeedMessage, key string) {
+	facts[FactCause] = alertCause(source, key)
+	facts[FactAlertKey] = key
+	// The alert's own words judge it, never its channel's name: any "error"
+	// alert in a channel such as alerts-backup is no storage fault.
+	if storageFault(alertPages(m.Severity), m.Title, m.Body) {
+		facts[FactAtRisk] = []string{AtRiskRedundancy, AtRiskData}
+		facts[FactImpact] = "Storage or backup fault (pool, disk, scrub or backup): redundancy or data may be at risk: " + Scrub(m.Title, alertsFieldBytes)
+	}
+}
+
+// AlertSev1Wake is the wake a firing push alert m of source raises when its
+// facts (AlertsFlow's: severity word, state, storage or backup fault) classify
+// sev1, for a host that hands the alert to another flow (the defects flow)
+// instead of AlertsFlow: a critical alert must still reach the operator. Its
+// cause and subject are the ones AlertsFlow gives the alert, and repo is the
+// alert's repository. ok is false for a resolved or non-sev1 alert.
+func AlertSev1Wake(source string, m AlertsFeedMessage, repo string) (w WakeException, ok bool) {
+	if alertResolved(m) {
+		return WakeException{}, false
+	}
+	channel := cmp.Or(m.ChannelName, m.ChannelID)
+	key := alertKey(source, alertFingerprint(source, m, channel))
+	facts := map[string]any{
+		"source": source, "channel": channel, "message_id": m.ID, "timestamp": m.Timestamp,
+		"title": m.Title, "body": m.Body, "url": m.URL,
+		FactAlertSeverity: m.Severity, FactAlertState: m.State,
+	}
+	addAlertSeverityFacts(facts, source, m, key)
+	if sev, _, _ := Classify(AlertsFlowName, AlertsWakeNewAlert, WakeEscalate, facts); sev != Sev1 {
+		return WakeException{}, false
+	}
+	return WakeException{
+		Kind: AlertsWakeNewAlert, Severity: WakeEscalate, Repo: repo, Target: key,
+		Summary:  fmt.Sprintf("Sev1 alert on %s/%s: %s", source, channel, m.Title),
+		Facts:    facts,
+		DedupKey: strings.Join([]string{AlertsFlowName, "sev1-alert", source, key}, "|"),
+	}, true
+}
+
+// AlertResolvedCause is the cause a resolved push alert m of source clears
+// (the one AlertSev1Wake and AlertsFlow give it); ok is false when m is not
+// resolved.
+func AlertResolvedCause(source string, m AlertsFeedMessage) (cause string, ok bool) {
+	if !alertResolved(m) {
+		return "", false
+	}
+	channel := cmp.Or(m.ChannelName, m.ChannelID)
+	return alertCause(source, alertKey(source, alertFingerprint(source, m, channel))), true
+}
+
+// alertCause is the Cause an alert's wakes carry and the flow clears.
+func alertCause(source, key string) string { return "alert:" + source + "|" + key }
+
+// alertPages reports whether an alert severity word means "page someone"; the
+// same words Classify turns into sev1.
+func alertPages(severity string) bool {
+	return slices.Contains(sev1AlertSeverities, normWord(severity))
+}
+
+// storageFaultRE and storageCapacityRE tell a pool or disk integrity fault
+// from a capacity warning, which risks neither redundancy nor data. Any alert
+// whatever its severity word is a fault when it names storage or backups
+// (storageThingRE) and something wrong with them (storageWrongRE): a failing
+// disk, an unhealthy pool, scrub errors, a stale, too old, missed or failed
+// backup or verification, or one that did not run. A named fault
+// wins over capacity words ("datastore 81% full"). Else a paging alert is a
+// fault on any storageFaultRE word unless it speaks of capacity. Alert names
+// such as ProxmoxSMARTSelfTestFailed or pbs_backup_stale are split into words
+// first.
+var (
+	storageFaultRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|degraded|resilver\w*|faulted|unavail\w*|checksum)\b`)
+	storageThingRE    = regexp.MustCompile(`(?i)\b(pools?|zpool|vdevs?|disks?|drives?|scsi\d*|sata|nvme|smart|raid\w*|sectors?|scrub\w*|resilver\w*|backups?|pbs)\b`)
+	storageWrongRE    = regexp.MustCompile(`(?i)\b(errors?|fail\w*|degraded|faulted|unavail\w*|offline|removed|checksum|corrupt\w*|reallocated|uncorrectable|stale|missing|overdue|unhealthy|too\s+old|(?:did\s+)?not\s+run|didn'?t\s+run|missed)\b`)
+	storageCapacityRE = regexp.MustCompile(`(?i)\b(space|usage|capacity|inodes?|quota)\b|\d\s*%`)
+	camelBoundaryRE   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	acronymBoundaryRE = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
+)
+
+func storageFault(pages bool, texts ...string) bool {
+	text := strings.ReplaceAll(strings.Join(texts, "\n"), "_", " ")
+	text = acronymBoundaryRE.ReplaceAllString(camelBoundaryRE.ReplaceAllString(text, "$1 $2"), "$1 $2")
+	if storageThingRE.MatchString(text) && storageWrongRE.MatchString(text) {
+		return true
+	}
+	return pages && !storageCapacityRE.MatchString(text) && storageFaultRE.MatchString(text)
 }
 
 func (r *alertsRun) channelName(m AlertsFeedMessage) string {
@@ -990,6 +1518,23 @@ type alertsSourceState struct {
 	LastPolledAt string `json:"last_polled_at,omitempty"`
 	// Failures counts consecutive failed polls.
 	Failures int `json:"failures,omitempty"`
+	// MCPWakePending is true after alerts-mcp-poll is emitted until the
+	// supervisor advances the source's watermark.
+	MCPWakePending bool `json:"mcp_wake_pending,omitempty"`
+	// MCPUnackedPolls counts consecutive alerts-mcp-poll intervals elapsed
+	// without the supervisor advancing the source's watermark.
+	MCPUnackedPolls int `json:"mcp_unacked_polls,omitempty"`
+	// LastAckWatermark is the last observed digest of supervisor-owned MCP
+	// watermark state (channels / last_acked_at / cursor).
+	LastAckWatermark string `json:"last_ack_watermark,omitempty"`
+	// UnroutableChannels records wanted channels whose alerts were dropped
+	// because no channel_repos entry, target_repo, or repo fallback matched,
+	// keyed by scrubbed channel name (capped at alertsMaxUnroutableChannels).
+	UnroutableChannels map[string]*unroutableChannelState `json:"unroutable_channels,omitempty"`
+	// UnroutableOverflow counts alerts dropped on additional unroutable
+	// channels beyond alertsMaxUnroutableChannels so the escalation stays open
+	// and reports the overflow until a catch-all route or exclude covers them.
+	UnroutableOverflow int `json:"unroutable_overflow,omitempty"`
 	// Processed maps a handled message id to when, so a poll whose watermark
 	// did not advance never repeats a comment or a wake.
 	Processed map[string]string `json:"processed,omitempty"`
@@ -1019,7 +1564,8 @@ func (ss alertsSourceState) MarshalJSON() ([]byte, error) {
 }
 
 func (ss *alertsSourceState) UnmarshalJSON(data []byte) error {
-	extra, err := unmarshalWithExtra(data, (*alertsSourceStateFields)(ss), "cursor", "last_polled_at", "failures", "processed", "alerts")
+	extra, err := unmarshalWithExtra(data, (*alertsSourceStateFields)(ss),
+		"cursor", "last_polled_at", "failures", "mcp_wake_pending", "mcp_unacked_polls", "last_ack_watermark", "unroutable_channels", "unroutable_overflow", "processed", "alerts")
 	ss.Extra = extra
 	return err
 }
@@ -1062,6 +1608,13 @@ func unmarshalWithExtra(data []byte, v any, known ...string) (map[string]json.Ra
 	return all, nil
 }
 
+type unroutableChannelState struct {
+	Dropped       int    `json:"dropped"`
+	LastAlertName string `json:"last_alert_name,omitempty"`
+	LastAlertID   string `json:"last_alert_id,omitempty"`
+	LastSeen      string `json:"last_seen,omitempty"`
+}
+
 type alertState struct {
 	Name          string `json:"name"`
 	Channel       string `json:"channel"`
@@ -1081,6 +1634,9 @@ type alertState struct {
 	LastWakeAt string `json:"last_wake_at,omitempty"`
 	// TotalOccurrences counts firing deliveries in this episode.
 	TotalOccurrences int `json:"total_occurrences,omitempty"`
+	// AlertSeverity is the provider's severity word of the latest firing
+	// message, lower-cased. A quiet alert that pages never clears on its own.
+	AlertSeverity string `json:"alert_severity,omitempty"`
 }
 
 func (s *alertsState) source(name string) *alertsSourceState {
@@ -1112,6 +1668,117 @@ func (ss *alertsSourceState) markProcessed(id string, now time.Time) {
 		ss.Processed = map[string]string{}
 	}
 	ss.Processed[id] = now.Format(time.RFC3339)
+}
+
+func (ss *alertsSourceState) recordUnroutable(channel, alertName, alertID string, now time.Time) {
+	ch := Scrub(channel, alertsFieldBytes)
+	name := Scrub(alertName, alertsFieldBytes)
+	id := Scrub(alertID, alertsFieldBytes)
+	ts := now.Format(time.RFC3339)
+	if ss.UnroutableChannels == nil {
+		ss.UnroutableChannels = map[string]*unroutableChannelState{}
+	}
+	if entry, ok := ss.UnroutableChannels[ch]; ok {
+		entry.Dropped++
+		if name != "" {
+			entry.LastAlertName = name
+		}
+		if id != "" {
+			entry.LastAlertID = id
+		}
+		entry.LastSeen = ts
+		return
+	}
+	if len(ss.UnroutableChannels) >= alertsMaxUnroutableChannels {
+		ss.UnroutableOverflow++
+		return
+	}
+	ss.UnroutableChannels[ch] = &unroutableChannelState{
+		Dropped:       1,
+		LastAlertName: name,
+		LastAlertID:   id,
+		LastSeen:      ts,
+	}
+}
+
+func (ss *alertsSourceState) hasUnroutable() bool {
+	return len(ss.UnroutableChannels) > 0 || ss.UnroutableOverflow > 0
+}
+
+// reconcileUnroutableChannels removes tracked channels that are now excluded or
+// routed under src and repoRoot, and clears overflow once config routes or
+// excludes every wanted channel.
+func (ss *alertsSourceState) reconcileUnroutableChannels(src config.AlertSource, repoRoot string) {
+	for ch := range ss.UnroutableChannels {
+		if !channelWanted(src, ch) || targetRepo(src, ch, repoRoot) != "" {
+			delete(ss.UnroutableChannels, ch)
+		}
+	}
+	if len(ss.UnroutableChannels) == 0 {
+		ss.UnroutableChannels = nil
+	}
+	if ss.UnroutableOverflow > 0 && allWantedChannelsCovered(src, repoRoot) {
+		ss.UnroutableOverflow = 0
+	}
+}
+
+// allWantedChannelsCovered reports whether every channel accepted by
+// channelWanted(src, ch) is guaranteed to have a target repo or be excluded.
+func allWantedChannelsCovered(src config.AlertSource, repoRoot string) bool {
+	if strings.TrimSpace(src.TargetRepo) != "" || strings.TrimSpace(repoRoot) != "" ||
+		strings.TrimSpace(src.ChannelRepos["*"]) != "" || slices.Contains(src.ExcludeChannels, "*") {
+		return true
+	}
+	if len(src.ChannelPatterns) == 0 {
+		return false
+	}
+	for _, p := range src.ChannelPatterns {
+		if globAny(src.ExcludeChannels, p) {
+			continue
+		}
+		if strings.TrimSpace(src.ChannelRepos[p]) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// expireQuiet reports the cause gone, and forgets the alert, for every
+// non-critical alert with no firing message for the quiet window
+// (supervisor.alerts.quiet_clear_minutes; an unset value keeps the default). An
+// alert whose severity pages never clears this way: it closes only on an
+// explicit resolve or when its bead closes. Nor does an alert with no stored
+// severity (state written before alert_severity existed, or a provider that
+// sends none): it may be critical, so only resolve, bead close or the lookback
+// prune forgets it. source is the alert source's name.
+func (ss *alertsSourceState) expireQuiet(env Env, source string, now time.Time) {
+	if len(ss.Alerts) == 0 {
+		return
+	}
+	mins := env.Config.Alerts.QuietClearMinutes
+	if mins <= 0 {
+		mins = config.DefaultQuietClearMinutes
+	}
+	window := time.Duration(mins) * time.Minute
+	for _, key := range slices.Sorted(maps.Keys(ss.Alerts)) {
+		a := ss.Alerts[key]
+		last, ok := parseTime(a.LastSeen)
+		if !ok || a.AlertSeverity == "" || alertPages(a.AlertSeverity) {
+			continue
+		}
+		// A late-delivered message carries an old timestamp; a wake just sent
+		// for it counts as activity, so a fresh episode is never cleared in the
+		// run that raised it.
+		if woke, ok := parseTime(a.LastWakeAt); ok && woke.After(last) {
+			last = woke
+		}
+		if now.Sub(last) < window {
+			continue
+		}
+		// Silence is not a fix: a quiet clear closes no sev1 (QuietCleared).
+		env.ClearCause(QuietCleared(alertCause(source, key)))
+		delete(ss.Alerts, key)
+	}
 }
 
 // prune drops handled-message ids and silent alerts older than lookback.

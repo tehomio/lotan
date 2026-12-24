@@ -58,8 +58,9 @@ var shimHandlers = map[string]func(*shimIO) int{
 
 // ShimCall is one recorded invocation.
 type ShimCall struct {
-	Args []string `json:"args"`
-	Dir  string   `json:"dir,omitempty"`
+	Args []string          `json:"args"`
+	Dir  string            `json:"dir,omitempty"`
+	Env  map[string]string `json:"env,omitempty"`
 }
 
 // shimIO is one shim invocation's argv, state dir and standard streams.
@@ -666,6 +667,11 @@ type GhState struct {
 	// --repo github.com/tehomio/lotan` serves (internal/update).
 	Releases []GhRelease `json:"releases"`
 	Calls    []ShimCall  `json:"calls"`
+	// ActionsRuns are the raw workflow_runs objects `gh api --include
+	// repos/{owner}/{repo}/actions/runs` returns (newest first), and
+	// ActionsJobs the jobs of each run by decimal run id.
+	ActionsRuns []map[string]any            `json:"actions_runs,omitempty"`
+	ActionsJobs map[string][]map[string]any `json:"actions_jobs,omitempty"`
 }
 
 // GhRelease is one release of the lotan release repository.
@@ -716,6 +722,9 @@ func ghShim(s *shimIO) int {
 				}
 			}
 			return s.fail("no pull requests found for %q", pos[0])
+		}
+		if s.args[0] == "api" && slices.Contains(s.args, "--include") {
+			return st.actionsAPI(s)
 		}
 		if s.args[0] == "api" {
 			sha, ok := commitStatusSHA(s.args[1])
@@ -801,6 +810,28 @@ func (st *GhState) release(s *shimIO) int {
 	if matched == 0 {
 		return s.fail("no assets match the file pattern")
 	}
+	return 0
+}
+
+// actionsAPI answers `gh api --include` for the Actions run list and the jobs
+// of one run attempt: a status line, headers, a blank line and the JSON body.
+func (st *GhState) actionsAPI(s *shimIO) int {
+	path := s.args[len(s.args)-1]
+	var body any
+	switch {
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/actions/runs?"):
+		body = map[string]any{"workflow_runs": st.ActionsRuns}
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/actions/runs/") && strings.Contains(path, "/attempts/"):
+		id, _, _ := strings.Cut(strings.TrimPrefix(path, "repos/{owner}/{repo}/actions/runs/"), "/")
+		body = map[string]any{"jobs": st.ActionsJobs[id]}
+	default:
+		return s.unsupported()
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return s.fail("encode: %v", err)
+	}
+	_, _ = fmt.Fprintf(s.stdout, "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-RateLimit-Remaining: 4000\r\n\r\n%s\n", raw)
 	return 0
 }
 
@@ -928,7 +959,14 @@ func (st *PiState) reply() string {
 func piShim(s *shimIO) int {
 	var reply string
 	code := runLocked(s, func(st *PiState) int {
-		st.Calls = append(st.Calls, s.call())
+		call := s.call()
+		call.Env = map[string]string{}
+		for _, k := range []string{"LOTAN_ASSETS_ROOT", "LOTAN_RENDERED_ROOT", "LOTAN_TRACKER_IDENTITY"} {
+			if v := os.Getenv(k); v != "" {
+				call.Env[k] = v
+			}
+		}
+		st.Calls = append(st.Calls, call)
 		reply = st.reply()
 		return 0
 	})

@@ -20,15 +20,18 @@ mode = "drains"
 ```
 
 Any configuration layer may set the key, under the ordinary layer precedence:
-the committed `.agents/lotan.toml` (or legacy `.agents/scheduler.toml`), the
-home-local layer, the file named by `$LOTAN_CONFIG` (legacy
+`~/.lotan/overlay/config.toml`, `~/.lotan/config.toml`, the optional committed
+`.agents/lotan.toml` (or legacy `.agents/scheduler.toml`),
+`~/.lotan/overlay/repos/<key>/config.toml`, the machine-local
+`~/.lotan/repos/<hash>/config.toml`, the file named by `$LOTAN_CONFIG` (legacy
 `$TEVEL_SCHEDULER_CONFIG`) and the `--config` file. The value is trimmed and
 matched case-insensitively; a value the loader does not recognise is a
-configuration error naming `[selection] mode`. Tevel sets it in the committed
-`.agents/scheduler.toml`. `lotan config --paths` prints, as JSON, the
-repository root and key, the home-local config path, the state-directory and
-usage-file paths and whether a configuration migration is pending; it reads no config
-value.
+configuration error naming `[selection] mode`. `lotan config --paths` prints, as
+JSON, the repository root, `repo_key`, `owner_repo_key`, resolved `scope`,
+`core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`,
+`repo_layer_dir`, the machine-local config path, the state-directory and
+usage-file paths and whether a configuration migration is pending; it reads no
+config value.
 
 In drains mode the repository has exactly one fleet. It owns every run on the
 board and stamps no domain. The keys that used to configure several fleets are
@@ -290,9 +293,12 @@ The gate itself lives in `internal/closeout`, shared with the Hub's server-side
 closeout (`internal/hubcloseout`), so a hub-drained epic goes through the same
 integration-pull-request, release and OpenSpec-guard stages. The Hub keeps its
 bare full mirrors under `--workspace-dir` (a blobless mirror left by an older
-version is re-cloned in full on its next sync) and stores the drain epic's
-closeout and consecutive failed-close count in `hub_drains`; a nested epic's
-closeout is not persisted there, so its release timeout restarts each pass.
+version is re-cloned in full on its next sync; a missing mirror's first clone
+runs in the background and the pass skips that repository until it is ready,
+see [mirror persistence](./scheduler-web.md#running-the-hub-in-k3s)) and
+stores the drain epic's closeout and consecutive failed-close count in
+`hub_drains`; a nested epic's closeout is not persisted there, so its release
+timeout restarts each pass.
 The Hub's closeout pass runs every `--closeout-interval`
 (`LOTAN_SERVER_CLOSEOUT_INTERVAL`, default `30s`), and the drain's `post-merge`
 stage is what lets its dispatcher lease post-merge beads against the default
@@ -501,7 +507,7 @@ drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
   0/3 closed, 3 workable
 ```
 
-The `blocked`, `needs-human`, `no-auto`, `post-merge`, `pulled in above ceiling`,
+The `waiting on`, `blocked`, `needs-human`, `no-auto`, `post-merge`, `pulled in above ceiling`,
 `blocked from outside`, `wedged` and `note` lines appear only when non-empty; `, done` ends
 the second line once every bead in scope is closed (never while a closeout is
 in flight: see [Closing a finished epic](#closing-a-finished-epic)). A closeout
@@ -511,6 +517,22 @@ line lists the drain's unfinished post-merge set (see
 [Post-merge children](#post-merge-children)); like any closeout, the stage
 `post-merge` keeps `, done` off. With an empty list the report is the
 single line `no drain is active`.
+
+Workable counts follow `bd ready`: a bead is not workable while any ancestor
+epic up to and including the drained epic has an unfinished `blocks` blocker,
+however deep it sits. When the drained epic itself is blocked, nothing in it is
+workable and the report adds a `waiting on:` line naming each unfinished blocker
+with its title, status and priority, for example
+`waiting on: lotan-1k5ri "Release pipeline" (open, P1), lotan-xc5p6 (in_progress, P1)`
+(`lotan drain status` prints the same line for hub drains; the JSON carries
+`waiting_on`, and the hub's `progress.waitingOn`, with the same fields). A
+blocked sub-epic inside the tree gates only its own descendants, and its
+blockers stay in `blocked from outside`. Ancestors above the drained bead, and
+the parent of a one-bead drain, are not considered.
+
+A drain that is waiting on its own epic's blockers is **not wedged**: it resumes
+by itself once they close, and the supervisor's `unblock` flow already reports
+those blockers, so `wedged` stays off while `waiting on` is set.
 
 A **wedged** epic drain is one that cannot move by itself: it is not done, no
 bead in scope is workable (a post-merge bead still withheld does not count),
@@ -653,6 +675,46 @@ A journal write that fails partway prints the write error, then a line
 beginning `lotan: <n> of <m> allowance(s) journaled before the failure; not
 journaled: <bead>, <bead> …`, and exits 2; run `lotan drain allow` again for
 the beads not journaled.
+
+### lotan drain deploy-auth
+
+```sh
+lotan drain deploy-auth [--json] [--hub-token-file PATH] \
+  [--for DURATION | --expires RFC3339 | --no-expiry | --revoke] \
+  [--note NOTE] [repo]
+```
+
+Inspects (no mutation flag), grants or replaces (`--for`, `--expires`, or
+`--no-expiry`), or revokes (`--revoke`) a repository's blanket deploy
+authorization. There is no default TTL: a grant requires exactly one lifetime
+flag, with `--no-expiry` as the explicit opt-in for an open-ended grant. A
+re-grant replaces the active grant, and `--note` is at most 256 bytes.
+`--note` alone is refused (exit 2): it needs a grant or revocation flag.
+
+`--json` outputs `lotan.drain.deploy-auth/v1` with `schema`, `source`,
+`repo_root`, `hub_repo_id` (when hub-backed), `active`, `effective`, `status`
+(`none`, `active`, `expired`, `revoked`, or `unavailable`), `deploy_hold`,
+`hold_reason`, `reason`, `evaluated_at`, `grant` (`grant_id`, `granted_by`,
+`granted_at`, `expires_at`, `no_expiry`, `note`), and revocation fields
+(`revoked_by`, `revoked_at`, `revoke_note`). `effective` is the only field a deploy gate may act on: `active && !deploy_hold`,
+and false whenever the hub (or its mirror) reports `effective` false.
+
+**Standalone vs hub trust boundaries:**
+
+- **Worker panes (`$LOTAN_RUN`):** Mutations exit 2 inside a worker pane. A
+  worker pane may inspect only: under `$LOTAN_HUB_LEASE` it reads the read-only
+  hub mirror (`<StateDir>/hub-state/deploy-auth.json`), otherwise the hub
+  (`GET /api/v1/repos/{repoId}/deploy-auth`), otherwise the standalone
+  `_scheduler` journal.
+- **Hub-worker repositories:** Mutations (`PUT` / `DELETE /api/v1/repos/{repoId}/deploy-auth`)
+  go to `lotan-server` using its admin token (`--hub-token-file` or configured
+  hub admin token), never to the local journal.
+- **Standalone repositories:** Mutations and inspections read and write the
+  local `_scheduler` journal directly.
+- **`lotan status`:** in a hub-worker repository (or under `$LOTAN_HUB_LEASE`)
+  its deploy-auth line and `deploy_auth` JSON come from the host's hub mirror,
+  offline and fail closed (a future `observed_at` is stale), not the local
+  journal; `lotan drain status` reads the hub.
 
 ## Detached drain daemons
 

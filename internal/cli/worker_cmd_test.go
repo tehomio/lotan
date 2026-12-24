@@ -27,6 +27,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/testutil"
@@ -1179,6 +1180,14 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		t.Fatalf("could not write %s: %v", configFile, err)
 	}
 	t.Setenv(hubAdminTokenEnv, " /run/env-admin.token ")
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// `lotan init` externalized this consumer's tracker.
+	if err := os.MkdirAll(filepath.Join(layout.RepoDir, config.TrackerDirName, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	captured := stubRunWorker(t, 0)
 	argv := []string{
 		"--repo", repo, "--state-dir", state, "--config", configFile,
@@ -1187,10 +1196,6 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(argv, &stdout, &stderr); code != exitOK {
 		t.Fatalf("run(%v) = %d\nstderr: %s", argv, code, stderr.String())
-	}
-	layout, err := config.ResolveLayout(repo)
-	if err != nil {
-		t.Fatal(err)
 	}
 	spec := captured.SandboxSpec
 	repoHome := layout.RepoDir
@@ -1202,10 +1207,13 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		"ServerAddress":   {spec.ServerAddress, "hub.example:9000"},
 		"ServerTokenFile": {spec.ServerTokenFile, "/etc/hub.token"},
 		"SchedulerRunDir": {spec.SchedulerRunDir, filepath.Join(state, "runs", config.SchedulerRunID)},
-		"AssetsRoot":      {spec.AssetsRoot, config.UserAssetsDir(layout.HomeDir)},
+		"HubStateDir":     {spec.HubStateDir, hubclient.HubStateDir(state)},
+		"AssetsRoot":      {spec.AssetsRoot, config.UserLayout(layout.HomeDir).UserCoreRoot},
 		"RenderedRoot":    {spec.RenderedRoot, filepath.Join(repoHome, config.RenderedDirName)},
 		"TrackerDir":      {spec.TrackerDir, filepath.Join(repoHome, config.TrackerDirName)},
-		"OpenSpecRoot":    {spec.OpenSpecRoot, filepath.Join(repoHome, config.OpenSpecDirName)},
+		"OpenSpecRoot":    {spec.OpenSpecRoot, filepath.Join(layout.RepoRoot, config.OpenSpecDirName)},
+		"UserLayerDir":    {spec.UserLayerDir, layout.UserLayerDir},
+		"RepoLayerDir":    {spec.RepoLayerDir, layout.RepoLayerDir},
 	}
 	for name, c := range checks {
 		if c[0] != c[1] {
@@ -1219,7 +1227,7 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		t.Errorf("SandboxSpec.AllowCredentialPaths = %v, want [%s]", spec.AllowCredentialPaths, credential)
 	}
 	// Building the spec is pure: nothing was created for the sandbox's binds.
-	for _, dir := range []string{spec.SchedulerRunDir, spec.OpenSpecRoot} {
+	for _, dir := range []string{spec.SchedulerRunDir, spec.HubStateDir, spec.OpenSpecRoot} {
 		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("workerSandboxSpec created %s (Lstat err = %v); worker.Run owns that", dir, err)
 		}
@@ -1231,8 +1239,8 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 // adds its port as the auto-forwarded tracker port.
 func TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker(t *testing.T) {
 	server := func(host string, port int64) config.Tracker {
-		shape, db := config.TrackerShapeServer, "beads"
-		return config.Tracker{Shape: &shape, ServerHost: &host, ServerPort: &port, ServerDatabase: &db}
+		shape := config.TrackerShapeServer
+		return config.Tracker{Shape: &shape, ServerHost: &host, ServerPort: &port}
 	}
 	local := config.TrackerShapeLocal
 	for _, tc := range []struct {

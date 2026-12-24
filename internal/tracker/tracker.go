@@ -1,13 +1,13 @@
 // Package tracker makes tracker state durable at a commit point as the
-// repository's tracker identity prescribes (CommitConfigured, reading [tracker]
-// of the committed policy (.agents/lotan.toml) or, when that declares none, of the
-// home-local config layer, through config.ReadTrackerIdentity). The
-// server shape needs bd in mode external on the configured host, port and
-// database (localhost, 127.0.0.1 and ::1 are one host) and runs the dirty-gated
-// commit with a transport re-read; the local shape needs bd in mode embedded
-// and is durable once written locally, with a best-effort local commit. Nothing
-// is ever pushed. A missing identity is refused (identity-missing), an invalid
-// one is identity-invalid, a contradicting probe is shape-mismatch.
+// repository's tracker identity prescribes (CommitConfigured, through
+// config.ReadTrackerIdentity: shape, server_host and server_port from the user
+// configuration layers, local by default, and the server database from bd's
+// .beads/metadata.json). The server shape needs bd in mode external on the
+// configured host, port and database (localhost, 127.0.0.1 and ::1 are one
+// host) and runs the dirty-gated commit with a transport re-read; the local
+// shape needs bd in mode embedded and is durable once written locally, with a
+// best-effort local commit. Nothing is ever pushed. An invalid identity is
+// identity-invalid, a contradicting probe is shape-mismatch.
 //
 // It is a pure bd driver — no state directory, lock or pane — so a hand-started
 // run can use it exactly like the scheduler loop does; bead_tracker.py's
@@ -16,12 +16,10 @@ package tracker
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/process"
 )
 
@@ -52,12 +50,11 @@ const (
 
 // Reason values carried in Result.Reason.
 const (
-	reasonNothing         = "nothing-to-commit"
-	reasonDespiteError    = "committed-despite-error"
-	reasonCommitFailed    = "commit-failed"
-	reasonProbeFailed     = "mode-probe-failed"
-	reasonServerMismatch  = "server-mismatch"
-	reasonIdentityMissing = "identity-missing"
+	reasonNothing        = "nothing-to-commit"
+	reasonDespiteError   = "committed-despite-error"
+	reasonCommitFailed   = "commit-failed"
+	reasonProbeFailed    = "mode-probe-failed"
+	reasonServerMismatch = "server-mismatch"
 )
 
 // Fixed inputs and limits of the procedure.
@@ -159,22 +156,6 @@ func (c *committer) note(text string) {
 func (c *committer) fail(reason string) Result {
 	c.res.Reason = reason
 	return c.res
-}
-
-// Commit is what CommitConfigured does with an ABSENT identity, and it
-// refuses: reason identity-missing, no command run, nothing committed. The
-// runner is unused.
-func Commit(_ process.Runner, req Request) Result {
-	repo := req.Repo
-	if repo == "" {
-		if wd, err := os.Getwd(); err == nil {
-			repo = wd
-		}
-	}
-	c := &committer{req: req, res: Result{Point: req.Point, Attempts: []string{}}}
-	c.note("no tracker identity is committed in " + config.CommittedPolicyPath(repo) +
-		" or set in the home-local config layer (lotan config --paths): set [tracker] shape = \"local\", or shape = \"server\" with server_host, server_port and server_database. Nothing committed.")
-	return c.fail(reasonIdentityMissing)
 }
 
 // commitMessage is the one place a shachar commit message is built: every

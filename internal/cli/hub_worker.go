@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/pressure"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/worktrees"
@@ -53,15 +55,83 @@ func hubWorkerMode(cfg config.Config, flagMode string) (bool, error) {
 	if !server.Enabled {
 		return false, errs.Configf(`hub worker mode needs [server] enabled = true: a worker takes its work only from lotan-server`)
 	}
-	identity, present, err := config.ReadTrackerIdentity(cfg.RepoRoot)
+	identity, err := config.ReadTrackerIdentity(cfg.RepoRoot)
 	if err != nil {
 		return false, err
 	}
-	if !present || identity.Shape != config.TrackerShapeServer {
-		return false, errs.Configf(`hub worker mode needs a shared tracker: set [tracker] shape = %q with server_host, server_port and server_database (this repository's tracker is local)`,
-			config.TrackerShapeServer)
+	if identity.Shape != config.TrackerShapeServer {
+		return false, sharedTrackerRefusal(cfg.RepoRoot)
 	}
 	return true, nil
+}
+
+// sharedTrackerRefusal is the worker-mode refusal for a repository whose
+// tracker is local. It names the concrete per-repository user layer to edit
+// (<RepoDir>/config.toml); it names `update --assets-only` only while the
+// per-repository migration has not run, since once its marker exists that
+// command seeds nothing.
+func sharedTrackerRefusal(repoRoot string) error {
+	target := config.UserTrackerConfigHint
+	migrated := false
+	if layout, err := config.ResolveLayout(repoRoot); err == nil && layout.LocalConfigPath != "" {
+		target = layout.LocalConfigPath
+		migrated = install.RepoLayoutMigrated(layout)
+	}
+	msg := fmt.Sprintf(`hub worker mode needs a shared tracker (this repository's tracker is local): add [tracker] shape = %q with server_host and server_port to %s, with the database named by dolt_database in %s`,
+		config.TrackerShapeServer, target, config.TrackerMetadataRelPath)
+	if !migrated {
+		msg += fmt.Sprintf(`; or, to seed them from the committed .agents/lotan.toml [tracker] keys, run: %s --repo %s update --assets-only`,
+			config.Program, shellWord(repoRoot))
+	}
+	return errs.Configf("%s", msg)
+}
+
+// buildConductConfig is buildConfig for the commands that start a conductor
+// (loop, serve, attach, and drain start|restart for each target) and for
+// `worker`: the user-layout migration runs first, so a repository upgraded
+// from a release that read the committed [tracker] keys has its server-shape
+// tracker seeded into the user layer before the hub worker-mode check reads
+// it. The migration is best effort: a failure is a warning on stderr and the
+// configuration loads as it is.
+func buildConductConfig(opts options) (config.Config, error) {
+	migrateUserLayoutQuietly(opts)
+	return buildConfig(opts)
+}
+
+// migrateUserLayoutQuietly runs the full, idempotent install.MigrateUserLayout
+// for the repository opts selects. The global part runs with it, so the
+// one-time overlay.orig rollback snapshot is taken before the per-repository
+// part first writes below ~/.lotan/overlay/repos/, and the core-root guard
+// applies. Nothing happens outside a Git repository; an error is one warning
+// line on stderr (never stdout, which may carry a --json document).
+func migrateUserLayoutQuietly(opts options) {
+	root, err := discoverRepo(opts.repo)
+	if err != nil {
+		return // buildConfig reports it
+	}
+	layout, err := config.ResolveLayout(root)
+	if err != nil || layout.GitCommonDir == "" {
+		return
+	}
+	if _, err := install.MigrateUserLayout(layout); err != nil {
+		stderrQuietly(fmt.Sprintf("%s: warning: user-layout migration for %s: %v (run `%s --repo %s update --assets-only` to retry)",
+			config.Program, root, err, config.Program, shellWord(root)))
+	}
+}
+
+// shellWord renders s as one POSIX shell word for a command hint: unchanged
+// when every byte is safe unquoted, else single-quoted with each embedded
+// quote spelled '\”.
+func shellWord(s string) string {
+	safe := s != ""
+	for i := 0; i < len(s) && safe; i++ {
+		c := s[i]
+		safe = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/._-+:,=@%", c) >= 0
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // applyHubWorker binds a worker-mode conductor to hw: every scheduler it
@@ -106,7 +176,7 @@ func workerIdentity(req *hubpb.RegisterRequest, cfg config.Config, server config
 	caps.Providers = append(caps.Providers, cfg.Usage.AuthKeys...)
 	req.Capabilities = caps
 	tracker := &hubpb.RepoTrackerInfo{DefaultBranch: defaultBranch(cfg.Worktree.BaseRef)}
-	if id, ok, err := config.ReadTrackerIdentity(cfg.RepoRoot); err == nil && ok && id.Shape == config.TrackerShapeServer {
+	if id, err := config.ReadTrackerIdentity(cfg.RepoRoot); err == nil && id.Shape == config.TrackerShapeServer {
 		tracker.DoltHost, tracker.DoltPort, tracker.DoltDatabase = id.ServerHost, int32(max(0, min(id.ServerPort, 65535))), id.ServerDatabase //nolint:gosec // clamped
 	}
 	tracker.DoltPrefix = trackerPrefix(trackerDirFor(cfg))

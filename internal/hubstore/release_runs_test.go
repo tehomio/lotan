@@ -488,7 +488,7 @@ func testReleaseTrainHoldRunID(t *testing.T, s Store) {
 }
 
 // TestMigrateV9ToV13PreservesDataAndSupportsDowngrade verifies:
-//   - LatestSchemaVersion is at least 13 (tolerating the v10-v12 reserved gap);
+//   - LatestSchemaVersion is at least 13 (tolerating the reserved v11 gap);
 //   - upgrading a v9-seeded store via MigrateTo preserves existing
 //     hub_release_train and hub_release_plans rows;
 //   - v13 tables and hold_run_id work across reopen; and
@@ -503,7 +503,7 @@ func TestMigrateV9ToV13PreservesDataAndSupportsDowngrade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.sqlite")
 	cfg := Config{DSN: path}
 
-	// Seed a DB frozen at schema v9 using MigrateTo (v10-v12 gap is skipped).
+	// Seed a DB frozen at schema v9 using MigrateTo.
 	if err := MigrateTo(ctx, cfg, 9); err != nil {
 		t.Fatalf("MigrateTo(9): %v", err)
 	}
@@ -621,5 +621,59 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
 	}
 	if gotTrain, err := s.GetReleaseTrain(ctx, "o/v9"); err != nil || gotTrain.UpdatedBy != "old-hub" {
 		t.Fatalf("GetReleaseTrain after pre-v13 UPSERT = %+v, %v; want UpdatedBy=old-hub", gotTrain, err)
+	}
+}
+
+// TestMigrateV13OnGappedStoreThenV11: a store at main's 1-10 and 12 takes v13,
+// and a later v11 (reserved for another epic) still applies after it.
+func TestMigrateV13OnGappedStoreThenV11(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	cfg := Config{DSN: path}
+	if err := MigrateTo(ctx, cfg, 12); err != nil {
+		t.Fatalf("MigrateTo(12): %v", err)
+	}
+	s, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Open (v12 -> v13): %v", err)
+	}
+	_ = s.Close()
+
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	migrations = append(append([]migration(nil), saved...), migration{version: 11, statements: []string{
+		`CREATE TABLE hub_reserved_v11 (id TEXT PRIMARY KEY)`,
+	}})
+	s, err = Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Open (v13 -> v11): %v", err)
+	}
+	_ = s.Close()
+
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, tbl := range []string{"hub_release_runs", "hub_release_steps", "hub_deploy_auth", "hub_reserved_v11"} {
+		if _, err := db.ExecContext(ctx, `SELECT 1 FROM `+tbl); err != nil {
+			t.Fatalf("table %s missing: %v", tbl, err)
+		}
+	}
+	var got []int
+	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, v)
+	}
+	if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("applied versions = %v, want %v", got, want)
 	}
 }

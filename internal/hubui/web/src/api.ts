@@ -15,7 +15,15 @@ import type {
   DefectDetail,
   DefectList,
   DeploySoakList,
+  DevOpsRegressionFilter,
+  DevOpsRegressionList,
+  DevOpsSeries,
+  DevOpsSeriesKind,
+  DevOpsSummary,
+  DevOpsWindow,
   DrainAddResult,
+  HubDeployAuthGrantRequest,
+  HubDeployAuthStatus,
   HubDrainEntry,
   HubDrainList,
   HubInfo,
@@ -55,6 +63,7 @@ import type {
   RepoState,
   SupervisorApprovalVerdict,
   SupervisorControlAction,
+  SupervisorRuntimeState,
   Terminal,
   TerminalList,
   TokenRole,
@@ -242,6 +251,18 @@ export const api = {
     call<Terminal>("POST", `${client(id)}/terminals`, { machine, cwd, name }),
   killTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/kill`, { machine, terminal }),
+  /**
+   * One managed supervisor's latest runtime state, or null when it has none
+   * to show: 404 before its first push, 409 while its runtime is offline.
+   */
+  supervisorRuntime: async (id: string, signal?: AbortSignal): Promise<SupervisorRuntimeState | null> => {
+    try {
+      return await get<SupervisorRuntimeState>(`${supervisor(id)}/runtime`, signal);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) return null;
+      throw err;
+    }
+  },
   supervisorMessage: (id: string, text: string) => call<void>("POST", `${supervisor(id)}/messages`, { text }),
   supervisorApproval: (id: string, approvalId: string, verdict: SupervisorApprovalVerdict, note = "") =>
     call<void>("POST", `${supervisor(id)}/approvals/${encodeURIComponent(approvalId)}`, { verdict, note }),
@@ -258,6 +279,13 @@ export const api = {
       `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/park`,
       withOptional({}, { reason, resumeCondition }),
     ),
+  /**
+   * Records the operator's answer to an open escalation: the runtime marks it
+   * answered, remembers it for the subject (quiet until its state gets worse)
+   * and forwards the text to the supervisor.
+   */
+  supervisorAnswerEscalation: (id: string, escalationId: string, text: string) =>
+    call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/answer`, { text }),
   /** Returns a parked escalation to needs_decision. */
   supervisorUnparkEscalation: (id: string, escalationId: string) =>
     call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/unpark`),
@@ -281,6 +309,15 @@ export const api = {
   mintToken: (name: string, repos: string[], role: TokenRole = "worker") =>
     call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
   revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
+  /** A repository's blanket deploy authorization, evaluated live against its deploy hold. */
+  deployAuth: (hubRepoId: string, signal?: AbortSignal) =>
+    get<HubDeployAuthStatus>(`${hubRepo(hubRepoId)}/deploy-auth`, signal),
+  /** Human only: grants (or replaces) the blanket deploy authorization; set exactly one lifetime. */
+  grantDeployAuth: (hubRepoId: string, req: HubDeployAuthGrantRequest) =>
+    call<HubDeployAuthStatus>("PUT", `${hubRepo(hubRepoId)}/deploy-auth`, req),
+  /** Human only: revokes the active grant (an idempotent 200 when none is active). */
+  revokeDeployAuth: (hubRepoId: string, note = "") =>
+    call<HubDeployAuthStatus>("DELETE", `${hubRepo(hubRepoId)}/deploy-auth`, withOptional({}, { note })),
   releaseTrain: (hubRepoId: string, signal?: AbortSignal) =>
     get<ReleaseTrainView>(`${hubRepo(hubRepoId)}/release-train`, signal),
   /** Current release owner for a repository (no record means supervisor). */
@@ -312,6 +349,24 @@ export const api = {
   /** Merges the base branch into the pull request's branch (409 merge-conflict when it cannot). */
   updatePRBranch: (hubRepoId: string, number: number, headSha = "") =>
     call<PRUpdateBranchResult>("POST", `${hubRepo(hubRepoId)}/prs/${number}/update-branch`, withOptional({}, { headSha })),
+  /** DevOps velocity over a window (501 unsupported when the hub has no DevOps store). */
+  devopsSummary: (hubRepoId: string, window: DevOpsWindow, signal?: AbortSignal) =>
+    get<DevOpsSummary>(`${hubRepo(hubRepoId)}/devops/summary?${new URLSearchParams({ window })}`, signal),
+  /** One commit-ordered series with its change points; subject narrows to a workflow (or names the suite). */
+  devopsSeries: (hubRepoId: string, kind: DevOpsSeriesKind, window: DevOpsWindow, subject = "", signal?: AbortSignal) => {
+    const params = new URLSearchParams({ kind, window });
+    if (subject) params.set("subject", subject);
+    return get<DevOpsSeries>(`${hubRepo(hubRepoId)}/devops/series?${params}`, signal);
+  },
+  /** Recorded regressions, newest first. */
+  devopsRegressions: (hubRepoId: string, f: DevOpsRegressionFilter = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (f.status) params.set("status", f.status);
+    if (f.kind) params.set("kind", f.kind);
+    if (f.limit) params.set("limit", String(f.limit));
+    const q = params.toString();
+    return get<DevOpsRegressionList>(`${hubRepo(hubRepoId)}/devops/regressions${q ? `?${q}` : ""}`, signal);
+  },
   /** Deduplicated escaped defects and the breaker state, newest first (501 without the defects flow). */
   defects: (hubRepoId: string, limit = 100, signal?: AbortSignal) =>
     get<DefectList>(`${hubRepo(hubRepoId)}/defects?${new URLSearchParams({ limit: String(limit) })}`, signal),

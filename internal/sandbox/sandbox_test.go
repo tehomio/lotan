@@ -305,6 +305,87 @@ func TestSandboxBwrapHidesPrivateRootsExceptTheRunAllowlist(t *testing.T) {
 	}
 }
 
+// TestSandboxReexposesTheUserLayersReadOnly: inside the masked ~/.lotan a
+// consumer run reads its core and rendered roots, its own repository layer
+// and the user layer's asset directories that exist — read-only, on bwrap and
+// Seatbelt alike — while every config.toml (the user layer's and the
+// repository layer's own), a sibling repository's layer and every server token
+// (even one inside a re-exposed layer) stay hidden.
+func TestSandboxReexposesTheUserLayersReadOnly(t *testing.T) {
+	home := fakeHome(t, ".lotan/server.token", ".lotan/config.toml", ".lotan/user-assets/", ".lotan/repos/k/rendered/",
+		".lotan/overlay/config.toml", ".lotan/overlay/skills/", ".lotan/overlay/personas/",
+		".lotan/overlay/repos/acme/app/lifecycle.toml", ".lotan/overlay/repos/acme/app/hub.token",
+		".lotan/overlay/repos/acme/app/config.toml", ".lotan/overlay/repos/acme/app/deploy/",
+		".lotan/overlay/repos/acme/other/")
+	c := filepath.Join(real(t, home), ".lotan")
+	overlay := filepath.Join(c, "overlay")
+	spec := Spec{
+		WorktreeDir: t.TempDir(), HomeDir: home,
+		AssetsRoot: filepath.Join(home, ".lotan/user-assets"), RenderedRoot: filepath.Join(home, ".lotan/repos/k/rendered"),
+		UserLayerDir: filepath.Join(home, ".lotan/overlay"), RepoLayerDir: filepath.Join(home, ".lotan/overlay/repos/acme/app"),
+		ServerTokenFile: filepath.Join(home, ".lotan/overlay/repos/acme/app/hub.token"),
+	}
+	readable := []string{
+		filepath.Join(c, "user-assets"), filepath.Join(c, "repos/k/rendered"),
+		filepath.Join(overlay, "skills"), filepath.Join(overlay, "personas"),
+		filepath.Join(overlay, "repos/acme/app/lifecycle.toml"), filepath.Join(overlay, "repos/acme/app/deploy"),
+	}
+	repoConfig := filepath.Join(overlay, "repos/acme/app/config.toml")
+	// A symlinked entry in the repository layer never exposes its target.
+	symlinked := filepath.Join(overlay, "repos/acme/app/linked")
+	if err := os.Symlink(filepath.Join(overlay, "repos/acme/other"), symlinked); err != nil {
+		t.Fatal(err)
+	}
+	hidden := []string{
+		overlay, filepath.Join(overlay, "config.toml"), filepath.Join(overlay, "workflows"), filepath.Join(overlay, "scripts"),
+		filepath.Join(overlay, "repos"), filepath.Join(overlay, "repos/acme/other"), filepath.Join(c, "server.token"),
+		filepath.Join(c, "config.toml"), repoConfig, symlinked,
+	}
+	token := filepath.Join(overlay, "repos/acme/app/hub.token")
+
+	ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), spec).Argv)
+	for _, p := range readable {
+		if _, m := lastMount(ms, p); m.op != "--ro-bind" || m.src != p {
+			t.Errorf("bwrap: %s last mount %+v, want a read-only bind", p, m)
+		}
+	}
+	for _, p := range hidden {
+		if i, m := lastMount(ms, p); i >= 0 && m.op != "--dir" {
+			t.Errorf("bwrap: %s is re-exposed inside the private root: %+v", p, m)
+		}
+	}
+	// No bind exposes the repository layer's config.toml, directly or through
+	// an enclosing directory: it stays absent inside the private tmpfs.
+	for _, m := range ms {
+		if (m.op == "--ro-bind" || m.op == "--bind") && (m.dest == repoConfig || strings.HasPrefix(repoConfig, m.dest+"/")) && strings.HasPrefix(m.dest, c) {
+			t.Errorf("bwrap: %s is exposed by %+v", repoConfig, m)
+		}
+	}
+	if _, m := lastMount(ms, token); m.op != "--ro-bind" || m.src != "/dev/null" {
+		t.Errorf("bwrap: the token inside the repository layer is not masked last: %+v", m)
+	}
+
+	_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
+	at, _ := sbSection(profile, "(allow file-read-metadata\n", 0)
+	_, allow := sbSection(profile, "(allow file-read*\n", at)
+	for _, p := range readable {
+		if !strings.Contains(allow, "(subpath "+sbString(p)+")") {
+			t.Errorf("seatbelt: %s is not readable:\n%s", p, allow)
+		}
+	}
+	for _, p := range hidden {
+		if strings.Contains(allow, sbString(p)) {
+			t.Errorf("seatbelt: %s is re-exposed:\n%s", p, allow)
+		}
+	}
+	last := profile[strings.LastIndex(profile, "(deny file-read* file-write*\n"):]
+	for _, p := range []string{token, filepath.Join(c, "server.token"), repoConfig} {
+		if !strings.Contains(last, "(literal "+sbString(p)+")") {
+			t.Errorf("seatbelt: %s is not denied last:\n%s", p, last)
+		}
+	}
+}
+
 func TestSandboxBwrapMasksExpandedCredentials(t *testing.T) {
 	outside := t.TempDir()
 	home := fakeHome(t, ".azure/", ".config/gh/", ".docker/config.json", ".bash_history",
@@ -905,6 +986,97 @@ func TestSandboxIsolatedFailsClosedOnSeatbeltAndMissingPasta(t *testing.T) {
 	if _, err := bw.Wrap([]string{"agent"}, Spec{WorktreeDir: t.TempDir(), HomeDir: home, Network: NetworkIsolated}); err == nil || !errors.Is(err, errs.ErrConfig) {
 		t.Errorf("bwrap.Wrap(isolated) without pasta = %v, want errs.ErrConfig", err)
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
+// @spec-drift-reviewed: pr-784
+func TestSandboxHubStateDirMountedReadOnlyInsidePrivateRoot(t *testing.T) {
+	home := privateHome(t)
+	hubState := filepath.Join(home, ".shachar/repos/k/state/hub-state")
+	if err := os.MkdirAll(hubState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spec := privateSpec(home)
+	spec.WorktreeDir = t.TempDir()
+	spec.HubStateDir = hubState
+
+	c := real(t, home)
+	sh := filepath.Join(c, ".shachar")
+	realHubState := filepath.Join(sh, "repos/k/state/hub-state")
+
+	t.Run("bwrap inside private root binds HubStateDir read-only", func(t *testing.T) {
+		ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), spec).Argv)
+		idx, m := lastMount(ms, realHubState)
+		if idx < 0 || m.op != "--ro-bind" || m.src != realHubState {
+			t.Fatalf("HubStateDir mount = (%d, %+v), want --ro-bind %s", idx, m, realHubState)
+		}
+		if i := firstMount(ms, "--bind", realHubState); i >= 0 {
+			t.Errorf("HubStateDir must never be mounted --bind: %v", ms)
+		}
+	})
+
+	t.Run("seatbelt allows file-read* only on HubStateDir", func(t *testing.T) {
+		_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
+		q := func(kind, p string) string { return "(" + kind + " " + sbString(p) + ")" }
+		roIdx, roSec := sbSection(profile, "(allow file-read*\n", 0)
+		if roIdx < 0 || !strings.Contains(roSec, q("subpath", realHubState)) {
+			t.Fatalf("seatbelt profile missing file-read* subpath for %s:\n%s", realHubState, profile)
+		}
+		rwIdx, rwSec := sbSection(profile, "(allow file-read* file-write*\n", roIdx)
+		if rwIdx < 0 {
+			t.Fatalf("seatbelt profile missing private RW section:\n%s", profile)
+		}
+		if strings.Contains(rwSec, realHubState) {
+			t.Errorf("HubStateDir must not appear in file-write* section:\n%s", rwSec)
+		}
+		_, topWrite := sbSection(profile, "(allow file-write*\n", 0)
+		if strings.Contains(topWrite, realHubState) {
+			t.Errorf("HubStateDir must not appear in top-level allow file-write*:\n%s", topWrite)
+		}
+	})
+}
+
+func TestSandboxHubStateDirStaysReadOnlyUnderRWAncestor(t *testing.T) {
+	home := fakeHome(t)
+	ancestor := t.TempDir()
+	hubState := filepath.Join(ancestor, "lotan/state/hub-state")
+	if err := os.MkdirAll(hubState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{
+		WorktreeDir: t.TempDir(),
+		HomeDir:     home,
+		ExtraRW:     []string{ancestor},
+		HubStateDir: hubState,
+	}
+
+	t.Run("bwrap emits HubStateDir --ro-bind after ExtraRW ancestor --bind", func(t *testing.T) {
+		ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), spec).Argv)
+		rwIdx := firstMount(ms, "--bind", ancestor)
+		if rwIdx < 0 {
+			t.Fatalf("ancestor %s not mounted --bind: %v", ancestor, ms)
+		}
+		roIdx, m := lastMount(ms, hubState)
+		if roIdx <= rwIdx || m.op != "--ro-bind" || m.src != hubState {
+			t.Fatalf("HubStateDir mount = (%d, %+v), want --ro-bind after ancestor --bind at %d: %v", roIdx, m, rwIdx, ms)
+		}
+		if i := firstMount(ms, "--bind", hubState); i >= 0 {
+			t.Errorf("HubStateDir must never be mounted --bind: %v", ms)
+		}
+	})
+
+	t.Run("seatbelt denies file-write* on HubStateDir after RW allow", func(t *testing.T) {
+		_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
+		q := func(kind, p string) string { return "(" + kind + " " + sbString(p) + ")" }
+		allowIdx, allowSec := sbSection(profile, "(allow file-write*\n", 0)
+		if allowIdx < 0 || !strings.Contains(allowSec, q("subpath", real(t, ancestor))) {
+			t.Fatalf("seatbelt profile missing RW allow for ancestor %s:\n%s", ancestor, profile)
+		}
+		denyIdx, denySec := sbSection(profile, "(deny file-write*\n", allowIdx+len("(allow file-write*\n"))
+		if denyIdx <= allowIdx || !strings.Contains(denySec, q("subpath", real(t, hubState))) {
+			t.Fatalf("seatbelt profile must deny file-write* on HubStateDir %s after RW allow:\n%s", hubState, profile)
+		}
+	})
 }
 
 func TestSandboxMasksSupervisorTokenFiles(t *testing.T) {

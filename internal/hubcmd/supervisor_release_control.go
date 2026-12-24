@@ -22,8 +22,8 @@ import (
 // repository file schemas have no such table to set.
 
 var (
-	// ownerRepoPattern is a GitHub owner/name pair.
-	ownerRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$`)
+	// ghOwnerRepoPattern is a GitHub owner/name pair.
+	ghOwnerRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$`)
 	// operatorTargetPattern is an operator target name such as "tf/vault-prod".
 	operatorTargetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 	// branchNamePattern is a conservative branch or ref name.
@@ -87,7 +87,7 @@ func parseRepoReleaseControl(prefix, id string, t repoReleaseControlTable) (hubs
 // parseReleaseRollout validates the rollout location: the GitOps repository,
 // the file that holds the version and the marker of the line that carries it.
 func parseReleaseRollout(prefix string, t repoReleaseControlTable, p *hubsupervisor.ReleaseControlRepoPolicy) error {
-	if t.RolloutRepo != "" && !ownerRepoPattern.MatchString(t.RolloutRepo) {
+	if t.RolloutRepo != "" && !ghOwnerRepoPattern.MatchString(t.RolloutRepo) {
 		return fmt.Errorf("%s.rollout_repo must be an owner/name repository", prefix)
 	}
 	if t.RolloutFile != "" {
@@ -148,11 +148,11 @@ func parseOperatorTargets(prefix, id string, raw map[string]operatorTargetTable)
 		}
 		repo := t.Repo
 		switch {
-		case repo == "" && ownerRepoPattern.MatchString(id):
+		case repo == "" && ghOwnerRepoPattern.MatchString(id):
 			repo = id
 		case repo == "":
 			return nil, fmt.Errorf("%s.repo is required: the repository key is not an owner/name repository", key)
-		case !ownerRepoPattern.MatchString(repo):
+		case !ghOwnerRepoPattern.MatchString(repo):
 			return nil, fmt.Errorf("%s.repo must be an owner/name repository", key)
 		}
 		// The controller dispatches on, and the claim route matches, the full

@@ -1,5 +1,6 @@
 # pass[0] args: blocker_was_commented="tevel-blocker" compacted_for="rust" needs_briefing="src-2" needs_prompt_briefing="p-2" owned_by="RUST" prompts_seen_for="rust"
 pass[0] object RunState
+pass[0].deploy_auth nil
 pass[0].run_id str "tevel-ee7"
 pass[0].bead_id str "tevel-ee7"
 pass[0].title str "true"
@@ -114,6 +115,7 @@ pass[0].stage() str "running"
 pass[0].worker_exited() bool false
 # pass[1] args: blocker_was_commented="" compacted_for="" needs_briefing="src-1" needs_prompt_briefing="p-1" owned_by=" agentic " prompts_seen_for=""
 pass[1] object RunState
+pass[1].deploy_auth nil
 pass[1].run_id str "tevel-ee7"
 pass[1].bead_id str "tevel-ee7"
 pass[1].title str "true"
@@ -228,6 +230,7 @@ pass[1].stage() str "running"
 pass[1].worker_exited() bool false
 # pass[2] args: blocker_was_commented="nobody" compacted_for="nobody" needs_briefing="" needs_prompt_briefing="" owned_by="" prompts_seen_for="nobody"
 pass[2] object RunState
+pass[2].deploy_auth nil
 pass[2].run_id str "tevel-ee7"
 pass[2].bead_id str "tevel-ee7"
 pass[2].title str "true"

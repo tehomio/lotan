@@ -303,6 +303,7 @@ type Store interface {
 	SyncConfigTokens(ctx context.Context, tokens []ConfigToken, now time.Time) error
 
 	SupervisorStateStore
+	DevOpsStore
 	DefectStore
 	ReleasePipelineStore
 	ReleaseRunStore
@@ -544,6 +545,11 @@ func (s *sqlStore) DeleteRepo(ctx context.Context, id string) error {
 	}
 	if affected(res) == 0 {
 		return ErrNotFound
+	}
+	for _, tbl := range []string{"hub_devops_runs", "hub_devops_jobs", "hub_devops_tests", "hub_devops_regressions"} {
+		if _, err := s.exec(ctx, `DELETE FROM `+tbl+` WHERE hub_repo_id = ?`, id); err != nil {
+			return err
+		}
 	}
 	for _, tbl := range []string{"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks"} {
 		if _, err := s.exec(ctx, `DELETE FROM `+tbl+` WHERE hub_repo_id = ?`, id); err != nil {

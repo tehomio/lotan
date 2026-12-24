@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
@@ -166,21 +167,32 @@ func TestDeployAdapterIgnoresRepositoriesWithDeployDisabled(t *testing.T) {
 	}
 }
 
+// blastRepo is a consumer checkout without .lotan/ under a private HOME
+// whose user core (~/.lotan/user-assets) carries blast_radius.py when
+// withScript is set.
 func blastRepo(t *testing.T, withScript bool) string {
 	t.Helper()
+	home := adapterHome(t)
 	repo := t.TempDir()
 	if withScript {
-		script := filepath.Join(repo, ".lotan", "scripts", "blast_radius.py")
-		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(script, []byte("#!/usr/bin/env python3\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeExecutable(t, filepath.Join(home, ".lotan", "user-assets", ".lotan", "scripts", "blast_radius.py"))
 	}
 	return repo
 }
 
+func writeExecutable(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/usr/bin/env python3\n"), 0o755); err != nil { //nolint:gosec // a stand-in script
+		t.Fatal(err)
+	}
+}
+
+// TestDeployAdapterBlastRadiusParsesScriptJSON: the deploy adapter runs the
+// user core's blast_radius.py (assetroots.Roots.CoreRoot) for a consumer
+// checkout without .lotan/, and parses the JSON it prints.
 func TestDeployAdapterBlastRadiusParsesScriptJSON(t *testing.T) {
 	run := &process.RecordingRunner{}
 	run.Register([]string{"python3"}, `{"dangerous": true, "matches": ["deploy/prod.yaml"], "callout": "live rollout"}`+"\n", 0)
@@ -196,8 +208,27 @@ func TestDeployAdapterBlastRadiusParsesScriptJSON(t *testing.T) {
 		t.Fatalf("blast radius = %+v, want %+v", got, want)
 	}
 	argv := run.Calls[0]
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if script := filepath.Join(layout.UserCoreRoot, ".lotan", "scripts", "blast_radius.py"); len(argv) < 2 || argv[1] != script {
+		t.Errorf("blast_radius.py argv = %v, want the user core's %s", argv, script)
+	}
 	if i := slices.Index(argv, "--files"); i < 0 || argv[i+1] != "deploy/prod.yaml" || !slices.Contains(argv, repo) {
 		t.Errorf("blast_radius.py argv = %v, want --repo <repo> --files deploy/prod.yaml", argv)
+	}
+}
+
+// TestDeployAdapterNeverRunsAConsumerCheckoutScript: a consumer checkout's
+// own .lotan/scripts/blast_radius.py is never run.
+func TestDeployAdapterNeverRunsAConsumerCheckoutScript(t *testing.T) {
+	run := &process.RecordingRunner{}
+	src := &prodDeploySource{run: run}
+	repo := blastRepo(t, false)
+	writeExecutable(t, filepath.Join(repo, ".lotan", "scripts", "blast_radius.py"))
+	if got, err := src.BlastRadius(context.Background(), supervisorflows.DeployBead{Repo: repo}); got != nil || err != nil || len(run.Calls) != 0 {
+		t.Fatalf("BlastRadius = %+v, %v, calls %v; want the checkout's script never run", got, err, run.Calls)
 	}
 }
 
@@ -394,5 +425,106 @@ func TestDeployAdapterWithholdsPostMergeUntilCloseoutPostMerge(t *testing.T) {
 	}
 	if m["lotan-pm-dep"].Unblocked {
 		t.Errorf("CloseoutPostMerge: lotan-pm-dep still blocked by lotan-pm, got Unblocked=true")
+	}
+}
+
+func TestDeployAdapterPopulatesBlanketAuthLiveAndAttestsGrantComment(t *testing.T) {
+	f := newDeployFixture(t)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Hour)
+	grantedAt := now.Add(-10 * time.Minute)
+	f.src.now = func() time.Time { return now }
+
+	var board model.Board
+	origBoard := f.src.board
+	b, err := origBoard(config.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	board = b
+	f.src.board = func(config.Config) (model.Board, error) { return board, nil }
+
+	findD1 := func(t *testing.T) supervisorflows.DeployBead {
+		t.Helper()
+		got, err := f.src.Deploys(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(got, func(d supervisorflows.DeployBead) bool { return d.Bead == "lotan-d1" })
+		if i < 0 {
+			t.Fatalf("lotan-d1 missing from %+v", got)
+		}
+		return got[i]
+	}
+
+	// Nil DeployAuth -> nil BlanketAuth.
+	if d := findD1(t); d.BlanketAuth != nil {
+		t.Fatalf("BlanketAuth with nil board.DeployAuth = %+v, want nil", d.BlanketAuth)
+	}
+
+	// Active expiring grant -> populated BlanketAuth.
+	board.DeployAuth = &model.DeployAuth{
+		GrantID:   "grant-local-1",
+		GrantedBy: "alice",
+		GrantedAt: grantedAt.Format(time.RFC3339),
+		ExpiresAt: exp.Format(time.RFC3339),
+		Note:      "maintenance window",
+	}
+	d := findD1(t)
+	if d.BlanketAuth == nil || d.BlanketAuth.GrantID != "grant-local-1" || d.BlanketAuth.GrantedBy != "alice" ||
+		!d.BlanketAuth.GrantedAt.Equal(grantedAt) || !d.BlanketAuth.ExpiresAt.Equal(exp) ||
+		d.BlanketAuth.NoExpiry || d.BlanketAuth.Note != "maintenance window" {
+		t.Fatalf("BlanketAuth = %+v, want active grant-local-1", d.BlanketAuth)
+	}
+
+	// Expired at boundary -> nil BlanketAuth.
+	now = exp
+	if d := findD1(t); d.BlanketAuth != nil {
+		t.Fatalf("BlanketAuth at expiry = %+v, want nil", d.BlanketAuth)
+	}
+
+	// No-expiry grant active until revoked.
+	board.DeployAuth = &model.DeployAuth{
+		GrantID:   "grant-local-2",
+		GrantedBy: "bob",
+		GrantedAt: now.Format(time.RFC3339),
+		NoExpiry:  true,
+	}
+	if d := findD1(t); d.BlanketAuth == nil || d.BlanketAuth.GrantID != "grant-local-2" || !d.BlanketAuth.NoExpiry {
+		t.Fatalf("BlanketAuth no-expiry = %+v, want grant-local-2", d.BlanketAuth)
+	}
+	board.DeployAuth.RevokedAt = now.Add(time.Minute).Format(time.RFC3339)
+	if d := findD1(t); d.BlanketAuth != nil {
+		t.Fatalf("BlanketAuth after revoke = %+v, want nil", d.BlanketAuth)
+	}
+
+	// AttestDeploy with DecidedBy=="blanket" includes grant_id and granted_by in comment.
+	tracker := f.src.beadsFor(config.Config{}).(*beads.Fake)
+	tracker.Records["lotan-d1"] = beads.Bead("lotan-d1", "ship the API")
+	run := &process.RecordingRunner{}
+	run.Register([]string{"git"}, "abc123\n", 0)
+	f.src.run = run
+	att := supervisorflows.DeployAttestation{
+		Schema:     supervisorflows.DeployAttestationSchema,
+		ApprovalID: "deploy-lotan-d1",
+		Verdict:    string(supervisorflows.DeployApproved),
+		DecidedBy:  supervisorflows.DeployDecidedByBlanket,
+		ApprovedAt: now,
+		GrantID:    "grant-local-1",
+		GrantedBy:  "alice",
+		Note:       "maintenance window",
+		Scope:      supervisorflows.DeployApprovalScope{Repo: f.repo, Bead: "lotan-d1", Commit: "abc123"},
+	}
+	if _, err := f.src.AttestDeploy(context.Background(), d, att); err != nil {
+		t.Fatalf("AttestDeploy = %v", err)
+	}
+	comments := tracker.Comments["lotan-d1"]
+	if len(comments) != 1 {
+		t.Fatalf("comments = %q, want 1", comments)
+	}
+	for _, want := range []string{"decided_by=blanket", "grant_id=grant-local-1", "granted_by=alice"} {
+		if !strings.Contains(comments[0], want) {
+			t.Errorf("attestation comment %q missing %q", comments[0], want)
+		}
 	}
 }

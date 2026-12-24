@@ -424,8 +424,9 @@ func (s *Server) RepoWorkersAt(repoName, version string) (bool, []string) {
 	return s.svc.RepoWorkersAt(repoName, version)
 }
 
-// assetPRBranchPrefix is the head branch prefix of a host's asset pull
-// request (internal/update UpdateAssetsBranch: lotan/update-assets-<version>).
+// assetPRBranchPrefix is the head branch prefix of a repository's asset pull
+// request (lotan/update-assets-<version>, the branch older repo-scope
+// installs published to).
 const assetPRBranchPrefix = "lotan/update-assets-"
 
 // assetPRVersion reports whether headRef is a host's asset pull request

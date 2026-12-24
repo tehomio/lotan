@@ -1,4 +1,6 @@
-// The fleet at a glance: a KPI strip, the supervisors, the hub-dispatched
+// The fleet at a glance: a KPI strip (Needs you counts only sev1
+// escalations), the sev1 escalations that need you (from each flagged
+// supervisor's runtime), the supervisors, the hub-dispatched
 // shared repositories (drains with their no-auto allowances, leases and
 // workers by hubRepoId) and every registered loop, one card each.
 import {
@@ -9,6 +11,7 @@ import {
   MessageCircleQuestion,
   Server,
   ShieldAlert,
+  Siren,
   SquareTerminal,
   Trash2,
   TriangleAlert,
@@ -17,7 +20,17 @@ import {
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { isLive, isSupervisorAdminToken, isSupervisorLive, repoLabel, useHub } from "../hub";
+import { DeployAuthPanel } from "../components/DeployAuthPanel";
+import { NeedsYouFacts, Sev1Badge } from "../components/EscalationFacts";
+import {
+  isEscalationNeedsYou,
+  isLive,
+  isSupervisorAdminToken,
+  isSupervisorLive,
+  repoLabel,
+  supervisorAttentionCount,
+  useHub,
+} from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Button, buttonClass, cx, LoadError, useLoad } from "../ui";
 import { activeHubDrains, Pill, SharedDrainForms, SharedDrainList, type Tone } from "./SharedDrains";
@@ -27,6 +40,7 @@ import type {
   HubRepoInfo,
   LeaseInfo,
   RepoState,
+  SupervisorEscalation,
   SupervisorInfo,
   WorkerCapabilities,
 } from "../types";
@@ -48,12 +62,15 @@ const ROW_LIST = "m-0 list-none divide-y divide-line rounded-lg border border-li
 function Block({
   title,
   count,
+  hot,
   description,
   actions,
   children,
 }: {
   title: string;
   count?: number;
+  /** Paints a non-zero count as a sev1 waiting on the operator. */
+  hot?: boolean;
   description?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
@@ -66,7 +83,14 @@ function Block({
           <h2 id={id} className="m-0 flex items-center gap-2 text-base font-semibold">
             {title}
             {count !== undefined && (
-              <span className="rounded-full bg-neutral-tint px-2 text-xs font-semibold text-fg tabular-nums">{count}</span>
+              <span
+                className={cx(
+                  "rounded-full px-2 text-xs font-semibold tabular-nums",
+                  hot && count > 0 ? "bg-danger-solid text-on-accent" : "bg-neutral-tint text-fg",
+                )}
+              >
+                {count}
+              </span>
             )}
           </h2>
           {description && <p className="m-0 mt-0.5 text-[0.8125rem] text-muted">{description}</p>}
@@ -109,20 +133,29 @@ function Kpi({
   value: ReactNode;
   hint: ReactNode;
   icon: LucideIcon;
-  tone?: "warn";
+  tone?: "warn" | "danger";
 }) {
   return (
     <div
       className={cx(
         "relative min-w-0 rounded-lg border bg-panel px-4 py-3",
-        tone === "warn" ? "border-warn/50" : "border-line",
+        tone === "warn" ? "border-warn/50" : tone === "danger" ? "border-danger/60 bg-danger-tint" : "border-line",
       )}
     >
       <dt className="flex items-center gap-1.5 text-xs font-medium text-muted">
-        <Icon aria-hidden="true" className={cx("size-3.5 shrink-0", tone === "warn" && "text-warn")} />
+        <Icon
+          aria-hidden="true"
+          className={cx("size-3.5 shrink-0", tone === "warn" && "text-warn", tone === "danger" && "text-danger")}
+        />
         {label}
       </dt>
-      <dd className={cx("m-0 mt-1 text-2xl leading-tight font-semibold tabular-nums", tone === "warn" && "text-warn")}>
+      <dd
+        className={cx(
+          "m-0 mt-1 text-2xl leading-tight font-semibold tabular-nums",
+          tone === "warn" && "text-warn",
+          tone === "danger" && "text-danger",
+        )}
+      >
         {value}
       </dd>
       <dd className="m-0 text-xs text-muted">{hint}</dd>
@@ -136,16 +169,25 @@ function KpiStrip() {
   const t = fleetTotals(clients, states);
   const liveSups = supervisors.filter((s) => isSupervisorLive(s)).length;
   const supApprovals = supervisors.reduce((n, s) => n + (s.pendingApprovals ?? 0), 0);
-  // Parked escalations are deferred on purpose: only open (needs_decision) ones count.
-  const supEscalations = supervisors.reduce((n, s) => n + (s.openEscalations ?? 0), 0);
-  const supWaiting = [
-    supEscalations > 0 && `${supEscalations} ${supEscalations === 1 ? "escalation" : "escalations"}`,
+  // Only sev1 escalations the hub flags as needs-you wait on a person; the
+  // digest (everything else, parked and triaging included) never does.
+  const needsYou = supervisorAttentionCount({ supervisors });
+  const digest = supervisors.reduce((n, s) => n + (s.digestEscalations ?? 0), 0);
+  const supNotes = [
     supApprovals > 0 && `${supApprovals} ${supApprovals === 1 ? "approval" : "approvals"}`,
+    digest > 0 && `${digest} in digest`,
   ].filter(Boolean);
   const pending = t.questions + t.approvals;
   return (
     <section aria-label="Fleet summary">
-    <dl className="m-0 [display:grid] grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+    <dl className="m-0 [display:grid] grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      <Kpi
+        label="Needs you"
+        icon={Siren}
+        value={needsYou}
+        hint={needsYou > 0 ? `sev1 ${needsYou === 1 ? "incident" : "incidents"}, act now` : "nothing urgent"}
+        tone={needsYou > 0 ? "danger" : undefined}
+      />
       <Kpi
         label="Live loops"
         icon={Server}
@@ -186,7 +228,7 @@ function KpiStrip() {
             <span className="text-base font-medium text-muted">/{supervisors.length}</span>
           </>
         }
-        hint={supWaiting.length > 0 ? `${supWaiting.join(" · ")} waiting` : "nothing waiting on you"}
+        hint={supNotes.length > 0 ? supNotes.join(" · ") : "all quiet"}
       />
     </dl>
     </section>
@@ -204,7 +246,8 @@ function SupervisorCard({
   const attachClient = supervisor.terminalClientId ? clientsById.get(supervisor.terminalClientId) : undefined;
   const canAttach = Boolean(supervisor.terminalClientId && supervisor.terminalId && isLive(attachClient));
   const approvals = supervisor.pendingApprovals ?? 0;
-  const escalations = supervisor.openEscalations ?? 0;
+  const needsYou = supervisor.needsYouEscalations ?? 0;
+  const digest = supervisor.digestEscalations ?? 0;
   return (
     <article className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-panel p-4">
       <header className="flex items-start justify-between gap-2">
@@ -223,8 +266,14 @@ function SupervisorCard({
               Admin token
             </Pill>
           )}
-          {escalations > 0 && <Pill tone="warn">{escalations} needs decision</Pill>}
-          {approvals > 0 && <Pill tone="warn">{approvals} pending</Pill>}
+          {needsYou > 0 && (
+            <Pill tone="danger">
+              <Siren aria-hidden="true" className="size-3" />
+              {needsYou} needs you
+            </Pill>
+          )}
+          {approvals > 0 && <Pill tone="neutral">{approvals} pending</Pill>}
+          {digest > 0 && <Pill tone="neutral">{digest} in digest</Pill>}
         </div>
         {canAttach && (
           <Link
@@ -252,6 +301,143 @@ function SupervisorCard({
         )}
       </p>
     </article>
+  );
+}
+
+/**
+ * The needs-you escalations of each supervisor the hub flags, from its
+ * runtime state; refetched when a flagged supervisor's counts change or the
+ * stream reconnects. A supervisor maps to null when its runtime has no state
+ * to show (404 before its first push, 409 while offline). Nothing is fetched
+ * while no supervisor has a needs-you escalation.
+ */
+function useNeedsYou(flagged: SupervisorInfo[]) {
+  const { reconnectVersion } = useHub();
+  const [rows, setRows] = useState<Record<string, SupervisorEscalation[] | null>>({});
+  const key = JSON.stringify(
+    flagged.map((s) => [s.supervisorId, s.needsYouEscalations ?? 0, s.openEscalations ?? 0, s.digestEscalations ?? 0]),
+  );
+  const { error, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        const ids = (JSON.parse(key) as [string][]).map(([id]) => id);
+        const states = await Promise.all(ids.map((id) => api.supervisorRuntime(id, signal)));
+        const next: Record<string, SupervisorEscalation[] | null> = {};
+        ids.forEach((id, i) => {
+          const st = states[i];
+          next[id] = st ? (st.escalations ?? []).filter(isEscalationNeedsYou) : null;
+        });
+        setRows(next);
+      },
+      [key],
+    ),
+  );
+  useEffect(() => {
+    void reload();
+  }, [reload, reconnectVersion]);
+  return { rows, error, loading, reload };
+}
+
+/** One sev1 on the Overview: its facts and a link to the supervisor that can act on it. */
+function NeedsYouCard({ escalation: e, supervisor, label }: {
+  escalation: SupervisorEscalation;
+  supervisor: SupervisorInfo;
+  label: string;
+}) {
+  const summaryId = useId();
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  return (
+    <article
+      aria-labelledby={summaryId}
+      className="min-w-0 rounded-lg border border-l-4 border-danger/60 border-l-danger-solid bg-panel p-4"
+    >
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Sev1Badge />
+        <span className="font-medium text-fg">{badge}</span>
+        {e.repo && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.repo}</span>
+          </>
+        )}
+        {e.target && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.target}</span>
+          </>
+        )}
+        <span aria-hidden="true">·</span>
+        <Ago iso={e.createdAt} />
+      </p>
+      <NeedsYouFacts escalation={e} summaryId={summaryId} />
+      <p className="m-0 mt-3">
+        <Link
+          to={pathOf("supervisors", supervisor.supervisorId)}
+          className={buttonClass("primary", "sm", "no-underline hover:no-underline")}
+        >
+          Respond on {label}
+        </Link>
+      </p>
+    </article>
+  );
+}
+
+/**
+ * Sev1 escalations first: what happened, what is at risk, the one thing to
+ * do and what changed, for every supervisor the hub flags. Hidden while
+ * nothing needs the operator; the digest never shows here.
+ */
+function NeedsYou() {
+  const { supervisors } = useHub();
+  const flagged = supervisors.filter((s) => (s.needsYouEscalations ?? 0) > 0);
+  const { rows, error, loading, reload } = useNeedsYou(flagged);
+  const total = supervisorAttentionCount({ supervisors });
+  if (total === 0) return null;
+  return (
+    <Block
+      title="Needs you"
+      count={total}
+      hot
+      description="Sev1 incidents only. Everything else is in each supervisor's digest and is not waiting on you."
+    >
+      <LoadError
+        error={error && `Needs you: ${error}`}
+        what="needs-you escalations"
+        onRetry={() => void reload()}
+        busy={loading}
+        className="mb-3"
+      />
+      <div className="[display:grid] grid-cols-[repeat(auto-fill,minmax(min(30rem,100%),1fr))] gap-3">
+        {flagged.flatMap((s) => {
+          const label = s.host || s.supervisorId;
+          const list = rows[s.supervisorId];
+          if (list && list.length > 0) {
+            return list.map((e) => <NeedsYouCard key={`${s.supervisorId}/${e.id}`} escalation={e} supervisor={s} label={label} />);
+          }
+          const n = s.needsYouEscalations ?? 0;
+          return [
+            <article
+              key={s.supervisorId}
+              aria-label={`Needs you on ${label}`}
+              className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-l-4 border-danger/60 border-l-danger-solid bg-panel p-4"
+            >
+              <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
+                <Sev1Badge />
+                {list === undefined && !error
+                  ? `Loading ${n === 1 ? "the sev1 escalation" : `${n} sev1 escalations`} on ${label}…`
+                  : `${n} sev1 ${n === 1 ? "escalation" : "escalations"} on ${label}; its details are on the supervisor.`}
+              </p>
+              <Link
+                to={pathOf("supervisors", s.supervisorId)}
+                className={buttonClass("primary", "sm", "no-underline hover:no-underline")}
+              >
+                Respond on {label}
+              </Link>
+            </article>,
+          ];
+        })}
+      </div>
+    </Block>
   );
 }
 
@@ -525,6 +711,7 @@ function SharedRepoPanel({
                 </Pill>
               ))}
           </h3>
+
           <p className="m-0 mt-0.5 text-xs break-all text-muted">
             Dolt {repo.doltHost}:{repo.doltPort}/{repo.doltDatabase}
             {repo.configOverride ? " · pinned by repos config" : ""}
@@ -532,6 +719,9 @@ function SharedRepoPanel({
         </div>
       </header>
       <div className="flex flex-col gap-5 p-4">
+        {repo.deployAuth && (
+          <DeployAuthPanel hubRepoId={repo.hubRepoId} status={repo.deployAuth} variant="card" onChanged={reload} />
+        )}
         <div>
           <h4 className={SUBHEAD}>Shared drains</h4>
           <SharedDrainList hubRepoId={repo.hubRepoId} drains={drains} onChanged={reload} variant="card" />
@@ -570,12 +760,13 @@ interface Shared {
 }
 
 /**
- * Hub-managed repositories with their shared drains and leases; refreshed on
- * drains and leases events and on a reconnect. The Overview loads it once for
+ * Hub-managed repositories with their shared drains, leases and deploy
+ * authorization; refreshed on drains, leases, deploy-auth and release-train
+ * (its deploy hold) events and on a reconnect. The Overview loads it once for
  * the shared-repository panels and the worker cards' drain counts.
  */
 function useSharedRepos() {
-  const { sharedVersion, reconnectVersion } = useHub();
+  const { sharedVersion, deployAuthVersion, reconnectVersion } = useHub();
   const [shared, setShared] = useState<Shared | null>(null);
   // Overlapping loads (a burst of drains/leases events): a newer one aborts the older.
   const { error, loading, reload } = useLoad(
@@ -589,7 +780,7 @@ function useSharedRepos() {
   );
   useEffect(() => {
     void reload();
-  }, [reload, sharedVersion, reconnectVersion]);
+  }, [reload, sharedVersion, deployAuthVersion, reconnectVersion]);
   return { shared, error, loading, reload };
 }
 
@@ -677,6 +868,7 @@ export function Overview() {
       </header>
       <KpiStrip />
       <div className="mt-8">
+        <NeedsYou />
         {supervisors.length > 0 && (
           <Block
             title="Supervisors"

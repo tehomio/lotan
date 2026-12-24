@@ -44,7 +44,12 @@ const (
 	agyFallbackName   = "agy-fallback.json"
 	reposIndexName    = "repos.json"
 	migrationsDirName = "migrations"
+	overlayDirName    = "overlay"
 )
+
+// lotanSourceMarker is the generated file, relative to the repository root, that only the Lotan
+// source checkout carries. It is half of source detection; the other half is the remote.
+const lotanSourceMarker = "internal/payload/gen/main.go"
 
 // ReposIndexPath is the user-wide repository registry, <home>/.lotan/repos.json. It is a pure path
 // helper: nothing is read, created or checked. home is the canonical user's home (Layout.HomeDir).
@@ -92,6 +97,52 @@ type Layout struct {
 	AgyFallbackPath string
 	// MigrationDir holds the per-repository migration journal and lock.
 	MigrationDir string
+	// OwnerRepoKey is the lowercase owner/repo key from the origin remote: "<owner>/<repo>" on
+	// github.com, "<host>/<owner>/<repo>" elsewhere. "" means origin is missing, local or not a
+	// safe owner/repo, and RepoKey stands in for it (see RepoLayerDir).
+	OwnerRepoKey string
+	// LotanSource reports that RepoRoot is a Lotan source checkout: the generated payload marker
+	// is a regular file there AND the origin or upstream remote is github.com tehomio/lotan. Read
+	// it through IsLotanSource.
+	LotanSource bool
+	// UserLayerDir is ~/.lotan/overlay, the user-global overlay layer.
+	UserLayerDir string
+	// RepoLayerDir is ~/.lotan/overlay/repos/<OwnerRepoKey, else RepoKey>, the per-repository
+	// overlay layer.
+	RepoLayerDir string
+	// UserCoreRoot is ~/.lotan/user-assets, the user-scope install of the core payload.
+	UserCoreRoot string
+	// UserRenderedRoot is UserCoreRoot/rendered.
+	UserRenderedRoot string
+	// FormulasDir is <home>/.beads/formulas, bd's user formula search path.
+	FormulasDir string
+}
+
+// IsLotanSource reports whether the layout's repository is the Lotan source checkout (see
+// Layout.LotanSource). It is false for a layout ResolveLayout did not produce.
+func IsLotanSource(l Layout) bool {
+	return l.LotanSource
+}
+
+// UserLayout is the repository-independent part of the layout under home, for callers outside any
+// repository: HomeDir, PrivateRoot, UserConfigPath, UserLayerDir, UserCoreRoot, UserRenderedRoot
+// and FormulasDir. Every repository field is empty. It is a pure path helper: home is used as
+// given and nothing is read, created or checked.
+func UserLayout(home string) Layout {
+	l := Layout{HomeDir: home}
+	l.setUserFields()
+	return l
+}
+
+// setUserFields fills the user-wide paths derived from HomeDir.
+func (l *Layout) setUserFields() {
+	appRoot := fspath.PrivateRootUnder(l.HomeDir)
+	l.PrivateRoot = appRoot
+	l.UserConfigPath = filepath.Join(appRoot, homeConfigName)
+	l.UserLayerDir = filepath.Join(appRoot, overlayDirName)
+	l.UserCoreRoot = filepath.Join(appRoot, "user-assets")
+	l.UserRenderedRoot = filepath.Join(l.UserCoreRoot, RenderedDirName)
+	l.FormulasDir = filepath.Join(l.HomeDir, ".beads", "formulas")
 }
 
 // ResolveLayout derives the home layout for repoRoot, the caller's policy root (it is never
@@ -133,8 +184,9 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 		return Layout{}, nil, err
 	}
 	worktrees := []string{root}
-	appRoot := fspath.PrivateRootUnder(home)
-	layout.PrivateRoot = appRoot
+	layout.setUserFields()
+	appRoot := layout.PrivateRoot
+	var remotes map[string]string
 	if isRepo {
 		layout.GitCommonDir = commonDir
 		layout.RepoKey = hashPath(commonDir)
@@ -143,11 +195,14 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 		if err != nil {
 			return Layout{}, nil, err
 		}
+		remotes, err = remoteURLs(root)
+		if err != nil {
+			return Layout{}, nil, err
+		}
 	} else {
 		layout.RepoKey = hashPath(root)
 		layout.RepoDir = filepath.Join(appRoot, dirsDirName, layout.RepoKey)
 	}
-	layout.UserConfigPath = filepath.Join(appRoot, homeConfigName)
 	layout.LocalConfigPath = filepath.Join(layout.RepoDir, homeConfigName)
 	layout.DefaultStateDir = filepath.Join(layout.RepoDir, homeStateName)
 	layout.UsageSnapshotPath = filepath.Join(appRoot, usageSnapshotName)
@@ -155,6 +210,14 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 	layout.UsageWriterPath = filepath.Join(appRoot, usageWriterName)
 	layout.AgyFallbackPath = filepath.Join(appRoot, agyFallbackName)
 	layout.MigrationDir = filepath.Join(appRoot, migrationsDirName)
+	layout.OwnerRepoKey = ownerRepoKey(remotes["origin"])
+	layerKey := layout.OwnerRepoKey
+	if layerKey == "" {
+		layerKey = layout.RepoKey
+	}
+	layout.RepoLayerDir = filepath.Join(layout.UserLayerDir, reposDirName, filepath.FromSlash(layerKey))
+	layout.LotanSource = hasLotanSourceMarker(root) &&
+		(isLotanRemote(remotes["origin"]) || isLotanRemote(remotes["upstream"]))
 
 	if isRepo {
 		// A checkout (this one, another registered linked worktree) or the shared Git metadata
@@ -170,6 +233,47 @@ func resolveLayout(repoRoot string) (Layout, []string, error) {
 		}
 	}
 	return layout, worktrees, nil
+}
+
+// remoteURLs reads the origin and upstream remote URLs of root's repository with one `git config
+// --get-regexp`, which reads the shared common-directory config from a linked worktree too. The
+// map is keyed by remote name; a remote set more than once keeps its first URL, as `git remote
+// get-url` does. git exits 1 when no key matches: that is "no remotes", not a failure.
+func remoteURLs(root string) (map[string]string, error) {
+	stdout, _, exit, err := runLayoutGit(root, "config", "--get-regexp", `^remote\.(origin|upstream)\.url$`)
+	if err != nil {
+		return nil, errs.Configf("%s: cannot read the origin and upstream remotes: %v", root, err)
+	}
+	switch exit {
+	case 0:
+	case 1:
+		return nil, nil
+	default:
+		return nil, errs.Configf("%s: cannot read the origin and upstream remotes (git config exited %d)", root, exit)
+	}
+	urls := map[string]string{}
+	for _, line := range strings.Split(stdout, "\n") {
+		key, value, _ := strings.Cut(line, " ")
+		name, ok := strings.CutPrefix(key, "remote.")
+		if !ok {
+			continue
+		}
+		name, ok = strings.CutSuffix(name, ".url")
+		if !ok || (name != "origin" && name != "upstream") {
+			continue
+		}
+		if _, seen := urls[name]; !seen {
+			urls[name] = value
+		}
+	}
+	return urls, nil
+}
+
+// hasLotanSourceMarker reports whether the generated payload marker is a regular file at root. It
+// is not followed when it is a symlink: a link to a regular file elsewhere is no marker.
+func hasLotanSourceMarker(root string) bool {
+	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(lotanSourceMarker)))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // canonicalHome is the user's home with symlinks in its existing prefix resolved; it must be
@@ -445,31 +549,25 @@ func listWorktrees(root string) ([]string, error) {
 }
 
 // LayerPaths returns the config files to layer, lowest precedence first, existing or not: the
-// user-global config.toml under the private root, the root's committed policy (NeutralConfigRelPath), this layout's home-local layer,
-// $LOTAN_CONFIG when set and
-// non-empty, then explicit when non-empty. An unexpandable ~name in the environment value is an
-// error.
+// shareable user-global overlay layer (<UserLayerDir>/config.toml), the machine-local user-global
+// config.toml under the private root, the root's committed policy (NeutralConfigRelPath), the
+// shareable per-repository overlay layer (<RepoLayerDir>/config.toml), this layout's home-local
+// layer, $LOTAN_CONFIG when set and non-empty, then explicit when non-empty. It is exactly the
+// layer list Load reads. An unexpandable ~name in the environment value is an error.
 func (l Layout) LayerPaths(explicit string) ([]string, error) {
-	if err := requireExpandableConfigEnv(); err != nil {
+	layers, err := l.layers(explicit)
+	if err != nil {
 		return nil, err
 	}
-	paths := []string{
-		l.UserConfigPath,
-		filepath.Join(l.RepoRoot, NeutralConfigRelPath),
-		l.LocalConfigPath,
-	}
-	if env := os.Getenv(ConfigPathEnv); env != "" {
-		expanded, _ := fspath.ExpandUser(env)
-		paths = append(paths, filepath.Clean(expanded))
-	}
-	if explicit != "" {
-		paths = append(paths, explicit)
+	paths := make([]string, 0, len(layers))
+	for _, layer := range layers {
+		paths = append(paths, layer.path)
 	}
 	return paths, nil
 }
 
 // ResolvedLayerPaths names the files Load layers for repoRoot and reports the same layout,
-// legacy-state and home-layer trust failures Load does, without reading any layer's contents.
+// legacy-state and user/home-layer trust failures Load does, without reading any layer's contents.
 func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
@@ -481,8 +579,25 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 	if err := checkLegacyWith(layout, worktrees); err != nil {
 		return nil, err
 	}
-	for _, open := range []func(Layout, bool) (*os.File, error){openUserGlobalLayer, openHomeLayer} {
-		f, err := open(layout, false)
+	// Every private home-side layer Load opens (the overlay config.toml files as well as
+	// ~/.lotan/config.toml and the automatic home layer) passes the same private-file check here.
+	layers, err := layout.layers(explicit)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(layers))
+	for _, layer := range layers {
+		paths = append(paths, layer.path)
+		var open func(string, bool) (*os.File, error)
+		switch layer.kind {
+		case layerUserGlobal:
+			open = openUserGlobalPath
+		case layerHome:
+			open = openHomePath
+		default:
+			continue
+		}
+		f, err := open(layer.path, false)
 		if err != nil {
 			return nil, err
 		}
@@ -490,7 +605,7 @@ func ResolvedLayerPaths(repoRoot, explicit string) ([]string, error) {
 			_ = f.Close()
 		}
 	}
-	return layout.LayerPaths(explicit)
+	return paths, nil
 }
 
 // LayerPaths returns the config files to layer for repoRoot, lowest precedence first, or nil when
@@ -504,29 +619,11 @@ func LayerPaths(repoRoot, explicit string) []string {
 	return paths
 }
 
-// openHomeLayer opens the automatic home-local layer through the private-path validator: it must
-// be a regular, single-link, owner-owned 0600 file reached without a symlink, inside a private
-// ~/.lotan tree outside the repository. A missing file or parent is the normal case and returns
-// (nil, nil); everything else unsafe or unreadable is a config error naming the path and reason.
-func openHomeLayer(l Layout, tolerateUnreadable bool) (*os.File, error) {
-	f, err := fspath.OpenPrivateRegular(l.LocalConfigPath)
-	if err == nil {
-		return f, nil
-	}
-	if errors.Is(err, fs.ErrNotExist) || (tolerateUnreadable && errors.Is(err, fs.ErrPermission)) {
-		return nil, nil
-	}
-	return nil, errs.Configf("%s: refusing the home-local config layer: %v", l.LocalConfigPath, err)
-}
-
-// openUserGlobalLayer opens the user-global ~/.lotan/config.toml under the same private-file
-// rule as the home-local layer: a regular, single-link, owner-owned 0600 file reached without a
-// symlink. A missing file is the normal case and returns (nil, nil); anything unsafe is a config
-// error naming the path and reason, raised before a byte of it is decoded.
-func openUserGlobalLayer(l Layout, tolerateUnreadable bool) (*os.File, error) {
-	return openUserGlobalPath(l.UserConfigPath, tolerateUnreadable)
-}
-
+// openUserGlobalPath opens a user-global config layer (~/.lotan/config.toml or
+// <UserLayerDir>/config.toml) under the same private-file rule as the home-local layers
+// (openHomePath): a regular, single-link, owner-owned 0600 file reached without a symlink. A
+// missing file is the normal case and returns (nil, nil); anything unsafe is a config error naming
+// the path and reason, raised before a byte of it is decoded.
 func openUserGlobalPath(path string, tolerateUnreadable bool) (*os.File, error) {
 	f, err := fspath.OpenPrivateRegular(path)
 	if err == nil {
