@@ -56,6 +56,7 @@ var probeRefusedCommands = map[string]bool{
 	supervisorSubcommand:  true,
 	trackerSubcommand:     true,
 	defectSubcommand:      true,
+	devopsSubcommand:      true,
 }
 
 func probeGuardRefuses(command string) bool {

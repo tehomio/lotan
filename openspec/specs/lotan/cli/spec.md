@@ -1596,3 +1596,18 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 - **WHEN** an operator runs `lotan release golden run --tier deterministic` against a compiled RC binary, and then runs `lotan release golden run --tier agentic` without `--approve-model-run`
 - **THEN** Tier A executes all active deterministic replays with zero model calls and fails closed on any non-zero replay/grader exit
 - **AND** Tier B exits with code `2` without starting any trial until `--approve-model-run` is passed and halts unstarted trials if `--max-cost-usd` is reached
+
+### Requirement: DevOps velocity record, check, status, and report subcommands
+
+`lotan` SHALL expose `devops record|check|status|report`, read-only `supervisor devops [--json]` (`lotan.supervisor.devops/v1`), and the 9th built-in `devops` entry in `supervisor plugins --json`. `devops record` SHALL parse JUnit XML, `go test -json`, or `lotan.devops.report/v1` JSON with optional `--store` and `--push` (exit `0`/`1`/`2`). `devops check` SHALL evaluate resolved `[devops]` SLOs and regressions (exit `0` pass/disabled, `1` breach, `2` error).
+
+#### Scenario: `lotan devops record` and `check` gate a suite from `go test -json`
+
+- **WHEN** `lotan devops record --format go-test-json --suite tier1-integration` parses a test run exceeding `[devops.suites.tier1-integration] max_duration_seconds` and feeds it to `lotan devops check`
+- **THEN** `lotan devops record` writes valid `lotan.devops.report/v1` JSON and exits `0`
+- **AND** `lotan devops check` reports the suite SLO breach and exits `1`
+
+#### Scenario: `lotan supervisor plugins --json` and `lotan status` surface DevOps plugin and lifecycle SLOs
+
+- **WHEN** `[supervisor.devops]` is configured locally and `.agents/lifecycle.toml` defines `[devops]`
+- **THEN** `lotan supervisor plugins --json` includes the `devops` built-in plugin, `lotan supervisor devops --json` emits `lotan.supervisor.devops/v1`, and `lotan status` renders the resolved lifecycle `[devops]` policy

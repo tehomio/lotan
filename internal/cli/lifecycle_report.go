@@ -111,6 +111,7 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("spec_tests", specTestsSource(e.SpecTests), e.SpecTests)
 	line("architecture", architectureSource(e.Architecture), e.Architecture)
 	line("ux", uxSource(e.UX), e.UX)
+	line("devops", devopsSource(e.DevOps), e.DevOps)
 	line("qa", qaSource(e.QA), e.QA)
 	out.WriteString("\n  package_owners:")
 	for _, owner := range e.PackageOwners {
@@ -132,6 +133,30 @@ func architectureSource(a lifecycleconfig.Architecture) lifecycleconfig.Source {
 		a.Path.Source, a.Guidance.Source, a.Miro.Enabled.Source,
 		a.Miro.Mode.Source, a.Miro.BoardURL.Source, a.Miro.Section.Source,
 	} {
+		if layerRank[source] > layerRank[top] {
+			top = source
+		}
+	}
+	return top
+}
+
+// devopsSource is the highest layer contributing any devops field, or core
+// when none is declared.
+func devopsSource(d lifecycleconfig.DevOps) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	sources := []lifecycleconfig.Source{
+		d.Enabled.Source, d.DefaultBranch.Source, d.CIWallP50Seconds.Source, d.CIWallP90Seconds.Source,
+		d.CIQueueP90Seconds.Source, d.MinCacheHitRatio.Source, d.MaxFlakeRate.Source,
+		d.MaxFlakeWasteMinutesPerWeek.Source, d.MaxCIMergeWaitP90Seconds.Source,
+		d.MaxBuildWallP90Seconds.Source, d.MinSLOComplianceRatio.Source,
+	}
+	for _, w := range d.Workflows {
+		sources = append(sources, w.Source)
+	}
+	for _, s := range d.Suites {
+		sources = append(sources, s.Source)
+	}
+	for _, source := range sources {
 		if layerRank[source] > layerRank[top] {
 			top = source
 		}

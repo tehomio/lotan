@@ -669,7 +669,7 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	for _, p := range doc.Plugins {
 		names = append(names, p["name"].(string))
 	}
-	want := []string{"alerts", "closeout", "defects", "deploy", "host_hygiene", "renovate", "self_release", "unblock", "vault", "backups", "zeta"}
+	want := []string{"alerts", "closeout", "defects", "deploy", "devops", "host_hygiene", "renovate", "self_release", "unblock", "vault", "backups", "zeta"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("order = %v, want %v", names, want)
 	}
@@ -680,17 +680,17 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	if doc.Plugins[3]["enabled"] != false || doc.Plugins[3]["active"] != false {
 		t.Fatalf("deploy = %v, want disabled and inactive", doc.Plugins[3])
 	}
-	backups := doc.Plugins[9]
+	backups := doc.Plugins[10]
 	if backups["kind"] != "custom" || backups["active"] != true || backups["skill"] != filepath.Join(home, "skills", "backups.md") ||
 		!reflect.DeepEqual(backups["command"], []any{"/usr/bin/backup", "--quick"}) || backups["interval_seconds"] != float64(900) ||
 		!reflect.DeepEqual(backups["config"], map[string]any{"bucket": "prod"}) {
 		t.Fatalf("backups = %v", backups)
 	}
-	if zeta := doc.Plugins[10]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
+	if zeta := doc.Plugins[11]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
 		t.Fatalf("zeta = %v, want inactive with its skill resolved against the repo", zeta)
 	}
-	if _, ok := doc.Plugins[10]["command"]; ok {
-		t.Fatalf("zeta = %v, want command and interval_seconds omitted when unset", doc.Plugins[10])
+	if _, ok := doc.Plugins[11]["command"]; ok {
+		t.Fatalf("zeta = %v, want command and interval_seconds omitted when unset", doc.Plugins[11])
 	}
 
 	code, out, _ := runCapture(t, "--repo", repo, "supervisor", "plugins")
@@ -724,7 +724,7 @@ func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
 	}
-	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 9 {
+	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 10 {
 		t.Fatalf("document = %+v", doc)
 	}
 	for _, p := range doc.Plugins {
@@ -742,6 +742,7 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 		"[supervisor.host_hygiene]\nenabled = true\ntmp_dir = \"~/tmp\"\n\n"+
 		"[supervisor.closeout]\nmax_rebase_rounds = 5\nauto_close_research_epics = false\n\n"+
 		"[supervisor.deploy]\npersona = \"other\"\nrequire_approval = false\n\n"+
+		"[supervisor.devops]\nenabled = true\npoll_interval_minutes = 15\nretention_days = 60\ningest_url = \"https://hub.example/api/v1/repos/r1/devops/ingest\"\ningest_token_file = \"~/.devops-token\"\n\n"+
 		"[supervisor.vault]\nenabled = true\naddress = \"https://vault.example:8200\"\ntoken_file = \"~/.vault-token-ops\"\nrenew_interval_minutes = 20\n\n"+
 		"[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = []\n\n"+
 		"[supervisor.defects]\nenabled = true\nstorm_threshold = 20\nmax_drain_priority = 1\n")
@@ -749,8 +750,13 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 		"defects": {"enabled": true, "active": true, "poll_interval": "1m", "drain_mode": "auto", "storm_threshold": float64(20),
 			"max_drain_priority": float64(1), "max_open_defects_per_repo": float64(5), "inbound_revert_poll": true,
 			"store": filepath.Join(homeLayoutOf(t, repo).RepoDir, "defects.sqlite")},
-		"closeout":     {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
-		"deploy":       {"enabled": false, "require_approval": false, "persona": "other"},
+		"closeout": {"enabled": false, "active": false, "max_rebase_rounds": float64(5), "auto_close_research_epics": false},
+		"deploy":   {"enabled": false, "require_approval": false, "persona": "other"},
+		"devops": {
+			"enabled": true, "active": true, "poll_interval_minutes": float64(15), "retention_days": float64(60),
+			"state_file": config.SupervisorDevOpsStatePath(home),
+			"ingest_url": "https://hub.example/api/v1/repos/r1/devops/ingest", "ingest_token_file": filepath.Join(home, ".devops-token"),
+		},
 		"self-release": {"enabled": true, "active": true, "source_repo": filepath.Join(home, "src", "lotan"), "tag_prefix": "v"},
 		"unblock":      {"enabled": true, "active": true, "stall_minutes": float64(30), "transient_patterns": []any{}},
 		"vault": {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true,

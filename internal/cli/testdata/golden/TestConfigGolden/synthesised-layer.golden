@@ -350,6 +350,24 @@
       "alert_percent": 80,
       "min_age_minutes": 120
     },
+    "devops": {
+      "enabled": false,
+      "poll_interval_minutes": 30,
+      "retention_days": 90,
+      "max_open_beads_per_repo": 3,
+      "cooldown_hours": 24,
+      "drain_mode": "auto",
+      "max_drain_priority": null,
+      "parent_epic": "",
+      "cpd_min_samples": 5,
+      "cpd_window_size": 50,
+      "cpd_max_p_value": 0.005,
+      "cpd_min_relative_delta": 0.15,
+      "cpd_min_absolute_ms": 0,
+      "ingest_url": "",
+      "ingest_token_file": "",
+      "ingest_token_env": ""
+    },
     "defects": {
       "enabled": false,
       "poll_interval": "1m",

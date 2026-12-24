@@ -17,7 +17,11 @@ package itestlive_test
 // cleaned by DeleteRepo, and the migration v9 release-pipeline tables
 // (hub_release_plans, hub_release_qualifications, hub_release_promotions)
 // sharing plans, freezes, qualification superseding, promotions, and
-// ON DELETE CASCADE across connections. Everything lives in a scratch schema
+// ON DELETE CASCADE across connections, and the migration v10 DevOps
+// time-series tables (hub_devops_runs, hub_devops_jobs, hub_devops_tests,
+// hub_devops_regressions) upserting idempotently, listing across the
+// connections, honouring the regression fingerprint's uniqueness, pruned by
+// the retention TTL and cleaned by DeleteRepo. Everything lives in a scratch schema
 // dropped at the end, so the DSN may name a shared database.
 
 import (
@@ -93,6 +97,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-697
 	// itaudit:drift-reviewed=lotan-xc5p6.20
+	// itaudit:drift-reviewed=lotan-6yid.12
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",
@@ -105,6 +110,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 		},
 		MaxDuration: 2 * time.Minute,
@@ -491,5 +497,121 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	if kept, err := stores[0].ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: rpOther}); err != nil || len(kept) != 1 {
 		t.Fatalf("other repo release plans after DeleteRepo = %+v, %v; want 1 kept", kept, err)
+	}
+
+	// DevOps time-series tables (migration v10: hub_devops_runs,
+	// hub_devops_jobs, hub_devops_tests, hub_devops_regressions): idempotent
+	// upserts shared across both connections, the regression fingerprint's
+	// uniqueness, resolution, TTL pruning and DeleteRepo cleanup.
+	const doRepo, doOther = "org/live-do", "org/live-do-other"
+	for _, id := range []string{doRepo, doOther} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	cacheHit := true
+	old, fresh := now.Add(-100*24*time.Hour), now.Add(-time.Hour)
+	putRun := func(st hubstore.Store, repo, runID string, at time.Time, durationMS int64) {
+		t.Helper()
+		if err := st.UpsertDevOpsRun(ctx, hubstore.DevOpsRun{
+			HubRepoID: repo, RunID: runID, Attempt: 1, Workflow: "ci", Branch: "main", HeadSHA: shaA, Event: "push",
+			Conclusion: "success", Source: "github-actions", StartedAt: at.Add(-time.Minute), CompletedAt: at,
+			DurationMS: durationMS, QueueMS: 5_000, CacheHit: &cacheHit, IngestedAt: at,
+		}); err != nil {
+			t.Fatalf("UpsertDevOpsRun %s/%s: %v", repo, runID, err)
+		}
+	}
+	putRun(stores[0], doRepo, "run-old", old, 40_000)
+	putRun(stores[0], doRepo, "run-new", fresh, 41_000)
+	putRun(stores[1], doRepo, "run-new", fresh, 99_000) // the same run again: an update, not a second row
+	putRun(stores[0], doOther, "run-other", fresh, 40_000)
+	runs, err := stores[1].ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: doRepo})
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("ListDevOpsRuns on the other connection = %+v, %v; want run-old and one run-new", runs, err)
+	}
+	for _, r := range runs {
+		if r.RunID == "run-new" && (r.DurationMS != 99_000 || r.QueueMS != 5_000 || r.CacheHit == nil || !*r.CacheHit) {
+			t.Fatalf("run-new = %+v, want the second upsert's duration, its 5s queue wait and its cache hit", r)
+		}
+	}
+	for _, st := range stores {
+		if err := st.UpsertDevOpsJobs(ctx, []hubstore.DevOpsJob{
+			{HubRepoID: doRepo, RunID: "run-new", Attempt: 1, JobID: "j1", JobName: "build", RunnerClass: "ubuntu", Conclusion: "success", StartedAt: fresh, CompletedAt: fresh, QueueMS: 5_000, RunMS: 36_000, SlowestStep: "go test", SlowestStepMS: 20_000},
+			{HubRepoID: doRepo, RunID: "run-old", Attempt: 1, JobID: "j0", JobName: "build", RunnerClass: "ubuntu", Conclusion: "success", StartedAt: old, CompletedAt: old, RunMS: 30_000},
+		}); err != nil {
+			t.Fatalf("UpsertDevOpsJobs: %v", err)
+		}
+		if err := st.UpsertDevOpsTests(ctx, []hubstore.DevOpsTest{
+			{HubRepoID: doRepo, RunID: "run-new", Attempt: 1, Suite: "tier1", TestName: "pkg/TestA", PackageName: "pkg", Status: "pass", DurationMS: 900, HeadSHA: shaA, RecordedAt: fresh},
+			{HubRepoID: doRepo, RunID: "run-old", Attempt: 1, Suite: "tier1", TestName: "pkg/TestA", PackageName: "pkg", Status: "flaky", DurationMS: 800, RetryCount: 1, HeadSHA: shaA, RecordedAt: old},
+		}); err != nil {
+			t.Fatalf("UpsertDevOpsTests: %v", err)
+		}
+	}
+	if jobs, err := stores[0].ListDevOpsJobs(ctx, hubstore.DevOpsJobFilter{HubRepoID: doRepo}); err != nil || len(jobs) != 2 {
+		t.Fatalf("ListDevOpsJobs = %+v, %v; want 2 jobs (the repeated upsert adds none)", jobs, err)
+	}
+	if tests, err := stores[1].ListDevOpsTests(ctx, hubstore.DevOpsTestFilter{HubRepoID: doRepo, Suite: "tier1"}); err != nil || len(tests) != 2 {
+		t.Fatalf("ListDevOpsTests = %+v, %v; want 2 tests (the repeated upsert adds none)", tests, err)
+	}
+	reg := hubstore.DevOpsRegression{
+		RegressionID: doRepo + ":fp-1", HubRepoID: doRepo, Fingerprint: "fp-1", Kind: "ci_latency", Subject: "ci",
+		Status: "open", Severity: "critical", FirstBadSHA: shaB, LastGoodSHA: shaA, FirstBadRunID: "run-new",
+		BeforeValue: 40_000, AfterValue: 95_000, DeltaPct: 137.5, PValue: 1e-9, DetectedAt: fresh, LastSeenAt: fresh, DetailJSON: "{}",
+	}
+	if err := stores[0].UpsertDevOpsRegression(ctx, reg); err != nil {
+		t.Fatalf("UpsertDevOpsRegression: %v", err)
+	}
+	reg.LastSeenAt = now
+	if err := stores[1].UpsertDevOpsRegression(ctx, reg); err != nil {
+		t.Fatalf("UpsertDevOpsRegression again: %v", err)
+	}
+	if open, err := stores[0].ListDevOpsRegressions(ctx, hubstore.DevOpsRegressionFilter{HubRepoID: doRepo, Status: "open"}); err != nil || len(open) != 1 || open[0].FirstBadSHA != shaB {
+		t.Fatalf("open regressions = %+v, %v; want the one regression, upserted twice", open, err)
+	}
+	if err := stores[1].ResolveDevOpsRegression(ctx, reg.RegressionID, now); err != nil {
+		t.Fatalf("ResolveDevOpsRegression: %v", err)
+	}
+	if got, err := stores[0].ListDevOpsRegressions(ctx, hubstore.DevOpsRegressionFilter{HubRepoID: doRepo, Status: "resolved"}); err != nil || len(got) != 1 || got[0].ResolvedAt == nil {
+		t.Fatalf("resolved regressions = %+v, %v; want the regression resolved on the other connection", got, err)
+	}
+	pruned, err := stores[0].PruneDevOps(ctx, now.Add(-90*24*time.Hour))
+	if err != nil || pruned.RunsDeleted != 1 || pruned.JobsDeleted != 1 || pruned.TestsDeleted != 1 {
+		t.Fatalf("PruneDevOps = %+v, %v; want the 100-day-old run, job and test deleted", pruned, err)
+	}
+	if runs, err := stores[1].ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: doRepo}); err != nil || len(runs) != 1 || runs[0].RunID != "run-new" {
+		t.Fatalf("runs after PruneDevOps = %+v, %v; want only run-new", runs, err)
+	}
+	if err := stores[1].DeleteRepo(ctx, doRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", doRepo, err)
+	}
+	var leftover []error
+	for _, check := range []func() (int, error){
+		func() (int, error) {
+			r, err := stores[0].ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: doRepo})
+			return len(r), err
+		},
+		func() (int, error) {
+			r, err := stores[0].ListDevOpsJobs(ctx, hubstore.DevOpsJobFilter{HubRepoID: doRepo})
+			return len(r), err
+		},
+		func() (int, error) {
+			r, err := stores[0].ListDevOpsTests(ctx, hubstore.DevOpsTestFilter{HubRepoID: doRepo})
+			return len(r), err
+		},
+		func() (int, error) {
+			r, err := stores[0].ListDevOpsRegressions(ctx, hubstore.DevOpsRegressionFilter{HubRepoID: doRepo})
+			return len(r), err
+		},
+	} {
+		if n, err := check(); err != nil || n != 0 {
+			leftover = append(leftover, fmt.Errorf("%d rows left (%v)", n, err))
+		}
+	}
+	if err := errors.Join(leftover...); err != nil {
+		t.Fatalf("after DeleteRepo(%s) the hub_devops_* tables still hold rows: %v", doRepo, err)
+	}
+	if kept, err := stores[0].ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{HubRepoID: doOther}); err != nil || len(kept) != 1 {
+		t.Fatalf("other repo DevOps runs after DeleteRepo = %+v, %v; want 1 kept", kept, err)
 	}
 }

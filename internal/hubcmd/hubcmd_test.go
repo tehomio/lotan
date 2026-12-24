@@ -820,6 +820,34 @@ func TestServeWiresAlertWebhookRouteWithScopedAuth(t *testing.T) {
 	}
 }
 
+func TestServeWiresDevOpsIngestWithRepoScopedSecret(t *testing.T) {
+	clearForgeEnv(t)
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "hub.sqlite")
+	seedHubRepo(t, dsn, filepath.Join(dir, "unused.git"))
+	secret := "devops-ingest-secret-123"
+	secretFile := writeFile(t, filepath.Join(dir, "ingest-secret"), secret+"\n")
+	doc := "[devops.ingest.\"org/app\"]\nsecret_file = \"" + secretFile + "\"\n"
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dsn, "--workspace-dir", filepath.Join(dir, "ws"),
+		"--supervisor-config", writeSupervisorConfig(t, doc))
+	base := "http://" + addr + "/api/v1/repos/org%2Fapp/devops"
+
+	report := `{"schema":"lotan.devops.report/v1","run_id":"42","attempt":1,"suite":"unit","duration_ms":1500,` +
+		`"tests":[{"name":"TestA","package":"pkg","status":"pass","duration_ms":700}]}`
+	code, body := api(t, http.MethodPost, base+"/ingest", secret, report)
+	if code != http.StatusOK || !strings.Contains(body, `"testsStored":1`) {
+		t.Fatalf("POST ingest with the repo secret = %d %s (stderr %q)", code, body, stderr.String())
+	}
+	if code, _ := api(t, http.MethodPost, base+"/ingest", "wrong-secret", report); code != http.StatusUnauthorized {
+		t.Fatalf("POST ingest with a wrong secret = %d, want 401", code)
+	}
+	if code, _ := api(t, http.MethodGet, base+"/summary", secret, ""); code != http.StatusUnauthorized {
+		t.Fatalf("GET summary with the ingest secret = %d, want 401", code)
+	}
+}
+
 func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

@@ -60,6 +60,7 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		{"archive", "--run", "tevel-live"},
 		{"disk", "gc", "--apply"},
 		{"fallback", "on"},
+		{"devops", "record", "--push"},
 	}
 	for _, argv := range mutating {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {

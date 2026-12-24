@@ -408,6 +408,19 @@ per line. Invalid input is refused. See the [manual trace and metric
 reference](../.agents/docs/reference/shachar-observability.md) and
 [package notes](./scheduler-package-notes.md#internalbaseline).
 
+## DevOps velocity
+
+`lotan devops record --format junit|go-test-json|generic` parses CI or test
+output into `lotan.devops.report/v1` JSON, optionally persisting to local
+`~/.lotan/repos/<key>/devops.sqlite` (`--store`) or pushing to a hub ingest
+endpoint (`--push`). `lotan devops check` evaluates committable `[devops]`
+SLOs (and open regressions with `--fail-on-regression`), exiting `0` on pass or
+when disabled, `1` on breach/regression, and `2` on usage, config or parse
+errors. `lotan devops status` and `lotan devops report` summarize velocity,
+SLOs, flakes and open regressions from local storage (`--local`) or the hub
+(`--hub-repo`). `lotan supervisor devops [--json]` inspects the local-only
+`[supervisor.devops]` plugin configuration (`lotan.supervisor.devops/v1`).
+
 ## Worktree lifecycle
 
 Scheduler trees sit under `[worktree] root` (default `..`), named by

@@ -102,6 +102,7 @@ var (
 		"acceptance":       acceptanceRule,
 		"spec_tests":       specTestsRule,
 		"ux":               uxRule,
+		"devops":           devopsRule,
 		"qa":               qaRule,
 		"package_owners": list(object(map[string]rule{
 			"persona":       ownerName,

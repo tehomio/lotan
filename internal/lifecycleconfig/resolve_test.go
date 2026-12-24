@@ -116,6 +116,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:   defaultAcceptance(),
 		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		DevOps:       defaultDevOps(),
 		QA:           defaultQA(),
 	}
 
@@ -164,6 +165,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:   defaultAcceptance(),
 		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		DevOps:       defaultDevOps(),
 		QA:           defaultQA(),
 	}
 
@@ -207,6 +209,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:    defaultAcceptance(),
 		SpecTests:     defaultSpecTests(),
 		UX:            defaultUX(),
+		DevOps:        defaultDevOps(),
 		QA:            defaultQA(),
 	}
 

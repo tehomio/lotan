@@ -936,6 +936,54 @@ file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
 
+## Supervisor DevOps watch
+
+`[supervisor.devops]` (local-only) is the policy of the deterministic `devops`
+flow, which watches CI velocity: it prunes the time series daily, scores CI runs,
+test telemetry and delivery velocity for change-point regressions, SLO breaches
+and flake waste, and wakes the supervisor only for a confirmed exception. A
+healthy tick emits no wake and spends no LLM tokens. It is off by default. The
+numeric SLO targets are committable in `lifecycle.toml` `[devops]`; everything
+operational lives here. A committed `.agents/lotan.toml` that sets
+`[supervisor.devops]` is refused before decode with exit code `2`, naming the key
+and never its value.
+
+```toml
+# ~/.lotan/config.toml  (or ~/.lotan/repos/<key>/config.toml to override one repo)
+[supervisor.devops]
+enabled = false                # the default: the flow is off
+poll_interval_minutes = 30     # 5..1440
+retention_days = 90            # 7..365; the daily prune deletes older rows
+max_open_beads_per_repo = 3    # 1..20; no auto-drain wake at the cap
+cooldown_hours = 24            # 1..168; per regression fingerprint
+drain_mode = "auto"            # auto | ask | bead-only
+# max_drain_priority = 2       # 0..4; unset means no bound
+# parent_epic = "proj-123"     # [A-Za-z0-9._:-]+
+cpd_min_samples = 5            # 5..50 per side of a change point
+cpd_window_size = 50           # 10..200, at least twice cpd_min_samples
+cpd_max_p_value = 0.005        # 0.0001..0.05
+cpd_min_relative_delta = 0.15  # 0.05..2.0
+cpd_min_absolute_ms = 0        # 0 keeps the per-series defaults
+# ingest_url = "https://hub.example/api/v1/repos/<id>/devops/ingest"
+# ingest_token_file = "/run/secrets/devops-token"   # XOR ingest_token_env
+```
+
+A per-repository file overrides only the keys it sets. Validation refuses, naming
+the dotted key: any value outside its range, a `cpd_window_size` below twice
+`cpd_min_samples`, an unknown `drain_mode`, a `parent_epic` outside the pattern,
+an `ingest_url` that is not `https://` (or loopback `http://`) or carries user
+info, an `ingest_url` without exactly one token source (or a token source without
+`ingest_url`), both `ingest_token_file` and `ingest_token_env`, and any unknown
+key under `[supervisor.devops]`. The schema holds no secret: the token is read from
+the named file (through symlinks, so a mounted rotation applies live) or
+environment variable.
+
+A regression wakes at most once per `cooldown_hours` per fingerprint, and never
+beyond `max_open_beads_per_repo` open `devops-velocity` beads. A regression that
+matches a `[guardrails]` `never_unattended` token, and any runner-queue
+regression, is stamped `needs_human` and never drained. Change points the engine
+attributes to the same commit share one wake.
+
 ## Supervisor launch settings
 
 The scalar keys of `[supervisor]` (local-only, like its plugin and runtime

@@ -85,3 +85,21 @@ paths = [
 max_probes = 6
 timeout_seconds = 300
 guidance = "Probe real compiled CLI, Hub HTTP/SSE, and supervisor flow contracts in ephemeral $TMPDIR sandboxes; leave git status clean."
+
+# Numeric-only CI SLOs for tehomio/lotan itself (no commands, URLs, paths or secrets). The
+# go-integration job records the Tier-1 suite with `lotan devops record` and checks it with
+# `lotan devops check` (a breach warns; the runner-speed-normalized wall-clock step gates);
+# the hub's change-point detector watches the pushed history.
+[devops]
+enabled = true
+ci_wall_p50_seconds = 240
+ci_wall_p90_seconds = 480
+ci_queue_p90_seconds = 60
+min_cache_hit_ratio = 0.80
+max_flake_rate = 0.02
+max_flake_waste_minutes_per_week = 30
+
+[devops.suites.tier1-integration]
+max_duration_seconds = 60
+p90_seconds = 45
+max_test_seconds = 30

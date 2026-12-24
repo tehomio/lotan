@@ -711,6 +711,16 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 				return
 			case err != nil:
+				// No hub credential matched: only the DevOps ingest route
+				// accepts anything else (its own repo's ingest secret).
+				if id, ok := devOpsIngestRepo(r); ok {
+					var admitted bool
+					r, admitted = s.authenticateDevOpsIngest(w, r, id)
+					if admitted {
+						next.ServeHTTP(w, r)
+					}
+					return
+				}
 				writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 				return
 			case p.Role == RoleWorker:
@@ -975,7 +985,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "deploy", "defects", "soaks", "rollback":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "deploy", "defects", "soaks", "rollback", "devops":
 				return true, seg[3], "", ""
 			}
 		}

@@ -106,6 +106,7 @@ type Effective struct {
 	SpecTests       SpecTests                  `json:"spec_tests"`
 	Architecture    Architecture               `json:"architecture"`
 	UX              UX                         `json:"ux"`
+	DevOps          DevOps                     `json:"devops"`
 	QA              QA                         `json:"qa"`
 }
 
@@ -187,6 +188,10 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
+	devops, err := resolveDevOps(layers)
+	if err != nil {
+		return Effective{}, err
+	}
 	qa, err := resolveQA(layers)
 	if err != nil {
 		return Effective{}, err
@@ -211,6 +216,7 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 		SpecTests:       specTests,
 		Architecture:    architecture,
 		UX:              ux,
+		DevOps:          devops,
 		QA:              qa,
 	}, nil
 }

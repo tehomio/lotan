@@ -529,7 +529,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				if err == nil {
 					err = rc.Flush()
 				}
-			case ChangeDrains, ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs, ChangeReleasePipeline:
+			case ChangeDrains, ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs, ChangeReleasePipeline, ChangeDevOps:
 				if !repoAllowed(ev.HubRepoID) {
 					break
 				}

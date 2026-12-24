@@ -50,6 +50,8 @@ type GitHub struct {
 	// requests through that client and finds no review feedback.
 	runner process.Runner
 	cwd    string
+	// actions is the Layer 1 Actions polling state (actions.go).
+	actions actionsPoll
 }
 
 var _ Forge = (*GitHub)(nil)

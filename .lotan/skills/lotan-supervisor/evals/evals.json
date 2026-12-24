@@ -187,6 +187,32 @@
       }
     },
     {
+      "id": "delegate-devops",
+      "mode": "loaded",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-devops/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "delegation",
+                "lotan-supervisor-devops"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "delegate-host-hygiene",
       "mode": "loaded",
       "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",

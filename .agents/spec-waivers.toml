@@ -217,3 +217,7 @@ reason = "meta-or-one-time-migration: a packaging and onboarding policy (no stoc
 [[waiver]]
 spec_ref = "openspec/specs/lotan/harness/spec.md#Clean stock readiness and attended rollout"
 reason = "meta-or-one-time-migration: a release-readiness and attended machine-checkpoint policy; verifier: the attended operator rollout checklist and the live stock smoke in an isolated home"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Bundled hidden lotan-supervisor-devops plugin skill and behavioral evals"
+reason = "skill-eval: plugin skill content; verifier: mise run go:adapters:check, mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor-devops/evals)"

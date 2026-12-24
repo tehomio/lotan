@@ -169,6 +169,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  baseline    build and compare the workflow performance baseline\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  devops      record, check and report CI/test velocity and SLOs (devops record|check|status|report)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  questions   list unanswered scheduler questions\n"); err != nil {
 		return
 	}
@@ -244,7 +247,7 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  standards   report research-source freshness and verify standards citations (standards status|check)\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  supervisor  managed supervisor pane, runtime, heartbeat and plugin settings (supervisor start|stop|status|run|attach|approve|reject|answer|heartbeat|plugins|alerts|renovate|closeout|deploy|defects|self-release|vault|host-hygiene)\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "  supervisor  managed supervisor pane, runtime, heartbeat and plugin settings (supervisor start|stop|status|run|attach|approve|reject|answer|heartbeat|plugins|alerts|renovate|closeout|deploy|defects|devops|self-release|vault|host-hygiene)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  bench       scaffold, validate, plan, run, report, compare and snapshot agentic benchmarks (bench init|validate|plan|run|report|compare|snapshot)\n"); err != nil {

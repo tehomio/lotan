@@ -143,6 +143,8 @@ enabled = false
 enabled = false
 [flows.defects]              # opt-in; escaped-defect flow (every repository becomes defect-managed)
 enabled = false
+[flows.devops]               # opt-in; DevOps velocity flow; with github_poll = true requires a server forge
+enabled = false
 
 [alerts]                     # optional alerts flow tuning (used when [flows.alerts] enabled = true)
 poll_interval = "10m"        # 60s..24h (XOR poll_interval_seconds)
@@ -158,6 +160,20 @@ noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 #                            # storm_threshold, storm_cooldown, max_fix_attempts, recurrence_window
 # [defects.webhooks.<name>]  # POST /api/v1/defects/ingest/<name>; mapper, target_repo, secret_file XOR secret_env
 #                            # (re-read through symlinks), optional drain_mode; webhooks need [flows.defects]
+
+[devops]                     # optional DevOps flow policy (used when [flows.devops] enabled = true)
+poll_interval = "30m"        # 5m..24h, whole minutes
+github_poll = true           # Layer 1 GitHub Actions polling; false scores ingested reports only
+max_api_calls_per_tick = 100 # 10..500 GitHub calls per repository per tick
+retention_days = 90          # 7..365
+max_open_beads_per_repo = 3  # 1..20 open devops-velocity beads
+cooldown = "24h"             # 1h..168h, whole hours, per regression fingerprint
+drain_mode = "auto"          # auto | ask | bead-only; also max_drain_priority (0..4), parent_epic
+# also: cpd_min_samples (5..50), cpd_window_size (10..200, >= 2x samples),
+#       cpd_max_p_value (0.0001..0.05), cpd_min_relative_delta (0.05..2.0), cpd_min_absolute_ms
+[devops.ingest."owner/repo"] # POST /api/v1/repos/{id}/devops/ingest Bearer secret for this repo only
+secret_file = "/etc/lotan/devops/owner-repo/token"   # XOR secret_env; re-read through symlinks
+# enabled = true
 
 # Optional flow tuning: [unblock], [closeout], [renovate]
 
@@ -182,6 +198,7 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
 #                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
+# [repos."owner/repo".devops]       lifecycle [devops] SLO keys, layered over the repo's committed .agents/lifecycle.toml
 
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
@@ -278,9 +295,10 @@ With the flag set, `serve` mints worker Vault tokens through `[vault]` when a
 policy applies, serves the deploy, alert webhook (`POST /api/v1/alerts/webhook/{source}`)
 and pull-request routes from the config and the repository mirrors, and runs the
 supervisor flow host (any enabled subset of `vault`, `alerts`, `unblock`,
-`closeout`, `renovate`, `deploy`, plus the release-train watcher) beside the
+`closeout`, `renovate`, `deploy`, `devops`, plus the release-train watcher) beside the
 dispatcher and closeout. Missing required backends (such as `closeout` or
-`renovate` without a server forge, `alerts` without an enabled source or webhook,
+`renovate` without a server forge, `devops` with `github_poll = true` and no
+server forge, `alerts` without an enabled source or webhook,
 or `transport = "command"`) are refused at startup with exit `2` before the hub
 store opens.
 
@@ -298,6 +316,25 @@ an epic drain's post-merge set unblocked-false (no pending approval card, no
 without an explicit `blocks` edge. See
 [Post-merge children](scheduler-drains.md#post-merge-children) and
 [lotan drain status](scheduler-drains.md#lotan-drain-status).
+
+**DevOps flow.** `[flows.devops]` runs the deterministic DevOps velocity flow
+every `[devops] poll_interval` for each hub repository whose committed
+`[devops]` SLO table is enabled. The server reads that table straight from the
+repository's bare mirror (`origin/<default>:.agents/lifecycle.toml`, at most
+64 KiB, never checked out, nothing executed) and layers any
+`[repos."owner/repo".devops]` override over it. Each tick polls completed
+GitHub Actions runs through the server forge (ETag, rate-limit floor, jobs only
+for newly seen runs within `max_api_calls_per_tick`), reads ingested test
+timings and factory velocity (`hub_leases`, `hub_drains`), and wakes the
+supervisor only for a confirmed regression that clears the open-bead cap and
+the per-fingerprint cooldown. A report posted to the ingest route is stored
+and, with the flow enabled, evaluated for that repository at once.
+
+**Telemetry.** `serve` installs OTLP export with `service.name="lotan-server"`
+and `lotan.component="server"`. It stays silent unless `OTEL_EXPORTER_OTLP_*`
+(or the user OTLP file) configures an exporter, and an exporter failure never
+stops the server. The DevOps flow records the bounded-cardinality
+`lotan.devops.*` metrics through it.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
@@ -791,7 +828,8 @@ reported from `hub_drains`.
 `{"hubRepoId"}`, whenever a repository's shared drains or leases change; a
 client re-reads the lists. It also sends `release-train` and `approvals`
 events with the same body when a repository's release-train state or its
-approval cards change.
+approval cards change, and a `devops` event when a repository's DevOps
+telemetry (CI runs, tests or regressions) changes.
 
 ### Server-backed supervisor actions
 
@@ -1134,6 +1172,29 @@ state in `hub_release_prs` (migration v6):
   their stored values: changing one is `409 metadata-protected` for every
   role. A new bead may carry `openspec_change` but neither of the other two
   (`400`).
+- `POST /api/v1/repos/{repoId}/devops/ingest`: stores one
+  `lotan.devops.report/v1` document (4 MiB body cap, `413`; invalid report
+  `400`). It accepts an admin or supervisor token whose repository scope
+  covers the repository (otherwise `403`), or that repository's
+  constant-time ingest Bearer secret, which
+  is valid on this route and repository only (worker tokens are `403`; any
+  other secret, repository or route is `401` and an unknown repository is
+  indistinguishable from a wrong secret). It records a `devops.ingest` audit
+  row (`ok` or `failed`), sends a `devops` event, and returns
+  `{"hubRepoId","runId","attempt","jobsStored","testsStored",
+  "regressionsDetected","wakes"}`. `503` when no ingest backend is configured.
+- `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`
+  (an admin or supervisor token whose repository scope covers the
+  repository, otherwise `403`; an ingest secret is `401`; a store failure is
+  `503` with a neutral message). `summary`
+  and `series` take `window=7d|14d|30d`. `summary` reports run counts, wall,
+  run (without queue wait) and queue p50/p90, cache hit ratio, flake waste,
+  top flakes, open regressions and any SLO verdicts; `series` takes
+  `kind=ci_latency|ci_queue|cache_hit|suite_latency` (`subject` names the
+  workflow, or the suite for `suite_latency`) and returns commit-ordered
+  points with their change points; `regressions` takes `status`, `kind` and
+  `limit` (1..500). Each answers `200` with `hasData: false` when empty and
+  `501 unsupported` without a hub store.
 
 **Rolling 24h budgets.** `hub_supervisor_budgets` caps the governed
 remediation verbs per target within a scope (the client's hub repository, or
@@ -1490,7 +1551,7 @@ action disabled.
   **Return to supervisor** (both behind a confirmation dialog) updated live on
   `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and eight tabs:
+  + `release-prs` SSE, hidden when none are tracked), and nine tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -1570,6 +1631,18 @@ action disabled.
     `rc-qualification-required`) stays in the dialog. A standalone loop, a hub
     without the pipeline (`404`), a repository with no plans and a failed load
     (with Retry) each show their own state.
+  - *Velocity* (`/repos/{client}/velocity`): read-only DevOps velocity of the
+    client's hub repository over a `7d`, `14d` or `30d` window
+    (`GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`,
+    re-fetched on that repository's `devops` events and on a reconnect). A KPI
+    strip (lowest SLO compliance, lowest error budget left, CI execution and
+    queue-wait p90, cache hit, flake waste), execution-time and queue-wait
+    trend charts with the SLO-evaluated p90 line (coloured by verdict) and
+    confirmed change-point markers, a Table view fallback, then the open
+    Confirmed regressions and the Top flakes. A hub without a DevOps store
+    (`501 unsupported`) shows an informational state, an empty window explains
+    itself, and a failed load offers Retry; a standalone client has no hub
+    repository and so no velocity.
 
 ### Building and developing the dashboard
 
@@ -1589,7 +1662,7 @@ output is committed**.
   Playwright with `@axe-core/playwright` in Chromium against WCAG 2.2 AA. The
   tests run `vite preview` on `dist/` and mock every hub REST and SSE call
   (`e2e/fixtures.ts`), so no `lotan-server` runs. Each spec (`shell`,
-  `overview-repos`, `supervisors`, `ops-screens`, `releases`) runs at desktop (1440 px) and
+  `overview-repos`, `supervisors`, `ops-screens`, `releases`, `velocity`) runs at desktop (1440 px) and
   mobile (390 px) widths in dark and light themes, and fails on a console or
   page error. Screenshots land in `internal/hubui/web/test-results/screenshots`
   and the HTML report in `playwright-report/`; both are gitignored.
