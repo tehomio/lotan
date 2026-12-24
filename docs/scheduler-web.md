@@ -924,7 +924,9 @@ is audited as `denied`.
     requests, and once the run updates the fleet each host group's target with
     its on-target, lagging and offline hosts). Open requests have the kinds
     `confirm`, `review`, `diagnosis` and `decision`. Supervisor tokens may
-    read them.
+    read them. The list also carries `controlEnabled`, whether the repository's
+    releases run under release control; `lotan supervisor self-release run`
+    reads it to refuse a second release path.
   - `POST .../release-runs/{runId}/reviews` (`{"pr","headSha","verdict":"pass"|
     "fail","findings"}`, a full 40-character head; a failing verdict needs
     findings) and `POST .../release-runs/{runId}/soak` (`{"action":"extend"|

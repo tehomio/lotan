@@ -65,8 +65,8 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 	runURL := base + actionRepoURL + "/release-runs/" + run.RunID
 
 	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-runs", sup, "")
-	if code != http.StatusOK || body["schema"] != ReleaseRunSchema || len(listOf(body, "runs")) != 1 {
-		t.Fatalf("GET release-runs = %d %v, want the one run", code, body)
+	if code != http.StatusOK || body["schema"] != ReleaseRunSchema || len(listOf(body, "runs")) != 1 || body["controlEnabled"] != true {
+		t.Fatalf("GET release-runs = %d %v, want the one run and controlEnabled", code, body)
 	}
 	code, body = apiJSON(t, http.MethodGet, runURL, sup, "")
 	gotSteps := listOf(body, "steps")
@@ -146,6 +146,9 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 	}
 	if code, _ := apiJSON(t, http.MethodGet, runURL, sup, ""); code != http.StatusOK {
 		t.Fatalf("read without release control = %d, want 200", code)
+	}
+	if code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-runs", sup, ""); code != http.StatusOK || body["controlEnabled"] != false {
+		t.Fatalf("list without release control = %d %v, want controlEnabled false", code, body)
 	}
 }
 
