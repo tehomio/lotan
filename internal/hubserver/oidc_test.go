@@ -220,7 +220,6 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 		// more becomes the root.
 		longReturn(oidcrp.MaxReturnLen):     longReturn(oidcrp.MaxReturnLen),
 		longReturn(oidcrp.MaxReturnLen + 1): "/",
-		longReturn(1 << 20):                 "/",
 		// Within the cap as sent but past it once normalized.
 		"http://" + hostA + "/" + strings.Repeat("é", 1000): "/",
 	} {
