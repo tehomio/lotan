@@ -1126,10 +1126,10 @@ In `owned corpus` mode with `--require-evals`, `lotan skill test` SHALL require 
 
 ### Requirement: `lotan skill eval prepare` supports corpus selection and blast-radius expansion
 
-`lotan skill eval prepare` SHALL support `--all`, repeatable `--filter <glob>`, and `--affected <git-ref>` (with `--root`, default `.`), leaving `--skill` unchanged. Conflicting selectors or `--baseline`/`--cases` in corpus mode SHALL exit `2`. `--affected` SHALL expand to edited skills, parent routers of hidden sub-skills, and all advertised skills on frontmatter/template changes. Corpus `prepare` SHALL write `0700` `suite.json` (`lotan.skill.eval.suite/v1`) with frozen `plan_sha256` and sibling catalogs.
+`lotan skill eval prepare` SHALL support `--all`, repeatable `--filter <glob>`, and `--affected <git-ref>` (with `--root`, default `.`), leaving `--skill` unchanged. Conflicting selectors or `--baseline`/`--cases` in corpus mode SHALL exit `2`. `--affected` SHALL expand to edited skills, parent routers of hidden sub-skills, and all advertised skills on frontmatter/template changes. When `origin/main` resolves to a commit other than the `--affected` ref, `--affected` SHALL keep only the skills that are also affected relative to `origin/main`: content identical to `origin/main` is never re-evaluated, whatever the PR's base branch; when `origin/main` does not resolve the selection SHALL stay unnarrowed. `suite.json` SHALL record `main_ref`, `main_commit` and `excluded_identical_to_main`, plus `commit` (the source root's `HEAD`) and `dirty`. An `--affected` selection whose every `--filter` matches a corpus skill but that resolves to no skill SHALL exit `0` with a suite holding `skills: []` and zero totals; every other empty selection (`--all`, `--filter` alone, or an `--affected` `--filter` matching no corpus skill) SHALL exit `2`. Corpus `prepare` SHALL write `0700` `suite.json` (`lotan.skill.eval.suite/v1`) with frozen `plan_sha256` and sibling catalogs. Corpus `prepare` SHALL stage, per skill, the newest earlier passing result with an identical reuse key, copied under `reused/<name>/` and recorded as the entry's `reuse_candidate` (digests, reuse key, source suite, source commit), from repeatable `--reuse-from <suite-dir>` or, by default, every `.lotan/eval-runs/*/` suite; the fresh child plan SHALL always be staged too. `--no-reuse` SHALL stage no candidate and force a full run.
 
 #### Scenario: Corpus prepare refuses conflicting or unmatched selectors
-- **WHEN** `lotan skill eval prepare --skill .lotan/skills/lotan-drain.md --all` or `lotan skill eval prepare --filter "no-such-skill-*"` runs
+- **WHEN** `lotan skill eval prepare --skill .lotan/skills/lotan-drain.md --all`, `lotan skill eval prepare --filter "no-such-skill-*"`, or `lotan skill eval prepare --affected HEAD --filter "no-such-skill-*"` runs
 - **THEN** the command exits `2`, writes no plan directory, and explains the refusal on stderr
 
 #### Scenario: `--affected` expands blast radius for hidden sub-skills and description edits
@@ -1137,9 +1137,17 @@ In `owned corpus` mode with `--require-evals`, `lotan skill test` SHALL require 
 - **THEN** the prepared `lotan.skill.eval.suite/v1` plan includes both `lotan-supervisor-vault` and its parent router `lotan-supervisor`
 - **AND** when an advertised skill's frontmatter description changes relative to `origin/main`, the prepared suite includes all advertised skills with their sibling catalogs
 
+#### Scenario: `--affected` never re-evaluates content identical to `origin/main`
+- **WHEN** a PR branch merges `main` into an epic branch and `lotan skill eval prepare --affected <epic>` runs
+- **THEN** the skills that came unchanged from `origin/main` are left out and listed in `excluded_identical_to_main`, and a skill changed only on the PR branch is selected
+
+#### Scenario: An `--affected` selection with no differing skill is a passing no-op
+- **WHEN** `lotan skill eval prepare --affected HEAD` runs on a clean checkout
+- **THEN** it exits `0` with a suite holding `skills: []`, `lotan skill eval run --plan <suite-dir> --approve-model-run` exits `0` with zero trials and no model call (exit `2` without `--approve-model-run`), and `lotan skill eval score --plan <suite-dir>` reports `passed: true` with `skills: 0` and exits `0`
+
 ### Requirement: `lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 
-`lotan skill eval run` SHALL auto-detect `plan.json` vs. `suite.json`, require `--approve-model-run` first (exit `2`), and accept `--parallel N` (`1..8`, default `1`) and `--max-cost-usd F`. Under `--max-cost-usd > 0`, `run` SHALL track USD spend via `internal/pricing` with Pi fallback, fail closed on unpriced calls, cancel unstarted work at cap (`budget_exceeded: true`), and exit `1`. Fixture `bin` dirs SHALL prepend to trial `PATH` only (refusing `bin/pi`).
+`lotan skill eval run` SHALL auto-detect `plan.json` vs. `suite.json`, require `--approve-model-run` first (exit `2`), and accept `--parallel N` (`1..8`, default `1`) and `--max-cost-usd F`. Under `--max-cost-usd > 0`, `run` SHALL track USD spend via `internal/pricing` with Pi fallback, fail closed on unpriced calls, cancel unstarted work at cap (`budget_exceeded: true`), and exit `1`. Fixture `bin` dirs SHALL prepend to trial `PATH` only (refusing `bin/pi`). For a suite, `run` SHALL compute the run identity after preflight (`--model` or, when omitted, the harness's effective default model resolved offline at preflight; judge model; harness version; eval runner version; sandbox mode; timeout; Pi flags; credential source by name) and SHALL reuse a staged candidate only when its copy re-verifies and the identity that produced it equals this run's identity field by field with no unknown field (if the default model cannot be resolved unambiguously, `model` stays empty and nothing is reused); every other skill SHALL run all of its cases, and reused skills SHALL run no trial and spend nothing against the cap. `run` SHALL write `skills/<name>/run.json` (`lotan.skill.eval.run-manifest/v1`: identity and the SHA-256 of every record and judgment file) for every run skill and the suite `run.json` (`lotan.skill.eval.suite.run-manifest/v1`: identity and each skill's `run` or `reused` decision), including after a budget stop or invalid trials, and SHALL refuse (exit `2`) a suite that has already run. An empty `--affected` suite SHALL be a no-op: no preflight, price table or model call, exit `0`.
 
 #### Scenario: `eval run` stops on `--max-cost-usd` and marks the run incomplete
 - **WHEN** `lotan skill eval run --plan <suite-dir> --approve-model-run --parallel 4 --max-cost-usd 0.01` reaches cumulative spend `>= 0.01` USD after a completed trial
@@ -1149,14 +1157,39 @@ In `owned corpus` mode with `--require-evals`, `lotan skill test` SHALL require 
 - **WHEN** `lotan skill eval run --plan <suite-dir>` runs without `--approve-model-run`
 - **THEN** it exits `2` and executes zero trials
 
+#### Scenario: `eval run` reuses only under the same run identity
+- **WHEN** a suite staged a reuse candidate for every skill and `lotan skill eval run --plan <suite-dir> --approve-model-run` runs with another `--model`, a changed or unresolvable default model, another runner or harness version, or an unstamped dev build
+- **THEN** no skill is reused and every skill runs all of its cases; with the same identity (explicit `--model` or matching resolved default model) every staged skill is reused and no trial runs
+
 ### Requirement: `lotan skill eval score` aggregates suite verdicts and enforces tamper checks
 
-`lotan skill eval score` SHALL auto-detect suite plans (`suite.json`), verify every child `plan_sha256` (exiting `2` on tamper), score each child blind, and emit `lotan.skill.eval.suite.score/v1`. A suite SHALL pass (exit `0`, `passed: true`) only when every child has `0` invalid trials, `0` missing trials, `with_skill` pass rate `1.0`, and a non-`reject` verdict; otherwise `score` SHALL exit `1`.
+`lotan skill eval score` SHALL auto-detect suite plans (`suite.json`), verify every child `plan_sha256` (exiting `2` on tamper), score each child blind, and emit `lotan.skill.eval.suite.score/v1`. A suite SHALL pass (exit `0`, `passed: true`) only when every child has `0` invalid trials, `0` missing trials, `with_skill` pass rate `1.0`, and a non-`reject` verdict; otherwise `score` SHALL exit `1`. A skill the suite `run.json` marks `reused` SHALL be scored from `reused/<name>/` only after the same tamper checks as fresh trials plus its `reuse_candidate` digests, every record and judgment digest in its run manifest (none extra), its arm and catalog snapshots, and its reuse key against both `suite.json` and the fresh child (which must hold no records); any failure SHALL exit `2`. A producing run identity that differs from the suite run's identity or has an unknown field (such as an empty `model`), or any fresh trial whose observed `provider/model` differs from the reused evidence's observed `provider/model`, SHALL fail that skill with reason `reuse-identity-mismatch`. Each result SHALL carry `evidence` (`source`: `run` or `reused`, `suite`, `commit`, `completed_at`), naming the source suite and commit for a reused skill, and the report SHALL list `run_skills` and `reused_skills`. An empty `--affected` suite SHALL pass with `skills: 0`.
 
 #### Scenario: `eval score` fails on any failing behavioral trial or tampered suite
 - **WHEN** any skill in a suite plan has `with_skill` pass rate `< 1.0`, any invalid/missing trial, or a `reject` verdict
 - **THEN** `lotan skill eval score --plan <suite-dir> --json` emits `lotan.skill.eval.suite.score/v1` with `passed: false` and exits `1`
 - **AND** if a child `plan.json` is altered after `prepare`, `score` refuses the suite and exits `2`
+
+#### Scenario: `eval score` marks reused skills and refuses tampered reused evidence
+- **WHEN** a suite reused an earlier passing result for every unchanged skill and ran the changed one
+- **THEN** `lotan skill eval score --plan <suite-dir> --json` passes, marks each result `evidence.source` `run` or `reused` with the source suite and commit, and lists `run_skills` and `reused_skills`
+- **AND** if a record under `reused/<name>/` is edited after `run`, `score` refuses the suite and exits `2`
+
+### Requirement: `lotan skill eval` reuses verified passing per-skill results
+
+Corpus skill evals SHALL reuse a skill's earlier result only when everything that can change it is identical and only when that result passed. The reuse key (`lotan.skill.eval.reuse-key/v1`) SHALL hash the skill's name, kind and visibility; both arms' snapshots with exec bits (`SKILL.md` body and frontmatter, references, fixtures and graders); the `inputs/` the trial sandbox exposes, including fixture `bin/` shims; the frozen case and rubric digests; the repeats and trial counts; and the effective trial catalog as a sorted list of each member's name, description and visibility, so a sibling's description, visibility or catalog membership change invalidates the skill while a sibling's body change does not. Only a result that scored a pass with `0` invalid and `0` missing trials SHALL be reusable; a failed, invalid, partial or budget-stopped result never is, and a failed skill SHALL rerun all of its cases, never only the failing case. Any doubt SHALL mean the skill runs again: a missing or unparsable record or manifest, a digest mismatch, an unknown harness or runner version (a dev build without a clean VCS revision), an unresolvable default model, mixed or unknown observed models, or any identity difference. A reused skill counts only through `score`. `--no-reuse` forces a full run, and the `--max-cost-usd` cap is unchanged and applies to the fresh work only.
+
+#### Scenario: One changed skill among several reruns alone
+- **WHEN** one skill's body changes after a passing suite and `prepare --all` (or `--affected`), `run` and `score` follow
+- **THEN** only that skill runs; every other skill is reused with the earlier suite and commit as its evidence, and the suite passes
+
+#### Scenario: A changed advertised description reruns every advertised skill
+- **WHEN** an advertised skill's frontmatter description changes after a passing suite
+- **THEN** every advertised skill (each carries it in its catalog) runs again and none of them is reused
+
+#### Scenario: Failed or tampered evidence is never reused
+- **WHEN** an earlier suite's skill failed a case, had an invalid trial or was budget-stopped, or its record was edited after the run
+- **THEN** a later `prepare` stages no candidate for it and the later run executes all of its cases
 
 ### Requirement: status surfaces resolved lifecycle UX policy and `ux-designer` ownership
 

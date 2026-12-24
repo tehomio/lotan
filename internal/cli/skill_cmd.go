@@ -242,7 +242,7 @@ func skillUsage(w io.Writer) {
        %[1]s skill test <path> [--standards <file>] [--run-scripts] [--timeout <dur>] [--require-evals] [--json]
        %[1]s skill eval prepare --skill <path> [--baseline <path>] [--cases <file>] [--catalog <dir>] [--out <dir>] [--repeats N] [--json]
        %[1]s skill eval prepare (--all | --filter <glob>... | --affected <git-ref>) [--root <dir>] [--catalog <dir>]
-                                [--out <dir>] [--repeats N] [--json]
+                                [--out <dir>] [--repeats N] [--no-reuse | --reuse-from <dir>...] [--json]
        %[1]s skill eval run --plan <dir> --approve-model-run [--runner pi] [--pi <path>] [--model <m>] [--judge-model <m>]
                             [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--parallel N] [--max-cost-usd F]
                             [--unsafe-no-sandbox] [--json]
@@ -266,11 +266,23 @@ skills, the parent router of an edited hidden skill, and every advertised
 skill when advertised metadata or an adapter template changed). It writes a
 suite (suite.json, one ablation plan per skill under skills/<name>/, advertised
 skills carrying their advertised siblings as catalog) that eval run and eval
-score detect. eval run --parallel runs up to 8 trials at once; --max-cost-usd
+score detect. --affected drops every skill whose content is identical to
+origin/main, whatever the ref; when nothing is left the suite is empty, and
+run and score pass it with no model call. Corpus prepare stages, per skill,
+the newest earlier passing result (0 invalid, 0 missing; from --reuse-from
+suites, default every .lotan/eval-runs/*/ suite) whose skill package,
+sandbox inputs, cases, trial count and catalog descriptions are identical;
+eval run reuses it only when the model (explicit --model or the harness's
+resolved default model), judge model, harness and runner versions, sandbox
+mode, timeout and credential source also match, and runs every other skill in
+full. --no-reuse forces a full run.
+eval run --parallel runs up to 8 trials at once; --max-cost-usd
 stops starting trials and judgments once spend reaches the cap, or at the
 first call it cannot price, and exits 1 with unstarted trials missing.
 eval score of a suite passes only when every skill has no invalid or missing
-trial, a with_skill pass rate of 1 and no reject verdict.
+trial, a with_skill pass rate of 1 and no reject verdict; a reused skill is
+re-verified against tamper and reported as reused with its source suite and
+commit.
 Exit 0: clean or warnings only; 1: error findings, failed tests or invalid
 trials; 2: usage, refusal or operational failure.
 `, config.Program)
