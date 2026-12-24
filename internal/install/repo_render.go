@@ -334,7 +334,7 @@ func fileAtMatches(dirFd int, name string, want []byte, perm uint32) bool {
 	if err := unix.Fstat(lfd, &st); err != nil {
 		return false
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o777 != perm || st.Size != int64(len(want)) {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || uint32(st.Mode)&0o777 != perm || st.Size != int64(len(want)) {
 		return false
 	}
 	got, err := io.ReadAll(f)
