@@ -666,6 +666,20 @@ func TestSupervisorAlertsNoiseRewakeDefaultsAndBounds(t *testing.T) {
 	}
 }
 
+func TestSupervisorAlertsQuietClearDefaultsAndBounds(t *testing.T) {
+	if got := mustLoad(t, "").Supervisor.Alerts.QuietClearMinutes; got != 360 {
+		t.Fatalf("default quiet_clear_minutes = %d, want 360", got)
+	}
+	if got := mustLoadLocal(t, "[supervisor.alerts]\nquiet_clear_minutes = 30\n").Supervisor.Alerts.QuietClearMinutes; got != 30 {
+		t.Errorf("explicit quiet_clear_minutes = %d, want 30", got)
+	}
+	for _, body := range []string{"quiet_clear_minutes = 0\n", "quiet_clear_minutes = 10081\n"} {
+		body := "[supervisor.alerts]\n" + body
+		_, err := loadLocal(t, body)
+		requireRefusalNaming(t, body, err, "supervisor.alerts.quiet_clear_minutes")
+	}
+}
+
 func TestSupervisorFileSecretSourcing(t *testing.T) {
 	const oidc = "[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\n"
 	a := mustLoadLocal(t, oidcSourceHead+oidc+"client_id_file = \"~/ids/id\"\nclient_secret_file = \"/run/secrets/zaphon/secret\"\n").Supervisor.Alerts.Sources["zaphon"]

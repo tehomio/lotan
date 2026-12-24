@@ -19,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -718,6 +719,14 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		flows = append(flows, flow)
 	}
 
+	if deps.Trackers != nil {
+		// A chore only a person can do is a bead with a due date; the flow
+		// raises one chore-overdue wake per chore once it is overdue, counted
+		// in hub_reset_counters so it resurfaces at most once.
+		chores := &hubsupervisor.TrackerChoreBeads{Repos: deps.Store, Trackers: deps.Trackers}
+		flows = append(flows, &supervisorflows.ChoresFlow{Beads: chores, Repos: chores.RepoIDs})
+	}
+
 	o := hubsupervisor.Options{
 		Config:     sup,
 		Guardrails: c.Guardrails,
@@ -744,6 +753,18 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	}
 	if deps.Forge != nil {
 		o.Stale.Forge = deps.Forge
+		o.Stale.Workflows = deps.Forge
+	}
+	if deps.Changes != nil {
+		// A new or worsened sev1 is checked at once, before it counts as
+		// needs-you; the Registry fails open after its check grace.
+		o.Stale.Checks = deps.Changes
+		stale := o.Stale
+		deps.Changes.SetOnNewSev1(func(supervisorID string, e *hubpb.SupervisorEscalation) {
+			ctx, cancel := context.WithTimeout(context.Background(), sev1CheckTimeout)
+			defer cancel()
+			stale.CheckOne(ctx, supervisorID, e)
+		})
 	}
 	o.Stale.Fixes = deps.Store
 	o.Stale.Wake = deps.Dispatcher
@@ -842,6 +863,11 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	}
 	return hubsupervisor.New(o)
 }
+
+// sev1CheckTimeout bounds the pre-show check of one new or worsened sev1
+// escalation; the Registry's check grace (hubserver.EscalationCheckGrace)
+// shows it anyway when the check is slower.
+const sev1CheckTimeout = 30 * time.Second
 
 // epicTipTTL is how long a fetched epic branch tip may be used to dispatch an
 // acceptance run: an older one is refreshed first, so a run is rarely pinned

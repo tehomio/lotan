@@ -23,6 +23,11 @@ import (
 // note.
 const maxSupervisorTextBytes = 16 * 1024
 
+// maxEscalationAnswerBytes bounds an escalation answer's text; it matches the
+// supervisor runner's bound so an answer is refused here, never truncated
+// there.
+const maxEscalationAnswerBytes = 1024
+
 func (s *Server) hubInfo() *hubpb.HubInfo {
 	return &hubpb.HubInfo{
 		ServerVersion: s.opts.ServerVersion,
@@ -336,6 +341,33 @@ func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *htt
 	}
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Escalation{
 		Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: id},
+	}})
+}
+
+// handleSupervisorEscalationAnswer relays an operator's answer to an open
+// escalation (the supervisor marks it answered and remembers the answer for
+// its subject); the id comes from the path and the JSON body ({text}) needs a
+// non-blank text of at most 1 KiB (maxEscalationAnswerBytes).
+func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
+		return
+	}
+	var body hubpb.SupervisorEscalationAnswer
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	switch {
+	case strings.TrimSpace(body.GetText()) == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "text is required")
+		return
+	case len(body.GetText()) > maxEscalationAnswerBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "text over 1 KiB")
+		return
+	}
+	body.EscalationId = id
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationAnswer{
+		EscalationAnswer: &body,
 	}})
 }
 

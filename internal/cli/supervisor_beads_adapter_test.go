@@ -17,7 +17,9 @@ const unfinishedJSON = `[
  {"id":"t-2","title":"alert: cpu","description":"","status":"in_progress","priority":2,"labels":["source:pagerduty"]},
  {"id":"t-3","title":"fix(deps): repair PR #7","description":"PR: https://x/7","status":"blocked","labels":["no-spec","renovate-fix"]},
  {"id":"t-4","title":"unrelated","status":"open","labels":["source:grafana-extra","renovate-fixer"]},
- {"id":"t-5","title":"no labels","status":"open"}
+ {"id":"t-5","title":"no labels","status":"open"},
+ {"id":"t-6","title":"Reboot greenboi","status":"open","labels":["human-chore"],"metadata":{"due_at":"2026-12-20T00:00:00Z"}},
+ {"id":"t-7","title":"Undated chore","status":"open","labels":["human-chore"],"metadata":"junk"}
 ]`
 
 func bdRunner(t *testing.T) *process.RecordingRunner {
@@ -102,6 +104,20 @@ func TestFixBeadsAdapterFiltersOnTheRenovateFixLabel(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != "t-3" || got[0].Title != "fix(deps): repair PR #7" || got[0].Description != "PR: https://x/7" {
 		t.Errorf("beads = %+v, want only t-3 (renovate-fix exactly)", got)
+	}
+}
+
+func TestChoreBeadsAdapterReadsTheDueDateOfHumanChores(t *testing.T) {
+	got, err := (&bdChoreBeads{beadsOver(bdRunner(t))}).OpenChores(context.Background(), "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []supervisorflows.ChoreBead{
+		{ID: "t-6", Title: "Reboot greenboi", DueAt: "2026-12-20T00:00:00Z"},
+		{ID: "t-7", Title: "Undated chore"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("chores = %+v, want %+v (human-chore label only; junk metadata is no due date)", got, want)
 	}
 }
 
