@@ -375,3 +375,10 @@ The Hub Web UI SHALL provide a read-only `Velocity` tab on `RepoPage` (`/repos/:
 - **WHEN** an operator opens `/repos/:client/velocity` on a hub whose DevOps store is enabled
 - **THEN** the tab displays SLO compliance, CI execution vs. queue latency trends with change-point markers, confirmed regressions, and top flaky tests across dark/light themes and desktop/mobile viewports with zero WCAG 2.2 AA or console violations
 - **AND** when the hub returns HTTP `501` (`unsupported`), the tab renders an inline informational state while all other repository tabs continue working
+
+### Requirement: Read-only Security tab and ChangeSecurity SSE updates in Hub Web UI
+The Hub Web UI SHALL expose a read-only `Security` tab (`/repos/:client/security`) subscribed to `event: security` SSE updates displaying KPI counts, P0 secret-leak banners (zero raw secrets), filterable redacted findings, rotation status, and AppSec audits with standalone/empty/error states meeting WCAG 2.2 AA.
+
+#### Scenario: Security tab renders redacted findings and updates on SSE security event
+- **WHEN** a browser views `/repos/:client/security` and `lotan-server` emits a `security` SSE event
+- **THEN** the tab refreshes without full reload, renders zero mutation controls or raw secrets, and passes `mise run hubui:verify` WCAG 2.2 AA checks
