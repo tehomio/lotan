@@ -37,7 +37,7 @@ const (
 	// WakeBlockerHeld: auto_admit_blockers holds an open upstream blocker back
 	// instead of draining it, because it carries a consent label (no-auto),
 	// its labels could not be read, or a person removed its drain entry
-	// after the flow admitted it. Only a person can drain it.
+	// after the flow saw it in the drain. Only a person can drain it.
 	WakeBlockerHeld = "blocker-held"
 )
 
@@ -49,8 +49,9 @@ const (
 	// BlockerHeldLabelsUnknown: the source could not read the blocker's
 	// labels, so the flow cannot rule a consent label out.
 	BlockerHeldLabelsUnknown = "labels-unknown"
-	// BlockerHeldRemoved: the flow admitted the blocker for a blocked bead
-	// before and it is no longer in the drain, so a person removed it.
+	// BlockerHeldRemoved: the flow admitted the blocker for a blocked bead,
+	// or saw it in the drain, before and it is no longer in the drain, so a
+	// person removed it.
 	BlockerHeldRemoved = "removed-from-drain"
 )
 
@@ -374,10 +375,12 @@ func (u *unblockRun) clearExhausted(ctx context.Context, c UnblockClient) {
 // Draining a bead counts as consent to work it, which an automatic flow must
 // never give: a blocker carrying a consent label (no-auto), one whose labels
 // the source could not read, and one a person removed from the drain after
-// the flow admitted it are held instead, and reported with one level
-// WakeBlockerHeld per blocker. The flow remembers each admission in
-// Counters, keyed by the blocked bead, so a removed entry is not added again
-// for the same blocked bead.
+// the flow saw it there are held instead, and reported with one level
+// WakeBlockerHeld per blocker; a consent label wins over the needs-human,
+// needs-spec and never_unattended labels the flow otherwise skips silently.
+// The flow remembers each drain entry it adds or sees in Counters, keyed by
+// the blocked bead, so a removed entry is not added again for the same
+// blocked bead.
 func (u *unblockRun) admitBlockers(ctx context.Context, c UnblockClient) {
 	if !u.cfg.AutoAdmitBlockers {
 		return
@@ -395,24 +398,36 @@ func (u *unblockRun) admitBlockers(ctx context.Context, c UnblockClient) {
 	}
 	for _, blocker := range order {
 		group := byBlocker[blocker]
-		if slices.ContainsFunc(group, func(b UnblockBlocked) bool { return b.BlockerAdmitted }) {
-			continue
-		}
 		first := group[0]
-		if slices.ContainsFunc(group, func(b UnblockBlocked) bool {
-			return b.BlockerNeverUnattended || carriesHeldLabel(b.BlockerLabels)
-		}) {
-			continue
-		}
 		beadIDs := make([]string, 0, len(group))
 		for _, b := range group {
 			if !slices.Contains(beadIDs, b.Bead) {
 				beadIDs = append(beadIDs, b.Bead)
 			}
 		}
+		if slices.ContainsFunc(group, func(b UnblockBlocked) bool { return b.BlockerAdmitted }) {
+			// Remember every drain entry the flow sees, whoever added it, so
+			// one a person later removes is not added again.
+			for _, bead := range beadIDs {
+				key := admitKey(c, bead, blocker)
+				if u.env.Counters.Get(key) > 0 {
+					continue
+				}
+				if _, err := u.env.Counters.Add(key, 1); err != nil {
+					u.fail(c, "recording admission of "+blocker, err)
+				}
+			}
+			continue
+		}
+		consent := slices.ContainsFunc(group, func(b UnblockBlocked) bool { return carriesConsentLabel(b.BlockerLabels) })
+		if !consent && slices.ContainsFunc(group, func(b UnblockBlocked) bool {
+			return b.BlockerNeverUnattended || carriesHeldLabel(b.BlockerLabels)
+		}) {
+			continue
+		}
 		var held string
 		switch {
-		case slices.ContainsFunc(group, func(b UnblockBlocked) bool { return carriesConsentLabel(b.BlockerLabels) }):
+		case consent:
 			held = BlockerHeldConsent
 		case !slices.ContainsFunc(group, func(b UnblockBlocked) bool { return b.BlockerLabelsKnown }):
 			held = BlockerHeldLabelsUnknown
@@ -439,7 +454,7 @@ func (u *unblockRun) admitBlockers(ctx context.Context, c UnblockClient) {
 }
 
 // admitKey is the Counters key that records the flow admitted blocker for
-// the blocked bead.
+// the blocked bead, or saw it in the drain while it held that bead back.
 func admitKey(c UnblockClient, bead, blocker string) string {
 	return strings.Join([]string{"admit", c.Repo, bead, blocker}, ":")
 }

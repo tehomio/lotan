@@ -1645,14 +1645,15 @@ never gives, so the flow skips a blocker that carries `needs-spec`,
 `needs-human` or a `[guardrails] never_unattended` label, and holds back:
 
 - a blocker carrying a consent label (`no-auto`, matched as a label token,
-  `held: consent-label`);
+  `held: consent-label`), even when it also carries a label the flow skips;
 - a blocker whose labels it cannot read (`held: labels-unknown`): a standalone
   loop's board, read through the Hub, does not carry its blockers' labels, so
   such a blocker is never auto-admitted;
-- a blocker the flow admitted for a blocked bead that is no longer in the
-  drain while still open (`held: removed-from-drain`): a person removed it
-  (`lotan drain remove`), so the flow does not add it again for that bead. The
-  flow remembers each admission in its supervisor counters
+- a blocker the flow admitted, or saw in the drain, for a blocked bead that
+  is no longer in the drain while still open (`held: removed-from-drain`): a
+  person removed it (`lotan drain remove`), so the flow does not add it again
+  for that bead, also when a person drained it in the first place. The flow
+  remembers each drain entry it adds or sees in its supervisor counters
   (`admit:<repo>:<bead>:<blocker>`).
 
 Each held blocker raises one actionable `blocker-held` wake per client

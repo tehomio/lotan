@@ -224,6 +224,31 @@ func TestUnblockDoesNotReAdmitABlockerAPersonRemovedFromTheDrain(t *testing.T) {
 	}
 }
 
+func TestUnblockDoesNotReAdmitABlockerAPersonDrainedAndRemoved(t *testing.T) {
+	h := newUbHarness(t, UnblockClient{Blocked: []UnblockBlocked{
+		{Bead: "a", Blocker: "up1", BlockerOpen: true, BlockerLabelsKnown: true, BlockerAdmitted: true},
+	}})
+	if ws := h.tick(t); len(ws) != 0 || len(h.relay.Calls()) != 0 {
+		t.Fatalf("wakes = %+v, calls = %v; want nothing while a person keeps it drained", ws, h.relay.Calls())
+	}
+
+	h.src.List[0].Blocked[0].BlockerAdmitted = false
+	heldWake(t, h.tick(t), "up1", BlockerHeldRemoved)
+	if len(h.relay.Calls()) != 0 {
+		t.Fatalf("re-admitted a blocker a person removed: %v", h.relay.Calls())
+	}
+}
+
+func TestUnblockHoldsAConsentLabelledBlockerAlsoCarryingASkippedLabel(t *testing.T) {
+	h := newUbHarness(t, UnblockClient{Blocked: []UnblockBlocked{
+		{Bead: "a", Blocker: "up1", BlockerOpen: true, BlockerLabelsKnown: true, BlockerLabels: []string{"no-auto", "needs-human"}},
+	}})
+	heldWake(t, h.tick(t), "up1", BlockerHeldConsent)
+	if len(h.relay.Calls()) != 0 {
+		t.Fatalf("drained a consent-labelled blocker: %v", h.relay.Calls())
+	}
+}
+
 func TestUnblockReapsOnlyPanesUnchangedForStallMinutes(t *testing.T) {
 	pane := func(run, screen string, ask bool) UnblockPane {
 		return UnblockPane{RunID: run, PaneID: "p-" + run, Screen: screen, PendingQuestion: ask}
