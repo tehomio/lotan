@@ -338,7 +338,7 @@ func TestHostIngestBlocksPollSourceRelabelingAcrossPoll(t *testing.T) {
 	})
 
 	// Seed an open gitleaks finding via initial ingest.
-	origTitle := "Leaked GitHub token"
+	origTitle := "Secret detected: github-pat"
 	res, err := host.IngestSecurityFindings(ctx, repoID, security.SourceGitleaks, []security.Finding{
 		{
 			Kind:       security.KindSecretLeak,

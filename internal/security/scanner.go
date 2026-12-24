@@ -99,15 +99,29 @@ var structuralDetailKeys = map[string]bool{
 	"endline": true, "column": true, "startcolumn": true, "endcolumn": true,
 }
 
+// detailTool returns the detail's tool name, matching the key the way the
+// structural-key check does (case and separators ignored).
+func detailTool(detail map[string]string) string {
+	if v, ok := detail["tool"]; ok {
+		return v
+	}
+	for k, v := range detail {
+		if squashName(k) == "tool" {
+			return v
+		}
+	}
+	return ""
+}
+
 // ScrubDetail returns the detail a finding may keep. A secret leak, and any
 // finding from a secret scanner, keeps none. A finding from a tool that is not
 // known to be a non-secret tool keeps only structuralDetailKeys. The rest is
 // scrubbed. The input is not modified.
 func ScrubDetail(kind Kind, source string, detail map[string]string) map[string]string {
-	if len(detail) == 0 || kind == KindSecretLeak || IsSecretScanner(source) || IsSecretScanner(detail["tool"]) {
+	if len(detail) == 0 || kind == KindSecretLeak || IsSecretScanner(source) || IsSecretScanner(detailTool(detail)) {
 		return nil
 	}
-	known := IsKnownNonSecretTool(detail["tool"])
+	known := IsKnownNonSecretTool(detailTool(detail))
 	out := make(map[string]string, len(detail))
 	for k, v := range detail {
 		if len(out) == MaxDetailEntries {
@@ -143,6 +157,13 @@ func ScrubDetailJSON(kind, source, detailJSON string) map[string]string {
 // and advisory names are never consulted, so a CVE on a package such as
 // "jwt-go" stays a cve.
 func isSecretResult(f Finding) bool {
-	return IsSecretScanner(f.Source) || IsSecretScanner(f.Detail["tool"]) ||
-		IsSecretName(f.RuleID) || IsSecretName(f.SecretType)
+	if IsSecretScanner(f.Source) || IsSecretScanner(detailTool(f.Detail)) {
+		return true
+	}
+	if f.Kind == KindCVE && (f.AdvisoryID != "" || f.PackageName != "") {
+		// Advisory metadata from a non-secret scanner: an advisory id such as
+		// SNYK-JS-JSONWEBTOKEN-... names a package, not a credential.
+		return false
+	}
+	return IsSecretName(f.RuleID) || IsSecretName(f.SecretType)
 }

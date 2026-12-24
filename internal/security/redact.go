@@ -109,16 +109,16 @@ func truncate(s string, limit int) string {
 func ScrubFinding(f Finding) Finding {
 	s := func(v string, limit int) string { return ScrubLine(v, limit) }
 	out := f
-	reclassified := f.Kind != KindSecretLeak && isSecretResult(f)
-	if reclassified {
+	if f.Kind != KindSecretLeak && isSecretResult(f) {
 		// A secret scanner's result, or a rule naming a credential, is a
 		// leak whatever kind the producer filed it under.
 		out.Kind = KindSecretLeak
 	}
 	out.Schema = SchemaFinding
 	out.Title = s(f.Title, MaxTitleBytes)
-	if reclassified {
-		// The producer's title may quote the match; name only the rule.
+	if out.Kind == KindSecretLeak {
+		// The producer's title may quote the match, whether or not it already
+		// filed a secret leak; name only the rule or secret type.
 		out.Title = s(strings.TrimSpace("Secret detected: "+firstNonEmpty(f.RuleID, f.SecretType)), MaxTitleBytes)
 	}
 	out.Repo = s(f.Repo, MaxFieldBytes)

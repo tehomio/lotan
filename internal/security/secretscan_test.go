@@ -189,6 +189,27 @@ func TestScrubFindingReclassifiesSecretResultsOfAnyKindAndDropsProducerTitle(t *
 	}
 }
 
+func TestScrubFindingNamesEverySecretLeakFromRuleMetadataOnly(t *testing.T) {
+	for name, f := range map[string]Finding{
+		"filed as secret_leak": {Kind: KindSecretLeak, Source: "trufflehog", RuleID: "Slack"},
+		"tool key case":        {Kind: KindSAST, Source: "ci", RuleID: "Slack", Detail: map[string]string{"Tool": "TruffleHog", "RawV2": unshapedSecret}},
+	} {
+		f.Severity, f.Title = SeverityCritical, "Verified Slack "+unshapedSecret
+		got := ScrubFinding(f)
+		if got.Kind != KindSecretLeak || got.Title != "Secret detected: Slack" || len(got.Detail) != 0 {
+			t.Errorf("%s: %+v, want a detail-free secret_leak titled from the rule", name, got)
+		}
+		assertNoSecrets(t, marshal(t, got), unshapedSecret)
+	}
+}
+
+func TestScrubFindingKeepsCVEWithCredentialNamedAdvisoryRuleID(t *testing.T) {
+	cve := ScrubFinding(Finding{Kind: KindCVE, Severity: SeverityHigh, Title: "t", Source: "snyk", RuleID: "SNYK-JS-JSONWEBTOKEN-3180022", AdvisoryID: "CVE-2022-23529", PackageName: "jsonwebtoken"})
+	if cve.Kind != KindCVE {
+		t.Fatalf("cve with credential-named rule id reclassified: %+v", cve)
+	}
+}
+
 func TestScrubDetailOfUnknownToolKeepsOnlyStructuralKeys(t *testing.T) {
 	detail := map[string]string{"tool": "mystery", "reachability": "symbol", "RawV2": unshapedSecret, "found": unshapedSecret, "sample": unshapedSecret}
 	got := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "x", Source: "ci", RuleID: "js/xss", Detail: detail})
