@@ -9,6 +9,8 @@ package cli
 
 import (
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -79,19 +81,36 @@ func probeGuardRefuses(command string, argv []string) bool {
 }
 
 // probeDevOpsMutates reports whether `lotan devops <argv>` writes outside the
-// process: only `record` with --store (local devops.sqlite) or --push (hub
-// ingest) does. check, status, report, --help and a malformed invocation read
-// only, so they run under a probe.
+// process: `record` with --store (local devops.sqlite) or --push (hub ingest),
+// and `status`/`report` with --refresh (polls gh into devops.sqlite). A bool
+// flag counts in every spelling (-f, --f, --f=true) except an explicit false.
+// check, --help, a malformed invocation and the other verbs read only, so they
+// run under a probe.
 func probeDevOpsMutates(argv []string) bool {
-	if len(argv) == 0 || argv[0] != devopsRecordVerb {
+	if len(argv) == 0 {
+		return false
+	}
+	var flags []string
+	switch argv[0] {
+	case devopsRecordVerb:
+		flags = []string{"store", "push"}
+	case devopsStatusVerb, devopsReportVerb:
+		flags = []string{"refresh"}
+	default:
 		return false
 	}
 	for _, a := range argv[1:] {
 		if a == "--" {
 			return false
 		}
-		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		if strings.HasPrefix(a, "-") && (name == "store" || name == "push") {
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		name, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if !slices.Contains(flags, name) {
+			continue
+		}
+		if on, err := strconv.ParseBool(value); !hasValue || err != nil || on {
 			return true
 		}
 	}

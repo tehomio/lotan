@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,7 +113,7 @@ func (s *archivedFactorySource) Velocity(_ context.Context, t supervisorflows.De
 			continue
 		}
 		r := s.load(dir)
-		if !r.usable || r.ended.Before(since) {
+		if !r.usable || r.ended.Before(since) || r.ended.After(now) {
 			continue
 		}
 		v.Samples++
@@ -160,16 +161,21 @@ func (s *archivedFactorySource) load(dir string) archivedRun {
 	if ok {
 		return r
 	}
-	rec, ok := s.record(dir)
-	if ok && rec.Workflow == runrecord.WorkflowBuild && !rec.EndedAt.IsZero() {
+	rec, ok, transient := s.record(dir)
+	if transient {
+		// A read error that may clear (EACCES, EMFILE, ...) is retried next tick.
+		return archivedRun{}
+	}
+	if ok && rec.Workflow == runrecord.WorkflowBuild && !rec.EndedAt.IsZero() &&
+		validSeconds(rec.WallSeconds) && (rec.Time.CIMergeWait == nil || validSeconds(*rec.Time.CIMergeWait)) {
 		r = archivedRun{
 			usable:      true,
 			ended:       rec.EndedAt,
-			wallSeconds: max(0, rec.WallSeconds),
+			wallSeconds: rec.WallSeconds,
 			completed:   rec.Outcome == runrecord.OutcomeCompleted,
 		}
 		if rec.Time.CIMergeWait != nil {
-			r.ciWait = max(0, *rec.Time.CIMergeWait)
+			r.ciWait = *rec.Time.CIMergeWait
 		}
 	}
 	s.mu.Lock()
@@ -181,24 +187,38 @@ func (s *archivedFactorySource) load(dir string) archivedRun {
 	return r
 }
 
+// validSeconds reports whether v is a usable duration: finite and not negative.
+func validSeconds(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
+
 // record reads dir's record.json, else folds its journal and summary.json
-// without writing anything back.
-func (s *archivedFactorySource) record(dir string) (runrecord.Record, bool) {
+// without writing anything back. transient is true for a read error that may
+// clear on its own, which the caller must not cache as a verdict on the archive.
+func (s *archivedFactorySource) record(dir string) (rec runrecord.Record, ok, transient bool) {
 	body, err := readArchivedRecord(filepath.Join(dir, archive.RecordFilename))
 	if err == nil {
 		rec, err := runrecord.Unmarshal(body)
-		return rec, err == nil
+		return rec, err == nil, false
+	}
+	if errors.Is(err, errArchivedRecordUnusable) || errors.Is(err, syscall.ELOOP) {
+		return runrecord.Record{}, false, false
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return runrecord.Record{}, false
+		return runrecord.Record{}, false, true
 	}
 	phases, err := s.phases()
 	if err != nil {
-		return runrecord.Record{}, false
+		return runrecord.Record{}, false, true
 	}
-	rec, err := baseline.FoldArchiveDir(dir, phases)
-	return rec, err == nil
+	rec, err = baseline.FoldArchiveDir(dir, phases)
+	if err != nil {
+		return runrecord.Record{}, false, !errors.Is(err, os.ErrNotExist)
+	}
+	return rec, true, false
 }
+
+// errArchivedRecordUnusable marks a record.json that is not a regular file or
+// is oversize: a definitive verdict, unlike an I/O error.
+var errArchivedRecordUnusable = errors.New("not a usable regular file")
 
 // readArchivedRecord reads path when it is a regular file of at most
 // maxArchivedRecordBytes, refusing a symlink or special file without a
@@ -214,7 +234,7 @@ func readArchivedRecord(path string) ([]byte, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxArchivedRecordBytes {
-		return nil, errors.New("not a usable regular file")
+		return nil, errArchivedRecordUnusable
 	}
 	return io.ReadAll(io.LimitReader(f, maxArchivedRecordBytes))
 }

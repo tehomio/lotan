@@ -63,6 +63,8 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		{"devops", "record", "--push"},
 		{"devops", "record", "--format", "junit", "--store"},
 		{"supervisor", "start"},
+		{"devops", "status", "--local", "--refresh"},
+		{"devops", "report", "-refresh=true"},
 	}
 	for _, argv := range mutating {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
@@ -91,6 +93,7 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 			{"devops", "status", "--local"},
 			{"devops", "report", "--local"},
 			{"devops", "record", "--format", "generic"},
+			{"devops", "report", "--local", "--refresh=false"},
 			{"supervisor", "devops", "--json"},
 			{"supervisor", "plugins", "--json"},
 		} {

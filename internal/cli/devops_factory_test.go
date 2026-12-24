@@ -156,3 +156,41 @@ func TestStandaloneDevOpsFlowReadsArchivedFactoryVelocity(t *testing.T) {
 		t.Fatalf("DevOpsFlow.Factory = %T, want the archived-run factory velocity source", flow.Factory)
 	}
 }
+
+func TestArchivedFactorySourceSkipsInvalidAndFutureRuns(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	root := filepath.Join(t.TempDir(), "archive")
+	neg := -30.0
+	writeArchivedRun(t, root, "good", buildRecord("g", runrecord.OutcomeCompleted, now.Add(-time.Hour), 100, nil))
+	writeArchivedRun(t, root, "neg-wall", buildRecord("a", runrecord.OutcomeExhausted, now.Add(-time.Hour), -50, nil))
+	writeArchivedRun(t, root, "neg-ci", buildRecord("b", runrecord.OutcomeCompleted, now.Add(-time.Hour), 100, &neg))
+	writeArchivedRun(t, root, "future", buildRecord("c", runrecord.OutcomeExhausted, now.Add(time.Hour), 900, nil))
+	src := &archivedFactorySource{archiveDir: func(supervisorflows.DevOpsTarget) string { return root }}
+	got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now)
+	if err != nil || got.Samples != 1 || got.BuildWallP90Seconds != 100 || got.RetryWasteRatio != 0 {
+		t.Fatalf("Velocity = %+v, %v; want only the one valid, past build counted", got, err)
+	}
+}
+
+func TestArchivedFactorySourceRetriesTransientReadErrors(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads unreadable files")
+	}
+	now := time.Now().UTC()
+	root := filepath.Join(t.TempDir(), "archive")
+	dir := writeArchivedRun(t, root, "run-1", buildRecord("run-1", runrecord.OutcomeCompleted, now.Add(-time.Hour), 60, nil))
+	path := filepath.Join(dir, archive.RecordFilename)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	src := &archivedFactorySource{archiveDir: func(supervisorflows.DevOpsTarget) string { return root }}
+	if got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now); err != nil || got.Samples != 0 {
+		t.Fatalf("unreadable record: Velocity = %+v, %v; want no samples", got, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := src.Velocity(context.Background(), supervisorflows.DevOpsTarget{}, now); err != nil || got.Samples != 1 {
+		t.Fatalf("after the read error cleared: Velocity = %+v, %v; want the run counted (not cached as unusable)", got, err)
+	}
+}
