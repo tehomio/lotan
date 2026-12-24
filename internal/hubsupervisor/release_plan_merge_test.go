@@ -85,7 +85,7 @@ func TestReleasePRsRunHoldAdmitsOnlyItsOwnRunsReleasePR(t *testing.T) {
 
 	// A person changes the hold through a server that does not know
 	// hold_run_id: the run's id is left behind, but the hub no longer owns the hold.
-	if err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", rpStart); err != nil {
+	if _, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", "", rpStart); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := st.GetReleaseTrain(ctx, repoID)
@@ -99,8 +99,22 @@ func TestReleasePRsRunHoldAdmitsOnlyItsOwnRunsReleasePR(t *testing.T) {
 	tick(t, m)
 	wantState(t, st, 1, hubstore.ReleasePRHeld)
 
+	// A run never takes a person's hold over: it stays the person's.
+	if held, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", "", rpStart); err != nil || held {
+		t.Fatalf("SetRunHold over a person's hold = %v, %v; want the hold left alone", held, err)
+	}
+	if rt, err := st.GetReleaseTrain(ctx, repoID); err != nil || rt.UpdatedBy != "aaron" || rt.HoldReason != "hold everything" {
+		t.Fatalf("release train = %+v, %v; want the person's hold unchanged", rt, err)
+	}
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRHeld)
+
 	// Another run's failed soak holds this run's release PR too.
-	if err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-2", "soak failed", rpStart); err != nil {
+	rt.ReleaseHold = false
+	if err := st.UpsertReleaseTrain(ctx, rt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-2", "soak failed", "", rpStart); err != nil {
 		t.Fatal(err)
 	}
 	tick(t, m)
@@ -110,7 +124,7 @@ func TestReleasePRsRunHoldAdmitsOnlyItsOwnRunsReleasePR(t *testing.T) {
 	}
 
 	// Its own run's hold lets it through.
-	if err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", rpStart); err != nil {
+	if _, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", "", rpStart); err != nil {
 		t.Fatal(err)
 	}
 	tick(t, m)
@@ -223,7 +237,7 @@ func TestReleasePRsRunsMajorReleasePRRaisesItsCardThroughItsOwnHold(t *testing.T
 	plan.ReleaseStep, plan.Component = true, "c1"
 	m := newReleaseManager(st, f, &clock{t: rpStart}, autoPolicy())
 	m.Plans = &fakePlanSource{plan: plan}
-	if err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", rpStart); err != nil {
+	if _, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", "", rpStart); err != nil {
 		t.Fatal(err)
 	}
 

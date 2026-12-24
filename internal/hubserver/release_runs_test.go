@@ -153,6 +153,50 @@ func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHum
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+func TestReleaseRunUnfreezeIsAPersonsAndOnlyForAFinishedRun(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	run, _ := seedSoakingRun(t, st)
+	runs := &fakeReleaseRuns{}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	runURL := base + actionRepoURL + "/release-runs/" + run.RunID
+
+	if code, _ := apiJSON(t, http.MethodPost, runURL+"/unfreeze", sup, `{}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor unfreeze = %d, want 403", code)
+	}
+	// A live run keeps its freeze for its retry.
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/unfreeze", testToken, `{}`); code != http.StatusConflict || body["error"] != releasecontrol.CodeInvalidRunState {
+		t.Fatalf("unfreeze of a soaking run = %d %v, want 409 %s", code, body, releasecontrol.CodeInvalidRunState)
+	}
+	run.State = hubstore.ReleaseRunCancelled
+	if err := st.UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunSoaking, run.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/unfreeze", testToken, `{"reason":"cancelled after the incident"}`); code != http.StatusOK {
+		t.Fatalf("admin unfreeze of a cancelled run = %d %v, want 200", code, body)
+	}
+	if got := runs.recorded(); !slices.Equal(got, []string{"unfreeze " + run.RunID + " by " + ActorAdminTokenFile}) {
+		t.Fatalf("controller calls = %v, want the one unfreeze", got)
+	}
+	// An unknown run on a write route is refused and audited.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-runs/no-such-run/cancel", testToken, `{}`); code != http.StatusNotFound || body["error"] != "release-run-not-found" {
+		t.Fatalf("cancel of an unknown run = %d %v, want 404 release-run-not-found", code, body)
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: actionReleaseRunCancel})
+	if err != nil || len(rows) != 1 || rows[0].Target != "no-such-run" || rows[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("cancel audit = %+v, %v; want the unknown run's refusal audited", rows, err)
+	}
+	if rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: actionReleaseRunUnfreeze}); err != nil || len(rows) != 2 {
+		t.Fatalf("unfreeze audit = %+v, %v; want the live run's refusal and the unfreeze audited", rows, err)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) {
 	ctx := context.Background()

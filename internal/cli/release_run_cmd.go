@@ -18,7 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/term"
 )
 
-// `lotan release run status|attach|soak|review|resume|cancel|confirm` shows
+// `lotan release run status|attach|soak|review|resume|cancel|unfreeze|confirm` shows
 // and steers the hub's release runs (supervisor-release-control design §10).
 // The hub owns every run; this file only reads the run routes and posts the
 // plan's control document, the supervisor's verdicts and a person's
@@ -27,13 +27,14 @@ import (
 const (
 	releaseRunVerb = "run"
 
-	releaseRunStatusVerb  = "status"
-	releaseRunAttachVerb  = "attach"
-	releaseRunSoakVerb    = "soak"
-	releaseRunReviewVerb  = "review"
-	releaseRunResumeVerb  = "resume"
-	releaseRunCancelVerb  = "cancel"
-	releaseRunConfirmVerb = "confirm"
+	releaseRunStatusVerb   = "status"
+	releaseRunAttachVerb   = "attach"
+	releaseRunSoakVerb     = "soak"
+	releaseRunReviewVerb   = "review"
+	releaseRunResumeVerb   = "resume"
+	releaseRunCancelVerb   = "cancel"
+	releaseRunUnfreezeVerb = "unfreeze"
+	releaseRunConfirmVerb  = "confirm"
 
 	releaseRunSoakExtend = "extend"
 	releaseRunSoakFail   = "fail"
@@ -59,7 +60,7 @@ var releaseRunFullSHA = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 // releaseRunHumanVerbs need an admin token: the hub refuses a supervisor
 // token for them.
 var releaseRunHumanVerbs = map[string]bool{
-	releaseRunResumeVerb: true, releaseRunCancelVerb: true, releaseRunConfirmVerb: true,
+	releaseRunResumeVerb: true, releaseRunCancelVerb: true, releaseRunUnfreezeVerb: true, releaseRunConfirmVerb: true,
 }
 
 type releaseRunView struct {
@@ -132,9 +133,9 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	}
 	switch verb {
 	case releaseRunStatusVerb, releaseRunAttachVerb, releaseRunSoakVerb, releaseRunReviewVerb,
-		releaseRunResumeVerb, releaseRunCancelVerb, releaseRunConfirmVerb:
+		releaseRunResumeVerb, releaseRunCancelVerb, releaseRunUnfreezeVerb, releaseRunConfirmVerb:
 	default:
-		return refuseUsage(stderr, fmt.Sprintf("release run: want status, attach, soak, review, resume, cancel or confirm, got %q", verb), releaseRunUsage)
+		return refuseUsage(stderr, fmt.Sprintf("release run: want status, attach, soak, review, resume, cancel, unfreeze or confirm, got %q", verb), releaseRunUsage)
 	}
 	label := releaseSubcommand + " " + releaseRunVerb + " " + verb
 	soakAction := ""
@@ -236,7 +237,7 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		if n := strings.TrimSpace(note); n != "" {
 			body["note"] = n
 		}
-	case releaseRunCancelVerb:
+	case releaseRunCancelVerb, releaseRunUnfreezeVerb:
 		if r := strings.TrimSpace(reason); r != "" {
 			body["reason"] = r
 		}
@@ -328,6 +329,8 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		path = repoPath(repoID, "release-runs", id, "resume")
 	case releaseRunCancelVerb:
 		path = repoPath(repoID, "release-runs", id, "cancel")
+	case releaseRunUnfreezeVerb:
+		path = repoPath(repoID, "release-runs", id, "unfreeze")
 	case releaseRunConfirmVerb:
 		stepID, err := resolveReleaseRunStep(ctx, hub, path, step)
 		if err != nil {
@@ -381,6 +384,8 @@ func declareReleaseRunVerbFlags(fs *pflag.FlagSet, verb string, t *releaseRunFla
 		fs.StringVar(t.note, "note", "", "optional note recorded with the decision")
 	case releaseRunCancelVerb:
 		fs.StringVar(t.reason, "reason", "", "why the run is cancelled")
+	case releaseRunUnfreezeVerb:
+		fs.StringVar(t.reason, "reason", "", "why the cancelled or released run's freeze is undone")
 	case releaseRunConfirmVerb:
 		fs.StringVar(t.step, "step", "", "step id (default: the one step waiting for a person)")
 		fs.StringVar(t.note, "note", "", "optional note recorded with the confirmation")
@@ -592,6 +597,7 @@ func releaseRunUsage(w io.Writer) {
        %[1]s release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH] [--hub-repo R] [--run ID] [--json]
        %[1]s release run resume [--retry] [--note TEXT] [--hub-repo R] [--run ID] [--json]
        %[1]s release run cancel [--reason TEXT] [--hub-repo R] [--run ID] [--json]
+       %[1]s release run unfreeze [--reason TEXT] [--hub-repo R] [--run ID] [--json]
        %[1]s release run confirm [--step ID] [--note TEXT] [--hub-repo R] [--run ID] [--json]
 `, config.Program)
 	_, _ = io.WriteString(w, text)

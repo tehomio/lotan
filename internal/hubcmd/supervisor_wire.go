@@ -502,6 +502,10 @@ type hubServerBridge interface {
 	// DeployHoldChanged pushes a repository's deploy authorization to the
 	// dashboard and its connected workers after its hold changed.
 	DeployHoldChanged(ctx context.Context, hubRepoID string)
+	// LockReleaseState takes the server's per-repository release-state
+	// lock, so the release controller's hold writes never erase a hold set
+	// at the same moment.
+	LockReleaseState(hubRepoID string) func()
 }
 
 var _ hubServerBridge = (*hubserver.Server)(nil)

@@ -268,8 +268,9 @@ func (c *ReleaseController) soakAction(ctx context.Context, runID string, a Rele
 	if err != nil {
 		return releasesoak.Decision{}, err
 	}
-	run.SoakJSON, run.UpdatedAt = raw, c.o.Now()
-	if err := c.o.Store.UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunSoaking); err != nil {
+	read := run.UpdatedAt
+	run.SoakJSON, run.UpdatedAt = raw, laterThan(c.o.Now(), read)
+	if err := c.o.Store.UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunSoaking, read); err != nil {
 		return releasesoak.Decision{}, err
 	}
 	return dec, nil
@@ -344,12 +345,43 @@ func (c *ReleaseController) personMove(ctx context.Context, run hubstore.Release
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrReleaseRunState, err)
 	}
-	prev := run.State
-	run.State, run.UpdatedAt = to, c.o.Now()
-	if err := c.o.Store.UpdateReleaseRunIfState(ctx, run, prev); err != nil {
+	prev, read := run.State, run.UpdatedAt
+	run.State, run.UpdatedAt = to, laterThan(c.o.Now(), read)
+	if err := c.o.Store.UpdateReleaseRunIfState(ctx, run, prev, read); err != nil {
 		return false, err
 	}
 	return d.WarnOwner, nil
+}
+
+// Unfreeze is a person undoing the freeze of a cancelled (or released) run:
+// the plans its failed soaks froze return to the states they had, and the
+// release hold it set is lifted while the hub still owns it (a hold a person
+// changed since stays). A live run keeps its freeze for its retry and is
+// refused. warn is set when an admin who is not the owner acts.
+func (c *ReleaseController) Unfreeze(ctx context.Context, runID string, a ReleaseActor) (warn bool, err error) {
+	if a.Role != releaseplan.ActorAdmin {
+		return false, fmt.Errorf("%w: only a person unfreezes a run", ErrReleaseRunState)
+	}
+	run, repo, err := c.runOf(ctx, runID)
+	if err != nil {
+		return false, err
+	}
+	if run.State != hubstore.ReleaseRunCancelled && run.State != hubstore.ReleaseRunReleased {
+		return false, fmt.Errorf("%w: release run %s is %s; only a cancelled or released run's freeze is undone by hand", ErrReleaseRunState, runID, run.State)
+	}
+	if warn, err = c.ownerCheck(ctx, repo.HubRepoID, a); err != nil {
+		return false, err
+	}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run}
+	ok := r.undoFreeze()
+	if !ok {
+		return warn, errors.Join(r.errs...)
+	}
+	r.audit(AuditActionReleaseRunHold, run.RunID, hubstore.AuditOK, "the run's freeze was undone by "+a.Name, map[string]any{"state": run.State})
+	if c.o.OnChange != nil {
+		c.o.OnChange(repo.HubRepoID)
+	}
+	return warn, errors.Join(r.errs...)
 }
 
 // ConfirmStep is a person confirming an operator step the run paused on
@@ -377,4 +409,14 @@ func (c *ReleaseController) ConfirmStep(ctx context.Context, stepID string, a Re
 	d.Waiting, d.ApprovedBy = "", a.Name
 	raw, _ := json.Marshal(d)
 	return warn, c.o.Store.TransitionReleaseStepStatus(ctx, stepID, hubstore.ReleaseStepWaiting, hubstore.ReleaseStepSucceeded, st.ExternalRef, string(raw), c.o.Now())
+}
+
+// laterThan is now, or just after prev when the clock has not moved past
+// it: every write of a run moves its updated_at, so a writer that read the
+// run before it never overwrites it (UpdateReleaseRunIfState).
+func laterThan(now, prev time.Time) time.Time {
+	if !now.After(prev) {
+		return prev.Add(time.Microsecond)
+	}
+	return now
 }

@@ -104,24 +104,36 @@ var _ RunHoldStore = hubstore.Store(nil)
 // then names runID in hold_run_id, so only that run's fix and release pull
 // requests pass the hold. The hold is written first: if naming the run
 // fails, the hold stands without an exception.
-func SetRunHold(ctx context.Context, st RunHoldStore, hubRepoID, runID, reason string, now time.Time) error {
+//
+// A person's hold always wins: when release_hold is set and the row was
+// last written by anyone but the hub (actor and ReleaseHoldActors), the row
+// is left unchanged and SetRunHold reports false, so the run never takes
+// the hold over and never lifts it later.
+//
+// SetRunHold reads and rewrites the whole train row: the caller serializes
+// it against the hub's other release-state writers (the server's
+// per-repository release-state lock), or a deploy_hold set meanwhile is lost.
+func SetRunHold(ctx context.Context, st RunHoldStore, hubRepoID, runID, reason, actor string, now time.Time) (bool, error) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
-		return errors.New("release hold: a run id is required")
+		return false, errors.New("release hold: a run id is required")
 	}
 	rt, err := releaseTrain(ctx, st, hubRepoID)
 	if err != nil {
-		return fmt.Errorf("release hold: reading the release train: %w", err)
+		return false, fmt.Errorf("release hold: reading the release train: %w", err)
+	}
+	if rt.ReleaseHold && !releasetrain.NewHold(true, "", rt.UpdatedBy, ReleaseHoldActors(actor)...).SetByHub {
+		return false, nil
 	}
 	rt.ReleaseHold, rt.Mode = true, hubstore.ModePatchOnly
 	rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = supervisorflows.Scrub(reason, 1024), hubstore.DefaultHubActor, now
 	if err := st.UpsertReleaseTrain(ctx, rt); err != nil {
-		return fmt.Errorf("release hold: setting release_hold: %w", err)
+		return false, fmt.Errorf("release hold: setting release_hold: %w", err)
 	}
 	if err := st.SetReleaseTrainHoldRunID(ctx, hubRepoID, runID); err != nil {
-		return fmt.Errorf("release hold: naming run %s: %w", runID, err)
+		return true, fmt.Errorf("release hold: naming run %s: %w", runID, err)
 	}
-	return nil
+	return true, nil
 }
 
 // ReleaseFixBeadTracker files fix beads and finds an unfinished one by

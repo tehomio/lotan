@@ -157,6 +157,12 @@ func (a *ReleaseRunAPI) Cancel(ctx context.Context, run hubstore.ReleaseRun, by 
 	return routeRefusal(err)
 }
 
+// Unfreeze implements hubserver.ReleaseRunController.
+func (a *ReleaseRunAPI) Unfreeze(ctx context.Context, run hubstore.ReleaseRun, by hubserver.ReleaseRunActor, _ string) error {
+	_, err := a.Controller.Unfreeze(ctx, run.RunID, releaseActorOf(by))
+	return routeRefusal(err)
+}
+
 // ConfirmStep implements hubserver.ReleaseRunController.
 func (a *ReleaseRunAPI) ConfirmStep(ctx context.Context, _ hubstore.ReleaseRun, step hubstore.ReleaseStep, by hubserver.ReleaseRunActor, _ string) error {
 	_, err := a.Controller.ConfirmStep(ctx, step.StepID, releaseActorOf(by))

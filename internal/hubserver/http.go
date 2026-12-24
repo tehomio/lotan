@@ -508,6 +508,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/soak", s.handleReleaseRunSoak)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/resume", s.handleReleaseRunResume)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel", s.handleReleaseRunCancel)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze", s.handleReleaseRunUnfreeze)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm", s.handleReleaseRunConfirm)
 	m.HandleFunc("POST /api/v1/release-steps/{stepId}/claim", s.handleReleaseStepClaim)
 	m.HandleFunc("POST /api/v1/release-steps/{stepId}/result", s.handleReleaseStepResult)

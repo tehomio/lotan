@@ -68,6 +68,10 @@ func (f *fakeReleaseRuns) Cancel(_ context.Context, run hubstore.ReleaseRun, by 
 	return f.record("cancel " + run.RunID + " by " + by.Name)
 }
 
+func (f *fakeReleaseRuns) Unfreeze(_ context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, _ string) error {
+	return f.record("unfreeze " + run.RunID + " by " + by.Name)
+}
+
 func (f *fakeReleaseRuns) ConfirmStep(_ context.Context, run hubstore.ReleaseRun, step hubstore.ReleaseStep, by ReleaseRunActor, _ string) error {
 	return f.record("confirm " + step.StepID + " by " + by.Name)
 }

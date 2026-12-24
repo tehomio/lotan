@@ -43,7 +43,7 @@ import (
 const (
 	// ReleaseRunFlowName is the flow name of the release controller's wakes
 	// and the Host's run slot.
-	ReleaseRunFlowName = "release-run"
+	ReleaseRunFlowName = supervisorflows.ReleaseRunFlowName
 
 	// The release-run wakes (design §10).
 	WakeReleasePlanNeeded   = "release-plan-needed"
@@ -76,6 +76,10 @@ const (
 	// ReleaseFleetUpdateTimeout is how long a live host may take to reach the
 	// fleet target before the run escalates (design §7).
 	ReleaseFleetUpdateTimeout = 2 * time.Hour
+	// ReleaseMergeWaitTimeout is how long the run waits for a rollout or
+	// rollback pull request to become mergeable and merge at one head
+	// before it stops for a person; red checks stop it at once.
+	ReleaseMergeWaitTimeout = time.Hour
 	// ReleaseSupervisorWait is how long a needed review or diagnosis waits
 	// for the supervisor before it escalates (design §12).
 	ReleaseSupervisorWait = 30 * time.Minute
@@ -99,6 +103,9 @@ const (
 	stopPromoteRejected   releasecontrol.StopCode = "promote-rejected"
 	stopPlanClosed        releasecontrol.StopCode = "planned-pr-closed"
 	stopNotApprovable     releasecontrol.StopCode = "control-not-approvable"
+	// stopMergeStuck stops a run whose rollout or rollback pull request
+	// has red checks or did not merge within ReleaseMergeWaitTimeout.
+	stopMergeStuck releasecontrol.StopCode = "merge-stuck"
 )
 
 // ReleaseOperatorTarget is one trusted operator target
@@ -374,8 +381,13 @@ type ReleaseControllerOptions struct {
 	// effective state reads release_hold) to the dashboard and connected
 	// workers; nil pushes nothing.
 	DeployHoldChanged func(ctx context.Context, hubRepoID string)
-	Now               func() time.Time
-	Log               *slog.Logger
+	// LockReleaseState takes the hub server's per-repository release-state
+	// lock and returns its unlock: a run's read and rewrite of the release
+	// train row (its hold) holds it, so a hold or mode another writer sets
+	// meanwhile is never erased. nil locks nothing (no server in process).
+	LockReleaseState func(hubRepoID string) func()
+	Now              func() time.Time
+	Log              *slog.Logger
 }
 
 // ReleaseController runs approved release plans as persisted release runs.
@@ -392,6 +404,9 @@ type ReleaseController struct {
 	owned map[string]bool
 	// lastState is each run's state at the last tick.
 	lastState map[string]string
+	// reraised holds the runs whose stored escalations this process raised
+	// again (rcRun.reraise).
+	reraised map[string]bool
 }
 
 // NewReleaseController validates o and builds a controller.
@@ -418,7 +433,7 @@ func NewReleaseController(o ReleaseControllerOptions) (*ReleaseController, error
 	if o.FixBeads != nil && o.FixBeads.Now == nil {
 		o.FixBeads.Now = o.Now
 	}
-	return &ReleaseController{o: o, adopted: map[string]bool{}, owned: map[string]bool{}, lastState: map[string]string{}}, nil
+	return &ReleaseController{o: o, adopted: map[string]bool{}, owned: map[string]bool{}, lastState: map[string]string{}, reraised: map[string]bool{}}, nil
 }
 
 func (c *ReleaseController) actor() string {
@@ -627,6 +642,7 @@ func (r *rcRepo) drive(run hubstore.ReleaseRun) {
 			fmt.Sprintf("Release run %s of plan %s was resumed at %s", run.RunID, run.PlanID, run.State), run.State+":"+run.UpdatedAt.UTC().Format(time.RFC3339),
 			map[string]any{"run_id": run.RunID, "plan_id": run.PlanID, "state": run.State, "attempt": run.Attempt})
 	}
+	rr.reraise()
 	rr.step()
 	r.c.mu.Lock()
 	if len(rr.errs) == 0 {
@@ -678,11 +694,8 @@ func (r *rcRun) saveRun(next hubstore.ReleaseRun, event releasecontrol.RunEvent,
 	if live.State != r.run.State || !live.UpdatedAt.Equal(r.run.UpdatedAt) {
 		return false // another writer moved it; the next tick sees the new state
 	}
-	next.UpdatedAt = r.now
-	if !next.UpdatedAt.After(r.run.UpdatedAt) {
-		next.UpdatedAt = r.run.UpdatedAt.Add(time.Microsecond)
-	}
-	if err := r.c.o.Store.UpdateReleaseRunIfState(r.ctx, next, r.run.State); err != nil {
+	next.UpdatedAt = laterThan(r.now, r.run.UpdatedAt)
+	if err := r.c.o.Store.UpdateReleaseRunIfState(r.ctx, next, r.run.State, r.run.UpdatedAt); err != nil {
 		if !errors.Is(err, hubstore.ErrReleaseRunConflict) {
 			r.fail("run %s: recording %s: %w", r.run.RunID, next.State, err)
 		}
@@ -867,6 +880,15 @@ type rcDetail struct {
 	Generation      uint32     `json:"generation,omitempty"`
 	PublishedAt     *time.Time `json:"published_at,omitempty"`
 	Offline         []string   `json:"offline,omitempty"`
+
+	// Raised are the escalations the step raised (raise), kept so the
+	// first pass after a restart raises them again (reraise).
+	Raised []json.RawMessage `json:"raised,omitempty"`
+	// MergeHead and MergeSince are the head of the rollout or rollback pull
+	// request the step waits to merge and when it first waited on it
+	// (mergeStuck).
+	MergeHead  string     `json:"merge_head,omitempty"`
+	MergeSince *time.Time `json:"merge_since,omitempty"`
 
 	// fix
 	FailedStep  string         `json:"failed_step,omitempty"`

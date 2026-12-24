@@ -3112,6 +3112,7 @@ export const AUDIT_ACTIONS = [
   "release_run.soak",
   "release_run.resume",
   "release_run.cancel",
+  "release_run.unfreeze",
   "release_run.confirm",
 ] as const;
 

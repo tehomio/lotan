@@ -564,7 +564,7 @@ func (r *rcRun) ensureReview(s *rcStep, auth *releasetrain.PlanAuthorization, pr
 		req.Escalated = true
 		prep.detail.Requests[key] = req
 		if r.putStep(prep) {
-			r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, fmt.Sprintf("#%d", pr.Number),
+			r.raise(prep, WakeReleaseNeedsHuman, fmt.Sprintf("#%d", pr.Number),
 				fmt.Sprintf("Release run %s: no combined-change review of #%d at %s arrived within %s", r.run.RunID, pr.Number, shortSHA(pr.HeadSHA), ReleaseSupervisorWait),
 				"review:"+strings.ToLower(pr.HeadSHA), releaseBlocked(map[string]any{"run_id": r.run.RunID, "pr": pr.Number, "head_sha": pr.HeadSHA},
 					fmt.Sprintf("release run %s cannot merge #%d until its combined-change review arrives", r.run.RunID, pr.Number), 0))
@@ -1239,7 +1239,11 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 			releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "the rollout pull request changes more than the tag"})
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(pr.ChecksState), "SUCCESS") || pr.Draft || prConflicting(pr) {
+	if !mergeReady(pr) {
+		if why := r.mergeStuck(s, repo, pr, "rollout"); why != "" {
+			r.failStep(s, why, true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+			return false
+		}
 		r.wait(s, fmt.Sprintf("rollout %s#%d waits for green checks at %s", repo.HubRepoID, n, shortSHA(pr.HeadSHA)))
 		return false
 	}
@@ -1265,6 +1269,10 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 		return false
 	}
 	if err := r.c.o.Forge.MergePR(r.ctx, repo, req); err != nil {
+		if why := r.mergeStuck(s, repo, pr, "rollout"); why != "" {
+			r.failStep(s, why+": "+scrubError(err), true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+			return false
+		}
 		r.wait(s, fmt.Sprintf("rollout %s#%d did not merge: %s", repo.HubRepoID, n, scrubError(err)))
 		return false
 	}
@@ -1273,6 +1281,37 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 		r.fail("run %s: re-reading the rollout: %w", r.run.RunID, err)
 	}
 	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged")
+}
+
+// mergeReady reports whether a rollout or rollback pull request can merge
+// now: green checks, not a draft, no conflict.
+func mergeReady(pr supervisorforge.PRSummary) bool {
+	return strings.EqualFold(strings.TrimSpace(pr.ChecksState), "SUCCESS") && !pr.Draft && !prConflicting(pr)
+}
+
+// mergeStuck decides a rollout or rollback pull request that the run waits
+// to merge: it returns why the run stops for a person, or "" to keep
+// waiting. Red checks stop at once (checks the forge holds for approval
+// are not red); any other wait stops once the run has waited on the same
+// head for ReleaseMergeWaitTimeout. A new head starts the wait again. what
+// names the pull request ("rollout" or "rollback").
+func (r *rcRun) mergeStuck(s *rcStep, repo hubstore.Repo, pr supervisorforge.PRSummary, what string) string {
+	ref := fmt.Sprintf("%s %s#%d", what, repo.HubRepoID, pr.Number)
+	switch strings.ToUpper(strings.TrimSpace(pr.ChecksState)) {
+	case "FAILURE", "ERROR":
+		if !pr.ChecksHeld {
+			return fmt.Sprintf("the checks of %s failed at %s", ref, shortSHA(pr.HeadSHA))
+		}
+	}
+	if s.detail.MergeSince == nil || !strings.EqualFold(s.detail.MergeHead, pr.HeadSHA) {
+		s.detail.MergeHead, s.detail.MergeSince = pr.HeadSHA, new(r.now)
+		r.putStep(s)
+		return ""
+	}
+	if r.now.Sub(*s.detail.MergeSince) >= ReleaseMergeWaitTimeout {
+		return fmt.Sprintf("%s did not merge within %s at %s", ref, ReleaseMergeWaitTimeout, shortSHA(pr.HeadSHA))
+	}
+	return ""
 }
 
 // adoptableRollout reports whether rollout pull request n of repo, found
@@ -1458,7 +1497,11 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 			releasecontrol.Stop{Code: stopPlanClosed, Detail: "rollout pull request closed"})
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(pr.ChecksState), "SUCCESS") || pr.Draft || prConflicting(pr) {
+	if !mergeReady(pr) {
+		if why := r.mergeStuck(s, repo, pr, "rollout"); why != "" {
+			r.failStep(s, why, true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+			return false
+		}
 		r.wait(s, fmt.Sprintf("%s#%d waits for green checks", repo.HubRepoID, n))
 		return false
 	}
@@ -1481,6 +1524,10 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: r.otherHold(rt, hold),
 		Plan: auth, ChecksState: pr.ChecksState,
 	}); err != nil {
+		if why := r.mergeStuck(s, repo, pr, "rollout"); why != "" {
+			r.failStep(s, why+": "+scrubError(err), true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+			return false
+		}
 		r.wait(s, fmt.Sprintf("%s#%d did not merge: %s", repo.HubRepoID, n, scrubError(err)))
 		return false
 	}
@@ -1553,7 +1600,7 @@ func (r *rcRun) execOperator(s *rcStep) {
 			// No locked job yet: a person runs the step and confirms it.
 			s.row.Status, s.detail.Waiting = hubstore.ReleaseStepWaiting, "run operator step "+s.detail.Target+" by hand, then confirm it"
 			if r.putStep(s) {
-				r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, s.row.StepID,
+				r.raise(s, WakeReleaseNeedsHuman, s.row.StepID,
 					fmt.Sprintf("Release run %s: operator step %s has no configured workflow; run it by hand and confirm step %s", r.run.RunID, s.detail.Target, s.row.StepID),
 					"confirm", releaseBlocked(map[string]any{"run_id": r.run.RunID, "step_id": s.row.StepID, "target": s.detail.Target},
 						"release run "+r.run.RunID+" waits for a person to run operator step "+s.detail.Target, 0))

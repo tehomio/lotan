@@ -160,6 +160,7 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 	}
 	if d.Server != nil {
 		o.DeployHoldChanged = d.Server.DeployHoldChanged
+		o.LockReleaseState = d.Server.LockReleaseState
 	}
 	if d.Fleet != nil {
 		o.Fleet = hubsupervisor.HubFleet{Server: d.Fleet}

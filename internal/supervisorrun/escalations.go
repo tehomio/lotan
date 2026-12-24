@@ -736,14 +736,16 @@ func keepWorstState(r *EscalationRecord, prev EscalationRecord) {
 // escalation about the card itself (Target is the approval id), the one about
 // the card's target in the same repository (targetRef, a leading "#" ignored),
 // and the one about the card's bead. Empty arguments match nothing. The removed
-// ones are kept in RecentlyClosed.
+// ones are kept in RecentlyClosed. A release run escalation is never matched by
+// targetRef: its target is the run, whose contents card is not what stopped
+// it, so deciding that card leaves the run's needs-human and freeze sev1s open.
 func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bead string, now time.Time) []EscalationRecord {
 	norm := func(t string) string { return strings.TrimPrefix(strings.TrimSpace(t), "#") }
 	targetRef = norm(targetRef)
 	return closeEscalationsWhere(s, func(x EscalationRecord) (bool, string) {
 		sameRepo := x.Repo == "" || repo == "" || x.Repo == repo
 		match := (approvalID != "" && x.Target == approvalID) ||
-			(targetRef != "" && sameRepo && norm(x.Target) == targetRef) ||
+			(targetRef != "" && sameRepo && x.Flow != supervisorflows.ReleaseRunFlowName && norm(x.Target) == targetRef) ||
 			(bead != "" && sameRepo && x.BeadID == bead)
 		return match, strings.Join(strings.Fields("approval "+approvalID+" decided"), " ")
 	}, false, now)

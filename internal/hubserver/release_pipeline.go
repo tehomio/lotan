@@ -1755,6 +1755,12 @@ type releasePromoSoakResultRequest struct {
 	Reason string `json:"reason"`
 }
 
+// LockReleaseState takes the per-repository release-state lock every
+// writer of the release train and plans in this process serializes on, and
+// returns its unlock (safe to call more than once). The release controller
+// holds it while it reads and rewrites the train row for a run's hold.
+func (s *Server) LockReleaseState(hubRepoID string) func() { return s.lockReleaseState(hubRepoID) }
+
 func (s *Server) lockReleaseState(hubRepoID string) func() {
 	s.releaseStateMu.Lock()
 	if s.releaseStateLocks == nil {

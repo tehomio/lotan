@@ -1,6 +1,7 @@
 package hubsupervisor_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +48,8 @@ type fakeRCForge struct {
 	onMerge func(repo string, n int)
 	// onListRuns runs before ListWorkflowFileRuns answers, outside the lock.
 	onListRuns func()
+	// revertChecks, when set, is the checks state of every revert PR.
+	revertChecks string
 }
 
 func newFakeRCForge() *fakeRCForge {
@@ -267,7 +270,7 @@ func (f *fakeRCForge) OpenRevertPR(_ context.Context, repo hubstore.Repo, _ hubf
 	}
 	f.prs[repo.HubRepoID][n] = &fakeRCPR{pr: supervisorforge.PRSummary{
 		Number: n, Title: req.Title, HeadRef: req.Branch, BaseRef: req.Base, HeadSHA: fmt.Sprintf("%040x", 0xdead00+n),
-		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: cmp.Or(f.revertChecks, "SUCCESS"),
 	}}
 	f.record("revert %s %s", repo.HubRepoID, req.Commit)
 	return &hubforge.CreatedPR{Number: n}, nil

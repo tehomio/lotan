@@ -3,6 +3,7 @@ package hubsupervisor
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -110,19 +111,26 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 	}
 	reason := cmp.Or(s.detail.Failure, "step "+s.row.Kind+" failed")
 	fix := rcDetail{FailedStep: s.row.Kind, FailedAt: new(r.now), Failure: reason, Stops: out.Stops, BaseSHA: attemptBase(steps)}
-	if merged && s.kind() != releasecontrol.StepFleet {
-		// A failure after the rollout freezes the other plans behind this
-		// run's hold; a lagging host is only an escalation.
+	// A failure after the rollout freezes the other plans behind this run's
+	// hold; a lagging host is only an escalation.
+	freeze := merged && s.kind() != releasecontrol.StepFleet
+	if freeze {
 		version, _ := releasedVersion(steps)
 		fix.HeldVersion = version
-		frozen, ok := r.freezeForRun(reason)
+		// The plans to freeze are recorded on the fix step before any of
+		// them is frozen: a crash in between never loses one, and the thaw
+		// reads this list.
+		intent, ok := r.freezeIntent()
 		if !ok {
 			return false
 		}
-		fix.FrozenPlans = frozen
+		fix.FrozenPlans = intent
 	}
-	var rank int
-	if f := fixStep(steps); f != nil {
+	var (
+		rank int
+		f    *rcStep
+	)
+	if f = fixStep(steps); f != nil {
 		f.detail.FailedStep, f.detail.FailedAt, f.detail.Failure, f.detail.Stops = fix.FailedStep, fix.FailedAt, fix.Failure, fix.Stops
 		f.detail.HeldVersion = cmp.Or(fix.HeldVersion, f.detail.HeldVersion)
 		f.detail.FrozenPlans = mergeFrozen(f.detail.FrozenPlans, fix.FrozenPlans)
@@ -133,10 +141,18 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 		}
 	} else {
 		fix.Rank = r.failureRank(&rcStep{detail: fix})
-		if _, ok := r.addStep(steps, stepKindFix, r.repo.HubRepoID, fix); !ok {
+		var ok bool
+		if f, ok = r.addStep(steps, stepKindFix, r.repo.HubRepoID, fix); !ok {
 			return false
 		}
 		rank = fix.Rank
+	}
+	held, frozen := false, 0
+	if freeze {
+		var ok bool
+		if held, frozen, ok = r.freezeForRun(reason, fix.FrozenPlans); !ok {
+			return false
+		}
 	}
 	next := r.run
 	next.State = string(out.State)
@@ -147,16 +163,20 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 	r.putStep(s)
 	switch {
 	case out.State == releasecontrol.StateNeedsHuman:
-		r.needsHuman(reason, out.Stops, rank)
-	case merged && s.kind() != releasecontrol.StepFleet:
+		r.needsHuman(f, reason, out.Stops, rank)
+	case freeze:
 		// The run's hold froze the train: a release stuck behind its own
 		// failure is a sev1 even while the run retries (design §9).
-		r.wake(WakeReleaseStepFailed, supervisorflows.WakeEscalate, r.run.RunID,
-			fmt.Sprintf("Release run %s of plan %s failed after its rollout at attempt %d (%s): release_hold and patch-only set, %d other queued plan(s) frozen until its fix lands",
-				r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, len(fix.FrozenPlans)),
+		hold := "release_hold and patch-only set"
+		if !held {
+			hold = "a person's release_hold stands"
+		}
+		r.raise(f, WakeReleaseStepFailed, r.run.RunID,
+			fmt.Sprintf("Release run %s of plan %s failed after its rollout at attempt %d (%s): %s, %d other queued plan(s) frozen until its fix lands",
+				r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, hold, frozen),
 			fmt.Sprintf("freeze:%d", r.run.Attempt),
 			releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
-				"step": s.row.Kind, "reason": reason, "frozen_plans": len(fix.FrozenPlans), "fix_label": ReleaseFixLabelPrefix + r.run.RunID},
+				"step": s.row.Kind, "reason": reason, "frozen_plans": frozen, "fix_label": ReleaseFixLabelPrefix + r.run.RunID},
 				"the release train of "+r.repo.HubRepoID+" is held and its queued plans frozen until release run "+r.run.RunID+" is fixed", rank))
 	}
 	return false
@@ -215,16 +235,17 @@ func mergeFrozen(a, b []rcFrozenPlan) []rcFrozenPlan {
 	return out
 }
 
-// needsHuman escalates the run with its exact state.
-// rank is the failure's failureRank.
-func (r *rcRun) needsHuman(reason string, stops []releasecontrol.Stop, rank int) {
+// needsHuman escalates the run with its exact state, recorded on the
+// attempt's fix step f (nil records nothing). rank is the failure's
+// failureRank.
+func (r *rcRun) needsHuman(f *rcStep, reason string, stops []releasecontrol.Stop, rank int) {
 	codes := make([]string, 0, len(stops))
 	details := make([]string, 0, len(stops))
 	for _, st := range stops {
 		codes = append(codes, string(st.Code))
 		details = append(details, st.Detail)
 	}
-	r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
+	r.raise(f, WakeReleaseNeedsHuman, r.run.RunID,
 		fmt.Sprintf("Release run %s of plan %s needs a human at attempt %d: %s (%s)", r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, strings.Join(details, "; ")),
 		fmt.Sprintf("%d:%s", r.run.Attempt, strings.Join(codes, ",")),
 		releaseBlocked(map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
@@ -232,26 +253,94 @@ func (r *rcRun) needsHuman(reason string, stops []releasecontrol.Stop, rank int)
 			"release run "+r.run.RunID+" of plan "+r.plan.PlanID+" is stopped until a person decides", rank))
 }
 
-// freezeForRun is the failed soak's freeze with release control (design
-// §9): release_hold and patch-only with this run named in hold_run_id, so
-// only its fix and release pull requests pass, and every other queued plan
-// frozen. The run's own plan keeps its state for the retry. It returns the
-// plans it froze with the states they had.
-func (r *rcRun) freezeForRun(reason string) ([]rcFrozenPlan, bool) {
-	holdReason := fmt.Sprintf("release run %s failed after its rollout: %s", r.run.RunID, reason)
-	if err := SetRunHold(r.ctx, r.c.o.Store, r.repo.HubRepoID, r.run.RunID, holdReason, r.now); err != nil {
-		r.fail("run %s: %w", r.run.RunID, err)
-		r.deployHoldChanged()
-		return nil, false
+// maxRaised bounds the escalations a step keeps for reraise.
+const maxRaised = 8
+
+// raise wakes the supervisor with an escalation of the run and stores it
+// on step s, so the first pass after a restart raises it again from the
+// stored state (reraise): a wake no supervisor received lives only in the
+// host's memory and is lost with the process, and a run that waits for a
+// person never raises it again by itself. A nil s stores nothing.
+func (r *rcRun) raise(s *rcStep, kind, target, summary, dedupPart string, facts map[string]any) {
+	r.wake(kind, supervisorflows.WakeEscalate, target, summary, dedupPart, facts)
+	if s == nil {
+		return
 	}
-	r.deployHoldChanged()
-	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, holdReason, map[string]any{"hold_run_id": r.run.RunID})
+	w := r.wakes[len(r.wakes)-1]
+	raw, err := json.Marshal(w)
+	if err != nil {
+		return
+	}
+	kept := make([]json.RawMessage, 0, len(s.detail.Raised)+1)
+	for _, old := range s.detail.Raised {
+		var o supervisorflows.WakeException
+		if json.Unmarshal(old, &o) == nil && o.DedupKey == w.DedupKey {
+			continue
+		}
+		kept = append(kept, old)
+	}
+	kept = append(kept, raw)
+	if len(kept) > maxRaised {
+		kept = kept[len(kept)-maxRaised:]
+	}
+	s.detail.Raised = kept
+	r.putStep(s)
+}
+
+// reraise raises again, once per run on the controller's first pass after
+// a start, the escalations stored on the run's current attempt (raise): of
+// every step still in flight or waiting, and of the fix step while the run
+// is stopped, rolling back or retrying. The supervisor merges a repeat of an
+// open or answered escalation quietly; one that was lost reaches it again.
+func (r *rcRun) reraise() {
+	r.c.mu.Lock()
+	done := r.c.reraised[r.run.RunID]
+	r.c.mu.Unlock()
+	if done {
+		return
+	}
+	steps, err := r.steps(r.run.Attempt)
+	if err != nil {
+		r.fail("run %s: listing steps: %w", r.run.RunID, err)
+		return
+	}
+	stopped := slices.Contains([]string{hubstore.ReleaseRunNeedsHuman, hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying}, r.run.State)
+	for _, s := range steps {
+		switch {
+		case s.row.Kind == stepKindFix:
+			if !stopped || s.row.Status != hubstore.ReleaseStepRunning {
+				continue
+			}
+		case slices.Contains([]string{hubstore.ReleaseStepSucceeded, hubstore.ReleaseStepSkipped, hubstore.ReleaseStepCancelled}, s.row.Status):
+			continue
+		}
+		for _, raw := range s.detail.Raised {
+			var w supervisorflows.WakeException
+			if json.Unmarshal(raw, &w) == nil && w.Kind != "" {
+				r.wakes = append(r.wakes, w)
+			}
+		}
+	}
+	r.c.mu.Lock()
+	r.c.reraised[r.run.RunID] = true
+	r.c.mu.Unlock()
+}
+
+// runFreezeReason is the freeze reason of the plans run runID's failed
+// soak froze; thaw only returns a plan whose freeze reason starts with it.
+func runFreezeReason(runID string) string {
+	return fmt.Sprintf("release run %s failed after its rollout", runID)
+}
+
+// freezeIntent lists the other queued plans the failed soak freezes, with
+// the states they have now.
+func (r *rcRun) freezeIntent() ([]rcFrozenPlan, bool) {
 	plans, err := r.c.o.Store.ListReleasePlans(r.ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID, States: releaseplan.FreezeOnSoakFailureStates()})
 	if err != nil {
 		r.fail("run %s: listing plans to freeze: %w", r.run.RunID, err)
 		return nil, false
 	}
-	var frozen []rcFrozenPlan
+	var out []rcFrozenPlan
 	for _, p := range plans {
 		if p.PlanID == r.plan.PlanID || p.HubRepoID != r.repo.HubRepoID {
 			continue
@@ -259,18 +348,55 @@ func (r *rcRun) freezeForRun(reason string) ([]rcFrozenPlan, bool) {
 		if _, err := releaseplan.CheckPlan(releaseplan.Request{From: p.State, Event: releaseplan.EventSoakFailed, To: hubstore.ReleasePlanFrozen, Actor: releaseplan.ActorHub}); err != nil {
 			continue
 		}
-		from := p.State
+		out = append(out, rcFrozenPlan{PlanID: p.PlanID, From: p.State})
+	}
+	return out, true
+}
+
+// freezeForRun is the failed soak's freeze with release control (design
+// §9): release_hold and patch-only with this run named in hold_run_id, so
+// only its fix and release pull requests pass, and every plan of intent
+// (freezeIntent, already recorded) that still has its recorded state
+// frozen. A person's release_hold is never taken over: it stands unchanged
+// and held is false. The run's own plan keeps its state for the retry. It
+// returns how many plans it froze.
+func (r *rcRun) freezeForRun(reason string, intent []rcFrozenPlan) (held bool, frozen int, ok bool) {
+	holdReason := fmt.Sprintf("%s: %s", runFreezeReason(r.run.RunID), reason)
+	unlock := r.lockTrain()
+	held, err := SetRunHold(r.ctx, r.c.o.Store, r.repo.HubRepoID, r.run.RunID, holdReason, r.c.o.Actor, r.now)
+	unlock()
+	if held {
+		r.deployHoldChanged()
+	}
+	if err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return held, 0, false
+	}
+	if held {
+		r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, holdReason, map[string]any{"hold_run_id": r.run.RunID})
+	} else {
+		r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditDenied, "a person's release_hold stands; the run does not take it over", map[string]any{"hold_run_id": ""})
+	}
+	for _, fp := range intent {
+		p, err := r.c.o.Store.GetReleasePlan(r.ctx, fp.PlanID)
+		if err != nil {
+			r.fail("run %s: reading plan %s to freeze: %w", r.run.RunID, fp.PlanID, err)
+			continue
+		}
+		if p.State != fp.From || p.HubRepoID != r.repo.HubRepoID {
+			continue
+		}
 		p.State, p.FreezeReason, p.WaitingReason, p.UpdatedAt = hubstore.ReleasePlanFrozen, supervisorflows.Scrub(holdReason, 512), "", r.now
-		switch err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, from); {
+		switch err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, fp.From); {
 		case err == nil:
-			frozen = append(frozen, rcFrozenPlan{PlanID: p.PlanID, From: from})
+			frozen++
 		case errors.Is(err, hubstore.ErrReleasePlanConflict):
 		default:
 			r.fail("run %s: freezing plan %s: %w", r.run.RunID, p.PlanID, err)
 		}
 	}
 	r.changed = true
-	return frozen, true
+	return held, frozen, true
 }
 
 // ---- rollback (design §5) ----
@@ -369,7 +495,11 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 		r.failRollback(steps, rb, fmt.Sprintf("the rollback pull request %s#%d was closed", repo.HubRepoID, rb.detail.RolloutPR))
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(pr.ChecksState), "SUCCESS") || prConflicting(pr) {
+	if !mergeReady(pr) {
+		if why := r.mergeStuck(rb, repo, pr, "rollback"); why != "" {
+			r.failRollback(steps, rb, why)
+			return false
+		}
 		r.wait(rb, fmt.Sprintf("rollback %s#%d waits for green checks", repo.HubRepoID, pr.Number))
 		return false
 	}
@@ -394,6 +524,10 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold && (hold.RunID != r.run.RunID || !hold.SetByHub),
 		Plan: auth, ChecksState: pr.ChecksState,
 	}); err != nil {
+		if why := r.mergeStuck(rb, repo, pr, "rollback"); why != "" {
+			r.failRollback(steps, rb, why+": "+scrubError(err))
+			return false
+		}
 		r.wait(rb, fmt.Sprintf("rollback %s#%d did not merge: %s", repo.HubRepoID, pr.Number, scrubError(err)))
 		return false
 	}
@@ -496,12 +630,13 @@ func (r *rcRun) afterRollback(steps []rcStep, verified bool, why string) {
 		return
 	}
 	rank := 0
-	if f := fixStep(steps); f != nil {
+	f := fixStep(steps)
+	if f != nil {
 		f.detail.Stops = append(f.detail.Stops, out.Stops...)
 		rank = r.failureRank(f)
 		r.putStep(f)
 	}
-	r.needsHuman("the rollback failed: "+why, out.Stops, rank)
+	r.needsHuman(f, "the rollback failed: "+why, out.Stops, rank)
 }
 
 func (r *rcRun) failureReason(steps []rcStep) string {
@@ -618,7 +753,7 @@ func (r *rcRun) retrying() {
 			f.detail.EscalatedAt = new(r.now)
 			rank := r.failureRank(f)
 			if r.putStep(f) {
-				r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
+				r.raise(f, WakeReleaseNeedsHuman, r.run.RunID,
 					fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure (%s)", r.run.RunID, label, ReleaseSupervisorWait, f.detail.Failure),
 					fmt.Sprintf("diagnosis:%d", r.run.Attempt), releaseBlocked(map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "fix_label": label},
 						"release run "+r.run.RunID+" failed and no fix is on its way; the release stays stopped until a person acts", rank))
@@ -744,7 +879,7 @@ func (r *rcRun) stopRetry(f *rcStep, stops []releasecontrol.Stop) {
 	f.detail.Stops = append(f.detail.Stops, stops...)
 	rank := r.failureRank(f)
 	r.putStep(f)
-	r.needsHuman("the retry cannot go ahead without asking", stops, rank)
+	r.needsHuman(f, "the retry cannot go ahead without asking", stops, rank)
 }
 
 // startRetry starts the next attempt without asking: all gates,
@@ -827,48 +962,77 @@ func (r *rcRun) supersedeQuals(before time.Time) bool {
 
 // ---- success ----
 
-// complete records a released run: the run's hold is lifted and the plans
-// its failed soaks froze return to the states they had.
+// complete records a released run. The run's freeze is undone first: its
+// hold is lifted and the plans its failed soaks froze return to the states
+// they had. A released run is never driven again, so when any of that
+// fails the run is not recorded released and the next pass tries again.
 func (r *rcRun) complete() {
-	next := r.run
-	next.State = hubstore.ReleaseRunReleased
-	if !r.saveRun(next, releasecontrol.EventComplete, "every step passed") {
+	if !r.undoFreeze() {
 		return
 	}
-	r.liftRunHold()
+	next := r.run
+	next.State = hubstore.ReleaseRunReleased
+	r.saveRun(next, releasecontrol.EventComplete, "every step passed")
+}
+
+// undoFreeze lifts the run's own hold and thaws the plans every attempt
+// froze; it reports whether all of it succeeded.
+func (r *rcRun) undoFreeze() bool {
+	ok := r.liftRunHold()
 	for attempt := 1; attempt <= r.run.Attempt; attempt++ {
 		all, err := r.steps(attempt)
 		if err != nil {
 			r.fail("run %s: %w", r.run.RunID, err)
+			ok = false
 			continue
 		}
-		if f := fixStep(all); f != nil {
-			r.unfreeze(f.detail.FrozenPlans)
+		if f := fixStep(all); f != nil && !r.unfreeze(f.detail.FrozenPlans) {
+			ok = false
 		}
 	}
+	return ok
+}
+
+// lockTrain takes the server's per-repository release-state lock, so the
+// run's read and rewrite of the train row never erases a hold another
+// writer sets meanwhile; without a lock configured it does nothing.
+func (r *rcRepo) lockTrain() func() {
+	if f := r.c.o.LockReleaseState; f != nil {
+		return f(r.repo.HubRepoID)
+	}
+	return func() {}
 }
 
 // liftRunHold lifts the release hold this run's failed soak set, unless a
-// person has written the release train since.
-func (r *rcRun) liftRunHold() {
+// person has written the release train since. It reports false when the
+// hold could not be read or lifted.
+func (r *rcRun) liftRunHold() bool {
+	unlock := r.lockTrain()
 	rt, h, err := r.hold(r.repo)
 	if err != nil {
+		unlock()
 		r.fail("run %s: reading the release hold: %w", r.run.RunID, err)
-		return
+		return false
 	}
 	if !h.Active || h.RunID != r.run.RunID || !h.SetByHub {
-		return
+		unlock()
+		return true
 	}
 	rt.ReleaseHold, rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = false, "", hubstore.DefaultHubActor, r.now
 	if err := r.c.o.Store.UpsertReleaseTrain(r.ctx, rt); err != nil {
+		unlock()
 		r.fail("run %s: lifting the release hold: %w", r.run.RunID, err)
-		return
+		return false
 	}
+	err = r.c.o.Store.ClearReleaseTrainHoldRunID(r.ctx, r.repo.HubRepoID)
+	unlock()
 	r.deployHoldChanged()
-	if err := r.c.o.Store.ClearReleaseTrainHoldRunID(r.ctx, r.repo.HubRepoID); err != nil {
+	if err != nil {
 		r.fail("run %s: clearing hold_run_id: %w", r.run.RunID, err)
+		return false
 	}
-	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, "release hold lifted after the run released", nil)
+	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, "release hold of the run lifted", nil)
+	return true
 }
 
 // deployHoldChanged pushes the repository's deploy authorization after the
@@ -879,16 +1043,20 @@ func (r *rcRun) deployHoldChanged() {
 	}
 }
 
-// unfreeze returns plans the run froze to their earlier states, unless they
-// left frozen since.
-func (r *rcRun) unfreeze(plans []rcFrozenPlan) {
+// unfreeze returns plans the run froze to their earlier states: only a plan
+// still frozen with this run's freeze reason (another freeze, a person's
+// included, keeps it frozen). It reports false when a plan could not be read
+// or written.
+func (r *rcRun) unfreeze(plans []rcFrozenPlan) bool {
+	ok := true
 	for _, fp := range plans {
 		p, err := r.c.o.Store.GetReleasePlan(r.ctx, fp.PlanID)
 		if err != nil {
 			r.fail("run %s: reading frozen plan %s: %w", r.run.RunID, fp.PlanID, err)
+			ok = false
 			continue
 		}
-		if p.State != hubstore.ReleasePlanFrozen {
+		if p.State != hubstore.ReleasePlanFrozen || !strings.HasPrefix(p.FreezeReason, runFreezeReason(r.run.RunID)) {
 			continue
 		}
 		if _, err := releaseplan.CheckPlan(releaseplan.Request{From: p.State, Event: releaseplan.EventUnfreeze, To: fp.From, Actor: releaseplan.ActorHub}); err != nil {
@@ -897,6 +1065,8 @@ func (r *rcRun) unfreeze(plans []rcFrozenPlan) {
 		p.State, p.FreezeReason, p.UpdatedAt = fp.From, "", r.now
 		if err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, hubstore.ReleasePlanFrozen); err != nil && !errors.Is(err, hubstore.ErrReleasePlanConflict) {
 			r.fail("run %s: unfreezing plan %s: %w", r.run.RunID, fp.PlanID, err)
+			ok = false
 		}
 	}
+	return ok
 }

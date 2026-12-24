@@ -82,17 +82,33 @@ func testReleaseRunsCRUD(t *testing.T, s Store) {
 		t.Fatalf("UpdateReleaseRun missing = %v, want ErrNotFound", err)
 	}
 
-	// Compare-and-set state transition.
+	// Compare-and-set state transition: the stored state and updated_at
+	// must both be the ones the writer read.
+	read := r1.UpdatedAt
 	r1.State = ReleaseRunFixing
 	r1.Attempt = 2
 	r1.UpdatedAt = t0.Add(10 * time.Minute)
-	if err := s.UpdateReleaseRunIfState(ctx, r1, ReleaseRunPreparing); !errors.Is(err, ErrReleaseRunConflict) {
-		t.Fatalf("UpdateReleaseRunIfState stale = %v, want ErrReleaseRunConflict", err)
+	if err := s.UpdateReleaseRunIfState(ctx, r1, ReleaseRunPreparing, read); !errors.Is(err, ErrReleaseRunConflict) {
+		t.Fatalf("UpdateReleaseRunIfState stale state = %v, want ErrReleaseRunConflict", err)
 	}
-	if err := s.UpdateReleaseRunIfState(ctx, r1, ReleaseRunSoaking); err != nil {
+	// Another writer changed the soak without moving the state: a write
+	// based on the earlier read is refused, not applied over it.
+	soak := r1
+	soak.State, soak.Attempt, soak.SoakJSON, soak.UpdatedAt = ReleaseRunSoaking, 1, `{"failed":"by the supervisor"}`, t0.Add(7*time.Minute)
+	if err := s.UpdateReleaseRunIfState(ctx, soak, ReleaseRunSoaking, read); err != nil {
+		t.Fatalf("UpdateReleaseRunIfState soak = %v", err)
+	}
+	if err := s.UpdateReleaseRunIfState(ctx, r1, ReleaseRunSoaking, read); !errors.Is(err, ErrReleaseRunConflict) {
+		t.Fatalf("UpdateReleaseRunIfState stale updated_at = %v, want ErrReleaseRunConflict", err)
+	}
+	if got, _ := s.GetReleaseRun(ctx, r1.RunID); got.SoakJSON != soak.SoakJSON {
+		t.Fatalf("soak after a stale write = %q, want the other writer's %q kept", got.SoakJSON, soak.SoakJSON)
+	}
+	r1.SoakJSON = soak.SoakJSON
+	if err := s.UpdateReleaseRunIfState(ctx, r1, ReleaseRunSoaking, soak.UpdatedAt); err != nil {
 		t.Fatalf("UpdateReleaseRunIfState matching = %v", err)
 	}
-	if err := s.UpdateReleaseRunIfState(ctx, ReleaseRun{RunID: "no-such-run", State: ReleaseRunCancelled}, ReleaseRunFixing); !errors.Is(err, ErrNotFound) {
+	if err := s.UpdateReleaseRunIfState(ctx, ReleaseRun{RunID: "no-such-run", State: ReleaseRunCancelled}, ReleaseRunFixing, t0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("UpdateReleaseRunIfState missing = %v, want ErrNotFound", err)
 	}
 
