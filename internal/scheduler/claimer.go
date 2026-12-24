@@ -20,10 +20,11 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
-// claimerToken is this process image's random identity. A re-exec (`lotan
-// drain restart`, an update) keeps the pid and its start time but draws a new
-// token, which is how a claim the previous image stranded is told from one
-// this image is starting.
+// claimerToken is this process image's random identity, recorded so a
+// claim's journal names the image that made it. A re-exec (`lotan drain
+// restart`, an update) keeps the pid and its start time but draws a new
+// token; claimerAlive needs no token check for its own pid, though (see
+// there).
 var claimerToken = func() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -44,11 +45,17 @@ func claimerStamp() map[string]any {
 }
 
 // claimerAlive reports whether the process that journalled claimed (a
-// run.claimed's data) may still be starting the run: it is this very process
-// image, or another process with the recorded pid is alive and — where its
-// start can be read — is the same process that claimed. A claim recorded
-// before the claimer was stamped, by an earlier image of this process, or by
-// a process that is gone is not alive.
+// run.claimed's data) may still be starting the run: another process with
+// the recorded pid is alive and — where its start can be read — is the same
+// process that claimed. A claim recorded before the claimer was stamped, by
+// a process that is gone, or by this very pid is not alive.
+//
+// This pid's own claim is never in flight when phase 1.6 asks: ticks within
+// one process are strictly serial and launchClaimed finishes (or fails)
+// inside the tick that called it — no goroutine carries a start across
+// ticks — so a claim of this pid still without a pane at the top of a tick
+// was stranded, by an earlier image (a re-exec) or by this one (a release
+// that failed to journal run.released after run.claimed).
 func claimerAlive(claimed map[string]any) bool {
 	pid := intOf(claimed[events.RunClaimedClaimerPIDKey])
 	token, _ := claimed[events.RunClaimedClaimerTokenKey].(string)
@@ -56,7 +63,7 @@ func claimerAlive(claimed map[string]any) bool {
 		return false
 	}
 	if pid == os.Getpid() {
-		return token == claimerToken
+		return false
 	}
 	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false

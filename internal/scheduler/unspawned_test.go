@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -110,6 +111,25 @@ func TestAHubLeaseReleasedByHandWhileTheWorkerIsDownIsReportedAtItsStart(t *test
 		t.Fatalf("reports = %v, want lease-1 failed at fencing 3", got)
 	}
 	assertNoLocalTrackerWrites(t, w, counting)
+}
+
+func TestAClaimThisProcessStrandedIsHandedBack(t *testing.T) {
+	w := newWorld(t)
+	w.ready(drainBead("tevel-r4", "stranded by this process"))
+	if err := w.Beads.Claim("tevel-r4"); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier tick of this very process journalled the claim, then failed
+	// to journal its release: no start of this process outlives its tick.
+	claimed := map[string]any{"bead": "tevel-r4", "title": "stranded by this process"}
+	maps.Copy(claimed, claimerStamp())
+	w.record("tevel-r4", events.RunClaimed, claimed, events.ActorScheduler)
+
+	report := w.tick()
+
+	if got := actionsOf(report, UnspawnedReleasedKind); len(got) != 1 || got[0].RunID != "tevel-r4" {
+		t.Fatalf("%s actions = %v, want one for tevel-r4", UnspawnedReleasedKind, got)
+	}
 }
 
 func TestAClaimAnotherLiveProcessIsStillStartingIsLeftAlone(t *testing.T) {

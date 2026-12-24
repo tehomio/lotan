@@ -199,8 +199,12 @@ that claimed it is gone. `run.claimed` names its claimer (`claimer_pid`, a
 per-process-image `claimer_token` and, on Linux, `claimer_start`), so a claim
 another live process is still spawning (the loop while a hand-run `lotan
 tick` races it outside the loop lock, or the other way round) is left alone,
-while a claim from an earlier image of the same pid (a re-exec), or one
-recorded before the stamp existed, counts as stranded. The bead is
+while a claim recorded before the stamp existed, or one made by the ticking
+process's own pid, counts as stranded. Ticks within one process are serial
+and a start never outlives its tick, so a claim of the ticking pid with no
+pane at the top of a tick is never in flight: an earlier image left it (a
+re-exec), or this one did (a release that failed to journal `run.released`
+after `run.claimed`). The bead is
 re-read first: a workable bead is handed back with `bd update --status open`
 (in hub-worker mode, as a `failed` lease report the hub applies by reopening
 the bead), so the next selection places it again, often in the same tick. A
