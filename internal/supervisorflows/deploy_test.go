@@ -742,8 +742,9 @@ func TestDeployRechecksTheGrantBeforeDispatchingACardSettledUnderIt(t *testing.T
 	revoked := *auth
 	revoked.RevokedAt = testNow.Add(-time.Second)
 	// seed leaves a card approved under auth on an earlier tick, its
-	// deploy-exec not yet spent.
-	seed := func(t *testing.T, d DeployBead) (*dpHarness, string) {
+	// deploy-exec not yet spent, marked blanket by its note or, when
+	// byDecidedBy, by its decided_by alone.
+	seedMarked := func(t *testing.T, d DeployBead, byDecidedBy bool) (*dpHarness, string) {
 		t.Helper()
 		h := newDpHarness(t, d)
 		h.cfg.Deploy.RequireApproval = true
@@ -753,23 +754,30 @@ func TestDeployRechecksTheGrantBeforeDispatchingACardSettledUnderIt(t *testing.T
 		details := `{"commit":"deadbeef","files":[]}`
 		h.cards.Cards = map[string]DeployCard{id: {ID: id, Kind: DeployCardKind, Details: details}}
 		h.cards.Decisions = map[string]DeployDecision{id: DeployApproved}
-		h.cards.Notes = map[string]string{id: blanketApprovalNote(auth)}
+		if byDecidedBy {
+			h.cards.DecidedBy = map[string]string{id: DeployDecidedByBlanket}
+		} else {
+			h.cards.Notes = map[string]string{id: blanketApprovalNote(auth)}
+		}
 		return h, DeployExecKey(bead)
 	}
+	seed := func(t *testing.T, d DeployBead) (*dpHarness, string) { return seedMarked(t, d, false) }
 	held := map[string]DeployBead{
 		"grant revoked":                   {Unblocked: true, Labels: []string{"deploy"}, BlanketAuth: &revoked},
 		"bead labelled needs-human since": {Unblocked: true, Labels: []string{"deploy", "needs-human"}, BlanketAuth: auth},
 	}
 	for name, d := range held {
-		t.Run(name, func(t *testing.T) {
-			h, execKey := seed(t, d)
-			if ws := h.tick(t); len(ws) != 0 {
-				t.Fatalf("wakes = %+v, want no deploy-exec", ws)
-			}
-			if got := h.counters.Get(execKey); got != 0 {
-				t.Fatalf("exec key = %d, want 0", got)
-			}
-		})
+		for mark, byDecidedBy := range map[string]bool{"note": false, "decided_by": true} {
+			t.Run(name+"/"+mark, func(t *testing.T) {
+				h, execKey := seedMarked(t, d, byDecidedBy)
+				if ws := h.tick(t); len(ws) != 0 {
+					t.Fatalf("wakes = %+v, want no deploy-exec", ws)
+				}
+				if got := h.counters.Get(execKey); got != 0 {
+					t.Fatalf("exec key = %d, want 0", got)
+				}
+			})
+		}
 	}
 	for name, tc := range map[string]struct {
 		d    DeployBead
