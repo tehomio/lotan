@@ -232,6 +232,12 @@ invalid-release-run-state`) until an admin cancels it.
   landed) is not final: `lotan release run resume` without `--retry` puts the
   run back in `rolling_back` and starts the rollback again with the same
   revert PR, never the failed forward step before it.
+  If the hub itself goes down after its rollout and cannot roll itself back,
+  the supervisor watches its lost `SupervisorConnect` stream against the
+  locally cached release run state (`runtime-state.json`); after 10 minutes
+  unreachable while a known run is `rolling_out` or `soaking`, the supervisor
+  raises a local `sev1` escalation (`hub-lost-during-rollout`) once per outage
+  with the rollout `git revert` command, resetting on reconnect.
   That freeze (`release-step-failed`) and every `release-needs-human` wake
   carry `at_risk: [release]` and `blocking`, so each is a sev1
   `needs_decision` escalation that counts as needs-you. Each failure of the

@@ -110,6 +110,8 @@ const (
 	// maxAnswers and answerTTL bound RuntimeState.Answers.
 	maxAnswers = 128
 	answerTTL  = 30 * 24 * time.Hour
+	// maxReleaseRuns bounds RuntimeState.ReleaseRuns.
+	maxReleaseRuns = 32
 )
 
 // RuntimeState is the supervisor's externalized operational state
@@ -153,6 +155,23 @@ type RuntimeState struct {
 	// forgotten only by a cause_gone close or after answerTTL; at most
 	// maxAnswers entries, the oldest answers evicted first.
 	Answers map[string]AnswerMemory `json:"answers,omitempty"`
+	// ReleaseRuns caches the last-known non-terminal hub release run per key
+	// (repo, or run id when repo is empty) from the hub stream so the
+	// supervisor can detect a hub outage during rollout or soak without
+	// querying the hub. Older binaries ignore the field.
+	ReleaseRuns map[string]ReleaseRunSnapshot `json:"release_runs,omitempty"`
+}
+
+// ReleaseRunSnapshot caches the last-known state of a hub-controlled release
+// run observed on the SupervisorConnect stream.
+type ReleaseRunSnapshot struct {
+	RunID           string    `json:"run_id"`
+	Repo            string    `json:"repo,omitempty"`
+	State           string    `json:"state"`
+	Attempt         int       `json:"attempt,omitempty"`
+	RolloutRepo     string    `json:"rollout_repo,omitempty"`
+	RolloutMergeSHA string    `json:"rollout_merge_sha,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // AnswerMemory is what the runtime remembers of an operator's answer to an
@@ -565,6 +584,7 @@ func (st *Store) Update(change func(*RuntimeState)) (RuntimeState, error) {
 	}
 	change(&s)
 	pruneResolvedApprovals(s.ResolvedApprovals)
+	pruneReleaseRuns(s.ReleaseRuns)
 	pruneEscalationCap(&s)
 	s.SchemaVersion = runtimeSchemaVersion
 	s.UpdatedAt = time.Now().UTC()
