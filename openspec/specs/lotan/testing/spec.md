@@ -137,3 +137,10 @@ Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51
 - **WHEN** `mise run go:test:it:live` runs locally without `LOTAN_TEST_POSTGRES_DSN` or `dolt`/`bd`
 - **THEN** `IT-LIVE-05` skips cleanly with a diagnostic message
 - **AND** when `LOTAN_ITEST_LIVE_STRICT=1` is set with Postgres, Dolt, and `bd v1.3.4` present, `IT-LIVE-05` verifies `v(N-1)->RC` schema upgrade, tracker operations, and valid `lotan.release.readiness/v1` output
+
+### Requirement: Security integration journeys and sealed manifests
+The Tier-1 suite SHALL include `IT-HUB-16` (webhook auth, zero-echo proof, CVE Renovate correlation, rotation RBAC/approval/cooldown, SSE `security`) and `IT-SUP-10` (built-in `security` plugin, standalone polling + 403/404 skip, P0/P1 triage, audit, CLI), each `<=15s` with zero `time.Sleep`. `IT-LIVE-04` SHALL test Postgres migration v11, and `internal/itaudit/manifests.go` SHALL seal `Plugins["security"]`, `Commands["security"]`, and all 7 `/security/*` routes.
+
+#### Scenario: Security manifests and Tier-1/Tier-2 journeys pass audit
+- **WHEN** `mise run go:test:it` and `mise run go:it:audit` execute after all epic packages land
+- **THEN** `IT-HUB-16` and `IT-SUP-10` pass with valid `SpecRefs`, and zero unsealed security plugins, routes, or commands remain in `internal/itaudit/manifests.go`

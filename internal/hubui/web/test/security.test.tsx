@@ -148,6 +148,7 @@ function renderSecurity(hubRepoId = "org/app", state: Partial<HubState> = {}) {
 }
 
 describe("Security tab", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Security tab and ChangeSecurity SSE updates in Hub Web UI
   it("renders KPI strip, P0 secret-leak banner, findings, rotations & audits with strictly read-only GET calls", async () => {
     const fCve = finding();
     const fLeak = secretFinding();
@@ -280,6 +281,7 @@ describe("Security tab", () => {
     expect(within(leakDialog).getByText("config/deploy.env:14")).toBeTruthy();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Security tab and ChangeSecurity SSE updates in Hub Web UI
   it("refreshes automatically on SSE security events (securityVersion) and toggles the P0 banner cleanly", async () => {
     let currentTitle = "Initial CVE finding";
     let openSecretLeaks = 0;
