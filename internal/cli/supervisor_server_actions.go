@@ -195,6 +195,9 @@ func (h *hubAPIClient) call(ctx context.Context, a serverAction) ([]byte, error)
 		if json.Unmarshal(data, &doc) == nil {
 			he.code, he.message = doc.Error, doc.Message
 		}
+		if he.status == http.StatusForbidden && (a.method == http.MethodGet || a.method == http.MethodHead) && h.deniedRead != nil {
+			h.deniedRead(a.method, a.path, he)
+		}
 		return nil, he
 	}
 	return data, nil
@@ -233,7 +236,8 @@ var newSupervisorActionClient = func(stderr io.Writer) (*hubAPIClient, error) {
 		actor: supervisorDeclaredActor(stderr, inRuntime, ""),
 		// Redirects are never followed, so the bearer token cannot travel
 		// to another host.
-		http: netutil.NewHTTPClient(supervisorActionTimeout, true),
+		http:       netutil.NewHTTPClient(supervisorActionTimeout, true),
+		deniedRead: deniedReadRecorder(inRuntime, stderr),
 	}, nil
 }
 

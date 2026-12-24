@@ -1132,7 +1132,9 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		return true, "", "", ""
 	case "supervisors":
-		return len(seg) == 4 && seg[3] == "heartbeat", "", "", ""
+		// The heartbeat, and the list (GET; handleSupervisors filters it to
+		// the supervisors the token's scope covers).
+		return len(seg) == 3 || (len(seg) == 4 && seg[3] == "heartbeat"), "", "", ""
 	case "leases":
 		if len(seg) >= 4 {
 			return true, "", "", seg[3]
@@ -1148,9 +1150,12 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 
 // supervisorAdmitted applies the supervisor-token policy to an HTTP request:
 // human-only routes and anything off the allowlist are 403, and a token with
-// a named repo scope is held to it (fail closed: an unknown repo or client,
-// or an unfilterable collection read, is refused). It writes the response and
-// returns false when the request must not proceed.
+// a named repo scope is held to it (fail closed: an unknown repo or client
+// is refused). A collection read that names no repository (the leases,
+// approvals, audit and supervisors lists) passes to its handler, which
+// filters the rows to the token's repositories, so the supervisor's own token
+// sees every repository it covers and nothing else. It writes the response
+// and returns false when the request must not proceed.
 func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Principal) bool {
 	var auditRepo string // the repo the path names, when it names one
 	deny := func(msg string) bool {
@@ -1217,18 +1222,30 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		}
 		return true
 	case seg[2] == "supervisors":
-		return true // the heartbeat; supervisorRoute admits no other path
+		// The heartbeat (scoped by credential in its handler) or the list,
+		// which handleSupervisors filters to the supervisors p covers;
+		// supervisorRoute admits no other path.
+		if len(seg) == 3 && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			return deny(errForbiddenSupervisor.Error())
+		}
+		return true
 	case len(seg) == 3 && r.Method == http.MethodGet && (seg[2] == "repos" || seg[2] == "clients"):
 		// Discovery: the handler filters the list to p's repositories
 		// (handleHubRepoList, handleClients).
 		return true
 	}
-	// Any other collection read (leases, approvals, audit) is allowed only
-	// when narrowed to one authorized repo via ?hub_repo_id=.
-	if id := r.URL.Query().Get("hub_repo_id"); id != "" && (len(seg) > 3 || (seg[2] != "repos" && seg[2] != "clients")) {
+	// The leases, approvals and audit collections: a named ?hub_repo_id=
+	// outside p's scope is refused; without one, the handler answers for
+	// every repository p covers (handleLeaseList, handleApprovalList and
+	// scopedAudit filter the rows).
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if len(seg) != 3 || !read || (seg[2] != "leases" && seg[2] != "approvals" && seg[2] != "audit") {
+		return deny(errForbiddenSupervisor.Error())
+	}
+	if id := r.URL.Query().Get("hub_repo_id"); id != "" {
 		return s.supervisorRepoAllowed(w, r, p, id)
 	}
-	return deny("a repository-scoped token must name its repository with hub_repo_id on this route")
+	return true
 }
 
 // errScopedTokenAdmin refuses token administration to an admin token that

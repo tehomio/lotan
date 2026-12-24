@@ -2,6 +2,8 @@ package supervisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -27,6 +30,18 @@ const HubTimeout = 3 * time.Second
 // maxHubBody bounds how much of the Hub's reply is read.
 const maxHubBody = 1 << 20
 
+// refusedHubTokens remembers, per Hub URL and token (by SHA-256), a token
+// the Hub refused the supervisor list (HTTP 403). The refusal is the Hub's
+// policy for that token, so asking again with it cannot succeed: a
+// long-running caller (the conductor's skill-update delivery retries every
+// tick) asks once per process and token, reports the refusal as a warning
+// every time, and asks again only with a different token.
+var refusedHubTokens sync.Map
+
+// errHubRefusedList is the warning of a Hub that refused this token the
+// supervisor list.
+var errHubRefusedList = errors.New("hub returned 403: this token may not list supervisors; not asking the hub again with it (use a supervisor or admin token)")
+
 // DiscoverOptions configures DiscoverSameHost.
 type DiscoverOptions struct {
 	// Home is the user's home directory (the local registry's root).
@@ -41,9 +56,11 @@ type DiscoverOptions struct {
 	// HubURL is the Hub's base URL (http(s)://host:port); "" means
 	// "http://" + Server.Address.
 	HubURL string
-	// HubTokenFile holds the token sent to the Hub's admin-only supervisor
-	// list; "" means Server.TokenFile. Under strict worker auth that file
-	// holds a worker token the Hub refuses, so callers pass the admin one.
+	// HubTokenFile holds the token sent to the Hub's supervisor list (an
+	// admin token, or a supervisor token, which sees the supervisors its
+	// repositories cover); "" means Server.TokenFile. Under strict worker
+	// auth that file holds a worker token the Hub refuses, so callers pass
+	// the admin or supervisor one.
 	HubTokenFile string
 	// BoundBackend is the caller's bound multiplexer backend. A Hub-only
 	// entry that names no backend is taken to live in it, unless it is empty
@@ -143,6 +160,11 @@ func hubSupervisors(ctx context.Context, o DiscoverOptions) ([]Entry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read token: %w", err)
 	}
+	sum := sha256.Sum256([]byte(token))
+	refusedKey := strings.TrimRight(u.String(), "/") + "\x00" + hex.EncodeToString(sum[:])
+	if _, refused := refusedHubTokens.Load(refusedKey); refused {
+		return nil, errHubRefusedList
+	}
 	client := o.Client
 	if client == nil {
 		client = netutil.NewHTTPClient(HubTimeout, true)
@@ -161,6 +183,10 @@ func hubSupervisors(ctx context.Context, o DiscoverOptions) ([]Entry, error) {
 		return nil, errors.New("request failed: " + redact(err, token))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusForbidden {
+		refusedHubTokens.Store(refusedKey, struct{}{})
+		return nil, errHubRefusedList
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("hub returned %d", resp.StatusCode)
 	}

@@ -225,10 +225,11 @@ func newReleaseOwnerClient(stderr io.Writer) (*hubAPIClient, error) {
 		return nil, err
 	}
 	return &hubAPIClient{
-		base:  base,
-		token: func() string { return token },
-		actor: supervisorDeclaredActor(stderr, inRuntime, ""),
-		http:  netutil.NewHTTPClient(releaseOwnerTimeout, true),
+		base:       base,
+		token:      func() string { return token },
+		actor:      supervisorDeclaredActor(stderr, inRuntime, ""),
+		http:       netutil.NewHTTPClient(releaseOwnerTimeout, true),
+		deniedRead: deniedReadRecorder(inRuntime, stderr),
 	}, nil
 }
 
