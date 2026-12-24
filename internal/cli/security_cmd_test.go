@@ -342,3 +342,61 @@ func TestSecurityRecordOfGitleaksSARIFStoresALeakAndNeverTheToken(t *testing.T) 
 		}
 	}
 }
+
+func TestSecurityRecordZeroEchoForStructuralFields(t *testing.T) {
+	const aws, pw, rawType = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Xk9!mQ2$vL7#pR4@zW", "hunter2-Xk9!mQ2$vL7#pR4@zW"
+	noPart := func(what, out string) {
+		t.Helper()
+		for _, v := range []string{aws, pw, rawType} {
+			for i := 0; i+6 <= len(v); i++ {
+				if strings.Contains(out, v[i:i+6]) {
+					t.Fatalf("%s echoes part %q of a fixture value", what, v[i:i+6])
+				}
+			}
+		}
+	}
+	daemonHome(t)
+	repo := gitRepoAt(t, t.TempDir(), "app", "https://github.com/Acme/App.git")
+	sec := func(args ...string) []string { return append([]string{"--repo", repo, "security"}, args...) }
+
+	leak := fmt.Sprintf(`{"schema":"lotan.security.finding/v1","findings":[{"kind":"secret_leak","severity":"critical",
+"title":"leak %[2]s","external_id":%[1]q,"advisory_id":%[2]q,"aliases":[%[2]q],"package_name":%[2]q,"ecosystem":%[2]q,
+"installed_version":%[2]q,"fixed_version":%[2]q,"secret_type":%[3]q,"rule_id":%[2]q}]}`, aws, pw, rawType)
+	mustRun(t, sec("record", "--source", "ci", "--format", "generic", writeSecurityReport(t, leak))...)
+	list := decodeJSON[securityDocument](t, mustRun(t, sec("list", "--json")...))
+	if len(list.Findings) != 1 {
+		t.Fatalf("list = %+v", list)
+	}
+	for _, argv := range [][]string{sec("list", "--json"), sec("show", list.Findings[0].FindingID)} {
+		code, out, errOut := runCapture(t, argv...)
+		if code != exitOK {
+			t.Fatalf("%v = %d: %s", argv, code, errOut)
+		}
+		noPart(strings.Join(argv, " "), out+errOut)
+	}
+
+	// A fresh repository, so the store would hold only the refused finding.
+	repo = gitRepoAt(t, t.TempDir(), "other", "https://github.com/Acme/Other.git")
+	sast := fmt.Sprintf(`{"schema":"lotan.security.finding/v1","findings":[{"kind":"sast","severity":"high",
+"title":"SQL built from input","rule_id":"G201","installed_version":%q}]}`, pw)
+	code, out, errOut := runCapture(t, "--repo", repo, "security", "record", "--source", "ci", "--format", "generic", writeSecurityReport(t, sast))
+	if code != exitError || !strings.Contains(errOut, "raw secret") || !strings.Contains(errOut, "installed_version") {
+		t.Fatalf("record sast = %d %q %q, want exit 2 naming installed_version", code, out, errOut)
+	}
+	noPart("record sast", out+errOut)
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(layout.RepoDir, securityStoreName)
+	if _, err := os.Stat(storePath); err == nil {
+		st, err := hubstore.OpenSecuritySQLite(context.Background(), storePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if rows, err := st.ListSecurityFindings(context.Background(), hubstore.SecurityFindingFilter{}); err != nil || len(rows) != 0 {
+			t.Fatalf("refused finding stored: %d rows, %v", len(rows), err)
+		}
+	}
+}

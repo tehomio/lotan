@@ -610,3 +610,73 @@ func TestSecurityFlowContainsSARIFSecretScannerResultWithZeroEcho(t *testing.T) 
 		t.Fatal("the raw token was echoed into the store, a bead or a wake")
 	}
 }
+
+func TestSecurityFlowLeakOfUnknownTypeSaysGeneric(t *testing.T) {
+	const rawType = "hunter2-Xk9!mQ2$vL7#pR4@zW"
+	w := newSecWorld(t)
+	w.forge.SecretScanningAlerts = []supervisorforge.SecretScanningAlert{{Number: 9, State: "open", SecretType: rawType}}
+	wakes := w.tick()
+	filed := w.beads.FiledSpecs()
+	if len(filed) != 1 || filed[0].Priority != 0 || len(wakes) != 1 || wakes[0].Kind != SecurityWakeSecretLeak {
+		t.Fatalf("filed %+v, wakes %v; want one P0 bead and one leak wake", filed, wakeKinds(wakes))
+	}
+	text := fmt.Sprintf("%s %s %+v %+v", filed[0].Title, filed[0].Description, wakes[0], w.findings(security.KindSecretLeak))
+	if !strings.Contains(filed[0].Title, "generic") || !strings.Contains(wakes[0].Summary, "generic") {
+		t.Fatalf("bead %q, wake %q; want the type named generic", filed[0].Title, wakes[0].Summary)
+	}
+	for i := 0; i+6 <= len(rawType); i++ {
+		if strings.Contains(text, rawType[i:i+6]) {
+			t.Fatalf("the raw secret type was echoed: %q", rawType[i:i+6])
+		}
+	}
+}
+
+func TestSecurityFlowRotationRuleMatchesByVocabularyOrRuleID(t *testing.T) {
+	ghLeak := []supervisorforge.SecretScanningAlert{{Number: 4, State: "open", SecretType: "github_personal_access_token"}}
+	unknownLeak := []supervisorforge.SecretScanningAlert{{Number: 6, State: "open", SecretType: "slack_incoming_webhook_url_x"}}
+	for _, tc := range []struct {
+		name   string
+		types  []string
+		alerts []supervisorforge.SecretScanningAlert
+		ruleID string // a CI-ingested leak row with this rule id instead
+		want   bool
+	}{
+		{name: "provider type", types: []string{"github_personal_access_token"}, alerts: ghLeak, want: true},
+		{name: "canonical type", types: []string{"github-pat"}, alerts: ghLeak, want: true},
+		{name: "unknown entry never matches generic", types: []string{"slack_incoming_webhook_url_x"}, alerts: unknownLeak},
+		{name: "unknown entry matches its rule id", types: []string{"slack_incoming_webhook_url_x"}, ruleID: "slack_incoming_webhook_url_x", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newSecWorld(t)
+			rot := &FakeSecurityRotator{Outcome: SecurityRotationOutcome{Status: security.RotationSucceeded}}
+			w.flow.Rotator = rot
+			w.rules = []SecurityRotationRule{{Name: "r", Backend: "vault_kv_v2", AutoRotate: true, SecretTypes: tc.types}}
+			w.forge.SecretScanningAlerts = tc.alerts
+			if tc.ruleID != "" {
+				if _, err := w.store.UpsertSecurityFinding(context.Background(), hubstore.SecurityFinding{
+					HubRepoID: "acme/app", Fingerprint: "0123456789abcdef", Kind: string(security.KindSecretLeak), Source: "ci",
+					Severity: "critical", Status: "open", Title: "Secret detected", FilePath: "a.env", RuleID: tc.ruleID,
+					SecretType: security.SecretTypeGeneric, FirstSeenAt: w.now, LastSeenAt: w.now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.tick()
+			if got := len(rot.Requests()) == 1; got != tc.want {
+				t.Fatalf("rotated = %v, want %v (%+v)", got, tc.want, w.findings(security.KindSecretLeak))
+			}
+		})
+	}
+}
+
+func TestSecurityFlowStoresDependabotAlertWithRealIdentifiers(t *testing.T) {
+	w := newSecWorld(t)
+	a := cveAlert(1, "moderate", "github.com/Masterminds/semver/v3", "3.2.1", "go.mod")
+	a.AdvisoryID = "GHSA-8r8j-xvfj-36f9"
+	w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{a}
+	w.tick()
+	rows := w.findings(security.KindCVE)
+	if len(rows) != 1 || rows[0].AdvisoryID != a.AdvisoryID || rows[0].PackageName != a.PackageName {
+		t.Fatalf("findings = %+v, want the alert stored verbatim", rows)
+	}
+}

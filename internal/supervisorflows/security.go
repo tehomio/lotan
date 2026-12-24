@@ -941,11 +941,12 @@ func (k *securityTick) containLeak(ctx context.Context, row hubstore.SecurityFin
 	if status == security.StatusContained {
 		return nil
 	}
+	secretType := security.NormalizeSecretType(row.SecretType) // a legacy raw row never echoes
 	facts := map[string]any{
-		"fingerprint": fp, "secret_type": row.SecretType, "file_path": row.FilePath,
+		"fingerprint": fp, "secret_type": secretType, "file_path": row.FilePath,
 		"line": row.LineNumber, "commit": row.CommitSHA, "priority": 0, "urgent": true,
 		FactAtRisk: []string{AtRiskSecurity},
-		FactImpact: fmt.Sprintf("The leaked %s credential stays usable by anyone who saw it until it is revoked", firstOf(row.SecretType, "secret")),
+		FactImpact: fmt.Sprintf("The leaked %s credential stays usable by anyone who saw it until it is revoked", firstOf(secretType, "secret")),
 	}
 	if beadID != "" {
 		facts["bead"] = beadID
@@ -954,7 +955,7 @@ func (k *securityTick) containLeak(ctx context.Context, row hubstore.SecurityFin
 		facts["rotation_id"] = rotationID
 	}
 	k.wake(SecurityWakeSecretLeak, WakeEscalate, fp,
-		fmt.Sprintf("URGENT: leaked %s credential at %s; revoke or rotate it now (needs-human)", firstOf(row.SecretType, "secret"), leakLocation(row)),
+		fmt.Sprintf("URGENT: leaked %s credential at %s; revoke or rotate it now (needs-human)", firstOf(secretType, "secret"), leakLocation(row)),
 		facts)
 	return nil
 }
@@ -970,7 +971,9 @@ func leakLocation(row hubstore.SecurityFinding) string {
 }
 
 func leakBeadSpec(row hubstore.SecurityFinding) FixBeadSpec {
-	kind := firstOf(row.SecretType, "secret")
+	// A legacy row may hold a raw producer type; only the vocabulary name
+	// reaches bead text.
+	kind := firstOf(security.NormalizeSecretType(row.SecretType), "secret")
 	lines := []string{
 		"Security finding " + row.Fingerprint + " (" + row.Severity + "): a " + kind + " credential leaked.",
 		"Location: " + leakLocation(row),
@@ -994,13 +997,22 @@ func leakBeadSpec(row hubstore.SecurityFinding) FixBeadSpec {
 }
 
 // matchLeakRule finds the first rule (by name) whose secret types or path
-// globs match the leak.
+// globs match the leak. A secret_types entry matches the leak's rule id
+// verbatim (case-insensitive), or its secret type when both normalise to the
+// same vocabulary name; an entry outside the vocabulary normalises to
+// "generic", which never matches by type, so it matches only a rule id.
 func matchLeakRule(rules []SecurityRotationRule, row hubstore.SecurityFinding) (SecurityRotationRule, bool) {
 	sorted := slices.Clone(rules)
 	slices.SortFunc(sorted, func(a, b SecurityRotationRule) int { return strings.Compare(a.Name, b.Name) })
 	for _, r := range sorted {
 		for _, t := range r.SecretTypes {
-			if t != "" && (strings.EqualFold(t, row.SecretType) || strings.EqualFold(t, row.RuleID)) {
+			if t == "" {
+				continue
+			}
+			if row.RuleID != "" && strings.EqualFold(t, row.RuleID) {
+				return r, true
+			}
+			if n := security.NormalizeSecretType(t); n != "" && n != security.SecretTypeGeneric && n == security.NormalizeSecretType(row.SecretType) {
 				return r, true
 			}
 		}
