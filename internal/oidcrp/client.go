@@ -2,10 +2,14 @@ package oidcrp
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,13 +30,11 @@ var (
 	ErrUnavailable = errors.New("oidc: provider unavailable")
 	// ErrUnknownPublicURL means a callback is not on a configured public URL.
 	ErrUnknownPublicURL = errors.New("oidc: callback is not on a configured public URL")
-	// ErrTooManyPending means too many sign-ins are in flight.
-	ErrTooManyPending = errors.New("oidc: too many pending sign-ins")
 	// ErrReturnTooLong means a sign-in's return address is longer than
 	// MaxReturnLen.
 	ErrReturnTooLong = errors.New("oidc: return address too long")
-	// ErrInvalidState means the callback's state is unknown, used, expired
-	// or bound to another browser.
+	// ErrInvalidState means the callback's state is not this hub's, used,
+	// expired or bound to another browser.
 	ErrInvalidState = errors.New("oidc: invalid or expired sign-in state")
 	// ErrProvider means the provider refused the sign-in or the code
 	// exchange failed.
@@ -47,44 +49,63 @@ var (
 	ErrSecondFactorRequired = errors.New("oidc: second factor required")
 )
 
-// MaxReturnLen is the longest return address, in bytes, a pending sign-in
-// holds; the pending sign-ins live in memory, so each is bounded.
+// MaxReturnLen is the longest return address, in bytes, a sign-in carries.
+// A pending sign-in travels in a cookie (Start.Binding), and a browser drops
+// a cookie larger than 4096 bytes.
 const MaxReturnLen = 2048
 
-// Bounds of the in-memory pending sign-ins.
+// Bounds of a sign-in.
 const (
 	pendingTTL        = 10 * time.Minute
-	maxPending        = 4096
 	discoveryTimeout  = 10 * time.Second
 	exchangeTimeout   = 15 * time.Second
 	randomValueLength = 32
+	// maxBindingLen bounds a presented binding before it is decoded: no
+	// browser returns a larger cookie.
+	maxBindingLen = 4096
+	// sealLabel separates the keys sign-ins are sealed under from any other
+	// use of the process key.
+	sealLabel = "lotan-oidc-signin-v1\x00"
 )
 
 // Client is an OIDC relying party: it starts sign-ins (authorization code
 // flow with PKCE, single-use state and nonce bound to the browser) and
-// finishes them by exchanging the code and verifying the ID token. Pending
-// sign-ins are held in memory. It is safe for concurrent use.
+// finishes them by exchanging the code and verifying the ID token. A pending
+// sign-in is not held here: it travels sealed in Start.Binding, so starting
+// sign-ins costs the Client no memory. Only the states of finished sign-ins
+// are remembered, until they expire. It is safe for concurrent use.
 type Client struct {
 	cfg  *Config
 	http *http.Client
 	now  func() time.Time
+	// epoch is when the Client started. Sign-in times are measured from it
+	// on the monotonic clock, so a wall-clock step neither expires a pending
+	// sign-in nor revives a finished one.
+	epoch time.Time
+	// sealKey is the per-process key pending sign-ins are sealed under. It
+	// exists only in memory: a restart fails the sign-ins in flight.
+	sealKey *[32]byte
 
 	discoverMu sync.Mutex
 	provider   *oidc.Provider
 	verifier   *oidc.IDTokenVerifier
 
-	pendingMu sync.Mutex
-	pending   map[string]pendingSignIn
+	usedMu sync.Mutex
+	// used holds the state of every finished sign-in, with the time it
+	// started, until it expires. Only a sign-in the provider verified is
+	// added, so unauthenticated requests cannot grow it.
+	used map[string]time.Duration
 }
 
+// pendingSignIn is what a sign-in needs at its callback. It travels sealed
+// in Start.Binding.
 type pendingSignIn struct {
-	bindingHash [sha256.Size]byte
+	// created is when the sign-in started, since Client.epoch.
+	created     time.Duration
 	nonce       string
 	verifier    string
 	redirectURL string
-	publicURL   string
 	returnTo    string
-	created     time.Time
 }
 
 // Option configures a Client.
@@ -99,10 +120,12 @@ func WithHTTPClient(hc *http.Client) Option {
 // happens on first use and is retried until it succeeds, so the hub starts
 // while the provider is unreachable.
 func New(cfg *Config, opts ...Option) *Client {
-	c := &Client{cfg: cfg, http: http.DefaultClient, now: time.Now, pending: map[string]pendingSignIn{}}
+	c := &Client{cfg: cfg, http: http.DefaultClient, now: time.Now, sealKey: new([32]byte), used: map[string]time.Duration{}}
+	_, _ = rand.Read(c.sealKey[:])
 	for _, o := range opts {
 		o(c)
 	}
+	c.epoch = c.now()
 	return c
 }
 
@@ -146,55 +169,59 @@ type BeginRequest struct {
 	ForceLogin bool
 }
 
-// Start is a begun sign-in. The browser is sent to AuthURL; Binding is kept
-// in the browser (a cookie) and presented again at the callback.
+// Start is a begun sign-in. The browser is sent to AuthURL; Binding, the
+// sealed pending sign-in, is kept in the browser (a cookie) and presented
+// again at the callback. It is opaque and cookie-safe.
 type Start struct {
 	AuthURL string
 	State   string
 	Binding string
 }
 
-// Begin records a pending sign-in and returns the provider authorization
-// URL. State, nonce, PKCE verifier and browser binding are fresh random
-// values; the pending sign-in expires after ten minutes. A return address
-// longer than MaxReturnLen is refused (ErrReturnTooLong) and nothing is
-// retained for it; the caller validates the address's content.
+// Begin starts a sign-in and returns the provider authorization URL. State,
+// nonce and PKCE verifier are fresh random values. Nothing is kept for the
+// sign-in: what its callback needs is sealed into Start.Binding, which only
+// this Client can open, only together with the sign-in's state, and only for
+// ten minutes. A return address longer than MaxReturnLen is refused
+// (ErrReturnTooLong); the caller validates the address's content.
 func (c *Client) Begin(ctx context.Context, req BeginRequest) (Start, error) {
 	if len(req.ReturnTo) > MaxReturnLen {
 		return Start{}, ErrReturnTooLong
 	}
-	ru, err := url.Parse(req.RedirectURL)
-	if err != nil || ru.Scheme == "" || ru.Host == "" {
-		return Start{}, ErrUnknownPublicURL
-	}
-	pub, ok := c.cfg.PublicURLForHost(ru.Host)
-	if !ok || pub.Scheme != ru.Scheme {
+	if _, ok := c.publicURLOf(req.RedirectURL); !ok {
 		return Start{}, ErrUnknownPublicURL
 	}
 	p, _, err := c.discover(ctx)
 	if err != nil {
 		return Start{}, err
 	}
-	state, nonce, binding := randomValue(), randomValue(), randomValue()
+	state, nonce := randomValue(), randomValue()
 	verifier := oauth2.GenerateVerifier()
-	now := c.now()
-	c.pendingMu.Lock()
-	c.sweepLocked(now)
-	if len(c.pending) >= maxPending {
-		c.pendingMu.Unlock()
-		return Start{}, ErrTooManyPending
+	binding, err := c.seal(state, pendingSignIn{
+		created: c.elapsed(), nonce: nonce, verifier: verifier, redirectURL: req.RedirectURL, returnTo: req.ReturnTo,
+	})
+	if err != nil {
+		return Start{}, err
 	}
-	c.pending[state] = pendingSignIn{
-		bindingHash: sha256.Sum256([]byte(binding)), nonce: nonce, verifier: verifier,
-		redirectURL: req.RedirectURL, publicURL: pub.String(), returnTo: req.ReturnTo, created: now,
-	}
-	c.pendingMu.Unlock()
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce)}
 	if req.ForceLogin {
 		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"))
 	}
 	authURL := c.oauth2Config(p, req.RedirectURL, "").AuthCodeURL(state, opts...)
 	return Start{AuthURL: authURL, State: state, Binding: binding}, nil
+}
+
+// publicURLOf returns the configured public URL a callback URL is on.
+func (c *Client) publicURLOf(redirectURL string) (*url.URL, bool) {
+	ru, err := url.Parse(redirectURL)
+	if err != nil || ru.Scheme == "" || ru.Host == "" {
+		return nil, false
+	}
+	pub, ok := c.cfg.PublicURLForHost(ru.Host)
+	if !ok || pub.Scheme != ru.Scheme {
+		return nil, false
+	}
+	return pub, true
 }
 
 // FinishRequest carries the callback's parameters.
@@ -235,16 +262,22 @@ type Identity struct {
 	ReturnTo string
 }
 
-// Finish completes a sign-in: it consumes the pending state (single use),
-// checks the browser binding, exchanges the code with the PKCE verifier,
-// verifies the ID token (signature, issuer, audience, authorized party,
-// expiry, nonce) and maps the identity to a role. On ErrNoAccess and
+// Finish completes a sign-in: it opens the binding with the callback's state
+// (which fails for another browser's, another hub process's, an altered or
+// an expired one), refuses a state that already signed someone in, exchanges
+// the code with the PKCE verifier, verifies the ID token (signature, issuer,
+// audience, authorized party, expiry, nonce), spends the state (single use)
+// and maps the identity to a role. On ErrNoAccess and
 // ErrSecondFactorRequired the verified identity is returned too, so the
 // refusal can be audited.
 func (c *Client) Finish(ctx context.Context, req FinishRequest) (*Identity, error) {
-	ps, err := c.takePending(req.State, req.Binding)
+	ps, err := c.open(req.State, req.Binding)
 	if err != nil {
 		return nil, err
+	}
+	pub, ok := c.publicURLOf(ps.redirectURL)
+	if !ok {
+		return nil, ErrInvalidState
 	}
 	if req.Error != "" {
 		return nil, fmt.Errorf("%w: %s", ErrProvider, sanitizeCode(req.Error))
@@ -283,7 +316,13 @@ func (c *Client) Finish(ctx context.Context, req FinishRequest) (*Identity, erro
 	if err != nil {
 		return nil, err
 	}
-	id.PublicURL, id.ReturnTo = ps.publicURL, ps.returnTo
+	// The provider vouched for this sign-in, so its state is spent whatever
+	// role the identity maps to. Of several callbacks racing for one state
+	// only the first gets past here.
+	if !c.spend(req.State, ps.created) {
+		return nil, ErrInvalidState
+	}
+	id.PublicURL, id.ReturnTo = pub.String(), ps.returnTo
 	role, ok := c.cfg.RoleFor(id.Subject, id.Groups)
 	if !ok {
 		return id, ErrNoAccess
@@ -331,30 +370,107 @@ func (c *Client) oauth2Config(p *oidc.Provider, redirectURL, secret string) *oau
 	}
 }
 
-// takePending removes and returns the pending sign-in for state when it is
-// live and bound to binding. A state is consumed even when the binding does
-// not match, so it can never be tried twice.
-func (c *Client) takePending(state, binding string) (pendingSignIn, error) {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	ps, ok := c.pending[state]
-	if !ok || state == "" {
+// elapsed is the time since the Client started.
+func (c *Client) elapsed() time.Duration { return c.now().Sub(c.epoch) }
+
+// sealer returns the cipher of the sign-in with this state: AES-256-GCM
+// under a key derived from the process key and the state. Every sign-in has
+// its own key, so no key seals more than one message however many sign-ins
+// are started, and a binding opens only together with its own state.
+func (c *Client) sealer(state string) (cipher.AEAD, error) {
+	key, err := hkdf.Expand(sha256.New, c.sealKey[:], sealLabel+state, 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+// seal returns the binding of a pending sign-in: ps, encrypted and
+// authenticated for state.
+func (c *Client) seal(state string, ps pendingSignIn) (string, error) {
+	aead, err := c.sealer(state)
+	if err != nil {
+		return "", fmt.Errorf("oidc: sealing the sign-in: %w", err)
+	}
+	b := binary.BigEndian.AppendUint64(nil, uint64(ps.created)) //nolint:gosec // time since the epoch, never negative
+	for _, f := range []string{ps.nonce, ps.verifier, ps.redirectURL} {
+		b = binary.AppendUvarint(b, uint64(len(f)))
+		b = append(b, f...)
+	}
+	b = append(b, ps.returnTo...)
+	return base64.RawURLEncoding.EncodeToString(aead.Seal(nil, nil, b, nil)), nil
+}
+
+// open returns the pending sign-in sealed in binding when binding is this
+// Client's, was sealed for state, has not expired and state has not signed
+// anyone in. Every failure is ErrInvalidState.
+func (c *Client) open(state, binding string) (pendingSignIn, error) {
+	if len(state) != base64.RawURLEncoding.EncodedLen(randomValueLength) || binding == "" || len(binding) > maxBindingLen {
 		return pendingSignIn{}, ErrInvalidState
 	}
-	delete(c.pending, state)
-	h := sha256.Sum256([]byte(binding))
-	if subtle.ConstantTimeCompare(h[:], ps.bindingHash[:]) != 1 || c.now().Sub(ps.created) > pendingTTL {
+	sealed, err := base64.RawURLEncoding.DecodeString(binding)
+	if err != nil {
+		return pendingSignIn{}, ErrInvalidState
+	}
+	aead, err := c.sealer(state)
+	if err != nil {
+		return pendingSignIn{}, ErrInvalidState
+	}
+	b, err := aead.Open(nil, nil, sealed, nil)
+	if err != nil || len(b) < 8 {
+		return pendingSignIn{}, ErrInvalidState
+	}
+	ps := pendingSignIn{created: time.Duration(binary.BigEndian.Uint64(b))} //nolint:gosec // range-checked below
+	b = b[8:]
+	for _, f := range []*string{&ps.nonce, &ps.verifier, &ps.redirectURL} {
+		n, w := binary.Uvarint(b)
+		if w <= 0 || n > uint64(len(b)-w) {
+			return pendingSignIn{}, ErrInvalidState
+		}
+		*f, b = string(b[w:w+int(n)]), b[w+int(n):] //nolint:gosec // n is at most len(b)
+	}
+	ps.returnTo = string(b)
+	now := c.elapsed()
+	if ps.created < 0 || ps.created > now || now-ps.created > pendingTTL {
+		return pendingSignIn{}, ErrInvalidState
+	}
+	c.usedMu.Lock()
+	_, used := c.used[state]
+	c.usedMu.Unlock()
+	if used {
 		return pendingSignIn{}, ErrInvalidState
 	}
 	return ps, nil
 }
 
-func (c *Client) sweepLocked(now time.Time) {
-	for k, ps := range c.pending {
-		if now.Sub(ps.created) > pendingTTL {
-			delete(c.pending, k)
+// spend records that the sign-in with state, started at created, signed
+// someone in. It returns false when the state was spent before, or when the
+// sign-in has expired since open checked it: a callback slow at the provider
+// must not spend a state whose used entry was already swept. Expired states
+// are dropped: their bindings no longer open. The clock is read under the
+// lock, so the expiry check and the sweep are ordered by lock acquisition: a
+// state is never accepted once its used entry could have been swept.
+func (c *Client) spend(state string, created time.Duration) bool {
+	c.usedMu.Lock()
+	defer c.usedMu.Unlock()
+	now := c.elapsed()
+	if now-created > pendingTTL {
+		return false
+	}
+	if _, used := c.used[state]; used {
+		return false
+	}
+	for k, started := range c.used {
+		if now-started > pendingTTL {
+			delete(c.used, k)
 		}
 	}
+	c.used[state] = created
+	return true
 }
 
 // describeExchangeError reduces a code-exchange failure to the provider's

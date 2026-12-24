@@ -411,7 +411,18 @@ which journals the agent's lifetime and forwards signals.
   secret, code or token. Its `Client` runs the authorization code flow with
   PKCE and a single-use state and nonce bound to the browser, and verifies the
   ID token's signature, issuer, audience, expiry and nonce before it maps the
-  identity to a role. A verified callback creates a `hub_sessions` row bound
+  identity to a role. The hub holds nothing for a sign-in that has not
+  finished: `Client.Begin` seals its start time, nonce, PKCE verifier,
+  callback URL and return address with AES-256-GCM into `Start.Binding`,
+  which the hub sets as the HttpOnly `lotan_oidc` cookie (`__Host-lotan_oidc`
+  on HTTPS), and `Client.Finish` opens it. Each sign-in's key is derived by
+  HKDF from its state and a random per-process key that lives only in memory
+  and is never logged, so the browser carries the pending sign-in but can
+  neither read nor forge it, and a binding opens only with its own state. The
+  hub keeps only a set of spent states, to which a state is added once the
+  provider's ID token and nonce verify; see
+  [the decision](./.agents/docs/decisions/oidc-sign-in-state.md). A verified
+  callback creates a `hub_sessions` row bound
   to the public URL's host and sets a random secret as the session cookie
   (`__Host-lotan_session` on an HTTPS public URL, `lotan_session` on plain
   HTTP, `SameSite=Lax` so the provider redirect carries it). The admin token
@@ -1302,8 +1313,12 @@ unavailable instead of running the agent unsandboxed.
   without it. A sign-in fails closed with a distinct error for an unknown
   public URL, an unknown, used, expired or foreign-browser state, a provider
   refusal, an ID token that fails verification, an identity with no role, or
-  a missing second factor. Pending sign-ins live in memory, capped at 4096 and
-  expiring after 10 minutes. A refused callback creates no session: `403`
+  a missing second factor. A pending sign-in expires 10 minutes after it
+  starts, on the monotonic clock. Starting one stores nothing in the hub, so
+  there is no cap to fill. A callback that fails before provider verification
+  leaves its state unspent, and a state already spent is refused before any
+  provider call. A hub restart replaces the per-process key, so a sign-in in
+  flight fails closed and the person starts again. A refused callback creates no session: `403`
   (audited) for an identity with no role or no second factor, `401` for a
   forged, stale or foreign-host response, `503 idp-unavailable` while the
   provider is unreachable, when the admin token still signs in. A sign-in
