@@ -22,54 +22,53 @@ import (
 // recorded for it by the release run whose failed soak froze it; otherwise
 // to awaiting_plan_approval when it has a migration collision (a person may
 // then reject it); otherwise to needs_human. It returns the state the plan
-// went to; warn is set when an admin who is not the release owner acts.
-// Without release control it is ErrReleaseControlOff; a plan of another
+// went to. The route warns an admin who is not the release owner itself
+// (hubserver checkReleaseOwner), so no warning is returned here. Without release control it is ErrReleaseControlOff; a plan of another
 // repository is hubstore.ErrNotFound; a plan that is not frozen, or an
 // actor other than an admin, is a *releaseplan.TransitionError.
-func (c *ReleaseController) UnfreezePlan(ctx context.Context, hubRepoID, planID string, a ReleaseActor) (to string, warn bool, err error) {
+func (c *ReleaseController) UnfreezePlan(ctx context.Context, hubRepoID, planID string, a ReleaseActor) (to string, err error) {
 	repo, err := resolveRepo(ctx, c.o.Store, hubRepoID)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if !c.Controls(repo) {
-		return "", false, ErrReleaseControlOff
+		return "", ErrReleaseControlOff
 	}
 	plan, err := c.o.Store.GetReleasePlan(ctx, planID)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if plan.HubRepoID != repo.HubRepoID {
-		return "", false, hubstore.ErrNotFound
+		return "", hubstore.ErrNotFound
 	}
 	rec, err := c.o.Store.GetReleaseOwner(ctx, repo.HubRepoID)
 	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
-		return "", false, err
+		return "", err
 	}
 	owned := err == nil && rec.OwnerRole == hubserver.RoleAdmin
 	req := releaseplan.Request{
 		From: plan.State, Event: releaseplan.EventAdminUnfreeze, Actor: a.Role,
 		Owned: owned, IsOwner: owned && rec.OwnerName == a.Name,
 	}
-	var d releaseplan.Decision
 	for _, cand := range c.unfreezeTargets(ctx, repo, plan) {
 		req.To = cand
-		if d, err = releaseplan.CheckPlan(req); err == nil {
+		if _, err = releaseplan.CheckPlan(req); err == nil {
 			to = cand
 			break
 		}
 	}
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	from := plan.State
 	plan.State, plan.FreezeReason, plan.WaitingReason, plan.UpdatedAt = to, "", "", c.o.Now()
 	if err := c.o.Store.UpdateReleasePlanIfState(ctx, plan, from); err != nil {
-		return "", false, err
+		return "", err
 	}
 	if c.o.OnChange != nil {
 		c.o.OnChange(repo.HubRepoID)
 	}
-	return to, d.WarnOwner, nil
+	return to, nil
 }
 
 // unfreezeTargets are the states an admin's unfreeze tries, in order: the
@@ -124,7 +123,7 @@ func (c *ReleaseController) recordedFreezeState(ctx context.Context, repo hubsto
 
 // UnfreezePlan implements hubserver.ReleaseRunController.
 func (a *ReleaseRunAPI) UnfreezePlan(ctx context.Context, plan hubstore.ReleasePlan, by hubserver.ReleaseRunActor, _ string) error {
-	_, _, err := a.Controller.UnfreezePlan(ctx, plan.HubRepoID, plan.PlanID, releaseActorOf(by))
+	_, err := a.Controller.UnfreezePlan(ctx, plan.HubRepoID, plan.PlanID, releaseActorOf(by))
 	var transition *releaseplan.TransitionError
 	switch {
 	case err == nil:

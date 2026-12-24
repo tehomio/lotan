@@ -590,3 +590,35 @@ func TestOIDCReleasePlanUnfreezeIsAdminOnlyAndNeedsARecentSignIn(t *testing.T) {
 		t.Fatalf("controller calls = %v, want the admin's unfreeze", got)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// A plan of another repository is not found through this repository's URL.
+func TestReleasePlanUnfreezeRefusesAPlanOfAnotherRepository(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: otherRepo, RepoName: otherRepo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-b", HubRepoID: otherRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanFrozen, FreezeReason: "supervisor: stop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeReleaseRuns{}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-b/unfreeze", testToken, `{}`)
+	if code != http.StatusNotFound || body["error"] != "release-plan-not-found" {
+		t.Fatalf("unfreeze of another repository's plan = %d %v, want 404 release-plan-not-found", code, body)
+	}
+	if got := runs.recorded(); len(got) != 0 {
+		t.Fatalf("controller calls = %v, want none", got)
+	}
+	if p, err := st.GetReleasePlan(ctx, "plan-b"); err != nil || p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("other repository's plan = %+v, %v; want still frozen", p, err)
+	}
+}

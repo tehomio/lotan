@@ -39,12 +39,12 @@ func TestReleaseControlAdminUnfreezeLetsTheRollbackOfAFrozenOwnPlanRun(t *testin
 		t.Fatalf("rollback detail = %v, want it waiting on the frozen plan", d)
 	}
 
-	if _, _, err := g.c.UnfreezePlan(ctx, repoID, rcPlan, supActor); err == nil {
+	if _, err := g.c.UnfreezePlan(ctx, repoID, rcPlan, supActor); err == nil {
 		t.Fatal("a supervisor unfroze the plan, want refused")
 	}
-	to, warn, err := g.c.UnfreezePlan(ctx, repoID, rcPlan, adminActor)
-	if err != nil || warn || to != hubstore.ReleasePlanNeedsHuman {
-		t.Fatalf("admin unfreeze = %q, %v, %v; want needs_human without a warning", to, warn, err)
+	to, err := g.c.UnfreezePlan(ctx, repoID, rcPlan, adminActor)
+	if err != nil || to != hubstore.ReleasePlanNeedsHuman {
+		t.Fatalf("admin unfreeze = %q, %v; want needs_human", to, err)
 	}
 	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanNeedsHuman || p.FreezeReason != "" {
 		t.Fatalf("plan = %s (%q), want needs_human with its freeze reason cleared", p.State, p.FreezeReason)
@@ -57,7 +57,7 @@ func TestReleaseControlAdminUnfreezeLetsTheRollbackOfAFrozenOwnPlanRun(t *testin
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 // A plan a live run's failed soak froze goes back to the state the run
-// recorded for it; another admin is warned.
+// recorded for it, whichever admin acts.
 func TestReleaseControlAdminUnfreezeReturnsAPlanARunFrozeToItsRecordedState(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -70,22 +70,23 @@ func TestReleaseControlAdminUnfreezeReturnsAPlanARunFrozeToItsRecordedState(t *t
 		t.Fatalf("other plan = %s, want frozen behind the failed run", p.State)
 	}
 	g.adminTakes(t)
-	to, warn, err := g.c.UnfreezePlan(ctx, repoID, "plan-2", hubsupervisor.ReleaseActor{Role: releaseplan.ActorAdmin, Name: "bob"})
-	if err != nil || !warn || to != hubstore.ReleasePlanAwaitingPlanApproval {
-		t.Fatalf("other admin unfreeze = %q, %v, %v; want awaiting_plan_approval with a warning", to, warn, err)
+	to, err := g.c.UnfreezePlan(ctx, repoID, "plan-2", hubsupervisor.ReleaseActor{Role: releaseplan.ActorAdmin, Name: "bob"})
+	if err != nil || to != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("other admin unfreeze = %q, %v; want awaiting_plan_approval", to, err)
 	}
 	if p := g.plan(t, "plan-2"); p.State != hubstore.ReleasePlanAwaitingPlanApproval || p.FreezeReason != "" {
 		t.Fatalf("other plan = %s (%q), want its recorded state back", p.State, p.FreezeReason)
 	}
 	// A plan that is not frozen has nothing to undo.
-	if _, _, err := g.c.UnfreezePlan(ctx, repoID, "plan-2", adminActor); err == nil {
+	if _, err := g.c.UnfreezePlan(ctx, repoID, "plan-2", adminActor); err == nil {
 		t.Fatal("unfreeze of a plan that is not frozen succeeded, want refused")
 	}
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
 // A frozen plan with a migration collision goes back to plan approval,
-// where a person can reject it; without release control nothing moves.
+// where a person can reject it; without release control, or through
+// another release-controlled repository, nothing moves.
 func TestReleaseControlAdminUnfreezeSendsACollidingPlanBackToPlanApproval(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)
@@ -97,23 +98,24 @@ func TestReleaseControlAdminUnfreezeSendsACollidingPlanBackToPlanApproval(t *tes
 		t.Fatal(err)
 	}
 	g.pol.Enabled = false
-	if _, _, err := g.c.UnfreezePlan(ctx, repoID, "plan-3", adminActor); !errors.Is(err, hubsupervisor.ErrReleaseControlOff) {
+	if _, err := g.c.UnfreezePlan(ctx, repoID, "plan-3", adminActor); !errors.Is(err, hubsupervisor.ErrReleaseControlOff) {
 		t.Fatalf("unfreeze without release control = %v, want ErrReleaseControlOff", err)
 	}
 	if p := g.plan(t, "plan-3"); p.State != hubstore.ReleasePlanFrozen {
 		t.Fatalf("plan without release control = %s, want still frozen", p.State)
 	}
 	g.pol.Enabled = true
-	to, _, err := g.c.UnfreezePlan(ctx, repoID, "plan-3", adminActor)
+	if err := g.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "r2", RepoName: "r2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.c.UnfreezePlan(ctx, "r2", "plan-3", adminActor); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("unfreeze through another repository = %v, want ErrNotFound", err)
+	}
+	if p := g.plan(t, "plan-3"); p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("plan unfrozen through another repository = %s, want still frozen", p.State)
+	}
+	to, err := g.c.UnfreezePlan(ctx, repoID, "plan-3", adminActor)
 	if err != nil || to != hubstore.ReleasePlanAwaitingPlanApproval {
 		t.Fatalf("unfreeze of a colliding plan = %q, %v; want awaiting_plan_approval", to, err)
-	}
-	if _, err := releaseplan.CheckPlan(releaseplan.Request{
-		From: g.plan(t, "plan-3").State, Event: releaseplan.EventRejectPlan, To: hubstore.ReleasePlanCancelled, Actor: releaseplan.ActorAdmin,
-	}); err != nil {
-		t.Fatalf("rejecting the unfrozen colliding plan = %v, want allowed", err)
-	}
-	if _, _, err := g.c.UnfreezePlan(ctx, "another/repo", "plan-3", adminActor); err == nil {
-		t.Fatal("unfreeze through another repository succeeded, want refused")
 	}
 }
