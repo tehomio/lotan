@@ -2319,3 +2319,333 @@ max_test_seconds = 30
 		t.Errorf("devops check --local without --fail-on-regression: exit %d\n%s%s, want 0 (no SLO breached)", res.Code, res.Stdout, res.Stderr)
 	}
 }
+
+// ---- IT-SUP-10 --------------------------------------------------------------
+
+// securityWakeRE finds the flow-data envelope of a security wake in a harness
+// prompt.
+var securityWakeRE = regexp.MustCompile(`(?s)<untrusted-flow-data>\s*(\{[^\n]*"flow":"security"[^\n]*\})\s*</untrusted-flow-data>`)
+
+// securityCLIDoc is the part of a lotan.security.cli/v1 document a scenario
+// reads.
+type securityCLIDoc struct {
+	Schema   string `json:"schema"`
+	Command  string `json:"command"`
+	Mode     string `json:"mode"`
+	Findings []struct {
+		FindingID   string `json:"finding_id"`
+		Fingerprint string `json:"fingerprint"`
+		Kind        string `json:"kind"`
+		Source      string `json:"source"`
+		Severity    string `json:"severity"`
+		Status      string `json:"status"`
+		FilePath    string `json:"file_path"`
+		LineNumber  int    `json:"line_number"`
+		SecretType  string `json:"secret_type"`
+		AdvisoryID  string `json:"advisory_id"`
+		BeadID      string `json:"bead_id"`
+	} `json:"findings"`
+	Finding *struct {
+		FindingID  string `json:"finding_id"`
+		Kind       string `json:"kind"`
+		FilePath   string `json:"file_path"`
+		LineNumber int    `json:"line_number"`
+		BeadID     string `json:"bead_id"`
+		Status     string `json:"status"`
+	} `json:"finding"`
+	Audits []struct {
+		Status            string `json:"status"`
+		BeadID            string `json:"bead_id"`
+		MatchedPathsCount int    `json:"matched_paths_count"`
+	} `json:"audits"`
+	Counts map[string]int `json:"counts"`
+}
+
+// beadPriority is b's priority, -1 when unset.
+func beadPriority(b BdBead) int {
+	if b.Priority == nil {
+		return -1
+	}
+	return *b.Priority
+}
+
+// TestITSup10SecurityPluginStandaloneTriageAndCLI: the built-in security
+// plugin and the `lotan security` CLI through the compiled lotan against a
+// private HOME, the bd shim and the gh shim. [supervisor.security] is
+// honoured from the local layer (shown with no secret by `supervisor
+// security --json`) and refused (exit 2) from the committed
+// .agents/lotan.toml. `security record` parses a gitleaks report that
+// carries the raw secret, keeps only the leak's coordinates in the
+// standalone security.sqlite, and `status`,
+// `list` and `show` read them back. A standalone supervisor then polls the gh
+// shim: Dependabot alerts become CVE findings (a high one with no fix PR
+// files one P1 security-cve bead admitted to the drain list, one under a
+// never_unattended path files a needs-human bead kept out of it, a medium
+// one files nothing), a Secret Scanning 404 is skipped without an error,
+// the recorded leak files one P0 needs-human security-secret-leak bead and an
+// urgent wake, and the periodic audit files one P2 security-audit bead over
+// the [security_trigger] paths of the default branch. Nothing anywhere holds
+// the raw secret.
+func TestITSup10SecurityPluginStandaloneTriageAndCLI(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-SUP-10",
+		Boundary: "supervisor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#Built-in supervisor security plugin verb",
+			"openspec/specs/lotan/cli/spec.md#Top-level lotan security CLI subcommands",
+			"openspec/specs/lotan/configuration/spec.md#Local-only supervisor security configuration",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted SecurityFlow dual-source ingestion",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Zero-echo secret-leak containment",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Periodic opt-in AppSec audits and read-only security HTTP/SSE routes",
+			"openspec/specs/lotan/testing/spec.md#Security integration journeys and sealed manifests",
+		},
+	})
+	// The raw secret is assembled at run time so no scanner flags this file.
+	rawSecret := "ghp_" + strings.Repeat("Zx9Q", 9)
+	dependabot := func(number int, ghsa, cve, severity, pkg, fixed, manifest string) map[string]any {
+		return map[string]any{
+			"number": number, "state": "open", "html_url": "https://github.invalid/alerts/" + strconv.Itoa(number),
+			"security_advisory": map[string]any{"ghsa_id": ghsa, "cve_id": cve, "severity": severity, "summary": pkg + " is vulnerable"},
+			"security_vulnerability": map[string]any{
+				"package": map[string]any{"ecosystem": "npm", "name": pkg}, "severity": severity,
+				"first_patched_version": map[string]any{"identifier": fixed},
+			},
+			"dependency": map[string]any{"manifest_path": manifest, "package": map[string]any{"ecosystem": "npm", "name": pkg}},
+		}
+	}
+	gh := &GhState{
+		DependabotAlerts: []map[string]any{
+			dependabot(1, "GHSA-aaaa-bbbb-cccc", "CVE-2026-1001", "high", "left-pad", "1.3.1", "package-lock.json"),
+			dependabot(2, "GHSA-dddd-eeee-ffff", "CVE-2026-1002", "critical", "tf-provider", "2.0.1", "terraform/modules/package-lock.json"),
+			dependabot(3, "GHSA-gggg-hhhh-jjjj", "CVE-2026-1003", "medium", "chalk", "5.0.1", "package-lock.json"),
+		},
+		SecretScanningStatus: http.StatusNotFound,
+	}
+	w := newSupWorld(t, ctx, nil, gh)
+	writeFile(t, filepath.Join(w.Repo, ".agents", "lifecycle.toml"), "[security_trigger]\nprefixes = [\"internal/auth/\"]\ntokens = [\"webhook\"]\n", 0o644)
+	writeFile(t, filepath.Join(w.Repo, "internal", "auth", "token.go"), "package auth\n", 0o644)
+	writeFile(t, filepath.Join(w.Repo, "internal", "hooks", "webhook.go"), "package hooks\n", 0o644)
+	writeFile(t, filepath.Join(w.Repo, "docs", "readme.md"), "# app\n", 0o644)
+	w.Git("add", "-A")
+	w.Git("commit", "--quiet", "-m", "chore: declare the security trigger")
+	w.Git("push", "--quiet", "origin", "main")
+	w.userConfig("[supervisor.security]\nenabled = true\naudit_enabled = true\naudit_interval_days = 7\nmax_open_beads = 3\n")
+	lotanJSON := func(what string, v any, args ...string) {
+		t.Helper()
+		res := w.lotan(w.Repo, args...)
+		if res.Code != 0 {
+			t.Fatalf("lotan %s: exit %d\nstdout %s\nstderr %s", strings.Join(args, " "), res.Code, res.Stdout, res.Stderr)
+		}
+		if strings.Contains(res.Stdout+res.Stderr, rawSecret) {
+			t.Errorf("lotan %s echoed the raw secret", strings.Join(args, " "))
+		}
+		decodeJSON(t, what, res.Stdout, v)
+	}
+
+	// ---- the security plugin: built in, local-only policy ----
+	var plugins struct {
+		Plugins []struct {
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+		} `json:"plugins"`
+	}
+	lotanJSON("supervisor plugins --json", &plugins, "supervisor", "plugins", "--json")
+	if !slices.ContainsFunc(plugins.Plugins, func(p struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	}) bool {
+		return p.Name == "security" && p.Enabled
+	}) {
+		t.Errorf("supervisor plugins %+v, want the security built-in plugin present and enabled", plugins.Plugins)
+	}
+	var policy struct {
+		Schema            string `json:"schema"`
+		Enabled           bool   `json:"enabled"`
+		Active            bool   `json:"active"`
+		PollGitHub        bool   `json:"poll_github"`
+		MinSeverity       string `json:"min_severity"`
+		MaxOpenBeads      int    `json:"max_open_beads"`
+		AuditEnabled      bool   `json:"audit_enabled"`
+		AuditIntervalDays int    `json:"audit_interval_days"`
+	}
+	lotanJSON("supervisor security --json", &policy, "supervisor", "security", "--json")
+	if policy.Schema != "lotan.supervisor.security/v1" || !policy.Enabled || !policy.Active || !policy.PollGitHub ||
+		policy.MinSeverity != "high" || policy.MaxOpenBeads != 3 || !policy.AuditEnabled || policy.AuditIntervalDays != 7 {
+		t.Fatalf("supervisor security %+v, want the local [supervisor.security] layer applied over its defaults", policy)
+	}
+	committed := filepath.Join(w.Repo, ".agents", "lotan.toml")
+	writeFile(t, committed, "[supervisor.security]\nenabled = true\n", 0o644)
+	for _, args := range [][]string{{"supervisor", "security", "--json"}, {"--json", "config"}} {
+		if res := w.lotan(w.Repo, args...); res.Code != 2 || !strings.Contains(res.Stderr, "supervisor.security") {
+			t.Errorf("lotan %s with a committed [supervisor.security]: exit %d, stderr %q; want exit 2 naming it", strings.Join(args, " "), res.Code, res.Stderr)
+		}
+	}
+	if err := os.Remove(committed); err != nil {
+		t.Fatal(err)
+	}
+
+	// ---- record: a gitleaks report holding the raw secret, redacted locally ----
+	report := filepath.Join(w.Root, "gitleaks.json")
+	leakCommit := w.Git("rev-parse", "HEAD")
+	raw, err := json.Marshal([]map[string]any{{
+		"Description": "GitHub Personal Access Token", "RuleID": "github-pat", "File": "config/app.env", "StartLine": 7,
+		"Commit": leakCommit, "Secret": rawSecret, "Match": "TOKEN=" + rawSecret, "Message": "add " + rawSecret,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, report, string(raw), 0o600)
+	var recorded securityCLIDoc
+	lotanJSON("security record", &recorded, "security", "record", "--source", "gitleaks", "--json", report)
+	if recorded.Schema != "lotan.security.cli/v1" || recorded.Mode != "standalone" || recorded.Counts["stored"] != 1 {
+		t.Fatalf("security record %+v, want one finding stored in the standalone store", recorded)
+	}
+	var listed securityCLIDoc
+	lotanJSON("security list", &listed, "security", "list", "--kind", "secret_leak", "--json")
+	if len(listed.Findings) != 1 {
+		t.Fatalf("security list --kind secret_leak %+v, want the recorded leak", listed)
+	}
+	leak := listed.Findings[0]
+	if leak.Source != "gitleaks" || leak.Severity != "critical" || leak.Status != "open" || leak.FilePath != "config/app.env" || leak.LineNumber != 7 || leak.SecretType != "github-pat" {
+		t.Errorf("the recorded leak %+v, want an open critical github-pat leak at config/app.env:7 from gitleaks", leak)
+	}
+
+	// ---- the standalone flow: GitHub alerts, the leak and the audit ----
+	p := w.startSupervisor("sup-security", w.Repo)
+	fl := w.waitFlowRuns(supStepTimeout, "security", 1)
+	if fl.LastError != "" {
+		t.Errorf("security flow after its first run = %+v, want a clean run (the Secret Scanning 404 is skipped)", fl)
+	}
+	wakes := func() map[string][]map[string]any {
+		out := map[string][]map[string]any{}
+		for _, m := range securityWakeRE.FindAllStringSubmatch(strings.Join(w.prompts(), "\n"), -1) {
+			var wake struct {
+				Kind  string         `json:"kind"`
+				Facts map[string]any `json:"facts"`
+			}
+			if err := json.Unmarshal([]byte(m[1]), &wake); err != nil {
+				t.Fatalf("security wake %q: %v", m[1], err)
+			}
+			out[wake.Kind] = append(out[wake.Kind], wake.Facts)
+		}
+		return out
+	}
+	WaitFor(t, supStepTimeout, "the leak, needs-human CVE and audit wakes to reach the harness", func() bool {
+		got := wakes()
+		return len(got["security-secret-leak"]) > 0 && len(got["security-cve-needs-human"]) > 0 && len(got["security-audit-due"]) > 0
+	})
+	p.terminate()
+
+	var bd BdState
+	w.ReadShimState("bd", &bd)
+	byLabel := map[string][]BdBead{}
+	for _, b := range bd.Beads {
+		for _, l := range b.Labels {
+			byLabel[l] = append(byLabel[l], b)
+		}
+		if strings.Contains(b.Title+b.Description+strings.Join(b.Labels, ","), rawSecret) {
+			t.Errorf("bead %s holds the raw secret", b.ID)
+		}
+	}
+	cves, leaks, audits := byLabel["security-cve"], byLabel["security-secret-leak"], byLabel["security-audit"]
+	if len(cves) != 2 || len(leaks) != 1 || len(audits) != 1 {
+		t.Fatalf("security beads: %d security-cve, %d security-secret-leak, %d security-audit (%+v); want 2, 1 and 1", len(cves), len(leaks), len(audits), bd.Beads)
+	}
+	var plainCVE, guardedCVE BdBead
+	for _, b := range cves {
+		if beadPriority(b) != 1 {
+			t.Errorf("security-cve bead %s has priority %d, want P1", b.ID, beadPriority(b))
+		}
+		switch {
+		case strings.Contains(b.Title, "CVE-2026-1001"):
+			plainCVE = b
+		case strings.Contains(b.Title, "CVE-2026-1002"):
+			guardedCVE = b
+		}
+	}
+	if plainCVE.ID == "" || slices.Contains(plainCVE.Labels, "needs-human") {
+		t.Errorf("the left-pad CVE bead %+v, want a P1 security-cve bead without needs-human", plainCVE)
+	}
+	if guardedCVE.ID == "" || !slices.Contains(guardedCVE.Labels, "needs-human") {
+		t.Errorf("the terraform CVE bead %+v, want needs-human (a never_unattended path)", guardedCVE)
+	}
+	if l := leaks[0]; beadPriority(l) != 0 || !slices.Contains(l.Labels, "needs-human") || !strings.Contains(l.Description, "config/app.env:7") {
+		t.Errorf("the leak bead %+v, want P0 needs-human naming config/app.env:7", l)
+	}
+	if a := audits[0]; beadPriority(a) != 2 || !strings.Contains(a.Description, "internal/auth/token.go") || !strings.Contains(a.Description, "internal/hooks/webhook.go") || strings.Contains(a.Description, "docs/readme.md") {
+		t.Errorf("the audit bead %+v, want P2 over the two [security_trigger] paths only", a)
+	}
+	// Only the drainable CVE bead is admitted to the drain list.
+	drains := w.lotan(w.Repo, "drain", "list")
+	if !strings.Contains(drains.Stdout, plainCVE.ID) || (guardedCVE.ID != "" && strings.Contains(drains.Stdout, guardedCVE.ID)) || strings.Contains(drains.Stdout, leaks[0].ID) {
+		t.Errorf("drain list:\n%s\nwant the left-pad CVE bead %s admitted, and neither the needs-human CVE bead nor the leak bead", drains.Stdout+drains.Stderr, plainCVE.ID)
+	}
+	leakWake := wakes()["security-secret-leak"][0]
+	if leakWake["bead"] != leaks[0].ID || leakWake["urgent"] != true || leakWake["file_path"] != "config/app.env" {
+		t.Errorf("the leak wake facts %v, want an urgent wake naming bead %s and config/app.env", leakWake, leaks[0].ID)
+	}
+	if strings.Contains(strings.Join(w.prompts(), "\n"), rawSecret) {
+		t.Error("a harness prompt holds the raw secret")
+	}
+	var calls []string
+	for _, c := range w.ghCalls() {
+		calls = append(calls, strings.Join(c.Args, " "))
+	}
+	for _, want := range []string{"dependabot/alerts", "secret-scanning/alerts"} {
+		if !slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, want) }) {
+			t.Errorf("gh calls %v lack the %s poll", calls, want)
+		}
+	}
+
+	// ---- the same store, read back through the CLI ----
+	var status securityCLIDoc
+	lotanJSON("security status", &status, "security", "status", "--json")
+	if status.Counts["open_secret_leaks"] != 1 || status.Counts["kind.cve"] != 3 {
+		t.Errorf("security status counts %v, want 1 open secret leak and 3 active CVEs", status.Counts)
+	}
+	var shown securityCLIDoc
+	lotanJSON("security show", &shown, "security", "show", leak.FindingID, "--json")
+	if shown.Finding == nil || shown.Finding.BeadID != leaks[0].ID || shown.Finding.FilePath != "config/app.env" {
+		t.Errorf("security show %s = %+v, want the leak linked to bead %s", leak.FindingID, shown.Finding, leaks[0].ID)
+	}
+	var cveList securityCLIDoc
+	lotanJSON("security list --kind cve", &cveList, "security", "list", "--kind", "cve", "--json")
+	for _, f := range cveList.Findings {
+		if f.Source != "dependabot" {
+			t.Errorf("CVE finding %+v, want source dependabot", f)
+		}
+		if f.Severity == "medium" && f.BeadID != "" {
+			t.Errorf("the medium CVE %+v filed a bead, want none below the high floor", f)
+		}
+	}
+	var auditList securityCLIDoc
+	lotanJSON("security audit --list", &auditList, "security", "audit", "--list", "--json")
+	if len(auditList.Audits) != 1 || auditList.Audits[0].Status != "scheduled" || auditList.Audits[0].BeadID != audits[0].ID || auditList.Audits[0].MatchedPathsCount != 2 {
+		t.Errorf("security audit --list %+v, want one scheduled audit of 2 paths linked to bead %s", auditList.Audits, audits[0].ID)
+	}
+	storeDir := filepath.Join(w.Home, ".lotan", "repos")
+	scanned := 0
+	if err := filepath.WalkDir(storeDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasPrefix(d.Name(), "security.sqlite") {
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scanned++
+		if bytes.Contains(body, []byte(rawSecret)) {
+			t.Errorf("%s holds the raw secret", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("scanning %s for the raw secret: %v", storeDir, err)
+	}
+	if scanned == 0 {
+		t.Fatalf("no security.sqlite* file under %s, want the standalone store scanned for the raw secret", storeDir)
+	}
+}

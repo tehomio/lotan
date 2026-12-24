@@ -642,7 +642,7 @@ var repoManifest = Manifest{
 		"devops":       "it:IT-SUP-08",
 		"host_hygiene": "it:IT-SUP-01",
 		"renovate":     "it:IT-SUP-01,IT-SUP-06",
-		"security":     "unit-only:SecurityFlow unit tests",
+		"security":     "it:IT-SUP-10",
 		"self_release": "it:IT-SUP-01,IT-SUP-06",
 		"unblock":      "it:IT-SUP-01",
 		"vault":        "it:IT-SUP-01,IT-SUP-05",
@@ -720,13 +720,13 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/defects/resume":                           {Auth: AuthAdmin, Coverage: "it:IT-HUB-15"},
 		"GET /api/v1/repos/{repoId}/soaks":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-15"},
 		"POST /api/v1/repos/{repoId}/rollback":                                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-15"},
-		"POST /api/v1/security/ingest/{source}":                                {Auth: AuthWebhook, Coverage: unitSecurity},
-		"GET /api/v1/repos/{repoId}/security/summary":                          {Auth: AuthAdmin, Coverage: unitSecurity},
-		"GET /api/v1/repos/{repoId}/security/findings":                         {Auth: AuthAdmin, Coverage: unitSecurity},
-		"GET /api/v1/repos/{repoId}/security/findings/{findingId}":             {Auth: AuthAdmin, Coverage: unitSecurity},
-		"GET /api/v1/repos/{repoId}/security/rotations":                        {Auth: AuthAdmin, Coverage: unitSecurity},
-		"POST /api/v1/repos/{repoId}/security/rotate":                          {Auth: AuthAdmin, Coverage: unitSecurity},
-		"POST /api/v1/repos/{repoId}/security/audit":                           {Auth: AuthAdmin, Coverage: unitSecurity},
+		"POST /api/v1/security/ingest/{source}":                                {Auth: AuthWebhook, Coverage: "it:IT-HUB-16"},
+		"GET /api/v1/repos/{repoId}/security/summary":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-16"},
+		"GET /api/v1/repos/{repoId}/security/findings":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-16"},
+		"GET /api/v1/repos/{repoId}/security/findings/{findingId}":             {Auth: AuthAdmin, Coverage: "it:IT-HUB-16"},
+		"GET /api/v1/repos/{repoId}/security/rotations":                        {Auth: AuthAdmin, Coverage: "it:IT-HUB-16"},
+		"POST /api/v1/repos/{repoId}/security/rotate":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-16"},
+		"POST /api/v1/repos/{repoId}/security/audit":                           {Auth: AuthAdmin, Coverage: "it:IT-HUB-16"},
 		"GET /api/v1/leases":                                                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-02,IT-HUB-10"},
 		"POST /api/v1/leases/{leaseId}/abort":                                  {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"GET /api/v1/events":                                                   {Auth: AuthAdmin, Coverage: "unit-only:dashboard SSE stream; internal/hubserver dispatch_api_test.go and server_test.go"},
@@ -795,7 +795,7 @@ var repoManifest = Manifest{
 		"repo":       "it:IT-ISO-03",
 		"report":     "it:IT-COND-01",
 		"rollback":   "it:IT-SUP-09",
-		"security":   "unit-only:security findings and rotation verbs; internal/cli security_cmd_test.go",
+		"security":   "it:IT-SUP-10",
 		"serve":      "it:IT-ISO-04",
 		"service":    "unit-only:OS service unit install; internal/cli service_cmd_test.go",
 		"skill":      coverOffline,
@@ -855,5 +855,4 @@ const (
 	unitClientRelay = "unit-only:dashboard-to-conductor relay verb; internal/hubserver server_test.go"
 	unitSupActions  = "unit-only:server-backed supervisor action API and audit/RBAC; internal/hubserver supervisor_actions_test.go"
 	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
-	unitSecurity    = "unit-only:hub security HTTP/SSE API, webhook ingest, rotation RBAC and audit; internal/hubserver security_test.go"
 )

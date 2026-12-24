@@ -1683,3 +1683,17 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 
 - **WHEN** `[supervisor.devops]` is configured locally and `.agents/lifecycle.toml` defines `[devops]`
 - **THEN** `lotan supervisor plugins --json` includes the `devops` built-in plugin, `lotan supervisor devops --json` emits `lotan.supervisor.devops/v1`, and `lotan status` renders the resolved lifecycle `[devops]` policy
+
+### Requirement: Built-in supervisor security plugin verb
+`lotan` SHALL register `"security"` as a built-in supervisor plugin and expose `lotan supervisor security [--json]` (`lotan.supervisor.security/v1`) projecting effective local config with zero secret values.
+
+#### Scenario: Supervisor plugin inventory includes security
+- **WHEN** an operator runs `lotan supervisor plugins --json` and `lotan supervisor security --json`
+- **THEN** `"security"` appears in the built-in plugin list and `supervisor security` emits `lotan.supervisor.security/v1` with zero secret values
+
+### Requirement: Top-level lotan security CLI subcommands
+`lotan` SHALL expose `lotan security status|list|show|record|audit|rotate` (`lotan.security.cli/v1`). `record` SHALL parse and synchronously redact findings locally before posting to Hub (or writing standalone `security.sqlite`), and `rotate` SHALL require Hub admin access and refuse cleanly in standalone mode.
+
+#### Scenario: Standalone rotate refuses without Hub
+- **WHEN** an operator runs `lotan security rotate --rule kv-app` with `[server] enabled = false`
+- **THEN** the command exits non-zero explaining that credential rotation executes only on `lotan-server`

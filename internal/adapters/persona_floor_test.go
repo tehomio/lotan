@@ -85,6 +85,7 @@ func floorRoot(t *testing.T, target, persona, agyOverride string) *tiers.Ladder 
 }
 
 // @spec-ref: openspec/specs/lotan/tiers/spec.md#Video-producer persona enforces a minimum capable tier floor
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#review-appsec capable tier binding and minimum tier floor
 func TestValidatePersonaFloors(t *testing.T) {
 	for _, tc := range []struct {
 		name, target, persona, agy string
