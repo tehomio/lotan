@@ -729,7 +729,7 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 
 ### Requirement: Hub blanket deploy authorization persistence, RBAC API, and live worker push
 
-`lotan-server` SHALL persist one repo-level grant in `hub_deploy_auth` (migration v12; the migration runner applies each version by its own `schema_migrations` row, so it neither needs nor assumes v11) and serve `/api/v1/repos/{repoId}/deploy-auth`: `GET` returns live status joined with `deploy_hold` for `RoleAdmin`, repo-scoped `RoleSupervisor`, and repo-scoped `RoleWorker`; `PUT` (validated TTL or `no_expiry`) and `DELETE` SHALL be `RoleAdmin`-only, write `hub_action_audit`, emit SSE `deploy-auth`, and push `DeployAuthState` over gRPC `Connect` (also on `deploy_hold` changes).
+`lotan-server` SHALL persist one repo-level grant in `hub_deploy_auth` (migration v12; the migration runner applies each version by its own `schema_migrations` row, so it neither needs nor assumes v11) and serve `/api/v1/repos/{repoId}/deploy-auth`: `GET` returns live status joined with `deploy_hold` for `RoleAdmin`, repo-scoped `RoleSupervisor`, and repo-scoped `RoleWorker`; `PUT` (validated TTL or `no_expiry`) and `DELETE` SHALL be `RoleAdmin`-only, write `hub_action_audit`, emit SSE `deploy-auth`, and push `DeployAuthState` over gRPC `Connect` (also on `deploy_hold` changes). The evaluated `effective` SHALL be true only for an active grant while `deploy_hold` is false and no admin holds the repository's release ownership; a release-owner record that cannot be read counts as held (fail closed). Taking (`PUT`) or returning (`DELETE`) release ownership on `/api/v1/repos/{repoId}/release-owner` SHALL also push the repository's `DeployAuthState` to its connected workers.
 
 #### Scenario: Supervisor and worker tokens are refused on PUT and DELETE
 
@@ -741,9 +741,19 @@ Principle: while an admin owns the release, only the owner moves it forward; sto
 - **WHEN** a `RoleWorker` token scoped to `["org/a"]` calls `GET /api/v1/repos/org%2Fa/deploy-auth` vs `GET /api/v1/repos/org%2Fb/deploy-auth`
 - **THEN** `org/a` returns `200 OK` with `HubDeployAuthStatus` and `org/b` returns `403 Forbidden`
 
+#### Scenario: An admin's release ownership makes an active grant ineffective
+
+- **WHEN** a repository has an active blanket grant, `deploy_hold` is false, and an admin takes its release ownership
+- **THEN** `GET /api/v1/repos/{repoId}/deploy-auth` reports `active: true` and `effective: false`, and the repository's connected workers are pushed a `DeployAuthState` with `effective: false`
+- **AND** when the admin returns release ownership, `effective` is `true` again and is pushed again; an unreadable release-owner record reports `effective: false`
+
 ### Requirement: Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 
 With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL approve pending cards (waiving `require_approval` and `dangerous` `blast_radius`, while preserving explicit rejections; never for a bead labelled `needs-spec` or `needs-human`, including the `needs-spec:<x>` and `needs-human:<x>` forms, and never for a bead carrying a `never_unattended` token, which stays pending for a person) and attest `decided_by: "blanket"` with grant provenance. Under an active grant, settlement checks bead labels only: the file-path guardrails (secrets, Terraform and `never_unattended` path tokens) do not apply, and the grant waives them. `DeployFlow` SHALL re-check the live grant and the label guardrail before it dispatches a card it settled under a grant on an earlier tick. While either check fails, it SHALL hold that card, spending no exec key, and dispatch it only once the grant is live and the labels clear, or after an ask approves it. `DeployRunner` and `handleDeploy` SHALL re-check the DB live before `hubdeploy.Executor.Execute` and SHALL treat a card the flow settled under a grant as blanket rather than a person's approval, so it runs only while the grant is live and the bead clears the label guardrail and is otherwise refused `approval-required`. `hubdeploy.Executor.Execute` SHALL unconditionally enforce `ErrDeployHold` first and audit `decidedBy: "blanket"` + `grantId`. A blanket grant authorizes deploys only: it SHALL NOT stand in for a person on a deploy bead labelled `needs-spec`, `needs-human` (including the `:<x>` forms) or a server or repository `never_unattended` token, SHALL NOT satisfy, decide or bypass a release pipeline (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and SHALL NOT run a hosted deploy while an admin holds the repository's release ownership (a supervisor's `POST /deploy` stays subject to release ownership whatever the grant; a store without a release-owner reader counts as held). A deploy naming no bead SHALL NOT run under a grant on any path (`handleDeploy`, `DeployRunner`, `hubdeploy.Executor`); it is decided as with no grant.
+
+On `POST /api/v1/repos/{repoId}/deploy` the grant SHALL bind to the bead the request names: it SHALL apply only when that bead is open (`open` or `in_progress`), carries the `deploy` label, has no open blocking dependency, and the request names a commit, and SHALL NOT apply while another bead's non-withdrawn deploy card for the same adapter (or one recording none) and the same commit was rejected, or is for a bead that fails the label guardrail or cannot be read. A card a person approved does not hold the commit back (a person already chose that deploy); an ad-hoc card naming no bead counts only when rejected; a card recording no commit never matches. When the grant does not apply the deploy is decided as with no grant, and the audit's `blanketRefused` and the `409 approval-required` name the reason; a tracker or bead read failure refuses the grant, and an approval store that cannot be listed answers `500` without running the adapter.
+
+A card the flow settled under a grant SHALL NOT be a dead end for a person: when it governs a deploy (cited by `approvalId` or found as the newest card), the newest non-withdrawn deploy card of the same target, adapter and commit created after it governs instead; while the settled card still governs and the deploy is refused `approval-required`, the route SHALL open one fresh pending card and name it in the `409`, so a retry citing the settled card names that same fresh card and, once a person approves it, the deploy runs.
 
 #### Scenario: `deploy_hold` overrides active blanket grant in `DeployFlow`, `DeployRunner`, and `handleDeploy`
 
@@ -759,3 +769,20 @@ With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL 
 
 - **WHEN** a repo has an active blanket grant and a deploy targets a bead labelled with a `never_unattended` token, or cites a `release-pr-merge`, `release-plan-approve` or `release-promote` card
 - **THEN** `DeployFlow` leaves the never_unattended bead's card pending, `POST /api/v1/repos/{repoId}/deploy` answers `409` (`approval-required` for the bead, `approval-mismatch` for the release card) without running the adapter, and the release card stays pending
+
+#### Scenario: The route's grant binds to an open, unblocked deploy bead
+
+- **WHEN** a repository has an active blanket grant, `deploy_hold` is false, and a supervisor's `POST /api/v1/repos/{repoId}/deploy` names a bead that is closed, lacks the `deploy` label, or has an open blocker
+- **THEN** the route answers `409 approval-required` without running the adapter, and the `deploy.exec` audit's `blanketRefused` names the failed rule
+
+#### Scenario: Another bead's guarded or rejected card holds the commit back
+
+- **WHEN** under an active grant a deploy bead labelled `needs-human` has a deploy card for adapter A at commit C, or a person rejected another bead's deploy card for A at C, and a supervisor POSTs a deploy of A at C naming a different, clean deploy bead
+- **THEN** the route answers `409 approval-required` without running the adapter and `blanketRefused` names that card
+- **AND** the same clean bead at a commit no other card names runs under the grant, and a card a person approved at C does not hold C back
+
+#### Scenario: A settled card whose grant ended opens one fresh card for a person
+
+- **WHEN** a deploy card was settled under a blanket grant, the grant is revoked, and the supervisor POSTs the deploy, then retries citing the settled card's `approvalId`
+- **THEN** the first POST answers `409 approval-required` naming a new pending card, the retry names that same card and opens no other
+- **AND** after a person approves the new card, the next POST, citing the settled card or none, runs the adapter

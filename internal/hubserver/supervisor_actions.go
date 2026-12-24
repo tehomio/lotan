@@ -1422,6 +1422,15 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 	if selection.IsDeployBead(selection.ParseBead(rec)) {
 		return "deploy"
 	}
+	if tok := s.neverUnattendedToken(repo, rec); tok != "" {
+		return "never_unattended:" + tok
+	}
+	return ""
+}
+
+// neverUnattendedToken returns the first of repo's never_unattended tokens
+// (Options.NeverUnattended) that one of rec's labels carries, or "".
+func (s *Server) neverUnattendedToken(repo hubstore.Repo, rec beads.Record) string {
 	if s.opts.NeverUnattended == nil {
 		return ""
 	}
@@ -1432,7 +1441,7 @@ func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
 		}
 		for _, l := range rec.Labels {
 			if _, ok := selection.LabelTokens(l)[tok]; ok {
-				return "never_unattended:" + tok
+				return tok
 			}
 		}
 	}
@@ -2566,16 +2575,30 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := hubdeploy.ApprovalNone
+	blanketSettled := false
 	if found {
+		if blanketSettledCard(approval) {
+			// A settled card a person cannot decide defers to the fresh
+			// card a refusal opened after it, so retries citing it reuse
+			// that one card and a person's decision of it governs.
+			successor, ok, err := deploySuccessor(r.Context(), st, repo.HubRepoID, target, body.Adapter, commit, approval)
+			if err != nil {
+				s.failInternal(w, r, ev, err)
+				return
+			}
+			if ok {
+				approval = successor
+			}
+		}
 		state = hubdeploy.ApprovalState(approval.Status)
 		detail["approvalId"], detail["approval"] = approval.ApprovalID, approval.Status
-		if state == hubdeploy.ApprovalApproved && approval.DecidedBy == ActorHubSupervisor &&
-			supervisorflows.IsBlanketApprovalNote(approval.DecisionNote) {
+		if blanketSettledCard(approval) {
 			// A card the deploy flow settled under a blanket grant is no
 			// person's approval: it stands only while the grant is live and
 			// the bead clears the label guardrail, both re-checked below.
 			state = hubdeploy.ApprovalNone
 			detail["blanketSettled"] = true
+			blanketSettled = true
 		}
 	}
 	// Live re-read right before the executor: a hold set or a grant revoked
@@ -2596,8 +2619,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if blanket != nil {
-		// A blanket grant never stands in for a person on a guarded bead.
-		if why := s.blanketGuardrail(repo, body.BeadID); why != "" {
+		// A blanket grant never stands in for a person on a guarded bead,
+		// nor for one another bead's guarded or rejected card holds back.
+		why, err := s.blanketGuardrail(r.Context(), st, repo, body, commit)
+		if err != nil {
+			s.failInternal(w, r, ev, err) // never echo database error text
+			return
+		}
+		if why != "" {
 			detail["blanketRefused"] = why
 			blanket = nil
 		}
@@ -2632,7 +2661,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusNotFound, "unknown-adapter", err.Error())
 		return
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
-		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found, res, err)
+		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found && !blanketSettled, res, err)
 		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut
@@ -2703,8 +2732,42 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
+// blanketSettledCard reports whether a is a deploy card the deploy flow
+// approved under a blanket grant rather than a person's decision.
+func blanketSettledCard(a hubstore.Approval) bool {
+	return a.Status == hubstore.ApprovalApproved && a.DecidedBy == ActorHubSupervisor &&
+		supervisorflows.IsBlanketApprovalNote(a.DecisionNote)
+}
+
+// deploySuccessor finds the card that supersedes a blanket-settled deploy
+// card: the newest non-withdrawn deploy card of target, adapter and commit
+// listed after settled. ok=false means none exists yet.
+func deploySuccessor(ctx context.Context, st hubstore.Store, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
+	list, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: hubRepoID, Kind: approvalKindDeploy})
+	if err != nil {
+		return hubstore.Approval{}, false, err
+	}
+	after := slices.IndexFunc(list, func(a hubstore.Approval) bool { return a.ApprovalID == settled.ApprovalID })
+	if after < 0 {
+		return hubstore.Approval{}, false, nil
+	}
+	for i := len(list) - 1; i > after; i-- {
+		a := list[i]
+		if a.TargetRef != target || a.Status == hubstore.ApprovalWithdrawn || !commitSHAsMatch(commit, approvalCommit(a)) {
+			continue
+		}
+		if recorded := approvalAdapter(a); recorded != "" && recorded != adapter {
+			continue
+		}
+		return a, true, nil
+	}
+	return hubstore.Approval{}, false, nil
+}
+
 // deployNeedsApproval answers a deploy refused for want of approval: 409,
-// opening a pending card when the target has none yet.
+// opening a pending card when found is false (the target has no card yet, or
+// its governing card was settled under a blanket grant and so cannot be
+// decided by a person).
 func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
 	body deployRequest, commit, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
 ) {
