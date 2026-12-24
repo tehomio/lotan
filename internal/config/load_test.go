@@ -1282,6 +1282,34 @@ func TestMisplacedLifecycleTablesWarnOncePerLayerAndLoad(t *testing.T) {
 	})
 }
 
+// A committed .agents/lotan.toml carrying the retired [repo] mode is warned once and ignored, never
+// refused like a local-only key: the rest of the committed layer still loads.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only security trust boundary
+func TestRetiredRepoTableInTheCommittedLayerWarnsOnceAndIsNotRefused(t *testing.T) {
+	var buf bytes.Buffer
+	old := retiredKeyWarnings
+	retiredKeyWarnings = &buf
+	t.Cleanup(func() { retiredKeyWarnings = old })
+
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 17\n\n[repo]\nmode = \"stealth\"\n")
+
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load refused a committed retired [repo] table: %v", err)
+	}
+	if cfg.PollIntervalSeconds != 17 {
+		t.Fatalf("poll_interval_seconds = %v, want 17 from the committed layer", cfg.PollIntervalSeconds)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("warnings = %q (%d lines), want 1 line", buf.String(), len(lines))
+	}
+	if !strings.Contains(lines[0], NeutralConfigRelPath) || !strings.Contains(lines[0], "[repo]") || !strings.Contains(lines[0], "retired") {
+		t.Fatalf("warning = %q, want the committed layer, [repo] and retired", lines[0])
+	}
+}
+
 func TestRetiredRepoTableWarnsOnceAndReadsCommittedLayer(t *testing.T) {
 	var buf bytes.Buffer
 	old := retiredKeyWarnings

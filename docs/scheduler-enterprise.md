@@ -179,7 +179,7 @@ anywhere, never reads the repository for scope, assets, registration, migration 
   `~/.lotan/repos/<hash>/rendered/`;
 - `bd init` runs at `~/.lotan/repos/<hash>/tracker/` **only** when the checkout
   has no `.beads/`; otherwise Lotan uses `<checkout>/.beads/`;
-- `~/.lotan/repos.json` is touched, and untracked legacy checkout `.lotan/`,
+- `~/.lotan/repos.json` is touched, and untracked, ignored legacy checkout `.lotan/`,
   `.beads/formulas/{lotan,mol-lotan}-*` and marker-bearing `.agents/` wrappers
   are retired when no run is live.
 
@@ -905,7 +905,15 @@ mounted Secret rotation applies without a restart; an unreadable, empty or overs
 fails the poll closed and errors never echo the path or contents.
 `noise_rewake_occurrences` and `noise_rewake_cooldown_minutes` set how many firings of an
 alert with an open bead, and the minimum minutes since its last wake, precede an
-`alert-recurring-noise` re-wake.
+`alert-recurring-noise` re-wake. `quiet_clear_minutes` (default 360, `1..10080`) is how long a
+non-critical alert may stay quiet, with no new firing message, before `AlertsFlow` reports its
+cause gone and its escalation closes by itself; a `resolved` message closes it at once. An alert
+whose provider severity pages (`critical`, `emergency`, `alert`, `fatal`, `disaster`, `page`,
+`p1`, `sev1`), or that carries no severity at all, never clears by being quiet: it closes only on a
+`resolved` message or when its bead closes.
+Every alert wake carries `facts.cause` (`alert:<source>|<key>`), `alert_severity` and
+`alert_state`; a paging alert that names a pool or disk fault also carries `at_risk`
+`redundancy` and `data`, which is what makes it a sev1.
 
 ```toml
 # ~/.lotan/config.toml (or ~/.lotan/repos/<key>/config.toml)
@@ -917,6 +925,7 @@ drain_mode = "auto"             # default "auto"; "ask" | "bead-only"
 # max_drain_priority = 2        # optional 0..4; unset by default
 noise_rewake_occurrences = 5    # default 5; 0 disables, else 1..1000
 noise_rewake_cooldown_minutes = 360   # default 360; 1..10080
+quiet_clear_minutes = 360       # default 360; 1..10080
 
 [supervisor.alerts.sources.homelab]
 enabled = true                  # default true for a source a layer names
@@ -978,22 +987,26 @@ empty polls, transient poll errors, and hub ticks), or — in local
 `alerts-state.json` mode,
 where the supervisor shares the state file as an acknowledgement channel — an
 `mcp` source's watermark (`last_acked_at` / `channels`) does not advance for
-three consecutive poll intervals (`stale-watermark`, suppressed while startup
-under `agy` already detects `mcp-server-missing`), and auto-resolves the
-escalation when the condition clears. At `lotan supervisor run` startup under
-the `agy` harness, any enabled `mcp` source whose `server` is absent from
-`[[supervisor.runtime.mcp_servers]]` logs a warning and records one deduplicated
-`alerts` / `alert-source-unavailable` escalation (`--target
-"<source>|mcp-server-missing"`), sharing the same kind as `AlertsFlow` and the
-supervisor LLM so all three paths maintain a single open escalation per
-source+reason. Startup
-auto-resolves `<source>|mcp-server-missing` only when the server is now
-configured under `agy` (or alerts or the source is disabled, removed, or no
-longer `mcp`), never closing an open escalation for an enabled `mcp` source
-under another harness such as `pi`. When the supervisor LLM detects a missing
-MCP server, auth failure, or unroutable source during an `alerts-mcp-poll` wake,
-it records an `alerts` / `alert-source-unavailable` escalation instead of
-skipping silently and resolves it once the source polls cleanly again.
+three consecutive poll intervals (`stale-watermark`), and auto-resolves the
+escalation when the condition clears. When the alerts really cannot be read
+(`poll-failed`, `stale-watermark`, or the supervisor's `mcp-server-missing`)
+the escalation puts `production` at risk, so it is sev1: with the alerts blind
+nothing else would report an incident. `lotan supervisor escalation record
+--kind alert-source-unavailable --target "<source>|<reason>"` applies the same
+default when no `--at-risk` is given. Configuration alone never raises it: at
+`lotan supervisor run` startup an enabled `mcp` source whose `server` is absent
+from `[[supervisor.runtime.mcp_servers]]` only logs a line, because a harness
+(agy) may provide the server from its own configuration; a failed poll is what
+reports the source. Startup resolves a pre-upgrade three-segment
+`alerts|alert-source-unavailable|<source>` key, and an open
+`<source>|mcp-server-missing` escalation when alerts or the source are disabled,
+removed or no longer `mcp`, or under `agy` (older versions raised it there from
+configuration; a real failure comes back as `stale-watermark`). Under another
+harness such as `pi` only the LLM raises it, and startup leaves it open. When
+the supervisor LLM detects a missing MCP server, auth failure, or unroutable
+source during an `alerts-mcp-poll` wake, it records an `alerts` /
+`alert-source-unavailable` escalation instead of skipping silently and resolves
+it once the source polls cleanly again.
 
 ## Supervisor Renovate watch
 
@@ -1029,6 +1042,25 @@ Outside a repository, `lotan supervisor renovate --json` reads the user-global
 file alone. The state file `~/.lotan/supervisor/renovate-state.json` belongs to
 the supervisor's Renovate skill; the CLI reports its path and never creates it.
 The CLI is described in [`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md).
+
+A green major PR, or one that hits a guardrail, whose hub approval card exists
+raises no escalation wake: the card is the one place the operator sees it. Only
+when no card could be ensured (no approvals surface, or the hub refused) does the
+flow fall back to the `renovate-major-approval` or `renovate-guardrail` wake.
+
+### Supervisor chores
+
+A chore only a person can do (reboot a host, renew a domain) is a bead, not an
+escalation: `lotan supervisor bead create --type chore --due <date>` files it
+with the `human-chore` label and `metadata.due_at`. `ChoresFlow` (always
+registered, hourly) lists the open `human-chore` beads of the supervisor's
+repositories and, the first time one is past its due date, raises one `chore-overdue` wake
+(sev2, so the digest, never "needs you"; cause `bead:<id>`). The wake is counted
+in `reset_counters` (`chore-overdue:<repo>:<bead>`) before it is emitted, so a chore
+comes back at most once however long it stays open. The escalation closes when the bead closes.
+`lotan-server` registers the same flow over its bead trackers (every hub
+repository, `hubsupervisor.TrackerChoreBeads`) with `hub_reset_counters`.
+A bare `YYYY-MM-DD` due date is overdue from the end of that UTC day.
 
 ## Supervisor DevOps watch
 
@@ -1325,13 +1357,19 @@ bead has no explicitly rejected approval card, the local and Hub supervisor
 grant, with no human asked, recording `decided_by: "blanket"` (and `grant_id` /
 `granted_by` provenance) in `lotan.supervisor.deploy-approval/v1`. The Hub deploy
 executor (`POST .../deploy`, `DeployRunner`) needs no approved card at all: it
-re-reads the grant live before running. `deploy_hold`
+re-reads the grant live before running. A deploy naming no beadId never runs under
+a grant on any path (`POST .../deploy`, `DeployRunner`, `hubdeploy.Executor`). `deploy_hold`
 always takes precedence over blanket deploy authorization: while `deploy_hold`
 is set, `hubdeploy` refuses execution (`ErrDeployHold` / HTTP `409`) and
 blanket grants are not effective. An explicitly rejected approval card is also
 never overridden by a blanket grant. A grant never stands in for a person on a
-deploy bead labelled `needs-spec`, `needs-human` or a `never_unattended` token:
-its card stays pending and `POST .../deploy` answers `409 approval-required`.
+deploy bead labelled `needs-spec`, `needs-human` (including the `needs-spec:<x>` and
+`needs-human:<x>` forms) or carrying a `never_unattended` token: its card stays
+pending and `POST .../deploy` answers `409 approval-required`. Under a grant,
+settlement checks labels only, so the file-path guardrails do not apply. A card
+settled under a grant on an earlier tick is held, spending no exec key, while the
+grant is not live or the labels do not clear; it dispatches once they do, or after
+an ask approves it.
 It authorizes deploys only, so it never satisfies a release pipeline
 (`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and the
 hosted flow runs no blanket deploy while an admin owns the repository's
@@ -1373,8 +1411,35 @@ outside the untrusted envelope, and an approval wake's record suggests `reply`.
 An existing record is left as it is, so a diagnosis the supervisor wrote
 survives a runner restart that re-wakes the same key. The supervisor adds the
 diagnosis, or raises an escalation of its own, with `lotan supervisor
-escalation record|update|resolve`. Records are open-only, oldest first and
-capped at 32 (the oldest by creation time is evicted). A record ends when the
+escalation record|update|resolve`.
+
+Every record has a `severity` derived from its facts, never from the flow
+alone (`supervisorflows.Classify`): `sev3` (FYI) for a resolved alert and for
+Renovate, `approval-decided` and recurring-noise kinds; `sev1` when
+`at_risk` names production, data, redundancy or security, when it names
+release and the condition is `blocking`, or when the alert severity is
+critical (or emergency, fatal, page, p1, ...) while firing; `sev2`
+otherwise. A server deploy that ran and failed, or failed its post-deploy
+check, raises `deploy-failed` with production at risk (sev1); one refused
+before it ran (deploy hold, no person's approval, an unknown adapter, a commit
+off the default branch) names only the release (sev2). A sev1 wake opens its record at once, even an `actionable` one,
+and never as `triaging`. The record also carries `impact`, `at_risk`, a
+`subject` (`<repo>|pr|#N`, `<repo>|bead|<id>`, `<repo>|alert|<key>`, ...) and
+a `cause` (`alert:<source>|<key>`, `pr:#N`, `bead:<id>`, `workflow:<name>`,
+`approval:<id>`). One subject is open once: a later wake or record on the
+same subject (another Renovate head SHA, another run of the bead) merges into
+the open record, which takes the new state only when it is worse. A flow
+that reports a cause cleared (`Env.Clear`) closes the records with that
+cause. An operator's answer (`escalation answer`, or the Hub's answer
+command) marks the record `answered` and is remembered by subject for 30
+days, through a dismissal: a later wake or record on that subject stays quiet
+(logged, no LLM wake) unless its state is worse (higher severity, a new
+`at_risk` class, a higher alert severity or `condition_rank`), which reopens
+it `needs_decision` with `what_changed` and one wake tagged `[worsened]`. A
+`cause_gone` close forgets the answer. Closed records stay 24 hours in
+`recently_closed` with `closed_at` and `close_reason`. Records are capped at
+32 open: sev3 are evicted first, then answered, then parked, then sev2, oldest
+first; a sev1 is never evicted. A record ends when the
 supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
 (`non-transient-exhaustion`, `branch-reset-exhausted`,
@@ -1388,7 +1453,7 @@ run that observed nothing (a rate-limit backoff). Self-deduping kinds (`renovate
 resolved or capped. A tracked record the operator resolves while its flow
 keeps emitting the same key stays closed; it opens again only once the key
 stops and later returns, or the supervisor restarts. The bootstrap prompt names
-the open ids only.
+the open ids only: sev1 ids apart from the digest (non-sev1 and answered) ids.
 
 The runner also connects outbound to `lotan-server` over gRPC
 (`SupervisorConnect`), authenticating with the same bearer token the loop
@@ -1488,7 +1553,35 @@ longer open`), removes its hub drain, aborts its live lease, writes an ok
 and the bead's escalations resolve in that same pass. An open-PR list at the
 forge's 200-PR cap counts as incomplete, so no bead closes; a failed close
 writes a failed audit row, keeps the drain and retries next minute.
+An escalation's pull request may also come from its `pr:#N` cause or its
+`<repo>|pr|#N` subject, and its bead from a `bead:<id>` cause. The pass also
+resolves an escalation whose repository and pull request a pending hub approval
+card already covers (reason `approval <id> pending`: the card is where the
+operator sees it), and one whose `workflow:<name>` cause had its latest
+completed default-branch run succeed (`ListWorkflowRuns`; a `304` reuses the
+last runs). Every escalation the pass leaves open is stamped checked. A cause
+a hub flow run, or an alert webhook batch, reports gone (`FlowReport.Cleared`,
+`AlertsIngestResult.Cleared`) resolves the escalations with that cause at once
+(`StaleReconciler.PruneCleared`). A close because the cause is gone (bead
+closed, PR merged, workflow passed, cause cleared) is sent with `cause_gone`,
+which also forgets the operator's answer for its subject; the duplicate-card
+close is not.
 A read that fails leaves the item for the next pass.
+
+**Needs you.** The hub `Registry` counts an escalation as needs-you
+(`SupervisorInfo.needs_you_escalations`, `SupervisorEscalation.needs_you`) only
+when it is `needs_decision`, sev1 (or carries no severity, from an older
+runner) and not answered, and the hub confirmed its cause still holds:
+`checked_at` is at or after when it appeared or last worsened (a new
+`what_changed`). A new or worsened candidate is handed at once to
+`StaleReconciler.CheckOne` (the `SetOnNewSev1` hook), which runs the rules above
+on it and stamps it; if no check lands within 15 seconds
+(`hubserver.EscalationCheckGrace`) it counts anyway, so a slow or broken check
+never hides a sev1. Every other open escalation that is not triaging, plus the
+recently closed ones, is `digest_escalations`, which never counts as waiting.
+`open_escalations` stays every `needs_decision` one. The operator's answer is
+relayed with `POST /api/v1/supervisors/{id}/escalations/{eid}/answer`
+(`SupervisorEscalationAnswer`).
 
 The server `unblock` flow also surfaces parked work that will not recover by
 itself: a live client's `blocked` run, and a drained bead that is `blocked` or
@@ -1525,7 +1618,10 @@ is unchanged. The governed remediation verbs are `drain add (--hub-repo R
 `clear-exhausted --client C --reason TEXT [--override] RUN_ID`,
 `kill-pane --client C [--pane P] --reason TEXT [--override] RUN_ID`,
 `lease abort --reason TEXT [--override] LEASE_ID`, and `bead create
-[--dedup-key K] [--fixes-bead ID] [--override]`. They call the hub routes
+[--dedup-key K] [--fixes-bead ID] [--override]`. `bead create --due DATE`
+(`YYYY-MM-DD` or RFC 3339; anything else exits 2) files a chore only a person
+can do: it sets `metadata.due_at` (RFC 3339 UTC; a bare date is due through that
+UTC day, so it is stored as the next day's midnight) and the `human-chore` label. They call the hub routes
 under "Server-backed supervisor actions" in `docs/scheduler-web.md` with the
 hub admin token (a supervisor token cannot use `pr merge --override`; `bead
 unblock --reason TEXT [--approval ID]` clears a parked bead only when its
@@ -1580,17 +1676,30 @@ runtime state (`lotan.supervisor.escalations/v1` for `list`,
 unknown id or a store failure). It writes the store directly, so no running
 supervisor is needed:
 
-- `list [--disposition all|needs_decision|triaging|parked] [--json]` prints the
-  open records, oldest first (default `all`; parked and triaging records are
-  tagged `[parked]` and `[triaging]` in text output).
+- `list [--disposition all|needs_decision|triaging|parked|answered]
+  [--severity all|sev1|sev2|sev3] [--json]` prints the open records, oldest
+  first (default `all`; text output tags the severity and a parked, triaging
+  or answered disposition, e.g. `[sev1]`, `[parked]`).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
-  and target, so it updates a seeded card instead of duplicating it.
-- `update [...fields] [--escalate] ESCALATION_ID` enriches an open record by id;
-  it never changes its flow, kind, repo or target. `--escalate` promotes a
-  `triaging` record to `needs_decision` (the LLM verified an operator-only gate).
-- `resolve ESCALATION_ID` removes an open record.
+  and target, or else by subject, so it updates a seeded card instead of
+  duplicating it. The classification flags `--at-risk
+  production|data|redundancy|security|release` (repeatable), `--impact TEXT`,
+  `--blocking`, `--alert-severity WORD`, `--alert-state WORD`,
+  `--condition-rank N` and `--cause CAUSE` derive its severity; on an answered
+  subject the record stays `answered` unless the state got worse.
+- `update [...fields] [--escalate] ESCALATION_ID` enriches an open record by id
+  (the same fields and classification flags); it never changes its flow, kind,
+  repo or target. `--escalate` promotes a `triaging` record to
+  `needs_decision` (the LLM verified an operator-only gate).
+- `answer --text TEXT [--chore-bead BEAD_ID] ESCALATION_ID` records an
+  operator's answer: the record turns `answered` and its subject stays quiet
+  until its state gets worse (`--chore-bead` is kept with the answer as
+  metadata).
+- `resolve [--reason TEXT] [--cause-gone] ESCALATION_ID` closes an open
+  record into `recently_closed`; `--cause-gone` also forgets its subject's
+  answer, so a recurrence is a new episode.
 - `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
   open record without resolving it.
 - `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.

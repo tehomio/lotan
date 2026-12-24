@@ -12,6 +12,7 @@ import {
   question,
   repoState,
   run,
+  sev1Escalation,
   snap,
   supervisor,
   test,
@@ -19,10 +20,28 @@ import {
 } from "./fixtures";
 import type { Page, TestInfo } from "@playwright/test";
 
-/** Twelve repositories (every fourth stale), one supervisor and some live work. */
+/** Twelve repositories (every fourth stale), one supervisor with a sev1 that needs you, and some live work. */
 function fleet(hub: HubMock) {
   hub.clients = manyClients(12);
-  hub.supervisors = [supervisor({ managedRepos: [] })];
+  hub.supervisors = [supervisor({ managedRepos: [], needsYouEscalations: 1, digestEscalations: 0 })];
+  hub.runtimes["sup-1"] = {
+    supervisorId: "sup-1",
+    updatedAt: before(5),
+    sessionGeneration: 1,
+    pluginFingerprint: "",
+    recyclePending: false,
+    recycleReason: "",
+    activeTurn: false,
+    context: null,
+    activeSkills: [],
+    activePlugins: [],
+    inFlightSubagents: [],
+    pendingApprovals: [],
+    resetCounters: {},
+    lastStatusSnapshot: null,
+    escalations: [sev1Escalation()],
+    recentlyClosed: [],
+  };
   hub.stream("/api/v1/supervisors/sup-1/events", []);
   hub.states = {
     c01: repoState({
@@ -148,7 +167,8 @@ test.describe("workspace shell", () => {
 
     const repos = nav.getByRole("region", { name: "Repositories" });
     await expect(repos.getByRole("link")).toHaveCount(12);
-    await expect(nav.getByRole("link", { name: /Supervisors/ })).toContainText("1");
+    // Only the sev1 counts: the worker question and the live work do not.
+    await expect(nav.getByRole("link", { name: /Supervisors/ })).toHaveText("Supervisors1 sev1 escalation needs you");
     if (isMobile(testInfo)) {
       await expectAccessible(page, testInfo, "drawer");
       await snap(page, testInfo, "drawer");

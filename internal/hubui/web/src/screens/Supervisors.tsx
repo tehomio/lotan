@@ -10,14 +10,17 @@
 // status snapshot below, and switches via tabs to the kept-alive Chat & wakes
 // stream (/supervisors/:id/chat; follows the end only while the reader is
 // there, else offers "Jump to latest"; replies render as safe Markdown;
-// Cmd/Ctrl+Enter sends); the sticky right rail holds the context meter and
-// controls (Recycle and Self-Release confirm in a dialog), the escalations
-// needing a decision (each can be parked, with an optional reason and resume
-// condition, from a dialog), approvals (a solid danger badge on dangerous
-// deploys), worker questions, a quiet Parked panel (Unpark or Dismiss), a
-// collapsed read-only Triaging panel (escalations the supervisor's LLM is
-// still judging, with their fail-open deadline), subagents and skills. Parked
-// and triaging escalations never count as waiting on anyone.
+// Cmd/Ctrl+Enter sends). Above both columns, Needs you lists the sev1
+// escalations the hub flags as needing a person (what happened, what is at
+// risk, the one thing to do, what changed), each answerable through the
+// answer route, parkable from a dialog, or dismissable. The sticky right rail
+// holds the context meter and controls (Recycle and Self-Release confirm in a
+// dialog), approvals (a solid danger badge on dangerous deploys), worker
+// questions, a collapsed Digest (not-urgent decisions, overdue chores, items
+// in hand, answered ones and recently closed ones), a quiet Parked panel
+// (Unpark or Dismiss), a collapsed read-only Triaging panel (escalations the
+// supervisor's LLM is still judging, with their fail-open deadline),
+// subagents and skills. Only needs-you escalations count as waiting.
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
@@ -27,15 +30,18 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
+  CircleCheck,
   CirclePause,
   ClipboardList,
   Gauge,
   Hourglass,
+  Inbox,
   Info,
   ListChecks,
   LoaderCircle,
   MessageCircleQuestion,
   MessageSquare,
+  MessageSquareReply,
   Pause,
   Power,
   Puzzle,
@@ -45,6 +51,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Siren,
   Sparkles,
   Trash2,
   TriangleAlert,
@@ -72,20 +79,21 @@ import {
 } from "react";
 import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { doThis, NeedsYouFacts, SeverityPill, Sev1Badge } from "../components/EscalationFacts";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
 import {
   activeQuestions,
+  bucketEscalations,
+  digestSize,
   exhaustedRunTarget,
-  isEscalationNeedsDecision,
-  isEscalationParked,
-  isEscalationTriaging,
   isLive,
   isSupervisorAdminToken,
   isSupervisorLive,
   repoLabel,
   scopedClients,
   useHub,
+  type DigestGroup,
 } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
@@ -314,8 +322,8 @@ function Panel({
   title: string;
   icon: LucideIcon;
   count?: number;
-  /** Paints a non-zero count as waiting on the operator. */
-  hot?: boolean;
+  /** Paints a non-zero count as waiting on the operator (danger for a sev1). */
+  hot?: boolean | "danger";
   id?: string;
   actions?: ReactNode;
   className?: string;
@@ -324,7 +332,15 @@ function Panel({
 }) {
   const headingId = useId();
   return (
-    <section id={id} aria-labelledby={headingId} className={cx("min-w-0 scroll-mt-20 rounded-lg border border-line bg-panel", className)}>
+    <section
+      id={id}
+      aria-labelledby={headingId}
+      className={cx(
+        "min-w-0 scroll-mt-20 rounded-lg border bg-panel",
+        hot === "danger" && count ? "border-danger/60" : "border-line",
+        className,
+      )}
+    >
       <div className="flex min-h-11 items-center justify-between gap-2 border-b border-line px-4 py-2">
         <h2 id={headingId} className="m-0 flex items-center gap-2 text-sm font-semibold">
           <Icon aria-hidden="true" className="size-4 shrink-0 text-muted" />
@@ -333,7 +349,11 @@ function Panel({
             <span
               className={cx(
                 "rounded-full px-2 text-xs font-semibold tabular-nums",
-                hot && count > 0 ? "bg-warn-tint text-warn" : "bg-neutral-tint text-fg",
+                hot === "danger" && count > 0
+                  ? "bg-danger-solid text-on-accent"
+                  : hot && count > 0
+                    ? "bg-warn-tint text-warn"
+                    : "bg-neutral-tint text-fg",
               )}
             >
               {count}
@@ -620,16 +640,19 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
   );
 }
 
-const SUGGESTED: Record<string, string> = {
-  "clear-exhausted": "clear the exhausted run",
-  reply: "reply with a decision",
-  "close-bead": "close the bead",
-};
-
-function EscalationCard({ supervisorId, escalation: e, enabled }: {
+/**
+ * An open escalation the operator can act on. The needs-you variant is a sev1
+ * the hub says needs a person now: danger-toned, with what happened, what is
+ * at risk, the one thing to do and what changed. The digest variant is a
+ * quiet, not-urgent decision. Both answer through the answer route (the
+ * runtime remembers the answer and stays quiet until the state gets worse),
+ * and offer Clear exhaustion (when the run is exhausted), Park and Dismiss.
+ */
+function EscalationCard({ supervisorId, escalation: e, enabled, variant = "needsYou" }: {
   supervisorId: string;
   escalation: SupervisorEscalation;
   enabled: boolean;
+  variant?: "needsYou" | "digest";
 }) {
   const hubState = useHub();
   const [text, setText] = useState(e.suggestedAction === "close-bead" && e.beadId ? `Close bead ${e.beadId}.` : "");
@@ -638,18 +661,18 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
   const dismiss = useAction();
   const [parking, setParking] = useState(false);
   const summaryId = useId();
+  const answerId = useId();
   const target = exhaustedRunTarget(hubState, e);
-  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
-  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
   const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
   const busy = send.busy || dismiss.busy || parking;
-  const decide = async (ev: FormEvent) => {
+  const needsYou = variant === "needsYou";
+  const suggestion = needsYou ? null : doThis(e);
+  const answer = async (ev: FormEvent) => {
     ev.preventDefault();
     setSent("");
-    // The one trusted shape the supervisor recognises; the typed text is the operator's.
-    if (await send.run(() => api.supervisorMessage(supervisorId, `Decision on escalation ${e.id}: ${text.trim()}`))) {
+    if (await send.run(() => api.supervisorAnswerEscalation(supervisorId, e.id, text.trim()))) {
       setText("");
-      setSent("Decision sent.");
+      setSent("Answer sent. It stays quiet until its state gets worse.");
     }
   };
   const clearExhaustion = async () => {
@@ -669,40 +692,53 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
     }
   };
   return (
-    <article aria-labelledby={summaryId} aria-label={`Escalation ${e.id}`} className="rounded-lg border border-warn/45 bg-inset p-3">
+    <article
+      aria-labelledby={summaryId}
+      className={cx(
+        "min-w-0 rounded-lg border bg-inset p-3",
+        needsYou ? "border-danger/60 border-l-4 border-l-danger-solid" : "border-line",
+      )}
+    >
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-        <Pill tone="warn">{badge}</Pill>
-        {repo && <span className="font-mono break-all">{repo}</span>}
-        {e.target && (
-          <>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono break-all">{e.target}</span>
-          </>
-        )}
+        {needsYou ? <Sev1Badge /> : <SeverityPill severity={e.severity} />}
+        <Pill tone={needsYou ? "danger" : "neutral"}>{badge}</Pill>
+        <EscalationSource e={e} />
         <span aria-hidden="true">·</span>
         <Ago iso={e.createdAt} />
       </p>
-      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
-        {e.summary}
-      </p>
-      <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
-        {e.diagnosis || <span className="text-muted">Awaiting the supervisor&apos;s diagnosis.</span>}
-      </p>
-      {e.recommendation && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.recommendation}</p>}
-      {e.suggestedAction && (
-        <p className={cx(MUTED, "mt-1 text-xs")}>Suggested: {SUGGESTED[e.suggestedAction] ?? e.suggestedAction}</p>
+      {needsYou ? (
+        <NeedsYouFacts escalation={e} summaryId={summaryId} />
+      ) : (
+        <>
+          <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+            {e.summary}
+          </p>
+          <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
+            {e.diagnosis || <span className="text-muted">Awaiting the supervisor&apos;s diagnosis.</span>}
+          </p>
+          {suggestion && (
+            <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
+              <span className="text-muted">Suggested: </span>
+              {suggestion}
+            </p>
+          )}
+        </>
       )}
-      <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={decide}>
+      <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={answer}>
+        <label htmlFor={answerId} className="sr-only">
+          Answer for {e.id}
+        </label>
         <input
-          aria-label={`Decision for ${e.id}`}
-          placeholder="decision for the supervisor"
+          id={answerId}
+          placeholder="Your answer, e.g. replacement is on the way"
           value={text}
           onChange={(ev) => setText(ev.target.value)}
           disabled={!enabled}
           className={cx(INPUT, "basis-full")}
         />
         <Button type="submit" variant="primary" size="sm" disabled={!enabled || busy || text.trim() === ""}>
-          Send decision
+          <Send aria-hidden="true" className="size-3.5" />
+          Send answer
         </Button>
         {target && (
           <ConfirmDialog
@@ -756,6 +792,229 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
     </article>
   );
 }
+
+/** Where an escalation is from: repository (or its loop) and target, in mono. */
+function EscalationSource({ e }: { e: SupervisorEscalation }) {
+  const hubState = useHub();
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  return (
+    <>
+      {repo && <span className="font-mono break-all">{repo}</span>}
+      {e.target && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono break-all">{e.target}</span>
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * A quiet digest card with only Dismiss: an answered escalation (what the
+ * operator said and when) or one the supervisor has in hand (FYI).
+ */
+function QuietEscalationCard({ supervisorId, escalation: e, enabled, kind }: {
+  supervisorId: string;
+  escalation: SupervisorEscalation;
+  enabled: boolean;
+  kind: "answered" | "inHand";
+}) {
+  const dismiss = useAction();
+  const summaryId = useId();
+  return (
+    <article aria-labelledby={summaryId} className="min-w-0 rounded-lg border border-line bg-inset p-3">
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        {kind === "answered" ? (
+          <Pill tone="neutral" icon={MessageSquareReply}>
+            answered
+          </Pill>
+        ) : (
+          <Pill tone="neutral" icon={Workflow}>
+            in hand
+          </Pill>
+        )}
+        <SeverityPill severity={e.severity} />
+        <EscalationSource e={e} />
+      </p>
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {e.summary}
+      </p>
+      {kind === "answered" ? (
+        <>
+          <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
+            <span className="text-muted">You said: </span>
+            {e.answer ? <q>{e.answer}</q> : <span className="text-muted">(no text)</span>}
+            {e.answeredAt && (
+              <span className="text-muted">
+                {" · "}
+                <Ago iso={e.answeredAt} />
+              </span>
+            )}
+          </p>
+          <p className={cx(MUTED, "mt-1 text-xs")}>Quiet until its state gets worse.</p>
+        </>
+      ) : (
+        e.diagnosis && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.diagnosis}</p>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!enabled || dismiss.busy}
+          onClick={() => void dismiss.run(() => api.supervisorResolveEscalation(supervisorId, e.id))}
+        >
+          Dismiss
+        </Button>
+      </div>
+      <div className="text-[0.8125rem]">
+        <ErrorText error={dismiss.error} />
+      </div>
+    </article>
+  );
+}
+
+/** A recently closed escalation: read-only, with why and when it closed. */
+function ClosedEscalationRow({ escalation: e }: { escalation: SupervisorEscalation }) {
+  return (
+    <li className="flex min-w-0 flex-col gap-0.5 px-3 py-2">
+      <p className="m-0 text-[0.8125rem] font-medium whitespace-pre-wrap text-fg">{e.summary}</p>
+      <p className="m-0 flex flex-wrap items-center gap-x-1.5 text-xs text-muted">
+        <CircleCheck aria-hidden="true" className="size-3 shrink-0 text-ok" />
+        <span className="min-w-0 break-words text-fg">{e.closeReason || "closed"}</span>
+        {e.closedAt && (
+          <>
+            <span aria-hidden="true">·</span>
+            <Ago iso={e.closedAt} />
+          </>
+        )}
+        {(e.repo || e.target) && <span aria-hidden="true">·</span>}
+        <EscalationSource e={e} />
+      </p>
+    </li>
+  );
+}
+
+const DIGEST_GROUPS: { key: DigestGroup; title: string; hint: string }[] = [
+  { key: "decision", title: "Your decision, not urgent", hint: "Answer, park or dismiss when you have time." },
+  { key: "chores", title: "Overdue chores", hint: "Chores only a person can do, past their due date." },
+  { key: "inHand", title: "In hand", hint: "The supervisor is fixing these or following their bead." },
+  { key: "answered", title: "Answered", hint: "Quiet until their state gets worse." },
+  { key: "closed", title: "Recently closed", hint: "Closed in the last 24 hours, most closed by themselves." },
+];
+
+/**
+ * Everything on the supervisor that is not needs-you: not-urgent decisions,
+ * overdue chores, items in hand, answered ones and what closed recently.
+ * Quiet and collapsed: nothing here counts as waiting on the operator.
+ */
+function DigestPanel({ supervisorId, digest, enabled }: {
+  supervisorId: string;
+  digest: Record<DigestGroup, SupervisorEscalation[]>;
+  enabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const headingId = useId();
+  const bodyId = useId();
+  const total = digestSize(digest);
+  return (
+    <section aria-labelledby={headingId} className="min-w-0 rounded-lg border border-line bg-panel">
+      <h2 id={headingId} className="m-0 text-sm font-semibold">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen((v) => !v)}
+          className={cx(
+            "flex min-h-11 w-full cursor-pointer items-center justify-start gap-2 rounded-lg border-0 bg-transparent px-4 py-2",
+            "text-left font-semibold",
+            "hover:bg-neutral-tint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
+            open && "rounded-b-none",
+          )}
+        >
+          <Inbox aria-hidden="true" className="size-4 shrink-0 text-muted" />
+          Digest
+          <span className="rounded-full bg-neutral-tint px-2 text-xs font-semibold text-fg tabular-nums">{total}</span>
+          <ChevronDown
+            aria-hidden="true"
+            className={cx(
+              "ml-auto size-4 shrink-0 text-muted transition-transform motion-reduce:transition-none",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+      </h2>
+      <div id={bodyId} hidden={!open} className="border-t border-line p-4">
+        <p className={cx(MUTED, "mb-3")}>
+          Handled by the supervisor or not urgent. Nothing here counts as waiting on you.
+        </p>
+        {total === 0 ? (
+          <p className={MUTED}>The digest is empty.</p>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {DIGEST_GROUPS.filter((g) => digest[g.key].length > 0).map((g) => (
+              <DigestGroupSection key={g.key} title={g.title} hint={g.hint} count={digest[g.key].length}>
+                {g.key === "closed" ? (
+                  <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line bg-inset p-0">
+                    {digest.closed.map((e) => (
+                      <ClosedEscalationRow key={`${e.id}-${e.closedAt ?? ""}`} escalation={e} />
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    {digest[g.key].map((e) =>
+                      g.key === "answered" || g.key === "inHand" ? (
+                        <QuietEscalationCard
+                          key={e.id}
+                          supervisorId={supervisorId}
+                          escalation={e}
+                          enabled={enabled}
+                          kind={g.key}
+                        />
+                      ) : (
+                        <EscalationCard
+                          key={e.id}
+                          supervisorId={supervisorId}
+                          escalation={e}
+                          enabled={enabled}
+                          variant="digest"
+                        />
+                      ),
+                    )}
+                  </div>
+                )}
+              </DigestGroupSection>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function DigestGroupSection({ title, hint, count, children }: {
+  title: string;
+  hint: string;
+  count: number;
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="min-w-0">
+      <h3 id={headingId} className="m-0 flex items-center gap-2 text-[0.8125rem] font-semibold text-fg">
+        {title}
+        <span className="rounded-full bg-neutral-tint px-1.5 text-[0.6875rem] font-semibold text-fg tabular-nums">
+          {count}
+        </span>
+      </h3>
+      <p className={cx(MUTED, "mb-2 text-xs")}>{hint}</p>
+      {children}
+    </section>
+  );
+}
+
 /** How long until a future instant, coarsely ("in 3m"); "now" once it has passed. */
 function dueIn(iso: string, now: number): string {
   const t = Date.parse(iso);
@@ -1940,10 +2199,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
   const approvals = state?.pendingApprovals ?? [];
-  const escalations = state?.escalations ?? [];
-  const needsDecision = escalations.filter(isEscalationNeedsDecision);
-  const parked = escalations.filter(isEscalationParked);
-  const triaging = escalations.filter(isEscalationTriaging);
+  const { needsYou, digest, parked, triaging } = bucketEscalations(state?.escalations, state?.recentlyClosed);
   const unseenChat =
     tab === "chat"
       ? 0
@@ -1983,9 +2239,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
                 turn running
               </Pill>
             )}
-            {needsDecision.length > 0 && (
-              <Pill tone="warn" icon={TriangleAlert}>
-                {needsDecision.length} needs decision
+            {needsYou.length > 0 && (
+              <Pill tone="danger" icon={Siren}>
+                {needsYou.length} needs you
               </Pill>
             )}
           </h1>
@@ -2036,6 +2292,29 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
           {state ? "Reconnecting to the supervisor stream…" : "Connecting to the supervisor stream…"}
         </Banner>
       )}
+      <Panel
+        title="Needs you"
+        icon={Siren}
+        count={needsYou.length}
+        hot="danger"
+        className="mb-4"
+        bodyClassName={needsYou.length > 0 ? "p-4" : "px-4 py-3"}
+      >
+        {!state ? (
+          <p className={MUTED}>No runtime state yet: a sev1 shows here once the supervisor pushes its state.</p>
+        ) : needsYou.length > 0 ? (
+          <div className="[display:grid] grid-cols-[repeat(auto-fill,minmax(min(30rem,100%),1fr))] gap-3">
+            {needsYou.map((e) => (
+              <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
+            ))}
+          </div>
+        ) : (
+          <p className={MUTED}>
+            Nothing needs you now.
+            {digestSize(digest) > 0 && " The rest is in the digest and does not count as waiting."}
+          </p>
+        )}
+      </Panel>
       <div className="[display:grid] grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <Tabs.Root value={tab} onValueChange={onTabChange} className="flex min-w-0 flex-col">
           <Tabs.List aria-label="Supervisor views" className="mb-4 flex items-center gap-1 border-b border-line">
@@ -2092,17 +2371,6 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
             <ContextMeter meter={state?.context ?? null} />
             <Controls supervisorId={supervisorId} state={state} enabled={online} />
           </Panel>
-          <Panel title="Needs decision" icon={TriangleAlert} count={needsDecision.length} hot>
-            {needsDecision.length > 0 ? (
-              <div className="flex flex-col gap-3">
-                {needsDecision.map((e) => (
-                  <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
-                ))}
-              </div>
-            ) : (
-              <p className={MUTED}>Nothing is waiting on your decision.</p>
-            )}
-          </Panel>
           <Panel title="Approvals" icon={ShieldCheck} count={approvals.length} hot id={APPROVALS_ID}>
             {approvals.length > 0 ? (
               <div className="flex flex-col gap-3">
@@ -2129,6 +2397,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
               <p className={MUTED}>No worker questions are waiting on you.</p>
             )}
           </Panel>
+          <DigestPanel supervisorId={supervisorId} digest={digest} enabled={online} />
           {parked.length > 0 && (
             <Panel title="Parked" icon={CirclePause} count={parked.length}>
               <p className={cx(MUTED, "mb-3")}>Deferred on purpose; not counted as waiting on you.</p>
@@ -2161,7 +2430,8 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
 function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number }) {
   const approvals = s.pendingApprovals ?? 0;
   const subagents = s.inFlightSubagents ?? 0;
-  const escalations = s.openEscalations ?? 0;
+  const needsYou = s.needsYouEscalations ?? 0;
+  const digest = s.digestEscalations ?? 0;
   const parked = s.parkedEscalations ?? 0;
   const triaging = s.triagingEscalations ?? 0;
   return (
@@ -2178,10 +2448,17 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
               {plural(approvals, "pending approval")}
             </Pill>
           </li>
-          {s.openEscalations !== undefined && (
+          {needsYou > 0 && (
             <li>
-              <Pill tone={escalations > 0 ? "warn" : "neutral"} icon={TriangleAlert}>
-                {plural(escalations, "escalation")}
+              <Pill tone="danger" icon={Siren}>
+                {needsYou} needs you
+              </Pill>
+            </li>
+          )}
+          {s.digestEscalations !== undefined && (
+            <li>
+              <Pill tone="neutral" icon={Inbox}>
+                {digest} in digest
               </Pill>
             </li>
           )}
@@ -2213,7 +2490,7 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
 function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: string; questions: number }) {
   const live = isSupervisorLive(s);
   const adminToken = isSupervisorAdminToken(s);
-  const escalations = s.openEscalations ?? 0;
+  const needsYou = s.needsYouEscalations ?? 0;
   const nameId = useId();
   const used = s.contextTokens ?? 0;
   const high = s.contextHighTokens ?? 0;
@@ -2244,11 +2521,7 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
               Admin token
             </Pill>
           )}
-          {escalations > 0 && (
-            <Pill tone="warn" icon={TriangleAlert}>
-              needs decision
-            </Pill>
-          )}
+          {needsYou > 0 && <Sev1Badge />}
         </div>
         {!live && <DeleteSupervisor supervisor={s} label={label} />}
       </header>

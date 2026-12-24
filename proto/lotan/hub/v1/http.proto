@@ -141,6 +141,12 @@ message SupervisorInfo {
   // Role of the credential the supervisor authenticated with (e.g.
   // "supervisor" or "admin"); empty when unknown.
   string credential_role = 19;
+  // Escalations that need the operator now: needs_decision, sev1, not
+  // answered and checked. A subset of open_escalations.
+  int32 needs_you_escalations = 20;
+  // Escalations in the digest (open, not needs-you, not triaging, plus
+  // recently closed). Never counts as waiting.
+  int32 digest_escalations = 21;
 }
 
 // SupervisorList is every registered supervisor.

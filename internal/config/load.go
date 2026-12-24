@@ -138,10 +138,13 @@ func (l Layout) layersFor(explicit string, userOnly bool) ([]configLayer, error)
 // Load resolves the configuration for repoRoot, optionally layering an
 // explicitly named file on top. An empty explicit means "none given".
 //
-// Layers, lowest precedence first: built-in defaults, the user-global
-// ~/.lotan/config.toml (Layout.UserConfigPath), the root's committed
-// policy (.agents/lotan.toml), the home-local layer (Layout.LocalConfigPath),
-// $LOTAN_CONFIG, then explicit. The default state directory is
+// Layers, lowest precedence first: built-in defaults, the shareable
+// user-global overlay ~/.lotan/overlay/config.toml, the machine-local
+// user-global ~/.lotan/config.toml (Layout.UserConfigPath), the root's
+// committed policy (.agents/lotan.toml), the shareable per-repository
+// overlay ~/.lotan/overlay/repos/<key>/config.toml, the home-local layer
+// (Layout.LocalConfigPath), $LOTAN_CONFIG, then explicit (see
+// Layout.LayerPaths). The default state directory is
 // Layout.DefaultStateDir. Before any layer is read, Load resolves the layout
 // and refuses while legacy per-checkout state exists (CheckLegacy), so no
 // path activates beside it and nothing falls back to the repository-local

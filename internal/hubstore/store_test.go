@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -60,6 +61,63 @@ func TestPostgresContract(t *testing.T) {
 		t.Skip("LOTAN_TEST_POSTGRES_DSN not set")
 	}
 	runContract(t, postgresBackend(dsn))
+}
+
+// TestPostgresConcurrentOpenMigratesOnce: stores opened at the same moment on
+// a fresh Postgres schema, each its own connection pool as separate replicas
+// would be, all migrate without error and record every version exactly once
+// (lotan-71za: unserialized migrations raced creating schema_migrations).
+func TestPostgresConcurrentOpenMigratesOnce(t *testing.T) {
+	base := os.Getenv("LOTAN_TEST_POSTGRES_DSN")
+	if base == "" {
+		t.Skip("LOTAN_TEST_POSTGRES_DSN not set")
+	}
+	ctx := t.Context()
+	admin, err := sql.Open("pgx", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	schema := fmt.Sprintf("hubstore_conc_%d", time.Now().UnixNano())
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create scratch schema: %v", err)
+	}
+	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE") })
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	dsn := u.String()
+
+	const replicas = 6
+	start := make(chan struct{})
+	errs := make([]error, replicas)
+	var wg sync.WaitGroup
+	for i := range replicas {
+		wg.Go(func() {
+			<-start
+			s, err := Open(ctx, Config{Driver: DriverPostgres, DSN: dsn})
+			if err == nil {
+				err = s.Close()
+			}
+			errs[i] = err
+		})
+	}
+	close(start)
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("concurrent Open on a fresh schema: %v", err)
+	}
+	var rows, latest int
+	if err := admin.QueryRowContext(ctx, "SELECT COUNT(*), MAX(version) FROM "+schema+".schema_migrations").Scan(&rows, &latest); err != nil {
+		t.Fatal(err)
+	}
+	if want := len(SchemaVersions()); rows != want || latest != LatestSchemaVersion() {
+		t.Fatalf("schema_migrations holds %d rows, latest v%d; want each of the %d versions once up to v%d", rows, latest, want, LatestSchemaVersion())
+	}
 }
 
 func runContract(t *testing.T, open backend) {

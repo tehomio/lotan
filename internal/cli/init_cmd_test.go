@@ -553,3 +553,44 @@ func TestInitRefusesAnUnsafeHome(t *testing.T) {
 	home, outside := unsafeHomeEnv(t)
 	wantUnsafeHomeRefused(t, home, outside, "--repo", outside, "init", "--yes")
 }
+
+// Source-scope init treats a refused config layer as consumer init does: an unsafe home layer
+// exits 2 naming it before anything is written, and a layer that is safe but does not load
+// exits 2 naming it, never only telemetry's "config-error".
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation
+func TestInitSourceScopeRefusesARefusedConfigLayer(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		mode       os.FileMode
+		written    bool
+		want       string
+	}{
+		{name: "unsafe layer", body: "poll_interval_seconds = 5\n", mode: 0o644, want: "refusing the user-global config layer"},
+		{name: "invalid layer", body: "[worker\n", mode: 0o600, written: true, want: "the configuration does not load"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, home := initScopeEnv(t, false)
+			layer := filepath.Join(home, ".lotan", "overlay", "config.toml")
+			if err := os.MkdirAll(filepath.Dir(layer), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(home, ".lotan"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(layer, []byte(tc.body), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(layer, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			initSeams(t, false, initFailReader{t})
+			code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...)
+			if code != exitError || !strings.Contains(errs, layer) || !strings.Contains(errs, tc.want) {
+				t.Fatalf("code=%d stderr=%q, want exit %d naming %s and %q", code, errs, exitError, layer, tc.want)
+			}
+			if _, err := os.Lstat(filepath.Join(repo, ".lotan")); (err == nil) != tc.written {
+				t.Fatalf("checkout .lotan present=%v, want %v", err == nil, tc.written)
+			}
+		})
+	}
+}

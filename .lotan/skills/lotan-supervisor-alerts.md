@@ -4,11 +4,11 @@ description: Diagnose firing Grafana and GitHub CI/drift alerts via an isolated 
 disable-model-invocation: true
 ---
 
-# Supervisor alert watch — diagnose, file, escalate
+# Supervisor alert watch — diagnose, file, escalate only a sev1
 
 *Secondary skill of [`lotan-supervisor`](./lotan-supervisor.md). Isolated
 read-only diagnosis first; every mutation is a governed hub bead or escalation
-record.*
+record. Only a sev1 goes to the person.*
 
 <when-to-use>
 
@@ -58,7 +58,10 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
    read messages newer than the watermark. HTTP feeds and Grafana webhooks
    arrive directly as `new-alert` or `alert-recurring-noise` wakes. Any other
    unhandled transport: report once that no reference covers it and move on.
-   - **Unavailable or unroutable source (never skip silently):** if an MCP
+   - **Unavailable or unroutable source (never skip silently). If alerts cannot
+     be read at all, that is a sev1** (nothing else would report an outage);
+     raise it only when a poll really fails, never because a server is merely
+     missing from your own session's configuration while polls succeed. If an MCP
      source's server is missing/unavailable in this session
      (`mcp-server-missing`), authentication/credentials fail (`auth-failed`),
      or no target repository can be resolved because `repo`, `target_repo`, and
@@ -67,7 +70,7 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
      deduplicated escalation (deduplicated on `flow+kind+target`, sharing the
      same `alert-source-unavailable` kind as `AlertsFlow` and the startup MCP
      check):
-     `lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target "<source>|<reason>" --summary "<one line>" --diagnosis "<what failed>" --recommendation "<operator fix>" --json`
+     `lotan supervisor escalation record --flow alerts --kind alert-source-unavailable --target "<source>|<reason>" --at-risk production --impact "alerts cannot be read, so an outage would go unreported" --cause "alert:<source>|unavailable" --summary "<one line>" --diagnosis "<what failed>" --recommendation "<operator fix>" --json`
      (`record` updates an existing open record in place; always quote
      `"<source>|<reason>"`). Do not file a bead, probe other endpoints, or
      guess a replacement server or repo.
@@ -101,9 +104,22 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
    - Wait for its evidence report before mutating any bead or escalation. If the
      current environment cannot spawn a subagent and no diagnostic subagent
      report is already present, state the exact read-only `capable`-tier
-     diagnostic brief and stop without writing a bead.
+     diagnostic brief and stop without writing a bead or an escalation. The hub
+     already raises a firing `critical` alert as a sev1 by itself, so waiting
+     for the evidence never hides one; enrich it with `escalation update` once
+     the report is in.
 3. **Classify** the alert as `open` (firing now), `noisy`, `flaky`, or
-   `flapping` from the live evidence and occurrence history.
+   `flapping` from the live evidence and occurrence history. Then judge its
+   severity from the facts, not from the channel or the flow:
+   - **sev1** (raised once the evidence confirms it): production down or about
+     to be, data or redundancy at risk (a failing disk, a degraded pool), an
+     active security exposure, or a stuck release or deploy blocking everything
+     else. A firing `critical`, `emergency` or `page` alert is a sev1 unless
+     the evidence shows nothing is at risk.
+   - **Everything else** (a warning, noise, drift that passed): fix it, or file
+     and drain the bead, follow it to the end and list it in the digest. A
+     resolved or stopped alert needs no decision: `escalation resolve
+     --cause-gone`.
 4. **File or update the bead on the hub** (you never run `bd`, `gh`, `ssh` or
    `terraform` yourself; only the read-only subagent does):
    - **New alert (`new-alert`, no open bead):** run `lotan supervisor bead
@@ -135,24 +151,35 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
      - `bead-only`, or priority worse than `max_drain_priority`: file without
        `--drain` and report it.
    - **Durable escalation record (mandatory, never prose-only):** always record
-     or update a hub escalation whenever an alert bead is labelled
-     `needs-human`, represents a held CI/Terraform drift plan, or triggers
-     `alert-recurring-noise`:
+     or update a hub escalation whenever an alert is a sev1, or its bead is
+     labelled `needs-human`, represents a held CI/Terraform drift plan, or
+     triggers `alert-recurring-noise`; only a sev1 reaches the person.
      - If the wake summary carries `[escalation <id>]`, run `lotan supervisor
        escalation update --diagnosis "<live evidence root cause>"
-       --recommendation "<next step>" --bead <bead-id> --json <id>`.
+       --recommendation "<the one thing to do>" --bead <bead-id> [SEVERITY
+       FACTS] --json <id>`.
      - Otherwise run `lotan supervisor escalation record --kind
        <alert-needs-human|alert-held-plan|alert-recurring-noise> --flow alerts
-       --repo R --target <bead-id> --bead <bead-id> --summary "<one line>"
-       --diagnosis "<live evidence root cause>" --recommendation "<next step>"
-       --json`.
+       --repo R --target <bead-id> --bead <bead-id> --summary "<what
+       happened>" --diagnosis "<live evidence root cause>" --recommendation
+       "<the one thing to do>" [SEVERITY FACTS] --json`.
+     - **Severity facts**, from the live evidence: `--at-risk
+       production|data|redundancy|security|release` (repeatable) with `--impact
+       "<what is at risk>"`, `--alert-severity <the alert's own word>`,
+       `--alert-state firing|resolved`, `--condition-rank N` (higher is worse:
+       1 for one failing disk, 2 for a second) and `--cause alert:<source>|<key>`
+       (the `fingerprint` key) so the escalation closes once the alert resolves.
+       A failing disk in a pool: `--at-risk redundancy --impact "pool has lost
+       redundancy" --recommendation "replace disk sdX"`.
 
 ## Wake exceptions
 
 - `new-alert`: delegate to the isolated read-only `capable`-tier diagnostic
-  subagent, classify, file via `lotan supervisor bead create` (admitting only
-  when guardrails and `drain_mode`/`max_drain_priority` allow), and record a
-  durable escalation if `needs-human` or held-plan.
+  subagent, classify and judge severity, file via `lotan supervisor bead
+  create` (admitting only when guardrails and `drain_mode`/`max_drain_priority`
+  allow), and record a durable escalation if sev1, `needs-human` or held-plan.
+  Record a sev1 once the report confirms what is at risk (`--at-risk`,
+  `--impact`, `--recommendation`).
 - `alert-recurring-noise`: delegate to the isolated read-only `capable`-tier
   diagnostic subagent, compare live evidence against the open bead
   (`facts.bead`, `occurrences_since_wake`, `total_occurrences`, `last_wake_at`),
@@ -202,9 +229,10 @@ Follow it with one line per skipped source.
   writes.
 - Never file or update a bead before the isolated read-only `capable`-tier
   diagnostic subagent returns live evidence.
-- Never leave a `needs-human`, held-plan, `alert-recurring-noise`, or
+- Never leave a sev1, `needs-human`, held-plan, `alert-recurring-noise`, or
   unavailable/unroutable alert source only in chat prose; always call `lotan
-  supervisor escalation record|update`.
+  supervisor escalation record|update` (a sev1 with `--at-risk`, `--impact`,
+  `--recommendation`); never present a non-sev1 alert as waiting.
 - Never drain a `needs-human`, held-plan, or `never_unattended` bead, and never
   raise `drain_mode` beyond what the document allows.
 - An MCP server, credential, transport, or target-repo routing failure: record
