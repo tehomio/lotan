@@ -899,70 +899,47 @@ func securityIngestSource(r *http.Request) (string, bool) {
 }
 
 // authenticateSecurityIngest applies scoped authentication for
-// POST /api/v1/security/ingest/{source}. Regular hub credentials are resolved
-// first (RoleAdmin allowed, RoleSupervisor allowed when authorized for source
-// and target repo, RoleWorker refused 403). If no regular principal matched and
-// a Bearer token is present, SecurityWebhooks.Authenticate is checked strictly
-// for this route and source. Webhook secrets are never consulted by
-// httpPrincipal or grpcPrincipal.
+// POST /api/v1/security/ingest/{source}. With configured security webhooks it
+// is authenticateWebhookRoute: an all-repository admin passes, a
+// repository-scoped admin or supervisor passes when its scope AllowsSupervisor
+// accepts the source, a worker gets 403, and only then is a Bearer token
+// checked as the source's webhook secret. Without them the route admits hub
+// credentials only (no webhook secret exists): an all-repository admin, and a
+// repository-scoped admin or supervisor whose scope handleSecurityIngest then
+// checks against the target repository. Webhook secrets are never consulted
+// by httpPrincipal or grpcPrincipal.
 func (s *Server) authenticateSecurityIngest(w http.ResponseWriter, r *http.Request, source string) (*http.Request, bool) {
+	audit := func(r *http.Request, source, outcome, reason string, detail any) {
+		s.auditSecurityIngest(r, "", source, outcome, reason, detail)
+	}
+	if s.opts.SecurityWebhooks != nil {
+		return s.authenticateWebhookRoute(w, r, source, webhookRoute{
+			label: "security ingest webhook", handler: s.opts.SecurityWebhooks, audit: audit,
+		})
+	}
 	p, err := s.auth.httpPrincipal(r)
 	switch {
 	case errors.Is(err, errStore):
 		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 		return r, false
-	case err == nil:
-		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
-		switch p.Role {
-		case RoleAdmin:
-			return r, true
-		case RoleWorker:
-			s.auditSecurityIngest(r, "", source, AuditDenied, errForbiddenWorker.Error(), nil)
-			writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
-			return r, false
-		case RoleSupervisor:
-			if s.opts.SecurityWebhooks != nil {
-				allowed, aerr := s.opts.SecurityWebhooks.AllowsSupervisor(r.Context(), source, p.AllowsRepo)
-				if aerr != nil {
-					s.log.Warn("security ingest supervisor authorization failed", "source", source, "err", aerr)
-					s.auditSecurityIngest(r, "", source, AuditFailed, "supervisor authorization error", nil)
-					writeError(w, http.StatusServiceUnavailable, "unavailable", "security ingest authorization unavailable")
-					return r, false
-				}
-				if !allowed {
-					msg := fmt.Sprintf("supervisor token is not authorized for security ingest source %q", source)
-					s.auditSecurityIngest(r, "", source, AuditDenied, msg, nil)
-					writeError(w, http.StatusForbidden, "forbidden", msg)
-					return r, false
-				}
-			}
-			return r, true
-		default:
-			s.auditSecurityIngest(r, "", source, AuditDenied, errForbiddenSupervisor.Error(), nil)
-			writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
-			return r, false
-		}
+	case err != nil:
+		audit(r, source, AuditDenied, ErrUnauthenticated.Error(), nil)
+		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
+		return r, false
 	}
-
-	if s.opts.SecurityWebhooks != nil {
-		if tok, ok := bearer(r.Header.Get("Authorization")); ok && tok != "" {
-			matched, aerr := s.opts.SecurityWebhooks.Authenticate(r.Context(), source, tok)
-			if aerr != nil {
-				s.log.Warn("security webhook authentication failed", "source", source, "err", aerr)
-				s.auditSecurityIngest(r, "", source, AuditFailed, "webhook authentication error", nil)
-				writeError(w, http.StatusServiceUnavailable, "unavailable", "security webhook authentication unavailable")
-				return r, false
-			}
-			if matched {
-				wp := Principal{Role: RoleWebhook, Name: "webhook:" + source}
-				return r.WithContext(context.WithValue(r.Context(), principalKey{}, wp)), true
-			}
-		}
+	r = withRequestActor(r, p)
+	switch p.Role {
+	case RoleAdmin, RoleSupervisor:
+		return r, true
+	case RoleWorker:
+		audit(r, source, AuditDenied, errForbiddenWorker.Error(), nil)
+		writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
+		return r, false
+	default:
+		audit(r, source, AuditDenied, errForbiddenSupervisor.Error(), nil)
+		writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+		return r, false
 	}
-
-	s.auditSecurityIngest(r, "", source, AuditDenied, ErrUnauthenticated.Error(), nil)
-	writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
-	return r, false
 }
 
 // requireHuman is the reusable guard for human-only endpoints (token admin,

@@ -325,10 +325,14 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", msg)
 	}
 
+	// An all-repository admin is the only caller told a repository is
+	// unknown; a repository-scoped admin token is held to its repositories
+	// like a supervisor token (#740).
+	allRepoAdmin := p.Role == RoleAdmin && p.AllowsRepo("")
 	repo, err := resolveSecurityRepo(r.Context(), st, repoRef)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		if p.Role != RoleAdmin {
+		if !allRepoAdmin {
 			// Indistinguishable from an unauthorized repo: no existence oracle
 			// (matches supervisorRepoAllowed).
 			denyRepo()
@@ -345,7 +349,7 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 
 	// Enforce per-repo authorization for RoleSupervisor and RoleWebhook principals.
 	switch p.Role {
-	case RoleSupervisor:
+	case RoleAdmin, RoleSupervisor:
 		if !p.AllowsRepo(repo.RepoName) {
 			denyRepo()
 			return
@@ -552,10 +556,66 @@ func (s *Server) auditSecurityIngest(r *http.Request, hubRepoID, source, outcome
 	}
 }
 
+// securityReadRepo resolves {repoId} for the security read routes and checks
+// it against the token's repository scope for every role
+// (principalAllowsHubRepo), on top of the middleware gates. A store error
+// answers 500 without its text.
+func (s *Server) securityReadRepo(w http.ResponseWriter, r *http.Request) (hubstore.Store, hubstore.Repo, bool) {
+	st := s.tokenStore(w)
+	if st == nil {
+		return nil, hubstore.Repo{}, false
+	}
+	repo, err := st.GetRepo(r.Context(), r.PathValue("repoId"))
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.ScrubLine(r.PathValue("repoId"), 128))
+		return nil, hubstore.Repo{}, false
+	case err != nil:
+		s.log.Error("security read failed", "op", "get repo", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", "repository lookup failed")
+		return nil, hubstore.Repo{}, false
+	}
+	switch allowed, aerr := principalAllowsHubRepo(r, st, repo.HubRepoID); {
+	case aerr != nil:
+		s.log.Error("security read failed", "op", "repo scope", "err", aerr)
+		writeError(w, http.StatusInternalServerError, "internal", "repository lookup failed")
+		return nil, hubstore.Repo{}, false
+	case !allowed:
+		writeError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", repo.HubRepoID))
+		return nil, hubstore.Repo{}, false
+	}
+	return st, repo, true
+}
+
+// securityActionRepo is securityReadRepo for the audited mutation routes: a
+// token outside the repository is refused 403 and audited denied.
+func (s *Server) securityActionRepo(w http.ResponseWriter, r *http.Request, action string) (hubstore.Store, hubstore.Repo, bool) {
+	st := s.tokenStore(w)
+	if st == nil {
+		return nil, hubstore.Repo{}, false
+	}
+	repo, err := st.GetRepo(r.Context(), r.PathValue("repoId"))
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		writeError(w, http.StatusNotFound, "repo-not-found", "no such hub repository: "+security.ScrubLine(r.PathValue("repoId"), 128))
+		return nil, hubstore.Repo{}, false
+	case err != nil:
+		s.log.Error("security action failed", "action", action, "op", "get repo", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", "repository lookup failed")
+		return nil, hubstore.Repo{}, false
+	}
+	if p, has := PrincipalFrom(r.Context()); !has || !p.AllowsRepo(repo.RepoName) {
+		msg := fmt.Sprintf("token is not authorized for repository %q", repo.HubRepoID)
+		s.deny(w, r, AuditEvent{Repo: repo.HubRepoID, Action: action}, http.StatusForbidden, "forbidden", msg)
+		return nil, hubstore.Repo{}, false
+	}
+	return st, repo, true
+}
+
 // ---- Route 2: GET /api/v1/repos/{repoId}/security/summary ------------------
 
 func (s *Server) handleSecuritySummary(w http.ResponseWriter, r *http.Request) {
-	st, repo, ok := s.repoOr404(w, r)
+	st, repo, ok := s.securityReadRepo(w, r)
 	if !ok {
 		return
 	}
@@ -613,7 +673,7 @@ func (s *Server) handleSecuritySummary(w http.ResponseWriter, r *http.Request) {
 // ---- Route 3: GET /api/v1/repos/{repoId}/security/findings -----------------
 
 func (s *Server) handleSecurityFindings(w http.ResponseWriter, r *http.Request) {
-	st, repo, ok := s.repoOr404(w, r)
+	st, repo, ok := s.securityReadRepo(w, r)
 	if !ok {
 		return
 	}
@@ -662,7 +722,7 @@ func (s *Server) handleSecurityFindings(w http.ResponseWriter, r *http.Request) 
 // ---- Route 4: GET /api/v1/repos/{repoId}/security/findings/{findingId} -----
 
 func (s *Server) handleSecurityFindingGet(w http.ResponseWriter, r *http.Request) {
-	st, repo, ok := s.repoOr404(w, r)
+	st, repo, ok := s.securityReadRepo(w, r)
 	if !ok {
 		return
 	}
@@ -695,7 +755,7 @@ var validRotationStatuses = []string{
 }
 
 func (s *Server) handleSecurityRotations(w http.ResponseWriter, r *http.Request) {
-	st, repo, ok := s.repoOr404(w, r)
+	st, repo, ok := s.securityReadRepo(w, r)
 	if !ok {
 		return
 	}
@@ -745,7 +805,7 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireHuman(w, r) {
 		return
 	}
-	st, repo, ok := s.actionRepo(w, r, actionSecurityRotate)
+	st, repo, ok := s.securityActionRepo(w, r, actionSecurityRotate)
 	if !ok {
 		return
 	}
@@ -910,7 +970,7 @@ func rotationStatusFromResult(res hubrotate.Result, err error) string {
 // ---- Route 7: POST /api/v1/repos/{repoId}/security/audit -------------------
 
 func (s *Server) handleSecurityAudit(w http.ResponseWriter, r *http.Request) {
-	_, repo, ok := s.actionRepo(w, r, actionSecurityAudit)
+	_, repo, ok := s.securityActionRepo(w, r, actionSecurityAudit)
 	if !ok {
 		return
 	}
@@ -921,8 +981,13 @@ func (s *Server) handleSecurityAudit(w http.ResponseWriter, r *http.Request) {
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionSecurityAudit, Target: repo.HubRepoID}
 	audit, err := s.opts.SecurityAuditor.TriggerAudit(r.Context(), repo)
 	if err != nil {
+		// The audit trail keeps the scrubbed cause; the answer names none,
+		// since it may carry store error text.
 		safeErr := security.ScrubLine(err.Error(), 256)
-		s.fail(w, r, ev, http.StatusBadGateway, "audit-error", safeErr)
+		s.log.Warn("security audit failed", "repo", repo.HubRepoID, "err", safeErr)
+		ev.Outcome, ev.Reason = AuditFailed, safeErr
+		s.auditBestEffort(r, ev)
+		writeError(w, http.StatusBadGateway, "audit-error", "security audit failed")
 		return
 	}
 	ev.Target = audit.AuditID
