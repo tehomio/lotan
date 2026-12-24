@@ -1393,6 +1393,12 @@ func (c *ReleaseController) PlanAuthorization(ctx context.Context, repo hubstore
 
 // planAuthorization is what r's run authorizes now.
 func (r *rcRun) planAuthorization() (*releasetrain.PlanAuthorization, error) {
+	return r.planAuthorizationOf(false)
+}
+
+// planAuthorizationOf is what r's run authorizes now; rollback is set for
+// the run's own revert, which no migration collision stops (planHeld).
+func (r *rcRun) planAuthorizationOf(rollback bool) (*releasetrain.PlanAuthorization, error) {
 	run, plan, control := r.run, r.plan, r.control
 	in, err := r.digestInput()
 	if err != nil {
@@ -1400,7 +1406,7 @@ func (r *rcRun) planAuthorization() (*releasetrain.PlanAuthorization, error) {
 	}
 	// A plan a person froze or cancelled, or a migration collision, takes
 	// the approval away from every merge the plan covers.
-	held, err := r.planHeld()
+	held, err := r.planHeld(rollback)
 	if err != nil {
 		return nil, err
 	}

@@ -471,11 +471,15 @@ func (r *rcRun) rollingBack() {
 // rollbackWaits reports, records as rb's wait reason and escalates a
 // person's decision that stops the rollback before it acts: an admin who
 // owns the release (repairing production by hand), a release hold a person
-// set, or a frozen or cancelled plan. The hub opens, merges and publishes
-// nothing until the person lets it.
+// set, or the run's own plan frozen or cancelled. No migration collision
+// stops it, and a run a person cancelled or resumed reverts nothing more.
+// The hub opens, merges and publishes nothing until the person lets it.
 func (r *rcRun) rollbackWaits(rb *rcStep, repo hubstore.Repo) bool {
-	why, err := r.personNo(repo)
-	if err != nil {
+	why, err := r.personNo(true, repo)
+	switch {
+	case errors.Is(err, errRunMoved):
+		return true // a person cancelled or resumed it: nothing is written
+	case err != nil:
 		why = "reading the release's owner, holds and plan: " + scrubError(err)
 	}
 	if why == "" {
@@ -543,7 +547,7 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 		r.wait(rb, fmt.Sprintf("rollback %s#%d waits for green checks", repo.HubRepoID, pr.Number))
 		return false
 	}
-	auth, err := r.authorization(pr.Number)
+	auth, err := r.authorizationOf(true, pr.Number)
 	if err != nil {
 		r.fail("run %s: %w", r.run.RunID, err)
 		return false
@@ -756,9 +760,9 @@ func (r *rcRun) retrying() {
 			continue
 		}
 		nOpen++
-		if !slices.Contains(f.detail.FixPRs, pr.Number) {
-			f.detail.FixPRs, changed = append(f.detail.FixPRs, pr.Number), true
-		}
+		// A fix pull request becomes the run's fix (passing its hold) only
+		// once its change is read and checked: one whose files cannot be
+		// read waits unstored.
 		change, err := r.fixChange(pr.Number)
 		if err != nil {
 			r.wait(f, scrubError(err))
@@ -771,6 +775,10 @@ func (r *rcRun) retrying() {
 				f.detail.RefusedPRs = append(f.detail.RefusedPRs, pr.Number)
 			}
 			stops = append(stops, st...)
+			continue
+		}
+		if !slices.Contains(f.detail.FixPRs, pr.Number) {
+			f.detail.FixPRs, changed = append(f.detail.FixPRs, pr.Number), true
 		}
 	}
 	if len(stops) > 0 {

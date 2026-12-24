@@ -271,9 +271,15 @@ func (r *rcRun) defaultBranch() string {
 // in repo; extra are pull requests of another repository the run covers
 // (a companion, the rollout or its revert).
 func (r *rcRun) authorization(extra ...int) (*releasetrain.PlanAuthorization, error) {
+	return r.authorizationOf(false, extra...)
+}
+
+// authorizationOf is authorization; rollback is set for the run's own
+// revert, which no migration collision stops (planHeld).
+func (r *rcRun) authorizationOf(rollback bool, extra ...int) (*releasetrain.PlanAuthorization, error) {
 	// Built from this run itself, never from whichever live run the
 	// repository's other managers follow.
-	a, err := r.planAuthorization()
+	a, err := r.planAuthorizationOf(rollback)
 	if err != nil {
 		return nil, err
 	}
@@ -330,13 +336,18 @@ func (r *rcRun) otherHold(rt hubstore.ReleaseTrain, hold releasetrain.Hold) bool
 
 // personSaysNo re-reads, directly before the run merges, reverts, dispatches
 // or publishes anything, what a person may have decided since this pass
-// began: an admin's ownership of the release, a release hold a person set on
-// the released repository or on repos, and a frozen, cancelled or colliding
-// plan. It records the reason as s's wait and reports true when the run must
-// not act; anything it cannot read counts as a no.
+// began: the run itself (a cancel or resume), an admin's ownership of the
+// release, a release hold a person set on the released repository or on
+// repos, and a frozen, cancelled or colliding plan. It records the reason as
+// s's wait and reports true when the run must not act; anything it cannot
+// read counts as a no. A run a person moved is left untouched: nothing is
+// written to it.
 func (r *rcRun) personSaysNo(s *rcStep, repos ...hubstore.Repo) bool {
-	why, err := r.personNo(repos...)
-	if err != nil {
+	why, err := r.personNo(false, repos...)
+	switch {
+	case errors.Is(err, errRunMoved):
+		return true
+	case err != nil:
 		why = "reading the release's owner, holds and plan: " + scrubError(err)
 	}
 	if why == "" {
@@ -346,9 +357,22 @@ func (r *rcRun) personSaysNo(s *rcStep, repos ...hubstore.Repo) bool {
 	return true
 }
 
+// errRunMoved is personNo's answer when the stored run is no longer in the
+// state and attempt this pass acts for: a person cancelled or resumed it.
+var errRunMoved = errors.New("the release run moved")
+
 // personNo is why a person's decision stops the run now ("" when none); it
-// refreshes r.plan.
-func (r *rcRun) personNo(repos ...hubstore.Repo) (string, error) {
+// refreshes r.plan. A run whose stored state or attempt moved since this
+// pass read it returns errRunMoved. rollback is set for the rollback's own
+// actions, which no migration collision stops (planHeld).
+func (r *rcRun) personNo(rollback bool, repos ...hubstore.Repo) (string, error) {
+	live, err := r.c.o.Store.GetReleaseRun(r.ctx, r.run.RunID)
+	if err != nil {
+		return "", fmt.Errorf("re-reading the run: %w", err)
+	}
+	if live.State != r.run.State || live.Attempt != r.run.Attempt {
+		return "", fmt.Errorf("%w: release run %s is now %s (attempt %d)", errRunMoved, r.run.RunID, live.State, live.Attempt)
+	}
 	switch rec, err := r.c.o.Store.GetReleaseOwner(r.ctx, r.repo.HubRepoID); {
 	case errors.Is(err, hubstore.ErrNotFound):
 	case err != nil:
@@ -375,25 +399,35 @@ func (r *rcRun) personNo(repos ...hubstore.Repo) (string, error) {
 		return "", err
 	}
 	r.plan = plan
-	return r.planHeld()
+	return r.planHeld(rollback)
 }
 
 // planHeld is why r's plan authorizes nothing now ("" when it does): a
 // person froze or cancelled it, or it or another open plan of the
-// repository has an unresolved migration collision.
-func (r *rcRun) planHeld() (string, error) {
+// repository has an unresolved migration collision. Another plan that is
+// frozen holds nothing: it ships nothing until it thaws, and it may be
+// frozen by this very run's failed soak. The rollback (rollback set) only
+// reverts what the run shipped, so no collision stops it.
+func (r *rcRun) planHeld(rollback bool) (string, error) {
 	switch r.plan.State {
 	case hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled:
 		return "release plan " + r.plan.PlanID + " is " + r.plan.State, nil
+	}
+	if rollback {
+		return "", nil
 	}
 	plans, err := r.c.o.Store.ListReleasePlans(r.ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID})
 	if err != nil {
 		return "", fmt.Errorf("listing release plans: %w", err)
 	}
 	for _, p := range append([]hubstore.ReleasePlan{r.plan}, plans...) {
-		if strings.TrimSpace(p.CollisionError) != "" && p.State != hubstore.ReleasePlanReleased && p.State != hubstore.ReleasePlanCancelled {
-			return "release plan " + p.PlanID + " has an unresolved migration collision: " + p.CollisionError, nil
+		switch {
+		case strings.TrimSpace(p.CollisionError) == "",
+			p.State == hubstore.ReleasePlanReleased, p.State == hubstore.ReleasePlanCancelled,
+			p.State == hubstore.ReleasePlanFrozen && p.PlanID != r.plan.PlanID:
+			continue
 		}
+		return "release plan " + p.PlanID + " has an unresolved migration collision: " + p.CollisionError, nil
 	}
 	return "", nil
 }
@@ -1895,7 +1929,7 @@ func (r *rcRun) publishEarly(steps []rcStep, s *rcStep) {
 	if group == "" || !r.pol.Fleet || r.c.o.Fleet == nil || s.detail.EarlyGeneration > 0 {
 		return
 	}
-	if why, err := r.personNo(); err != nil || why != "" {
+	if why, err := r.personNo(false); err != nil || why != "" {
 		return // the soak's own wait reason stays; the next tick asks again
 	}
 	version, _ := releasedVersion(steps)
