@@ -44,7 +44,9 @@ const (
 var heldDrainLabels = []string{"needs-spec", "needs-human", "no-auto"}
 
 // heldDrainLabel returns the first label whose tokens include a held drain
-// label or a consent label.
+// label or a consent label, or else the first label carrying a control
+// character (selection.ControlBearingLabels), which hubclient.Actions.DrainAdd
+// refuses too.
 func heldDrainLabel(labels []string) (string, bool) {
 	for _, l := range labels {
 		for tok := range selection.LabelTokens(l) {
@@ -52,6 +54,9 @@ func heldDrainLabel(labels []string) (string, bool) {
 				return l, true
 			}
 		}
+	}
+	if bad := selection.ControlBearingLabels(labels); len(bad) > 0 {
+		return bad[0], true
 	}
 	return "", false
 }

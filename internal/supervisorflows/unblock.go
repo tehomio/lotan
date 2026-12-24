@@ -400,7 +400,7 @@ func (u *unblockRun) admitBlockers(ctx context.Context, c UnblockClient) {
 		}
 		first := group[0]
 		if slices.ContainsFunc(group, func(b UnblockBlocked) bool {
-			return b.BlockerNeverUnattended || carriesLabel(b.BlockerLabels, unblockHeldLabels)
+			return b.BlockerNeverUnattended || carriesHeldLabel(b.BlockerLabels)
 		}) {
 			continue
 		}
@@ -459,9 +459,22 @@ func (u *unblockRun) wakeHeld(c UnblockClient, blocker, held string, labels, bea
 		map[string]any{"blocker": blocker, "beads": slices.Clone(beadIDs), "held": held, "labels": slices.Clone(labels)})
 }
 
-// carriesLabel reports whether labels holds one of want exactly.
-func carriesLabel(labels, want []string) bool {
-	return slices.ContainsFunc(labels, func(l string) bool { return slices.Contains(want, l) })
+// carriesHeldLabel reports whether any label carries an unblockHeldLabels
+// label, matched as selection.LabelTokens like the scheduler's gates and the
+// hub's drain admission (so `Needs-Human` or `state:needs-human` hold too),
+// or a control character, which the drain admission refuses as well.
+func carriesHeldLabel(labels []string) bool {
+	if len(selection.ControlBearingLabels(labels)) > 0 {
+		return true
+	}
+	for _, l := range labels {
+		for tok := range selection.LabelTokens(l) {
+			if slices.Contains(unblockHeldLabels, tok) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // carriesConsentLabel reports whether any label carries a consent label

@@ -109,6 +109,8 @@ func TestUnblockAdmitsOnlyEligibleBlockers(t *testing.T) {
 		open("e", "up4", func(b *UnblockBlocked) { b.BlockerNeverUnattended = true }),
 		open("f", "up5", func(b *UnblockBlocked) { b.BlockerOpen = false }),
 		open("g", "up6", func(b *UnblockBlocked) { b.BlockerAdmitted = true }),
+		open("h", "up7", func(b *UnblockBlocked) { b.BlockerLabels = []string{"Needs-Human"} }),
+		open("i", "up8", func(b *UnblockBlocked) { b.BlockerLabels = []string{"state:needs-spec"} }),
 	}})
 	if ws := h.tick(t); len(ws) != 0 {
 		t.Fatalf("admission woke the LLM: %+v", ws)
