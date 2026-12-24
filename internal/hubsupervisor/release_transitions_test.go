@@ -334,6 +334,7 @@ var planRoutes = []planEventRoute{
 var hubOnlyPlanEvents = []releaseplan.Event{
 	releaseplan.EventRequestPlanApproval, releaseplan.EventAutoAdmit, releaseplan.EventAutoPromote,
 	releaseplan.EventRejectPromote, releaseplan.EventReleased, releaseplan.EventRecordWaiting,
+	releaseplan.EventRetry, releaseplan.EventCarryPromote, releaseplan.EventUnfreeze,
 }
 
 // soakEvents are driven by POST soak-result (supervisor and admins) or the

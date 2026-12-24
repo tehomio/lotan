@@ -1,0 +1,712 @@
+package hubsupervisor
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// ---- failure (design §9) ----
+
+// fixStep is the attempt's fix bookkeeping step, nil when none is stored.
+func fixStep(steps []rcStep) *rcStep {
+	for i := range steps {
+		if steps[i].row.Kind == stepKindFix {
+			return &steps[i]
+		}
+	}
+	return nil
+}
+
+func maxSeq(steps []rcStep) int {
+	n := 0
+	for _, s := range steps {
+		n = max(n, s.row.Seq)
+	}
+	return n
+}
+
+// addStep stores a bookkeeping step (rollback or fix) after the attempt's
+// table and returns it; an existing one of that kind is returned instead.
+func (r *rcRun) addStep(steps []rcStep, kind, target string, d rcDetail) (*rcStep, bool) {
+	for i := range steps {
+		if steps[i].row.Kind == kind {
+			return &steps[i], true
+		}
+	}
+	raw, _ := jsonMarshal(d)
+	row, err := r.c.o.Store.CreateReleaseStep(r.ctx, hubstore.ReleaseStep{
+		RunID: r.run.RunID, Attempt: r.run.Attempt, Seq: maxSeq(steps) + 1, Kind: kind, TargetRepo: target,
+		Status: hubstore.ReleaseStepRunning, DetailJSON: raw, CreatedAt: r.now,
+	})
+	if err != nil {
+		r.fail("run %s: storing the %s step: %w", r.run.RunID, kind, err)
+		return nil, false
+	}
+	r.changed = true
+	return &rcStep{row: row, detail: d}, true
+}
+
+// rolloutMerged reports whether the attempt's rollout merged: the failed
+// version may be live and is rolled back.
+func rolloutMerged(steps []rcStep) bool {
+	s := findStep(steps, releasecontrol.StepRollout)
+	return s != nil && s.detail.RolloutMergeSHA != ""
+}
+
+// operatorRan reports whether an operator step of the attempt was claimed,
+// confirmed or finished: it may have changed something.
+func operatorRan(steps []rcStep) bool {
+	return slices.ContainsFunc(steps, func(s rcStep) bool {
+		if s.kind() != releasecontrol.StepOperator {
+			return false
+		}
+		switch s.row.Status {
+		case hubstore.ReleaseStepRunning, hubstore.ReleaseStepSucceeded:
+			return true
+		case hubstore.ReleaseStepFailed:
+			return s.row.ExternalRef != "" || !s.detail.NonceVoided
+		}
+		return false
+	})
+}
+
+// handleFailure applies the failure rules to failed step s. A failure the
+// run already handled, on a run a person since resumed at that step, starts
+// the step again (it reports true and the walk continues).
+func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
+	if s.detail.HandledAt != nil {
+		if stepStateOf(steps, *s) != r.run.State {
+			return false
+		}
+		keep := rcDetail{Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
+			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge, RolloutRepo: s.detail.RolloutRepo}
+		s.row.Status, s.row.ExternalRef, s.detail = hubstore.ReleaseStepPending, "", keep
+		r.relookup = true
+		return r.putStep(s)
+	}
+	merged := rolloutMerged(steps)
+	out := releasecontrol.OnFailure(releasecontrol.Failure{
+		Step: s.kind(), Attempt: r.run.Attempt, MaxAttempts: r.maxAttempts(), RolloutMerged: merged,
+		Rollback:  releasecontrol.RollbackInput{DatabaseRollback: r.control.DatabaseRollback, OperatorStepRan: operatorRan(steps)},
+		HumanHold: r.humanHold(),
+	})
+	if s.detail.NeedsHuman {
+		out.State, out.Stops = releasecontrol.StateNeedsHuman, append(slices.Clone(s.detail.Stops), out.Stops...)
+	}
+	reason := cmp.Or(s.detail.Failure, "step "+s.row.Kind+" failed")
+	fix := rcDetail{FailedStep: s.row.Kind, FailedAt: new(r.now), Failure: reason, Stops: out.Stops, BaseSHA: attemptBase(steps)}
+	if merged && s.kind() != releasecontrol.StepFleet {
+		// A failure after the rollout freezes the other plans behind this
+		// run's hold; a lagging host is only an escalation.
+		version, _ := releasedVersion(steps)
+		fix.HeldVersion = version
+		frozen, ok := r.freezeForRun(reason)
+		if !ok {
+			return false
+		}
+		fix.FrozenPlans = frozen
+	}
+	if f := fixStep(steps); f != nil {
+		f.detail.FailedStep, f.detail.FailedAt, f.detail.Failure, f.detail.Stops = fix.FailedStep, fix.FailedAt, fix.Failure, fix.Stops
+		f.detail.HeldVersion = cmp.Or(fix.HeldVersion, f.detail.HeldVersion)
+		f.detail.FrozenPlans = mergeFrozen(f.detail.FrozenPlans, fix.FrozenPlans)
+		f.row.Status = hubstore.ReleaseStepRunning
+		if !r.putStep(f) {
+			return false
+		}
+	} else if _, ok := r.addStep(steps, stepKindFix, r.repo.HubRepoID, fix); !ok {
+		return false
+	}
+	next := r.run
+	next.State = string(out.State)
+	if !r.saveRun(next, releasecontrol.EventFail, "step "+s.row.Kind+" failed: "+reason) {
+		return false
+	}
+	s.detail.HandledAt = new(r.now)
+	r.putStep(s)
+	if out.State == releasecontrol.StateNeedsHuman {
+		r.needsHuman(reason, out.Stops)
+	}
+	return false
+}
+
+// attemptBase is the default branch head the attempt released from: main
+// CI's commit, else the attempt's last planned merge.
+func attemptBase(steps []rcStep) string {
+	if s := findStep(steps, releasecontrol.StepMainCI); s != nil && s.detail.HeadSHA != "" {
+		return s.detail.HeadSHA
+	}
+	if s := findStep(steps, releasecontrol.StepMerge); s != nil {
+		return s.detail.LastMerge
+	}
+	return ""
+}
+
+func mergeFrozen(a, b []rcFrozenPlan) []rcFrozenPlan {
+	out := slices.Clone(a)
+	for _, p := range b {
+		if !slices.ContainsFunc(out, func(x rcFrozenPlan) bool { return x.PlanID == p.PlanID }) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// needsHuman escalates the run with its exact state.
+func (r *rcRun) needsHuman(reason string, stops []releasecontrol.Stop) {
+	codes := make([]string, 0, len(stops))
+	details := make([]string, 0, len(stops))
+	for _, st := range stops {
+		codes = append(codes, string(st.Code))
+		details = append(details, st.Detail)
+	}
+	r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
+		fmt.Sprintf("Release run %s of plan %s needs a human at attempt %d: %s (%s)", r.run.RunID, r.plan.PlanID, r.run.Attempt, reason, strings.Join(details, "; ")),
+		fmt.Sprintf("%d:%s", r.run.Attempt, strings.Join(codes, ",")),
+		map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "attempt": r.run.Attempt, "state": r.run.State,
+			"reason": reason, "stops": codes, "details": details})
+}
+
+// freezeForRun is the failed soak's freeze with release control (design
+// §9): release_hold and patch-only with this run named in hold_run_id, so
+// only its fix and release pull requests pass, and every other queued plan
+// frozen. The run's own plan keeps its state for the retry. It returns the
+// plans it froze with the states they had.
+func (r *rcRun) freezeForRun(reason string) ([]rcFrozenPlan, bool) {
+	holdReason := fmt.Sprintf("release run %s failed after its rollout: %s", r.run.RunID, reason)
+	if err := SetRunHold(r.ctx, r.c.o.Store, r.repo.HubRepoID, r.run.RunID, holdReason, r.now); err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return nil, false
+	}
+	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, holdReason, map[string]any{"hold_run_id": r.run.RunID})
+	plans, err := r.c.o.Store.ListReleasePlans(r.ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID, States: releaseplan.FreezeOnSoakFailureStates()})
+	if err != nil {
+		r.fail("run %s: listing plans to freeze: %w", r.run.RunID, err)
+		return nil, false
+	}
+	var frozen []rcFrozenPlan
+	for _, p := range plans {
+		if p.PlanID == r.plan.PlanID || p.HubRepoID != r.repo.HubRepoID {
+			continue
+		}
+		if _, err := releaseplan.CheckPlan(releaseplan.Request{From: p.State, Event: releaseplan.EventSoakFailed, To: hubstore.ReleasePlanFrozen, Actor: releaseplan.ActorHub}); err != nil {
+			continue
+		}
+		from := p.State
+		p.State, p.FreezeReason, p.WaitingReason, p.UpdatedAt = hubstore.ReleasePlanFrozen, supervisorflows.Scrub(holdReason, 512), "", r.now
+		switch err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, from); {
+		case err == nil:
+			frozen = append(frozen, rcFrozenPlan{PlanID: p.PlanID, From: from})
+		case errors.Is(err, hubstore.ErrReleasePlanConflict):
+		default:
+			r.fail("run %s: freezing plan %s: %w", r.run.RunID, p.PlanID, err)
+		}
+	}
+	r.changed = true
+	return frozen, true
+}
+
+// ---- rollback (design §5) ----
+
+// revertBranch is the branch of the attempt's rollback pull request; its
+// name is how a restarted controller finds the one it opened.
+func revertBranch(runID string, attempt int) string {
+	return fmt.Sprintf("lotan-release/%s/attempt-%d/rollback", runID, attempt)
+}
+
+func (r *rcRun) rollingBack() {
+	steps, err := r.steps(r.run.Attempt)
+	if err != nil {
+		r.fail("run %s: listing steps: %w", r.run.RunID, err)
+		return
+	}
+	ro := findStep(steps, releasecontrol.StepRollout)
+	if ro == nil || ro.detail.RolloutMergeSHA == "" {
+		r.afterRollback(steps, false, "no rollout merge is recorded to revert")
+		return
+	}
+	rb, ok := r.addStep(steps, string(releasecontrol.StepRollback), ro.detail.RolloutRepo,
+		rcDetail{StartedAt: new(r.now), RolloutRepo: ro.detail.RolloutRepo, RevertBranch: revertBranch(r.run.RunID, r.run.Attempt)})
+	if !ok || !r.lockStep(*rb) {
+		return
+	}
+	defer r.unlockStep(*rb)
+	switch rb.row.Status {
+	case hubstore.ReleaseStepSucceeded:
+		r.afterRollback(steps, true, "")
+		return
+	case hubstore.ReleaseStepFailed:
+		r.afterRollback(steps, false, rb.detail.Failure)
+		return
+	}
+	if merges := findStep(steps, releasecontrol.StepMerge); r.archetype() == releasecontrol.ArchetypeContinuousGitOps && merges != nil && len(merges.detail.Merged) > 1 {
+		r.failRollback(steps, rb, fmt.Sprintf("the attempt merged %d pull requests; one revert cannot roll them back together", len(merges.detail.Merged)))
+		return
+	}
+	repo := r.repoFor(ro.detail.RolloutRepo)
+	if rb.detail.RolloutMergeSHA == "" {
+		if !r.mergeRevert(steps, ro, rb, repo) {
+			return
+		}
+	}
+	r.verifyRollback(steps, ro, rb, repo)
+}
+
+// mergeRevert opens (or adopts) the one pull request that reverts the
+// rollout merge, so the tag and its settings go back together, and merges
+// it at its green head. A revert that conflicts cannot roll back.
+func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) bool {
+	if rb.detail.RolloutPR == 0 {
+		if r.c.o.Reverter == nil {
+			r.failRollback(steps, rb, "no reverter is configured to open the rollback pull request")
+			return false
+		}
+		version, tag := releasedVersion(steps)
+		created, err := r.c.o.Forge.OpenRevertPR(r.ctx, repo, r.c.o.Reverter, hubforge.RevertPRRequest{
+			Commit: ro.detail.RolloutMergeSHA, Base: cmp.Or(repo.DefaultBranch, r.pol.rolloutBranch()), Branch: rb.detail.RevertBranch,
+			Title: fmt.Sprintf("revert: roll back %s (release run %s attempt %d)", cmp.Or(tag, version, shortSHA(ro.detail.RolloutMergeSHA)), r.run.RunID, r.run.Attempt),
+			Body: fmt.Sprintf("Release run %s attempt %d failed after its rollout (%s).\n\nThis reverts the rollout merge %s, so the version and its settings go back together.",
+				r.run.RunID, r.run.Attempt, r.failureReason(steps), ro.detail.RolloutMergeSHA),
+		})
+		switch {
+		case errors.Is(err, hubforge.ErrRevertConflict):
+			r.failRollback(steps, rb, "the revert of the rollout conflicts: "+scrubError(err))
+			return false
+		case err != nil:
+			r.fail("run %s: opening the rollback pull request: %w", r.run.RunID, err)
+			return false
+		}
+		rb.detail.RolloutPR = created.Number
+		if !r.putStep(rb) {
+			return false
+		}
+		r.audit(AuditActionReleaseRunRollback, fmt.Sprintf("%s#%d", repo.HubRepoID, created.Number), hubstore.AuditOK, "rollback pull request opened",
+			map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "reverts": ro.detail.RolloutMergeSHA})
+	}
+	pr, open, merged, mergeSHA, err := r.prState(repo, rb.detail.RolloutPR)
+	if err != nil {
+		r.wait(rb, scrubError(err))
+		return false
+	}
+	if merged {
+		rb.detail.RolloutMergeSHA, rb.detail.MergedAt = cmp.Or(mergeSHA, "adopted"), new(r.now)
+		return r.putStep(rb)
+	}
+	if !open {
+		r.failRollback(steps, rb, fmt.Sprintf("the rollback pull request %s#%d was closed", repo.HubRepoID, rb.detail.RolloutPR))
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(pr.ChecksState), "SUCCESS") || prConflicting(pr) {
+		r.wait(rb, fmt.Sprintf("rollback %s#%d waits for green checks", repo.HubRepoID, pr.Number))
+		return false
+	}
+	auth, err := r.authorization(pr.Number)
+	if err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return false
+	}
+	// The rollback ships inside the run's own hold: a hold the hub set for
+	// this run does not block its revert, any other hold does.
+	rt, hold, err := r.hold(repo)
+	if err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return false
+	}
+	rb.detail.RolloutHead = pr.HeadSHA
+	if !r.putStep(rb) {
+		return false
+	}
+	if err := r.c.o.Forge.MergePR(r.ctx, repo, hubcloseout.MergeRequest{
+		Number: pr.Number, HeadSHA: pr.HeadSHA, Method: supervisorforge.MergeSquash, Title: pr.Title, PRLabels: pr.Labels, HeadRef: pr.HeadRef,
+		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold && (hold.RunID != r.run.RunID || !hold.SetByHub),
+		Plan: auth, ChecksState: pr.ChecksState,
+	}); err != nil {
+		r.wait(rb, fmt.Sprintf("rollback %s#%d did not merge: %s", repo.HubRepoID, pr.Number, scrubError(err)))
+		return false
+	}
+	_, mergeSHA, _, _ = r.c.o.Forge.GetPR(r.ctx, repo, pr.Number)
+	rb.detail.RolloutMergeSHA, rb.detail.MergedAt = cmp.Or(mergeSHA, "merged"), new(r.now)
+	if !r.putStep(rb) {
+		return false
+	}
+	r.audit(AuditActionReleaseRunRollback, fmt.Sprintf("%s#%d", repo.HubRepoID, pr.Number), hubstore.AuditOK, "rollback merged",
+		map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "merge_sha": mergeSHA})
+	return true
+}
+
+// verifyRollback verifies the old version runs again: the hub runs its
+// previous version, or the apply workflows pass on the revert. Host
+// settings the old version would refuse leave the early host group with a
+// rollback target before its hosts go back.
+func (r *rcRun) verifyRollback(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) {
+	if soak := findStep(steps, releasecontrol.StepSoak); soak != nil && soak.detail.EarlyGeneration > 0 && r.c.o.Fleet != nil && rb.detail.Generation == 0 {
+		gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{
+			Version: ro.detail.PreviousVersion, Rollback: true, Group: r.control.EarlyHostGroup, Early: true,
+		})
+		if err != nil {
+			r.fail("run %s: publishing the early group's rollback: %w", r.run.RunID, err)
+			return
+		}
+		rb.detail.Generation = gen
+		r.putStep(rb)
+	}
+	switch r.archetype() {
+	case releasecontrol.ArchetypeVersionedArtifact:
+		if r.c.o.Runtime == nil {
+			r.failRollback(steps, rb, "no runtime reader is configured to verify the rollback")
+			return
+		}
+		rt, err := r.c.o.Runtime.ReadRuntime(r.ctx)
+		if err == nil && rt.Healthy && strings.TrimPrefix(rt.Version, "v") == strings.TrimPrefix(ro.detail.PreviousVersion, "v") {
+			r.succeed(rb)
+			r.afterRollback(steps, true, "")
+			return
+		}
+		if rb.detail.MergedAt != nil && r.now.Sub(*rb.detail.MergedAt) >= ReleaseRolloutVerifyTimeout {
+			r.failRollback(steps, rb, fmt.Sprintf("the hub does not run %s again %s after the rollback merged", ro.detail.PreviousVersion, ReleaseRolloutVerifyTimeout))
+			return
+		}
+		r.wait(rb, "waiting for the hub to run "+ro.detail.PreviousVersion+" again")
+	default:
+		before := rb.row.Status
+		r.verifyWorkflows(repo, rb, rb.detail.RolloutMergeSHA, *rb.detail.MergedAt)
+		switch {
+		case rb.row.Status == hubstore.ReleaseStepSucceeded:
+			r.afterRollback(steps, true, "")
+		case rb.row.Status == hubstore.ReleaseStepFailed && before != hubstore.ReleaseStepFailed:
+			r.afterRollback(steps, false, rb.detail.Failure)
+		}
+	}
+}
+
+func (r *rcRun) failRollback(steps []rcStep, rb *rcStep, why string) {
+	r.failStep(rb, why, true, releasecontrol.Stop{Code: releasecontrol.StopRollbackFailed, Detail: why})
+	r.afterRollback(steps, false, why)
+}
+
+// afterRollback sends the run on: retrying once the rollback is verified,
+// else to a person.
+func (r *rcRun) afterRollback(steps []rcStep, verified bool, why string) {
+	out := releasecontrol.AfterRollback(verified)
+	if !verified && why != "" {
+		out.Stops = []releasecontrol.Stop{{Code: releasecontrol.StopRollbackFailed, Detail: why}}
+	}
+	next := r.run
+	next.State = string(out.State)
+	event := releasecontrol.EventRollbackVerified
+	if !verified {
+		event = releasecontrol.EventFail
+	}
+	if !r.saveRun(next, event, cmp.Or(why, "rollback verified")) {
+		return
+	}
+	if f := fixStep(steps); f != nil && !verified {
+		f.detail.Stops = append(f.detail.Stops, out.Stops...)
+		r.putStep(f)
+	}
+	if !verified {
+		r.needsHuman("the rollback failed: "+why, out.Stops)
+	}
+}
+
+func (r *rcRun) failureReason(steps []rcStep) string {
+	if f := fixStep(steps); f != nil {
+		return f.detail.Failure
+	}
+	return "failed"
+}
+
+// closeHeldFluxPRs closes the tag-only pull requests Flux reopens for a
+// version the run holds after its rollback (design §12).
+func (r *rcRun) closeHeldFluxPRs() {
+	if r.archetype() != releasecontrol.ArchetypeVersionedArtifact || r.pol.RolloutRepo == "" || r.pol.RolloutFile == "" {
+		return
+	}
+	steps, err := r.steps(r.run.Attempt)
+	if err != nil {
+		return
+	}
+	f := fixStep(steps)
+	if f == nil || f.detail.HeldVersion == "" {
+		return
+	}
+	_, tag := releasedVersion(steps)
+	r.closeFluxPRs(r.repoFor(r.pol.RolloutRepo), f, cmp.Or(tag, "v"+f.detail.HeldVersion), 0,
+		fmt.Sprintf("Closed by release run %s: %s is held after its rollback.", r.run.RunID, cmp.Or(tag, f.detail.HeldVersion)))
+}
+
+// ---- retry (design §9) ----
+
+var prNumberSuffix = regexp.MustCompile(`\(#(\d+)\)\s*$`)
+
+func (r *rcRun) retrying() {
+	steps, err := r.steps(r.run.Attempt)
+	if err != nil {
+		r.fail("run %s: listing steps: %w", r.run.RunID, err)
+		return
+	}
+	f := fixStep(steps)
+	if f == nil {
+		var ok bool
+		if f, ok = r.addStep(steps, stepKindFix, r.repo.HubRepoID, rcDetail{FailedAt: new(r.now), BaseSHA: attemptBase(steps)}); !ok {
+			return
+		}
+	}
+	r.closeHeldFluxPRs()
+	label := ReleaseFixLabelPrefix + r.run.RunID
+	open, err := r.c.o.Forge.ListOpenPRs(r.ctx, r.repo, nil, []string{label})
+	if err != nil {
+		r.wait(f, "listing fix pull requests: "+scrubError(err))
+		return
+	}
+	var stops []releasecontrol.Stop
+	for _, pr := range open {
+		if !slices.Contains(pr.Labels, label) {
+			continue
+		}
+		if !slices.Contains(f.detail.FixPRs, pr.Number) {
+			f.detail.FixPRs = append(f.detail.FixPRs, pr.Number)
+		}
+		change, err := r.fixChange(pr.Number)
+		if err != nil {
+			r.wait(f, scrubError(err))
+			return
+		}
+		if st := releasecontrol.CheckChange(r.run.RunID, change, r.pol.GatePaths); len(st) > 0 {
+			// Not merged for the retry: it stays behind the hold and a
+			// person decides.
+			if !slices.Contains(f.detail.RefusedPRs, pr.Number) {
+				f.detail.RefusedPRs = append(f.detail.RefusedPRs, pr.Number)
+			}
+			stops = append(stops, st...)
+		}
+	}
+	if len(stops) > 0 {
+		r.putStep(f)
+		r.stopRetry(f, stops)
+		return
+	}
+	if len(open) > 0 {
+		r.wait(f, fmt.Sprintf("waiting for %d fix pull request(s) labeled %s", len(open), label))
+		return
+	}
+	if len(f.detail.FixPRs) == 0 {
+		if f.detail.FailedAt != nil && r.now.Sub(*f.detail.FailedAt) >= ReleaseSupervisorWait && f.detail.EscalatedAt == nil {
+			f.detail.EscalatedAt = new(r.now)
+			if r.putStep(f) {
+				r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
+					fmt.Sprintf("Release run %s: no fix pull request labeled %s arrived within %s of the failure (%s)", r.run.RunID, label, ReleaseSupervisorWait, f.detail.Failure),
+					fmt.Sprintf("diagnosis:%d", r.run.Attempt), map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "fix_label": label})
+			}
+		}
+		r.wait(f, "waiting for the supervisor's diagnosis and a fix pull request labeled "+label)
+		return
+	}
+	changes, ok := r.mergedSince(f)
+	if !ok {
+		return
+	}
+	out := releasecontrol.CheckRetry(releasecontrol.RetryInput{
+		RunID: r.run.RunID, Attempt: r.run.Attempt, MaxAttempts: r.maxAttempts(), Changes: changes,
+		GatePaths: r.pol.GatePaths, HumanHold: r.humanHold(),
+	})
+	if out.State == releasecontrol.StateNeedsHuman {
+		r.stopRetry(f, out.Stops)
+		return
+	}
+	r.startRetry(f)
+}
+
+// fixChange classifies fix pull request n for the retry rule.
+func (r *rcRun) fixChange(n int) (releasecontrol.Change, error) {
+	files, err := r.c.o.Forge.PRFiles(r.ctx, r.repo, n)
+	if err != nil {
+		return releasecontrol.Change{}, fmt.Errorf("reading the files of #%d: %w", n, err)
+	}
+	c := releasecontrol.Change{PR: n, Kind: releasecontrol.ChangeFix, RunID: r.run.RunID, ChangedFiles: files}
+	c.AddsMigration = slices.ContainsFunc(files, func(f string) bool { return isMigrationFile(f, r.pol.RiskPaths) })
+	return c, nil
+}
+
+func isMigrationFile(f string, rp releaseplan.RiskPaths) bool {
+	return f == "internal/hubstore/migrations.go" || slices.Contains(rp.MigrationFiles, f)
+}
+
+// mergedSince lists everything merged to the default branch since the
+// failed attempt's base, classified for the retry rule. Without a history
+// source only the run's own fix pull requests are known.
+func (r *rcRun) mergedSince(f *rcStep) ([]releasecontrol.Change, bool) {
+	var changes []releasecontrol.Change
+	if r.c.o.History == nil || f.detail.BaseSHA == "" {
+		for _, n := range f.detail.FixPRs {
+			c, err := r.fixChange(n)
+			if err != nil {
+				r.wait(f, scrubError(err))
+				return nil, false
+			}
+			changes = append(changes, c)
+		}
+		return changes, true
+	}
+	head, err := r.c.o.Forge.BranchHeadSHA(r.ctx, r.repo, r.defaultBranch())
+	if err != nil {
+		r.wait(f, "reading "+r.defaultBranch()+": "+scrubError(err))
+		return nil, false
+	}
+	landed, err := r.c.o.History.MergedBetween(r.ctx, r.repo, f.detail.BaseSHA, head)
+	if err != nil {
+		r.wait(f, "listing what landed since the attempt: "+scrubError(err))
+		return nil, false
+	}
+	f.detail.Changes = nil
+	for _, m := range landed {
+		n := m.PR
+		if n == 0 {
+			if mm := prNumberSuffix.FindStringSubmatch(m.Subject); mm != nil {
+				_, _ = fmt.Sscan(mm[1], &n)
+			}
+		}
+		var c releasecontrol.Change
+		switch {
+		case n > 0 && slices.Contains(f.detail.FixPRs, n):
+			if c, err = r.fixChange(n); err != nil {
+				r.wait(f, scrubError(err))
+				return nil, false
+			}
+		case strings.HasPrefix(m.Subject, "chore(openspec): archive"):
+			c = releasecontrol.Change{PR: n, Kind: releasecontrol.ChangeArchive}
+		default:
+			c = releasecontrol.Change{PR: n, Kind: releasecontrol.ChangeOther}
+		}
+		changes = append(changes, c)
+		f.detail.Changes = append(f.detail.Changes, rcFixChange{PR: n, Kind: string(c.Kind)})
+	}
+	r.putStep(f)
+	return changes, true
+}
+
+func (r *rcRun) stopRetry(f *rcStep, stops []releasecontrol.Stop) {
+	next := r.run
+	next.State = hubstore.ReleaseRunNeedsHuman
+	if !r.saveRun(next, releasecontrol.EventFail, "the retry needs a human") {
+		return
+	}
+	f.detail.Stops = append(f.detail.Stops, stops...)
+	r.putStep(f)
+	r.needsHuman("the retry cannot go ahead without asking", stops)
+}
+
+// startRetry starts the next attempt without asking: all gates,
+// qualification and the soak run again; the promote approval carries over.
+func (r *rcRun) startRetry(f *rcStep) {
+	if r.owner != nil {
+		r.wait(f, "the next attempt waits while the release is owned by "+r.owner.OwnerName)
+		return
+	}
+	if !slices.Contains([]string{hubstore.ReleasePlanActive, hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled, hubstore.ReleasePlanReleased}, r.plan.State) {
+		p := r.plan
+		if _, err := releaseplan.CheckPlan(releaseplan.Request{From: p.State, Event: releaseplan.EventRetry, To: hubstore.ReleasePlanActive, Actor: releaseplan.ActorHub}); err != nil {
+			r.fail("run %s: returning plan %s for the retry: %w", r.run.RunID, p.PlanID, err)
+			return
+		}
+		from := p.State
+		p.State, p.WaitingReason, p.UpdatedAt = hubstore.ReleasePlanActive, "", r.now
+		if err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, from); err != nil {
+			if !errors.Is(err, hubstore.ErrReleasePlanConflict) {
+				r.fail("run %s: returning plan %s for the retry: %w", r.run.RunID, p.PlanID, err)
+			}
+			return
+		}
+	}
+	f.row.Status = hubstore.ReleaseStepSucceeded
+	if !r.putStep(f) {
+		return
+	}
+	next := r.run
+	next.State, next.Attempt, next.SoakJSON, next.BaselineJSON = hubstore.ReleaseRunPreparing, r.run.Attempt+1, "{}", "{}"
+	if r.saveRun(next, releasecontrol.EventRetry, fmt.Sprintf("attempt %d starts after the run's fixes merged", next.Attempt)) {
+		r.wake(WakeReleaseResumed, supervisorflows.WakeActionable, r.run.RunID,
+			fmt.Sprintf("Release run %s starts attempt %d of %d after its fixes merged", r.run.RunID, r.run.Attempt, r.maxAttempts()),
+			fmt.Sprintf("attempt:%d", r.run.Attempt), map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt})
+	}
+}
+
+// ---- success ----
+
+// complete records a released run: the run's hold is lifted and the plans
+// its failed soaks froze return to the states they had.
+func (r *rcRun) complete() {
+	next := r.run
+	next.State = hubstore.ReleaseRunReleased
+	if !r.saveRun(next, releasecontrol.EventComplete, "every step passed") {
+		return
+	}
+	r.liftRunHold()
+	for attempt := 1; attempt <= r.run.Attempt; attempt++ {
+		all, err := r.steps(attempt)
+		if err != nil {
+			r.fail("run %s: %w", r.run.RunID, err)
+			continue
+		}
+		if f := fixStep(all); f != nil {
+			r.unfreeze(f.detail.FrozenPlans)
+		}
+	}
+}
+
+// liftRunHold lifts the release hold this run's failed soak set, unless a
+// person has written the release train since.
+func (r *rcRun) liftRunHold() {
+	rt, h, err := r.hold(r.repo)
+	if err != nil {
+		r.fail("run %s: reading the release hold: %w", r.run.RunID, err)
+		return
+	}
+	if !h.Active || h.RunID != r.run.RunID || !h.SetByHub {
+		return
+	}
+	rt.ReleaseHold, rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = false, "", hubstore.DefaultHubActor, r.now
+	if err := r.c.o.Store.UpsertReleaseTrain(r.ctx, rt); err != nil {
+		r.fail("run %s: lifting the release hold: %w", r.run.RunID, err)
+		return
+	}
+	if err := r.c.o.Store.ClearReleaseTrainHoldRunID(r.ctx, r.repo.HubRepoID); err != nil {
+		r.fail("run %s: clearing hold_run_id: %w", r.run.RunID, err)
+	}
+	r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, "release hold lifted after the run released", nil)
+}
+
+// unfreeze returns plans the run froze to their earlier states, unless they
+// left frozen since.
+func (r *rcRun) unfreeze(plans []rcFrozenPlan) {
+	for _, fp := range plans {
+		p, err := r.c.o.Store.GetReleasePlan(r.ctx, fp.PlanID)
+		if err != nil {
+			r.fail("run %s: reading frozen plan %s: %w", r.run.RunID, fp.PlanID, err)
+			continue
+		}
+		if p.State != hubstore.ReleasePlanFrozen {
+			continue
+		}
+		if _, err := releaseplan.CheckPlan(releaseplan.Request{From: p.State, Event: releaseplan.EventUnfreeze, To: fp.From, Actor: releaseplan.ActorHub}); err != nil {
+			continue
+		}
+		p.State, p.FreezeReason, p.UpdatedAt = fp.From, "", r.now
+		if err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, hubstore.ReleasePlanFrozen); err != nil && !errors.Is(err, hubstore.ErrReleasePlanConflict) {
+			r.fail("run %s: unfreezing plan %s: %w", r.run.RunID, fp.PlanID, err)
+		}
+	}
+}

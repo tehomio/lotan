@@ -191,6 +191,12 @@ type ReleasePipelineManager struct {
 	OnChange             func(hubRepoID string)
 	OnApprovalsChange    func(hubRepoID string)
 	OnReleaseTrainChange func(hubRepoID string)
+	// Control is the release controller; for the repositories it controls
+	// the run's attempts replace the RC cycle cap, a retried run carries its
+	// promote approval over, the plan card binds the release contents and
+	// only the controller's soak measurement passes a soak. Nil changes
+	// nothing.
+	Control ReleaseControlHooks
 	// Actor is the audit and approval actor name; "" is DefaultActor.
 	Actor string
 	Now   func() time.Time
@@ -209,6 +215,11 @@ func (m *ReleasePipelineManager) actor() string {
 		return a
 	}
 	return DefaultActor
+}
+
+// controlled reports whether release control runs repo's releases.
+func (m *ReleasePipelineManager) controlled(repo hubstore.Repo) bool {
+	return m != nil && m.Control != nil && m.Control.Controls(repo)
 }
 
 func waitingOwnerReason(ownerName string) string {
@@ -527,6 +538,25 @@ func (r *plRun) openPlanCard(p hubstore.ReleasePlan) {
 		r.fail("plan %s: marshaling approval details: %w", p.PlanID, err)
 		return
 	}
+	if r.m.controlled(r.repo) {
+		// The card shows and binds the release contents and their digest.
+		extras, err := r.m.Control.PlanCardExtras(r.ctx, r.repo, p)
+		if err != nil {
+			r.fail("plan %s: reading its release contents: %w", p.PlanID, err)
+			return
+		}
+		if len(extras) > 0 {
+			var merged map[string]any
+			_ = json.Unmarshal(details, &merged)
+			for k, v := range extras {
+				merged[k] = v
+			}
+			if details, err = json.Marshal(merged); err != nil {
+				r.fail("plan %s: marshaling approval details: %w", p.PlanID, err)
+				return
+			}
+		}
+	}
 	id := planApprovalID(p)
 	_, err = r.m.Store.PutApproval(r.ctx, hubstore.Approval{
 		ApprovalID: id, HubRepoID: p.HubRepoID, Kind: releaseplan.PlanApproveKind, TargetRef: p.PlanID,
@@ -772,6 +802,22 @@ func (r *plRun) qualified(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualif
 		r.transition(p, next, releaseplan.EventAutoPromote, "RC "+shortSHA(q.HeadSHA)+" qualified")
 		return
 	}
+	if r.m.controlled(r.repo) {
+		carried, err := r.m.Control.PromoteCarried(r.ctx, r.repo, p.PlanID, q.HeadSHA)
+		if err != nil {
+			r.fail("plan %s: reading the carried promote approval: %w", p.PlanID, err)
+			return
+		}
+		if carried {
+			if r.owner != nil {
+				r.recordWaitingOnOwner(p, next, releaseplan.EventQualificationRunning)
+				return
+			}
+			next.State = hubstore.ReleasePlanPromoting
+			r.transition(p, next, releaseplan.EventCarryPromote, "RC "+shortSHA(q.HeadSHA)+" qualified; the release run's promote approval carried over")
+			return
+		}
+	}
 	id := releaseplan.PromoteApprovalID(p.HubRepoID, p.PlanID, q.HeadSHA)
 	card, ok := r.ensurePromoteCard(p, q, id)
 	if !ok {
@@ -874,7 +920,9 @@ func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualifi
 	maxCycles := r.pol.maxCycles(p.MaxRCCycles)
 	next.RCCyclesUsed = max(p.RCCyclesUsed+1, q.Cycle)
 	next.MaxRCCycles = maxCycles
-	exhausted := next.RCCyclesUsed >= maxCycles
+	// With release control the run's attempts replace the cycle cap: the
+	// release run counts this failure and decides when a person must.
+	exhausted := next.RCCyclesUsed >= maxCycles && !r.m.controlled(r.repo)
 	bead, ok := r.fileRCBead(p, q)
 	if !ok {
 		return
@@ -1086,6 +1134,9 @@ func (r *plRun) ring1(planID string) (hubstore.ReleasePromotion, bool) {
 // soaking follows the plan's Ring 1 soak through its linked lgw5 deploy
 // soak: healthy releases the plan, a rollback by lgw5 is a soak failure.
 func (r *plRun) soaking(p hubstore.ReleasePlan) {
+	if r.m.controlled(r.repo) {
+		return // the release controller measures the soak and records it
+	}
 	promo, ok := r.ring1(p.PlanID)
 	if !ok {
 		return
@@ -1165,6 +1216,48 @@ func (r *plRun) soakHealthy(p hubstore.ReleasePlan, promo hubstore.ReleasePromot
 	r.transition(p, next, releaseplan.EventSoakHealthy, "Ring 1 soak of "+promo.ReleaseTag+" healthy; Ring 2 open")
 }
 
+// ErrSoakControlled refuses a soak result for a repository whose release
+// runs under release control: only the controller's own measurement passes
+// a soak, and a soak is failed through its release run.
+var ErrSoakControlled = errors.New("release pipeline: the release controller measures this repository's soak")
+
+// recordControlledSoak records the release controller's soak verdict on
+// plan planID: healthy opens Ring 2 and releases the plan (a plan with no
+// Ring 1 promotion, such as a continuous-gitops plan, is released directly);
+// failed records the plan's Ring 1 promotion as frozen with reason.
+func (m *ReleasePipelineManager) recordControlledSoak(ctx context.Context, repo hubstore.Repo, planID string, healthy bool, reason string) error {
+	if m == nil || m.Store == nil {
+		return nil
+	}
+	r := m.newRun(repo, m.policy(repo))
+	r.ctx = ctx
+	defer r.notify()
+	if err := r.loadOwner(); err != nil {
+		return err
+	}
+	p, err := m.planOf(ctx, repo, planID)
+	if err != nil {
+		return err
+	}
+	promo, ok := r.ring1(planID)
+	switch {
+	case healthy && ok:
+		owner := r.owner
+		r.owner = nil // the soak verdict is a recorded fact, not new work
+		r.soakHealthy(p, promo)
+		r.owner = owner
+	case healthy && (p.State == hubstore.ReleasePlanPromoting || p.State == hubstore.ReleasePlanSoaking):
+		next := p
+		next.State = hubstore.ReleasePlanReleased
+		r.transition(p, next, releaseplan.EventSoakHealthy, "the release controller's soak passed")
+	case !healthy && ok && promo.Status != hubstore.ReleasePromoFrozen:
+		done := r.now
+		promo.Status, promo.CompletedAt, promo.FailureReason = hubstore.ReleasePromoFrozen, &done, supervisorflows.Scrub(reason, 512)
+		r.putPromo(promo, promoFacts{}, releaseplan.EventPromoSoakFailed)
+	}
+	return errors.Join(r.errs...)
+}
+
 // SoakFailureOutcome is what HandleSoakFailure did.
 type SoakFailureOutcome struct {
 	// PromoID is the failed Ring 1 promotion.
@@ -1195,6 +1288,9 @@ func (m *ReleasePipelineManager) HandleSoakFailure(ctx context.Context, hubRepoI
 	if err != nil {
 		return SoakFailureOutcome{PromoID: promoID}, nil, err
 	}
+	if m.controlled(r.repo) {
+		return SoakFailureOutcome{PromoID: promoID}, nil, ErrSoakControlled
+	}
 	out := r.soakFailed(promo, reason)
 	r.notify()
 	return out, r.wakes, errors.Join(r.errs...)
@@ -1209,6 +1305,9 @@ func (m *ReleasePipelineManager) HandleSoakHealthy(ctx context.Context, hubRepoI
 	r, promo, err := m.soakRun(ctx, hubRepoID, promoID)
 	if err != nil {
 		return nil, err
+	}
+	if m.controlled(r.repo) {
+		return nil, ErrSoakControlled
 	}
 	switch promo.Status {
 	case hubstore.ReleasePromoRolledBack, hubstore.ReleasePromoRollbackFailed, hubstore.ReleasePromoFrozen:
@@ -1666,6 +1765,12 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	if !approved && plan != nil && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
 		if approved, err = hubserver.ReleasePromoteApproved(ctx, m.Store, repo.HubRepoID, *plan, head); err != nil {
 			return hold, fmt.Errorf("reading the promote approval: %w", err)
+		}
+	}
+	if !approved && plan != nil && promotionRequired && class != releasetrain.ClassReleaseMajor && m.controlled(repo) {
+		// A retried release run carries its promote approval to the new head.
+		if approved, err = m.Control.PromoteCarried(ctx, repo, plan.PlanID, head); err != nil {
+			return hold, fmt.Errorf("reading the carried promote approval: %w", err)
 		}
 	}
 	gate := releaseplan.NewReadinessGate(new(qualOf(satisfied)), head, promotionRequired, approved)

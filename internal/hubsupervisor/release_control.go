@@ -1,0 +1,1233 @@
+package hubsupervisor
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/acceptance"
+	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releasesoak"
+	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// Release control (supervisor-release-control design §3, §5 and §9): the
+// ReleaseController runs the steps of an approved release plan as a
+// persisted run (hub_release_runs, hub_release_steps) for the
+// versioned-artifact, staged-monorepo and continuous-gitops repository
+// types. It saves each step's intent before it acts and its result after,
+// looks an unfinished step's outside result up after a restart or a returned
+// release before it acts again, starts no new step while an admin owns the
+// release, rolls a failed rollout back with one revert pull request, freezes
+// the other plans behind a run-scoped hold, and retries a failed release up
+// to three attempts before a person decides.
+
+// Release control names and defaults.
+const (
+	// ReleaseRunFlowName is the flow name of the release controller's wakes
+	// and the Host's run slot.
+	ReleaseRunFlowName = "release-run"
+
+	// The release-run wakes (design §10).
+	WakeReleasePlanNeeded   = "release-plan-needed"
+	WakeReleaseReviewNeeded = "release-review-needed"
+	WakeReleaseStepFailed   = "release-step-failed"
+	WakeReleaseSoakCheck    = releasesoak.WakeKindSoakCheck
+	WakeReleaseNeedsHuman   = "release-needs-human"
+	WakeReleaseResumed      = "release-resumed"
+
+	// ReleaseControlApproveKind is the approval card that binds a release
+	// run to the digest of its plan contents when the plan approval did not
+	// cover that digest, or when the contents changed after it (design §2).
+	ReleaseControlApproveKind = "release-control-approve"
+
+	// ReleaseFixLabelPrefix starts the label that marks a pull request as a
+	// fix pull request of one release run: "release-run:<run id>".
+	ReleaseFixLabelPrefix = "release-run:"
+
+	// DefaultReleaseControlInterval is the controller's cadence.
+	DefaultReleaseControlInterval = time.Minute
+	// ReleaseRolloutVerifyTimeout is how long a merged rollout may take to
+	// run the new version before the attempt fails (design §5).
+	ReleaseRolloutVerifyTimeout = 20 * time.Minute
+	// ReleaseOperatorClaimTimeout is how long a dispatched operator step may
+	// wait for its job's claim (design §6).
+	ReleaseOperatorClaimTimeout = 15 * time.Minute
+	// ReleaseOperatorResultGrace is how long a finished operator job may take
+	// to report its result before the step fails.
+	ReleaseOperatorResultGrace = 5 * time.Minute
+	// ReleaseFleetUpdateTimeout is how long a live host may take to reach the
+	// fleet target before the run escalates (design §7).
+	ReleaseFleetUpdateTimeout = 2 * time.Hour
+	// ReleaseSupervisorWait is how long a needed review or diagnosis waits
+	// for the supervisor before it escalates (design §12).
+	ReleaseSupervisorWait = 30 * time.Minute
+	// ReleaseCINoJobsGrace is how long main CI may report no run at all
+	// before it counts as a run with no jobs.
+	ReleaseCINoJobsGrace = 10 * time.Minute
+
+	// Audit actions of the controller.
+	AuditActionReleaseRunTransition = "release_run.transition"
+	AuditActionReleaseRunStep       = "release_run.step"
+	AuditActionReleaseRunApproved   = "release_run.approved"
+	AuditActionReleaseRunMerge      = "release_run.merge"
+	AuditActionReleaseRunRollback   = "release_run.rollback"
+	AuditActionReleaseRunHold       = "release_run.hold"
+
+	// stepKindFix is the bookkeeping step of a failed attempt: the failure,
+	// the plans it froze and the run's fix pull requests.
+	stepKindFix = "fix"
+
+	stopConflictEscalated releasecontrol.StopCode = "conflict-escalated"
+	stopPromoteRejected   releasecontrol.StopCode = "promote-rejected"
+	stopPlanClosed        releasecontrol.StopCode = "planned-pr-closed"
+	stopNotApprovable     releasecontrol.StopCode = "control-not-approvable"
+)
+
+// ReleaseOperatorTarget is one trusted operator target
+// ([repos."<id>".release_control.operator_targets."<target>"]).
+type ReleaseOperatorTarget struct {
+	// Repo is the owner/name repository whose workflow runs the step; ""
+	// is the plan's repository.
+	Repo string
+	// Workflow is the workflow file dispatched on Ref; "" pauses the run
+	// for a person to run the step and confirm it.
+	Workflow string
+	// Ref is the branch the workflow is dispatched on; "" is "main".
+	Ref string
+}
+
+// ReleaseControlRepoPolicy is a repository's trusted release control policy
+// ([repos."<id>".release_control] in --supervisor-config). The zero value is
+// disabled. Enabled requires the repository's release pipeline.
+type ReleaseControlRepoPolicy struct {
+	Enabled bool
+	// MaxAttempts is 1..3; 0 is 3.
+	MaxAttempts int
+	// SoakMinutes and SoakMinutesHighRisk are the configured soak lengths
+	// (0 takes 60 and 120); a plan can only lengthen them.
+	SoakMinutes         int
+	SoakMinutesHighRisk int
+	// GatePaths are the gate_paths globs: a fix that changes one asks.
+	GatePaths []string
+	// RiskPaths extend the risk paths that require a combined-change review.
+	RiskPaths releaseplan.RiskPaths
+	// RolloutRepo, RolloutFile and RolloutMarker name the GitOps file and the
+	// line ($imagepolicy marker) that carries the released image tag of a
+	// versioned-artifact repository. RolloutBranch is the rollout
+	// repository's default branch ("" is "main").
+	RolloutRepo   string
+	RolloutFile   string
+	RolloutMarker string
+	RolloutBranch string
+	// RolloutWorkflows are the workflow files that apply a staged-monorepo
+	// or continuous-gitops rollout; "" takes the type's defaults.
+	RolloutWorkflows []string
+	// InstancePinPrefix is the head ref prefix of a staged-monorepo's
+	// generated instance pin pull request ("" is "release-pin/").
+	InstancePinPrefix string
+	// Fleet adds the fleet update (versioned-artifact only).
+	Fleet bool
+	// OperatorTargets are the configured operator targets by name.
+	OperatorTargets map[string]ReleaseOperatorTarget
+	// Soak are the repository's soak signal readers and Soak its thresholds.
+	Soak       releasesoak.Sources
+	SoakConfig releasesoak.Config
+}
+
+func (p ReleaseControlRepoPolicy) rolloutBranch() string { return cmp.Or(p.RolloutBranch, "main") }
+
+func (p ReleaseControlRepoPolicy) rolloutWorkflows(a releasecontrol.Archetype) []string {
+	if len(p.RolloutWorkflows) > 0 {
+		return p.RolloutWorkflows
+	}
+	switch a {
+	case releasecontrol.ArchetypeStagedMonorepo:
+		return []string{"asherah_deploy.yml"}
+	case releasecontrol.ArchetypeContinuousGitOps:
+		return []string{"infra_deploy_safe.yml", "hosts_apply.yml"}
+	}
+	return nil
+}
+
+func (p ReleaseControlRepoPolicy) operatorTargetNames() []string {
+	out := make([]string, 0, len(p.OperatorTargets))
+	for name := range p.OperatorTargets {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ReleaseControlStore is the part of the store the controller uses.
+type ReleaseControlStore interface {
+	RepoStore
+	ReleaseTrainReader
+	ReleaseOwnerReader
+	ApprovalStore
+	hubstore.ReleaseRunStore
+	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
+	GetReleasePlan(ctx context.Context, planID string) (hubstore.ReleasePlan, error)
+	ListReleasePlans(ctx context.Context, f hubstore.ReleasePlanFilter) ([]hubstore.ReleasePlan, error)
+	UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error
+	ListReleaseQualifications(ctx context.Context, f hubstore.ReleaseQualificationFilter) ([]hubstore.ReleaseQualification, error)
+	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
+	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
+}
+
+var _ ReleaseControlStore = hubstore.Store(nil)
+
+// ReleaseControlForge is the forge the controller acts through;
+// *hubforge.Client implements it for every repository the hub's credential
+// may reach, including a rollout repository the hub does not manage.
+type ReleaseControlForge interface {
+	GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error)
+	ListOpenPRs(ctx context.Context, repo hubstore.Repo, authors, labels []string) ([]supervisorforge.PRSummary, error)
+	PRFiles(ctx context.Context, repo hubstore.Repo, number int) ([]string, error)
+	MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error
+	ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error
+	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
+	WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error)
+	ListWorkflowRuns(ctx context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error)
+	DispatchWorkflow(ctx context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error
+	RerunWorkflowRun(ctx context.Context, repo hubstore.Repo, runID int64) error
+	GetFile(ctx context.Context, repo hubstore.Repo, ref, path string) (*hubforge.RepoFile, error)
+	CommitFile(ctx context.Context, repo hubstore.Repo, branch, path, message string, content []byte, blobSHA string) (string, error)
+	OpenRevertPR(ctx context.Context, repo hubstore.Repo, rev hubforge.CommitReverter, req hubforge.RevertPRRequest) (*hubforge.CreatedPR, error)
+	ViewRelease(ctx context.Context, repo hubstore.Repo, tag string) (*supervisorforge.ReleaseView, error)
+}
+
+var _ ReleaseControlForge = (*hubforge.Client)(nil)
+
+// ReleaseRuntimeReading is the hub's own process as it runs now.
+type ReleaseRuntimeReading struct {
+	// Version is the running lotan-server version, without a leading "v".
+	Version string
+	// Healthy is the hub's own /healthz verdict.
+	Healthy bool
+	// BootID and StartedAt identify the process, so a restart shows.
+	BootID    string
+	StartedAt time.Time
+}
+
+// ReleaseRuntime reads the hub's own running version and health: a
+// versioned-artifact rollout of the hub itself is verified from inside the
+// new process, with no cluster access.
+type ReleaseRuntime interface {
+	ReadRuntime(ctx context.Context) (ReleaseRuntimeReading, error)
+}
+
+// ReleaseFleetTarget is the version hosts of one group follow (design §7).
+type ReleaseFleetTarget struct {
+	Version string
+	// Rollback moves hosts back to Version from their own snapshots.
+	Rollback bool
+	// Group is the host group; "" is every group.
+	Group string
+	// Early marks the plan's early host group target.
+	Early    bool
+	Settings []releasecontrol.HostSetting
+}
+
+// ReleaseFleetProgress is how far live hosts are on one generation.
+type ReleaseFleetProgress struct {
+	// Live are the live hosts; OnTarget those of them on the generation.
+	Live     []string
+	OnTarget []string
+	// Lagging are offline hosts not on the target; they never block.
+	Lagging []string
+}
+
+// ReleaseFleet stores and reads the fleet version target the hub sends to
+// hosts (implemented by the hub server's fleet target store).
+type ReleaseFleet interface {
+	// CurrentFleetTarget is group's stored target and generation; ok is
+	// false when none is stored.
+	CurrentFleetTarget(ctx context.Context, hubRepoID, group string) (t ReleaseFleetTarget, generation uint32, ok bool, err error)
+	// PublishFleetTarget stores a new target and returns its generation.
+	PublishFleetTarget(ctx context.Context, hubRepoID string, t ReleaseFleetTarget) (uint32, error)
+	FleetProgress(ctx context.Context, hubRepoID string, generation uint32) (ReleaseFleetProgress, error)
+}
+
+// ReleaseImageChecker reports whether the container image of a released
+// version is published.
+type ReleaseImageChecker interface {
+	ImagePublished(ctx context.Context, repo hubstore.Repo, version string) (bool, error)
+}
+
+// ReleaseChangedSides lists what each side of a planned pull request changed
+// since their merge base; *hubcloseout.Mirrors implements it.
+type ReleaseChangedSides interface {
+	ChangedSides(ctx context.Context, repo hubstore.Repo, baseRef, headRef string) (hubcloseout.ChangedSides, error)
+}
+
+var _ ReleaseChangedSides = (*hubcloseout.Mirrors)(nil)
+
+// ReleaseMergedChange is one change that landed on the default branch.
+type ReleaseMergedChange struct {
+	// PR is the pull request number, 0 for a commit pushed without one.
+	PR      int
+	Subject string
+}
+
+// ReleaseHistory lists what landed on the default branch between two
+// commits, oldest first, so a retry sees everything merged since the last
+// attempt.
+type ReleaseHistory interface {
+	MergedBetween(ctx context.Context, repo hubstore.Repo, fromSHA, toSHA string) ([]ReleaseMergedChange, error)
+}
+
+// ReleaseItemRisk scores the planned pull requests for the plan digest: the
+// risk class and migrations of each (design §2).
+type ReleaseItemRisk interface {
+	ItemRisks(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan, c releasecontrol.Control) ([]releasecontrol.ItemRisk, error)
+}
+
+// ReleaseMergeAcceptance resolves the epic acceptance gate of a planned pull
+// request: whether it applies and the epic's recorded acceptance state.
+type ReleaseMergeAcceptance interface {
+	MergeAcceptance(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary) (required bool, st *acceptance.State, err error)
+}
+
+// ReleaseControllerOptions configures a ReleaseController. Store, Forge and
+// Policy are required; every other dependency is required only by the
+// repositories and steps that use it, which fail closed without it.
+type ReleaseControllerOptions struct {
+	Store ReleaseControlStore
+	Forge ReleaseControlForge
+	// Reverter pushes the revert branch of a rollback pull request.
+	Reverter hubforge.CommitReverter
+	// Policy is each repository's release control policy.
+	Policy func(repo hubstore.Repo) ReleaseControlRepoPolicy
+	// Pipeline is the release pipeline manager; the controller records the
+	// soak verdict on its plans and promotions.
+	Pipeline *ReleasePipelineManager
+	// FixBeads files the conflict and combined-change review fix beads.
+	FixBeads *ReleaseFixBeads
+	// Sides lists both sides of a planned pull request for the
+	// combined-change review rule; nil requires the review only after a
+	// conflicted sync.
+	Sides ReleaseChangedSides
+	// History lists what landed between attempts; nil checks only the
+	// run's own fix pull requests before a retry.
+	History ReleaseHistory
+	// ItemRisk scores planned pull requests for the digest; nil binds the
+	// digest to the plan contents, risk class and migrations alone.
+	ItemRisk ReleaseItemRisk
+	// Acceptance resolves the epic acceptance gate of planned pull requests.
+	Acceptance ReleaseMergeAcceptance
+	// Runtime verifies the hub's own rollout (versioned-artifact).
+	Runtime ReleaseRuntime
+	// Fleet publishes the fleet version target (versioned-artifact with
+	// fleet).
+	Fleet ReleaseFleet
+	// Images checks the released image; nil relies on the release assets.
+	Images ReleaseImageChecker
+	// Relay drains filed fix beads.
+	Relay supervisorflows.ActionRelay
+	// InstanceID names this server in step row locks; "" is random.
+	InstanceID string
+	// Actor is the audit name; "" is the hub's own actor.
+	Actor string
+	// OnChange is called once per repository after its runs changed.
+	OnChange func(hubRepoID string)
+	Now      func() time.Time
+	Log      *slog.Logger
+}
+
+// ReleaseController runs approved release plans as persisted release runs.
+// Its PlanAuthorization is the ReleasePlanSource of closeout, the branch
+// syncer and the release PR manager, and its hooks change three release
+// pipeline rules for repositories it controls.
+type ReleaseController struct {
+	o ReleaseControllerOptions
+
+	mu sync.Mutex
+	// adopted holds runs looked up since this process started.
+	adopted map[string]bool
+	// owned is each repository's admin ownership at the last tick.
+	owned map[string]bool
+	// lastState is each run's state at the last tick.
+	lastState map[string]string
+}
+
+// NewReleaseController validates o and builds a controller.
+func NewReleaseController(o ReleaseControllerOptions) (*ReleaseController, error) {
+	switch {
+	case o.Store == nil:
+		return nil, errors.New("release control: a store is required")
+	case o.Forge == nil:
+		return nil, errors.New("release control: a forge is required")
+	case o.Policy == nil:
+		return nil, errors.New("release control: a policy is required")
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if strings.TrimSpace(o.InstanceID) == "" {
+		var b [8]byte
+		_, _ = rand.Read(b[:])
+		o.InstanceID = "hub-" + hex.EncodeToString(b[:])
+	}
+	if o.FixBeads != nil && o.FixBeads.Now == nil {
+		o.FixBeads.Now = o.Now
+	}
+	return &ReleaseController{o: o, adopted: map[string]bool{}, owned: map[string]bool{}, lastState: map[string]string{}}, nil
+}
+
+func (c *ReleaseController) actor() string {
+	return cmp.Or(strings.TrimSpace(c.o.Actor), hubstore.DefaultHubActor)
+}
+
+func (c *ReleaseController) policy(repo hubstore.Repo) ReleaseControlRepoPolicy {
+	if c == nil || c.o.Policy == nil {
+		return ReleaseControlRepoPolicy{}
+	}
+	return c.o.Policy(repo)
+}
+
+// Controls reports whether release control is enabled for repo.
+func (c *ReleaseController) Controls(repo hubstore.Repo) bool { return c.policy(repo).Enabled }
+
+// liveRunStates are the run states the controller drives.
+var liveRunStates = []string{
+	hubstore.ReleaseRunPreparing, hubstore.ReleaseRunMerging, hubstore.ReleaseRunQualifying,
+	hubstore.ReleaseRunAwaitingPromotion, hubstore.ReleaseRunReleasing, hubstore.ReleaseRunRollingOut,
+	hubstore.ReleaseRunSoaking, hubstore.ReleaseRunUpdatingFleet, hubstore.ReleaseRunRollingBack,
+	hubstore.ReleaseRunRetrying, hubstore.ReleaseRunNeedsHuman,
+}
+
+// approvedPlanStates are the plan states after the plan's approval.
+var approvedPlanStates = []string{
+	hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying, hubstore.ReleasePlanAwaitingPromotionApproval,
+	hubstore.ReleasePlanPromoting, hubstore.ReleasePlanSoaking, hubstore.ReleasePlanNeedsHuman,
+}
+
+// Tick drives every live release run of every controlled repository once.
+// A failing repository does not stop the others; the errors are joined.
+func (c *ReleaseController) Tick(ctx context.Context) ([]supervisorflows.WakeException, error) {
+	if c == nil {
+		return nil, nil
+	}
+	repos, err := c.o.Store.ListRepos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		wakes []supervisorflows.WakeException
+		errs  []error
+	)
+	for _, repo := range repos {
+		pol := c.policy(repo)
+		if !pol.Enabled {
+			continue
+		}
+		r := c.newRepoRun(ctx, repo, pol)
+		r.reconcile()
+		if r.changed && c.o.OnChange != nil {
+			c.o.OnChange(repo.HubRepoID)
+		}
+		wakes = append(wakes, r.wakes...)
+		if err := errors.Join(r.errs...); err != nil {
+			errs = append(errs, fmt.Errorf("release control %s: %w", repo.HubRepoID, err))
+		}
+	}
+	return wakes, errors.Join(errs...)
+}
+
+// rcRepo is one repository's pass.
+type rcRepo struct {
+	c     *ReleaseController
+	ctx   context.Context
+	repo  hubstore.Repo
+	pol   ReleaseControlRepoPolicy
+	now   time.Time
+	owner *hubstore.ReleaseOwner
+	// returned is set when the release came back from an admin since the
+	// last tick: every run looks the outside state up again.
+	returned bool
+
+	changed bool
+	wakes   []supervisorflows.WakeException
+	errs    []error
+}
+
+func (c *ReleaseController) newRepoRun(ctx context.Context, repo hubstore.Repo, pol ReleaseControlRepoPolicy) *rcRepo {
+	return &rcRepo{c: c, ctx: ctx, repo: repo, pol: pol, now: c.o.Now()}
+}
+
+func (r *rcRepo) fail(format string, args ...any) {
+	r.errs = append(r.errs, fmt.Errorf(format, args...))
+}
+
+func (r *rcRepo) loadOwner() error {
+	rec, err := r.c.o.Store.GetReleaseOwner(r.ctx, r.repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		return fmt.Errorf("reading release owner: %w", err)
+	case rec.OwnerRole == hubserver.RoleAdmin:
+		r.owner = &rec
+	}
+	r.c.mu.Lock()
+	r.returned = r.c.owned[r.repo.HubRepoID] && r.owner == nil
+	r.c.owned[r.repo.HubRepoID] = r.owner != nil
+	r.c.mu.Unlock()
+	return nil
+}
+
+func (r *rcRepo) reconcile() {
+	if err := r.loadOwner(); err != nil {
+		r.errs = append(r.errs, err)
+		return
+	}
+	runs, err := r.c.o.Store.ListReleaseRuns(r.ctx, hubstore.ReleaseRunFilter{HubRepoID: r.repo.HubRepoID, States: liveRunStates})
+	if err != nil {
+		r.fail("listing release runs: %w", err)
+		return
+	}
+	withRun := map[string]bool{}
+	slices.SortStableFunc(runs, func(a, b hubstore.ReleaseRun) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	for _, run := range runs {
+		withRun[run.PlanID] = true
+		r.drive(run)
+	}
+	plans, err := r.c.o.Store.ListReleasePlans(r.ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID, States: approvedPlanStates})
+	if err != nil {
+		r.fail("listing release plans: %w", err)
+		return
+	}
+	for _, p := range plans {
+		if withRun[p.PlanID] {
+			continue
+		}
+		if done, err := r.c.o.Store.ListReleaseRuns(r.ctx, hubstore.ReleaseRunFilter{HubRepoID: r.repo.HubRepoID, PlanID: p.PlanID, Limit: 1}); err != nil {
+			r.fail("plan %s: listing its runs: %w", p.PlanID, err)
+			continue
+		} else if len(done) > 0 {
+			continue // a released or cancelled run already ran this plan
+		}
+		r.wake(WakeReleasePlanNeeded, supervisorflows.WakeActionable, p.PlanID,
+			fmt.Sprintf("Release plan %s of %s is approved but has no release control document: propose its %s contents", p.PlanID, r.repo.HubRepoID, releasecontrol.SchemaV1),
+			p.PlanID, map[string]any{"plan_id": p.PlanID, "state": p.State})
+	}
+}
+
+func (r *rcRepo) wake(kind string, sev supervisorflows.WakeSeverity, target, summary, dedupPart string, facts map[string]any) {
+	r.wakes = append(r.wakes, supervisorflows.WakeException{
+		Kind: kind, Severity: sev, Flow: ReleaseRunFlowName, Repo: r.repo.HubRepoID, Target: target,
+		Summary:  supervisorflows.Scrub(summary, 400),
+		Facts:    facts,
+		DedupKey: strings.Join([]string{ReleaseRunFlowName, kind, r.repo.HubRepoID, target, dedupPart}, "|"),
+	})
+}
+
+func (r *rcRepo) audit(action, target, outcome, reason string, detail map[string]any) {
+	raw, _ := json.Marshal(detail)
+	if _, err := r.c.o.Store.AppendAudit(r.ctx, hubstore.AuditEntry{
+		At: r.now.UTC(), ActorRole: "system", ActorName: r.c.actor(), HubRepoID: r.repo.HubRepoID,
+		Action: action, Target: target, Outcome: outcome, Reason: supervisorflows.Scrub(reason, 1024), DetailJSON: string(raw),
+	}); err != nil {
+		r.fail("auditing %s: %w", action, err)
+	}
+}
+
+// ---- one run ----
+
+// rcRun is one run's pass.
+type rcRun struct {
+	*rcRepo
+	run     hubstore.ReleaseRun
+	plan    hubstore.ReleasePlan
+	control releasecontrol.Control
+	// relookup is set after a restart, a returned release or a resume.
+	relookup bool
+	// open caches each repository's open pull requests for one pass.
+	open map[string][]supervisorforge.PRSummary
+}
+
+func (r *rcRun) archetype() releasecontrol.Archetype {
+	return releasecontrol.Archetype(cmp.Or(strings.TrimSpace(r.plan.Archetype), string(releasecontrol.ArchetypeVersionedArtifact)))
+}
+
+func (r *rcRun) maxAttempts() int {
+	n, err := releasecontrol.MaxAttempts(r.pol.MaxAttempts)
+	if err != nil {
+		return releasecontrol.MaxAttemptLimit
+	}
+	return n
+}
+
+func (r *rcRepo) drive(run hubstore.ReleaseRun) {
+	plan, err := r.c.o.Store.GetReleasePlan(r.ctx, run.PlanID)
+	if err != nil {
+		r.fail("run %s: reading plan %s: %w", run.RunID, run.PlanID, err)
+		return
+	}
+	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
+	if err != nil {
+		r.fail("run %s: %w", run.RunID, err)
+		return
+	}
+	rr := &rcRun{rcRepo: r, run: run, plan: plan, control: control}
+	r.c.mu.Lock()
+	rr.relookup = !r.c.adopted[run.RunID] || r.returned
+	last := r.c.lastState[run.RunID]
+	r.c.mu.Unlock()
+	if last == hubstore.ReleaseRunNeedsHuman && run.State != hubstore.ReleaseRunNeedsHuman {
+		// A person resumed the run: look everything up again and say so.
+		rr.relookup = true
+		r.wake(WakeReleaseResumed, supervisorflows.WakeActionable, run.RunID,
+			fmt.Sprintf("Release run %s of plan %s was resumed at %s", run.RunID, run.PlanID, run.State), run.State+":"+run.UpdatedAt.UTC().Format(time.RFC3339),
+			map[string]any{"run_id": run.RunID, "plan_id": run.PlanID, "state": run.State, "attempt": run.Attempt})
+	}
+	rr.step()
+	r.c.mu.Lock()
+	if len(rr.errs) == 0 {
+		r.c.adopted[run.RunID] = true
+	}
+	r.c.lastState[run.RunID] = rr.run.State
+	r.c.mu.Unlock()
+}
+
+func (r *rcRun) step() {
+	if strings.TrimSpace(r.run.ControlDigest) == "" {
+		r.bindApproval()
+		return
+	}
+	if !r.digestStands() {
+		return
+	}
+	switch r.run.State {
+	case hubstore.ReleaseRunRollingBack:
+		r.rollingBack()
+	case hubstore.ReleaseRunRetrying:
+		r.retrying()
+	case hubstore.ReleaseRunNeedsHuman:
+		r.closeHeldFluxPRs()
+	default:
+		r.walk()
+	}
+}
+
+// ---- persistence ----
+
+// saveRun stores next unless the stored run moved on since r.run was read
+// (the hub's routes write runs too); it reports whether next is stored.
+func (r *rcRun) saveRun(next hubstore.ReleaseRun, event releasecontrol.RunEvent, why string) bool {
+	if next.State != r.run.State {
+		if _, err := releasecontrol.CheckRun(releasecontrol.RunRequest{
+			From: releasecontrol.RunState(r.run.State), To: releasecontrol.RunState(next.State), Event: event,
+			Actor: releaseplan.ActorHub, Owned: r.owner != nil,
+		}); err != nil {
+			r.audit(AuditActionReleaseRunTransition, r.run.RunID, hubstore.AuditDenied, "skipped: "+err.Error(), nil)
+			return false
+		}
+	}
+	live, err := r.c.o.Store.GetReleaseRun(r.ctx, r.run.RunID)
+	if err != nil {
+		r.fail("run %s: re-reading: %w", r.run.RunID, err)
+		return false
+	}
+	if live.State != r.run.State || !live.UpdatedAt.Equal(r.run.UpdatedAt) {
+		return false // another writer moved it; the next tick sees the new state
+	}
+	next.UpdatedAt = r.now
+	if !next.UpdatedAt.After(r.run.UpdatedAt) {
+		next.UpdatedAt = r.run.UpdatedAt.Add(time.Microsecond)
+	}
+	if err := r.c.o.Store.UpdateReleaseRunIfState(r.ctx, next, r.run.State); err != nil {
+		if !errors.Is(err, hubstore.ErrReleaseRunConflict) {
+			r.fail("run %s: recording %s: %w", r.run.RunID, next.State, err)
+		}
+		return false
+	}
+	if next.State != r.run.State {
+		r.audit(AuditActionReleaseRunTransition, r.run.RunID, hubstore.AuditOK, why,
+			map[string]any{"from": r.run.State, "to": next.State, "attempt": next.Attempt, "plan_id": r.run.PlanID})
+	}
+	stored, err := r.c.o.Store.GetReleaseRun(r.ctx, r.run.RunID)
+	if err != nil {
+		stored = next
+	}
+	r.run = stored
+	r.changed = true
+	return true
+}
+
+// rcStep is one stored step with its decoded detail.
+type rcStep struct {
+	row    hubstore.ReleaseStep
+	detail rcDetail
+}
+
+func (s rcStep) kind() releasecontrol.StepKind { return releasecontrol.StepKind(s.row.Kind) }
+
+// rcStatus maps a stored step status to the core's.
+func rcStatus(status string) releasecontrol.StepStatus {
+	switch status {
+	case hubstore.ReleaseStepPending:
+		return releasecontrol.StepPending
+	case hubstore.ReleaseStepDispatched:
+		return releasecontrol.StepDispatched
+	case hubstore.ReleaseStepRunning:
+		return releasecontrol.StepRunning
+	case hubstore.ReleaseStepWaiting:
+		return releasecontrol.StepAwaitingConfirmation
+	case hubstore.ReleaseStepSucceeded:
+		return releasecontrol.StepSucceeded
+	case hubstore.ReleaseStepSkipped:
+		return releasecontrol.StepSkipped
+	case hubstore.ReleaseStepFailed, hubstore.ReleaseStepCancelled:
+		return releasecontrol.StepFailed
+	}
+	return releasecontrol.StepStatus(status) // unknown: in flight
+}
+
+func (r *rcRun) steps(attempt int) ([]rcStep, error) {
+	rows, err := r.c.o.Store.ListReleaseSteps(r.ctx, r.run.RunID, attempt)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]rcStep, 0, len(rows))
+	for _, row := range rows {
+		var d rcDetail
+		if strings.TrimSpace(row.DetailJSON) != "" {
+			_ = json.Unmarshal([]byte(row.DetailJSON), &d)
+		}
+		out = append(out, rcStep{row: row, detail: d})
+	}
+	return out, nil
+}
+
+// putStep records s's status, external ref and detail.
+func (r *rcRun) putStep(s *rcStep) bool {
+	raw, err := json.Marshal(s.detail)
+	if err != nil {
+		r.fail("step %s: encoding detail: %w", s.row.StepID, err)
+		return false
+	}
+	if err := r.c.o.Store.UpdateReleaseStepResult(r.ctx, s.row.StepID, s.row.Status, s.row.ExternalRef, string(raw), r.now); err != nil {
+		r.fail("step %s: recording %s: %w", s.row.StepID, s.row.Status, err)
+		return false
+	}
+	s.row.DetailJSON, s.row.UpdatedAt = string(raw), r.now
+	r.changed = true
+	return true
+}
+
+// rcDetail is the detail_json of every step kind; each kind uses its fields.
+type rcDetail struct {
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	Waiting   string     `json:"waiting,omitempty"`
+	// Failure, Stops and HandledAt record a failed step and when the run
+	// handled it; NeedsHuman sends the failure straight to a person.
+	Failure    string                `json:"failure,omitempty"`
+	Stops      []releasecontrol.Stop `json:"stops,omitempty"`
+	NeedsHuman bool                  `json:"needs_human,omitempty"`
+	HandledAt  *time.Time            `json:"handled_at,omitempty"`
+
+	// prepare and merge
+	ItemPRs   map[string]int         `json:"item_prs,omitempty"`
+	Conflicts map[string]int         `json:"conflicts,omitempty"`
+	Reviews   []rcReview             `json:"reviews,omitempty"`
+	Requests  map[string]rcReviewReq `json:"review_requests,omitempty"`
+	Merged    map[string]string      `json:"merged,omitempty"`
+	Merging   *rcMergeIntent         `json:"merging,omitempty"`
+	LastMerge string                 `json:"last_merge,omitempty"`
+
+	// main CI
+	HeadSHA    string `json:"head_sha,omitempty"`
+	Reruns     int    `json:"reruns,omitempty"`
+	RerunRunID int64  `json:"rerun_run_id,omitempty"`
+	DiagWokeAt string `json:"diagnosis_woken_at,omitempty"`
+
+	// qualification and promote
+	QualID     string `json:"qual_id,omitempty"`
+	ApprovedBy string `json:"approved_by,omitempty"`
+
+	// release
+	Version   string `json:"version,omitempty"`
+	Tag       string `json:"tag,omitempty"`
+	ReleasePR int    `json:"release_pr,omitempty"`
+
+	// rollout and rollback
+	RolloutRepo     string     `json:"rollout_repo,omitempty"`
+	RolloutPR       int        `json:"rollout_pr,omitempty"`
+	RolloutHead     string     `json:"rollout_head,omitempty"`
+	RolloutMergeSHA string     `json:"rollout_merge_sha,omitempty"`
+	MergedAt        *time.Time `json:"merged_at,omitempty"`
+	PreviousVersion string     `json:"previous_version,omitempty"`
+	FluxClosed      []int      `json:"flux_closed,omitempty"`
+	VerifiedBoot    string     `json:"verified_boot,omitempty"`
+	VerifiedStart   *time.Time `json:"verified_started_at,omitempty"`
+	RevertBranch    string     `json:"revert_branch,omitempty"`
+
+	// operator
+	Target       string     `json:"target,omitempty"`
+	Workflow     string     `json:"workflow,omitempty"`
+	WorkflowRepo string     `json:"workflow_repo,omitempty"`
+	NonceHash    string     `json:"nonce_hash,omitempty"`
+	DispatchedAt *time.Time `json:"dispatched_at,omitempty"`
+	NonceVoided  bool       `json:"nonce_voided,omitempty"`
+	JobDoneAt    *time.Time `json:"job_done_at,omitempty"`
+
+	// soak and fleet
+	EarlyGeneration uint32     `json:"early_generation,omitempty"`
+	Generation      uint32     `json:"generation,omitempty"`
+	PublishedAt     *time.Time `json:"published_at,omitempty"`
+	Lagging         []string   `json:"lagging,omitempty"`
+
+	// fix
+	FailedStep  string          `json:"failed_step,omitempty"`
+	FailedAt    *time.Time      `json:"failed_at,omitempty"`
+	BaseSHA     string          `json:"base_sha,omitempty"`
+	FixPRs      []int           `json:"fix_prs,omitempty"`
+	RefusedPRs  []int           `json:"refused_fix_prs,omitempty"`
+	FrozenPlans []rcFrozenPlan  `json:"frozen_plans,omitempty"`
+	HeldVersion string          `json:"held_version,omitempty"`
+	EscalatedAt *time.Time      `json:"escalated_at,omitempty"`
+	Changes     []rcFixChange   `json:"changes,omitempty"`
+	Extra       json.RawMessage `json:"extra,omitempty"`
+}
+
+// rcReview is one combined-change review verdict, pinned to a head.
+type rcReview struct {
+	PR      int       `json:"pr"`
+	HeadSHA string    `json:"head_sha"`
+	Verdict string    `json:"verdict"`
+	Finding string    `json:"finding,omitempty"`
+	By      string    `json:"by,omitempty"`
+	At      time.Time `json:"at"`
+}
+
+// rcReviewReq is whether a planned pull request needs a review at a head.
+type rcReviewReq struct {
+	HeadSHA     string    `json:"head_sha"`
+	Required    bool      `json:"required"`
+	Why         []string  `json:"why,omitempty"`
+	RequestedAt time.Time `json:"requested_at"`
+	Escalated   bool      `json:"escalated,omitempty"`
+}
+
+type rcMergeIntent struct {
+	PR      int    `json:"pr"`
+	HeadSHA string `json:"head_sha"`
+}
+
+// rcFrozenPlan is a plan a run's failed soak froze and the state it had.
+type rcFrozenPlan struct {
+	PlanID string `json:"plan_id"`
+	From   string `json:"from"`
+}
+
+type rcFixChange struct {
+	PR   int    `json:"pr"`
+	Kind string `json:"kind"`
+}
+
+func prKey(pr int) string { return fmt.Sprint(pr) }
+
+// lockStep takes s's row lock for this server; false when another server
+// holds it (two servers during a rolling update, design §12).
+func (r *rcRun) lockStep(s rcStep) bool {
+	_, err := r.c.o.Store.AcquireReleaseStepLock(r.ctx, s.row.StepID, r.c.o.InstanceID, r.now, hubstore.DefaultReleaseStepLockTTL)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, hubstore.ErrReleaseStepLocked):
+		return false
+	}
+	r.fail("step %s: locking: %w", s.row.StepID, err)
+	return false
+}
+
+func (r *rcRun) unlockStep(s rcStep) {
+	if err := r.c.o.Store.ReleaseReleaseStepLock(r.ctx, s.row.StepID, r.c.o.InstanceID, r.c.o.Now()); err != nil &&
+		!errors.Is(err, hubstore.ErrReleaseStepLocked) {
+		r.fail("step %s: unlocking: %w", s.row.StepID, err)
+	}
+}
+
+// ---- approval binding (design §2) ----
+
+// digestInput is what the approval of r's plan contents covers now.
+func (r *rcRun) digestInput() (releasecontrol.DigestInput, error) {
+	var migrations []int
+	_ = json.Unmarshal([]byte(r.plan.MigrationVersionsJSON), &migrations)
+	in := releasecontrol.DigestInput{Control: r.control, RiskClass: r.plan.TrainKind, MigrationVersions: migrations}
+	if r.c.o.ItemRisk != nil {
+		items, err := r.c.o.ItemRisk.ItemRisks(r.ctx, r.repo, r.plan, r.control)
+		if err != nil {
+			return in, fmt.Errorf("scoring planned pull requests: %w", err)
+		}
+		in.Items = items
+	}
+	return in, nil
+}
+
+func (r *rcRun) controlOptions() releasecontrol.Options {
+	return releasecontrol.Options{Archetype: r.archetype(), Fleet: r.pol.Fleet, OperatorTargets: r.pol.operatorTargetNames()}
+}
+
+// controlCardID is the release-control-approve card of run at digest.
+func controlCardID(hubRepoID, runID, digest string) string {
+	return "relctl-" + releaseFingerprint(hubRepoID, runID, digest)
+}
+
+// releaseControlCard is the payload of a plan or control approval card that
+// binds the contents digest.
+type releaseControlCard struct {
+	RunID         string                      `json:"run_id,omitempty"`
+	PlanID        string                      `json:"plan_id,omitempty"`
+	Repo          string                      `json:"repo,omitempty"`
+	Control       json.RawMessage             `json:"control,omitempty"`
+	ControlDigest string                      `json:"control_digest,omitempty"`
+	DigestInput   *releasecontrol.DigestInput `json:"digest_input,omitempty"`
+	Changes       []string                    `json:"changes,omitempty"`
+}
+
+func parseControlCard(raw string) releaseControlCard {
+	var c releaseControlCard
+	_ = json.Unmarshal([]byte(raw), &c)
+	return c
+}
+
+// personDecided reports a card a person approved.
+func (c *ReleaseController) personDecided(a hubstore.Approval) bool {
+	by := strings.TrimSpace(a.DecidedBy)
+	return a.Status == hubstore.ApprovalApproved && by != "" && !slices.Contains(ReleaseHoldActors(c.o.Actor), by)
+}
+
+// bindApproval records the digest an approval covers on a run whose plan
+// was approved: the plan's own card when it pinned the current digest, an
+// auto-admitted patch plan that names nothing outside its repository, or a
+// release-control-approve card a person approved for the current digest.
+func (r *rcRun) bindApproval() {
+	if !slices.Contains(approvedPlanStates, r.plan.State) && r.plan.State != hubstore.ReleasePlanReleased {
+		return // the plan itself is not approved yet
+	}
+	in, err := r.digestInput()
+	if err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return
+	}
+	digest := releasecontrol.Digest(in)
+	if err := releasecontrol.CheckApprovable(r.control, r.controlOptions()); err != nil {
+		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
+			fmt.Sprintf("Release run %s of plan %s cannot be approved: %v", r.run.RunID, r.plan.PlanID, err), digest,
+			map[string]any{"run_id": r.run.RunID, "plan_id": r.plan.PlanID, "stop": stopNotApprovable, "reason": err.Error()})
+		return
+	}
+	by := ""
+	switch card, err := r.c.o.Store.GetApproval(r.ctx, planApprovalID(r.plan)); {
+	case err == nil && r.c.personDecided(card) && parseControlCard(card.DetailsJSON).ControlDigest == digest:
+		by = card.DecidedBy
+	case errors.Is(err, hubstore.ErrApprovalNotFound) || err == nil:
+		if !r.plan.RequiresPlanApproval && r.plan.TrainKind == hubstore.ReleaseTrainKindPatch &&
+			len(r.control.Companions) == 0 && len(r.control.OperatorSteps) == 0 && len(r.control.HostSettings) == 0 {
+			by = r.c.actor() + " (patch plan)"
+		}
+	default:
+		r.fail("run %s: reading the plan card: %w", r.run.RunID, err)
+		return
+	}
+	if by == "" {
+		card, ok := r.controlCard(in, digest, releasecontrol.DigestInput{}, false)
+		if !ok || !r.c.personDecided(card) {
+			return
+		}
+		by = card.DecidedBy
+	}
+	next := r.run
+	next.ControlDigest = digest
+	if r.saveRun(next, "", "") {
+		r.audit(AuditActionReleaseRunApproved, r.run.RunID, hubstore.AuditOK, "release contents approved by "+by,
+			map[string]any{"plan_id": r.plan.PlanID, "control_digest": digest, "approved_by": by})
+	}
+}
+
+// controlCard opens (or reads) the release-control-approve card of digest,
+// withdrawing the run's pending cards for other digests. withDiff shows
+// what changed since the approved input.
+func (r *rcRun) controlCard(in releasecontrol.DigestInput, digest string, approved releasecontrol.DigestInput, withDiff bool) (hubstore.Approval, bool) {
+	id := controlCardID(r.repo.HubRepoID, r.run.RunID, digest)
+	pending, err := r.c.o.Store.ListApprovals(r.ctx, hubstore.ApprovalFilter{HubRepoID: r.repo.HubRepoID, Kind: ReleaseControlApproveKind, Status: hubstore.ApprovalPending})
+	if err != nil {
+		r.fail("run %s: listing control cards: %w", r.run.RunID, err)
+		return hubstore.Approval{}, false
+	}
+	for _, a := range pending {
+		if a.TargetRef == r.run.RunID && a.ApprovalID != id {
+			if err := r.c.o.Store.WithdrawApproval(r.ctx, a.ApprovalID, r.c.actor(), "the release contents changed again", r.now); err != nil &&
+				!errors.Is(err, hubstore.ErrApprovalNotPending) {
+				r.fail("run %s: withdrawing %s: %w", r.run.RunID, a.ApprovalID, err)
+			}
+		}
+	}
+	card, err := r.c.o.Store.GetApproval(r.ctx, id)
+	if err == nil {
+		return card, true
+	}
+	if !errors.Is(err, hubstore.ErrApprovalNotFound) {
+		r.fail("run %s: reading control card: %w", r.run.RunID, err)
+		return hubstore.Approval{}, false
+	}
+	raw, _ := releasecontrol.Marshal(r.control)
+	details := releaseControlCard{RunID: r.run.RunID, PlanID: r.plan.PlanID, Repo: r.repo.HubRepoID, Control: raw, ControlDigest: digest, DigestInput: &in}
+	summary := fmt.Sprintf("Approve the release contents of plan %s (run %s)", r.plan.PlanID, r.run.RunID)
+	if withDiff {
+		details.Changes = releasecontrol.Diff(approved, in)
+		summary = fmt.Sprintf("Re-approve plan %s (run %s): %s", r.plan.PlanID, r.run.RunID, strings.Join(details.Changes, "; "))
+	}
+	body, _ := json.Marshal(details)
+	card, err = r.c.o.Store.PutApproval(r.ctx, hubstore.Approval{
+		ApprovalID: id, HubRepoID: r.repo.HubRepoID, Kind: ReleaseControlApproveKind, TargetRef: r.run.RunID,
+		Summary: supervisorflows.Scrub(summary, 400), DetailsJSON: string(body), CreatedAt: r.now,
+	})
+	switch {
+	case err == nil:
+		r.changed = true
+		return card, true
+	case errors.Is(err, hubstore.ErrApprovalExists):
+		card, err = r.c.o.Store.GetApproval(r.ctx, id)
+		return card, err == nil
+	}
+	r.fail("run %s: opening control card: %w", r.run.RunID, err)
+	return hubstore.Approval{}, false
+}
+
+// approvedInput is the digest input the run's approval covered, read from
+// the card that approved it.
+func (r *rcRun) approvedInput() releasecontrol.DigestInput {
+	for _, id := range []string{controlCardID(r.repo.HubRepoID, r.run.RunID, r.run.ControlDigest), planApprovalID(r.plan)} {
+		card, err := r.c.o.Store.GetApproval(r.ctx, id)
+		if err != nil {
+			continue
+		}
+		if d := parseControlCard(card.DetailsJSON); d.ControlDigest == r.run.ControlDigest && d.DigestInput != nil {
+			return *d.DigestInput
+		}
+	}
+	return releasecontrol.DigestInput{}
+}
+
+// digestStands reports whether the run's approval still covers its plan
+// contents. When it does not, the run starts no step, the merge gate refuses
+// its pull requests, and a new card shows the change; once a person approves
+// that card, it binds the new digest.
+func (r *rcRun) digestStands() bool {
+	in, err := r.digestInput()
+	if err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return false
+	}
+	digest := releasecontrol.Digest(in)
+	if digest == r.run.ControlDigest {
+		return true
+	}
+	if err := releasecontrol.CheckApprovable(r.control, r.controlOptions()); err != nil {
+		r.wake(WakeReleaseNeedsHuman, supervisorflows.WakeEscalate, r.run.RunID,
+			fmt.Sprintf("Release run %s: the changed release contents cannot be approved: %v", r.run.RunID, err), digest,
+			map[string]any{"run_id": r.run.RunID, "stop": stopNotApprovable, "reason": err.Error()})
+		return false
+	}
+	card, ok := r.controlCard(in, digest, r.approvedInput(), true)
+	if !ok || !r.c.personDecided(card) {
+		return false
+	}
+	next := r.run
+	next.ControlDigest = digest
+	if r.saveRun(next, "", "") {
+		r.audit(AuditActionReleaseRunApproved, r.run.RunID, hubstore.AuditOK, "changed release contents approved by "+card.DecidedBy,
+			map[string]any{"plan_id": r.plan.PlanID, "control_digest": digest, "approved_by": card.DecidedBy})
+	}
+	return false // the next tick continues under the new approval
+}
+
+// ---- the plan authorization other managers use ----
+
+// activeRun is repo's newest live run.
+func (c *ReleaseController) activeRun(ctx context.Context, hubRepoID string) (hubstore.ReleaseRun, bool, error) {
+	runs, err := c.o.Store.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{HubRepoID: hubRepoID, States: liveRunStates})
+	if err != nil {
+		return hubstore.ReleaseRun{}, false, err
+	}
+	if len(runs) == 0 {
+		return hubstore.ReleaseRun{}, false, nil
+	}
+	return runs[0], true, nil
+}
+
+// PlanAuthorization implements ReleasePlanSource: what the approved plan of
+// repo's live release run authorizes, nil when release control is off or no
+// run is live. The approval stands only while the run's approved digest
+// matches its contents now.
+func (c *ReleaseController) PlanAuthorization(ctx context.Context, repo hubstore.Repo) (*releasetrain.PlanAuthorization, error) {
+	if c == nil || !c.Controls(repo) {
+		return nil, nil
+	}
+	run, ok, err := c.activeRun(ctx, repo.HubRepoID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	plan, err := c.o.Store.GetReleasePlan(ctx, run.PlanID)
+	if err != nil {
+		return nil, fmt.Errorf("plan %s: %w", run.PlanID, err)
+	}
+	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
+	if err != nil {
+		return nil, err
+	}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run, plan: plan, control: control}
+	in, err := r.digestInput()
+	if err != nil {
+		return nil, err
+	}
+	a := &releasetrain.PlanAuthorization{
+		PlanID: plan.PlanID, RunID: run.RunID, Component: plan.Component,
+		Approved:       strings.TrimSpace(run.ControlDigest) != "",
+		ApprovedDigest: run.ControlDigest, CurrentDigest: releasecontrol.Digest(in),
+	}
+	for _, it := range control.Items {
+		if it.PR > 0 {
+			a.PRs = append(a.PRs, it.PR)
+		}
+		if it.Epic != "" {
+			a.Epics = append(a.Epics, it.Epic)
+		}
+	}
+	for attempt := 1; attempt <= run.Attempt; attempt++ {
+		steps, err := r.steps(attempt)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range steps {
+			switch {
+			case s.row.Kind == string(releasecontrol.StepPrepare):
+				a.Reviews = append(a.Reviews, s.detail.combinedReviews()...)
+			case s.row.Kind == stepKindFix:
+				for _, pr := range s.detail.FixPRs {
+					if !slices.Contains(s.detail.RefusedPRs, pr) && !slices.Contains(a.FixPRs, pr) {
+						a.FixPRs = append(a.FixPRs, pr)
+					}
+				}
+			case attempt == run.Attempt && s.row.Kind == string(releasecontrol.StepRelease):
+				a.ReleaseStep = rcStatus(s.row.Status).InFlight()
+			}
+		}
+	}
+	return a, nil
+}
+
+// combinedReviews are the review states a prepare step recorded.
+func (d rcDetail) combinedReviews() []releasetrain.CombinedReview {
+	var out []releasetrain.CombinedReview
+	for key, req := range d.Requests {
+		var pr int
+		if _, err := fmt.Sscan(key, &pr); err != nil || !req.Required {
+			continue
+		}
+		out = append(out, releasetrain.CombinedReview{PR: pr, Required: true})
+	}
+	for _, v := range d.Reviews {
+		out = append(out, releasetrain.CombinedReview{PR: v.PR, HeadSHA: v.HeadSHA, Verdict: v.Verdict})
+	}
+	return out
+}
+
+// PromoteCarried implements ReleaseControlHooks: whether the release run of
+// plan planID carries a person's promote approval over to headSHA. It does
+// on a retry attempt whose earlier attempt had its promotion approved by a
+// person, when everything merged since was the run's own fixes (the retry
+// went ahead without asking).
+func (c *ReleaseController) PromoteCarried(ctx context.Context, repo hubstore.Repo, planID, headSHA string) (bool, error) {
+	if c == nil || !c.Controls(repo) || strings.TrimSpace(headSHA) == "" {
+		return false, nil
+	}
+	runs, err := c.o.Store.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{HubRepoID: repo.HubRepoID, PlanID: planID, States: liveRunStates})
+	if err != nil || len(runs) == 0 {
+		return false, err
+	}
+	run := runs[0]
+	if run.Attempt <= 1 || strings.TrimSpace(run.ControlDigest) == "" {
+		return false, nil
+	}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run}
+	for attempt := 1; attempt < run.Attempt; attempt++ {
+		steps, err := r.steps(attempt)
+		if err != nil {
+			return false, err
+		}
+		for _, s := range steps {
+			if s.kind() == releasecontrol.StepPromote && s.row.Status == hubstore.ReleaseStepSucceeded && s.detail.ApprovedBy != "" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// PlanCardExtras implements ReleaseControlHooks: the release contents and
+// their digest the plan approval card of p shows and binds, when p's run
+// already carries them.
+func (c *ReleaseController) PlanCardExtras(ctx context.Context, repo hubstore.Repo, p hubstore.ReleasePlan) (map[string]any, error) {
+	if c == nil || !c.Controls(repo) {
+		return nil, nil
+	}
+	runs, err := c.o.Store.ListReleaseRuns(ctx, hubstore.ReleaseRunFilter{HubRepoID: repo.HubRepoID, PlanID: p.PlanID, States: liveRunStates})
+	if err != nil || len(runs) == 0 {
+		return nil, err
+	}
+	control, err := releasecontrol.Parse([]byte(runs[0].ControlJSON))
+	if err != nil {
+		return nil, err
+	}
+	r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: runs[0], plan: p, control: control}
+	in, err := r.digestInput()
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := releasecontrol.Marshal(control)
+	return map[string]any{
+		"run_id": runs[0].RunID, "control": json.RawMessage(raw), "control_digest": releasecontrol.Digest(in), "digest_input": in,
+	}, nil
+}
+
+// ReleaseControlHooks are the release pipeline rules release control
+// changes (design §9, proposal "Changes to lotan-xc5p6"); *ReleaseController
+// implements them.
+type ReleaseControlHooks interface {
+	// Controls reports whether release control is enabled for repo: the
+	// run's attempts replace the RC cycle cap, and only the controller's
+	// soak measurement passes a soak.
+	Controls(repo hubstore.Repo) bool
+	// PromoteCarried reports whether a retried run carries its promote
+	// approval to headSHA.
+	PromoteCarried(ctx context.Context, repo hubstore.Repo, planID, headSHA string) (bool, error)
+	// PlanCardExtras are the release contents a plan approval card shows
+	// and binds.
+	PlanCardExtras(ctx context.Context, repo hubstore.Repo, p hubstore.ReleasePlan) (map[string]any, error)
+}
+
+var _ ReleaseControlHooks = (*ReleaseController)(nil)

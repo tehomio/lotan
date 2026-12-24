@@ -1,0 +1,748 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releasesoak"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+const (
+	rcTevel     = "tehomio/tevel"
+	rcFile      = "infra/lotan-server/helmrelease.yaml"
+	rcMarker    = "flux-system:lotan-server:tag"
+	rcPlan      = "plan-1"
+	rcItemSHA   = "1111111111111111111111111111111111111111"
+	rcMainSHA   = "2222222222222222222222222222222222222222"
+	rcRelSHA    = "3333333333333333333333333333333333333333"
+	rcFluxHead  = "4444444444444444444444444444444444444444"
+	rcFluxBase  = "5555555555555555555555555555555555555555"
+	rcRelSHA2   = "6666666666666666666666666666666666666666"
+	rcMainSHA2  = "7777777777777777777777777777777777777777"
+	rcCompanion = 3598
+	rcFluxPR    = 3597
+)
+
+var (
+	adminActor = hubsupervisor.ReleaseActor{Role: releaseplan.ActorAdmin, Name: "aaron"}
+	supActor   = hubsupervisor.ReleaseActor{Role: releaseplan.ActorSupervisor, Name: "sup"}
+)
+
+func markerLine(tag string) string {
+	return `      tag: "` + tag + `" # {"$imagepolicy": "` + rcMarker + `"}`
+}
+
+// rcRig is one hub (real store) with a release-controlled versioned-artifact
+// repository, its GitOps rollout repository and a fake GitHub.
+type rcRig struct {
+	st      hubstore.Store
+	f       *fakeRCForge
+	clk     *clock
+	rt      *fakeRuntime
+	fleet   *fakeFleet
+	pol     hubsupervisor.ReleaseControlRepoPolicy
+	c       *hubsupervisor.ReleaseController
+	control string
+	wakes   []supervisorflows.WakeException
+}
+
+func newRCRig(t *testing.T, control string) *rcRig {
+	t.Helper()
+	ctx := context.Background()
+	g := &rcRig{st: newStore(t), f: newFakeRCForge(), clk: &clock{t: rpStart}, rt: &fakeRuntime{}, fleet: &fakeFleet{}, control: control}
+	g.rt.set("0.15.0", "boot-1", rpStart.Add(-time.Hour))
+	g.pol = hubsupervisor.ReleaseControlRepoPolicy{
+		Enabled: true, SoakMinutes: 15, GatePaths: []string{".github/workflows/**"},
+		RolloutRepo: rcTevel, RolloutFile: rcFile, RolloutMarker: rcMarker, Fleet: true,
+		OperatorTargets: map[string]hubsupervisor.ReleaseOperatorTarget{
+			"tf/vault-prod": {Repo: rcTevel, Workflow: "release_tf_vault_prod.yml"},
+			"prod/moloch":   {Repo: rcTevel},
+		},
+		Soak: releasesoak.Sources{Health: g.rt, Restarts: g.rt, LogRate: quietSignals{}, Clients: quietSignals{},
+			Drains: quietSignals{}, StuckWork: quietSignals{}, Alerts: quietSignals{}},
+	}
+	if _, err := g.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: rcPlan, HubRepoID: repoID, Archetype: string(releasecontrol.ArchetypeVersionedArtifact), TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanActive, TargetVersion: "0.16.0", RequiresPlanApproval: true, CreatedAt: rpStart, UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The planned capability PR, main's CI, the release and the rollout
+	// repository: the settings companion and Flux's tag-only PR.
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 10, Title: "feat(hub): widget", HeadRef: "epic/lotan-x1", BaseRef: "main",
+		HeadSHA: rcItemSHA, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"}, "internal/hubserver/widget.go")
+	g.f.heads[repoID+"/main"] = rcMainSHA
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+	g.f.releases["v0.16.0"] = &supervisorforge.ReleaseView{TagName: "v0.16.0", Assets: []supervisorforge.ReleaseAsset{{Name: "lotan-linux-amd64"}}}
+	g.f.addPR(rcTevel, supervisorforge.PRSummary{Number: rcCompanion, Title: "feat(lotan): acceptance settings", HeadRef: "lotan-settings", BaseRef: "main",
+		HeadSHA: "8888888888888888888888888888888888888888", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"}, rcFile)
+	g.f.putFile(rcTevel, "lotan-settings", rcFile, "spec:\n"+markerLine("v0.15.0")+"\n      acceptance: required\n")
+	g.f.addPR(rcTevel, supervisorforge.PRSummary{Number: rcFluxPR, Title: "chore: update lotan-server", HeadRef: "flux-image-updates", BaseRef: "main",
+		HeadSHA: rcFluxHead, BaseSHA: rcFluxBase, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"}, rcFile)
+	g.f.putFile(rcTevel, rcFluxHead, rcFile, "spec:\n"+markerLine("v0.16.0")+"\n")
+	g.f.putFile(rcTevel, rcFluxBase, rcFile, "spec:\n"+markerLine("v0.15.0")+"\n")
+	// Merging the rollout makes Flux replace the hub with the new version.
+	g.f.onMerge = func(repo string, n int) {
+		if repo == rcTevel && n == rcCompanion {
+			g.rt.set("0.16.0", "boot-2", g.clk.now())
+		}
+		if repo == rcTevel && n > 4000 {
+			g.rt.set("0.15.0", "boot-3", g.clk.now())
+		}
+	}
+	g.c = g.controller(t)
+	return g
+}
+
+// controller builds a controller over the rig; a second one is a restarted
+// server.
+func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
+	t.Helper()
+	c, err := hubsupervisor.NewReleaseController(hubsupervisor.ReleaseControllerOptions{
+		Store: g.st, Forge: g.f, Policy: func(hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy { return g.pol },
+		Pipeline: &hubsupervisor.ReleasePipelineManager{Store: g.st, Now: g.clk.now,
+			Policy: func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy { return pipelinePolicy() }},
+		Runtime: g.rt, Fleet: g.fleet, Reverter: noReverter{}, InstanceID: "hub-a", Now: g.clk.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// attach stores the control document and approves its contents card.
+func (g *rcRig) attach(t *testing.T) hubstore.ReleaseRun {
+	t.Helper()
+	ctx := context.Background()
+	run, err := g.c.AttachControl(ctx, repoID, rcPlan, []byte(g.control), supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.tick(t)
+	cards, err := g.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending})
+	if err != nil || len(cards) != 1 {
+		t.Fatalf("contents cards = %v, %v; want one pending card", cards, err)
+	}
+	g.approve(t, cards[0].ApprovalID)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.ControlDigest == "" {
+		t.Fatal("the approved contents card did not bind the run's digest")
+	}
+	return run
+}
+
+func (g *rcRig) approve(t *testing.T, id string) {
+	t.Helper()
+	if err := g.st.ResolveApproval(context.Background(), hubstore.ApprovalDecision{ApprovalID: id, Status: hubstore.ApprovalApproved, DecidedBy: "aaron", Now: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (g *rcRig) tick(t *testing.T) {
+	t.Helper()
+	wakes, err := g.c.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	g.wakes = append(g.wakes, wakes...)
+}
+
+func (g *rcRig) run(t *testing.T, id string) hubstore.ReleaseRun {
+	t.Helper()
+	run, err := g.st.GetReleaseRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// until ticks a minute at a time until the run reaches state.
+func (g *rcRig) until(t *testing.T, id, state string, maxTicks int) hubstore.ReleaseRun {
+	t.Helper()
+	for range maxTicks {
+		if run := g.run(t, id); run.State == state {
+			return run
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	run := g.run(t, id)
+	if run.State != state {
+		steps, _ := g.st.ListReleaseSteps(context.Background(), id, run.Attempt)
+		t.Fatalf("run is %s after %d ticks, want %s; steps %+v", run.State, maxTicks, state, steps)
+	}
+	return run
+}
+
+// qualify records what lotan-xc5p6's pipeline records for a qualified,
+// promoted and released head: the passing qualification, the promoting
+// plan and the released Release Please PR.
+func (g *rcRig) qualify(t *testing.T, head, version string) {
+	t.Helper()
+	ctx := context.Background()
+	done := g.clk.now()
+	if _, err := g.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID: "q-" + head[:6], HubRepoID: repoID, PlanID: rcPlan, HeadSHA: head, Status: hubstore.ReleaseQualPassed,
+		StartedAt: done, CompletedAt: &done, UpdatedAt: done,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := g.st.GetReleasePlan(ctx, rcPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := p.State
+	p.State, p.RCHeadSHA, p.UpdatedAt = hubstore.ReleasePlanPromoting, head, done
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, from); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: repoID, PRNumber: 77, HeadRef: "release-please--branches--main", HeadSHA: head, Version: version,
+		State: hubstore.ReleasePRReleased, BumpKind: hubstore.ReleasePRBumpMinor, FirstSeenAt: done, UpdatedAt: done,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (g *rcRig) steps(t *testing.T, id string, attempt int) map[string]hubstore.ReleaseStep {
+	t.Helper()
+	rows, err := g.st.ListReleaseSteps(context.Background(), id, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]hubstore.ReleaseStep{}
+	for _, r := range rows {
+		key := r.Kind
+		if r.Kind == string(releasecontrol.StepOperator) {
+			var d struct {
+				Target string `json:"target"`
+			}
+			_ = json.Unmarshal([]byte(r.DetailJSON), &d)
+			key += ":" + d.Target
+		}
+		out[key] = r
+	}
+	return out
+}
+
+func (g *rcRig) woke(kind string) []supervisorflows.WakeException {
+	var out []supervisorflows.WakeException
+	for _, w := range g.wakes {
+		if w.Kind == kind {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (g *rcRig) plan(t *testing.T, id string) hubstore.ReleasePlan {
+	t.Helper()
+	p, err := g.st.GetReleasePlan(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+const lotanControl = `{"items":[{"pr":10,"epic":"lotan-x1","coupling":"companion"}],
+ "companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"rollout"}],
+ "hostSettings":[{"repo":"tehomio/zaphon","key":"acceptance.mode","value":"off","minVersion":"0.16.0"}],
+ "databaseRollback":"proven"}`
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestReleaseControlRunsALotanReleaseFromApprovedPlanToReleased(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+
+	run = g.until(t, run.RunID, hubstore.ReleaseRunReleased, 60)
+
+	if g.f.count("merge r1#10") != 1 || g.f.count("merge "+rcTevel+"#3598") != 1 {
+		t.Fatalf("calls = %v, want the planned PR and the rollout companion merged once each", g.f.calls)
+	}
+	// The tag rides on the companion's settings; Flux's tag-only PR is closed.
+	if got := g.f.file(rcTevel, "lotan-settings", rcFile); !strings.Contains(got, markerLine("v0.16.0")) || !strings.Contains(got, "acceptance: required") {
+		t.Fatalf("rollout file = %q, want the new tag next to the companion's settings", got)
+	}
+	if g.f.count("close "+rcTevel+"#3597") != 1 {
+		t.Fatalf("calls = %v, want Flux's tag-only PR closed", g.f.calls)
+	}
+	if ts := g.fleet.targets(); len(ts) != 1 || ts[0].Version != "0.16.0" || ts[0].Rollback || len(ts[0].Settings) != 1 {
+		t.Fatalf("fleet targets = %+v, want 0.16.0 with its host setting", ts)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("plan = %s, want released by the controller's soak", p.State)
+	}
+	if run.Attempt != 1 {
+		t.Fatalf("attempt = %d, want 1", run.Attempt)
+	}
+	if len(g.woke(hubsupervisor.WakeReleaseSoakCheck)) < 2 {
+		t.Fatalf("wakes = %+v, want soak-check wakes at the start and the end", g.wakes)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+func TestReleaseControlAdoptsTheRolloutItsReplacedServerMerged(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 30)
+	for range 3 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	// The old server merged the rollout, and Flux replaced it before it
+	// recorded the merge.
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.merged, p.mergeSHA = true, "9999999999999999999999999999999999999999" })
+	g.rt.set("0.16.0", "boot-2", g.clk.now())
+	g.c = g.controller(t)
+
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 5)
+
+	if n := g.f.count("merge " + rcTevel); n != 0 {
+		t.Fatalf("calls = %v, want the merged rollout adopted, not merged again", g.f.calls)
+	}
+	if g.f.count("revert") != 0 {
+		t.Fatal("opened a pull request after a restart")
+	}
+	var d map[string]any
+	_ = json.Unmarshal([]byte(g.steps(t, run.RunID, 1)["rollout"].DetailJSON), &d)
+	if d["rollout_merge_sha"] != "9999999999999999999999999999999999999999" {
+		t.Fatalf("rollout detail = %v, want the adopted merge recorded", d)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+func TestReleaseControlFinishesTheStepInFlightButStartsNoneWhileAnAdminOwnsTheRelease(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "in_progress", HeadSHA: rcMainSHA})
+	g.until(t, run.RunID, hubstore.ReleaseRunMerging, 10)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t) // main CI is in flight
+	if _, err := g.st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{HubRepoID: repoID, OwnerRole: "admin", OwnerName: "aaron", Now: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+	for range 5 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	steps := g.steps(t, run.RunID, 1)
+	if steps["main_ci"].Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("main CI = %s, want the step in flight finished and recorded", steps["main_ci"].Status)
+	}
+	if steps["qualification"].Status != hubstore.ReleaseStepPending {
+		t.Fatalf("qualification = %s, want no new step started while the release is owned", steps["qualification"].Status)
+	}
+	if err := g.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 10)
+}
+
+// soakFailed drives a run into its soak and fails it as the supervisor.
+func soakFailed(t *testing.T, g *rcRig, runID string) {
+	t.Helper()
+	g.until(t, runID, hubstore.ReleaseRunSoaking, 40)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if _, err := g.c.FailSoak(context.Background(), runID, "acceptance runs never finish", supActor); err != nil {
+		t.Fatal(err)
+	}
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+}
+
+func queueOtherPlan(t *testing.T, g *rcRig) {
+	t.Helper()
+	if _, err := g.st.PutReleasePlan(context.Background(), hubstore.ReleasePlan{
+		PlanID: "plan-2", HubRepoID: repoID, Archetype: string(releasecontrol.ArchetypeVersionedArtifact), TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanAwaitingPlanApproval, CreatedAt: rpStart, UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestReleaseControlRollsBackAFailedSoakAndRetriesThroughItsOwnHold(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	queueOtherPlan(t, g)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+
+	// Rolled back with one revert of the rollout merge, behind the run's hold.
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	if g.f.count("revert "+rcTevel) != 1 || g.f.count("merge "+rcTevel+"#4001") != 1 {
+		t.Fatalf("calls = %v, want one rollback PR opened and merged", g.f.calls)
+	}
+	rt, err := g.st.GetReleaseTrain(ctx, repoID)
+	if err != nil || !rt.ReleaseHold {
+		t.Fatalf("release train = %+v, %v; want the hold set", rt, err)
+	}
+	if hold, _ := g.st.GetReleaseTrainHoldRunID(ctx, repoID); hold != run.RunID {
+		t.Fatalf("hold_run_id = %q, want %q", hold, run.RunID)
+	}
+	if p := g.plan(t, "plan-2"); p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("other plan = %s, want frozen", p.State)
+	}
+	if len(g.woke(hubsupervisor.WakeReleaseStepFailed)) == 0 {
+		t.Fatal("the supervisor was not woken to diagnose the failed soak")
+	}
+
+	// The run's fix passes its own hold; then the second attempt goes
+	// ahead without a new approval.
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 11, Title: "fix(hub): finish acceptance runs", HeadRef: "fix/acceptance", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, "internal/acceptance/run.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	auth, err := g.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
+	if err != nil || !slices.Contains(auth.FixPRs, 11) {
+		t.Fatalf("authorization = %+v, %v; want #11 as the run's fix PR", auth, err)
+	}
+	g.f.setPR(repoID, 11, func(p *fakeRCPR) { p.merged = true })
+	g.f.heads[repoID+"/main"] = rcMainSHA2
+	g.f.setRuns(rcMainSHA2, github.WorkflowRun{DatabaseID: 901, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA2})
+	g.f.releases["v0.16.1"] = &supervisorforge.ReleaseView{TagName: "v0.16.1", Assets: []supervisorforge.ReleaseAsset{{Name: "x"}}}
+	g.f.putFile(rcTevel, "lotan-settings-2", rcFile, "spec:\n"+markerLine("v0.15.0")+"\n")
+	run = g.until(t, run.RunID, hubstore.ReleaseRunPreparing, 5)
+	if run.Attempt != 2 {
+		t.Fatalf("attempt = %d, want 2", run.Attempt)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanActive {
+		t.Fatalf("plan = %s, want active again for the retry", p.State)
+	}
+	g.qualify(t, rcRelSHA2, "0.16.1")
+	// The second rollout is a fresh companion of the same settings.
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) {
+		p.merged, p.closed = false, false
+		p.pr.HeadSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	})
+	g.f.onMerge = func(repo string, n int) {
+		if repo == rcTevel && n == rcCompanion {
+			g.rt.set("0.16.1", "boot-4", g.clk.now())
+		}
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 60)
+
+	rt, _ = g.st.GetReleaseTrain(ctx, repoID)
+	if rt.ReleaseHold {
+		t.Fatal("the run's hold stayed after it released")
+	}
+	if p := g.plan(t, "plan-2"); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("other plan = %s, want its earlier state back", p.State)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestReleaseControlAsksInsteadOfRollingBackAnUnprovenDatabase(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, strings.Replace(lotanControl, `"proven"`, `"unproven"`, 1))
+	queueOtherPlan(t, g)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 3)
+	if g.f.count("revert") != 0 {
+		t.Fatalf("calls = %v, want no rollback for an unproven database rollback", g.f.calls)
+	}
+	if p := g.plan(t, "plan-2"); p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("other plan = %s, want frozen", p.State)
+	}
+	if rt, _ := g.st.GetReleaseTrain(ctx, repoID); !rt.ReleaseHold {
+		t.Fatal("no hold after the failed soak")
+	}
+	nh := g.woke(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopRollbackImpossible)) {
+		t.Fatalf("needs-human wakes = %+v, want the rollback-impossible stop", nh)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+func TestReleaseControlEscalatesAFixThatRaisesATestLimit(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 12, Title: "fix(ci): raise the integration timeout", HeadRef: "fix/timeout", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, ".github/workflows/ci.yml")
+
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 3)
+	auth, err := g.c.PlanAuthorization(ctx, hubstore.Repo{HubRepoID: repoID})
+	if err != nil || slices.Contains(auth.FixPRs, 12) {
+		t.Fatalf("authorization = %+v, %v; want the gate-changing fix kept out of the run's fixes", auth, err)
+	}
+	nh := g.woke(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopGateChange)) {
+		t.Fatalf("needs-human wakes = %+v, want the gate-change stop", nh)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+func TestReleaseControlRerunsHeldMainCIOnceThenAsksForADiagnosis(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "action_required", HeadSHA: rcMainSHA})
+
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 15)
+
+	if g.f.count("rerun") != 1 {
+		t.Fatalf("calls = %v, want exactly one rerun of the held run", g.f.calls)
+	}
+	if len(g.woke(hubsupervisor.WakeReleaseStepFailed)) == 0 {
+		t.Fatal("the supervisor was not woken to diagnose the failed main CI")
+	}
+	if g.run(t, run.RunID).Attempt != 1 {
+		t.Fatal("the failure started an attempt before its fixes merged")
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+func TestReleaseControlDispatchesAnOperatorStepOnceAndNeverRetriesIt(t *testing.T) {
+	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"rollout"}],"databaseRollback"`, 1))
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	for range 40 {
+		if g.f.count("dispatch") > 0 {
+			break
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if g.f.count("dispatch "+rcTevel+"/release_tf_vault_prod.yml@main") != 1 {
+		t.Fatalf("calls = %v, want the operator workflow dispatched on main", g.f.calls)
+	}
+	in := g.f.inputs[0]
+	step := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	sum := sha256.Sum256([]byte(in["nonce"]))
+	if in["step_id"] != step.StepID || !strings.Contains(step.DetailJSON, hex.EncodeToString(sum[:])) || strings.Contains(step.DetailJSON, in["nonce"]) {
+		t.Fatalf("inputs %v, step %+v: want the step id and a nonce whose hash alone is stored", in, step)
+	}
+	// No job claims it within 15 minutes: the step fails and asks.
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 20)
+	if g.f.count("dispatch") != 1 {
+		t.Fatalf("calls = %v, want the step dispatched only once", g.f.calls)
+	}
+	if !strings.Contains(g.steps(t, run.RunID, 1)["operator:tf/vault-prod"].DetailJSON, `"nonce_voided":true`) {
+		t.Fatal("the unclaimed step's nonce was not voided")
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator steps run only in authorized CI jobs
+func TestReleaseControlPausesAnOperatorStepWithoutAWorkflowForAConfirmation(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"prod/moloch","after":"merge"}],"databaseRollback"`, 1))
+	run := g.attach(t)
+	for range 10 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	step := g.steps(t, run.RunID, 1)["operator:prod/moloch"]
+	if step.Status != hubstore.ReleaseStepWaiting || g.f.count("dispatch") != 0 {
+		t.Fatalf("operator step = %s, calls %v; want it paused for a person", step.Status, g.f.calls)
+	}
+	if _, err := g.c.ConfirmStep(ctx, step.StepID, supActor); err == nil {
+		t.Fatal("a supervisor confirmed an operator step")
+	}
+	if _, err := g.c.ConfirmStep(ctx, step.StepID, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestReleaseControlHoldsMergesWhenANewMigrationVoidsTheApproval(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.attach(t)
+	p := g.plan(t, rcPlan)
+	p.MigrationVersionsJSON, p.UpdatedAt = "[14]", g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if g.f.count("merge") != 0 {
+		t.Fatalf("calls = %v, want no merge while the approval does not cover the new migration", g.f.calls)
+	}
+	cards, err := g.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending})
+	if err != nil || len(cards) != 1 || !strings.Contains(cards[0].DetailsJSON, "migrations changed") {
+		t.Fatalf("cards = %+v, %v; want one new card showing the change", cards, err)
+	}
+	g.approve(t, cards[0].ApprovalID)
+	for range 3 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if g.f.count("merge r1#10") != 1 {
+		t.Fatalf("calls = %v, want the planned PR merged under the new approval", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+func TestReleaseControlRunsAGitOpsPlanQualifiedOnItsPullRequestBeforeTheMerge(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet = false
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	run := g.attach(t)
+	for range 4 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if g.f.count("merge") != 0 {
+		t.Fatal("merged a continuous-gitops PR before its qualification")
+	}
+	g.qualify(t, rcItemSHA, "")
+	merge := "0000000000000000000000000000000000abc00a"
+	for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+		g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 40)
+	if g.f.count("merge r1#10") != 1 {
+		t.Fatalf("calls = %v, want the planned PR merged once after qualification", g.f.calls)
+	}
+	if steps := g.steps(t, run.RunID, 1); steps["rollout"].Status != hubstore.ReleaseStepSucceeded || steps["release"].StepID != "" {
+		t.Fatalf("steps = %+v, want a verified rollout and no release step", steps)
+	}
+	if len(g.fleet.targets()) != 0 {
+		t.Fatal("published a fleet target for a repository without fleet")
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+func TestReleaseControlRollsAStagedMonorepoComponentOutThroughItsInstancePin(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeStagedMonorepo), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	const pin = 20
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: pin, Title: "chore: pin instances to 0.16.0", HeadRef: "release-pin/0.16.0", BaseRef: "main",
+		HeadSHA: "9999999999999999999999999999999999999999", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"}, "instances/prod.yaml")
+	merge := fmt.Sprintf("%040x", 0xabc000+pin)
+	g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: merge})
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 60)
+
+	if g.f.count("merge r1#10") != 1 || g.f.count(fmt.Sprintf("merge r1#%d", pin)) != 1 {
+		t.Fatalf("calls = %v, want the planned PR and the instance pin PR merged once each", g.f.calls)
+	}
+	if g.f.count("merge "+rcTevel) != 0 {
+		t.Fatalf("calls = %v, want no GitOps rollout for a staged-monorepo component", g.f.calls)
+	}
+	if steps := g.steps(t, run.RunID, 1); steps["rollout"].Status != hubstore.ReleaseStepSucceeded || steps["fleet"].StepID != "" {
+		t.Fatalf("steps = %+v, want a verified rollout and no fleet step", steps)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("plan = %s, want released by the controller's soak", p.State)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub measures the soak and the supervisor can only be stricter
+func TestReleaseControlSupervisorCanExtendButNotShortenASoak(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if _, err := g.c.ExtendSoak(ctx, run.RunID, -time.Minute, "shorter", supActor); err == nil {
+		t.Fatal("a supervisor shortened the soak")
+	}
+	if _, err := g.c.ExtendSoak(ctx, run.RunID, time.Hour, "too long", supActor); !errors.Is(err, releasesoak.ErrExtendCapReached) {
+		t.Fatalf("extend past twice the planned length = %v, want refused", err)
+	}
+	dec, err := g.c.ExtendSoak(ctx, run.RunID, 10*time.Minute, "borderline drains", supActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 40 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if g.run(t, run.RunID).State != hubstore.ReleaseRunSoaking {
+			break
+		}
+	}
+	if g.run(t, run.RunID).State == hubstore.ReleaseRunSoaking {
+		t.Fatal("the extended soak never ended")
+	}
+	if g.clk.now().Before(dec.EndAt) {
+		t.Fatalf("the soak ended at %s, before its extended end %s", g.clk.now(), dec.EndAt)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+func TestReleasePipelineLeavesTheSoakAndTheCycleCapToReleaseControl(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	g := &rcRig{st: rig.st, clk: &clock{t: rpStart}}
+	g.pol = hubsupervisor.ReleaseControlRepoPolicy{Enabled: true}
+	c, err := hubsupervisor.NewReleaseController(hubsupervisor.ReleaseControllerOptions{
+		Store: rig.st, Forge: newFakeRCForge(), Policy: func(hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy { return g.pol },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.m.Control = c
+	if _, err := rig.m.HandleSoakHealthy(ctx, repoID, "relpromo-x"); err == nil {
+		t.Fatal("recorded a soak result the controller did not measure")
+	}
+	// Two failed RC cycles do not escalate the plan: the run counts attempts.
+	if _, err := rig.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "p-rc", HubRepoID: repoID, Archetype: string(releasecontrol.ArchetypeVersionedArtifact), TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanQualifying,
+		RCHeadSHA: rcRelSHA, RCCyclesUsed: 1, CreatedAt: rpStart, UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	done := rpStart
+	if _, err := rig.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID: "q-rc", HubRepoID: repoID, PlanID: "p-rc", HeadSHA: rcRelSHA, Cycle: 2, Status: hubstore.ReleaseQualFailed,
+		StartedAt: done, CompletedAt: &done, UpdatedAt: done,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.m.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := rig.st.GetReleasePlan(ctx, "p-rc"); p.State != hubstore.ReleasePlanActive {
+		t.Fatalf("plan = %s, want active: release control replaces the RC cycle cap", p.State)
+	}
+}
