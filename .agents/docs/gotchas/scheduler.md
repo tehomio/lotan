@@ -109,3 +109,15 @@ extension's `tool_call` hook (`reviewer-routing.ts`), which mutates the call to
 a `shachar-review-<provider>-<persona>` agent, a `lotan-agy-<persona>` agent or
 a pinned `model`. Every review-role persona in the adapter `[roles]` table
 (`qa-breaker` included) must be in `REVIEW_PERSONAS` or it is never routed.
+
+## A new hub route is admin-only for OIDC people until `tiers.go` lists it
+
+`lotan-server` holds a person signed in through OpenID Connect to the route
+table in `internal/hubserver/tiers.go`, keyed by the exact `http.ServeMux`
+pattern registered in `routes()` (`"GET /api/v1/clients/{clientId}/state"`).
+The table is default deny: a route added to `routes()` without an entry in
+`viewerRoutes` or `operatorRoutes` answers `403 forbidden-role` to viewers and
+operators, and a dangerous one must also be added to `stepUpRoutes` or an OIDC
+admin reaches it without a recent sign-in. Renaming a pattern's `{wildcard}`
+silently drops its classification. The admin token and bearer tokens never
+consult this table.

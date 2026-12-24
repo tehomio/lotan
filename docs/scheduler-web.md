@@ -66,6 +66,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--insecure-no-auth` | none | `false` | serve the API and gRPC without authentication (trusted networks only; logs a warning) |
 | `--allowed-origins` | none | empty | extra origins (`http(s)://host[:port]`, scheme required, matched exactly) allowed credentialed CORS, cookie-authenticated changes and terminal attach; repeatable |
 | `--auth-config` | `LOTAN_SERVER_AUTH_CONFIG` | unset | declarative worker/supervisor-token file, synced on startup |
+| `--oidc-config` | `LOTAN_SERVER_OIDC_CONFIG` | unset | OpenID Connect sign-in config (TOML, see [OpenID Connect sign-in](#openid-connect-sign-in)); refused with `--insecure-no-auth`; unset serves no OIDC route |
 | `--repos-config` | `LOTAN_SERVER_REPOS_CONFIG` | unset | declarative repository mapping file |
 | `--workspace-dir` | `LOTAN_SERVER_WORKSPACE_DIR` | `~/.lotan/hub-workspaces` | directory holding the bare git mirrors the server-side epic closeout works in |
 | `--dolt-tls` | `LOTAN_SERVER_DOLT_TLS` | empty | TLS mode for shared Dolt trackers: empty (none), `true`, `skip-verify` or `preferred` |
@@ -91,7 +92,12 @@ changes and other human-only endpoints. An `admin` token minted with named
 audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
 `hub_action_audit` uses for the admin `--token-file`, the browser session cookie
 and `--insecure-no-auth` respectively so every audit row carries a non-empty
-`actorName`. A valid `X-Lotan-Actor: <role>/<id>` header (sent as
+`actorName`, and any name starting with `oidc:` (look-alikes included), the
+prefix of people signed in through OpenID Connect.
+`lotan-server session list` and `lotan-server session revoke <session-id>` or
+`session revoke --subject <provider-subject>` list and revoke those people's
+sessions in the same store; a revocation is audited as `session.revoke` by
+`lotan-server`. A valid `X-Lotan-Actor: <role>/<id>` header (sent as
 `supervisor/<id>` by the supervisor runtime) is recorded in
 `detail.declaredActor` and never affects authorization.
 
@@ -346,8 +352,8 @@ velocity.
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
 
-**Access.** Every `/api/` route and the gRPC `HubService` require a bearer
-credential: the admin token in `--token-file` (created `0600` on first serve),
+**Access.** Every `/api/` route (except the sign-in routes below) and the gRPC
+`HubService` require a credential: the admin token in `--token-file` (created `0600` on first serve),
 or a per-worker token minted with `lotan-server token mint` or declared in
 `--auth-config`. A worker token authenticates but gets `403` on the HTTP API.
 The dashboard shell and `/healthz` stay public so the sign-in screen can load.
@@ -369,6 +375,107 @@ attach and its WebSocket also require a same-origin `Origin` (or a listed one).
 An entry without a scheme, or with a path, stops startup.
 `--insecure-no-auth` turns the credential check off. **The hub has no TLS and it
 relays terminals: run it only on a trusted network.**
+
+`GET /api/v1/auth/methods` answers without credentials with the server version,
+the sign-in methods (`token`, plus `oidc` when `--oidc-config` is set, or `none`
+alone under `--insecure-no-auth`) and the capabilities (`origin-check`, plus
+`roles`, `step-up` and `session-revocation` with OIDC), and nothing else, so a
+signed-out dashboard can tell whether to offer SSO. Signing in with the admin
+token is audited (`auth.sign_in`, actor `dashboard`), keeps working when OIDC is
+configured or the provider is down, and has full admin rights without
+re-authentication.
+
+#### OpenID Connect sign-in
+
+`--oidc-config <file>` (TOML) turns on browser sign-in through any OpenID Connect
+provider. An unknown key or invalid value stops startup and names the key; the
+provider is contacted only when someone signs in, so the hub starts while it is
+unreachable.
+
+```toml
+issuer = "https://id.example.com/realms/main"   # https (http only on loopback)
+client_id = "lotan-hub"
+client_secret_file = "/etc/lotan/oidc-secret"   # absolute; omit for a public client (PKCE only)
+public_urls = ["https://hub.example.com", "https://hub.internal.example"]  # origins the hub is served under
+# scopes = ["openid", "profile", "email"]       # must include openid
+# groups_claim = "groups"
+# username_claim = "preferred_username"         # the subject when absent
+# admin_subjects = ["<provider subject>"]       # when set, only these subjects may be admin
+
+[roles]                                         # provider groups per role; the highest mapped role wins
+viewer = ["hub-readers"]
+operator = ["hub-operators"]
+admin = ["hub-admins"]
+
+[second_factor]                                 # optional
+roles = ["admin"]
+amr = ["mfa", "otp"]                            # and/or acr = ["..."]
+
+[session]
+idle_timeout = "8h"                             # default 8h
+absolute_timeout = "24h"                        # default 24h
+reauth_window = "15m"                           # default 15m
+```
+
+- **Sign-in.** `GET /api/v1/auth/oidc/login?return=<address>` starts the
+  authorization code flow with PKCE and a single-use state and nonce bound to
+  the browser (a short-lived `lotan_oidc` cookie). The request's host must be
+  one of `public_urls` (otherwise `400 unknown-host`); the callback,
+  `GET /api/v1/auth/oidc/callback`, is built from that host, and the session
+  belongs to it: its cookie is refused on any other host. The ID token's
+  issuer, audience, signature, nonce and expiry are verified. Afterwards the
+  browser returns to `return` when it is a path on the hub or a page on the
+  hub's own public URL or on an exact `--allowed-origins` origin, and to `/`
+  otherwise. A verified person whose groups map to no role gets
+  `403 no-access` ("this account has no access to the hub") and no session; a
+  role listed in `[second_factor]` without a matching `amr`/`acr` gets
+  `403 second-factor-required`; a forged or stale response (wrong state, nonce,
+  issuer, audience or signature) gets `401 sign-in-failed`; an unreachable
+  provider gets `503 idp-unavailable`, while existing sessions and the admin
+  token keep working. Pending sign-ins live in memory, so a restart during a
+  sign-in fails it and the person starts again.
+- **Sessions.** A session is a random secret in the cookie; the store
+  (`hub_sessions`) keeps only its hash, the person's subject, username and
+  role, and its host. The cookie is `HttpOnly` and `SameSite=Lax`; on an HTTPS
+  public URL it is `Secure` and named `__Host-lotan_session`, on HTTP
+  `lotan_session`. (The admin-token cookie is also `Secure` when the public URL
+  of its host is HTTPS.) A session ends after `idle_timeout` without a request
+  or `absolute_timeout` after sign-in, whichever comes first; there are no
+  refresh tokens, so a removed group takes effect at expiry or revocation.
+  `DELETE /api/v1/auth/session` signs out (revokes the session and clears the
+  cookie). An admin with an all-repository credential lists sessions with
+  `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
+  every session of a person with `POST /api/v1/sessions/revoke`
+  `{"sessionId":"..."}` or `{"subject":"..."}` (`{"revoked":N}`); the person's
+  next request is `401`.
+- **Roles.** `viewer` reads hub state and streams (every listed read except
+  token and session administration and terminal attach); `operator` adds the
+  routine actions: answering questions, approval cards and escalations
+  (resolve, park, unpark), adding and removing drains, `unblock`, lease
+  `abort` and `clear-exhausted`; `admin` (the existing admin role) may do
+  everything the admin token can in the browser. The table is checked before
+  any handler and is **default deny: a route not classified for viewer or
+  operator is admin-only**, answered `403 forbidden-role` and audited. Approving
+  a `deploy`, `release-train`, `renovate-merge`, `release-pr-merge` or
+  `release-promote` card is admin-only; an operator may reject any card.
+- **Re-authentication.** For an OIDC session, minting or revoking tokens,
+  starting or attaching a terminal, deploying (and granting the blanket deploy
+  authorization), rollback, merging a pull request, promoting a release plan,
+  acceptance and qualification waivers, supervisor-held approvals and approving
+  one of the dangerous cards above need a sign-in within `reauth_window`;
+  otherwise the answer is `403 step-up-required` and nothing happens. Signing
+  in again (`GET /api/v1/auth/oidc/login?reauth=1`, which asks the provider for
+  a fresh login) replaces the session. The admin token is never asked.
+- **Audit.** A person is recorded as `oidc:<username>` with the provider
+  subject (`actorSubject`), so a username such as `lotan-server` is recorded as
+  `oidc:lotan-server` and can never pass for a hub or token actor; a username
+  with control or invisible characters is refused at sign-in. Sign-ins
+  (`auth.sign_in`, refusals of a verified identity as `denied`),
+  re-authentications (`auth.reauthenticate`), token mints and revocations
+  (`token.mint`, `token.revoke`), terminal starts and attaches
+  (`terminal.start`, `terminal.attach`) are recorded for every credential, and
+  any change by an OIDC session whose handler writes no row of its own is
+  recorded as `api.request` with the route and outcome.
 
 ### Connecting a loop: `[server]`
 

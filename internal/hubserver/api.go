@@ -879,6 +879,8 @@ func (s *Server) handleTerminalList(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, errUnexpectedReply)
 }
 
+// handleTerminalStart serves POST /api/v1/clients/{clientId}/terminals,
+// audited as terminal.start.
 func (s *Server) handleTerminalStart(w http.ResponseWriter, r *http.Request) {
 	var body hubpb.TerminalStart
 	if !decodeBody(w, r, &body) {
@@ -888,15 +890,29 @@ func (s *Server) handleTerminalStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "machine is required")
 		return
 	}
+	ev := AuditEvent{Action: actionTermStart, Target: r.PathValue("clientId"), Outcome: AuditFailed, Detail: map[string]any{"machine": body.GetMachine()}}
 	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_TerminalStart{TerminalStart: &body}})
 	if reply == nil {
+		s.auditTerminal(r, ev)
 		return
 	}
 	if res := reply.GetTerminalStart(); res != nil {
+		ev.Outcome = AuditOK
+		s.auditTerminal(r, ev)
 		writeProto(w, http.StatusCreated, res)
 		return
 	}
+	s.auditTerminal(r, ev)
 	writeErr(w, errUnexpectedReply)
+}
+
+// auditTerminal records a terminal start or attach, naming who made it. The
+// terminal is already started or refused, so the write is best effort; a hub
+// without a store keeps no audit trail.
+func (s *Server) auditTerminal(r *http.Request, ev AuditEvent) {
+	if s.opts.Store != nil {
+		s.auditBestEffort(r, ev)
+	}
 }
 
 func (s *Server) handleTerminalKill(w http.ResponseWriter, r *http.Request) {

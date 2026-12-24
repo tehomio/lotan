@@ -24,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubversion"
+	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -87,6 +88,11 @@ type Options struct {
 	// host match) allowed credentialed CORS, cookie-authenticated changes and
 	// terminal attach besides the hub's own host.
 	AllowedOrigins []string
+	// OIDC, when set, enables browser sign-in through an OpenID Connect
+	// provider (oidc.go): the sign-in and callback routes, OIDC sessions held
+	// to the role table (tiers.go) and session administration. nil serves no
+	// OIDC route. It is ignored with AllowUnauthenticated.
+	OIDC *oidcrp.Client
 	// Store is the hub store holding per-worker tokens; nil disables
 	// per-worker credentials and the /api/v1/tokens routes (503).
 	Store hubstore.Store
@@ -397,6 +403,15 @@ func (s *Server) routes() {
 	})
 	m.HandleFunc("POST /api/v1/auth/session", s.handleSessionCreate)
 	m.HandleFunc("DELETE /api/v1/auth/session", s.handleSessionDelete)
+	m.HandleFunc("GET /api/v1/auth/methods", s.handleAuthMethods)
+	if s.opts.OIDC != nil && !s.auth.disabled {
+		// OIDC sign-in and session administration (oidc.go); with no OIDC
+		// configuration none of them is served.
+		m.HandleFunc("GET /api/v1/auth/oidc/login", s.handleOIDCLogin)
+		m.HandleFunc("GET /api/v1/auth/oidc/callback", s.handleOIDCCallback)
+		m.HandleFunc("GET /api/v1/sessions", s.handleSessionList)
+		m.HandleFunc("POST /api/v1/sessions/revoke", s.handleSessionRevoke)
+	}
 	m.HandleFunc("GET /api/v1/hub", s.handleHub)
 	m.HandleFunc("GET /api/v1/clients", s.handleClients)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/state", s.handleState)

@@ -99,10 +99,15 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		Rows:     rows,
 	})
 	cancel()
+	ev := AuditEvent{Action: actionTermAttach, Target: r.PathValue("clientId"), Outcome: AuditOK,
+		Detail: map[string]any{"machine": q.Get("machine"), "terminal": q.Get("terminal")}}
 	if err != nil {
+		ev.Outcome, ev.Reason = AuditFailed, err.Error()
+		s.auditTerminal(r, ev)
 		writeErr(w, err)
 		return
 	}
+	s.auditTerminal(r, ev)
 	upgraded := false
 	websocket.Server{Handshake: s.checkWSOrigin, Handler: func(ws *websocket.Conn) {
 		upgraded = true

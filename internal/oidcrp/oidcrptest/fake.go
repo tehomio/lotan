@@ -65,6 +65,8 @@ type Provider struct {
 	// tokenErrorBody, when set, is answered by the token endpoint with 400.
 	tokenErrorBody string
 	grants         map[string]grant
+	// now is the provider's clock for iat, exp and auth_time.
+	now func() time.Time
 }
 
 type grant struct {
@@ -113,6 +115,14 @@ func (p *Provider) SetUser(u User) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.user = u
+}
+
+// SetClock makes the provider stamp iat, exp and auth_time from now, so a
+// relying party with its own test clock sees sign-ins happen at that time.
+func (p *Provider) SetClock(now func() time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now = now
 }
 
 // SetForgery alters the ID tokens issued from now on.
@@ -220,6 +230,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	g, found := p.grants[r.PostForm.Get("code")]
 	delete(p.grants, r.PostForm.Get("code"))
 	forgery := p.forgery
+	clock := p.now
 	p.mu.Unlock()
 	if errBody != "" {
 		w.Header().Set("Content-Type", "application/json")
@@ -233,7 +244,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, "invalid_grant")
 		return
 	}
-	idToken, err := p.signIDToken(g, forgery)
+	idToken, err := p.signIDToken(g, forgery, clock)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -243,8 +254,11 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (p *Provider) signIDToken(g grant, f Forgery) (string, error) {
+func (p *Provider) signIDToken(g grant, f Forgery, clock func() time.Time) (string, error) {
 	now := time.Now()
+	if clock != nil {
+		now = clock()
+	}
 	claims := map[string]any{
 		"iss": p.srv.URL, "aud": p.clientID, "sub": g.user.Subject, "nonce": g.nonce,
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "auth_time": now.Unix(),
