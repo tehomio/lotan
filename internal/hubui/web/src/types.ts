@@ -14,6 +14,14 @@ export interface HubInfo {
   staleAfter: string;
 }
 
+/** GET /api/v1/auth/methods: answered without a session (AuthMethods in http.proto). */
+export interface AuthMethods {
+  serverVersion: string;
+  /** "token", plus "oidc" when the hub offers SSO; "none" alone without authentication. */
+  methods: string[];
+  capabilities: string[];
+}
+
 export interface ClientInfo {
   clientId: string;
   repoKey: string;

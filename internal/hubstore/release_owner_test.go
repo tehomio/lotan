@@ -190,3 +190,32 @@ func testReleaseOwnerCorruptRecord(t *testing.T, st Store) {
 		t.Fatalf("recovered = %+v", got)
 	}
 }
+
+// testReleaseOwnerSubject stores an OIDC owner's subject and treats a new
+// subject under the same name as a different owner.
+func testReleaseOwnerSubject(t *testing.T, st Store) {
+	ctx := context.Background()
+	start := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	take := func(subject string, now time.Time) ReleaseOwner {
+		t.Helper()
+		rec, err := st.SetReleaseOwner(ctx, ReleaseOwnerUpdate{
+			HubRepoID: "tehomio/lotan", OwnerRole: RoleAdmin, OwnerName: "oidc:boss", OwnerSubject: subject, Now: now,
+		})
+		if err != nil {
+			t.Fatalf("SetReleaseOwner(%s): %v", subject, err)
+		}
+		return rec
+	}
+	take("sub-boss", start)
+	read, err := st.GetReleaseOwner(ctx, "tehomio/lotan")
+	if err != nil || read.OwnerSubject != "sub-boss" {
+		t.Fatalf("GetReleaseOwner = %+v, %v; want ownerSubject sub-boss", read, err)
+	}
+	if same := take("sub-boss", start.Add(time.Minute)); !same.TakenAt.Equal(start) {
+		t.Fatalf("same subject update takenAt = %v, want %v", same.TakenAt, start)
+	}
+	later := start.Add(2 * time.Minute)
+	if other := take("sub-namesake", later); other.OwnerSubject != "sub-namesake" || !other.TakenAt.Equal(later) {
+		t.Fatalf("namesake takeover = %+v, want a fresh takenAt %v", other, later)
+	}
+}

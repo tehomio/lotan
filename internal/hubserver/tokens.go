@@ -320,7 +320,8 @@ func (s *Server) handleTokenList(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTokenMint serves POST /api/v1/tokens {"name","repos","role"?}. The
-// response carries the raw secret exactly once.
+// response carries the raw secret exactly once. Every attempt is audited
+// (token.mint), never with the secret.
 func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 	if !s.requireTokenAdmin(w, r) {
 		return
@@ -340,25 +341,31 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", `body must be {"name":"...","repos":["owner/repo"],"role":"worker|supervisor|admin"}`)
 		return
 	}
+	ev := AuditEvent{Action: actionTokenMint, Target: strings.TrimSpace(body.Name), Detail: map[string]any{"role": body.Role, "repos": body.Repos}}
 	raw, tok, err := MintToken(r.Context(), st, body.Name, body.Role, body.Repos, s.auth.now())
 	switch {
 	case errors.Is(err, hubstore.ErrTokenExists):
-		writeError(w, http.StatusConflict, "token-exists", err.Error())
+		s.fail(w, r, ev, http.StatusConflict, "token-exists", err.Error())
 		return
 	case errors.Is(err, ErrInvalidToken):
-		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	ev.Outcome, ev.Detail = AuditOK, map[string]any{"tokenId": tok.TokenID, "role": tok.Role, "repos": tok.Repos}
+	// The token exists and its secret is shown only now: a failed audit
+	// write is logged, never turned into a lost secret.
+	s.auditBestEffort(r, ev)
 	writeJSON(w, http.StatusCreated, struct {
 		tokenView
 		Token string `json:"token"`
 	}{viewOf(tok), raw})
 }
 
-// handleTokenRevoke serves DELETE /api/v1/tokens/{tokenId}.
+// handleTokenRevoke serves DELETE /api/v1/tokens/{tokenId}, audited as
+// token.revoke.
 func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	if !s.requireTokenAdmin(w, r) {
 		return
@@ -367,13 +374,16 @@ func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	if st == nil {
 		return
 	}
+	ev := AuditEvent{Action: actionTokenRevoke, Target: r.PathValue("tokenId")}
 	err := st.RevokeToken(r.Context(), r.PathValue("tokenId"), s.auth.now())
 	switch {
 	case errors.Is(err, hubstore.ErrTokenNotFound):
-		writeError(w, http.StatusNotFound, "token-not-found", err.Error())
+		s.fail(w, r, ev, http.StatusNotFound, "token-not-found", err.Error())
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 	default:
+		ev.Outcome = AuditOK
+		s.auditBestEffort(r, ev)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -469,7 +469,9 @@ export class HubMock {
   releasePlans: ReleasePlanView[] = [];
   releaseQualifications: ReleaseQualificationView[] = [];
   releasePromotions: ReleasePromotionView[] = [];
-  /** When true, every call but POST /api/v1/auth/session needs a session. */
+  /** The sign-in methods GET /api/v1/auth/methods lists (add "oidc" to offer SSO). */
+  authMethods: string[] = ["token"];
+  /** When true, every call but POST /api/v1/auth/session and GET /api/v1/auth/methods needs a session. */
   authRequired = false;
   signedIn = true;
   readonly unmocked: string[] = [];
@@ -540,6 +542,10 @@ export class HubMock {
     if (key === "DELETE /api/v1/auth/session") {
       this.signedIn = false;
       return json(204);
+    }
+    if (key === "GET /api/v1/auth/methods") {
+      const capabilities = ["origin-check", ...(this.authMethods.includes("oidc") ? ["roles", "step-up", "session-revocation"] : [])];
+      return json(200, { serverVersion: this.hub.serverVersion, methods: this.authMethods, capabilities });
     }
     if (this.authRequired && !this.signedIn) return unauthenticated();
     if (req.method !== "GET") return null;

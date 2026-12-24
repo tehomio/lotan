@@ -171,6 +171,10 @@ func (s *Server) handleSupervisorRuntime(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("supervisorId")
 	p, _ := PrincipalFrom(r.Context())
+	// The stream ends when the OIDC session that opened it is revoked or
+	// expires (session_watch.go).
+	ctx, stop := s.sessionBound(r.Context(), p)
+	defer stop()
 	// covered re-checks a scoped caller before every write: the supervisor's
 	// credential scope may widen while the stream is open (a Resync follows).
 	covered := func() bool { return p.AllowsRepo("") || s.supervisorCovered(p, id) }
@@ -223,7 +227,7 @@ func (s *Server) handleSupervisorEvents(w http.ResponseWriter, r *http.Request) 
 	for {
 		var err error
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if !covered() {
@@ -347,7 +351,8 @@ func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *htt
 // handleSupervisorEscalationAnswer relays an operator's answer to an open
 // escalation (the supervisor marks it answered and remembers the answer for
 // its subject); the id comes from the path and the JSON body ({text}) needs a
-// non-blank text of at most 1 KiB (maxEscalationAnswerBytes).
+// non-blank text of at most 1 KiB (maxEscalationAnswerBytes). The relayed
+// actor and role are the caller's; any sent in the body are overwritten.
 func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http.Request) {
 	id, ok := escalationIDParam(w, r)
 	if !ok {
@@ -366,6 +371,16 @@ func (s *Server) handleSupervisorEscalationAnswer(w http.ResponseWriter, r *http
 		return
 	}
 	body.EscalationId = id
+	// Who answered is the authenticated caller, never the body: the runtime
+	// marks a non-admin answer as non-authorizing. An admin's answer steers
+	// the supervisor like a message, so from an OIDC session it needs a
+	// recent sign-in (the admin token is never asked).
+	p, _ := PrincipalFrom(r.Context())
+	if p.Role == RoleAdmin && !s.recentSignIn(p) {
+		s.refuseStepUp(w, r)
+		return
+	}
+	body.Actor, body.Role = p.Name, p.Role
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationAnswer{
 		EscalationAnswer: &body,
 	}})
@@ -450,7 +465,8 @@ var sseJSON = protojson.MarshalOptions{EmitUnpopulated: true}
 // snapshot (hub, clients, supervisors, one state per client with a state),
 // then clients, supervisors, state, terminals, drains and leases (and the
 // other repository-scoped, deploy-auth included) events as they happen, the full snapshot again
-// after a resync, and a keepalive comment every KeepAlive. A token that does
+// after a resync, and a keepalive comment every KeepAlive. The stream of an
+// OIDC session ends once that session is revoked or expires. A token that does
 // not cover every repository sees only the clients, supervisors and
 // repository events it covers; rows without a repository are hidden from it.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -462,6 +478,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	p, _ := PrincipalFrom(r.Context())
+	// The stream ends when the OIDC session that opened it is revoked or
+	// expires (session_watch.go).
+	ctx, stop := s.sessionBound(r.Context(), p)
+	defer stop()
 	scoped := !p.AllowsRepo("")
 	clients := func() *hubpb.ClientList {
 		list := s.reg.List()
@@ -539,7 +559,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		var err error
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if _, err = fmt.Fprint(w, ": keepalive\n\n"); err == nil {
@@ -911,6 +931,8 @@ func (s *Server) handleTerminalList(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, errUnexpectedReply)
 }
 
+// handleTerminalStart serves POST /api/v1/clients/{clientId}/terminals,
+// audited as terminal.start.
 func (s *Server) handleTerminalStart(w http.ResponseWriter, r *http.Request) {
 	var body hubpb.TerminalStart
 	if !decodeBody(w, r, &body) {
@@ -920,15 +942,29 @@ func (s *Server) handleTerminalStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "machine is required")
 		return
 	}
+	ev := AuditEvent{Action: actionTermStart, Target: r.PathValue("clientId"), Outcome: AuditFailed, Detail: map[string]any{"machine": body.GetMachine()}}
 	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_TerminalStart{TerminalStart: &body}})
 	if reply == nil {
+		s.auditTerminal(r, ev)
 		return
 	}
 	if res := reply.GetTerminalStart(); res != nil {
+		ev.Outcome = AuditOK
+		s.auditTerminal(r, ev)
 		writeProto(w, http.StatusCreated, res)
 		return
 	}
+	s.auditTerminal(r, ev)
 	writeErr(w, errUnexpectedReply)
+}
+
+// auditTerminal records a terminal start or attach, naming who made it. The
+// terminal is already started or refused, so the write is best effort; a hub
+// without a store keeps no audit trail.
+func (s *Server) auditTerminal(r *http.Request, ev AuditEvent) {
+	if s.opts.Store != nil {
+		s.auditBestEffort(r, ev)
+	}
 }
 
 func (s *Server) handleTerminalKill(w http.ResponseWriter, r *http.Request) {
