@@ -1714,10 +1714,11 @@ func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The refusal every other repo-scoped route gives this token.
-	wantCode, wantBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-owner", scopedTok, "")
-	if wantCode != http.StatusForbidden || wantBody["error"] != "forbidden" {
-		t.Fatalf("release-owner read with out-of-scope admin = %d %v, want 403 forbidden", wantCode, wantBody)
+	// A card the token may not see answers exactly like an unknown id: no
+	// repository in the refusal, so it is no existence oracle.
+	unknownCode, unknownBody := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/c-unknown/decide", scopedTok, `{"decision":"approve"}`)
+	if unknownCode != http.StatusNotFound || unknownBody["error"] != "approval-not-found" {
+		t.Fatalf("decide of an unknown card = %d %v, want 404 approval-not-found", unknownCode, unknownBody)
 	}
 	plansBefore := map[string]hubstore.ReleasePlan{}
 	for _, id := range []string{"plan-a", "plan-p"} {
@@ -1727,8 +1728,11 @@ func TestApprovalRoutesFollowAdminTokenRepoScope(t *testing.T) {
 		for _, decision := range []string{"approve", "reject"} {
 			t.Run(c.Kind+"/"+decision, func(t *testing.T) {
 				code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+c.ApprovalID+"/decide", scopedTok, `{"decision":"`+decision+`"}`)
-				if code != wantCode || !maps.Equal(body, wantBody) {
-					t.Fatalf("decide = %d %v, want %d %v", code, body, wantCode, wantBody)
+				if msg, _ := body["message"].(string); msg != "" {
+					body["message"] = strings.ReplaceAll(msg, c.ApprovalID, "c-unknown")
+				}
+				if code != unknownCode || !maps.Equal(body, unknownBody) {
+					t.Fatalf("decide = %d %v, want the unknown-id answer %d %v", code, body, unknownCode, unknownBody)
 				}
 				if a, _ := st.GetApproval(ctx, c.ApprovalID); a.Status != hubstore.ApprovalPending || a.DecidedBy != "" {
 					t.Fatalf("card after refusal = %s by %q, want pending", a.Status, a.DecidedBy)
