@@ -1380,9 +1380,10 @@ approved does not count. Otherwise the deploy is decided as with no grant and th
 such a card pending for a person, and the runner refuses a card already settled
 under the grant. The route and the runner skip the grant's tracker reads when a
 person approved the deploy, and read `deploy_hold` and the grant last, right
-before the command. A supervisor cannot strip a guardrail label with
-`PATCH .../beads/{beadId}` (`409 guardrail-label`); a parked bead is unparked
-through the governed `unblock`. A card settled under a grant that
+before the command. A supervisor cannot strip a guardrail label or the
+`deploy` label with `PATCH .../beads/{beadId}` (`409 guardrail-label`); a
+parked bead is unparked through the governed `unblock`, which a card settled
+under the grant never satisfies. A card settled under a grant that
 has since ended (or whose bead no longer clears) is not a dead end: the refusal
 opens one fresh pending card, retries citing the settled card name that same card,
 and a person's approval of it lets the deploy run.

@@ -1243,10 +1243,13 @@ type depEdit struct {
 // updateStep is one tracker edit of a bead update, named for the audit row.
 // guardrailLabelRemoval returns the first of remove that is a guardrail
 // label (needs-spec, needs-human, or a server or repository
-// never_unattended token, in any form the label guardrail matches) with why,
-// when the caller is not a person (RoleAdmin), or "". Such a label holds a
-// bead back from unattended work and from a blanket deploy grant, so only
-// the governed unblock route (with its approval) or a person removes it.
+// never_unattended token, in any form the label guardrail matches) or a
+// deploy label (any form selection.IsDeployBead matches) with why, when the
+// caller is not a person (RoleAdmin), or "". A guardrail label holds a bead
+// back from unattended work and from a blanket deploy grant, so only the
+// governed unblock route (with its approval) or a person removes it. The
+// deploy label gates that unblock route: removing it would let a supervisor
+// unblock the bead ungated and then add it back.
 func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remove []string) (label, why string) {
 	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
 		return "", ""
@@ -1254,6 +1257,9 @@ func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remo
 	for _, l := range remove {
 		if why := s.beadLabelGuardrail(repo, beads.Record{Labels: []string{l}}); why != "" {
 			return l, why
+		}
+		if selection.IsDeployBead(selection.ParseBead(beads.Record{Labels: []string{l}})) {
+			return l, "marks a deploy bead, which the unblock route gates on a person's approval"
 		}
 	}
 	return "", ""
@@ -1488,7 +1494,8 @@ func (s *Server) neverUnattendedToken(repo hubstore.Repo, rec beads.Record) stri
 
 // unblockApproval checks a gated bead's approved decision: an approved
 // approval of repo whose TargetRef is the bead (approvalID, when set, must be
-// that card). It returns the 409 code and message of a refusal, or "" with
+// that card), approved by a person: a card the deploy flow settled under a
+// blanket grant (blanketSettledCard) never admits an unblock. It returns the 409 code and message of a refusal, or "" with
 // the approval id that admits the unblock.
 //
 // allowed, when set, reports whether the caller may see a card of another
@@ -1518,6 +1525,8 @@ func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo,
 			return "", "approval-mismatch", fmt.Sprintf("approval %s targets %s in %s, not %s in %s", a.ApprovalID, a.TargetRef, a.HubRepoID, beadID, repo.HubRepoID), nil
 		case a.Status != hubstore.ApprovalApproved:
 			return "", "approval-required", fmt.Sprintf("approval %s for %s is %s, not approved", a.ApprovalID, beadID, a.Status), nil
+		case blanketSettledCard(a):
+			return "", "approval-required", fmt.Sprintf("approval %s for %s was settled under the blanket deploy grant, not by a person", a.ApprovalID, beadID), nil
 		}
 		return a.ApprovalID, "", "", nil
 	}
@@ -1526,7 +1535,7 @@ func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo,
 		return "", "", "", lerr
 	}
 	for _, a := range list {
-		if a.TargetRef == beadID {
+		if a.TargetRef == beadID && !blanketSettledCard(a) {
 			return a.ApprovalID, "", "", nil
 		}
 	}

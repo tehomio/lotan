@@ -2014,6 +2014,38 @@ func TestBeadUpdateRefusesASupervisorRemovingAGuardrailLabel(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// A supervisor cannot drop the deploy gate with a plain bead update: removing
+// the deploy label in any form the deploy-bead matcher recognises (bare,
+// any case, either half of a dimension:value label) is refused 409
+// guardrail-label, audited denied, and nothing of the update is applied, so
+// the governed unblock route stays gated and needs-human stays on the bead.
+func TestBeadUpdateRefusesASupervisorRemovingTheDeployLabel(t *testing.T) {
+	forms := []string{"deploy", "Deploy", "kind:deploy", "deploy:prod"}
+	writer := newFakeBeadWriter(parkedBead("d-1", forms...))
+	h := startUnblockHub(t, writer, true)
+	for _, l := range forms {
+		code, body := apiJSON(t, http.MethodPatch, h.base+actionRepoURL+"/beads/d-1", h.sup,
+			`{"removeLabels":["domain:lotan",`+strconv.Quote(l)+`]}`)
+		if code != http.StatusConflict || body["error"] != "guardrail-label" {
+			t.Fatalf("supervisor removing %q = %d %v, want 409 guardrail-label", l, code, body)
+		}
+		if rec, _ := writer.Show("d-1"); !slices.Contains(rec.Labels, l) || !slices.Contains(rec.Labels, "domain:lotan") {
+			t.Fatalf("labels after a refused removal of %q = %v, want nothing removed", l, rec.Labels)
+		}
+	}
+	if !hasAudit(auditRows(t, h.base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=bead.update"),
+		"bead.update", "denied", RoleSupervisor, "d-1") {
+		t.Fatal("want a denied bead.update audit row for d-1")
+	}
+	if code, body := h.unblock(t, h.sup, "d-1", `{"reason":"go"}`); code != http.StatusConflict || body["error"] != "approval-required" {
+		t.Fatalf("unblock after the refused removals = %d %v, want 409 approval-required", code, body)
+	}
+	if rec, _ := writer.Show("d-1"); !slices.Contains(rec.Labels, "needs-human") {
+		t.Fatalf("labels = %v, want needs-human kept", rec.Labels)
+	}
+}
+
 // unblockHub is a hub with a real store and dispatcher over writer, whose
 // supervisor token is scoped to actionRepo.
 type unblockHub struct {
@@ -2194,6 +2226,32 @@ func TestBeadUnblockOfAGatedBeadNeedsAnApprovedDecision(t *testing.T) {
 				t.Fatalf("approved = %d %v, want 200 open", code, body)
 			}
 		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// Only a person's approval unblocks a gated bead: a card the deploy flow
+// settled under a blanket grant is refused 409 approval-required, named or
+// found by the bead, and the bead keeps needs-human.
+func TestBeadUnblockRefusesACardSettledUnderTheBlanketGrant(t *testing.T) {
+	ctx := context.Background()
+	writer := newFakeBeadWriter(parkedBead("rp-1", "deploy"))
+	h := startUnblockHub(t, writer, true)
+	a, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: actionRepo, Kind: "deploy", TargetRef: "rp-1", Summary: "deploy?", CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: a.ApprovalID, Status: hubstore.ApprovalApproved,
+		DecidedBy: ActorHubSupervisor, Note: "approved under blanket deploy authorization (grant g)", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"reason":"go"}`, `{"reason":"go","approvalId":"` + a.ApprovalID + `"}`} {
+		if code, resp := h.unblock(t, h.sup, "rp-1", body); code != http.StatusConflict || resp["error"] != "approval-required" {
+			t.Fatalf("unblock %s with only a blanket-settled card = %d %v, want 409 approval-required", body, code, resp)
+		}
+	}
+	if rec, _ := writer.Show("rp-1"); rec.Status != beads.StatusBlocked || !slices.Contains(rec.Labels, "needs-human") {
+		t.Fatalf("bead = %+v, want still blocked with needs-human", rec)
 	}
 }
 

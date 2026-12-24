@@ -896,8 +896,9 @@ is audited as `denied`.
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
   and `POST .../beads/{beadId}/close` (`{"reason"}`). A non-admin caller's
   `removeLabels` naming a guardrail label (`needs-human`, `needs-spec` or a
-  `never_unattended` token, prefixed forms included) is refused
-  `409 guardrail-label` and audited `denied`; unpark through `unblock` below.
+  `never_unattended` token, prefixed forms included) or the `deploy` label (any
+  case, `deploy:<x>`, `<dimension>:deploy`) is refused `409 guardrail-label`
+  and audited `denied`; unpark through `unblock` below.
 - `POST .../beads/{beadId}/unblock` (`{"reason","approvalId"?}`, audit action
   `bead.unblock`): the governed unpark of a bead that is `blocked` or carries
   `needs-human` / `claim-replication-halted`. It is refused `409` with
@@ -906,7 +907,8 @@ is audited as `denied`.
   label carrying one of the repository's `never_unattended` tokens),
   `approval-required` / `approval-mismatch` unless an approved approval of the
   same repository targets the bead (`approvalId`, when given, must be that
-  card). Otherwise it removes the held labels present, reopens the bead with
+  card). A card the deploy flow settled under a blanket deploy grant never
+  counts: only a person's approval unblocks. Otherwise it removes the held labels present, reopens the bead with
   the reason noted, aborts the bead's live lease (`503` when the hub does not
   dispatch leases), wakes the dispatcher, and resolves the connected
   supervisors' open escalations about the bead. The `200` reply is the bead
