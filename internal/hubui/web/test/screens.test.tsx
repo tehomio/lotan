@@ -6,7 +6,7 @@ import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
 import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
 import { Ago } from "../src/ui";
-import { client, drain, repoState, run, supervisor } from "./fixtures";
+import { client, drain, replayEscalations, replaySupervisor, repoState, run, sev1Escalation, supervisor } from "./fixtures";
 import type { ClientInfo, ClientStatus, DrainView, RepoState } from "../src/types";
 
 type FetchMock = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
@@ -558,36 +558,101 @@ describe("Overview", () => {
     expect(value("Pending input")).toBe("1");
   });
 
-  it("counts open escalations and approvals as waiting on supervisors, never parked escalations", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("counts only needs-you escalations in the Needs you KPI; approvals and the digest stay neutral", () => {
     renderOverview(
       hubWith("CLIENT_STATUS_LIVE", {
         supervisors: [
-          supervisor({ host: "control-01", openEscalations: 1, parkedEscalations: 4, pendingApprovals: 2 }),
+          supervisor({ host: "control-01", openEscalations: 4, needsYouEscalations: 0, digestEscalations: 9, pendingApprovals: 2 }),
           supervisor({ supervisorId: "sup-2", host: "quiet-box", openEscalations: 0, parkedEscalations: 3 }),
         ],
       }),
     );
 
     const kpis = screen.getByRole("region", { name: "Fleet summary" });
-    const hint = within(kpis).getByText("Live supervisors").closest("div")!.querySelectorAll("dd")[1].textContent;
-    expect(hint).toBe("1 escalation · 2 approvals waiting");
+    const kpi = (label: string) => within(kpis).getByText(label).closest("div")!.querySelectorAll("dd");
+    expect(kpi("Needs you")[0].textContent).toBe("0");
+    expect(kpi("Needs you")[1].textContent).toBe("nothing urgent");
+    expect(kpi("Live supervisors")[1].textContent).toBe("2 approvals · 9 in digest");
     const busy = screen.getByRole("link", { name: "control-01" }).closest("article")!;
-    expect(within(busy).getByText("1 needs decision")).toBeTruthy();
+    expect(within(busy).getByText("9 in digest")).toBeTruthy();
     expect(within(busy).getByText("2 pending")).toBeTruthy();
+    expect(within(busy).queryByText(/needs you|needs decision/)).toBeNull();
     const quiet = screen.getByRole("link", { name: "quiet-box" }).closest("article")!;
-    expect(within(quiet).queryByText(/needs decision|pending/)).toBeNull();
+    expect(within(quiet).queryByText(/needs you|pending|digest/)).toBeNull();
+    // Nothing needs you: no panel, and no runtime fetch.
+    expect(screen.queryByRole("heading", { name: /^Needs you/ })).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).includes("/runtime"))).toBe(false);
   });
 
-  it("says nothing is waiting when supervisors only hold parked escalations", () => {
-    renderOverview(hubWith("CLIENT_STATUS_LIVE", { supervisors: [supervisor({ openEscalations: 0, parkedEscalations: 2 })] }));
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("shows the 2026-12-24 failing disk first with impact and action, fetched from the runtime", async () => {
+    const { escalations, recentlyClosed } = replayEscalations();
+    const fetchMock = stubFetch((url) => {
+      if (url === "/api/v1/repos") return json({ repos: [] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      if (url === "/api/v1/supervisors/sup-1/runtime") return json({ supervisorId: "sup-1", escalations, recentlyClosed });
+      return undefined;
+    });
+    renderOverview(hubWith("CLIENT_STATUS_LIVE", { supervisors: [replaySupervisor()] }));
 
     const kpis = screen.getByRole("region", { name: "Fleet summary" });
-    expect(within(kpis).getByText("nothing waiting on you")).toBeTruthy();
-    expect(screen.queryByText(/needs decision/)).toBeNull();
+    const kpi = within(kpis).getByText("Needs you").closest("div")!.querySelectorAll("dd");
+    expect(kpi[0].textContent).toBe("1");
+    expect(kpi[1].textContent).toBe("sev1 incident, act now");
+
+    const panel = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    const card = await within(panel).findByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    expect(within(panel).getAllByRole("article")).toHaveLength(1);
+    expect(within(card).getByText("sev1")).toBeTruthy();
+    expect(within(card).getByText("Pool leviathan has lost redundancy: one more disk failure loses its data.")).toBeTruthy();
+    expect(within(within(card).getByRole("list", { name: "Classes at risk" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "redundancy",
+      "data",
+    ]);
+    expect(within(card).getByText("Do this")).toBeTruthy();
+    expect(within(card).getByText("Replace disk scsi2 in pool leviathan.")).toBeTruthy();
+    expect(within(card).getByRole("link", { name: "Respond on arinn-desktop" }).getAttribute("href")).toBe("/supervisors/sup-1");
+    // The digest never shows on the Overview.
+    expect(within(panel).queryByText("Bouncer design needs a direction")).toBeNull();
+    // The Needs you panel comes before the Supervisors section.
+    const supervisors = screen.getByRole("heading", { name: /^Supervisors/ });
+    expect(panel.compareDocumentPosition(supervisors) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(callsTo(fetchMock, "GET", "/api/v1/supervisors/sup-1/runtime")).toHaveLength(1);
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("renders what changed on a worsened sev1, and falls back to the count when the runtime is offline", async () => {
+    stubFetch((url) => {
+      if (url === "/api/v1/repos") return json({ repos: [] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      if (url === "/api/v1/supervisors/sup-1/runtime") {
+        return json({
+          supervisorId: "sup-1",
+          escalations: [sev1Escalation({ whatChanged: "condition 1->2; at risk +data", answer: "Replacement is on the way" })],
+        });
+      }
+      if (url === "/api/v1/supervisors/sup-2/runtime") return json({ error: "supervisor-offline", message: "offline" }, 409);
+      return undefined;
+    });
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [replaySupervisor(), supervisor({ supervisorId: "sup-2", host: "far-box", needsYouEscalations: 2 })],
+      }),
+    );
+
+    const panel = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("3");
+    const card = await within(panel).findByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    expect(card.textContent).toContain("What changed: condition 1->2; at risk +data");
+    expect(card.textContent).toContain("Earlier you said: Replacement is on the way");
+    const offline = await within(panel).findByRole("article", { name: "Needs you on far-box" });
+    await waitFor(() => expect(offline.textContent).toContain("2 sev1 escalations on far-box"));
+    expect(within(offline).getByRole("link", { name: "Respond on far-box" })).toBeTruthy();
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
-  it("excludes triaging escalations from Overview attention hints and cards", () => {
+  it("excludes triaging and parked escalations from Overview attention hints and cards", () => {
     renderOverview(
       hubWith("CLIENT_STATUS_LIVE", {
         supervisors: [supervisor({ openEscalations: 0, parkedEscalations: 1, triagingEscalations: 2 })],
@@ -595,8 +660,9 @@ describe("Overview", () => {
     );
 
     const kpis = screen.getByRole("region", { name: "Fleet summary" });
-    expect(within(kpis).getByText("nothing waiting on you")).toBeTruthy();
-    expect(screen.queryByText(/needs decision/)).toBeNull();
+    expect(within(kpis).getByText("nothing urgent")).toBeTruthy();
+    expect(within(kpis).getByText("all quiet")).toBeTruthy();
+    expect(screen.queryByText(/needs decision|needs you/)).toBeNull();
   });
 
   it("renders the Supervisor card with a 3-segment Attach link when its client is live", () => {
@@ -825,14 +891,20 @@ describe("AppShell Supervisors badge", () => {
     );
   const supervisorsLinks = () => screen.getAllByRole("link", { name: /^Supervisors/ });
 
-  it("counts questions, open escalations and approvals as items needing attention, never parked ones", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("counts only needs-you escalations, never questions, approvals, open, digest or parked ones", () => {
     renderShell(
       hubWith("CLIENT_STATUS_LIVE", {
-        supervisors: [supervisor({ openEscalations: 1, parkedEscalations: 5, pendingApprovals: 2 })],
+        supervisors: [replaySupervisor({ parkedEscalations: 5 })],
       }),
     );
-    // 1 worker question + 1 open escalation + 2 approvals.
-    for (const link of supervisorsLinks()) expect(link.textContent).toContain("4 items needing attention");
+    // The live client still has a worker question; the replay has 10 approvals and 9 digest items.
+    for (const link of supervisorsLinks()) expect(link.textContent).toContain("1 sev1 escalation needs you");
+  });
+
+  it("shows no badge while nothing needs you", () => {
+    renderShell(hubWith("CLIENT_STATUS_LIVE", { supervisors: [supervisor({ openEscalations: 3, pendingApprovals: 2 })] }));
+    for (const link of supervisorsLinks()) expect(link.textContent).toBe("Supervisors");
   });
 });
 

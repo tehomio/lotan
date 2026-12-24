@@ -8,9 +8,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // Metadata holds the harness-independent declarations for an asset. Model and
@@ -30,6 +33,26 @@ type Metadata struct {
 	Owns []string `toml:"-"`
 }
 
+// openManifest opens the layer's overlay.toml. A user layer's manifest is a private home file: it
+// is opened without following a link and must be a regular, single-link, owner-owned 0600 file
+// (fspath.CheckPrivateFile), refused before a byte is decoded.
+func openManifest(root *os.Root, spec LayerSpec) (*os.File, error) {
+	if !spec.isUserLayer() {
+		return root.Open(manifestName)
+	}
+	f, err := root.OpenFile(manifestName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err == nil {
+		err = fspath.CheckPrivateFile(f)
+		if err != nil {
+			_ = f.Close()
+		}
+	}
+	if err != nil {
+		return nil, &LoadError{InvalidPath, spec.display(manifestName), fmt.Sprintf("refusing the private manifest: %v", err)}
+	}
+	return f, nil
+}
+
 type manifestEntry struct {
 	Metadata
 	Owns toml.Primitive `toml:"owns"`
@@ -37,7 +60,7 @@ type manifestEntry struct {
 
 func readManifest(root *os.Root, spec LayerSpec) (map[Kind]map[string]Metadata, error) {
 	manifestPath := spec.display(manifestName)
-	f, err := root.Open(manifestName)
+	f, err := openManifest(root, spec)
 	if err != nil {
 		return nil, err
 	}

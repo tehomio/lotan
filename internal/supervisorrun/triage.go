@@ -162,9 +162,12 @@ func (r *Runner) triageExtend() time.Duration {
 
 // triageSeedDeadline is the initial (queue backstop) deadline of a new
 // escalation for e, or zero when it must page at once: e is not judgeable,
-// triage is off, or the LLM is down.
+// it is sev1, triage is off, or the LLM is down.
 func (r *Runner) triageSeedDeadline(e supervisorflows.WakeException, now time.Time) time.Time {
 	if !judgeableWake(e.Kind) || r.triageTimeout() <= 0 || !r.driverUp {
+		return time.Time{}
+	}
+	if sev, _, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts); sev == supervisorflows.Sev1 {
 		return time.Time{}
 	}
 	return now.Add(r.triageQueueWait())

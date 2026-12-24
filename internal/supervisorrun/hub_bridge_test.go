@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -194,7 +195,20 @@ func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 			TriageExtended: true, CreatedAt: at, UpdatedAt: at,
 		},
 	}}
-	got := RuntimeStateProto(st, false).GetEscalations()
+	st.Escalations[0].Severity, st.Escalations[0].Impact, st.Escalations[0].AtRisk = "sev1", "pool degraded", []string{"redundancy"}
+	st.Escalations[0].Subject, st.Escalations[0].Cause, st.Escalations[0].WhatChanged = "o/r|bead|b-1", "bead:b-1", "condition 1->2"
+	st.Escalations[0].Answer, st.Escalations[0].AnsweredAt = "on it", at
+	st.RecentlyClosed = []EscalationRecord{{ID: "esc-9", Kind: "k", Summary: "over", ClosedAt: at, CloseReason: "cause cleared: pr:#4"}}
+	full := RuntimeStateProto(st, false)
+	if rc := full.GetRecentlyClosed(); len(rc) != 1 || rc[0].GetClosedAt() != "2026-05-01T12:30:00Z" || rc[0].GetCloseReason() != "cause cleared: pr:#4" {
+		t.Fatalf("recently closed = %v", rc)
+	}
+	got := full.GetEscalations()
+	if s := got[0]; s.GetSeverity() != "sev1" || s.GetImpact() != "pool degraded" || !slices.Equal(s.GetAtRisk(), []string{"redundancy"}) ||
+		s.GetSubject() != "o/r|bead|b-1" || s.GetCause() != "bead:b-1" || s.GetWhatChanged() != "condition 1->2" ||
+		s.GetAnswer() != "on it" || s.GetAnsweredAt() != "2026-05-01T12:30:00Z" {
+		t.Fatalf("severity fields = %v", s)
+	}
 	if len(got) != 3 {
 		t.Fatalf("escalations = %v", got)
 	}
@@ -257,6 +271,52 @@ func TestBridgeResolvesEscalationCommands(t *testing.T) {
 	case in := <-r.sink.got:
 		t.Fatalf("a dismissal sent the runner %+v, want no input", in)
 	default:
+	}
+}
+
+// TestBridgeAnswersEscalationAndForwardsTheText pins command oneof 9: the
+// escalation turns answered, its subject is remembered, and the answer reaches
+// the runner as operator input naming the escalation. A resolve carrying
+// cause_gone keeps the record in recently closed with its reason.
+func TestBridgeAnswersEscalationAndForwardsTheText(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	store := NewStore(testHome(t))
+	rec, _, err := NewEscalationStore(store, nil).Record(context.Background(), EscalationFields{Kind: "k", Repo: "o/r", Target: "#7", Summary: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := startBridgeWithStore(t, hub, "", store)
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+	send := func(id string, cmd *hubpb.SupervisorCommand) *hubpb.SupervisorReply {
+		cmd.RequestId = id
+		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: cmd}}
+		return nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "reply to "+id)
+	}
+	if rep := send("a0", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationAnswer{
+		EscalationAnswer: &hubpb.SupervisorEscalationAnswer{EscalationId: rec.ID, Text: " "},
+	}}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_INVALID {
+		t.Fatalf("empty answer reply = %v, want INVALID", rep)
+	}
+	if rep := send("a1", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationAnswer{
+		EscalationAnswer: &hubpb.SupervisorEscalationAnswer{EscalationId: rec.ID, Text: "I merge it myself"},
+	}}); rep.GetAck() == nil {
+		t.Fatalf("answer reply = %v, want ack", rep)
+	}
+	if in := mustReceive(t, r.sink.got, "answer input"); in.Kind != InputMessage || !strings.Contains(in.Text, rec.ID) || !strings.Contains(in.Text, "I merge it myself") {
+		t.Fatalf("answer input = %+v", in)
+	}
+	st, _ := store.Load()
+	if len(st.Escalations) != 1 || !st.Escalations[0].IsAnswered() || st.Escalations[0].Answer != "I merge it myself" || st.Answers["o/r|pr|#7"].Text != "I merge it myself" {
+		t.Fatalf("after answer = %+v, answers %+v", st.Escalations, st.Answers)
+	}
+	if rep := send("r1", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Escalation{
+		Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: rec.ID, Reason: "PR merged", CauseGone: true},
+	}}); rep.GetAck() == nil {
+		t.Fatalf("resolve reply = %v, want ack", rep)
+	}
+	st, _ = store.Load()
+	if len(st.Escalations) != 0 || len(st.RecentlyClosed) != 1 || st.RecentlyClosed[0].CloseReason != "PR merged" || len(st.Answers) != 0 {
+		t.Fatalf("after cause_gone resolve = open %+v, closed %+v, answers %+v", st.Escalations, st.RecentlyClosed, st.Answers)
 	}
 }
 

@@ -39,6 +39,11 @@
 //     hub_worker.go): cull the pane of every lease lotan-server aborted and
 //     journal its run released, touching no bead. Before revive, so an
 //     aborted lost run is never respawned;
+//   - 1.6. unspawned claims — hand back every run still claimed with no
+//     pane: a process that ended between run.claimed and the spawn left
+//     it, and nothing else ever acts on it (unspawned.go). In hub-worker
+//     mode the handback is a failed LeaseReport, so the hub reopens the
+//     bead;
 //   - 2. blockers — ask `bd` whether each live run's bead is still
 //     workable. This is BEFORE revive on purpose: a bead can gain a
 //     blocking dependency after it was claimed, and respawning an agent
@@ -104,7 +109,10 @@
 //     it once the pane is gone; quiet a whole budget again, already
 //     re-spawned by its pane, at a merge or deploy step, or with revive
 //     off, it is journalled run.exhausted (reason spawn-budget) and park
-//     takes it to a person. After the stall and wedge checks, BEFORE the
+//     takes it to a person. A new commit or changed file in its worktree, or a
+//     growing agent or subagent session file, inside the budget counts as
+//     activity and holds the pane (paneactivity.go). After the stall and
+//     wedge checks, BEFORE the
 //     snapshot re-read so phases 9 and 10 see the pane it released;
 //   - 9. dead workers — release a run whose worker exited while zellij
 //     kept its pane on screen, and block its bead once that has happened

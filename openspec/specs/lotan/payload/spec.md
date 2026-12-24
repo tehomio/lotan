@@ -124,7 +124,7 @@ The payload SHALL carry the file root `.lotan/adapters/tiers.toml`, the product 
 Core personas, skills, workflows, formulas, and `blast_radius.py` SHALL contain no hardcoded Tevel homelab repository paths (`repos/tehomio/tevel`), solo-homelab scope assumptions, or mandatory Vault renewal requirements, and SHALL read lifecycle `review.stance`, `review.rounds`, `review.extra_personas`, `hooks`, `ready_for_review`, and `LOTAN_GIT_*` policy at runtime while preserving current pragmatic defaults when unset.
 
 #### Scenario: Core scripts and skills operate on arbitrary non-Tevel repositories
-- **WHEN** `blast_radius.py` runs on a repository with no `.agents/blast-radius.toml` and no matching `lifecycle.security_trigger`
+- **WHEN** `blast_radius.py` runs on a repository with no user-layer `blast-radius.toml` (`~/.lotan/overlay/blast-radius.toml` or `~/.lotan/overlay/repos/<key>/blast-radius.toml`) and no matching `lifecycle.security_trigger`
 - **THEN** it reports `"dangerous": false` without flagging Tevel-specific homelab paths
 
 ### Requirement: Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas
@@ -244,7 +244,7 @@ The embedded payload SHALL bundle `.lotan/workflows/lotan-epic-acceptance.md` (r
 
 #### Scenario: Repository-scope render places tracked `agy` agents under `.agents/agy-agents/` and updates `.agents/agents.json`
 - **WHEN** `adapters.Render` (or `mise run go:adapters:render`) runs for a repository
-- **THEN** `.agents/agy-agents/agy-<name>.md` is emitted for every canonical and overlay persona plus `agy-lotan-research.md`, and `.agents/agents.json` lists `.agents/agy-agents` (not `.lotan/agy-agents`)
+- **THEN** `.agents/agy-agents/agy-<name>.md` is emitted for every canonical (core) persona plus `agy-lotan-research.md`, and no user overlay persona (consumer overlays render under `~/.lotan/repos/<hash>/rendered/`), and `.agents/agents.json` lists `.agents/agy-agents` (not `.lotan/agy-agents`)
 
 #### Scenario: Legacy generated `.lotan/agy-agents/` files are flagged by verify and retired safely on reconcile
 - **WHEN** a repository checkout still contains a marker-bearing `.lotan/agy-agents/agy-mid-engineer.md` and an unmarked user file `.lotan/agy-agents/custom.md`

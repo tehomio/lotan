@@ -216,6 +216,12 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 		"javascript:alert(1)":            "/",
 		"https://user@app.example/":      "/",
 		"runs":                           "/",
+		// Bounded at sign-in start: the longest address is kept, one byte
+		// more becomes the root.
+		longReturn(oidcrp.MaxReturnLen):     longReturn(oidcrp.MaxReturnLen),
+		longReturn(oidcrp.MaxReturnLen + 1): "/",
+		// Within the cap as sent but past it once normalized.
+		"http://" + hostA + "/" + strings.Repeat("é", 1000): "/",
 	} {
 		resp, body := h.signIn(hostA, ada, "?return="+url.QueryEscape(ret), "")
 		if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != want {
@@ -223,6 +229,9 @@ func TestOIDCSignInReturnsOnlyToTheHubOrAnAllowedOrigin(t *testing.T) {
 		}
 	}
 }
+
+// longReturn is a hub path of exactly n bytes.
+func longReturn(n int) string { return "/" + strings.Repeat("a", n-1) }
 
 // @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
 func TestOIDCSignInRefusesUnmappedForgedAndSingleFactorIdentities(t *testing.T) {
@@ -289,6 +298,30 @@ func TestOIDCViewerAndOperatorAreDeniedUnclassifiedRoutes(t *testing.T) {
 	}
 	if r, b := h.call(http.MethodDelete, hostA, "/api/v1/clients/c1", "", as(op, hostA)); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("operator on an admin route = %d %s, want 403", r.StatusCode, b)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+func TestOIDCOperatorReachesEveryEscalationActionAViewerCannot(t *testing.T) {
+	h := startOIDCHub(t, "", Options{})
+	vic := h.session(hostA, viewer)
+	op := h.session(hostA, ada)
+
+	esc := "/api/v1/supervisors/S1/escalations/e1/"
+	for _, c := range []struct{ action, body string }{
+		{"answer", `{"text":"I reboot it myself"}`},
+		{"resolve", ""},
+		{"park", ""},
+		{"unpark", ""},
+	} {
+		if r, b := h.call(http.MethodPost, hostA, esc+c.action, c.body, as(vic, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) {
+			t.Errorf("viewer escalation %s = %d %s, want 403 %s", c.action, r.StatusCode, b, codeForbiddenRole)
+		}
+		// No supervisor S1 is connected, so a request past the role table
+		// reaches the relay and answers its not-found.
+		if r, b := h.call(http.MethodPost, hostA, esc+c.action, c.body, as(op, hostA)); r.StatusCode != http.StatusNotFound {
+			t.Errorf("operator escalation %s = %d %s, want the relay's 404", c.action, r.StatusCode, b)
+		}
 	}
 }
 

@@ -184,7 +184,18 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 		}
 	}
 
+	// Phase 1.6 (unspawned claims): after reconcile, whose adoption may give
+	// a stranded claim back its pane, and after the hub aborts, which release
+	// an aborted lease's run themselves. See unspawned.go.
 	_, owned, err := s.boards(fleet)
+	if err != nil {
+		return TickReport{}, err
+	}
+	if err := s.handBackUnspawnedClaims(owned, &report); err != nil {
+		return TickReport{}, err
+	}
+
+	_, owned, err = s.boards(fleet)
 	if err != nil {
 		return TickReport{}, err
 	}

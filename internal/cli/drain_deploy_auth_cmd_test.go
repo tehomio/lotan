@@ -232,6 +232,12 @@ func TestDeployAuthHubMirrorFailsClosed(t *testing.T) {
 		{name: "stale", status: "unavailable", reason: "stale", now: deployAuthT0, write: func(t *testing.T, dir string) {
 			saveMirror(t, dir, mirrorState(nil), "30s", deployAuthT0.Add(-3*time.Minute))
 		}},
+		{name: "observed in the future", status: "unavailable", reason: "future", now: deployAuthT0, write: func(t *testing.T, dir string) {
+			saveMirror(t, dir, mirrorState(nil), "30s", deployAuthT0.Add(time.Hour))
+		}},
+		{name: "future observed_at still reports the hold", status: "unavailable", hold: true, reason: "future", now: deployAuthT0, write: func(t *testing.T, dir string) {
+			saveMirror(t, dir, mirrorState(func(s *hubpb.DeployAuthState) { s.DeployHold, s.HoldReason, s.Effective = true, "change freeze", false }), "30s", deployAuthT0.Add(time.Hour))
+		}},
 		{name: "deploy_hold", status: "active", active: true, hold: true, reason: "held: change freeze", now: deployAuthT0, write: func(t *testing.T, dir string) {
 			saveMirror(t, dir, mirrorState(func(s *hubpb.DeployAuthState) { s.DeployHold, s.HoldReason, s.Effective = true, "change freeze", false }), "30s", deployAuthT0)
 		}},

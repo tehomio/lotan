@@ -179,11 +179,11 @@ func testSessionSecretNotStored(t *testing.T, s Store) {
 	}
 }
 
-// TestMigrateV12ToV13PreservesDataAndAddsSessions upgrades a SQLite store
+// TestMigrateV12ToV14PreservesDataAndAddsSessions upgrades a SQLite store
 // frozen at schema v12 holding a repository, a token, an audit row and a
 // deploy authorization, checks every row survives, and that sessions and the
 // audit subject work after the upgrade and across a reopen.
-func TestMigrateV12ToV13PreservesDataAndAddsSessions(t *testing.T) {
+func TestMigrateV12ToV14PreservesDataAndAddsSessions(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "hub.sqlite")
 	db, err := openSQLite(ctx, path)
