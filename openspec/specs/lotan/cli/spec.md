@@ -1756,9 +1756,14 @@ Before swapping binaries, `lotan update` and `SelfReleaseFlow` SHALL snapshot pr
 
 ### Requirement: status and drain status surface active deploy authorization
 
-`lotan status` (text and `--json`) and `lotan drain status` (text and `--json`, both standalone and hub-worker modes) SHALL include live deploy-authorization state (`deploy_auth` in standalone JSON, omitted when inactive and unheld; `deployAuth` in hub-mode `protojson`; and a human summary line with expiry or `BLOCKED BY DEPLOY HOLD` even when zero drains are active) whenever a grant is active or held.
+`lotan status` and `lotan drain status` (text and `--json`) SHALL include live deploy-authorization state (`deploy_auth` in standalone JSON, omitted when inactive and unheld; `deployAuth` in hub-mode `protojson`; and a summary line with expiry or `BLOCKED BY DEPLOY HOLD`, even with zero drains active) whenever a grant is active or held. In a hub-worker repository `lotan status` reads the host's hub deploy-auth mirror and `lotan drain status` reads the hub.
 
 #### Scenario: Active grant appears in `lotan status` and `lotan drain status`
 
-- **WHEN** a repo has an active blanket deploy grant
+- **WHEN** a standalone repo has an active blanket deploy grant
 - **THEN** `lotan status` and `lotan drain status` display a deploy-auth line with expiry/no-expiry and note, and their `--json` outputs include `deploy_auth` with `active: true` and `grant_id`
+
+#### Scenario: Hub-worker repository grant appears in `lotan status` from the mirror
+
+- **WHEN** a hub-worker repository's grant is active on the hub and the host's fresh hub deploy-auth mirror carries it
+- **THEN** `lotan status` displays the deploy-auth line (or `BLOCKED BY DEPLOY HOLD` when held) and its `--json` output includes `deploy_auth` with `active: true` and `grant_id`, while a missing, disconnected, stale or future-dated mirror shows no active grant (read offline, with no hub request; `<StateDir>/hub-state/deploy-auth.json`)
