@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -261,5 +262,53 @@ func TestSelfReleaseRunRefusesWhenTheHubControlsTheRepositoryReleases(t *testing
 	hub.mu.Unlock()
 	if code, errOut := selfRelease(); strings.Contains(errOut, "controls releases") || strings.Contains(errOut, "cannot tell") {
 		t.Fatalf("self-release against an older hub = %d %q, want no hub refusal", code, errOut)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+func TestReleaseRunAttachSendsThePlansControlDocumentWithTheSupervisorToken(t *testing.T) {
+	hub := startReleaseRunHub(t, true)
+	dir := t.TempDir()
+	controlFile := dir + "/control.json"
+	if err := os.WriteFile(controlFile, []byte("{\"items\": [{\"pr\": 10, \"coupling\": \"none\"}]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := dir + "/bad.json"
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--control-file", controlFile},
+		{"--plan", "plan-1"},
+		{"--plan", "plan-1", "--control-file", bad},
+		{"--plan", "plan-1", "--control-file", controlFile, "--run", "run-2"},
+	} {
+		code, _, errOut := runCapture(t, append([]string{"release", "run", "attach", "--hub-repo", "tehomio/lotan"}, args...)...)
+		if code != exitUsage {
+			t.Fatalf("attach %v = %d %q, want %d", args, code, errOut, exitUsage)
+		}
+	}
+	if n := hub.count(); n != 0 {
+		t.Fatalf("hub saw %d requests for refused input, want none", n)
+	}
+
+	code, out, errOut := runCapture(t, "release", "run", "attach", "--plan", "plan-1", "--control-file", controlFile, "--hub-repo", "tehomio/lotan", "--json")
+	if code != exitOK {
+		t.Fatalf("attach exit=%d stderr=%s", code, errOut)
+	}
+	want := `POST /api/v1/repos/tehomio%2Flotan/release-plans/plan-1/control Bearer ` + releaseRunTestSupTok + ` {"control":{"items":[{"pr":10,"coupling":"none"}]}}`
+	if got := hub.last(); got != want {
+		t.Fatalf("request = %q, want %q", got, want)
+	}
+	if !strings.Contains(out, `"schema":"lotan.release.run/v1"`) {
+		t.Fatalf("stdout %q, want the run document", out)
+	}
+
+	hub.mu.Lock()
+	hub.status, hub.errBody = http.StatusConflict, `{"error":"release-contents-approved","message":"the release run's contents are approved"}`
+	hub.mu.Unlock()
+	code, _, errOut = runCapture(t, "release", "run", "attach", "--plan", "plan-1", "--control-file", controlFile, "--hub-repo", "tehomio/lotan")
+	if code != exitHubRefused || !strings.Contains(errOut, "cancels the run") {
+		t.Fatalf("attach after approval = %d %q, want a refusal saying how to change approved contents", code, errOut)
 	}
 }

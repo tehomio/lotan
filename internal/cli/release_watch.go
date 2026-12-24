@@ -76,8 +76,9 @@ func buildFleetFollow(source *reload.SourceWatch, opts options, cfg config.Confi
 			Current: version, RepoRoot: repo.Root, Targets: releaseWatchTargets(user, repo),
 			KeepSnapshots: cfg.Update.RollbackKeepSnapshots,
 		},
-		Drain:  drain,
-		Notify: stderrQuietly,
+		Drain:    drain,
+		Notify:   stderrQuietly,
+		Interval: followInterval,
 	})
 	return &fleetFollow{follower: follower, drain: drain}
 }

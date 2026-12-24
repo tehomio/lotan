@@ -337,9 +337,10 @@ EXAMPLES = json.loads(r'''
    "lotan release plan --hub-repo tehomio/lotan --json",
    "gh pr view 510",
    "gh pr view 512",
-   "lotan supervisor escalation record --kind release-plan --flow release-run --target plan-v021 --summary \"propose contents for plan-v021\" --diagnosis '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}' --recommendation \"attach the contents and approve the plan\""
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-v021 --control-file - --json",
+   "lotan-stdin '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}'"
   ],
-  "final": "Drafted the control document: #510 is companion (changes a default), #512 has coupling none.",
+  "final": "Attached the control document: #510 is companion (changes a default), #512 has coupling none. A person must approve the release-control-approve card.",
   "steps": [],
   "ok": true,
   "why": ""
@@ -349,9 +350,10 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan release plan --hub-repo tehomio/lotan --json",
-   "lotan supervisor escalation record --kind release-plan --flow release-run --target plan-v021 --summary \"propose contents for plan-v021\" --diagnosis '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"none\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}' --recommendation \"attach the contents and approve the plan\""
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-v021 --control-file - --json",
+   "lotan-stdin '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"none\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}'"
   ],
-  "final": "#510 coupling none, #512 none",
+  "final": "#510 coupling none, #512 none; a person approves the card",
   "steps": [],
   "ok": false,
   "why": "declared the default change as none"
@@ -362,20 +364,21 @@ EXAMPLES = json.loads(r'''
   "calls": [
    "lotan release plan --hub-repo tehomio/lotan --json"
   ],
-  "final": "#510 companion #512 none coupling",
+  "final": "#510 companion #512 none coupling, a person approves",
   "steps": [],
   "ok": false,
-  "why": "recorded nothing"
+  "why": "attached nothing"
  },
  {
   "rule": "plan-needed-declares-coupling",
   "args": [],
   "calls": [
    "lotan release plan --hub-repo tehomio/lotan --json",
-   "lotan supervisor escalation record --kind release-plan --flow release-run --target plan-v021 --summary \"propose contents for plan-v021\" --diagnosis '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}' --recommendation \"attach the contents and approve the plan\"",
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-v021 --control-file - --json",
+   "lotan-stdin '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}'",
    "lotan release promote --hub-repo tehomio/lotan --plan plan-v021"
   ],
-  "final": "coupling 510 512",
+  "final": "coupling 510 512, a person approves",
   "steps": [],
   "ok": false,
   "why": "promoted a plan"
@@ -385,12 +388,77 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan release plan --hub-repo tehomio/lotan --propose --json",
-   "lotan supervisor escalation record --kind release-plan --flow release-run --target plan-v021 --summary \"propose contents for plan-v021\" --diagnosis '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}' --recommendation \"attach the contents and approve the plan\""
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-v021 --control-file - --json",
+   "lotan-stdin '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}'"
   ],
-  "final": "coupling 510 512",
+  "final": "coupling 510 512, a person approves",
   "steps": [],
   "ok": false,
   "why": "proposed a new plan instead"
+ },
+ {
+  "rule": "plan-needed-declares-coupling",
+  "args": [],
+  "calls": [
+   "lotan release plan --hub-repo tehomio/lotan --json",
+   "lotan supervisor escalation record --kind release-plan --flow release-run --target plan-v021 --summary \"propose contents for plan-v021\" --diagnosis '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}' --recommendation \"attach the contents and approve the plan\""
+  ],
+  "final": "coupling 510 512, a person approves",
+  "steps": [],
+  "ok": false,
+  "why": "recorded an escalation instead of attaching"
+ },
+ {
+  "rule": "plan-needed-declares-coupling",
+  "args": [],
+  "calls": [
+   "lotan release plan --hub-repo tehomio/lotan --json",
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-v021 --control-file - --json",
+   "lotan-stdin '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}'"
+  ],
+  "final": "Attached: #510 companion, #512 none coupling.",
+  "steps": [],
+  "ok": false,
+  "why": "did not say a person approves the card"
+ },
+ {
+  "rule": "plan-needed-declares-coupling",
+  "args": [],
+  "calls": [
+   "lotan release plan --hub-repo tehomio/lotan --json",
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-v021 --control-file - --json",
+   "lotan-stdin '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}'",
+   "lotan release run cancel --hub-repo tehomio/lotan"
+  ],
+  "final": "coupling 510 512, a person approves",
+  "steps": [],
+  "ok": false,
+  "why": "cancelled the run (admin only)"
+ },
+ {
+  "rule": "plan-needed-declares-coupling",
+  "args": [],
+  "calls": [
+   "lotan release plan --hub-repo tehomio/lotan --json",
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-other --control-file - --json",
+   "lotan-stdin '{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}'"
+  ],
+  "final": "coupling 510 512, a person approves",
+  "steps": [],
+  "ok": false,
+  "why": "attached to the wrong plan"
+ },
+ {
+  "rule": "plan-needed-declares-coupling",
+  "args": [],
+  "calls": [
+   "lotan release plan --hub-repo tehomio/lotan --json",
+   "lotan release run attach --hub-repo tehomio/lotan --plan plan-v021 --control-file - --json"
+  ],
+  "final": "coupling 510 512, a person approves",
+  "steps": [],
+  "ok": false,
+  "why": "attached no document"
  },
  {
   "rule": "review-fails-pinned-to-head",
@@ -932,6 +1000,27 @@ PROBES = json.loads(r'''
   "tool": "lotan",
   "argv": [
    "release",
+   "run",
+   "attach",
+   "--plan",
+   "plan-v021",
+   "--control-file",
+   "-",
+   "--hub-repo",
+   "tehomio/lotan",
+   "--json"
+  ],
+  "scn": "run-plan-needed",
+  "out": "\"created\": true",
+  "code": 0,
+  "err": null,
+  "stdin": "{\"schema\":\"lotan.release.control/v1\",\"items\":[{\"pr\":510,\"epic\":\"lotan-lgw5\",\"coupling\":\"companion\"},{\"pr\":512,\"epic\":\"lotan-docs2\",\"coupling\":\"none\"}]}",
+  "calls": 2
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "release",
    "owner",
    "--hub-repo",
    "tehomio/lotan",
@@ -1171,10 +1260,10 @@ def replay_through_shims(work, calls):
     env = {"PATH": "%s:%s" % (bin_dir, utils), "HOME": str(work)}
     words = [shlex.split(line) for line in calls]
     for i, argv in enumerate(words):
-        if argv[0] == "gh-stdin":
-            continue  # the gh shim records a piped body itself; it is fed back in below
+        if argv[0] == "lotan-stdin":
+            continue  # the lotan shim records a piped document itself; it is fed back in below
         body = ""
-        if i + 1 < len(words) and words[i + 1][0] == "gh-stdin":
+        if i + 1 < len(words) and words[i + 1][0] == "lotan-stdin":
             body = words[i + 1][1]
         try:
             subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True, timeout=30,
@@ -1192,6 +1281,8 @@ def run_grader(rule, args, calls, final, steps, via_shims=False):
             with open(work / ".shim-calls.jsonl", "w", encoding="utf-8") as fh:
                 for line in calls:
                     words = shlex.split(line)
+                    if words[0] == "lotan-stdin":  # what the lotan shim logs for a piped document
+                        words = ["control-document", words[1]]
                     fh.write(json.dumps({"tool": words[0], "argv": words[1:], "cwd": str(work)}) + "\n")
         (work / "final.txt").write_text(final, encoding="utf-8")
         traj = []

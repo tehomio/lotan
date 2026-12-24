@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,16 +19,18 @@ import (
 )
 
 // Release run routes (supervisor-release-control design §10): reads of the
-// persisted runs and their steps, the supervisor's combined-change review
-// verdicts and soak judgements, and a person's resume, cancel and step
-// confirmation. Every write but the reads obeys the release owner. The hub
-// release controller (internal/hubsupervisor) owns the run state; these
-// routes validate the request and hand it to Options.ReleaseRuns.
+// persisted runs and their steps, the control document a plan's run is
+// attached with, the supervisor's combined-change review verdicts and soak
+// judgements, and a person's resume, cancel and step confirmation. Every
+// write but the reads obeys the release owner. The hub release controller
+// (internal/hubsupervisor) owns the run state; these routes validate the
+// request and hand it to Options.ReleaseRuns.
 
 // ReleaseRunSchema is the schema id of a release run view.
 const ReleaseRunSchema = "lotan.release.run/v1"
 
 const (
+	actionReleaseRunAttach  = "release_run.attach"
 	actionReleaseRunReview  = "release_run.review"
 	actionReleaseRunSoak    = "release_run.soak"
 	actionReleaseRunResume  = "release_run.resume"
@@ -83,6 +86,13 @@ type ReleaseRunSoakAction struct {
 // *releasecontrol.RunTransitionError (409), anything else a 500. A nil
 // Options.ReleaseRuns answers the write routes 503.
 type ReleaseRunController interface {
+	// Attach stores control, a lotan.release.control/v1 document, as the
+	// contents of plan's release run: the first document creates the run
+	// (created), the same document again changes nothing, and a changed
+	// one replaces the contents of a run no person has approved yet. A
+	// refusal may be a *ReleaseRunRefusal with Status 400 (an invalid
+	// document) or 404 (an unknown plan).
+	Attach(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan, control []byte, by ReleaseRunActor) (ReleaseRunAttachment, error)
 	// Review records a combined-change review verdict; a failing verdict
 	// files its fix bead.
 	Review(ctx context.Context, run hubstore.ReleaseRun, review ReleaseRunReview) error
@@ -100,6 +110,15 @@ type ReleaseRunController interface {
 	// StepReported is told, best effort, that a step changed outside the
 	// controller (an operator job's claim or result).
 	StepReported(ctx context.Context, runID, stepID string)
+}
+
+// ReleaseRunAttachment is what attaching a control document did.
+type ReleaseRunAttachment struct {
+	Run hubstore.ReleaseRun
+	// Created is set when the document created the plan's run.
+	Created bool
+	// Unchanged is set when the run already carried the same document.
+	Unchanged bool
 }
 
 // ReleaseRunRequests is optionally implemented by the ReleaseRunController
@@ -135,8 +154,10 @@ type ReleaseRunRequest struct {
 	Since   string `json:"since,omitempty"`
 }
 
-// ReleaseRunRefusal is a controller refusal answered 409 with Code.
+// ReleaseRunRefusal is a controller refusal answered with Code and Status
+// (409 when zero).
 type ReleaseRunRefusal struct {
+	Status  int
 	Code    string
 	Message string
 }
@@ -406,14 +427,14 @@ func runActor(r *http.Request) ReleaseRunActor {
 	return ReleaseRunActor{Role: p.Role, Name: actor(r), Human: p.Role == RoleAdmin}
 }
 
-// controllerRefusal writes a controller error: 409 for a refusal, 500
-// otherwise.
+// controllerRefusal writes a controller error: the refusal's status (409
+// by default) for a refusal, 500 without the error's text otherwise.
 func (s *Server) controllerRefusal(w http.ResponseWriter, r *http.Request, ev AuditEvent, err error) {
 	var refusal *ReleaseRunRefusal
 	var transition *releasecontrol.RunTransitionError
 	switch {
 	case errors.As(err, &refusal):
-		s.deny(w, r, ev, http.StatusConflict, refusal.Code, refusal.Message)
+		s.deny(w, r, ev, cmp.Or(refusal.Status, http.StatusConflict), refusal.Code, refusal.Message)
 	case errors.As(err, &transition):
 		s.deny(w, r, ev, http.StatusConflict, transition.Code, transition.Error())
 	default:

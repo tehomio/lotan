@@ -18,16 +18,17 @@ import (
 	"github.com/tehomio/lotan/internal/term"
 )
 
-// `lotan release run status|soak|review|resume|cancel|confirm` shows and
-// steers the hub's release runs (supervisor-release-control design §10). The
-// hub owns every run; this file only reads the run routes and posts the
-// supervisor's verdicts and a person's decisions to them. Each reply is the
-// hub's lotan.release.run/v1 document.
+// `lotan release run status|attach|soak|review|resume|cancel|confirm` shows
+// and steers the hub's release runs (supervisor-release-control design §10).
+// The hub owns every run; this file only reads the run routes and posts the
+// plan's control document, the supervisor's verdicts and a person's
+// decisions to them. Each reply is the hub's lotan.release.run/v1 document.
 
 const (
 	releaseRunVerb = "run"
 
 	releaseRunStatusVerb  = "status"
+	releaseRunAttachVerb  = "attach"
 	releaseRunSoakVerb    = "soak"
 	releaseRunReviewVerb  = "review"
 	releaseRunResumeVerb  = "resume"
@@ -45,6 +46,12 @@ const (
 	releaseRunListLimit = 20
 	// releaseRunMaxFindingsBytes mirrors the hub's findings limit.
 	releaseRunMaxFindingsBytes = 8 * 1024
+	// releaseRunMaxControlBytes bounds the control document read for attach,
+	// well under the hub's 1 MiB request limit.
+	releaseRunMaxControlBytes = 512 * 1024
+	// releaseRunCodeContentsApproved is the hub's refusal of a document for
+	// a run whose contents a person approved.
+	releaseRunCodeContentsApproved = "release-contents-approved"
 )
 
 var releaseRunFullSHA = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
@@ -124,10 +131,10 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		verb, argv = argv[0], argv[1:]
 	}
 	switch verb {
-	case releaseRunStatusVerb, releaseRunSoakVerb, releaseRunReviewVerb,
+	case releaseRunStatusVerb, releaseRunAttachVerb, releaseRunSoakVerb, releaseRunReviewVerb,
 		releaseRunResumeVerb, releaseRunCancelVerb, releaseRunConfirmVerb:
 	default:
-		return refuseUsage(stderr, fmt.Sprintf("release run: want status, soak, review, resume, cancel or confirm, got %q", verb), releaseRunUsage)
+		return refuseUsage(stderr, fmt.Sprintf("release run: want status, attach, soak, review, resume, cancel or confirm, got %q", verb), releaseRunUsage)
 	}
 	label := releaseSubcommand + " " + releaseRunVerb + " " + verb
 	soakAction := ""
@@ -144,17 +151,20 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 
 	var (
 		hubRepo, runID, step, note, reason, head, verdict, findings, findingsFile string
+		planID, controlFile                                                       string
 		pr, minutes                                                               int
 		retry                                                                     bool
 	)
 	asJSON := opts.json
 	fs := newSubcommandFlags(label)
 	fs.StringVar(&hubRepo, "hub-repo", "", "hub repository id (default: the current repository)")
-	fs.StringVar(&runID, "run", "", "release run id (default: the repository's current run)")
+	if verb != releaseRunAttachVerb {
+		fs.StringVar(&runID, "run", "", "release run id (default: the repository's current run)")
+	}
 	fs.BoolVar(&asJSON, "json", opts.json, "print the hub's lotan.release.run/v1 JSON document")
 	declareReleaseRunVerbFlags(fs, verb, &releaseRunFlagTargets{
 		step: &step, note: &note, reason: &reason, head: &head, verdict: &verdict, findings: &findings,
-		findingsFile: &findingsFile, pr: &pr, minutes: &minutes, retry: &retry,
+		findingsFile: &findingsFile, pr: &pr, minutes: &minutes, retry: &retry, plan: &planID, controlFile: &controlFile,
 	})
 	if code, ok := parseNoPositional(fs, argv, releaseRunUsage, stdout, stderr); !ok {
 		return code
@@ -163,6 +173,19 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 
 	body := map[string]any{}
 	switch verb {
+	case releaseRunAttachVerb:
+		planID = strings.TrimSpace(planID)
+		switch {
+		case planID == "":
+			return usageErr("--plan is required")
+		case strings.TrimSpace(controlFile) == "":
+			return usageErr("--control-file is required (a path, or - for stdin)")
+		}
+		control, err := readJSONInput(controlFile, releaseRunMaxControlBytes)
+		if err != nil {
+			return usageErr(fmt.Sprintf("reading --control-file: %v", err))
+		}
+		body["control"] = control
 	case releaseRunSoakVerb:
 		if strings.TrimSpace(reason) == "" {
 			return usageErr("--reason is required")
@@ -255,6 +278,8 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		switch {
 		case he.status == http.StatusForbidden && releaseRunHumanVerbs[verb]:
 			msg += "; " + verb + " needs an admin token: run it from an operator shell, not the supervisor"
+		case he.status == http.StatusConflict && he.code == releaseRunCodeContentsApproved:
+			msg += "; a person approved this run's contents: to change them, a person cancels the run and the document is attached again"
 		default:
 			if hint := he.hint(); hint != "" {
 				msg += "; " + hint
@@ -276,6 +301,14 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 			return refused(err)
 		}
 		return printReleaseRun(stdout, stderr, raw, asJSON, formatReleaseRunStatus, fail)
+	}
+
+	if verb == releaseRunAttachVerb {
+		raw, err := hub.call(ctx, serverAction{method: http.MethodPost, path: repoPath(repoID, "release-plans", planID, "control"), body: body})
+		if err != nil {
+			return refused(err)
+		}
+		return printReleaseRunAttach(stdout, stderr, raw, asJSON, fail)
 	}
 
 	id, none, err := resolveReleaseRunID(ctx, hub, repoID, runID)
@@ -324,12 +357,16 @@ func runReleaseRun(argv []string, opts options, stdout, stderr io.Writer) int {
 
 type releaseRunFlagTargets struct {
 	step, note, reason, head, verdict, findings, findingsFile *string
+	plan, controlFile                                         *string
 	pr, minutes                                               *int
 	retry                                                     *bool
 }
 
 func declareReleaseRunVerbFlags(fs *pflag.FlagSet, verb string, t *releaseRunFlagTargets) {
 	switch verb {
+	case releaseRunAttachVerb:
+		fs.StringVar(t.plan, "plan", "", "release plan id the document belongs to (required)")
+		fs.StringVar(t.controlFile, "control-file", "", "read the lotan.release.control/v1 document from this file, - for stdin (required)")
 	case releaseRunSoakVerb:
 		fs.IntVar(t.minutes, "minutes", 0, "extend the soak by this many minutes (soak extend)")
 		fs.StringVar(t.reason, "reason", "", "why the soak is extended or failed (required)")
@@ -418,6 +455,30 @@ func resolveReleaseRunStep(ctx context.Context, hub *hubAPIClient, runPath, want
 		return waiting[0], nil
 	}
 	return "", fmt.Errorf("run %s has %d steps waiting for a person (%s): pass --step", v.RunID, len(waiting), strings.Join(waiting, ", "))
+}
+
+// printReleaseRunAttach prints the attach reply: the run document (--json)
+// or what the document did to the plan's run.
+func printReleaseRunAttach(stdout, stderr io.Writer, raw []byte, asJSON bool, fail func(string, ...any) int) int {
+	printHubWarnings(stderr, raw)
+	var reply struct {
+		Run       json.RawMessage `json:"run"`
+		Created   bool            `json:"created"`
+		Unchanged bool            `json:"unchanged"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil || len(reply.Run) == 0 {
+		return fail("the hub replied with an unreadable document")
+	}
+	did := "contents replaced"
+	switch {
+	case reply.Created:
+		did = "new run"
+	case reply.Unchanged:
+		did = "unchanged"
+	}
+	return printReleaseRun(stdout, io.Discard, reply.Run, asJSON, func(v releaseRunView) string {
+		return fmt.Sprintf("release plan %s: control document attached (%s); release run %s is %s", v.PlanID, did, v.RunID, v.State)
+	}, fail)
 }
 
 // printReleaseRun prints the run document raw (--json) or as text.
@@ -525,6 +586,7 @@ func formatReleaseRunHosts(hosts []releaseRunFleetHost) string {
 
 func releaseRunUsage(w io.Writer) {
 	text := fmt.Sprintf(`usage: %[1]s release run status [--hub-repo R] [--run ID] [--json]
+       %[1]s release run attach --plan ID --control-file PATH|- [--hub-repo R] [--json]
        %[1]s release run soak extend --minutes N --reason TEXT [--hub-repo R] [--run ID] [--json]
        %[1]s release run soak fail --reason TEXT [--hub-repo R] [--run ID] [--json]
        %[1]s release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH] [--hub-repo R] [--run ID] [--json]

@@ -22,6 +22,7 @@ type fakeReleaseRuns struct {
 	plan     *releasetrain.PlanAuthorization
 	planErr  error
 	requests []ReleaseRunRequest
+	attached []string
 }
 
 func (f *fakeReleaseRuns) record(call string) error {
@@ -29,6 +30,16 @@ func (f *fakeReleaseRuns) record(call string) error {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
 	return f.err
+}
+
+func (f *fakeReleaseRuns) Attach(_ context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan, control []byte, by ReleaseRunActor) (ReleaseRunAttachment, error) {
+	f.mu.Lock()
+	f.attached = append(f.attached, string(control))
+	f.mu.Unlock()
+	if err := f.record("attach " + plan.PlanID + " by " + by.Name); err != nil {
+		return ReleaseRunAttachment{}, err
+	}
+	return ReleaseRunAttachment{Run: hubstore.ReleaseRun{RunID: "run-of-" + plan.PlanID, PlanID: plan.PlanID, HubRepoID: repo.HubRepoID, State: hubstore.ReleaseRunPreparing}, Created: true}, nil
 }
 
 func (f *fakeReleaseRuns) Review(_ context.Context, run hubstore.ReleaseRun, rv ReleaseRunReview) error {

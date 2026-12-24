@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/journalotel"
@@ -128,6 +129,31 @@ type options struct {
 	session string
 	// multiplexer is --multiplexer: auto, zellij, herdr, herdr-core, tmux or headless (flag help: auto|zellij|herdr|herdr-core|tmux|headless); empty defers to [multiplexer] backend.
 	multiplexer string
+}
+
+// followInterval is how often a hub-following loop or supervisor runs a
+// follow step; zero is update.FollowInterval. Only MainWith's
+// WithFollowInterval sets it.
+var followInterval time.Duration
+
+// Option is a Go-only setting of MainWith for a test build of the CLI
+// (internal/itest/seamlotan). cmd/lotan passes none, and no flag,
+// environment variable or configuration key of the released binary reaches
+// one.
+type Option func()
+
+// WithFollowInterval runs the hub follow's steps ([update] follow = "hub")
+// every d instead of every update.FollowInterval.
+func WithFollowInterval(d time.Duration) Option {
+	return func() { followInterval = d }
+}
+
+// MainWith is Main with the test build's options applied first.
+func MainWith(v string, opts ...Option) int {
+	for _, o := range opts {
+		o()
+	}
+	return Main(v)
 }
 
 // Main runs the CLI on the process arguments with the build version v

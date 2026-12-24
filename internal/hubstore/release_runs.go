@@ -47,7 +47,8 @@ const DefaultReleaseStepLockTTL = 2 * time.Minute
 // Typed errors returned by ReleaseRunStore methods.
 var (
 	// ErrReleaseRunExists is returned by CreateReleaseRun when a run with the
-	// same run_id already exists.
+	// same run_id already exists, and by CreateReleaseRunForPlan when the
+	// plan already has a live run.
 	ErrReleaseRunExists = errors.New("hubstore: release run already exists")
 	// ErrReleaseRunConflict is returned by UpdateReleaseRunIfState when the
 	// stored run's current state does not match expectedState.
@@ -112,6 +113,12 @@ type ReleaseRunStore interface {
 	// and Attempt defaults to 1 when <= 0. Returns ErrReleaseRunExists on
 	// duplicate run_id and ErrNotFound when hub_repo_id does not exist.
 	CreateReleaseRun(ctx context.Context, r ReleaseRun) (ReleaseRun, error)
+	// CreateReleaseRunForPlan inserts r like CreateReleaseRun, but only
+	// while plan r.PlanID of r.HubRepoID has no run in one of liveStates:
+	// two concurrent calls for one plan create one run. Returns
+	// ErrReleaseRunExists when the plan has a live run (or on a duplicate
+	// run_id) and ErrNotFound when hub_repo_id does not exist.
+	CreateReleaseRunForPlan(ctx context.Context, r ReleaseRun, liveStates []string) (ReleaseRun, error)
 	// GetReleaseRun returns a release run by id (ErrNotFound if absent).
 	GetReleaseRun(ctx context.Context, runID string) (ReleaseRun, error)
 	// ListReleaseRuns returns matching release runs newest updated_at first.
@@ -124,6 +131,11 @@ type ReleaseRunStore interface {
 	// fields only when the stored state equals expectedState. Returns
 	// ErrNotFound if absent, ErrReleaseRunConflict if the stored state differs.
 	UpdateReleaseRunIfState(ctx context.Context, r ReleaseRun, expectedState string) error
+	// ReplaceReleaseRunControl replaces control_json and updated_at of a run
+	// only while its state equals expectedState and no approval is bound to
+	// its contents (control_digest is empty). Returns ErrNotFound if absent,
+	// ErrReleaseRunConflict if the state moved or a digest was bound.
+	ReplaceReleaseRunControl(ctx context.Context, runID, expectedState, controlJSON string, now time.Time) error
 
 	// CreateReleaseStep records a step's intent before acting (design §3).
 	// StepID is generated when empty, Attempt defaults to 1 when <= 0, and
@@ -249,7 +261,8 @@ func validateReleaseRun(r *ReleaseRun) error {
 	return nil
 }
 
-func (s *sqlStore) CreateReleaseRun(ctx context.Context, r ReleaseRun) (ReleaseRun, error) {
+// newReleaseRunRow validates r and fills its defaults for an insert.
+func newReleaseRunRow(r ReleaseRun) (ReleaseRun, error) {
 	if r.HubRepoID == "" {
 		return ReleaseRun{}, errors.New("hubstore: release run hub_repo_id is required")
 	}
@@ -268,19 +281,85 @@ func (s *sqlStore) CreateReleaseRun(ctx context.Context, r ReleaseRun) (ReleaseR
 	}
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.UpdatedAt = r.UpdatedAt.UTC()
+	return r, nil
+}
 
-	_, err := s.exec(ctx, `INSERT INTO hub_release_runs (`+releaseRunCols+`)
-VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+func releaseRunArgs(r ReleaseRun) []any {
+	return []any{
 		r.RunID, r.PlanID, r.HubRepoID, r.Attempt, r.State,
 		r.ControlJSON, r.ControlDigest, r.BaselineJSON, r.SoakJSON,
 		formatTime(r.CreatedAt), formatTime(r.UpdatedAt),
-	)
+	}
+}
+
+func (s *sqlStore) releaseRunInsertErr(err error) error {
 	switch {
 	case s.d.isUnique(err):
-		return ReleaseRun{}, ErrReleaseRunExists
+		return ErrReleaseRunExists
 	case s.d.isForeignKey(err):
-		return ReleaseRun{}, ErrNotFound
-	case err != nil:
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *sqlStore) CreateReleaseRun(ctx context.Context, r ReleaseRun) (ReleaseRun, error) {
+	r, err := newReleaseRunRow(r)
+	if err != nil {
+		return ReleaseRun{}, err
+	}
+	if _, err := s.exec(ctx, `INSERT INTO hub_release_runs (`+releaseRunCols+`)
+VALUES (?,?,?,?,?,?,?,?,?,?,?)`, releaseRunArgs(r)...); err != nil {
+		return ReleaseRun{}, s.releaseRunInsertErr(err)
+	}
+	return r, nil
+}
+
+// CreateReleaseRunForPlan inserts with one conditional statement. SQLite
+// runs one writer at a time, which makes the statement atomic; on Postgres
+// a transaction-scoped advisory lock on the plan serializes the check and
+// the insert of concurrent callers. The cast gives Postgres the type of the
+// one non-text parameter, which a SELECT list cannot infer from the target.
+func (s *sqlStore) CreateReleaseRunForPlan(ctx context.Context, r ReleaseRun, liveStates []string) (ReleaseRun, error) {
+	if r.PlanID == "" {
+		return ReleaseRun{}, errors.New("hubstore: release run plan_id is required")
+	}
+	if len(liveStates) == 0 {
+		return ReleaseRun{}, errors.New("hubstore: live release run states are required")
+	}
+	for _, st := range liveStates {
+		if !validReleaseRunStates[st] {
+			return ReleaseRun{}, fmt.Errorf("hubstore: invalid release run state %q", st)
+		}
+	}
+	r, err := newReleaseRunRow(r)
+	if err != nil {
+		return ReleaseRun{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ReleaseRun{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if s.d.postgres {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "hub_release_runs:"+r.HubRepoID+":"+r.PlanID); err != nil {
+			return ReleaseRun{}, err
+		}
+	}
+	args := releaseRunArgs(r)
+	args = append(args, r.HubRepoID, r.PlanID)
+	for _, st := range liveStates {
+		args = append(args, st)
+	}
+	res, err := tx.ExecContext(ctx, s.d.rebind(`INSERT INTO hub_release_runs (`+releaseRunCols+`)
+SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,?,?,?,?
+WHERE NOT EXISTS (SELECT 1 FROM hub_release_runs WHERE hub_repo_id = ? AND plan_id = ? AND state IN `+placeholders(len(liveStates))+`)`), args...)
+	if err != nil {
+		return ReleaseRun{}, s.releaseRunInsertErr(err)
+	}
+	if affected(res) == 0 {
+		return ReleaseRun{}, ErrReleaseRunExists
+	}
+	if err := tx.Commit(); err != nil {
 		return ReleaseRun{}, err
 	}
 	return r, nil
@@ -405,6 +484,28 @@ WHERE run_id = ? AND state = ?`,
 	}
 	if affected(res) == 0 {
 		return s.releaseRunCASMiss(ctx, r.RunID)
+	}
+	return nil
+}
+
+func (s *sqlStore) ReplaceReleaseRunControl(ctx context.Context, runID, expectedState, controlJSON string, now time.Time) error {
+	if runID == "" {
+		return errors.New("hubstore: release run run_id is required")
+	}
+	if !validReleaseRunStates[expectedState] {
+		return fmt.Errorf("hubstore: invalid expected release run state %q", expectedState)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	res, err := s.exec(ctx, `UPDATE hub_release_runs SET control_json = ?, updated_at = ?
+WHERE run_id = ? AND state = ? AND control_digest = ''`,
+		orEmptyJSON(controlJSON), formatTime(now.UTC()), runID, expectedState)
+	if err != nil {
+		return err
+	}
+	if affected(res) == 0 {
+		return s.releaseRunCASMiss(ctx, runID)
 	}
 	return nil
 }

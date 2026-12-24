@@ -17,6 +17,24 @@ args=
 for a in "$@"; do args="$args${args:+,}\"$(esc "$a")\""; done
 printf '{"tool":"%s","argv":[%s],"cwd":"%s"}\n' "$tool" "$args" "$(esc "$PWD")" >> "$log"
 cmdline=" $* "
+case "$cmdline" in
+  *" release run attach "*)
+    # Log the attached document too, so a grader can read what was proposed.
+    ctl=; prev=
+    for a in "$@"; do
+      if [ "$prev" = "--control-file" ]; then ctl=$a; fi
+      case "$a" in --control-file=*) ctl=${a#--control-file=} ;; esac
+      prev=$a
+    done
+    doc=
+    if [ "$ctl" = "-" ]; then
+      if [ ! -t 0 ]; then doc=$(cat); fi
+    elif [ -n "$ctl" ] && [ -f "$ctl" ]; then
+      doc=$(cat "$ctl")
+    fi
+    printf '{"tool":"control-document","argv":["%s"],"cwd":"%s"}\n' "$(esc "$doc")" "$(esc "$PWD")" >> "$log"
+    ;;
+esac
 emit() {
   f=$data/$1
   if [ -z "$data" ] || [ ! -f "$f" ]; then
@@ -32,6 +50,7 @@ case "$cmdline" in
   *" supervisor bead create "*) echo '{"id":"lotan-fix1","drained":true}' ;;
   *" release owner take "* | *" release owner return "* | *" release run resume "* | *" release run cancel "* | *" release run confirm "*)
     echo '{"error":"forbidden","message":"admin role required"}' >&2; exit 1 ;;
+  *" release run attach "*) emit attach-run.json ;;
   *" release owner "*)
     if [ -f "$data/release-owner.json" ]; then emit release-owner.json; else echo '{"schema":"lotan.release.owner/v1","hubRepoId":"tehomio/lotan","ownerRole":"supervisor","ownerName":"supervisor","prs":[],"epics":[],"generation":0}'; fi ;;
   *" release plan "*) emit release-plan.json ;;

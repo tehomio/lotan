@@ -57,17 +57,49 @@ A release run carries the plan's `lotan.release.control/v1` document:
 - The approval covers a digest of the document, the items' risk classes and
   their migrations. When the plan's own card did not cover that digest, the
   hub opens a `release-control-approve` card for it. A changed digest (a new
-  migration, a higher risk class, a new companion or operator step) stops the
-  run until a person approves the new card.
+  migration or a higher risk class) stops the run until a person approves the
+  new card. The document itself changes only before its approval (below).
 - Operator targets and host setting keys must come from the trusted config.
 - `databaseRollback` is `proven` only on evidence: the RC sandbox's
   `pg_downgrade` stage (below). Anything else is `unproven`, and an unproven
   database rollback is never automatic.
 
-**Attaching the document.** No route or CLI verb attaches the document to a
-plan yet; `lotan-cxpa7.16` adds them. Until then, an approved plan without a
-run only wakes the supervisor `release-plan-needed`, and the release skill
-records the proposed document in an escalation for a person.
+**Attaching the document.** An approved plan without a run wakes the
+supervisor `release-plan-needed`. The supervisor proposes the contents and
+attaches them, and a person approves the contents card:
+
+```bash
+lotan release run attach --plan PLAN_ID --control-file contents.json --hub-repo tehomio/lotan --json
+```
+
+The verb posts `{"control": <document>}` to
+`POST /api/v1/repos/{repoId}/release-plans/{planId}/control`. A supervisor
+token may attach within its repositories, and the release owner is obeyed. The
+hub decodes the request strictly and validates the document against the
+trusted config (`400` with the `releasecontrol` code, for example
+`unknown-operator-target`). An undeclared coupling is stored and blocks the
+approval later.
+
+- The first document creates the plan's run in `preparing`. A plan has at most
+  one live run, also when two attaches race (the second gets
+  `409 release-run-conflict`).
+- The same document again changes nothing (`"unchanged": true`).
+- A changed document replaces the contents of a run no person has approved
+  yet and withdraws its pending `release-control-approve` cards for other
+  contents, so an approval of the old contents binds nothing. A plan card
+  opened before the change pins the old digest: approving it approves the
+  plan, not the new contents, which get their own card.
+- Once a person's approval is bound to the run's contents, attaching is
+  refused with `409 release-contents-approved`. To change approved contents, a
+  person cancels the run (`lotan release run cancel`) and the document is
+  attached again, which creates a new run.
+- A released, cancelled or frozen plan is refused with `409 release-plan-state`;
+  an unknown plan and another repository's plan both get
+  `404 release-plan-not-found`.
+
+Every outcome is audited as `release_run.attach`, and a failure answers
+without database error text. The reply is
+`{"run": <lotan.release.run/v1>, "created", "unchanged"}`.
 
 ## The run
 
@@ -153,6 +185,7 @@ target; offline hosts are listed as lagging.
 
 ```text
 lotan release run status [--hub-repo R] [--run ID] [--json]
+lotan release run attach --plan ID --control-file PATH|- [--hub-repo R] [--json]
 lotan release run soak extend --minutes N --reason TEXT
 lotan release run soak fail --reason TEXT
 lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH]
@@ -187,16 +220,55 @@ LOTAN_RC_BIN=... LOTAN_RC_SERVER_BIN=... CI_REPO=tehomio/lotan \
 
 ## Test coverage
 
-`IT-HUB-21` (`internal/itest/seam_hub_release_control_test.go`) drives a real
-`lotan-server` through the legs reachable today: the startup refusals, the
-undeclared-coupling refusal and the contents approval, the planned merge in
-`patch-only` while an unplanned capability PR stays refused, a restart that
-adopts the merge, the supervisor's review, soak and resume limits, the claim
-route refusing hub and forged tokens, `lotan release run status --json` and
-the refused local self-release. It stores the run with its document in the hub
-store, because nothing attaches one yet. The full journey (rollout, a restart
-during it, soak, rollback, a retry through the hold, `released`, and an
-operator step claimed once) is not an integration journey yet;
-`lotan-cxpa7.16` completes it. The controller's unit tests in
-`internal/hubsupervisor` cover those steps meanwhile. `IT-LIVE-04` covers the
+`IT-HUB-21` (`internal/itest/seam_hub_release_control_test.go`) drives one
+release run on a real `lotan-server` from its control document to `released`,
+without writing the run to the hub store: the startup refusals; the document
+attached through `POST .../release-plans/{planId}/control` and with
+`lotan release run attach`, the undeclared-coupling refusal and the contents
+approval, then an attach refused after the approval (409) and by another
+repository's supervisor (403), both audited; the planned merge in
+`patch-only` while an unplanned capability PR stays refused; the supervisor's
+review, soak and resume limits and the claim route refusing hub and forged
+tokens; the release PR merged on the plan's authority and the published
+release; the rollout through Flux's tag-only PR in the GitOps repository, with
+a restart in the middle that reports the new version and repeats no step; a
+soak the supervisor fails, the rollback through a revert PR made from the
+GitOps mirror and verified by a restart on the old version; the run's fix PR
+merged through its hold and attempt 2 (a new qualification, release PR and
+rollout); a healthy soak and the operator step after it, claimed exactly once
+(a second claim is 409) with its result; `released` with the hold lifted;
+`lotan release run status --json` and the refused local self-release. It
+runs the test-only seam server (`internal/itest/seamserver`): the soak floor
+passes on a clock the test steps forward, the controller runs every 50ms, each
+restart reports the version the test chose and the operator job's OIDC token
+is signed by a test key. The fake forge's release routes and the GitOps
+repository are in `internal/itest/seam_hub_release_forge_test.go`.
+
+Two legs of other scenarios run their own release run on the same world
+(`rcWorld`; the legs are in
+`internal/itest/seam_hub_release_legs_test.go`). The hub follow leg of
+`IT-HUB-03` runs a `[server] mode = "worker"` loop with
+`[update] follow = "hub"`. The loop runs from a private copy of the test-only
+lotan (`internal/itest/seamlotan`, built as release 0.20.0; the suite's
+shared binaries are never swapped). Once the restarted hub verifies the
+rollout, the controller publishes the early host group's fleet target. The
+worker drains, downloads release v0.21.0 through the `gh` shim, checks its
+`.sha256` sidecar, swaps its binary and restarts onto it. The hub refuses the
+repository's asset PR (`lotan/update-assets-0.21.0`) with
+`asset-workers-behind` while the worker runs 0.20.0, and merges it once the
+worker reports 0.21.0. After the supervisor fails the soak and the rollback
+PR merges, the rollback target takes the worker back to its own 0.20.0
+snapshot and holds 0.21.0. The test-only lotan steps the hub follow every
+50ms through `cli.WithFollowInterval`. A lotan built as the release builds it
+has no such switch (`TestHarnessReleaseLotanHasNoSeamSwitch`).
+
+The release control leg of `IT-HUB-12` runs under `release_pr_merge =
+"human"`. A run's approved plan merges its minor Release Please PR with no
+`release-pr-merge` card, and the merge audit names the plan as the authority.
+The run of a breaking (solo) plan for 1.0.0 is staged and promoted by a
+person, and its major release PR still opens the card and stays unmerged.
+
+The leg cancels its minor run before the major one starts. Confirming an
+operator step that has no workflow stays covered by
+`internal/hubserver/release_runs_test.go`. `IT-LIVE-04` covers the
 release run tables on Postgres and `IT-LIVE-05` the database rollback.

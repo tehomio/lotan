@@ -35,7 +35,8 @@ The supervisor skill keeps its rule "report, never cut". The reason still holds:
 - **Coupling is mandatory.** Every item says `none` or `companion`. A plan with an undeclared item cannot be approved. The supervisor proposes the value after checking for changed defaults and new required settings.
 - **A companion rollout PR** is written by a worker bead in the rollout repository and holds the settings and any chart change. The hub later adds the image tag to it.
 - **Operator steps** name targets from the trusted config only.
-- **The approval covers a digest** of this document plus the risk class and migration numbers. If a PR's risk class rises, or it gains a migration, companion or operator step, the digest changes and a new card replaces the approval.
+- **The approval covers a digest** of this document plus the risk class and migration numbers. If a PR's risk class rises or it gains a migration, the digest changes and a new card replaces the approval.
+- **The document is attached** through `POST /api/v1/repos/{repoId}/release-plans/{planId}/control` (`lotan release run attach`). The first one creates the plan's run (one live run per plan). A changed document replaces the contents only until a person's approval is bound to them, and withdraws the pending cards for older contents. After that the hub refuses it (`409 release-contents-approved`): adding a companion or operator step to approved contents takes an admin cancel and a new attach.
 - A head that moves through a hub sync, a planned conflict fix or a fix bead keeps the approval, but must pass every gate again.
 
 ## 3. Run and steps
@@ -196,6 +197,7 @@ workflow = "release_tf_vault_prod.yml"
 | Route | Supervisor token |
 |---|---|
 | `GET /api/v1/repos/{repoId}/release-runs`, `GET …/{runId}` | allowed |
+| `POST /api/v1/repos/{repoId}/release-plans/{planId}/control` (attach the control document) | allowed |
 | `POST …/release-runs/{runId}/reviews` (combined-change verdict) | allowed |
 | `POST …/release-runs/{runId}/soak` (`extend` or `fail`) | allowed |
 | `POST …/release-runs/{runId}/resume`, `…/cancel`, `…/steps/{stepId}/confirm` | human only |
@@ -203,7 +205,7 @@ workflow = "release_tf_vault_prod.yml"
 
 All but the reads also obey the release owner.
 
-- **CLI:** `lotan release run status|soak|review|resume|cancel|confirm`. `lotan supervisor self-release run` refuses when the hub controls that repository's releases.
+- **CLI:** `lotan release run status|attach|soak|review|resume|cancel|confirm`. `lotan supervisor self-release run` refuses when the hub controls that repository's releases.
 - **Dashboard:** the Releases tab from `lotan-xc5p6` gains the run's steps, attempt count, soak signals and lagging hosts. The plan card shows companions, operator steps, host settings and a clear warning for Terraform roots ("any planned change will be applied, including deletions").
 - **Skills:** `lotan-supervisor-self-release` becomes the release skill under the same plugin key: propose a plan, review combined changes, diagnose, judge soaks, report. `lotan-supervisor-closeout` and `lotan-supervisor` point to it. The hub sends `release-run` wakes: `plan-needed`, `review-needed`, `step-failed`, `soak-check`, `needs-human`, `resumed`.
 - **Handover:** on connect, the hub replays the current run and any open wake to the supervisor. A new session starts from `lotan release run status --json`.

@@ -165,7 +165,9 @@ which journals the agent's lifetime and forwards signals.
   `release-prs` SSE events), deploy, approvals list and decide (approving a
   `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
   itself; deciding `release-plan-approve` or `release-promote` advances or
-  cancels the linked release plan), release runs (list and show, combined-change
+  cancels the linked release plan), a plan's release control document
+  (`POST /api/v1/repos/{repoId}/release-plans/{planId}/control` in
+  `internal/hubserver/release_attach.go`), release runs (list and show, combined-change
   review verdicts, soak extend or fail, resume, cancel, and step confirm under
   `/api/v1/repos/{repoId}/release-runs*` in
   `internal/hubserver/release_runs.go`, refreshed by `ChangeReleaseRuns`
@@ -573,7 +575,11 @@ does not compile.
 ## 3. Core components and code map
 
 `cmd/lotan` and `cmd/lotan-server` are thin `main` packages that stamp a
-version and call `internal/cli` and `internal/hubcmd`. The `internal/`
+version and call `internal/cli` and `internal/hubcmd`. Two test-only `main`
+packages, `internal/itest/seamserver` and `internal/itest/seamlotan`, call
+`hubcmd.Main` with `hubcmd.Option` seams and `cli.MainWith` with `cli.Option`
+seams (release control clock and cadence, OIDC keys, hub follow interval) for
+the integration suite. The `internal/`
 directory is the full inventory. The groups below name the packages that
 answer "where does X live?".
 
@@ -847,10 +853,14 @@ unavailable instead of running the agent unsandboxed.
   others, and its errors are joined. Its first run comes one interval
   (`DefaultReleaseControlInterval`) after the hub starts, so a restart never
   runs a step early. It then runs on that interval and after every release
-  approval decision or operator step report. No API route calls
-  `ReleaseController.AttachControl` yet, so no run starts from a plan's
-  control document. An approved plan without a run only wakes the supervisor
-  with `release-plan-needed`. See
+  approval decision, operator step report or attached control document. An
+  approved plan without a run wakes the supervisor with
+  `release-plan-needed`; the supervisor attaches the plan's control document
+  (`POST /api/v1/repos/{repoId}/release-plans/{planId}/control`, `lotan
+  release run attach`, `ReleaseController.AttachControl`), which creates the
+  run, at most one live run per plan. A changed document replaces only
+  contents no person has approved yet; after that, changing them takes a
+  cancel and a new attach. See
   [the release control reference](./docs/scheduler-release-control.md).
   A run starts no step and merges nothing
   until an approval covers the current digest of its contents, risk class and
@@ -879,8 +889,11 @@ unavailable instead of running the agent unsandboxed.
   `409 release-control-disabled` on every release run write route. With no
   controller (`Options.ReleaseRuns` nil) the route answers `503`. Release run
   writes pass the release-owner check first. The controller's refusals
-  (`ReleaseRunRefusal`, `releasecontrol.RunTransitionError`) answer `409`
-  with their code, and any other error answers `500`. Under release control,
+  (`ReleaseRunRefusal`, `releasecontrol.RunTransitionError`) answer with their
+  code, `409` unless the refusal sets a status. The attach route answers an
+  invalid control document `400` and an unknown plan, or a plan of another
+  repository, `404 release-plan-not-found`. Any other error answers `500`
+  without its text. Under release control,
   only the hub's own soak measurement records a promotion healthy:
   `POST /soak-result` with `healthy` answers `403 release-control-soak`.
   `POST .../resume` with `"retry": true` starts the next attempt instead of
@@ -1317,6 +1330,11 @@ unavailable instead of running the agent unsandboxed.
   a row of the head a `promoting` or `soaking` plan is pinned to.
   `LatestQualificationForSHA` returns an admin waiver of the head ahead of any
   later non-admin row.
+- **Release runs.** `CreateReleaseRunForPlan` inserts a run only while its
+  plan has no live run. SQLite runs the conditional insert under its single
+  writer; Postgres takes a transaction-scoped advisory lock on the plan.
+  `ReplaceReleaseRunControl` replaces a run's contents only while its state is
+  unchanged and no approval digest is bound (`ErrReleaseRunConflict`).
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
@@ -1410,6 +1428,9 @@ unavailable instead of running the agent unsandboxed.
   beads.
   Every flow except `vault` defaults to off, and the server refuses an unknown
   flow name.
+- No package under `cmd/` passes a `hubcmd.Option` or `cli.Option`. No flag,
+  environment variable or configuration key of a released binary sets one; only
+  the test mains under `internal/itest/` reach these seams.
 - The branch syncer never touches drafts, Release Please pull requests, or
   dependency-update pull requests, and it never merges or updates a branch.
 - Per-repository release policy (`[repos."<id>".release]`) comes only from

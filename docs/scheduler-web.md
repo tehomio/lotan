@@ -926,10 +926,22 @@ is audited as `denied`.
     leaves the train in `patch-only`.
 - Release control (`[repos."<id>".release_control]`; `release-runs` SSE event;
   the run lifecycle is in [the release control reference](./scheduler-release-control.md)).
-  No route attaches a plan's `lotan.release.control/v1` document yet
-  (`lotan-cxpa7.16`), so until then a run exists only where one was stored
-  with the plan; the controller wakes the supervisor `release-plan-needed`
-  for an approved plan without one:
+  The controller wakes the supervisor `release-plan-needed` for an approved
+  plan without a run, and the attach route below creates it:
+  - `POST /api/v1/repos/{repoId}/release-plans/{planId}/control`
+    (`{"control": <lotan.release.control/v1>}`, decoded strictly; supervisor
+    tokens may post it within their repositories). The first document creates
+    the plan's run in `preparing` (at most one live run per plan), the same
+    document again changes nothing, and a changed one replaces the contents of
+    a run no person has approved yet, withdrawing its pending
+    `release-control-approve` cards for other contents. Answers `200`
+    `{"run","created","unchanged"}`, `400` with the `releasecontrol` code for
+    an invalid document, `404 release-plan-not-found` for an unknown plan and
+    another repository's plan alike, `409 release-contents-approved` once a
+    person's approval is bound to the run's contents (cancel the run and
+    attach again), `409 release-plan-state` for a released, cancelled or
+    frozen plan and `409 release-run-conflict` when another attach won.
+    Every outcome is audited as `release_run.attach`.
   - `GET /api/v1/repos/{repoId}/release-runs?state=&limit=` and
     `GET .../release-runs/{runId}` (`lotan.release.run/v1`: state, attempt,
     plan contents, soak and baseline, the current attempt's steps, open
@@ -950,7 +962,7 @@ is audited as `denied`.
     operator target has no configured workflow).
   - Every write obeys the release owner like the merge route, answers
     `409 release-control-disabled` without release control and `503` without
-    the release controller, and is audited (`release_run.review`, `.soak`,
+    the release controller, and is audited (`release_run.attach`, `.review`, `.soak`,
     `.resume`, `.cancel`, `.confirm`).
   - The `oidc` auth tier: `POST /api/v1/release-steps/{stepId}/claim`
     (`{"nonce"}`) and `.../result` (`{"status":"planned"|"succeeded"|"failed",

@@ -135,10 +135,11 @@ func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 func (g *rcRig) attach(t *testing.T) hubstore.ReleaseRun {
 	t.Helper()
 	ctx := context.Background()
-	run, err := g.c.AttachControl(ctx, repoID, rcPlan, []byte(g.control), supActor)
+	got, err := g.c.AttachControl(ctx, repoID, rcPlan, []byte(g.control), supActor)
 	if err != nil {
 		t.Fatal(err)
 	}
+	run := got.Run
 	g.tick(t)
 	cards, err := g.st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: hubsupervisor.ReleaseControlApproveKind, Status: hubstore.ApprovalPending})
 	if err != nil || len(cards) != 1 {
