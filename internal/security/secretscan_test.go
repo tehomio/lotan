@@ -134,10 +134,10 @@ func TestScrubFindingTreatsSecretScannerSourceAsLeakAndDropsMatchedText(t *testi
 		t.Fatalf("detail = %v", f.Detail)
 	}
 	// Stored rows from before this rule are filtered again when shown.
-	if got := ScrubDetailJSON("sast", "gitleaks-sarif", `{"snippet":"`+fakeShopifyToken+`","tool":"gitleaks"}`); got != nil {
+	if got := ScrubDetailJSON("sast", "gitleaks-sarif", "", `{"snippet":"`+fakeShopifyToken+`","tool":"gitleaks"}`); got != nil {
 		t.Fatalf("legacy secret-scanner detail shown: %v", got)
 	}
-	if got := ScrubDetailJSON("sast", "ci", `{"snippet":"`+fakeShopifyToken+`","tool":"mystery"}`); got["snippet"] != "" || got["tool"] != "mystery" {
+	if got := ScrubDetailJSON("sast", "ci", "js/xss", `{"snippet":"`+fakeShopifyToken+`","tool":"mystery"}`); got["snippet"] != "" || got["tool"] != "mystery" {
 		t.Fatalf("legacy unknown-tool detail = %v", got)
 	}
 }
@@ -293,6 +293,24 @@ func TestScrubDetailOfUnknownToolKeepsOnlyStructuralKeys(t *testing.T) {
 	if len(got.Detail) != 2 || got.Detail["tool"] != "mystery" || got.Detail["reachability"] != "symbol" {
 		t.Fatalf("detail = %v, want only tool and reachability", got.Detail)
 	}
-	shown := ScrubDetailJSON("sast", "ci", `{"tool":"mystery","RawV2":"`+unshapedSecret+`","found":"`+unshapedSecret+`"}`)
+	shown := ScrubDetailJSON("sast", "ci", "js/xss", `{"tool":"mystery","RawV2":"`+unshapedSecret+`","found":"`+unshapedSecret+`"}`)
 	assertNoSecrets(t, marshal(t, got)+marshal(t, shown), unshapedSecret)
+}
+
+func TestScrubFindingKnownToolWithoutResolvedRuleKeepsNoFreeText(t *testing.T) {
+	const raw = "QAXLEAKzq8vR2mKp4Lx9TnW7sYb3Hc"
+	// The rule is only named by a detail key: it classifies as a secret leak.
+	byCheck := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityHigh, Title: "semgrep result", Source: "ci",
+		Detail: map[string]string{"tool": "semgrep", "check_id": "generic.secrets.security.detected-generic-secret", "lines": raw}})
+	if byCheck.Kind != KindSecretLeak {
+		t.Fatalf("kind = %s, want secret_leak", byCheck.Kind)
+	}
+	// No rule at all: the rule is unresolved, so only structural keys remain.
+	unresolved := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityHigh, Title: "semgrep result", Source: "ci",
+		Detail: map[string]string{"tool": "semgrep", "lines": raw}})
+	if len(unresolved.Detail) != 1 || unresolved.Detail["tool"] != "semgrep" {
+		t.Fatalf("detail = %v, want only tool", unresolved.Detail)
+	}
+	shown := ScrubDetailJSON("sast", "ci", "", `{"tool":"semgrep","lines":"`+raw+`"}`)
+	assertNoSecrets(t, marshal(t, byCheck)+marshal(t, unresolved)+marshal(t, shown), raw)
 }

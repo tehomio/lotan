@@ -130,7 +130,7 @@ func newSecurityFindingView(f hubstore.SecurityFinding) securityFindingView {
 	}
 	// No finding shows text near a match unless its tool is known not to be a
 	// secret scanner; this also covers rows stored before that rule existed.
-	if detail := security.ScrubDetailJSON(f.Kind, f.Source, f.DetailJSON); len(detail) > 0 {
+	if detail := security.ScrubDetailJSON(f.Kind, f.Source, f.RuleID, f.DetailJSON); len(detail) > 0 {
 		if b, err := json.Marshal(detail); err == nil {
 			v.Detail = b
 		}

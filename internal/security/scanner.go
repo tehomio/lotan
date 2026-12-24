@@ -188,15 +188,38 @@ func detailKnownNonSecret(detail map[string]string) bool {
 	return len(identity) > 0
 }
 
+// ruleDetailKeys are the detail keys (squashed) that identify the rule a tool
+// matched, for tools whose findings carry no rule id of their own (a generic
+// batch such as semgrep's check_id).
+var ruleDetailKeys = map[string]bool{
+	"checkid": true, "checkname": true, "rule": true, "ruleid": true,
+	"rulename": true, "testid": true,
+}
+
+// detailRuleIDs returns the non-empty values under rule-identifying detail keys.
+func detailRuleIDs(detail map[string]string) []string {
+	var ids []string
+	for k, v := range detail {
+		if ruleDetailKeys[squashName(k)] && strings.TrimSpace(v) != "" {
+			ids = append(ids, v)
+		}
+	}
+	return ids
+}
+
 // ScrubDetail returns the detail a finding may keep. A secret leak, and any
 // finding from a secret scanner, keeps none. A finding from a tool that is not
-// known to be a non-secret tool keeps only structuralDetailKeys. The rest is
-// scrubbed. The input is not modified.
-func ScrubDetail(kind Kind, source string, detail map[string]string) map[string]string {
+// known to be a non-secret tool, or whose rule is unresolved (no rule id and
+// no rule-identifying detail key), keeps only structuralDetailKeys. The rest
+// is scrubbed. The input is not modified.
+func ScrubDetail(kind Kind, source, ruleID string, detail map[string]string) map[string]string {
 	if len(detail) == 0 || kind == KindSecretLeak || IsSecretScanner(source) || detailIsSecretScanner(detail) {
 		return nil
 	}
-	known := detailKnownNonSecret(detail)
+	// A rule that cannot be identified may be the credential rule its text
+	// matched: trust no free-text key, even for a known tool.
+	resolved := strings.TrimSpace(ruleID) != "" || len(detailRuleIDs(detail)) > 0
+	known := resolved && detailKnownNonSecret(detail)
 	out := make(map[string]string, len(detail))
 	for k, v := range detail {
 		if len(out) == MaxDetailEntries {
@@ -215,7 +238,7 @@ func ScrubDetail(kind Kind, source string, detail map[string]string) map[string]
 
 // ScrubDetailJSON is ScrubDetail for a stored detail_json document. It
 // returns "" when nothing may be shown or the document is not a string map.
-func ScrubDetailJSON(kind, source, detailJSON string) map[string]string {
+func ScrubDetailJSON(kind, source, ruleID, detailJSON string) map[string]string {
 	if detailJSON == "" || detailJSON == "{}" {
 		return nil
 	}
@@ -223,7 +246,7 @@ func ScrubDetailJSON(kind, source, detailJSON string) map[string]string {
 	if json.Unmarshal([]byte(detailJSON), &m) != nil {
 		return nil
 	}
-	return ScrubDetail(Kind(kind), source, m)
+	return ScrubDetail(Kind(kind), source, ruleID, m)
 }
 
 // isSecretResult reports whether a finding is in fact a secret-scanner
@@ -241,5 +264,13 @@ func isSecretResult(f Finding) bool {
 		// ids are never matched against credential names for a cve.
 		return false
 	}
-	return IsSecretName(f.RuleID) || IsSecretName(f.SecretType)
+	if IsSecretName(f.RuleID) || IsSecretName(f.SecretType) {
+		return true
+	}
+	for _, id := range detailRuleIDs(f.Detail) {
+		if IsSecretName(id) {
+			return true
+		}
+	}
+	return false
 }

@@ -139,7 +139,7 @@ func ScrubFinding(f Finding) Finding {
 		}
 		out.Aliases = append(out.Aliases, s(a, MaxFieldBytes))
 	}
-	out.Detail = ScrubDetail(out.Kind, f.Source, f.Detail)
+	out.Detail = ScrubDetail(out.Kind, f.Source, f.RuleID, f.Detail)
 	return out
 }
 

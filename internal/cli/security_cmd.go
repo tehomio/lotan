@@ -154,7 +154,7 @@ func findingDocFromStore(f hubstore.SecurityFinding) securityFindingDoc {
 	// A secret leak never carries detail, and no finding shows text near a
 	// match unless its tool is known not to be a secret scanner (this also
 	// covers rows stored before that rule existed).
-	d.Detail = security.ScrubDetailJSON(f.Kind, f.Source, f.DetailJSON)
+	d.Detail = security.ScrubDetailJSON(f.Kind, f.Source, f.RuleID, f.DetailJSON)
 	return d
 }
 
@@ -201,7 +201,7 @@ func (f hubSecurityFinding) doc() securityFindingDoc {
 		PRNumber: f.PRNumber, RotationID: f.RotationID, OccurrenceCount: f.OccurrenceCount,
 		FirstSeenAt: f.FirstSeenAt, LastSeenAt: f.LastSeenAt, ResolvedAt: f.ResolvedAt,
 	}
-	d.Detail = security.ScrubDetail(security.Kind(f.Kind), f.Source, f.Detail)
+	d.Detail = security.ScrubDetail(security.Kind(f.Kind), f.Source, f.RuleID, f.Detail)
 	return d
 }
 
