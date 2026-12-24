@@ -1,0 +1,251 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+	"github.com/tehomio/lotan/internal/supervisorrun"
+)
+
+// rcHost routes a release rig's controller passes through the hub host, its
+// stale reconciler and a real supervisor runtime.
+type rcHost struct {
+	t        *testing.T
+	g        *rcRig
+	h        *hubsupervisor.Host
+	sup      *replaySupervisor
+	supClock *replayClock
+}
+
+func newRCHost(t *testing.T, g *rcRig) *rcHost {
+	t.Helper()
+	supClock := &replayClock{t: g.clk.now()}
+	reg := hubserver.NewRegistry(time.Minute, 0, supClock.now)
+	sup := newReplaySupervisor(t, reg, supClock.now)
+	h := newHost(t, hubsupervisor.Options{
+		Config:         config.DefaultSupervisor(),
+		ReleaseControl: g.c,
+		Sink:           sup,
+		Stale:          &hubsupervisor.StaleReconciler{Repos: g.st, Escalations: sup, Now: g.clk.now},
+		Now:            g.clk.now,
+	})
+	return &rcHost{t: t, g: g, h: h, sup: sup, supClock: supClock}
+}
+
+// pass runs one controller pass a minute later and waits for the supervisor.
+func (x *rcHost) pass() {
+	x.t.Helper()
+	x.g.clk.t = x.g.clk.t.Add(time.Minute)
+	x.supClock.advance(time.Minute)
+	if err := x.h.SyncReleaseControl(context.Background()); err != nil {
+		x.t.Fatalf("release control pass: %v", err)
+	}
+	x.sup.settle()
+}
+
+// until runs passes until run id reaches state.
+func (x *rcHost) until(id, state string, maxPasses int) {
+	x.t.Helper()
+	for range maxPasses {
+		if x.g.run(x.t, id).State == state {
+			return
+		}
+		x.pass()
+	}
+	if got := x.g.run(x.t, id).State; got != state {
+		x.t.Fatalf("run is %s after %d passes, want %s", got, maxPasses, state)
+	}
+}
+
+// open are the supervisor's open release run escalations of kind.
+func (x *rcHost) open(kind string) []supervisorrun.EscalationRecord {
+	var out []supervisorrun.EscalationRecord
+	for _, e := range x.sup.state().Escalations {
+		if e.Flow == hubsupervisor.ReleaseRunFlowName && e.Kind == kind {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// closedFor is why escalation id closed, "" while it is not.
+func (x *rcHost) closedFor(id string) string {
+	for _, c := range x.sup.state().RecentlyClosed {
+		if c.ID == id {
+			return c.CloseReason
+		}
+	}
+	return ""
+}
+
+// TestAReleaseRunsSev1ClosesOnceAPersonResumesItAndItReleases drives a
+// release run through the hub host, its stale reconciler and a real
+// supervisor runtime: the run that needs a human raises a sev1, which stays
+// open (answered) while the run still needs the human, and closes as
+// cause_gone, forgetting the answer, once a person resumed the run and it
+// released.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+// @spec-drift-reviewed: lotan-cxpa7.21
+func TestAReleaseRunsSev1ClosesOnceAPersonResumesItAndItReleases(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.pol.MaxAttempts = 1
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	// Main CI fails on the only attempt: the run stops for a human.
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	x := newRCHost(t, g)
+
+	x.until(run.RunID, hubstore.ReleaseRunNeedsHuman, 15)
+	open := x.open(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(open) != 1 || open[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("release run escalations = %+v, want one sev1 needs-human card", x.sup.state().Escalations)
+	}
+	card := open[0]
+	x.sup.answer(card.ID, "I look at main CI")
+
+	// While the run still needs the human, later passes keep the card.
+	for range 3 {
+		x.pass()
+	}
+	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 1 || got[0].ID != card.ID || len(x.sup.state().Answers) == 0 {
+		t.Fatalf("escalations = %+v, want the answered card %s kept while the run needs a human", x.sup.state().Escalations, card.ID)
+	}
+
+	// A person fixes main CI and resumes the run at its failed step.
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 901, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	x.until(run.RunID, hubstore.ReleaseRunReleased, 60)
+
+	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 0 {
+		t.Fatalf("open release run escalations = %+v, want none after the run released", got)
+	}
+	if reason := x.closedFor(card.ID); !strings.Contains(reason, "no longer reports it") {
+		t.Fatalf("card %s closed for %q, want closed because its cause is gone", card.ID, reason)
+	}
+	// A cause_gone close forgets the answer: a later failure asks again.
+	if st := x.sup.state(); len(st.Answers) != 0 {
+		t.Fatalf("answers = %+v, want the closed card's answer forgotten", st.Answers)
+	}
+}
+
+// TestAReleaseRunsFreezeStaysOpenUntilItsNextAttemptStarts pins the freeze
+// sev1 of a run that failed after its rollout: it stays open while the run
+// rolls back and waits for its fix, and closes once the next attempt starts.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+func TestAReleaseRunsFreezeStaysOpenUntilItsNextAttemptStarts(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	x := newRCHost(t, g)
+	x.until(run.RunID, hubstore.ReleaseRunSoaking, 40)
+	x.pass()
+	if _, err := g.c.FailSoak(ctx, run.RunID, "acceptance runs never finish", supActor); err != nil {
+		t.Fatal(err)
+	}
+	x.until(run.RunID, hubstore.ReleaseRunRetrying, 10)
+	for range 3 {
+		x.pass()
+	}
+	open := x.open(hubsupervisor.WakeReleaseStepFailed)
+	if len(open) != 1 || open[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("release run escalations = %+v, want the freeze sev1 open while the run waits for its fix", x.sup.state().Escalations)
+	}
+
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 11, Title: "fix(hub): finish acceptance runs", HeadRef: "fix/acceptance", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, "internal/acceptance/run.go")
+	x.pass()
+	g.f.setPR(repoID, 11, func(p *fakeRCPR) { p.merged = true })
+	g.f.heads[repoID+"/main"] = rcMainSHA2
+	g.f.setRuns(rcMainSHA2, github.WorkflowRun{DatabaseID: 901, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA2})
+	x.until(run.RunID, hubstore.ReleaseRunPreparing, 5)
+	x.pass()
+	if got := x.open(hubsupervisor.WakeReleaseStepFailed); len(got) != 0 {
+		t.Fatalf("open freeze escalations = %+v, want none once the next attempt started", got)
+	}
+	if reason := x.closedFor(open[0].ID); !strings.Contains(reason, "no longer reports it") {
+		t.Fatalf("freeze %s closed for %q, want closed because its cause is gone", open[0].ID, reason)
+	}
+}
+
+// TestAnOperatorStepsConfirmCardClosesOnceAPersonConfirmsIt pins the sev1 of
+// an operator step that waits for a person: open while it waits, closed once
+// a person confirmed the step.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+func TestAnOperatorStepsConfirmCardClosesOnceAPersonConfirmsIt(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"prod/moloch","after":"merge"}],"databaseRollback"`, 1))
+	run := g.attach(t)
+	x := newRCHost(t, g)
+	for range 10 {
+		x.pass()
+	}
+	open := x.open(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(open) != 1 || open[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("release run escalations = %+v, want the operator step's sev1 open while it waits", x.sup.state().Escalations)
+	}
+	step := g.steps(t, run.RunID, 1)["operator:prod/moloch"]
+	if _, err := g.c.ConfirmStep(ctx, step.StepID, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	x.pass()
+	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 0 {
+		t.Fatalf("open escalations = %+v, want the confirmed step's card closed", got)
+	}
+	if reason := x.closedFor(open[0].ID); !strings.Contains(reason, "no longer reports it") {
+		t.Fatalf("card %s closed for %q, want closed because its cause is gone", open[0].ID, reason)
+	}
+}
+
+// TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged pins
+// the needs-human escalation of a run that failed before its rollout and got
+// no fix in time: a fix pull request closes it, and once that pull request
+// closes unmerged the run again waits for a diagnosis, so the escalation is
+// open again.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+func TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	x := newRCHost(t, g)
+	x.until(run.RunID, hubstore.ReleaseRunRetrying, 15)
+	g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseSupervisorWait)
+	x.supClock.advance(hubsupervisor.ReleaseSupervisorWait)
+	x.pass()
+	open := x.open(hubsupervisor.WakeReleaseNeedsHuman)
+	if len(open) != 1 || open[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("release run escalations = %+v, want the missing diagnosis's sev1 open", x.sup.state().Escalations)
+	}
+
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 11, Title: "fix(hub): main CI", HeadRef: "fix/ci", BaseRef: "main",
+		HeadSHA: rcItemSHA, Labels: []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}, ChecksState: "SUCCESS"}, "internal/hub/ci.go")
+	x.pass()
+	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 0 {
+		t.Fatalf("open escalations = %+v, want the diagnosis's sev1 closed while a fix is on its way", got)
+	}
+
+	// The fix closes unmerged: the run waits for a diagnosis again.
+	g.f.setPR(repoID, 11, func(p *fakeRCPR) { p.closed = true })
+	for range 3 {
+		x.pass()
+	}
+	if got := g.run(t, run.RunID).State; got != hubstore.ReleaseRunRetrying {
+		t.Fatalf("run is %s, want it still retrying", got)
+	}
+	if got := x.open(hubsupervisor.WakeReleaseNeedsHuman); len(got) != 1 || got[0].Severity != supervisorflows.Sev1 {
+		t.Fatalf("open escalations = %+v, want the missing diagnosis's sev1 open again", got)
+	}
+}

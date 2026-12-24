@@ -415,8 +415,8 @@ func deployAuthFromHub(cfg config.Config, s *hubpb.HubDeployAuthStatus) deployAu
 }
 
 // honourHubEffective lets the hub's reported effective=false stand: a deploy
-// gate must not act on a grant the hub does not put in effect (an admin may
-// own the release). An older hub sends effective = active && !hold, so the
+// gate must not act on a grant the hub does not put in effect (a release hold
+// is set or an admin owns the release). An older hub sends effective = active && !hold, so the
 // AND keeps it backward compatible.
 func honourHubEffective(doc deployAuthDocument, hubEffective bool) deployAuthDocument {
 	if hubEffective {
@@ -424,7 +424,7 @@ func honourHubEffective(doc deployAuthDocument, hubEffective bool) deployAuthDoc
 	}
 	doc.Effective = false
 	if doc.Active && !doc.DeployHold {
-		doc.Reason = "lotan-server reports the grant not in effect (an admin may own the release)"
+		doc.Reason = "lotan-server reports the grant not in effect (a release hold is set or an admin owns the release)"
 	}
 	return doc
 }

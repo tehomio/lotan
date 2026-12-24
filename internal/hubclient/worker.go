@@ -130,7 +130,7 @@ func (s *session) workerLoop(ctx context.Context, interval time.Duration) {
 	w := s.c.o.Worker
 	var last *hubpb.WorkerCapacity
 	publish := func() bool {
-		capacity := w.Capacity()
+		capacity := s.c.o.Drain.capacity(w.Capacity())
 		if last == nil || !proto.Equal(last, capacity) {
 			if s.send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Capacity{Capacity: capacity}}) != nil {
 				return false
@@ -157,6 +157,10 @@ func (s *session) workerLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-w.Changed():
+			if !publish() {
+				return
+			}
+		case <-s.c.o.Drain.changes():
 			if !publish() {
 				return
 			}

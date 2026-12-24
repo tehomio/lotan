@@ -13,7 +13,9 @@
 // qualification, Ring 0b staging and the Ring 1 production soak, gates the
 // ReleasePRManager on a head_sha-pinned attestation (AttestationGate), freezes
 // the train on a soak failure (HandleSoakFailure), and applies the
-// release-plan-approve and release-promote approval decisions.
+// release-plan-approve and release-promote approval decisions. A
+// ReleaseController, when configured, runs the steps of approved release
+// plans of the repositories with release control as persisted release runs.
 //
 // A flow's happy path stays on the server. Every exception a flow raises is
 // delivered to the connected thin supervisors as a SupervisorWake through a
@@ -123,6 +125,11 @@ type Options struct {
 	// (the default) leaves the release pipeline off.
 	ReleasePipeline         *ReleasePipelineManager
 	ReleasePipelineInterval time.Duration
+	// ReleaseControl, when set, runs every ReleaseControlInterval and after
+	// every release approval decision; nil (the default) leaves release
+	// control off.
+	ReleaseControl         *ReleaseController
+	ReleaseControlInterval time.Duration
 	// Deploy, when set, executes approved deploys instead of waking the LLM.
 	Deploy *DeployRunner
 	// Webhooks, when set, configures push alert webhooks ingested via
@@ -178,8 +185,10 @@ type Host struct {
 	syncedAt  time.Time
 	releaseAt time.Time
 	staleAt   time.Time
-	// pipelineAt is the release pipeline manager's last run.
+	// pipelineAt is the release pipeline manager's last run; controlAt the
+	// release controller's.
 	pipelineAt        time.Time
+	controlAt         time.Time
 	ownerCheckedAt    time.Time
 	ownerIdleNotified map[string]string
 }
@@ -223,6 +232,9 @@ func New(o Options) (*Host, error) {
 	if o.ReleasePipelineInterval <= 0 {
 		o.ReleasePipelineInterval = DefaultReleasePipelineInterval
 	}
+	if o.ReleaseControlInterval <= 0 {
+		o.ReleaseControlInterval = DefaultReleaseControlInterval
+	}
 	if o.ReleaseOwners == nil {
 		o.ReleaseOwners = releaseOwnerStoreFrom(o)
 	}
@@ -250,6 +262,9 @@ func New(o Options) (*Host, error) {
 		if o.ReleasePipeline != nil {
 			o.Tick = min(o.Tick, o.ReleasePipelineInterval)
 		}
+		if o.ReleaseControl != nil {
+			o.Tick = min(o.Tick, o.ReleaseControlInterval)
+		}
 		if o.ReleaseOwners != nil {
 			o.Tick = min(o.Tick, o.ReleaseOwnerInterval)
 		}
@@ -258,6 +273,7 @@ func New(o Options) (*Host, error) {
 	sems := map[string]chan struct{}{
 		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
 		ReleasePRsFlowName: make(chan struct{}, 1), ReleasePipelineFlowName: make(chan struct{}, 1), ReleaseOwnerFlowName: make(chan struct{}, 1),
+		ReleaseRunFlowName: make(chan struct{}, 1),
 	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
@@ -276,6 +292,7 @@ func New(o Options) (*Host, error) {
 		syncedAt:          o.Now(),
 		releaseAt:         o.Now(),
 		pipelineAt:        o.Now(),
+		controlAt:         o.Now(),
 	}, nil
 }
 
@@ -388,6 +405,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if pipelineDue {
 		h.pipelineAt = now
 	}
+	controlDue := h.o.ReleaseControl != nil && now.Sub(h.controlAt) >= h.o.ReleaseControlInterval && h.tryAcquire(ReleaseRunFlowName)
+	if controlDue {
+		h.controlAt = now
+	}
 	ownerDue := h.o.ReleaseOwners != nil && now.Sub(h.ownerCheckedAt) >= h.o.ReleaseOwnerInterval && h.tryAcquire(ReleaseOwnerFlowName)
 	if ownerDue {
 		h.ownerCheckedAt = now
@@ -433,6 +454,12 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() {
 			defer h.release(ReleasePipelineFlowName)
 			h.logRun(ReleasePipelineFlowName, h.syncReleasePipeline(ctx))
+		})
+	}
+	if controlDue {
+		wg.Go(func() {
+			defer h.release(ReleaseRunFlowName)
+			h.logRun(ReleaseRunFlowName, h.syncReleaseControl(ctx))
 		})
 	}
 	if ownerDue {
@@ -666,22 +693,57 @@ func (h *Host) syncBranches(ctx context.Context) error {
 	return err
 }
 
-// releaseApproval reports whether a is a release pipeline approval the hosted
-// manager handles.
+// releaseApproval reports whether a is a release approval a hosted manager
+// handles: a release pipeline card, or a release control card.
 func (h *Host) releaseApproval(a hubstore.Approval) bool {
-	return h.o.ReleasePipeline != nil && (a.Kind == releaseplan.PlanApproveKind || a.Kind == releaseplan.PromoteKind)
+	return (h.o.ReleasePipeline != nil && (a.Kind == releaseplan.PlanApproveKind || a.Kind == releaseplan.PromoteKind)) ||
+		(h.o.ReleaseControl != nil && a.Kind == ReleaseControlApproveKind)
 }
 
 func (h *Host) releaseApprovalDecided(ctx context.Context, a hubstore.Approval) error {
-	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+	var err error
+	if h.o.ReleasePipeline != nil && a.Kind != ReleaseControlApproveKind {
+		if err = h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+			return err
+		}
+		var (
+			promoted bool
+			wakes    []supervisorflows.WakeException
+		)
+		promoted, wakes, err = h.o.ReleasePipeline.ApprovalDecided(ctx, a)
+		h.release(ReleasePipelineFlowName)
+		h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+		if promoted {
+			err = errors.Join(err, h.SyncReleasePRs(ctx))
+		}
+	}
+	// A decided plan, promote or contents card can move a release run.
+	return errors.Join(err, h.SyncReleaseControl(ctx))
+}
+
+// SyncReleaseControl runs the release controller once and routes its wakes.
+// It waits, until ctx ends, for a controller run already in flight.
+func (h *Host) SyncReleaseControl(ctx context.Context) error {
+	if h.o.ReleaseControl == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleaseRunFlowName); err != nil {
 		return err
 	}
-	promoted, wakes, err := h.o.ReleasePipeline.ApprovalDecided(ctx, a)
-	h.release(ReleasePipelineFlowName)
-	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
-	if promoted {
-		err = errors.Join(err, h.SyncReleasePRs(ctx))
-	}
+	defer h.release(ReleaseRunFlowName)
+	return h.syncReleaseControl(ctx)
+}
+
+func (h *Host) syncReleaseControl(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	rep, err := h.o.ReleaseControl.TickReport(ctx)
+	// The pass closes, before its wakes go out (as Host.run does), the run
+	// escalations no run stands behind any more: a released, cancelled or
+	// resumed run's sev1 is cause_gone. A repository whose pass failed is
+	// unobserved and keeps its escalations.
+	h.o.Stale.PruneLevel(ctx, ReleaseRunFlowName, ReleaseRunLevelKinds, rep)
+	h.routeNormalized(ctx, ReleaseRunFlowName, rep.Wakes)
 	return err
 }
 

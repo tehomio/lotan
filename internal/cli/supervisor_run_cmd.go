@@ -13,15 +13,21 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/install"
+	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/update"
 )
 
 const supervisorRunVerb = "run"
@@ -265,6 +271,59 @@ func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config,
 	return supervisorrun.ValidateRunnerWiring(rc, cfg.Supervisor)
 }
 
+// supervisorFleetRestart re-execs the supervisor onto the binary the fleet updater
+// installed; a package var so tests never exec.
+var supervisorFleetRestart = reload.Restart
+
+// supervisorFollower is the supervisor's hub follow when the user-global
+// [update] follow = "hub" and this is a release build; nil otherwise. The
+// supervisor restarts last: after every following loop on the host runs the
+// settled target, or, with no loop on the host, after it installed the target
+// itself.
+func supervisorFollower(home string, up config.Update, logf func(string, ...any)) *update.Follower {
+	if up.Follow != config.UpdateFollowHub {
+		return nil
+	}
+	if !update.WatchEligible(version) {
+		logf("hub follow off: lotan %s is not a release build", version)
+		return nil
+	}
+	// With no loop on the host the supervisor is the updater, and the user
+	// assets are its to update: it has no repository of its own.
+	user, err := install.Resolve(true, "")
+	if err != nil {
+		logf("hub follow off: %v", err)
+		return nil
+	}
+	return update.NewFollower(update.FollowOptions{
+		Dir:  fspath.PrivateRootUnder(home),
+		Role: update.FollowSupervisor,
+		Request: update.Request{
+			Current: version, Targets: []install.Target{user}, KeepSnapshots: up.RollbackKeepSnapshots,
+		},
+		Notify:   func(m string) { logf("%s", m) },
+		Interval: followInterval,
+	})
+}
+
+// followFleet steps f every follow interval (f.Interval) until ctx ends or f says
+// the supervisor restarts now; it then calls restart.
+func followFleet(ctx context.Context, f *update.Follower, restart func()) {
+	t := time.NewTicker(f.Interval())
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if f.Step() {
+				restart()
+				return
+			}
+		}
+	}
+}
+
 // reconcileStartupAlertMCPServers tidies the alert-source escalations at
 // startup without raising any. Configuration alone never proves a source
 // unreadable: a harness may get an MCP server from its own configuration (agy
@@ -360,17 +419,34 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 // supervisor runtime. It runs the harness and the deterministic loops, serves
 // the local attach socket, connects outbound to the hub when [server] is
 // enabled, and on SIGINT/SIGTERM stops the harness, closes the socket and
-// deregisters from the local supervisor registry.
+// deregisters from the local supervisor registry. A supervisor that follows
+// the hub's version shuts down the same way and re-execs itself onto the new
+// binary once its follower says so.
 func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int {
+	code, restart := runSupervisorRunOnce(argv, opts, stdout, stderr)
+	if !restart {
+		return code
+	}
+	_, _ = fmt.Fprintf(stderr, "%s: supervisor run: restarting onto the fleet target\n", config.Program)
+	if err := supervisorFleetRestart(nil); err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: restart failed: %v\n", config.Program, term.ScrubTerminalText(err.Error()))
+		return exitError
+	}
+	return code
+}
+
+// runSupervisorRunOnce is one supervisor run; restart reports that its
+// follower asked for a restart onto the fleet target after a clean shutdown.
+func runSupervisorRunOnce(argv []string, opts options, stdout, stderr io.Writer) (int, bool) {
 	var id string
 	fs := newSubcommandFlags(supervisorSubcommand + " " + supervisorRunVerb)
 	fs.StringVar(&id, "id", "", "stable supervisor id (default: the host name)")
 	if code, ok := parseNoPositional(fs, argv, supervisorUsage, stdout, stderr); !ok {
-		return code
+		return code, false
 	}
-	fail := func(err error) int {
+	fail := func(err error) (int, bool) {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor run: %v\n", config.Program, term.ScrubTerminalText(err.Error()))
-		return exitError
+		return exitError, false
 	}
 
 	home, err := os.UserHomeDir()
@@ -378,6 +454,12 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		return fail(err)
 	}
 	server, err := config.LoadServer(home)
+	if err != nil {
+		return fail(err)
+	}
+	// An invalid [update] table (such as follow = "hub" with auto_update =
+	// true) ends the start, as it fails `lotan status`.
+	up, err := config.LoadUpdate(home)
 	if err != nil {
 		return fail(err)
 	}
@@ -448,19 +530,30 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		return fail(err)
 	}
 	dispatcher := &supervisorrun.Dispatcher{Sink: runner, Store: store, Feed: feed}
+	var follower *update.Follower
 	if server.Enabled {
 		tok, err := resolveSupervisorLazyHubToken(server, true /* inRuntime */, logf, stderr)
 		if err != nil {
 			return fail(err)
 		}
+		follower = supervisorFollower(home, up, logf)
+		var onFleetTarget func(*hubpb.FleetTarget)
+		if follower != nil {
+			onFleetTarget = func(t *hubpb.FleetTarget) {
+				if err := follower.Offer(hubclient.FleetTarget(t)); err != nil {
+					logf("fleet target refused: %v", err)
+				}
+			}
+		}
 		bridge, err = supervisorrun.NewHubBridge(supervisorrun.HubBridgeConfig{
-			Address:      server.Address,
-			Token:        tok,
-			SupervisorID: id,
-			Host:         host,
-			Feed:         feed,
-			Dispatcher:   dispatcher,
-			Logf:         logf,
+			Address:       server.Address,
+			Token:         tok,
+			SupervisorID:  id,
+			Host:          host,
+			Feed:          feed,
+			Dispatcher:    dispatcher,
+			Logf:          logf,
+			OnFleetTarget: onFleetTarget,
 		})
 		if err != nil {
 			return fail(err)
@@ -522,6 +615,13 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	if bridge != nil {
 		spawn("hub bridge", false, bridge.Run)
 	}
+	var restart atomic.Bool
+	if follower != nil {
+		spawn("hub follow", false, func(c context.Context) error {
+			followFleet(c, follower, func() { restart.Store(true); cancel() })
+			return nil
+		})
+	}
 	_, _ = fmt.Fprintf(stdout, "supervisor %s running; attach with: %s supervisor attach --id %s\n", id, config.Program, id)
 	runErr := runner.Run(ctx)
 	cancel()
@@ -532,8 +632,10 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	switch {
 	case failure != nil:
 		return fail(failure)
+	case restart.Load():
+		return exitOK, true
 	case runErr != nil && !errors.Is(runErr, context.Canceled):
 		return fail(runErr)
 	}
-	return exitOK
+	return exitOK, false
 }

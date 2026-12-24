@@ -1,0 +1,40 @@
+{
+  "schema": "lotan.release.run/v1",
+  "runId": "run-7f2a",
+  "planId": "plan-v021",
+  "hubRepoId": "tehomio/lotan",
+  "attempt": 1,
+  "state": "soaking",
+  "updatedAt": "2026-12-24T10:00:00Z",
+  "steps": [
+    {
+      "stepId": "step-9",
+      "seq": 9,
+      "kind": "soak",
+      "targetRepo": "tehomio/lotan",
+      "status": "running"
+    }
+  ],
+  "openRequests": [],
+  "fleet": [],
+  "soak": {
+    "plannedMinutes": 60,
+    "endAt": "2026-12-24T11:00:00Z",
+    "maxEndAt": "2026-12-24T12:00:00Z",
+    "outcome": "soaking",
+    "signals": {
+      "health": {
+        "status": "ok",
+        "detail": ""
+      },
+      "restarts": {
+        "status": "ok",
+        "detail": ""
+      },
+      "server-log": {
+        "status": "borderline",
+        "detail": "WARN rate 2.8/min; fail line 3.0/min (baseline 1.3 + allowance 1.7); rising for 20 minutes"
+      }
+    }
+  }
+}

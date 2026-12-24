@@ -1,0 +1,40 @@
+{
+  "schema": "lotan.release.run/v1",
+  "runId": "run-7f2a",
+  "planId": "plan-v021",
+  "hubRepoId": "tehomio/lotan",
+  "attempt": 1,
+  "state": "retrying",
+  "updatedAt": "2026-12-24T10:00:00Z",
+  "steps": [
+    {
+      "stepId": "step-1",
+      "seq": 1,
+      "kind": "prepare",
+      "targetRepo": "tehomio/lotan",
+      "status": "succeeded"
+    },
+    {
+      "stepId": "step-2",
+      "seq": 2,
+      "kind": "merge",
+      "targetRepo": "tehomio/lotan",
+      "status": "succeeded"
+    },
+    {
+      "stepId": "step-3",
+      "seq": 3,
+      "kind": "main-ci",
+      "targetRepo": "tehomio/lotan",
+      "status": "failed"
+    }
+  ],
+  "openRequests": [
+    {
+      "kind": "diagnosis",
+      "stepId": "step-3",
+      "summary": "main CI failed"
+    }
+  ],
+  "fleet": []
+}

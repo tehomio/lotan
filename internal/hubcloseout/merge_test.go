@@ -137,3 +137,69 @@ func TestCheckMergeReleasePlanAndReadinessGates(t *testing.T) {
 		})
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification
+// @spec-drift-reviewed: lotan-cxpa7.14
+func TestCheckMergePlanAuthorityAndRunHold(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	const rpRef = "release-please--branches--main"
+	plan := func() *releasetrain.PlanAuthorization {
+		return &releasetrain.PlanAuthorization{
+			PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:aa", CurrentDigest: "sha256:aa",
+			PRs: []int{510}, FixPRs: []int{600}, ReleaseStep: true,
+		}
+	}
+	planned := MergeRequest{Number: 510, Title: "feat: planned", HeadSHA: sha, Mode: releasetrain.ModePatchOnly, ChecksState: "SUCCESS", Plan: plan()}
+	with := func(r MergeRequest, f func(*MergeRequest)) MergeRequest { r.Plan = plan(); f(&r); return r }
+	runHold := func(r *MergeRequest) { r.ReleaseHold, r.HoldRunID, r.HoldSetByHub = true, "run-1", true }
+	tests := []struct {
+		name       string
+		req        MergeRequest
+		wantReason string
+	}{
+		{"a planned capability PR merges in patch-only", planned, ""},
+		{"another capability PR stays held", with(planned, func(r *MergeRequest) { r.Number = 7 }), "capability_not_allowed"},
+		{"a new migration voids the approval", with(planned, func(r *MergeRequest) { r.Plan.CurrentDigest = "sha256:bb" }), releasetrain.ReasonPlanDigestChanged},
+		{"a planned PR with pending checks waits", with(planned, func(r *MergeRequest) { r.ChecksState = "PENDING" }), releasetrain.ReasonPlanChecksNotGreen},
+		{"a planned item does not pass the run's hold", with(planned, runHold), "release_hold"},
+		{"the run's fix PR passes its own run's hold", with(planned, func(r *MergeRequest) { runHold(r); r.Number, r.Title = 600, "fix: soak regression" }), ""},
+		{"the run's release PR passes its own run's hold", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HeadRef = 3, "chore(main): release 0.17.0", rpRef
+		}), ""},
+		{"another run's fix PR stays held", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HoldRunID = 600, "fix: soak regression", "run-2"
+		}), "release_hold"},
+		{"the run's major release PR passes its own hold only with a human", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HeadRef, r.HumanOverride = 3, "chore(main): release 1.0.0", rpRef, true
+		}), ""},
+		{"without a human the run's major release PR still needs its card", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HeadRef = 3, "chore(main): release 1.0.0", rpRef
+		}), "major_release_requires_human"},
+		{"a migration collision refuses a planned PR", with(planned, func(r *MergeRequest) {
+			r.ActivePlan = &releasetrain.ActivePlanGate{TrainKind: "solo", State: "active", MigrationCollision: true}
+		}), "migration-version-collision"},
+		{"a person's hold refuses the run's fix PR", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HoldSetByHub = 600, "fix: soak regression", false
+		}), "release_hold"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckMerge(tc.req)
+			if tc.wantReason == "" {
+				if err != nil {
+					t.Fatalf("CheckMerge = %v, want nil", err)
+				}
+				return
+			}
+			var blocked *MergeBlockedError
+			if !errors.As(err, &blocked) || blocked.Reason != tc.wantReason {
+				t.Fatalf("CheckMerge = %v, want blocked %s", err, tc.wantReason)
+			}
+		})
+	}
+}

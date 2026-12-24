@@ -908,6 +908,41 @@ func TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone(t *testing.T) {
 	}
 }
 
+// TestDecidingARunsContentsCardKeepsTheRunsSev1Open pins that a decision on a
+// release run's contents card (target ref: the run id) closes the card's own
+// escalation but never the run's needs-human or freeze sev1, which shares the
+// run id as its target: the run stays stopped, so its card stays.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+func TestDecidingARunsContentsCardKeepsTheRunsSev1Open(t *testing.T) {
+	g := newRig(t, nil)
+	g.prompt() // bootstrap
+	send := func(flow string, e supervisorflows.WakeException, wantEscalations int) {
+		g.t.Helper()
+		e = e.Normalize(flow, g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+			g.t.Fatal(err)
+		}
+		eventually(g.t, fmt.Sprintf("%d open escalations after the %s wake", wantEscalations, e.Kind), func() bool {
+			s, err := g.store.Load()
+			return err == nil && len(s.Escalations) == wantEscalations
+		})
+	}
+	esc := supervisorflows.WakeEscalate
+	send(supervisorflows.ReleaseRunFlowName, supervisorflows.WakeException{Kind: "release-needs-human", Severity: esc, Repo: "hub-1", Target: "run-7",
+		Summary: "release run run-7 needs a human", Facts: map[string]any{"run_id": "run-7"}}, 1)
+	send("release-control-approve", supervisorflows.WakeException{Kind: "needs-human", Severity: esc, Repo: "hub-1", Target: "relctl-1", Summary: "card"}, 2)
+
+	// Aaron rejects the changed contents: the card's escalation closes, the
+	// run's stays.
+	send("release-control-approve", supervisorflows.WakeException{
+		Kind: supervisorflows.WakeApprovalDecided, Repo: "hub-1", Target: "relctl-1", Summary: "rejected",
+		Facts: map[string]any{"status": "rejected", "targetRef": "run-7"},
+	}, 1)
+	if left := g.state().Escalations; left[0].Target != "run-7" || left[0].Flow != supervisorflows.ReleaseRunFlowName {
+		t.Fatalf("open escalations after the decision = %+v, want only the run's sev1", left)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`agy` ACP driver semantics in `lotan supervisor run`
 func TestAgyContextWatermarkDefersRecycleUntilDrain(t *testing.T) {
 	t.Run("agy defers while active and recycles on drain", func(t *testing.T) {

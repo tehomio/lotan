@@ -2,7 +2,7 @@
 
 package itest_test
 
-// IT-HUB-21: the 0.21.0 -> 0.22.0 upgrade of a hub worker. A repository whose
+// IT-HUB-23: the 0.21.0 -> 0.22.0 upgrade of a hub worker. A repository whose
 // only tracker identity is the committed (now retired) [tracker] keys starts
 // a hub worker straight after the binary swap, before any `lotan update` or
 // `lotan init` ran the user-layout migration, in a consumer and in the Lotan
@@ -70,7 +70,7 @@ func upgradedWorkerRepo(e *Env, s *Server, dolt *DoltServer, source bool) {
 func TestITHubUpgradedWorkerSeedsTrackerBeforeWorkerCheck(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-21",
+		ID:       "IT-HUB-23",
 		Boundary: "hub",
 		SpecRefs: []string{
 			"openspec/specs/lotan/configuration/spec.md#One-time user-layout migration",

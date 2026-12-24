@@ -81,6 +81,10 @@ message RegisterResponse {
   // (normalized owner/repo, a static config id, or host:port/database); empty
   // unless dispatch_mode is "hub".
   string hub_repo_id = 10;
+  // The release the hub wants this host's fleet on; unset when the hub has no
+  // target for the host's group. A host that opted in with [update] follow =
+  // "hub" acts on it; every other client ignores it.
+  FleetTarget fleet_target = 11;
 }
 
 // ConnectRequest is one client-to-hub message on the Connect stream.
@@ -132,6 +136,9 @@ message ConnectResponse {
     AbortLease abort_lease = 7;
     // The repository's current deploy authorization state.
     DeployAuthState deploy_auth_state = 8;
+    // The fleet's current version target. Number 9 belongs to a planned
+    // message (vault_probe_result).
+    FleetTarget fleet_target = 10;
   }
 }
 
@@ -166,12 +173,59 @@ message DeployAuthState {
   // Whether a grant is currently active (not expired, not revoked).
   bool active = 13;
   // Whether deploys are authorized in effect: an active grant, no deploy
-  // hold and no admin release owner.
+  // or release hold and no admin release owner.
   bool effective = 14;
   // Grant state: none, active, expired or revoked.
   string status = 15;
   // The instant the state was evaluated.
   string evaluated_at = 16;
+}
+
+// FleetTarget is the release a hub-followed host moves to. The hub sends only
+// a version number; the host downloads and verifies that release itself.
+message FleetTarget {
+  // Release version to run, without a leading "v", for example 0.21.0.
+  string version = 1;
+  // Whether the host moves forward to version or rolls back to it.
+  FleetTargetDirection direction = 2;
+  // Counter the hub raises on every new target for the host group; a host
+  // acts once per generation.
+  uint32 generation = 3;
+  // Per-repo host settings the host writes after an upgrade and removes
+  // before a downgrade; the client applies only keys on its compiled
+  // allowlist.
+  repeated FleetHostSetting settings = 4;
+  // Set when the host group is an early host group that gets the version as
+  // soon as the rollout is verified, before the server soak ends.
+  bool early = 5;
+}
+
+// FleetTargetDirection is which way a FleetTarget moves a host.
+enum FleetTargetDirection {
+  // Not set; a host treats it as an upgrade.
+  FLEET_TARGET_DIRECTION_UNSPECIFIED = 0;
+  // Move forward to the target version.
+  FLEET_TARGET_DIRECTION_UP = 1;
+  // Roll back to the target version, which must be one of the host's own
+  // pre-upgrade snapshots.
+  FLEET_TARGET_DIRECTION_ROLLBACK = 2;
+}
+
+// FleetHostSetting is one per-repo host setting a FleetTarget carries. The
+// host writes it to that repo's lifecycle.toml only while its own binary
+// supports it (at or above min_version).
+message FleetHostSetting {
+  // Dotted setting key, for example acceptance.mode.
+  string key = 1;
+  // New value as text.
+  string value = 2;
+  // Canonical owner/repo id the setting applies to, for example
+  // tehomio/zaphon.
+  string repo = 3;
+  // Lowest client version that accepts the setting, without a leading "v".
+  // The host writes the setting after upgrading to it and removes it before
+  // a downgrade below it.
+  string min_version = 4;
 }
 
 // WorkerCapabilities is what a worker-mode loop can run. An empty list
@@ -1353,6 +1407,8 @@ message SupervisorConnectResponse {
   oneof body {
     // A command the runtime must answer with a SupervisorReply.
     SupervisorCommand command = 1;
+    // The fleet's current version target, for the supervisor's host.
+    FleetTarget fleet_target = 2;
   }
 }
 

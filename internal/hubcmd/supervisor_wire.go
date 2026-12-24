@@ -499,6 +499,13 @@ type hubServerBridge interface {
 	hubsupervisor.WakeSink
 	hubsupervisor.Caller
 	hubsupervisor.EscalationRelay
+	// DeployHoldChanged pushes a repository's deploy authorization to the
+	// dashboard and its connected workers after its hold changed.
+	DeployHoldChanged(ctx context.Context, hubRepoID string)
+	// LockReleaseState takes the server's per-repository release-state
+	// lock, so the release controller's hold writes never erase a hold set
+	// at the same moment.
+	LockReleaseState(hubRepoID string) func()
 }
 
 var _ hubServerBridge = (*hubserver.Server)(nil)
@@ -510,14 +517,25 @@ type supervisorHostDeps struct {
 	Mirrors    *hubcloseout.Mirrors
 	Trackers   hubdispatch.TrackerFunc
 	Dispatcher hubsupervisor.DispatcherWaker
-	Server     hubServerBridge
-	Changes    *hubserver.Registry
-	Webhooks   *hubsupervisor.WebhookRegistry
+	// ClientVersions is the dispatcher's minimum client version, which
+	// release control applies from an approved plan; required when a
+	// repository enables release control.
+	ClientVersions hubsupervisor.ReleaseClientVersions
+	Server         hubServerBridge
+	Changes        *hubserver.Registry
+	Webhooks       *hubsupervisor.WebhookRegistry
 	// DefectWebhooks names the defect sources' target repositories.
 	DefectWebhooks *hubsupervisor.DefectWebhookRegistry
 	// Host is the late-bound supervisor host, for the deploy runner's hand-off
 	// of a failed post-deploy verification to the defects flow.
 	Host func() *hubsupervisor.Host
+	// Fleet is the hub server's fleet target table, for release control's
+	// fleet update; nil leaves a fleet step failing closed.
+	Fleet hubsupervisor.HubFleetServer
+	// ReleaseControl joins the release control options of the hub server to
+	// the controller built here; required when a repository enables release
+	// control.
+	ReleaseControl *releaseControlLink
 	// DevOps is the DevOps flow's targets (nil without [flows.devops] or
 	// [devops.ingest]); DevOpsMetrics records its lotan.devops.* metrics.
 	DevOps        *hubsupervisor.ServerDevOpsTargets
@@ -535,6 +553,12 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	serverForge := hubsupervisor.ServerForge{
 		Forges: hubsupervisor.DirectForges{Repos: deps.Store, Forge: supervisorForge(deps.Forge)},
 		Trains: deps.Store,
+		Holds:  deps.Store,
+		Repos:  deps.Store,
+	}
+	if deps.ReleaseControl != nil {
+		// The hub server's merge route reads the same late-bound plans.
+		serverForge.Plans = deps.ReleaseControl.Plans
 	}
 	serviceRelay := hubsupervisor.ServiceRelay{Caller: deps.Server}
 	relay := &hubsupervisor.HubActionRelay{
@@ -581,17 +605,19 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 		flows = append(flows, &supervisorflows.UnblockFlow{Source: src})
 	}
+	var closeoutSource *hubsupervisor.ServerCloseoutSource
 	if c.CloseoutFlow {
+		closeoutSource = &hubsupervisor.ServerCloseoutSource{
+			Store:          deps.Store,
+			Trackers:       deps.Trackers,
+			Policy:         c.closeoutPolicy,
+			Acceptance:     c.acceptanceResolver,
+			OnDrainsChange: func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeDrains, hubRepoID) },
+			Trains:         deps.Store,
+			Log:            deps.Log,
+		}
 		flows = append(flows, &supervisorflows.CloseoutFlow{
-			Source: &hubsupervisor.ServerCloseoutSource{
-				Store:          deps.Store,
-				Trackers:       deps.Trackers,
-				Policy:         c.closeoutPolicy,
-				Acceptance:     c.acceptanceResolver,
-				OnDrainsChange: func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeDrains, hubRepoID) },
-				Trains:         deps.Store,
-				Log:            deps.Log,
-			},
+			Source: closeoutSource,
 			Git: &hubsupervisor.ServerCloseoutGit{
 				Repos:   deps.Store,
 				Mirrors: deps.Mirrors,
@@ -804,6 +830,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
 			},
 		}
+		if deps.Server != nil {
+			o.Watcher.Lock = deps.Server.LockReleaseState
+		}
 		o.WatchInterval = c.ReleaseWatchInterval
 	}
 	if deps.Forge != nil && c.SyncHeldPRs {
@@ -818,9 +847,11 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 		o.BranchSyncInterval = c.SyncInterval
 	}
-	var pipelineMgr *hubsupervisor.ReleasePipelineManager
+	var (
+		pipelineMgr *hubsupervisor.ReleasePipelineManager
+		beadsFiler  hubsupervisor.ReleaseBeadFiler
+	)
 	if c.releasePipelineActive() {
-		var beadsFiler hubsupervisor.ReleaseBeadFiler
 		if defectsAdapt != nil {
 			beadsFiler = defectsAdapt
 		} else if deps.Trackers != nil {
@@ -884,6 +915,16 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			o.ReleasePRs.Attestation = pipelineMgr
 		}
 		o.ReleasePRsInterval = c.ReleasePRsInterval
+	}
+	if c.releaseControlActive() {
+		ctl, err := c.wireReleaseControl(deps, &o, relay, pipelineMgr, beadsFiler, closeoutSource)
+		if err != nil {
+			return nil, err
+		}
+		o.ReleaseControl = ctl
+		if deps.ReleaseControl.Interval > 0 {
+			o.ReleaseControlInterval = deps.ReleaseControl.Interval
+		}
 	}
 	return hubsupervisor.New(o)
 }

@@ -268,7 +268,7 @@ func TestConductReleaseWatchResolveErrorKeepsSource(t *testing.T) {
 	}
 	updateSetVersion(t, "1.2.0")
 	_, diagnostics := emitCapture(t)
-	got := buildReleaseWatch(source, options{repo: "~no-such-user-releasewatch/x"}, config.Config{Update: config.Update{AutoUpdate: true}})
+	got := buildReleaseWatch(source, options{repo: "~no-such-user-releasewatch/x"}, config.Config{Update: config.Update{AutoUpdate: true}}, nil)
 	if got != reload.Poller(source) {
 		t.Fatalf("got %#v, want the unwrapped source", got)
 	}
@@ -332,7 +332,7 @@ func TestBuildReleaseWatchBadChannelOffNoNotice(t *testing.T) {
 	}
 	updateSetVersion(t, nightlyVer)
 	_, diag := emitCapture(t)
-	got := buildReleaseWatch(source, options{repo: t.TempDir()}, config.Config{Update: config.Update{Channel: "bogus", AutoUpdate: true}})
+	got := buildReleaseWatch(source, options{repo: t.TempDir()}, config.Config{Update: config.Update{Channel: "bogus", AutoUpdate: true}}, nil)
 	if got != reload.Poller(source) {
 		t.Fatalf("got %#v, want the unwrapped source", got)
 	}

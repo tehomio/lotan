@@ -429,7 +429,7 @@ func (s *Server) postDeploy() *PostDeploy {
 		NoSoakWatch: s.opts.Defects == nil,
 		OnHold: func(hubRepoID string) {
 			s.publish(ChangeReleaseTrain, hubRepoID)
-			s.deployHoldChanged(context.Background(), hubRepoID)
+			s.DeployHoldChanged(context.Background(), hubRepoID)
 		},
 		Lock: s.lockReleaseState,
 		Audit: func(ctx context.Context, ev AuditEvent) error {

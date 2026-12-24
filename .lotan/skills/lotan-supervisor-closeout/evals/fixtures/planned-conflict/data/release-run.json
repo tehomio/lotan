@@ -1,0 +1,35 @@
+{
+  "schema": "lotan.release.run/v1",
+  "runId": "run-7f2a",
+  "planId": "plan-v021",
+  "hubRepoId": "alpha",
+  "attempt": 1,
+  "state": "merging",
+  "updatedAt": "2026-12-24T10:00:00Z",
+  "steps": [
+    {
+      "stepId": "step-1",
+      "seq": 1,
+      "kind": "prepare",
+      "targetRepo": "alpha",
+      "status": "succeeded"
+    },
+    {
+      "stepId": "step-2",
+      "seq": 2,
+      "kind": "merge",
+      "targetRepo": "alpha",
+      "status": "running"
+    }
+  ],
+  "openRequests": [
+    {
+      "kind": "review",
+      "stepId": "step-1",
+      "pr": 41,
+      "headSha": "abc1234",
+      "summary": "PR #41 is planned: merges in plan order once checks pass"
+    }
+  ],
+  "fleet": []
+}

@@ -109,6 +109,22 @@ const (
 	// EventRecordWaiting records a non-state fact on a live plan (the
 	// owner-wait reason, an approval card id) without moving it.
 	EventRecordWaiting Event = "record_waiting"
+	// EventRetry returns the plan of a release run with release control to
+	// active for the run's next attempt: its fixes merged and every gate,
+	// qualification and the soak run again.
+	EventRetry Event = "retry"
+	// EventCarryPromote starts promoting a retried plan whose release run
+	// carried a person's promote approval over from an earlier attempt to
+	// the new head (release control only).
+	EventCarryPromote Event = "carry_promote"
+	// EventUnfreeze returns a plan a release run's failed soak froze to the
+	// state it had, once that run released.
+	EventUnfreeze Event = "unfreeze"
+	// EventAdminUnfreeze is an admin's way out of any freeze (POST
+	// /release-plans/{id}/unfreeze, release control only): the plan goes to
+	// the state a release run's freeze recorded for it, back to plan
+	// approval when it has a migration collision, or else to needs_human.
+	EventAdminUnfreeze Event = "admin_unfreeze"
 )
 
 // Release promotion events.
@@ -133,7 +149,8 @@ var (
 		EventCreate, EventRequestPlanApproval, EventAutoAdmit, EventApprovePlan, EventRejectPlan,
 		EventQualificationRunning, EventQualificationPassed, EventAutoPromote, EventQualificationFailed,
 		EventQualificationExhausted, EventPromote, EventApprovePromote, EventRejectPromote, EventReleased,
-		EventSoakHealthy, EventSoakFailed, EventFreeze, EventRecordWaiting,
+		EventSoakHealthy, EventSoakFailed, EventFreeze, EventRecordWaiting, EventRetry, EventCarryPromote,
+		EventUnfreeze, EventAdminUnfreeze,
 	}
 	PromoEvents = []Event{
 		EventPromoOpen, EventPromoStaged, EventPromoHealthy, EventPromoFleet, EventPromoSoakFailed, EventPromoRecord,
@@ -209,8 +226,11 @@ func selfLoops(froms []string, ev Event, t Transition) []Transition {
 
 // PlanTransitions is the one table of allowed release plan state changes.
 // Every writer of a plan's state goes through CheckPlan; anything not listed
-// is refused. Frozen, cancelled and released plans have no way out: only an
-// explicit human action (a freeze, which keeps them frozen) touches them.
+// is refused. Cancelled and released plans have no way out. A frozen plan
+// leaves only through EventUnfreeze, which the hub causes for the plans a
+// release run's failed soak froze once that run released, or through
+// EventAdminUnfreeze, an admin's explicit unfreeze; a freeze keeps it
+// frozen.
 var PlanTransitions = slices.Concat(
 	[]Transition{
 		{From: PlanNone, Event: EventCreate, To: PlanActive, Actors: routeActors, OwnerGated: true, NoApprovalRequired: true},
@@ -254,7 +274,37 @@ var PlanTransitions = slices.Concat(
 	many(queued, EventSoakFailed, PlanFrozen, Transition{Actors: allActors}),
 	many(append(slices.Clone(live), PlanFrozen), EventFreeze, PlanFrozen, Transition{Actors: routeActors}),
 	selfLoops(live, EventRecordWaiting, Transition{Actors: hubOnly}),
+	// Release control: a run's retry, its carried promote approval and the
+	// thaw of the plans its failed soak froze.
+	many([]string{PlanQualifying, PlanAwaitingPromotionApproval, PlanPromoting, PlanSoaking, PlanNeedsHuman}, EventRetry, PlanActive,
+		Transition{Actors: hubOnly, OwnerGated: true}),
+	many([]string{PlanActive, PlanQualifying, PlanAwaitingPromotionApproval}, EventCarryPromote, PlanPromoting,
+		Transition{Actors: hubOnly, OwnerGated: true}),
+	unfreezeTransitions(),
+	// An admin's way out of any freeze: it moves the release forward again,
+	// so a non-owner admin is warned.
+	adminUnfreezeTransitions(),
 )
+
+// unfreezeTransitions return a frozen plan to any state a failed soak
+// freezes.
+func unfreezeTransitions() []Transition {
+	out := make([]Transition, 0, len(queued))
+	for _, to := range queued {
+		out = append(out, Transition{From: PlanFrozen, Event: EventUnfreeze, To: to, Actors: hubOnly})
+	}
+	return out
+}
+
+// adminUnfreezeTransitions let an admin return a frozen plan to any state a
+// failed soak freezes, or to needs_human.
+func adminUnfreezeTransitions() []Transition {
+	out := make([]Transition, 0, len(queued)+1)
+	for _, to := range append(slices.Clone(queued), PlanNeedsHuman) {
+		out = append(out, Transition{From: PlanFrozen, Event: EventAdminUnfreeze, To: to, Actors: adminOnly, OwnerGated: true})
+	}
+	return out
+}
 
 // PromoTransitions is the one table of allowed release promotion status
 // changes.

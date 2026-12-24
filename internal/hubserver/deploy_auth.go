@@ -43,7 +43,7 @@ const (
 )
 
 // evalDeployAuth evaluates hubRepoID's stored grant against now and the
-// repository's live release-train deploy_hold. A repository without a grant
+// repository's live release-train deploy_hold and release_hold. A repository without a grant
 // is status none; a store failure is returned.
 func evalDeployAuth(ctx context.Context, st hubstore.Store, hubRepoID string, now time.Time) (*hubpb.HubDeployAuthStatus, *hubstore.DeployAuth, error) {
 	rt, err := releaseTrain(ctx, st, hubRepoID)
@@ -78,7 +78,10 @@ func evalDeployAuth(ctx context.Context, st hubstore.Store, hubRepoID string, no
 	default:
 		out.Status = deployAuthExpired
 	}
-	out.Effective = out.Active && !out.DeployHold && !adminOwnsRelease(ctx, st, hubRepoID)
+	// A release hold (a person's, or a release run's freeze) stops an
+	// unattended deploy like deploy_hold does; a person's approval still
+	// deploys under it.
+	out.Effective = out.Active && !out.DeployHold && !rt.ReleaseHold && !adminOwnsRelease(ctx, st, hubRepoID)
 	return out, &d, nil
 }
 

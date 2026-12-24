@@ -1,0 +1,347 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/releasecontrol"
+)
+
+// A run that recovers from what stopped it: held time is not counted, a
+// resume restarts a failed rollback, a stopped run always gets its card and
+// the wait for Flux's pull request is bounded (lotan-cxpa7.25 N6, N7).
+
+const rcRevertPR = 4001
+
+// setPersonHold writes the release train as a person does through the holds
+// route.
+func setPersonHold(t *testing.T, g *rcRig, release, deploy bool) {
+	t.Helper()
+	if err := g.st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+		ReleaseHold: release, DeployHold: deploy, HoldReason: "incident in progress", UpdatedBy: "aaron", UpdatedAt: g.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// The time a person holds the rollback does not count towards its merge
+// wait: after an hour's hold, one passing merge error is waited out.
+func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollback(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	g.f.revertChecks = "PENDING"
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 5)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t) // the revert waits for its checks
+	if d := stepDetail(t, g.steps(t, run.RunID, 1)["rollback"]); d["merge_since"] == nil {
+		t.Fatalf("rollback step = %v, want its merge wait started", d)
+	}
+
+	setPersonHold(t, g, true, false)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	g.clk.t = g.clk.t.Add(2 * time.Hour)
+	g.tick(t)
+	setPersonHold(t, g, false, false)
+	g.f.setPR(rcTevel, rcRevertPR, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	g.f.mergeErrs = 1
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+
+	if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status == hubstore.ReleaseStepFailed {
+		t.Fatalf("rollback step failed after the hold: %s", st.DetailJSON)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 5)
+	if g.f.count("merge "+rcTevel+"#4001") != 1 {
+		t.Fatalf("calls = %v, want the revert merged after the passing error", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// A person's resume of a run whose rollback failed restarts the rollback,
+// not the failed soak: the same revert merges and is verified.
+func TestReleaseControlResumeRestartsAFailedRollback(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.revertChecks = "FAILURE"
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+	if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status != hubstore.ReleaseStepFailed {
+		t.Fatalf("rollback step = %s, want failed on its red checks", st.Status)
+	}
+
+	// The flaky check passes on a rerun; Aaron resumes the run.
+	g.f.setPR(rcTevel, rcRevertPR, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingBack {
+		t.Fatalf("run = %s after the resume, want rolling_back", got.State)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 5)
+	if g.f.count("revert "+rcTevel) != 1 || g.f.count("merge "+rcTevel+"#4001") != 1 {
+		t.Fatalf("calls = %v, want the same revert merged once", g.f.calls)
+	}
+	steps := g.steps(t, run.RunID, 1)
+	if steps["rollback"].Status != hubstore.ReleaseStepSucceeded || steps["soak"].Status != hubstore.ReleaseStepFailed {
+		t.Fatalf("rollback = %s, soak = %s; want the rollback verified and the failed soak not restarted",
+			steps["rollback"].Status, steps["soak"].Status)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// The time a person holds the rollout does not count towards its merge
+// wait either: after an hour's hold, one passing merge error is waited out.
+func TestReleaseControlDoesNotCountHeldTimeAgainstTheRollout(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 40)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if d := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"]); d["merge_since"] == nil {
+		t.Fatalf("rollout step = %v, want its merge wait started", d)
+	}
+
+	setPersonHold(t, g, true, false)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	g.clk.t = g.clk.t.Add(2 * time.Hour)
+	g.tick(t)
+	setPersonHold(t, g, false, false)
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	g.f.mergeErrs = 1
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+
+	if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status == hubstore.ReleaseStepFailed {
+		t.Fatalf("rollout step failed after the hold: %s", st.DetailJSON)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+	if g.f.count("merge "+rcTevel+"#3598") != 1 {
+		t.Fatalf("calls = %v, want the rollout merged after the passing error", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// A resumed rollback whose revert merged but whose hub never went back is
+// verified again from the resume: the merged revert is not merged again and
+// the hub gets a fresh verify window.
+func TestReleaseControlResumeVerifiesAMergedRollbackAgain(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.onMerge = func(repo string, n int) {
+		if repo == rcTevel && n == rcCompanion {
+			g.rt.set("0.16.0", "boot-2", g.clk.now())
+		}
+	}
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	for range int(hubsupervisor.ReleaseRolloutVerifyTimeout/time.Minute) + 5 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+		t.Fatalf("run = %s, want needs_human on an unverified rollback", got.State)
+	}
+	if g.f.count("merge "+rcTevel+"#4001") != 1 {
+		t.Fatalf("calls = %v, want the revert merged", g.f.calls)
+	}
+
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingBack {
+		t.Fatalf("run = %s right after the resume, want rolling_back within a fresh verify window", got.State)
+	}
+	g.rt.set("0.15.0", "boot-3", g.clk.now())
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 5)
+	if g.f.count("merge "+rcTevel+"#4001") != 1 {
+		t.Fatalf("calls = %v, want the merged revert not merged again", g.f.calls)
+	}
+}
+
+// stripRaised removes every stored escalation of the run's attempt, as if
+// the hub stopped between storing the run and raising its card.
+func stripRaised(t *testing.T, g *rcRig, runID string, attempt int) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := g.st.ListReleaseSteps(ctx, runID, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range rows {
+		d := stepDetail(t, s)
+		if _, ok := d["raised"]; !ok {
+			continue
+		}
+		delete(d, "raised")
+		raw, _ := json.Marshal(d)
+		if err := g.st.UpdateReleaseStepResult(ctx, s.StepID, s.Status, s.ExternalRef, string(raw), g.clk.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+// A run stopped for a person without a stored card (the hub stopped
+// between storing the run and raising it) gets its card built from its
+// stored state, once, with the lost card's dedup key.
+func TestReleaseControlRaisesALostNeedsHumanCardFromStoredState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(g *rcRig)
+		after func(t *testing.T, g *rcRig, runID string)
+	}{
+		{name: "a red rollout", setup: func(g *rcRig) {
+			g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "FAILURE" })
+		}, after: func(*testing.T, *rcRig, string) {}},
+		{name: "a failed rollback", setup: func(g *rcRig) { g.f.revertChecks = "FAILURE" }, after: soakFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRCRig(t, lotanControl)
+			tc.setup(g)
+			run := g.attach(t)
+			g.qualify(t, rcRelSHA, "0.16.0")
+			tc.after(t, g, run.RunID)
+			g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 40)
+			lost := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+			if len(lost) == 0 {
+				t.Fatalf("wakes = %+v, want a needs-human card", g.wakes)
+			}
+
+			stripRaised(t, g, run.RunID, 1)
+			g.c, g.wakes = g.controller(t), nil
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			got := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+			if len(got) != 1 || got[0].DedupKey != lost[len(lost)-1].DedupKey {
+				t.Fatalf("wakes = %+v, want the lost card %s raised once", got, lost[len(lost)-1].DedupKey)
+			}
+			if d := stepDetail(t, g.steps(t, run.RunID, 1)["fix"]); d["raised"] == nil {
+				t.Fatalf("fix step = %v, want the card stored", d)
+			}
+			// Another restart raises the stored card again once under the
+			// same dedup key (the supervisor merges it), never a second card.
+			g.c, g.wakes = g.controller(t), nil
+			for range 2 {
+				g.clk.t = g.clk.t.Add(time.Minute)
+				g.tick(t)
+			}
+			if got := escalations(g, hubsupervisor.WakeReleaseNeedsHuman); len(got) > 1 || (len(got) == 1 && got[0].DedupKey != lost[len(lost)-1].DedupKey) {
+				t.Fatalf("wakes after another restart = %+v, want at most the lost card %s again", got, lost[len(lost)-1].DedupKey)
+			}
+		})
+	}
+}
+
+// fluxControl rolls out through Flux's tag-only pull request, with no
+// rollout companion.
+const fluxControl = `{"items":[{"pr":10,"epic":"lotan-x1","coupling":"none"}],"databaseRollback":"proven"}`
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// The run waits for Flux's pull request of its tag for at most
+// ReleaseMergeWaitTimeout, not counting time a person held it, and then
+// stops for a person with a card.
+func TestReleaseControlStopsWhenFluxOpensNoPullRequest(t *testing.T) {
+	g := newRCRig(t, fluxControl)
+	for _, n := range []int{rcFluxPR, rcCompanion} {
+		g.f.setPR(rcTevel, n, func(p *fakeRCPR) { p.closed = true })
+	}
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 40)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if w, _ := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"])["waiting"].(string); !strings.Contains(w, "awaiting Flux") {
+		t.Fatalf("rollout step waits on %q, want Flux's pull request", w)
+	}
+
+	// A person's deploy hold of two hours does not count.
+	setPersonHold(t, g, false, true)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	g.clk.t = g.clk.t.Add(2 * time.Hour)
+	g.tick(t)
+	setPersonHold(t, g, false, false)
+	for range int(hubsupervisor.ReleaseMergeWaitTimeout/time.Minute) - 5 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("run = %s before the wait ran out, want still rolling out", got.State)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+	nh := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(nh[len(nh)-1].Summary, "no Flux pull request of v0.16.0") {
+		t.Fatalf("needs-human wakes = %+v, want one about Flux's missing pull request", nh)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+// A run still stored rolling back after its rollback failed (the hub
+// stopped before it stored the run) was not resumed by a person: the
+// failure is recorded and the run stops for a person, the rollback is not
+// started again.
+func TestReleaseControlDoesNotRestartAFailedRollbackWithoutAResume(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.revertChecks = "FAILURE"
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+	rb := g.steps(t, run.RunID, 1)["rollback"]
+	if rb.Status != hubstore.ReleaseStepFailed {
+		t.Fatalf("rollback step = %s, want failed on its red checks", rb.Status)
+	}
+
+	// The hub stopped after storing the failed rollback, before the run.
+	stripRaised(t, g, run.RunID, 1)
+	rb = g.steps(t, run.RunID, 1)["rollback"]
+	stored := g.run(t, run.RunID)
+	stored.State, stored.UpdatedAt = hubstore.ReleaseRunRollingBack, rb.UpdatedAt
+	if err := g.st.UpdateReleaseRun(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	g.f.setPR(rcTevel, rcRevertPR, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	reverts, merges := g.f.count("revert "+rcTevel), g.f.count("merge "+rcTevel+"#4001")
+	g.c, g.wakes = g.controller(t), nil
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+		t.Fatalf("run = %s, want needs_human without a person's resume", got.State)
+	}
+	if g.f.count("revert "+rcTevel) != reverts || g.f.count("merge "+rcTevel+"#4001") != merges {
+		t.Fatalf("calls = %v, want no second revert or merge", g.f.calls)
+	}
+	if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status != hubstore.ReleaseStepFailed {
+		t.Fatalf("rollback step = %s, want still failed", st.Status)
+	}
+	nh := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopRollbackFailed)) {
+		t.Fatalf("needs-human wakes = %+v, want one with the rollback-failed stop", nh)
+	}
+}

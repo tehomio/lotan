@@ -90,7 +90,7 @@ starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
 `--repos` only, and is refused `403` on token admin, client forget, release-owner
-changes and other human-only endpoints. An `admin` token minted with named
+changes, release run resume, cancel and confirm, and other human-only endpoints. An `admin` token minted with named
 `--repos` is held to them on every route (see
 [Scoped admin tokens](#scoped-admin-tokens)). Token creation refuses the reserved
 audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
@@ -208,6 +208,13 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
 #                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
+# [repos."owner/repo".release_control]
+#                                   enabled (off by default; needs [release_pipeline] for the repo and a server forge),
+#                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
+#                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
+#                                   rollout_repo / rollout_file / rollout_marker (set together), rollout_branch,
+#                                   rollout_workflows, instance_pin_prefix, fleet (versioned-artifact only);
+#                                   [..release_control.operator_targets."<name>"] workflow, repo, ref
 # [repos."owner/repo".devops]       lifecycle [devops] SLO keys, layered over the repo's committed .agents/lifecycle.toml
 
 [release_train]
@@ -1143,7 +1150,9 @@ is audited as `denied`.
   `holdReason` and the `heldPrs`. *Human:* `POST .../release-train/open`
   opens the capability window and approves the pending release-train prompt.
   *Human:* `POST .../release-train/holds` (`{"deployHold"?,"releaseHold"?,
-  "patchOnly"?:true,"reason"?}`). When a new `.0` tag is published,
+  "patchOnly"?:true,"reason"?}`). Every holds call clears
+  `hub_release_train.hold_run_id`, so a hold a person sets or changes admits no
+  release run's fix or release pull request. When a new `.0` tag is published,
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
 - Release pipeline (`release-pipeline` SSE event; active only for repositories
@@ -1187,14 +1196,95 @@ is audited as `denied`.
     running — never falling back to another soak — and otherwise records/audits
     the failure, engages `release_hold` and `patch-only`, freezes queued plans,
     and wakes a person without changing what is deployed, staying idempotent on
-    repeats).
+    repeats). For a repository under release control, `healthy` and `failed`
+    are refused `403 release-control-soak` for every caller: only the hub's
+    own soak measurement records a result, and a soak fails through its
+    release run (`POST .../release-runs/{runId}/soak`). Without a configured plan checker, approving a
+    plan under release control answers `503`.
   - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
     readiness gates (`409 release-plan-blocked`, `migration-version-collision`,
     `rc-qualification-required`, `release-promote-approval-required`), while
     preserving `release-train-blocked` for existing release-train holds.
   - Approving `release-plan-approve` or `release-promote` cards via
     `POST /api/v1/approvals/{approvalId}/decide` runs fail-closed pre-checks
-    before resolving the card (any `409` leaves the card `pending`).
+    before resolving the card (any `409` leaves the card `pending`). Under
+    release control, approving a plan whose contents cannot be approved (an
+    undeclared coupling, an unknown operator target or host setting) is
+    `409` with the `releasecontrol` code naming the item, and an approved plan
+    leaves the train in `patch-only`.
+- Release control (`[repos."<id>".release_control]`; `release-runs` SSE event;
+  the run lifecycle is in [the release control reference](./scheduler-release-control.md)).
+  The controller wakes the supervisor `release-plan-needed` for an approved
+  plan without a run, and the attach route below creates it:
+  - `POST /api/v1/repos/{repoId}/release-plans/{planId}/control`
+    (`{"control": <lotan.release.control/v1>}`, decoded strictly; supervisor
+    tokens may post it within their repositories). The first document creates
+    the plan's run in `preparing` (at most one live run per plan), the same
+    document again changes nothing, and a changed one replaces the contents of
+    a run no person has approved yet, withdrawing its pending
+    `release-control-approve` cards for other contents. Answers `200`
+    `{"run","created","unchanged"}`, `400` with the `releasecontrol` code for
+    an invalid document, `404 release-plan-not-found` for an unknown plan and
+    another repository's plan alike, `409 release-contents-approved` once a
+    person's approval is bound to the run's contents (cancel the run and
+    attach again), `409 release-plan-state` for a released, cancelled or
+    frozen plan and `409 release-run-conflict` when another attach won.
+    Every outcome is audited as `release_run.attach`.
+  - `GET /api/v1/repos/{repoId}/release-runs?state=&limit=` and
+    `GET .../release-runs/{runId}` (`lotan.release.run/v1`: state, attempt,
+    plan contents, soak and baseline, the current attempt's steps, open
+    requests, and once the run updates the fleet each host group's target with
+    its on-target, lagging and offline hosts). Open requests have the kinds
+    `confirm`, `review`, `diagnosis` and `decision`. Supervisor tokens may
+    read them. The list also carries `controlEnabled`, whether the repository's
+    releases run under release control; `lotan supervisor self-release run`
+    reads it to refuse a second release path.
+  - `POST .../release-runs/{runId}/reviews` (`{"pr","headSha","verdict":"pass"|
+    "fail","findings"}`, a full 40-character head; a failing verdict needs
+    findings) and `POST .../release-runs/{runId}/soak` (`{"action":"extend"|
+    "fail","minutes"?,"reason"}`; only while `soaking`; nothing shortens or
+    passes a soak). Supervisor tokens may post both.
+  - *Human:* `POST .../release-runs/{runId}/resume` (`{"note"?,"retry"?}`;
+    `"retry": true` starts the next attempt), `.../cancel`,
+    `.../unfreeze` (`{"reason"?}`; only a `cancelled` or `released` run, else
+    `409 invalid-release-run-state`: the plans the run's failed soaks froze return to
+    their earlier states and the hold the hub set for it is lifted) and
+    `.../steps/{stepId}/confirm` (the step the run paused on because its
+    operator target has no configured workflow).
+  - Every write obeys the release owner like the merge route, answers
+    `409 release-control-disabled` without release control, `503` without
+    the release controller and `404 release-run-not-found` for an unknown run
+    or another repository's, and is audited, refusals included
+    (`release_run.attach`, `.review`, `.soak`, `.resume`, `.cancel`,
+    `.unfreeze`, `.confirm`).
+  - The `oidc` auth tier: `POST /api/v1/release-steps/{stepId}/claim`
+    (`{"nonce"}`) and `.../result` (`{"status":"planned"|"succeeded"|"failed",
+    "summary"?,"plan"?:{"add","change","destroy","addresses"}}`) accept only a
+    GitHub Actions OIDC token with audience `lotan-hub`, checked against
+    GitHub's keys (`iss`, `aud`, `exp`, `nbf`). Hub tokens are `401` there, and
+    an OIDC token is `401` on every other route. A claim must carry the step's
+    one-time nonce (`401` otherwise) from a `workflow_dispatch` run of the
+    target's configured workflow on its ref (`403` otherwise), for a target the
+    approved plan names while the run is at that step and no admin owns the
+    release (`409`); it moves the step from `dispatched` to `running`, stores
+    the token's `run_id` and answers the target. A second claim is `409`. Only
+    the run that claimed a step may report its result, also after an admin took
+    over. Every refusal is audited `denied`.
+  - Fleet target: the hub keeps one version target per host group (version,
+    direction, `generation`) and sends it in `RegisterResponse`, on every
+    `Connect` and `SupervisorConnect`, and again when it changes, so a host
+    that was offline gets it when it registers. It sends only a version
+    number. The run view lists each group's hosts as on target, lagging (a
+    live loop on another version) or offline; offline hosts never block.
+  - A plan's minimum client version for a repository makes the dispatcher
+    lease that repository's beads only to workers at or above it (a dev build
+    counts as below). The controller applies the highest `minClientVersion`
+    of the items of each approved, live run once the contents are bound,
+    applies it again on every pass (the dispatcher keeps it in memory, so a
+    hub restart loses it), and clears it when the run ends.
+  - `POST .../prs/{number}/merge` of a host's asset pull request
+    (`lotan/update-assets-<version>`) is `409 asset-workers-behind`, naming
+    the hosts, until every live worker of the repository runs that version.
 - `GET /api/v1/repos/{repoId}/release-owner`, *Human* `PUT .../release-owner`
   (`{"prs"?,"epics"?,"note"?,"expectedGeneration"?}`; `409 owner-changed` on a
   stale generation) and *Human* `DELETE .../release-owner`: at most one recorded
@@ -1596,7 +1686,8 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   per client with a state, then sends `clients`, `supervisors`, `state` and
   `terminals` (the client id whose terminal set changed), `drains`, `leases`,
   `release-prs` (`ChangeReleasePRs`, the `hubRepoId` whose shared drains,
-  leases or tracked Release Please PRs changed), and `deploy-auth`
+  leases or tracked Release Please PRs changed), `release-runs` (a release
+  run or step of that `hubRepoId` changed), and `deploy-auth`
   (`{hubRepoId}`, emitted on blanket deploy authorization grants, revocations,
   and `deploy_hold` changes) events as they happen,
   the whole snapshot again when the stream fell behind, and a keepalive comment
@@ -1790,7 +1881,8 @@ action disabled.
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Take over release ownership, Return release
   ownership to supervisor, Kill and Remove terminal, Revoke token, and the
-  Releases tab's Promote, Freeze, Waive, Mark healthy and Report failure.
+  Releases tab's Promote, Freeze, Waive, Mark healthy and Report failure, and
+  a release run's Resume, Retry, Cancel run and step Confirm.
 - **Overview** (`/`): a KPI strip whose **Needs you** counts only
   `needsYouEscalations` (danger-toned when non-zero; worker questions,
   approvals and the digest keep neutral counts), a **Needs you** section
@@ -1836,11 +1928,20 @@ action disabled.
   the pinned PR, component, version, bump kind, and head SHA; a
   `release-plan-approve` card shows the plan, its train kind (`patch`,
   `batchable`, `solo`), risk score and reasons, target version and admitted
-  items; a `release-promote` card shows the plan and the exact head SHA and RC
-  tag it promotes. Both link to the repository's Releases tab when a loop on
-  it is registered. The action audit log's filter offers the `release_plan.*`,
-  `release_qual.*` and `release_promo.*` actions and re-fetches on
-  `release-pipeline` events.
+  items, and under release control the release contents of the plan's run; a
+  `release-control-approve` card shows the plan, run and digest it binds, what
+  changed since the last approval, and the release contents; a
+  `release-promote` card shows the plan and the exact head SHA and RC tag it
+  promotes. Release contents list the planned items with their coupling (an
+  undeclared one in red), companion pull requests, operator steps, host
+  settings, the soak length and the database rollback proof; above them, in
+  text before the Approve button, every operator target is named (as a
+  Terraform root when its path has a `tf` or `terraform` segment) with the
+  warning "Any planned change will be applied, including deletions." These
+  cards link to the repository's Releases tab when a loop on it is
+  registered. The action audit log's filter offers the `release_plan.*`,
+  `release_qual.*`, `release_promo.*` and `release_run.*` actions and
+  re-fetches on `release-pipeline` and `release-runs` events.
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
   `GET /api/v1/supervisors/{id}/events`, keeps its place while you read
@@ -1953,18 +2054,34 @@ action disabled.
     repository and a failed load (with Retry) each show their own state.
   - *Releases* (`/repos/{client}/releases`): the agentic release pipeline of
     the hub repository. A banner when the release train is frozen (release
-    hold, with its reason). The **release plan** card (the newest plan still
-    in flight; *All release plans* switches to another): train kind and state,
-    the risk score against the solo threshold with its reasons, a migration
-    version collision as a blocking banner, a frozen plan's reason, exhausted
-    RC cycles, the plan-approval, promotion-approval and Ring 0b staging gates,
-    claimed migration versions, the RC cycle count and the admitted items, with
-    **Promote** (enabled once the plan's RC head has a passing or admin-waived
-    attestation) and **Freeze**. The **RC qualification & attestation** panel:
-    status and whether it attests the plan's head, RC tag, head and cycle
-    `N/max`, Layer 1 and Layer 2 elapsed against their `20m` and `15m` caps,
-    Ring 0b staging, Golden Tier A and B with cost, filed beads, any waiver,
-    earlier qualifications, and **Waive**. The **promotion rings** tracker:
+    hold, with its reason). Under release control the **release run** panel
+    leads: the newest run still in progress (else the newest), its state,
+    attempt, plan and approved digest; open requests (a person's decision or
+    step confirmation, the supervisor's review or diagnosis); the current
+    attempt's steps with their status, target, release tag and pull requests,
+    an operator step's reported Terraform plan counts and result, and
+    **Confirm** on a step waiting for a person; the soak's elapsed time
+    against its planned window, sample count and extensions, with each signal
+    (ok, borderline, failed or no data) beside the baseline it is judged
+    against or its fixed rule; each fleet host group's target with its
+    lagging and offline hosts; and the release contents. **Resume** and
+    **Retry** (the next attempt) appear on a run that needs a person, and
+    **Cancel run** on any run in progress; all are admin-only on the hub. It
+    reads `GET .../release-runs` and `.../release-runs/{runId}`, re-fetched on
+    the repository's `release-runs` events and on a reconnect, and stays
+    hidden on a hub without release control. The **release plan** card (the
+    newest plan still in flight; *All release plans* switches to another):
+    train kind and state, the risk score against the solo threshold with its
+    reasons, a migration version collision as a blocking banner, a frozen
+    plan's reason, exhausted RC cycles, the plan-approval, promotion-approval
+    and Ring 0b staging gates, claimed migration versions, the RC cycle count
+    and the admitted items, with **Promote** (enabled once the plan's RC head
+    has a passing or admin-waived attestation) and **Freeze**. The **RC
+    qualification & attestation** panel: status and whether it attests the
+    plan's head, RC tag, head and cycle `N/max`, Layer 1 and Layer 2 elapsed
+    against their `20m` and `15m` caps, Ring 0b staging, Golden Tier A and B
+    with cost, filed beads, any waiver, earlier qualifications, and **Waive**.
+    The **promotion rings** tracker:
     Ring 0 (RC sandbox), Ring 0b (staging, or not required), Ring 1
     (production soak) and Ring 2 (fleet rollout), each with its release tag,
     commit, failure reason and fix bead; a soaking Ring 1 offers **Mark

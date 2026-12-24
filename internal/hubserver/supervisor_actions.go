@@ -1857,7 +1857,12 @@ func (s *Server) gateRefusal(w http.ResponseWriter, r *http.Request, ev AuditEve
 		case releasetrain.ReasonReleasePlanBlocked,
 			releasetrain.ReasonMigrationVersionCollision,
 			releasetrain.ReasonRCQualificationRequired,
-			releasetrain.ReasonReleasePromoteApprovalRequired:
+			releasetrain.ReasonReleasePromoteApprovalRequired,
+			releasetrain.ReasonPlanNotApproved,
+			releasetrain.ReasonPlanDigestChanged,
+			releasetrain.ReasonPlanChecksNotGreen,
+			releasetrain.ReasonCombinedReviewRequired,
+			releasetrain.ReasonCombinedReviewFailed:
 			code = blocked.Reason
 		}
 		detail := map[string]any{"reason": blocked.Reason, "classification": blocked.Class.String()}
@@ -1947,6 +1952,12 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.failInternal(w, r, ev, err) // never echo database error text
 		return
 	}
+	// The shared hold and plan checks: the run-scoped hold exception and
+	// the approved release plan's merge authority.
+	if err := s.applyReleaseControl(r.Context(), st, repo, rt, pr.ChecksState, &req); err != nil {
+		s.failInternal(w, r, ev, err)
+		return
+	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		if errors.Is(err, acceptance.ErrAcceptanceBlocked) {
 			s.acceptanceRefusal(w, r, ev, err)
@@ -1954,6 +1965,16 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		}
 		s.gateRefusal(w, r, ev, err)
 		return
+	}
+	// Under release control a host's asset pull request merges only once
+	// every live worker of the repository runs its version (design §7).
+	if version, ok := assetPRVersion(pr.HeadRef); ok && s.releaseControlEnabled(repo) {
+		if atVersion, behind := s.svc.RepoWorkersAt(repo.RepoName, version); !atVersion {
+			ev.Detail = map[string]any{"headSha": body.HeadSHA, "assetVersion": version, "behindHosts": behind}
+			s.deny(w, r, ev, http.StatusConflict, "asset-workers-behind",
+				fmt.Sprintf("#%d updates assets to %s, but live workers on %s still run an older version", pr.Number, version, strings.Join(behind, ", ")))
+			return
+		}
 	}
 	if body.Override {
 		if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
@@ -2307,7 +2328,7 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		s.failInternal(w, r, ev, err)
 		return
 	}
-	prevHold, prevReason := rt.DeployHold, rt.HoldReason
+	prevHold, prevReason, prevRelease := rt.DeployHold, rt.HoldReason, rt.ReleaseHold
 	if body.DeployHold != nil {
 		rt.DeployHold = *body.DeployHold
 	}
@@ -2323,22 +2344,43 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 	case !rt.DeployHold && !rt.ReleaseHold && rt.Mode != hubstore.ModePatchOnly:
 		rt.HoldReason = ""
 	}
-	rt.UpdatedBy, rt.UpdatedAt = actor(r), s.auth.now()
-	if err := st.UpsertReleaseTrain(r.Context(), rt); err != nil {
+	// A release hold a person sets or changes has no run-scoped exception
+	// (design §9): the call clears hold_run_id and makes the person the
+	// row's author, in one write so a failure leaves no exception behind.
+	// A call that only sets or lifts deploy_hold while a release run holds
+	// the train leaves the run's hold its own (hold_run_id and updated_by
+	// kept; the person is audited), so the run's rollback is not stopped as
+	// if a person held it (lotan-cxpa7.25 N4). The row's hold_reason stays
+	// the run's too; the person's reason is kept in their audit event.
+	// With release control off the route is as before it: every call makes
+	// the hold the person's.
+	holdRunID, err := st.GetReleaseTrainHoldRunID(r.Context(), repo.HubRepoID)
+	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+		s.failInternal(w, r, ev, err)
+		return
+	}
+	runsHold := s.releaseControlEnabled(repo) && prevRelease && holdRunID != "" && body.ReleaseHold == nil && body.PatchOnly == nil
+	if runsHold {
+		rt.HoldReason = prevReason
+	} else {
+		holdRunID, rt.UpdatedBy = "", actor(r)
+	}
+	rt.UpdatedAt = s.auth.now()
+	if err := st.UpsertReleaseTrainRunHold(r.Context(), rt, holdRunID); err != nil {
 		s.failInternal(w, r, ev, err)
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	if rt.DeployHold != prevHold || (rt.DeployHold && rt.HoldReason != prevReason) {
-		s.deployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
+	if rt.DeployHold != prevHold || (rt.DeployHold && rt.HoldReason != prevReason) || rt.ReleaseHold != prevRelease {
+		s.DeployHoldChanged(context.WithoutCancel(r.Context()), repo.HubRepoID)
 	}
 	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
 }
 
-// deployHoldChanged tells the dashboard (SSE deploy-auth) and hubRepoID's
-// connected workers (DeployAuthState) that the deploy_hold a blanket deploy
-// authorization is evaluated against changed.
-func (s *Server) deployHoldChanged(ctx context.Context, hubRepoID string) {
+// DeployHoldChanged tells the dashboard (SSE deploy-auth) and hubRepoID's
+// connected workers (DeployAuthState) that the deploy_hold or release_hold a
+// blanket deploy authorization is evaluated against changed.
+func (s *Server) DeployHoldChanged(ctx context.Context, hubRepoID string) {
 	s.publish(ChangeDeployAuth, hubRepoID)
 	s.svc.BroadcastDeployAuth(ctx, hubRepoID)
 }
@@ -2718,6 +2760,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		blanket = nil
 	case blanketWhy != "":
 		detail["blanketRefused"] = blanketWhy
+		blanket = nil
+	case rt.ReleaseHold:
+		// A frozen release train (a person's release_hold, or a release
+		// run's freeze after a failed soak) stops unattended deploys too:
+		// the grant never deploys around it.
+		detail["blanketRefused"] = "release_hold is set"
 		blanket = nil
 	}
 	req := hubdeploy.Request{
@@ -3276,6 +3324,10 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		ReleaseHold:   rt.ReleaseHold,
 		HumanOverride: true,
 	}
+	if err := s.applyReleaseControl(r.Context(), st, repo, rt, pr.ChecksState, &req); err != nil {
+		s.failInternal(w, r, mergeEv, err)
+		return
+	}
 	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
 		s.failInternal(w, r, mergeEv, err)
 		return
@@ -3507,10 +3559,6 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if rt.ReleaseHold {
-		s.deny(w, r, mergeEv, http.StatusConflict, "release-train-blocked", "a release hold is active")
-		return
-	}
 	open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
 	if err != nil {
 		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
@@ -3522,6 +3570,19 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		return
 	}
 	pr := open[idx]
+	// A release hold refuses the card, except the hold the hub set for the
+	// failed soak of the run that owns this release PR (releasetrain.CheckHold,
+	// shared with CheckMerge and the release PR manager).
+	holdReq := hubcloseout.MergeRequest{ReleaseHold: rt.ReleaseHold}
+	if err := s.applyReleaseControl(r.Context(), st, repo, rt, pr.ChecksState, &holdReq); err != nil {
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	hold := releasetrain.Hold{Active: rt.ReleaseHold, RunID: holdReq.HoldRunID, SetByHub: holdReq.HoldSetByHub}
+	if ok, _ := releasetrain.CheckHold(hold, holdReq.Plan.RunIDFor(holdReq.Plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels))); !ok {
+		s.deny(w, r, mergeEv, http.StatusConflict, "release-train-blocked", "a release hold is active")
+		return
+	}
 	if !strings.EqualFold(pr.HeadSHA, details.HeadSHA) {
 		s.deny(w, r, mergeEv, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the approved %s", pr.Number, pr.HeadSHA, details.HeadSHA))
 		return
@@ -3545,6 +3606,10 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		Mode:          releasetrain.Mode(rt.Mode),
 		ReleaseHold:   rt.ReleaseHold,
 		HumanOverride: true,
+		HoldRunID:     holdReq.HoldRunID,
+		HoldSetByHub:  holdReq.HoldSetByHub,
+		Plan:          holdReq.Plan,
+		ChecksState:   holdReq.ChecksState,
 	}
 	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
 		s.failInternal(w, r, mergeEv, err)

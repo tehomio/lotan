@@ -509,3 +509,40 @@ func TestBridgeDeliversServerWakesAsStructuredExceptions(t *testing.T) {
 		})
 	}
 }
+
+// The hub's fleet version target reaches the supervisor's follower.
+func TestBridgeDeliversFleetTarget(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	got := make(chan *hubpb.FleetTarget, 1)
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address: hub.addr, SupervisorID: "sup-1", Host: "box-a",
+		Feed: NewFeed(), Dispatcher: &Dispatcher{Sink: newFakeSink(), Feed: NewFeed()},
+		OnFleetTarget: func(ft *hubpb.FleetTarget) { got <- ft },
+		BackoffMin:    10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	})
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+
+	hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_FleetTarget{
+		FleetTarget: &hubpb.FleetTarget{Version: "1.3.0", Generation: 4},
+	}}
+	select {
+	case ft := <-got:
+		if ft.GetVersion() != "1.3.0" || ft.GetGeneration() != 4 {
+			t.Fatalf("fleet target = %v", ft)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the fleet target")
+	}
+}

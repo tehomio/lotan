@@ -80,6 +80,12 @@ const (
 	AtRiskRelease    = "release"
 )
 
+// ReleaseRunFlowName is the flow of the hub's release controller wakes
+// (internal/hubsupervisor). A release run escalation names the run (or a
+// planned pull request) as its target, which is also the target ref of the
+// run's own approval cards: deciding such a card never settles it.
+const ReleaseRunFlowName = "release-run"
+
 // sev1Classes are the at-risk classes that alone make an escalation sev1.
 var sev1Classes = []string{AtRiskProduction, AtRiskData, AtRiskRedundancy, AtRiskSecurity}
 
