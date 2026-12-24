@@ -304,7 +304,7 @@ func TestDiscoverSameHostMergesHubPreferringLocalMetadata(t *testing.T) {
 }
 
 // Under strict worker auth token_file holds a worker token the Hub's
-// admin-only supervisor list refuses, so discovery sends HubTokenFile's.
+// supervisor list refuses, so discovery sends HubTokenFile's.
 func TestDiscoverSameHostSendsTheHubTokenFile(t *testing.T) {
 	home := testHome(t)
 	srv, _, auth := hubServer(t, http.StatusOK, &hubpb.SupervisorList{})
@@ -365,6 +365,40 @@ func TestDiscoverSameHostHubFailureIsNonFatalAndDisabledHubIsNotAsked(t *testing
 	})
 	if calls.Load() != 0 || len(d.Warnings) != 0 || len(d.Entries) != 1 {
 		t.Errorf("disabled hub: calls = %d, warnings = %v, entries = %v", calls.Load(), d.Warnings, ids(d.Entries))
+	}
+}
+
+// A token the Hub refuses the supervisor list (403) is never sent there
+// again by the same process: the refusal stays a warning on every call, and
+// a different token is asked afresh (lotan-ha3b9).
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The supervisor's own token answers every read its skills name
+func TestDiscoverSameHostAsksOnceWithATokenTheHubRefuses(t *testing.T) {
+	home := testHome(t)
+	srv, calls, _ := hubServer(t, http.StatusForbidden, nil)
+	server, _ := serverFor(t, home, true)
+	discover := func() Discovery {
+		return DiscoverSameHost(context.Background(), DiscoverOptions{
+			Home: home, LocalHost: testHost, Now: testNow, Server: server, HubURL: srv.URL,
+		})
+	}
+	for i := range 3 {
+		d := discover()
+		if len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0].Error(), "403") {
+			t.Fatalf("call %d: warnings = %v, want the 403 refusal", i+1, d.Warnings)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("hub asked %d times with the refused token, want once", n)
+	}
+	other := filepath.Join(home, "other.token")
+	if _, err := hubserver.LoadOrCreateToken(other); err != nil {
+		t.Fatal(err)
+	}
+	server.TokenFile = other
+	discover()
+	if n := calls.Load(); n != 2 {
+		t.Errorf("hub asked %d times after the token changed, want a second ask", n)
 	}
 }
 

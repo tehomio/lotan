@@ -429,8 +429,10 @@ which journals the agent's lifetime and forwards signals.
   Any other HTTP route, or an unknown or out-of-scope repository, gets
   `403`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
-  to the token's repositories; the repository and client lists are filtered
-  to them. An admin token minted with named repositories is held to them too.
+  to the token's repositories (`supervisorAdmitted` in
+  `internal/hubserver/auth.go`). The repository, client, lease, approval,
+  audit, and supervisor list reads return only rows the token covers. A
+  `hub_repo_id` outside the token's scope gets `403`. An admin token minted with named repositories is held to them too.
   `requireAuth` sends it through `scopedAdminAdmitted` (`internal/hubserver/auth.go`),
   which classifies every `/api/v1/` route and refuses a route without a rule.
   Repository, client, lease, and supervisor routes need the target in the
@@ -1688,6 +1690,14 @@ unavailable instead of running the agent unsandboxed.
 - **Supervisor hub credential fallback.** When no supervisor token file is
   configured inside the supervisor runtime, `internal/cli` falls back to the
   admin token order. It prints one warning per process to stderr.
+- **Supervisor denied reads.** Inside the supervisor runtime, a hub `GET`
+  refused with `403` fails that read and records a deduplicated
+  `hub-read-denied` escalation per route and repository, with item ids
+  collapsed (`internal/cli/supervisor_denied_read.go`). This covers both the
+  supervisor verbs and the runtime's flow-tick reads.
+  A failed escalation write is a warning. `internal/supervisor` remembers a
+  token the hub refused the supervisor list for the process lifetime. It warns
+  and does not ask the hub again with that token.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
 - **Disk hygiene.** A disk pass that cannot measure becomes a report error and
