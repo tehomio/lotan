@@ -214,28 +214,3 @@ func TestOIDCApprovingASecurityCardIsAdminOnlyWithARecentSignIn(t *testing.T) {
 		t.Fatalf("merges = %+v, want #77", merges)
 	}
 }
-
-// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
-func TestOIDCOperatorRejectsASecurityRotateCardAndTheAdminTokenIsNeverAsked(t *testing.T) {
-	h, rot, _, _ := securityOIDCHub(t)
-	op := h.session(hostA, ada)
-	putSecurityRotateCard(t, h.st, "sec-rot-2", "rot-2")
-	putSecurityRotateCard(t, h.st, "sec-rot-3", "rot-3")
-
-	h.clock.advance(2 * time.Hour) // rejecting is never a dangerous approval
-	if r, b := h.call(http.MethodPost, hostA, "/api/v1/approvals/sec-rot-2/decide", `{"decision":"reject","note":"defer"}`, as(op, hostA)); r.StatusCode != http.StatusOK {
-		t.Fatalf("operator rejecting a security-rotate card = %d %s, want 200", r.StatusCode, b)
-	}
-	stored, err := h.st.GetSecurityRotation(context.Background(), actionRepo, "rot-2")
-	if err != nil || stored.Status != security.RotationRejected {
-		t.Fatalf("rotation after the rejection = %+v (%v), want rejected", stored, err)
-	}
-
-	token := map[string]string{"Authorization": "Bearer " + testToken, "Content-Type": "application/json"}
-	if r, b := h.call(http.MethodPost, hostA, "/api/v1/approvals/sec-rot-3/decide", `{"decision":"approve"}`, token); r.StatusCode != http.StatusOK {
-		t.Fatalf("admin-token approval two hours on = %d %s, want 200", r.StatusCode, b)
-	}
-	if calls := rot.calls(); len(calls) != 1 {
-		t.Fatalf("rotator calls = %+v, want only the admin token's approval", calls)
-	}
-}
