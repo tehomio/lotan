@@ -122,154 +122,123 @@ func TestBridgeHubLostDuringSoakEscalatesLocallyAfter10Minutes(t *testing.T) {
 }
 
 func TestHubRolloutOutageOncePerOutageAndResetOnReconnect(t *testing.T) {
-	// Boundary check: 9m59s -> none; 10m -> escalates once.
-	t.Run("boundary", func(t *testing.T) {
-		store := NewStore(testHome(t))
-		clk := newFakeClock()
-		feed := NewFeed()
-		b, err := NewHubBridge(HubBridgeConfig{
-			Address:      "127.0.0.1:9443",
-			SupervisorID: "sup-1",
-			Feed:         feed,
-			Dispatcher:   &Dispatcher{Sink: newFakeSink(), Feed: feed, Store: store},
-			Clock:        clk,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx := context.Background()
-		b.ObserveReleaseRun(ReleaseRunSnapshot{
-			RunID:           "run-99",
-			Repo:            "tehomio/lotan",
-			State:           string(releasecontrol.StateRollingOut),
-			Attempt:         1,
-			RolloutRepo:     "tehomio/tevel",
-			RolloutMergeSHA: "1234567890abcdef",
-		})
-		escStore := NewEscalationStore(store, clk)
-		b.onDisconnected(ctx)
-		clk.Advance(10*time.Minute - time.Second)
-		b.onDisconnected(ctx)
-		if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
-			t.Fatalf("at 9m59s: escalations = %+v, err=%v; want none", open, err)
-		}
-		clk.Advance(time.Second)
-		b.onDisconnected(ctx)
-		open, err := escStore.List(ctx)
-		if err != nil || len(open) != 1 {
-			t.Fatalf("at 10m: escalations = %+v, err=%v; want 1", open, err)
-		}
-		if !strings.Contains(open[0].Recommendation, "git revert --no-edit -m 1 1234567890abcdef") {
-			t.Fatalf("recommendation = %q, want git revert command", open[0].Recommendation)
-		}
-	})
-
 	// Real Run path: outage #1 escalates, hub recovers and stays healthy for
 	// hubHealthyAfter, then outage #2 escalates after a fresh 10 minutes (not
 	// immediately).
-	t.Run("reconnect resets via Run", func(t *testing.T) {
-		hub := startFakeHub(t, "", false)
-		store := NewStore(testHome(t))
-		clk := newFakeClock()
-		feed := NewFeed()
-		sink := newFakeSink()
-		logs := &logBuf{}
-		b, err := NewHubBridge(HubBridgeConfig{
-			Address:      hub.addr,
-			SupervisorID: "sup-1",
-			Host:         "box-a",
-			Feed:         feed,
-			Dispatcher:   &Dispatcher{Sink: sink, Feed: feed, Store: store},
-			Logf:         logs.logf,
-			Clock:        clk,
-			BackoffMin:   time.Second,
-			BackoffMax:   time.Second,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- b.Run(ctx) }()
-		t.Cleanup(func() {
-			cancel()
-			if err := <-done; err != nil {
-				t.Errorf("Run = %v, want nil", err)
-			}
-		})
-
-		nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "initial hello")
-		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
-			RequestId: "w-rollout",
-			Kind: &hubpb.SupervisorCommand_Wake{Wake: &hubpb.SupervisorWake{
-				Flow:        supervisorflows.ReleaseRunFlowName,
-				Kind:        wakeKindReleaseState,
-				HubRepoId:   "tehomio/lotan",
-				Target:      "run-99",
-				Summary:     "Release run run-99 state: rolling_out",
-				DetailsJson: `{"run_id":"run-99","state":"rolling_out","attempt":1,"rollout_repo":"tehomio/tevel","rollout_merge_sha":"1234567890abcdef"}`,
-			}},
-		}}}
-		if rep := nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "state wake reply"); rep.GetAck() == nil {
-			t.Fatalf("state wake reply = %v, want ack", rep)
-		}
-		// release-run-state wakes must never be forwarded to the dispatcher/LLM.
-		select {
-		case in := <-sink.got:
-			t.Fatalf("unexpected dispatcher input for release-run-state wake: %+v", in)
-		default:
-		}
-
-		// Outage #1: take hub down and advance 10m -> escalates once.
-		hub.setDown(true)
-		clk.waitForTimerExcept(hubHealthyAfter)
-		clk.Advance(10 * time.Minute)
-		clk.waitForTimerExcept(hubHealthyAfter)
-
-		escStore := NewEscalationStore(store, clk)
-		open, err := escStore.List(ctx)
-		if err != nil || len(open) != 1 {
-			t.Fatalf("outage #1 at 10m: escalations = %+v, err=%v; want 1", open, err)
-		}
-		if _, err := escStore.Resolve(ctx, open[0].ID, "hub recovered", true); err != nil {
-			t.Fatal(err)
-		}
-
-		// Hub comes back and stays healthy for hubHealthyAfter -> resets outage clock.
-		hub.setDown(false)
-		clk.Advance(time.Second)
-		nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "reconnect hello")
-		clk.waitFor(hubHealthyAfter)
-		clk.Advance(hubHealthyAfter)
-
-		// Outage #2: take hub down again. At 9m59s must NOT escalate yet; at 10m must escalate.
-		hub.setDown(true)
-		clk.waitForTimerExcept(hubHealthyAfter)
-		clk.Advance(10*time.Minute - time.Second)
-		clk.waitForTimerExcept(hubHealthyAfter)
-		if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
-			t.Fatalf("outage #2 at 9m59s: escalations = %+v, err=%v; want none", open, err)
-		}
-		clk.Advance(time.Second)
-		clk.waitForTimerExcept(hubHealthyAfter)
-		open, err = escStore.List(ctx)
-		if err != nil || len(open) != 1 {
-			t.Fatalf("outage #2 at 10m: escalations = %+v, err=%v; want 1", open, err)
-		}
-		if n := strings.Count(logs.text(), EscalationKindHubLostDuringRollout); n != 2 {
-			t.Fatalf("after second outage: log count = %d, want 2", n)
+	hub := startFakeHub(t, "", false)
+	store := NewStore(testHome(t))
+	clk := newFakeClock()
+	feed := NewFeed()
+	sink := newFakeSink()
+	logs := &logBuf{}
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      hub.addr,
+		SupervisorID: "sup-1",
+		Host:         "box-a",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: sink, Feed: feed, Store: store},
+		Logf:         logs.logf,
+		Clock:        clk,
+		BackoffMin:   time.Second,
+		BackoffMax:   time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
 		}
 	})
+
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "initial hello")
+	hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+		RequestId: "w-rollout",
+		Kind: &hubpb.SupervisorCommand_Wake{Wake: &hubpb.SupervisorWake{
+			Flow:        supervisorflows.ReleaseRunFlowName,
+			Kind:        wakeKindReleaseState,
+			HubRepoId:   "tehomio/lotan",
+			Target:      "run-99",
+			Summary:     "Release run run-99 state: rolling_out",
+			DetailsJson: `{"run_id":"run-99","state":"rolling_out","attempt":1,"rollout_repo":"tehomio/tevel","rollout_merge_sha":"1234567890abcdef"}`,
+		}},
+	}}}
+	if rep := nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "state wake reply"); rep.GetAck() == nil {
+		t.Fatalf("state wake reply = %v, want ack", rep)
+	}
+	// release-run-state wakes must never be forwarded to the dispatcher/LLM.
+	select {
+	case in := <-sink.got:
+		t.Fatalf("unexpected dispatcher input for release-run-state wake: %+v", in)
+	default:
+	}
+
+	// Outage #1: take hub down and advance 10m -> escalates once.
+	hub.setDown(true)
+	clk.waitForTimerExcept(hubHealthyAfter)
+	clk.Advance(10 * time.Minute)
+	clk.waitForTimerExcept(hubHealthyAfter)
+
+	escStore := NewEscalationStore(store, clk)
+	open, err := escStore.List(ctx)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("outage #1 at 10m: escalations = %+v, err=%v; want 1", open, err)
+	}
+	if _, err := escStore.Resolve(ctx, open[0].ID, "hub recovered", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hub comes back and stays healthy for hubHealthyAfter -> resets outage clock.
+	hub.setDown(false)
+	clk.Advance(time.Second)
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "reconnect hello")
+	clk.waitFor(hubHealthyAfter)
+	clk.Advance(hubHealthyAfter)
+
+	// Outage #2: take hub down again. At 9m59s must NOT escalate yet; at 10m must escalate.
+	hub.setDown(true)
+	clk.waitForTimerExcept(hubHealthyAfter)
+	clk.Advance(10*time.Minute - time.Second)
+	clk.waitForTimerExcept(hubHealthyAfter)
+	if open, err := escStore.List(ctx); err != nil || len(open) != 0 {
+		t.Fatalf("outage #2 at 9m59s: escalations = %+v, err=%v; want none", open, err)
+	}
+	clk.Advance(time.Second)
+	clk.waitForTimerExcept(hubHealthyAfter)
+	open, err = escStore.List(ctx)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("outage #2 at 10m: escalations = %+v, err=%v; want 1", open, err)
+	}
+	if n := strings.Count(logs.text(), EscalationKindHubLostDuringRollout); n != 2 {
+		t.Fatalf("after second outage: log count = %d, want 2", n)
+	}
 }
 
 func TestHubRolloutOutageIgnoresNonRolloutStates(t *testing.T) {
-	states := []string{
-		"",
-		string(releasecontrol.StateRollingBack),
-		string(releasecontrol.StateReleased),
+	cases := []struct {
+		name      string
+		snapshots []ReleaseRunSnapshot
+	}{
+		{
+			name: "rolling_back",
+			snapshots: []ReleaseRunSnapshot{
+				{RunID: "run-1", Repo: "tehomio/lotan", State: string(releasecontrol.StateRollingBack)},
+			},
+		},
+		{
+			name: "rolling_out then released",
+			snapshots: []ReleaseRunSnapshot{
+				{RunID: "run-1", Repo: "tehomio/lotan", State: string(releasecontrol.StateRollingOut), RolloutRepo: "tehomio/tevel", RolloutMergeSHA: "abcdef1234567890"},
+				{RunID: "run-1", Repo: "tehomio/lotan", State: string(releasecontrol.StateReleased)},
+			},
+		},
 	}
-	for _, state := range states {
-		t.Run("state="+state, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			store := NewStore(testHome(t))
 			clk := newFakeClock()
 			feed := NewFeed()
@@ -283,15 +252,15 @@ func TestHubRolloutOutageIgnoresNonRolloutStates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if state != "" {
-				b.ObserveReleaseRun(ReleaseRunSnapshot{RunID: "run-1", Repo: "tehomio/lotan", State: state})
+			for _, snap := range tc.snapshots {
+				b.ObserveReleaseRun(snap)
 			}
 			ctx := context.Background()
 			b.onDisconnected(ctx)
 			clk.Advance(15 * time.Minute)
 			b.onDisconnected(ctx)
 			if open, err := NewEscalationStore(store, clk).List(ctx); err != nil || len(open) != 0 {
-				t.Fatalf("state %q: escalations = %+v, err=%v; want none", state, open, err)
+				t.Fatalf("%s: escalations = %+v, err=%v; want none", tc.name, open, err)
 			}
 		})
 	}

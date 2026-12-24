@@ -237,7 +237,10 @@ invalid-release-run-state`) until an admin cancels it.
   locally cached release run state (`runtime-state.json`); after 10 minutes
   unreachable while a known run is `rolling_out` or `soaking`, the supervisor
   raises a local `sev1` escalation (`hub-lost-during-rollout`) once per outage
-  with the rollout `git revert` command, resetting on reconnect.
+  with the rollout `git revert` command, resetting on reconnect. Supervisors
+  older than this change treat the `release-run-state` wake as an ordinary wake
+  (an extra supervisor turn per state change), so the supervisor fleet should
+  be on this version before release control is switched on (`lotan-cxpa7.15`).
   That freeze (`release-step-failed`) and every `release-needs-human` wake
   carry `at_risk: [release]` and `blocking`, so each is a sev1
   `needs_decision` escalation that counts as needs-you. Each failure of the

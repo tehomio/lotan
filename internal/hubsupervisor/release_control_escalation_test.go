@@ -255,38 +255,6 @@ func TestAReleaseRunsMissingDiagnosisReopensOnceItsFixPRClosesUnmerged(t *testin
 	}
 }
 
-type wakeBridgeHub struct {
-	hubpb.UnimplementedHubServiceServer
-	in  chan *hubpb.SupervisorConnectRequest
-	out chan *hubpb.SupervisorConnectResponse
-}
-
-func (h *wakeBridgeHub) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.SupervisorConnectRequest, hubpb.SupervisorConnectResponse]) error {
-	go func() {
-		for {
-			m, err := stream.Recv()
-			if err != nil {
-				return
-			}
-			h.in <- m
-		}
-	}()
-	for {
-		select {
-		case m := <-h.out:
-			if err := stream.Send(m); err != nil {
-				return err
-			}
-		case <-stream.Context().Done():
-			return nil
-		}
-	}
-}
-
-type nopInputSink struct{}
-
-func (nopInputSink) Send(context.Context, supervisorrun.Input) error { return nil }
-
 // TestReleaseControlEmitsRolloutAndTerminalStateWakesForSupervisorOutage pins
 // the hub-to-supervisor wire contract via hubsupervisor.WakeOf: the release
 // controller emits release-run-state wakes on entering rolling_out, on rollout
@@ -409,8 +377,10 @@ func TestReleaseControlEmitsRolloutAndTerminalStateWakesForSupervisorOutage(t *t
 	})
 
 	// Wait for hello.
+	helloCtx, helloCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer helloCancel()
 	for {
-		if m := <-hub.in; m.GetHello() != nil {
+		if m := hub.recv(t, helloCtx, "hello"); m.GetHello() != nil {
 			break
 		}
 	}
@@ -420,8 +390,10 @@ func TestReleaseControlEmitsRolloutAndTerminalStateWakesForSupervisorOutage(t *t
 			RequestId: reqID,
 			Kind:      &hubpb.SupervisorCommand_Wake{Wake: hubsupervisor.WakeOf(e.Normalize(hubsupervisor.ReleaseRunFlowName, g.clk.now()))},
 		}}}
+		replyCtx, replyCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer replyCancel()
 		for {
-			if rep := (<-hub.in).GetReply(); rep != nil && rep.GetRequestId() == reqID {
+			if rep := hub.recv(t, replyCtx, "reply to "+reqID).GetReply(); rep != nil && rep.GetRequestId() == reqID {
 				if rep.GetAck() == nil {
 					t.Fatalf("reply to %s = %v, want ack", reqID, rep)
 				}
