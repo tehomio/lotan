@@ -8,8 +8,13 @@ import (
 
 // Secret-scanner classification. A result from a secret scanner, or one whose
 // rule names a credential, is a secret_leak and keeps no free text near the
-// match. Everything else only keeps a matched snippet when the producing tool
-// is positively known not to be a secret scanner.
+// match. For a tool known to be a static analyser (CodeQL, Semgrep, gosec, ...)
+// a credential word alone is not enough: the rule must also state an exposure
+// (hard-coded, embedded, leaked, exposed, plaintext), be a secrets-ruleset rule,
+// or carry CWE-798/259. Whatever its kind, a result with a credential word in
+// its rule keeps no snippet, quoted message or free-text detail. Everything
+// else only keeps a matched snippet when the producing tool is positively
+// known not to be a secret scanner.
 
 // secretScannerRE matches a tool or source name (lowercased, with spaces,
 // dashes, dots and underscores removed) that belongs to a secret scanner.
@@ -25,6 +30,17 @@ var secretSegments = map[string]bool{
 	"key": true, "keys": true, "pat": true, "pats": true, "pwd": true,
 	"cred": true, "creds": true, "apikey": true,
 }
+
+// exposureQualifierRE matches a rule id, name or tag segment stating that a
+// credential is exposed, in any separator style (hardcoded_password,
+// hard-coded-credentials).
+var exposureQualifierRE = regexp.MustCompile(`(?i)hard[-_. ]?coded|embedded|leaked|exposed|plain[-_. ]?text`)
+
+// cweCredentialRE matches CWE-798 (hard-coded credentials) and CWE-259
+// (hard-coded password) wherever they appear in a tag or identifier.
+var cweCredentialRE = regexp.MustCompile(`(?i)cwe[-_]?(?:798|259)(?:\D|$)`)
+
+var ruleSegmentSplitRE = regexp.MustCompile(`[./:\\]+`)
 
 var camelBoundaryRE = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 
@@ -79,6 +95,43 @@ func IsSecretName(s string) bool {
 		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9')
 	}) {
 		if secretSegments[strings.ToLower(seg)] {
+			return true
+		}
+	}
+	return false
+}
+
+// exposedCredentialName reports whether a rule id, rule name or tag that is
+// already known to name a credential also states an exposure: CWE-798/259, an
+// exposure qualifier in the same string, a "secrets" or "secret" path segment
+// (Semgrep's secrets ruleset, a CodeQL "secret" tag), or a "detected-...-key"
+// style segment. For a known static-analysis tool only these make a credential
+// word a secret leak: "missing-token-validation" or "insufficient-password-hash"
+// name a credential without exposing one.
+func exposedCredentialName(s string) bool {
+	if cweCredentialRE.MatchString(s) {
+		return true
+	}
+	if !IsSecretName(s) {
+		return false
+	}
+	if exposureQualifierRE.MatchString(s) {
+		return true
+	}
+	for _, seg := range ruleSegmentSplitRE.Split(strings.ToLower(s), -1) {
+		if seg == "secret" || seg == "secrets" || (strings.HasPrefix(seg, "detected") && IsSecretName(seg)) {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionsCredential reports whether any of the rule metadata strings names a
+// credential word. Used for the second line of defence, which applies to every
+// result whatever its tool or classification.
+func mentionsCredential(ss ...string) bool {
+	for _, s := range ss {
+		if IsSecretName(s) {
 			return true
 		}
 	}
@@ -209,17 +262,24 @@ func detailRuleIDs(detail map[string]string) []string {
 
 // ScrubDetail returns the detail a finding may keep. A secret leak, and any
 // finding from a secret scanner, keeps none. A finding from a tool that is not
-// known to be a non-secret tool, or whose rule is unresolved (no rule id and
-// no rule-identifying detail key), keeps only structuralDetailKeys. The rest
-// is scrubbed. The input is not modified.
+// known to be a non-secret tool, whose rule is unresolved (no rule id and no
+// rule-identifying detail key), or whose rule id names a credential (second
+// line of defence, any kind but cve), keeps only structuralDetailKeys. The
+// rest is scrubbed. The input is not modified.
 func ScrubDetail(kind Kind, source, ruleID string, detail map[string]string) map[string]string {
+	return scrubDetail(kind, source, ruleID, detail, false)
+}
+
+func scrubDetail(kind Kind, source, ruleID string, detail map[string]string, credWord bool) map[string]string {
 	if len(detail) == 0 || kind == KindSecretLeak || IsSecretScanner(source) || detailIsSecretScanner(detail) {
 		return nil
 	}
 	// A rule that cannot be identified may be the credential rule its text
 	// matched: trust no free-text key, even for a known tool.
-	resolved := strings.TrimSpace(ruleID) != "" || len(detailRuleIDs(detail)) > 0
-	known := resolved && detailKnownNonSecret(detail)
+	ruleIDs := detailRuleIDs(detail)
+	resolved := strings.TrimSpace(ruleID) != "" || len(ruleIDs) > 0
+	credWord = credWord || mentionsCredential(append([]string{ruleID}, ruleIDs...)...)
+	known := resolved && (!credWord || kind == KindCVE) && detailKnownNonSecret(detail)
 	out := make(map[string]string, len(detail))
 	for k, v := range detail {
 		if len(out) == MaxDetailEntries {
@@ -264,13 +324,30 @@ func isSecretResult(f Finding) bool {
 		// ids are never matched against credential names for a cve.
 		return false
 	}
-	if IsSecretName(f.RuleID) || IsSecretName(f.SecretType) {
-		return true
+	known := knownToolFinding(f)
+	names := append([]string{f.RuleID, f.SecretType}, detailRuleIDs(f.Detail)...)
+	for _, n := range names {
+		if IsSecretName(n) && (!known || exposedCredentialName(n)) {
+			return true
+		}
 	}
-	for _, id := range detailRuleIDs(f.Detail) {
-		if IsSecretName(id) {
+	for k, v := range f.Detail {
+		if squashName(k) == "cwe" && (cweCredentialRE.MatchString(v) || credentialCWERE.MatchString(strings.TrimSpace(v))) {
 			return true
 		}
 	}
 	return false
+}
+
+// knownToolFinding reports whether the tool behind f is known not to be a
+// secret scanner: every tool its detail names, or, with none named, its
+// source.
+func knownToolFinding(f Finding) bool {
+	_, hinted := detailTools(f.Detail)
+	for _, v := range hinted {
+		if strings.TrimSpace(v) != "" {
+			return detailKnownNonSecret(f.Detail)
+		}
+	}
+	return IsKnownNonSecretTool(f.Source)
 }

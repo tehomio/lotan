@@ -116,6 +116,13 @@ func ScrubFinding(f Finding) Finding {
 	}
 	out.Schema = SchemaFinding
 	out.Title = s(f.Title, MaxTitleBytes)
+	// Second line of defence: whatever the kind or tool, a result whose rule
+	// names a credential keeps neither free-text detail nor the producer's
+	// title, which may quote the match. A cve is an advisory, not a result.
+	credWord := out.Kind != KindCVE && mentionsCredential(append([]string{f.RuleID, f.SecretType}, detailRuleIDs(f.Detail)...)...)
+	if credWord {
+		out.Title = s(firstNonEmpty(f.RuleID, f.SecretType, firstNonEmpty(detailRuleIDs(f.Detail)...), "Security finding"), MaxTitleBytes)
+	}
 	if out.Kind == KindSecretLeak {
 		// The producer's title may quote the match, whether or not it already
 		// filed a secret leak; name only the rule or secret type.
@@ -139,7 +146,7 @@ func ScrubFinding(f Finding) Finding {
 		}
 		out.Aliases = append(out.Aliases, s(a, MaxFieldBytes))
 	}
-	out.Detail = ScrubDetail(out.Kind, f.Source, f.RuleID, f.Detail)
+	out.Detail = scrubDetail(out.Kind, f.Source, f.RuleID, f.Detail, credWord)
 	return out
 }
 

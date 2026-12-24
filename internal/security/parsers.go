@@ -454,9 +454,12 @@ const maxSnippetBytes = 256
 
 // parseSARIF reads a SARIF 2.1.0 log. A result is a secret leak when the run's
 // tool driver is a secret scanner (gitleaks, trufflehog, detect-secrets, ...)
-// or when its rule id, name or tags name a credential; it then keeps only
-// coordinates: no snippet and no message text, because both can quote the
-// match. For every other result the region snippet is kept only when the
+// or when its rule id, name or tags name a credential (for a driver known to
+// be a static-analysis tool, only when the rule also states an exposure or
+// CWE-798/259); it then keeps only coordinates: no snippet and no message
+// text, because both can quote the match. A result whose rule mentions a
+// credential but is not a leak (a missing CSRF token check) keeps neither
+// either. For every other result the region snippet is kept only when the
 // driver is positively known not to be a secret scanner, and the message is
 // only used as the title under the same condition.
 func parseSARIF(data []byte) ([]Finding, error) {
@@ -485,7 +488,16 @@ func parseSARIF(data []byte) ([]Finding, error) {
 			// refers to: keep no message text and no snippet, even for a known
 			// tool.
 			trusted := known && resolved
-			secret := scanner || isSecretRule(ruleID, rule, res.Properties)
+			// A known static-analysis tool's rule naming a credential is a
+			// leak only when it also states an exposure. Whatever the
+			// classification, a result whose rule mentions a credential
+			// keeps neither snippet nor message text: both can quote the
+			// match.
+			named := isSecretRule(ruleID, rule, res.Properties)
+			secret := scanner || (named && (!known || isExposedRule(ruleID, rule, res.Properties)))
+			credWord := named || mentionsCredential(append([]string{ruleID, rule.Name, rule.ShortDescription.Text, rule.FullDescription.Text},
+				append(append([]string(nil), rule.Properties.Tags...), res.Properties.Tags...)...)...)
+			trusted = trusted && !credWord
 			f := Finding{
 				Kind:     KindSAST,
 				Severity: sarifSeverity(res, rule),
@@ -510,7 +522,8 @@ func parseSARIF(data []byte) ([]Finding, error) {
 			case trusted:
 				f.Title = firstNonEmpty(firstLine(res.Message.Text), rule.ShortDescription.Text, ruleID)
 			default:
-				// An unknown tool's message may quote a matched value.
+				// An unknown tool's message, or any message of a rule that
+				// mentions a credential, may quote a matched value.
 				f.Title = firstNonEmpty(rule.ShortDescription.Text, ruleID)
 			}
 			if strings.TrimSpace(f.Title) == "" {
@@ -621,6 +634,32 @@ func isSecretRule(id string, rule sarifRule, resProps sarifProps) bool {
 		}
 	}
 	return false
+}
+
+// isExposedRule reports whether a rule that names a credential also states an
+// exposure (see exposedCredentialName): the id, name or a tag carries a
+// qualifier, secrets-ruleset path or CWE-798/259, a CWE relationship says so,
+// or, when neither id, name nor tags name a credential, the description
+// describes an exposed credential (gosec G101 names none in its id).
+func isExposedRule(id string, rule sarifRule, resProps sarifProps) bool {
+	tags := append(append([]string(nil), rule.Properties.Tags...), resProps.Tags...)
+	if exposedCredentialName(id) || exposedCredentialName(rule.Name) {
+		return true
+	}
+	named := IsSecretName(id) || IsSecretName(rule.Name)
+	for _, t := range tags {
+		if exposedCredentialName(t) {
+			return true
+		}
+		named = named || IsSecretName(t)
+	}
+	for _, rel := range rule.Relationships {
+		if strings.EqualFold(strings.TrimSpace(rel.Target.ToolComponent.Name), "CWE") &&
+			credentialCWERE.MatchString(strings.TrimSpace(rel.Target.ID)) {
+			return true
+		}
+	}
+	return !named && (describesExposedCredential(rule.ShortDescription.Text) || describesExposedCredential(rule.FullDescription.Text))
 }
 
 // sarifSeverity maps a result to a Severity: a numeric security-severity

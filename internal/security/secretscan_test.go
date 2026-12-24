@@ -73,7 +73,7 @@ func TestParseSARIFRuleNamingACredentialIsSecretLeak(t *testing.T) {
 	secretIDs := []string{"stripe-access-token", "github-pat", "GitHubPAT", "ssh-key", "js/hardcoded-password", "jwt-none-alg", "aws-credentials", "generic-api-key", "AWS_SECRET"}
 	plainIDs := []string{"js/xss", "go/path-traversal", "keyboard-shortcut", "patch-level", "py/sql-injection"}
 	for _, id := range append(append([]string{}, secretIDs...), plainIDs...) {
-		in := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL"}},"results":[
+		in := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"custom-analyzer"}},"results":[
 		  {"ruleId":%q,"message":{"text":"found %s"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"x = '%s'"}}}}]}]}]}`,
 			id, fakeShopifyToken, fakeShopifyToken)
 		got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
@@ -89,11 +89,43 @@ func TestParseSARIFRuleNamingACredentialIsSecretLeak(t *testing.T) {
 		}
 		assertNoSecrets(t, marshal(t, got), fakeShopifyToken)
 	}
+	// A known static-analysis tool needs an exposure qualifier or CWE-798/259.
 	tagged := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL","rules":[{"id":"x/y","properties":{"tags":["security","external/cwe/cwe-798"]}}]}},"results":[
 	  {"ruleId":"x/y","message":{"text":"m"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1}}}]}]}]}`
 	if got, err := Parse(SourceSARIF, []byte(tagged), ParseOptions{}); err != nil || got[0].Kind != KindSecretLeak {
 		t.Fatalf("CWE-798 tag: %+v, %v", got, err)
 	}
+}
+
+func TestKnownSASTRulesNamingACredentialWithoutExposureStaySASTAndEchoNothing(t *testing.T) {
+	for tool, ids := range map[string][]string{
+		"CodeQL":  {"js/missing-token-validation", "cs/web/missing-token-validation", "js/insufficient-password-hash", "js/jwt-missing-verification"},
+		"Semgrep": {"python.django.security.audit.unvalidated-password.unvalidated-password", "password-reset-without-rate-limit"},
+	} {
+		for _, id := range ids {
+			in := fmt.Sprintf(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":%q,"rules":[{"id":%q,"shortDescription":{"text":"CSRF token not validated"},"properties":{"tags":["security","external/cwe/cwe-352"]}}]}},"results":[
+			  {"ruleId":%q,"message":{"text":"found %s"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"x = '%s'"}}}}]}]}]}`,
+				tool, id, id, unshapedSecret, unshapedSecret)
+			got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r"})
+			if err != nil || len(got) != 1 || got[0].Kind != KindSAST {
+				t.Fatalf("%s %s: %+v %v", tool, id, got, err)
+			}
+			if got[0].Detail["snippet"] != "" {
+				t.Errorf("%s %s kept a snippet: %v", tool, id, got[0].Detail)
+			}
+			assertNoSecrets(t, marshal(t, got), unshapedSecret)
+		}
+	}
+	// A generic finding from a known tool with a credential rule that stays
+	// sast keeps no free text and no producer title.
+	f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityHigh, Title: "token " + unshapedSecret, Source: "ci", RuleID: "js/missing-token-validation",
+		Detail: map[string]string{"tool": "CodeQL", "snippet": unshapedSecret, "message": unshapedSecret}})
+	if f.Kind != KindSAST || len(f.Detail) != 1 || f.Title != "js/missing-token-validation" {
+		t.Fatalf("finding = %+v", f)
+	}
+	assertNoSecrets(t, marshal(t, f), unshapedSecret)
+	shown := ScrubDetailJSON("sast", "ci", "js/missing-token-validation", `{"tool":"CodeQL","snippet":"`+unshapedSecret+`"}`)
+	assertNoSecrets(t, marshal(t, shown), unshapedSecret)
 }
 
 func TestParseSARIFKeepsNoSnippetOrMessageUnlessToolIsKnownNotASecretScanner(t *testing.T) {
