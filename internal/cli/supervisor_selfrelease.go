@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,8 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/election"
 	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/hubclient"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/repos"
@@ -93,6 +96,9 @@ func runSupervisorSelfReleaseRun(argv []string, opts options, stdout, stderr io.
 	logf := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor self-release run: %s\n", config.Program, term.ScrubTerminalText(fmt.Sprintf(format, args...)))
 	}
+	if err := refuseHubControlledSelfRelease(cfg, server, logf, stderr); err != nil {
+		return fail(err)
+	}
 	kit, err := newSupervisorFlowKit(cfg, home, server, logf, stderr)
 	if err != nil {
 		return fail(err)
@@ -140,6 +146,58 @@ func runSupervisorSelfReleaseRun(argv []string, opts options, stdout, stderr io.
 		return exitOK
 	}
 	return exitError
+}
+
+// refuseHubControlledSelfRelease is the one-release-path rule of
+// supervisor-release-control: when lotan-server controls the source
+// repository's releases (`[repos."<id>".release_control] enabled`), the local
+// flow must not cut a tag, and the error names the hub's release run as the
+// way to release. It runs before the flow is built, so nothing is fetched,
+// tagged or installed.
+//
+// A host without [server], a source repository the hub cannot be asked about
+// (no git remote) and an older hub without the release run routes have no hub
+// control to defer to. A hub that is configured but cannot answer fails
+// closed: the refusal has to hold when the hub is the thing being released.
+func refuseHubControlledSelfRelease(cfg config.Config, server config.Server, logf func(string, ...any), stderr io.Writer) error {
+	hub, err := newHubAPIClient(server, logf, stderr)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether lotan-server controls releases: %w", err)
+	}
+	if hub == nil {
+		return nil
+	}
+	repoID, err := selfReleaseHubRepoID(cfg)
+	if err != nil || repoID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), releaseOwnerTimeout)
+	defer cancel()
+	list, err := listReleaseRuns(ctx, hub, repoID, 1)
+	var refused *hubActionError
+	switch {
+	case errors.As(err, &refused) && (isUnsupportedReleaseOwnerRoute(refused) || refused.status == http.StatusNotFound):
+		return nil
+	case err != nil:
+		return fmt.Errorf("cannot tell whether lotan-server controls releases of %s (refusing so no second release path opens): %w", repoID, err)
+	case !list.ControlEnabled:
+		return nil
+	}
+	return fmt.Errorf("lotan-server controls releases of %[1]s: no tag was created; release through the hub's release run (`%[2]s release run status --hub-repo %[1]s`)", repoID, config.Program)
+}
+
+// selfReleaseHubRepoID is the hub repository id of the flow's source
+// repository: the checkout's own id inside it, else the one its git remote
+// names. It is empty when the repository has neither.
+func selfReleaseHubRepoID(cfg config.Config) (string, error) {
+	source := cfg.Supervisor.SelfRelease.SourceRepo
+	if source == "" || source == cfg.RepoRoot {
+		if cfg.RepoRoot == "" {
+			return "", nil
+		}
+		return hubRepoIDFor(cfg)
+	}
+	return hubdispatch.CanonicalRepoID(hubclient.RepoName(context.Background(), source), "", 0, ""), nil
 }
 
 var releaseTagRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)

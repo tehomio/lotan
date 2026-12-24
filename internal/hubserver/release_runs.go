@@ -272,7 +272,9 @@ func redactStepDetail(raw string) json.RawMessage {
 }
 
 // handleReleaseRunList serves GET /api/v1/repos/{repoId}/release-runs
-// (?state=<s>[,<s>...], ?limit=): the repository's runs, newest first.
+// (?state=<s>[,<s>...], ?limit=): the repository's runs, newest first, and
+// whether its releases run under release control ("controlEnabled"; the
+// local self-release refusal reads it).
 func (s *Server) handleReleaseRunList(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.readRepo(w, r)
 	if !ok {
@@ -304,7 +306,9 @@ func (s *Server) handleReleaseRunList(w http.ResponseWriter, r *http.Request) {
 	for _, run := range runs {
 		out = append(out, newReleaseRunView(run))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"schema": ReleaseRunSchema, "hubRepoId": repo.HubRepoID, "runs": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"schema": ReleaseRunSchema, "hubRepoId": repo.HubRepoID, "controlEnabled": s.releaseControlEnabled(repo), "runs": out,
+	})
 }
 
 // releaseRun resolves {runId} within repo; on failure it has written a 404

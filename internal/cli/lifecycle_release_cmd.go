@@ -54,6 +54,8 @@ func runReleaseSubcommand(argv []string, opts options, stdout, stderr io.Writer)
 		switch argv[0] {
 		case releaseOwnerSubcommand:
 			return runReleaseOwner(argv[1:], opts, stdout, stderr)
+		case releaseRunVerb:
+			return runReleaseRun(argv[1:], opts, stdout, stderr)
 		case releasePlanVerb:
 			return runReleasePlan(argv[1:], opts, stdout, stderr)
 		case releaseQualifyVerb:
@@ -363,6 +365,13 @@ func releaseUsage(w io.Writer) {
        %[1]s release owner [--hub-repo R] [--json]
        %[1]s release owner take [--hub-repo R] [--pr N]... [--epic ID]... [--note T] [--expected-generation N] [--json]
        %[1]s release owner return [--hub-repo R] [--json]
+       %[1]s release run status [--hub-repo R] [--run ID] [--json]
+       %[1]s release run soak extend --minutes N --reason TEXT [--hub-repo R] [--run ID] [--json]
+       %[1]s release run soak fail --reason TEXT [--hub-repo R] [--run ID] [--json]
+       %[1]s release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH] [--hub-repo R] [--run ID] [--json]
+       %[1]s release run resume [--retry] [--note TEXT] [--hub-repo R] [--run ID] [--json]
+       %[1]s release run cancel [--reason TEXT] [--hub-repo R] [--run ID] [--json]
+       %[1]s release run confirm [--step ID] [--note TEXT] [--hub-repo R] [--run ID] [--json]
        %[1]s release plan [--hub-repo R] [--local] [--base REF] [--component C] [--propose] [--json]
        %[1]s release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P]
                              [--base REF] [--rc-endpoint-url URL] [--rc-probe-token T | --rc-probe-token-file P]
