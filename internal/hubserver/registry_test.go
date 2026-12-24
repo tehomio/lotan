@@ -167,6 +167,7 @@ func TestRegistrySupervisorLifecycle(t *testing.T) {
 // it or the check grace passed; everything else open and not triaging, plus
 // the recently closed, is digest. A new or worsened sev1 goes to the hook.
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
+// @spec-drift-reviewed: lotan-e0sn4
 func TestRegistryNeedsYouCountsOnlyCheckedSev1(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 12, 24, 5, 0, 0, 0, time.UTC)}
 	r := NewRegistry(time.Minute, 0, clock.now)
