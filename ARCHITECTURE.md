@@ -264,7 +264,8 @@ which journals the agent's lifetime and forwards signals.
   (`generic`, `govulncheck`, `trivy`, `gitleaks` or `sarif`, defaulting to the
   source's configured format) and resolves the repository from `hub_repo_id`
   or the findings. With `Options.SecurityWebhooks`, which `internal/hubcmd`
-  supplies only when `[security.ingest.webhooks.*]` declares a webhook,
+  supplies only when `[security.ingest.webhooks.*]` declares a webhook (which
+  `--supervisor-config` refuses unless `[flows.security] enabled = true`),
   `hubsupervisor.Host.IngestSecurityFindings` stores the batch and runs one
   `security` flow triage pass at once. Without it, the hub stores the scrubbed
   findings directly and triage waits for a tick. The same file serves the
@@ -1584,8 +1585,8 @@ unavailable instead of running the agent unsandboxed.
   PR per repository at a time, never auto-merges a major bump, and ignores
   legacy `release-bump/*` branches.
 - With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
-  renovate, unblock, self_release, alerts, deploy, and defects flows locally,
-  and it renews its own Vault token.
+  renovate, unblock, self_release, alerts, deploy, defects, devops, and
+  security flows locally, and it renews its own Vault token.
 - While the hub hosts the `defects` flow, a push alert webhook batch reaches
   `DefectsFlow` only, never `AlertsFlow`.
 - Lotan never reverts a commit on `main`. The `defects` flow only reads revert
