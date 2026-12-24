@@ -266,6 +266,39 @@ func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
+// With release control off the holds route behaves as before release
+// control: a stale run hold is the person's once they touch the holds, even
+// through deploy_hold alone (lotan-cxpa7.25).
+func TestHoldsRouteTreatsAStaleRunHoldAsThePersonsWithReleaseControlOff(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, ReleaseHold: true, HoldReason: "soak failed",
+		UpdatedBy: hubstore.DefaultHubActor, UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetReleaseTrainHoldRunID(ctx, actionRepo, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":true,"reason":"cluster upgrade"}`); code != http.StatusOK {
+		t.Fatalf("deploy hold = %d %v", code, body)
+	}
+	if id, err := st.GetReleaseTrainHoldRunID(ctx, actionRepo); err != nil || id != "" {
+		t.Fatalf("hold_run_id = %q, %v; want cleared", id, err)
+	}
+	rt, err := st.GetReleaseTrain(ctx, actionRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.DeployHold || !rt.ReleaseHold || rt.HoldReason != "cluster upgrade" || rt.UpdatedBy == hubstore.DefaultHubActor || rt.UpdatedBy == "" {
+		t.Fatalf("release train = %+v, want both holds the person's with their reason", rt)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager
 // @spec-drift-reviewed: lotan-cxpa7.14
 func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {

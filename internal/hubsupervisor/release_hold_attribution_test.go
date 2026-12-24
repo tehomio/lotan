@@ -2,7 +2,6 @@ package hubsupervisor_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -14,38 +13,27 @@ import (
 // Whose hold it is (lotan-cxpa7.25 N4): the hub never mistakes a person's
 // hold for its own, nor its run's hold for a person's.
 
-// runNamingFails is a store on which every write that names a run in
-// hold_run_id fails, as when the hub stops between writes.
-type runNamingFails struct {
-	hubstore.Store
-}
-
-var errNamingRun = errors.New("the hub stopped before it named the run")
-
-func (s runNamingFails) UpsertReleaseTrainRunHold(ctx context.Context, rt hubstore.ReleaseTrain, runID string) error {
-	if runID != "" {
-		return errNamingRun
-	}
-	return s.Store.UpsertReleaseTrainRunHold(ctx, rt, runID)
-}
-
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub stores a run's hold in one write and keeps a person's hold theirs
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
 func TestRunHoldIsNeverStoredWithoutItsRun(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModeAcceptingCapabilities,
+		LastMajorTag: "v1.3.0", UpdatedBy: "aaron", UpdatedAt: rpStart}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := hubsupervisor.SetRunHold(ctx, runNamingFails{st}, repoID, "run-1", "soak failed", "", rpStart); err == nil {
 		t.Fatal("SetRunHold succeeded though naming the run failed")
 	}
 	rt, err := st.GetReleaseTrain(ctx, repoID)
-	if errors.Is(err, hubstore.ErrNotFound) {
-		return
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rt.ReleaseHold {
 		t.Fatalf("release train = %+v, want no hold stored without its run (it would read as a person's)", rt)
+	}
+	if id, err := st.GetReleaseTrainHoldRunID(ctx, repoID); err != nil || id != "" {
+		t.Fatalf("hold_run_id = %q, %v; want none", id, err)
 	}
 }
 
