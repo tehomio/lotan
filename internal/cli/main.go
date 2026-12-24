@@ -243,7 +243,7 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 		usage(stderr, fs)
 		return exitUsage
 	}
-	if probeGuardRefuses(command) {
+	if probeGuardRefuses(command, commandArgv) {
 		if _, err := fmt.Fprintf(stderr, "%s: refusing mutating command %q inside a QA probe ($%s is set)\n", config.Program, command, envQAProbe); err != nil {
 			return exitUsage
 		}
