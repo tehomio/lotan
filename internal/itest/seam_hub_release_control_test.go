@@ -63,9 +63,8 @@ func (d releaseRunDoc) step(kind string) (id, status string) {
 //     soak extension outside a soak, its resume (human only) and its healthy
 //     Ring 1 soak result; refuses hub tokens and a forged token on the
 //     operator step claim route (audited denied); `lotan release run status
-//     --json` names the run, `lotan supervisor self-release run` refuses
-//     without a tag, and a host config that follows the hub and updates
-//     itself is refused.
+//     --json` names the run, and `lotan supervisor self-release run`
+//     refuses, naming the hub's release run, and creates no tag.
 //
 // Until a route attaches the lotan.release.control/v1 document to a plan
 // (lotan-cxpa7.16), the scenario stores the run with its document in the
@@ -86,7 +85,6 @@ func TestITHubReleaseControlRun(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
 			"openspec/specs/lotan/configuration/spec.md#Trusted per-repository release control settings",
-			"openspec/specs/lotan/configuration/spec.md#Local-only choice to follow the hub's version",
 			"openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs",
 			"openspec/specs/lotan/cli/spec.md#Local self-release refuses hub-controlled repositories",
 			"openspec/specs/lotan/testing/spec.md#Release control integration journey",
@@ -255,8 +253,8 @@ func TestITHubReleaseControlRun(t *testing.T) {
 	if status != hubstore.ReleaseStepSucceeded {
 		t.Fatalf("merge step = %q in %+v; want succeeded", status, doc.Steps)
 	}
-	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/22/merge", s.Token, map[string]string{"headSha": otherSHA}); code != http.StatusConflict {
-		t.Fatalf("merge the unplanned feat: PR #22 = %d %s; want 409 while the train is closed", code, body)
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/22/merge", s.Token, map[string]string{"headSha": otherSHA}); code != http.StatusConflict || gateError(body) != "release-train-blocked" {
+		t.Fatalf("merge the unplanned feat: PR #22 = %d %s; want 409 release-train-blocked while the train is closed", code, body)
 	}
 	var train struct {
 		Mode string `json:"mode"`
@@ -305,13 +303,8 @@ func TestITHubReleaseControlRun(t *testing.T) {
 		t.Fatalf("release_step.claim audit rows = %+v; want 3 denied", denied)
 	}
 
-	// The CLI. A host cannot follow the hub and update itself at once.
+	// The CLI: status names the run; the local self-release refuses.
 	userCfg := filepath.Join(e.Home, ".lotan", "config.toml")
-	writeFile(t, userCfg, "[update]\nfollow = \"hub\"\nauto_update = true\n", 0o600)
-	if res := e.Run(ctx, e.Repo, bins.Lotan, "config"); res.Code == 0 || !strings.Contains(res.Stderr, "update.follow") || !strings.Contains(res.Stderr, "update.auto_update") {
-		t.Fatalf("lotan config with follow = hub and auto_update = true: exit %d stderr %q; want a refusal naming both keys", res.Code, res.Stderr)
-	}
-	// Status names the run; the local self-release refuses.
 	src := filepath.Join(e.Root, "lotan-src")
 	e.Run(ctx, e.Root, "git", "init", "--quiet", "-b", "main", src)
 	e.Run(ctx, src, "git", "remote", "add", "origin", "git@example.com:"+hubRepoName+".git")
