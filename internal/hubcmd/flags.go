@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/oidcrp"
 )
 
 // Hub store drivers accepted by --db-driver.
@@ -47,6 +48,7 @@ const (
 	envReposConfig      serverEnv = "LOTAN_SERVER_REPOS_CONFIG"
 	envWorkspaceDir     serverEnv = "LOTAN_SERVER_WORKSPACE_DIR"
 	envSupervisorConfig serverEnv = "LOTAN_SERVER_SUPERVISOR_CONFIG"
+	envOIDCConfig       serverEnv = "LOTAN_SERVER_OIDC_CONFIG"
 
 	// The standalone server forge (a [forge] table in --supervisor-config is
 	// the alternative; setting both is refused).
@@ -92,6 +94,7 @@ type ServeFlags struct {
 	reposConfig      *string
 	workspaceDir     *string
 	supervisorConfig *string
+	oidcConfig       *string
 
 	forgeAppID          *int64
 	forgeInstallationID *int64
@@ -131,6 +134,9 @@ type ServeConfig struct {
 	// validated configuration it was built from.
 	Forge       *hubforge.Client
 	ForgeConfig hubforge.Config
+	// OIDC is the validated --oidc-config, nil when OIDC sign-in is off. It
+	// is loaded without contacting the provider.
+	OIDC *oidcrp.Config
 }
 
 // BindServeFlags registers the dispatch-related serve flags on fs. Each
@@ -150,6 +156,7 @@ func BindServeFlags(fs *pflag.FlagSet) *ServeFlags {
 	f.reposConfig = fs.String("repos-config", envString(envReposConfig, ""), "declarative repository mapping file")
 	f.workspaceDir = fs.String("workspace-dir", envString(envWorkspaceDir, DefaultWorkspaceDir), "directory holding hub-managed worker workspaces")
 	f.supervisorConfig = fs.String("supervisor-config", envString(envSupervisorConfig, ""), "trusted server-side supervisor config (Vault, deploy adapters, hosted flows, release train); enables the server-backed supervisor features")
+	f.oidcConfig = fs.String("oidc-config", envString(envOIDCConfig, ""), "OpenID Connect sign-in config (TOML); enables browser sign-in through the provider (refused with --insecure-no-auth)")
 	f.forgeAppID = fs.Int64("forge-app-id", f.envInt64(envForgeAppID), "GitHub App ID for the server forge (with --forge-installation-id and --forge-private-key-file)")
 	f.forgeInstallationID = fs.Int64("forge-installation-id", f.envInt64(envForgeInstallationID), "GitHub App installation ID for the server forge")
 	f.forgePrivateKeyFile = fs.String("forge-private-key-file", envString(envForgePrivateKeyFile, ""), "GitHub App private key (PEM) file, re-read on every token mint")
@@ -262,7 +269,8 @@ func (f *ServeFlags) envBool(e serverEnv) bool {
 // It refuses a non-positive duration, an unknown driver, a postgres DSN
 // combined with an explicit sqlite driver, and an invalid environment default.
 // A postgres:// or postgresql:// DSN with no explicit --db-driver (flag or
-// environment) selects postgres.
+// environment) selects postgres. A --oidc-config is loaded and validated
+// here, and refused when the same FlagSet's --insecure-no-auth is set.
 func (f *ServeFlags) Resolve() (ServeConfig, error) {
 	if f.envErr != nil {
 		return ServeConfig{}, f.envErr
@@ -295,6 +303,10 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 	if err != nil {
 		return ServeConfig{}, err
 	}
+	oidcCfg, err := loadOIDCConfig(*f.oidcConfig, f.insecureNoAuth())
+	if err != nil {
+		return ServeConfig{}, err
+	}
 	return ServeConfig{
 		DBDriver:         driver,
 		DBDSN:            dsn,
@@ -309,7 +321,15 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 		SupervisorConfig: *f.supervisorConfig,
 		Forge:            forgeClient,
 		ForgeConfig:      forgeCfg,
+		OIDC:             oidcCfg,
 	}, nil
+}
+
+// insecureNoAuth reports whether serve's --insecure-no-auth, bound on the
+// same FlagSet, is set.
+func (f *ServeFlags) insecureNoAuth() bool {
+	fl := f.fs.Lookup("insecure-no-auth")
+	return fl != nil && fl.Value.String() == "true"
 }
 
 // resolveStore validates a --db-driver/--db-dsn pair bound on fs and returns
