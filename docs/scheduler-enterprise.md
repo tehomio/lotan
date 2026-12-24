@@ -1318,7 +1318,24 @@ the card has no commit, its details do not parse, the bead's files changed since
 publish, or HEAD moved off the card's commit. The `lotan-deploy` worker treats a
 valid attestation for its scope as its single approval gate and does not ask
 again; an auto-approval is never attested, and a skipped or failed recording
-only means the worker asks as before.
+only means the worker asks as before. When a repository has an active blanket
+deploy authorization (`lotan drain deploy-auth` or the Hub UI) and the deploy
+bead has no explicitly rejected approval card, the local and Hub supervisor
+`DeployFlow` publishes the deploy card and approves it immediately under the
+grant, with no human asked, recording `decided_by: "blanket"` (and `grant_id` /
+`granted_by` provenance) in `lotan.supervisor.deploy-approval/v1`. The Hub deploy
+executor (`POST .../deploy`, `DeployRunner`) needs no approved card at all: it
+re-reads the grant live before running. `deploy_hold`
+always takes precedence over blanket deploy authorization: while `deploy_hold`
+is set, `hubdeploy` refuses execution (`ErrDeployHold` / HTTP `409`) and
+blanket grants are not effective. An explicitly rejected approval card is also
+never overridden by a blanket grant. A grant never stands in for a person on a
+deploy bead labelled `needs-spec`, `needs-human` or a `never_unattended` token:
+its card stays pending and `POST .../deploy` answers `409 approval-required`.
+It authorizes deploys only, so it never satisfies a release pipeline
+(`release-plan-approve`, `release-promote`) or `release-pr-merge` card, and the
+hosted flow runs no blanket deploy while an admin owns the repository's
+release (a supervisor's `POST .../deploy` is refused then anyway).
 
 The runner serves the attach socket as a `0600` Unix socket inside the `0700`
 `~/.lotan/supervisor/` directory and refuses any client whose peer UID differs

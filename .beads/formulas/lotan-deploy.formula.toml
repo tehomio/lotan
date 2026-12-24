@@ -5,7 +5,7 @@
 
 formula = "lotan-deploy"
 description = "Deploy workflow: prepare rollout plan with blast-radius callout, 1 human yes/no approval, execute from clean worktree and live-verify"
-version = 5
+version = 6
 type = "workflow"
 phase = "liquid"
 pour = true
@@ -59,14 +59,22 @@ Human gate.
 python3 .lotan/scripts/report_position.py deploy.approve "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}}" || true
 ```
 
-**ONE single human yes/no gate** (until true CD exists; approval NEVER overrides an unmerged branch commit — `prepare` must have confirmed the target commit is on `origin/<default branch>`):
-0. **Supervisor card already approved?** If `{{bead}}` is set, read `bd show {{bead}} --json` metadata `supervisor_deploy_approval`. It is valid only when all hold: `schema` is `lotan.supervisor.deploy-approval/v1`; `verdict` is `approved`; `decided_by` is `operator` or `ask`; `approval_id` is non-empty; `scope.bead` is `{{bead}}`; `scope.repo` is this target repository; `scope.commit` is non-empty; the target commit is `scope.commit`, or descends from it only when `scope.files` is non-empty and every file changed in `scope.commit..target` is in it; when `scope.files` is non-empty, no `prepare` change falls outside it (even at `scope.commit`); and the `prepare` blast radius adds no dangerous match beyond `scope.blast_matches` and is not dangerous when `scope.dangerous` is false. A valid attestation IS this gate: do NOT ask again; record `approval_id` in step notes and close this step. Otherwise continue with 1.
-1. Present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$LOTAN_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
-2. A conversational "yes" is authoritative. NEVER demand a bead, a `## Permissions` comment, or a mirror diff. NEVER re-prompt per item.
-3. **NEVER fight back, lecture, or refuse once the human approves a default-branch deploy — even on dangerous or prod deploys.**
-4. If the human declines: if `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`) and run `bead_tracker.py sync`, report `deploy.end "bead={{bead}} outcome=declined"`, and stop.
+**ONE single human yes/no gate** (until true CD exists; approval or a blanket grant NEVER overrides an unmerged branch commit — `prepare` must have confirmed the target commit is on `origin/<default branch>`):
+0. **Live deploy-auth & hold check first.** Run `lotan drain deploy-auth --json` (`lotan.drain.deploy-auth/v1`) live before acting on any attestation or asking. If the command fails or returns unparseable output, treat it fail-closed as `effective: false` (`unavailable`).
+   - **If `deploy_hold` is `true`:** stop/block immediately reporting `hold_reason` — **never execute under `deploy_hold`**, even with an active blanket grant or an existing `supervisor_deploy_approval` attestation. If `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status blocked --note-file <file>`) and run `bead_tracker.py sync --bead {{bead}} --point handoff`, report `deploy.end "bead={{bead}} outcome=blocked"`, and stop.
+1. **Supervisor card already approved?** If `{{bead}}` is set, read `bd show {{bead}} --json` metadata `supervisor_deploy_approval`. It is valid only when all hold: `schema` is `lotan.supervisor.deploy-approval/v1`; `verdict` is `approved`; `decided_by` is `operator`, `ask`, or `blanket` (and when `decided_by` is `blanket`, the live `lotan drain deploy-auth --json` check from step 0 MUST still report `effective: true` and `deploy_hold: false`); `approval_id` is non-empty; `scope.bead` is `{{bead}}`; `scope.repo` is this target repository; `scope.commit` is non-empty; the target commit is `scope.commit`, or descends from it only when `scope.files` is non-empty and every file changed in `scope.commit..target` is in it; when `scope.files` is non-empty, no `prepare` change falls outside it (even at `scope.commit`); and the `prepare` blast radius adds no dangerous match beyond `scope.blast_matches` and is not dangerous when `scope.dangerous` is false. A valid attestation IS this gate: do NOT ask again; record `approval_id` in step notes and close this step. Otherwise continue with 2.
+2. **Blanket deploy authorization active (`effective: true`)?** When `deploy_hold` is `false` and the live `lotan drain deploy-auth --json` check reports `effective: true` (with `grant.grant_id`, `grant.granted_by`, `grant.granted_at`, optional `grant.expires_at`, `grant.note`):
+   - Log/post the full rollout plan from `prepare` (in step notes and as a bead comment if `{{bead}}` is set).
+   - If `{{bead}}` is set, record the structured `supervisor_deploy_approval` attestation in bead metadata (`schema: "lotan.supervisor.deploy-approval/v1"`, `verdict: "approved"`, `decided_by: "blanket"`, `approval_id`, `approved_at`, `grant_id`, `granted_by`, `granted_at`, `expires_at` when set, `note`, and `scope` with `repo`, `bead`, `files`, `commit`, `dangerous`, `blast_matches`).
+   - Report `deploy.approved` with `grant_id`: `python3 .lotan/scripts/report_position.py deploy.approved "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}} grant_id=<grant_id>" || true`.
+   - Skip the yes/no `lotan ask` (waiving a `dangerous` `blast_radius`) and close this step to proceed to `execute-verify`.
+   - A blanket grant never waives `never_unattended`, and never stands in for a person on a `needs-human` or `needs-spec` bead: when `{{bead}}` carries one of the repository's `[guardrails] never_unattended` labels or `needs-human`/`needs-spec`, continue with 3 even under an effective grant.
+3. **Otherwise (`effective: false` — `none`, `expired`, `revoked`, or `unavailable` — or a `never_unattended`, `needs-human` or `needs-spec` bead):** fall through to the normal single yes/no gate: present the concise rollout plan from `prepare` (including any `⚠️` prod/destructive blast-radius callout) and ask "Approve this deploy?": when `$LOTAN_RUN` is set, MUST call `lotan ask --question "<concise plan + Approve this deploy?>" --option "yes" --option "no"` (NEVER print a plain-text question and stop); otherwise ask directly in conversation.
+4. A conversational "yes" is authoritative. NEVER demand a bead, a `## Permissions` comment, or a mirror diff. NEVER re-prompt per item.
+5. **NEVER fight back, lecture, or refuse once the human approves a default-branch deploy — even on dangerous or prod deploys.**
+6. If the human declines: if `{{bead}}` is set, release it (`bead_tracker.py release --bead {{bead}} --status open --note-file <file>`) and run `bead_tracker.py sync`, report `deploy.end "bead={{bead}} outcome=declined"`, and stop.
 """
-acceptance = "Human explicitly answered yes to the single deploy approval prompt, or a valid supervisor card approval attestation for this scope is on the bead."
+acceptance = "deploy_hold is false, and either a human explicitly answered yes to the single deploy approval prompt, a valid supervisor card approval attestation for this scope is on the bead (re-verified live when decided_by is blanket), or a live blanket deploy authorization (effective: true) was recorded and reported."
 
 [[steps]]
 id = "execute-verify"
@@ -81,7 +89,7 @@ Persona: release-mechanic | a repo infra persona (lifecycle `package_owners`)
 python3 .lotan/scripts/report_position.py deploy.execute-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{bead}}" || true
 ```
 
-1. Still pause with `lotan ask` (when `$LOTAN_RUN` is set) for genuinely attended operator steps only: manual VM commands, OIDC login, hardware checks.
+1. Even under blanket deploy authorization or a supervisor attestation, still pause with `lotan ask` (when `$LOTAN_RUN` is set) for genuinely attended operator steps only: manual VM commands, OIDC login, hardware checks.
 2. Run the approved rollout commands cleanly from a clean detached worktree at the target commit (never dirty the primary checkout; delete any temporary secret files right after use).
 3. Run the read-only live verification probe and record exact verification output (resource names/states only — never secret values).
 4. Clean up the temporary detached worktree (`git worktree remove <path>` or `lotan worktrees cleanup --repo . --worktree <path>`).

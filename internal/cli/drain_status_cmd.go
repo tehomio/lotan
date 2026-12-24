@@ -84,6 +84,7 @@ func (c focusContext) drainStatus(id string) int {
 	if err != nil {
 		return admissionError(c.stderr, err)
 	}
+	report.DeployAuth = drainstatus.NewDeployAuth(c.board.DeployAuth, deployAuthNow(), false, "")
 	return c.emitDrainStatus(report)
 }
 

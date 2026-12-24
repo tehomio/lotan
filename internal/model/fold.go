@@ -22,6 +22,7 @@ package model
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/adherence"
 	"github.com/tehomio/lotan/internal/events"
@@ -54,10 +55,12 @@ type foldFunc func(state RunState, record events.Event, data map[string]any, fol
 // Branch ORDER is not observable: at most one branch can ever match a record.
 // The families below are grouped for readability.
 var foldHandlers = map[string]foldFunc{
-	events.RunRetired:       foldRunRetired,
-	events.MoleculeRetired:  foldMoleculeRetired,
-	events.RunClaimed:       foldRunClaimed,
-	events.RunWorktreeReady: foldRunWorktreeReady,
+	events.DeployAuthGranted: foldDeployAuthGranted,
+	events.DeployAuthRevoked: foldDeployAuthRevoked,
+	events.RunRetired:        foldRunRetired,
+	events.MoleculeRetired:   foldMoleculeRetired,
+	events.RunClaimed:        foldRunClaimed,
+	events.RunWorktreeReady:  foldRunWorktreeReady,
 
 	// One branch for three names: a `fresh_process` flag computed FROM THE
 	// NAME decides every field that describes the wrapper PROCESS — reset on a
@@ -1815,5 +1818,49 @@ func foldRunBlockerCommented(state RunState, _ events.Event, data map[string]any
 	}
 	m[id] = true
 	state.BlockerCommented = m
+	return state
+}
+
+func foldDeployAuthGranted(state RunState, record events.Event, data map[string]any, _ *foldState) RunState {
+	grantID := stringField(data, events.DeployAuthGrantIDKey, "")
+	if grantID == "" {
+		return state
+	}
+	noExpiry, _ := data[events.DeployAuthNoExpiryKey].(bool)
+	expiresAt := stringField(data, events.DeployAuthExpiresAtKey, "")
+	if noExpiry {
+		expiresAt = ""
+	} else {
+		if expiresAt == "" {
+			return state
+		}
+		if _, err := time.Parse(time.RFC3339, expiresAt); err != nil {
+			return state
+		}
+	}
+	state.DeployAuth = &DeployAuth{
+		GrantID:   grantID,
+		GrantedBy: stringField(data, events.DeployAuthGrantedByKey, ""),
+		GrantedAt: record.TS,
+		ExpiresAt: expiresAt,
+		NoExpiry:  noExpiry,
+		Note:      stringField(data, events.DeployAuthNoteKey, ""),
+	}
+	return state
+}
+
+func foldDeployAuthRevoked(state RunState, record events.Event, data map[string]any, _ *foldState) RunState {
+	if state.DeployAuth == nil || state.DeployAuth.RevokedAt != "" {
+		return state
+	}
+	grantID := stringField(data, events.DeployAuthGrantIDKey, "")
+	if grantID != "" && grantID != state.DeployAuth.GrantID {
+		return state
+	}
+	revoked := *state.DeployAuth
+	revoked.RevokedAt = record.TS
+	revoked.RevokedBy = stringField(data, events.DeployAuthRevokedByKey, "")
+	revoked.RevokeNote = stringField(data, events.DeployAuthReasonKey, "")
+	state.DeployAuth = &revoked
 	return state
 }

@@ -10,12 +10,17 @@ package itestlive_test
 // journey proves the binary wires config, credential opt-ins and the proxy
 // relay into it end to end. On Linux a second leg runs two concurrent workers
 // under network = "isolated" (pasta wrapping bwrap) and proves per-runner
-// loopback isolation, the host-port allowlist and process-group reaping.
+// loopback isolation, the host-port allowlist and process-group reaping. The
+// proxy-only leg also covers the read-only hub-state mount: the agent reads the
+// host-written deploy-auth mirror live while the host replaces it atomically,
+// and every write to that directory is refused (EROFS under bwrap, EPERM or
+// EACCES under Seatbelt).
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -34,6 +39,8 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/hubclient"
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/itest"
 )
 
@@ -49,6 +56,19 @@ type probeReport struct {
 	Proxied             string `json:"proxied"`
 	DirectReachable     bool   `json:"direct_reachable"`
 	NoProxy             string `json:"no_proxy"`
+
+	// The hub-state leg: the host-written deploy-auth mirror the agent reads
+	// live, and how its writes to that directory fail.
+	HubGrantBefore string `json:"hub_grant_before"`
+	HubGrantAfter  string `json:"hub_grant_after"`
+	HubReads       int    `json:"hub_reads"`
+	HubTornReads   int    `json:"hub_torn_reads"`
+	HubEntries     string `json:"hub_entries"`
+	HubCreate      string `json:"hub_create"`
+	HubOverwrite   string `json:"hub_overwrite"`
+	HubRename      string `json:"hub_rename"`
+	HubRemove      string `json:"hub_remove"`
+	HubChmod       string `json:"hub_chmod"`
 }
 
 // probeTarget is the URL the agent fetches through its proxy; it never
@@ -69,6 +89,9 @@ func runAgent(args []string) int {
 	home := fs.String("home", "", "the HOME the worker was given")
 	gitDir := fs.String("git-dir", "", "the checkout's .git")
 	upstream := fs.String("upstream", "", "the upstream proxy, dialed directly")
+	hubState := fs.String("hub-state", "", "the worker's hub-state directory (<state>/hub-state)")
+	hubReady := fs.String("hub-ready", "", "file written once the mirror was read and its writes probed")
+	hubGo := fs.String("hub-go", "", "file the host writes once it replaced the mirror")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -105,6 +128,9 @@ func runAgent(args []string) int {
 		r.DirectReachable = true
 		_ = c.Close()
 	}
+	if *hubState != "" {
+		probeHubState(&r, *hubState, *hubReady, *hubGo)
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return 1
@@ -114,6 +140,84 @@ func runAgent(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// hubMirrorGrant is the grant id of the deploy-auth mirror in dir; ok is false
+// for a missing or torn (unparseable, wrong schema) file.
+func hubMirrorGrant(dir string) (id string, ok bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "deploy-auth.json"))
+	if err != nil {
+		return "", false
+	}
+	var m struct {
+		Schema  string `json:"schema"`
+		GrantID string `json:"grant_id"`
+	}
+	if json.Unmarshal(raw, &m) != nil || m.Schema != hubclient.DeployAuthMirrorSchema {
+		return "", false
+	}
+	return m.GrantID, true
+}
+
+// errnoName names how a write to the read-only hub-state mount failed:
+// EROFS (bwrap's read-only bind), EPERM or EACCES (Seatbelt's deny), or
+// "allowed" when it succeeded.
+func errnoName(err error) string {
+	switch {
+	case err == nil:
+		return "allowed"
+	case errors.Is(err, syscall.EROFS):
+		return "EROFS"
+	case errors.Is(err, syscall.EPERM):
+		return "EPERM"
+	case errors.Is(err, syscall.EACCES):
+		return "EACCES"
+	}
+	return err.Error()
+}
+
+// probeHubState reads the live deploy-auth mirror in dir, tries every way of
+// writing to the directory, signals ready, then re-reads the mirror in a tight
+// loop while the host replaces it atomically until the host writes goFile.
+func probeHubState(r *probeReport, dir, ready, goFile string) {
+	r.HubGrantBefore, _ = hubMirrorGrant(dir)
+	mirror := filepath.Join(dir, "deploy-auth.json")
+	f, err := os.OpenFile(filepath.Join(dir, "forged.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		_ = f.Close()
+	}
+	r.HubCreate = errnoName(err)
+	f, err = os.OpenFile(mirror, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err == nil {
+		_ = f.Close()
+	}
+	r.HubOverwrite = errnoName(err)
+	r.HubRename = errnoName(os.Rename(mirror, filepath.Join(dir, "deploy-auth.moved")))
+	r.HubRemove = errnoName(os.Remove(mirror))
+	r.HubChmod = errnoName(os.Chmod(mirror, 0o666))
+
+	if err := os.WriteFile(ready, []byte("ready\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "itest live agent:", err)
+		return
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		_, done := os.Stat(goFile)
+		r.HubReads++
+		if _, ok := hubMirrorGrant(dir); !ok {
+			r.HubTornReads++
+		}
+		if done == nil {
+			break
+		}
+	}
+	r.HubGrantAfter, _ = hubMirrorGrant(dir)
+	entries, _ := os.ReadDir(dir)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	r.HubEntries = strings.Join(names, ",")
 }
 
 // netReport is what the in-sandbox netprobe agent observed.
@@ -217,7 +321,11 @@ func sandboxBackend(t *testing.T) string {
 // unreadable, ~/.aws is readable but not writable, .git/hooks and .git/config
 // refuse writes, NO_PROXY is cleared, the upstream proxy cannot be dialed
 // directly, and a request through the rewritten proxy variables reaches the
-// upstream through lotan's loopback relay. The run journals worker.sandbox.
+// upstream through lotan's loopback relay. <state>/hub-state is mounted
+// read-only: the host's atomic replaces of deploy-auth.json (200 of them
+// while the agent re-reads it) are seen whole and the last one wins, and the
+// agent's create, overwrite, rename, remove and chmod there all fail with
+// EROFS (bwrap) or EPERM/EACCES (Seatbelt). The run journals worker.sandbox.
 func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-506
@@ -238,7 +346,10 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 			// "Sandbox isolated network posture and host-port allowlist" has no
 			// canonical heading until that change is archived, so itaudit cannot
 			// resolve a ref to it yet; the MODIFIED sandbox wrapper requirement
-			// above carries the isolated leg meanwhile.
+			// above carries the isolated leg meanwhile. Likewise the
+			// drain-deploy-authorization change's read-only hub-state mirror
+			// requirement: the pluggable sandbox wrapper requirement carries the
+			// hub-state mount until that change archives.
 		},
 		MaxDuration: 3 * time.Minute,
 	})
@@ -279,23 +390,90 @@ allow_credential_paths = ["~/.aws"]
 
 	prepareRunsDir(t, e)
 
+	// The hub-state mirror the host's hub client wrote before the worker
+	// started; the sandbox mounts its directory read-only.
+	stateDir := liveStateDir(t, e)
+	hubState := hubclient.HubStateDir(stateDir)
+	mirrorNow := time.Now().UTC()
+	saveMirror := func(grant string) {
+		t.Helper()
+		state := &hubpb.DeployAuthState{
+			HubRepoId: "org/app", GrantId: grant, GrantedBy: "alice", GrantedAt: mirrorNow.Format(time.RFC3339), NoExpiry: true,
+			Active: true, Effective: true, Status: "active", EvaluatedAt: mirrorNow.Format(time.RFC3339),
+		}
+		if err := hubclient.SaveDeployAuthMirror(stateDir, state, "30s", mirrorNow); err != nil {
+			t.Fatalf("host SaveDeployAuthMirror(%s): %v", grant, err)
+		}
+	}
+	saveMirror("grant-before")
+
 	const run = "app-live-1"
 	report := filepath.Join(e.Repo, "probe.json")
-	res := e.Run(ctx, e.Repo, bins.Lotan, "worker", "--run", run, "--",
+	hubReady, hubGo := filepath.Join(e.Repo, "hub-ready"), filepath.Join(e.Repo, "hub-go")
+	// The worker runs as a background process started on the test goroutine
+	// (Start validates the launch and stops the process group at cleanup), so
+	// no harness failure is ever raised off it.
+	proc := e.Start("lotan worker "+run, e.Repo, bins.Lotan, "worker", "--run", run, "--",
 		bins.Agent, agentArg, "probe", "--out", report, "--home", e.Home,
-		"--git-dir", filepath.Join(e.Repo, ".git"), "--upstream", upstreamAddr)
-	if res.Code != 0 {
-		t.Fatalf("lotan worker under %s: exit %d\nstdout: %s\nstderr: %s\njournal:\n%s",
-			backend, res.Code, res.Stdout, res.Stderr, runJournal(t, e, run))
+		"--git-dir", filepath.Join(e.Repo, ".git"), "--upstream", upstreamAddr,
+		"--hub-state", hubState, "--hub-ready", hubReady, "--hub-go", hubGo)
+	// The agent has read the mirror and probed its writes. While it keeps
+	// re-reading, the host (as the hub client does on every push) replaces the
+	// mirror atomically over and over, then releases it.
+	WaitFor(t, liveIsolatedWait, "the sandboxed agent to read the hub-state mirror", func() bool {
+		if _, err := os.Stat(hubReady); err == nil {
+			return true
+		}
+		if proc.Exited() {
+			t.Fatalf("lotan worker under %s exited before the agent read the hub-state mirror: %v\noutput: %s", backend, proc.err, proc.Output())
+		}
+		return false
+	})
+	const rewrites = 200
+	for i := 1; i <= rewrites; i++ {
+		saveMirror(fmt.Sprintf("grant-%d", i))
+	}
+	writeFile(t, hubGo, "go\n", 0o600)
+	WaitFor(t, liveIsolatedWait, "the sandboxed worker to finish", proc.Exited)
+	if code := proc.cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("lotan worker under %s: exit %d\noutput: %s\njournal:\n%s",
+			backend, code, proc.Output(), runJournal(t, e, run))
 	}
 	b, err := os.ReadFile(report)
 	if err != nil {
-		t.Fatalf("the sandboxed agent wrote no report (%v)\nstdout: %s\nstderr: %s", err, res.Stdout, res.Stderr)
+		t.Fatalf("the sandboxed agent wrote no report (%v)\noutput: %s", err, proc.Output())
 	}
 	var got probeReport
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("probe report %s: %v", b, err)
 	}
+	// The read-only hub-state mount: every write to it fails the way this
+	// backend refuses writes (EROFS from bwrap's read-only bind, EPERM or
+	// EACCES from Seatbelt), while the agent reads the host's live mirror, sees
+	// every atomic replace whole and ends on the host's last one.
+	refused := func(errno string) bool {
+		if backend == "bwrap" {
+			return errno == "EROFS"
+		}
+		return errno == "EPERM" || errno == "EACCES"
+	}
+	for op, errno := range map[string]string{"create": got.HubCreate, "overwrite": got.HubOverwrite, "rename": got.HubRename, "remove": got.HubRemove, "chmod": got.HubChmod} {
+		if !refused(errno) {
+			t.Errorf("inside %s a %s in the hub-state directory failed with %q, want a read-only refusal", backend, op, errno)
+		}
+	}
+	if got.HubReads == 0 || got.HubTornReads != 0 {
+		t.Errorf("the agent made %d reads of the live mirror, %d of them torn; want some and none torn (atomic rename)", got.HubReads, got.HubTornReads)
+	}
+	if got.HubGrantBefore != "grant-before" || got.HubGrantAfter != fmt.Sprintf("grant-%d", rewrites) || got.HubEntries != "deploy-auth.json" {
+		t.Errorf("hub-state seen from the sandbox: before %q, after %q, entries %q; want grant-before, grant-%d and only deploy-auth.json",
+			got.HubGrantBefore, got.HubGrantAfter, got.HubEntries, rewrites)
+	}
+	if last, err := hubclient.LoadDeployAuthMirror(stateDir); err != nil || last.GrantID != fmt.Sprintf("grant-%d", rewrites) {
+		t.Errorf("the host's mirror after the run = %+v, %v; want the host's last write untouched", last, err)
+	}
+	got.HubCreate, got.HubOverwrite, got.HubRename, got.HubRemove, got.HubChmod = "", "", "", "", ""
+	got.HubReads, got.HubTornReads, got.HubGrantBefore, got.HubGrantAfter, got.HubEntries = 0, 0, "", "", ""
 	want := probeReport{
 		AWSCredentials: "aws-secret\n",
 		Proxied:        "via-upstream GET " + probeTarget,
@@ -544,15 +722,21 @@ func journeyPIDs(root string) []int {
 // fresh repository would create runs/ through the journal's default mode.
 func prepareRunsDir(t *testing.T, e *Env) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Join(liveStateDir(t, e), "runs", "_scheduler"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// liveStateDir is the state directory lotan uses for e's repository.
+func liveStateDir(t *testing.T, e *Env) string {
+	t.Helper()
 	var cfg struct {
 		StateDir string `json:"state_dir"`
 	}
 	if out := e.Must(e.Repo, bins.Lotan, "--json", "config"); json.Unmarshal([]byte(out), &cfg) != nil || cfg.StateDir == "" {
 		t.Fatalf("lotan --json config = %s, want a state_dir", out)
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "runs", "_scheduler"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	return cfg.StateDir
 }
 
 // liveEvalTrialSandbox is the eval-trial-sandbox leg of IT-LIVE-03: the real

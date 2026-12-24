@@ -26,7 +26,7 @@ import (
 //  5. the private allowlist, each behind --perms 0700 --dir ancestors
 //  6. credential masks
 //  7. allow_credential_paths, read-only
-//  8. Git escape paths, read-only (after every writable bind)
+//  8. Git escape paths and HubStateDir, read-only (after every writable bind)
 //  9. server token files masked (after every bind that could re-expose one)
 //  10. the proxy relay socket directory (proxy-only)
 //  11. -- [<exe> _sandbox-proxy-bridge --uds <sock> --] <agent argv>
@@ -142,6 +142,16 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 		if t, ok := gitBindTarget(p); ok {
 			args = append(args, "--ro-bind", t, t)
 		}
+	}
+	// HubStateDir is bound read-only after every writable bind (ExtraRW,
+	// WorktreeDir, and private-root mounts) so no RW ancestor can shadow it.
+	if p := ps.hubStateDir; p != "" && exists(p) {
+		if c := canonical(p); inPrivate(c) {
+			args = dirs.ancestors(args, c)
+			p = c
+			dirs.bound = append(dirs.bound, c)
+		}
+		args = append(args, "--ro-bind", p, p)
 	}
 	// 9. A token_file outside the private roots is otherwise readable through
 	// the read-only root bind. One inside them is already hidden by their

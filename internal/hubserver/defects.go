@@ -427,8 +427,11 @@ func (s *Server) postDeploy() *PostDeploy {
 		// Without the defects flow nothing promotes a soak, so a verified
 		// deploy is recorded healthy at once.
 		NoSoakWatch: s.opts.Defects == nil,
-		OnHold:      func(hubRepoID string) { s.publish(ChangeReleaseTrain, hubRepoID) },
-		Lock:        s.lockReleaseState,
+		OnHold: func(hubRepoID string) {
+			s.publish(ChangeReleaseTrain, hubRepoID)
+			s.deployHoldChanged(context.Background(), hubRepoID)
+		},
+		Lock: s.lockReleaseState,
 		Audit: func(ctx context.Context, ev AuditEvent) error {
 			return s.audit(WithHubActor(ctx, ActorHubServer), ev)
 		},

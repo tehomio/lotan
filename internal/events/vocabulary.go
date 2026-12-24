@@ -1011,7 +1011,24 @@ const (
 	RetiredArchivedToKey = "archived_to"
 )
 
+// DeployAuthGranted and DeployAuthRevoked record repo-level blanket deploy
+// authorization grants and revocations in the _scheduler journal.
+const (
+	DeployAuthGranted = "deploy_auth.granted"
+	DeployAuthRevoked = "deploy_auth.revoked"
+
+	DeployAuthGrantIDKey   = "grant_id"
+	DeployAuthGrantedByKey = "granted_by"
+	DeployAuthExpiresAtKey = "expires_at"
+	DeployAuthNoExpiryKey  = "no_expiry"
+	DeployAuthNoteKey      = "note"
+	DeployAuthRevokedByKey = "revoked_by"
+	DeployAuthReasonKey    = "reason"
+)
+
 var knownEvents = map[string]struct{}{
+	DeployAuthGranted:      {},
+	DeployAuthRevoked:      {},
 	RunRetired:             {},
 	MoleculeRetired:        {},
 	RunClaimed:             {},

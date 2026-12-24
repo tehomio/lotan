@@ -1316,13 +1316,25 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
   `hub` event, a `clients` event, a `supervisors` event and one `state` event
   per client with a state, then sends `clients`, `supervisors`, `state` and
-  `terminals` (the client id whose terminal set changed), `drains`, `leases`
-  and `release-prs` (`ChangeReleasePRs`, the `hubRepoId` whose shared drains,
-  leases or tracked Release Please PRs changed) events as they happen,
+  `terminals` (the client id whose terminal set changed), `drains`, `leases`,
+  `release-prs` (`ChangeReleasePRs`, the `hubRepoId` whose shared drains,
+  leases or tracked Release Please PRs changed), and `deploy-auth`
+  (`{hubRepoId}`, emitted on blanket deploy authorization grants, revocations,
+  and `deploy_hold` changes) events as they happen,
   the whole snapshot again when the stream fell behind, and a keepalive comment
   every 15 s. A client id is a hash of machine id, host, repository key and
   state dir, so a restarted loop keeps it; a re-registration supersedes the old
   session, whose `Connect` stream ends `ABORTED`.
+- **Blanket deploy authorization:** `GET /api/v1/repos/{repoId}/deploy-auth`
+  (readable by admin tokens and by repository-scoped supervisor and worker
+  tokens; returns `HubDeployAuthStatus` evaluated live against `deploy_hold`),
+  `PUT /api/v1/repos/{repoId}/deploy-auth` (human-only admin route,
+  `requireHuman`; grants or replaces the repository's blanket deploy authorization
+  with `duration`, `expiresAt`, or `noExpiry: true`, plus optional `note`), and
+  `DELETE /api/v1/repos/{repoId}/deploy-auth` (human-only, `requireHuman`; revokes the active
+  grant with optional `note`). Mutations audit `deploy_auth.grant` /
+  `deploy_auth.revoke`, emit SSE `deploy-auth`, and push `DeployAuthState` to
+  the repository's connected workers.
 - **Relayed routes** forward to the client over its `Connect` stream, bounded
   by a 15 s relay timeout:
   `GET /api/v1/clients/{id}/backlog?q=&limit=&epics_only=` (limit 1..200,
@@ -1496,11 +1508,22 @@ action disabled.
   terminal is on a live client), the **Shared repositories** section (one panel
   per `hub_repo_id`: Dolt tracker health, shared drains with progress and
   closeout stage, Add drain and Remove, Allow `no-auto` on a drain, live leases
-  with Abort, and attached worker-mode loops with their free and total slots),
+  with Abort, and attached worker-mode loops with their free and total slots,
+  plus a **Deploy authorization** subsection (`DeployAuthPanel`, card variant)
+  showing the blanket deploy authorization badge with a live countdown, a
+  "Blocked by deploy hold" callout while held, a Revoke action behind a
+  confirmation dialog, and the same Grant / Replace grant form as the Repository
+  page; it refreshes on `deploy-auth` and `release-train` events),
   then **Registered loops**, one card per client (repository, host, version,
   live or stale, runs, attention, questions, active drains, `closed (24h)`; a
   worker-mode loop's active drains count its hub repository's shared drains).
   A stale client offers Forget (`DELETE /api/v1/clients/{id}`).
+- **Repository** (`RepoPage`): displays the repository's blanket deploy
+  authorization status badge (active, held by `deploy_hold`, or inactive) with
+  a live countdown, a grant form (duration presets, custom duration or expiry, or
+  `noExpiry` behind a confirmation dialog, plus an optional note), and a Revoke
+  action behind a confirmation dialog. Live-updates on `deploy-auth` and
+  `release-train` SSE events.
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text, a text warning while connected with an admin token
   per `credentialRole`, and, for a managed runtime, its context tokens,
