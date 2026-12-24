@@ -434,3 +434,69 @@ message MintTokenResponse {
   // The raw bearer secret, 64 hex digits; returned only here, once.
   string secret = 2;
 }
+
+// AuthMethods is the body of the unauthenticated GET /api/v1/auth/methods:
+// what a signed-out client needs to choose how to sign in, and nothing else.
+message AuthMethods {
+  // Release version of the hub binary.
+  string server_version = 1;
+  // Sign-in methods the hub offers: "token" (the admin token, through
+  // POST /api/v1/auth/session), "oidc" (GET /api/v1/auth/oidc/login), or
+  // "none" alone when the hub runs without authentication.
+  repeated string methods = 2;
+  // Optional behaviours a client may rely on: "origin-check" (cookie changes
+  // need an allowed Origin), and with OIDC "roles" (viewer, operator, admin),
+  // "step-up" (403 step-up-required asks for a fresh sign-in) and
+  // "session-revocation".
+  repeated string capabilities = 3;
+}
+
+// HubSessionInfo is one OIDC browser session; it never carries the cookie
+// secret or its hash.
+message HubSessionInfo {
+  // Non-secret session id, used to revoke it.
+  string session_id = 1;
+  // The provider's subject of the person.
+  string subject = 2;
+  // The person's provider username; audit rows name them oidc:<username>.
+  string username = 3;
+  // Role: viewer, operator or admin, fixed for the session.
+  string role = 4;
+  // The public host the session belongs to.
+  string host = 5;
+  // When the person last authenticated at the provider, RFC 3339 UTC.
+  string auth_time = 6;
+  // When the session was created, RFC 3339 UTC.
+  string created_at = 7;
+  // When the session was last used, RFC 3339 UTC.
+  string last_seen_at = 8;
+  // When the session ends unless used again, RFC 3339 UTC.
+  string idle_expires_at = 9;
+  // When the session ends however recently used, RFC 3339 UTC.
+  string absolute_expires_at = 10;
+  // When the session was revoked, RFC 3339 UTC; empty while not revoked.
+  string revoked_at = 11;
+  // Whether the session is usable now.
+  bool active = 12;
+}
+
+// HubSessionList is every stored session, newest first.
+message HubSessionList {
+  // The sessions.
+  repeated HubSessionInfo sessions = 1;
+}
+
+// RevokeSessionsRequest is the body of POST /api/v1/sessions/revoke; set
+// exactly one field.
+message RevokeSessionsRequest {
+  // Revoke this one session.
+  string session_id = 1;
+  // Revoke every session of this provider subject.
+  string subject = 2;
+}
+
+// RevokeSessionsResponse reports a revocation.
+message RevokeSessionsResponse {
+  // How many sessions were newly revoked (0 when already revoked).
+  int32 revoked = 1;
+}

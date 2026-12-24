@@ -6,6 +6,7 @@ import type {
   ApprovalList,
   AuditFilter,
   AuditList,
+  AuthMethods,
   BacklogSearchResult,
   BenchCompareResult,
   BenchList,
@@ -205,11 +206,36 @@ const hubRepo = (id: string) => `/api/v1/repos/${encodeURIComponent(id)}`;
 
 const client = (id: string) => `/api/v1/clients/${encodeURIComponent(id)}`;
 
+/**
+ * The hub's OIDC sign-in route: a full-page navigation to it redirects to the
+ * identity provider, and the hub returns the browser to returnTo (a path on the
+ * hub; the hub sends anything it does not allow to its root) once signed in.
+ */
+export function oidcLoginURL(returnTo: string): string {
+  return `/api/v1/auth/oidc/login?${new URLSearchParams({ return: returnTo })}`;
+}
+
 export const api = {
   /** Exchanges the hub token for the HttpOnly session cookie. */
   createSession: (token: string) => call<void>("POST", "/api/v1/auth/session", { token }),
   /** Signs out: the hub clears the session cookie. */
   deleteSession: () => call<void>("DELETE", "/api/v1/auth/session"),
+  /** The sign-in methods, version and capabilities; answered without a session. */
+  authMethods: (signal?: AbortSignal) => get<AuthMethods>("/api/v1/auth/methods", signal),
+  /**
+   * Whether the hub offers SSO ("oidc" among its sign-in methods). Any failure,
+   * an older hub without the route included, means no: admin-token sign-in
+   * needs nothing from this call. Rejects only when signal aborts.
+   */
+  offersSSO: async (signal?: AbortSignal): Promise<boolean> => {
+    try {
+      const m = await api.authMethods(signal);
+      return Array.isArray(m?.methods) && m.methods.includes("oidc");
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) throw err;
+      return false;
+    }
+  },
   hub: (signal?: AbortSignal) => get<HubInfo>("/api/v1/hub", signal),
   clients: (signal?: AbortSignal) => get<ClientList>("/api/v1/clients", signal),
   state: (id: string, signal?: AbortSignal) => get<RepoState>(`${client(id)}/state`, signal),

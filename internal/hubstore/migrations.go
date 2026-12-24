@@ -586,8 +586,9 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 		// Supervisor release control (design §3, §9, §12): release runs,
 		// ordered steps with instance row locks, and nullable
 		// hub_release_train.hold_run_id. Version 11 is reserved for
-		// lotan-rmmq and may apply after this one: versions need not be
-		// contiguous or applied in order.
+		// lotan-rmmq, and v14 (hub_sessions) may already be applied: the
+		// runner applies each version by presence, so v13 applies on a store
+		// that has 1-10, 12 and 14, and v11 still applies after it.
 		statements: []string{
 			`CREATE TABLE hub_release_runs (
   run_id          TEXT PRIMARY KEY,
@@ -633,6 +634,38 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 			`CREATE INDEX idx_hub_release_steps_run_attempt
   ON hub_release_steps (run_id, attempt, seq)`,
 			`ALTER TABLE hub_release_train ADD COLUMN hold_run_id TEXT`,
+		},
+	},
+	{
+		// v14, not v13: v11 is reserved for lotan-rmmq and v13 is
+		// lotan-cxpa7's release control above. The runner applies each
+		// version by presence, so a store that reached v14 first still takes
+		// v11 and v13 when they land.
+		version: 14,
+		// Browser sign-in sessions. The cookie secret is stored only as a
+		// SHA-256 hash (session_hash); session_id is a separate, non-secret
+		// identifier used to list and revoke. The role is fixed per session
+		// and the lifetimes are chosen by the caller, so nothing here encodes
+		// a default. actor_subject carries the identity provider's subject on
+		// audit rows written for people.
+		statements: []string{
+			`CREATE TABLE hub_sessions (
+  session_id          TEXT PRIMARY KEY,
+  session_hash        TEXT NOT NULL UNIQUE,
+  subject             TEXT NOT NULL,
+  username            TEXT NOT NULL,
+  role                TEXT NOT NULL CHECK (role IN ('viewer','operator','admin')),
+  host                TEXT NOT NULL,
+  auth_time           TEXT NOT NULL,
+  created_at          TEXT NOT NULL,
+  last_seen_at        TEXT NOT NULL,
+  idle_timeout_ms     BIGINT NOT NULL,
+  idle_expires_at     TEXT NOT NULL,
+  absolute_expires_at TEXT NOT NULL,
+  revoked_at          TEXT
+)`,
+			`CREATE INDEX idx_hub_sessions_subject ON hub_sessions (subject)`,
+			`ALTER TABLE hub_action_audit ADD COLUMN actor_subject TEXT NOT NULL DEFAULT ''`,
 		},
 	},
 }

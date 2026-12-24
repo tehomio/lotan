@@ -624,23 +624,31 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
 	}
 }
 
-// TestMigrateV13OnGappedStoreThenV11: a store at main's 1-10 and 12 takes v13,
-// and a later v11 (reserved for another epic) still applies after it.
+// TestMigrateV13OnGappedStoreThenV11: a store at main's 1-10, 12 and 14 (v14
+// already applied) takes v13, and a later v11 (reserved for another epic)
+// still applies after it.
 func TestMigrateV13OnGappedStoreThenV11(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "hub.sqlite")
 	cfg := Config{DSN: path}
-	if err := MigrateTo(ctx, cfg, 12); err != nil {
-		t.Fatalf("MigrateTo(12): %v", err)
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	migrations = nil
+	for _, m := range saved {
+		if m.version != 13 {
+			migrations = append(migrations, m)
+		}
 	}
+	if err := MigrateTo(ctx, cfg, 14); err != nil {
+		t.Fatalf("MigrateTo(14) without v13: %v", err)
+	}
+	migrations = saved
 	s, err := Open(ctx, cfg)
 	if err != nil {
-		t.Fatalf("Open (v12 -> v13): %v", err)
+		t.Fatalf("Open (v14 -> v13): %v", err)
 	}
 	_ = s.Close()
 
-	saved := migrations
-	t.Cleanup(func() { migrations = saved })
 	migrations = append(append([]migration(nil), saved...), migration{version: 11, statements: []string{
 		`CREATE TABLE hub_reserved_v11 (id TEXT PRIMARY KEY)`,
 	}})
@@ -655,7 +663,7 @@ func TestMigrateV13OnGappedStoreThenV11(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	for _, tbl := range []string{"hub_release_runs", "hub_release_steps", "hub_deploy_auth", "hub_reserved_v11"} {
+	for _, tbl := range []string{"hub_release_runs", "hub_release_steps", "hub_deploy_auth", "hub_sessions", "hub_reserved_v11"} {
 		if _, err := db.ExecContext(ctx, `SELECT 1 FROM `+tbl); err != nil {
 			t.Fatalf("table %s missing: %v", tbl, err)
 		}
@@ -673,7 +681,7 @@ func TestMigrateV13OnGappedStoreThenV11(t *testing.T) {
 		}
 		got = append(got, v)
 	}
-	if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}; !reflect.DeepEqual(got, want) {
+	if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("applied versions = %v, want %v", got, want)
 	}
 }
