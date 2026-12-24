@@ -1960,8 +1960,10 @@ output is committed**.
   to the hub: it creates a throwaway batchable release plan, rejects its card
   at once and re-asserts the deploy hold unchanged. `HUBUI_LIVE_READONLY=1`
   skips that journey. Without both variables every test skips, unless
-  `HUBUI_LIVE_STRICT=1` makes that a failure. The RC sandbox runs it against
-  the RC's container. Screenshots land in `test-results/live/screenshots`.
+  `HUBUI_LIVE_STRICT=1` makes that a failure. The event journey needs the
+  server's trusted `[release_pipeline]` enabled (`--supervisor-config` with a
+  server forge); the RC sandbox runs it against the RC's container started
+  that way. Screenshots land in `test-results/live/screenshots`.
 - `mise run hubui:verify:setup` installs Chromium with its OS packages
   (`npx playwright install --with-deps chromium`; it may need sudo). Run it once
   on a fresh Linux host and in CI, where it is part of the `web-and-harness`
