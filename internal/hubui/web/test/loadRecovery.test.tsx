@@ -113,7 +113,7 @@ describe("ReleaseTrainPanel", () => {
         <RepoPage clientId="c1" tab="" />
       </HubContext.Provider>,
     );
-    await waitFor(() => expect(signals).toHaveLength(4));
+    await waitFor(() => expect(signals).toHaveLength(5));
 
     view.unmount();
     expect(signals.every((s) => s.aborted)).toBe(true);
