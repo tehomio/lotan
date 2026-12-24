@@ -158,7 +158,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
                 <span aria-hidden="true" className="h-px flex-1 bg-line" />
               </div>
               <a
-                href={oidcLoginURL(window.location.pathname + window.location.search + window.location.hash)}
+                href={oidcLoginURL(window.location.pathname + window.location.search)}
                 className={buttonClass("secondary", "md", "h-10 w-full no-underline hover:bg-hover hover:no-underline")}
               >
                 <LogIn aria-hidden="true" className="size-4" />

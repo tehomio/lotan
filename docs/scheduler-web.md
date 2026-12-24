@@ -421,9 +421,10 @@ reauth_window = "15m"                           # default 15m
   the admin-token form only when `GET /api/v1/auth/methods` lists `oidc` (an
   error or an older hub shows the token form alone); it opens
   `GET /api/v1/auth/oidc/login?return=<address>` with the page it was on.
-  That route starts the authorization code flow with PKCE and a single-use state and nonce bound to
-  the browser (a short-lived `lotan_oidc` cookie). The request's host must be
-  one of `public_urls` (otherwise `400 unknown-host`); the callback,
+  That route starts the authorization code flow with PKCE and a single-use
+  state and nonce bound to the browser (a short-lived `lotan_oidc` cookie).
+  The request's host must be one of `public_urls` (otherwise
+  `400 unknown-host`); the callback,
   `GET /api/v1/auth/oidc/callback`, is built from that host, and the session
   belongs to it: its cookie is refused on any other host. The ID token's
   issuer, audience, signature, nonce and expiry are verified. Afterwards the

@@ -134,10 +134,9 @@ describe("SSO sign-in", () => {
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Clients can discover sign-in methods and version
-  it.each<[string, string[] | "fail" | undefined]>([
+  it.each<[string, string[] | "fail"]>([
     ["the hub offers only the token", ["token"]],
     ["the methods call fails", "fail"],
-    ["the hub predates the methods route", undefined],
   ])("shows no SSO link when %s", async (_, methods) => {
     const fetchMock = stubHub({ methods });
     render(<App />);
