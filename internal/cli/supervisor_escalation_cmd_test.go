@@ -188,29 +188,32 @@ func TestSupervisorEscalationTriagingDispositionAndEscalate(t *testing.T) {
 // --reason/--cause-gone through the real command entry point.
 func TestSupervisorEscalationSeverityAnswerAndResolveFlags(t *testing.T) {
 	t.Setenv("HOME", fitHome(t))
-	var doc struct {
+	type escalationDoc struct {
 		Escalation struct {
 			ID, Severity, Impact, Cause, Disposition, Answer string
 			WhatChanged                                      string   `json:"what_changed"`
+			CloseReason                                      string   `json:"close_reason"`
 			AtRisk                                           []string `json:"at_risk"`
 			ConditionRank                                    int      `json:"condition_rank"`
 		}
 	}
+	var doc escalationDoc
 	run := func(args ...string) {
 		t.Helper()
 		code, out, errOut := runCapture(t, append([]string{"supervisor", "escalation"}, append(args, "--json")...)...)
 		if code != exitOK {
 			t.Fatalf("%v = %d stderr=%q", args, code, errOut)
 		}
-		doc.Escalation.WhatChanged = ""
+		doc = escalationDoc{}
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			t.Fatalf("%v JSON: %v (%q)", args, err, out)
 		}
 	}
 
-	run("record", "--kind", "disk-failing", "--repo", "o/r", "--target", "leviathan", "--summary", "disk failing",
+	disk := []string{"record", "--kind", "disk-failing", "--repo", "o/r", "--target", "leviathan", "--summary", "disk failing",
 		"--at-risk", "redundancy", "--impact", "pool leviathan runs degraded", "--alert-severity", "critical",
-		"--condition-rank", "1", "--cause", "alert:truenas|scsi2", "--recommendation", "replace the disk")
+		"--condition-rank", "1", "--cause", "alert:truenas|scsi2", "--recommendation", "replace the disk"}
+	run(disk...)
 	e := doc.Escalation
 	if e.Severity != "sev1" || e.Impact != "pool leviathan runs degraded" || e.Cause != "alert:truenas|scsi2" ||
 		len(e.AtRisk) != 1 || e.AtRisk[0] != "redundancy" || e.ConditionRank != 1 || e.Disposition != "needs_decision" {
@@ -241,8 +244,15 @@ func TestSupervisorEscalationSeverityAnswerAndResolveFlags(t *testing.T) {
 		t.Fatalf("worse update = %+v, want reopened with what_changed", doc.Escalation)
 	}
 
-	if code, out, errOut := runCapture(t, "supervisor", "escalation", "resolve", "--reason", "disk replaced", "--cause-gone", id); code != exitOK || out != "resolved "+id+"\n" {
-		t.Fatalf("resolve = %d out=%q stderr=%q", code, out, errOut)
+	run("resolve", "--reason", "disk replaced", "--cause-gone", id)
+	if doc.Escalation.CloseReason != "disk replaced" {
+		t.Fatalf("resolve = %+v, want close_reason %q", doc.Escalation, "disk replaced")
+	}
+	// --cause-gone forgot the answer: the same subject in its answered state
+	// opens needs_decision instead of staying quiet.
+	run(disk...)
+	if doc.Escalation.Disposition != "needs_decision" {
+		t.Fatalf("re-record after --cause-gone = %+v, want needs_decision", doc.Escalation)
 	}
 
 	for _, argv := range [][]string{

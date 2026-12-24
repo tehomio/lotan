@@ -2,7 +2,9 @@ package supervisorrun
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -429,4 +431,67 @@ func TestParkedTrackedEscalationStaysParkedOnReseedAndAutoCloses(t *testing.T) {
 	g.clock.Advance(time.Minute)
 	mustReceive(t, f.Ticked, "cleared tick")
 	g.escalations(func(r []EscalationRecord) bool { return len(r) == 0 })
+}
+
+func TestAnsweredFlowSubjectStaysQuietAndClosesWhenItsCauseClears(t *testing.T) {
+	ctx := context.Background()
+	const cause = "alert:truenas|pool1-degraded"
+	alert := func(dedup string) supervisorflows.WakeException {
+		return supervisorflows.WakeException{
+			Kind: "alert", Severity: supervisorflows.WakeEscalate, Repo: "r", Summary: "pool1 degraded", DedupKey: dedup,
+			Facts: map[string]any{
+				supervisorflows.FactSource: "truenas", supervisorflows.FactAlertKey: "pool1-degraded",
+				supervisorflows.FactAlertSeverity: "warning",
+			},
+		}
+	}
+	var clear atomic.Bool
+	f := &supervisorflows.FakeFlow{FlowName: "alerts", Every: time.Minute, Ticked: make(chan struct{}, 8),
+		Hook: func(_ context.Context, env supervisorflows.Env) {
+			if clear.Load() {
+				env.ClearCause(cause)
+			}
+		}}
+	f.Set(nil, alert("alert-1"))
+	g := newFlowRig(t, f)
+
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, f.Ticked, "tick 1")
+	g.prompt()
+	g.settle()
+	recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
+	if recs[0].Cause != cause {
+		t.Fatalf("escalation cause = %q, want %q", recs[0].Cause, cause)
+	}
+	id := recs[0].ID
+	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, id, "I replace the disk myself", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The alert re-fires under a new dedup key in the same state: the
+	// answered subject keeps it quiet.
+	f.Set(nil, alert("alert-2"))
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "same-state tick")
+	g.flowStatus("alerts", func(s FlowStatus) bool { return s.Runs == 2 })
+	g.sync()
+	g.noPrompt()
+
+	// The flow reports the cause gone: the escalation closes and its answer
+	// memory is forgotten.
+	f.Set(nil)
+	clear.Store(true)
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "cleared tick")
+	g.escalations(func(r []EscalationRecord) bool { return len(r) == 0 })
+	s := g.state()
+	if i := slices.IndexFunc(s.RecentlyClosed, func(r EscalationRecord) bool { return r.ID == id }); i < 0 ||
+		s.RecentlyClosed[i].CloseReason != "cause cleared: "+cause {
+		t.Fatalf("recently closed = %+v, want %s closed with reason %q", s.RecentlyClosed, id, "cause cleared: "+cause)
+	}
+	if len(s.Answers) != 0 {
+		t.Errorf("answer memory survived the cleared cause: %+v", s.Answers)
+	}
+	g.sync()
+	g.noPrompt()
 }
