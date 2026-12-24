@@ -1427,12 +1427,21 @@ message SupervisorEscalationResolve {
 
 // SupervisorEscalationAnswer records an operator's answer to one open
 // escalation. The runtime marks it "answered", remembers the answer for its
-// subject and forwards the text to the supervisor as operator input.
+// subject and forwards the text to the supervisor as operator input. An answer
+// from a role other than admin reaches the supervisor marked as information
+// only: it authorizes no privileged action.
 message SupervisorEscalationAnswer {
   // Id of the open escalation, from SupervisorEscalation.id.
   string escalation_id = 1;
   // The operator's answer, for example "I reboot it myself".
   string text = 2;
+  // Actor name of who answered, for example "oidc:ada". Set by the hub from
+  // the authenticated caller; a client-sent value is overwritten.
+  string actor = 3;
+  // Role of who answered: admin, operator or viewer. Set by the hub from the
+  // authenticated caller; a client-sent value is overwritten. Empty from an
+  // older hub, which the runtime treats as admin.
+  string role = 4;
 }
 
 // SupervisorEscalationPark parks one open escalation out of the active queue.

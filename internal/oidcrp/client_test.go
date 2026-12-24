@@ -7,7 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -404,15 +406,162 @@ func TestSignInRefusesUnmappedUsersAndAMissingSecondFactor(t *testing.T) {
 	})
 }
 
-func TestAnUnreachableProviderIsRetriedLazily(t *testing.T) {
+// countDiscovery counts the discovery requests that reach the provider.
+type countDiscovery struct{ n atomic.Int32 }
+
+func (c *countDiscovery) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/.well-known/openid-configuration") {
+		c.n.Add(1)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestAnUnreachableProviderIsRetriedLazilyAfterABriefPause(t *testing.T) {
 	h := newHarness(t, "")
+	start0 := time.Now()
+	var offset atomic.Int64
+	clock := func() time.Time { return start0.Add(time.Duration(offset.Load())) }
+	count := &countDiscovery{}
+	h.client = oidcrp.New(h.client.Config(), oidcrp.WithClock(clock), oidcrp.WithHTTPClient(&http.Client{Transport: count}))
+	begin := func() error {
+		_, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL})
+		return err
+	}
+
 	h.idp.SetDown(true)
-	if _, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL}); !errors.Is(err, oidcrp.ErrUnavailable) {
-		t.Fatalf("Begin while down: %v, want ErrUnavailable", err)
+	for i := range 3 {
+		if err := begin(); !errors.Is(err, oidcrp.ErrUnavailable) {
+			t.Fatalf("Begin #%d while down: %v, want ErrUnavailable", i, err)
+		}
+	}
+	// Sign-ins queued behind a failed discovery fail at once instead of
+	// each asking the provider again.
+	if n := count.n.Load(); n != 1 {
+		t.Fatalf("discovery requests while down = %d, want 1", n)
 	}
 	h.idp.SetDown(false)
+	offset.Store(int64(oidcrp.DiscoveryRetryAfter - time.Millisecond))
+	if err := begin(); !errors.Is(err, oidcrp.ErrUnavailable) || count.n.Load() != 1 {
+		t.Fatalf("Begin within the retry pause: %v after %d discovery requests, want ErrUnavailable after 1", err, count.n.Load())
+	}
+	offset.Store(int64(oidcrp.DiscoveryRetryAfter))
 	if _, err := h.signIn(t); err != nil {
 		t.Fatalf("sign-in after recovery: %v", err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+func TestReauthenticationAsksTheProviderForAFreshLogin(t *testing.T) {
+	h := newHarness(t, "")
+	for _, force := range []bool{false, true} {
+		start, err := h.client.Begin(context.Background(), oidcrp.BeginRequest{RedirectURL: callbackURL, ForceLogin: force})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		got := q.Get("prompt") == "login" && q.Has("max_age") && q.Get("max_age") == "0"
+		none := !q.Has("prompt") && !q.Has("max_age")
+		if (force && !got) || (!force && !none) {
+			t.Fatalf("ForceLogin=%v authorization query = %v, want prompt=login and max_age=0 only when forced", force, q)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
+func TestASignInWithoutAuthTimeHasNoAuthenticationTime(t *testing.T) {
+	h := newHarness(t, "")
+	h.idp.SetOmitAuthTime(true)
+	id, err := h.signIn(t)
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	// The token's issue time says nothing about when the person last
+	// authenticated: a silent single sign-on issues a fresh token too.
+	if !id.AuthTime.IsZero() {
+		t.Fatalf("AuthTime = %v, want zero without an auth_time claim", id.AuthTime)
+	}
+}
+
+// holdAllTokenRequests holds every token request until release is closed
+// and sends on reached as each one starts waiting.
+type holdAllTokenRequests struct {
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (h *holdAllTokenRequests) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/token") {
+		h.reached <- struct{}{}
+		<-h.release
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestCodeExchangesBeyondTheCapFailFastWithoutSpendingTheSignIn(t *testing.T) {
+	h := newHarness(t, "")
+	ctx := context.Background()
+	hold := &holdAllTokenRequests{reached: make(chan struct{}, oidcrp.MaxExchanges+1), release: make(chan struct{})}
+	var released sync.Once
+	release := func() { released.Do(func() { close(hold.release) }) }
+	t.Cleanup(release)
+	client := oidcrp.New(h.client.Config(), oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+	finish := func(start oidcrp.Start, code string) error {
+		_, err := client.Finish(ctx, oidcrp.FinishRequest{State: start.State, Code: code, Binding: start.Binding})
+		return err
+	}
+	type signIn struct {
+		start oidcrp.Start
+		code  string
+	}
+	pending := make([]signIn, oidcrp.MaxExchanges+1)
+	for i := range pending {
+		start, err := client.Begin(ctx, oidcrp.BeginRequest{RedirectURL: callbackURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, err := h.idp.Authorize(start.AuthURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending[i] = signIn{start, cb.Query().Get("code")}
+	}
+
+	held := make(chan error, oidcrp.MaxExchanges)
+	for _, p := range pending[:oidcrp.MaxExchanges] {
+		go func() { held <- finish(p.start, p.code) }()
+	}
+	for range oidcrp.MaxExchanges {
+		<-hold.reached
+	}
+	extra := pending[oidcrp.MaxExchanges]
+	over := make(chan error, 1)
+	go func() { over <- finish(extra.start, extra.code) }()
+	select {
+	case err := <-over:
+		if !errors.Is(err, oidcrp.ErrUnavailable) {
+			t.Fatalf("exchange beyond the cap: %v, want ErrUnavailable", err)
+		}
+	case <-hold.reached:
+		t.Fatal("an exchange beyond the cap reached the provider")
+	case <-time.After(10 * time.Second):
+		t.Fatal("an exchange beyond the cap waited instead of failing fast")
+	}
+
+	release()
+	for range oidcrp.MaxExchanges {
+		if err := <-held; err != nil {
+			t.Fatalf("held exchange: %v", err)
+		}
+	}
+	// The refused callback did not spend its sign-in: it can be retried.
+	if err := finish(extra.start, extra.code); err != nil {
+		t.Fatalf("retried callback after the cap freed: %v", err)
 	}
 }
 

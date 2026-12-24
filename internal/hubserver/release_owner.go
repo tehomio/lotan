@@ -173,6 +173,7 @@ func (s *Server) handleReleaseOwnerPut(w http.ResponseWriter, r *http.Request) {
 		OwnerRole:          p.Role,
 		OwnerName:          ownerName,
 		OwnerTokenID:       p.TokenID,
+		OwnerSubject:       p.Subject,
 		PRs:                body.PRs,
 		Epics:              epics,
 		Note:               note,
@@ -311,6 +312,8 @@ type ownerCheckResult struct {
 // isReleaseOwner reports whether the request's principal is the recorded admin
 // owner. A supervisor runtime acting on an admin token (X-Lotan-Actor:
 // supervisor/...) is treated as a non-owner so it receives a conflict warning.
+// An admin signed in through OIDC is the owner only under the recorded subject:
+// the username behind its actor name can be reused by another person.
 func isReleaseOwner(ctx context.Context, owner hubstore.ReleaseOwner) bool {
 	p, ok := PrincipalFrom(ctx)
 	if !ok || p.Role != RoleAdmin {
@@ -318,6 +321,9 @@ func isReleaseOwner(ctx context.Context, owner hubstore.ReleaseOwner) bool {
 	}
 	if strings.HasPrefix(DeclaredActorFrom(ctx), "supervisor/") {
 		return false
+	}
+	if owner.OwnerSubject != "" || p.Subject != "" {
+		return p.Subject == owner.OwnerSubject && p.TokenID == owner.OwnerTokenID
 	}
 	if owner.OwnerTokenID != "" || p.TokenID != "" {
 		return p.TokenID == owner.OwnerTokenID && p.Name == owner.OwnerName

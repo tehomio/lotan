@@ -61,8 +61,10 @@ var viewerRoutes = map[string]bool{
 
 // operatorRoutes are the routine actions an operator adds to a viewer's
 // reads: answer (questions, approval cards and escalations), drain, unblock,
-// abort and clear. Approving a dangerous card is further held to the admin
-// role in the handler (dangerousApproval).
+// abort and clear. Approving a card is further held to the admin role in the
+// handler (dangerousApprovalAdmitted) unless its kind is in
+// operatorApprovableKinds, which is empty today; an operator may reject any
+// card.
 var operatorRoutes = map[string]bool{
 	"POST /api/v1/clients/{clientId}/answers":                                    true,
 	"POST /api/v1/approvals/{approvalId}/decide":                                 true,
@@ -82,9 +84,12 @@ var operatorRoutes = map[string]bool{
 // re-authentication window: token administration, terminal start and attach,
 // deploy (and the blanket authorization to deploy), rollback, merge,
 // promotion, opening the release train's capability window (it approves the
-// pending release-train card), waivers and supervisor-held approvals.
-// Dangerous approval cards are checked in handleApprovalDecide. The admin
-// token is never asked.
+// pending release-train card), waivers, supervisor-held approvals and the
+// routes that steer the supervisor: messages, control (including
+// self_release), release ownership and bead edits (create, labels, close).
+// Dangerous approval cards are checked in handleApprovalDecide and an
+// admin's escalation answer, which steers like a message, in
+// handleSupervisorEscalationAnswer. The admin token is never asked.
 var stepUpRoutes = map[string]bool{
 	"POST /api/v1/tokens":                                               true,
 	"DELETE /api/v1/tokens/{tokenId}":                                   true,
@@ -99,6 +104,13 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":       true,
 	"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive": true,
 	"POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}":    true,
+	"POST /api/v1/supervisors/{supervisorId}/messages":                  true,
+	"POST /api/v1/supervisors/{supervisorId}/control":                   true,
+	"PUT /api/v1/repos/{repoId}/release-owner":                          true,
+	"DELETE /api/v1/repos/{repoId}/release-owner":                       true,
+	"POST /api/v1/repos/{repoId}/beads":                                 true,
+	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                       true,
+	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                  true,
 }
 
 // Error codes of the role and re-authentication refusals.
