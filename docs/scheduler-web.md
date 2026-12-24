@@ -451,7 +451,14 @@ reauth_window = "15m"                           # default 15m
   `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
   every session of a person with `POST /api/v1/sessions/revoke`
   `{"sessionId":"..."}` or `{"subject":"..."}` (`{"revoked":N}`); the person's
-  next request is `401`.
+  next request is `401`. A session's open `GET /api/v1/events` stream and
+  attached terminal WebSocket end with it: the hub re-reads the session on
+  every keepalive (`KeepAlive`, 15 seconds), at once on a revocation through
+  this hub, and at the absolute deadline, then closes the event stream, or
+  closes the terminal with `{"type":"closed","reason":"session ended"}`. An
+  open stream is not a use: it does not extend the idle deadline, so a page
+  left open with no requests ends after `idle_timeout`. Streams opened with a
+  bearer token or the admin-token cookie are unaffected.
 - **Roles.** `viewer` reads hub state and streams (every listed read except
   token and session administration and terminal attach); `operator` adds the
   routine actions: answering questions, approval cards and escalations
