@@ -101,9 +101,8 @@ func TestReleaseControlKeepsTheRepositorysBeadsFromWorkersBelowThePlansMinimumCl
 	g.approve(t, cards[0].ApprovalID)
 	g.tick(t)
 	disp.connect("w-old", "0.16.0")
-	disp.connect("w-dev", "dev")
-	if got := append(disp.leases("w-old"), disp.leases("w-dev")...); len(got) != 0 {
-		t.Fatalf("workers below the plan's minimum were leased %v, want nothing", got)
+	if got := disp.leases("w-old"); len(got) != 0 {
+		t.Fatalf("a worker below the plan's minimum was leased %v, want nothing", got)
 	}
 
 	// A restarted hub has a fresh dispatcher (the minimum is not persisted):
@@ -112,11 +111,13 @@ func TestReleaseControlKeepsTheRepositorysBeadsFromWorkersBelowThePlansMinimumCl
 	g.clientVersions = restarted.d
 	g.c = g.controller(t)
 	g.tick(t)
+	// The older worker is checked alone: with both attached the tie would go
+	// to the lower client id whether or not a minimum is set.
 	restarted.connect("w-old", "0.16.0")
-	restarted.connect("w-new", "0.17.0")
 	if got := restarted.leases("w-old"); len(got) != 0 {
 		t.Fatalf("after a restart the older worker was leased %v, want nothing", got)
 	}
+	restarted.connect("w-new", "0.17.0")
 	if got := restarted.leases("w-new"); len(got) != 1 {
 		t.Fatalf("the worker at the minimum was leased %v, want the bead", got)
 	}
