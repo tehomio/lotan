@@ -1804,11 +1804,14 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		action = actionReleasePromoSoakFailed
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: promoID, Reason: reason}
-	if verdict == "healthy" && s.releaseControlEnabled(repo) {
-		// Only the hub's own soak measurement records healthy for a
-		// repository under release control; nobody can pass a soak here.
+	if s.releaseControlEnabled(repo) {
+		// Only the hub's own soak measurement records a soak result for a
+		// repository under release control: nobody can pass a soak here,
+		// and a failure is reported on the release run, which rolls back
+		// and freezes. A failure recorded here would set a hold and freeze
+		// the run's own plan while the run went on soaking.
 		s.deny(w, r, ev, http.StatusForbidden, "release-control-soak",
-			"release control measures the soak of "+repo.HubRepoID+"; only the hub records healthy (extend or fail the run's soak instead)")
+			"release control measures the soak of "+repo.HubRepoID+"; only the hub records its result (extend or fail the run's soak at POST .../release-runs/{runId}/soak instead)")
 		return
 	}
 

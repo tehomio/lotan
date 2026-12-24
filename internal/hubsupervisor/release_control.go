@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1008,7 +1009,8 @@ func (c *ReleaseController) personDecided(a hubstore.Approval) bool {
 
 // bindApproval records the digest an approval covers on a run whose plan
 // was approved: the plan's own card when it pinned the current digest, an
-// auto-admitted patch plan that names nothing outside its repository, or a
+// auto-admitted patch plan of planned, unguarded patch items that names
+// nothing outside its repository (patchBindable), or a
 // release-control-approve card a person approved for the current digest.
 func (r *rcRun) bindApproval() {
 	if !slices.Contains(approvedPlanStates, r.plan.State) && r.plan.State != hubstore.ReleasePlanReleased {
@@ -1032,8 +1034,12 @@ func (r *rcRun) bindApproval() {
 	case err == nil && r.c.personDecided(card) && parseControlCard(card.DetailsJSON).ControlDigest == digest:
 		by = card.DecidedBy
 	case errors.Is(err, hubstore.ErrApprovalNotFound) || err == nil:
-		if !r.plan.RequiresPlanApproval && r.plan.TrainKind == hubstore.ReleaseTrainKindPatch &&
-			len(r.control.Companions) == 0 && len(r.control.OperatorSteps) == 0 && len(r.control.HostSettings) == 0 {
+		ok, err := r.patchBindable(in)
+		if err != nil {
+			r.fail("run %s: %w", r.run.RunID, err)
+			return
+		}
+		if ok {
 			by = r.c.actor() + " (patch plan)"
 		}
 	default:
@@ -1053,6 +1059,57 @@ func (r *rcRun) bindApproval() {
 		r.audit(AuditActionReleaseRunApproved, r.run.RunID, hubstore.AuditOK, "release contents approved by "+by,
 			map[string]any{"plan_id": r.plan.PlanID, "control_digest": digest, "approved_by": by})
 	}
+}
+
+// releaseGuardedLabels hold a pull request for a person: a patch plan whose
+// item carries one is never bound without a card.
+var releaseGuardedLabels = []string{"needs-human", "claim-replication-halted"}
+
+// patchBindable reports whether the run's contents may be bound without a
+// person: an auto-admitted patch plan that names nothing outside its
+// repository, whose every item is a pull request the plan itself lists (by
+// number, or by its epic for the epic's own branch), scores patch with no
+// migration and carries no guarded label. Anything else opens the contents
+// card.
+func (r *rcRun) patchBindable(in releasecontrol.DigestInput) (bool, error) {
+	if r.plan.RequiresPlanApproval || r.plan.TrainKind != hubstore.ReleaseTrainKindPatch || len(r.control.Items) == 0 ||
+		len(r.control.Companions) > 0 || len(r.control.OperatorSteps) > 0 || len(r.control.HostSettings) > 0 {
+		return false, nil
+	}
+	var planned []string
+	_ = json.Unmarshal([]byte(r.plan.ItemsJSON), &planned)
+	for _, it := range r.control.Items {
+		i := slices.IndexFunc(in.Items, func(x releasecontrol.ItemRisk) bool { return it.PR > 0 && x.PR == it.PR })
+		if i < 0 || in.Items[i].RiskClass != hubstore.ReleaseTrainKindPatch || len(in.Items[i].MigrationVersions) > 0 {
+			return false, nil
+		}
+		pr, _, _, err := r.c.o.Forge.GetPR(r.ctx, r.repo, it.PR)
+		if err != nil {
+			return false, fmt.Errorf("reading planned #%d: %w", it.PR, err)
+		}
+		if slices.ContainsFunc(pr.Labels, func(l string) bool {
+			return slices.ContainsFunc(releaseGuardedLabels, func(g string) bool { return strings.EqualFold(strings.TrimSpace(l), g) })
+		}) {
+			return false, nil
+		}
+		if !slices.ContainsFunc(planned, func(p string) bool { return planListsItem(p, it, pr.HeadRef) }) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// planListsItem reports whether the plan item entry (as hub_release_plans
+// items_json stores it: "#12", "pr#12", "pr:12", "12" or an epic id) names
+// it: its pull request number, or its epic when the pull request is the
+// epic's own branch.
+func planListsItem(entry string, it releasecontrol.Item, headRef string) bool {
+	entry = strings.TrimSpace(entry)
+	n := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(entry), "pr#"), "pr:"), "#")
+	if v, err := strconv.Atoi(n); err == nil {
+		return v > 0 && v == it.PR
+	}
+	return entry != "" && strings.EqualFold(entry, strings.TrimSpace(it.Epic)) && strings.EqualFold(headRef, "epic/"+entry)
 }
 
 // controlCard opens (or reads) the release-control-approve card of digest,
@@ -1211,9 +1268,15 @@ func (r *rcRun) planAuthorization() (*releasetrain.PlanAuthorization, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A plan a person froze or cancelled, or a migration collision, takes
+	// the approval away from every merge the plan covers.
+	held, err := r.planHeld()
+	if err != nil {
+		return nil, err
+	}
 	a := &releasetrain.PlanAuthorization{
 		PlanID: plan.PlanID, RunID: run.RunID, Component: plan.Component,
-		Approved:       strings.TrimSpace(run.ControlDigest) != "",
+		Approved:       strings.TrimSpace(run.ControlDigest) != "" && held == "",
 		ApprovedDigest: run.ControlDigest, CurrentDigest: releasecontrol.Digest(in),
 	}
 	for _, it := range control.Items {

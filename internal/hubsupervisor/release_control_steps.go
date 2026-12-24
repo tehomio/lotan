@@ -328,6 +328,76 @@ func (r *rcRun) otherHold(rt hubstore.ReleaseTrain, hold releasetrain.Hold) bool
 	return rt.ReleaseHold && (hold.RunID != r.run.RunID || !hold.SetByHub)
 }
 
+// personSaysNo re-reads, directly before the run merges, reverts, dispatches
+// or publishes anything, what a person may have decided since this pass
+// began: an admin's ownership of the release, a release hold a person set on
+// the released repository or on repos, and a frozen, cancelled or colliding
+// plan. It records the reason as s's wait and reports true when the run must
+// not act; anything it cannot read counts as a no.
+func (r *rcRun) personSaysNo(s *rcStep, repos ...hubstore.Repo) bool {
+	why, err := r.personNo(repos...)
+	if err != nil {
+		why = "reading the release's owner, holds and plan: " + scrubError(err)
+	}
+	if why == "" {
+		return false
+	}
+	r.wait(s, why)
+	return true
+}
+
+// personNo is why a person's decision stops the run now ("" when none); it
+// refreshes r.plan.
+func (r *rcRun) personNo(repos ...hubstore.Repo) (string, error) {
+	switch rec, err := r.c.o.Store.GetReleaseOwner(r.ctx, r.repo.HubRepoID); {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		return "", err
+	case rec.OwnerRole == hubserver.RoleAdmin:
+		return "the release is owned by " + rec.OwnerName, nil
+	}
+	seen := map[string]bool{}
+	for _, repo := range append([]hubstore.Repo{r.repo}, repos...) {
+		if repo.HubRepoID == "" || seen[repo.HubRepoID] {
+			continue
+		}
+		seen[repo.HubRepoID] = true
+		rt, hold, err := r.hold(repo)
+		if err != nil {
+			return "", err
+		}
+		if r.otherHold(rt, hold) {
+			return strings.TrimSuffix("release_hold is set for "+repo.HubRepoID+": "+rt.HoldReason, ": "), nil
+		}
+	}
+	plan, err := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID)
+	if err != nil {
+		return "", err
+	}
+	r.plan = plan
+	return r.planHeld()
+}
+
+// planHeld is why r's plan authorizes nothing now ("" when it does): a
+// person froze or cancelled it, or it or another open plan of the
+// repository has an unresolved migration collision.
+func (r *rcRun) planHeld() (string, error) {
+	switch r.plan.State {
+	case hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled:
+		return "release plan " + r.plan.PlanID + " is " + r.plan.State, nil
+	}
+	plans, err := r.c.o.Store.ListReleasePlans(r.ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID})
+	if err != nil {
+		return "", fmt.Errorf("listing release plans: %w", err)
+	}
+	for _, p := range append([]hubstore.ReleasePlan{r.plan}, plans...) {
+		if strings.TrimSpace(p.CollisionError) != "" && p.State != hubstore.ReleasePlanReleased && p.State != hubstore.ReleasePlanCancelled {
+			return "release plan " + p.PlanID + " has an unresolved migration collision: " + p.CollisionError, nil
+		}
+	}
+	return "", nil
+}
+
 // humanHold reports a release hold a person set (no exception for this run).
 func (r *rcRun) humanHold() bool {
 	held, err := r.humanHoldErr()
@@ -602,11 +672,6 @@ func (r *rcRun) execMerge(s *rcStep) {
 		r.fail("run %s: %w", r.run.RunID, err)
 		return
 	}
-	rt, hold, err := r.hold(r.repo)
-	if err != nil {
-		r.fail("run %s: reading the release train: %w", r.run.RunID, err)
-		return
-	}
 	prep := rcStep{}
 	if steps, err := r.steps(r.run.Attempt); err == nil {
 		if i := slices.IndexFunc(steps, func(x rcStep) bool { return x.kind() == releasecontrol.StepPrepare }); i >= 0 {
@@ -622,7 +687,7 @@ func (r *rcRun) execMerge(s *rcStep) {
 			r.wait(s, it.Name()+" has no pull request")
 			return
 		}
-		if done, ok := r.mergeOne(s, r.repo, auth, rt, hold, n, true); !ok || !done {
+		if done, ok := r.mergeOne(s, r.repo, auth, n, true); !ok || !done {
 			return
 		}
 	}
@@ -636,12 +701,7 @@ func (r *rcRun) execMerge(s *rcStep) {
 			r.fail("run %s: %w", r.run.RunID, err)
 			return
 		}
-		crt, chold, err := r.hold(repo)
-		if err != nil {
-			r.fail("run %s: reading %s's release train: %w", r.run.RunID, repo.HubRepoID, err)
-			return
-		}
-		if done, ok := r.mergeOne(s, repo, cauth, crt, chold, cp.PR, false); !ok || !done {
+		if done, ok := r.mergeOne(s, repo, cauth, cp.PR, false); !ok || !done {
 			return
 		}
 	}
@@ -651,8 +711,9 @@ func (r *rcRun) execMerge(s *rcStep) {
 // mergeOne merges pull request n of repo on the plan's authority at its
 // green head, recording the intent before the merge and the merge commit
 // after. A merged pull request is adopted, never merged again. It reports
-// whether n is merged; ok is false when the step stopped.
-func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanAuthorization, rt hubstore.ReleaseTrain, hold releasetrain.Hold, n int, item bool) (merged bool, ok bool) {
+// whether n is merged; ok is false when the step stopped. What a person
+// decided (owner, holds, plan) is read again directly before the merge.
+func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanAuthorization, n int, item bool) (merged bool, ok bool) {
 	key := repo.HubRepoID + "#" + prKey(n)
 	if s.detail.Merged[key] != "" {
 		return true, true
@@ -685,10 +746,6 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 			r.wait(s, fmt.Sprintf("%s awaits its combined-change review at %s", key, shortSHA(pr.HeadSHA)))
 			return false, false
 		}
-		if auth, err = r.authorization(); err != nil {
-			r.fail("run %s: %w", r.run.RunID, err)
-			return false, false
-		}
 	}
 	switch strings.ToUpper(strings.TrimSpace(pr.ChecksState)) {
 	case "SUCCESS":
@@ -704,6 +761,24 @@ func (r *rcRun) mergeOne(s *rcStep, repo hubstore.Repo, auth *releasetrain.PlanA
 		return false, false
 	default:
 		r.wait(s, key+": waiting for green checks at "+shortSHA(pr.HeadSHA))
+		return false, false
+	}
+	if r.personSaysNo(s, repo) {
+		return false, false
+	}
+	// The authorization (with the review state just recorded) and the hold
+	// are read again after the person's decisions.
+	var extra []int
+	if !item {
+		extra = []int{n}
+	}
+	if auth, err = r.authorization(extra...); err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return false, false
+	}
+	rt, hold, err := r.hold(repo)
+	if err != nil {
+		r.fail("run %s: reading %s's release train: %w", r.run.RunID, repo.HubRepoID, err)
 		return false, false
 	}
 	req := hubcloseout.MergeRequest{
@@ -1006,8 +1081,10 @@ func (r *rcRun) execRollout(steps []rcStep, s *rcStep) {
 	// released repository or of the repository it rolls out through. One
 	// already merged is still verified (a rollback ignores the hold, as
 	// hubdeploy.ExecuteRollback does).
-	if s.detail.RolloutMergeSHA == "" &&
-		r.deployHeld(s, r.repo, r.repoFor(cmp.Or(r.pol.RolloutRepo, r.repo.HubRepoID))) {
+	// Nor while a person's release hold, a frozen plan or an admin's
+	// ownership stops the release.
+	if rolloutRepo := r.repoFor(cmp.Or(r.pol.RolloutRepo, r.repo.HubRepoID)); s.detail.RolloutMergeSHA == "" &&
+		(r.deployHeld(s, r.repo, rolloutRepo) || r.personSaysNo(s, rolloutRepo)) {
 		return
 	}
 	if strings.TrimSpace(r.run.BaselineJSON) == "" || strings.TrimSpace(r.run.BaselineJSON) == "{}" {
@@ -1261,7 +1338,7 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 		Plan: auth, ChecksState: pr.ChecksState,
 	}
 	s.detail.RolloutHead = pr.HeadSHA
-	if !r.putStep(s) {
+	if !r.putStep(s) || r.personSaysNo(s, repo) {
 		return false
 	}
 	if err := r.c.o.Forge.MergePR(r.ctx, repo, req); err != nil {
@@ -1473,7 +1550,7 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 		return false
 	}
 	s.detail.RolloutHead = pr.HeadSHA
-	if !r.putStep(s) {
+	if !r.putStep(s) || r.personSaysNo(s, repo) {
 		return false
 	}
 	if err := r.c.o.Forge.MergePR(r.ctx, repo, hubcloseout.MergeRequest{
@@ -1546,7 +1623,9 @@ func (r *rcRun) execOperator(s *rcStep) {
 	case hubstore.ReleaseStepPending:
 		// An operator job applies infrastructure: it is never dispatched,
 		// nor handed to a person, under deploy_hold.
-		if r.deployHeld(s, r.repo, r.repoFor(cmp.Or(cfg.Repo, r.repo.HubRepoID))) {
+		// Nor while a person's release hold, a frozen plan or an admin's
+		// ownership stops the release.
+		if target := r.repoFor(cmp.Or(cfg.Repo, r.repo.HubRepoID)); r.deployHeld(s, r.repo, target) || r.personSaysNo(s, target) {
 			return
 		}
 		if strings.TrimSpace(cfg.Workflow) == "" {
@@ -1766,6 +1845,9 @@ func (r *rcRun) publishEarly(steps []rcStep, s *rcStep) {
 	if group == "" || !r.pol.Fleet || r.c.o.Fleet == nil || s.detail.EarlyGeneration > 0 {
 		return
 	}
+	if why, err := r.personNo(); err != nil || why != "" {
+		return // the soak's own wait reason stays; the next tick asks again
+	}
 	version, _ := releasedVersion(steps)
 	gen, err := r.c.o.Fleet.PublishFleetTarget(r.ctx, r.repo.HubRepoID, ReleaseFleetTarget{
 		Version: fleetVersion(version), Group: group, Early: true, Settings: fleetSettings(r.control.HostSettings),
@@ -1816,6 +1898,9 @@ func (r *rcRun) execFleet(steps []rcStep, s *rcStep) {
 		// publish time, so hosts that already acted on it skip it and the
 		// update timeout still runs from the first publish; a first publish
 		// floors its generation above the early group's.
+		if r.personSaysNo(s) {
+			return
+		}
 		floor := s.detail.Generation
 		if s.detail.Generation == 0 {
 			if soak := findStep(steps, releasecontrol.StepSoak); soak != nil && soak.detail.EarlyGeneration > 0 {

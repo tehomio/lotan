@@ -566,7 +566,7 @@ When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `Release
 
 ### Requirement: Ringed post-release promotion and automatic train freeze on soak failure
 
-`lotan-server` SHALL track rollout rings (`ring0_rc`, `ring0_staging`, `ring1_prod_soak`, `ring2_fleet`) in `hub_release_promotions`. When Ring 1 soak reports `failed` via `/release-promotions/{promoId}/soak-result`, `lotan-server` SHALL trigger rollback, engage `release_hold = true` and `mode = "patch-only"`, freeze queued `hub_release_plans`, file and drain a repro-first `bug` bead linked `caused-by` the originating epic, and emit `release-soak-freeze`. For a repository with release control enabled, only the hub's own soak measurement SHALL record `healthy`, and the failed plan SHALL move to `retrying` instead of `frozen` while it has attempts left.
+`lotan-server` SHALL track rollout rings (`ring0_rc`, `ring0_staging`, `ring1_prod_soak`, `ring2_fleet`) in `hub_release_promotions`. When Ring 1 soak reports `failed` via `/release-promotions/{promoId}/soak-result`, `lotan-server` SHALL trigger rollback, engage `release_hold = true` and `mode = "patch-only"`, freeze queued `hub_release_plans`, file and drain a repro-first `bug` bead linked `caused-by` the originating epic, and emit `release-soak-freeze`. For a repository with release control enabled, only the hub's own soak measurement SHALL record `healthy` or `failed` (a soak fails through its release run), and the failed plan SHALL move to `retrying` instead of `frozen` while it has attempts left.
 
 #### Scenario: Ring 1 production soak failure rolls back, freezes trains, and drains a caused-by fix bead
 
@@ -577,6 +577,11 @@ When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `Release
 
 - **WHEN** a `RoleSupervisor` token posts `healthy` to `/release-promotions/{promoId}/soak-result` for a repository with release control enabled
 - **THEN** the hub answers `403`, records the denial and keeps soaking
+
+#### Scenario: A failed soak is reported on the release run
+
+- **WHEN** a token posts `failed` to `/release-promotions/{promoId}/soak-result` for a repository with release control enabled
+- **THEN** the hub answers `403 release-control-soak`, sets no hold and freezes no plan, and the run's soak is failed through `POST .../release-runs/{runId}/soak` instead
 
 ### Requirement: One transition table for release plans and promotions
 
@@ -752,7 +757,26 @@ With `[repos."<id>".release_control] enabled = true`, `lotan-server` SHALL run e
 #### Scenario: A person takes over during a run
 
 - **WHEN** an admin takes over the release while a step is in flight
-- **THEN** that step finishes and is recorded, and no further step starts until the release is returned
+- **THEN** that step finishes and is recorded without merging, reverting or dispatching anything more, and no further step starts until the release is returned
+
+### Requirement: A person's hold, freeze or ownership stops every release action
+
+Directly before each merge, revert, operator dispatch and fleet target a release run makes, `lotan-server` SHALL read again the release owner, any `release_hold` a person set on the released or the target repository, and the plan. While an admin owns the release, such a hold stands, the plan is frozen or cancelled, or a migration collision is unresolved, the run SHALL act on nothing and wait, and a waiting rollback SHALL escalate.
+
+#### Scenario: A person says no while the run merges
+
+- **WHEN** a person sets `release_hold`, freezes the plan or takes over the release, or a migration collision appears, after the run merged one of its planned pull requests
+- **THEN** the run merges none of the others and waits
+
+#### Scenario: A release hold or a freeze stops the rollout, operator steps and the fleet
+
+- **WHEN** a person sets `release_hold` on the released repository or freezes the plan after the release was published
+- **THEN** the hub merges no rollout, dispatches no operator job and publishes no fleet target until the person lifts it
+
+#### Scenario: A person takes over to repair production
+
+- **WHEN** an admin owns the release and its soak fails
+- **THEN** the hub opens and merges no revert, escalates, and rolls back only once the release is returned
 
 ### Requirement: One approval covers the declared contents of a release plan
 
@@ -775,7 +799,7 @@ A plan SHALL declare for every item whether settings must ship with it, and SHAL
 #### Scenario: The supervisor attaches the contents of an approved plan
 
 - **WHEN** the supervisor posts the control document of an approved plan that has no release run
-- **THEN** the hub creates the plan's run in `preparing`, audits the attach and opens a `release-control-approve` card for the contents (a patch plan that names nothing outside its repository is bound without one)
+- **THEN** the hub creates the plan's run in `preparing`, audits the attach and opens a `release-control-approve` card for the contents (a patch plan that names nothing outside its repository is bound without one only when every item is a pull request the plan lists, scores patch with no migration and carries no `needs-human` label)
 
 #### Scenario: The document changes while its card is pending
 

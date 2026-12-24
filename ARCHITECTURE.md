@@ -1252,8 +1252,9 @@ unavailable instead of running the agent unsandboxed.
   invalid control document `400` and an unknown plan, or a plan of another
   repository, `404 release-plan-not-found`. Any other error answers `500`
   without its text. Under release control,
-  only the hub's own soak measurement records a promotion healthy:
-  `POST /soak-result` with `healthy` answers `403 release-control-soak`.
+  only the hub's own soak measurement records a promotion's soak result:
+  `POST /soak-result` answers `403 release-control-soak` for `healthy` and
+  `failed` alike (a soak fails through its release run).
   `POST .../resume` with `"retry": true` starts the next attempt instead of
   continuing at the stored step. Approving a `release-plan-approve` card
   first asks the plan source (`ReleasePlanApprovalChecker`); a refused plan
