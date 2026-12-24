@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -676,4 +677,183 @@ func containsAny(s string, needles []string) bool {
 		}
 	}
 	return false
+}
+
+const (
+	auditScrubGHP = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	auditScrubAWS = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+)
+
+// assertAuditHasNoRaw reads every audit row back through GET /api/v1/audit
+// and the store and fails when any holds a raw value.
+func assertAuditHasNoRaw(t *testing.T, base string, st hubstore.Store, raws ...string) {
+	t.Helper()
+	_, body := apiJSON(t, http.MethodGet, base+"/api/v1/audit?limit=500", testToken, "")
+	api, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.ListAudit(context.Background(), hubstore.AuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("no audit rows were written")
+	}
+	for _, raw := range raws {
+		for name, dump := range map[string][]byte{"GET /api/v1/audit": api, "store": stored} {
+			if strings.Contains(string(dump), raw) {
+				t.Errorf("%s holds the raw value %q: %s", name, raw, dump)
+			}
+		}
+	}
+}
+
+// Caller-supplied hub_repo_id values never reach an audit row, whether the
+// repo is unknown to an admin (404), refused to a webhook (denyRepo) or the
+// body does not parse.
+func TestSecurityIngestAuditRowsCarryNoRawRepoID(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	const webhookSecret = "whsec-ci-generic-0123456789abcdef"
+	wh := &fakeSecurityWebhook{
+		tokens:       map[string]string{"ci-generic": webhookSecret},
+		allowedRepos: map[string][]string{"ci-generic": {actionRepo}},
+		formats:      map[string]string{"ci-generic": security.SourceGeneric},
+		store:        st,
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
+
+	for _, raw := range []string{auditScrubGHP, auditScrubAWS} {
+		u := base + "/api/v1/security/ingest/ci-generic?format=generic&hub_repo_id=" + url.QueryEscape(raw)
+		payload := fmt.Sprintf(`{"schema":%q,"findings":[]}`, security.SchemaFinding)
+		if code, body := apiJSON(t, http.MethodPost, u, testToken, payload); code != http.StatusNotFound {
+			t.Fatalf("admin unknown repo = %d %v, want 404", code, body)
+		}
+		if code, body := apiJSON(t, http.MethodPost, u, webhookSecret, payload); code != http.StatusForbidden {
+			t.Fatalf("webhook unknown repo = %d %v, want 403", code, body)
+		}
+		if code, body := apiJSON(t, http.MethodPost, u, testToken, "not json"); code != http.StatusBadRequest {
+			t.Fatalf("unparseable body = %d %v, want 400", code, body)
+		}
+	}
+	assertAuditHasNoRaw(t, base, st, auditScrubGHP, auditScrubAWS)
+
+	// A repo the server resolved keeps its own ID in the row.
+	u := base + "/api/v1/security/ingest/ci-generic?format=generic&hub_repo_id=" + url.QueryEscape(actionRepo)
+	if code, body := apiJSON(t, http.MethodPost, u, testToken, fmt.Sprintf(`{"schema":%q,"findings":[]}`, security.SchemaFinding)); code != http.StatusOK {
+		t.Fatalf("ingest = %d %v, want 200", code, body)
+	}
+	if rows := auditRows(t, base, testToken, "action=security.ingest&repo="+url.QueryEscape(actionRepo)); !hasAudit(rows, actionSecurityIngest, AuditOK, "admin", "") {
+		t.Fatalf("resolved ingest lost its repo ID in the audit rows: %v", rows)
+	}
+}
+
+// The real executor answers true from AllowsRepo for an unknown rule and
+// quotes the rule in ErrUnknownRule, so an unknown rule never reaches an audit
+// row or the reason.
+func TestSecurityRotateUnknownRuleLeavesNoRawRuleInAudit(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityRotator: &hubrotate.Executor{}})
+
+	for _, raw := range []string{auditScrubGHP, auditScrubAWS} {
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, fmt.Sprintf(`{"rule":%q}`, raw))
+		if code != http.StatusNotFound || body["error"] != "unknown-rule" {
+			t.Fatalf("unknown rule %q = %d %v, want 404 unknown-rule", raw, code, body)
+		}
+	}
+	assertAuditHasNoRaw(t, base, st, auditScrubGHP, auditScrubAWS, "hubrotate:")
+	rows := auditRows(t, base, testToken, "action=security.rotate")
+	if len(rows) != 2 || rows[0]["reason"] != "unknown rotation rule [REDACTED]" {
+		t.Fatalf("rotate audit rows = %v, want two denied rows with the fixed reason", rows)
+	}
+}
+
+// A configured rule keeps its name verbatim in the audit row. The audit row's
+// finding ID is always redacted through SafeIdentifier; the rotation row links
+// the finding only when the repo has it.
+func TestSecurityRotateAuditsConfiguredRuleAndResolvesFindingID(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	saved, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
+		HubRepoID: actionRepo, Fingerprint: "fp-rot", Kind: string(security.KindCVE), Source: "dependabot",
+		Severity: string(security.SeverityHigh), Status: string(security.StatusOpen), Title: "CVE-1", AdvisoryID: "GHSA-1111-2222-3333",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rule = "rotate-gh-app-2024-prod"
+	rot := &fakeSecurityRotator{allowedRepos: map[string][]string{"scoped-" + auditScrubAWS: {"org/other"}}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityRotator: rot})
+	rotate := func(body string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, body)
+	}
+
+	if code, body := rotate(fmt.Sprintf(`{"rule":%q,"force":true}`, rule)); code != http.StatusOK {
+		t.Fatalf("rotate = %d %v, want 200", code, body)
+	}
+	if code, body := rotate(fmt.Sprintf(`{"rule":%q,"force":true,"findingId":%q}`, rule, auditScrubAWS)); code != http.StatusOK {
+		t.Fatalf("rotate with unknown finding = %d %v, want 200", code, body)
+	}
+	if code, body := rotate(fmt.Sprintf(`{"rule":%q,"force":true,"findingId":%q}`, rule, saved.FindingID)); code != http.StatusOK {
+		t.Fatalf("rotate with known finding = %d %v, want 200", code, body)
+	}
+	// A rule scoped to another repo, named like a secret, is refused.
+	if code, body := rotate(fmt.Sprintf(`{"rule":%q}`, "scoped-"+auditScrubAWS)); code != http.StatusForbidden {
+		t.Fatalf("out-of-scope rule = %d %v, want 403", code, body)
+	}
+
+	assertAuditHasNoRaw(t, base, st, auditScrubAWS)
+	var findingIDs []string
+	for _, row := range auditRows(t, base, testToken, "action=security.rotate") {
+		if row["outcome"] != AuditOK {
+			if row["target"] != "[REDACTED]" {
+				t.Errorf("refused rotate audit target = %v, want [REDACTED]", row["target"])
+			}
+			continue
+		}
+		if row["target"] != rule {
+			t.Errorf("ok rotate audit target = %v, want %q verbatim", row["target"], rule)
+		}
+		detail, _ := row["detail"].(map[string]any)
+		if detail["rule"] != rule {
+			t.Errorf("ok rotate audit detail.rule = %v, want %q verbatim", detail["rule"], rule)
+		}
+		if id, _ := detail["findingId"].(string); id != "" {
+			findingIDs = append(findingIDs, id)
+		}
+	}
+	// A real finding ID is a 32-hex run, which SafeIdentifier redacts too.
+	if len(findingIDs) != 2 || slices.ContainsFunc(findingIDs, func(id string) bool { return id != "[REDACTED]" }) {
+		t.Fatalf("audit findingIds = %v, want two [REDACTED]", findingIDs)
+	}
+
+	rows, err := st.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: actionRepo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var linked, unlinked int
+	for _, row := range rows {
+		switch row.FindingID {
+		case saved.FindingID:
+			linked++
+		case "":
+			unlinked++
+		default:
+			t.Errorf("rotation row finding_id = %q, want the repo's finding or empty", row.FindingID)
+		}
+	}
+	if linked != 1 || unlinked != 2 {
+		t.Fatalf("rotation rows linked=%d unlinked=%d, want 1 and 2", linked, unlinked)
+	}
+	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/rotations", testToken, "")
+	if raw, _ := json.Marshal(body); code != http.StatusOK || strings.Contains(string(raw), auditScrubAWS) {
+		t.Fatalf("GET rotations = %d, holds the raw finding ID: %s", code, raw)
+	}
 }
