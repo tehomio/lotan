@@ -892,6 +892,15 @@ A release SHALL have at most 3 attempts including the first. A retry SHALL proce
 - **WHEN** a failed soak froze the train with `release_hold` and the repository has an active blanket deploy grant
 - **THEN** no deploy runs under the grant until the hold is lifted, the grant reads `effective: false`, and a deploy a person approved still runs
 
+### Requirement: A release run's escalations close once the run moves on
+
+A release run's escalations SHALL close by themselves, as cause_gone, once the run no longer stands behind them. Each controller pass SHALL keep a run's needs-human escalations while it needs a human, its train freeze while it retries or rolls back, and the escalation of a missing combined-change review or an unconfirmed operator step while that persists; it SHALL close the rest before its wakes go out.
+
+#### Scenario: A resumed run's sev1 closes when it releases
+
+- **WHEN** a run that needs a human raised its sev1, a person answered it, and later resumes the run, which then releases
+- **THEN** the escalation stays open while the run needs the human, and closes as cause_gone, forgetting the answer, on the pass that sees the run move on
+
 ### Requirement: Server-hosted deterministic DevOps flow and migration v10 time-series store
 
 `lotan-server` SHALL host the deterministic `devops` flow when `[flows.devops] enabled = true` (default `false`), backed by `hubstore` migration v10 (`hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, `hub_devops_regressions` on SQLite and Postgres with 90-day TTL and `DeleteRepo` cleanup) and `hub_flow_state`. It SHALL separate queue wait from run time, run E-Divisive + Welch's t-test CPD, SLO, and flake scoring, and gate wakes by bead caps, cooldowns, and guardrails.

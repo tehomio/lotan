@@ -452,20 +452,48 @@ var approvedPlanStates = []string{
 // Tick drives every live release run of every controlled repository once.
 // A failing repository does not stop the others; the errors are joined.
 func (c *ReleaseController) Tick(ctx context.Context) ([]supervisorflows.WakeException, error) {
+	rep, err := c.TickReport(ctx)
+	return rep.Wakes, err
+}
+
+// ReleaseRunLevelKinds are the escalation kinds of a release run that close
+// once the run no longer stands behind them (TickReport): its needs-human
+// and train-freeze sev1s.
+var ReleaseRunLevelKinds = []string{WakeReleaseNeedsHuman, WakeReleaseStepFailed}
+
+// TickReport is Tick with the pass's level report: every key it emitted, and
+// the keys and key prefixes its runs still stand behind (FlowReport.Standing)
+// although they raised them once, on an earlier pass. A run stands behind
+// its needs-human escalations while it needs a human; its freeze while it
+// retries or rolls back; the needs-human escalation of its missing
+// diagnosis while it retries with no fix pull request; that of a combined
+// review nobody posted while the review is still missing; and that of an
+// operator step while the step waits for its confirmation. A released,
+// cancelled or resumed run stands behind none of those, so level pruning
+// (ReleaseRunLevelKinds) closes them as cause_gone. A repository whose pass
+// failed is reported unobserved, so nothing of it is closed.
+func (c *ReleaseController) TickReport(ctx context.Context) (supervisorflows.FlowReport, error) {
 	if c == nil {
-		return nil, nil
+		return supervisorflows.FlowReport{}, nil
 	}
+	rep := supervisorflows.FlowReport{Emitted: map[string]bool{}}
 	repos, err := c.o.Store.ListRepos(ctx)
 	if err != nil {
-		return nil, err
+		rep.Unobserved = map[string]bool{"": true}
+		return rep, err
 	}
-	var (
-		wakes []supervisorflows.WakeException
-		errs  []error
-	)
+	var errs []error
+	unobserved := func(repo string) {
+		if rep.Unobserved == nil {
+			rep.Unobserved = map[string]bool{}
+		}
+		rep.Unobserved[repo] = true
+	}
 	for _, repo := range repos {
 		pol := c.policy(repo)
 		if !pol.Enabled {
+			// Not looked at: its runs' escalations are left alone.
+			unobserved(repo.HubRepoID)
 			continue
 		}
 		r := c.newRepoRun(ctx, repo, pol)
@@ -473,12 +501,23 @@ func (c *ReleaseController) Tick(ctx context.Context) ([]supervisorflows.WakeExc
 		if r.changed && c.o.OnChange != nil {
 			c.o.OnChange(repo.HubRepoID)
 		}
-		wakes = append(wakes, r.wakes...)
+		rep.Wakes = append(rep.Wakes, r.wakes...)
+		for _, w := range r.wakes {
+			rep.Emitted[w.DedupKey] = true
+		}
+		for _, k := range r.standing {
+			if k.prefix {
+				rep.Standing = append(rep.Standing, k.key)
+			} else {
+				rep.Emitted[k.key] = true
+			}
+		}
 		if err := errors.Join(r.errs...); err != nil {
+			unobserved(repo.HubRepoID)
 			errs = append(errs, fmt.Errorf("release control %s: %w", repo.HubRepoID, err))
 		}
 	}
-	return wakes, errors.Join(errs...)
+	return rep, errors.Join(errs...)
 }
 
 // rcRepo is one repository's pass.
@@ -495,7 +534,16 @@ type rcRepo struct {
 
 	changed bool
 	wakes   []supervisorflows.WakeException
-	errs    []error
+	// standing are the escalation keys the pass's runs still stand behind.
+	standing []rcStandingKey
+	errs     []error
+}
+
+// rcStandingKey is one escalation key a run stands behind: an exact dedup
+// key, or with prefix every key that starts with it.
+type rcStandingKey struct {
+	key    string
+	prefix bool
 }
 
 func (c *ReleaseController) newRepoRun(ctx context.Context, repo hubstore.Repo, pol ReleaseControlRepoPolicy) *rcRepo {
@@ -564,8 +612,19 @@ func (r *rcRepo) wake(kind string, sev supervisorflows.WakeSeverity, target, sum
 		Kind: kind, Severity: sev, Flow: ReleaseRunFlowName, Repo: r.repo.HubRepoID, Target: target,
 		Summary:  supervisorflows.Scrub(summary, 400),
 		Facts:    facts,
-		DedupKey: strings.Join([]string{ReleaseRunFlowName, kind, r.repo.HubRepoID, target, dedupPart}, "|"),
+		DedupKey: r.wakeKey(kind, target, dedupPart),
 	})
+}
+
+// wakeKey is the dedup key of the repository's wake of kind about target.
+func (r *rcRepo) wakeKey(kind, target, dedupPart string) string {
+	return strings.Join([]string{ReleaseRunFlowName, kind, r.repo.HubRepoID, target, dedupPart}, "|")
+}
+
+// stands records that a run still stands behind the escalation of kind about
+// target with dedupPart, or, with prefix, behind every one about target.
+func (r *rcRepo) stands(kind, target, dedupPart string, prefix bool) {
+	r.standing = append(r.standing, rcStandingKey{key: r.wakeKey(kind, target, dedupPart), prefix: prefix})
 }
 
 func (r *rcRepo) audit(action, target, outcome, reason string, detail map[string]any) {
@@ -628,12 +687,48 @@ func (r *rcRepo) drive(run hubstore.ReleaseRun) {
 			map[string]any{"run_id": run.RunID, "plan_id": run.PlanID, "state": run.State, "attempt": run.Attempt})
 	}
 	rr.step()
+	rr.standBehind()
 	r.c.mu.Lock()
 	if len(rr.errs) == 0 {
 		r.c.adopted[run.RunID] = true
 	}
 	r.c.lastState[run.RunID] = rr.run.State
 	r.c.mu.Unlock()
+}
+
+// standBehind records the escalations the run still stands behind in its
+// state after this pass (ReleaseController.TickReport).
+func (r *rcRun) standBehind() {
+	steps, err := r.steps(r.run.Attempt)
+	if err != nil {
+		r.fail("run %s: %w", r.run.RunID, err)
+		return
+	}
+	switch r.run.State {
+	case hubstore.ReleaseRunNeedsHuman:
+		// Every needs-human escalation of the run, whatever stopped it.
+		r.stands(WakeReleaseNeedsHuman, r.run.RunID, "", true)
+	case hubstore.ReleaseRunRetrying, hubstore.ReleaseRunRollingBack:
+		r.stands(WakeReleaseStepFailed, r.run.RunID, fmt.Sprintf("freeze:%d", r.run.Attempt), false)
+		if f := fixStep(steps); r.run.State == hubstore.ReleaseRunRetrying && f != nil && f.detail.EscalatedAt != nil && len(f.detail.FixPRs) == 0 {
+			r.stands(WakeReleaseNeedsHuman, r.run.RunID, fmt.Sprintf("diagnosis:%d", r.run.Attempt), false)
+		}
+	}
+	for _, s := range steps {
+		switch {
+		case s.kind() == releasecontrol.StepPrepare:
+			for key, req := range s.detail.Requests {
+				if !req.Required || !req.Escalated || slices.ContainsFunc(s.detail.Reviews, func(v rcReview) bool {
+					return prKey(v.PR) == key && strings.EqualFold(v.HeadSHA, req.HeadSHA)
+				}) {
+					continue
+				}
+				r.stands(WakeReleaseNeedsHuman, "#"+key, "review:"+strings.ToLower(req.HeadSHA), false)
+			}
+		case s.kind() == releasecontrol.StepOperator && s.row.Status == hubstore.ReleaseStepWaiting:
+			r.stands(WakeReleaseNeedsHuman, s.row.StepID, "confirm", false)
+		}
+	}
 }
 
 func (r *rcRun) step() {
