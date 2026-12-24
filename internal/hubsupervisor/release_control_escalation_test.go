@@ -94,6 +94,7 @@ func (x *rcHost) closedFor(id string) string {
 // cause_gone, forgetting the answer, once a person resumed the run and it
 // released.
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run's escalations close once the run moves on
+// @spec-drift-reviewed: lotan-cxpa7.21
 func TestAReleaseRunsSev1ClosesOnceAPersonResumesItAndItReleases(t *testing.T) {
 	ctx := context.Background()
 	g := newRCRig(t, lotanControl)

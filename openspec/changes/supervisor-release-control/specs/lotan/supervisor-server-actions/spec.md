@@ -171,9 +171,37 @@ A release SHALL have at most 3 attempts including the first. A retry SHALL proce
 - **WHEN** a failed soak froze the train with `release_hold` and the repository has an active blanket deploy grant
 - **THEN** no deploy runs under the grant until the hold is lifted, the grant reads `effective: false`, and a deploy a person approved still runs
 
+### Requirement: A release run never takes over a person's hold or leaves a freeze behind
+
+A run SHALL NOT take over or lift a `release_hold` a person set, and SHALL write the release train only under the hub's release-state lock. It SHALL record the plans it freezes before freezing them, and SHALL lift its own hold and return those plans before it records the run `released`. An admin SHALL be able to undo the freeze of a cancelled or released run. Deciding a run's contents card SHALL NOT close its needs-human or freeze escalation.
+
+#### Scenario: A person's hold stays the person's
+
+- **WHEN** an admin sets `release_hold` during the soak and the soak then fails
+- **THEN** the hold keeps the admin's name and reason with no `hold_run_id`, the run goes to `needs_human`, and no retry of the run takes the hold over or lifts it
+
+#### Scenario: A cancelled run's freeze is undone by a person
+
+- **WHEN** an admin cancels a run whose failed soak froze another plan, then posts `unfreeze` for it
+- **THEN** the plan returns to its earlier state and the run's own hold is lifted; a supervisor token, or a run still in progress, is refused
+
+### Requirement: A stopped release run always has a card
+
+A run SHALL store the escalations it raises, and after a restart SHALL raise again, once, those of a run that is stopped, rolling back, retrying or waiting on a step that the run still stands behind. A rollout or rollback pull request with failed checks, or one not merged an hour after the hub first waited on its head, SHALL stop the run for a person. The hub SHALL write a run only while its state and `updated_at` are the ones it read.
+
+#### Scenario: A card survives a restart
+
+- **WHEN** a run stops for a person while no supervisor is connected, and the hub restarts before one connects
+- **THEN** the restarted hub raises the run's escalation again on its first pass, once
+
+#### Scenario: Red checks on a rollback ask a person
+
+- **WHEN** the checks of the rollback pull request fail
+- **THEN** the hub does not merge it, and the run goes to `needs_human` with an escalation
+
 ### Requirement: A release run's escalations close once the run moves on
 
-A release run's escalations SHALL close by themselves, as cause_gone, once the run no longer stands behind them. Each controller pass SHALL keep a run's needs-human escalations while it needs a human, its train freeze while it retries or rolls back, and the escalation of a missing diagnosis, a missing combined-change review or an unconfirmed operator step while that persists; it SHALL close the rest before its wakes go out. A missing diagnosis whose fix pull request closed unmerged, leaving the retrying run without a fix, SHALL escalate again.
+A release run's escalations SHALL close as cause_gone, before the pass's wakes go out, once the run no longer stands behind them. A run SHALL stand behind its needs-human escalations while it needs a human, its train freeze while it retries or rolls back, and a missing diagnosis, combined-change review or operator confirmation while that persists. A missing diagnosis SHALL escalate again once its last fix pull request closes unmerged.
 
 #### Scenario: A resumed run's sev1 closes when it releases
 

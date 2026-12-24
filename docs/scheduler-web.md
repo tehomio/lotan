@@ -1204,13 +1204,18 @@ is audited as `denied`.
     "fail","minutes"?,"reason"}`; only while `soaking`; nothing shortens or
     passes a soak). Supervisor tokens may post both.
   - *Human:* `POST .../release-runs/{runId}/resume` (`{"note"?,"retry"?}`;
-    `"retry": true` starts the next attempt), `.../cancel` and
+    `"retry": true` starts the next attempt), `.../cancel`,
+    `.../unfreeze` (`{"reason"?}`; only a `cancelled` or `released` run, else
+    `409 invalid-release-run-state`: the plans the run's failed soaks froze return to
+    their earlier states and the hold the hub set for it is lifted) and
     `.../steps/{stepId}/confirm` (the step the run paused on because its
     operator target has no configured workflow).
   - Every write obeys the release owner like the merge route, answers
-    `409 release-control-disabled` without release control and `503` without
-    the release controller, and is audited (`release_run.attach`, `.review`, `.soak`,
-    `.resume`, `.cancel`, `.confirm`).
+    `409 release-control-disabled` without release control, `503` without
+    the release controller and `404 release-run-not-found` for an unknown run
+    or another repository's, and is audited, refusals included
+    (`release_run.attach`, `.review`, `.soak`, `.resume`, `.cancel`,
+    `.unfreeze`, `.confirm`).
   - The `oidc` auth tier: `POST /api/v1/release-steps/{stepId}/claim`
     (`{"nonce"}`) and `.../result` (`{"status":"planned"|"succeeded"|"failed",
     "summary"?,"plan"?:{"add","change","destroy","addresses"}}`) accept only a

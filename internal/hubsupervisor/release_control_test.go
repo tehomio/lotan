@@ -66,6 +66,10 @@ type rcRig struct {
 	// holdPushes is release_hold as the store read at each
 	// DeployHoldChanged call.
 	holdPushes []bool
+	// ctlStore, when set, is the store the controller uses (a wrapper of
+	// st); lock is its LockReleaseState.
+	ctlStore hubstore.Store
+	lock     func(hubRepoID string) func()
 }
 
 func newRCRig(t *testing.T, control string) *rcRig {
@@ -120,8 +124,12 @@ func newRCRig(t *testing.T, control string) *rcRig {
 // server.
 func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 	t.Helper()
+	store := g.st
+	if g.ctlStore != nil {
+		store = g.ctlStore
+	}
 	o := hubsupervisor.ReleaseControllerOptions{
-		Store: g.st, Forge: g.f, Policy: func(hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy { return g.pol },
+		Store: store, Forge: g.f, LockReleaseState: g.lock, Policy: func(hubstore.Repo) hubsupervisor.ReleaseControlRepoPolicy { return g.pol },
 		Pipeline: &hubsupervisor.ReleasePipelineManager{Store: g.st, Now: g.clk.now,
 			Policy: func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy { return pipelinePolicy() }},
 		Runtime: g.rt, Fleet: g.fleet, Reverter: noReverter{}, InstanceID: "hub-a", Now: g.clk.now,

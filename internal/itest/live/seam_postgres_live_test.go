@@ -625,11 +625,12 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateReleaseRun: %v", err)
 	}
+	read := run.UpdatedAt
 	run.State, run.ControlDigest, run.UpdatedAt = hubstore.ReleaseRunMerging, "sha256:live", now.Add(time.Second)
-	if err := stores[1].UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunPreparing); err != nil {
+	if err := stores[1].UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunPreparing, read); err != nil {
 		t.Fatalf("UpdateReleaseRunIfState on the other connection: %v", err)
 	}
-	if err := stores[0].UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunPreparing); !errors.Is(err, hubstore.ErrReleaseRunConflict) {
+	if err := stores[0].UpdateReleaseRunIfState(ctx, run, hubstore.ReleaseRunPreparing, read); !errors.Is(err, hubstore.ErrReleaseRunConflict) {
 		t.Fatalf("a stale UpdateReleaseRunIfState = %v; want ErrReleaseRunConflict", err)
 	}
 	step, err := stores[1].CreateReleaseStep(ctx, hubstore.ReleaseStep{

@@ -284,8 +284,8 @@ func (n *NotifyStore) UpdateReleaseRun(ctx context.Context, r hubstore.ReleaseRu
 }
 
 // UpdateReleaseRunIfState implements hubstore.Store.
-func (n *NotifyStore) UpdateReleaseRunIfState(ctx context.Context, r hubstore.ReleaseRun, expectedState string) error {
-	err := n.Store.UpdateReleaseRunIfState(ctx, r, expectedState)
+func (n *NotifyStore) UpdateReleaseRunIfState(ctx context.Context, r hubstore.ReleaseRun, expectedState string, expectedUpdatedAt time.Time) error {
+	err := n.Store.UpdateReleaseRunIfState(ctx, r, expectedState, expectedUpdatedAt)
 	if err == nil {
 		n.notify(ChangeReleaseRuns, cmpOr(r.HubRepoID, func() string { return n.releaseRunRepo(ctx, r.RunID) }))
 	}

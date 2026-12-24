@@ -51,7 +51,8 @@ var (
 	// plan already has a live run.
 	ErrReleaseRunExists = errors.New("hubstore: release run already exists")
 	// ErrReleaseRunConflict is returned by UpdateReleaseRunIfState when the
-	// stored run's current state does not match expectedState.
+	// stored run's current state or updated_at does not match the expected
+	// one.
 	ErrReleaseRunConflict = errors.New("hubstore: release run state conflict")
 	// ErrReleaseStepExists is returned by CreateReleaseStep when a step with
 	// the same step_id or (run_id, attempt, seq) already exists.
@@ -128,9 +129,12 @@ type ReleaseRunStore interface {
 	// updated_at). Returns ErrNotFound if absent.
 	UpdateReleaseRun(ctx context.Context, r ReleaseRun) error
 	// UpdateReleaseRunIfState is a compare-and-set update: it replaces mutable
-	// fields only when the stored state equals expectedState. Returns
-	// ErrNotFound if absent, ErrReleaseRunConflict if the stored state differs.
-	UpdateReleaseRunIfState(ctx context.Context, r ReleaseRun, expectedState string) error
+	// fields only when the stored state equals expectedState and the stored
+	// updated_at equals expectedUpdatedAt, so a write another writer made
+	// since the run was read (a soak action that keeps the state) is never
+	// overwritten. Returns ErrNotFound if absent, ErrReleaseRunConflict if the
+	// stored state or updated_at differs.
+	UpdateReleaseRunIfState(ctx context.Context, r ReleaseRun, expectedState string, expectedUpdatedAt time.Time) error
 	// ReplaceReleaseRunControl replaces control_json and updated_at of a run
 	// only while its state equals expectedState and no approval is bound to
 	// its contents (control_digest is empty). Returns ErrNotFound if absent,
@@ -457,7 +461,7 @@ func (s *sqlStore) releaseRunCASMiss(ctx context.Context, runID string) error {
 	return ErrReleaseRunConflict
 }
 
-func (s *sqlStore) UpdateReleaseRunIfState(ctx context.Context, r ReleaseRun, expectedState string) error {
+func (s *sqlStore) UpdateReleaseRunIfState(ctx context.Context, r ReleaseRun, expectedState string, expectedUpdatedAt time.Time) error {
 	if r.RunID == "" {
 		return errors.New("hubstore: release run run_id is required")
 	}
@@ -474,10 +478,10 @@ func (s *sqlStore) UpdateReleaseRunIfState(ctx context.Context, r ReleaseRun, ex
 	res, err := s.exec(ctx, `UPDATE hub_release_runs SET
   attempt = ?, state = ?, control_json = ?, control_digest = ?,
   baseline_json = ?, soak_json = ?, updated_at = ?
-WHERE run_id = ? AND state = ?`,
+WHERE run_id = ? AND state = ? AND updated_at = ?`,
 		r.Attempt, r.State, r.ControlJSON, r.ControlDigest,
 		r.BaselineJSON, r.SoakJSON, formatTime(r.UpdatedAt),
-		r.RunID, expectedState,
+		r.RunID, expectedState, formatTime(expectedUpdatedAt),
 	)
 	if err != nil {
 		return err

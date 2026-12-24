@@ -139,6 +139,7 @@ func TestReleaseRunStatusPicksTheCurrentRunAndPrintsWhatANewSessionNeeds(t *test
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run unfreeze` undoes a finished run's freeze
 func TestReleaseRunVerbsPostWhatTheHubRoutesExpect(t *testing.T) {
 	hub := startReleaseRunHub(t, false)
 	hub.list = `{"controlEnabled":true,"runs":[{"runId":"run-2","state":"needs_human"}]}`
@@ -155,6 +156,7 @@ func TestReleaseRunVerbsPostWhatTheHubRoutesExpect(t *testing.T) {
 			base + `/reviews Bearer ` + releaseRunTestAdminTok + ` {"findings":"gate reads data the other side edits","headSha":"` + releaseRunTestHead + `","pr":7,"verdict":"fail"}`},
 		{"resume retry", []string{"resume", "--retry", "--note", "fixes merged"}, base + `/resume Bearer ` + releaseRunTestAdminTok + ` {"note":"fixes merged","retry":true}`},
 		{"cancel", []string{"cancel", "--reason", "wrong plan"}, base + `/cancel Bearer ` + releaseRunTestAdminTok + ` {"reason":"wrong plan"}`},
+		{"unfreeze", []string{"unfreeze", "--reason", "run cancelled after the incident"}, base + `/unfreeze Bearer ` + releaseRunTestAdminTok + ` {"reason":"run cancelled after the incident"}`},
 		{"confirm the waiting step", []string{"confirm", "--note", "ran it"}, base + `/steps/s2/confirm Bearer ` + releaseRunTestAdminTok + ` {"note":"ran it"}`},
 	}
 	for _, tc := range cases {

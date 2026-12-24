@@ -131,7 +131,21 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   After a restart, a returned release or a resume, the controller looks up
   what an unfinished step did (a merged PR, a revert branch, a workflow run, a
   fleet target) and adopts it instead of acting again. Two servers never run
-  one step: each takes the step's row lock with its instance id.
+  one step: each takes the step's row lock with its instance id. A run is
+  written only while its state and `updated_at` are the ones the writer read,
+  so a soak action that lands meanwhile is never overwritten.
+- **Cards survive restarts.** Every escalation a run raises is stored on the
+  step that raised it, the one waiting on the answer (a missing
+  combined-change review on the merge step that waits for it, not on the
+  finished prepare step that records the review). On the first pass after a start the controller raises
+  again, once, those of a run that is `needs_human`, rolling back or retrying
+  (its fix step) and of every step still in flight or waiting. A wake no
+  supervisor received lives only in the hub's memory, so a restart (a rollout
+  of the hub itself causes one) would otherwise lose it; a repeat of a card
+  the supervisor has is merged quietly. Only a card the run still stands
+  behind after that pass is raised again (see the self-closing escalations
+  below): a resumed run's needs-human card or an arrived review's is not
+  reopened only to close as `cause_gone` on the next pass.
 - **Cadence.** The controller runs a minute after the hub starts, then every
   minute, and at once after any release approval decision or operator step
   report.
@@ -163,7 +177,12 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   merges it, and verifies that it runs the new version, is healthy and has not
   restarted, within 20 minutes. A rollout is a deploy: under a `deploy_hold`
   of the released or rollout repository it waits and merges nothing, and an
-  operator job is not dispatched, until the hold is lifted. A blanket deploy
+  operator job is not dispatched, until the hold is lifted. A rollout or
+  rollback PR with failed checks (checks held for approval are not failed),
+  or one that has not merged an hour (`ReleaseMergeWaitTimeout`) after the
+  hub first waited on its head, stops the run for a person: a failed rollout
+  step or a failed rollback, with a `release-needs-human` sev1. A new head
+  starts the hour again. A blanket deploy
   grant never deploys while `release_hold` is set, so it cannot deploy
   around the freeze a failed soak sets.
 - **Operator steps** run only as the configured workflow, dispatched on the
@@ -200,6 +219,25 @@ Its states are `preparing`, `merging`, `qualifying`, `awaiting_promotion`,
   person confirms it), and the hub closes the rest as `cause_gone` before
   the pass's wakes go out. A released, cancelled or resumed run's sev1 thus
   closes on the next pass; a repository whose pass failed keeps its own.
+- **A person's hold wins.** When a person's `release_hold` is active (the
+  train was last written by anyone but the hub) as the soak fails, the run
+  leaves the row unchanged: no `hold_run_id`, the person's name and reason
+  stay, and the run goes to `needs_human`. The run never takes such a hold
+  over, so no retry passes it and no release lifts it. The run reads and
+  rewrites the train row under the server's per-repository release-state
+  lock, so a `deploy_hold` set at the same moment is kept.
+- **Freezes are recorded first and undone before `released`.** The plans a
+  failed soak freezes are stored on the attempt's fix step before any is
+  frozen, so a crash in between loses none. A finishing run lifts its own
+  hold and returns those plans (only a plan still frozen by this run) before
+  it records `released`; when that fails, the run is not recorded released
+  and the next pass tries again. A cancelled run keeps its freeze until a
+  person runs `lotan release run unfreeze` (admin token; also for a released
+  run whose thaw failed earlier). A run still in progress keeps its freeze
+  for its retry and is refused.
+- **Cards stay with the run.** Deciding a run's `release-control-approve`
+  card closes only that card's escalation, never the run's
+  `release-needs-human` or freeze sev1 (their target is also the run id).
 - **Retries.** A run has at most `max_attempts` attempts. The next one starts
   without a new approval only when everything merged since is the run's own fix
   PRs, and none changes a `gate_paths` file, adds a migration or follows a
@@ -227,6 +265,7 @@ lotan release run soak fail --reason TEXT
 lotan release run review --pr N --head SHA --verdict pass|fail [--findings TEXT | --findings-file PATH]
 lotan release run resume [--retry] [--note TEXT]     # admin token
 lotan release run cancel [--reason TEXT]             # admin token
+lotan release run unfreeze [--reason TEXT]           # admin token; a cancelled or released run
 lotan release run confirm [--step ID] [--note TEXT]  # admin token
 ```
 
@@ -305,6 +344,7 @@ The run of a breaking (solo) plan for 1.0.0 is staged and promoted by a
 person, and its major release PR still opens the card and stays unmerged.
 
 The leg cancels its minor run before the major one starts. Confirming an
-operator step that has no workflow stays covered by
-`internal/hubserver/release_runs_test.go`. `IT-LIVE-04` covers the
+operator step that has no workflow, and the admin unfreeze of a cancelled
+run, stay covered by `internal/hubserver/release_runs_test.go` and
+`internal/hubsupervisor/release_control_freeze_test.go`. `IT-LIVE-04` covers the
 release run tables on Postgres and `IT-LIVE-05` the database rollback.

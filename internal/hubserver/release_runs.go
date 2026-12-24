@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -36,6 +37,9 @@ const (
 	actionReleaseRunResume  = "release_run.resume"
 	actionReleaseRunCancel  = "release_run.cancel"
 	actionReleaseRunConfirm = "release_run.confirm"
+	// actionReleaseRunUnfreeze undoes the freeze of a cancelled or
+	// released run.
+	actionReleaseRunUnfreeze = "release_run.unfreeze"
 
 	maxReleaseRunFindingBytes = 8 * 1024
 	maxReleaseRunSoakMinutes  = releasecontrol.MaxSoakMinutes * 2
@@ -104,6 +108,10 @@ type ReleaseRunController interface {
 	Resume(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, note string, retry bool) error
 	// Cancel ends the run.
 	Cancel(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, reason string) error
+	// Unfreeze undoes the freeze of a cancelled or released run: the plans
+	// its failed soaks froze return to their earlier states and the hold
+	// the hub set for it is lifted. A live run is refused.
+	Unfreeze(ctx context.Context, run hubstore.ReleaseRun, by ReleaseRunActor, reason string) error
 	// ConfirmStep records that a person ran the step the run paused on (an
 	// operator target without a configured workflow).
 	ConfirmStep(ctx context.Context, run hubstore.ReleaseRun, step hubstore.ReleaseStep, by ReleaseRunActor, note string) error
@@ -402,7 +410,8 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 	if !ok {
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
-	ev := &AuditEvent{Repo: repo.HubRepoID, Action: action, Target: r.PathValue("runId")}
+	runID := r.PathValue("runId")
+	ev := &AuditEvent{Repo: repo.HubRepoID, Action: action, Target: auditableRunID(runID)}
 	if !s.releaseControlEnabled(repo) {
 		s.deny(w, r, *ev, http.StatusConflict, "release-control-disabled", "release control is not enabled for "+repo.HubRepoID)
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
@@ -411,8 +420,15 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "no release controller is configured on this hub")
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
-	run, ok := s.releaseRun(w, r, st, repo)
-	if !ok {
+	run, err := st.GetReleaseRun(r.Context(), runID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && run.HubRepoID != repo.HubRepoID):
+		// An unknown run, or another repository's, is audited like any
+		// other refused write.
+		s.deny(w, r, *ev, http.StatusNotFound, "release-run-not-found", "no such release run: "+ev.Target)
+		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
+	case err != nil:
+		s.failInternal(w, r, *ev, err)
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
 	own, ok := s.checkReleaseOwner(w, r, st, repo, ev, func(hubstore.ReleaseOwner) (bool, error) { return true, nil })
@@ -420,6 +436,23 @@ func (s *Server) releaseRunWrite(w http.ResponseWriter, r *http.Request, action 
 		return hubstore.ReleaseRun{}, nil, ownerCheckResult{}, false
 	}
 	return run, ev, own, true
+}
+
+// maxAuditedRunID bounds the run id a refused write audits.
+const maxAuditedRunID = 128
+
+// auditableRunID is the URL's run id as an audit row records it: valid
+// UTF-8, control characters (a NUL fails a Postgres insert, a newline
+// forges a log line) replaced and at most maxAuditedRunID bytes. The raw id
+// still names the run looked up, so a scrubbed id never matches another run.
+func auditableRunID(id string) string {
+	id = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, strings.ToValidUTF8(id, "?"))
+	return bound(id, maxAuditedRunID)
 }
 
 func runActor(r *http.Request) ReleaseRunActor {
@@ -635,6 +668,36 @@ func (s *Server) handleReleaseRunCancel(w http.ResponseWriter, r *http.Request) 
 		s.controllerRefusal(w, r, *ev, err)
 		return
 	}
+	s.releaseRunDone(w, r, ev, own, run)
+}
+
+// handleReleaseRunUnfreeze serves POST
+// /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze (human only): undo the
+// freeze a cancelled or released run left behind.
+func (s *Server) handleReleaseRunUnfreeze(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
+	reason, ok := decodeReleaseRunNote(w, r)
+	if !ok {
+		return
+	}
+	run, ev, own, ok := s.releaseRunWrite(w, r, actionReleaseRunUnfreeze)
+	if !ok {
+		return
+	}
+	ev.Reason = reason
+	if run.State != hubstore.ReleaseRunReleased && run.State != hubstore.ReleaseRunCancelled {
+		s.deny(w, r, *ev, http.StatusConflict, releasecontrol.CodeInvalidRunState,
+			fmt.Sprintf("release run %s is %s; its freeze stays for its retry until it is cancelled or released", run.RunID, run.State))
+		return
+	}
+	if err := s.opts.ReleaseRuns.Unfreeze(r.Context(), run, runActor(r), reason); err != nil {
+		s.controllerRefusal(w, r, *ev, err)
+		return
+	}
+	s.publish(ChangeReleasePipeline, run.HubRepoID)
+	s.publish(ChangeReleaseTrain, run.HubRepoID)
 	s.releaseRunDone(w, r, ev, own, run)
 }
 

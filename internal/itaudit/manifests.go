@@ -715,6 +715,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/soak":                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-03,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel":                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
+		"POST /api/v1/repos/{repoId}/release-runs/{runId}/unfreeze":               {Auth: AuthAdmin, Coverage: unitReleaseRunUnfreeze},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": {Auth: AuthAdmin, Coverage: unitReleaseRuns},
 		"POST /api/v1/release-steps/{stepId}/claim":                               {Auth: AuthOIDC, Coverage: "it:IT-HUB-21"},
 		"POST /api/v1/release-steps/{stepId}/result":                              {Auth: AuthOIDC, Coverage: "it:IT-HUB-21"},
@@ -871,4 +872,8 @@ const (
 	// its operator step has a workflow, so nobody confirms it.
 	unitReleaseRuns = "unit-only:the confirm of an operator step without a workflow, which no release run journey needs; internal/hubserver release_runs_test.go"
 	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
+	// unitReleaseRunUnfreeze: undoing the freeze of a cancelled run is a
+	// person's recovery that no release run journey reaches (IT-HUB-21 ends
+	// released, which thaws by itself).
+	unitReleaseRunUnfreeze = "unit-only:the admin unfreeze of a cancelled run, which no release run journey needs; internal/hubserver release_runs_test.go and internal/hubsupervisor release_control_freeze_test.go"
 )
