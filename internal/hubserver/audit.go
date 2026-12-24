@@ -20,7 +20,8 @@ const (
 )
 
 // AuditEvent is one server-side action to record in hub_action_audit. The
-// actor (role, name, token id) is taken from the request's Principal.
+// actor (role, name, token id and, for a person signed in through OIDC, the
+// provider subject) is taken from the request's Principal.
 type AuditEvent struct {
 	// Repo is the hub repo id the action targeted; empty for a hub-wide action.
 	Repo string
@@ -88,13 +89,14 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 		actorName = cmp.Or(strings.TrimSpace(p.Role), ActorHubServer)
 	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
-		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID,
+		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID, ActorSubject: p.Subject,
 		HubRepoID: ev.Repo, Action: ev.Action, Target: ev.Target,
 		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
 	})
 	if err != nil {
 		return fmt.Errorf("audit %s: %w", ev.Action, err)
 	}
+	markAudited(ctx)
 	return nil
 }
 

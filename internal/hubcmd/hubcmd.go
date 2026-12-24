@@ -35,6 +35,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubui"
 	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/oidcrp"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/worker"
@@ -106,11 +107,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready fun
 	if len(args) > 0 && args[0] == "token" {
 		return tokenCmd(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "session" {
+		return sessionCmd(ctx, args[1:], stdout, stderr)
+	}
 	flags := pflag.NewFlagSet(program, pflag.ContinueOnError)
 	flags.SetOutput(stderr)
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	flags.Usage = func() {
-		_, _ = fmt.Fprintf(stderr, "usage: %[1]s --version\n       %[1]s serve [flags]\n       %[1]s token mint|list|revoke [flags]\n\n"+
+		_, _ = fmt.Fprintf(stderr, "usage: %[1]s --version\n       %[1]s serve [flags]\n       %[1]s token mint|list|revoke [flags]\n       %[1]s session list|revoke [flags]\n\n"+
 			"%[1]s %[2]s hosts %[3]s for clients >= %[4]s.\n",
 			program, version, hubpb.HubService_ServiceDesc.ServiceName, hubversion.Min())
 		flags.PrintDefaults()
@@ -388,6 +392,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host.QueueApprovalDecided(a)
 			}
 		},
+	}
+	if cfg.OIDC != nil {
+		srvOpts.OIDC = oidcrp.New(cfg.OIDC)
+		log.Info("OIDC sign-in enabled", "issuer", cfg.OIDC.Issuer, "public_urls", len(cfg.OIDC.PublicURLs))
 	}
 	var (
 		prCloseout     *hubcloseout.PRCloseoutWorker

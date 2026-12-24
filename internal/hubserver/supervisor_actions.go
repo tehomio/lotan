@@ -661,6 +661,7 @@ type auditView struct {
 	ActorRole    string          `json:"actorRole"`
 	ActorName    string          `json:"actorName"`
 	ActorTokenID string          `json:"actorTokenId"`
+	ActorSubject string          `json:"actorSubject,omitempty"`
 	HubRepoID    string          `json:"hubRepoId"`
 	Action       string          `json:"action"`
 	Target       string          `json:"target"`
@@ -2774,7 +2775,8 @@ type approvalDecideRequest struct {
 }
 
 // handleApprovalDecide serves POST /api/v1/approvals/{approvalId}/decide
-// (human only). The token's repository scope must cover the card's
+// (human only; approving a dangerous card is admin-only and, for an OIDC
+// session, needs a recent sign-in: dangerousApprovalAdmitted). The token's repository scope must cover the card's
 // repository; otherwise, for every kind, it answers 404 approval-not-found
 // like an unknown id (audited denied). The first decision wins (409
 // afterwards). Approving a release-train card opens the capability window. The decision wakes the
@@ -2826,6 +2828,9 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	case !allowed:
 		s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+id)
+		return
+	}
+	if !s.dangerousApprovalAdmitted(w, r, a.Kind, status, ev) {
 		return
 	}
 	if a.Kind == approvalKindRenovateMerge && status == hubstore.ApprovalApproved {
@@ -3510,7 +3515,7 @@ func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	for _, e := range rows {
 		out.Entries = append(out.Entries, auditView{
 			AuditID: e.AuditID, At: formatTime(e.At), ActorRole: e.ActorRole, ActorName: e.ActorName,
-			ActorTokenID: e.ActorTokenID, HubRepoID: e.HubRepoID, Action: e.Action, Target: e.Target,
+			ActorTokenID: e.ActorTokenID, ActorSubject: e.ActorSubject, HubRepoID: e.HubRepoID, Action: e.Action, Target: e.Target,
 			Outcome: e.Outcome, Reason: e.Reason, Detail: rawJSON(e.DetailJSON),
 		})
 	}
