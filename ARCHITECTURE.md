@@ -814,8 +814,12 @@ unavailable instead of running the agent unsandboxed.
 - **Blanket deploy authorization.** The deploy route re-reads `deploy_hold`
   and the repository's blanket grant live just before `Execute`. A live grant
   stands in for a missing approval, but `deploy_hold` always overrides it
-  (`409`), and it never overrides an operator's rejected deploy card. A
-  grant or revocation whose audit row cannot be written answers `500`. A
+  (`409`), and it never overrides an operator's rejected deploy card. It never
+  stands in for a person on a `needs-spec`, `needs-human` or
+  `never_unattended` bead, never satisfies a release pipeline or
+  `release-pr-merge` card, and runs no hosted deploy while an admin owns the
+  release. A grant or revocation whose audit row cannot be written answers
+  `500`. A
   failed `DeployAuthState` evaluation pushes nothing to workers; the hub
   logs a warning and the next push retries.
 - **Post-deploy rollback.** The deploy route and `DeployRunner` both hand a
