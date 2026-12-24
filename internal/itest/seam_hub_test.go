@@ -1389,6 +1389,24 @@ type fakeGitHub struct {
 	comments []map[string]string
 	runs     map[string][]map[string]any
 	heads    int
+	// mainSHA is main's head; "" is forgeBaseSHA.
+	mainSHA string
+	// ext serves the routes a scenario mounts beyond these (mount).
+	ext *http.ServeMux
+}
+
+// mount serves the routes of ext that the fake does not serve itself.
+func (g *fakeGitHub) mount(ext *http.ServeMux) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ext = ext
+}
+
+// setMain moves main's head to sha.
+func (g *fakeGitHub) setMain(sha string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mainSHA = sha
 }
 
 func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub {
@@ -1421,7 +1439,10 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/update-branch", g.authed(g.updateBranch))
 	m.HandleFunc("GET /repos/org/app/git/ref/heads/{branch...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
-		g.json(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": forgeBaseSHA, "type": "commit"}})
+		g.mu.Lock()
+		sha := cmp.Or(g.mainSHA, forgeBaseSHA)
+		g.mu.Unlock()
+		g.json(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": sha, "type": "commit"}})
 	}))
 	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
 		sha := r.URL.Query().Get("head_sha")
@@ -1448,6 +1469,15 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
 	}))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		ext := g.ext
+		g.mu.Unlock()
+		if ext != nil {
+			if _, pattern := ext.Handler(r); pattern != "" {
+				ext.ServeHTTP(w, r)
+				return
+			}
+		}
 		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
 		http.NotFound(w, r)
 	})

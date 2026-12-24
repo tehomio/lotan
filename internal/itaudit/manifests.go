@@ -688,7 +688,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/prs/{number}/closeout":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/update-branch":                  {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive":             {Auth: AuthAdmin, Coverage: "it:IT-HUB-13"},
-		"GET /api/v1/repos/{repoId}/release-train":                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
+		"GET /api/v1/repos/{repoId}/release-train":                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-11,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-train/open":                          {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/release-train/holds":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-11,IT-HUB-12"},
 		"GET /api/v1/repos/{repoId}/release-plans":                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
@@ -696,9 +696,9 @@ var repoManifest = Manifest{
 		"GET /api/v1/repos/{repoId}/release-plans/{planId}":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/promote":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze":               {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
-		"POST /api/v1/repos/{repoId}/release-plans/{planId}/control":              {Auth: AuthAdmin, Coverage: unitReleaseAttach},
+		"POST /api/v1/repos/{repoId}/release-plans/{planId}/control":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-21"},
 		"GET /api/v1/repos/{repoId}/release-qualifications":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
-		"POST /api/v1/repos/{repoId}/release-qualifications":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
+		"POST /api/v1/repos/{repoId}/release-qualifications":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
 		"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive":       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"GET /api/v1/repos/{repoId}/release-promotions":                           {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result":    {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
@@ -710,15 +710,15 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/cancel":                 {Auth: AuthAdmin, Coverage: unitReleaseRuns},
 		"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": {Auth: AuthAdmin, Coverage: unitReleaseRuns},
 		"POST /api/v1/release-steps/{stepId}/claim":                               {Auth: AuthOIDC, Coverage: "it:IT-HUB-21"},
-		"POST /api/v1/release-steps/{stepId}/result":                              {Auth: AuthOIDC, Coverage: unitReleaseClaims},
+		"POST /api/v1/release-steps/{stepId}/result":                              {Auth: AuthOIDC, Coverage: "it:IT-HUB-21"},
 		"GET /api/v1/repos/{repoId}/release-owner":                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
 		"PUT /api/v1/repos/{repoId}/release-owner":                                {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
 		"DELETE /api/v1/repos/{repoId}/release-owner":                             {Auth: AuthAdmin, Coverage: "it:IT-HUB-01"},
 		"POST /api/v1/repos/{repoId}/deploy":                                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-15"},
 		"GET /api/v1/approvals":                                                   {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/approvals/{approvalId}/decide":                              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
-		"GET /api/v1/release-prs":                                                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
-		"GET /api/v1/audit":                                                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
+		"GET /api/v1/release-prs":                                                 {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
+		"GET /api/v1/audit":                                                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
 		"POST /api/v1/alerts/webhook/{source}":                                    {Auth: AuthWebhook, Coverage: "it:IT-HUB-09"},
 		"POST /api/v1/defects/ingest/{source}":                                    {Auth: AuthWebhook, Coverage: "it:IT-HUB-15"},
 		"GET /api/v1/repos/{repoId}/defects":                                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-15"},
@@ -853,11 +853,8 @@ const (
 	unitSupRelay    = "unit-only:supervisor relay verb beyond the IT-SUP-04 round trip; internal/hubserver supervisor_relay_test.go"
 	unitClientRelay = "unit-only:dashboard-to-conductor relay verb; internal/hubserver server_test.go"
 	unitSupActions  = "unit-only:server-backed supervisor action API and audit/RBAC; internal/hubserver supervisor_actions_test.go"
-	// IT-HUB-21 reaches the other release run routes; cancel, confirm and
-	// the operator job's result need a run past qualification or a claimed
-	// step, which lotan-cxpa7.16's full journey drives.
-	unitReleaseRuns   = "unit-only:release run cancel and step confirm until lotan-cxpa7.16's full IT-HUB-21 journey; internal/hubserver release_runs_test.go"
-	unitReleaseClaims = "unit-only:operator step result until lotan-cxpa7.16's full IT-HUB-21 journey; internal/hubserver release_claims_test.go"
-	unitReleaseAttach = "unit-only:release control document attach until lotan-cxpa7.16's full IT-HUB-21 journey; internal/hubserver release_attach_test.go and internal/hubsupervisor release_attach_test.go"
-	unitTerminals     = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
+	// IT-HUB-21 walks a release run to released; it never cancels a run, and
+	// its operator step has a workflow, so nobody confirms it.
+	unitReleaseRuns = "unit-only:release run cancel and the confirm of an operator step without a workflow, which IT-HUB-21's run never needs; internal/hubserver release_runs_test.go"
+	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
 )

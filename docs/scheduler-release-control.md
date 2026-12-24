@@ -220,19 +220,29 @@ LOTAN_RC_BIN=... LOTAN_RC_SERVER_BIN=... CI_REPO=tehomio/lotan \
 
 ## Test coverage
 
-`IT-HUB-21` (`internal/itest/seam_hub_release_control_test.go`) drives a real
-`lotan-server` through the legs reachable today: the startup refusals, the
-undeclared-coupling refusal and the contents approval, the planned merge in
-`patch-only` while an unplanned capability PR stays refused, a restart that
-adopts the merge, the supervisor's review, soak and resume limits, the claim
-route refusing hub and forged tokens, `lotan release run status --json` and
-the refused local self-release. It still stores the run with its document in
-the hub store; the attach route is covered by unit tests
-(`internal/hubserver/release_attach_test.go`,
-`internal/hubsupervisor/release_attach_test.go`) until IT-HUB-21 attaches
-through it. The full journey (rollout, a restart
-during it, soak, rollback, a retry through the hold, `released`, and an
-operator step claimed once) is not an integration journey yet;
-`lotan-cxpa7.16` completes it. The controller's unit tests in
-`internal/hubsupervisor` cover those steps meanwhile. `IT-LIVE-04` covers the
+`IT-HUB-21` (`internal/itest/seam_hub_release_control_test.go`) drives one
+release run on a real `lotan-server` from its control document to `released`,
+without writing the run to the hub store: the startup refusals; the document
+attached through `POST .../release-plans/{planId}/control` and with
+`lotan release run attach`, the undeclared-coupling refusal and the contents
+approval, then an attach refused after the approval (409) and by another
+repository's supervisor (403), both audited; the planned merge in
+`patch-only` while an unplanned capability PR stays refused; the supervisor's
+review, soak and resume limits and the claim route refusing hub and forged
+tokens; the release PR merged on the plan's authority and the published
+release; the rollout through Flux's tag-only PR in the GitOps repository, with
+a restart in the middle that reports the new version and repeats no step; a
+soak the supervisor fails, the rollback through a revert PR made from the
+GitOps mirror and verified by a restart on the old version; the run's fix PR
+merged through its hold and attempt 2 (a new qualification, release PR and
+rollout); a healthy soak and the operator step after it, claimed exactly once
+(a second claim is 409) with its result; `released` with the hold lifted;
+`lotan release run status --json` and the refused local self-release. It
+runs the test-only seam server (`internal/itest/seamserver`): the soak floor
+passes on a clock the test steps forward, the controller runs every 50ms, each
+restart reports the version the test chose and the operator job's OIDC token
+is signed by a test key. The fake forge's release routes and the GitOps
+repository are in `internal/itest/seam_hub_release_forge_test.go`.
+Cancelling a run and confirming an operator step that has no workflow stay
+covered by `internal/hubserver/release_runs_test.go`. `IT-LIVE-04` covers the
 release run tables on Postgres and `IT-LIVE-05` the database rollback.

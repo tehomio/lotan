@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -69,6 +70,13 @@ func newSeamOIDC(t testing.TB) *seamOIDC {
 // token is a GitHub Actions OIDC token for the hub signed by the seam key.
 func (o *seamOIDC) token(t testing.TB) string {
 	t.Helper()
+	return o.sign(t, nil)
+}
+
+// sign is a GitHub Actions OIDC token for the hub, of a run of hubRepoName on
+// main, with the claims of extra added, signed by the seam key.
+func (o *seamOIDC) sign(t testing.TB, extra map[string]any) string {
+	t.Helper()
 	enc := func(v any) string {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -77,10 +85,12 @@ func (o *seamOIDC) token(t testing.TB) string {
 		return base64.RawURLEncoding.EncodeToString(b)
 	}
 	now := time.Now()
-	signing := enc(map[string]string{"alg": "RS256", "kid": seamOIDCKid, "typ": "JWT"}) + "." + enc(map[string]any{
+	claims := map[string]any{
 		"iss": hubserver.GitHubOIDCIssuer, "aud": hubserver.ReleaseOIDCAudience, "sub": "repo:" + hubRepoName + ":ref:refs/heads/main",
 		"repository": hubRepoName, "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
-	})
+	}
+	maps.Copy(claims, extra)
+	signing := enc(map[string]string{"alg": "RS256", "kid": seamOIDCKid, "typ": "JWT"}) + "." + enc(claims)
 	sum := sha256.Sum256([]byte(signing))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, o.key, crypto.SHA256, sum[:])
 	if err != nil {
