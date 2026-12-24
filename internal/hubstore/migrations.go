@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -589,6 +590,17 @@ func LatestSchemaVersion() int {
 		}
 	}
 	return maxVer
+}
+
+// SchemaVersions returns every registered migration version, ascending. The
+// versions need not be contiguous.
+func SchemaVersions() []int {
+	vers := make([]int, 0, len(migrations))
+	for _, m := range migrations {
+		vers = append(vers, m.version)
+	}
+	slices.Sort(vers)
+	return vers
 }
 
 // MigrateTo applies pending migrations up to and including maxVersion on the
