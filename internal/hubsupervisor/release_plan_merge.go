@@ -93,17 +93,16 @@ func trainHold(ctx context.Context, r ReleaseHoldReader, rt hubstore.ReleaseTrai
 // RunHoldStore is the part of the store SetRunHold writes.
 type RunHoldStore interface {
 	ReleaseTrainReader
-	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
-	SetReleaseTrainHoldRunID(ctx context.Context, hubRepoID, runID string) error
+	UpsertReleaseTrainRunHold(ctx context.Context, rt hubstore.ReleaseTrain, runID string) error
 }
 
 var _ RunHoldStore = hubstore.Store(nil)
 
 // SetRunHold is the freeze of a release run's failed soak (design §9): it
 // sets release_hold and patch-only with reason as the hub's own actor and
-// then names runID in hold_run_id, so only that run's fix and release pull
-// requests pass the hold. The hold is written first: if naming the run
-// fails, the hold stands without an exception.
+// names runID in hold_run_id, so only that run's fix and release pull
+// requests pass the hold. Both are one write: a hold never stands without
+// its run, where it would read as a person's.
 //
 // A person's hold always wins: when release_hold is set and the row was
 // last written by anyone but the hub (actor and ReleaseHoldActors), the row
@@ -127,11 +126,8 @@ func SetRunHold(ctx context.Context, st RunHoldStore, hubRepoID, runID, reason, 
 	}
 	rt.ReleaseHold, rt.Mode = true, hubstore.ModePatchOnly
 	rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = supervisorflows.Scrub(reason, 1024), hubstore.DefaultHubActor, now
-	if err := st.UpsertReleaseTrain(ctx, rt); err != nil {
-		return false, fmt.Errorf("release hold: setting release_hold: %w", err)
-	}
-	if err := st.SetReleaseTrainHoldRunID(ctx, hubRepoID, runID); err != nil {
-		return true, fmt.Errorf("release hold: naming run %s: %w", runID, err)
+	if err := st.UpsertReleaseTrainRunHold(ctx, rt, runID); err != nil {
+		return false, fmt.Errorf("release hold: setting release_hold for run %s: %w", runID, err)
 	}
 	return true, nil
 }

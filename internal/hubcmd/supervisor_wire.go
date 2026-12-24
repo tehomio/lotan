@@ -826,6 +826,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
 			},
 		}
+		if deps.Server != nil {
+			o.Watcher.Lock = deps.Server.LockReleaseState
+		}
 		o.WatchInterval = c.ReleaseWatchInterval
 	}
 	if deps.Forge != nil && c.SyncHeldPRs {

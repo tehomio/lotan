@@ -192,6 +192,12 @@ type ReleaseRunStore interface {
 	// hubRepoID (NULL when runID is empty). Returns ErrNotFound when no
 	// hub_release_train row exists for hubRepoID.
 	SetReleaseTrainHoldRunID(ctx context.Context, hubRepoID, runID string) error
+	// UpsertReleaseTrainRunHold writes rt as UpsertReleaseTrain does and
+	// hub_release_train.hold_run_id (NULL when runID is empty) in the same
+	// statement, so a release hold never stands without the run it names
+	// (a failed write stores neither). Returns ErrNotFound when rt's
+	// repository does not exist.
+	UpsertReleaseTrainRunHold(ctx context.Context, rt ReleaseTrain, runID string) error
 	// ClearReleaseTrainHoldRunID clears hub_release_train.hold_run_id to NULL
 	// for hubRepoID (design §9: every holds route call clears hold_run_id).
 	// Idempotent: a no-op when no hub_release_train row exists.
@@ -855,6 +861,30 @@ func (s *sqlStore) SetReleaseTrainHoldRunID(ctx context.Context, hubRepoID, runI
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *sqlStore) UpsertReleaseTrainRunHold(ctx context.Context, rt ReleaseTrain, runID string) error {
+	if rt.HubRepoID == "" {
+		return errors.New("hubstore: release train hub_repo_id is required")
+	}
+	if rt.Mode == "" {
+		rt.Mode = ModePatchOnly
+	}
+	if rt.Mode != ModePatchOnly && rt.Mode != ModeAcceptingCapabilities {
+		return fmt.Errorf("hubstore: invalid release train mode %q", rt.Mode)
+	}
+	_, err := s.exec(ctx, `INSERT INTO hub_release_train (`+releaseTrainCols+`, hold_run_id) VALUES (?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT (hub_repo_id) DO UPDATE SET
+  mode = excluded.mode, last_major_tag = excluded.last_major_tag, deploy_hold = excluded.deploy_hold,
+  release_hold = excluded.release_hold, hold_reason = excluded.hold_reason,
+  prompt_approval_id = excluded.prompt_approval_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at,
+  hold_run_id = excluded.hold_run_id`,
+		rt.HubRepoID, rt.Mode, rt.LastMajorTag, boolInt(rt.DeployHold), boolInt(rt.ReleaseHold), rt.HoldReason,
+		rt.PromptApprovalID, rt.UpdatedBy, formatTime(rt.UpdatedAt), sql.NullString{String: runID, Valid: runID != ""})
+	if s.d.isForeignKey(err) {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (s *sqlStore) ClearReleaseTrainHoldRunID(ctx context.Context, hubRepoID string) error {
