@@ -370,6 +370,7 @@ func TestScrubFindingKeepsNoProducerTextThatMayQuoteAToken(t *testing.T) {
 		"source detail key":      {Kind: KindSAST, Source: "ci", RuleID: "R7", Detail: map[string]string{"source": "gitleaks"}},
 		"detected_by detail key": {Kind: KindSAST, Source: "ci", RuleID: "R7", Detail: map[string]string{"detected_by": "GitGuardian"}},
 		"product detail key":     {Kind: KindAppSecAudit, Source: "ci", RuleID: "R7", Detail: map[string]string{"Product": "GitGuardian"}},
+		"Detected-By detail key": {Kind: KindSAST, Source: "ci", RuleID: "R7", Detail: map[string]string{"Detected-By": "GitHub Secret Scanning"}},
 		"title states exposure":  {Kind: KindSAST, Source: "ci", RuleID: "R23", Title: "Hardcoded password " + unshapedSecret},
 	}
 	for name, f := range leaks {
@@ -401,6 +402,10 @@ func TestScrubFindingKeepsNoProducerTextThatMayQuoteAToken(t *testing.T) {
 		"unknown tool": {Finding{RuleID: "js/xss", Title: "XSS via hunter2",
 			Detail: map[string]string{"tool": "mystery"}}, "js/xss", false},
 		"no rule": {Finding{Title: "semgrep says hunter2", Detail: map[string]string{"tool": "semgrep", "lines": "hunter2"}}, "Security finding", false},
+		"secret word in eslint source": {Finding{RuleID: "no-eval", Title: "Use of eval",
+			Detail: map[string]string{"tool": "eslint", "source": "const clientSecret = eval(hunter2)"}}, "no-eval", false},
+		"credentials path in source": {Finding{RuleID: "python.lang.security.audit.eval", Title: "Use of eval",
+			Detail: map[string]string{"tool": "semgrep", "source": "src/auth/credentials.py"}}, "python.lang.security.audit.eval", false},
 		"tool merely containing a known name": {Finding{RuleID: "R1", Title: "Use of eval",
 			Detail: map[string]string{"tool": "mykicsfork", "lines": "hunter2"}}, "R1", false},
 	}

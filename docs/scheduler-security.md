@@ -125,7 +125,9 @@ a wake. The guarantees stack:
      the report's own) or a tool detail key (`tool`, `scanner`, `driver`,
      `source`, `detected_by`, `product`, ...) names a secret scanner
      (gitleaks, trufflehog, detect-secrets, GitGuardian, GitHub secret
-     scanning);
+     scanning). Under `source`, `detected_by` and `product`, which often hold
+     a path or code, only a scanner's own name (or a prefix of the value)
+     counts, never a word such as "secret" inside the value;
    - its rule id, name or tag names a token, key, pat, secret, password,
      credential or jwt. For a tool known to be a static analyser (CodeQL,
      Semgrep, gosec, ...) a credential word counts only with an exposure

@@ -278,12 +278,58 @@ func detailTools(detail map[string]string) (identity, hinted []string) {
 	return identity, hinted
 }
 
+// secretScannerNames are secret scanners (squashed) matched by whole name or
+// prefix; see namesSecretScanner.
+var secretScannerNames = []string{
+	"gitleaks", "trufflehog", "ggshield", "gitguardian", "detectsecrets",
+	"githubsecretscanning", "secretscanning", "whispers", "noseyparker",
+	"talisman", "gitrob", "shhgit", "credscan",
+}
+
+// namesSecretScanner reports whether a value names a secret scanner by its
+// whole squashed name or a prefix of it ("GitGuardian", "gitleaks v8").
+func namesSecretScanner(v string) bool {
+	n := squashName(v)
+	for _, t := range secretScannerNames {
+		if strings.HasPrefix(n, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// looseIdentityKey reports whether a (squashed) detail key may hold
+// something other than a tool name: source, product and detected_by often
+// carry a path or code (ESLint's per-message source), so a secret scanner is
+// only recognised there by name, never by a word such as "secret" or
+// "credential" inside the value.
+func looseIdentityKey(n string) bool {
+	switch n {
+	case "source", "sourcename", "product", "productname", "detectedby":
+		return true
+	}
+	return strings.Contains(n, "product") || strings.Contains(n, "detectedby")
+}
+
 // detailIsSecretScanner reports whether any tool-identifying detail value
 // names a secret scanner.
 func detailIsSecretScanner(detail map[string]string) bool {
-	_, hinted := detailTools(detail)
-	for _, v := range hinted {
-		if IsSecretScanner(v) {
+	for k, v := range detail {
+		n := squashName(k)
+		if strings.HasSuffix(n, "version") {
+			continue
+		}
+		if looseIdentityKey(n) {
+			if namesSecretScanner(v) {
+				return true
+			}
+			continue
+		}
+		hinted := isToolIdentityKey(n)
+		for _, h := range toolIdentityHints {
+			hinted = hinted || strings.Contains(n, h)
+		}
+		if hinted && IsSecretScanner(v) {
 			return true
 		}
 	}
