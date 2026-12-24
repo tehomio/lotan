@@ -71,8 +71,8 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
   - If `bead` is set, record the structured `supervisor_deploy_approval` attestation in bead metadata (`schema: "lotan.supervisor.deploy-approval/v1"`, `verdict: "approved"`, `decided_by: "blanket"`, `approval_id`, `approved_at`, `grant_id`, `granted_by`, `granted_at`, `expires_at` when set, `note`, and `scope` with `repo`, `bead`, `files`, `commit`, `dangerous`, `blast_matches`).
   - Report `deploy.approved` with `grant_id` (`python3 .lotan/scripts/report_position.py deploy.approved "bead=<id> grant_id=<grant_id>" || true`).
   - Skip the yes/no `lotan ask` (waiving a `dangerous` `blast_radius`) and proceed immediately to `execute-verify`.
-  - A blanket grant never waives `never_unattended`: when `bead` carries one of the repository's `[guardrails] never_unattended` labels, ask as below even under an effective grant.
-- **Otherwise (`effective: false` — `none`, `expired`, `revoked`, or `unavailable` — or a `never_unattended` bead):** fall through to the normal single yes/no gate: show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --question "<plan>" --option yes --option no` when `$LOTAN_RUN` is set (never plain text); else ask in conversation.
+  - A blanket grant never waives `never_unattended`, and never stands in for a person on a `needs-human` or `needs-spec` bead: when `bead` carries one of the repository's `[guardrails] never_unattended` labels or `needs-human`/`needs-spec`, ask as below even under an effective grant.
+- **Otherwise (`effective: false` — `none`, `expired`, `revoked`, or `unavailable` — or a `never_unattended`, `needs-human` or `needs-spec` bead):** fall through to the normal single yes/no gate: show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --question "<plan>" --option yes --option no` when `$LOTAN_RUN` is set (never plain text); else ask in conversation.
 - On **"yes"**: proceed immediately to `execute-verify`.
 - On **"no"**: stop as under Stop conditions.
 
