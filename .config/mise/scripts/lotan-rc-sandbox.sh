@@ -1041,6 +1041,10 @@ stage_golden_tier_a() {
   # The replays that drive Dolt and bd (lotan-wyzs) find the verified pinned tools on PATH.
   ensure_tools
   local warm=(./internal/scheduler ./internal/hubsupervisor ./internal/supervisorrun ./internal/supervisorflows)
+  # A fresh checkout (CI) lacks the generated files these packages embed.
+  if [ ! -f "$repo_root/internal/payload/payload.tar.gz" ]; then
+    (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" mise run go:generate) >&2
+  fi
   # Compile the replay's test packages once, so the five-minute replay cap is spent replaying.
   (cd "$repo_root" && HOME=$orig_home timeout "$(remaining)" go test -count=1 -run '^$' "${warm[@]}") >&2
   local cap=300
