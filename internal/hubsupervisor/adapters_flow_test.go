@@ -1810,6 +1810,49 @@ func TestDeployRunnerHeldDeploySkipsCommitVerification(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
+// A newer deploy card of the same bead, adapter and commit (one a refused
+// POST /deploy opened for a person) governs instead of the card the flow
+// settled under a live grant: a person's rejection is never overridden, and a
+// pending or person-approved card is the route's to run, so the settled card
+// never deploys that commit on its own.
+func TestDeployRunnerDefersASettledCardToANewerCard(t *testing.T) {
+	cases := []struct {
+		name   string
+		status string // "" leaves the newer card pending
+		want   string
+	}{
+		{name: "rejected", status: hubstore.ApprovalRejected, want: "a person rejected deploy card"},
+		{name: "approved", status: hubstore.ApprovalApproved, want: "superseded by deploy card"},
+		{name: "pending", want: "superseded by deploy card"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newVerifyRunnerFixture(t)
+			later := time.Date(2026, 12, 24, 13, 0, 0, 0, time.UTC)
+			newer, err := f.st.PutApproval(ctx, hubstore.Approval{
+				HubRepoID: repoID, Kind: supervisorflows.DeployCardKind, TargetRef: "dep-v", Summary: "Deploy prod for dep-v",
+				DetailsJSON: `{"adapter":"prod","bead":"dep-v","commit":"` + shaA + `"}`, CreatedAt: later,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.status != "" {
+				if err := f.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+					ApprovalID: newer.ApprovalID, Status: tc.status, DecidedBy: "admin-token-file", Now: later,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+				t.Fatal(err)
+			}
+			f.refused(t, tc.want)
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A staging run whose commit is not on the default branch is refused and
 // audited as a denied release_plan.staging.exec without running the adapter.
 func TestRunStagingAuditsAVerifyCommitRefusal(t *testing.T) {

@@ -2748,10 +2748,28 @@ func blanketSettledCard(a hubstore.Approval) bool {
 		supervisorflows.IsBlanketApprovalNote(a.DecisionNote)
 }
 
+// approvalLister lists hub_approvals rows oldest first.
+type approvalLister interface {
+	ListApprovals(ctx context.Context, f hubstore.ApprovalFilter) ([]hubstore.Approval, error)
+}
+
+// DeploySuccessor finds the card that supersedes the blanket-settled deploy
+// card settled for the server-hosted DeployRunner, as the deploy route does:
+// the newest non-withdrawn deploy card of target, adapter and commit listed
+// after settled that is not itself settled under a grant. ok=false means none
+// exists, and settled still governs.
+func DeploySuccessor(ctx context.Context, st approvalLister, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
+	successor, ok, err := deploySuccessor(ctx, st, hubRepoID, target, adapter, commit, settled)
+	if err != nil || !ok || blanketSettledCard(successor) {
+		return hubstore.Approval{}, false, err
+	}
+	return successor, true, nil
+}
+
 // deploySuccessor finds the card that supersedes a blanket-settled deploy
 // card: the newest non-withdrawn deploy card of target, adapter and commit
 // listed after settled. ok=false means none exists yet.
-func deploySuccessor(ctx context.Context, st hubstore.Store, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
+func deploySuccessor(ctx context.Context, st approvalLister, hubRepoID, target, adapter, commit string, settled hubstore.Approval) (hubstore.Approval, bool, error) {
 	list, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: hubRepoID, Kind: approvalKindDeploy})
 	if err != nil {
 		return hubstore.Approval{}, false, err

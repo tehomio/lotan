@@ -753,7 +753,7 @@ With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL 
 
 On `POST /api/v1/repos/{repoId}/deploy` the grant SHALL bind to the bead the request names: it SHALL apply only when that bead is open (`open` or `in_progress`), carries the `deploy` label, has no open blocking dependency, and the request names a commit, and SHALL NOT apply while another bead's non-withdrawn deploy card for the same adapter (or one recording none) and the same commit was rejected, or is for a bead that fails the label guardrail or cannot be read. A card a person approved does not hold the commit back (a person already chose that deploy); an ad-hoc card naming no bead counts only when rejected; a card recording no commit never matches. When the grant does not apply the deploy is decided as with no grant, and the audit's `blanketRefused` and the `409 approval-required` name the reason; a tracker or bead read failure refuses the grant, and an approval store that cannot be listed answers `500` without running the adapter.
 
-A card the flow settled under a grant SHALL NOT be a dead end for a person: when it governs a deploy (cited by `approvalId` or found as the newest card), the newest non-withdrawn deploy card of the same target, adapter and commit created after it governs instead; while the settled card still governs and the deploy is refused `approval-required`, the route SHALL open one fresh pending card and name it in the `409`, so a retry citing the settled card names that same fresh card and, once a person approves it, the deploy runs.
+A card the flow settled under a grant SHALL NOT be a dead end for a person: when it governs a deploy (cited by `approvalId` or found as the newest card), the newest non-withdrawn deploy card of the same target, adapter and commit created after it governs instead; while the settled card still governs and the deploy is refused `approval-required`, the route SHALL open one fresh pending card and name it in the `409`, so a retry citing the settled card names that same fresh card and, once a person approves it, the deploy runs. `DeployRunner` SHALL likewise defer a card the flow settled under a grant to such a newer card: while one exists, the runner SHALL NOT run the settled card, whatever the grant, and refuses it `approval-required` naming that card, so a person's rejection is never overridden and a pending or person-approved newer card is decided and run through the route, never deploying the same commit twice.
 
 #### Scenario: `deploy_hold` overrides active blanket grant in `DeployFlow`, `DeployRunner`, and `handleDeploy`
 
@@ -780,6 +780,11 @@ A card the flow settled under a grant SHALL NOT be a dead end for a person: when
 - **WHEN** under an active grant a deploy bead labelled `needs-human` has a deploy card for adapter A at commit C, or a person rejected another bead's deploy card for A at C, and a supervisor POSTs a deploy of A at C naming a different, clean deploy bead
 - **THEN** the route answers `409 approval-required` without running the adapter and `blanketRefused` names that card
 - **AND** the same clean bead at a commit no other card names runs under the grant, and a card a person approved at C does not hold C back
+
+#### Scenario: DeployRunner defers a settled card to a newer person's card
+
+- **WHEN** a deploy card was settled under a blanket grant, a newer deploy card of the same bead, adapter and commit was opened and a person rejected, approved or has not yet decided it, and the grant is live when `DeployRunner.run` executes the settled card
+- **THEN** `DeployRunner.run` does not run the adapter, audits `deploy.exec` `denied` naming the newer card, and raises `deploy-failed`
 
 #### Scenario: A settled card whose grant ended opens one fresh card for a person
 

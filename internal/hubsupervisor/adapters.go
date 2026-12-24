@@ -1,6 +1,7 @@
 package hubsupervisor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -919,6 +920,8 @@ type DeployBeads interface {
 // card whose details cannot be read, a card the flow's blast-radius check
 // marked dangerous without an operator approval or live blanket grant, a
 // blanket-settled card whose grant was revoked or expired before execution,
+// a blanket-settled card a newer card of the same bead, adapter and commit
+// supersedes (as on the deploy route; rejected, pending or approved by a person),
 // and a blanket grant on a bead carrying needs-spec, needs-human or a
 // never_unattended token (or whose labels or guardrail tokens cannot be read).
 // A deploy that is not held first has its commit verified (VerifyCommit), and
@@ -1055,6 +1058,28 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			return err
 		}
 		return fmt.Errorf("%w (blanket deploy authorization does not apply: the bead %s)", err, blanketRefused)
+	}
+	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && isBlanketSettled(card, e.Facts) {
+		// As on the deploy route, a newer card of the same target, adapter
+		// and commit (one a refused POST /deploy opened for a person)
+		// governs instead of the settled card: a person's rejection is
+		// never overridden by a grant, and a pending or approved one is that
+		// person's to decide and the route's to run, so the settled card
+		// never deploys the same commit on its own.
+		successor, ok, err := d.successor(ctx, repo, cmp.Or(bead, adapter), adapter, details.Commit, cardID)
+		if err != nil {
+			return true, fail("reading newer deploy cards: " + err.Error())
+		}
+		if ok {
+			err := fmt.Errorf("%w: the card settled under blanket deploy authorization is superseded by deploy card %s (%s)",
+				hubdeploy.ErrApprovalRequired, successor.ApprovalID, successor.Status)
+			if successor.Status == hubstore.ApprovalRejected {
+				err = fmt.Errorf("%w: a person rejected deploy card %s, which supersedes the card settled under blanket deploy authorization",
+					hubdeploy.ErrApprovalRequired, successor.ApprovalID)
+			}
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		}
 	}
 	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && !blanketActive {
 		switch {
@@ -1308,6 +1333,17 @@ func (d *DeployRunner) blanketGuardrail(hubRepoID, bead string) string {
 		}
 	}
 	return supervisorflows.UnattendedLabelGuardrail(rec.Labels, never)
+}
+
+// successor returns the newer deploy card that supersedes flow card cardID,
+// settled under a blanket grant (hubserver.DeploySuccessor). ok=false means
+// the settled card still governs.
+func (d *DeployRunner) successor(ctx context.Context, repo, target, adapter, commit, cardID string) (hubstore.Approval, bool, error) {
+	row, _, found, err := d.Approvals.active(ctx, cardID)
+	if err != nil || !found {
+		return hubstore.Approval{}, false, err
+	}
+	return hubserver.DeploySuccessor(ctx, d.Approvals.Store, repo, target, adapter, commit, row)
 }
 
 func isBlanketSettled(card supervisorflows.DeployCard, facts map[string]any) bool {
