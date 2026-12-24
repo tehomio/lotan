@@ -1,0 +1,316 @@
+package hubserver
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+const testHeadSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// seedSoakingRun stores a soaking run with a finished step, a step waiting
+// for a person and a dispatched operator step.
+func seedSoakingRun(t *testing.T, st hubstore.Store) (hubstore.ReleaseRun, []hubstore.ReleaseStep) {
+	t.Helper()
+	ctx := context.Background()
+	run, err := st.CreateReleaseRun(ctx, hubstore.ReleaseRun{
+		PlanID: "plan-1", HubRepoID: actionRepo, State: hubstore.ReleaseRunSoaking,
+		ControlJSON: testPlannedControl, ControlDigest: "sha256:approved", SoakJSON: `{"plannedMinutes":60}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps []hubstore.ReleaseStep
+	for i, s := range []hubstore.ReleaseStep{
+		{Kind: "rollout", Status: hubstore.ReleaseStepSucceeded},
+		{Kind: "operator", Status: hubstore.ReleaseStepWaiting},
+		{Kind: "operator", Status: hubstore.ReleaseStepDispatched, DetailJSON: `{"target":"` + testOperatorTarget + `","nonceHash":"sha256:secret"}`},
+	} {
+		s.RunID, s.Seq = run.RunID, i+1
+		out, err := st.CreateReleaseStep(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, out)
+	}
+	return run, steps
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan release run` shows and steers release runs
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#The hub measures the soak and the supervisor can only be stricter
+func TestReleaseRunRoutesLetSupervisorsReadReviewAndJudgeSoaksButKeepSteeringHuman(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	run, steps := seedSoakingRun(t, st)
+	runs := &fakeReleaseRuns{requests: []ReleaseRunRequest{{Kind: "review", PR: 1, HeadSHA: testHeadSHA}}}
+	var enabled atomic.Bool
+	enabled.Store(true)
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleaseRuns: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return enabled.Load() },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	runURL := base + actionRepoURL + "/release-runs/" + run.RunID
+
+	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-runs", sup, "")
+	if code != http.StatusOK || body["schema"] != ReleaseRunSchema || len(listOf(body, "runs")) != 1 {
+		t.Fatalf("GET release-runs = %d %v, want the one run", code, body)
+	}
+	code, body = apiJSON(t, http.MethodGet, runURL, sup, "")
+	gotSteps := listOf(body, "steps")
+	if code != http.StatusOK || body["state"] != hubstore.ReleaseRunSoaking || len(gotSteps) != 3 {
+		t.Fatalf("GET release run = %d %v, want the soaking run with its steps", code, body)
+	}
+	if detail, _ := gotSteps[2]["detail"].(map[string]any); detail["target"] != testOperatorTarget || detail["nonceHash"] != nil {
+		t.Fatalf("operator step detail = %v, want the target without the nonce hash", detail)
+	}
+	reqs := listOf(body, "openRequests")
+	if len(reqs) != 2 || reqs[0]["kind"] != "confirm" || reqs[0]["stepId"] != steps[1].StepID || reqs[1]["kind"] != "review" {
+		t.Fatalf("open requests = %v, want the waiting step and the controller's review", reqs)
+	}
+
+	// The supervisor may only make a soak stricter, with a reason.
+	for _, bad := range []string{
+		`{"action":"pass","reason":"looks fine"}`,
+		`{"action":"extend","minutes":30}`,
+		`{"action":"extend","minutes":-5,"reason":"r"}`,
+		`{"action":"healthy","reason":"r"}`,
+	} {
+		if code, _ := apiJSON(t, http.MethodPost, runURL+"/soak", sup, bad); code != http.StatusBadRequest {
+			t.Fatalf("soak %s = %d, want 400", bad, code)
+		}
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/soak", sup, `{"action":"extend","minutes":30,"reason":"error rate borderline"}`); code != http.StatusOK {
+		t.Fatalf("supervisor soak extend = %d %v, want 200", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/reviews", sup, `{"pr":1,"headSha":"`+testHeadSHA+`","verdict":"fail"}`); code != http.StatusBadRequest {
+		t.Fatalf("failing review without findings = %d %v, want 400", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/reviews", sup, `{"pr":1,"headSha":"`+testHeadSHA+`","verdict":"pass"}`); code != http.StatusOK {
+		t.Fatalf("supervisor review = %d %v, want 200", code, body)
+	}
+
+	// Resume, cancel and confirm are a person's.
+	for _, path := range []string{"/resume", "/cancel", "/steps/" + steps[1].StepID + "/confirm"} {
+		if code, _ := apiJSON(t, http.MethodPost, runURL+path, sup, `{}`); code != http.StatusForbidden {
+			t.Fatalf("supervisor %s = %d, want 403", path, code)
+		}
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/steps/"+steps[0].StepID+"/confirm", testToken, `{}`); code != http.StatusConflict {
+		t.Fatalf("confirm of a finished step = %d %v, want 409", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/steps/"+steps[1].StepID+"/confirm", testToken, `{"note":"ran it by hand"}`); code != http.StatusOK {
+		t.Fatalf("admin confirm = %d %v, want 200", code, body)
+	}
+	runs.mu.Lock()
+	runs.err = &ReleaseRunRefusal{Code: releasecontrol.CodeInvalidRunState, Message: "release run is soaking, not needs_human"}
+	runs.mu.Unlock()
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/resume", testToken, `{}`); code != http.StatusConflict || body["error"] != releasecontrol.CodeInvalidRunState {
+		t.Fatalf("refused resume = %d %v, want 409 %s", code, body, releasecontrol.CodeInvalidRunState)
+	}
+	want := []string{
+		"soak extend " + run.RunID, "review " + run.RunID, "confirm " + steps[1].StepID + " by " + ActorAdminTokenFile,
+		"resume " + run.RunID + " by " + ActorAdminTokenFile,
+	}
+	if got := runs.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("controller calls = %v, want %v", got, want)
+	}
+	if runs.soaks[0].By.Role != RoleSupervisor || runs.soaks[0].Minutes != 30 || runs.reviews[0].HeadSHA != testHeadSHA {
+		t.Fatalf("soak %+v / review %+v, want the supervisor's request as posted", runs.soaks[0], runs.reviews[0])
+	}
+
+	// An admin who takes over the release holds the supervisor's writes.
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", testToken, `{"note":"mine"}`); code != http.StatusOK {
+		t.Fatalf("take release = %d %v", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/soak", sup, `{"action":"fail","reason":"drains stalled"}`); code != http.StatusConflict || body["error"] != codeReleaseOwnedByOther {
+		t.Fatalf("supervisor soak while owned = %d %v, want 409 %s", code, body, codeReleaseOwnedByOther)
+	}
+
+	// Without release control the writes are refused and the reads stay.
+	enabled.Store(false)
+	if code, body := apiJSON(t, http.MethodPost, runURL+"/soak", testToken, `{"action":"fail","reason":"r"}`); code != http.StatusConflict || body["error"] != "release-control-disabled" {
+		t.Fatalf("soak without release control = %d %v, want 409", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, runURL, sup, ""); code != http.StatusOK {
+		t.Fatalf("read without release control = %d, want 200", code)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
+func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, ReleaseHold: true, HoldReason: "soak failed",
+		UpdatedBy: hubstore.DefaultHubActor, UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetReleaseTrainHoldRunID(ctx, actionRepo, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeReleaseRuns{plan: &releasetrain.PlanAuthorization{
+		PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:d", CurrentDigest: "sha256:d", FixPRs: []int{9},
+	}}
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 8, Title: "fix: unrelated", HeadSHA: "aaa", ChecksState: "SUCCESS"},
+		{Number: 9, Title: "fix: soak regression", HeadSHA: "bbb", ChecksState: "SUCCESS"},
+	}}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: prs, ReleasePlans: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	merge := func(n int, sha string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/"+strconv.Itoa(n)+"/merge", sup, `{"headSha":"`+sha+`"}`)
+	}
+	if code, body := merge(8, "aaa"); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("merge of another PR under the run hold = %d %v, want 409", code, body)
+	}
+	if code, body := merge(9, "bbb"); code != http.StatusOK {
+		t.Fatalf("merge of the run's fix PR under its own hold = %d %v, want 200", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":true,"reason":"I hold it now"}`); code != http.StatusOK {
+		t.Fatalf("admin holds = %d %v", code, body)
+	}
+	if id, err := st.GetReleaseTrainHoldRunID(ctx, actionRepo); err != nil || id != "" {
+		t.Fatalf("hold_run_id after the holds route = %q, %v; want cleared", id, err)
+	}
+	if code, body := merge(9, "bbb"); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("fix PR under a person's hold = %d %v, want 409", code, body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager
+func TestReleasePRApprovalPassesOnlyTheHoldOfTheRunThatOwnsIt(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, ReleaseHold: true, UpdatedBy: hubstore.DefaultHubActor, UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetReleaseTrainHoldRunID(ctx, actionRepo, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+		Repo: actionRepo, PRNumber: 10, HeadSHA: "sha10", MergeMethod: "squash", Version: "2.0.0", BumpKind: "major", Gate: "major-release",
+	})
+	id := supervisorflows.ReleasePRApprovalID(actionRepo, 10, "sha10")
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: id, HubRepoID: actionRepo, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+		TargetRef: "#10", Summary: "Merge release PR", DetailsJSON: string(raw), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{{
+		Number: 10, Title: "chore(main): release 2.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha10",
+		Labels: []string{"autorelease: pending"}, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	}}}
+	runs := &fakeReleaseRuns{plan: &releasetrain.PlanAuthorization{PlanID: "plan-2", RunID: "run-2", Approved: true, ReleaseStep: true}}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: prs, ReleasePlans: runs,
+		ReleaseControlEnabled: func(hubstore.Repo) bool { return true },
+	})
+	decide := func() (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+id+"/decide", testToken, `{"decision":"approve"}`)
+	}
+	if code, body := decide(); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("approve another run's release PR under the hold = %d %v, want 409", code, body)
+	}
+	runs.mu.Lock()
+	runs.plan = &releasetrain.PlanAuthorization{PlanID: "plan-1", RunID: "run-1", Approved: true, ReleaseStep: true}
+	runs.mu.Unlock()
+	if code, body := decide(); code != http.StatusOK {
+		t.Fatalf("approve the held run's own release PR = %d %v, want 200", code, body)
+	}
+	if got := prs.merges(); len(got) != 1 || got[0].Number != 10 || got[0].HoldRunID != "run-1" {
+		t.Fatalf("merges = %+v, want #10 through run-1's hold", got)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
+func TestNobodyPostsAHealthySoakForAReleaseControlledRepository(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st,
+		ReleasePipelineEnabled: func(hubstore.Repo) bool { return true },
+		ReleaseControlEnabled:  func(hubstore.Repo) bool { return true },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	for _, tok := range []string{sup, testToken} {
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-1/soak-result", tok, `{"result":"healthy"}`)
+		if code != http.StatusForbidden || body["error"] != "release-control-soak" {
+			t.Fatalf("healthy soak result = %d %v, want 403", code, body)
+		}
+	}
+	rows := auditRows(t, base, testToken, "action="+actionReleasePromoSoak)
+	if !hasAudit(rows, actionReleasePromoSoak, AuditDenied, RoleSupervisor, "promo-1") {
+		t.Fatalf("audit = %v, want the supervisor's denied healthy", rows)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One approval covers the declared contents of a release plan
+func TestPlanApprovalUnderReleaseControlRefusesUndeclaredCouplingAndKeepsPatchOnly(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	plan, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-1", HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanAwaitingPlanApproval,
+		RequiresPlanApproval: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, _ := json.Marshal(map[string]any{"repo": actionRepo, "plan_id": plan.PlanID, "train_kind": "batchable"})
+	card, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "relplan-1", HubRepoID: actionRepo, Kind: "release-plan-approve", TargetRef: plan.PlanID,
+		Summary: "approve plan", DetailsJSON: string(details), CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeReleaseRuns{planErr: &releasecontrol.Error{Code: releasecontrol.CodeUndeclaredCoupling, Item: "#510"}}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, ReleasePlans: runs,
+		ReleasePipelineEnabled: func(hubstore.Repo) bool { return true },
+		ReleaseControlEnabled:  func(hubstore.Repo) bool { return true },
+	})
+	decide := func() (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+card.ApprovalID+"/decide", testToken, `{"decision":"approve"}`)
+	}
+	code, body := decide()
+	if code != http.StatusConflict || body["error"] != releasecontrol.CodeUndeclaredCoupling {
+		t.Fatalf("approve with an undeclared coupling = %d %v, want 409 %s", code, body, releasecontrol.CodeUndeclaredCoupling)
+	}
+	if rows := auditRows(t, base, testToken, "action=approval.decide"); len(rows) == 0 || !strings.Contains(jsonOf(t, rows[0]), "#510") {
+		t.Fatalf("decide audit = %v, want the refused item named", rows)
+	}
+	runs.mu.Lock()
+	runs.planErr = nil
+	runs.mu.Unlock()
+	if code, body := decide(); code != http.StatusOK {
+		t.Fatalf("approve a declared plan = %d %v, want 200", code, body)
+	}
+	rt, err := st.GetReleaseTrain(ctx, actionRepo)
+	if err == nil && rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after the plan approval = %+v, want patch-only (the plan authorizes its PRs)", rt)
+	}
+}

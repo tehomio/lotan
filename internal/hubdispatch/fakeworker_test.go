@@ -23,12 +23,14 @@ type harness struct {
 	tracker *beads.Fake
 	d       *Dispatcher
 
-	mu      sync.Mutex
-	now     time.Time
-	inbox   map[string][]*hubpb.ConnectResponse // by client id
-	detach  map[string]func()                   // by client id
-	hosts   map[string]string                   // worker host by client id, set before connect
-	session int
+	mu     sync.Mutex
+	now    time.Time
+	inbox  map[string][]*hubpb.ConnectResponse // by client id
+	detach map[string]func()                   // by client id
+	hosts  map[string]string                   // worker host by client id, set before connect
+	// versions is the worker client version by client id, set before connect.
+	versions map[string]string
+	session  int
 }
 
 func newHarness(t *testing.T, repos ReposConfig) *harness {
@@ -49,6 +51,7 @@ func newHarnessWith(t *testing.T, repos ReposConfig, tweak func(*Options)) *harn
 		t: t, ctx: ctx, store: st, tracker: beads.NewFake(),
 		now:   time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC),
 		inbox: map[string][]*hubpb.ConnectResponse{}, detach: map[string]func(){}, hosts: map[string]string{},
+		versions: map[string]string{},
 	}
 	opts := Options{
 		Store:    st,
@@ -104,6 +107,7 @@ func (h *harness) connect(clientID string, freeSlots int32, caps *hubpb.WorkerCa
 	h.mu.Unlock()
 	detach := h.d.Attach(Worker{
 		ClientID: clientID, SessionID: session, HubRepoID: testRepo, Capabilities: caps, Host: h.hosts[clientID],
+		ClientVersion: h.versions[clientID],
 		Send: func(m *hubpb.ConnectResponse) error {
 			h.mu.Lock()
 			defer h.mu.Unlock()
