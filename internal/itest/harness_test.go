@@ -413,6 +413,19 @@ var listeningRE = regexp.MustCompile(`listening on (\S+)`)
 // wins).
 func (e *Env) StartServer(extra ...string) *Server {
 	e.t.Helper()
+	return e.startServerBinary(bins.Server, extra...)
+}
+
+// StartSeamServer is StartServer on bins.SeamServer, the lotan-server with
+// hubcmd's test seams; set its LOTAN_SEAM_* variables with Setenv first.
+func (e *Env) StartSeamServer(extra ...string) *Server {
+	e.t.Helper()
+	return e.startServerBinary(bins.SeamServer, extra...)
+}
+
+// startServerBinary is StartServer running the server binary bin.
+func (e *Env) startServerBinary(bin string, extra ...string) *Server {
+	e.t.Helper()
 	dir := filepath.Join(e.Root, "hub")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		e.t.Fatal(err)
@@ -421,7 +434,7 @@ func (e *Env) StartServer(extra ...string) *Server {
 	// Disable fsync on disposable per-test SQLite stores so slow virtual disks
 	// on CI runners do not add variance to migrations and writes.
 	dbDSN := "file:" + filepath.ToSlash(s.DBPath) + "?_pragma=synchronous(OFF)"
-	argv := append([]string{bins.Server, "serve",
+	argv := append([]string{bin, "serve",
 		"--listen", "127.0.0.1:0",
 		"--token-file", s.TokenFile,
 		"--db-dsn", dbDSN,

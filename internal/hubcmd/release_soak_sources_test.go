@@ -294,7 +294,7 @@ func TestHubProcessProbesItsOwnListenerAddress(t *testing.T) {
 		{&net.TCPAddr{IP: net.IPv6unspecified, Port: 8080}, "http://[::1]:8080/healthz"},
 		{&net.TCPAddr{Port: 8080}, "http://127.0.0.1:8080/healthz"},
 	} {
-		p, err := newHubProcess("v1", tc.addr)
+		p, err := newHubProcess("v1", tc.addr, time.Now)
 		if err != nil || p.healthURL() != tc.want {
 			t.Errorf("newHubProcess(%v) probes %q, %v, want %q", tc.addr, p.healthURL(), err, tc.want)
 		}

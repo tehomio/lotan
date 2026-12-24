@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/closeout"
@@ -52,6 +53,12 @@ type releaseControlLink struct {
 	API *hubsupervisor.ReleaseRunAPI
 	// Plans is hubserver.Options.ReleasePlans.
 	Plans *releasePlans
+
+	// Now is the controller's clock (the WithClock seam); nil is time.Now.
+	Now func() time.Time
+	// Interval is the host's controller cadence (the
+	// WithReleaseControlInterval seam); zero keeps the default.
+	Interval time.Duration
 }
 
 func newReleaseControlLink(p *hubProcess, logs *LogCounter) *releaseControlLink {
@@ -145,6 +152,7 @@ func (c SupervisorConfig) releaseController(d releaseControlDeps) (*hubsuperviso
 			d.Registry.PublishHubChange(hubserver.ChangeReleaseRuns, hubRepoID)
 		},
 		OnStepReported: func(string, string) { d.syncSoon() },
+		Now:            d.Link.Now,
 		Log:            d.Log,
 	}
 	if d.Fleet != nil {

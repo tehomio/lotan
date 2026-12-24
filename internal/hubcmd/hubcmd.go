@@ -81,22 +81,23 @@ const defaultListen = config.DefaultServerAddress
 
 // Main runs the hub command named name (Program) on the
 // process arguments with the build version v, until SIGINT or SIGTERM, and
-// returns the process exit code.
-func Main(name, v string) int {
+// returns the process exit code. opts are test seams (see Option);
+// cmd/lotan-server passes none.
+func Main(name, v string, opts ...Option) int {
 	program = name
 	if v != "" {
 		version = v
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return run(ctx, os.Args[1:], os.Stdout, os.Stderr, nil)
+	return run(ctx, os.Args[1:], os.Stdout, os.Stderr, nil, opts...)
 }
 
 // run is the whole command. ready, when non-nil, receives the listening
-// address once serve is listening.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready func(net.Addr)) int {
+// address once serve is listening. opts are Main's test seams.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready func(net.Addr), opts ...Option) int {
 	if len(args) > 0 && args[0] == "serve" {
-		return serve(ctx, args[1:], stderr, ready)
+		return serve(ctx, args[1:], stderr, ready, newOptions(opts))
 	}
 	if len(args) > 0 && args[0] == "token" {
 		return tokenCmd(ctx, args[1:], stdout, stderr)
@@ -145,7 +146,7 @@ func envString(e serverEnv, def string) string {
 	return def
 }
 
-func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.Addr)) int {
+func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.Addr), seams options) int {
 	usageErr := func(flags *pflag.FlagSet, err error) int {
 		_, _ = fmt.Fprintln(stderr, program+" serve:", err)
 		flags.Usage()
@@ -326,7 +327,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	_, _ = fmt.Fprintf(stderr, "%s %s listening on %s\n", program, version, l.Addr())
 	var releaseLink *releaseControlLink
 	if supCfg != nil && supCfg.releaseControlActive() {
-		proc, err := newHubProcess(version, l.Addr())
+		proc, err := newHubProcess(version, l.Addr(), seams.clock())
 		if err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
@@ -334,6 +335,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 		releaseLink = newReleaseControlLink(proc, logs)
 		releaseLink.Ctx = loops
+		releaseLink.Now, releaseLink.Interval = seams.now, seams.releaseControlInterval
 	}
 	srvOpts := hubserver.Options{
 		ServerVersion: version,
@@ -388,7 +390,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			srvOpts.ReleaseControlEnabled = func(repo hubstore.Repo) bool { return supCfg.ReleaseControlPolicy(repo).Enabled }
 			srvOpts.ReleaseRuns = releaseLink.API
 			srvOpts.ReleasePlans = releaseLink.Plans
-			srvOpts.ReleaseOIDC = &hubserver.GitHubOIDC{Keys: &hubserver.JWKSKeySet{URL: hubserver.GitHubOIDCJWKSURL}}
+			srvOpts.ReleaseOIDC = seams.releaseOIDC()
 			srvOpts.ReleaseOperatorTargets = supCfg.releaseOperatorTargets()
 		}
 		srvOpts.OnReleaseSoakFailure = func(ctx context.Context, repo hubstore.Repo, promo hubstore.ReleasePromotion, reason string) (hubserver.ReleaseSoakFailureResult, error) {

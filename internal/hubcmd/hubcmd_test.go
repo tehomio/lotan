@@ -133,12 +133,18 @@ func startServe(t *testing.T, stderr io.Writer, args ...string) string {
 // returns its address.
 func serveUntilCleanup(t *testing.T, stderr io.Writer, args ...string) string {
 	t.Helper()
+	return serveWithSeams(t, stderr, nil, args...)
+}
+
+// serveWithSeams is serveUntilCleanup with Main's test seams opts.
+func serveWithSeams(t *testing.T, stderr io.Writer, opts []Option, args ...string) string {
+	t.Helper()
 	setServerEnv(t, envListen, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	addrc := make(chan net.Addr, 1)
 	exit := make(chan int, 1)
 	go func() {
-		exit <- run(ctx, append([]string{"serve"}, args...), io.Discard, stderr, func(a net.Addr) { addrc <- a })
+		exit <- run(ctx, append([]string{"serve"}, args...), io.Discard, stderr, func(a net.Addr) { addrc <- a }, opts...)
 	}()
 	t.Cleanup(func() {
 		cancel()
