@@ -170,6 +170,39 @@ func seedCopy(store map[string]json.RawMessage, only string) []byte {
 	return data
 }
 
+// probeAuthCopy builds a secret-free auth.json for offline default-model
+// probing: it keeps the same provider IDs and auth types that seedCopy would
+// seed, replacing credentials with placeholder values so no host secret enters
+// the probe.
+func probeAuthCopy(store map[string]json.RawMessage) []byte {
+	out := map[string]any{}
+	for id, raw := range store {
+		obj, ok := entryObject(raw)
+		if !ok {
+			continue
+		}
+		var typ, key string
+		_ = json.Unmarshal(obj["type"], &typ)
+		switch typ {
+		case "oauth":
+			out[id] = map[string]any{"type": "oauth", "access": "probe", "refresh": "", "expires": int64(9999999999999)}
+		case "api_key":
+			if json.Unmarshal(obj["key"], &key) == nil && strings.HasPrefix(key, "!") {
+				continue
+			}
+			out[id] = map[string]any{"type": "api_key", "key": "probe"}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
 // storeSecrets are the string values in the store that a trial must never
 // reveal: every string of at least 8 bytes whose own key, or an enclosing key
 // inside its provider entry, names a secret. Array elements inherit; the

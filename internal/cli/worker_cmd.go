@@ -151,7 +151,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return exitUsage
 	}
 
-	cfg, err := buildConfig(opts)
+	cfg, err := buildConductConfig(opts)
 	if err != nil {
 		if _, err := fmt.Fprintf(stderr, "%s: %v\n", config.Program, err); err != nil {
 			return exitUsage

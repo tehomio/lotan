@@ -292,7 +292,7 @@ func runLoopSubcommand(argv []string, opts options, rawSession string, stdout, s
 	if code, ok := parseNoPositional(fs, argv, loopUsage, stdout, stderr); !ok {
 		return code
 	}
-	cfg, err := buildConfig(opts)
+	cfg, err := buildConductConfig(opts)
 	if err != nil {
 		return conductError(stderr, err)
 	}
@@ -318,7 +318,7 @@ func runServeSubcommand(argv []string, opts options, rawSession string, stdout, 
 	if code, ok := parseNoPositional(fs, argv, serveUsage, stdout, stderr); !ok {
 		return code
 	}
-	cfg, err := buildConfig(opts)
+	cfg, err := buildConductConfig(opts)
 	if err != nil {
 		return conductError(stderr, err)
 	}
@@ -348,7 +348,7 @@ func runAttachSubcommand(argv []string, opts options, rawSession string, stdout,
 	if code, ok := parseNoPositional(fs, argv, attachUsage, stdout, stderr); !ok {
 		return code
 	}
-	cfg, err := buildConfig(opts)
+	cfg, err := buildConductConfig(opts)
 	if err != nil {
 		return conductError(stderr, err)
 	}

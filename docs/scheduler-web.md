@@ -529,7 +529,12 @@ A loop runs as a hub worker with `[server] mode = "worker"` in
 `~/.lotan/config.toml` or `lotan loop --hub-mode worker` (the flag wins;
 `--hub-mode standalone` forces the ordinary loop). A worker needs
 `[server] enabled = true` and a `server`-shape `[tracker]` (the shared Dolt
-server); without either, `lotan loop` exits non-zero before its first tick.
+server); without either, `lotan loop` exits non-zero before its first tick,
+and the shared-tracker refusal names the repair command
+`lotan --repo <R> update --assets-only`, which seeds the tracker from the
+committed `[tracker]` keys. `loop`, `serve`, `attach` and `drain start|restart`
+run that per-repository seed themselves before the check, so an upgraded
+worker whose only tracker identity is the committed keys starts without it.
 `lotan tick` refuses to run in a worker-mode repository.
 
 ```toml
