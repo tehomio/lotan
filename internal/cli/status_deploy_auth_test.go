@@ -10,29 +10,25 @@ import (
 	"github.com/tehomio/lotan/internal/worker"
 )
 
-// statusDeployAuthJSON runs `status --json` for the hub-worker repo with the
-// host mirror under stateDir and returns its deploy_auth member (nil when
-// omitted) and the text status.
-func statusDeployAuthJSON(t *testing.T, root, stateDir string) (*struct {
+// statusDeployAuthView is the deploy_auth member of `status --json`.
+type statusDeployAuthView struct {
 	GrantID    string `json:"grant_id"`
 	Active     bool   `json:"active"`
 	Effective  bool   `json:"effective"`
 	Status     string `json:"status"`
 	DeployHold bool   `json:"deploy_hold"`
 	HoldReason string `json:"hold_reason"`
-}, string) {
+}
+
+// statusDeployAuthJSON runs `status --json` for the hub-worker repo with the
+// host mirror under stateDir and returns its deploy_auth member (nil when
+// omitted) and the text status.
+func statusDeployAuthJSON(t *testing.T, root, stateDir string) (*statusDeployAuthView, string) {
 	t.Helper()
 	base := []string{"--repo", root, "--state-dir", stateDir}
 	out := mustRun(t, append(append([]string{}, base...), "--json", "status")...)
 	var doc struct {
-		DeployAuth *struct {
-			GrantID    string `json:"grant_id"`
-			Active     bool   `json:"active"`
-			Effective  bool   `json:"effective"`
-			Status     string `json:"status"`
-			DeployHold bool   `json:"deploy_hold"`
-			HoldReason string `json:"hold_reason"`
-		} `json:"deploy_auth"`
+		DeployAuth *statusDeployAuthView `json:"deploy_auth"`
 	}
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("decode %q: %v", out, err)
@@ -45,11 +41,6 @@ func TestStatusInAHubWorkerRepositoryReadsTheHubMirror(t *testing.T) {
 	deployAuthEnv(t, deployAuthT0)
 	hub := startFakeDeployAuthHub(t)
 	stateDir := t.TempDir()
-
-	// No mirror: nothing to show, and no local journal grant stands in for it.
-	if auth, text := statusDeployAuthJSON(t, hub.root, stateDir); auth != nil || strings.Contains(text, "deploy-auth") {
-		t.Fatalf("status with no mirror: deploy_auth = %+v, text %q", auth, text)
-	}
 
 	saveMirror(t, stateDir, mirrorState(nil), "30s", deployAuthT0)
 	auth, text := statusDeployAuthJSON(t, hub.root, stateDir)
@@ -86,6 +77,11 @@ func TestStatusInAHubWorkerPaneReadsTheHubMirror(t *testing.T) {
 	// mirror, which here carries none, is the authority.
 	deployAuthDoc(t, opts, "--for", "4h")
 	t.Setenv(worker.EnvHubLease, "lease-1")
+	// No mirror yet: nothing to show, and the local journal grant does not
+	// stand in for it.
+	if _, out, _ := drainRun(opts, "status"); strings.Contains(out, "deploy-auth") {
+		t.Fatalf("status under a hub lease with no mirror fell back to the local grant:\n%s", out)
+	}
 	saveMirror(t, opts.stateDir, &hubpb.DeployAuthState{HubRepoId: "acme/app", Status: "none"}, "30s", deployAuthT0)
 	if _, out, _ := drainRun(opts, "status"); strings.Contains(out, "deploy-auth") {
 		t.Fatalf("status under a hub lease surfaced the local grant:\n%s", out)
