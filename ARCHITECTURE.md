@@ -28,7 +28,7 @@ The operator uses both. The system depends on these external systems:
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel` |
 | HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
-| GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps; the hub verifies their tokens against GitHub's published JWKS | `internal/huboidc` (`GitHubVerifier`, `JWKSKeySet`), used by `internal/hubserver` |
+| GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps and CI-brokered deploy jobs; the hub verifies their tokens against GitHub's published JWKS | `internal/huboidc` (`GitHubVerifier`, `JWKSKeySet`), used by `internal/hubserver` |
 | OpenID Connect provider | Optional identity provider for hub browser sign-in of people in the `viewer`, `operator` and `admin` roles; the hub validates `--oidc-config` at startup and contacts the provider only from its sign-in and callback routes | `internal/oidcrp` (`github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`) |
 
 ```mermaid
@@ -45,7 +45,7 @@ flowchart LR
   hub -->|SQL| dolt[(Dolt tracker)]
   hub -->|HTTPS REST and git, never gh| gh
   hub -.->|HTTPS, optional| vault[HashiCorp Vault]
-  ci[GitHub Actions operator job] -.->|HTTP, OIDC bearer| hub
+  ci[GitHub Actions operator or deploy job] -.->|HTTP, OIDC bearer| hub
   hub -.->|HTTPS JWKS fetch| gh
 ```
 
@@ -123,7 +123,9 @@ which journals the agent's lifetime and forwards signals.
   and versioned JSON state documents keyed by flow name
   and state key (`hub_flow_state`), covering hosted supervisor flows and
   per-repository release-owner records (`flow_name = "release-owner"`) with
-  their highest issued generation (`release-owner-generation`). Defect
+  their highest issued generation (`release-owner-generation`), CI deploy
+  job records (`deploy-job`), and the drains a person removed
+  (`unblock-suppress`). Defect
   state covers post-deploy soaks (`hub_deploy_soaks`), defects deduplicated by
   fingerprint (`hub_defects`), their ingested events (`hub_defect_events`), and
   retros (`hub_defect_retros`). These rows are keyed by repository ID without a
@@ -190,8 +192,10 @@ which journals the agent's lifetime and forwards signals.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
-  allowlisted list of per-repo host settings (key, value, repo and minimum
-  client version), and an early-group flag. The host
+  allowlisted list of host settings (key, value, repo and minimum client
+  version), and an early-group flag. A lifecycle setting names its repo. A
+  host-config key (`hostConfigSettingKeys`) may leave the repo empty and
+  applies to the whole host. The host
   downloads and verifies the release itself. Only a host with
   `[update] follow = "hub"` acts on it, and config validation refuses that
   key together with `auto_update = true`, so each host has one update
@@ -230,7 +234,9 @@ which journals the agent's lifetime and forwards signals.
   create (optionally targeted by `host:` and worker-tag labels, drained, and
   deduplicated by a `dedup:<key>` label), bead update, close, and unblock (the
   governed unpark of a parked bead), pull-request list, merge, closeout,
-  and update-branch, release-train read, open, and holds, release-owner read,
+  and update-branch, drain closeout holds
+  (`PUT /api/v1/repos/{repoId}/drains/{beadId}/hold`, admin only),
+  release-train read, open, and holds, release-owner read,
   take, and return (`GET`/`PUT`/`DELETE /api/v1/repos/{repoId}/release-owner`),
   release-pipeline plans, RC qualifications, and ringed promotions
   (`/api/v1/repos/{repoId}/release-{plans,qualifications,promotions}*` in
@@ -239,7 +245,9 @@ which journals the agent's lifetime and forwards signals.
   Please PR list (`GET /api/v1/release-prs`, refreshed by `ChangeReleasePRs`
   `release-prs` SSE events), deploy, the repository's blanket deploy
   authorization read (`GET /api/v1/repos/{repoId}/deploy-auth`, refreshed
-  by `deploy-auth` SSE events), approvals list and decide (approving a
+  by `deploy-auth` SSE events), CI deploy job status
+  (`GET /api/v1/repos/{repoId}/deploy-jobs/{jobId}`), live hub locks
+  (`GET /api/v1/locks`), approvals list and decide (approving a
   `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
   itself; deciding `release-plan-approve` or `release-promote` advances or
   cancels the linked release plan), a plan's release control document
@@ -256,7 +264,10 @@ which journals the agent's lifetime and forwards signals.
   relays to a client: `ResetBranch`, `ClearExhausted`, `DrainAdd`,
   `KillPane`, and the read-only run telemetry `pane-tail` and `events`. The
   hub pushes a `SupervisorWake` down each stream whose token scope allows the
-  wake's repository, and it does not wait for a reply. Besides flow wakes, a
+  wake's repository. The push never blocks on a reply. A separate goroutine
+  waits for the runtime's `SupervisorAck` and counts the outcome. The
+  counts are `wakes_delivered`, `wakes_skipped` and `wakes_dropped` on
+  `SupervisorInfo`, held in memory only. Besides flow wakes, a
   worker's state push that adds an unanswered `lotan ask` question makes the
   hub push a `question`/`worker-question` wake
   (`Service.SendSupervisorWakeForRepo`) only to supervisors whose token
@@ -328,6 +339,16 @@ which journals the agent's lifetime and forwards signals.
   `dispatched` to `running` and stores the token's `run_id` as the step's
   `external_ref`, and the hub tells the controller through
   `ReleaseRunController.StepReported`.
+- **CI deploy job to hub.** A `github_workflow` deploy adapter
+  (`internal/hubdeploy`) dispatches a workflow with a job ID and a one-time
+  nonce. The deploy route answers `202` with the job ID. The job calls
+  `POST /api/v1/deploy-jobs/{jobId}/claim`, then
+  `POST /api/v1/deploy-jobs/{jobId}/result` with `succeeded` or `failed`
+  (`internal/hubserver/deploy_jobs.go`). Both calls carry a GitHub Actions
+  OIDC token for audience `lotan-hub`. The job record lives in
+  `hub_flow_state`. A claim moves it from `dispatched` to `running` exactly
+  once. A result releases the job's deploy lock. A failed job wakes the
+  repository's supervisors with `deploy-job-failed`.
 - **CI to hub (DevOps telemetry).** In CI, `lotan devops record`
   (`internal/cli/devops_cmd.go`) parses JUnit XML, `go test -json`, or generic
   JSON into one `lotan.devops.report/v1` document. With `--push` it sends that
@@ -461,10 +482,14 @@ which journals the agent's lifetime and forwards signals.
   release-qualification waivers
   (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), release
   run resume, cancel, unfreeze and step confirm, release-plan unfreeze, defect resume,
-  epic acceptance waivers,
+  epic acceptance waivers, drain closeout holds,
   and blanket deploy grant and revocation (`PUT` and `DELETE` on
   `deploy-auth`, each audited in `hub_action_audit`) are human-only (admin); a
-  supervisor or worker token gets `403`, audited as `denied` (`AuditDenied`). Each
+  supervisor or worker token gets `403`, audited as `denied` (`AuditDenied`).
+  Only an admin removes a held drain, so a supervisor cannot clear a hold by
+  removing and re-adding the drain. A person's drain removal is recorded in
+  `unblock-suppress`, and a person re-draining the bead clears it. A failed
+  suppression write is logged, and the removal stands. Each
   supervisor action re-checks the repository scope in its handler, and a
   supervisor may reset a branch only `MaxBranchResets` times (default 1)
   before an admin must override. Rolling 24-hour budgets in
@@ -548,9 +573,10 @@ which journals the agent's lifetime and forwards signals.
   other preflight; terminal attach and its WebSocket accept only the same
   origins. `ValidateAllowedOrigins` stops startup on an entry that is not
   `http(s)://host[:port]`.
-- **GitHub Actions OIDC tier (release operator steps).** `POST
-  /api/v1/release-steps/{stepId}/claim` and `/result` accept only a GitHub
-  Actions OIDC token (`RoleOIDC`), checked first in `requireAuth`. Hub tokens,
+- **GitHub Actions OIDC tier (release operator steps and CI deploy jobs).**
+  `POST /api/v1/release-steps/{stepId}/claim` and `/result`, and
+  `POST /api/v1/deploy-jobs/{jobId}/claim` and `/result`, accept only a
+  GitHub Actions OIDC token (`RoleOIDC`), checked first in `requireAuth`. Hub tokens,
   session cookies and `--insecure-no-auth` never admit them, and no other
   route accepts an OIDC token. `huboidc.GitHubVerifier` verifies an RS256
   signature against keys that `huboidc.JWKSKeySet` fetches from GitHub's JWKS
@@ -564,8 +590,10 @@ which journals the agent's lifetime and forwards signals.
   SHA-256 (`NewReleaseStepNonce`, `ReleaseNonceHash`, over `huboidc.NewNonce`
   and `huboidc.NonceHash`) and compares in constant time
   (`huboidc.VerifyNonce`). A result must come from the workflow run that
-  claimed the step. The audit trail records every refusal as `denied` and
-  never names the token.
+  claimed the step. A deploy job applies the same rules to the workflow
+  repository, file and ref that the server's adapter recorded on the job,
+  with its own one-time nonce. The audit trail records every refusal as
+  `denied` and never names the token.
 - **Push webhook credentials.** A per-source webhook Bearer secret
   (`RoleWebhook`) is checked in constant time by `WebhookRegistry` for
   `POST /api/v1/alerts/webhook/{source}` and by `DefectWebhookRegistry` for
@@ -943,8 +971,8 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (token verification in `internal/huboidc`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
-| `internal/huboidc` | GitHub Actions OIDC token verification for the hub, importing only the standard library: `GitHubVerifier` checks the RS256 signature against a `KeySource` (`JWKSKeySet` on `GitHubJWKSURL`, cached and refetched on an unknown key id at most once a minute), then issuer, audience, `exp` and `nbf`; `WorkflowRun.Mismatch` checks the repository, workflow file, ref and event; and `NewNonce`, `NonceHash` and `VerifyNonce` mint a one-time nonce, return only its `sha256:` hash for the caller to store, and compare in constant time; the caller enforces single use. `internal/hubserver` uses it for release step claims |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step and CI deploy job claim and result routes (token verification in `internal/huboidc`), the drain closeout hold route, the hub lock list (`DeployLocks`, the `hubdeploy.LockManager` over `hub_locks`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
+| `internal/huboidc` | GitHub Actions OIDC token verification for the hub, importing only the standard library: `GitHubVerifier` checks the RS256 signature against a `KeySource` (`JWKSKeySet` on `GitHubJWKSURL`, cached and refetched on an unknown key id at most once a minute), then issuer, audience, `exp` and `nbf`; `WorkflowRun.Mismatch` checks the repository, workflow file, ref and event; and `NewNonce`, `NonceHash` and `VerifyNonce` mint a one-time nonce, return only its `sha256:` hash for the caller to store, and compare in constant time; the caller enforces single use. `internal/hubserver` uses it for release step and CI deploy job claims |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, the atomic `<StateDir>/hub-state/deploy-auth.json` mirror of `DeployAuthState`, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip, leased ahead of drained beads; beads then follow drains tiered by each drain bead's priority) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake; a per-repository minimum client version (`SetMinClientVersion`, in memory, set by the release controller) withholds leases from workers below it or with an unparseable version |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
@@ -1102,7 +1130,9 @@ unavailable instead of running the agent unsandboxed.
   turned live after the guardrail reads were skipped does not apply. A
   person-approved deploy skips the grant's tracker reads. A live grant stands
   in for a missing approval, but `deploy_hold` always overrides it (`409`),
-  and it never overrides an operator's rejected deploy card. The grant binds
+  and it never overrides an operator's rejected deploy card. An adapter
+  `lock_key` held by another live owner refuses the deploy with
+  `409 lock-held` (`hubdeploy.ErrLockHeld`), naming the holder in the audit. The grant binds
   to the named bead through one check, `hubserver.BlanketDeployRefusal`,
   shared by the route, `DeployRunner`, and `DeployFlow` (through
   `hubsupervisor.NewBlanketGuard`, before it settles a card under a grant and
@@ -1868,7 +1898,9 @@ unavailable instead of running the agent unsandboxed.
   the open escalations about the decided card, its target or its bead. A
   worker-question wake is pushed off the client's receive loop; an
   undelivered one is logged at debug level and left to the supervisor's
-  question polling. `release-owner-changed` and `release-plan-frozen` wakes are
+  question polling. A pushed wake whose stream ends, whose ack is an error,
+  or whose ack misses `WakeAckTimeout` counts as dropped; nothing retries it.
+  `release-owner-changed` and `release-plan-frozen` wakes are
   best effort and log delivery errors at debug level. Refreshing `lastActiveAt`
   (`TouchReleaseOwner`) after an owner's own action is also best effort.
 - **Supervisor triage.** `internal/supervisorrun` opens the escalation for a
