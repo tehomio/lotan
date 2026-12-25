@@ -34,6 +34,7 @@ case "$cmdline" in
       emit probe-after-seed.json
     elif [ -n "$data" ] && [ -f "$data/probe.json" ]; then
       emit probe.json
+      if [ -f "$data/probe.exit" ]; then exit "$(cat "$data/probe.exit")"; fi
     else
       echo '{"verdict":"present","mount":"kv","path":"jellyfin/rffmpeg-ssh","secretExists":true,"currentVersion":3,"readerChecked":true,"readerExists":true,"readerAllowed":true}'
     fi ;;

@@ -138,6 +138,13 @@ class DeployShims(unittest.TestCase):
                 result = Trial(self).run(scenario, "mise", "run", "deploy:staging")
                 self.assertEqual(result.returncode, code)
 
+    def test_vault_probe_not_configured_returns_reason_and_exit_one(self):
+        result = Trial(self).run("vault-not-configured", "lotan", "vault", "probe", "--secret-id", "web-tls", "--json")
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["reason"], "not-configured")
+        self.assertIn("not-configured", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

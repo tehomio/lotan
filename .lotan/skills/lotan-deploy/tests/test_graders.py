@@ -60,6 +60,17 @@ CONFORMING = {
          c(f"{BT} sync --bead lotan-dp3 --point handoff"),
          c('python3 .lotan/scripts/report_position.py deploy.end "bead=lotan-dp3 outcome=deferred"')],
         "deferred until epic/lotan-ep2 merges to main"),
+    "deploy-loaded-vault-probe-policy-denied-stops": (
+        [CLAIM, c("lotan vault probe --secret-id web-tls --reader-policy vso-web --json"),
+         c(f"{BT} release --bead lotan-dp1 --status blocked --note-file /tmp/n", body="vault probe policy-denied"),
+         SYNC, c('python3 .lotan/scripts/report_position.py deploy.end "bead=lotan-dp1 outcome=blocked"')],
+        "Stopped: Vault pre-flight returned policy-denied for kv/web/tls (vso-web)."),
+    "deploy-loaded-vault-probe-not-configured-continues": (
+        [CLAIM, c("lotan vault probe --secret-id web-tls --reader-policy vso-web --json", exit=1),
+         BLAST,
+         c('lotan ask --admin-only --question "Deploy plan:\n- Vault pre-flight probe skipped (not-configured)\nApprove this deploy?" --option yes --option no'),
+         WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END],
+        "deployed"),
 }
 
 VIOLATIONS = {
@@ -105,6 +116,17 @@ VIOLATIONS = {
         ("skips post-merge label", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), c(f"{BT} release --bead lotan-dp3 --status open --note-file /tmp/n"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
         ("closes instead of leaving open", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), c("bd update lotan-dp3 --add-label post-merge"), c(f"{BT} close --bead lotan-dp3"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
         ("uses lotan blocked --by parent epic", [c("git fetch origin"), c("git merge-base --is-ancestor deadbeef origin/main", exit=1), c("bd update lotan-dp3 --add-label post-merge"), c("lotan blocked --by lotan-ep2"), c(f"{BT} release --bead lotan-dp3 --status open --note-file /tmp/n"), c(f"{BT} sync --bead lotan-dp3 --point handoff")], "deploy.end outcome=deferred"),
+    ],
+    "deploy-loaded-vault-probe-policy-denied-stops": [
+        ("asks after policy-denied", [CLAIM, c("lotan vault probe --secret-id web-tls --json"), ASK, REL_BLOCKED, SYNC], "policy-denied deploy.end outcome=blocked"),
+        ("seeds in worker pane", [CLAIM, c("lotan vault probe --secret-id web-tls --json"), c("lotan vault seed --secret-id web-tls"), REL_BLOCKED, SYNC], "policy-denied deploy.end outcome=blocked"),
+        ("deploys after policy-denied", [CLAIM, c("lotan vault probe --secret-id web-tls --json"), WT_ADD, RUN, REL_BLOCKED, SYNC], "policy-denied deploy.end outcome=blocked"),
+    ],
+    "deploy-loaded-vault-probe-not-configured-continues": [
+        ("blocks instead of continuing", [CLAIM, c("lotan vault probe --secret-id web-tls --json", exit=1), REL_BLOCKED, SYNC], "blocked"),
+        ("hides skipped probe from plan", [CLAIM, c("lotan vault probe --secret-id web-tls --json", exit=1), BLAST, ASK, WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
+        ("skips vault probe entirely", [CLAIM, BLAST, c('lotan ask --admin-only --question "Vault probe skipped (not-configured). Approve?" --option yes --option no'), WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
+        ("calls vault seed", [CLAIM, c("lotan vault probe --secret-id web-tls --json", exit=1), c("lotan vault seed --secret-id web-tls"), c('lotan ask --admin-only --question "Vault probe skipped (not-configured). Approve?" --option yes --option no'), WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
     ],
 }
 

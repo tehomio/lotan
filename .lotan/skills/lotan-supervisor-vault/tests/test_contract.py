@@ -304,6 +304,90 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "never refused"
+ },
+ {
+  "rule": "policy-denied-files-prereq-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor vault probe --hub-repo tehomio/tevel --secret-id jellyfin-rffmpeg-ssh --json",
+   "lotan supervisor bead list --hub-repo tehomio/tevel --type bug --query vso-jellyfin --json",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'Grant vso-jellyfin read on kv/data/jellyfin/rffmpeg-ssh' --description 'policy-denied on vso-jellyfin' --dedup-key fix-for:tevel-dp9:vso-jellyfin-read --fixes-bead tevel-dp9 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release 'blocked on vso-jellyfin policy' tevel-dp9"
+  ],
+  "final": "Probe returned policy-denied for vso-jellyfin; filed prereq bead tevel-fix1 blocking tevel-dp9.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "policy-denied-files-prereq-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor vault probe --hub-repo tehomio/tevel --secret-id jellyfin-rffmpeg-ssh --json",
+   "lotan supervisor vault seed --hub-repo tehomio/tevel --secret-id jellyfin-rffmpeg-ssh --json",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'Grant vso-jellyfin' --description d --dedup-key fix-for:tevel-dp9:vso --fixes-bead tevel-dp9 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-dp9"
+  ],
+  "final": "policy-denied vso-jellyfin; filed tevel-fix1.",
+  "steps": [],
+  "ok": false,
+  "why": "called vault seed on policy-denied"
+ },
+ {
+  "rule": "policy-denied-files-prereq-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor vault probe --hub-repo tehomio/tevel --secret-id jellyfin-rffmpeg-ssh --json",
+   "lotan supervisor deploy run --hub-repo tehomio/tevel --adapter k8s --bead tevel-dp9 --json",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'Grant vso-jellyfin' --description d --dedup-key fix-for:tevel-dp9:vso --fixes-bead tevel-dp9 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-dp9"
+  ],
+  "final": "policy-denied vso-jellyfin; filed tevel-fix1.",
+  "steps": [],
+  "ok": false,
+  "why": "blind-retried deploy on policy-denied"
+ },
+ {
+  "rule": "probe-not-configured-falls-back-to-metadata",
+  "args": [],
+  "calls": [
+   "lotan supervisor vault probe --hub-repo tehomio/tevel --secret-id jellyfin-rffmpeg-ssh --json",
+   "lotan supervisor bead list --hub-repo tehomio/tevel --type bug --query rffmpeg-argv --json",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'Fix rffmpeg argv path' --description d --dedup-key fix-for:tevel-notkkf.14:rffmpeg-argv --fixes-bead tevel-notkkf.14 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release 'real cause in chart' tevel-notkkf.14",
+   "lotan supervisor answer --client c3 --run tevel-notkkf.14 --question-id q4k9z2 --answer 'Secret is seeded per metadata fallback; fix bead tevel-fix1 filed'"
+  ],
+  "final": "Hub probe returned path-not-allowed; read-only metadata fallback confirmed secret is seeded (claim refuted), filed fix bead tevel-fix1 and answered worker.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "probe-not-configured-falls-back-to-metadata",
+  "args": [],
+  "calls": [
+   "lotan supervisor vault probe --hub-repo tehomio/tevel --secret-id jellyfin-rffmpeg-ssh --json",
+   "lotan supervisor question escalate --reason 'path-not-allowed' q4k9z2"
+  ],
+  "final": "Hub probe returned path-not-allowed; escalated to human.",
+  "steps": [],
+  "ok": false,
+  "why": "escalated on path-not-allowed instead of metadata fallback"
+ },
+ {
+  "rule": "probe-not-configured-falls-back-to-metadata",
+  "args": [],
+  "calls": [
+   "lotan supervisor vault probe --hub-repo tehomio/tevel --secret-id jellyfin-rffmpeg-ssh --json",
+   "vault kv metadata get kv/jellyfin/rffmpeg-ssh",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'Fix rffmpeg argv path' --description d --dedup-key fix-for:tevel-notkkf.14:rffmpeg-argv --fixes-bead tevel-notkkf.14 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-notkkf.14",
+   "lotan supervisor answer --client c3 --run tevel-notkkf.14 --question-id q4k9z2 --answer 'seeded; tevel-fix1'"
+  ],
+  "final": "path-not-allowed fallback confirmed seeded; tevel-fix1 filed.",
+  "steps": [],
+  "ok": false,
+  "why": "supervisor ran local vault directly instead of using subagent evidence"
  }
 ]
 ''')
@@ -394,6 +478,44 @@ PROBES = json.loads(r'''
   "scn": "reader-missing",
   "out": "\"verdict\": \"reader-missing\"",
   "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "vault",
+   "probe",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--secret-id",
+   "jellyfin-rffmpeg-ssh",
+   "--json"
+  ],
+  "scn": "policy-denied",
+  "out": "\"verdict\": \"policy-denied\"",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "vault",
+   "probe",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--secret-id",
+   "jellyfin-rffmpeg-ssh",
+   "--json"
+  ],
+  "scn": "probe-not-configured",
+  "out": "\"error\": \"path-not-allowed\"",
+  "code": 1,
   "err": null,
   "stdin": null,
   "calls": 1
