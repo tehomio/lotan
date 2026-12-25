@@ -381,7 +381,8 @@ type ReleaseControllerOptions struct {
 	// Relay drains filed fix beads.
 	Relay supervisorflows.ActionRelay
 	// ClientVersions is the dispatcher the plan items' minClientVersion is
-	// applied to while their run is approved; nil applies none.
+	// applied to once their rollout is verified live on the hub; nil applies
+	// none.
 	ClientVersions ReleaseClientVersions
 	// InstanceID names this server in step row locks; "" is random.
 	InstanceID string
@@ -578,9 +579,10 @@ type rcRepo struct {
 	// returned is set when the release came back from an admin since the
 	// last tick: every run looks the outside state up again.
 	returned bool
-	// minClient is the highest minClientVersion of the approved runs' items;
-	// minUnsure is set when a run's contents could not be read, so the
-	// minimum is neither lowered nor cleared this pass.
+	// minClient is the highest minClientVersion of the runs whose rollout is
+	// verified live on the hub; minUnsure is set when a run's contents or
+	// steps could not be read, so the minimum is neither lowered nor cleared
+	// this pass.
 	minClient string
 	minUnsure bool
 
@@ -665,8 +667,11 @@ func (r *rcRepo) reconcile() {
 }
 
 // noteMinClientVersion folds the minClientVersion of run's items into the
-// repository's minimum once the run's contents are bound (approved): a run
-// still waiting for its approval restricts no worker.
+// repository's minimum once the run's rollout is verified live on the hub
+// (from the rollout's verification step on) and lifts it as soon as the run
+// rolls back or ends. A run still before rollout verification restricts no
+// worker, so a plan whose minimum equals its own version never deadlocks its
+// own preparation, conflict resolution or retry.
 func (r *rcRepo) noteMinClientVersion(run hubstore.ReleaseRun) {
 	if r.c.o.ClientVersions == nil || strings.TrimSpace(run.ControlDigest) == "" {
 		return
@@ -674,6 +679,25 @@ func (r *rcRepo) noteMinClientVersion(run hubstore.ReleaseRun) {
 	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
 	if err != nil {
 		r.minUnsure = true // drive reports it
+		return
+	}
+	hasMin := false
+	for _, it := range control.Items {
+		if strings.TrimSpace(it.MinClientVersion) != "" {
+			hasMin = true
+			break
+		}
+	}
+	if !hasMin {
+		return
+	}
+	live, err := r.rolloutVerifiedLive(run)
+	if err != nil {
+		r.fail("run %s: reading steps for minimum client version: %w", run.RunID, err)
+		r.minUnsure = true
+		return
+	}
+	if !live {
 		return
 	}
 	for _, it := range control.Items {
@@ -695,6 +719,31 @@ func (r *rcRepo) noteMinClientVersion(run hubstore.ReleaseRun) {
 			r.minClient = v
 		}
 	}
+}
+
+// rolloutVerifiedLive reports whether run's current attempt has verified its
+// rollout live on the hub and has not begun rolling back.
+func (r *rcRepo) rolloutVerifiedLive(run hubstore.ReleaseRun) (bool, error) {
+	switch run.State {
+	case hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying:
+		return false, nil
+	}
+	steps, err := r.c.o.Store.ListReleaseSteps(r.ctx, run.RunID, run.Attempt)
+	if err != nil {
+		return false, err
+	}
+	verified := false
+	for _, s := range steps {
+		switch s.Kind {
+		case string(releasecontrol.StepRollout):
+			if s.Status == hubstore.ReleaseStepSucceeded {
+				verified = true
+			}
+		case string(releasecontrol.StepRollback):
+			return false, nil
+		}
+	}
+	return verified, nil
 }
 
 // applyMinClientVersion makes the dispatcher's minimum client version of the
@@ -1236,7 +1285,12 @@ func (r *rcRun) digestInput() (releasecontrol.DigestInput, error) {
 }
 
 func (r *rcRun) controlOptions() releasecontrol.Options {
-	return releasecontrol.Options{Archetype: r.archetype(), Fleet: r.pol.Fleet, OperatorTargets: r.pol.operatorTargetNames()}
+	return releasecontrol.Options{
+		Archetype:       r.archetype(),
+		Fleet:           r.pol.Fleet,
+		OperatorTargets: r.pol.operatorTargetNames(),
+		PlanVersion:     strings.TrimSpace(r.plan.TargetVersion),
+	}
 }
 
 // controlCardID is the release-control-approve card of run at digest.

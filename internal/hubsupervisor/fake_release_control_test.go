@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
@@ -17,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasesoak"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -448,3 +451,118 @@ type fakeOIDC struct {
 }
 
 func (f fakeOIDC) Verify(context.Context, string) (hubserver.OIDCClaims, error) { return f.claims, nil }
+
+// minVersionTracker is a shared beads.Client (for hubdispatch) and
+// hubsupervisor.DefectBeadTracker (for ReleaseFixBeads) backed by beads.Fake.
+type minVersionTracker struct {
+	*beads.Fake
+	mu  sync.Mutex
+	seq int
+}
+
+func newMinVersionTracker(ready ...beads.Record) *minVersionTracker {
+	f := beads.NewFake()
+	for _, r := range ready {
+		if r.Status == "" {
+			r.Status = beads.StatusOpen
+		}
+		f.ReadyBeads = append(f.ReadyBeads, r)
+	}
+	return &minVersionTracker{Fake: f}
+}
+
+func (m *minVersionTracker) Ready() ([]beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Ready()
+}
+
+func (m *minVersionTracker) Unfinished() ([]beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Unfinished()
+}
+
+func (m *minVersionTracker) Claim(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Claim(id)
+}
+
+func (m *minVersionTracker) Show(id string) (beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Show(id)
+}
+
+func (m *minVersionTracker) addReady(rec beads.Record) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.Status == "" {
+		rec.Status = beads.StatusOpen
+	}
+	m.ReadyBeads = append(m.ReadyBeads, rec)
+}
+
+func (m *minVersionTracker) closeBead(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ReadyBeads = slices.DeleteFunc(m.ReadyBeads, func(r beads.Record) bool { return r.ID == id })
+	m.Closed = append(m.Closed, id)
+}
+
+func (m *minVersionTracker) Create(req doltbeads.CreateBeadRequest) (beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seq++
+	rec := beads.Record{
+		ID:       fmt.Sprintf("fix-%d", m.seq),
+		Title:    req.Title,
+		Status:   beads.StatusOpen,
+		Labels:   slices.Clone(req.Labels),
+		Parent:   req.Parent,
+		Metadata: req.Metadata,
+	}
+	m.ReadyBeads = append(m.ReadyBeads, rec)
+	return rec, nil
+}
+
+func (m *minVersionTracker) AddLabel(beadID, label string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.ReadyBeads {
+		if m.ReadyBeads[i].ID == beadID {
+			if !slices.Contains(m.ReadyBeads[i].Labels, label) {
+				m.ReadyBeads[i].Labels = append(m.ReadyBeads[i].Labels, label)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *minVersionTracker) StatusOf(beadID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.ReadyBeads {
+		if r.ID == beadID {
+			return r.Status, nil
+		}
+	}
+	if slices.Contains(m.Closed, beadID) {
+		return beads.StatusClosed, nil
+	}
+	return "", nil
+}
+
+// drainStoreRelay turns ReleaseFixBeads.DrainAdd into a live hub store drain
+// so the test's real hubdispatch.Dispatcher sees filed fix beads immediately.
+type drainStoreRelay struct {
+	supervisorflows.FakeRelay
+	st  hubstore.Store
+	now func() time.Time
+}
+
+func (r *drainStoreRelay) DrainAdd(ctx context.Context, _ string, beadID, _ string) error {
+	return r.st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: beadID, Kind: "bead", SetAt: r.now()})
+}

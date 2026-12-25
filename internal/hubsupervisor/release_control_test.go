@@ -73,6 +73,8 @@ type rcRig struct {
 	// clientVersions, when set, is the dispatcher the controller applies a
 	// plan's minClientVersion to.
 	clientVersions hubsupervisor.ReleaseClientVersions
+	// fixBeads, when set, files and drains conflict and review fix beads.
+	fixBeads *hubsupervisor.ReleaseFixBeads
 }
 
 func newRCRig(t *testing.T, control string) *rcRig {
@@ -152,6 +154,9 @@ func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 	}
 	if g.clientVersions != nil {
 		o.ClientVersions = g.clientVersions
+	}
+	if g.fixBeads != nil {
+		o.FixBeads = g.fixBeads
 	}
 	if g.sides != nil {
 		o.Sides = g.sides
