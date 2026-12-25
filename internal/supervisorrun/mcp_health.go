@@ -147,47 +147,87 @@ func (p *DefaultMCPProber) probeStdio(ctx context.Context, server config.Supervi
 	if err != nil {
 		return scrubProbeErr(fmt.Errorf("stdin pipe: %w", err), secrets)
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		return scrubProbeErr(fmt.Errorf("stdout pipe: %w", err), secrets)
 	}
 	stderr := &stderrRing{max: 4096, secrets: secrets}
-	cmd.Stderr = stderr
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		return scrubProbeErr(fmt.Errorf("stderr pipe: %w", err), secrets)
+	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return scrubProbeErr(fmt.Errorf("start mcp server: %w", err), secrets)
 	}
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 
-	stopKill := context.AfterFunc(ctx, func() {
-		if cmd.Process != nil && cmd.Process.Pid > 0 {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-	})
-	defer func() {
-		stopKill()
-		_ = stdin.Close()
-		if cmd.Process != nil && cmd.Process.Pid > 0 {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		_ = cmd.Wait()
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		_, _ = io.Copy(stderr, stderrR)
 	}()
 
-	reader := bufio.NewScanner(stdout)
+	var closePipesOnce sync.Once
+	closePipes := func() {
+		closePipesOnce.Do(func() {
+			_ = stdin.Close()
+			_ = stdoutR.Close()
+			_ = stderrR.Close()
+		})
+	}
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	afterDone := make(chan struct{})
+	stopKill := context.AfterFunc(ctx, func() {
+		defer close(afterDone)
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		// Close our pipe ends so Scanner.Scan and stderr io.Copy unblock even
+		// if an escaped (setsid) descendant still holds the write ends open.
+		closePipes()
+	})
+	defer func() {
+		if !stopKill() {
+			<-afterDone
+		}
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		closePipes()
+		_ = cmd.Wait()
+		<-stderrDone
+	}()
+
+	reader := bufio.NewScanner(stdoutR)
 	reader.Buffer(make([]byte, 4096), mcpProbeMaxRespBytes)
 
 	if err := writeJSONLine(stdin, mcpInitializePayload); err != nil {
-		return scrubProbeErr(fmt.Errorf("write initialize: %w", err), secrets)
+		return scrubProbeErr(mcpStdioFailure("write initialize", err, ctx, stderr), secrets)
 	}
 	if err := readMCPResponse(reader, "1"); err != nil {
 		return scrubProbeErr(mcpStdioFailure("initialize", err, ctx, stderr), secrets)
 	}
 	if err := writeJSONLine(stdin, mcpInitializedNotif); err != nil {
-		return scrubProbeErr(fmt.Errorf("write initialized: %w", err), secrets)
+		return scrubProbeErr(mcpStdioFailure("write initialized", err, ctx, stderr), secrets)
 	}
 	if err := writeJSONLine(stdin, mcpToolsListPayload); err != nil {
-		return scrubProbeErr(fmt.Errorf("write tools/list: %w", err), secrets)
+		return scrubProbeErr(mcpStdioFailure("write tools/list", err, ctx, stderr), secrets)
 	}
 	if err := readMCPResponse(reader, "2"); err != nil {
 		return scrubProbeErr(mcpStdioFailure("tools/list", err, ctx, stderr), secrets)

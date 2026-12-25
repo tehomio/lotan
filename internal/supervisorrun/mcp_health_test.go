@@ -5,7 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -318,5 +323,82 @@ func TestSkippedWedgedWakeIsDroppedAndNeverDelivered(t *testing.T) {
 	prompt := mustReceive(t, g.drv.prompts, "post-recovery wake prompt")
 	if strings.Contains(prompt, "should be dropped on skip") || !strings.Contains(prompt, "delivered after recovery") {
 		t.Fatalf("unexpected prompt after recovery: %q", prompt)
+	}
+}
+
+func TestDefaultMCPProberStdioBoundedWithEscapedChild(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "leak-mcp.sh")
+	script := "#!/bin/sh\nsetsid sh -c 'tmp=\"$1.tmp\"; echo $$ > \"$tmp\" && mv \"$tmp\" \"$1\"; exec sleep 30' _ \"$1\" &\nexec sleep 30\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil { //nolint:gosec // test helper script in t.TempDir
+		t.Fatal(err)
+	}
+	killPIDFile := func(path string) {
+		b, err := os.ReadFile(path) //nolint:gosec // test temp file
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+
+	// 1) Probe times out promptly even when a setsid grandchild keeps stdout/stderr open.
+	pidFile1 := filepath.Join(dir, "child1.pid")
+	t.Cleanup(func() { killPIDFile(pidFile1) })
+	srv1 := config.SupervisorMCPServer{
+		Name:    "leaker",
+		Type:    config.SupervisorMCPTypeStdio,
+		Command: scriptPath,
+		Args:    []string{pidFile1},
+	}
+	prober := NewDefaultMCPProber(nil)
+	prober.timeout = 200 * time.Millisecond
+
+	start := time.Now()
+	err := prober.Probe(context.Background(), srv1)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+		t.Fatalf("Probe = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("Probe took %v, want bounded near %v", elapsed, prober.timeout)
+	}
+
+	// 2) Runner.Run drains mcpWG promptly on cancel while a probe's escaped child is still alive.
+	pidFile2 := filepath.Join(dir, "child2.pid")
+	t.Cleanup(func() { killPIDFile(pidFile2) })
+	srv2 := config.SupervisorMCPServer{
+		Name:    "leaker-run",
+		Type:    config.SupervisorMCPTypeStdio,
+		Command: scriptPath,
+		Args:    []string{pidFile2},
+	}
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.MCPHealthIntervalSeconds = 60
+		c.Runtime.MCPServers = []config.SupervisorMCPServer{srv2}
+		c.MCPProber = NewDefaultMCPProber(nil)
+	})
+	g.clock.waitFor(60 * time.Second)
+	mustReceive(t, g.drv.prompts, "bootstrap")
+	g.drv.emit(EventAgentEnd)
+
+	g.clock.Advance(60 * time.Second)
+	eventually(t, "escaped setsid grandchild running", func() bool {
+		_, statErr := os.Stat(pidFile2)
+		return statErr == nil
+	})
+
+	stopStart := time.Now()
+	g.stop()
+	if stopElapsed := time.Since(stopStart); stopElapsed >= 2*time.Second {
+		t.Fatalf("Runner shutdown took %v with escaped probe child, want prompt drain", stopElapsed)
 	}
 }
