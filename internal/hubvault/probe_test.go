@@ -1,0 +1,248 @@
+package hubvault
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestVaultNameAndPathValidators(t *testing.T) {
+	if err := ValidateVaultMount("kv"); err != nil {
+		t.Fatalf("ValidateVaultMount(kv): %v", err)
+	}
+	if err := ValidateVaultMount("team/kv-v2"); err != nil {
+		t.Fatalf("ValidateVaultMount(team/kv-v2): %v", err)
+	}
+	for _, bad := range []string{"", "/kv", "kv/", "kv//a", "kv/../a", "-bad", strings.Repeat("a", 129)} {
+		if err := ValidateVaultMount(bad); err == nil {
+			t.Errorf("ValidateVaultMount(%q) succeeded, want error", bad)
+		}
+	}
+
+	if err := ValidateVaultKeyName("private_key"); err != nil {
+		t.Fatalf("ValidateVaultKeyName(private_key): %v", err)
+	}
+	for _, bad := range []string{"", "bad\nkey", "bad\x00key", strings.Repeat("k", 129)} {
+		if err := ValidateVaultKeyName(bad); err == nil {
+			t.Errorf("ValidateVaultKeyName(%q) succeeded, want error", bad)
+		}
+	}
+
+	if err := ValidateVaultPrefix("kv/jellyfin/"); err != nil {
+		t.Fatalf("ValidateVaultPrefix(kv/jellyfin/): %v", err)
+	}
+	for _, bad := range []string{"", "/kv/app/", "kv/app", "kv/", "kv/app/*/", "kv/+/"} {
+		if err := ValidateVaultPrefix(bad); err == nil {
+			t.Errorf("ValidateVaultPrefix(%q) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestClientStatusReportsHealthAndTokenWithoutSecrets(t *testing.T) {
+	v := newFakeVault(t)
+	v.lookupTTL = 3540
+	v.lookupPolicies = []string{"default", "lotan-server"}
+	v.lookupExpireTime = "2026-12-25T00:00:00Z"
+	c := newClient(t, v)
+
+	st, err := c.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !st.Reachable || !st.Initialized || st.Sealed || st.Version != "1.17.0" ||
+		!st.TokenValid || !st.TokenRenewable || st.TokenTTLSecs != 3540 ||
+		!slices.Equal(st.TokenPolicies, []string{"default", "lotan-server"}) {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+	rawJSON, _ := json.Marshal(st)
+	if strings.Contains(string(rawJSON), fakeServerToken) {
+		t.Fatalf("Status JSON leaked server token: %s", rawJSON)
+	}
+
+	// Sealed Vault (503) still parses health and reports TokenValid=false.
+	v.healthStatus = http.StatusServiceUnavailable
+	v.healthBody = map[string]any{"initialized": true, "sealed": true, "version": "1.17.0"}
+	badTok := newClient(t, v, func(cfg *Config) { cfg.Token = "wrong" })
+	stSealed, err := badTok.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status(sealed): %v", err)
+	}
+	if !stSealed.Reachable || !stSealed.Sealed || stSealed.TokenValid {
+		t.Fatalf("sealed status = %+v, want reachable+sealed+tokenInvalid", stSealed)
+	}
+}
+
+func TestClientProbeEphemeralTokenLifecycleAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	v := newFakeVault(t)
+	v.allowOpTokens = true
+	v.kv["kv/jellyfin/rffmpeg-ssh"] = &fakeKVv2Entry{
+		version: 2,
+		data: map[string]any{
+			"private_key": "SUPER-SECRET-PRIVATE-KEY-MATERIAL",
+			"public_key":  "ssh-ed25519 AAAA... lotan",
+		},
+	}
+	v.authRoles["kubernetes/jellyfin"] = map[string]any{
+		"token_policies": []string{"vso-jellyfin"},
+	}
+	v.aclPolicies["vso-jellyfin"] = `path "kv/data/jellyfin/*" { capabilities = ["read"] }`
+
+	c := newClient(t, v)
+	res, err := c.Probe(ctx, ProbeRequest{
+		Mount:          "kv",
+		Path:           "jellyfin/rffmpeg-ssh",
+		CheckKeys:      true,
+		RequiredKeys:   []string{"private_key", "public_key"},
+		ReaderAuthRole: "jellyfin",
+		OpPolicy:       "lotan-vault-probe",
+		OpTTL:          45 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if res.Verdict != VerdictPresent || !res.SecretExists || res.CurrentVersion != 2 ||
+		!res.KeysChecked || !res.KeysOK || !slices.Equal(res.Keys, []string{"private_key", "public_key"}) ||
+		!res.ReaderChecked || !res.ReaderExists || !res.ReaderAllowed ||
+		!slices.Equal(res.EvaluatedPolicies, []string{"vso-jellyfin"}) {
+		t.Fatalf("unexpected present probe result: %+v", res)
+	}
+
+	// Verify ephemeral op token was minted with exact metadata and revoked on defer.
+	if len(v.minted) != 1 || !v.isRevoked(v.minted[0].accessor) {
+		t.Fatalf("expected 1 minted & revoked op token, minted=%v revoked=%v", v.minted, v.revoked)
+	}
+	if v.createBody["display_name"] != "lotan-op-probe" || v.createBody["ttl"] != "45s" || v.createBody["renewable"] != false {
+		t.Fatalf("unexpected token create body: %v", v.createBody)
+	}
+	meta, _ := v.createBody["meta"].(map[string]any)
+	if meta["source"] != "lotan-server" || meta["op"] != "probe" {
+		t.Fatalf("unexpected token meta: %v", meta)
+	}
+	for _, tok := range v.seenOpTokens {
+		if tok != v.minted[0].token {
+			t.Fatalf("probe called Vault with %q, want ephemeral token %q", tok, v.minted[0].token)
+		}
+	}
+
+	// Verify zero secret values appear anywhere in the serialized ProbeResult.
+	raw, _ := json.Marshal(res)
+	if strings.Contains(string(raw), "SUPER-SECRET-PRIVATE-KEY-MATERIAL") ||
+		strings.Contains(string(raw), v.minted[0].token) ||
+		strings.Contains(string(raw), fakeServerToken) {
+		t.Fatalf("ProbeResult leaked secret material: %s", raw)
+	}
+
+	// Fail-closed when child token minting returns 403 (must NOT fall back to server token).
+	v.seenOpTokens = nil
+	v.mintErrStatus = http.StatusForbidden
+	if _, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "jellyfin/rffmpeg-ssh", OpPolicy: "lotan-vault-probe"}); !errors.Is(err, ErrReauth) {
+		t.Fatalf("mint 403 err = %v, want ErrReauth", err)
+	}
+	if len(v.seenOpTokens) != 0 {
+		t.Fatalf("mint failure fell back to calling Vault endpoints: %v", v.seenOpTokens)
+	}
+
+	// Revoke failure produces non-secret warning without masking result.
+	v.mintErrStatus = 0
+	v.revokeErrStatus = http.StatusInternalServerError
+	resWarn, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "jellyfin/rffmpeg-ssh", OpPolicy: "lotan-vault-probe"})
+	if err != nil {
+		t.Fatalf("Probe with revoke failure: %v", err)
+	}
+	if resWarn.RevokeWarning == "" || strings.Contains(resWarn.RevokeWarning, "acc-") || strings.Contains(resWarn.RevokeWarning, "hvs.") {
+		t.Fatalf("unexpected revoke warning: %q", resWarn.RevokeWarning)
+	}
+}
+
+func TestClientProbeVerdictPrecedenceAndEdgeCases(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("probe-token 403 beats everything", func(t *testing.T) {
+		v := newFakeVault(t)
+		v.denyPaths["/v1/kv/metadata/app/sec"] = true
+		c := newClient(t, v)
+		res, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/sec", ReaderPolicy: "missing-pol"})
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if res.Verdict != VerdictPolicyDenied || res.DeniedActor != "probe-token" {
+			t.Fatalf("got (%s, %s), want (policy-denied, probe-token)", res.Verdict, res.DeniedActor)
+		}
+	})
+
+	t.Run("reader-missing beats missing secret", func(t *testing.T) {
+		v := newFakeVault(t)
+		c := newClient(t, v)
+		res, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/absent", ReaderAuthRole: "absent-role"})
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if res.Verdict != VerdictReaderMissing || res.ReaderExists || res.SecretExists {
+			t.Fatalf("got %+v, want reader-missing", res)
+		}
+	})
+
+	t.Run("reader policy-denied on unparseable HCL and unsupported auth method", func(t *testing.T) {
+		v := newFakeVault(t)
+		v.aclPolicies["broken"] = `path "kv/data/app/*" { capabilities = ["read"`
+		v.authRoles["custom/weird"] = map[string]any{"some_other_field": true}
+		c := newClient(t, v)
+
+		res1, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/x", ReaderPolicy: "broken"})
+		if err != nil {
+			t.Fatalf("Probe(broken): %v", err)
+		}
+		if res1.Verdict != VerdictPolicyDenied || res1.DeniedActor != "reader" || res1.EvalError != "policy_parse_error" {
+			t.Fatalf("broken policy = %+v", res1)
+		}
+
+		res2, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/x", ReaderAuthRole: "weird", ReaderAuthMount: "custom"})
+		if err != nil {
+			t.Fatalf("Probe(unsupported): %v", err)
+		}
+		if res2.Verdict != VerdictPolicyDenied || res2.DeniedActor != "reader" || res2.EvalError != "unsupported_auth_method" {
+			t.Fatalf("unsupported auth = %+v", res2)
+		}
+	})
+
+	t.Run("missing required key and destroyed metadata report missing", func(t *testing.T) {
+		v := newFakeVault(t)
+		v.kv["kv/app/partial"] = &fakeKVv2Entry{version: 1, data: map[string]any{"a": "ok", "b": ""}}
+		v.kv["kv/app/deleted"] = &fakeKVv2Entry{version: 1, deletionTime: "2026-12-20T00:00:00Z"}
+		c := newClient(t, v)
+
+		res1, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/partial", RequiredKeys: []string{"a", "b", "c"}})
+		if err != nil {
+			t.Fatalf("Probe(partial): %v", err)
+		}
+		if res1.Verdict != VerdictMissing || !res1.SecretExists || res1.KeysOK || !slices.Equal(res1.MissingKeys, []string{"b", "c"}) {
+			t.Fatalf("partial keys = %+v", res1)
+		}
+
+		res2, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/deleted"})
+		if err != nil {
+			t.Fatalf("Probe(deleted): %v", err)
+		}
+		if res2.Verdict != VerdictMissing || res2.SecretExists {
+			t.Fatalf("deleted secret = %+v", res2)
+		}
+	})
+
+	t.Run("oversized ACL response fails closed with ErrResponseTooLarge", func(t *testing.T) {
+		v := newFakeVault(t)
+		v.rawHandlers["/v1/sys/policies/acl/huge"] = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(strings.Repeat("x", maxReadBodyBytes+10)))
+		}
+		c := newClient(t, v)
+		if _, err := c.Probe(ctx, ProbeRequest{Mount: "kv", Path: "app/x", ReaderPolicy: "huge"}); !errors.Is(err, ErrResponseTooLarge) {
+			t.Fatalf("oversized policy err = %v, want ErrResponseTooLarge", err)
+		}
+	})
+}

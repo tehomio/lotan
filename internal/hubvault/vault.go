@@ -37,13 +37,25 @@ const (
 	// DefaultLeaseTokenTTL is the lifetime of a minted lease token when the
 	// broker names none.
 	DefaultLeaseTokenTTL = time.Hour
+	// DefaultOpTokenTTL is the default lifetime of a single-operation child
+	// token minted for Vault probe or seed calls.
+	DefaultOpTokenTTL = 60 * time.Second
+	// MinOpTokenTTL and MaxOpTokenTTL bound configured operation token TTLs.
+	MinOpTokenTTL        = 5 * time.Second
+	MaxOpTokenTTL        = 10 * time.Minute
+	opTokenRevokeTimeout = 5 * time.Second
 	maxTokenFileBytes    = 4 << 10
 	maxBodyBytes         = 64 << 10
+	maxReadBodyBytes     = 256 << 10
 )
 
 // ErrReauth means the server's own Vault token is missing, forbidden or not
 // renewable: only an operator can fix it, retrying will not help.
 var ErrReauth = errors.New("hubvault: vault token needs re-authentication")
+
+// ErrResponseTooLarge means a Vault HTTP response exceeded the configured read
+// size cap and was rejected fail-closed rather than parsed truncated.
+var ErrResponseTooLarge = errors.New("hubvault: vault response body too large")
 
 // Config configures a Client.
 type Config struct {
@@ -394,9 +406,81 @@ func (c *Client) serverToken() (string, error) {
 	return t, nil
 }
 
+// withOpToken runs fn with either the server's own token (when policy is
+// empty) or a freshly minted, non-renewable child token scoped to policy. When
+// policy is non-empty, mint failures fail closed without falling back to the
+// server token, and the child token accessor is always revoked on return with a
+// detached 5-second timeout.
+func (c *Client) withOpToken(ctx context.Context, policy, op string, ttl time.Duration, fn func(token string) error) (revokeWarn string, err error) {
+	policy = strings.TrimSpace(policy)
+	if policy == "" {
+		tok, err := c.serverToken()
+		if err != nil {
+			return "", err
+		}
+		return "", fn(tok)
+	}
+	if ttl <= 0 {
+		ttl = DefaultOpTokenTTL
+	}
+	ttl = max(ttl, time.Second)
+	serverTok, err := c.serverToken()
+	if err != nil {
+		return "", err
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"policies":     []string{policy},
+		"ttl":          fmt.Sprintf("%ds", int64(ttl/time.Second)),
+		"renewable":    false,
+		"display_name": "lotan-op-" + op,
+		"meta": map[string]string{
+			"source": "lotan-server",
+			"op":     op,
+		},
+	})
+	status, body, err := c.do(ctx, http.MethodPost, "/v1/auth/token/create", payload, serverTok)
+	if err != nil {
+		return "", err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		return "", ErrReauth
+	default:
+		return "", statusError("create", status)
+	}
+	var resp struct {
+		Auth *struct {
+			ClientToken string `json:"client_token"`
+			Accessor    string `json:"accessor"`
+		} `json:"auth"`
+	}
+	if json.Unmarshal(body, &resp) != nil || resp.Auth == nil || resp.Auth.ClientToken == "" || resp.Auth.Accessor == "" {
+		return "", errors.New("hubvault: vault create: malformed response")
+	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTokenRevokeTimeout)
+		defer cancel()
+		if rerr := c.RevokeAccessor(rctx, resp.Auth.Accessor); rerr != nil {
+			revokeWarn = "failed to revoke ephemeral token accessor"
+		}
+	}()
+	return "", fn(resp.Auth.ClientToken)
+}
+
 // do sends one Vault request and returns the status and a capped body. A
 // transport failure is reduced to its cause without the request URL.
 func (c *Client) do(ctx context.Context, method, path string, body []byte, token string) (int, []byte, error) {
+	return c.doWithLimit(ctx, method, path, body, token, maxBodyBytes)
+}
+
+// doLarge sends one Vault request with the 256 KiB response cap used for KV-v2
+// and ACL policy reads, failing closed on truncation.
+func (c *Client) doLarge(ctx context.Context, method, path string, body []byte, token string) (int, []byte, error) {
+	return c.doWithLimit(ctx, method, path, body, token, maxReadBodyBytes)
+}
+
+func (c *Client) doWithLimit(ctx context.Context, method, path string, body []byte, token string, limit int64) (int, []byte, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -405,22 +489,31 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, token
 	if err != nil {
 		return 0, nil, errors.New("hubvault: vault: building request failed")
 	}
-	req.Header.Set("X-Vault-Token", token)
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
+	}
 	if c.namespace != "" {
 		req.Header.Set("X-Vault-Namespace", c.namespace)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	op := strings.TrimPrefix(path, "/v1/auth/token/")
+	opPath := path
+	if i := strings.IndexByte(opPath, '?'); i >= 0 {
+		opPath = opPath[:i]
+	}
+	op := strings.TrimPrefix(opPath, "/v1/")
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return 0, nil, transportError(op, err, token)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return 0, nil, transportError(op, err, token)
+	}
+	if int64(len(b)) > limit {
+		return 0, nil, fmt.Errorf("hubvault: vault %s: %w", op, ErrResponseTooLarge)
 	}
 	return resp.StatusCode, b, nil
 }
