@@ -176,6 +176,15 @@ type supervisor struct {
 	// needs-you candidate was first seen (or last worsened) and when the hub
 	// last confirmed its cause still holds. Pruned on every runtime push.
 	checks map[string]*escalationCheck
+	// wakes counts the outcomes of the server wakes pushed to the
+	// supervisor's SupervisorConnect streams (RecordSupervisorWake). It
+	// lives in memory only and resets when the record is forgotten.
+	wakes wakeCounters
+}
+
+// wakeCounters are a supervisor's wake outcome counts.
+type wakeCounters struct {
+	delivered, skipped, dropped int
 }
 
 // escalationCheck is the hub's check state of one open escalation.
@@ -561,6 +570,9 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		LastSeen:         formatTime(sv.lastSeen),
 		ManagedRuntime:   sv.managed,
 		CredentialRole:   sv.credentialRole,
+		WakesDelivered:   int32(min(sv.wakes.delivered, math.MaxInt32)), //nolint:gosec // clamped
+		WakesSkipped:     int32(min(sv.wakes.skipped, math.MaxInt32)),   //nolint:gosec // clamped
+		WakesDropped:     int32(min(sv.wakes.dropped, math.MaxInt32)),   //nolint:gosec // clamped
 	}
 	if sv.managed && sv.runtime != nil {
 		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
@@ -675,6 +687,29 @@ func (r *Registry) ConnectSupervisorAs(id, host, credentialRole string, repos []
 	}
 	r.publishLocked(Change{Kind: ChangeSupervisors})
 	return r.supervisorInfoLocked(sv, now), true
+}
+
+// RecordSupervisorWake counts one wake outcome for the supervisor and
+// publishes ChangeSupervisors, so GET /api/v1/supervisors shows the new
+// wakes_delivered, wakes_skipped and wakes_dropped. An unknown supervisor
+// (forgotten meanwhile) is ErrSupervisorNotFound.
+func (r *Registry) RecordSupervisorWake(id string, outcome WakeOutcome) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sv := r.supervisors[id]
+	if sv == nil {
+		return ErrSupervisorNotFound
+	}
+	switch outcome.Status {
+	case WakeDelivered:
+		sv.wakes.delivered++
+	case WakeSkipped, WakeDegraded:
+		sv.wakes.skipped++
+	default:
+		sv.wakes.dropped++
+	}
+	r.publishLocked(Change{Kind: ChangeSupervisors})
+	return nil
 }
 
 // SupervisorScope returns a copy of the supervisor's credential scope, or

@@ -3,6 +3,7 @@ package hubserver
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -537,5 +538,51 @@ func TestNewWorkerQuestionPushesARepoScopedWake(t *testing.T) {
 	}
 	if n, err := srv.SendSupervisorWakeForRepo(ctx, "", &hubpb.SupervisorWake{Flow: "question"}); err == nil {
 		t.Fatalf("wake for an unknown repository reached %d repo-scoped supervisors, want none", n)
+	}
+}
+
+// Structured wake outcomes (supervisor-vault-and-ops-autonomy): the hub
+// waits for each supervisor's SupervisorAck to a pushed wake off the
+// caller's path and counts it on SupervisorInfo: an ok (or empty) outcome is
+// delivered, skipped and degraded are skipped, and no answer within the ack
+// timeout is dropped. Each outcome also reaches OnWakeOutcome.
+func TestPushedWakeOutcomesAreCountedPerSupervisor(t *testing.T) {
+	outcomes := make(chan string, 16)
+	srv, base := startServer(t, Options{
+		AllowUnauthenticated: true, WakeAckTimeout: 50 * time.Millisecond,
+		OnWakeOutcome: func(id string, _ *hubpb.SupervisorWake, o WakeOutcome) {
+			outcomes <- id + "=" + o.Status + ":" + o.Reason
+		},
+	})
+	hub := dial(t, base)
+	ack := func(outcome, reason string) func(*hubpb.SupervisorCommand) *hubpb.SupervisorReply {
+		return func(*hubpb.SupervisorCommand) *hubpb.SupervisorReply {
+			return &hubpb.SupervisorReply{Result: &hubpb.SupervisorReply_Ack{Ack: &hubpb.SupervisorAck{Outcome: outcome, Reason: reason}}}
+		}
+	}
+	newFakeSupervisor(t, srv, hub, supHello("ok"), ackAll)
+	newFakeSupervisor(t, srv, hub, supHello("skip"), ack("skipped", "mcp-server-unhealthy:zaphon"))
+	newFakeSupervisor(t, srv, hub, supHello("mute"), func(*hubpb.SupervisorCommand) *hubpb.SupervisorReply { return nil })
+
+	for range 2 {
+		if n, err := srv.svc.SendSupervisorWake(context.Background(), &hubpb.SupervisorWake{Flow: "alerts", Kind: "alert", Target: "a1"}); err != nil || n != 3 {
+			t.Fatalf("SendSupervisorWake = %d %v, want 3 streams", n, err)
+		}
+	}
+	got := map[string]int{}
+	for range 6 {
+		got[recv(t, outcomes)]++
+	}
+	if got["ok=ok:"] != 2 || got["skip=skipped:mcp-server-unhealthy:zaphon"] != 2 || got["mute=dropped:no acknowledgement within 50ms"] != 2 {
+		t.Fatalf("wake outcomes = %v, want 2 delivered, 2 skipped with the reason and 2 dropped", got)
+	}
+	_, _, body := get(t, base+"/api/v1/supervisors")
+	counts := map[string]string{}
+	for i := range 3 {
+		id, _ := field(t, body, "supervisors", i, "supervisorId").(string)
+		counts[id] = fmt.Sprint(field(t, body, "supervisors", i, "wakesDelivered"), field(t, body, "supervisors", i, "wakesSkipped"), field(t, body, "supervisors", i, "wakesDropped"))
+	}
+	if counts["ok"] != "2 0 0" || counts["skip"] != "0 2 0" || counts["mute"] != "0 0 2" {
+		t.Fatalf("GET /supervisors wake counters = %v, want ok delivered 2, skip skipped 2, mute dropped 2", counts)
 	}
 }

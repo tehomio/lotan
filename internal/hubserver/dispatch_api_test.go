@@ -395,3 +395,112 @@ func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
 		t.Fatalf("drain.add audit = %v, want b-human and b-secret denied, b-ok ok", outcomes)
 	}
 }
+
+// Operator drain hold state and removal suppression memory
+// (supervisor-vault-and-ops-autonomy): only an admin holds or releases a
+// drain or adds one held (a supervisor is refused 403 with a denied audit
+// row); a person's drain removal is remembered in unblock-suppress until a
+// person drains the bead again.
+func TestDrainHoldIsAdminOnlyAndRemovalSuppressesReadmission(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	tracker := beads.NewFake()
+	tracker.Records = map[string]beads.Record{"e1": beads.Bead("e1", "epic one"), "e2": beads.Bead("e2", "epic two")}
+	trackers := func(hubstore.Repo) (beads.Client, error) { return tracker, nil }
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Trackers: trackers})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	worker := mint(t, st, "w", RoleWorker, actionRepo)
+	drains := base + actionRepoURL + "/drains"
+
+	if code, body := apiJSON(t, http.MethodPost, drains, sup, `{"beadId":"e2","holdCloseout":true,"holdReason":"cutover"}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor adding a held drain = %d %v, want 403", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, drains, testToken, `{"beadId":"e2","holdCloseout":true,"holdReason":"cutover"}`); code != http.StatusCreated ||
+		body["holdCloseout"] != true || body["holdReason"] != "cutover" || body["heldBy"] == "" {
+		t.Fatalf("admin adding a held drain = %d %v, want 201 held", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, drains, sup, `{"beadId":"e1"}`); code != http.StatusCreated || body["holdCloseout"] == true {
+		t.Fatalf("supervisor adding an unheld drain = %d %v, want 201", code, body)
+	}
+
+	hold := drains + "/e1/hold"
+	for name, tok := range map[string]string{"supervisor": sup, "worker": worker} {
+		if code, body := apiJSON(t, http.MethodPut, hold, tok, `{"holdCloseout":true,"reason":"mine"}`); code != http.StatusForbidden {
+			t.Fatalf("%s PUT hold = %d %v, want 403", name, code, body)
+		}
+	}
+	events, _ := openEvents(t, base, "/api/v1/events", testToken)
+	if code, body := apiJSON(t, http.MethodPut, hold, testToken, `{"holdCloseout":true,"reason":"manual-only"}`); code != http.StatusOK ||
+		body["holdCloseout"] != true || body["holdReason"] != "manual-only" {
+		t.Fatalf("admin PUT hold = %d %v, want 200 held", code, body)
+	}
+	awaitEvent(t, events, "drains", actionRepo)
+	if code, body := apiJSON(t, http.MethodGet, drains, sup, ""); code != http.StatusOK ||
+		field(t, jsonOf(t, body), "drains", 1, "holdCloseout") != true || field(t, jsonOf(t, body), "drains", 1, "holdReason") != "manual-only" ||
+		field(t, jsonOf(t, body), "drains", 1, "progress", "holdCloseout") != true ||
+		field(t, jsonOf(t, body), "drains", 1, "progress", "holdReason") != "manual-only" {
+		t.Fatalf("GET drains = %d %v, want e1 and its progress shown held", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPut, drains+"/e2/hold", testToken, `{"holdCloseout":false}`); code != http.StatusOK || body["holdCloseout"] == true {
+		t.Fatalf("admin release = %d %v, want 200 unheld", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodPut, drains+"/nope/hold", testToken, `{"holdCloseout":true}`); code != http.StatusNotFound {
+		t.Fatalf("hold of a bead that is not drained = %d, want 404", code)
+	}
+	rows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
+	if !hasAudit(rows, "api.request", AuditDenied, RoleSupervisor, "PUT "+actionRepoURL+"/drains/e1/hold") ||
+		!hasAudit(rows, actionDrainAdd, AuditDenied, RoleSupervisor, "e2") ||
+		!hasAudit(rows, actionDrainHold, AuditOK, RoleAdmin, "e1") || !hasAudit(rows, actionDrainUnhold, AuditOK, RoleAdmin, "e2") {
+		t.Fatalf("audit = %v, want the supervisor's denied hold and held add and the admin's hold and release", rows)
+	}
+
+	// A held drain is the admin's to remove: a supervisor cannot clear the
+	// hold by removing and re-adding it.
+	if code, body := apiJSON(t, http.MethodDelete, drains+"/e1", sup, ""); code != http.StatusForbidden {
+		t.Fatalf("supervisor DELETE of a held drain = %d %v, want 403", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodGet, drains, sup, ""); code != http.StatusOK ||
+		field(t, jsonOf(t, body), "drains", 1, "holdCloseout") != true {
+		t.Fatalf("GET drains after a refused removal = %d %v, want e1 still held", code, body)
+	}
+	if !hasAudit(auditRows(t, base, testToken, "action=drain.remove"), actionDrainRemove, AuditDenied, RoleSupervisor, "e1") {
+		t.Fatal("supervisor removal of a held drain was not audited as denied drain.remove")
+	}
+	if code, _ := apiJSON(t, http.MethodPut, hold, testToken, `{"holdCloseout":false}`); code != http.StatusOK {
+		t.Fatalf("admin release of e1 = %d, want 200", code)
+	}
+
+	// A supervisor's removal is not remembered; an admin's is, until an
+	// admin drains the bead again.
+	if code, _ := apiJSON(t, http.MethodDelete, drains+"/e1", sup, ""); code != http.StatusNoContent {
+		t.Fatalf("supervisor DELETE drain = %d, want 204", code)
+	}
+	if got, err := UnblockSuppressions(ctx, st, actionRepo); err != nil || len(got) != 0 {
+		t.Fatalf("suppressions after a supervisor removal = %v %v, want none", got, err)
+	}
+	if code, _ := apiJSON(t, http.MethodDelete, drains+"/e2", testToken, ""); code != http.StatusNoContent {
+		t.Fatalf("admin DELETE drain = %d, want 204", code)
+	}
+	if got, err := UnblockSuppressions(ctx, st, actionRepo); err != nil || got["e2"].RemovedBy == "" {
+		t.Fatalf("suppressions after an admin removal = %v %v, want e2 remembered", got, err)
+	}
+	if !hasAudit(auditRows(t, base, testToken, "action=drain.remove"), actionDrainRemove, AuditOK, RoleAdmin, "e2") {
+		t.Fatal("admin drain removal was not audited as drain.remove")
+	}
+	if code, _ := apiJSON(t, http.MethodPost, drains, sup, `{"beadId":"e2"}`); code != http.StatusCreated {
+		t.Fatalf("supervisor re-adding = %d, want 201", code)
+	}
+	if got, _ := UnblockSuppressions(ctx, st, actionRepo); got["e2"].RemovedBy == "" {
+		t.Fatalf("suppressions after a supervisor re-add = %v, want e2 still remembered", got)
+	}
+	if code, _ := apiJSON(t, http.MethodDelete, drains+"/e2", sup, ""); code != http.StatusNoContent {
+		t.Fatalf("supervisor DELETE drain = %d, want 204", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, drains, testToken, `{"beadId":"e2"}`); code != http.StatusCreated {
+		t.Fatalf("admin re-adding = %d, want 201", code)
+	}
+	if got, err := UnblockSuppressions(ctx, st, actionRepo); err != nil || len(got) != 0 {
+		t.Fatalf("suppressions after an admin re-add = %v %v, want cleared", got, err)
+	}
+}

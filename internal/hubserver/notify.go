@@ -106,6 +106,15 @@ func (n *NotifyStore) SetDrainAllowed(ctx context.Context, hubRepoID, beadID str
 	return err
 }
 
+// SetDrainHold implements hubstore.Store.
+func (n *NotifyStore) SetDrainHold(ctx context.Context, hubRepoID, beadID string, hold bool, reason, heldBy string) error {
+	err := n.Store.SetDrainHold(ctx, hubRepoID, beadID, hold, reason, heldBy)
+	if err == nil {
+		n.notify(ChangeDrains, hubRepoID)
+	}
+	return err
+}
+
 // UpsertDeploySoak implements hubstore.Store.
 func (n *NotifyStore) UpsertDeploySoak(ctx context.Context, d hubstore.DeploySoak) error {
 	err := n.Store.UpsertDeploySoak(ctx, d)

@@ -149,7 +149,11 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 	}
 	byID := make(map[string]hubstore.Drain, len(stored))
 	for _, d := range stored {
-		if _, measured := progress[d.BeadID]; !measured {
+		if v, measured := progress[d.BeadID]; measured {
+			// The tracker measure knows nothing of the hub's closeout hold;
+			// mirror the stored state so the entry and its progress agree.
+			v.HoldCloseout, v.HoldReason = d.HoldCloseout, d.HoldReason
+		} else {
 			order = append(order, d.BeadID)
 		}
 		byID[d.BeadID] = d
@@ -165,7 +169,7 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 			HubRepoId: d.HubRepoID, BeadId: d.BeadID, Kind: d.Kind, Rank: int32(min(len(out), 1<<30)), //nolint:gosec // clamped
 			MaxPriority: optInt32(d.MaxPriority), Note: d.Note, SetBy: d.SetBy, SetAt: formatTime(d.SetAt),
 			Allowed: slices.Clone(d.Allowed), CloseoutFails: int32(min(max(d.CloseoutFails, 0), 1<<30)), //nolint:gosec // clamped
-			Progress: progress[d.BeadID],
+			Progress: progress[d.BeadID], HoldCloseout: d.HoldCloseout, HoldReason: d.HoldReason, HeldBy: d.HeldBy,
 		}
 		if d.Closeout != nil {
 			var c hubpb.DrainCloseout
@@ -259,9 +263,21 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 	case body.MaxPriority != nil && (body.GetMaxPriority() < 0 || body.GetMaxPriority() > maxMaxPriority):
 		writeError(w, http.StatusBadRequest, "bad-request", "max_priority must be 0..4")
 		return
+	case len(body.GetHoldReason()) > maxActionReasonBytes:
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("hold_reason over %d bytes", maxActionReasonBytes))
+		return
+	case !body.GetHoldCloseout() && strings.TrimSpace(body.GetHoldReason()) != "":
+		writeError(w, http.StatusBadRequest, "bad-request", "hold_reason needs hold_closeout")
+		return
 	}
 	note := redact.Secrets(strings.TrimSpace(body.GetNote()))
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDrainAdd, Target: id, Reason: note}
+	if body.GetHoldCloseout() && !isAdmin(r) {
+		// Parking a drain is an admin's decision, like an override merge: a
+		// supervisor (or an OIDC operator) may add the drain, never held.
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", "only an admin may add a drain with hold_closeout")
+		return
+	}
 	tr := s.trackerOr503(w, repo)
 	if tr == nil {
 		return
@@ -322,15 +338,25 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 		HubRepoID: repo.HubRepoID, BeadID: id, Kind: kind, Note: note, SetBy: actor(r),
 		SetAt: s.auth.now(),
 	}
+	if body.GetHoldCloseout() {
+		d.HoldCloseout, d.HoldReason, d.HeldBy = true, redact.Secrets(strings.TrimSpace(body.GetHoldReason())), actor(r)
+	}
 	if body.MaxPriority != nil {
 		p := int(body.GetMaxPriority())
 		d.MaxPriority = &p
 	}
 	d.Rank = hubstore.NextDrainRank(existing)
-	ev.Detail = map[string]any{"kind": kind, "rank": d.Rank}
+	ev.Detail = map[string]any{"kind": kind, "rank": d.Rank, "holdCloseout": d.HoldCloseout}
 	if err := st.PutDrain(r.Context(), d); err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
+	}
+	if isHuman(r) {
+		// A person re-draining a bead lifts their earlier removal's
+		// suppression of supervisor re-admission.
+		if err := ClearUnblockSuppression(r.Context(), st, repo.HubRepoID, id); err != nil {
+			s.log.Warn("unblock suppression was not cleared", "repo", repo.HubRepoID, "bead", id, "err", err)
+		}
 	}
 	s.wakeDispatch()
 	s.succeed(w, r, ev, http.StatusCreated, protoJSON(s.drainEntry(repo, append(existing, d), d.BeadID)))
@@ -381,21 +407,181 @@ func (s *Server) wakeDispatch() {
 	}
 }
 
-// handleHubDrainRemove serves DELETE /api/v1/repos/{repoId}/drains/{beadId}.
+// handleHubDrainRemove serves DELETE /api/v1/repos/{repoId}/drains/{beadId},
+// audited as drain.remove. A person's removal is remembered in
+// unblock-suppress so the supervisor's unblock flow never re-admits the bead
+// on its own (until it closes or a person drains it again). A drain whose
+// closeout an admin holds is the admin's to remove: anyone else is refused
+// 403, so a supervisor cannot clear a hold by removing and re-adding it.
 func (s *Server) handleHubDrainRemove(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.repoOr404(w, r)
 	if !ok {
 		return
 	}
-	err := st.RemoveDrain(r.Context(), repo.HubRepoID, r.PathValue("beadId"))
+	bead := r.PathValue("beadId")
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDrainRemove, Target: bead}
+	if !isAdmin(r) {
+		existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
+		if err != nil {
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if slices.ContainsFunc(existing, func(d hubstore.Drain) bool { return d.BeadID == bead && d.HoldCloseout }) {
+			s.deny(w, r, ev, http.StatusForbidden, "forbidden", "only an admin may remove a held drain")
+			return
+		}
+	}
+	err := st.RemoveDrain(r.Context(), repo.HubRepoID, bead)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not-drained", r.PathValue("beadId")+" is not an active drain of "+repo.HubRepoID)
+		s.deny(w, r, ev, http.StatusNotFound, "not-drained", bead+" is not an active drain of "+repo.HubRepoID)
+		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-	default:
-		w.WriteHeader(http.StatusNoContent)
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
 	}
+	if isHuman(r) {
+		if err := RecordUnblockSuppression(r.Context(), st, repo.HubRepoID, bead, actor(r), s.auth.now()); err != nil {
+			s.log.Warn("unblock suppression was not recorded", "repo", repo.HubRepoID, "bead", bead, "err", err)
+			ev.Detail = map[string]any{"suppressionRecorded": false}
+		} else {
+			ev.Detail = map[string]any{"suppressionRecorded": true}
+		}
+	}
+	ev.Outcome = AuditOK
+	s.auditBestEffort(r, ev)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleHubDrainHold serves PUT /api/v1/repos/{repoId}/drains/{beadId}/hold
+// (admin only: humanOnlyRoute keeps supervisors and workers out, the role
+// table OIDC viewers and operators): it parks or releases the closeout of
+// an active drain. A held drain keeps building its children while the hub
+// suppresses acceptance, eval nudges, merge and closeout. Audited as
+// drain.hold or drain.unhold; a release wakes the dispatcher.
+func (s *Server) handleHubDrainHold(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
+	st, repo, ok := s.actionRepo(w, r, actionDrainHold)
+	if !ok {
+		return
+	}
+	var body hubpb.HubDrainHoldRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	reason := redact.Secrets(strings.TrimSpace(body.GetReason()))
+	if len(body.GetReason()) > maxActionReasonBytes {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxActionReasonBytes))
+		return
+	}
+	bead := r.PathValue("beadId")
+	action := actionDrainHold
+	if !body.GetHoldCloseout() {
+		action = actionDrainUnhold
+	}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: bead, Reason: reason}
+	if !isAdmin(r) {
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", "only an admin may hold or release a drain")
+		return
+	}
+	err := st.SetDrainHold(r.Context(), repo.HubRepoID, bead, body.GetHoldCloseout(), reason, actor(r))
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.deny(w, r, ev, http.StatusNotFound, "not-drained", bead+" is not an active drain of "+repo.HubRepoID)
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.wakeDispatch()
+	s.succeed(w, r, ev, http.StatusOK, protoJSON(s.drainEntry(repo, existing, bead)))
+}
+
+// UnblockSuppressFlowName is the hub_flow_state flow (state_key =
+// hub_repo_id) of operator-removal suppression memory: the beads a person
+// removed from the repository's drains, which the supervisor's unblock flow
+// must not re-admit.
+const UnblockSuppressFlowName = "unblock-suppress"
+
+// UnblockSuppression records who removed a bead's drain and when.
+type UnblockSuppression struct {
+	RemovedBy string    `json:"removed_by"`
+	RemovedAt time.Time `json:"removed_at"`
+}
+
+// unblockSuppressMu serializes the read-modify-write of unblock-suppress.
+var unblockSuppressMu sync.Mutex
+
+// flowStateStore is the hub_flow_state surface.
+type flowStateStore interface {
+	GetFlowState(ctx context.Context, flowName, stateKey string) (hubstore.FlowState, error)
+	PutFlowState(ctx context.Context, fs hubstore.FlowState) error
+	DeleteFlowState(ctx context.Context, flowName, stateKey string) error
+}
+
+// UnblockSuppressions returns hubRepoID's suppressed beads by id (empty when
+// none).
+func UnblockSuppressions(ctx context.Context, st flowStateStore, hubRepoID string) (map[string]UnblockSuppression, error) {
+	out := map[string]UnblockSuppression{}
+	fs, err := st.GetFlowState(ctx, UnblockSuppressFlowName, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return out, nil
+	case err != nil:
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(fs.StateJSON), &out); err != nil {
+		return nil, fmt.Errorf("unblock-suppress of %s: %w", hubRepoID, err)
+	}
+	return out, nil
+}
+
+// RecordUnblockSuppression remembers that removedBy removed beadID's drain.
+func RecordUnblockSuppression(ctx context.Context, st flowStateStore, hubRepoID, beadID, removedBy string, at time.Time) error {
+	return editUnblockSuppressions(ctx, st, hubRepoID, func(m map[string]UnblockSuppression) {
+		m[beadID] = UnblockSuppression{RemovedBy: removedBy, RemovedAt: at.UTC()}
+	})
+}
+
+// ClearUnblockSuppression forgets beadID's suppression (a person drained it
+// again, or it closed).
+func ClearUnblockSuppression(ctx context.Context, st flowStateStore, hubRepoID, beadID string) error {
+	return editUnblockSuppressions(ctx, st, hubRepoID, func(m map[string]UnblockSuppression) { delete(m, beadID) })
+}
+
+func editUnblockSuppressions(ctx context.Context, st flowStateStore, hubRepoID string, edit func(map[string]UnblockSuppression)) error {
+	unblockSuppressMu.Lock()
+	defer unblockSuppressMu.Unlock()
+	m, err := UnblockSuppressions(ctx, st, hubRepoID)
+	if err != nil {
+		return err
+	}
+	before := len(m)
+	edit(m)
+	switch {
+	case len(m) == 0 && before == 0:
+		return nil
+	case len(m) == 0:
+		return st.DeleteFlowState(ctx, UnblockSuppressFlowName, hubRepoID)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return st.PutFlowState(ctx, hubstore.FlowState{FlowName: UnblockSuppressFlowName, StateKey: hubRepoID, StateJSON: string(b)})
+}
+
+// isHuman reports whether the request's principal is a person.
+func isHuman(r *http.Request) bool {
+	p, ok := PrincipalFrom(r.Context())
+	return ok && p.human()
 }
 
 // handleHubDrainAllow serves POST /api/v1/repos/{repoId}/drains/{beadId}/allow:

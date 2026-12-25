@@ -296,8 +296,10 @@ func TestOIDCViewerAndOperatorAreDeniedUnclassifiedRoutes(t *testing.T) {
 	vic := h.session(hostA, viewer)
 	op := h.session(hostA, ada)
 
-	if r, b := h.call(http.MethodGet, hostA, "/api/v1/supervisors", "", as(vic, hostA)); r.StatusCode != http.StatusOK {
-		t.Fatalf("viewer read = %d %s, want 200", r.StatusCode, b)
+	for _, path := range []string{"/api/v1/supervisors", "/api/v1/locks"} {
+		if r, b := h.call(http.MethodGet, hostA, path, "", as(vic, hostA)); r.StatusCode != http.StatusOK {
+			t.Fatalf("viewer read %s = %d %s, want 200", path, r.StatusCode, b)
+		}
 	}
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/api/v1/supervisors/heartbeat", `{"supervisorId":"by-viewer"}`},
@@ -538,13 +540,20 @@ func TestOIDCOperatorAnswersAnApprovalAsThemselves(t *testing.T) {
 		}
 	}
 
-	// A change whose handler writes no audit row of its own is recorded too.
+	// A drain removal writes its own audit row, attributed to the person.
 	if r, _ := h.call(http.MethodDelete, hostA, "/api/v1/repos/org%2Fapp/drains/app-9", "", as(op, hostA)); r.StatusCode >= 500 {
 		t.Fatalf("operator drain removal = %d", r.StatusCode)
 	}
+	if rows := h.audit(actionDrainRemove); len(rows) != 1 || rows[0].ActorName != "oidc:lotan-server" {
+		t.Fatalf("drain.remove audit = %+v, want the removal attributed to the person", rows)
+	}
+	// A change whose handler writes no audit row of its own is recorded too.
+	if r, _ := h.call(http.MethodPost, hostA, "/api/v1/clients/c-none/answers", `{"run":"r","questionId":"q","text":"yes"}`, as(op, hostA)); r.StatusCode >= 500 {
+		t.Fatalf("operator answer = %d", r.StatusCode)
+	}
 	req := h.audit("api.request")
-	if len(req) != 1 || req[0].ActorName != "oidc:lotan-server" || !strings.HasPrefix(req[0].Target, "DELETE /api/v1/repos/") {
-		t.Fatalf("api.request audit = %+v, want the drain removal attributed to the person", req)
+	if len(req) != 1 || req[0].ActorName != "oidc:lotan-server" || !strings.HasPrefix(req[0].Target, "POST /api/v1/clients/") {
+		t.Fatalf("api.request audit = %+v, want the answer attributed to the person", req)
 	}
 }
 

@@ -71,6 +71,9 @@ const (
 	actionDeploy           = "deploy.exec"
 	actionApprovalDecide   = "approval.decide"
 	actionDrainAdd         = "drain.add"
+	actionDrainRemove      = "drain.remove"
+	actionDrainHold        = "drain.hold"
+	actionDrainUnhold      = "drain.unhold"
 	actionClearExhausted   = "run.clear_exhausted"
 	actionKillPane         = "pane.kill"
 	actionLeaseAbort       = "lease.abort"
@@ -2592,7 +2595,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		detail["previousSha"] = body.PreviousSHA
 	}
 	ev.Detail = detail
-	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+	_, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 		return true, nil
 	})
 	if !ok {
@@ -2724,10 +2727,17 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			blanketChecked = true
 		}
 	}
+	// A never_unattended deploy bead needs a per-run approved record even
+	// when the adapter would run unapproved; a person's approval already is
+	// one, so its deploy skips the tracker read.
+	neverBlanket := false
+	if state != hubdeploy.ApprovalApproved {
+		neverBlanket = s.deployBeadNeverUnattended(repo, body.BeadID)
+	}
 	// Release ownership was read before the commit check, which may wait on
 	// git: an admin taking ownership meanwhile must still stop this deploy.
 	// An unreadable record refuses a non-admin caller (fail closed).
-	own, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 		return true, nil
 	})
 	if !ok {
@@ -2771,16 +2781,22 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
+		NeverBlanket: neverBlanket,
 	}
+	byBlanket := false
 	if blanket != nil {
 		req.BlanketAuth, req.BlanketGrantID = true, blanket.GrantID
-		if state != hubdeploy.ApprovalApproved && !rt.DeployHold {
-			detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
-		}
+		byBlanket = state != hubdeploy.ApprovalApproved && !rt.DeployHold
 	}
 	res, err := s.opts.Deployer.Execute(r.Context(), req)
-	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
-		s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
+	// The grant decided the deploy only when the executor ran it (or
+	// dispatched it): a refusal (approval required, lock held, ...) leaves
+	// no blanket attribution in the audit row or on the bead.
+	if byBlanket && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
+		detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
+		if body.BeadID != "" {
+			s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
+		}
 	}
 	var failed *hubdeploy.FailedError
 	switch {
@@ -2800,6 +2816,13 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
 		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found && !blanketSettled, res, err)
 		return
+	case errors.Is(err, hubdeploy.ErrLockHeld):
+		var held *hubdeploy.LockHeldError
+		if errors.As(err, &held) {
+			detail["lockKey"], detail["lockHolder"] = held.Key, held.Holder.String()
+		}
+		s.deny(w, r, ev, http.StatusConflict, "lock-held", err.Error())
+		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut
 		ev.Outcome, ev.Reason = AuditFailed, err.Error()
@@ -2812,6 +2835,16 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		s.fail(w, r, ev, http.StatusBadGateway, "deploy-error", err.Error())
+		return
+	}
+	if res.Job != nil {
+		// A github_workflow adapter dispatched a CI job: it runs and reports
+		// later through the OIDC claim and result routes, so there is no
+		// outcome, post-deploy check or bead note yet.
+		detail["jobId"], detail["dangerous"] = res.Job.ID, res.BlastRadius.Dangerous
+		applyOwnerConflictDetail(&ev, own)
+		s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+		s.succeed(w, r, ev, http.StatusAccepted, newDeployDispatchedResponse(res, approval.ApprovalID, own.warnings))
 		return
 	}
 	detail["exitCode"], detail["dangerous"] = res.ExitCode, res.BlastRadius.Dangerous

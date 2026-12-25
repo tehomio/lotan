@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -328,8 +330,9 @@ func (s *Service) supervisorConnected(supervisorID string) bool {
 }
 
 // SendSupervisorWake pushes wake as a SupervisorCommand{Wake} to every
-// connected supervisor allowed to see its repository, without waiting for a
-// reply: a wake is a notification, and a runtime that answers it is ignored.
+// connected supervisor allowed to see its repository, without blocking on a
+// reply: a wake is a notification. Each push's SupervisorAck is awaited in
+// the background and counted as the wake's outcome (see sendWake).
 // A repository wake (HubRepoId set) reaches a repository-scoped supervisor
 // only when its principal allows that repository (resolved through
 // ServiceOptions.RepoName; unresolvable means wildcard-scoped supervisors
@@ -376,7 +379,12 @@ func (s *Service) SendSupervisorWakeForRepo(ctx context.Context, repoName string
 }
 
 // sendWake pushes wake to every connected supervisor whose principal allowed
-// admits (see SendSupervisorWake).
+// admits (see SendSupervisorWake). Each push waits for the runtime's
+// SupervisorAck in its own goroutine (up to ServiceOptions.WakeAckTimeout),
+// so the caller never blocks on it; the outcome is counted on the
+// supervisor's record (Registry.RecordSupervisorWake) and handed to
+// ServiceOptions.OnWakeOutcome. A wake that could not be pushed counts as
+// dropped.
 func (s *Service) sendWake(ctx context.Context, wake *hubpb.SupervisorWake, allowed func(Principal) bool) (int, error) {
 	s.mu.Lock()
 	targets := make([]*supConn, 0, len(s.sups))
@@ -387,14 +395,23 @@ func (s *Service) sendWake(ctx context.Context, wake *hubpb.SupervisorWake, allo
 	}
 	s.mu.Unlock()
 	sent := 0
-	for _, c := range targets {
-		cmd := &hubpb.SupervisorCommand{RequestId: randomHex(8), Kind: &hubpb.SupervisorCommand_Wake{Wake: proto.Clone(wake).(*hubpb.SupervisorWake)}}
+	for i, c := range targets {
+		id := randomHex(8)
+		cmd := &hubpb.SupervisorCommand{RequestId: id, Kind: &hubpb.SupervisorCommand_Wake{Wake: proto.Clone(wake).(*hubpb.SupervisorWake)}}
 		msg := &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: cmd}}
+		ack := c.expect(id)
 		select {
 		case c.out <- msg:
 			sent++
+			go s.awaitWakeAck(c, id, ack, cmd.GetWake())
 		case <-c.gone:
+			c.forget(id)
+			s.recordWake(c.id, wake, WakeOutcome{Status: WakeDropped, Reason: "the SupervisorConnect stream ended"})
 		case <-ctx.Done():
+			c.forget(id)
+			for _, rest := range targets[i:] {
+				s.recordWake(rest.id, wake, WakeOutcome{Status: WakeDropped, Reason: "no room on the SupervisorConnect stream"})
+			}
 			if sent == 0 {
 				return 0, ctxErr(ctx)
 			}
@@ -405,6 +422,109 @@ func (s *Service) sendWake(ctx context.Context, wake *hubpb.SupervisorWake, allo
 		return 0, fmt.Errorf("%w: no connected supervisor may receive this wake", ErrSupervisorOffline)
 	}
 	return sent, nil
+}
+
+// Wake outcome statuses (WakeOutcome.Status). A runtime answers a wake with
+// SupervisorAck.outcome "ok" (or empty, from a runtime that predates it),
+// "skipped" or "degraded"; the hub counts a wake it could not push, one
+// answered with an error and one left unanswered past WakeAckTimeout as
+// dropped.
+const (
+	WakeDelivered = "ok"
+	WakeSkipped   = "skipped"
+	WakeDegraded  = "degraded"
+	WakeDropped   = "dropped"
+)
+
+// DefaultWakeAckTimeout is how long the hub waits for a supervisor's
+// SupervisorAck to a pushed wake before counting it dropped.
+const DefaultWakeAckTimeout = 10 * time.Second
+
+// maxWakeReasonBytes bounds the reason kept from a supervisor's ack.
+const maxWakeReasonBytes = 256
+
+// WakeOutcome is how one supervisor answered one server wake.
+type WakeOutcome struct {
+	// Status is WakeDelivered, WakeSkipped, WakeDegraded or WakeDropped.
+	Status string
+	// Reason is the runtime's bounded, secret-scrubbed reason, or why the
+	// hub counted the wake dropped.
+	Reason string
+}
+
+// expect registers a reply channel for request id.
+func (c *supConn) expect(id string) chan *hubpb.SupervisorReply {
+	ch := make(chan *hubpb.SupervisorReply, 1)
+	c.mu.Lock()
+	c.pending[id] = ch
+	c.mu.Unlock()
+	return ch
+}
+
+// forget drops request id's reply channel.
+func (c *supConn) forget(id string) {
+	c.mu.Lock()
+	delete(c.pending, id)
+	c.mu.Unlock()
+}
+
+// awaitWakeAck waits for c's reply to wake request id and records it.
+func (s *Service) awaitWakeAck(c *supConn, id string, ack <-chan *hubpb.SupervisorReply, wake *hubpb.SupervisorWake) {
+	defer c.forget(id)
+	timeout := s.opts.WakeAckTimeout
+	if timeout <= 0 {
+		timeout = DefaultWakeAckTimeout
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	var out WakeOutcome
+	select {
+	case r := <-ack:
+		out = wakeOutcome(r)
+	case <-c.gone:
+		out = WakeOutcome{Status: WakeDropped, Reason: "the SupervisorConnect stream ended before the wake was acknowledged"}
+	case <-t.C:
+		out = WakeOutcome{Status: WakeDropped, Reason: fmt.Sprintf("no acknowledgement within %s", timeout)}
+	}
+	s.recordWake(c.id, wake, out)
+}
+
+// wakeOutcome classifies a supervisor's reply to a wake.
+func wakeOutcome(r *hubpb.SupervisorReply) WakeOutcome {
+	if e := r.GetError(); e != nil {
+		return WakeOutcome{Status: WakeDropped, Reason: boundWakeReason(e.GetCode().String() + ": " + e.GetMessage())}
+	}
+	reason := boundWakeReason(r.GetAck().GetReason())
+	switch strings.ToLower(strings.TrimSpace(r.GetAck().GetOutcome())) {
+	case "", WakeDelivered:
+		return WakeOutcome{Status: WakeDelivered, Reason: reason}
+	case WakeSkipped:
+		return WakeOutcome{Status: WakeSkipped, Reason: reason}
+	default:
+		// "degraded", or an outcome this hub does not know: not delivered
+		// cleanly, so it counts against the supervisor's wake health.
+		return WakeOutcome{Status: WakeDegraded, Reason: reason}
+	}
+}
+
+// boundWakeReason scrubs secrets from reason and bounds it.
+func boundWakeReason(reason string) string {
+	reason = redact.Secrets(strings.TrimSpace(reason))
+	if len(reason) > maxWakeReasonBytes {
+		reason = strings.ToValidUTF8(reason[:maxWakeReasonBytes], "")
+	}
+	return reason
+}
+
+// recordWake counts out on the supervisor's record and hands it to
+// ServiceOptions.OnWakeOutcome.
+func (s *Service) recordWake(supervisorID string, wake *hubpb.SupervisorWake, out WakeOutcome) {
+	if err := s.reg.RecordSupervisorWake(supervisorID, out); err != nil {
+		s.log.Debug("wake outcome not counted", "supervisor", supervisorID, "err", err)
+	}
+	if s.opts.OnWakeOutcome != nil {
+		s.opts.OnWakeOutcome(supervisorID, wake, out)
+	}
 }
 
 // Worker-question wake identity (flow "question", kind "worker-question").

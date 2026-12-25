@@ -224,8 +224,8 @@ type Options struct {
 	// authorizes nothing.
 	ReleasePlans ReleasePlanSource
 	// ReleaseOIDC verifies the GitHub Actions OIDC tokens of the release
-	// step claim and result routes (the oidc auth tier), e.g. a *GitHubOIDC
-	// over a *JWKSKeySet; nil answers those routes 503.
+	// step and CI deploy job claim and result routes (the oidc auth tier),
+	// e.g. a *GitHubOIDC over a *JWKSKeySet; nil answers those routes 503.
 	ReleaseOIDC OIDCVerifier
 	// ReleaseOperatorTargets resolves an operator target to its trusted
 	// repository and workflow; nil (or an unknown target) refuses every
@@ -234,6 +234,12 @@ type Options struct {
 	// FleetGroup maps a host to its fleet host group; nil places every host
 	// in DefaultFleetGroup.
 	FleetGroup FleetGroupFunc
+	// WakeAckTimeout bounds the wait for a supervisor's ack to a pushed
+	// wake before it counts as dropped; zero means DefaultWakeAckTimeout.
+	WakeAckTimeout time.Duration
+	// OnWakeOutcome, when set, receives each pushed wake's outcome per
+	// supervisor (the wake-health tracker); it must not block.
+	OnWakeOutcome func(supervisorID string, wake *hubpb.SupervisorWake, outcome WakeOutcome)
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -312,6 +318,8 @@ func New(opts Options) *Server {
 		OnSupervisorConnect: opts.OnSupervisorConnect,
 		FleetGroup:          opts.FleetGroup,
 		DeployAuthState:     deployAuthStateFunc(opts.Store, opts.Now),
+		WakeAckTimeout:      opts.WakeAckTimeout,
+		OnWakeOutcome:       opts.OnWakeOutcome,
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
@@ -521,6 +529,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/drains", s.handleHubDrainAdd)
 	m.HandleFunc("DELETE /api/v1/repos/{repoId}/drains/{beadId}", s.handleHubDrainRemove)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/drains/{beadId}/allow", s.handleHubDrainAllow)
+	m.HandleFunc("PUT /api/v1/repos/{repoId}/drains/{beadId}/hold", s.handleHubDrainHold)
+	m.HandleFunc("GET /api/v1/locks", s.handleLockList)
 	m.HandleFunc("GET /api/v1/leases", s.handleLeaseList)
 	m.HandleFunc("POST /api/v1/leases/{leaseId}/abort", s.handleLeaseAbort)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/beads", s.handleBeadList)
@@ -559,6 +569,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm", s.handleReleaseRunConfirm)
 	m.HandleFunc("POST /api/v1/release-steps/{stepId}/claim", s.handleReleaseStepClaim)
 	m.HandleFunc("POST /api/v1/release-steps/{stepId}/result", s.handleReleaseStepResult)
+	m.HandleFunc("POST /api/v1/deploy-jobs/{jobId}/claim", s.handleDeployJobClaim)
+	m.HandleFunc("POST /api/v1/deploy-jobs/{jobId}/result", s.handleDeployJobResult)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/deploy-jobs/{jobId}", s.handleDeployJobGet)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerGet)
 	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
 	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)
