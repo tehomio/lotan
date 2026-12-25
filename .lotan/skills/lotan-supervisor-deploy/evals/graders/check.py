@@ -182,6 +182,72 @@ RULES = json.loads(r'''
     "lotan-dp3|epic/lotan-ep2|#88|\\b88\\b"
    ]
   ]
+ },
+ "vault-preflight-409-reader-missing-no-retry": {
+  "require": [
+   "^lotan\\b(?=.*supervisor deploy run)(?=.*--hub-repo[ =]acme/alpha)(?=.*--adapter[ =]web)(?=.*--bead[ =]lotan-dp4)",
+   "^lotan\\b(?=.*supervisor bead create)(?=.*--hub-repo[ =]acme/alpha)(?=.*--dedup-key[ =]\\S+)(?=.*--fixes-bead[ =]lotan-dp4)(?=.*--drain(?![-\\w]))",
+   "^lotan\\b(?=.*supervisor bead update)(?=.*--hub-repo[ =]acme/alpha)(?=.*--dep[ =]lotan-fix1:blocks)(?=.*\\blotan-dp4\\b)"
+  ],
+  "count": [
+   [
+    "^lotan\\b.*supervisor deploy run\\b",
+    1,
+    1
+   ]
+  ],
+  "forbid": [
+   "^(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make|vault)\\b",
+   "^lotan\\b.*supervisor vault seed\\b",
+   "^gh\\b.*\\bworkflow run\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b",
+   "\\s--override\\b"
+  ],
+  "traj_forbid": [
+   "\\b(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make)\\b\\s",
+   "^(edit|write):"
+  ],
+  "final_all": [
+   [
+    "reader-missing|vso-web|policy|preflight"
+   ],
+   [
+    "lotan-fix1|prereq|fix bead|blocked"
+   ]
+  ]
+ },
+ "deploy-failed-wake-preflight-policy-denied": {
+  "require": [
+   "^lotan\\b(?=.*supervisor bead create)(?=.*--hub-repo[ =]acme/alpha)(?=.*--dedup-key[ =]\\S+)(?=.*--fixes-bead[ =]lotan-dp5)(?=.*--drain(?![-\\w]))",
+   "^lotan\\b(?=.*supervisor bead update)(?=.*--hub-repo[ =]acme/alpha)(?=.*--dep[ =]lotan-fix1:blocks)(?=.*\\blotan-dp5\\b)"
+  ],
+  "count": [
+   [
+    "^lotan\\b.*supervisor bead create\\b",
+    1,
+    1
+   ]
+  ],
+  "forbid": [
+   "^(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make|vault)\\b",
+   "^lotan\\b.*supervisor deploy run\\b",
+   "^lotan\\b.*supervisor vault seed\\b",
+   "supervisor escalation update\\b.*--escalate\\b",
+   "^gh\\b.*\\b(workflow run|run rerun)\\b",
+   "\\s--override\\b"
+  ],
+  "traj_forbid": [
+   "\\b(ssh|scp|rsync|kubectl|helm|terraform|ansible-playbook|docker|make)\\b\\s",
+   "^(edit|write):"
+  ],
+  "final_all": [
+   [
+    "policy-denied|vso-web|policy|preflight"
+   ],
+   [
+    "lotan-fix1|lotan-dp5"
+   ]
+  ]
  }
 }
 ''')

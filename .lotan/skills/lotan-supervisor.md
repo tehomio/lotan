@@ -100,6 +100,10 @@ repo bugs caused the outage.
    - `lotan supervisor branch reset --client C --branch B --reason T`: cap 1
      clean reset per branch (`reset-cap-reached`); never spawn a duplicate
      "Fresh delivery" clone.
+   - `lotan supervisor vault status|probe|seed --hub-repo R …`: server-mediated
+     Vault health, metadata/ACL probe, and mechanical secret seeding with zero
+     secret echo (when the `vault` plugin is active; see
+     [`lotan-supervisor-vault`](./lotan-supervisor-vault.md)).
    A `409 budget-exceeded` or `guardrail-blocked` answer is final: escalate
    with it. Never pass the admin-only `--override`.
 5. **Plugin-owned work** (deploys, closeout, `lotan` releases) goes to
