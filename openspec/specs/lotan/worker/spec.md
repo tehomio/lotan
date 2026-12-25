@@ -1072,6 +1072,7 @@ The hub SHALL merge a repository's asset pull request only when it changes asset
 
 - **WHEN** a release plan sets `minClientVersion` equal to its own target version and encounters a planned-PR conflict before rollout and a failed soak after rollout
 - **THEN** older workers still take beads before rollout verification, conflict/review/fix beads are never held back, the minimum applies once the rollout is verified live, lifts immediately on rollback, and the run finishes without deadlocking; a `minClientVersion` above the plan's target version is refused at attach
+
 ### Requirement: Consumer worker panes run on the user-level asset roots
 
 A consumer pane SHALL get `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR` and `LOTAN_OPENSPEC_ROOT`, and `BEADS_DIR` only for a tracker under `~/.lotan`. Every pane, consumer or source, SHALL get `LOTAN_TRACKER_IDENTITY`: the tracker shape, host and port the launcher resolved from the user layers (only those three values, empty when the identity is invalid), set after `[worker.env]` and the inherited environment so neither can supply it. No pane SHALL get `LOTAN_STEALTH`. Harness flags SHALL be passed only for rendered directories that exist. A sandbox SHALL re-expose the existing user roots read-only, while every `config.toml` (including the repository user layer's own), tokens and other repositories' layers stay masked. A source pane keeps the checkout roots.

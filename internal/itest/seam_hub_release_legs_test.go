@@ -120,6 +120,7 @@ func hostFollow(t testing.TB, e *Env) update.FollowState {
 // never touched.
 func TestITHubFollowerWorkerMovesWithFleetTarget(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-o9e6p
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-24",
 		Boundary: "hub",
