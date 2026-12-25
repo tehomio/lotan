@@ -1698,6 +1698,8 @@ type WorkflowRunQuery struct {
 	Event string
 	// Branch is the run's head branch.
 	Branch string
+	// HeadSHA is the run's head commit SHA.
+	HeadSHA string
 	// Since keeps runs created at or after it.
 	Since time.Time
 }
@@ -1728,6 +1730,9 @@ func (c *Client) ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, w
 	}
 	if q.Branch != "" {
 		vals.Set("branch", q.Branch)
+	}
+	if q.HeadSHA != "" {
+		vals.Set("head_sha", q.HeadSHA)
 	}
 	if !q.Since.IsZero() {
 		vals.Set("created", ">="+q.Since.UTC().Format(time.RFC3339))

@@ -1525,8 +1525,15 @@ func (r *rcRun) closeFluxPRs(repo hubstore.Repo, s *rcStep, tag string, keep int
 
 // verifyRuntime verifies a hub rollout from inside the hub: it runs version,
 // /healthz is good and it has not restarted since; not within
-// ReleaseRolloutVerifyTimeout of the merge is a failed attempt.
+// ReleaseRolloutVerifyTimeout of when verification began (s.detail.VerifySince)
+// is a failed attempt.
 func (r *rcRun) verifyRuntime(s *rcStep, version string) {
+	if s.detail.VerifySince == nil {
+		s.detail.VerifySince = new(r.now)
+		if !r.putStep(s) {
+			return
+		}
+	}
 	rt, err := r.c.o.Runtime.ReadRuntime(r.ctx)
 	if err == nil && strings.TrimPrefix(rt.Version, "v") == version && rt.Healthy {
 		if s.detail.VerifiedBoot == "" {
@@ -1537,8 +1544,8 @@ func (r *rcRun) verifyRuntime(s *rcStep, version string) {
 			return
 		}
 	}
-	if s.detail.MergedAt != nil && r.now.Sub(*s.detail.MergedAt) >= ReleaseRolloutVerifyTimeout {
-		r.diagnose(s, fmt.Sprintf("the hub does not run %s healthy %s after the rollout merged", version, ReleaseRolloutVerifyTimeout))
+	if s.detail.VerifySince != nil && r.now.Sub(*s.detail.VerifySince) >= ReleaseRolloutVerifyTimeout {
+		r.diagnose(s, fmt.Sprintf("the hub does not run %s healthy %s after verification began", version, ReleaseRolloutVerifyTimeout))
 		return
 	}
 	why := "waiting for the hub to run " + version
@@ -1616,8 +1623,8 @@ func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
 				head = ci.detail.HeadSHA
 				if ci.detail.StartedAt != nil && !ci.detail.StartedAt.IsZero() {
 					since = *ci.detail.StartedAt
-				} else if !ci.row.CreatedAt.IsZero() {
-					since = ci.row.CreatedAt
+				} else {
+					since = r.now
 				}
 			}
 		}
@@ -1722,7 +1729,7 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 		r.wait(s, why)
 	}
 	for _, wf := range r.pol.rolloutWorkflows(r.archetype()) {
-		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{})
+		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{HeadSHA: sha})
 		if err != nil {
 			waitOrTimeout(wf+": "+scrubError(err), false)
 			return

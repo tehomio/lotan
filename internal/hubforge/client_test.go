@@ -1994,12 +1994,12 @@ func TestListWorkflowRunsNarrowsToDispatchRunsSince(t *testing.T) {
 	c := newTestClient(t, g)
 	since := time.Date(2026, 3, 1, 10, 0, 0, 0, time.FixedZone("x", 3600))
 
-	runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "hosts_apply.yml", WorkflowRunQuery{Event: "workflow_dispatch", Branch: "main", Since: since})
+	runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "hosts_apply.yml", WorkflowRunQuery{Event: "workflow_dispatch", Branch: "main", HeadSHA: sha40, Since: since})
 	if err != nil || len(runs) != 1 || runs[0].DatabaseID != 9 || runs[0].Status != "in_progress" || runs[0].CreatedAt.IsZero() {
 		t.Fatalf("runs = %+v, %v", runs, err)
 	}
 	q := g.requests()[0].query
-	if q.Get("event") != "workflow_dispatch" || q.Get("branch") != "main" || q.Get("created") != ">=2026-03-01T09:00:00Z" {
+	if q.Get("event") != "workflow_dispatch" || q.Get("branch") != "main" || q.Get("head_sha") != sha40 || q.Get("created") != ">=2026-03-01T09:00:00Z" {
 		t.Errorf("query = %v", q)
 	}
 

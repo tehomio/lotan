@@ -233,11 +233,13 @@ type State struct {
 	SampleCount    int            `json:"sampleCount"`
 	VerifiedProc   ProcessReading `json:"verifiedProcess,omitempty"`
 
-	ConsecutiveHealthFailures int                         `json:"consecutiveHealthFailures,omitempty"`
-	ConsecutiveProbeFailures  map[string]int              `json:"consecutiveProbeFailures,omitempty"`
-	MissingClientsSince       map[string]time.Time        `json:"missingClientsSince,omitempty"`
-	Drains                    map[string]RepoDrainState   `json:"drains,omitempty"`
-	Signals                   map[SignalKind]*SignalState `json:"signals,omitempty"`
+	ConsecutiveHealthFailures  int                         `json:"consecutiveHealthFailures,omitempty"`
+	HealthRecoveryPassesNeeded int                         `json:"healthRecoveryPassesNeeded,omitempty"`
+	ConsecutiveProbeFailures   map[string]int              `json:"consecutiveProbeFailures,omitempty"`
+	ProbeRecoveryPassesNeeded  map[string]int              `json:"probeRecoveryPassesNeeded,omitempty"`
+	MissingClientsSince        map[string]time.Time        `json:"missingClientsSince,omitempty"`
+	Drains                     map[string]RepoDrainState   `json:"drains,omitempty"`
+	Signals                    map[SignalKind]*SignalState `json:"signals,omitempty"`
 
 	MissingExtendActive bool      `json:"missingExtendActive,omitempty"`
 	MissingExtendLastAt time.Time `json:"missingExtendLastAt,omitempty"`
@@ -407,6 +409,12 @@ func (s State) clone() State {
 		out.ConsecutiveProbeFailures = make(map[string]int, len(s.ConsecutiveProbeFailures))
 		for k, v := range s.ConsecutiveProbeFailures {
 			out.ConsecutiveProbeFailures[k] = v
+		}
+	}
+	if s.ProbeRecoveryPassesNeeded != nil {
+		out.ProbeRecoveryPassesNeeded = make(map[string]int, len(s.ProbeRecoveryPassesNeeded))
+		for k, v := range s.ProbeRecoveryPassesNeeded {
+			out.ProbeRecoveryPassesNeeded[k] = v
 		}
 	}
 	if s.Drains != nil {

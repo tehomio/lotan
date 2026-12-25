@@ -219,6 +219,9 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 	defer f.mu.Unlock()
 	var out []github.WorkflowRun
 	for _, w := range f.wfRuns[repo.HubRepoID+"/"+workflow] {
+		if q.HeadSHA != "" && !strings.EqualFold(w.HeadSHA, q.HeadSHA) {
+			continue
+		}
 		if !q.Since.IsZero() && !w.CreatedAt.IsZero() && w.CreatedAt.Before(q.Since) {
 			continue
 		}

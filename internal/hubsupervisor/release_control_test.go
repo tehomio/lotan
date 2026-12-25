@@ -1493,54 +1493,90 @@ func TestVerifyWorkflowsTimesOutAfterRolloutVerifyTimeout(t *testing.T) {
 		g.f.setPR(repoID, pin, func(pr *fakeRCPR) {
 			pr.merged = true
 			pr.mergeSHA = mergeSHA
+			pr.pr.MergedAt = realMergeAt
 		})
 		g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{
 			DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA, CreatedAt: realMergeAt,
 		})
-		// Hub wakes up 30 minutes later: must adopt the merge and find the 30-min-old deploy run by SHA.
+		// Hub wakes up 30 minutes later: must adopt the merge, record the PR's real merged_at, and find the 30-min-old deploy run by SHA.
 		g.clk.t = g.clk.t.Add(30 * time.Minute)
 		g.tick(t)
-		if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status != hubstore.ReleaseStepSucceeded {
+		st := g.steps(t, run.RunID, 1)["rollout"]
+		if st.Status != hubstore.ReleaseStepSucceeded {
 			t.Fatalf("rollout step after adopting 30m-old merge = %s (%s), want succeeded", st.Status, st.DetailJSON)
+		}
+		var pinDet struct {
+			MergedAt *time.Time `json:"merged_at"`
+		}
+		if err := json.Unmarshal([]byte(st.DetailJSON), &pinDet); err != nil || pinDet.MergedAt == nil || !pinDet.MergedAt.Equal(realMergeAt) {
+			t.Fatalf("rollout merged_at = %v (err=%v), want %s (detail=%s)", pinDet.MergedAt, err, realMergeAt, st.DetailJSON)
 		}
 	})
 
-	t.Run("adopted revert PR merged earlier finds its deploy run by commit SHA", func(t *testing.T) {
-		ctx := context.Background()
-		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	t.Run("adopted versioned-artifact merge discovered late waits for runtime instead of diagnosing immediately", func(t *testing.T) {
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"rollout"}],"databaseRollback":"proven"}`)
 		g.pol.Fleet = false
-		g.pol.RequireProbes = new(true)
-		probes := &recordingProbeReader{ok: true, detail: "HTTP 200"}
-		g.pol.Soak.Probes = probes
-		p := g.plan(t, rcPlan)
-		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
-		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
-			t.Fatal(err)
-		}
+		g.f.onMerge = nil
+		// Keep companion checks PENDING so the hub commits the tag and records rollout_pr without merging.
+		g.f.setPR(rcTevel, rcCompanion, func(pr *fakeRCPR) {
+			pr.pr.ChecksState = "PENDING"
+		})
 		run := g.attach(t)
-		g.qualify(t, rcItemSHA, "")
-		merge := "0000000000000000000000000000000000abc00a"
-		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
-			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		g.qualify(t, rcRelSHA, "0.16.0")
+
+		for range 20 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if st := g.steps(t, run.RunID, 1)["rollout"]; strings.Contains(st.DetailJSON, fmt.Sprintf(`"rollout_pr":%d`, rcCompanion)) {
+				break
+			}
 		}
+		if st := g.steps(t, run.RunID, 1)["rollout"]; !strings.Contains(st.DetailJSON, fmt.Sprintf(`"rollout_pr":%d`, rcCompanion)) {
+			t.Fatalf("rollout step did not record companion PR %d: %+v", rcCompanion, st)
+		}
+
+		// Hand-merge the companion PR 30 minutes before the hub notices; runtime is still on 0.15.0.
+		realMergeAt := g.clk.now()
+		g.f.setPR(rcTevel, rcCompanion, func(pr *fakeRCPR) {
+			pr.merged = true
+			pr.mergeSHA = fmt.Sprintf("%040x", 0xabc000+rcCompanion)
+			pr.pr.MergedAt = realMergeAt
+		})
+		g.clk.t = g.clk.t.Add(30 * time.Minute)
+		g.tick(t)
+		st := g.steps(t, run.RunID, 1)["rollout"]
+		if st.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollout step on first check after 30m-old adopted merge = %s (%s), want running (waiting for runtime)", st.Status, st.DetailJSON)
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("run state = %s, want rolling_out", got.State)
+		}
+
+		// Once the hub restarts on 0.16.0 within ReleaseRolloutVerifyTimeout of VerifySince, rollout succeeds.
+		g.rt.set("0.16.0", "boot-2", g.clk.now())
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollout step after runtime reached 0.16.0 = %s (%s), want succeeded", st.Status, st.DetailJSON)
+		}
+	})
+
+	t.Run("adopted versioned-artifact revert discovered late waits for runtime instead of failing rollback immediately", func(t *testing.T) {
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"rollout"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.f.revertChecks = "PENDING"
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
 		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 30)
 
-		// Fail soak -> triggers rollback.
-		probes.mu.Lock()
-		probes.ok, probes.detail = false, "HTTP 503"
-		probes.mu.Unlock()
-		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 15)
-
-		// Let the rollback open the revert PR, then simulate a person merging it by hand
-		// while its checks were pending so the hub didn't merge it itself.
-		g.f.mu.Lock()
-		g.f.onListRuns = nil
-		g.f.mu.Unlock()
+		// Fail soak -> triggers rollback. Hub opens revert PR with PENDING checks and waits.
+		if _, err := g.c.FailSoak(context.Background(), run.RunID, "regression", supActor); err != nil {
+			t.Fatal(err)
+		}
+		g.f.onMerge = nil
 		var revertPR int
-		for range 5 {
+		for range 10 {
 			g.clk.t = g.clk.t.Add(time.Minute)
-			// Hold release_hold by a person so hub opens revert PR? No: rollbackWaits stops before OpenRevertPR.
-			// Instead let hub open revert PR by making revert checks pending on creation.
 			g.tick(t)
 			rb := g.steps(t, run.RunID, 1)["rollback"]
 			var det struct {
@@ -1555,18 +1591,85 @@ func TestVerifyWorkflowsTimesOutAfterRolloutVerifyTimeout(t *testing.T) {
 		if revertPR == 0 {
 			t.Fatal("rollback did not open revert PR")
 		}
-		// Reset rollback step to pre-merge state with RolloutPR recorded, and mark revert PR hand-merged 30m earlier.
+
+		// Hand-merge the revert PR 30 minutes before the hub notices; runtime is still on 0.16.0.
+		realRevertAt := g.clk.now()
+		g.f.setPR(rcTevel, revertPR, func(pr *fakeRCPR) {
+			pr.merged = true
+			pr.mergeSHA = fmt.Sprintf("%040x", 0xdead00+revertPR)
+			pr.pr.MergedAt = realRevertAt
+		})
+		g.clk.t = g.clk.t.Add(30 * time.Minute)
+		g.tick(t)
+		rb := g.steps(t, run.RunID, 1)["rollback"]
+		if rb.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step on first check after 30m-old adopted revert = %s (%s), want running (waiting for runtime)", rb.Status, rb.DetailJSON)
+		}
+
+		// Once the hub restarts on 0.15.0 within ReleaseRolloutVerifyTimeout of VerifySince, rollback succeeds.
+		g.rt.set("0.15.0", "boot-3", g.clk.now())
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollback step after runtime returned to 0.15.0 = %s (%s), want succeeded", rb.Status, rb.DetailJSON)
+		}
+	})
+
+	t.Run("adopted revert PR merged earlier finds its deploy run by commit SHA", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: true, detail: "HTTP 200"}
+		g.pol.Soak.Probes = probes
+		g.f.revertChecks = "PENDING"
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 30)
+
+		// Fail soak -> triggers rollback. With PENDING checks, the hub opens the revert PR and records rollout_pr without merging it.
+		probes.mu.Lock()
+		probes.ok, probes.detail = false, "HTTP 503"
+		probes.mu.Unlock()
+		var revertPR int
+		for range 20 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			rb := g.steps(t, run.RunID, 1)["rollback"]
+			var det struct {
+				RolloutPR       int    `json:"rollout_pr"`
+				RolloutMergeSHA string `json:"rollout_merge_sha"`
+			}
+			_ = json.Unmarshal([]byte(rb.DetailJSON), &det)
+			if det.RolloutPR > 0 {
+				if det.RolloutMergeSHA != "" {
+					t.Fatalf("hub merged revert PR %d despite PENDING checks: %s", det.RolloutPR, rb.DetailJSON)
+				}
+				revertPR = det.RolloutPR
+				break
+			}
+		}
+		if revertPR == 0 {
+			t.Fatal("rollback did not open revert PR")
+		}
+
+		// Hand-merge the revert PR at realRevertAt and record its deploy runs at that time.
 		revertSHA := fmt.Sprintf("%040x", 0xdead00+revertPR)
 		realRevertAt := g.clk.now()
 		g.f.setPR(repoID, revertPR, func(pr *fakeRCPR) {
 			pr.merged = true
 			pr.mergeSHA = revertSHA
+			pr.pr.MergedAt = realRevertAt
 		})
-		rbRow := g.steps(t, run.RunID, 1)["rollback"]
-		if err := g.st.TransitionReleaseStepStatus(ctx, rbRow.StepID, rbRow.Status, hubstore.ReleaseStepRunning, "",
-			fmt.Sprintf(`{"rollout_repo":%q,"rollout_pr":%d}`, repoID, revertPR), g.clk.now()); err != nil {
-			t.Fatal(err)
-		}
 		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
 			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{
 				DatabaseID: 3, Status: "completed", Conclusion: "success", HeadSHA: revertSHA, CreatedAt: realRevertAt,
@@ -1576,11 +1679,18 @@ func TestVerifyWorkflowsTimesOutAfterRolloutVerifyTimeout(t *testing.T) {
 		probes.ok, probes.detail = true, "HTTP 200"
 		probes.mu.Unlock()
 
-		// Hub notices the hand-merged revert 30 minutes later: must find the 30m-old deploy runs by SHA and succeed.
+		// Hub notices the hand-merged revert 30 minutes later: must adopt it, record realRevertAt, find the 30m-old deploy runs by SHA, and succeed.
 		g.clk.t = g.clk.t.Add(30 * time.Minute)
 		g.tick(t)
-		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepSucceeded {
+		rb := g.steps(t, run.RunID, 1)["rollback"]
+		if rb.Status != hubstore.ReleaseStepSucceeded {
 			t.Fatalf("rollback step after adopting 30m-old revert = %s (%s), want succeeded", rb.Status, rb.DetailJSON)
+		}
+		var rbDet struct {
+			MergedAt *time.Time `json:"merged_at"`
+		}
+		if err := json.Unmarshal([]byte(rb.DetailJSON), &rbDet); err != nil || rbDet.MergedAt == nil || !rbDet.MergedAt.Equal(realRevertAt) {
+			t.Fatalf("rollback merged_at = %v (err=%v), want %s (detail=%s)", rbDet.MergedAt, err, realRevertAt, rb.DetailJSON)
 		}
 	})
 

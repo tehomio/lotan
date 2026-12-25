@@ -151,9 +151,13 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 		case SignalServiceHealth:
 			if sample.Health.Healthy {
 				next.ConsecutiveHealthFailures = 0
+				if next.HealthRecoveryPassesNeeded > 0 {
+					next.HealthRecoveryPassesNeeded--
+				}
 				recordOK(sig, sample.Health.Detail)
 			} else {
 				next.ConsecutiveHealthFailures++
+				next.HealthRecoveryPassesNeeded = cfg.HealthConsecutiveFailure
 				detail := strings.TrimSpace(sample.Health.Detail)
 				if detail == "" {
 					detail = "health probe failed"
@@ -549,22 +553,33 @@ func joinSignalKinds(sigs []SignalKind) string {
 	return strings.Join(parts, ", ")
 }
 
-// pendingFailureSignals lists enabled signals whose consecutive-failure count
-// is above zero (below the failure threshold). While non-empty, end-of-soak
-// defers completion to take another sample, escalating if MaxEndAt is reached.
+// pendingFailureSignals lists enabled signals that have a consecutive failure
+// in progress or have not yet recorded enough consecutive passing samples
+// (matching their failure threshold) after a failure. While non-empty,
+// end-of-soak defers completion to take more samples, escalating if MaxEndAt
+// is reached.
 func pendingFailureSignals(state State, enabled []SignalKind) []string {
 	var out []string
-	if slices.Contains(enabled, SignalServiceHealth) && state.ConsecutiveHealthFailures > 0 {
+	if slices.Contains(enabled, SignalServiceHealth) && (state.ConsecutiveHealthFailures > 0 || state.HealthRecoveryPassesNeeded > 0) {
 		out = append(out, string(SignalServiceHealth))
 	}
 	if slices.Contains(enabled, SignalProbes) {
-		var failingProbes []string
+		seen := make(map[string]struct{})
 		for name, count := range state.ConsecutiveProbeFailures {
 			if count > 0 {
-				failingProbes = append(failingProbes, name)
+				seen[name] = struct{}{}
 			}
 		}
-		if len(failingProbes) > 0 {
+		for name, needed := range state.ProbeRecoveryPassesNeeded {
+			if needed > 0 {
+				seen[name] = struct{}{}
+			}
+		}
+		if len(seen) > 0 {
+			failingProbes := make([]string, 0, len(seen))
+			for name := range seen {
+				failingProbes = append(failingProbes, name)
+			}
 			slices.Sort(failingProbes)
 			out = append(out, fmt.Sprintf("%s (%s)", SignalProbes, strings.Join(failingProbes, ", ")))
 		}
@@ -572,10 +587,10 @@ func pendingFailureSignals(state State, enabled []SignalKind) []string {
 	return out
 }
 
-// updateProbeFailures updates per-probe consecutive failure counts. For
-// workflow probes that report the latest completed run, a failing run stays
-// failing across samples until a newer passing run supersedes it, so a single
-// failed workflow run is decisive.
+// updateProbeFailures updates per-probe consecutive failure counts and
+// post-failure recovery requirements. For workflow probes that report the
+// latest completed run, a failing run stays failing across samples until a
+// newer passing run supersedes it, so a single failed workflow run is decisive.
 func updateProbeFailures(state *State, readings []ProbeReading, threshold int) (failed, borderline []string) {
 	if threshold <= 0 {
 		threshold = DefaultProbeConsecutiveFailures
@@ -587,12 +602,21 @@ func updateProbeFailures(state *State, readings []ProbeReading, threshold int) (
 		}
 		if p.OK {
 			delete(state.ConsecutiveProbeFailures, name)
+			if rem := state.ProbeRecoveryPassesNeeded[name]; rem > 1 {
+				state.ProbeRecoveryPassesNeeded[name] = rem - 1
+			} else if rem > 0 {
+				delete(state.ProbeRecoveryPassesNeeded, name)
+			}
 			continue
 		}
 		if state.ConsecutiveProbeFailures == nil {
 			state.ConsecutiveProbeFailures = make(map[string]int)
 		}
+		if state.ProbeRecoveryPassesNeeded == nil {
+			state.ProbeRecoveryPassesNeeded = make(map[string]int)
+		}
 		state.ConsecutiveProbeFailures[name]++
+		state.ProbeRecoveryPassesNeeded[name] = threshold
 		count := state.ConsecutiveProbeFailures[name]
 		label := name
 		if d := strings.TrimSpace(p.Detail); d != "" {

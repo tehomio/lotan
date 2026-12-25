@@ -259,13 +259,12 @@ invalid-release-run-state`) until an admin cancels it.
   pass the retry); and configured probes require two consecutive failures during
   soak before failing the run (matching `/healthz`; for single-run workflow
   probes, a failing run remains failing across samples until superseded by a
-  newer passing run). At soak end, if any probe or `/healthz` consecutive
-  failure counter is above zero, the soak stays `soaking` to take another
-  confirming sample instead of passing healthy; if a pending failure is still
-  active when the soak reaches twice its planned length (`MaxEndAt`), the soak
-  escalates to `needs_human` rather than passing or extending forever (a
-  flapping probe that alternates fail/pass resets its consecutive counter on a
-  pass while emitting borderline wakes on each failure).
+  newer passing run). After any probe or `/healthz` failure, that signal must
+  record at least two consecutive passing samples (matching its failure
+  threshold) before end-of-soak can pass; until then the soak stays `soaking`
+  instead of passing healthy. If a signal is still failing or recovering when
+  the soak reaches twice its planned length (`MaxEndAt`), the soak escalates to
+  `needs_human` rather than passing or extending forever.
   The supervisor may extend a soak (up to twice its planned length) or fail it,
   never shorten or pass it; under release control
   `POST .../release-promotions/{promoId}/soak-result` answers
