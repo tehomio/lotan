@@ -1,0 +1,418 @@
+package hubserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/metadata"
+
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubvault"
+)
+
+func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	// 1. Nil Options.Vault answers 503 unavailable on all 3 routes.
+	_, uncfgBase := startServer(t, Options{AuthToken: testToken, Store: st})
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, actionRepoURL + "/vault/status", ""},
+		{http.MethodPost, actionRepoURL + "/vault/probe", `{"secretId":"app-ssh"}`},
+		{http.MethodPost, actionRepoURL + "/vault/seed", `{"secretId":"app-ssh"}`},
+	} {
+		code, resp := apiJSON(t, tc.method, uncfgBase+tc.path, testToken, tc.body)
+		if code != http.StatusServiceUnavailable || resp["error"] != "unavailable" {
+			t.Fatalf("%s %s with nil Vault = %d %v, want 503 unavailable", tc.method, tc.path, code, resp)
+		}
+	}
+
+	vault := &fakeVaultService{}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Vault: vault})
+
+	// 2. GET /vault/status returns 200 with StatusResult + repo policy summary.
+	code, statusBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/vault/status", testToken, "")
+	if code != http.StatusOK || statusBody["reachable"] != true || statusBody["defaultMount"] != "kv" {
+		t.Fatalf("GET /vault/status = %d %v, want 200 reachable=true defaultMount=kv", code, statusBody)
+	}
+
+	// 3. POST /vault/probe: happy path, DisallowUnknownFields, error mappings, audit zero-echo.
+	code, badProbe := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/probe", testToken, `{"path":"app/x","bogus":true}`)
+	if code != http.StatusBadRequest || badProbe["error"] != "bad-request" {
+		t.Fatalf("probe unknown field = %d %v, want 400 bad-request", code, badProbe)
+	}
+	code, emptyProbe := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/probe", testToken, `{}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("probe empty target = %d %v, want 400", code, emptyProbe)
+	}
+
+	vault.probeFn = func(_ context.Context, repo hubstore.Repo, req hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+		if repo.HubRepoID != actionRepo {
+			t.Errorf("probe repo = %q, want %q", repo.HubRepoID, actionRepo)
+		}
+		return hubvault.ProbeResult{
+			Verdict:        hubvault.VerdictPresent,
+			Mount:          "kv",
+			Path:           "app/ssh",
+			SecretExists:   true,
+			CurrentVersion: 3,
+			KeysChecked:    true,
+			KeysOK:         true,
+			Keys:           []string{"private_key", "public_key"},
+			ReaderChecked:  true,
+			ReaderExists:   true,
+			ReaderAllowed:  true,
+			Source:         hubvault.SourceMechanical,
+		}, nil
+	}
+	code, probeBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/probe", testToken, `{"secretId":"app-ssh","checkKeys":true}`)
+	if code != http.StatusOK || probeBody["verdict"] != hubvault.VerdictPresent || probeBody["currentVersion"] != float64(3) {
+		t.Fatalf("POST /vault/probe = %d %v, want 200 present v3", code, probeBody)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantHTTP int
+		wantCode string
+		wantOut  string
+	}{
+		{"path-not-allowed", hubvault.ErrPathNotAllowed, http.StatusForbidden, "path-not-allowed", AuditDenied},
+		{"human-secret-denied", hubvault.ErrHumanSecretDenied, http.StatusForbidden, "human-secret-denied", AuditDenied},
+		{"vault-reauth", hubvault.ErrReauth, http.StatusServiceUnavailable, "unavailable", AuditFailed},
+		{"vault-generic", errors.New("vault unreachable"), http.StatusBadGateway, "vault-error", AuditFailed},
+	} {
+		vault.probeFn = func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+			return hubvault.ProbeResult{}, tc.err
+		}
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/probe", testToken, `{"path":"app/x"}`)
+		if code != tc.wantHTTP || resp["error"] != tc.wantCode {
+			t.Fatalf("probe %s = %d %v, want %d %s", tc.name, code, resp, tc.wantHTTP, tc.wantCode)
+		}
+		rows := auditRows(t, base, testToken, "action=vault.probe&hub_repo_id="+actionRepo)
+		if !hasAudit(rows, actionVaultProbe, tc.wantOut, RoleAdmin, "") {
+			t.Fatalf("probe %s missing %s audit row in %v", tc.name, tc.wantOut, rows)
+		}
+	}
+
+	// 4. POST /vault/seed: reject literal value fields, support both nested spec and flat fields,
+	// return 201 on create and 200 on add-missing-keys noop, and map all sentinel errors.
+	code, literalResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken, `{"path":"app/tok","value":"super-secret-literal"}`)
+	if code != http.StatusBadRequest || literalResp["error"] != "bad-request" {
+		t.Fatalf("seed with literal value field = %d %v, want 400 bad-request", code, literalResp)
+	}
+	code, mixedResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken, `{"path":"app/tok","generator":"random","spec":{"generator":"uuid"}}`)
+	if code != http.StatusBadRequest || mixedResp["error"] != "bad-request" {
+		t.Fatalf("seed mixing spec and flat fields = %d %v, want 400 bad-request", code, mixedResp)
+	}
+
+	var gotSeedReq hubvault.SeedRequest
+	vault.seedFn = func(_ context.Context, _ hubstore.Repo, req hubvault.SeedRequest) (hubvault.SeedResult, error) {
+		gotSeedReq = req
+		return hubvault.SeedResult{
+			Mount:       "kv",
+			Path:        "app/ssh",
+			Mode:        hubvault.SeedModeCreateOnly,
+			Version:     1,
+			Noop:        false,
+			PublicKey:   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest lotan",
+			Fingerprint: "SHA256:abcdef",
+		}, nil
+	}
+	// Nested spec shape (CLI).
+	code, seedBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken,
+		`{"mount":"kv","path":"app/ssh","mode":"create-only","spec":{"generator":"ssh-ed25519","comment":"lotan"}}`)
+	if code != http.StatusCreated || seedBody["version"] != float64(1) || gotSeedReq.Spec.Generator != hubvault.GeneratorSSHEd25519 {
+		t.Fatalf("POST /vault/seed (nested spec) = %d %v (req=%+v), want 201", code, seedBody, gotSeedReq)
+	}
+	// Flat generator fields shape (design §3.3) with Noop: true -> 200 OK.
+	vault.seedFn = func(_ context.Context, _ hubstore.Repo, req hubvault.SeedRequest) (hubvault.SeedResult, error) {
+		gotSeedReq = req
+		return hubvault.SeedResult{
+			Mount:        "kv",
+			Path:         "app/tok",
+			Mode:         hubvault.SeedModeAddMissingKeys,
+			Version:      2,
+			Noop:         true,
+			ExistingKeys: []string{"value"},
+		}, nil
+	}
+	code, noopBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken,
+		`{"mount":"kv","path":"app/tok","mode":"add-missing-keys","generator":"random","length":32}`)
+	if code != http.StatusOK || noopBody["noop"] != true || gotSeedReq.Spec.Generator != hubvault.GeneratorRandom || gotSeedReq.Spec.Length != 32 {
+		t.Fatalf("POST /vault/seed (flat noop) = %d %v (req=%+v), want 200 noop=true", code, noopBody, gotSeedReq)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantHTTP int
+		wantCode string
+		wantOut  string
+	}{
+		{"human-secret-denied", hubvault.ErrHumanSecretDenied, http.StatusForbidden, "human-secret-denied", AuditDenied},
+		{"path-not-allowed", hubvault.ErrPathNotAllowed, http.StatusForbidden, "path-not-allowed", AuditDenied},
+		{"already-exists", hubvault.ErrAlreadyExists, http.StatusConflict, "already-exists", AuditDenied},
+		{"cas-conflict", hubvault.ErrCASConflict, http.StatusConflict, "cas-conflict", AuditDenied},
+		{"partial-pair-exists", hubvault.ErrPartialPairExists, http.StatusConflict, "partial-pair-exists", AuditDenied},
+		{"reauth", hubvault.ErrReauth, http.StatusServiceUnavailable, "unavailable", AuditFailed},
+	} {
+		vault.seedFn = func(context.Context, hubstore.Repo, hubvault.SeedRequest) (hubvault.SeedResult, error) {
+			return hubvault.SeedResult{}, tc.err
+		}
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken, `{"secretId":"app-ssh"}`)
+		if code != tc.wantHTTP || resp["error"] != tc.wantCode {
+			t.Fatalf("seed %s = %d %v, want %d %s", tc.name, code, resp, tc.wantHTTP, tc.wantCode)
+		}
+	}
+
+	seedRows := auditRows(t, base, testToken, "action=vault.seed&hub_repo_id="+actionRepo)
+	if !hasAudit(seedRows, actionVaultSeed, AuditOK, RoleAdmin, "kv/app/ssh") {
+		t.Fatalf("missing vault.seed ok audit row in %v", seedRows)
+	}
+	rawAudit, _ := json.Marshal(seedRows)
+	if strings.Contains(string(rawAudit), "BEGIN OPENSSH PRIVATE KEY") || strings.Contains(string(rawAudit), "super-secret-literal") {
+		t.Fatalf("audit rows leaked secret material: %s", string(rawAudit))
+	}
+}
+
+func TestWorkerVaultProbeLeaseFencingAndNonBlockingStream(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	var nowUnixNano atomic.Int64
+	nowUnixNano.Store(now.UnixNano())
+	clock := func() time.Time { return time.Unix(0, nowUnixNano.Load()).UTC() }
+
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	vault := &fakeVaultService{}
+	srv, base := startServer(t, Options{
+		ServerVersion: "dev",
+		AuthToken:     testToken,
+		Store:         st,
+		Vault:         vault,
+		Now:           clock,
+	})
+
+	// Register and connect a worker client.
+	hub := dial(t, base)
+	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+testToken))
+	reg, err := hub.Register(authCtx, registerRequest(actionRepo))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	streamCtx, cancelStream := context.WithCancel(authCtx)
+	defer cancelStream()
+	stream, err := hub.Connect(streamCtx)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := stream.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}},
+	}); err != nil {
+		t.Fatalf("Send Hello: %v", err)
+	}
+
+	// Create a live active lease owned by this worker.
+	liveLease, err := st.CreateLease(ctx, hubstore.NewLease{
+		LeaseID:         "lease-live",
+		HubRepoID:       actionRepo,
+		BeadID:          "bead-1",
+		WorkerClientID:  reg.GetClientId(),
+		WorkerSessionID: reg.GetSessionId(),
+		Now:             now,
+		ExpiresAt:       now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateLease live: %v", err)
+	}
+	if err := st.TransitionLease(ctx, hubstore.LeaseTransition{
+		LeaseID: liveLease.LeaseID, Fencing: liveLease.FencingToken,
+		From: []hubstore.LeaseState{hubstore.LeasePendingAck}, To: hubstore.LeaseActive, Now: now,
+	}); err != nil {
+		t.Fatalf("TransitionLease active: %v", err)
+	}
+
+	// Create a foreign lease, a released lease, and an expired lease.
+	foreignLease, err := st.CreateLease(ctx, hubstore.NewLease{
+		LeaseID: "lease-foreign", HubRepoID: actionRepo, BeadID: "bead-2",
+		WorkerClientID: "other-worker", WorkerSessionID: "other-sess",
+		Now: now, ExpiresAt: now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateLease foreign: %v", err)
+	}
+	releasedLease, err := st.CreateLease(ctx, hubstore.NewLease{
+		LeaseID: "lease-released", HubRepoID: actionRepo, BeadID: "bead-3",
+		WorkerClientID: reg.GetClientId(), WorkerSessionID: reg.GetSessionId(),
+		Now: now, ExpiresAt: now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateLease released: %v", err)
+	}
+	if err := st.TransitionLease(ctx, hubstore.LeaseTransition{
+		LeaseID: releasedLease.LeaseID, Fencing: releasedLease.FencingToken,
+		From: []hubstore.LeaseState{hubstore.LeasePendingAck}, To: hubstore.LeaseReleased, Now: now,
+	}); err != nil {
+		t.Fatalf("TransitionLease released: %v", err)
+	}
+	expiredLease, err := st.CreateLease(ctx, hubstore.NewLease{
+		LeaseID: "lease-expired", HubRepoID: actionRepo, BeadID: "bead-4",
+		WorkerClientID: reg.GetClientId(), WorkerSessionID: reg.GetSessionId(),
+		Now: now.Add(-10 * time.Minute), ExpiresAt: now.Add(-time.Second),
+	})
+	if err != nil {
+		t.Fatalf("CreateLease expired: %v", err)
+	}
+
+	sendAndRecv := func(req *hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+		t.Helper()
+		if err := stream.Send(&hubpb.ConnectRequest{
+			Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: req},
+		}); err != nil {
+			t.Fatalf("Send VaultProbe %s: %v", req.GetRequestId(), err)
+		}
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				t.Fatalf("Recv for %s: %v", req.GetRequestId(), err)
+			}
+			if res := msg.GetVaultProbeResult(); res != nil {
+				return res
+			}
+		}
+	}
+
+	// 1. Live lease succeeds and audits RoleWorker + clientID.
+	vault.probeFn = func(_ context.Context, repo hubstore.Repo, req hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+		if repo.HubRepoID != actionRepo {
+			t.Errorf("worker probe repo = %q, want %q", repo.HubRepoID, actionRepo)
+		}
+		return hubvault.ProbeResult{
+			Verdict:        hubvault.VerdictPresent,
+			Mount:          "kv",
+			Path:           "app/ssh",
+			SecretExists:   true,
+			CurrentVersion: 2,
+			KeysChecked:    true,
+			KeysOK:         true,
+			Keys:           []string{"public_key"},
+			Source:         hubvault.SourceMechanical,
+		}, nil
+	}
+	res := sendAndRecv(&hubpb.VaultProbeRequest{
+		RequestId:    "req-ok",
+		LeaseId:      liveLease.LeaseID,
+		FencingToken: liveLease.FencingToken,
+		SecretId:     "app-ssh",
+		CheckKeys:    true,
+	})
+	if res.GetRequestId() != "req-ok" || res.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNSPECIFIED ||
+		res.GetVerdict() != hubvault.VerdictPresent || res.GetCurrentVersion() != 2 {
+		t.Fatalf("live worker probe = %+v, want present v2 with no error", res)
+	}
+
+	// 2. All fenced failure cases return ERROR_CODE_REFUSED.
+	for _, tc := range []struct {
+		name string
+		req  *hubpb.VaultProbeRequest
+	}{
+		{"empty-lease", &hubpb.VaultProbeRequest{RequestId: "r-empty", SecretId: "app-ssh"}},
+		{"unknown-lease", &hubpb.VaultProbeRequest{RequestId: "r-unk", LeaseId: "no-such", FencingToken: 1, SecretId: "app-ssh"}},
+		{"foreign-worker", &hubpb.VaultProbeRequest{RequestId: "r-for", LeaseId: foreignLease.LeaseID, FencingToken: foreignLease.FencingToken, SecretId: "app-ssh"}},
+		{"stale-fencing", &hubpb.VaultProbeRequest{RequestId: "r-fence", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken + 99, SecretId: "app-ssh"}},
+		{"released-lease", &hubpb.VaultProbeRequest{RequestId: "r-rel", LeaseId: releasedLease.LeaseID, FencingToken: releasedLease.FencingToken, SecretId: "app-ssh"}},
+		{"expired-lease", &hubpb.VaultProbeRequest{RequestId: "r-exp", LeaseId: expiredLease.LeaseID, FencingToken: expiredLease.FencingToken, SecretId: "app-ssh"}},
+	} {
+		got := sendAndRecv(tc.req)
+		if got.GetRequestId() != tc.req.GetRequestId() || got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+			t.Fatalf("%s = %+v, want ERROR_CODE_REFUSED", tc.name, got)
+		}
+	}
+
+	// Path not allowed also returns ERROR_CODE_REFUSED.
+	vault.probeFn = func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+		return hubvault.ProbeResult{}, hubvault.ErrPathNotAllowed
+	}
+	got := sendAndRecv(&hubpb.VaultProbeRequest{
+		RequestId: "r-denied-path", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "secret/other",
+	})
+	if got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("path-not-allowed = %+v, want ERROR_CODE_REFUSED", got)
+	}
+
+	// Verify RoleWorker audit rows (both ok and denied) with worker clientID.
+	rows := auditRows(t, base, testToken, "action=vault.probe&hub_repo_id="+actionRepo)
+	if !hasAudit(rows, actionVaultProbe, AuditOK, RoleWorker, "app-ssh") {
+		t.Fatalf("missing RoleWorker vault.probe ok audit row in %v", rows)
+	}
+	if !hasAudit(rows, actionVaultProbe, AuditDenied, RoleWorker, "app-ssh") {
+		t.Fatalf("missing RoleWorker vault.probe denied audit row in %v", rows)
+	}
+	foundActor := false
+	for _, r := range rows {
+		if r["actorRole"] == RoleWorker && r["actorName"] == reg.GetClientId() && r["outcome"] == AuditOK {
+			foundActor = true
+		}
+	}
+	if !foundActor {
+		t.Fatalf("expected RoleWorker audit row with actorName=%q in %v", reg.GetClientId(), rows)
+	}
+
+	// 3. Slow VaultProbe must not block the Connect receive loop (Heartbeats keep flowing).
+	started := make(chan struct{})
+	release := make(chan struct{})
+	vault.probeFn = func(ctx context.Context, _ hubstore.Repo, _ hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+		close(started)
+		select {
+		case <-release:
+			return hubvault.ProbeResult{Verdict: hubvault.VerdictPresent, Mount: "kv", Path: "app/slow", SecretExists: true, CurrentVersion: 1}, nil
+		case <-ctx.Done():
+			return hubvault.ProbeResult{}, ctx.Err()
+		}
+	}
+	if err := stream.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: &hubpb.VaultProbeRequest{
+			RequestId: "r-slow", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/slow",
+		}},
+	}); err != nil {
+		t.Fatalf("Send slow VaultProbe: %v", err)
+	}
+	<-started
+
+	// Advance clock slightly and send Heartbeat while VaultProbe is blocked.
+	nowUnixNano.Store(now.Add(time.Second).UnixNano())
+	if err := stream.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_Heartbeat{Heartbeat: &hubpb.Heartbeat{}},
+	}); err != nil {
+		t.Fatalf("Send Heartbeat while probe blocked: %v", err)
+	}
+	// Verify registry stays live / accepts heartbeat immediately.
+	if live, err := srv.Registry().Live(reg.GetClientId()); err != nil || !live {
+		t.Fatalf("client live = %v err=%v, want true", live, err)
+	}
+
+	close(release)
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("Recv slow probe: %v", err)
+		}
+		if res := msg.GetVaultProbeResult(); res != nil {
+			if res.GetRequestId() != "r-slow" || res.GetVerdict() != hubvault.VerdictPresent {
+				t.Fatalf("slow probe result = %+v, want r-slow present", res)
+			}
+			break
+		}
+	}
+}

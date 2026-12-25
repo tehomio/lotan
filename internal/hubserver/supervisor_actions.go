@@ -2427,6 +2427,9 @@ type deployRequest struct {
 	// last healthy soak's commit.
 	DeploySHA   string `json:"deploySha"`
 	PreviousSHA string `json:"previousSha"`
+	// PreflightVault adds per-request Vault pre-flight checks on top of any
+	// adapter- and repo-level declarative checks.
+	PreflightVault []hubdeploy.VaultPreflightSpec `json:"preflightVault,omitempty"`
 }
 
 type deployResponse struct {
@@ -2445,6 +2448,9 @@ type deployResponse struct {
 	// PostDeploy is the adapter's post-deploy verification and soak, set when
 	// the adapter declares a verify_command or a soak_window.
 	PostDeploy *postDeployView `json:"postDeploy,omitempty"`
+	// Preflight carries the non-secret Vault pre-flight results when pre-flight
+	// ran for this deploy.
+	Preflight []hubdeploy.VaultPreflightResult `json:"preflight,omitempty"`
 }
 
 func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
@@ -2452,6 +2458,7 @@ func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
 		Adapter: res.Adapter, ExitCode: res.ExitCode, TimedOut: res.TimedOut, Stdout: res.Stdout, Stderr: res.Stderr,
 		Truncated: res.Truncated, DurationMs: res.Duration.Milliseconds(), Dangerous: res.BlastRadius.Dangerous,
 		BlastPaths: res.BlastRadius.Matches, BlastReason: res.BlastRadius.Callout, ApprovalID: approvalID,
+		Preflight: res.Preflight,
 	}
 }
 
@@ -2598,6 +2605,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if body.DeploySHA != "" && !hubcloseout.IsValidCommitSHA(body.DeploySHA) {
 		writeError(w, http.StatusBadRequest, "bad-request", "deploySha must be a 7-40 hex commit SHA")
 		return
+	}
+	for i, spec := range body.PreflightVault {
+		if err := spec.Validate(); err != nil {
+			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("preflightVault[%d]: %v", i, err))
+			return
+		}
 	}
 	if s.opts.Deployer == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "no deploy executor is configured on this hub")
@@ -2790,9 +2803,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		detail["blanketRefused"] = "release_hold is set"
 		blanket = nil
 	}
+	var repoPreflight []hubdeploy.VaultPreflightSpec
+	if s.opts.RepoPreflightVault != nil {
+		repoPreflight = s.opts.RepoPreflightVault(repo)
+	}
 	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
+		PreflightVault: hubdeploy.MergePreflightSpecs(repoPreflight, body.PreflightVault),
 	}
 	if blanket != nil {
 		req.BlanketAuth, req.BlanketGrantID = true, blanket.GrantID
@@ -2804,7 +2822,10 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
 		s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
 	}
-	var failed *hubdeploy.FailedError
+	var (
+		failed *hubdeploy.FailedError
+		pfErr  *hubdeploy.VaultPreflightError
+	)
 	switch {
 	case errors.Is(err, hubdeploy.ErrDeployHold):
 		msg := "deploy_hold is set for " + repo.HubRepoID
@@ -2821,6 +2842,22 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
 		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found && !blanketSettled, res, err)
+		return
+	case errors.Is(err, hubdeploy.ErrVaultPreflightFailed):
+		var results []hubdeploy.VaultPreflightResult
+		if errors.As(err, &pfErr) {
+			results = pfErr.Results
+		}
+		if len(results) > 0 {
+			detail["preflight"] = results
+		}
+		ev.Outcome, ev.Reason = AuditDenied, err.Error()
+		s.auditBestEffort(r, ev)
+		writeJSON(w, http.StatusConflict, struct {
+			Error     string                           `json:"error"`
+			Message   string                           `json:"message"`
+			Preflight []hubdeploy.VaultPreflightResult `json:"preflight,omitempty"`
+		}{"vault-preflight-failed", err.Error(), results})
 		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut

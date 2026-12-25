@@ -31,6 +31,10 @@ const dispatchSendTimeout = 2 * time.Second
 // sendBuffer is the per-connection buffer of hub-to-client messages.
 const sendBuffer = 256
 
+// maxWorkerVaultProbes bounds the number of concurrent lease-fenced worker
+// VaultProbe requests executing off the Connect receive loop.
+const maxWorkerVaultProbes = 32
+
 // DefaultDeployAuthRefresh is how often a hub-dispatched worker's Connect
 // stream is re-sent its repository's DeployAuthState, so the worker's mirror
 // stays fresh (observed_at) between grant, revoke and deploy_hold changes.
@@ -70,6 +74,10 @@ type ServiceOptions struct {
 	// DeployAuthRefresh is the period of the DeployAuthState re-push to a
 	// connected dispatched worker; zero means DefaultDeployAuthRefresh.
 	DeployAuthRefresh time.Duration
+	// VaultHandler handles a worker's lease-fenced VaultProbeRequest on a
+	// bounded goroutine off the Connect receive loop; nil answers
+	// ERROR_CODE_UNAVAILABLE.
+	VaultHandler func(ctx context.Context, c *conn, req *hubpb.VaultProbeRequest)
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -88,6 +96,8 @@ type Service struct {
 
 	// fleet holds the per-group fleet version targets (fleet_target.go).
 	fleet fleetTargets
+
+	vaultProbeSem chan struct{}
 }
 
 // NewService returns a Service registering clients in reg.
@@ -108,7 +118,11 @@ func NewService(reg *Registry, serverVersion string, opts ServiceOptions) *Servi
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{reg: reg, serverVersion: serverVersion, opts: opts, log: log, conns: map[string]*conn{}, sups: map[string]*supConn{}}
+	return &Service{
+		reg: reg, serverVersion: serverVersion, opts: opts, log: log,
+		conns: map[string]*conn{}, sups: map[string]*supConn{},
+		vaultProbeSem: make(chan struct{}, maxWorkerVaultProbes),
+	}
 }
 
 // Register admits a client whose version the hub supports and returns its
@@ -404,10 +418,56 @@ func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest, leases chan<- *hubp
 		s.queueLease(c, leases, msg)
 	case *hubpb.ConnectRequest_LeaseAck, *hubpb.ConnectRequest_LeaseRenew, *hubpb.ConnectRequest_LeaseReport:
 		s.queueLease(c, leases, msg)
+	case *hubpb.ConnectRequest_VaultProbe:
+		s.dispatchVaultProbe(c, body.VaultProbe)
 	}
 	if err != nil {
 		s.log.Debug("client message dropped", "client", c.clientID, "err", err)
 	}
+}
+
+// dispatchVaultProbe runs a worker's VaultProbeRequest on a semaphore-bounded
+// goroutine so slow Vault I/O never blocks the Connect receive loop.
+func (s *Service) dispatchVaultProbe(c *conn, req *hubpb.VaultProbeRequest) {
+	if s.opts.VaultHandler == nil {
+		c.trySend(&hubpb.ConnectResponse{
+			Body: &hubpb.ConnectResponse_VaultProbeResult{
+				VaultProbeResult: &hubpb.VaultProbeResponse{
+					RequestId:    req.GetRequestId(),
+					ErrorCode:    hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE,
+					ErrorMessage: "vault is not configured on this hub",
+				},
+			},
+		})
+		return
+	}
+	select {
+	case s.vaultProbeSem <- struct{}{}:
+	default:
+		c.trySend(&hubpb.ConnectResponse{
+			Body: &hubpb.ConnectResponse_VaultProbeResult{
+				VaultProbeResult: &hubpb.VaultProbeResponse{
+					RequestId:    req.GetRequestId(),
+					ErrorCode:    hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE,
+					ErrorMessage: "vault probe concurrency limit reached",
+				},
+			},
+		})
+		return
+	}
+	go func() {
+		defer func() { <-s.vaultProbeSem }()
+		ctx, cancel := context.WithTimeout(context.Background(), s.opts.RelayTimeout)
+		defer cancel()
+		go func() {
+			select {
+			case <-c.gone:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		s.opts.VaultHandler(ctx, c, req)
+	}()
 }
 
 // queueLease hands a lease message to the client's dispatcher queue, waiting
