@@ -17,6 +17,16 @@
 // allowlist of ambient variables, the adapter's own env and, when the adapter
 // names a vault_policy, a short-lived token minted for this run), and the
 // output handed back is bounded and scrubbed of that token.
+//
+// A github_workflow adapter (ci_adapter.go) runs nothing on the hub: after the
+// same refusals the executor records a deploy job carrying a single-use nonce
+// hash and dispatches the adapter's GitHub Actions workflow, which claims the
+// job through GitHub OIDC and logs into Vault itself. A never_blanket adapter
+// or never_unattended deploy bead always needs a per-run approved record; a
+// blanket deploy grant never stands in for it. An adapter naming a lock_key
+// holds that lock around its run (or, for a dispatched job, until the job's
+// result releases it) and is refused with ErrLockHeld while another owner
+// holds it.
 package hubdeploy
 
 import (
@@ -85,6 +95,25 @@ var (
 // DeployAdapterConfig is one [deploy.adapters.<name>] table of the trusted
 // server config.
 type DeployAdapterConfig struct {
+	// Kind is AdapterKindLocal (the default when empty) or
+	// AdapterKindGitHubWorkflow.
+	Kind string
+	// WorkflowRepo (owner/repo), WorkflowFile (a .yml/.yaml file name under
+	// .github/workflows), WorkflowRef (the branch dispatched and pinned in the
+	// OIDC check; empty is DefaultWorkflowRef) and WorkflowTarget (the logical
+	// target passed as the workflow's target input) describe a github_workflow
+	// adapter; a local adapter sets none of them.
+	WorkflowRepo   string
+	WorkflowFile   string
+	WorkflowRef    string
+	WorkflowTarget string
+	// NeverBlanket makes every run need a per-run approved record: a blanket
+	// deploy authorization grant never waives it.
+	NeverBlanket bool
+	// LockKey, when set, is the hub lock held around a run or dispatched job.
+	LockKey string
+	// LockTTL bounds a held LockKey; zero is max(Timeout+2m, MinLockTTL).
+	LockTTL time.Duration
 	// Command is the explicit argv: Command[0] is an absolute path to the
 	// program, run directly with the rest as its arguments.
 	Command []string
@@ -136,6 +165,12 @@ func (c DeployAdapterConfig) WithDefaults() DeployAdapterConfig {
 	if c.SoakErrorThreshold == 0 {
 		c.SoakErrorThreshold = DefaultSoakErrorThreshold
 	}
+	if c.IsWorkflow() {
+		c.WorkflowRef = c.workflowRef()
+	}
+	if c.LockKey != "" {
+		c.LockTTL = c.lockTTL()
+	}
 	return c
 }
 
@@ -147,11 +182,17 @@ func (c DeployAdapterConfig) WithDefaults() DeployAdapterConfig {
 // outside 0 or MinSoakWindow..MaxSoakWindow, a SoakWindow without a
 // RollbackCommand, and a SoakErrorThreshold below zero or above
 // MaxSoakErrorThreshold (zero means unset; see WithDefaults).
+//
+// A github_workflow adapter instead needs WorkflowRepo (owner/repo), a safe
+// WorkflowFile, an optional branch WorkflowRef and a WorkflowTarget, and
+// refuses Command and VaultPolicy; a local adapter refuses the workflow
+// fields. Any adapter refuses an unknown Kind, a LockKey outside
+// ^[a-z0-9][a-z0-9._:-]{0,63}$ and a negative LockTTL.
 func (c DeployAdapterConfig) Validate() error {
-	if len(c.Command) == 0 {
-		return errors.New("command is empty")
+	if err := c.validateKind(); err != nil {
+		return err
 	}
-	if err := validateArgv("command", c.Command); err != nil {
+	if err := c.validateLock(); err != nil {
 		return err
 	}
 	if len(c.VerifyCommand) > 0 {
@@ -262,6 +303,10 @@ type Request struct {
 	// BlanketGrantID names the active blanket deploy authorization grant when
 	// BlanketAuth is true (informational provenance for callers and audit).
 	BlanketGrantID string
+	// NeverBlanket reports that the deploy bead carries a never_unattended
+	// guardrail token: the deploy needs a per-run approved record and
+	// BlanketAuth never waives it.
+	NeverBlanket bool
 	// DeploySHA is the commit being deployed (LOTAN_DEPLOY_SHA); for a
 	// rollback it is the failed deploy (also LOTAN_FAILED_DEPLOY_SHA).
 	DeploySHA string
@@ -284,10 +329,14 @@ type Result struct {
 	// TimedOut is set when the adapter was killed at its timeout.
 	TimedOut bool
 	Duration time.Duration
+	// Job is the dispatched deploy job of a github_workflow adapter (nil for
+	// a local run). Its outcome arrives later through the job's result.
+	Job *DeployJob
 }
 
-// OK reports whether the adapter exited zero.
-func (r Result) OK() bool { return r.ExitCode == 0 && !r.TimedOut }
+// OK reports whether a local adapter ran and exited zero. A dispatched
+// github_workflow job (Job set) is not OK yet: it has not finished.
+func (r Result) OK() bool { return r.Job == nil && r.ExitCode == 0 && !r.TimedOut }
 
 // FailedError is returned with a populated Result when an adapter ran and
 // failed (non-zero exit, timeout).
@@ -325,11 +374,23 @@ type Executor struct {
 	// VerifyCommit, when set, verifies that req.DeploySHA is on hubRepoID's
 	// default branch before the approval check or adapter execution.
 	VerifyCommit func(ctx context.Context, hubRepoID, commit string) error
+	// Locks holds adapters' LockKey; required only by adapters with one.
+	Locks LockManager
+	// Workflows dispatches github_workflow adapters; required only by them.
+	Workflows WorkflowDispatcher
+	// RecordJob persists a github_workflow DeployJob before its workflow is
+	// dispatched, so the run's claim finds it; required only by those
+	// adapters.
+	RecordJob func(ctx context.Context, job DeployJob) error
 }
 
-// Execute runs req's adapter. It refuses (ErrUnknownAdapter, ErrDeployHold,
-// ErrApprovalRequired) before running anything. Once the adapter ran it
-// returns its Result; a failed run also returns a *FailedError.
+// Execute runs req's adapter. It checks, in order: the adapter, deploy_hold,
+// the commit (VerifyCommit), the approval floor and the adapter's lock_key,
+// and refuses (ErrUnknownAdapter, ErrDeployHold, ErrApprovalRequired,
+// ErrLockHeld) before running anything. Once a local adapter ran it returns
+// its Result; a failed run also returns a *FailedError. A github_workflow
+// adapter is dispatched instead and comes back with Result.Job set and its
+// lock still held for the job.
 func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 	cfg, err := e.adapter(ctx, req)
 	if err != nil {
@@ -348,14 +409,21 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	blast := blastradius.Evaluate(req.ChangedFiles, cfg.BlastPatterns)
-	blanket := req.BlanketAuth && strings.TrimSpace(req.Bead) != ""
-	if (cfg.RequireApproval || blast.Dangerous) && req.Approval != ApprovalApproved && !blanket {
-		why := "adapter requires approval"
-		if !cfg.RequireApproval {
-			why = blast.Callout
-		}
-		return Result{BlastRadius: blast}, fmt.Errorf("%w (%s; approval is %q)", ErrApprovalRequired, why, req.Approval)
+	if err := checkApproval(cfg, req, blast); err != nil {
+		return Result{BlastRadius: blast}, err
 	}
+	if cfg.IsWorkflow() {
+		return e.dispatch(ctx, req, cfg, blast)
+	}
+	runID, err := newID("run-")
+	if err != nil {
+		return Result{BlastRadius: blast}, fmt.Errorf("hubdeploy: run id: %w", err)
+	}
+	release, err := e.acquireLock(ctx, req, cfg, LockOwner{Kind: LockOwnerDeploy, ID: runID})
+	if err != nil {
+		return Result{BlastRadius: blast}, err
+	}
+	defer release()
 
 	return e.runCommand(ctx, req, cfg, command{
 		kind: "deploy", argv: cfg.Command, timeout: cfg.Timeout, defaultTimeout: DefaultTimeout,
