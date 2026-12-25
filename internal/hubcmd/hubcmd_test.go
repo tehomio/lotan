@@ -1715,7 +1715,7 @@ func TestServeWiresVaultServiceAndDeployPreflight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "repo-1", RepoName: "org/app", GitRemoteURL: remote, DefaultBranch: "main"}); err != nil {
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "repo-1", RepoName: "Org/App", GitRemoteURL: remote, DefaultBranch: "main"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Close(); err != nil {

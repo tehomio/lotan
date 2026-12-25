@@ -406,13 +406,7 @@ func vaultSecretAllowsRepo(spec hubvault.SecretSpec, repo hubstore.Repo) bool {
 	if slices.Contains(spec.Repos, "*") {
 		return true
 	}
-	if repo.HubRepoID != "" && slices.Contains(spec.Repos, repo.HubRepoID) {
-		return true
-	}
-	if repo.RepoName != "" && slices.Contains(spec.Repos, repo.RepoName) {
-		return true
-	}
-	return false
+	return ruleMatchesRepo(spec.Repos, repo)
 }
 
 func vaultPreflightTarget(secretID, mount, secretPath string) string {

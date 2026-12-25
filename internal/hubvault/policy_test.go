@@ -295,3 +295,38 @@ func TestPolicyResolverMalformedRequestsWrapErrInvalidRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestPolicyResolverRepoMatchingIsCaseInsensitive(t *testing.T) {
+	r, err := NewPolicyResolver(VaultPolicyConfig{
+		ProbePolicy:      "lotan-probe",
+		SeedPolicy:       "lotan-seed",
+		DefaultMount:     "kv",
+		DefaultAuthMount: "kubernetes",
+		Secrets: map[string]SecretSpec{
+			"app-key": {
+				Repos:     []string{"ORG/repo"},
+				Source:    SourceMechanical,
+				Path:      "app/key",
+				Generator: SecretGeneratorSpec{Generator: GeneratorUUID},
+			},
+		},
+		Repos: map[string]RepoVaultPolicy{"Org/Repo": {ProbePrefixes: []string{"kv/app/"}}},
+	})
+	if err != nil {
+		t.Fatalf("NewPolicyResolver: %v", err)
+	}
+	for _, name := range []string{"Org/Repo", "org/repo", "ORG/REPO"} {
+		if got := r.RepoPolicy("", name).ProbePrefixes; !slices.Equal(got, []string{"kv/app/"}) {
+			t.Fatalf("RepoPolicy(%q).ProbePrefixes = %v, want [kv/app/]", name, got)
+		}
+		if _, err := r.AuthorizeProbe("hub-id", name, ProbeRequest{Mount: "kv", Path: "app/x"}); err != nil {
+			t.Fatalf("AuthorizeProbe(%q): %v", name, err)
+		}
+		if _, err := r.AuthorizeProbe("hub-id", name, ProbeRequest{SecretID: "app-key"}); err != nil {
+			t.Fatalf("AuthorizeProbe(secret, %q): %v", name, err)
+		}
+	}
+	if _, err := r.AuthorizeProbe("hub-id", "org/other", ProbeRequest{SecretID: "app-key"}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("other repo err = %v, want ErrPathNotAllowed", err)
+	}
+}

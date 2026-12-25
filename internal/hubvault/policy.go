@@ -3,7 +3,6 @@ package hubvault
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -299,7 +298,7 @@ func NewPolicyResolver(cfg VaultPolicyConfig) (*PolicyResolver, error) {
 				return nil, fmt.Errorf("hubvault: repo %q invalid seed_prefix %q: %w", rk, p, err)
 			}
 		}
-		r.repos[rk] = RepoVaultPolicy{
+		r.repos[repoPolicyKey(rk)] = RepoVaultPolicy{
 			DefaultMount:     rp.DefaultMount,
 			DefaultAuthMount: rp.DefaultAuthMount,
 			ProbePrefixes:    append([]string(nil), rp.ProbePrefixes...),
@@ -327,18 +326,36 @@ func (r *PolicyResolver) LookupSecret(id string) (SecretSpec, bool) {
 	return spec, ok
 }
 
+// repoPolicyKey normalizes a repo identifier for case-insensitive policy lookup.
+func repoPolicyKey(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// repoListAllows reports whether repos contains "*" or matches hubRepoID or
+// repoName case-insensitively.
+func repoListAllows(repos []string, hubRepoID, repoName string) bool {
+	for _, r := range repos {
+		if r == "*" ||
+			(hubRepoID != "" && strings.EqualFold(r, hubRepoID)) ||
+			(repoName != "" && strings.EqualFold(r, repoName)) {
+			return true
+		}
+	}
+	return false
+}
+
 // RepoPolicy returns the configured RepoVaultPolicy for hubRepoID or repoName.
 func (r *PolicyResolver) RepoPolicy(hubRepoID, repoName string) RepoVaultPolicy {
 	if r == nil {
 		return RepoVaultPolicy{}
 	}
 	if hubRepoID != "" {
-		if rp, ok := r.repos[hubRepoID]; ok {
+		if rp, ok := r.repos[repoPolicyKey(hubRepoID)]; ok {
 			return rp
 		}
 	}
 	if repoName != "" {
-		if rp, ok := r.repos[repoName]; ok {
+		if rp, ok := r.repos[repoPolicyKey(repoName)]; ok {
 			return rp
 		}
 	}
@@ -573,16 +590,7 @@ func hasGeneratorConfig(g SecretGeneratorSpec) bool {
 }
 
 func specAllowsRepo(spec SecretSpec, hubRepoID, repoName string) bool {
-	if slices.Contains(spec.Repos, "*") {
-		return true
-	}
-	if hubRepoID != "" && slices.Contains(spec.Repos, hubRepoID) {
-		return true
-	}
-	if repoName != "" && slices.Contains(spec.Repos, repoName) {
-		return true
-	}
-	return false
+	return repoListAllows(spec.Repos, hubRepoID, repoName)
 }
 
 func hasPrefixMatch(fullPath string, prefixes []string) bool {
