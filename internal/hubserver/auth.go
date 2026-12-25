@@ -988,8 +988,9 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 			return r, false
 		default:
-			wr.audit(r, source, AuditDenied, errForbiddenSupervisor.Error(), nil)
-			writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+			msg := forbiddenRoleMessage(p.Role)
+			wr.audit(r, source, AuditDenied, msg, nil)
+			writeError(w, http.StatusForbidden, codeForbiddenRole, msg)
 			return r, false
 		}
 	}
@@ -1057,6 +1058,12 @@ func (s *Server) authenticateSecurityIngest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 		return r, false
 	}
+	// A browser attaches the session cookie to a cross-site POST on its own,
+	// so a cookie principal needs an allowed Origin here too, as on the
+	// configured-webhook branch, before the handler or an audit row.
+	if !s.checkCookieOrigin(w, r, p) {
+		return r, false
+	}
 	r = withRequestActor(r, p)
 	switch p.Role {
 	case RoleAdmin, RoleSupervisor:
@@ -1066,8 +1073,9 @@ func (s *Server) authenticateSecurityIngest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 		return r, false
 	default:
-		audit(r, source, AuditDenied, errForbiddenSupervisor.Error(), nil)
-		writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+		msg := forbiddenRoleMessage(p.Role)
+		audit(r, source, AuditDenied, msg, nil)
+		writeError(w, http.StatusForbidden, codeForbiddenRole, msg)
 		return r, false
 	}
 }

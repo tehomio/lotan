@@ -3,7 +3,9 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -247,4 +249,56 @@ func TestOIDCAuditRowsCarryNoRawPathRepo(t *testing.T) {
 			t.Fatalf("api.request rows hold the raw path text %q: %s", leak, dump)
 		}
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Cookie-authenticated changes are bound to an allowed origin
+func TestOIDCSecurityIngestWithoutWebhooksIsBoundToAnAllowedOrigin(t *testing.T) {
+	h, _, _, _ := securityOIDCHub(t)
+	admin := h.session(hostA, boss)
+	ingest := "/api/v1/security/ingest/ci?format=generic&hub_repo_id=" + url.QueryEscape(actionRepo)
+	finding := fmt.Sprintf(`{"schema":%q,"repo":%q,"findings":[{"kind":"cve","severity":"high","title":"x","advisory_id":"CVE-2026-0002","package_name":"example/pkg"}]}`,
+		security.SchemaFinding, actionRepo)
+
+	evil := as(admin, hostA)
+	evil["Origin"] = "https://evil.example"
+	if r, b := h.call(http.MethodPost, hostA, ingest, finding, evil); r.StatusCode != http.StatusForbidden || !strings.Contains(b, "forbidden-origin") {
+		t.Fatalf("cross-origin cookie ingest = %d %s, want 403 forbidden-origin", r.StatusCode, b)
+	}
+	if rows := h.securityFindings(); len(rows) != 0 {
+		t.Fatalf("cross-origin cookie ingest stored %+v", rows)
+	}
+
+	if r, b := h.call(http.MethodPost, hostA, ingest, finding, as(admin, hostA)); r.StatusCode != http.StatusOK {
+		t.Fatalf("same-origin cookie ingest = %d %s, want 200", r.StatusCode, b)
+	}
+	if rows := h.securityFindings(); len(rows) != 1 {
+		t.Fatalf("same-origin cookie ingest stored %d rows, want 1", len(rows))
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human roles are denied by default
+func TestOIDCViewerAndOperatorSecurityIngestIsARoleDenial(t *testing.T) {
+	h, _, _, _ := securityOIDCHub(t)
+	ingest := "/api/v1/security/ingest/ci?format=generic&hub_repo_id=" + url.QueryEscape(actionRepo)
+	finding := fmt.Sprintf(`{"schema":%q,"repo":%q,"findings":[]}`, security.SchemaFinding, actionRepo)
+
+	for _, c := range []struct {
+		user oidcrptest.User
+		role string
+	}{{viewer, RoleViewer}, {ada, RoleOperator}} {
+		r, b := h.call(http.MethodPost, hostA, ingest, finding, as(h.session(hostA, c.user), hostA))
+		want := "the " + c.role + " role cannot use this route"
+		if r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeForbiddenRole) || !strings.Contains(b, want) {
+			t.Fatalf("%s security ingest = %d %s, want 403 %s %q", c.role, r.StatusCode, b, codeForbiddenRole, want)
+		}
+	}
+}
+
+func (h *oidcHub) securityFindings() []hubstore.SecurityFinding {
+	h.t.Helper()
+	out, err := h.st.ListSecurityFindings(context.Background(), hubstore.SecurityFindingFilter{HubRepoID: actionRepo})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return out
 }

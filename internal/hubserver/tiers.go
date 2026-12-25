@@ -150,6 +150,12 @@ func (s *Server) routePattern(r *http.Request) string {
 	return pattern
 }
 
+// forbiddenRoleMessage is the 403 reason for a human role (viewer or
+// operator) the route does not admit.
+func forbiddenRoleMessage(role string) string {
+	return fmt.Sprintf("the %s role cannot use this route", role)
+}
+
 // humanRouteAdmitted applies the role table and the re-authentication rule
 // to an OIDC session. It writes the 403 (audited) and returns false when the
 // request must not proceed.
@@ -163,7 +169,7 @@ func (s *Server) humanRouteAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		allowed = viewerRoutes[pattern] || operatorRoutes[pattern]
 	}
 	if !allowed {
-		msg := fmt.Sprintf("the %s role cannot use this route", p.Role)
+		msg := forbiddenRoleMessage(p.Role)
 		s.auditDenied(r, "", msg)
 		writeError(w, http.StatusForbidden, codeForbiddenRole, msg)
 		return false
