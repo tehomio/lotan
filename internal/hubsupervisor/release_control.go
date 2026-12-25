@@ -1192,6 +1192,7 @@ type rcDetail struct {
 	RolloutMergeSHA    string     `json:"rollout_merge_sha,omitempty"`
 	RolloutMergeMethod string     `json:"rollout_merge_method,omitempty"`
 	MergedAt           *time.Time `json:"merged_at,omitempty"`
+	VerifySince        *time.Time `json:"verify_since,omitempty"`
 	PreviousVersion    string     `json:"previous_version,omitempty"`
 	FluxClosed         []int      `json:"flux_closed,omitempty"`
 	VerifiedBoot       string     `json:"verified_boot,omitempty"`

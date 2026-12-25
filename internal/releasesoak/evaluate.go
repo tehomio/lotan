@@ -526,6 +526,10 @@ func joinSignalKinds(sigs []SignalKind) string {
 	return strings.Join(parts, ", ")
 }
 
+// updateProbeFailures updates per-probe consecutive failure counts. For
+// workflow probes that report the latest completed run, a failing run stays
+// failing across samples until a newer passing run supersedes it, so a single
+// failed workflow run is decisive.
 func updateProbeFailures(state *State, readings []ProbeReading, threshold int) (failed, borderline []string) {
 	if threshold <= 0 {
 		threshold = DefaultProbeConsecutiveFailures

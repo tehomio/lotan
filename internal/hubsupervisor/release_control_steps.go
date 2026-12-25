@@ -1476,7 +1476,14 @@ func (r *rcRun) adoptableRollout(s *rcStep, repo hubstore.Repo, n int, mergeSHA 
 }
 
 func (r *rcRun) recordRolloutMerge(s *rcStep, repo hubstore.Repo, n int, mergeSHA, how string) bool {
-	s.detail.RolloutMergeSHA, s.detail.MergedAt = cmp.Or(mergeSHA, how), new(r.now)
+	mergedAt := r.now
+	if how == "adopted" {
+		// An adopted merge landed before this tick; apply the same 1-minute
+		// slack used for apply-workflow lookups so post-merge probes aren't
+		// filtered out.
+		mergedAt = mergedAt.Add(-time.Minute)
+	}
+	s.detail.RolloutMergeSHA, s.detail.MergedAt = cmp.Or(mergeSHA, how), new(mergedAt)
 	if how == "merged" {
 		s.detail.RolloutMergeMethod = string(supervisorforge.MergeSquash)
 	}
@@ -1681,10 +1688,16 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 
 // verifyWorkflows verifies a rollout by its apply workflows on the merge
 // commit and the configured probes; not within ReleaseRolloutVerifyTimeout of
-// since is a failed attempt (or failed rollback on the rollback path).
+// when verification began (s.detail.VerifySince) is a failed attempt (or failed
+// rollback on the rollback path). Workflow lookups and probe cutoffs still use
+// since (the merge/fix timestamp).
 func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since time.Time) {
+	if s.detail.VerifySince == nil {
+		s.detail.VerifySince = new(r.now)
+	}
+	verifySince := *s.detail.VerifySince
 	waitOrTimeout := func(why string) {
-		if !since.IsZero() && r.now.Sub(since) >= ReleaseRolloutVerifyTimeout {
+		if !verifySince.IsZero() && r.now.Sub(verifySince) >= ReleaseRolloutVerifyTimeout {
 			r.diagnose(s, fmt.Sprintf("rollout verification did not pass within %s (%s)", ReleaseRolloutVerifyTimeout, why))
 			return
 		}

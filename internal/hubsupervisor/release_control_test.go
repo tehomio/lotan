@@ -1377,5 +1377,88 @@ func TestVerifyWorkflowsTimesOutAfterRolloutVerifyTimeout(t *testing.T) {
 		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepFailed {
 			t.Fatalf("rollback step = %s (%s), want failed", rb.Status, rb.DetailJSON)
 		}
+
+		// A person resumes the timed-out rollback: it must get a fresh verification
+		// window instead of failing immediately against the old revert-merge time.
+		g.clk.t = g.clk.t.Add(time.Minute)
+		stored := g.run(t, run.RunID)
+		stored.State, stored.UpdatedAt = hubstore.ReleaseRunRollingBack, g.clk.now()
+		if err := g.st.UpdateReleaseRun(ctx, stored); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingBack {
+			t.Fatalf("state on first tick after resuming timed-out rollback = %s, want rolling_back", got.State)
+		}
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step after resume = %s (%s), want running", rb.Status, rb.DetailJSON)
+		}
+		// Probes recover within the fresh window -> rollback succeeds and advances to retrying.
+		probes.mu.Lock()
+		probes.ok, probes.detail = true, "HTTP 200"
+		probes.mu.Unlock()
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollback step after probes recover = %s (%s), want succeeded", rb.Status, rb.DetailJSON)
+		}
+	})
+
+	t.Run("continuous-gitops rollout reached >20 min after merge step does not fail immediately", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: false, detail: "HTTP 503"}
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		// Hold main_ci in progress for longer than ReleaseRolloutVerifyTimeout after the merge.
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 1, Status: "in_progress", HeadSHA: rcMainSHA})
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if st := g.steps(t, run.RunID, 1)["main_ci"]; st.Status == hubstore.ReleaseStepRunning {
+				break
+			}
+		}
+		if st := g.steps(t, run.RunID, 1)["main_ci"]; st.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("main_ci step = %+v, want running", st)
+		}
+		// Advance past ReleaseRolloutVerifyTimeout while main_ci is running, then pass main_ci.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + 5*time.Minute)
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		for range 5 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunRollingOut {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("state = %s, want rolling_out", got.State)
+		}
+		// First verification tick must NOT fail immediately despite merge being >20m old.
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if step := g.steps(t, run.RunID, 1)["rollout"]; step.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollout step immediately after entering rolling_out = %s (%s), want running", step.Status, step.DetailJSON)
+		}
+		// Once ReleaseRolloutVerifyTimeout elapses from verification start, it DOES time out.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		if step := g.steps(t, run.RunID, 1)["rollout"]; step.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step after %s of verification = %s (%s), want failed", hubsupervisor.ReleaseRolloutVerifyTimeout, step.Status, step.DetailJSON)
+		}
 	})
 }
