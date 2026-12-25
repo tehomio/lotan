@@ -22,6 +22,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -358,6 +359,7 @@ func (b *HubBridge) classify(err error) error {
 // answer runs one Hub command and builds its reply.
 func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *hubpb.SupervisorConnectRequest {
 	var err error
+	ack := &hubpb.SupervisorAck{}
 	d := b.cfg.Dispatcher
 	switch k := cmd.GetKind().(type) {
 	case *hubpb.SupervisorCommand_Message:
@@ -385,13 +387,18 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		we := wakeException(k.Wake, b.clock.Now())
 		b.observeReleaseWake(we)
 		if we.Flow == supervisorflows.ReleaseRunFlowName && we.Kind == wakeKindReleaseState {
+			ack = supervisorAckProto(WakeOutcome{Status: WakeOutcomeOK})
 			break
 		}
-		err = d.Wake(ctx, we)
+		var outcome WakeOutcome
+		outcome, err = d.Wake(ctx, we)
+		if err == nil {
+			ack = supervisorAckProto(outcome)
+		}
 	default:
 		err = fmt.Errorf("%w: unknown command", ErrInvalidCommand)
 	}
-	reply := &hubpb.SupervisorReply{RequestId: cmd.GetRequestId(), Result: &hubpb.SupervisorReply_Ack{Ack: &hubpb.SupervisorAck{}}}
+	reply := &hubpb.SupervisorReply{RequestId: cmd.GetRequestId(), Result: &hubpb.SupervisorReply_Ack{Ack: ack}}
 	if err != nil {
 		code := hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE
 		switch {
@@ -403,6 +410,22 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		reply.Result = &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: code, Message: err.Error()}}
 	}
 	return &hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Reply{Reply: reply}}
+}
+
+// supervisorAckProto builds a bounded, secret-scrubbed SupervisorAck from a
+// WakeOutcome. Empty or unrecognized outcomes default to "ok".
+func supervisorAckProto(outcome WakeOutcome) *hubpb.SupervisorAck {
+	status := outcome.Status
+	switch status {
+	case WakeOutcomeOK, WakeOutcomeSkipped, WakeOutcomeDegraded:
+	default:
+		status = WakeOutcomeOK
+	}
+	reason := ""
+	if status != WakeOutcomeOK {
+		reason = supervisorflows.Scrub(redact.Secrets(outcome.Reason), maxSupervisorAckReasonBytes)
+	}
+	return &hubpb.SupervisorAck{Outcome: status, Reason: reason}
 }
 
 // wakeException is the normalized exception of a server flow's wake. The wake's

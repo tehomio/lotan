@@ -162,6 +162,10 @@ type SupervisorVault struct {
 	// EscalateInteractiveAuth asks a human when re-auth needs interaction
 	// (default true).
 	EscalateInteractiveAuth bool `toml:"escalate_interactive_auth"`
+	// LocalRenewInHubMode opts in to running the local host Vault renewer even
+	// when [server] enabled = true (default false: lotan-server owns Vault
+	// liveness in hub mode).
+	LocalRenewInHubMode bool `toml:"local_renew_in_hub_mode"`
 }
 
 // SupervisorHostHygiene is [supervisor.host_hygiene]: shared-host temp

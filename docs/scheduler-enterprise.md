@@ -779,6 +779,7 @@ address = ""                      # "" = VAULT_ADDR; https, or loopback http; ne
 token_file = ""                   # "" = VAULT_TOKEN, then ~/.vault-token; a path, "~/" expanded
 renew_interval_minutes = 10       # 1..1440
 escalate_interactive_auth = true
+local_renew_in_hub_mode = false   # default false: lotan-server owns Vault liveness when [server] enabled = true
 
 [supervisor.host_hygiene]
 enabled = false
@@ -1297,6 +1298,7 @@ triage_timeout_seconds = 240         # 0 disables LLM triage of server wakes, el
 question_triage_timeout_seconds = 240  # -1 disables question triage; 0..3600
 triage_max_queue_wait_seconds = 600  # 60..3600 backstop for a triage wake never delivered
 triage_extend_seconds = 180          # 30..1800 added by one `triage extend`
+mcp_health_interval_seconds = 300    # 0 disables periodic MCP health probes, else 30..3600
 
 [[supervisor.runtime.mcp_servers]]   # optional, repeatable; read-only MCP servers for the ACP session
 name = "grafana"                     # ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, unique, at most 16 entries

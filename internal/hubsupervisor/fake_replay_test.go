@@ -123,7 +123,7 @@ func (s *replaySupervisor) SendSupervisorWake(ctx context.Context, w *hubpb.Supe
 		return 0, err
 	}
 	e.Kind, e.Repo, e.Target, e.Summary = w.GetKind(), w.GetHubRepoId(), w.GetTarget(), w.GetSummary()
-	if err := s.d.Wake(ctx, e.Normalize(w.GetFlow(), s.now())); err != nil {
+	if _, err := s.d.Wake(ctx, e.Normalize(w.GetFlow(), s.now())); err != nil {
 		return 0, err
 	}
 	return 1, nil

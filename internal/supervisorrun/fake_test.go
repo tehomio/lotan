@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tehomio/lotan/internal/config"
 )
 
 // fakeClock is a manually advanced Clock. Advance fires due timers and
@@ -277,6 +279,7 @@ func (t *fakeTmp) Prune(_ context.Context, cutoff time.Time) (int, error) {
 type fakeStatus struct {
 	mu        sync.Mutex
 	anomalies []Anomaly
+	block     <-chan struct{}
 	calls     chan struct{}
 }
 
@@ -286,11 +289,25 @@ func (s *fakeStatus) set(a ...Anomaly) {
 	s.mu.Unlock()
 }
 
-func (s *fakeStatus) Collect(context.Context) (StatusReport, error) {
+func (s *fakeStatus) setBlock(ch <-chan struct{}) {
+	s.mu.Lock()
+	s.block = ch
+	s.mu.Unlock()
+}
+
+func (s *fakeStatus) Collect(ctx context.Context) (StatusReport, error) {
 	s.mu.Lock()
 	a := s.anomalies
+	block := s.block
 	s.mu.Unlock()
 	s.calls <- struct{}{}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return StatusReport{}, ctx.Err()
+		}
+	}
 	return StatusReport{SummaryText: "all quiet", Anomalies: a}, nil
 }
 
@@ -319,6 +336,76 @@ func (p *fakePlugins) Snapshot(context.Context) (PluginSnapshot, error) {
 }
 
 var errBoom = errors.New("boom")
+
+// fakeMCPProber returns a settable per-server probe error and notifies on each
+// probe call so tests synchronize without time.Sleep.
+type fakeMCPProber struct {
+	mu     sync.Mutex
+	errs   map[string]error
+	block  <-chan struct{}
+	probed chan string
+}
+
+func newFakeMCPProber() *fakeMCPProber {
+	return &fakeMCPProber{errs: map[string]error{}, probed: make(chan string, 16)}
+}
+
+func (p *fakeMCPProber) setErr(server string, err error) {
+	p.mu.Lock()
+	p.errs[server] = err
+	p.mu.Unlock()
+}
+
+func (p *fakeMCPProber) setBlock(ch <-chan struct{}) {
+	p.mu.Lock()
+	p.block = ch
+	p.mu.Unlock()
+}
+
+func (p *fakeMCPProber) Probe(ctx context.Context, server config.SupervisorMCPServer) error {
+	p.mu.Lock()
+	err := p.errs[server.Name]
+	block := p.block
+	p.mu.Unlock()
+	select {
+	case p.probed <- server.Name:
+	default:
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
+}
+
+// fakeWakeHealth implements WakeHealthObserver for HubBridge/Dispatcher tests.
+type fakeWakeHealth struct {
+	mu        sync.Mutex
+	unhealthy []string
+	degraded  string
+}
+
+func (h *fakeWakeHealth) set(unhealthy []string, degraded string) {
+	h.mu.Lock()
+	h.unhealthy = slices.Clone(unhealthy)
+	h.degraded = degraded
+	h.mu.Unlock()
+}
+
+func (h *fakeWakeHealth) UnhealthyMCPServers() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.unhealthy)
+}
+
+func (h *fakeWakeHealth) WakeDegradedReason() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.degraded
+}
 
 func mustReceive[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()

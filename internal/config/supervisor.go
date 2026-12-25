@@ -158,6 +158,9 @@ type SupervisorRuntime struct {
 	// TriageExtendSeconds is how far one `lotan supervisor triage extend`
 	// moves a triage deadline, 30..1800 (default 180).
 	TriageExtendSeconds int `toml:"triage_extend_seconds"`
+	// MCPHealthIntervalSeconds is the periodic host-side MCP health-probe
+	// cadence: 0 disables it, otherwise 30..3600 (default 300).
+	MCPHealthIntervalSeconds int `toml:"mcp_health_interval_seconds"`
 	// MCPServers are the read-only MCP servers handed to the ACP session
 	// ([[supervisor.runtime.mcp_servers]]). A layer that sets any replaces the
 	// whole list of earlier layers.
@@ -415,6 +418,7 @@ func DefaultSupervisorRuntime() SupervisorRuntime {
 		QuestionTriageTimeoutSeconds: 240,
 		TriageMaxQueueWaitSeconds:    600,
 		TriageExtendSeconds:          180,
+		MCPHealthIntervalSeconds:     300,
 	}
 }
 
@@ -1006,6 +1010,9 @@ func validateSupervisorRuntime(r SupervisorRuntime) error {
 	}
 	if r.TriageExtendSeconds < 30 || r.TriageExtendSeconds > 1800 {
 		return errors.New("supervisor.runtime.triage_extend_seconds must be an integer from 30 to 1800")
+	}
+	if r.MCPHealthIntervalSeconds != 0 && (r.MCPHealthIntervalSeconds < 30 || r.MCPHealthIntervalSeconds > 3600) {
+		return errors.New("supervisor.runtime.mcp_health_interval_seconds must be 0 (disabled) or an integer from 30 to 3600")
 	}
 	return validateSupervisorMCPServers(r.MCPServers)
 }

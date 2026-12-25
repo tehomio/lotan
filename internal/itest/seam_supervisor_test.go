@@ -1876,8 +1876,8 @@ func TestITSup15AlertSourceUnavailableEscalationAndRecovery(t *testing.T) {
 		return doc.Escalations
 	}
 
-	// ---- Phase 1: missing MCP server + no target_repo/channel_repos ----
-	brokenCfg := `[supervisor.runtime]
+	// ---- Phase 1: missing MCP server (routed via target_repo under fail-closed MCP validation) ----
+	brokenCfg := fmt.Sprintf(`[supervisor.runtime]
 harness = "agy"
 
 [supervisor.alerts]
@@ -1890,27 +1890,23 @@ provider = "discord"
 transport = "mcp"
 server = "zaphon"
 channel_patterns = ["alerts*"]
-`
+target_repo = %q
+`, w.Repo)
 	w.userConfig(brokenCfg)
 
 	// Startup no longer raises mcp-server-missing from configuration alone
-	// (agy may provide the server itself): only the flow's no-target-repo
-	// escalation appears, and the LLM's record after a failed poll adds the
-	// second, as sev1.
+	// (agy may provide the server itself): the first alerts tick leaves zero
+	// open escalations, and the LLM's record after a failed poll opens
+	// mcp-server-missing once as sev1.
 	p := w.startSupervisor(supID, outsideDir)
-	WaitFor(t, supFlowTimeout, "flow no-target-repo escalation", func() bool {
-		for _, r := range listEscalations() {
-			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|no-target-repo" {
-				return true
-			}
-		}
-		return false
+	w.waitState(supFlowTimeout, "initial alerts flow tick", func(s supervisorrun.RuntimeState) bool {
+		return s.Flows["alerts"].Runs > 0
 	})
-	if recs := listEscalations(); len(recs) != 1 {
-		t.Fatalf("after first run: escalations = %+v, want only no-target-repo (no startup mcp-server-missing)", recs)
+	if recs := listEscalations(); len(recs) != 0 {
+		t.Fatalf("after first run: escalations = %+v, want none (no startup mcp-server-missing)", recs)
 	}
 	// The skill's LLM record command: mcp-server-missing (its poll failed) is
-	// created once as sev1; no-target-repo deduplicates with the flow's.
+	// created once as sev1 and deduplicates on repeat calls.
 	for _, tc := range []struct {
 		target      string
 		summary     string
@@ -1918,7 +1914,6 @@ channel_patterns = ["alerts*"]
 	}{
 		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon", true},
 		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon again", false},
-		{"zaphon-alerts|no-target-repo", "LLM observed missing target repo for zaphon-alerts", false},
 	} {
 		res := w.lotan(outsideDir, "supervisor", "escalation", "record",
 			"--flow", "alerts",
@@ -1943,8 +1938,8 @@ channel_patterns = ["alerts*"]
 			t.Fatalf("unreadable alerts escalation severity = %q, want sev1: %s", d.Escalation.Severity, res.Stdout)
 		}
 	}
-	if recs := listEscalations(); len(recs) != 2 {
-		t.Fatalf("after LLM records: escalations = %+v, want still exactly 2", recs)
+	if recs := listEscalations(); len(recs) != 1 {
+		t.Fatalf("after LLM records: escalations = %+v, want exactly 1", recs)
 	}
 	stBeforeRestart, err := w.loadState()
 	if err != nil {
@@ -1959,12 +1954,12 @@ channel_patterns = ["alerts*"]
 	w.waitState(supFlowTimeout, "alerts flow tick after restart", func(s supervisorrun.RuntimeState) bool {
 		return s.Flows["alerts"].Runs > runsBeforeRestart
 	})
-	if recs := listEscalations(); len(recs) != 2 {
-		t.Fatalf("after restart with broken config: escalations = %+v, want still exactly 2", recs)
+	if recs := listEscalations(); len(recs) != 1 {
+		t.Fatalf("after restart with broken config: escalations = %+v, want still exactly 1", recs)
 	}
 	p.terminate()
 
-	// ---- Phase 2: recovery auto-resolves both escalations ----
+	// ---- Phase 2: recovery auto-resolves the escalation ----
 	fixedCfg := fmt.Sprintf(`[supervisor.runtime]
 harness = "agy"
 
@@ -1988,7 +1983,7 @@ target_repo = %q
 	w.userConfig(fixedCfg)
 
 	p = w.startSupervisor(supID, outsideDir)
-	WaitFor(t, supFlowTimeout, "both alert-source-unavailable escalations to auto-resolve on recovery", func() bool {
+	WaitFor(t, supFlowTimeout, "alert-source-unavailable escalation to auto-resolve on recovery", func() bool {
 		return len(listEscalations()) == 0
 	})
 	p.terminate()

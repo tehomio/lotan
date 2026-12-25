@@ -307,6 +307,38 @@ type InputSink interface {
 	Send(ctx context.Context, in Input) error
 }
 
+// Structured outcomes of Dispatcher.Wake and HubBridge SupervisorAck replies.
+const (
+	WakeOutcomeOK       = "ok"
+	WakeOutcomeSkipped  = "skipped"
+	WakeOutcomeDegraded = "degraded"
+
+	// maxSupervisorAckReasonBytes bounds SupervisorAck.Reason per the proto contract.
+	maxSupervisorAckReasonBytes = 256
+)
+
+// WakeOutcome reports how the supervisor runtime handled a hub wake.
+type WakeOutcome struct {
+	// Status is "ok", "skipped", or "degraded".
+	Status string
+	// Reason is a bounded non-secret explanation when Status is "skipped" or
+	// "degraded".
+	Reason string
+}
+
+// WakeSink is an optional interface an InputSink (such as *Runner) may
+// implement to evaluate wakes and report structured WakeOutcomes.
+type WakeSink interface {
+	SendWake(ctx context.Context, e supervisorflows.WakeException) (WakeOutcome, error)
+}
+
+// WakeHealthObserver reports runtime health signals used to classify incoming
+// wakes into "ok", "skipped", or "degraded".
+type WakeHealthObserver interface {
+	UnhealthyMCPServers() []string
+	WakeDegradedReason() string
+}
+
 // Dispatcher validates operator commands from the attach socket or the Hub and
 // delivers them to the runner.
 type Dispatcher struct {
@@ -316,6 +348,9 @@ type Dispatcher struct {
 	Store *Store
 	// Feed, when set, records operator messages in the transcript.
 	Feed *Feed
+	// Health, when set, overrides Sink's WakeHealthObserver for classifying
+	// incoming wakes.
+	Health WakeHealthObserver
 }
 
 func (d *Dispatcher) send(ctx context.Context, in Input) error {
@@ -476,12 +511,47 @@ func (d *Dispatcher) Control(ctx context.Context, action string) error {
 }
 
 // Wake delivers an exception a server flow raised; the runner frames it as a
-// deterministic wake for the LLM.
-func (d *Dispatcher) Wake(ctx context.Context, e supervisorflows.WakeException) error {
+// deterministic wake for the LLM and returns a structured WakeOutcome
+// ("ok", "skipped", or "degraded") for the Hub's SupervisorAck.
+func (d *Dispatcher) Wake(ctx context.Context, e supervisorflows.WakeException) (WakeOutcome, error) {
 	if strings.TrimSpace(e.Flow) == "" {
-		return fmt.Errorf("%w: wake flow is required", ErrInvalidCommand)
+		return WakeOutcome{}, fmt.Errorf("%w: wake flow is required", ErrInvalidCommand)
 	}
-	return d.send(ctx, Input{Kind: InputWake, Exception: &e})
+	if d.Health == nil {
+		if ws, ok := d.Sink.(WakeSink); ok {
+			return ws.SendWake(ctx, e)
+		}
+	}
+	health := d.Health
+	if health == nil {
+		health, _ = d.Sink.(WakeHealthObserver)
+	}
+	if health != nil {
+		if srv := wakeTargetMCPServer(e); srv != "" && slices.Contains(health.UnhealthyMCPServers(), srv) {
+			return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "mcp-server-unhealthy:" + srv}, nil
+		}
+	}
+	if err := d.send(ctx, Input{Kind: InputWake, Exception: &e}); err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "runner-queue-full"}, nil
+		}
+		return WakeOutcome{}, err
+	}
+	if health != nil {
+		if reason := health.WakeDegradedReason(); reason != "" {
+			return WakeOutcome{Status: WakeOutcomeDegraded, Reason: reason}, nil
+		}
+	}
+	return WakeOutcome{Status: WakeOutcomeOK}, nil
+}
+
+// wakeTargetMCPServer returns the MCP server name a wake targets, if any.
+func wakeTargetMCPServer(e supervisorflows.WakeException) string {
+	if len(e.Facts) == 0 {
+		return ""
+	}
+	s, _ := e.Facts["server"].(string)
+	return strings.TrimSpace(s)
 }
 
 // ClientFrame is one NDJSON line a client sends. Type is "message" (Text),
