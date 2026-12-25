@@ -73,13 +73,28 @@ func Ask(journalFile, runID, question, actor string, options []string, clock fun
 //
 // actor defaults to events.ActorHuman when "".
 func Answer(journalFile, runID, questionID, text, actor string, clock func() time.Time) error {
+	return AnswerBy(journalFile, runID, questionID, text, actor, "", "", clock)
+}
+
+// AnswerBy is Answer naming who answered through the hub: answeredBy (the hub
+// actor name) and role (admin, operator or viewer) are written as the
+// events.InputAnsweredByKey and events.InputAnsweredRoleKey data keys, each
+// omitted when "".
+func AnswerBy(journalFile, runID, questionID, text, actor, answeredBy, role string, clock func() time.Time) error {
 	if actor == "" {
 		actor = events.ActorHuman
 	}
-	return appendReport(journalFile, runID, actor, events.InputAnswered, map[string]any{
+	data := map[string]any{
 		"question_id": questionID,
 		"answer":      text,
-	}, clock)
+	}
+	if answeredBy != "" {
+		data[events.InputAnsweredByKey] = answeredBy
+	}
+	if role != "" {
+		data[events.InputAnsweredRoleKey] = role
+	}
+	return appendReport(journalFile, runID, actor, events.InputAnswered, data, clock)
 }
 
 // FindAnswer returns the FIRST recorded answer to questionID, and whether one

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tehomio/lotan/internal/hubpb"
 )
 
 // TestEscalationAnswerCarriesTheAnswerersActorAndRole pins that the hub, not
@@ -74,5 +76,47 @@ func TestStaleSignInMustReauthenticateToSteerTheSupervisor(t *testing.T) {
 		if r, b := h.call(rt.method, hostA, rt.path, rt.body, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
 			t.Errorf("%s %s two hours after sign-in = %d %s, want 403 %s", rt.method, rt.path, r.StatusCode, b, codeStepUpRequired)
 		}
+	}
+}
+
+// TestWorkerAnswerCarriesTheAnswerersActorAndRole pins that a worker answer
+// relays the authenticated caller's actor and role (never the body's), and
+// that an OIDC admin's answer, which can approve a deploy, needs a recent
+// sign-in while the admin token is never asked.
+func TestWorkerAnswerCarriesTheAnswerersActorAndRole(t *testing.T) {
+	// The client must outlive the two hours the clock moves.
+	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	fc := newFakeClient(t, h.srv, hub, registerRequest("repo"), func(*hubpb.Request) *hubpb.Reply {
+		return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
+	})
+	op, admin := h.session(hostA, ada), h.session(hostA, boss)
+	answers := "/api/v1/clients/" + fc.id() + "/answers"
+	body := `{"run":"r1","questionId":"q1","text":"yes","actor":"admin-token-file","role":"admin"}`
+	h.clock.advance(2 * time.Hour)
+
+	if r, b := h.call(http.MethodPost, hostA, answers, body, as(op, hostA)); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("operator answer = %d %s, want 204", r.StatusCode, b)
+	}
+	if an := recv(t, fc.requests).GetAnswerQuestion(); an.GetText() != "yes" || an.GetActor() != "oidc:ada" || an.GetRole() != RoleOperator {
+		t.Fatalf("operator relayed answer = %v, want actor oidc:ada role operator", an)
+	}
+	if r, b := h.call(http.MethodPost, hostA, answers, body, as(admin, hostA)); r.StatusCode != http.StatusForbidden || !strings.Contains(b, codeStepUpRequired) {
+		t.Fatalf("stale admin answer = %d %s, want 403 %s", r.StatusCode, b, codeStepUpRequired)
+	}
+	select {
+	case req := <-fc.requests:
+		t.Fatalf("the refused answer reached the client: %v", req)
+	default:
+	}
+	if r, b := h.call(http.MethodPost, hostA, answers, `{"run":"r1","questionId":"q1","text":"yes","role":"operator"}`, map[string]string{"Authorization": "Bearer " + testToken}); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("admin-token answer = %d %s, want 204", r.StatusCode, b)
+	}
+	if an := recv(t, fc.requests).GetAnswerQuestion(); an.GetActor() != ActorAdminTokenFile || an.GetRole() != RoleAdmin {
+		t.Fatalf("admin-token relayed answer = %v, want actor %q role admin", an, ActorAdminTokenFile)
 	}
 }

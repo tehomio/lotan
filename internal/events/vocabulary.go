@@ -998,6 +998,18 @@ const (
 	InputAnswered  = "input.answered"
 )
 
+// input.answered optional data keys naming who answered through the hub. A
+// line without them (a local `lotan question answer`, or a line written
+// before they existed) reads as an admin answer.
+const (
+	// InputAnsweredByKey is the input.answered data key carrying the hub
+	// actor name of who answered, for example "oidc:ada".
+	InputAnsweredByKey = "answered_by"
+	// InputAnsweredRoleKey is the input.answered data key carrying the hub
+	// role of who answered: admin, operator or viewer.
+	InputAnsweredRoleKey = "role"
+)
+
 // Note is a free-text journal entry; the scheduler's created-workspace note
 // also carries binding keys (see internal/scheduler/workertabs.go).
 const Note = "note"

@@ -119,9 +119,22 @@ func registeredFleet(cfg config.Config) *fleets.Registration {
 	return &regs[0]
 }
 
+// roleAdmin is the hub role whose answers may approve a deploy.
+const roleAdmin = "admin"
+
+// adminRole reports whether a hub role counts as admin. An empty role (an
+// older hub) is admin, like the escalation answers.
+func adminRole(role string) bool {
+	role = strings.TrimSpace(role)
+	return role == "" || strings.EqualFold(role, roleAdmin)
+}
+
 // Answer records a human answer to a pending question, exactly as
-// `shachar answer` does. Refusals write nothing.
-func (a *Actions) Answer(run, questionID, text string) error {
+// `shachar answer` does, naming who answered (actor and role, set by the hub).
+// A non-admin answer to a question from a run that works a deploy bead is
+// refused, because the deploy pane gates on its first answer; the tracker
+// lookup that decides it fails closed. Refusals write nothing.
+func (a *Actions) Answer(run, questionID, text, actor, role string) error {
 	if !config.ValidRunID(run) {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "invalid run id")
 	}
@@ -143,7 +156,31 @@ func (a *Actions) Answer(run, questionID, text string) error {
 	if !pending {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "question is not pending")
 	}
-	return worker.Answer(a.Store.JournalPath(run), run, questionID, text, events.ActorHuman, a.Clock)
+	if !adminRole(role) && run != config.SchedulerRunID {
+		if err := a.refuseDeployAnswer(board.Runs[run].BeadID); err != nil {
+			return err
+		}
+	}
+	return worker.AnswerBy(a.Store.JournalPath(run), run, questionID, text, events.ActorHuman, actor, role, a.Clock)
+}
+
+// refuseDeployAnswer refuses a non-admin answer when bead is a deploy bead,
+// and UNAVAILABLE when the tracker cannot say. The caller holds a.mu.
+func (a *Actions) refuseDeployAnswer(bead string) error {
+	if a.Beads == nil {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "tracker unavailable")
+	}
+	record, err := a.Beads.Show(bead)
+	if err != nil {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "tracker unavailable: %v", err)
+	}
+	if record.ID == "" {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "tracker unavailable: bd show returned no id")
+	}
+	if selection.IsDeployBead(selection.ParseBead(record)) {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "answering a deploy run's question needs an admin")
+	}
+	return nil
 }
 
 // RequestResearch records a research request for bead after re-checking its
