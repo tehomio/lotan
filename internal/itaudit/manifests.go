@@ -707,7 +707,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             {Auth: AuthAdmin, Coverage: unitReleasePlanUnfreeze},
 		"POST /api/v1/repos/{repoId}/release-plans/{planId}/control":              {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21,IT-HUB-24"},
 		"GET /api/v1/repos/{repoId}/release-qualifications":                       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
-		"POST /api/v1/repos/{repoId}/release-qualifications":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},
+		"POST /api/v1/repos/{repoId}/release-qualifications":                      {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive":       {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"GET /api/v1/repos/{repoId}/release-promotions":                           {Auth: AuthAdmin, Coverage: "it:IT-HUB-12"},
 		"POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result":    {Auth: AuthAdmin, Coverage: "it:IT-HUB-12,IT-HUB-21"},

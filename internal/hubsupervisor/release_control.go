@@ -450,6 +450,11 @@ type ReleaseControllerOptions struct {
 	// was attached to it (AttachControl), so the host can run the
 	// controller early; it must not block.
 	OnStepReported func(hubRepoID, runID string)
+	// ReconcileQualification applies a newly synced qualification to planID
+	// through the host's ReleasePipelineFlowName run slot so its wakes are
+	// routed and it never overlaps a pipeline pass; nil leaves reconciliation
+	// to the periodic pipeline tick.
+	ReconcileQualification func(ctx context.Context, repo hubstore.Repo, planID string) error
 	// DeployHoldChanged is called after a run set or lifted its release
 	// hold, so the host pushes the repository's deploy authorization (whose
 	// effective state reads release_hold) to the dashboard and connected
