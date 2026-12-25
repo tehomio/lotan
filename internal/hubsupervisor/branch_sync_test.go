@@ -310,6 +310,7 @@ func TestServerForgeMergesOnlyTheRunsOwnFixPRThroughItsHold(t *testing.T) {
 	}
 	plan := approvedPlan()
 	plan.FixPRs = []int{7}
+	plan.FixPRHeads = map[int]string{7: shaA}
 	sf := hubsupervisor.ServerForge{Forges: fakeForges{forge}, Trains: st, Holds: st, Repos: st, Plans: &fakePlanSource{plan: plan}}
 	if held, err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", "", time.Now()); err != nil || !held {
 		t.Fatalf("SetRunHold = %v, %v; want the hub's run hold set", held, err)

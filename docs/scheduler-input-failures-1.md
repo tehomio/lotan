@@ -50,6 +50,18 @@ lotan questions
 lotan answer --run tevel-a1 --answer dev
 ```
 
+`lotan ask --admin-only` marks a question only an admin may answer (the
+`admin_only` key on `input.requested`): the client refuses an `operator`,
+`viewer`, or `supervisor` answer to it, and the waiting `lotan ask` skips any
+answer whose role is not admin. On routine (non-`admin_only`) questions, the
+`supervisor` role is accepted without a tracker read — including on a
+deploy-bead run, matching 0.27.0 — while deploy approval stays admin-only via
+`--admin-only` and `askApproved`. Inside the managed supervisor runtime
+(`LOTAN_SUPERVISOR_RUNTIME=1`), a local `lotan answer` writes `role=supervisor`
+and refuses `admin_only` questions; outside that runtime, a local `lotan answer`
+carries no role and counts as an admin's. The `lotan-deploy` "Approve this
+deploy?" gate always asks with `--admin-only`.
+
 A run with an unanswered question is never merged.
 
 ## Blocked runs

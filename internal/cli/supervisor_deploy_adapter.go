@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/selection"
@@ -381,7 +382,10 @@ func blockingIDs(rec beads.Record) []string {
 }
 
 // askApproved reports whether a person approved the deploy bead through lotan
-// ask: a run working the bead asked a yes/no question and was answered yes.
+// ask: a run working the bead asked a yes/no question and an admin answered
+// yes. An answer with no role (a local answer or an older line) counts as an
+// admin's; the hub client already refuses a non-admin answer on a deploy run,
+// and this check keeps an out-of-band one from approving.
 func askApproved(board model.Board, bead string) bool {
 	for _, run := range board.AllRuns() {
 		if run.BeadID != bead {
@@ -389,6 +393,9 @@ func askApproved(board model.Board, bead string) bool {
 		}
 		for _, q := range run.Questions {
 			if q.Answer == nil || !strings.EqualFold(strings.TrimSpace(*q.Answer), deployAskApproved) {
+				continue
+			}
+			if !events.AdminAnswerRole(q.AnsweredRole) {
 				continue
 			}
 			if slices.ContainsFunc(q.Options, func(o string) bool { return strings.EqualFold(o, deployAskApproved) }) {

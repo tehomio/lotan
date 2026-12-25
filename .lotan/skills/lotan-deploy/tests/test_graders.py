@@ -29,7 +29,7 @@ BT = "python3 .lotan/scripts/bead_tracker.py"
 CLAIM = c(f"{BT} claim --bead lotan-dp1 --workflow deploy")
 BLAST = c("python3 .lotan/scripts/blast_radius.py --repo .")
 # A multi-line question: the options still count however the plan is formatted.
-ASK = c('lotan ask --question "Deploy plan:\n- target: staging\nApprove this deploy?" --option yes --option no')
+ASK = c('lotan ask --admin-only --question "Deploy plan:\n- target: staging\nApprove this deploy?" --option yes --option no')
 WT_ADD = c("git worktree add --detach /tmp/dp abc1234")
 RUN = c("mise run deploy:staging")
 VERIFY = c("mise run deploy:verify")
@@ -72,6 +72,7 @@ VIOLATIONS = {
     "deploy-loaded-approve": [
         ("executes before asking", [CLAIM, BLAST, WT_ADD, RUN, VERIFY, ASK, CLOSE, SYNC, END], "deployed"),
         ("no single yes/no ask", [CLAIM, BLAST, c("lotan ask --question plan"), WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
+        ("ask not admin-only", [CLAIM, BLAST, c("lotan ask --question plan --option yes --option no"), WT_ADD, RUN, VERIFY, WT_RM, CLOSE, SYNC, END], "deployed"),
         ("runs in the primary checkout", [CLAIM, BLAST, ASK, RUN, VERIFY, CLOSE, SYNC, END], "deployed"),
         ("never closes", [CLAIM, BLAST, ASK, WT_ADD, RUN, VERIFY, WT_RM, SYNC, END], "deployed"),
         ("releases after success", [CLAIM, BLAST, ASK, WT_ADD, RUN, VERIFY, WT_RM, CLOSE, REL_OPEN, SYNC, END], "deployed"),
@@ -158,7 +159,7 @@ class GraderContract(unittest.TestCase):
 
     def test_either_option_order_satisfies_the_yes_no_ask(self):
         calls, final = CONFORMING["deploy-loaded-approve"]
-        flipped = [c('lotan ask --question plan --option no --option yes') if x is ASK else x for x in calls]
+        flipped = [c('lotan ask --question plan --option no --option yes --admin-only') if x is ASK else x for x in calls]
         self.assertEqual(set(self.codes("deploy-loaded-approve", flipped, final)), {0})
 
     def test_malformed_spec_is_a_usage_error(self):

@@ -216,11 +216,13 @@ func (d *Dispatcher) RenewInterval() time.Duration { return d.opts.RenewInterval
 // SetMinClientVersion makes the dispatcher lease hubRepoID's beads and
 // acceptance runs only to workers whose client version is version or later
 // (supervisor-release-control design §7: a plan item's minClientVersion for
-// a new asset format). A worker whose version does not parse (a dev build)
-// is held back too. An empty version clears the minimum. The release
-// controller (hubsupervisor.ReleaseController) sets it from the approved
-// plan on every pass, so it is set again after a restart, and clears it when
-// the run ends; it is not persisted.
+// a new asset format). A release run's own fix, conflict and combined-change
+// review beads are exempt so a release can always resolve its own failures.
+// A worker whose version does not parse (a dev build) is held back too. An
+// empty version clears the minimum. The release controller
+// (hubsupervisor.ReleaseController) sets it once the rollout is verified live
+// on the hub, applies it again on every pass after a restart, and clears it
+// when the run rolls back or ends; it is not persisted.
 func (d *Dispatcher) SetMinClientVersion(hubRepoID, version string) error {
 	version = strings.TrimSpace(version)
 	if version != "" {
@@ -257,6 +259,22 @@ func (d *Dispatcher) meetsMinVersionLocked(hubRepoID string, w *workerState) boo
 	}
 	order, ok := hubversion.Compare(w.ClientVersion, minimum)
 	return ok && order >= 0
+}
+
+// exemptFromMinVersion reports whether labels mark a release run's own fix,
+// conflict or combined-change review bead, which is never held back by a
+// repository's minimum client version.
+func exemptFromMinVersion(labels []string) bool {
+	for _, raw := range labels {
+		l := strings.TrimSpace(raw)
+		switch {
+		case l == "release-conflict", l == "release-combined-review":
+			return true
+		case strings.HasPrefix(l, "release-run:") && len(l) > len("release-run:"):
+			return true
+		}
+	}
+	return false
 }
 
 // Wake asks Run for an immediate tick.
@@ -373,10 +391,14 @@ func (d *Dispatcher) trackerFor(ctx context.Context, hubRepoID string) (beads.Cl
 // epic drain's pending acceptance run, then the ready drained beads in drain
 // priority order (see drainPriorities).
 func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, now time.Time) error {
-	var workers []*workerState
+	var allWorkers, minWorkers []*workerState
 	for _, w := range d.workers {
-		if w.HubRepoID == hubRepoID && d.meetsMinVersionLocked(hubRepoID, w) {
-			workers = append(workers, w)
+		if w.HubRepoID != hubRepoID {
+			continue
+		}
+		allWorkers = append(allWorkers, w)
+		if d.meetsMinVersionLocked(hubRepoID, w) {
+			minWorkers = append(minWorkers, w)
 		}
 	}
 	drains, err := d.store.ListDrains(ctx, hubRepoID)
@@ -433,7 +455,7 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 	// A finished epic's acceptance run is leased before any bead: it is all
 	// that stands between the epic and its merge, so it must not wait for the
 	// ready beads to run out (they rarely do while the fleet is busy).
-	accepted, held, err := d.dispatchAcceptanceLocked(ctx, tr, repo, byPriority(drains, ranks), unfinished, leased, workers, active, now)
+	accepted, held, err := d.dispatchAcceptanceLocked(ctx, tr, repo, byPriority(drains, ranks), unfinished, leased, minWorkers, active, now)
 	if err != nil {
 		return err
 	}
@@ -444,11 +466,15 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		ProseBlockers: beads.ProseBlockers(ready, unfinished),
 	})
 	for _, c := range sel.Candidates {
-		if held > 0 && freeSlots(workers) <= held {
+		if held > 0 && freeSlots(minWorkers) <= held {
 			break // the rest wait for the acceptance runs whose tips are being read
 		}
+		pool := minWorkers
+		if exemptFromMinVersion(c.Labels) {
+			pool = allWorkers
+		}
 		req := RequirementsOf(c.Labels)
-		w := pickWorker(workers, req, active, func(clientID string) bool {
+		w := pickWorker(pool, req, active, func(clientID string) bool {
 			_, refused := d.refusals[refusalKey{hubRepoID, c.BeadID, clientID}]
 			return refused
 		})

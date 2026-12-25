@@ -3136,6 +3136,8 @@ func validatePreflightVaultSpec(key string, spec hubdeploy.VaultPreflightSpec, h
 		if spec.Path != "" && spec.Path != reg.Path {
 			return fmt.Errorf("%s: path %q does not match [vault.secrets.%q] path %q", key, spec.Path, spec.SecretID, reg.Path)
 		}
+	} else if spec.AutoSeedMechanical && spec.SeedMode == hubvault.SeedModeAddMissingKeys {
+		return fmt.Errorf("%s: auto_seed_mechanical with seed_mode=%q requires a registered secret_id", key, hubvault.SeedModeAddMissingKeys)
 	}
 	if spec.Mount != "" {
 		if err := hubvault.ValidateVaultMount(spec.Mount); err != nil {

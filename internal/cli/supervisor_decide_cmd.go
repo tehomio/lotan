@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -179,7 +180,8 @@ func runSupervisorAnswer(argv []string, opts options, stdout, stderr io.Writer) 
 	if err != nil {
 		return fail("%v", err)
 	}
-	hub, err := newHubAPIClientFor(server, isSupervisorRuntime(), "", nil, stderr)
+	inRuntime := isSupervisorRuntime()
+	hub, err := newHubAPIClientFor(server, inRuntime, "", nil, stderr)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -188,9 +190,86 @@ func runSupervisorAnswer(argv []string, opts options, stdout, stderr io.Writer) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), supervisorDecideTimeout)
 	defer cancel()
+	if inRuntime {
+		if err := guardSupervisorRelayAdminOnly(ctx, home, server, hub, clientID, runID, qid); err != nil {
+			return fail("%v", err)
+		}
+	}
 	if err := hub.AnswerQuestion(ctx, clientID, runID, qid, text); err != nil {
+		if inRuntime && isHubAnswerRefusal(err) && hubQuestionStillPending(ctx, hub, clientID, runID, qid) {
+			reopenQuestionEscalation(ctx, home, qid, "supervisor answer relay refused: "+err.Error())
+		}
 		return fail("%v", err)
 	}
 	scrubbedPrintf(stdout, "answered %s/%s\n", runID, qid)
 	return exitOK
+}
+
+const supervisorDirectAnswerRecommendation = "Answer the pending question directly in the Hub Questions view (or locally with lotan answer)."
+
+// guardSupervisorRelayAdminOnly refuses relaying an admin-only question from
+// inside the supervisor runtime before calling the Hub, whatever credential is
+// configured (including admin-token fallback), and reopens any matching
+// answered escalation with direct-answer guidance.
+func guardSupervisorRelayAdminOnly(ctx context.Context, home string, server config.Server, hub *hubAPIClient, clientID, runID, qid string) error {
+	if st, err := supervisorrun.NewStore(home).Load(); err == nil {
+		for _, p := range st.PromptPanes {
+			if p.AdminOnly && p.QuestionID == qid {
+				reopenQuestionEscalation(ctx, home, qid, "supervisor cannot relay admin-only question "+runID+"/"+qid)
+				return fmt.Errorf("%s/%s: answering an admin-only question needs an admin", runID, qid)
+			}
+		}
+	}
+	state, err := hub.State(ctx, clientID)
+	if err != nil {
+		if supervisorHubCredential(server) == hubCredentialAdminFallback {
+			return fmt.Errorf("cannot verify whether %s/%s is admin-only: %w", runID, qid, err)
+		}
+		return nil
+	}
+	found := false
+	for _, q := range state.GetBoard().GetFleet().GetQuestions() {
+		if q.GetRun() == runID && q.GetQuestionId() == qid {
+			found = true
+			if q.GetAdminOnly() {
+				reopenQuestionEscalation(ctx, home, qid, "supervisor cannot relay admin-only question "+runID+"/"+qid)
+				return fmt.Errorf("%s/%s: answering an admin-only question needs an admin", runID, qid)
+			}
+			break
+		}
+	}
+	if !found && supervisorHubCredential(server) == hubCredentialAdminFallback {
+		return fmt.Errorf("%s/%s: question not found in hub state; refusing to relay with admin-fallback credential", runID, qid)
+	}
+	return nil
+}
+
+func isHubAnswerRefusal(err error) bool {
+	var he *hubHTTPStatusError
+	if !errors.As(err, &he) {
+		return false
+	}
+	return he.Status == http.StatusForbidden || he.Code == "refused"
+}
+
+// hubQuestionStillPending reports whether (runID, qid) is still present in the
+// Hub's current state for clientID. If re-reading state fails, it returns true
+// so a refused escalation fails open toward the admin seeing it.
+func hubQuestionStillPending(ctx context.Context, hub *hubAPIClient, clientID, runID, qid string) bool {
+	state, err := hub.State(ctx, clientID)
+	if err != nil {
+		return true
+	}
+	for _, q := range state.GetBoard().GetFleet().GetQuestions() {
+		if q.GetRun() == runID && q.GetQuestionId() == qid {
+			return true
+		}
+	}
+	return false
+}
+
+func reopenQuestionEscalation(ctx context.Context, home, qid, whatChanged string) {
+	_, _, _ = supervisorrun.NewEscalationStore(supervisorrun.NewStore(home), nil).ReopenQuestionEscalation(
+		ctx, qid, whatChanged, supervisorDirectAnswerRecommendation,
+	)
 }

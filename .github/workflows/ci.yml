@@ -207,18 +207,23 @@ jobs:
       # output is printed readably), and `go test -timeout` plus the job
       # timeout are the hard stops for a hang.
       #
-      # The wall-clock gate normalizes for runner speed: a fixed CPU probe is
-      # run as one copy per vCPU (`nproc` processes at once, as loaded as the
-      # parallel multi-process suite keeps the runner) before and after the
-      # suite, and a slower runner scales the elapsed time down by
-      # probe_ms / ref_ms (never up, capped at 2x). The parallel run catches a
-      # runner whose single thread is fast but whose vCPUs slow down when all
-      # are busy, as the suite keeps them (lotan-drz2g). The step after the
-      # record step warns above the 60s budget (raw), fails above the 75s ceiling
-      # (normalized) and fails above the 150s hard stop (raw), so an all-green
-      # run never fails only because the shared runner is slow, while a real
-      # slowdown and a hang still fail the job. `lotan devops check` has no
-      # runner-speed input, so it only warns; the timing lands in
+      # The wall-clock gate normalizes for runner speed: a suite-like probe
+      # (parallel `git --version` execs, non-fsync small file writes, and
+      # `PRAGMA synchronous=OFF` SQLite WAL ops matching `internal/itest`, one
+      # worker per vCPU) runs before and after the suite, and a slower runner
+      # scales the elapsed time down by probe_ms / ref_ms (never up, capped at
+      # 2x). A pure-CPU loop missed Azure runners whose ALU matched AWS while
+      # running the multi-process suite ~1.93x slower, and fsync-heavy SQLite
+      # (`synchronous=NORMAL` + `wal_checkpoint(TRUNCATE)`) anti-correlated with
+      # suite time on Azure (`r = -0.81` across runs 51721058229 and
+      # 51725281645) because `internal/itest` disables SQLite fsync
+      # (`_pragma=synchronous(OFF)`). Until normalized times are proven
+      # trustworthy across runner classes, the 75s ceiling only warns (the
+      # hub's change-point detector, watching tier1-integration via
+      # `lotan devops record/check`, catches real slowdowns) and only the 150s
+      # hard stop fails. There is no retry: repeating on the same slow runner
+      # measures the same slowness. `lotan devops check` has no runner-speed
+      # input, so it only warns; the timing lands in
       # $RUNNER_TEMP/itest-timing.env for the gate step.
       - name: Run the Tier-1 integration suite (60s budget)
         run: |
@@ -228,56 +233,146 @@ jobs:
           margin=15
           limit=$((budget + margin))
           # Hard stop for hangs and gross regressions, independent of the
-          # runner-speed calibration (2x the fail threshold).
+          # runner-speed calibration (2x the ceiling).
           hard_stop=$((limit * 2))
-          # Fixed CPU reference workload, a 20M-iteration Python loop. probe_ms N
-          # runs N copies of it as separate processes at once and prints the
-          # wall time until the last one ends. ref_ms is that time with one
-          # copy per vCPU on a fast (AWS-hosted, 4 vCPU) shared runner, so such
-          # a runner scales x1.00: measured 2927ms there (one copy 1466ms)
-          # against 4372ms on an Azure-hosted runner (PR #825, run 51650512927).
-          ref_ms=2900
+          # Suite-like parallel reference workload: one worker per vCPU, each
+          # running:
+          #   1. 200x `git --version` (real dynamically-linked binary exercising
+          #      fork/exec, dynamic linker, and page-cache cost instead of
+          #      minimal `/bin/true`),
+          #   2. 3000x 4 KiB write/replace/read/unlink without `os.fsync`
+          #      (matching disposable temp-dir worktrees/fixtures),
+          #   3. 8000x SQLite WAL INSERT+SELECT with `PRAGMA synchronous=OFF`
+          #      and no `wal_checkpoint(TRUNCATE)` (matching `internal/itest`
+          #      `startServerBinary`'s `_pragma=synchronous(OFF)`, exercising
+          #      parallel SQLite CPU/memory + buffered writes without fsync).
+          # Provisional ref_ms=500 targets the fast AWS 4-vCPU baseline (~245ms
+          # spawn, ~120ms file, ~110ms sqlite, ~25ms worker startup; to be
+          # confirmed on CI) so fast AWS runners scale x1.00.
+          ref_ms=500
           workers=$(nproc)
-          probe_ms() {
+          run_probe() {
             python3 -c '
-          import subprocess, sys, time
-          loop = "x = 0\nfor i in range(20_000_000):\n    x = (x + i * i) % 1000003\n"
+          import json, os, shutil, sqlite3, subprocess, sys, tempfile, time
+
+          WORKER = """
+          import json, os, shutil, sqlite3, subprocess, sys, tempfile, time
+
+          git_bin = shutil.which("git") or "/usr/bin/git"
+          tmp = tempfile.mkdtemp(prefix="itest-probe-")
+          try:
+              t0 = time.perf_counter()
+              for _ in range(200):
+                  subprocess.run([git_bin, "--version"], stdout=subprocess.DEVNULL, check=True)
+              spawn_ms = int((time.perf_counter() - t0) * 1000)
+
+              t1 = time.perf_counter()
+              payload = b"x" * 4096
+              for i in range(3000):
+                  p_tmp = os.path.join(tmp, f"f{i}.tmp")
+                  p_dst = os.path.join(tmp, f"f{i}.dat")
+                  with open(p_tmp, "wb") as f:
+                      f.write(payload)
+                  os.replace(p_tmp, p_dst)
+                  with open(p_dst, "rb") as f:
+                      _ = f.read()
+                  os.unlink(p_dst)
+              file_ms = int((time.perf_counter() - t1) * 1000)
+
+              t2 = time.perf_counter()
+              db_path = os.path.join(tmp, "probe.sqlite")
+              con = sqlite3.connect(db_path)
+              con.execute("PRAGMA journal_mode=WAL")
+              con.execute("PRAGMA synchronous=OFF")
+              con.execute("PRAGMA foreign_keys=ON")
+              con.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
+              for i in range(8000):
+                  with con:
+                      con.execute(
+                          "INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)",
+                          (f"k{i % 64}", f"val-{i}-" + "y" * 200),
+                      )
+                      con.execute(
+                          "SELECT v FROM kv WHERE k = ?",
+                          (f"k{i % 64}",),
+                      ).fetchone()
+              con.close()
+              sqlite_ms = int((time.perf_counter() - t2) * 1000)
+
+              print(json.dumps({"spawn_ms": spawn_ms, "file_ms": file_ms, "sqlite_ms": sqlite_ms}))
+          finally:
+              shutil.rmtree(tmp, ignore_errors=True)
+          """
+
+          n = int(sys.argv[1])
           t = time.perf_counter()
-          procs = [subprocess.Popen([sys.executable, "-c", loop]) for _ in range(int(sys.argv[1]))]
-          if any([p.wait() for p in procs]):
-              sys.exit("a probe process failed")
-          print(int((time.perf_counter() - t) * 1000))' "$1"
+          procs = [
+              subprocess.Popen([sys.executable, "-c", WORKER], stdout=subprocess.PIPE, text=True)
+              for _ in range(n)
+          ]
+          outs = [p.communicate()[0] for p in procs]
+          if any(p.returncode != 0 for p in procs):
+              sys.exit("a probe worker failed")
+          total_ms = int((time.perf_counter() - t) * 1000)
+          rows = [json.loads(o) for o in outs]
+          spawn_ms = max(r["spawn_ms"] for r in rows)
+          file_ms = max(r["file_ms"] for r in rows)
+          sqlite_ms = max(r["sqlite_ms"] for r in rows)
+          print(f"{total_ms} {spawn_ms} {file_ms} {sqlite_ms}")' "$1"
           }
           jsonl="$RUNNER_TEMP/itest.jsonl"
-          # The one-copy time is printed only to show how much the runner
-          # slows down when every vCPU is busy; the parallel time decides.
-          single_before=$(probe_ms 1)
-          probe_before=$(probe_ms "$workers")
+          probe_before_out=$(run_probe "$workers")
+          read -r probe_before spawn_before file_before sqlite_before <<< "$probe_before_out"
           start=$SECONDS
           set +e
           GO_TEST_FLAGS="-json -timeout ${hard_stop}s" mise run -q --skip-deps go:test:it > "$jsonl"
           status=$?
           set -e
           elapsed=$((SECONDS - start))
-          probe_after=$(probe_ms "$workers")
-          single_after=$(probe_ms 1)
+          if probe_after_out=$(run_probe "$workers"); then
+            read -r probe_after spawn_after file_after sqlite_after <<< "$probe_after_out"
+          else
+            echo "::warning::post-suite runner probe failed; using pre-suite probe values"
+            probe_after=$probe_before
+            spawn_after=$spawn_before
+            file_after=$file_before
+            sqlite_after=$sqlite_before
+          fi
           probe=$(((probe_before + probe_after) / 2))
-          single=$(((single_before + single_after) / 2))
+          spawn=$(((spawn_before + spawn_after) / 2))
+          file=$(((file_before + file_after) / 2))
+          sqlite=$(((sqlite_before + sqlite_after) / 2))
           scale=$((probe * 100 / ref_ms))
           if [ "$scale" -lt 100 ]; then scale=100; fi
           if [ "$scale" -gt 200 ]; then scale=200; fi
           normalized=$((elapsed * 100 / scale))
+          runner_vendor=$(tr -d '\r\n' < /sys/class/dmi/id/sys_vendor 2>/dev/null || echo unknown)
+          runner_product=$(tr -d '\r\n' < /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)
+          runner_image="${ImageOS:-unknown}${ImageVersion:+/$ImageVersion}"
           {
             echo "budget=$budget"
             echo "limit=$limit"
             echo "hard_stop=$hard_stop"
             echo "ref_ms=$ref_ms"
             echo "workers=$workers"
-            echo "single=$single"
             echo "probe=$probe"
+            echo "probe_before=$probe_before"
+            echo "probe_after=$probe_after"
+            echo "spawn=$spawn"
+            echo "spawn_before=$spawn_before"
+            echo "spawn_after=$spawn_after"
+            echo "file=$file"
+            echo "file_before=$file_before"
+            echo "file_after=$file_after"
+            echo "sqlite=$sqlite"
+            echo "sqlite_before=$sqlite_before"
+            echo "sqlite_after=$sqlite_after"
             echo "scale=$scale"
             echo "elapsed=$elapsed"
             echo "normalized=$normalized"
+            printf 'runner_vendor=%q\n' "$runner_vendor"
+            printf 'runner_product=%q\n' "$runner_product"
+            printf 'runner_image=%q\n' "$runner_image"
           } > "$RUNNER_TEMP/itest-timing.env"
           # Not every line is JSON (for example a toolchain download notice).
           events="$RUNNER_TEMP/itest-events.jsonl"
@@ -330,15 +425,27 @@ jobs:
         run: |
           # shellcheck disable=SC1091
           . "$RUNNER_TEMP/itest-timing.env"
-          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms with ${workers} parallel copies (one copy ${single}ms) vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s, hard stop ${hard_stop}s)"
+          wall_line="Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms (before ${probe_before}ms, after ${probe_after}ms) with ${workers} parallel workers vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, warn ceiling ${limit}s, hard stop ${hard_stop}s)"
+          comp_line="Tier-1 probe components (ms): spawn=${spawn} (before ${spawn_before}, after ${spawn_after}), file=${file} (before ${file_before}, after ${file_after}), sqlite=${sqlite} (before ${sqlite_before}, after ${sqlite_after})"
+          id_line="Tier-1 runner identity: vendor=${runner_vendor}; product=${runner_product}; image=${runner_image}; vcpus=${workers}"
+          echo "$wall_line"
+          echo "$comp_line"
+          echo "$id_line"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Tier-1 integration wall-clock"
+              echo "- ${wall_line}"
+              echo "- ${comp_line}"
+              echo "- ${id_line}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "$elapsed" -gt "$hard_stop" ]; then
             echo "::error::the Tier-1 integration suite took ${elapsed}s, over the ${hard_stop}s hard stop"
             exit 1
           elif [ "$normalized" -gt "$limit" ]; then
-            echo "::error::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${limit}s ceiling (${budget}s budget + $((limit - budget))s margin)"
-            exit 1
+            echo "::warning::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${limit}s ceiling (${budget}s budget + $((limit - budget))s margin); warning only until suite-like probe normalization is proven trustworthy — the hub's change-point detector (watching tier1-integration via lotan devops record/check) catches real slowdowns"
           elif [ "$elapsed" -gt "$budget" ]; then
-            echo "::warning::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${budget}s budget; not failing: normalized time is within the ${limit}s ceiling"
+            echo "::warning::the Tier-1 integration suite took ${elapsed}s (${normalized}s normalized for runner speed), over its ${budget}s budget; normalized time is within the ${limit}s ceiling"
           fi
       # Pushing needs the ingest secrets, which GitHub withholds from fork PRs;
       # the explicit fork test and the empty-secret test keep the step a no-op

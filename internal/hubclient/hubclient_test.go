@@ -35,6 +35,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
@@ -1141,4 +1142,209 @@ func TestSessionTelemetryWithoutActionsIsUnavailable(t *testing.T) {
 	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
 	s = &session{c: &client{o: Options{Actions: &Actions{Store: f.st, Config: f.cfg}}}}
 	wantReplyError(t, s.handle(context.Background(), paneTail("run-2", 0)), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+}
+
+// showCounter is a tracker that counts its Show calls.
+type showCounter struct {
+	*beads.Fake
+	shows int
+}
+
+func (c *showCounter) Show(id string) (beads.Record, error) {
+	c.shows++
+	return c.Fake.Show(id)
+}
+
+// answerAs is a relayed AnswerQuestion from actor with role.
+func answerAs(run, question, text, actor, role string) *hubpb.Request {
+	return &hubpb.Request{Kind: &hubpb.Request_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestion{
+		Run: run, QuestionId: question, Text: text, Actor: actor, Role: role,
+	}}}
+}
+
+// TestSessionAnswerNamesTheAnswererAndKeepsDeployRunsForAdmins pins that a
+// relayed answer journals who answered, which the board folds onto the
+// question, and that a non-admin cannot answer a question from a run working
+// a deploy bead: it is refused (UNAVAILABLE when the tracker cannot say),
+// writes nothing and leaves the question pending for an admin, whose answer,
+// like one with no role, needs no tracker read.
+func TestSessionAnswerNamesTheAnswererAndKeepsDeployRunsForAdmins(t *testing.T) {
+	f := newFixture(t)
+	f.record("run-d", events.RunClaimed, map[string]any{"bead": "t-d", "title": "ship it", "domain": "alpha"}, events.ActorScheduler)
+	for _, q := range []string{"q-d", "q-e"} {
+		f.record("run-d", events.InputRequested, map[string]any{"question_id": q, "question": "Approve this deploy?", "options": []any{"yes", "no"}}, events.ActorWorker)
+	}
+	f.beads.Records["t-d"] = beads.Bead("t-d", "ship it", beads.WithLabels([]string{"deploy"}))
+	tracker := &showCounter{Fake: f.beads}
+	a := &Actions{Store: f.st, Beads: tracker, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	s := &session{c: &client{o: Options{Actions: a}}}
+	handle := func(req *hubpb.Request) *hubpb.Reply { return s.handle(context.Background(), req) }
+	question := func(run, id string) model.Question {
+		t.Helper()
+		board, err := f.st.LoadBoard()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range board.Runs[run].Questions {
+			if q.ID == id {
+				return q
+			}
+		}
+		t.Fatalf("%s has no question %s", run, id)
+		return model.Question{}
+	}
+
+	if r := handle(answerAs("run-1", "q-1", "left", "oidc:ada", "operator")); r.GetError() != nil {
+		t.Fatalf("operator answer on a non-deploy run = %v, want it journaled", r)
+	}
+	if q := question("run-1", "q-1"); q.Pending() || *q.Answer != "left" || q.AnsweredBy != "oidc:ada" || q.AnsweredRole != "operator" {
+		t.Fatalf("answered question = %+v, want answer left by oidc:ada as operator", q)
+	}
+
+	journal := func() string { b, _ := os.ReadFile(f.st.JournalPath("run-d")); return string(b) }
+	before := journal()
+	wantReplyError(t, handle(answerAs("run-d", "q-d", "yes", "oidc:ada", "operator")), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	f.beads.ShowErrors = map[string]error{"t-d": errors.New("bd is down")}
+	wantReplyError(t, handle(answerAs("run-d", "q-d", "yes", "oidc:ada", "operator")), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+	a.Beads = nil
+	wantReplyError(t, handle(answerAs("run-d", "q-d", "yes", "oidc:ada", "operator")), hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE)
+	if journal() != before || !question("run-d", "q-d").Pending() {
+		t.Fatal("a refused operator answer on a deploy run wrote the journal")
+	}
+
+	a.Beads = tracker
+	shows := tracker.shows
+	if r := handle(answerAs("run-d", "q-d", "yes", "oidc:boss", " Admin ")); r.GetError() != nil {
+		t.Fatalf("admin answer on a deploy run = %v, want it journaled", r)
+	}
+	if r := handle(answerAs("run-d", "q-e", "yes", "", "")); r.GetError() != nil {
+		t.Fatalf("answer with no role on a deploy run = %v, want it journaled", r)
+	}
+	if q := question("run-d", "q-d"); q.Pending() || q.AnsweredBy != "oidc:boss" {
+		t.Fatalf("admin-answered question = %+v, want answered by oidc:boss", q)
+	}
+	if tracker.shows != shows {
+		t.Fatalf("admin and role-less answers read the tracker %d times, want none", tracker.shows-shows)
+	}
+}
+
+// TestSessionAnswerKeepsAdminOnlyQuestionsForAdmins pins that a non-admin
+// answer to an admin-only question (the deploy approval gate) is refused even
+// when the run's bead is not a deploy bead, writing nothing, while an admin's
+// answer is journaled.
+func TestSessionAnswerKeepsAdminOnlyQuestionsForAdmins(t *testing.T) {
+	f := newFixture(t)
+	f.record("run-n", events.RunClaimed, map[string]any{"bead": "t-n", "title": "build it", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-n", events.InputRequested, map[string]any{
+		"question_id": "q-a", "question": "Approve this deploy?", "options": []any{"yes", "no"},
+		events.InputRequestedAdminOnlyKey: true,
+	}, events.ActorWorker)
+	f.beads.Records["t-n"] = beads.Bead("t-n", "build it")
+	a := &Actions{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	s := &session{c: &client{o: Options{Actions: a}}}
+	handle := func(req *hubpb.Request) *hubpb.Reply { return s.handle(context.Background(), req) }
+	journal := func() string { b, _ := os.ReadFile(f.st.JournalPath("run-n")); return string(b) }
+
+	before := journal()
+	wantReplyError(t, handle(answerAs("run-n", "q-a", "yes", "oidc:ada", "operator")), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	if journal() != before {
+		t.Fatal("a refused operator answer to an admin-only question wrote the journal")
+	}
+	if r := handle(answerAs("run-n", "q-a", "yes", "oidc:boss", "admin")); r.GetError() != nil {
+		t.Fatalf("admin answer to an admin-only question = %v, want it journaled", r)
+	}
+	board, err := f.st.LoadBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := board.Runs["run-n"].Questions[0]; q.Pending() || q.AnsweredBy != "oidc:boss" {
+		t.Fatalf("admin-only question = %+v, want answered by oidc:boss", q)
+	}
+}
+
+// TestActionsAnswerSupervisorRoleTiers pins the supervisor answer-role tier on
+// Actions.Answer: supervisor answers routine questions without a tracker read
+// (including on deploy-bead runs and while bd is down or nil) and is refused on
+// admin-only questions without writing.
+func TestActionsAnswerSupervisorRoleTiers(t *testing.T) {
+	f := newFixture(t)
+	f.record("run-d", events.RunClaimed, map[string]any{"bead": "t-d", "title": "ship it", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-d", events.InputRequested, map[string]any{"question_id": "q-r1", "question": "Which region?"}, events.ActorWorker)
+	f.record("run-d", events.InputRequested, map[string]any{"question_id": "q-r2", "question": "Retry build?"}, events.ActorWorker)
+	f.record("run-d", events.InputRequested, map[string]any{
+		"question_id": "q-admin", "question": "Approve this deploy?",
+		events.InputRequestedAdminOnlyKey: true,
+	}, events.ActorWorker)
+	f.record("run-o", events.RunClaimed, map[string]any{"bead": "t-o", "title": "normal work", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-o", events.InputRequested, map[string]any{"question_id": "q-o1", "question": "Continue?"}, events.ActorWorker)
+	f.record("run-o", events.InputRequested, map[string]any{"question_id": "q-o2", "question": "Proceed?"}, events.ActorWorker)
+
+	f.beads.Records["t-d"] = beads.Bead("t-d", "ship it", beads.WithLabels([]string{"deploy"}))
+	f.beads.Records["t-o"] = beads.Bead("t-o", "normal work")
+	tracker := &showCounter{Fake: f.beads}
+	a := &Actions{Store: f.st, Beads: tracker, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+
+	wantCode := func(err error, want hubpb.ErrorCode) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("err = nil, want %v", want)
+		}
+		got, ok := ErrorCodeOf(err)
+		if !ok || got != want {
+			t.Fatalf("ErrorCodeOf(%v) = (%v, %v), want (%v, true)", err, got, ok, want)
+		}
+	}
+	question := func(run, id string) model.Question {
+		t.Helper()
+		board, err := f.st.LoadBoard()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range board.Runs[run].Questions {
+			if q.ID == id {
+				return q
+			}
+		}
+		t.Fatalf("%s has no question %s", run, id)
+		return model.Question{}
+	}
+
+	// 1. Supervisor (exact and mixed-case with whitespace) answers routine
+	// questions on a deploy-bead run without calling Beads.Show.
+	showsBefore := tracker.shows
+	if err := a.Answer("run-d", "q-r1", "us-east", "supervisor/main", "supervisor"); err != nil {
+		t.Fatalf("supervisor routine answer on deploy run = %v, want nil", err)
+	}
+	if err := a.Answer("run-d", "q-r2", "yes", "supervisor/main", " Supervisor "); err != nil {
+		t.Fatalf("mixed-case supervisor routine answer on deploy run = %v, want nil", err)
+	}
+	if tracker.shows != showsBefore {
+		t.Fatalf("supervisor routine answers called Beads.Show %d times, want 0", tracker.shows-showsBefore)
+	}
+	if q := question("run-d", "q-r1"); q.Pending() || *q.Answer != "us-east" || q.AnsweredBy != "supervisor/main" || q.AnsweredRole != "supervisor" {
+		t.Fatalf("q-r1 = %+v, want answered us-east by supervisor/main as supervisor", q)
+	}
+	if q := question("run-d", "q-r2"); q.Pending() || *q.Answer != "yes" || q.AnsweredBy != "supervisor/main" || q.AnsweredRole != " Supervisor " {
+		t.Fatalf("q-r2 = %+v, want answered yes by supervisor/main", q)
+	}
+
+	// 2. Supervisor answers routine questions on an ordinary run even while
+	// Beads.Show errors or a.Beads is nil.
+	f.beads.ShowErrors = map[string]error{"t-o": errors.New("bd is down")}
+	if err := a.Answer("run-o", "q-o1", "go", "supervisor/main", "supervisor"); err != nil {
+		t.Fatalf("supervisor answer while bd is down = %v, want nil", err)
+	}
+	a.Beads = nil
+	if err := a.Answer("run-o", "q-o2", "go", "supervisor/main", "supervisor"); err != nil {
+		t.Fatalf("supervisor answer with nil Beads = %v, want nil", err)
+	}
+
+	// 3. Supervisor is refused on an AdminOnly question and writes nothing.
+	a.Beads = tracker
+	f.beads.ShowErrors = nil
+	beforeAdmin, _ := os.ReadFile(f.st.JournalPath("run-d"))
+	wantCode(a.Answer("run-d", "q-admin", "yes", "supervisor/main", "supervisor"), hubpb.ErrorCode_ERROR_CODE_REFUSED)
+	if afterAdmin, _ := os.ReadFile(f.st.JournalPath("run-d")); string(afterAdmin) != string(beforeAdmin) || !question("run-d", "q-admin").Pending() {
+		t.Fatal("refused supervisor answer on admin-only question wrote the journal")
+	}
 }

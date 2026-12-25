@@ -515,18 +515,20 @@ func TestNewWorkerQuestionPushesARepoScopedWake(t *testing.T) {
 	wake := recv(t, supA.commands).GetWake()
 	if wake.GetFlow() != "question" || wake.GetKind() != "worker-question" || wake.GetTarget() != "q1" ||
 		field(t, wake.GetDetailsJson(), "severity") != "actionable" || field(t, wake.GetDetailsJson(), "bead") != "b1" ||
-		field(t, wake.GetDetailsJson(), "client_id") != worker.id() || field(t, wake.GetDetailsJson(), "repo_name") != "org/repo-a" {
-		t.Fatalf("pushed wake = %v, want an actionable worker-question for q1 of run r1 (bead b1)", wake)
+		field(t, wake.GetDetailsJson(), "client_id") != worker.id() || field(t, wake.GetDetailsJson(), "repo_name") != "org/repo-a" ||
+		field(t, wake.GetDetailsJson(), "admin_only") != false {
+		t.Fatalf("pushed wake = %v, want an actionable worker-question for q1 of run r1 (bead b1, admin_only=false)", wake)
 	}
 	if strings.Contains(wake.GetSummary()+wake.GetDetailsJson(), "hvs.ABCDEFGHIJKLMN") {
 		t.Fatalf("pushed wake leaks the token: %v", wake)
 	}
 
-	// A re-pushed question is not pushed again; only the new one is.
-	fleet.Questions = append(fleet.Questions, &hubpb.QuestionView{Run: "r1", QuestionId: "q2", Question: "Proceed?"})
+	// A re-pushed question is not pushed again; only the new one is (including admin_only).
+	fleet.Questions = append(fleet.Questions, &hubpb.QuestionView{Run: "r1", QuestionId: "q2", Question: "Proceed?", AdminOnly: true})
 	worker.pushState(&hubpb.RepoState{Board: &hubpb.BoardView{Fleet: fleet}})
-	if got := recv(t, supA.commands).GetWake().GetTarget(); got != "q2" {
-		t.Fatalf("second push woke for %q, want only the new q2", got)
+	wake2 := recv(t, supA.commands).GetWake()
+	if wake2.GetTarget() != "q2" || field(t, wake2.GetDetailsJson(), "admin_only") != true {
+		t.Fatalf("second push woke %v, want q2 with admin_only=true", wake2)
 	}
 
 	// The repo-scoped helper reaches only the supervisor covering the
@@ -537,5 +539,31 @@ func TestNewWorkerQuestionPushesARepoScopedWake(t *testing.T) {
 	}
 	if n, err := srv.SendSupervisorWakeForRepo(ctx, "", &hubpb.SupervisorWake{Flow: "question"}); err == nil {
 		t.Fatalf("wake for an unknown repository reached %d repo-scoped supervisors, want none", n)
+	}
+}
+
+func TestSupervisorConnectFlushesHeadersBeforeAnyMessage(t *testing.T) {
+	st := openTestStore(t)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	hub, closeHub, err := dialAs(base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	stream, err := hub.SupervisorConnect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&hubpb.SupervisorConnectRequest{
+		Body: &hubpb.SupervisorConnectRequest_Hello{Hello: supHello("sup-header-check")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	md, err := stream.Header()
+	if err != nil || md == nil || ctx.Err() != nil {
+		t.Fatalf("stream.Header() before any server message = (%v, %v), ctx.Err() = %v; want non-nil metadata and nil error", md, err, ctx.Err())
 	}
 }

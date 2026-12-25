@@ -76,6 +76,7 @@ const (
 	actionClearExhausted   = "run.clear_exhausted"
 	actionKillPane         = "pane.kill"
 	actionLeaseAbort       = "lease.abort"
+	actionQuestionAnswer   = "question.answer"
 )
 
 // Approval kinds the action routes create or act on.
@@ -2243,8 +2244,23 @@ func (s *Server) handleReleaseTrain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+const maxReleaseTrainCASAttempts = 5
+
+func laterThan(now, prev time.Time) time.Time {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC()
+	if !prev.IsZero() && !now.After(prev) {
+		return prev.UTC().Add(time.Microsecond)
+	}
+	return now
+}
+
 // openWindow moves rt to accepting-capabilities and approves its pending
-// release-train cards (the capability-window prompt).
+// release-train cards (the capability-window prompt). While either hold is
+// set, updated_by stays the hold's author so a run's hold never reads as a
+// person's.
 func (s *Server) openWindow(ctx context.Context, st hubstore.Store, rt hubstore.ReleaseTrain, by, note string) (hubstore.ReleaseTrain, error) {
 	now := s.auth.now()
 	pending, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: rt.HubRepoID, Status: hubstore.ApprovalPending, Kind: approvalKindReleaseTrain})
@@ -2257,18 +2273,33 @@ func (s *Server) openWindow(ctx context.Context, st hubstore.Store, rt hubstore.
 			return rt, err
 		}
 	}
-	rt.Mode, rt.PromptApprovalID, rt.UpdatedBy, rt.UpdatedAt = hubstore.ModeAcceptingCapabilities, "", by, now
-	if !rt.DeployHold && !rt.ReleaseHold {
-		rt.HoldReason = ""
+	hubRepoID := rt.HubRepoID
+	for attempt := 0; attempt < maxReleaseTrainCASAttempts; attempt++ {
+		if attempt > 0 {
+			rt, err = releaseTrain(ctx, st, hubRepoID)
+			if err != nil {
+				return rt, err
+			}
+		}
+		expectedUpdatedAt := rt.UpdatedAt
+		rt.Mode, rt.PromptApprovalID, rt.UpdatedAt = hubstore.ModeAcceptingCapabilities, "", laterThan(s.auth.now(), expectedUpdatedAt)
+		if !rt.DeployHold && !rt.ReleaseHold {
+			rt.UpdatedBy, rt.HoldReason = by, ""
+		}
+		err = st.UpsertReleaseTrainIfUpdatedAt(ctx, rt, expectedUpdatedAt)
+		if errors.Is(err, hubstore.ErrReleaseTrainConflict) {
+			continue
+		}
+		if err != nil {
+			return rt, err
+		}
+		s.publish(ChangeReleaseTrain, rt.HubRepoID)
+		if len(pending) > 0 {
+			s.publish(ChangeApprovals, rt.HubRepoID)
+		}
+		return rt, nil
 	}
-	if err := st.UpsertReleaseTrain(ctx, rt); err != nil {
-		return rt, err
-	}
-	s.publish(ChangeReleaseTrain, rt.HubRepoID)
-	if len(pending) > 0 {
-		s.publish(ChangeApprovals, rt.HubRepoID)
-	}
-	return rt, nil
+	return rt, hubstore.ErrReleaseTrainConflict
 }
 
 type releaseTrainOpenRequest struct {
@@ -2350,51 +2381,73 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		Detail: map[string]any{"deployHold": body.DeployHold, "releaseHold": body.ReleaseHold, "patchOnly": body.PatchOnly}}
 	unlock := s.lockReleaseState(repo.HubRepoID)
 	defer unlock()
-	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
-	if err != nil {
-		s.failInternal(w, r, ev, err)
-		return
+	var (
+		rt          hubstore.ReleaseTrain
+		prevHold    bool
+		prevReason  string
+		prevRelease bool
+		saved       bool
+	)
+	for attempt := 0; attempt < maxReleaseTrainCASAttempts; attempt++ {
+		var err error
+		rt, err = releaseTrain(r.Context(), st, repo.HubRepoID)
+		if err != nil {
+			s.failInternal(w, r, ev, err)
+			return
+		}
+		expectedUpdatedAt := rt.UpdatedAt
+		prevHold, prevReason, prevRelease = rt.DeployHold, rt.HoldReason, rt.ReleaseHold
+		if body.DeployHold != nil {
+			rt.DeployHold = *body.DeployHold
+		}
+		if body.ReleaseHold != nil {
+			rt.ReleaseHold = *body.ReleaseHold
+		}
+		if body.PatchOnly != nil {
+			rt.Mode = hubstore.ModePatchOnly
+		}
+		switch {
+		case body.Reason != "":
+			rt.HoldReason = body.Reason
+		case !rt.DeployHold && !rt.ReleaseHold && rt.Mode != hubstore.ModePatchOnly:
+			rt.HoldReason = ""
+		}
+		// A release hold a person sets or changes has no run-scoped exception
+		// (design §9): the call clears hold_run_id and makes the person the
+		// row's author, in one write so a failure leaves no exception behind.
+		// A call that does not change release_hold (e.g. deploy_hold or
+		// patchOnly:true) while a release run holds the train leaves the run's
+		// hold its own (hold_run_id and updated_by kept; the person is
+		// audited), so the run's rollback is not stopped as if a person held it
+		// (lotan-cxpa7.25 N4). The row's hold_reason stays the run's too; the
+		// person's reason is kept in their audit event.
+		// With release control off the route is as before it: every call makes
+		// the hold the person's.
+		holdRunID, err := st.GetReleaseTrainHoldRunID(r.Context(), repo.HubRepoID)
+		if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+			s.failInternal(w, r, ev, err)
+			return
+		}
+		runsHold := s.releaseControlEnabled(repo) && prevRelease && holdRunID != "" && body.ReleaseHold == nil
+		if runsHold {
+			rt.HoldReason = prevReason
+		} else {
+			holdRunID, rt.UpdatedBy = "", actor(r)
+		}
+		rt.UpdatedAt = laterThan(s.auth.now(), expectedUpdatedAt)
+		err = st.UpsertReleaseTrainRunHoldIfUpdatedAt(r.Context(), rt, holdRunID, expectedUpdatedAt)
+		if errors.Is(err, hubstore.ErrReleaseTrainConflict) {
+			continue
+		}
+		if err != nil {
+			s.failInternal(w, r, ev, err)
+			return
+		}
+		saved = true
+		break
 	}
-	prevHold, prevReason, prevRelease := rt.DeployHold, rt.HoldReason, rt.ReleaseHold
-	if body.DeployHold != nil {
-		rt.DeployHold = *body.DeployHold
-	}
-	if body.ReleaseHold != nil {
-		rt.ReleaseHold = *body.ReleaseHold
-	}
-	if body.PatchOnly != nil {
-		rt.Mode = hubstore.ModePatchOnly
-	}
-	switch {
-	case body.Reason != "":
-		rt.HoldReason = body.Reason
-	case !rt.DeployHold && !rt.ReleaseHold && rt.Mode != hubstore.ModePatchOnly:
-		rt.HoldReason = ""
-	}
-	// A release hold a person sets or changes has no run-scoped exception
-	// (design §9): the call clears hold_run_id and makes the person the
-	// row's author, in one write so a failure leaves no exception behind.
-	// A call that only sets or lifts deploy_hold while a release run holds
-	// the train leaves the run's hold its own (hold_run_id and updated_by
-	// kept; the person is audited), so the run's rollback is not stopped as
-	// if a person held it (lotan-cxpa7.25 N4). The row's hold_reason stays
-	// the run's too; the person's reason is kept in their audit event.
-	// With release control off the route is as before it: every call makes
-	// the hold the person's.
-	holdRunID, err := st.GetReleaseTrainHoldRunID(r.Context(), repo.HubRepoID)
-	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
-		s.failInternal(w, r, ev, err)
-		return
-	}
-	runsHold := s.releaseControlEnabled(repo) && prevRelease && holdRunID != "" && body.ReleaseHold == nil && body.PatchOnly == nil
-	if runsHold {
-		rt.HoldReason = prevReason
-	} else {
-		holdRunID, rt.UpdatedBy = "", actor(r)
-	}
-	rt.UpdatedAt = s.auth.now()
-	if err := st.UpsertReleaseTrainRunHold(r.Context(), rt, holdRunID); err != nil {
-		s.failInternal(w, r, ev, err)
+	if !saved {
+		s.failInternal(w, r, ev, hubstore.ErrReleaseTrainConflict)
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
@@ -2823,15 +2876,86 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
 		}
 	}
+	// When Vault pre-flight runs, re-read live release ownership, deploy_hold,
+	// release_hold, and blanket grant right after pre-flight and before token
+	// mint / adapter exec. Recheck may only take authority away.
+	req.RecheckAuth = func(rctx context.Context) (bool, bool, error) {
+		clearBlanket := func() {
+			blanket = nil
+			delete(detail, "decidedBy")
+			delete(detail, "grantId")
+		}
+		if !isAdmin(r) {
+			owner, oerr := st.GetReleaseOwner(rctx, repo.HubRepoID)
+			switch {
+			case errors.Is(oerr, hubstore.ErrNotFound):
+			case oerr != nil:
+				clearBlanket()
+				return false, false, fmt.Errorf("%w: %w", errDeployRecheckOwnerUnreadable, oerr)
+			case owner.OwnerRole == RoleAdmin && !isReleaseOwner(r.Context(), owner):
+				clearBlanket()
+				return false, false, &deployRecheckOwnerConflictError{owner: owner}
+			}
+		}
+		freshRT, rerr := releaseTrain(rctx, st, repo.HubRepoID)
+		if rerr != nil {
+			clearBlanket()
+			return false, false, fmt.Errorf("%w: %w", errDeployRecheckInternal, rerr)
+		}
+		if held.DeployHold && !freshRT.DeployHold {
+			freshRT = held
+		}
+		rt = freshRT
+		if rt.DeployHold {
+			clearBlanket()
+			return true, false, nil
+		}
+		if blanket == nil {
+			return false, false, nil
+		}
+		freshBlanket, berr := s.liveBlanketGrant(rctx, st, repo.HubRepoID, rejected)
+		if berr != nil {
+			clearBlanket()
+			return false, false, fmt.Errorf("%w: %w", errDeployRecheckInternal, berr)
+		}
+		switch {
+		case freshBlanket == nil:
+			clearBlanket()
+			return false, false, nil
+		case rt.ReleaseHold:
+			detail["blanketRefused"] = "release_hold is set"
+			clearBlanket()
+			return false, false, nil
+		}
+		blanket = freshBlanket
+		detail["grantId"] = blanket.GrantID
+		return false, true, nil
+	}
 	res, err := s.opts.Deployer.Execute(r.Context(), req)
-	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
+	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && blanket != nil && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
 		s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
 	}
 	var (
-		failed *hubdeploy.FailedError
-		pfErr  *hubdeploy.VaultPreflightError
+		failed        *hubdeploy.FailedError
+		pfErr         *hubdeploy.VaultPreflightError
+		ownerConflict *deployRecheckOwnerConflictError
 	)
 	switch {
+	case errors.Is(err, errDeployRecheckInternal):
+		s.failInternal(w, r, ev, err)
+		return
+	case errors.Is(err, errDeployRecheckOwnerUnreadable):
+		s.log.Warn("release owner record unreadable", "repo", repo.HubRepoID, "err", err)
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
+		return
+	case errors.As(err, &ownerConflict):
+		msg := fmt.Sprintf("release for %s is owned by %s", repo.HubRepoID, ownerConflict.owner.OwnerName)
+		if ownerConflict.owner.Note != "" {
+			msg += " (" + ownerConflict.owner.Note + ")"
+		}
+		detail["ownerName"] = ownerConflict.owner.OwnerName
+		s.deny(w, r, ev, http.StatusConflict, codeReleaseOwnedByOther, msg)
+		return
 	case errors.Is(err, hubdeploy.ErrDeployHold):
 		msg := "deploy_hold is set for " + repo.HubRepoID
 		if rt.HoldReason != "" {
@@ -2921,8 +3045,8 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if body.BeadID != "" {
 		if bw, berr := s.beadWriter(repo); berr == nil {
 			msg := fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))
-			if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket {
-				msg += fmt.Sprintf(" under blanket deploy authorization (grant %s)", req.BlanketGrantID)
+			if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && blanket != nil {
+				msg += fmt.Sprintf(" under blanket deploy authorization (grant %s)", blanket.GrantID)
 			}
 			if nerr := bw.Note(body.BeadID, msg); nerr != nil {
 				s.log.Warn("deploy bead note failed", "bead", body.BeadID, "err", nerr)
@@ -2931,6 +3055,29 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusOK, out)
+}
+
+// errDeployRecheckInternal wraps a store read error from post-preflight auth
+// recheck so handleDeploy answers HTTP 500 via failInternal without echoing
+// database error text.
+var errDeployRecheckInternal = errors.New("deploy auth recheck internal error")
+
+// errDeployRecheckOwnerUnreadable wraps a release-owner read error for a
+// non-admin caller during post-preflight auth recheck (HTTP 503).
+var errDeployRecheckOwnerUnreadable = errors.New("release owner record is unreadable")
+
+// deployRecheckOwnerConflictError records that an admin took release ownership
+// during Vault pre-flight while a non-admin caller was deploying (HTTP 409).
+type deployRecheckOwnerConflictError struct {
+	owner hubstore.ReleaseOwner
+}
+
+func (e *deployRecheckOwnerConflictError) Error() string {
+	msg := fmt.Sprintf("release is owned by %s", e.owner.OwnerName)
+	if e.owner.Note != "" {
+		msg += " (" + e.owner.Note + ")"
+	}
+	return msg
 }
 
 // blanketSettledCard reports whether a is a deploy card the deploy flow

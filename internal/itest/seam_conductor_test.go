@@ -247,7 +247,7 @@ func newCondWorld(t *testing.T, ctx context.Context, o condOpts) *condWorld {
 	var paths struct {
 		StateDir string `json:"effective_state_dir"`
 	}
-	res := e.Lotan(ctx, "--json", "config", "--paths")
+	res := e.Run(ctx, e.Repo, bins.ReleaseLotan, "--json", "config", "--paths")
 	if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &paths) != nil || paths.StateDir == "" {
 		t.Fatalf("lotan --json config --paths: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 	}
@@ -954,9 +954,12 @@ func TestITCond03TickIdempotencyCrashReplay(t *testing.T) {
 func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
-		ID:        "IT-COND-04",
-		Boundary:  "conductor",
-		SpecRefs:  []string{"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`"},
+		ID:       "IT-COND-04",
+		Boundary: "conductor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
+			"openspec/specs/lotan/throttling/spec.md#Two-tier disk space and inode guardrails with hysteresis",
+		},
 		Invariant: "concurrency:refresh-hold-defers-worktree-sync",
 	})
 	w := newCondWorld(t, ctx, condOpts{
@@ -1036,6 +1039,10 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 	if err := json.Unmarshal([]byte(w.must(t, 0, "--json", "status").Stdout), &status); err != nil || status.Runs[0].RefreshHeld {
 		t.Fatalf("status after clearing = %+v (err %v), want no hold", status.Runs, err)
 	}
+	// Formerly IT-COND-08 (invariant resilience:disk-hold-spares-live-pane).
+	t.Run("disk_hold", func(t *testing.T) {
+		runITCond08DiskHoldReclaimsFirstAndSparesLivePane(t, ctx)
+	})
 }
 
 // ---- IT-COND-01 (drain-epic attribute) ---------------------------------------
@@ -1325,7 +1332,7 @@ func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context)
 	}
 }
 
-// ---- IT-COND-08 --------------------------------------------------------------
+// ---- IT-COND-08 (folded into IT-COND-04) ------------------------------------
 
 // condDiskTick is `lotan --json tick` with the rejections the disk hold shows
 // up as.
@@ -1397,13 +1404,7 @@ func (w *condWorld) diskStatus(t testing.TB) diskStatus {
 	return st.Disk
 }
 
-func TestITCond08DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:        "IT-COND-08",
-		Boundary:  "conductor",
-		Invariant: "resilience:disk-hold-spares-live-pane",
-	})
+func runITCond08DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T, ctx context.Context) {
 	w := newCondWorld(t, ctx, condOpts{
 		beads: []BdBead{
 			condBead("live-1", "A pane that must outlive the disk hold", "task", ""),
@@ -1496,8 +1497,9 @@ func TestITCond08DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T) {
 	}
 	requireSpared("while the hold persisted")
 
-	// 4. Free space is at A. A hard floor of 0.9A with a 0.2A hysteresis is
-	// recovered (A >= 0.9A) but not past hysteresis (A < 1.1A): the hold stays.
+	// 4. Free space is at A. A hard floor of 0.25A with a 1.0A hysteresis is
+	// recovered (A >= 0.25A) but not past hysteresis (A < 1.25A): the hold stays.
+	// Wide margins avoid flakes when parallel tests move real free space.
 	var avail uint64
 	for i, m := range w.diskStatus(t).Mounts {
 		if i == 0 || m.AvailBytes < avail {
@@ -1514,11 +1516,11 @@ func TestITCond08DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T) {
 		return thrDiskConfig(map[string]string{
 			"recovery_hysteresis_inode_percent": "0",
 			"soft_min_free_gib":                 gib(2),
-			"hard_min_free_gib":                 gib(0.9),
+			"hard_min_free_gib":                 gib(0.25),
 			"recovery_hysteresis_gib":           gib(hysteresis),
 		})
 	}
-	w.setDiskConfig(t, band(0.2))
+	w.setDiskConfig(t, band(1.0))
 	inBand := w.diskTick(t)
 	if !inBand.held("held-1") || inBand.has("disk-hold-cleared", "", "") || w.claimCalls("held-1") != 0 {
 		t.Fatalf("tick inside the hysteresis band: rejections %+v, actions %s; want the hold kept", inBand.Rejections, inBand.kinds())
@@ -1528,9 +1530,9 @@ func TestITCond08DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T) {
 	}
 	requireSpared("inside the hysteresis band")
 
-	// 5. With the hysteresis down to 0.05A, free space is past floor plus
-	// hysteresis: the hold clears and the waiting bead spawns in that tick.
-	w.setDiskConfig(t, band(0.05))
+	// 5. With the hysteresis down to 0.1A (clear threshold 0.35A), free space is
+	// well past floor plus hysteresis: the hold clears and the waiting bead spawns in that tick.
+	w.setDiskConfig(t, band(0.1))
 	cleared := w.diskTick(t)
 	if !cleared.has("disk-hold-cleared", "", "") || !cleared.has("spawned", "held-1", "") {
 		t.Fatalf("tick past the hysteresis: %s, want the hold cleared and held-1 spawned", cleared.kinds())

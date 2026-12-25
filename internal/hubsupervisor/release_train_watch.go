@@ -30,6 +30,7 @@ type ReleaseTrainStore interface {
 	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
 	ReleaseTrainReader
 	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
+	UpsertReleaseTrainIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, expectedUpdatedAt time.Time) error
 }
 
 // ReleaseTrainWatcher returns a repository to patch-only when it publishes a
@@ -140,23 +141,33 @@ func (w *ReleaseTrainWatcher) enterPatchOnly(ctx context.Context, hubRepoID, tag
 	if w.Lock != nil {
 		defer w.Lock(hubRepoID)()
 	}
-	rt, err := releaseTrain(ctx, w.Store, hubRepoID)
-	if err != nil {
-		return rt, false, err
+	var lastRT hubstore.ReleaseTrain
+	for attempt := 0; attempt < maxReleaseTrainCASAttempts; attempt++ {
+		rt, err := releaseTrain(ctx, w.Store, hubRepoID)
+		if err != nil {
+			return rt, false, err
+		}
+		lastRT = rt
+		if tag == rt.LastMajorTag || !newerRelease(tag, rt.LastMajorTag) {
+			return rt, false, nil
+		}
+		expectedUpdatedAt := rt.UpdatedAt
+		next := rt
+		next.HubRepoID, next.LastMajorTag, next.PromptApprovalID = hubRepoID, tag, ""
+		next.Mode, next.UpdatedAt = hubstore.ModePatchOnly, laterThan(now, expectedUpdatedAt)
+		if !rt.DeployHold && !rt.ReleaseHold {
+			next.UpdatedBy = actor
+		}
+		err = w.Store.UpsertReleaseTrainIfUpdatedAt(ctx, next, expectedUpdatedAt)
+		if errors.Is(err, hubstore.ErrReleaseTrainConflict) {
+			continue
+		}
+		if err != nil {
+			return rt, false, fmt.Errorf("entering patch-only: %w", err)
+		}
+		return rt, true, nil
 	}
-	if tag == rt.LastMajorTag || !newerRelease(tag, rt.LastMajorTag) {
-		return rt, false, nil
-	}
-	next := rt
-	next.HubRepoID, next.LastMajorTag, next.PromptApprovalID = hubRepoID, tag, ""
-	next.Mode, next.UpdatedAt = hubstore.ModePatchOnly, now
-	if !rt.DeployHold && !rt.ReleaseHold {
-		next.UpdatedBy = actor
-	}
-	if err := w.Store.UpsertReleaseTrain(ctx, next); err != nil {
-		return rt, false, fmt.Errorf("entering patch-only: %w", err)
-	}
-	return rt, true, nil
+	return lastRT, false, fmt.Errorf("entering patch-only: %w", hubstore.ErrReleaseTrainConflict)
 }
 
 // releaseVersion reads major and minor from a release tag.

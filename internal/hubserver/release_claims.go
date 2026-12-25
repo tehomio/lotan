@@ -420,6 +420,7 @@ const (
 	// run view never shows it.
 	ReleaseStepNonceHashKey = "nonce_hash"
 	ReleaseStepClaimKey     = "claim"
+	ReleaseStepClaimHeldKey = "claim_held"
 	ReleaseStepPlanKey      = "plan"
 	ReleaseStepResultKey    = "result"
 )
@@ -783,7 +784,9 @@ func (s *Server) releaseRunAtStep(w http.ResponseWriter, r *http.Request, c rele
 		s.fail(w, r, c.ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
 		return false
 	case owner.OwnerRole == RoleAdmin:
-		s.deny(w, r, c.ev, http.StatusConflict, codeReleaseOwnedByOther, fmt.Sprintf("release for %s is owned by %s", c.run.HubRepoID, owner.OwnerName))
+		why := fmt.Sprintf("release for %s is owned by %s", c.run.HubRepoID, owner.OwnerName)
+		s.recordClaimHeld(r.Context(), c, why)
+		s.deny(w, r, c.ev, http.StatusConflict, codeReleaseOwnedByOther, why)
 		return false
 	}
 	code, why, err := s.releaseClaimHeld(r.Context(), c)
@@ -792,10 +795,22 @@ func (s *Server) releaseRunAtStep(w http.ResponseWriter, r *http.Request, c rele
 		s.fail(w, r, c.ev, http.StatusServiceUnavailable, "unavailable", "reading the release's holds and plans: "+err.Error())
 		return false
 	case why != "":
+		s.recordClaimHeld(r.Context(), c, why)
 		s.deny(w, r, c.ev, http.StatusConflict, code, why)
 		return false
 	}
 	return true
+}
+
+// recordClaimHeld stamps ReleaseStepClaimHeldKey into c.step's detail_json while
+// leaving the step dispatched, so the release controller knows the dispatched job's
+// claim was refused under a hold and can reset and re-dispatch it once the hold lifts.
+func (s *Server) recordClaimHeld(ctx context.Context, c releaseStepCtx, why string) {
+	detail, err := mergeStepDetail(c.step.DetailJSON, map[string]any{ReleaseStepClaimHeldKey: why})
+	if err != nil {
+		return
+	}
+	_ = c.st.TransitionReleaseStepStatus(ctx, c.step.StepID, hubstore.ReleaseStepDispatched, hubstore.ReleaseStepDispatched, c.step.ExternalRef, detail, s.auth.now())
 }
 
 // releaseClaimHeld is why a person's decision taken after the dispatch stops

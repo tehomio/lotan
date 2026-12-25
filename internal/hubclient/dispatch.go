@@ -59,7 +59,7 @@ func (s *session) handle(ctx context.Context, req *hubpb.Request) *hubpb.Reply {
 			return errorReply(errNoActions)
 		}
 		a := k.AnswerQuestion
-		err := o.Actions.Answer(a.GetRun(), a.GetQuestionId(), a.GetText())
+		err := o.Actions.Answer(a.GetRun(), a.GetQuestionId(), a.GetText(), a.GetActor(), a.GetRole())
 		return result(err, &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}})
 	case *hubpb.Request_RequestResearch:
 		if o.Actions == nil {

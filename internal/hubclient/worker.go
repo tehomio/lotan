@@ -246,28 +246,19 @@ func (s *session) vaultProbeLoop(ctx context.Context) {
 					if errors.Is(claim.Err, worker.ErrVaultProbeTooLarge) {
 						msg = "vault probe request exceeds size cap"
 					}
-					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
-						ErrorCode:    vaultProbeErrorCode(hubpb.ErrorCode_ERROR_CODE_INVALID),
-						ErrorMessage: msg,
-					})
+					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, vaultProbeErrorResponse(hubpb.ErrorCode_ERROR_CODE_INVALID, msg))
 					claim.Remove()
 					continue
 				}
 				if claim.Request.LeaseID != lease.LeaseID {
-					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
-						ErrorCode:    vaultProbeErrorCode(hubpb.ErrorCode_ERROR_CODE_REFUSED),
-						ErrorMessage: "lease_id does not match held lease",
-					})
+					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, vaultProbeErrorResponse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "lease_id does not match held lease"))
 					claim.Remove()
 					continue
 				}
 				select {
 				case sem <- struct{}{}:
 				case <-ctx.Done():
-					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
-						ErrorCode:    vaultProbeErrorCode(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE),
-						ErrorMessage: "hub session ended before vault probe started",
-					})
+					_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, vaultProbeErrorResponse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "hub session ended before vault probe started"))
 					claim.Remove()
 					return
 				}
@@ -298,10 +289,7 @@ func (s *session) vaultProbeLoop(ctx context.Context) {
 func (s *session) relayVaultProbe(ctx context.Context, lease worker.HeldLeaseDir, claim worker.ClaimedVaultProbe, timeout time.Duration) {
 	defer claim.Remove()
 	writeErr := func(code hubpb.ErrorCode, msg string) {
-		_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, worker.VaultProbeIPCResponse{
-			ErrorCode:    vaultProbeErrorCode(code),
-			ErrorMessage: msg,
-		})
+		_ = worker.WriteVaultProbeResponse(lease.RunDir, claim.RequestID, vaultProbeErrorResponse(code, msg))
 	}
 
 	ch, ok := s.registerVaultProbe(claim.RequestID)
@@ -345,12 +333,18 @@ func (s *session) relayVaultProbe(ctx context.Context, lease worker.HeldLeaseDir
 	}
 }
 
+func vaultProbeErrorResponse(code hubpb.ErrorCode, msg string) worker.VaultProbeIPCResponse {
+	errCode := vaultProbeErrorCode(code)
+	return worker.VaultProbeIPCResponse{
+		ErrorCode:    errCode,
+		Reason:       worker.VaultProbeErrorReason(errCode, msg),
+		ErrorMessage: msg,
+	}
+}
+
 func vaultProbeIPCResponseFromProto(resp *hubpb.VaultProbeResponse) worker.VaultProbeIPCResponse {
 	if resp.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNSPECIFIED {
-		return worker.VaultProbeIPCResponse{
-			ErrorCode:    vaultProbeErrorCode(resp.GetErrorCode()),
-			ErrorMessage: sanitizeVaultProbeError(resp.GetErrorMessage()),
-		}
+		return vaultProbeErrorResponse(resp.GetErrorCode(), sanitizeVaultProbeError(resp.GetErrorMessage()))
 	}
 	return worker.VaultProbeIPCResponse{
 		Result: worker.VaultProbeIPCResult{

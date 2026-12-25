@@ -849,8 +849,13 @@ and `lotan supervisor deploy run --preflight-secret ... [--preflight-auto-seed]`
 call `lotan-server`'s `/api/v1/repos/{repoId}/vault/*` and `/deploy` endpoints
 without touching local `vault` binaries or token files and with zero secret
 echo, while bare `lotan supervisor vault [--json]` keeps its local
-`lotan.supervisor.vault/v1` plugin output. See
-[Hub-mediated Vault pre-flight, mechanical seeding, and worker probes](./scheduler-web.md#hub-mediated-vault-pre-flight-mechanical-seeding-and-worker-probes).
+`lotan.supervisor.vault/v1` plugin output. Hub-leased worker panes use
+`lotan vault probe --json`, which reports a stable `reason` field on refusals
+(`not-configured`, `path-not-allowed`, `unavailable`, `refused`, `invalid`,
+`unsupported`). See
+[Hub-mediated Vault pre-flight, mechanical seeding, and worker probes](./scheduler-web.md#hub-mediated-vault-pre-flight-mechanical-seeding-and-worker-probes)
+for KV-v2/expiry/seeding semantics, emergency pre-flight bypass during a Vault
+outage, and `0.27.2` rollback config compatibility.
 
 **Deterministic flows.** `lotan supervisor run` also runs eight Go flows (`closeout`,
 `renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `defects`, `security`) for the plugins that are
@@ -1573,7 +1578,16 @@ severity and `condition_rank`, and the union of the `at_risk` classes. A flow
 that reports a cause cleared (`Env.Clear`) closes the records with that
 cause. An operator's answer (`escalation answer`, or the Hub's answer
 command) marks the record `answered` and is remembered by subject for 30
-days, through a dismissal: a later wake or record on that subject stays quiet
+days, through a dismissal. The answerer and role the Hub authenticated are
+kept with the answer (`answered_by`, `answer_role`), pushed to the Hub on
+`SupervisorEscalation` (`answered_by`, `answer_role`, `answer_information_only`),
+and carried to any record
+the memory reattaches to; an answer from any role but admin is marked
+`answer_information_only` and authorizes no privileged action. Re-answering
+that record locally with `lotan supervisor escalation answer` preserves an
+existing `answered_by`, `answer_role` and `answer_information_only` mark rather
+than clearing it; an admin overrides an operator's answer through the Hub. With the
+memory, a later wake or record on that subject stays quiet
 (logged, no LLM wake) unless its state is worse (higher severity, a new
 `at_risk` class, a higher alert severity or `condition_rank`), which reopens
 it `needs_decision` with `what_changed` and one wake tagged `[worsened]`. A
@@ -1847,7 +1861,20 @@ when no supervisor with that id is running. `lotan supervisor answer --client
 CLIENT_ID [--run RUN] --question-id QID --answer TEXT` answers a remote
 repository's pending `lotan ask` question through the Hub (`[server] enabled =
 true`); a scheduler question omits `--run`. A local repository's question is
-answered with `lotan --repo ROOT answer` as usual.
+answered with `lotan --repo ROOT answer` as usual. Inside the supervisor runtime
+(`LOTAN_SUPERVISOR_RUNTIME=1`), `lotan answer` writes `role = "supervisor"` and
+refuses `--admin-only` questions without touching the journal, and `lotan
+supervisor answer` refuses `--admin-only` questions before relaying regardless
+of the Hub credential in use (including admin-token fallback) and reopens any
+matching `answered` question escalation to `needs_decision` with direct-answer
+guidance when refused locally or by the Hub (HTTP `403` or `409` with error code
+`refused`) only while the question is still pending in Hub state (re-reading Hub
+state after the refusal and failing open to reopen if that read fails; not-pending
+replies are HTTP `409` `refused` per the Hub answer spec and do not reopen once
+the question is gone from state, nor do transient `409` `client-offline` replies). The
+`supervisor` role is allowed on routine (non-`admin_only`) worker questions
+without a tracker read, is refused on `admin_only` questions, and never approves
+a deploy.
 
 `lotan supervisor escalation` keeps the supervisor's open escalations in the
 runtime state (`lotan.supervisor.escalations/v1` for `list`,
@@ -1876,7 +1903,10 @@ supervisor is needed:
 - `answer --text TEXT [--chore-bead BEAD_ID] ESCALATION_ID` records an
   operator's answer: the record turns `answered` and its subject stays quiet
   until its state gets worse (`--chore-bead` is kept with the answer as
-  metadata).
+  metadata). When the record or its subject memory already carries a Hub
+  answerer and role, local `escalation answer` preserves that attribution and
+  its `information only` mark; clearing an operator's `information only` mark
+  requires an admin answer through the Hub.
 - `resolve [--reason TEXT] [--cause-gone] ESCALATION_ID` closes an open
   record into `recently_closed`; `--cause-gone` also forgets its subject's
   answer, so a recurrence is a new episode.
@@ -1922,11 +1952,12 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
 - **Questions are triaged first:** a new pending question does not open a pane
   at once. It first wakes the supervisor LLM with a structured
   `lotan.supervisor.question/v1` wake (repo, client id, run, bead, question id,
-  question text and options, inside `<untrusted-question-data>`). The LLM
+  question text, options and `admin_only`, inside `<untrusted-question-data>`). The LLM
   answers routine and safe reversible unblock questions itself, which closes the
   question with no pane ever opening, or runs `lotan supervisor question escalate
   --reason "<why operator is needed>" QUESTION_ID`, which opens the pane on the
-  next pass with that reason attached. While prompt panes or question triage are
+  next pass with that reason attached; `admin_only` questions cannot be answered
+  by the supervisor and must be escalated for an admin to answer directly. While prompt panes or question triage are
   active, the status collector suppresses duplicate `status:question:*` wakes so
   every question goes through this structured triage path once. The pane also
   opens when `question_triage_timeout_seconds` (240) pass after the wake was
@@ -1940,7 +1971,11 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
   the prompt directory. A question triage hands to the operator becomes a
   `needs_decision` escalation (flow `question`, kind `worker-question`, target
   the question id, action `reply`), resolved automatically once the question is
-  answered.
+  answered. For an `admin_only` question, the escalation guides an admin to
+  answer the question directly in the Hub Questions view (or locally with
+  `lotan answer`), answering the escalation card itself is refused, and any
+  still-pending `admin_only` question whose escalation was marked `answered` is
+  reopened to `needs_decision`.
 
 - **When panes open:** only when the backend is an explicit choice: `[supervisor]
   multiplexer` or `[multiplexer] backend` names one (outside a repository the

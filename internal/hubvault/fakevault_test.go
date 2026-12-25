@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const fakeServerToken = "root-token-secret"
@@ -47,8 +48,12 @@ type fakeVault struct {
 	kv               map[string]*fakeKVv2Entry
 	aclPolicies      map[string]string
 	authRoles        map[string]map[string]any
+	mountInfo        map[string]map[string]any
+	mountsStatus     map[string]int
 	rawHandlers      map[string]http.HandlerFunc
 	casFailOnce      bool
+	writes           int
+	now              func() time.Time
 }
 
 type mintedToken struct{ token, accessor string }
@@ -56,13 +61,15 @@ type mintedToken struct{ token, accessor string }
 func newFakeVault(t *testing.T) *fakeVault {
 	t.Helper()
 	v := &fakeVault{
-		renewable:   true,
-		revoked:     map[string]bool{},
-		denyPaths:   map[string]bool{},
-		kv:          map[string]*fakeKVv2Entry{},
-		aclPolicies: map[string]string{},
-		authRoles:   map[string]map[string]any{},
-		rawHandlers: map[string]http.HandlerFunc{},
+		renewable:    true,
+		revoked:      map[string]bool{},
+		denyPaths:    map[string]bool{},
+		kv:           map[string]*fakeKVv2Entry{},
+		aclPolicies:  map[string]string{},
+		authRoles:    map[string]map[string]any{},
+		mountInfo:    map[string]map[string]any{},
+		mountsStatus: map[string]int{},
+		rawHandlers:  map[string]http.HandlerFunc{},
 	}
 	v.Server = httptest.NewServer(http.HandlerFunc(v.serve))
 	t.Cleanup(v.Close)
@@ -184,6 +191,35 @@ func (v *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Mount info: GET /v1/sys/internal/ui/mounts/<mount>/<subpath>
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/"); ok && r.Method == http.MethodGet {
+		mount := rest
+		if m, _, cut := strings.Cut(rest, "/metadata/"); cut {
+			mount = m
+		} else if m, _, cut := strings.Cut(rest, "/data/"); cut {
+			mount = m
+		} else if m, _, cut := strings.Cut(rest, "/"); cut {
+			mount = m
+		}
+		if st, ok := v.mountsStatus[mount]; ok {
+			w.WriteHeader(st)
+			_, _ = w.Write([]byte(`{"errors":["mount check error"]}`))
+			return
+		}
+		if info, ok := v.mountInfo[mount]; ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": info})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"path":    mount + "/",
+				"type":    "kv",
+				"options": map[string]string{"version": "2"},
+			},
+		})
+		return
+	}
+
 	// ACL policies: GET /v1/sys/policies/acl/<name>
 	if polName, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/policies/acl/"); ok && r.Method == http.MethodGet {
 		raw, exists := v.aclPolicies[polName]
@@ -255,8 +291,16 @@ func (v *fakeVault) serveKVDataLocked(w http.ResponseWriter, method, coord strin
 			return
 		}
 		var data any = sec.data
-		if sec.destroyed || sec.deletionTime != "" {
+		now := time.Now
+		if v.now != nil {
+			now = v.now
+		}
+		if sec.destroyed {
 			data = nil
+		} else if dt := strings.TrimSpace(sec.deletionTime); dt != "" {
+			if t, err := time.Parse(time.RFC3339Nano, dt); err == nil && !t.After(now()) {
+				data = nil
+			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": map[string]any{
@@ -269,6 +313,7 @@ func (v *fakeVault) serveKVDataLocked(w http.ResponseWriter, method, coord strin
 			},
 		})
 	case http.MethodPost:
+		v.writes++
 		curVer := 0
 		if sec, ok := v.kv[coord]; ok {
 			curVer = sec.version

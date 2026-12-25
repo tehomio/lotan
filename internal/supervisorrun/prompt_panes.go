@@ -32,6 +32,9 @@ var ErrPromptListUnsupported = errors.New("supervisor prompt panes cannot be lis
 type PendingQuestion struct {
 	RepoID, RepoRoot, ClientID, RunID, BeadID, QuestionID, Question, AskedBy string
 	Options                                                                  []string
+	// AdminOnly marks a question that only an admin may answer; the supervisor
+	// cannot answer or relay it.
+	AdminOnly bool
 	// EscalationReason is the supervisor LLM's brief reason for handing the
 	// question to the operator, when set by `supervisor question escalate --reason`.
 	EscalationReason string
@@ -131,6 +134,9 @@ type PromptPaneRecord struct {
 	// launcher) opened for the question in place of a pane; it is resolved
 	// with the question.
 	EscalationID string `json:"escalation_id,omitempty"`
+	// AdminOnly records that the tracked question may only be answered by an
+	// admin, not relayed through the supervisor or its escalation card.
+	AdminOnly bool `json:"admin_only,omitempty"`
 }
 
 // QuestionPromptKey is the prompt key of a question.
@@ -237,7 +243,12 @@ func (r *Runner) promptPass(ctx context.Context) {
 			if _, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item, rec)); err != nil {
 				r.cfg.Logf("prompt panes: %s: write prompt file: %s", key, scrubbedHarnessError(err.Error()))
 			}
-			_ = r.savePromptRecord(tracked, PromptPaneRecord{Key: key, PaneID: pane, Kind: item.kind, LaunchedAt: r.clock.Now().UTC(), Spawns: 1})
+			adopted := PromptPaneRecord{Key: key, PaneID: pane, Kind: item.kind, LaunchedAt: r.clock.Now().UTC(), Spawns: 1}
+			if item.q != nil {
+				adopted.QuestionID = item.q.QuestionID
+				adopted.AdminOnly = item.q.AdminOnly
+			}
+			_ = r.savePromptRecord(tracked, adopted)
 		case pending && rec.PaneID == "" && !rec.GaveUp:
 			rec.PaneID = pane
 			if inTriage(tracked[key]) {
@@ -273,6 +284,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 			rec = PromptPaneRecord{Key: key, Kind: item.kind}
 			if item.q != nil {
 				rec.QuestionID = item.q.QuestionID
+				rec.AdminOnly = item.q.AdminOnly
 				if r.triageAvailable() {
 					r.startTriage(ctx, tracked, key, item, rec)
 					continue
@@ -292,8 +304,12 @@ func (r *Runner) promptPass(ctx context.Context) {
 			continue
 		}
 		if headless {
-			if rec.EscalationID == "" && item.q != nil {
-				r.handToOperator(ctx, tracked, key, item, rec, "question awaits the operator")
+			if item.q != nil {
+				if rec.EscalationID == "" {
+					r.handToOperator(ctx, tracked, key, item, rec, "question awaits the operator")
+				} else if item.q.AdminOnly {
+					r.reopenAnsweredAdminOnlyEscalation(tracked, key, rec, st)
+				}
 			}
 			continue
 		}
@@ -335,6 +351,9 @@ func (r *Runner) promptPass(ctx context.Context) {
 // pane, or on a headless host records a needs_decision escalation for the
 // question.
 func (r *Runner) handToOperator(ctx context.Context, tracked map[string]PromptPaneRecord, key string, item promptItem, rec PromptPaneRecord, reason string) {
+	if item.q != nil {
+		rec.AdminOnly = item.q.AdminOnly
+	}
 	if r.cfg.Prompts.Launcher != nil {
 		if item.q != nil {
 			r.cfg.Logf("prompt panes: %s: %s; opening the operator prompt pane", key, reason)
@@ -361,6 +380,41 @@ func (r *Runner) handToOperator(ctx context.Context, tracked map[string]PromptPa
 	}
 	tracked[key] = rec
 	r.cfg.Logf("prompt panes: %s: %s; escalation %s opened for the operator", key, reason, id)
+}
+
+// reopenAnsweredAdminOnlyEscalation reopens a headless escalation tied to a
+// still-pending admin-only question if it was marked answered (for example by
+// an older path), preserving its answer history.
+func (r *Runner) reopenAnsweredAdminOnlyEscalation(tracked map[string]PromptPaneRecord, key string, rec PromptPaneRecord, st RuntimeState) {
+	idx := slices.IndexFunc(st.Escalations, func(x EscalationRecord) bool { return x.ID == rec.EscalationID })
+	needsReopen := idx >= 0 && st.Escalations[idx].IsAnswered()
+	if !needsReopen && rec.AdminOnly {
+		return
+	}
+	now := r.clock.Now().UTC()
+	reopened := false
+	_, err := r.cfg.Store.Update(func(s *RuntimeState) {
+		if !rec.AdminOnly {
+			rec.AdminOnly = true
+			rec = mergePromptRecord(s, rec)
+		}
+		if i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == rec.EscalationID }); i >= 0 && s.Escalations[i].IsAnswered() {
+			e := &s.Escalations[i]
+			e.Disposition = EscalationDispositionNeedsDecision
+			e.WhatChanged = scrubEscalationText("admin-only question is still pending; answer it directly", maxEscalationFieldBytes)
+			e.Recommendation = adminOnlyQuestionRecommendation
+			e.UpdatedAt = now
+			reopened = true
+		}
+	})
+	if err != nil {
+		r.cfg.Logf("prompt panes: %s: reopen admin-only escalation %s: %v", key, rec.EscalationID, err)
+		return
+	}
+	tracked[key] = rec
+	if reopened {
+		r.cfg.Logf("prompt panes: %s: reopened answered admin-only escalation %s", key, rec.EscalationID)
+	}
 }
 
 // launchPrompt writes the prompt file and launches the pane for item, then
@@ -438,6 +492,9 @@ func mergePromptRecord(s *RuntimeState, rec PromptPaneRecord) PromptPaneRecord {
 		}
 		if rec.EscalationID == "" {
 			rec.EscalationID = old.EscalationID
+		}
+		if old.AdminOnly {
+			rec.AdminOnly = true
 		}
 	}
 	s.PromptPanes[rec.Key] = rec

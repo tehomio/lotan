@@ -26,6 +26,9 @@ var (
 	// ErrPartialPairExists is returned when add-missing-keys seeding encounters
 	// exactly one half of a paired secret (ssh-ed25519 or password-hash).
 	ErrPartialPairExists = errors.New("hubvault: partial keypair or password/hash already exists")
+	// ErrSecretDeleted is returned when add-missing-keys seeding encounters a
+	// secret whose latest version is soft-deleted or destroyed.
+	ErrSecretDeleted = errors.New("hubvault: secret latest version is deleted or destroyed")
 )
 
 // SeedRequest requests server-side mechanical secret generation and KV-v2
@@ -92,6 +95,9 @@ func (c *Client) Seed(ctx context.Context, req SeedRequest) (SeedResult, error) 
 	dataURL := "/v1/" + escapeVaultPath(mount) + "/data/" + escapeVaultPath(req.Path)
 
 	revokeWarn, err := c.withOpToken(ctx, req.OpPolicy, "seed", req.OpTTL, func(token string) error {
+		if err := c.requireKVv2Mount(ctx, mount, "data/"+req.Path, token); err != nil {
+			return err
+		}
 		switch mode {
 		case SeedModeCreateOnly:
 			r, err := c.seedCreateOnly(ctx, dataURL, mount, req.Path, mode, req.Spec, 0, ErrAlreadyExists, token)
@@ -154,18 +160,22 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 	}
 	switch status {
 	case http.StatusNotFound:
-		cas := 0
 		var kv404 struct {
 			Data *struct {
 				Metadata struct {
-					Version int `json:"version"`
+					Version      int    `json:"version"`
+					Destroyed    bool   `json:"destroyed"`
+					DeletionTime string `json:"deletion_time"`
 				} `json:"metadata"`
 			} `json:"data"`
 		}
 		if json.Unmarshal(body, &kv404) == nil && kv404.Data != nil && kv404.Data.Metadata.Version > 0 {
-			cas = kv404.Data.Metadata.Version
+			if _, err := isVersionDeleted(kv404.Data.Metadata.Destroyed, kv404.Data.Metadata.DeletionTime, c.now()); err != nil {
+				return SeedResult{}, err
+			}
+			return SeedResult{}, ErrSecretDeleted
 		}
-		return c.seedCreateOnly(ctx, dataURL, mount, secretPath, mode, spec, cas, ErrCASConflict, token)
+		return c.seedCreateOnly(ctx, dataURL, mount, secretPath, mode, spec, 0, ErrCASConflict, token)
 	case http.StatusOK:
 	default:
 		return SeedResult{}, statusError("kv/data", status)
@@ -192,8 +202,15 @@ func (c *Client) seedAddMissingKeys(ctx context.Context, dataURL, mount, secretP
 	}()
 
 	currentVersion := kv.Data.Metadata.Version
-	if kv.Data.Metadata.Destroyed || kv.Data.Metadata.DeletionTime != "" || kv.Data.Data == nil {
-		return c.seedCreateOnly(ctx, dataURL, mount, secretPath, mode, spec, currentVersion, ErrCASConflict, token)
+	if currentVersion <= 0 {
+		return SeedResult{}, ErrUnsupportedKVVersion
+	}
+	deleted, err := isVersionDeleted(kv.Data.Metadata.Destroyed, kv.Data.Metadata.DeletionTime, c.now())
+	if err != nil {
+		return SeedResult{}, err
+	}
+	if deleted || kv.Data.Data == nil {
+		return SeedResult{}, ErrSecretDeleted
 	}
 
 	existing := kv.Data.Data
@@ -349,6 +366,8 @@ func (c *Client) writeKVv2CAS(ctx context.Context, dataURL string, cas int, data
 			return 0, errors.New("hubvault: vault kv write: malformed response")
 		}
 		return resp.Data.Version, nil
+	case http.StatusNoContent:
+		return 0, ErrUnsupportedKVVersion
 	case http.StatusBadRequest:
 		if errorsMention(body, "check-and-set", "did not match") {
 			return 0, casErr

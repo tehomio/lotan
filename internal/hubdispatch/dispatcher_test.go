@@ -959,3 +959,38 @@ func TestMinimumClientVersionHoldsARepositorysBeadsBackFromOlderWorkers(t *testi
 		t.Fatalf("after clearing the minimum the older workers got %v, want the remaining bead", got)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+func TestMinimumClientVersionExemptsReleaseFixConflictAndReviewBeads(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	h.versions["w-old"] = "0.20.3"
+	regular := beads.Bead("b-reg", "regular work")
+	conflict := beads.Bead("b-conflict", "resolve conflict", beads.WithLabels([]string{"release-conflict"}))
+	review := beads.Bead("b-review", "fix combined review", beads.WithLabels([]string{"release-combined-review"}))
+	runFix := beads.Bead("b-fix", "fix failed soak", beads.WithLabels([]string{"release-run:run-1"}))
+	ready(h, regular, conflict, review, runFix)
+	h.repoWithDrains(
+		hubstore.Drain{BeadID: "b-reg"},
+		hubstore.Drain{BeadID: "b-conflict"},
+		hubstore.Drain{BeadID: "b-review"},
+		hubstore.Drain{BeadID: "b-fix"},
+	)
+	if err := h.d.SetMinClientVersion(testRepo, "0.21.0"); err != nil {
+		t.Fatal(err)
+	}
+	h.connect("w-old", 4, linux())
+	h.tick()
+
+	var got []string
+	for _, l := range h.leases("w-old") {
+		got = append(got, l.GetBeadId())
+	}
+	if slices.Contains(got, "b-reg") {
+		t.Fatalf("older worker leased regular bead %v while minimum 0.21.0 is set", got)
+	}
+	for _, id := range []string{"b-conflict", "b-review", "b-fix"} {
+		if !slices.Contains(got, id) {
+			t.Fatalf("older worker leases = %v, want exempt release bead %s", got, id)
+		}
+	}
+}

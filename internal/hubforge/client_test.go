@@ -1788,7 +1788,8 @@ func TestGetPRMergedReportsMergeCommitWithoutHydration(t *testing.T) {
 		writeJSON(w, 200, d)
 	})
 	got, mergeCommit, merged, err := newTestClient(t, g).GetPR(context.Background(), repoLotan, 8)
-	if err != nil || !merged || mergeCommit != sha('9') || got.Number != 8 || got.ChecksState != "" {
+	wantMergedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err != nil || !merged || mergeCommit != sha('9') || got.Number != 8 || got.ChecksState != "" || !got.MergedAt.Equal(wantMergedAt) {
 		t.Fatalf("GetPR = %+v merge=%q merged=%v err=%v", got, mergeCommit, merged, err)
 	}
 	if n := g.count(); n != 1 {
@@ -1988,17 +1989,18 @@ func TestDispatchWorkflowSendsRefAndInputsAndNeverRetries(t *testing.T) {
 func TestListWorkflowRunsNarrowsToDispatchRunsSince(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("GET /repos/tehomio/lotan/actions/workflows/hosts_apply.yml/runs", 200, map[string]any{"workflow_runs": []map[string]any{
-		{"id": 9, "name": "hosts", "head_sha": sha40, "head_branch": "main", "event": "workflow_dispatch", "status": "in_progress", "html_url": "https://x/9", "created_at": "2026-03-01T10:01:00Z"},
+		{"id": 9, "name": "hosts", "head_sha": sha40, "head_branch": "main", "event": "workflow_dispatch", "status": "in_progress", "html_url": "https://x/9", "created_at": "2026-03-01T10:01:00Z", "updated_at": "2026-03-01T10:11:00Z"},
 	}})
 	c := newTestClient(t, g)
 	since := time.Date(2026, 3, 1, 10, 0, 0, 0, time.FixedZone("x", 3600))
 
-	runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "hosts_apply.yml", WorkflowRunQuery{Event: "workflow_dispatch", Branch: "main", Since: since})
-	if err != nil || len(runs) != 1 || runs[0].DatabaseID != 9 || runs[0].Status != "in_progress" || runs[0].CreatedAt.IsZero() {
-		t.Fatalf("runs = %+v, %v", runs, err)
+	runs, err := c.ListWorkflowFileRuns(context.Background(), repoLotan, "hosts_apply.yml", WorkflowRunQuery{Event: "workflow_dispatch", Branch: "main", HeadSHA: sha40, Since: since})
+	wantUpdated := time.Date(2026, 3, 1, 10, 11, 0, 0, time.UTC)
+	if err != nil || len(runs) != 1 || runs[0].DatabaseID != 9 || runs[0].Status != "in_progress" || runs[0].CreatedAt.IsZero() || !runs[0].UpdatedAt.Equal(wantUpdated) {
+		t.Fatalf("runs = %+v, %v (want UpdatedAt=%s)", runs, err, wantUpdated)
 	}
 	q := g.requests()[0].query
-	if q.Get("event") != "workflow_dispatch" || q.Get("branch") != "main" || q.Get("created") != ">=2026-03-01T09:00:00Z" {
+	if q.Get("event") != "workflow_dispatch" || q.Get("branch") != "main" || q.Get("head_sha") != sha40 || q.Get("created") != ">=2026-03-01T09:00:00Z" {
 		t.Errorf("query = %v", q)
 	}
 

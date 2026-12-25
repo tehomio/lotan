@@ -218,7 +218,7 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
 #                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
-# [repos."owner/repo".release_control]
+# [repos."owner/repo".release_control]   # lotan-server >= 0.26.0 only; add after 0.26.0 is settled, remove before rollback < 0.26.0 (exit 2 on unknown keys)
 #                                   enabled (off by default; needs [release_pipeline] for the repo and a server forge),
 #                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
 #                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
@@ -258,6 +258,15 @@ installation_id = 7890123
 private_key_file = "/etc/lotan/forge/private-key.pem"
 repositories = ["lotan", "tevel"]   # bare names or owner/repo; scopes the App token
 ```
+
+**Release-control config compatibility (`lotan-server >= 0.26.0`).** The
+`[repos."<id>".release_control]` table — including `require_probes`,
+`[repos."<id>".release_control.probes."<name>"]` (`url`, `workflow`, `repo`,
+`ref`), and `[repos."<id>".release_control.operator_targets."<name>"]` — is
+only understood in full by `lotan-server >= 0.26.0`. Add these keys to
+`--supervisor-config` only after `0.26.0` is settled (deployed and soaked), and
+remove them before rolling back to a version `< 0.26.0`, because unknown keys
+stop `lotan-server` with exit code `2` on older versions.
 
 #### Server forge
 
@@ -471,10 +480,12 @@ reauth_window = "15m"                           # default 15m
   process that started it: a restart during a sign-in fails it and the person
   starts again, and a callback that already signed someone in is refused when
   presented again. At most 8 code exchanges run at once on a hub; a callback
-  beyond that gets `503 idp-unavailable` at once, without spending its sign-in,
-  and the person retries. A failed provider discovery is cached for 5 seconds,
-  so sign-ins fail fast during an outage instead of each waiting on the
-  provider.
+  beyond that gets `503 idp-unavailable` at once, without spending its sign-in
+  or expiring its binding cookie, so the person reloads the callback. A failed
+  provider discovery is cached for 5 seconds, so sign-ins fail fast during an
+  outage instead of each waiting on the provider; discovery does not run on the
+  browser's request, so a closed tab neither fails it nor leaves a failure
+  cached.
 - **Sessions.** A session is a random secret in the cookie; the store
   (`hub_sessions`) keeps only its hash, the person's subject, username and
   role, and its host. The cookie is `HttpOnly` and `SameSite=Lax`; on an HTTPS
@@ -487,7 +498,12 @@ reauth_window = "15m"                           # default 15m
   or `absolute_timeout` after sign-in, whichever comes first; there are no
   refresh tokens, so a removed group takes effect at expiry or revocation.
   `DELETE /api/v1/auth/session` signs out (revokes the session and clears the
-  cookie); without `--oidc-config` it touches no session store. An admin with
+  cookie); without `--oidc-config` it touches no session store. OIDC session
+  store lookups, creations, revocations, and open-stream re-checks are bounded
+  at 3 seconds, so a database that stops answering fails fast (`503 unavailable`
+  on lookup or create) instead of hanging sign-in or API requests; admin-token
+  sign-in and admin-token API calls do not touch the session store and stay
+  unaffected. An admin with
   an all-repository credential lists sessions with `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
   every session of a person with `POST /api/v1/sessions/revoke`
   `{"sessionId":"..."}` or `{"subject":"..."}` (`{"revoked":N}`); the person's
@@ -530,9 +546,30 @@ reauth_window = "15m"                           # default 15m
   (values sent by the client are ignored), quotes the answer text (so a line in
   it cannot pose as an admin's answer), and it authorizes no merge, deploy,
   release, token or other privileged action; those still need an admin to
-  decide the approval card. Keep `roles.operator` empty until the hub and every
-  supervisor are upgraded, since an older supervisor ignores the marker and
-  steers on an operator's answer as before.
+  decide the approval card. An answer to a worker question carries the
+  answering person and role the same way. A supervisor token (`role=supervisor`)
+  may answer routine (`!admin_only`) worker questions without a tracker lookup,
+  is refused on `admin_only` questions, and never approves a deploy. An operator
+  cannot answer an admin-only question (`lotan ask --admin-only`, which the
+  `lotan-deploy` "Approve this deploy?" gate uses for every deploy, with or
+  without a deploy bead) nor any question from a run that works a deploy bead:
+  the client refuses it (`409 refused`, or `503 unavailable` when the tracker
+  cannot say whether the bead is a deploy bead), writes nothing, and the
+  question stays pending for an admin. The asking worker also ignores a
+  non-admin answer to an admin-only question, so an operator's or supervisor's
+  answer never approves a deploy. To prevent older clients from accepting
+  non-admin answers without enforcing roles, the hub refuses non-admin
+  (`operator`, `supervisor`, or other non-admin role) worker answers targeting
+  clients older than `0.27.2` with `409 refused` (audited as denied
+  `question.answer`, nothing relayed; admin answers remain allowed). The version
+  gate follows the same admission rules as `Register` (failing closed on an
+  empty version): pre-release `0.27.2-nightly.*` builds are refused, while
+  unparseable versions (such as `dev`) are admitted. Rollout order: keep
+  `roles.operator` empty until the hub, every supervisor and every client are
+  upgraded, upgrade the hub first and upgrade clients promptly
+  (`[update] follow = "hub"`), and until a client is upgraded the workaround for
+  a refused supervisor relay is to answer the question directly in the hub UI
+  (as an admin).
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
   authorization), rollback, rotating a credential
@@ -541,7 +578,8 @@ reauth_window = "15m"                           # default 15m
   acceptance and qualification waivers, supervisor-held approvals, approving
   any card (including `security-cve-merge` and `security-rotate`), supervisor messages, supervisor control (including `self_release`),
   an admin's answer to a supervisor escalation (it steers like a message; an
-  operator's non-authorizing answer needs none), setting or clearing the
+  operator's non-authorizing answer needs none), an admin's answer to a worker
+  question (it can approve a deploy), setting or clearing the
   release owner, and creating, editing or closing beads need a sign-in within
   `reauth_window`; otherwise the answer is `403 step-up-required` and nothing
   happens. Signing in again (`GET /api/v1/auth/oidc/login?reauth=1`, which asks
@@ -563,12 +601,23 @@ reauth_window = "15m"                           # default 15m
   (`auth.sign_in`, refusals of a verified identity as `denied`),
   re-authentications (`auth.reauthenticate`), token mints and revocations
   (`token.mint`, `token.revoke`), terminal starts and attaches
-  (`terminal.start`, `terminal.attach`) are recorded for every credential, and
-  any change by an OIDC session whose handler writes no row of its own is
+  (`terminal.start`, `terminal.attach`), and worker question answers
+  (`question.answer`, naming the run and question id in target and detail
+  without raw answer text) are recorded for every credential (OIDC, admin token,
+  and supervisor token) whenever a store is configured; worker answer relay and
+  audit writes (and fallback `api.request` writes) are decoupled from request
+  cancellation and bounded at 3 seconds so a closed browser tab cannot drop the
+  audit row (if a post-ack `question.answer` audit write fails, the hub logs an
+  error and returns `500 audit-failed`). Any other change by an OIDC session
+  whose handler writes no row of its own is
   recorded as `api.request` with the route and outcome. One exception: an
   admin-token sign-in proceeds when its audit row cannot be written, and the hub
   logs an error (`admin-token sign-in allowed but its audit row was not
-  written`) instead, so an audit outage does not lock out the fallback.
+  written`) instead, so an audit outage does not lock out the fallback. A
+  sign-in's audit write is bounded at 3 seconds, so a store that stops
+  answering cannot hang a sign-in: an admin-token sign-in then proceeds as
+  above, and an OIDC sign-in is undone (its session revoked, also within 3
+  seconds) and gets `503 audit-failed`.
 
 ### Connecting a loop: `[server]`
 
@@ -1153,10 +1202,25 @@ hub store.
 **HTTP and gRPC contracts:**
 
 - `GET /api/v1/repos/{repoId}/vault/status` (`RoleAdmin` or scoped `RoleSupervisor`; `403` for `RoleWorker`; `503` if `[vault]` is unset): returns Vault health, broker token validity/TTL, and the repository's non-secret `defaultMount`, `defaultAuthMount`, `probePrefixes`, `seedPrefixes`, and registered `secrets` summaries.
-- `POST /api/v1/repos/{repoId}/vault/probe` (`RoleAdmin` or scoped `RoleSupervisor`): accepts `{"secretId"}` or `{"mount"?,"path"}` plus optional `checkKeys`, `requiredKeys`, `readerPolicy`, `readerAuthRole`, `readerAuthMount`. Probes KV-v2 `/metadata/` (and `/data/` server-side only when `checkKeys` or `requiredKeys` is set, projecting sorted key names only) and evaluates Vault HCL/JSON ACL policies and auth roles into one verdict: `reader-missing` (role or policy `404`), `policy-denied` (ACL omits/denies `read` on `<mount>/data/<path>` or fails to parse), `missing` (secret or any required key absent), or `present`. Audited as `vault.probe`.
-- `POST /api/v1/repos/{repoId}/vault/seed` (`RoleAdmin` or scoped `RoleSupervisor`): generates mechanical secrets strictly server-side (unknown JSON fields and caller literals refused with `400`). Refuses `source = "human"` with `403 human-secret-denied` even under `seed_prefixes`. Defaults to `mode = "create-only"` (`cas=0`: returns `201` on create, `409 already-exists` if present); opt-in `mode = "add-missing-keys"` writes only missing keys with `cas=current_version` without overwriting existing keys (`200` with `noop: true` if all keys already exist). Returns only non-secret metadata (`publicKey` + `SHA256` fingerprint for `ssh-ed25519`, fingerprints/key names for other generators). Audited as `vault.seed`.
+- `POST /api/v1/repos/{repoId}/vault/probe` (`RoleAdmin` or scoped `RoleSupervisor`): accepts `{"secretId"}` or `{"mount"?,"path"}` plus optional `checkKeys`, `requiredKeys`, `readerPolicy`, `readerAuthRole`, `readerAuthMount`. Verifies the target mount is KV v2 via `/v1/sys/internal/ui/mounts/` (KV v1 or non-KV mounts are refused with `422 unsupported-kv-version`), probes KV-v2 `/metadata/` (and `/data/` server-side only when `checkKeys` or `requiredKeys` is set, projecting sorted key names only), and evaluates Vault HCL/JSON ACL policies and auth roles into one verdict: `reader-missing` (role or policy `404`), `policy-denied` (ACL omits/denies `read` on `<mount>/data/<path>` or fails to parse), `missing` (secret or any required key absent), or `present`. A version is live when `destroyed` is `false` and `deletion_time` is empty or in the future (`deletion_time > now`, e.g. from `delete_version_after`); it is treated as deleted only when `destroyed` is `true` or `deletion_time <= now`. An unparsable `deletion_time` fails closed (zero-echo error). Audited as `vault.probe`.
+- `POST /api/v1/repos/{repoId}/vault/seed` (`RoleAdmin` or scoped `RoleSupervisor`; OIDC admin sessions require a recent sign-in within the step-up reauth window, else `403 step-up-required`; bearer tokens are unaffected): verifies the target mount is KV v2 (`422 unsupported-kv-version` with zero writes on KV v1) and generates mechanical secrets strictly server-side (unknown JSON fields and caller literals refused with `400`). Refuses `source = "human"` with `403 human-secret-denied` even under `seed_prefixes`. Defaults to `mode = "create-only"` (`cas=0`: returns `201` on create, `409 already-exists` if present); opt-in `mode = "add-missing-keys"` is allowed only for secrets registered in `[vault.secrets."<id>"]` with `source = "mechanical"` (unregistered `seed_prefixes` matches are refused with `403 seed-mode-not-allowed`, and path-only `preflight_vault` entries with `auto_seed_mechanical = true` and `seed_mode = "add-missing-keys"` fail startup with exit `2`). In `add-missing-keys` mode, a live version with a future `deletion_time` is preserved (only missing keys are written with `cas=current_version`, `200` with `noop: true` if all keys already exist), while a soft-deleted (`deletion_time <= now`) or destroyed latest version is refused with `409 secret-deleted` (zero writes) and an unparsable `deletion_time` fails closed. Returns only non-secret metadata (`publicKey` + `SHA256` fingerprint for `ssh-ed25519`, fingerprints/key names for other generators). Audited as `vault.seed`.
 - `POST /api/v1/repos/{repoId}/deploy`: runs merged declarative (`adapter` + `repo`) and additive per-request `preflightVault` checks after hold and approval checks and before minting deploy tokens or executing the adapter. When `autoSeedMechanical` is `true` for a `missing` authorized mechanical secret whose reader policy allows `read`, pre-flight seeds it, verifies `present`, and audits `vault.seed`. Any non-`present` verdict fails closed with `409 vault-preflight-failed` (carrying non-secret verdicts), executes zero adapter commands, records a `denied` `deploy.exec` audit row, and attaches verdicts to `DeployRunner`'s `deploy-failed` wake.
-- `HubService.Connect` worker probe (`ConnectRequest.vault_probe = 12`, `ConnectResponse.vault_probe_result = 9`): handled off the receive loop, fenced on `(lease_id, fencing_token)` against live leases owned by `client_id` (stale, aborted, expired, or foreign leases refused with `ERROR_CODE_REFUSED` and a `denied` audit row), scoped strictly to `lease.HubRepoID`'s allowlist, and audited as `vault.probe` for `RoleWorker`. Workers have no seed RPC.
+- `HubService.Connect` worker probe (`ConnectRequest.vault_probe = 12`, `ConnectResponse.vault_probe_result = 9`): handled off the receive loop, fenced on `(lease_id, fencing_token)` against live leases owned by `client_id` (stale, aborted, expired, or foreign leases refused with `ERROR_CODE_REFUSED` and a `denied` audit row), scoped strictly to `lease.HubRepoID`'s allowlist, refuses KV v1 mounts with `ERROR_CODE_UNSUPPORTED`, and audited as `vault.probe` for `RoleWorker`. Workers have no seed RPC.
+- Worker CLI `lotan vault probe --json` refusal `reason` values: whenever `error_code` is non-empty or on local `--timeout` expiry, the JSON response sets a stable `reason` string (omitted when the probe completes with a verdict) and exits `1` (local pre-IPC or I/O failures such as missing `$LOTAN_HUB_LEASE`, missing run dir, decode/write errors, or `context.Canceled` print only to stderr and exit `1`):
+  - `not-configured`: `[vault]` is not configured on this hub.
+  - `path-not-allowed`: the requested secret or path is not allowed for the lease's repository.
+  - `unavailable`: the hub or Vault could not complete the probe (an older `0.27.2` hub that times out after 15 s, Connect disconnect, local `--timeout` expiry, missing hub store, or a hub/Vault runtime error such as an unparsable `deletion_time`).
+  - `refused`: lease-fencing or authorization refusal (stale fencing token, expired/foreign/missing/mismatched lease).
+  - `invalid`: malformed or invalid probe request.
+  - `unsupported`: target mount is not a KV v2 secrets engine (e.g. KV v1).
+
+**Operational notes (Vault outage bypass & `0.27.2` rollback):**
+
+- **Emergency bypass when Vault is down:** there is no runtime override switch or flag to skip `preflight_vault`. When Vault is unreachable, sealed, or its token is expired, every deploy declaring a `preflight_vault` check fails closed with `409 vault-preflight-failed`. Rollbacks (`POST /api/v1/repos/{repoId}/rollback`) and verify commands skip Vault pre-flight, but deploy, rollback, and verify still fail for any adapter that sets `vault_policy` because the hub must mint a Vault token for the adapter. To unblock deploys during a Vault outage, edit `--supervisor-config` to remove or disable the affected `[[deploy.adapters.<name>.preflight_vault]]` / `[[repos."<id>".deploy.preflight_vault]]` entries and restart `lotan-server`; removing `preflight_vault` unblocks deploys and rollbacks only for adapters without `vault_policy`, as adapters that set `vault_policy` still need Vault to mint their token regardless of pre-flight.
+- **Rollback to `0.27.2`:** `lotan-server` `0.27.2` rejects unknown keys in `--supervisor-config` at startup (`unknown key ...`). There are no hub store schema changes, so rolling back to `0.27.2` is clean when none of the new Vault keys are configured (including with an existing `0.27.2` `[vault]` table). Once any of the following keys are present in `--supervisor-config`, a rolled-back `0.27.2` hub will not start until they are removed:
+  - `[vault]`: `probe_policy`, `seed_policy`, `probe_ttl`, `seed_ttl`, `default_mount`, `default_auth_mount`, and `[vault.secrets."<id>"]` (including `[vault.secrets."<id>".keys.<name>]`)
+  - `[repos."<id>"]`: `[repos."<id>".vault]` (`default_mount`, `default_auth_mount`, `probe_prefixes`, `seed_prefixes`) and `[[repos."<id>".deploy.preflight_vault]]`
+  - `[deploy.adapters.<name>]`: `[[deploy.adapters.<name>.preflight_vault]]`
 
 **Zero-echo guarantee:** neither HTTP responses, gRPC `VaultProbeResponse` messages, `lotan supervisor vault` / `lotan vault probe` CLI output, `hub_action_audit` rows, nor server logs ever include secret values, private keys, passwords, bcrypt hashes, broker Vault tokens, or ephemeral child tokens.
 - `POST .../prs/{number}/merge` (`{"headSha","method"?,"beadId"?,"override"?}`):
@@ -1331,10 +1395,14 @@ hub store.
     live loop on another version) or offline; offline hosts never block.
   - A plan's minimum client version for a repository makes the dispatcher
     lease that repository's beads only to workers at or above it (a dev build
-    counts as below). The controller applies the highest `minClientVersion`
-    of the items of each approved, live run once the contents are bound,
-    applies it again on every pass (the dispatcher keeps it in memory, so a
-    hub restart loses it), and clears it when the run ends.
+    counts as below), except for a release run's own fix (`release-run:*`),
+    conflict (`release-conflict`), and combined-change review
+    (`release-combined-review`) beads. Attach refuses a `minClientVersion`
+    above the plan's own `targetVersion`. The controller applies the highest
+    `minClientVersion` of the items of each live run only once that run's
+    rollout is verified live on the hub, applies it again on every pass (the
+    dispatcher keeps it in memory, so a hub restart loses it), and lifts it as
+    soon as the run rolls back or ends.
   - `POST .../prs/{number}/merge` of a host's asset pull request
     (`lotan/update-assets-<version>`) is `409 asset-workers-behind`, naming
     the hosts, until every live worker of the repository runs that version.

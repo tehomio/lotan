@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.27.2](https://github.com/tehomio/lotan/compare/v0.27.1...v0.27.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ci:** normalize Tier-1 gate with a suite-like probe and drop the retry ([#866](https://github.com/tehomio/lotan/issues/866)) ([6e09dee](https://github.com/tehomio/lotan/commit/6e09deefee67b7c6432038bc95e7d8c11a5d9954))
+* **hub:** close the admin-only answer review of [#859](https://github.com/tehomio/lotan/issues/859) ([#872](https://github.com/tehomio/lotan/issues/872)) ([862a32c](https://github.com/tehomio/lotan/commit/862a32c33872fe485fa799f2a75ff728d418ed2b))
+* **release-control:** harden soak probes and hub-lost escalation ([#846](https://github.com/tehomio/lotan/issues/846)) ([a89abd4](https://github.com/tehomio/lotan/commit/a89abd46b2ce708ea5b01943ee77ba8a1bfb6cdd))
+
+## [0.27.1](https://github.com/tehomio/lotan/compare/v0.27.0...v0.27.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ci,itest:** consolidate Tier-1 suite and add wall-clock retry ([#857](https://github.com/tehomio/lotan/issues/857)) ([cd3e235](https://github.com/tehomio/lotan/commit/cd3e235f1ab187cfe23a85823a488a1f3588cc7b))
+* **hub:** close OIDC sign-in review round two ([#859](https://github.com/tehomio/lotan/issues/859)) ([48b02be](https://github.com/tehomio/lotan/commit/48b02beba85231e56ec6e45d7bcce3a0e0796e33))
+* **release-control:** keep plan state on unfreeze, never lose a resume, keep hold owners across hubs, gate minClientVersion on live rollout ([#844](https://github.com/tehomio/lotan/issues/844)) ([02ed5e0](https://github.com/tehomio/lotan/commit/02ed5e02803d568ef2aa6016b7b663e493aecd3e))
+* **release-control:** replace closed rollout PRs and re-baseline resumed soaks ([#861](https://github.com/tehomio/lotan/issues/861)) ([9f9698b](https://github.com/tehomio/lotan/commit/9f9698b856d448d511837859db3dd02f224155c6))
+
 ## [0.27.0](https://github.com/tehomio/lotan/compare/v0.26.0...v0.27.0) (2026-12-25)
 
 

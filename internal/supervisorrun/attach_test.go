@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -352,5 +353,42 @@ func TestFeedTranscriptKeepsLast200ExcludingDeltas(t *testing.T) {
 		if e.Kind != FeedMessageEnd {
 			t.Fatalf("transcript holds %s", e.Kind)
 		}
+	}
+}
+
+// TestDispatcherAnswerEscalationPersistsActorAndRole directly verifies that
+// Dispatcher.AnswerEscalation persists AnsweredBy, AnswerRole, and
+// AnswerInformationOnly onto both RuntimeState.Escalations and
+// RuntimeState.Answers.
+func TestDispatcherAnswerEscalationPersistsActorAndRole(t *testing.T) {
+	ctx := context.Background()
+	store := NewStore(testHome(t))
+	escs := NewEscalationStore(store, newFakeClock())
+	sink := newFakeSink()
+	d := &Dispatcher{Sink: sink, Store: store, Feed: NewFeed()}
+
+	rec, _, err := escs.Record(ctx, EscalationFields{Kind: "k", Repo: "o/r", Target: "#10", Summary: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AnswerEscalation(ctx, rec.ID, "reply text", "oidc:ada", "operator"); err != nil {
+		t.Fatalf("AnswerEscalation = %v", err)
+	}
+	mustReceive(t, sink.got, "steering input")
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(st.Escalations, func(x EscalationRecord) bool { return x.ID == rec.ID })
+	if i < 0 {
+		t.Fatalf("escalation %s not found in %+v", rec.ID, st.Escalations)
+	}
+	got := st.Escalations[i]
+	if !got.IsAnswered() || got.AnsweredBy != "oidc:ada" || got.AnswerRole != "operator" || !got.AnswerInformationOnly {
+		t.Fatalf("escalation = %+v, want AnsweredBy=%q AnswerRole=%q AnswerInformationOnly=true", got, "oidc:ada", "operator")
+	}
+	mem, ok := st.Answers[rec.Subject]
+	if !ok || mem.Actor != "oidc:ada" || mem.Role != "operator" {
+		t.Fatalf("answer memory = %+v (ok=%v), want Actor=%q Role=%q", mem, ok, "oidc:ada", "operator")
 	}
 }

@@ -77,6 +77,18 @@ func TestPlanApprovalRefusesUndeclaredOrUntrustedContents(t *testing.T) {
 	if err := releasecontrol.Validate(mustParse(t, `{"items":[{"pr":511}]}`), lotanOpts); err != nil {
 		t.Fatalf("Validate draft: %v", err)
 	}
+	// A minClientVersion above the plan's own version is refused; equal or
+	// lower is accepted.
+	optsWithVer := lotanOpts
+	optsWithVer.PlanVersion = "0.16.0"
+	if err := releasecontrol.Validate(mustParse(t, `{"items":[{"pr":510,"coupling":"none","minClientVersion":"0.17.0"}]}`), optsWithVer); code(err) != releasecontrol.CodeInvalidControl {
+		t.Fatalf("Validate(minClientVersion > planVersion) = %v, want %s", err, releasecontrol.CodeInvalidControl)
+	}
+	for _, v := range []string{"0.16.0", "0.15.0"} {
+		if err := releasecontrol.Validate(mustParse(t, `{"items":[{"pr":510,"coupling":"none","minClientVersion":"`+v+`"}]}`), optsWithVer); err != nil {
+			t.Fatalf("Validate(minClientVersion=%s <= 0.16.0) = %v, want nil", v, err)
+		}
+	}
 	for _, raw := range []string{`{"items":[],"extra":1}`, `{"items":[{"pr":1}]} {}`, `{"schema":"lotan.release.control/v2","items":[]}`} {
 		if _, err := releasecontrol.Parse([]byte(raw)); code(err) != releasecontrol.CodeInvalidControl {
 			t.Errorf("Parse(%s) = %v, want %s", raw, err, releasecontrol.CodeInvalidControl)
