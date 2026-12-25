@@ -560,7 +560,8 @@ func TestSupervisorConnectFlushesHeadersBeforeAnyMessage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stream.Header(); err != nil {
-		t.Fatalf("stream.Header() before any server message = %v, want nil", err)
+	md, err := stream.Header()
+	if err != nil || md == nil || ctx.Err() != nil {
+		t.Fatalf("stream.Header() before any server message = (%v, %v), ctx.Err() = %v; want non-nil metadata and nil error", md, err, ctx.Err())
 	}
 }

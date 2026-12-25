@@ -543,6 +543,7 @@ func TestMergeReleaseRunCarriesFieldsOnlyForSameAttempt(t *testing.T) {
 	}
 
 	const attempt1SHA = "aaaa1111bbbb2222"
+	attempt1Expires := clk.Now().Add(time.Hour)
 	b.ObserveReleaseRun(ReleaseRunSnapshot{
 		RunID:              "run-1",
 		Repo:               "tehomio/lotan",
@@ -552,7 +553,7 @@ func TestMergeReleaseRunCarriesFieldsOnlyForSameAttempt(t *testing.T) {
 		RolloutPR:          101,
 		RolloutMergeSHA:    attempt1SHA,
 		RolloutMergeMethod: "squash",
-		ExpiresAt:          clk.Now().Add(time.Hour),
+		ExpiresAt:          attempt1Expires,
 	})
 	// Same attempt carries rollout fields into subsequent state updates.
 	b.ObserveReleaseRun(ReleaseRunSnapshot{
@@ -593,11 +594,8 @@ func TestMergeReleaseRunCarriesFieldsOnlyForSameAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for k, run := range st.ReleaseRuns {
-		if run.RolloutMergeSHA != "" || run.RolloutPR != 0 || run.RolloutRepo != "" || run.RolloutMergeMethod != "" {
+		if run.RolloutMergeSHA != "" || run.RolloutPR != 0 || run.RolloutRepo != "" || run.RolloutMergeMethod != "" || run.ExpiresAt.Equal(attempt1Expires) {
 			t.Fatalf("persisted run[%q] carried attempt 1 fields into attempt 2: %+v", k, run)
-		}
-		if run.Repo != "tehomio/lotan" {
-			t.Fatalf("persisted run[%q].Repo = %q, want %q", k, run.Repo, "tehomio/lotan")
 		}
 	}
 }

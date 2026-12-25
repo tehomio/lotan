@@ -327,7 +327,7 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 	var ackOnce sync.Once
 	markAcked := func() { ackOnce.Do(func() { close(acked) }) }
 	go func() {
-		if _, err := raw.Header(); err == nil {
+		if md, err := raw.Header(); err == nil && md != nil {
 			markAcked()
 		}
 	}()

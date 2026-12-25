@@ -1694,6 +1694,9 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since time.Time) {
 	if s.detail.VerifySince == nil {
 		s.detail.VerifySince = new(r.now)
+		if !r.putStep(s) {
+			return
+		}
 	}
 	verifySince := *s.detail.VerifySince
 	waitOrTimeout := func(why string) {

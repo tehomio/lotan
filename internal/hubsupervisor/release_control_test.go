@@ -1381,9 +1381,7 @@ func TestVerifyWorkflowsTimesOutAfterRolloutVerifyTimeout(t *testing.T) {
 		// A person resumes the timed-out rollback: it must get a fresh verification
 		// window instead of failing immediately against the old revert-merge time.
 		g.clk.t = g.clk.t.Add(time.Minute)
-		stored := g.run(t, run.RunID)
-		stored.State, stored.UpdatedAt = hubstore.ReleaseRunRollingBack, g.clk.now()
-		if err := g.st.UpdateReleaseRun(ctx, stored); err != nil {
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
 			t.Fatal(err)
 		}
 		g.clk.t = g.clk.t.Add(time.Minute)

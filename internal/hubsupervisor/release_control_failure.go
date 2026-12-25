@@ -619,7 +619,10 @@ func (r *rcRun) mergeRevert(steps []rcStep, ro, rb *rcStep, repo hubstore.Repo) 
 		return false
 	}
 	if merged {
-		rb.detail.RolloutMergeSHA, rb.detail.MergedAt = cmp.Or(mergeSHA, "adopted"), new(r.now)
+		// An adopted revert merged before this tick; apply the same 1-minute
+		// slack used for adopted rollout merges so post-merge probes aren't
+		// filtered out.
+		rb.detail.RolloutMergeSHA, rb.detail.MergedAt = cmp.Or(mergeSHA, "adopted"), new(r.now.Add(-time.Minute))
 		return r.putStep(rb)
 	}
 	if !open {

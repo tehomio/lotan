@@ -264,8 +264,9 @@ invalid-release-run-state`) until an admin cancels it.
   `sev1` escalation
   (`hub-lost-during-rollout`, worded as unreachable from this host) once per
   outage with the rollout `git revert` command, sends it as a local wake to the
-  supervisor, and resolves it automatically on reconnect once the stream stays
-  healthy. Supervisors
+  supervisor, and resolves it automatically as soon as the hub answers
+  (including with an error, proving reachability) or on reconnect once the
+  stream stays healthy. Supervisors
   older than this change treat the `release-run-state` wake as an ordinary wake
   (an extra supervisor turn per state change), so the supervisor fleet should
   be on this version before release control is switched on (`lotan-cxpa7.15`).
