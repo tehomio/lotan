@@ -273,6 +273,11 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
 		return false
 	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: trailing data after JSON value")
+		return false
+	}
 	return true
 }
 

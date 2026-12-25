@@ -12,7 +12,12 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/security"
 )
+
+// maxVaultAuditTargetBytes bounds the Target recorded in vault audit rows.
+const maxVaultAuditTargetBytes = 128
 
 // Audit action names for Vault operations.
 const (
@@ -248,10 +253,9 @@ func (s *Server) handleWorkerVaultProbe(ctx context.Context, c *conn, req *hubpb
 	}
 
 	leaseID := strings.TrimSpace(req.GetLeaseId())
-	target := vaultTarget(strings.TrimSpace(req.GetSecretId()), strings.TrimSpace(req.GetMount()), strings.TrimSpace(req.GetPath()))
 	if leaseID == "" {
 		audit(AuditEvent{
-			Action: actionVaultProbe, Target: target, Outcome: AuditDenied, Reason: "lease_id is required",
+			Action: actionVaultProbe, Outcome: AuditDenied, Reason: "lease_id is required",
 		})
 		send(&hubpb.VaultProbeResponse{
 			ErrorCode:    hubpb.ErrorCode_ERROR_CODE_REFUSED,
@@ -263,8 +267,8 @@ func (s *Server) handleWorkerVaultProbe(ctx context.Context, c *conn, req *hubpb
 	lease, err := s.opts.Store.GetLease(ctx, leaseID)
 	if errors.Is(err, hubstore.ErrLeaseNotFound) {
 		audit(AuditEvent{
-			Action: actionVaultProbe, Target: target, Outcome: AuditDenied, Reason: "lease not found",
-			Detail: map[string]any{"leaseId": leaseID},
+			Action: actionVaultProbe, Outcome: AuditDenied, Reason: "lease not found",
+			Detail: map[string]any{"leaseId": safeAuditIdentifier(leaseID)},
 		})
 		send(&hubpb.VaultProbeResponse{
 			ErrorCode:    hubpb.ErrorCode_ERROR_CODE_REFUSED,
@@ -274,8 +278,8 @@ func (s *Server) handleWorkerVaultProbe(ctx context.Context, c *conn, req *hubpb
 	}
 	if err != nil {
 		audit(AuditEvent{
-			Action: actionVaultProbe, Target: target, Outcome: AuditFailed, Reason: "lease lookup failed",
-			Detail: map[string]any{"leaseId": leaseID},
+			Action: actionVaultProbe, Outcome: AuditFailed, Reason: "lease lookup failed",
+			Detail: map[string]any{"leaseId": safeAuditIdentifier(leaseID)},
 		})
 		send(&hubpb.VaultProbeResponse{
 			ErrorCode:    hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE,
@@ -284,6 +288,7 @@ func (s *Server) handleWorkerVaultProbe(ctx context.Context, c *conn, req *hubpb
 		return
 	}
 
+	target := vaultTarget(strings.TrimSpace(req.GetSecretId()), strings.TrimSpace(req.GetMount()), strings.TrimSpace(req.GetPath()))
 	leaseDetail := map[string]any{"leaseId": lease.LeaseID, "beadId": lease.BeadID}
 	refuse := func(reason string) {
 		audit(AuditEvent{
@@ -463,13 +468,27 @@ func validateSeedRequestInputs(req hubvault.SeedRequest) error {
 }
 
 func vaultTarget(secretID, mount, secretPath string) string {
-	if secretID != "" {
-		return secretID
+	var raw string
+	switch {
+	case secretID != "":
+		raw = secretID
+	case mount != "" && secretPath != "":
+		raw = mount + "/" + secretPath
+	default:
+		raw = secretPath
 	}
-	if mount != "" && secretPath != "" {
-		return mount + "/" + secretPath
+	return safeAuditIdentifier(raw)
+}
+
+func safeAuditIdentifier(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
 	}
-	return secretPath
+	if len(s) > maxVaultAuditTargetBytes {
+		return redact.Placeholder
+	}
+	return security.SafeIdentifier(s, maxVaultAuditTargetBytes)
 }
 
 func vaultErrorStatus(err error) (status int, code string) {
@@ -512,7 +531,7 @@ func vaultProbeAuditDetail(secretID string, res hubvault.ProbeResult, extra map[
 		d[k] = v
 	}
 	if secretID != "" {
-		d["secretId"] = secretID
+		d["secretId"] = safeAuditIdentifier(secretID)
 	}
 	if res.Source != "" {
 		d["source"] = res.Source
@@ -556,7 +575,7 @@ func vaultSeedAuditDetail(secretID string, res hubvault.SeedResult) map[string]a
 		"noop":    res.Noop,
 	}
 	if secretID != "" {
-		d["secretId"] = secretID
+		d["secretId"] = safeAuditIdentifier(secretID)
 	}
 	if res.PublicKey != "" {
 		d["publicKey"] = res.PublicKey

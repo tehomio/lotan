@@ -15,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/redact"
 )
 
 func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
@@ -413,6 +414,196 @@ func TestWorkerVaultProbeLeaseFencingAndNonBlockingStream(t *testing.T) {
 				t.Fatalf("slow probe result = %+v, want r-slow present", res)
 			}
 			break
+		}
+	}
+}
+
+func TestVaultHTTPAuditTargetScrubbedAndBounded(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	vault := &fakeVaultService{
+		probeFn: func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+			return hubvault.ProbeResult{}, hubvault.ErrPathNotAllowed
+		},
+		seedFn: func(context.Context, hubstore.Repo, hubvault.SeedRequest) (hubvault.SeedResult, error) {
+			return hubvault.SeedResult{}, hubvault.ErrPathNotAllowed
+		},
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Vault: vault})
+
+	vaultTok := "hvs.CAESIqaBigVaultTokenValue0123456789abcdef"
+	ghTok := "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	bigSecret := vaultTok + strings.Repeat("x", 4096)
+
+	for _, body := range []string{
+		`{"secretId":"` + vaultTok + `"}`,
+		`{"secretId":"` + ghTok + `"}`,
+		`{"secretId":"` + bigSecret + `"}`,
+		`{"mount":"kv","path":"app/` + ghTok + `"}`,
+	} {
+		for _, ep := range []string{"/vault/probe", "/vault/seed"} {
+			code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+ep, testToken, body)
+			if code != http.StatusForbidden {
+				t.Fatalf("POST %s = %d %v, want 403", ep, code, resp)
+			}
+		}
+	}
+
+	// Trailing data after JSON body is rejected with 400 bad-request.
+	for _, ep := range []string{"/vault/probe", "/vault/seed"} {
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+ep, testToken, `{"secretId":"app-ssh"}{"extra":1}`)
+		if code != http.StatusBadRequest || resp["error"] != "bad-request" {
+			t.Fatalf("POST %s trailing JSON = %d %v, want 400 bad-request", ep, code, resp)
+		}
+	}
+
+	for _, action := range []string{actionVaultProbe, actionVaultSeed} {
+		rows := auditRows(t, base, testToken, "action="+action+"&hub_repo_id="+actionRepo)
+		if len(rows) < 4 {
+			t.Fatalf("expected at least 4 %s audit rows, got %d", action, len(rows))
+		}
+		for _, row := range rows {
+			target, _ := row["target"].(string)
+			if len(target) > maxVaultAuditTargetBytes {
+				t.Fatalf("%s audit target length %d exceeds cap %d", action, len(target), maxVaultAuditTargetBytes)
+			}
+			if target != redact.Placeholder {
+				t.Fatalf("%s audit target = %q, want %q", action, target, redact.Placeholder)
+			}
+		}
+		raw, _ := json.Marshal(rows)
+		s := string(raw)
+		for _, leaked := range []string{"hvs.CAESI", "ghp_abc", strings.Repeat("x", 256)} {
+			if strings.Contains(s, leaked) {
+				t.Fatalf("%s audit rows leaked %q", action, leaked)
+			}
+		}
+	}
+}
+
+func TestWorkerVaultProbeAuditTargetScrubbedAndBounded(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	vault := &fakeVaultService{
+		probeFn: func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+			return hubvault.ProbeResult{}, hubvault.ErrPathNotAllowed
+		},
+	}
+	_, base := startServer(t, Options{
+		ServerVersion: "dev",
+		AuthToken:     testToken,
+		Store:         st,
+		Vault:         vault,
+		Now:           func() time.Time { return now },
+	})
+
+	hub := dial(t, base)
+	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+testToken))
+	reg, err := hub.Register(authCtx, registerRequest(actionRepo))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	streamCtx, cancelStream := context.WithCancel(authCtx)
+	defer cancelStream()
+	stream, err := hub.Connect(streamCtx)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := stream.Send(&hubpb.ConnectRequest{
+		Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}},
+	}); err != nil {
+		t.Fatalf("Send Hello: %v", err)
+	}
+
+	liveLease, err := st.CreateLease(ctx, hubstore.NewLease{
+		LeaseID:         "lease-live-audit",
+		HubRepoID:       actionRepo,
+		BeadID:          "bead-audit",
+		WorkerClientID:  reg.GetClientId(),
+		WorkerSessionID: reg.GetSessionId(),
+		Now:             now,
+		ExpiresAt:       now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateLease: %v", err)
+	}
+
+	sendAndRecv := func(req *hubpb.VaultProbeRequest) *hubpb.VaultProbeResponse {
+		t.Helper()
+		if err := stream.Send(&hubpb.ConnectRequest{
+			Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: req},
+		}); err != nil {
+			t.Fatalf("Send VaultProbe %s: %v", req.GetRequestId(), err)
+		}
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				t.Fatalf("Recv for %s: %v", req.GetRequestId(), err)
+			}
+			if res := msg.GetVaultProbeResult(); res != nil {
+				return res
+			}
+		}
+	}
+
+	vaultTok := "hvs.CAESIqaBigVaultTokenValue0123456789abcdef"
+	ghTok := "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	hugeTarget := vaultTok + strings.Repeat("x", 2<<20)
+
+	// 1. Pre-lease denial with 2 MiB secret-bearing SecretId (empty lease_id).
+	got := sendAndRecv(&hubpb.VaultProbeRequest{RequestId: "r-big-empty", SecretId: hugeTarget})
+	if got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("empty lease probe = %+v, want REFUSED", got)
+	}
+	// 2. Pre-lease denial with unknown secret-bearing LeaseId and SecretId.
+	got = sendAndRecv(&hubpb.VaultProbeRequest{RequestId: "r-unk-gh", LeaseId: ghTok, FencingToken: 1, SecretId: ghTok})
+	if got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("unknown lease probe = %+v, want REFUSED", got)
+	}
+	// 3. Post-lease denial with secret-bearing SecretId.
+	got = sendAndRecv(&hubpb.VaultProbeRequest{
+		RequestId: "r-post-tok", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, SecretId: vaultTok,
+	})
+	if got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("post-lease probe = %+v, want REFUSED", got)
+	}
+
+	rows := auditRows(t, base, testToken, "action="+actionVaultProbe)
+	if len(rows) < 3 {
+		t.Fatalf("expected at least 3 vault.probe audit rows, got %d", len(rows))
+	}
+	var preLeaseSeen, postLeaseSeen int
+	for _, row := range rows {
+		target, _ := row["target"].(string)
+		if len(target) > maxVaultAuditTargetBytes {
+			t.Fatalf("worker vault.probe audit target length %d exceeds cap %d", len(target), maxVaultAuditTargetBytes)
+		}
+		reason, _ := row["reason"].(string)
+		if reason == "lease_id is required" || reason == "lease not found" {
+			preLeaseSeen++
+			if target != "" {
+				t.Fatalf("pre-lease denial (%q) target = %q, want empty", reason, target)
+			}
+		} else if row["hubRepoId"] == actionRepo {
+			postLeaseSeen++
+			if target != redact.Placeholder {
+				t.Fatalf("post-lease denial target = %q, want %q", target, redact.Placeholder)
+			}
+		}
+	}
+	if preLeaseSeen < 2 || postLeaseSeen < 1 {
+		t.Fatalf("expected >=2 pre-lease and >=1 post-lease rows, got pre=%d post=%d", preLeaseSeen, postLeaseSeen)
+	}
+	raw, _ := json.Marshal(rows)
+	s := string(raw)
+	for _, leaked := range []string{"hvs.CAESI", "ghp_abc", strings.Repeat("x", 256)} {
+		if strings.Contains(s, leaked) {
+			t.Fatalf("worker vault.probe audit rows leaked %q", leaked)
 		}
 	}
 }
