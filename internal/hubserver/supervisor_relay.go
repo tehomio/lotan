@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -135,6 +136,11 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 		return status.Error(codes.PermissionDenied, supervisorRefusal(c.id))
 	}
 	defer s.detachSupervisor(c)
+	// Flush response headers immediately so the supervisor bridge knows the
+	// hub received Hello, authenticated the stream, and attached it.
+	if err := stream.SendHeader(metadata.MD{}); err != nil {
+		return err
+	}
 	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
 	if t := s.fleetTargetFor(c.host); t != nil {
 		// The supervisor restarts itself last, after its host's loops reach

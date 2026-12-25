@@ -2,10 +2,13 @@ package supervisorrun
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -375,5 +378,292 @@ func TestHubRolloutOutagePersistsReleaseRunAcrossRestart(t *testing.T) {
 	}
 	if !strings.Contains(open[0].Recommendation, "git revert --no-edit -m 1 deadbeef12345678") {
 		t.Fatalf("recommendation = %q, want persisted SHA revert command", open[0].Recommendation)
+	}
+}
+
+func TestHubRolloutOutageOnlyCountsUnavailableErrors(t *testing.T) {
+	// Refused token (Unauthenticated) must NOT count as hub-lost outage.
+	hub := startFakeHub(t, "good-token", false)
+	store := NewStore(testHome(t))
+	clk := newFakeClock()
+	feed := NewFeed()
+	sink := newFakeSink()
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      hub.addr,
+		Token:        func() string { return "wrong-token" },
+		SupervisorID: "sup-1",
+		Host:         "box-a",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: sink, Feed: feed, Store: store},
+		Clock:        clk,
+		BackoffMin:   2 * time.Minute,
+		BackoffMax:   2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ObserveReleaseRun(ReleaseRunSnapshot{
+		RunID:           "run-auth",
+		Repo:            "tehomio/lotan",
+		State:           string(releasecontrol.StateSoaking),
+		RolloutRepo:     "tehomio/tevel",
+		RolloutMergeSHA: "abcdef1234567890",
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	})
+
+	for range 8 {
+		clk.waitForTimerExcept(hubHealthyAfter)
+		clk.Advance(2 * time.Minute)
+	}
+	clk.waitForTimerExcept(hubHealthyAfter)
+
+	open, err := NewEscalationStore(store, clk).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("escalations on Unauthenticated errors = %+v, want 0", open)
+	}
+}
+
+func TestHubRolloutOutageWordingLocalWakeAndResolveOnReconnect(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	store := NewStore(testHome(t))
+	clk := newFakeClock()
+	feed := NewFeed()
+	sink := newFakeSink()
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      hub.addr,
+		SupervisorID: "sup-1",
+		Host:         "box-a",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: sink, Feed: feed, Store: store},
+		Clock:        clk,
+		BackoffMin:   time.Second,
+		BackoffMax:   time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ObserveReleaseRun(ReleaseRunSnapshot{
+		RunID:              "run-resolve",
+		Repo:               "tehomio/lotan",
+		State:              string(releasecontrol.StateSoaking),
+		Attempt:            1,
+		RolloutRepo:        "tehomio/tevel",
+		RolloutPR:          400,
+		RolloutMergeSHA:    "1122334455667788",
+		RolloutMergeMethod: "squash",
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	})
+
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "initial hello")
+	hub.setDown(true)
+	clk.waitForTimerExcept(hubHealthyAfter)
+	clk.Advance(10 * time.Minute)
+	clk.waitForTimerExcept(hubHealthyAfter)
+
+	escStore := NewEscalationStore(store, clk)
+	open, err := escStore.List(ctx)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("escalations at 10m = %+v, err=%v; want 1", open, err)
+	}
+	got := open[0]
+	for name, text := range map[string]string{
+		"Summary":   got.Summary,
+		"Diagnosis": got.Diagnosis,
+		"Impact":    got.Impact,
+	} {
+		if !strings.Contains(strings.ToLower(text), "unreachable from this host") {
+			t.Errorf("%s = %q, want wording 'unreachable from this host'", name, text)
+		}
+	}
+
+	// P2-h: must also send a local wake to Dispatcher.Sink.
+	select {
+	case in := <-sink.got:
+		if in.Kind != InputWake || in.Exception == nil || in.Exception.Kind != EscalationKindHubLostDuringRollout {
+			t.Fatalf("local wake input = %+v, want InputWake(%s)", in, EscalationKindHubLostDuringRollout)
+		}
+	default:
+		t.Fatal("expected local wake on Dispatcher.Sink when hub-lost escalation fired")
+	}
+
+	// P2-f: reconnecting and staying healthy must automatically resolve the escalation.
+	hub.setDown(false)
+	clk.Advance(time.Second)
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "reconnect hello")
+	clk.waitFor(hubHealthyAfter)
+	clk.Advance(hubHealthyAfter)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		open, err = escStore.List(ctx)
+		if err == nil && len(open) == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(open) != 0 {
+		t.Fatalf("after reconnect: open escalations = %+v, want 0 (resolved on reconnect)", open)
+	}
+}
+
+func TestMergeReleaseRunCarriesFieldsOnlyForSameAttempt(t *testing.T) {
+	prev := ReleaseRunSnapshot{
+		RunID:              "run-1",
+		Repo:               "tehomio/lotan",
+		State:              string(releasecontrol.StateRollingOut),
+		Attempt:            1,
+		RolloutRepo:        "tehomio/tevel",
+		RolloutPR:          101,
+		RolloutMergeSHA:    "aaaa1111bbbb2222",
+		RolloutMergeMethod: "squash",
+		ExpiresAt:          time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC),
+	}
+
+	// Same attempt carries rollout fields.
+	same := mergeReleaseRun(prev, ReleaseRunSnapshot{
+		RunID:   "run-1",
+		State:   string(releasecontrol.StateSoaking),
+		Attempt: 1,
+	})
+	if same.RolloutMergeSHA != prev.RolloutMergeSHA || same.RolloutPR != prev.RolloutPR || same.RolloutRepo != prev.RolloutRepo {
+		t.Fatalf("same attempt merge = %+v, want rollout fields preserved", same)
+	}
+
+	// Attempt 2 before its merge must NOT carry attempt 1's commit, PR, repo, method, or expiry.
+	next := mergeReleaseRun(prev, ReleaseRunSnapshot{
+		RunID:   "run-1",
+		State:   string(releasecontrol.StateRollingOut),
+		Attempt: 2,
+	})
+	if next.RolloutMergeSHA != "" || next.RolloutPR != 0 || next.RolloutRepo != "" || next.RolloutMergeMethod != "" || !next.ExpiresAt.IsZero() {
+		t.Fatalf("attempt 2 merge carried attempt 1 fields: %+v", next)
+	}
+	if next.Repo != prev.Repo {
+		t.Fatalf("attempt 2 Repo = %q, want %q", next.Repo, prev.Repo)
+	}
+}
+
+func TestHubRolloutOutageRetriesFailedEscalationWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 0500")
+	}
+	home := testHome(t)
+	store := NewStore(home)
+	clk := newFakeClock()
+	feed := NewFeed()
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      "127.0.0.1:9443",
+		SupervisorID: "sup-1",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: newFakeSink(), Feed: feed, Store: store},
+		Clock:        clk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ObserveReleaseRun(ReleaseRunSnapshot{
+		RunID:           "run-retry-write",
+		Repo:            "tehomio/lotan",
+		State:           string(releasecontrol.StateSoaking),
+		RolloutRepo:     "tehomio/tevel",
+		RolloutMergeSHA: "deadbeef12345678",
+	})
+
+	// Make the supervisor state dir read-only so writing runtime-state.json fails.
+	stateDir := filepath.Dir(config.SupervisorRuntimeStatePath(home))
+	if err := os.Chmod(stateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
+
+	ctx := context.Background()
+	b.onDisconnected(ctx)
+	clk.Advance(10 * time.Minute)
+	b.onDisconnected(ctx)
+
+	// Restore permissions and verify a subsequent check retries and writes the escalation.
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.onDisconnected(ctx)
+
+	open, err := NewEscalationStore(store, clk).List(ctx)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("after write retry: escalations = %+v, err=%v; want 1", open, err)
+	}
+}
+
+func TestHubBridgeSilentStreamDoesNotCountAsHealthy(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	hub.setSilent(true)
+	store := NewStore(testHome(t))
+	clk := newFakeClock()
+	feed := NewFeed()
+	sink := newFakeSink()
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      hub.addr,
+		SupervisorID: "sup-1",
+		Host:         "box-a",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: sink, Feed: feed, Store: store},
+		Clock:        clk,
+		BackoffMin:   time.Second,
+		BackoffMax:   time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an already-active disconnect timer before the silent stream opens.
+	b.mu.Lock()
+	b.disconnectedSince = clk.Now()
+	b.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	})
+
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello on silent stream")
+	// Advance past hubHealthyAfter while server sends no headers or messages.
+	clk.Advance(hubHealthyAfter + time.Second)
+	// Give the goroutine a moment to process any wrongly-armed timer.
+	time.Sleep(20 * time.Millisecond)
+
+	b.mu.Lock()
+	stillDisconnected := !b.disconnectedSince.IsZero()
+	b.mu.Unlock()
+	if !stillDisconnected {
+		t.Fatal("silent stream that never answered was treated as healthy and cleared disconnectedSince")
+	}
+}
+
+func TestHubBridgeKeepaliveParams(t *testing.T) {
+	p := hubKeepaliveParams()
+	if p.Time <= 0 || p.Timeout <= 0 {
+		t.Fatalf("hubKeepaliveParams() = %+v, want positive Time and Timeout", p)
 	}
 }

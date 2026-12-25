@@ -233,7 +233,12 @@ invalid-release-run-state`) until an admin cancels it.
   by default — enforced both at config load when the repository's archetype is
   configured and at run time from the plan's archetype — unless `require_probes
   = false` is set explicitly; missing, unreadable, in-progress, or empty probe
-  results block rollout verification and soak completion (never a silent pass).
+  results block rollout verification (timing out after 20 minutes on both
+  rollout and rollback verification) and soak completion (never a silent pass).
+  URL probes refuse userinfo and query strings in config, do not follow
+  redirects, and omit the URL from error details; workflow probes require a run
+  created at or after the rollout merge; and configured probes require two
+  consecutive failures during soak before failing the run (matching `/healthz`).
   The supervisor may extend a soak (up to twice its planned length) or fail it,
   never shorten or pass it; under release control
   `POST .../release-promotions/{promoId}/soak-result` answers
@@ -250,11 +255,14 @@ invalid-release-run-state`) until an admin cancels it.
   run back in `rolling_back` and starts the rollback again with the same
   revert PR, never the failed forward step before it.
   If the hub itself goes down after its rollout and cannot roll itself back,
-  the supervisor watches its lost `SupervisorConnect` stream against the
-  locally cached release run state (`runtime-state.json`); after 10 minutes
-  unreachable while a known run is `rolling_out` or `soaking`, the supervisor
-  raises a local `sev1` escalation (`hub-lost-during-rollout`) once per outage
-  with the rollout `git revert` command, resetting on reconnect. Supervisors
+  the supervisor watches its `SupervisorConnect` stream (with gRPC keepalive)
+  against the locally cached release run state (`runtime-state.json`); after 10
+  minutes of gRPC `Unavailable` errors while a known run is `rolling_out` or
+  `soaking`, the supervisor raises a local `sev1` escalation
+  (`hub-lost-during-rollout`, worded as unreachable from this host) once per
+  outage with the rollout `git revert` command, sends it as a local wake to the
+  supervisor, and resolves it automatically on reconnect once the stream stays
+  healthy. Supervisors
   older than this change treat the `release-run-state` wake as an ordinary wake
   (an extra supervisor turn per state change), so the supervisor fleet should
   be on this version before release control is switched on (`lotan-cxpa7.15`).
