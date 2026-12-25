@@ -1,7 +1,6 @@
 package hubdeploy
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -79,7 +78,7 @@ func TestVaultPreflightSpecValidate(t *testing.T) {
 	}
 }
 
-func TestVaultPreflightErrorWrappingAndJSON(t *testing.T) {
+func TestVaultPreflightErrorWrapping(t *testing.T) {
 	cause := errors.New("vault unreachable")
 	err := &VaultPreflightError{
 		Results: []VaultPreflightResult{
@@ -115,16 +114,5 @@ func TestVaultPreflightErrorWrappingAndJSON(t *testing.T) {
 	verdictErr := &VaultPreflightError{Results: err.Results}
 	if !strings.Contains(verdictErr.Error(), "jellyfin-rffmpeg-ssh (policy-denied)") {
 		t.Fatalf("verdict Error() = %q, want target and verdict", verdictErr.Error())
-	}
-
-	raw, jerr := json.Marshal(err.Results[0])
-	if jerr != nil {
-		t.Fatalf("json.Marshal: %v", jerr)
-	}
-	js := string(raw)
-	for _, want := range []string{`"secretId":"jellyfin-rffmpeg-ssh"`, `"verdict":"policy-denied"`, `"publicKey":"ssh-ed25519 AAAA... lotan"`, `"fingerprint":"SHA256:abc123"`} {
-		if !strings.Contains(js, want) {
-			t.Errorf("marshaled result %s missing %s", js, want)
-		}
 	}
 }

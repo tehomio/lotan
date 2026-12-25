@@ -347,8 +347,9 @@ type Executor struct {
 }
 
 // Execute runs req's adapter. It refuses (ErrUnknownAdapter, ErrDeployHold,
-// ErrApprovalRequired) before running anything. Once the adapter ran it
-// returns its Result; a failed run also returns a *FailedError.
+// ErrApprovalRequired, ErrVaultPreflightFailed) before running anything. Once
+// the adapter ran it returns its Result; a failed run also returns a
+// *FailedError.
 func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 	cfg, err := e.adapter(ctx, req)
 	if err != nil {

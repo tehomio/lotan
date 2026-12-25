@@ -168,7 +168,7 @@ func clonePreflightSpec(s VaultPreflightSpec) VaultPreflightSpec {
 }
 
 func allPreflightPresent(results []VaultPreflightResult, want int) bool {
-	if len(results) < want {
+	if len(results) != want {
 		return false
 	}
 	for _, r := range results {

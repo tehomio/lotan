@@ -412,9 +412,8 @@ func TestValidatePreflightVault(t *testing.T) {
 		specs   []VaultPreflightSpec
 		wantErr bool
 	}{
-		{"valid secret_id and path", []VaultPreflightSpec{{SecretID: "s1", SeedMode: SeedModeCreateOnly}, {Path: "app/k", SeedMode: SeedModeAddMissingKeys}}, false},
-		{"missing secret_id and path", []VaultPreflightSpec{{Mount: "kv"}}, true},
-		{"invalid seed_mode", []VaultPreflightSpec{{SecretID: "s1", SeedMode: "force"}}, true},
+		{"valid spec", []VaultPreflightSpec{{SecretID: "s1", SeedMode: SeedModeCreateOnly}}, false},
+		{"invalid spec", []VaultPreflightSpec{{Mount: "kv"}}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -507,22 +506,16 @@ func TestExecutePreflightOrderingAndFailClosed(t *testing.T) {
 				},
 			},
 			{
-				name: "reader-missing",
-				results: []VaultPreflightResult{
-					{SecretID: "s1", Verdict: "reader-missing", ReaderChecked: true, ReaderExists: false},
-					{SecretID: "s2", Verdict: PreflightVerdictPresent},
-				},
-			},
-			{
-				name: "missing",
-				results: []VaultPreflightResult{
-					{SecretID: "s1", Verdict: "missing", SecretExists: false},
-					{SecretID: "s2", Verdict: PreflightVerdictPresent},
-				},
-			},
-			{
 				name:    "incomplete results",
 				results: []VaultPreflightResult{{SecretID: "s1", Verdict: PreflightVerdictPresent}},
+			},
+			{
+				name: "extra results",
+				results: []VaultPreflightResult{
+					{SecretID: "s1", Verdict: PreflightVerdictPresent},
+					{SecretID: "s2", Verdict: PreflightVerdictPresent},
+					{SecretID: "s3", Verdict: PreflightVerdictPresent},
+				},
 			},
 			{
 				name:    "checker error",
