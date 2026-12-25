@@ -89,7 +89,7 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 	children := beads.IndexChildren(unfinished)
 	var policy *lifecycleconfig.Acceptance
 	for _, dr := range drains {
-		if dr.Kind != "epic" || slices.Contains(leased, dr.BeadID) {
+		if dr.Kind != "epic" || dr.HoldCloseout || slices.Contains(leased, dr.BeadID) {
 			continue
 		}
 		if dr.Closeout != nil && dr.Closeout.Stage == model.CloseoutPostMerge {

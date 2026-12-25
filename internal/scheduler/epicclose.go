@@ -385,6 +385,12 @@ func (s *Scheduler) closeDrainEpics(full model.Board, listing *beads.Listing, re
 				exhaustedID, epicCloseMaxFailures, ParkLabel)
 			continue
 		}
+		if prev, active := full.EpicCloseouts[drain.Epic]; active && prev.Stage == model.CloseoutPostMerge && !out.settled(drain.Epic) {
+			if err := s.closeAfterPostMerge(drain.Epic, drain.Epic, withoutIDs(unfinished, out.closed), index, hold, full, &out, report); err != nil {
+				return out, err
+			}
+			continue
+		}
 		if !integrationReady(drain.Epic, plan, remaining, index, hold, &out) {
 			continue
 		}
@@ -441,6 +447,12 @@ func (s *Scheduler) closeBacklogEpics(full model.Board, fleet Fleet, listing *be
 		plan := selection.FinishedEpics(rec.ID, remaining, index, hold)
 		if _, err := s.closeGatedPlan(plan.Close, "", index, full, out, report); err != nil {
 			return err
+		}
+		if prev, active := full.EpicCloseouts[rec.ID]; active && prev.Stage == model.CloseoutPostMerge && !out.settled(rec.ID) {
+			if err := s.closeAfterPostMerge(rec.ID, "", withoutIDs(unfinished, out.closed), index, hold, full, out, report); err != nil {
+				return err
+			}
+			continue
 		}
 		if !integrationReady(rec.ID, plan, remaining, index, hold, out) || !s.backlogIntegrates(rec, full, out, report) {
 			continue

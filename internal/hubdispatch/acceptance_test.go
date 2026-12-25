@@ -471,3 +471,47 @@ func TestAcceptanceReportDuringTrackerOutageIsAppliedOnceTheTrackerIsBack(t *tes
 		}
 	})
 }
+
+func TestHeldDrainBuildsChildrenWithoutDispatchingAcceptanceUntilUnhold(t *testing.T) {
+	a := newAccHarness(t, nil, "")
+	child := beads.Bead(accEpic+".1", "pre-merge child")
+	a.tracker.ChildrenByParent[accEpic] = []beads.Record{child}
+	a.tracker.ReadyBeads = []beads.Record{child}
+
+	// Park the drain with hold_closeout = true.
+	if err := a.store.SetDrainHold(a.ctx, testRepo, accEpic, true, "waiting on window", "alice"); err != nil {
+		t.Fatalf("SetDrainHold: %v", err)
+	}
+	sess := a.connect("w", 2, linux())
+
+	// Tick 1: pre-merge child still dispatches onto the held epic drain.
+	a.tick()
+	got := a.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != accEpic+".1" || got[0].GetDrainEpic() != accEpic {
+		t.Fatalf("leases while held with open child = %v, want child %s.1", got, accEpic)
+	}
+
+	// Finish the child so the epic has zero unfinished children.
+	a.d.LeaseAck(a.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: got[0].GetLeaseId(), FencingToken: 1, Accepted: true})
+	a.d.LeaseReport(a.ctx, "w", sess, &hubpb.LeaseReport{
+		LeaseId: got[0].GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted,
+	})
+	a.tracker.ChildrenByParent[accEpic] = nil
+	a.tracker.ReadyBeads = nil
+
+	// Tick 2: acceptance MUST NOT dispatch while hold_closeout == true.
+	a.tick()
+	if got := a.leases("w"); len(got) != 0 {
+		t.Fatalf("leases while held after children finished = %v, want none (acceptance suppressed)", got)
+	}
+
+	// Release the hold: acceptance dispatches on the next tick.
+	if err := a.store.SetDrainHold(a.ctx, testRepo, accEpic, false, "", ""); err != nil {
+		t.Fatalf("SetDrainHold(false): %v", err)
+	}
+	a.tick()
+	got = a.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != accEpic || got[0].GetWorkflow() != events.WorkflowAcceptance {
+		t.Fatalf("leases after unhold = %v, want acceptance lease for %s", got, accEpic)
+	}
+}
