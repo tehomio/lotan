@@ -432,43 +432,58 @@ func (s *Server) handleDeployJobResult(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	deployJobMu.Lock()
-	defer deployJobMu.Unlock()
-	c, ok := s.loadDeployJob(w, r, actionDeployCIResult)
+	// The record's read-check-write runs under deployJobMu; the best-effort
+	// supervisor wake and the response run after it is released.
+	c, job, ok := func() (deployJobCtx, DeployJobRecord, bool) {
+		deployJobMu.Lock()
+		defer deployJobMu.Unlock()
+		return s.recordDeployJobResult(w, r, status, summary, body.Plan)
+	}()
 	if !ok {
 		return
+	}
+	if status == DeployJobFailed {
+		s.wakeDeployJobFailed(r.Context(), job)
+	}
+	s.succeed(w, r, c.ev, http.StatusOK, map[string]any{"jobId": job.JobID, "status": job.Status})
+}
+
+// recordDeployJobResult checks and stores a CI deploy job's result and
+// releases its lock. On refusal or failure it has audited and written the
+// response. deployJobMu is held.
+func (s *Server) recordDeployJobResult(w http.ResponseWriter, r *http.Request, status, summary string, plan *ReleaseStepPlan) (deployJobCtx, DeployJobRecord, bool) {
+	c, ok := s.loadDeployJob(w, r, actionDeployCIResult)
+	if !ok {
+		return c, DeployJobRecord{}, false
 	}
 	if c.job.Status != DeployJobRunning {
 		s.deny(w, r, c.ev, http.StatusConflict, "deploy-job-not-running",
 			fmt.Sprintf("deploy job %s is %s, not running", c.job.JobID, c.job.Status))
-		return
+		return c, DeployJobRecord{}, false
 	}
 	if c.job.Claim == nil || c.claims.RunID == "" || c.claims.RunID != c.job.Claim.RunID {
 		s.deny(w, r, c.ev, http.StatusForbidden, "deploy-job-run-mismatch",
 			fmt.Sprintf("workflow run %q did not claim deploy job %s", c.claims.RunID, c.job.JobID))
-		return
+		return c, DeployJobRecord{}, false
 	}
 	now := s.auth.now().UTC()
 	job := c.job
 	job.Status, job.UpdatedAt = status, now
-	job.Result = &DeployJobResult{Status: status, Summary: summary, Plan: body.Plan, ReportedAt: now}
+	job.Result = &DeployJobResult{Status: status, Summary: summary, Plan: plan, ReportedAt: now}
 	if err := putDeployJob(r.Context(), c.st, job); err != nil {
 		s.failInternal(w, r, c.ev, err)
-		return
+		return c, DeployJobRecord{}, false
 	}
 	if err := releaseDeployJobLock(r.Context(), c.st, job); err != nil {
 		s.log.Warn("deploy job lock was not released; it expires with its TTL", "job", job.JobID, "lock", job.LockKey, "err", err)
 	}
 	if m, ok := c.ev.Detail.(map[string]any); ok {
 		m["status"] = status
-		if body.Plan != nil {
-			m["plan"] = map[string]int{"add": body.Plan.Add, "change": body.Plan.Change, "destroy": body.Plan.Destroy}
+		if plan != nil {
+			m["plan"] = map[string]int{"add": plan.Add, "change": plan.Change, "destroy": plan.Destroy}
 		}
 	}
-	if status == DeployJobFailed {
-		s.wakeDeployJobFailed(r.Context(), job)
-	}
-	s.succeed(w, r, c.ev, http.StatusOK, map[string]any{"jobId": job.JobID, "status": job.Status})
+	return c, job, true
 }
 
 // wakeDeployJobFailed tells the supervisors of the job's repository that a

@@ -406,7 +406,9 @@ func (s *Server) wakeDispatch() {
 // handleHubDrainRemove serves DELETE /api/v1/repos/{repoId}/drains/{beadId},
 // audited as drain.remove. A person's removal is remembered in
 // unblock-suppress so the supervisor's unblock flow never re-admits the bead
-// on its own (until it closes or a person drains it again).
+// on its own (until it closes or a person drains it again). A drain whose
+// closeout an admin holds is the admin's to remove: anyone else is refused
+// 403, so a supervisor cannot clear a hold by removing and re-adding it.
 func (s *Server) handleHubDrainRemove(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.repoOr404(w, r)
 	if !ok {
@@ -414,6 +416,17 @@ func (s *Server) handleHubDrainRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	bead := r.PathValue("beadId")
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDrainRemove, Target: bead}
+	if !isAdmin(r) {
+		existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
+		if err != nil {
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if slices.ContainsFunc(existing, func(d hubstore.Drain) bool { return d.BeadID == bead && d.HoldCloseout }) {
+			s.deny(w, r, ev, http.StatusForbidden, "forbidden", "only an admin may remove a held drain")
+			return
+		}
+	}
 	err := st.RemoveDrain(r.Context(), repo.HubRepoID, bead)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):

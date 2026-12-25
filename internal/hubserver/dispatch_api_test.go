@@ -451,6 +451,22 @@ func TestDrainHoldIsAdminOnlyAndRemovalSuppressesReadmission(t *testing.T) {
 		t.Fatalf("audit = %v, want the supervisor's denied hold and held add and the admin's hold and release", rows)
 	}
 
+	// A held drain is the admin's to remove: a supervisor cannot clear the
+	// hold by removing and re-adding it.
+	if code, body := apiJSON(t, http.MethodDelete, drains+"/e1", sup, ""); code != http.StatusForbidden {
+		t.Fatalf("supervisor DELETE of a held drain = %d %v, want 403", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodGet, drains, sup, ""); code != http.StatusOK ||
+		field(t, jsonOf(t, body), "drains", 1, "holdCloseout") != true {
+		t.Fatalf("GET drains after a refused removal = %d %v, want e1 still held", code, body)
+	}
+	if !hasAudit(auditRows(t, base, testToken, "action=drain.remove"), actionDrainRemove, AuditDenied, RoleSupervisor, "e1") {
+		t.Fatal("supervisor removal of a held drain was not audited as denied drain.remove")
+	}
+	if code, _ := apiJSON(t, http.MethodPut, hold, testToken, `{"holdCloseout":false}`); code != http.StatusOK {
+		t.Fatalf("admin release of e1 = %d, want 200", code)
+	}
+
 	// A supervisor's removal is not remembered; an admin's is, until an
 	// admin drains the bead again.
 	if code, _ := apiJSON(t, http.MethodDelete, drains+"/e1", sup, ""); code != http.StatusNoContent {
