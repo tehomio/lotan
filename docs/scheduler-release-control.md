@@ -238,7 +238,9 @@ invalid-release-run-state`) until an admin cancels it.
   URL probes refuse userinfo and query strings in config, do not follow
   redirects, and omit the URL from error details; workflow probes require a run
   created at or after the rollout merge; and configured probes require two
-  consecutive failures during soak before failing the run (matching `/healthz`).
+  consecutive failures during soak before failing the run (matching `/healthz`;
+  for single-run workflow probes, a failing run remains failing across samples
+  until superseded by a newer passing run).
   The supervisor may extend a soak (up to twice its planned length) or fail it,
   never shorten or pass it; under release control
   `POST .../release-promotions/{promoId}/soak-result` answers
@@ -257,8 +259,9 @@ invalid-release-run-state`) until an admin cancels it.
   If the hub itself goes down after its rollout and cannot roll itself back,
   the supervisor watches its `SupervisorConnect` stream (with gRPC keepalive)
   against the locally cached release run state (`runtime-state.json`); after 10
-  minutes of gRPC `Unavailable` errors while a known run is `rolling_out` or
-  `soaking`, the supervisor raises a local `sev1` escalation
+  minutes of gRPC `Unavailable` errors or an unacknowledged silent stream while
+  a known run is `rolling_out` or `soaking`, the supervisor raises a local
+  `sev1` escalation
   (`hub-lost-during-rollout`, worded as unreachable from this host) once per
   outage with the rollout `git revert` command, sends it as a local wake to the
   supervisor, and resolves it automatically on reconnect once the stream stays

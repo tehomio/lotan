@@ -539,3 +539,28 @@ func TestNewWorkerQuestionPushesARepoScopedWake(t *testing.T) {
 		t.Fatalf("wake for an unknown repository reached %d repo-scoped supervisors, want none", n)
 	}
 }
+
+func TestSupervisorConnectFlushesHeadersBeforeAnyMessage(t *testing.T) {
+	st := openTestStore(t)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	hub, closeHub, err := dialAs(base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	stream, err := hub.SupervisorConnect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&hubpb.SupervisorConnectRequest{
+		Body: &hubpb.SupervisorConnectRequest_Hello{Hello: supHello("sup-header-check")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Header(); err != nil {
+		t.Fatalf("stream.Header() before any server message = %v, want nil", err)
+	}
+}

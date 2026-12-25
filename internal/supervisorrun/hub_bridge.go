@@ -232,10 +232,7 @@ func (b *HubBridge) Run(ctx context.Context) error {
 		} else if !errors.Is(err, errFeedLagged) {
 			// The hub answered (e.g. refused credentials, superseded stream,
 			// or unimplemented), so it is reachable from this host.
-			b.mu.Lock()
-			b.disconnectedSince = time.Time{}
-			b.outageRank = 0
-			b.mu.Unlock()
+			b.clearOutage("hub answered")
 		}
 		if errors.Is(err, ErrHubUnsupported) {
 			wait = b.cfg.BackoffMax // an upgraded Hub is picked up, without hammering an old one
@@ -323,17 +320,28 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 	}()
 
 	// Do not arm the healthy timer until the hub actually answers with
-	// response headers (or a message, which flushes headers); a stream that
-	// opens over TCP but never gets a reply must never count as healthy.
+	// response headers or a message (for older hubs that do not flush headers
+	// on Hello); a stream that opens over TCP but never gets a reply must
+	// never count as healthy, and must still drive lost-rollout escalation.
 	acked := make(chan struct{})
+	var ackOnce sync.Once
+	markAcked := func() { ackOnce.Do(func() { close(acked) }) }
 	go func() {
 		if _, err := raw.Header(); err == nil {
-			close(acked)
+			markAcked()
 		}
 	}()
+	silentTimer := b.clock.NewTimer(hubHealthyAfter)
+	silentC := silentTimer.C()
+	var outageTimer Timer
+	var outageC <-chan time.Time
 	var healthy Timer
 	var healthyC <-chan time.Time
 	defer func() {
+		silentTimer.Stop()
+		if outageTimer != nil {
+			outageTimer.Stop()
+		}
 		if healthy != nil {
 			healthy.Stop()
 		}
@@ -348,6 +356,7 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 				recvErr <- err
 				return
 			}
+			markAcked()
 			if ft := msg.GetFleetTarget(); ft != nil && b.cfg.OnFleetTarget != nil {
 				b.cfg.OnFleetTarget(ft)
 			}
@@ -363,8 +372,29 @@ func (b *HubBridge) session(ctx context.Context, client hubpb.HubServiceClient) 
 		select {
 		case <-acked:
 			acked = nil
+			silentTimer.Stop()
+			silentC = nil
+			if outageTimer != nil {
+				outageTimer.Stop()
+				outageTimer = nil
+			}
+			outageC = nil
 			healthy = b.clock.NewTimer(hubHealthyAfter)
 			healthyC = healthy.C()
+		case <-silentC:
+			silentC = nil
+			b.markDisconnected()
+			if rem, ok := b.nextLostRolloutWait(); ok {
+				if rem == 0 {
+					b.checkLostRollout(ctx)
+				} else {
+					outageTimer = b.clock.NewTimer(rem)
+					outageC = outageTimer.C()
+				}
+			}
+		case <-outageC:
+			outageC = nil
+			b.checkLostRollout(ctx)
 		case <-healthyC:
 			healthyC = nil
 			wasHealthy = true

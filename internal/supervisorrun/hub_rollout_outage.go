@@ -327,6 +327,12 @@ func (b *HubBridge) observeReleaseWake(e supervisorflows.WakeException) {
 // has stayed up for hubHealthyAfter, and resolves any open hub-lost-during-
 // rollout escalations.
 func (b *HubBridge) onConnected() {
+	b.clearOutage("hub connection restored")
+}
+
+// clearOutage resets the lost-connection outage tracker and resolves any open
+// hub-lost-during-rollout escalations with reason.
+func (b *HubBridge) clearOutage(reason string) {
 	b.mu.Lock()
 	b.disconnectedSince = time.Time{}
 	b.escalatedOutage = false
@@ -338,26 +344,31 @@ func (b *HubBridge) onConnected() {
 		if _, err := st.Update(func(s *RuntimeState) {
 			closeEscalationsWhere(s, func(r EscalationRecord) (bool, string) {
 				if r.Kind == EscalationKindHubLostDuringRollout {
-					return true, "hub connection restored"
+					return true, reason
 				}
 				return false, ""
 			}, true, now)
 		}); err != nil {
-			b.logf("resolving local rollout outage escalations on reconnect failed: %v", err)
+			b.logf("resolving local rollout outage escalations failed: %v", err)
 		}
 	}
 }
 
-// onDisconnected records the start of a hub outage (preserving the start time
-// across repeated reconnect failures) and checks whether the outage has
-// crossed HubLostRolloutDelay during an active rollout or soak.
-func (b *HubBridge) onDisconnected(ctx context.Context) {
+// markDisconnected records the start of a hub outage if not already set.
+func (b *HubBridge) markDisconnected() {
 	now := b.clock.Now()
 	b.mu.Lock()
 	if b.disconnectedSince.IsZero() {
 		b.disconnectedSince = now
 	}
 	b.mu.Unlock()
+}
+
+// onDisconnected records the start of a hub outage (preserving the start time
+// across repeated reconnect failures) and checks whether the outage has
+// crossed HubLostRolloutDelay during an active rollout or soak.
+func (b *HubBridge) onDisconnected(ctx context.Context) {
+	b.markDisconnected()
 	b.checkLostRollout(ctx)
 }
 
