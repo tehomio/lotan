@@ -569,3 +569,33 @@ type drainStoreRelay struct {
 func (r *drainStoreRelay) DrainAdd(ctx context.Context, _ string, beadID, _ string) error {
 	return r.st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: beadID, Kind: "bead", SetAt: r.now()})
 }
+
+// toggleLogRate is a soak LogRateReader whose error can be toggled during a test
+// to simulate a telemetry outage followed by recovery.
+type toggleLogRate struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (l *toggleLogRate) setErr(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.err = err
+}
+
+func (l *toggleLogRate) ReadLogRate(context.Context, time.Duration) (float64, error) {
+	l.mu.Lock()
+	err := l.err
+	l.mu.Unlock()
+	return 0, err
+}
+
+// freezeStateErrStore wraps a hubstore.Store and fails GetReleasePlanFreezeState.
+type freezeStateErrStore struct {
+	hubstore.Store
+	err error
+}
+
+func (s *freezeStateErrStore) GetReleasePlanFreezeState(context.Context, string) (string, error) {
+	return "", s.err
+}

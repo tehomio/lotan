@@ -311,3 +311,125 @@ func TestReleaseControlAdminUnfreezeOwnPlanDuringQualifyingAndSoakingDoesNotStal
 		t.Fatalf("plan after healthy soak = %s, want released (not stuck open)", p.State)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold, freeze or ownership stops every release action
+// N3: A plan frozen when its soak ends must not be left open: the soak waits
+// while the plan is frozen (without opening Ring 2 or ending the run released),
+// and releases the plan and run once an admin unfreezes it.
+func TestReleaseControlSoakWaitsWhileOwnPlanIsFrozenAndReleasesAfterUnfreeze(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.pol.Fleet = false
+	g.editPlan(t, func(p *hubstore.ReleasePlan) {
+		p.RequiresPlanApproval = false
+		p.RequiresPromoteApproval = false
+		p.RCHeadSHA = rcRelSHA
+		p.State = hubstore.ReleasePlanQualifying
+	})
+	const supToken = "sup-freeze-n3-tok"
+	if _, err := g.st.CreateToken(ctx, hubstore.NewToken{
+		Name: "supervisor-n3", TokenHash: hubstore.HashToken(supToken),
+		Role: hubstore.RoleSupervisor, Repos: []string{repoID}, Now: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := g.hub(t)
+	freezeURL := base + "/api/v1/repos/" + repoID + "/release-plans/" + rcPlan + "/freeze"
+	unfreezeURL := base + "/api/v1/repos/" + repoID + "/release-plans/" + rcPlan + "/unfreeze"
+
+	run := g.attach(t)
+	done := g.clk.now()
+	if _, err := g.st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+		QualID: "q-pass-n3", HubRepoID: repoID, PlanID: rcPlan, HeadSHA: rcRelSHA,
+		Status: hubstore.ReleaseQualPassed, Layer1Status: hubstore.ReleaseCheckPassed,
+		Layer2Status: hubstore.ReleaseCheckPassed, GoldenTierAStatus: hubstore.ReleaseCheckPassed,
+		StartedAt: done, CompletedAt: &done, UpdatedAt: done,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &hubsupervisor.ReleasePipelineManager{
+		Store: g.st,
+		Policy: func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy {
+			return hubsupervisor.ReleasePipelineRepoPolicy{Enabled: true}
+		},
+		Control: g.c,
+		Now:     g.clk.now,
+	}
+	if _, err := mgr.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: repoID, PRNumber: 77, HeadRef: "release-please--branches--main", HeadSHA: rcRelSHA, Version: "0.16.0",
+		State: hubstore.ReleasePRReleased, BumpKind: hubstore.ReleasePRBumpMinor, FirstSeenAt: done, UpdatedAt: done,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+	if _, err := mgr.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("plan during soaking = %s, want soaking", p.State)
+	}
+
+	// Supervisor freezes the plan during the soak and nobody unfreezes before the soak ends.
+	if code, body := rcCall(t, http.MethodPost, freezeURL, supToken, `{"reason":"hold before release"}`); code != http.StatusOK {
+		t.Fatalf("freeze during soaking = %d %v", code, body)
+	}
+	g.clk.t = g.clk.t.Add(2 * time.Hour)
+	g.ticks(t, 5)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunSoaking {
+		t.Fatalf("run while plan frozen = %s, want soaking (must not end released while plan is frozen)", got.State)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("plan = %s, want still frozen", p.State)
+	}
+	ring2s, err := g.st.ListReleasePromotions(ctx, hubstore.ReleasePromotionFilter{
+		HubRepoID: repoID, PlanID: rcPlan, Ring: hubstore.ReleaseRing2Fleet,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r2 := range ring2s {
+		if r2.Status != hubstore.ReleasePromoPending {
+			t.Fatalf("Ring 2 promotion = %s while plan frozen, want pending", r2.Status)
+		}
+	}
+
+	// Admin unfreezes the plan: it returns to soaking, and the next tick finishes both run and plan.
+	if code, body := rcCall(t, http.MethodPost, unfreezeURL, rcAdminToken, `{}`); code != http.StatusOK {
+		t.Fatalf("unfreeze after soak = %d %v", code, body)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("plan after unfreeze = %s, want soaking", p.State)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunReleased, 10)
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("plan after run released = %s, want released", p.State)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
+// P3: A read error of the freeze record is surfaced instead of silently falling
+// back to needs_human.
+func TestReleaseControlAdminUnfreezeSurfacesFreezeStateReadError(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.editPlan(t, func(p *hubstore.ReleasePlan) {
+		p.State = hubstore.ReleasePlanFrozen
+		p.FreezeReason = "supervisor: hold"
+	})
+	readErr := errors.New("freeze state store unavailable")
+	g.ctlStore = &freezeStateErrStore{Store: g.st, err: readErr}
+	g.c = g.controller(t)
+
+	to, err := g.c.UnfreezePlan(ctx, repoID, rcPlan, adminActor)
+	if !errors.Is(err, readErr) {
+		t.Fatalf("UnfreezePlan = (%q, %v), want error wrapping %v", to, err, readErr)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("plan = %s after freeze state read error, want still frozen (must not fall back to needs_human)", p.State)
+	}
+}

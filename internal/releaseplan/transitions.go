@@ -330,6 +330,7 @@ var PromoTransitions = slices.Concat(
 		{From: PromoPending, Event: EventPromoStaged, To: PromoDeploying, Actors: hubOnly},
 		{From: PromoSoaking, Event: EventPromoHealthy, To: PromoHealthy, Actors: allActors, OwnerGated: true, CurrentOnly: true},
 		{From: PromoDeploying, Event: EventPromoHealthy, To: PromoHealthy, Actors: allActors, OwnerGated: true, CurrentOnly: true},
+		{From: PromoFrozen, Event: EventPromoHealthy, To: PromoHealthy, Actors: hubOnly, OwnerGated: true, CurrentOnly: true},
 		{From: PromoHealthy, Event: EventPromoHealthy, To: PromoHealthy, Actors: allActors, OwnerGated: true},
 		{From: PromoPending, Event: EventPromoFleet, To: PromoDeploying, Actors: hubOnly, OwnerGated: true},
 		{From: PromoSoaking, Event: EventPromoSoakFailed, To: PromoRolledBack, Actors: allActors, CurrentOnly: true, RollbackRan: true},

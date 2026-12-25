@@ -52,7 +52,11 @@ func (c *ReleaseController) UnfreezePlan(ctx context.Context, hubRepoID, planID 
 		From: plan.State, Event: releaseplan.EventAdminUnfreeze, Actor: a.Role,
 		Owned: owned, IsOwner: owned && rec.OwnerName == a.Name,
 	}
-	for _, cand := range c.unfreezeTargets(ctx, repo, plan) {
+	targets, err := c.unfreezeTargets(ctx, repo, plan)
+	if err != nil {
+		return "", err
+	}
+	for _, cand := range targets {
 		req.To = cand
 		if _, err = releaseplan.CheckPlan(req); err == nil {
 			to = cand
@@ -77,9 +81,13 @@ func (c *ReleaseController) UnfreezePlan(ctx context.Context, hubRepoID, planID 
 // pre-freeze state recorded in hub_flow_state, the state the freezing release
 // run recorded (fallback for pre-fix frozen plans), plan approval for a
 // colliding or never-approved plan, and needs_human.
-func (c *ReleaseController) unfreezeTargets(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan) []string {
+func (c *ReleaseController) unfreezeTargets(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan) ([]string, error) {
 	var out []string
-	if from, err := c.o.Store.GetReleasePlanFreezeState(ctx, plan.PlanID); err == nil && from != "" && from != hubstore.ReleasePlanFrozen {
+	from, err := c.o.Store.GetReleasePlanFreezeState(ctx, plan.PlanID)
+	if err != nil {
+		return nil, err
+	}
+	if from != "" && from != hubstore.ReleasePlanFrozen {
 		out = append(out, from)
 	}
 	if from := c.recordedFreezeState(ctx, repo, plan); from != "" && from != hubstore.ReleasePlanFrozen {
@@ -88,7 +96,7 @@ func (c *ReleaseController) unfreezeTargets(ctx context.Context, repo hubstore.R
 	if strings.TrimSpace(plan.CollisionError) != "" || c.planNeverApproved(ctx, plan) {
 		out = append(out, hubstore.ReleasePlanAwaitingPlanApproval)
 	}
-	return append(out, hubstore.ReleasePlanNeedsHuman)
+	return append(out, hubstore.ReleasePlanNeedsHuman), nil
 }
 
 // planNeverApproved reports whether plan requires plan approval, has no
