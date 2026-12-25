@@ -363,6 +363,8 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#One recorded release owner per repository",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push",
+			"openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization",
 		},
 		RegressionBead: "lotan-sf8w",
 	})
@@ -674,6 +676,9 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 		t.Errorf("audit rows missing expected actor entries: aaronTake=%v supDenied=%v otherAdminConflict=%v fallbackDeclared=%v aaronReturn=%v supOK=%v\nentries=%+v",
 			sawAaronTake, sawSupDenied, sawOtherAdminConflict, sawFallbackDeclared, sawAaronReturn, sawSupOK, auditDoc.Entries)
 	}
+	t.Run("blanket_deploy_auth", func(t *testing.T) {
+		runITHub18BlanketDeployAuthAPIAndWorkerMirror(t)
+	})
 }
 
 // hubReposConfig writes a --repos-config pinning hubRepoName to dolt and
@@ -1114,7 +1119,7 @@ func TestITHub04QuestionsDigestsBench(t *testing.T) {
 	}
 
 	// ---- the benchmark relay ---------------------------------------------------
-	paths := e.Lotan(t.Context(), "--json", "config", "--paths")
+	paths := e.Run(t.Context(), e.Repo, bins.ReleaseLotan, "--json", "config", "--paths")
 	var dirs struct {
 		StateDir string `json:"effective_state_dir"`
 	}
@@ -1299,6 +1304,10 @@ func leaseWith(t testing.TB, s *Server, bead string, fencing uint32, state, reas
 // run completed.
 func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-x98c4
+	// The planned-PR exception of release control needs a controlled
+	// repository; IT-HUB-21 drives it.
+	// itaudit:drift-reviewed=lotan-cxpa7.14
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-02",
 		Boundary: "hub",
@@ -1307,7 +1316,12 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
 			"openspec/specs/lotan/admission/spec.md#One-bead drains",
 			"openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests",
 		},
+		Invariant:      "wiring:server-release-train-branch-sync-and-dependency-prs",
 		RegressionBead: "lotan-tx9z",
 	})
 	e := NewEnv(t)
@@ -1387,6 +1401,12 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	if !slices.Equal(writes, []string{"close " + hubRun}) {
 		t.Errorf("tracker writes through the worker's bd = %q, want only the completed run's agent closing %s", writes, hubRun)
 	}
+	t.Run("forge", func(t *testing.T) {
+		runITHub11ServerForgeIsPureGoHTTP(t)
+	})
+	t.Run("train", func(t *testing.T) {
+		runITHub11ReleaseTrainBranchSync(t)
+	})
 }
 
 // ---- IT-HUB-11 (forge) ------------------------------------------------------
@@ -2470,30 +2490,7 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // call for a BEHIND PR, persisting a DIRTY PR's conflict and waking once per
 // (head, base) pair, and clearing it once the PR is mergeable again; and
 // returns silently to patch-only when a new .0 release is tagged upstream.
-func TestITHub11ForgeAndReleaseTrain(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=lotan-x98c4
-	// The planned-PR exception of release control needs a controlled
-	// repository; IT-HUB-21 drives it.
-	// itaudit:drift-reviewed=lotan-cxpa7.14
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-11",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests",
-		},
-		Invariant: "wiring:server-release-train-branch-sync-and-dependency-prs",
-	})
-	t.Run("forge", func(t *testing.T) {
-		runITHub11ServerForgeIsPureGoHTTP(t)
-	})
-	t.Run("train", func(t *testing.T) {
-		runITHub11ReleaseTrainBranchSync(t)
-	})
-}
+// runITHub11ForgeAndReleaseTrain legs run under IT-HUB-02 above.
 
 func runITHub11ReleaseTrainBranchSync(t *testing.T) {
 	e := NewEnv(t)
@@ -3304,6 +3301,10 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `deploy` flow withholds `post-merge` deploy beads until `CloseoutPostMerge`",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped DevOps telemetry ingestion and read-only query API",
+			"openspec/specs/lotan/observability/spec.md#Server-side OTLP telemetry and bounded-cardinality DevOps velocity metrics",
+			"openspec/specs/lotan/configuration/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
 	})
@@ -3312,6 +3313,9 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 	})
 	t.Run("coexist", func(t *testing.T) {
 		runITHub09ServerFlowsFailClosedAndCoexist(t, ctx)
+	})
+	t.Run("devops", func(t *testing.T) {
+		runITHub14DevOpsVelocityFlowIngestAndMetrics(t, ctx)
 	})
 }
 
@@ -6050,16 +6054,7 @@ func hubPaneDeployAuthDoc(t testing.TB, e *Env) hubPaneDeployAuth {
 // honours the hub's effective=false; returning ownership restores it. When the hub goes
 // away the mirror is rewritten disconnected, so the pane fails closed even
 // though the last grant it saw was active.
-func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
-	t.Parallel()
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-18",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Hub blanket deploy authorization persistence, RBAC API, and live worker push",
-			"openspec/specs/lotan/cli/spec.md#lotan drain deploy-auth manages repo-level blanket deploy authorization",
-		},
-	})
+func runITHub18BlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
 	dolt := StartDolt(t)
@@ -6116,7 +6111,7 @@ func TestITHubBlanketDeployAuthAPIAndWorkerMirror(t *testing.T) {
 	waitClient(t, s, "the worker-token loop to register and connect", func(c *hubpb.ClientInfo) bool {
 		return c.GetMode() == "worker" && c.GetRepoName() == hubRepoName
 	})
-	paths := e.Lotan(t.Context(), "--json", "config", "--paths")
+	paths := e.Run(t.Context(), e.Repo, bins.ReleaseLotan, "--json", "config", "--paths")
 	var dirs struct {
 		StateDir string `json:"effective_state_dir"`
 	}
@@ -6651,18 +6646,7 @@ func devopsSummaryOf(t testing.TB, s *Server) devopsSummary {
 // audit trail keeps the ingest, and the read-only query API stays admin and
 // supervisor only. The server exports bounded-cardinality lotan.devops.*
 // metrics over OTLP, and keeps serving when the collector is gone.
-func TestITHub14DevOpsVelocityFlowIngestAndMetrics(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-14",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted deterministic DevOps flow and migration v10 time-series store",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped DevOps telemetry ingestion and read-only query API",
-			"openspec/specs/lotan/observability/spec.md#Server-side OTLP telemetry and bounded-cardinality DevOps velocity metrics",
-			"openspec/specs/lotan/configuration/spec.md#Committable numeric-only lifecycle devops SLOs and local-only supervisor devops policy",
-		},
-	})
+func runITHub14DevOpsVelocityFlowIngestAndMetrics(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("gh", &GhState{}) // poisoned: the hub must never run gh
 	dolt := StartDolt(t)

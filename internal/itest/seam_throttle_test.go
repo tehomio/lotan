@@ -763,8 +763,9 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 	// A registered consumer repository's overlay persona installs
 	// agy-ovl-<h8>-<name>.md and verify passes; removing it retires the file.
 	ovlRepo := filepath.Join(w.Root, "ovl-consumer")
-	w.run("", "git", "init", "--quiet", "--initial-branch=main", ovlRepo)
-	w.run(ovlRepo, "git", "commit", "--quiet", "--allow-empty", "-m", "chore: root")
+	if err := copyTree(bins.TemplateRepo, ovlRepo); err != nil {
+		t.Fatalf("copy template repo for ovl-consumer: %v", err)
+	}
 	if err := os.MkdirAll(filepath.Join(ovlRepo, ".beads"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -774,7 +775,7 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 		RepoKey      string `json:"repo_key"`
 	}
 	w.withEnv(t, "LOTAN_CONFIG", "", func() {
-		res := w.Run(ctx, ovlRepo, bins.Lotan, "--json", "config", "--paths")
+		res := w.Run(ctx, ovlRepo, bins.ReleaseLotan, "--json", "config", "--paths")
 		if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &paths) != nil {
 			t.Fatalf("config --paths in ovlRepo = %d %s %s", res.Code, res.Stdout, res.Stderr)
 		}
@@ -794,10 +795,10 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 	writeFile(t, filepath.Join(paths.RepoLayerDir, "personas", "specialist.md"), "# Specialist\n", 0o600)
 
 	w.withEnv(t, "LOTAN_CONFIG", "", func() {
-		if res := w.Run(ctx, ovlRepo, bins.Lotan, "init", "--yes"); res.Code != 0 {
+		if res := w.Run(ctx, ovlRepo, bins.ReleaseLotan, "init", "--yes"); res.Code != 0 {
 			t.Fatalf("init in ovlRepo = %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 		}
-		if res := w.Run(ctx, ovlRepo, bins.Lotan, "verify"); res.Code != 0 {
+		if res := w.Run(ctx, ovlRepo, bins.ReleaseLotan, "verify"); res.Code != 0 {
 			t.Fatalf("verify in ovlRepo with overlay persona = %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 		}
 	})
@@ -813,7 +814,7 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 		if res := w.Run(ctx, ovlRepo, bins.Lotan, "update", "--assets-only"); res.Code != 0 {
 			t.Fatalf("update after overlay removal = %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 		}
-		if res := w.Run(ctx, ovlRepo, bins.Lotan, "verify"); res.Code != 0 {
+		if res := w.Run(ctx, ovlRepo, bins.ReleaseLotan, "verify"); res.Code != 0 {
 			t.Fatalf("verify after overlay removal = %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 		}
 	})
@@ -841,8 +842,9 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	defer writeFile(t, userAgyTiers, origAgyTiers, 0o644)
 
 	primary := filepath.Join(w.Root, "primary")
-	w.run("", "git", "init", "--quiet", "--initial-branch=main", primary)
-	w.run(primary, "git", "commit", "--quiet", "--allow-empty", "-m", "chore: empty root")
+	if err := copyTree(bins.TemplateRepo, primary); err != nil {
+		t.Fatalf("copy template repo for primary: %v", err)
+	}
 	wt := filepath.Join(w.Root, "primary-wt")
 	w.run(primary, "git", "worktree", "add", "--quiet", "-b", "feature", wt)
 	if thrExists(filepath.Join(wt, ".lotan")) {
@@ -903,12 +905,16 @@ func containsRun(argv, run []string) bool {
 func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=agy-fallback-worktree-resolution
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-03",
 		Boundary: "throttle",
 		SpecRefs: []string{
 			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
 			"openspec/specs/lotan/worker/spec.md#Build pane model comes from the orchestrator persona",
+			"openspec/specs/lotan/cli/spec.md#Worktree sweep never touches owned or open work",
+			"openspec/specs/lotan/cli/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
+			"openspec/specs/lotan/throttling/spec.md#Automatic TTL pruning of archived session handoffs",
 		},
 		Invariant:      "wiring:tier-ladder-orchestrator-floor",
 		RegressionBead: "lotan-66x4",
@@ -988,6 +994,9 @@ func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 			}
 		})
 	}
+	t.Run("disk_inspect_and_reclaim", func(t *testing.T) {
+		runITThr05DiskInspectAndReclaim(t, ctx)
+	})
 }
 
 // ---- IT-THR-04 ---------------------------------------------------------------
@@ -1272,19 +1281,7 @@ func thrExists(path string) bool {
 	return err == nil
 }
 
-func TestITThrDiskInspectAndReclaim(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=pr-506
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-THR-05",
-		Boundary: "throttle",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Worktree sweep never touches owned or open work",
-			"openspec/specs/lotan/cli/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
-			"openspec/specs/lotan/throttling/spec.md#Automatic TTL pruning of archived session handoffs",
-		},
-		Invariant: "wiring:disk-report-and-reclaim-cli",
-	})
+func runITThr05DiskInspectAndReclaim(t *testing.T, ctx context.Context) {
 	// 0.00001 GiB (10737 bytes) caps GOCACHE; its 75% low watermark is 8053.
 	const (
 		gocacheCap = 10737

@@ -247,7 +247,7 @@ func newCondWorld(t *testing.T, ctx context.Context, o condOpts) *condWorld {
 	var paths struct {
 		StateDir string `json:"effective_state_dir"`
 	}
-	res := e.Lotan(ctx, "--json", "config", "--paths")
+	res := e.Run(ctx, e.Repo, bins.ReleaseLotan, "--json", "config", "--paths")
 	if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &paths) != nil || paths.StateDir == "" {
 		t.Fatalf("lotan --json config --paths: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 	}
@@ -1036,6 +1036,9 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 	if err := json.Unmarshal([]byte(w.must(t, 0, "--json", "status").Stdout), &status); err != nil || status.Runs[0].RefreshHeld {
 		t.Fatalf("status after clearing = %+v (err %v), want no hold", status.Runs, err)
 	}
+	t.Run("disk_hold", func(t *testing.T) {
+		runITCond08DiskHoldReclaimsFirstAndSparesLivePane(t, ctx)
+	})
 }
 
 // ---- IT-COND-01 (drain-epic attribute) ---------------------------------------
@@ -1397,13 +1400,7 @@ func (w *condWorld) diskStatus(t testing.TB) diskStatus {
 	return st.Disk
 }
 
-func TestITCond08DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:        "IT-COND-08",
-		Boundary:  "conductor",
-		Invariant: "resilience:disk-hold-spares-live-pane",
-	})
+func runITCond08DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T, ctx context.Context) {
 	w := newCondWorld(t, ctx, condOpts{
 		beads: []BdBead{
 			condBead("live-1", "A pane that must outlive the disk hold", "task", ""),
