@@ -1073,48 +1073,8 @@ func TestOIDCSignInWhoseAuditStallsIsUndoneWithinABound(t *testing.T) {
 	}
 }
 
-// stalledSessionStore stalls selected session-store methods until ctx ends.
-type stalledSessionStore struct {
-	hubstore.Store
-	stallCreate     bool
-	stallLookup     bool
-	stallRevokeHash bool
-	stallGet        bool
-}
-
-func (s *stalledSessionStore) CreateSession(ctx context.Context, in hubstore.NewSession) (hubstore.Session, error) {
-	if s.stallCreate {
-		<-ctx.Done()
-		return hubstore.Session{}, ctx.Err()
-	}
-	return s.Store.CreateSession(ctx, in)
-}
-
-func (s *stalledSessionStore) LookupSessionByHash(ctx context.Context, hash string, now time.Time) (hubstore.Session, error) {
-	if s.stallLookup {
-		<-ctx.Done()
-		return hubstore.Session{}, ctx.Err()
-	}
-	return s.Store.LookupSessionByHash(ctx, hash, now)
-}
-
-func (s *stalledSessionStore) RevokeSessionByHash(ctx context.Context, hash string, now time.Time) error {
-	if s.stallRevokeHash {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	return s.Store.RevokeSessionByHash(ctx, hash, now)
-}
-
-func (s *stalledSessionStore) GetSession(ctx context.Context, sessionID string) (hubstore.Session, error) {
-	if s.stallGet {
-		<-ctx.Done()
-		return hubstore.Session{}, ctx.Err()
-	}
-	return s.Store.GetSession(ctx, sessionID)
-}
-
 // @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
 func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 	type callResult struct {
 		status int
@@ -1202,29 +1162,16 @@ func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
 		}
 	})
 
-	t.Run("stalled GetSession in sessionLive returns within bound", func(t *testing.T) {
+	t.Run("stalled GetSession keeps stream alive until absolute expiry", func(t *testing.T) {
 		shortenSignInStoreTimeout(t, 20*time.Millisecond)
-		st := &stalledSessionStore{Store: openTestStore(t), stallGet: true}
-		h := startOIDCHub(t, "", Options{Store: st})
-		p := Principal{
-			Role: RoleOperator, Name: "oidc:ada", Subject: ada.Subject,
-			viaOIDC: true, sessionID: "sess-stalled", sessionEnd: h.clock.Now().Add(time.Hour),
-		}
-		done := make(chan bool, 1)
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		go func() {
-			done <- h.srv.sessionLive(ctx, p)
-		}()
-		select {
-		case live := <-done:
-			if !live {
-				t.Fatal("sessionLive returned false on transient store timeout, want true")
-			}
-		case <-time.After(bound):
-			cancel()
-			t.Fatalf("sessionLive did not return within %v on stalled GetSession", bound)
-		}
+		st := &stalledSessionStore{Store: openTestStore(t)}
+		h := sessionStreamHub(t, Options{Store: st})
+		cookie := h.session(hostA, ada)
+		st.stallGet = true
+		stream := h.openStream(hostA, "/api/v1/events", as(cookie, hostA))
+		keepsStreaming(t, stream, "stalled GetSession keeps stream alive")
+		h.clock.advance(4*time.Hour + time.Minute)
+		streamEnds(t, stream, "past absolute expiry with stalled GetSession")
 	})
 }
 

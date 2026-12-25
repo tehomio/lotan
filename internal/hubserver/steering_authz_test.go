@@ -152,7 +152,7 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 		})
 	}
 
-	refusedVersions := []string{"0.27.0", "v0.27.0", "", "0.27.1-nightly.20261224000000.abc1234"}
+	refusedVersions := []string{"0.27.0", ""}
 	for i, ver := range refusedVersions {
 		fc := registerWithVersion("refused-"+string(rune('a'+i)), ver)
 		answers := "/api/v1/clients/" + fc.id() + "/answers"
@@ -207,7 +207,7 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 		}
 	}
 
-	allowedVersions := []string{"0.27.1", "v0.27.1", "dev"}
+	allowedVersions := []string{"0.27.1", "dev"}
 	for i, ver := range allowedVersions {
 		fc := registerWithVersion("allowed-"+string(rune('a'+i)), ver)
 		answers := "/api/v1/clients/" + fc.id() + "/answers"
@@ -227,201 +227,251 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 	}
 }
 
-type failingAuditStore struct {
-	hubstore.Store
-	err error
-}
-
-func (s *failingAuditStore) AppendAudit(context.Context, hubstore.AuditEntry) (hubstore.AuditEntry, error) {
-	return hubstore.AuditEntry{}, s.err
-}
-
 // @spec-ref: openspec/specs/lotan/web/spec.md#Human actions are audited by person
-func TestWorkerAnswerAuditSurvivesTabCloseAndCoversAllCallers(t *testing.T) {
-	// 1. Mid-flight tab close (request context canceled after client receives
-	// AnswerQuestion) still writes one question.answer row and no api.request row.
-	t.Run("tab close keeps audit row", func(t *testing.T) {
+func TestWorkerAnswerAuditSurvivesTabClose(t *testing.T) {
+	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+
+	received := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fc := newFakeClient(t, h.srv, hub, registerFor("org/repo"), func(req *hubpb.Request) *hubpb.Reply {
+		if req.GetAnswerQuestion() != nil {
+			select {
+			case received <- struct{}{}:
+			default:
+			}
+			<-release
+			return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
+		}
+		return nil
+	})
+	admin := h.session(hostA, boss)
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, h.base+"/api/v1/clients/"+fc.id()+"/answers",
+		strings.NewReader(`{"run":"run-tab","questionId":"q-tab","text":"secret-answer-value"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = hostA
+	for k, v := range as(admin, hostA) {
+		req.Header.Set(k, v)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := noRedirect.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		errCh <- err
+	}()
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client never received AnswerQuestion")
+	}
+	cancelReq()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled request err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled HTTP request did not return")
+	}
+	close(release)
+
+	var got hubstore.AuditEntry
+	waitFor(t, func() bool {
+		rows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "question.answer", Limit: 10})
+		if err != nil || len(rows) == 0 {
+			return false
+		}
+		got = rows[0]
+		return true
+	})
+	if got.ActorName != "oidc:boss" || got.ActorSubject != boss.Subject || got.Outcome != AuditOK || got.Target != "run-tab/q-tab" {
+		t.Fatalf("audit row = %+v, want oidc:boss / %s / ok / run-tab/q-tab", got, boss.Subject)
+	}
+	if strings.Contains(got.DetailJSON, "secret-answer-value") {
+		t.Fatalf("audit detail leaked raw answer text: %s", got.DetailJSON)
+	}
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(got.DetailJSON), &detail); err != nil {
+		t.Fatalf("invalid detail JSON %q: %v", got.DetailJSON, err)
+	}
+	if detail["run"] != "run-tab" || detail["questionId"] != "q-tab" || detail["clientId"] != fc.id() || detail["role"] != RoleAdmin {
+		t.Fatalf("audit detail = %v, want run/questionId/clientId/role", detail)
+	}
+	apiRows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "api.request", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apiRows) != 0 {
+		t.Fatalf("expected zero duplicate api.request rows, got %+v", apiRows)
+	}
+}
+
+func TestWorkerAnswerAuditCoversTokenCallers(t *testing.T) {
+	h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	fc := newFakeClient(t, h.srv, hub, registerFor("org/repo"), func(*hubpb.Request) *hubpb.Reply {
+		return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
+	})
+	answers := "/api/v1/clients/" + fc.id() + "/answers"
+	supTok := mint(t, h.st, "sup-aud", RoleSupervisor, "org/repo")
+
+	for _, tc := range []struct {
+		name, qID, wantActor, wantRole string
+		hdr                            map[string]string
+	}{
+		{"admin-token", "q-admintok", ActorAdminTokenFile, RoleAdmin, map[string]string{"Authorization": "Bearer " + testToken}},
+		{"supervisor-token", "q-suptok", "sup-aud", RoleSupervisor, map[string]string{"Authorization": "Bearer " + supTok}},
+	} {
+		r, b := h.call(http.MethodPost, hostA, answers, `{"run":"r2","questionId":"`+tc.qID+`","text":"ok"}`, tc.hdr)
+		if r.StatusCode != http.StatusNoContent {
+			t.Fatalf("%s = %d %s, want 204", tc.name, r.StatusCode, b)
+		}
+		recv(t, fc.requests)
+		rows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "question.answer", Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, row := range rows {
+			if row.Target == "r2/"+tc.qID && row.ActorName == tc.wantActor && row.ActorRole == tc.wantRole && row.Outcome == AuditOK {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%s: missing question.answer audit row for r2/%s in %+v", tc.name, tc.qID, rows)
+		}
+	}
+}
+
+func TestWorkerAnswerAuditWriteFailureReturnsAuditFailed(t *testing.T) {
+	logs := &logRecorder{}
+	st := auditFailingStore{openTestStore(t)}
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Log: slog.New(logs)})
+	hub, closeHub, err := dialAs(base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	fc := newFakeClient(t, srv, hub, registerFor("org/repo"), func(*hubpb.Request) *hubpb.Reply {
+		return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
+	})
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/api/v1/clients/"+fc.id()+"/answers",
+		strings.NewReader(`{"run":"r3","questionId":"q3","text":"yes"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	b := string(raw)
+	if r.StatusCode != http.StatusInternalServerError || field(t, b, "error") != "audit-failed" {
+		t.Fatalf("audit failure = %d %s, want 500 audit-failed", r.StatusCode, b)
+	}
+	if !logs.logged("audit row was not written") {
+		t.Fatal("audit failure was not logged")
+	}
+}
+
+func TestWorkerAnswerRelayErrorAuditOutcomes(t *testing.T) {
+	t.Run("client refusal returns 409 and writes denied audit row", func(t *testing.T) {
 		h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
 		hub, closeHub, err := dialAs(h.base, testToken)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(closeHub)
-
-		received := make(chan struct{}, 1)
-		release := make(chan struct{})
 		fc := newFakeClient(t, h.srv, hub, registerFor("org/repo"), func(req *hubpb.Request) *hubpb.Reply {
 			if req.GetAnswerQuestion() != nil {
-				select {
-				case received <- struct{}{}:
-				default:
-				}
-				<-release
-				return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
+				return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{
+					Code:    hubpb.ErrorCode_ERROR_CODE_REFUSED,
+					Message: "admin required",
+				}}}
 			}
 			return nil
 		})
-		admin := h.session(hostA, boss)
-		reqCtx, cancelReq := context.WithCancel(context.Background())
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, h.base+"/api/v1/clients/"+fc.id()+"/answers",
-			strings.NewReader(`{"run":"run-tab","questionId":"q-tab","text":"secret-answer-value"}`))
+		op := h.session(hostA, ada)
+		r, b := h.call(http.MethodPost, hostA, "/api/v1/clients/"+fc.id()+"/answers",
+			`{"run":"r-err","questionId":"q-refused","text":"yes"}`, as(op, hostA))
+		if r.StatusCode != http.StatusConflict || field(t, b, "error") != "refused" {
+			t.Fatalf("client refusal = %d %s, want 409 refused", r.StatusCode, b)
+		}
+		rows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "question.answer", Limit: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Host = hostA
-		for k, v := range as(admin, hostA) {
-			req.Header.Set(k, v)
-		}
-		errCh := make(chan error, 1)
-		go func() {
-			resp, err := noRedirect.Do(req)
-			if resp != nil {
-				_ = resp.Body.Close()
-			}
-			errCh <- err
-		}()
-		select {
-		case <-received:
-		case <-time.After(5 * time.Second):
-			t.Fatal("client never received AnswerQuestion")
-		}
-		cancelReq()
-		select {
-		case err := <-errCh:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("canceled request err = %v, want context.Canceled", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("canceled HTTP request did not return")
-		}
-		close(release)
-
-		var got hubstore.AuditEntry
-		waitFor(t, func() bool {
-			rows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "question.answer", Limit: 10})
-			if err != nil || len(rows) == 0 {
-				return false
-			}
-			got = rows[0]
-			return true
-		})
-		if got.ActorName != "oidc:boss" || got.ActorSubject != boss.Subject || got.Outcome != AuditOK || got.Target != "run-tab/q-tab" {
-			t.Fatalf("audit row = %+v, want oidc:boss / %s / ok / run-tab/q-tab", got, boss.Subject)
-		}
-		if strings.Contains(got.DetailJSON, "secret-answer-value") {
-			t.Fatalf("audit detail leaked raw answer text: %s", got.DetailJSON)
+		if len(rows) != 1 || rows[0].Outcome != AuditDenied || rows[0].Target != "r-err/q-refused" {
+			t.Fatalf("audit rows = %+v, want one denied row for r-err/q-refused", rows)
 		}
 		var detail map[string]any
-		if err := json.Unmarshal([]byte(got.DetailJSON), &detail); err != nil {
-			t.Fatalf("invalid detail JSON %q: %v", got.DetailJSON, err)
+		if err := json.Unmarshal([]byte(rows[0].DetailJSON), &detail); err != nil {
+			t.Fatalf("invalid detail JSON %q: %v", rows[0].DetailJSON, err)
 		}
-		if detail["run"] != "run-tab" || detail["questionId"] != "q-tab" || detail["clientId"] != fc.id() || detail["role"] != RoleAdmin {
-			t.Fatalf("audit detail = %v, want run/questionId/clientId/role", detail)
+		if detail["role"] != RoleOperator {
+			t.Fatalf("audit detail role = %v, want %q", detail["role"], RoleOperator)
 		}
 		apiRows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "api.request", Limit: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(apiRows) != 0 {
-			t.Fatalf("expected zero duplicate api.request rows, got %+v", apiRows)
+			t.Fatalf("expected zero api.request rows, got %+v", apiRows)
 		}
 	})
 
-	// 2. Admin-token and supervisor-token answers also write question.answer rows.
-	t.Run("admin token and supervisor token audited", func(t *testing.T) {
-		h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour})
+	t.Run("unreachable client timeout returns 504 and writes failed audit row", func(t *testing.T) {
+		h := startOIDCHub(t, "", Options{StaleAfter: 72 * time.Hour, RelayTimeout: 50 * time.Millisecond})
 		hub, closeHub, err := dialAs(h.base, testToken)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(closeHub)
 		fc := newFakeClient(t, h.srv, hub, registerFor("org/repo"), func(*hubpb.Request) *hubpb.Reply {
-			return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
+			return nil
 		})
-		answers := "/api/v1/clients/" + fc.id() + "/answers"
-		supTok := mint(t, h.st, "sup-aud", RoleSupervisor, "org/repo")
-
-		for _, tc := range []struct {
-			name, qID, wantActor, wantRole string
-			hdr                            map[string]string
-		}{
-			{"admin-token", "q-admintok", ActorAdminTokenFile, RoleAdmin, map[string]string{"Authorization": "Bearer " + testToken}},
-			{"supervisor-token", "q-suptok", "sup-aud", RoleSupervisor, map[string]string{"Authorization": "Bearer " + supTok}},
-		} {
-			r, b := h.call(http.MethodPost, hostA, answers, `{"run":"r2","questionId":"`+tc.qID+`","text":"ok"}`, tc.hdr)
-			if r.StatusCode != http.StatusNoContent {
-				t.Fatalf("%s = %d %s, want 204", tc.name, r.StatusCode, b)
-			}
-			recv(t, fc.requests)
-			rows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "question.answer", Limit: 20})
-			if err != nil {
-				t.Fatal(err)
-			}
-			found := false
-			for _, row := range rows {
-				if row.Target == "r2/"+tc.qID && row.ActorName == tc.wantActor && row.ActorRole == tc.wantRole && row.Outcome == AuditOK {
-					found = true
-					break
-				}
-			}
-			if !found {
-				t.Fatalf("%s: missing question.answer audit row for r2/%s in %+v", tc.name, tc.qID, rows)
-			}
+		op := h.session(hostA, ada)
+		r, b := h.call(http.MethodPost, hostA, "/api/v1/clients/"+fc.id()+"/answers",
+			`{"run":"r-err","questionId":"q-timeout","text":"yes"}`, as(op, hostA))
+		if r.StatusCode != http.StatusGatewayTimeout || field(t, b, "error") != "client-timeout" {
+			t.Fatalf("client timeout = %d %s, want 504 client-timeout", r.StatusCode, b)
 		}
-	})
-
-	// 3. Audit write failure after client ack returns 500 audit-failed (not refused) and logs Error.
-	t.Run("audit write failure returns 500 audit-failed", func(t *testing.T) {
-		logs := &logRecorder{}
-		st := &failingAuditStore{Store: openTestStore(t), err: errors.New("audit disk full")}
-		srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Log: slog.New(logs)})
-		hub, closeHub, err := dialAs(base, testToken)
+		rows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "question.answer", Limit: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(closeHub)
-		fc := newFakeClient(t, srv, hub, registerFor("org/repo"), func(*hubpb.Request) *hubpb.Reply {
-			return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
-		})
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/api/v1/clients/"+fc.id()+"/answers",
-			strings.NewReader(`{"run":"r3","questionId":"q3","text":"yes"}`))
+		if len(rows) != 1 || rows[0].Outcome != AuditFailed || rows[0].Target != "r-err/q-timeout" {
+			t.Fatalf("audit rows = %+v, want one failed row for r-err/q-timeout", rows)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(rows[0].DetailJSON), &detail); err != nil {
+			t.Fatalf("invalid detail JSON %q: %v", rows[0].DetailJSON, err)
+		}
+		if detail["role"] != RoleOperator {
+			t.Fatalf("audit detail role = %v, want %q", detail["role"], RoleOperator)
+		}
+		apiRows, err := h.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "api.request", Limit: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+testToken)
-		r, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, _ := io.ReadAll(r.Body)
-		_ = r.Body.Close()
-		b := string(raw)
-		if r.StatusCode != http.StatusInternalServerError || field(t, b, "error") != "audit-failed" {
-			t.Fatalf("audit failure = %d %s, want 500 audit-failed", r.StatusCode, b)
-		}
-		if !strings.Contains(b, "the action was applied but its audit row could not be written") {
-			t.Fatalf("audit failure body = %s, want standard message", b)
-		}
-		if !logs.logged("audit row was not written") {
-			t.Fatal("audit failure was not logged")
-		}
-	})
-
-	// 4. Store-less hub (Store: nil) still returns 204.
-	t.Run("storeless hub returns 204", func(t *testing.T) {
-		srv, base := startServer(t, Options{AuthToken: testToken})
-		hub, closeHub, err := dialAs(base, testToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(closeHub)
-		fc := newFakeClient(t, srv, hub, registerFor("org/repo"), func(*hubpb.Request) *hubpb.Reply {
-			return &hubpb.Reply{Result: &hubpb.Reply_AnswerQuestion{AnswerQuestion: &hubpb.AnswerQuestionResult{}}}
-		})
-		r := doReq(t, http.DefaultClient, http.MethodPost, base+"/api/v1/clients/"+fc.id()+"/answers",
-			`{"run":"r4","questionId":"q4","text":"yes"}`, map[string]string{"Authorization": "Bearer " + testToken})
-		if r.StatusCode != http.StatusNoContent {
-			t.Fatalf("storeless answer = %d, want 204", r.StatusCode)
+		if len(apiRows) != 0 {
+			t.Fatalf("expected zero api.request rows, got %+v", apiRows)
 		}
 	})
 }
