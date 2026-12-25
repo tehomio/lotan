@@ -2897,3 +2897,174 @@ func TestDeployPreflightVaultMergeAndConflictMapping(t *testing.T) {
 		t.Fatalf("invalid preflightVault = %d %v, want 400 bad-request", code, badBody)
 	}
 }
+
+func TestHandleDeployPostPreflightRecheck(t *testing.T) {
+	ctx := t.Context()
+	newHarness := func(t *testing.T, onPreflight func(ctx context.Context, st *unreadableStore, base string)) (
+		*unreadableStore, string, string, *hubdeploy.FakeVault, *fakeBeadWriter, func() int,
+	) {
+		t.Helper()
+		raw := openTestStore(t)
+		seedRepo(t, raw)
+		ust := &unreadableStore{Store: raw}
+		var base string
+		vault := &hubdeploy.FakeVault{Token: "s.never-minted"}
+		pf := &hubdeploy.FakeVaultPreflighter{
+			Fn: func(pctx context.Context, _ string, specs []hubdeploy.VaultPreflightSpec) ([]hubdeploy.VaultPreflightResult, error) {
+				if onPreflight != nil {
+					onPreflight(pctx, ust, base)
+				}
+				res := make([]hubdeploy.VaultPreflightResult, len(specs))
+				for i, s := range specs {
+					res[i] = hubdeploy.VaultPreflightResult{SecretID: s.SecretID, Verdict: hubdeploy.PreflightVerdictPresent, SecretExists: true}
+				}
+				return res, nil
+			},
+		}
+		marker := filepath.Join(t.TempDir(), "deploys")
+		prog := filepath.Join(t.TempDir(), "deploy.sh")
+		if err := os.WriteFile(prog, []byte("#!/bin/sh\necho shipped >> "+marker+"\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+			t.Fatal(err)
+		}
+		runs := func() int {
+			b, _ := os.ReadFile(marker)
+			return strings.Count(string(b), "shipped")
+		}
+		executor := &hubdeploy.Executor{
+			Adapters: map[string]hubdeploy.DeployAdapterConfig{
+				"prod": {
+					Command:         []string{prog},
+					RequireApproval: true,
+					VaultPolicy:     "lotan-deploy",
+					PreflightVault:  []hubdeploy.VaultPreflightSpec{{SecretID: "s1"}},
+				},
+			},
+			Vault:          vault,
+			VaultPreflight: pf,
+		}
+
+		writer := newFakeBeadWriter(beads.Bead("rp-recheck", "deploy", beads.WithLabels([]string{"deploy"})))
+		_, base = startServer(t, Options{
+			AuthToken:         testToken,
+			Store:             ust,
+			Deployer:          executor,
+			DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+			BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+		})
+		sup := mint(t, ust, "sup", RoleSupervisor, actionRepo)
+		// Activate a blanket grant before the deploy starts.
+		code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/deploy-auth", testToken, `{"duration":"1h","note":"recheck test"}`)
+		if code != http.StatusOK {
+			t.Fatalf("put deploy-auth = %d %v", code, body)
+		}
+		return ust, base, sup, vault, writer, runs
+	}
+
+	assertNoExecutionOrAttestation := func(t *testing.T, vault *hubdeploy.FakeVault, writer *fakeBeadWriter, runs func() int) {
+		t.Helper()
+		if got := len(vault.Minted()); got != 0 {
+			t.Fatalf("vault minted %d token(s), want 0", got)
+		}
+		if got := runs(); got != 0 {
+			t.Fatalf("adapter ran %d time(s), want 0", got)
+		}
+		rec, _ := writer.Show("rp-recheck")
+		if len(rec.Metadata) != 0 {
+			t.Fatalf("blanket attestation written (%s), want none", rec.Metadata)
+		}
+		writer.mu.Lock()
+		notes := slices.Clone(writer.notes["rp-recheck"])
+		writer.mu.Unlock()
+		if len(notes) != 0 {
+			t.Fatalf("bead notes = %v, want none", notes)
+		}
+	}
+
+	t.Run("deploy_hold set during preflight returns 409 deploy-hold with fresh reason", func(t *testing.T) {
+		_, base, sup, vault, writer, runs := newHarness(t, func(pctx context.Context, st *unreadableStore, _ string) {
+			if err := st.UpsertReleaseTrain(pctx, hubstore.ReleaseTrain{
+				HubRepoID: actionRepo, DeployHold: true, HoldReason: "incident during preflight", UpdatedAt: time.Now().UTC(),
+			}); err != nil {
+				t.Errorf("UpsertReleaseTrain: %v", err)
+			}
+		})
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"prod","beadId":"rp-recheck","deploySha":"1234567","changedFiles":["svc/main.go"]}`)
+		if code != http.StatusConflict || body["error"] != "deploy-hold" {
+			t.Fatalf("deploy = %d %v, want 409 deploy-hold", code, body)
+		}
+		if msg, _ := body["message"].(string); !strings.Contains(msg, "incident during preflight") {
+			t.Fatalf("message = %q, want fresh HoldReason", msg)
+		}
+		assertNoExecutionOrAttestation(t, vault, writer, runs)
+	})
+
+	t.Run("blanket grant revoked during preflight returns 409 approval-required with zero attestation", func(t *testing.T) {
+		_, base, sup, vault, writer, runs := newHarness(t, func(pctx context.Context, st *unreadableStore, _ string) {
+			if _, _, err := st.RevokeDeployAuth(pctx, actionRepo, "admin", "revoked mid-preflight", time.Now().UTC()); err != nil {
+				t.Errorf("RevokeDeployAuth: %v", err)
+			}
+		})
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"prod","beadId":"rp-recheck","deploySha":"1234567","changedFiles":["svc/main.go"]}`)
+		if code != http.StatusConflict || body["error"] != "approval-required" {
+			t.Fatalf("deploy = %d %v, want 409 approval-required", code, body)
+		}
+		assertNoExecutionOrAttestation(t, vault, writer, runs)
+		rows := auditRows(t, base, testToken, "action="+actionDeploy+"&hub_repo_id="+url.QueryEscape(actionRepo))
+		for _, r := range rows {
+			if field(t, jsonOf(t, r), "detail", "decidedBy") == supervisorflows.DeployDecidedByBlanket {
+				t.Fatalf("audit row still carries decidedBy=blanket after drop: %v", r)
+			}
+		}
+	})
+
+	t.Run("release_hold set during preflight drops blanket grant and returns 409 approval-required", func(t *testing.T) {
+		_, base, sup, vault, writer, runs := newHarness(t, func(pctx context.Context, st *unreadableStore, _ string) {
+			if err := st.UpsertReleaseTrain(pctx, hubstore.ReleaseTrain{
+				HubRepoID: actionRepo, ReleaseHold: true, HoldReason: "frozen mid-preflight", UpdatedAt: time.Now().UTC(),
+			}); err != nil {
+				t.Errorf("UpsertReleaseTrain: %v", err)
+			}
+		})
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"prod","beadId":"rp-recheck","deploySha":"1234567","changedFiles":["svc/main.go"]}`)
+		if code != http.StatusConflict || body["error"] != "approval-required" {
+			t.Fatalf("deploy = %d %v, want 409 approval-required", code, body)
+		}
+		assertNoExecutionOrAttestation(t, vault, writer, runs)
+	})
+
+	t.Run("store read error during preflight fails closed with 500 without echoing DB error", func(t *testing.T) {
+		_, base, sup, vault, writer, runs := newHarness(t, func(_ context.Context, st *unreadableStore, _ string) {
+			st.trains.Store(true)
+		})
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"prod","beadId":"rp-recheck","deploySha":"1234567","changedFiles":["svc/main.go"]}`)
+		if code != http.StatusInternalServerError || body["error"] != "internal" {
+			t.Fatalf("deploy = %d %v, want 500 internal", code, body)
+		}
+		if msg, _ := body["message"].(string); strings.Contains(msg, errUnreadable.Error()) {
+			t.Fatalf("500 response leaked DB error %q: %q", errUnreadable.Error(), msg)
+		}
+		assertNoExecutionOrAttestation(t, vault, writer, runs)
+	})
+
+	t.Run("admin taking release ownership during preflight stops non-admin deploy with 409", func(t *testing.T) {
+		_, base, sup, vault, writer, runs := newHarness(t, func(pctx context.Context, st *unreadableStore, _ string) {
+			if _, err := st.SetReleaseOwner(pctx, hubstore.ReleaseOwnerUpdate{
+				HubRepoID: actionRepo, OwnerRole: RoleAdmin, OwnerName: "alice", Note: "taking over",
+				Now: time.Now().UTC(),
+			}); err != nil {
+				t.Errorf("SetReleaseOwner: %v", err)
+			}
+		})
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"prod","beadId":"rp-recheck","deploySha":"1234567","changedFiles":["svc/main.go"]}`)
+		if code != http.StatusConflict || body["error"] != codeReleaseOwnedByOther {
+			t.Fatalf("deploy = %d %v, want 409 %s", code, body, codeReleaseOwnedByOther)
+		}
+		assertNoExecutionOrAttestation(t, vault, writer, runs)
+	})
+	_ = ctx
+}
