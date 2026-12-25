@@ -428,6 +428,7 @@ type fakeSecurityRotator struct {
 	requests     []hubrotate.Request
 	allowedRepos map[string][]string
 	fn           func(req hubrotate.Request) (hubrotate.Result, error)
+	fnCtx        func(ctx context.Context, req hubrotate.Request) (hubrotate.Result, error)
 }
 
 func (f *fakeSecurityRotator) AllowsRepo(rule string, repoRefs ...string) bool {
@@ -447,11 +448,15 @@ func (f *fakeSecurityRotator) AllowsRepo(rule string, repoRefs ...string) bool {
 	return false
 }
 
-func (f *fakeSecurityRotator) Execute(_ context.Context, req hubrotate.Request) (hubrotate.Result, error) {
+func (f *fakeSecurityRotator) Execute(ctx context.Context, req hubrotate.Request) (hubrotate.Result, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	fn := f.fn
+	fnCtx := f.fnCtx
 	f.mu.Unlock()
+	if fnCtx != nil {
+		return fnCtx(ctx, req)
+	}
 	if fn != nil {
 		return fn(req)
 	}
@@ -646,4 +651,20 @@ func (f *fakeVaultService) Seed(ctx context.Context, repo hubstore.Repo, req hub
 		Noop:        false,
 		Fingerprint: "SHA256:testfingerprint",
 	}, nil
+}
+
+// fakePostResolveCancelStore wraps a hubstore.Store and invokes onResolved
+// immediately after ResolveApproval commits, letting disconnect tests cancel
+// the caller context deterministically before post-commit bookkeeping runs.
+type fakePostResolveCancelStore struct {
+	hubstore.Store
+	onResolved func()
+}
+
+func (s *fakePostResolveCancelStore) ResolveApproval(ctx context.Context, d hubstore.ApprovalDecision) error {
+	err := s.Store.ResolveApproval(ctx, d)
+	if err == nil && s.onResolved != nil {
+		s.onResolved()
+	}
+	return err
 }

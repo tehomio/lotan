@@ -60,6 +60,15 @@ const SessionPruneInterval = time.Hour
 // listed before the prune deletes it.
 const sessionPruneAfter = 24 * time.Hour
 
+// SecurityPruneInterval is how often a hub deletes terminal security history
+// (fixed/dismissed findings, finished rotations, finished audits) older than
+// securityPruneAfter.
+const SecurityPruneInterval = 24 * time.Hour
+
+// securityPruneAfter is how long terminal security records stay in the store
+// before periodic pruning deletes them.
+const securityPruneAfter = 90 * 24 * time.Hour
+
 // Options configures a Server.
 type Options struct {
 	// ServerVersion is the hub binary's release version.
@@ -108,6 +117,9 @@ type Options struct {
 	// SessionPruneTicks drives the prune of ended OIDC sessions (tests); nil
 	// ticks every SessionPruneInterval. It is unused without OIDC sign-in.
 	SessionPruneTicks <-chan time.Time
+	// SecurityPruneTicks drives the prune of terminal security records (tests);
+	// nil ticks every SecurityPruneInterval.
+	SecurityPruneTicks <-chan time.Time
 	// Store is the hub store holding per-worker tokens; nil disables
 	// per-worker credentials and the /api/v1/tokens routes (503).
 	Store hubstore.Store
@@ -467,6 +479,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	if s.opts.OIDC != nil && !s.auth.disabled && s.opts.Store != nil {
 		bg.Go(func() { s.pruneSessions(bgCtx) })
 	}
+	if s.opts.Store != nil {
+		bg.Go(func() { s.pruneSecurityRecords(bgCtx) })
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(l) }()
 	select {
@@ -503,6 +518,31 @@ func (s *Server) pruneSessions(ctx context.Context) {
 			s.log.Warn("ended OIDC sessions could not be pruned", "err", err)
 		case n > 0:
 			s.log.Debug("pruned ended OIDC sessions", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+	}
+}
+
+// pruneSecurityRecords deletes terminal security history older than
+// securityPruneAfter, once at start and then on every tick, until ctx ends.
+func (s *Server) pruneSecurityRecords(ctx context.Context) {
+	ticks := s.opts.SecurityPruneTicks
+	if ticks == nil {
+		t := time.NewTicker(SecurityPruneInterval)
+		defer t.Stop()
+		ticks = t.C
+	}
+	for {
+		n, err := s.opts.Store.PruneSecurityRecords(ctx, s.auth.now().UTC().Add(-securityPruneAfter))
+		switch {
+		case err != nil && ctx.Err() == nil:
+			s.log.Warn("terminal security records could not be pruned", "err", err)
+		case n > 0:
+			s.log.Debug("pruned terminal security records", "count", n)
 		}
 		select {
 		case <-ctx.Done():
