@@ -105,9 +105,9 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    draining"). The step records `drain=yes` or `drain=no`.
 7. **`publish` (`release-mechanic`)** — by handoff: `planning-pr` pushes
    `research/<change>`, opens the planning PR, then squash-merges it, strictly
-   in that order (pin = merge SHA); run each of those commands in its own
-   sequential call and wait for it to finish, never as parallel tool calls
-   (the merge needs the PR the previous call opened); `branch`
+   in that order (pin = merge SHA); chain them in ONE shell command with
+   `&&` (push && create && merge), never as parallel tool calls, which race the
+   merge ahead of the push or the PR; `branch`
    pushes, no PR (pin = head); `local-copy` no push (pin = local commit).
    Create or update the epic (pin in notes) and child beads labelled
    `persona:<package_owners persona>` plus `post-merge` on **every child that
