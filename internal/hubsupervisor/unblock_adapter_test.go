@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -377,5 +378,33 @@ func TestHubActionRelayAppendsAutoAdmittedBlockerAfterExistingDrains(t *testing.
 	}
 	if !reflect.DeepEqual(gotOrder, wantOrder) {
 		t.Fatalf("drain order = %+v, want %+v", gotOrder, wantOrder)
+	}
+}
+
+func TestServerUnblockExtractsParkedLeaseReasonFromNotes(t *testing.T) {
+	notes := strings.Join([]string{
+		"unrelated note",
+		"[hub-lease-parked] lease L1 on worker w1 (fencing_token 1) parked: older reason",
+		"[hub-lease-parked] lease L2 on worker w2 (fencing_token 2) parked: needs human decision: approve budget",
+	}, "\n")
+	g := newParkedRig(t, []string{"tevel-p"},
+		beads.Record{ID: "tevel-p", Status: beads.StatusBlocked, Labels: []string{"needs-human"}, Notes: notes},
+	)
+
+	parked := parkedOf(g.clients(t))["hub:"+repoID]
+	if len(parked) != 1 || parked[0].Reason != "needs human decision: approve budget" {
+		t.Fatalf("parked = %+v, want latest hub-lease-parked reason", parked)
+	}
+
+	ws := g.wakes(t)
+	if len(ws) != 1 || ws[0].Kind != supervisorflows.WakeParkedNeedsHuman {
+		t.Fatalf("wakes = %+v, want one parked-needs-human wake", ws)
+	}
+	wantKey := supervisorflows.ParkedNeedsHumanWake("hub:"+repoID, repoID, parked[0]).DedupKey
+	if ws[0].DedupKey != wantKey {
+		t.Fatalf("DedupKey = %q, want %q", ws[0].DedupKey, wantKey)
+	}
+	if !strings.Contains(ws[0].Summary, "needs human decision: approve budget") || ws[0].Facts["reason"] != "needs human decision: approve budget" {
+		t.Fatalf("wake = %+v, want extracted park reason in summary and facts", ws[0])
 	}
 }

@@ -2,7 +2,9 @@ package hubserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 // fakeSupervisor is a managed supervisor runtime stand-in: it opens
@@ -566,4 +569,70 @@ func TestSupervisorConnectFlushesHeadersBeforeAnyMessage(t *testing.T) {
 	if err != nil || md == nil || ctx.Err() != nil {
 		t.Fatalf("stream.Header() before any server message = (%v, %v), ctx.Err() = %v; want non-nil metadata and nil error", md, err, ctx.Err())
 	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestNewWorkerQuestionRepoNameFallbackAndWarnLog(t *testing.T) {
+	st := openTestStore(t)
+	if err := st.UpsertRepo(context.Background(), hubstore.Repo{
+		HubRepoID: "repo-key-a", RepoName: "org/repo-a", DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var warnBuf syncBuffer
+	log := slog.New(slog.NewTextHandler(&warnBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Log: log})
+	connect := func(tok string) hubpb.HubServiceClient {
+		hub, closeHub, err := dialAs(base, tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(closeHub)
+		return hub
+	}
+	noReply := func(*hubpb.SupervisorCommand) *hubpb.SupervisorReply { return nil }
+	supA := newFakeSupervisor(t, srv, connect(mint(t, st, "sup-a", RoleSupervisor, "org/repo-a")), supHello("sup-a"), noReply)
+	newFakeSupervisor(t, srv, connect(mint(t, st, "sup-b", RoleSupervisor, "org/repo-b")), supHello("sup-b"), noReply)
+
+	// Worker registers with empty RepoName; its RepoKey resolves to org/repo-a via Store.
+	regA := registerFor("")
+	regA.RepoKey = "repo-key-a"
+	workerA := newFakeClient(t, srv, connect(testToken), regA, func(*hubpb.Request) *hubpb.Reply { return nil })
+	fleetA := &hubpb.FleetView{
+		InProgress: []*hubpb.RunView{{Run: "r1", Bead: "b1"}},
+		Questions:  []*hubpb.QuestionView{{Run: "r1", QuestionId: "q-fallback", Question: "Proceed with release?"}},
+	}
+	workerA.pushState(&hubpb.RepoState{Board: &hubpb.BoardView{Fleet: fleetA}})
+	wake := recv(t, supA.commands).GetWake()
+	if wake.GetTarget() != "q-fallback" || field(t, wake.GetDetailsJson(), "repo_name") != "org/repo-a" {
+		t.Fatalf("pushed wake = %v, want q-fallback with resolved repo_name org/repo-a", wake)
+	}
+
+	// A question for a repository with zero matching supervisors is logged at Warn.
+	workerC := newFakeClient(t, srv, connect(testToken), registerFor("org/repo-unwatched"), func(*hubpb.Request) *hubpb.Reply { return nil })
+	fleetC := &hubpb.FleetView{
+		InProgress: []*hubpb.RunView{{Run: "r2", Bead: "b2"}},
+		Questions:  []*hubpb.QuestionView{{Run: "r2", QuestionId: "q-dropped", Question: "Anyone listening?"}},
+	}
+	workerC.pushState(&hubpb.RepoState{Board: &hubpb.BoardView{Fleet: fleetC}})
+	waitFor(t, func() bool {
+		s := warnBuf.String()
+		return strings.Contains(s, "worker question wake not delivered") && strings.Contains(s, "q-dropped")
+	})
 }
