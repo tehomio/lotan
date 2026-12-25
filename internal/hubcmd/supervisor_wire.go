@@ -83,9 +83,50 @@ func (c SupervisorConfig) neverUnattendedFor(repos interface {
 	}
 }
 
+// hubstoreLockManager adapts hubstore.LockStore to hubdeploy.LockManager.
+type hubstoreLockManager struct {
+	store hubstore.LockStore
+	now   func() time.Time
+}
+
+var _ hubdeploy.LockManager = hubstoreLockManager{}
+
+func (m hubstoreLockManager) AcquireLock(ctx context.Context, req hubdeploy.LockRequest) (hubdeploy.LockOwner, bool, error) {
+	now := time.Now
+	if m.now != nil {
+		now = m.now
+	}
+	t := now().UTC()
+	acquired, holder, err := m.store.AcquireLock(ctx, hubstore.Lock{
+		LockKey:    req.Key,
+		OwnerKind:  req.Owner.Kind,
+		OwnerID:    req.Owner.ID,
+		HubRepoID:  req.HubRepoID,
+		AcquiredAt: t,
+		ExpiresAt:  t.Add(req.TTL),
+	})
+	if err != nil {
+		return hubdeploy.LockOwner{}, false, err
+	}
+	return hubdeploy.LockOwner{Kind: holder.OwnerKind, ID: holder.OwnerID}, acquired, nil
+}
+
+func (m hubstoreLockManager) ReleaseLock(ctx context.Context, key string, owner hubdeploy.LockOwner) error {
+	return m.store.ReleaseLock(ctx, key, owner.Kind, owner.ID)
+}
+
+// forgeWorkflowDispatcher adapts *hubforge.Client to hubdeploy.WorkflowDispatcher.
+type forgeWorkflowDispatcher struct{ client *hubforge.Client }
+
+var _ hubdeploy.WorkflowDispatcher = forgeWorkflowDispatcher{}
+
+func (d forgeWorkflowDispatcher) DispatchWorkflow(ctx context.Context, repo, workflowFile, ref string, inputs map[string]string) error {
+	return d.client.DispatchWorkflow(ctx, hubstore.Repo{RepoName: repo}, workflowFile, ref, inputs)
+}
+
 // deployExecutor builds the trusted deploy executor, or nil when no adapter is
 // declared.
-func (c SupervisorConfig) deployExecutor() *hubdeploy.Executor {
+func (c SupervisorConfig) deployExecutor(store hubstore.Store, forgeClient *hubforge.Client) *hubdeploy.Executor {
 	if len(c.Adapters) == 0 {
 		return nil
 	}
@@ -93,13 +134,25 @@ func (c SupervisorConfig) deployExecutor() *hubdeploy.Executor {
 	if c.Vault != nil {
 		e.Vault = vaultMinter{c.Vault}
 	}
+	if store != nil {
+		e.Locks = hubstoreLockManager{store: store}
+		e.RecordJob = func(ctx context.Context, job hubdeploy.DeployJob) error {
+			return hubserver.RecordDeployJob(ctx, store, job)
+		}
+		e.VoidJob = func(ctx context.Context, jobID string) error {
+			return hubserver.VoidDeployJob(ctx, store, jobID)
+		}
+	}
+	if forgeClient != nil {
+		e.Workflows = forgeWorkflowDispatcher{client: forgeClient}
+	}
 	return e
 }
 
 // deployer is the trusted deploy executor of the Hub's deploy route, or nil
 // when no adapter is declared.
-func (c SupervisorConfig) deployer() hubserver.Deployer {
-	exec := c.deployExecutor()
+func (c SupervisorConfig) deployer(store hubstore.Store, forgeClient *hubforge.Client) hubserver.Deployer {
+	exec := c.deployExecutor(store, forgeClient)
 	if exec == nil {
 		return nil
 	}
@@ -655,7 +708,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		defectsAdapt  *hubsupervisor.HubDefectsAdapter
 		postDeployRun *hubserver.PostDeploy
 	)
-	if exec := c.deployExecutor(); exec != nil {
+	if exec := c.deployExecutor(deps.Store, deps.Forge); exec != nil {
 		postDeployRun = &hubserver.PostDeploy{
 			Exec: exec, Store: deps.Store,
 			// Without the defects flow nothing promotes a soak, so a verified
@@ -720,7 +773,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			},
 			Approvals: approvals,
 		})
-		if exec := c.deployExecutor(); exec != nil {
+		if exec := c.deployExecutor(deps.Store, deps.Forge); exec != nil {
 			check := deployCommitCheck(deps.Mirrors)
 			deployRunner = &hubsupervisor.DeployRunner{
 				Executor: exec,
@@ -790,6 +843,19 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		DevOps:     deps.DevOps,
 		Defects:    defectsAdapt,
 		Log:        deps.Log,
+	}
+	if deps.Store != nil {
+		o.WakeHealth = &hubsupervisor.WakeHealthTracker{
+			Store:               deps.Store,
+			Audit:               deps.Store,
+			SkipThreshold:       c.WakeSkipEscalationThreshold,
+			WatermarkStaleAfter: c.WatermarkStaleAfter,
+			OnChange: func() {
+				if deps.Changes != nil {
+					deps.Changes.PublishHubChange(hubserver.ChangeSupervisors, "")
+				}
+			},
+		}
 	}
 	o.Stale = &hubsupervisor.StaleReconciler{
 		Repos:       deps.Store,
@@ -862,7 +928,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 		stagingDeploy := deployRunner
 		if stagingDeploy == nil {
-			if exec := c.deployExecutor(); exec != nil {
+			if exec := c.deployExecutor(deps.Store, deps.Forge); exec != nil {
 				stagingDeploy = &hubsupervisor.DeployRunner{
 					Executor: exec,
 					Trains:   deps.Store,

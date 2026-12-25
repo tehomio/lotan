@@ -238,6 +238,12 @@ type SupervisorConfig struct {
 	Budgets SupervisorBudgets
 	// Webhooks are the configured push alert webhooks by source name.
 	Webhooks map[string]hubsupervisor.WebhookConfig
+	// WakeSkipEscalationThreshold is [alerts] wake_skip_escalation_threshold
+	// (1..20, default hubsupervisor.DefaultWakeSkipEscalationThreshold).
+	WakeSkipEscalationThreshold int
+	// WatermarkStaleAfter is [alerts] watermark_stale_after; zero means
+	// max(3*poll_interval, hubsupervisor.DefaultWatermarkStaleAfter).
+	WatermarkStaleAfter time.Duration
 	// Adapters are the trusted deploy adapters, by name.
 	Adapters map[string]hubdeploy.DeployAdapterConfig
 	// DefaultDeployAdapter is the optional [deploy] default_adapter name.
@@ -277,13 +283,14 @@ type SupervisorConfig struct {
 // when --supervisor-config is omitted.
 func DefaultSupervisorConfig() SupervisorConfig {
 	return SupervisorConfig{
-		Guardrails:           config.DefaultGuardrails(),
-		Supervisor:           config.DefaultSupervisor(),
-		Budgets:              DefaultSupervisorBudgets(),
-		ReleaseWatchInterval: DefaultReleaseWatchInterval,
-		SyncHeldPRs:          true,
-		SyncInterval:         DefaultBranchSyncInterval,
-		Dependencies:         releasetrain.DefaultDepMatcher(),
+		Guardrails:                  config.DefaultGuardrails(),
+		Supervisor:                  config.DefaultSupervisor(),
+		Budgets:                     DefaultSupervisorBudgets(),
+		WakeSkipEscalationThreshold: hubsupervisor.DefaultWakeSkipEscalationThreshold,
+		ReleaseWatchInterval:        DefaultReleaseWatchInterval,
+		SyncHeldPRs:                 true,
+		SyncInterval:                DefaultBranchSyncInterval,
+		Dependencies:                releasetrain.DefaultDepMatcher(),
 
 		DevOpsGitHubPoll:         true,
 		DevOpsMaxAPICallsPerTick: hubsupervisor.DefaultMaxAPICallsPerTick,
@@ -315,6 +322,9 @@ func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
 		return errors.New("flows.devops: enabled with [devops] github_poll = true requires a server forge ([forge] or --forge-*); set github_poll = false to score ingested reports only")
 	}
 	if !hasForge {
+		if name := c.workflowDeployAdapter(); name != "" {
+			return fmt.Errorf("deploy.adapters.%s: kind %q requires a server forge ([forge] or --forge-*)", name, hubdeploy.AdapterKindGitHubWorkflow)
+		}
 		if ids := c.releaseControlRepos(); len(ids) > 0 {
 			return fmt.Errorf("repos.%s.release_control: enabled requires a server forge ([forge] or --forge-*)", ids[0])
 		}
@@ -329,6 +339,28 @@ func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
 		}
 	}
 	return nil
+}
+
+// workflowDeployAdapter returns the (lowest sorting) configured deploy adapter
+// name whose kind is github_workflow, or "" when none is.
+func (c SupervisorConfig) workflowDeployAdapter() string {
+	var names []string
+	for name, ac := range c.Adapters {
+		if ac.IsWorkflow() {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	return names[0]
+}
+
+// hasWorkflowAdapter reports whether at least one deploy adapter uses
+// kind = "github_workflow".
+func (c SupervisorConfig) hasWorkflowAdapter() bool {
+	return c.workflowDeployAdapter() != ""
 }
 
 // releasePipelineEnabledRepo is the (lowest sorting) configured repository key
@@ -460,16 +492,24 @@ type guardrailsTable struct {
 }
 
 type vaultTable struct {
-	Address        string            `toml:"address"`
-	Namespace      string            `toml:"namespace"`
-	TokenFile      string            `toml:"token_file"`
-	CACert         string            `toml:"ca_cert"`
-	CAPath         string            `toml:"ca_path"`
-	Timeout        string            `toml:"timeout"`
-	RenewInterval  string            `toml:"renew_interval"`
-	WorkerPolicy   string            `toml:"worker_policy"`
-	WorkerPolicies map[string]string `toml:"worker_policies"`
-	LeaseTokenTTL  string            `toml:"lease_token_ttl"`
+	Address           string            `toml:"address"`
+	Namespace         string            `toml:"namespace"`
+	AuthMethod        string            `toml:"auth_method"`
+	TokenFile         string            `toml:"token_file"`
+	K8sMount          string            `toml:"k8s_mount"`
+	K8sRole           string            `toml:"k8s_role"`
+	K8sJWTFile        string            `toml:"k8s_jwt_file"`
+	AppRoleMount      string            `toml:"approle_mount"`
+	RoleIDFile        string            `toml:"role_id_file"`
+	SecretIDFile      string            `toml:"secret_id_file"`
+	MaxReauthFailures *int              `toml:"max_reauth_failures"`
+	CACert            string            `toml:"ca_cert"`
+	CAPath            string            `toml:"ca_path"`
+	Timeout           string            `toml:"timeout"`
+	RenewInterval     string            `toml:"renew_interval"`
+	WorkerPolicy      string            `toml:"worker_policy"`
+	WorkerPolicies    map[string]string `toml:"worker_policies"`
+	LeaseTokenTTL     string            `toml:"lease_token_ttl"`
 }
 
 // forgeTable is the [forge] table: exactly one credential mode (the GitHub
@@ -490,15 +530,17 @@ type forgeTable struct {
 }
 
 type alertsTable struct {
-	PollInterval           string                       `toml:"poll_interval"`
-	PollIntervalSeconds    *int                         `toml:"poll_interval_seconds"`
-	LookbackHours          *int                         `toml:"lookback_hours"`
-	DrainMode              string                       `toml:"drain_mode"`
-	MaxDrainPriority       *int                         `toml:"max_drain_priority"`
-	NoiseRewakeOccurrences *int                         `toml:"noise_rewake_occurrences"`
-	NoiseRewakeCooldown    string                       `toml:"noise_rewake_cooldown"`
-	Sources                map[string]alertSourceTable  `toml:"sources"`
-	Webhooks               map[string]alertWebhookTable `toml:"webhooks"`
+	PollInterval                string                       `toml:"poll_interval"`
+	PollIntervalSeconds         *int                         `toml:"poll_interval_seconds"`
+	LookbackHours               *int                         `toml:"lookback_hours"`
+	DrainMode                   string                       `toml:"drain_mode"`
+	MaxDrainPriority            *int                         `toml:"max_drain_priority"`
+	NoiseRewakeOccurrences      *int                         `toml:"noise_rewake_occurrences"`
+	NoiseRewakeCooldown         string                       `toml:"noise_rewake_cooldown"`
+	WakeSkipEscalationThreshold *int                         `toml:"wake_skip_escalation_threshold"`
+	WatermarkStaleAfter         string                       `toml:"watermark_stale_after"`
+	Sources                     map[string]alertSourceTable  `toml:"sources"`
+	Webhooks                    map[string]alertWebhookTable `toml:"webhooks"`
 }
 
 type alertSourceTable struct {
@@ -578,6 +620,14 @@ type deployTable struct {
 }
 
 type adapterTable struct {
+	Kind            string            `toml:"kind"`
+	WorkflowRepo    string            `toml:"workflow_repo"`
+	WorkflowFile    string            `toml:"workflow_file"`
+	WorkflowRef     string            `toml:"workflow_ref"`
+	WorkflowTarget  string            `toml:"workflow_target"`
+	NeverBlanket    bool              `toml:"never_blanket"`
+	LockKey         string            `toml:"lock_key"`
+	LockTTL         string            `toml:"lock_ttl"`
 	Command         []string          `toml:"command"`
 	Timeout         string            `toml:"timeout"`
 	RequireApproval bool              `toml:"require_approval"`
@@ -1006,14 +1056,39 @@ func newForgeClient(fc hubforge.Config) (hubforge.Config, *hubforge.Client, erro
 
 func (c *SupervisorConfig) applyVault(v vaultTable) error {
 	vc := hubvault.Config{
-		Address: v.Address, Namespace: v.Namespace, CACert: v.CACert, CAPath: v.CAPath,
+		Address:      v.Address,
+		Namespace:    v.Namespace,
+		AuthMethod:   v.AuthMethod,
+		K8sMount:     v.K8sMount,
+		K8sRole:      v.K8sRole,
+		AppRoleMount: v.AppRoleMount,
+		CACert:       v.CACert,
+		CAPath:       v.CAPath,
 	}
-	if v.TokenFile != "" {
-		p, err := expandHome(v.TokenFile)
-		if err != nil {
-			return fmt.Errorf("vault.token_file: %w", err)
+	for _, f := range []struct {
+		key string
+		raw string
+		dst *string
+	}{
+		{"vault.token_file", v.TokenFile, &vc.TokenFile},
+		{"vault.k8s_jwt_file", v.K8sJWTFile, &vc.K8sJWTFile},
+		{"vault.role_id_file", v.RoleIDFile, &vc.RoleIDFile},
+		{"vault.secret_id_file", v.SecretIDFile, &vc.SecretIDFile},
+	} {
+		if f.raw == "" {
+			continue
 		}
-		vc.TokenFile = p
+		p, err := expandHome(f.raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", f.key, err)
+		}
+		*f.dst = p
+	}
+	if v.MaxReauthFailures != nil {
+		if *v.MaxReauthFailures < 1 || *v.MaxReauthFailures > 20 {
+			return fmt.Errorf("vault.max_reauth_failures must be between 1 and 20, not %d", *v.MaxReauthFailures)
+		}
+		vc.MaxReauthFailures = *v.MaxReauthFailures
 	}
 	var err error
 	if v.Timeout != "" {
@@ -1022,7 +1097,8 @@ func (c *SupervisorConfig) applyVault(v vaultTable) error {
 		}
 	}
 	// hubvault.New refuses an empty or unsafe address (not https and not
-	// loopback http, or with user info) and a missing token; it does no I/O.
+	// loopback http, or with user info), unknown auth_method, mixed credential
+	// modes, and missing required auth fields; it does no I/O.
 	if c.Vault, err = hubvault.New(vc); err != nil {
 		return fmt.Errorf("vault: %w", err)
 	}
@@ -1125,8 +1201,24 @@ func parseAdapters(raw map[string]adapterTable, haveVault bool) (map[string]hubd
 			return nil, errors.New("deploy.adapters: an adapter name is empty")
 		}
 		ac := hubdeploy.DeployAdapterConfig{
-			Command: a.Command, RequireApproval: a.RequireApproval, VaultPolicy: strings.TrimSpace(a.VaultPolicy),
-			BlastPatterns: a.BlastPatterns, Env: a.Env,
+			Kind:            strings.TrimSpace(a.Kind),
+			WorkflowRepo:    strings.TrimSpace(a.WorkflowRepo),
+			WorkflowFile:    strings.TrimSpace(a.WorkflowFile),
+			WorkflowRef:     strings.TrimSpace(a.WorkflowRef),
+			WorkflowTarget:  strings.TrimSpace(a.WorkflowTarget),
+			NeverBlanket:    a.NeverBlanket,
+			LockKey:         strings.TrimSpace(a.LockKey),
+			Command:         a.Command,
+			RequireApproval: a.RequireApproval,
+			VaultPolicy:     strings.TrimSpace(a.VaultPolicy),
+			BlastPatterns:   a.BlastPatterns,
+			Env:             a.Env,
+		}
+		if a.LockTTL != "" {
+			var err error
+			if ac.LockTTL, err = parsePositiveDuration(key+".lock_ttl", a.LockTTL); err != nil {
+				return nil, err
+			}
 		}
 		if a.Timeout != "" {
 			var err error
@@ -1403,6 +1495,21 @@ func (c *SupervisorConfig) applyAlerts(a alertsTable) error {
 		}
 		out.NoiseRewakeCooldownMinutes = int(d / time.Minute)
 	}
+	if a.WakeSkipEscalationThreshold != nil {
+		v := *a.WakeSkipEscalationThreshold
+		if v < hubsupervisor.MinWakeSkipEscalationThreshold || v > hubsupervisor.MaxWakeSkipEscalationThreshold {
+			return fmt.Errorf("alerts.wake_skip_escalation_threshold must be between %d and %d, not %d",
+				hubsupervisor.MinWakeSkipEscalationThreshold, hubsupervisor.MaxWakeSkipEscalationThreshold, v)
+		}
+		c.WakeSkipEscalationThreshold = v
+	}
+	if a.WatermarkStaleAfter != "" {
+		d, err := parsePositiveDuration("alerts.watermark_stale_after", a.WatermarkStaleAfter)
+		if err != nil {
+			return err
+		}
+		c.WatermarkStaleAfter = d
+	}
 
 	sourceNames := make([]string, 0, len(a.Sources))
 	for name := range a.Sources {
@@ -1543,8 +1650,8 @@ func parseAlertSource(prefix string, raw alertSourceTable) (config.AlertSource, 
 	if err := validateAlertRouting(prefix, raw.ChannelPatterns, raw.ExcludeChannels, raw.TargetRepo, raw.ChannelRepos, raw.DrainMode, raw.MaxDrainPriority, raw.ParentEpic); err != nil {
 		return config.AlertSource{}, err
 	}
-	if enabled && raw.Transport == "http" && strings.TrimSpace(raw.TargetRepo) == "" && len(raw.ChannelRepos) == 0 {
-		return config.AlertSource{}, fmt.Errorf("%s: enabled http alert source must set target_repo or channel_repos", prefix)
+	if enabled && (raw.Transport == "http" || raw.Transport == "mcp") && strings.TrimSpace(raw.TargetRepo) == "" && len(raw.ChannelRepos) == 0 {
+		return config.AlertSource{}, fmt.Errorf("%s: enabled %s alert source must set target_repo or channel_repos", prefix, raw.Transport)
 	}
 
 	src := config.DefaultAlertSource()
