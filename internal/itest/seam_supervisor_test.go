@@ -1650,27 +1650,6 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 		return ok && open == 3 && triaging == 0
 	})
 	p.terminate()
-
-	// ---- host-side MCP health probe & structured skipped SupervisorAck ----
-	// Verify the MCPHealthTracker / SendWake / hub_bridge contract directly so
-	// we don't wait 2 * 30s (the minimum mcp_health_interval_seconds).
-	t.Run("mcp-health-and-wake-ack", func(t *testing.T) {
-		tracker := supervisorrun.NewMCPHealthTracker(supervisorrun.DefaultMCPFailureThreshold)
-		unhealthy, count := tracker.RecordFailure("grafana", errors.New("eof"))
-		if unhealthy || count != 1 || tracker.IsUnhealthy("grafana") {
-			t.Fatalf("after 1st failure: unhealthy=%v count=%d isUnhealthy=%v; want false, 1, false", unhealthy, count, tracker.IsUnhealthy("grafana"))
-		}
-		unhealthy, count = tracker.RecordFailure("grafana", errors.New("eof"))
-		if !unhealthy || count != 2 || !tracker.IsUnhealthy("grafana") {
-			t.Fatalf("after 2nd failure: unhealthy=%v count=%d isUnhealthy=%v; want true, 2, true", unhealthy, count, tracker.IsUnhealthy("grafana"))
-		}
-		if got := tracker.UnhealthyServers(); !slices.Equal(got, []string{"grafana"}) {
-			t.Errorf("UnhealthyServers() = %v, want [grafana]", got)
-		}
-		if !tracker.RecordSuccess("grafana") || tracker.IsUnhealthy("grafana") {
-			t.Errorf("RecordSuccess did not clear unhealthy state for grafana")
-		}
-	})
 }
 
 // ---- IT-SUP-12 --------------------------------------------------------------

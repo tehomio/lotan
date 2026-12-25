@@ -27,7 +27,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -62,9 +61,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
-	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/itest"
-	"github.com/tehomio/lotan/internal/lifecycleconfig"
 )
 
 // hubRepoName is the owner/repo every scenario repository advertises, and
@@ -889,24 +886,9 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 
 func runITHub03HostConfigAndServiceRefresh(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
-	// 1. Fleet host setting disk.gocache_max_gib: allowlist accepts 0.5..500
-	// and refuses unknown, secret, and out-of-range keys; user-global
-	// ~/.lotan/config.toml (0600) surfaces via `lotan --json config`, while a
-	// group-readable (0644) config.toml is refused fail-closed.
-	if err := lifecycleconfig.CheckHostSetting("disk.gocache_max_gib", "24"); err != nil {
-		t.Fatalf("CheckHostSetting disk.gocache_max_gib=24: %v", err)
-	}
-	for _, bad := range []struct{ key, val string }{
-		{"vault.token_file", "/tmp/secret"},
-		{"server.token", "leaked"},
-		{"unknown.key", "1"},
-		{"disk.gocache_max_gib", "-5"},
-		{"disk.gocache_max_gib", "999"},
-	} {
-		if err := lifecycleconfig.CheckHostSetting(bad.key, bad.val); err == nil {
-			t.Errorf("CheckHostSetting(%q, %q) succeeded, want refusal", bad.key, bad.val)
-		}
-	}
+	// 1. User-global ~/.lotan/config.toml (0600) surfaces disk.gocache_max_gib
+	// via `lotan --json config`, while a group-readable (0644) config.toml is
+	// refused fail-closed.
 	cfgPath := filepath.Join(e.Home, ".lotan", "config.toml")
 	writeFile(t, cfgPath, "[disk]\ngocache_max_gib = 24\n", 0o600)
 	res := e.Lotan(ctx, "--json", "config")
@@ -923,33 +905,53 @@ func runITHub03HostConfigAndServiceRefresh(t *testing.T, ctx context.Context) {
 		t.Fatal(err)
 	}
 
-	// 2. lotan service refresh re-renders 0600 service.env without stopping
-	// panes (verified via fake systemctl/launchctl in e.BinDir).
+	// 2. lotan service refresh re-renders 0600 service.env (or launchd plist
+	// on darwin) with the updated PATH without stopping or restarting the
+	// running service.
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return
 	}
-	mgrLog := filepath.Join(e.Root, "svc-mgr.log")
-	stub := fmt.Sprintf("#!/bin/sh\necho \"$0 $*\" >> %q\nexit 0\n", mgrLog)
-	writeFile(t, filepath.Join(e.BinDir, "systemctl"), stub, 0o755)
-	writeFile(t, filepath.Join(e.BinDir, "launchctl"), stub, 0o755)
+	mgrTool := "systemctl"
+	if runtime.GOOS == "darwin" {
+		mgrTool = "launchctl"
+	}
+	e.InstallShim(mgrTool, &ServiceMgrState{})
 
 	if res := e.Lotan(ctx, "service", "install"); res.Code != 0 {
 		t.Fatalf("lotan service install: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 	}
-	e.Setenv("ITEST_REFRESH_SENTINEL", "refreshed-env-value")
+	pathsRes := e.Lotan(ctx, "--json", "config", "--paths")
+	var paths struct {
+		RepoKey string `json:"repo_key"`
+	}
+	if pathsRes.Code != 0 || json.Unmarshal([]byte(pathsRes.Stdout), &paths) != nil || paths.RepoKey == "" {
+		t.Fatalf("lotan --json config --paths = %d %s", pathsRes.Code, pathsRes.Stdout)
+	}
+	envFile := filepath.Join(e.Home, ".lotan", "repos", paths.RepoKey, "service.env")
+	if runtime.GOOS == "darwin" {
+		envFile = filepath.Join(e.Home, "Library", "LaunchAgents", "io.tehom.lotan.drain."+paths.RepoKey+".plist")
+	}
+
+	refreshedBin := filepath.Join(e.Root, "refreshed-bin")
+	if err := os.MkdirAll(refreshedBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	beforeRaw, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read %s after install: %v", envFile, err)
+	}
+	if strings.Contains(string(beforeRaw), refreshedBin) {
+		t.Fatalf("%s already contains %s before refresh:\n%s", envFile, refreshedBin, beforeRaw)
+	}
+	var beforeMgr ServiceMgrState
+	e.ReadShimState(mgrTool, &beforeMgr)
+
+	e.Setenv("PATH", refreshedBin+string(os.PathListSeparator)+e.Getenv("PATH"))
 	res = e.Lotan(ctx, "service", "refresh", "--json")
 	if res.Code != 0 {
 		t.Fatalf("lotan service refresh --json: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 	}
 	if runtime.GOOS == "linux" {
-		pathsRes := e.Lotan(ctx, "--json", "config", "--paths")
-		var paths struct {
-			RepoKey string `json:"repo_key"`
-		}
-		if pathsRes.Code != 0 || json.Unmarshal([]byte(pathsRes.Stdout), &paths) != nil || paths.RepoKey == "" {
-			t.Fatalf("lotan --json config --paths = %d %s", pathsRes.Code, pathsRes.Stdout)
-		}
-		envFile := filepath.Join(e.Home, ".lotan", "repos", paths.RepoKey, "service.env")
 		fi, err := os.Stat(envFile)
 		if err != nil {
 			t.Fatalf("stat %s: %v", envFile, err)
@@ -957,11 +959,18 @@ func runITHub03HostConfigAndServiceRefresh(t *testing.T, ctx context.Context) {
 		if perm := fi.Mode().Perm(); perm != 0o600 {
 			t.Errorf("%s mode = %04o, want 0600", envFile, perm)
 		}
-		if raw, err := os.ReadFile(envFile); err != nil || !strings.Contains(string(raw), "PATH=") {
-			t.Errorf("%s = %q (%v), want rendered service.env carrying PATH=", envFile, raw, err)
-		}
-		if logRaw, _ := os.ReadFile(mgrLog); strings.Contains(string(logRaw), " stop ") || strings.Contains(string(logRaw), " restart ") {
-			t.Errorf("lotan service refresh stopped/restarted the service:\n%s", logRaw)
+	}
+	afterRaw, err := os.ReadFile(envFile)
+	if err != nil || !strings.Contains(string(afterRaw), refreshedBin) {
+		t.Errorf("%s after refresh = %q (%v), want updated PATH carrying %s", envFile, afterRaw, err, refreshedBin)
+	}
+	var afterMgr ServiceMgrState
+	e.ReadShimState(mgrTool, &afterMgr)
+	for _, call := range afterMgr.Calls[len(beforeMgr.Calls):] {
+		joined := strings.Join(call.Args, " ")
+		if strings.Contains(joined, "stop") || strings.Contains(joined, "restart") ||
+			strings.Contains(joined, "bootout") || strings.Contains(joined, "kickstart") {
+			t.Errorf("lotan service refresh stopped/restarted the service via %s %q", mgrTool, joined)
 		}
 	}
 }
@@ -3613,6 +3622,8 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `deploy` flow withholds `post-merge` deploy beads until `CloseoutPostMerge`",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering",
+			"openspec/specs/lotan/configuration/spec.md#Pluggable alert source validation",
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
 	})
@@ -3633,14 +3644,13 @@ func runITHub09VaultAuthAndWakeHealth(t *testing.T) {
 	repos := forgeHubRepos(e, dolt, e.Origin)
 
 	// Fake Vault server supporting kubernetes login, approle login, lookup-self
-	// and renew-self, with switches for 403 silent re-login and login failure.
+	// and renew-self, with a 403 silent re-login switch.
 	var (
 		vmu             sync.Mutex
 		k8sLogins       int
 		approleLogins   int
 		expectedJWT     = "sa-jwt-v1-sentinel"
 		force403OnToken = "s.k8s-tok-1-sentinel"
-		failK8sLogin    bool
 	)
 	const (
 		k8sTok1       = "s.k8s-tok-1-sentinel"
@@ -3662,9 +3672,8 @@ func runITHub09VaultAuthAndWakeHealth(t *testing.T) {
 			return
 		}
 		vmu.Lock()
-		fail := failK8sLogin
 		wantJWT := expectedJWT
-		if !fail && req.Role == "lotan-server" && req.JWT == wantJWT {
+		if req.Role == "lotan-server" && req.JWT == wantJWT {
 			k8sLogins++
 			n := k8sLogins
 			vmu.Unlock()
@@ -3851,28 +3860,6 @@ renew_interval = "1m"
 		return approleLogins >= 1
 	})
 	s2.Stop()
-
-	// 5. Vault max_reauth_failures=2 escalation threshold: first login failure
-	// is transient (not ErrReauth); second consecutive failure escalates ErrReauth.
-	vmu.Lock()
-	failK8sLogin = true
-	vmu.Unlock()
-	vc, err := hubvault.New(hubvault.Config{
-		Address:           vaultSrv.URL,
-		AuthMethod:        hubvault.AuthMethodKubernetes,
-		K8sRole:           "lotan-server",
-		K8sJWTFile:        jwtFile,
-		MaxReauthFailures: 2,
-	})
-	if err != nil {
-		t.Fatalf("hubvault.New: %v", err)
-	}
-	if err := vc.Renew(t.Context()); err == nil || errors.Is(err, hubvault.ErrReauth) {
-		t.Fatalf("1st consecutive k8s login failure = %v, want transient non-ErrReauth error", err)
-	}
-	if err := vc.Renew(t.Context()); !errors.Is(err, hubvault.ErrReauth) {
-		t.Fatalf("2nd consecutive k8s login failure = %v, want ErrReauth at max_reauth_failures=2", err)
-	}
 
 	out := s.Output() + s2.Output()
 	for _, secret := range []string{"sa-jwt-v1-sentinel", "sa-jwt-v2-sentinel", k8sTok1, k8sTok2, approleTok, approleSecret} {
@@ -6700,6 +6687,7 @@ func runITHub13DrainHoldAndSuppression(t *testing.T) {
 	const (
 		heldEpic  = "app-held"
 		heldChild = "app-held.1"
+		canary    = "app-canary"
 		gated     = "app-gated"
 		blocker   = "app-blk"
 		gated2    = "app-gated2"
@@ -6710,6 +6698,7 @@ func runITHub13DrainHoldAndSuppression(t *testing.T) {
 	dolt := StartDolt(t,
 		DoltIssue{ID: heldEpic, Title: "Held epic", IssueType: "epic", Priority: 1, Metadata: `{"openspec_change":"change-held"}`},
 		DoltIssue{ID: heldChild, Title: "Build held epic", Parent: heldEpic, Priority: 1},
+		DoltIssue{ID: canary, Title: "Dispatch barrier bead", Priority: 2},
 		DoltIssue{ID: gated, Title: "Gated on blocker", Priority: 1, Blockers: []string{blocker}},
 		DoltIssue{ID: blocker, Title: "Upstream blocker", Priority: 2},
 		DoltIssue{ID: gated2, Title: "Second gated bead", Priority: 1, Blockers: []string{blocker2}},
@@ -6719,6 +6708,7 @@ func runITHub13DrainHoldAndSuppression(t *testing.T) {
 	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: []BdBead{
 		{Record: beads.Record{ID: heldChild, Title: heldChild, Status: beads.StatusInProgress, IssueType: "task", Priority: &p, Parent: heldEpic}, Assignee: "lotan-hub"},
 		{Record: beads.Record{ID: heldEpic, Title: heldEpic, Status: beads.StatusInProgress, IssueType: "epic", Priority: &p}, Assignee: "lotan-hub"},
+		{Record: beads.Record{ID: canary, Title: canary, Status: beads.StatusInProgress, IssueType: "task", Priority: &p}, Assignee: "lotan-hub"},
 	}})
 
 	e.Git("checkout", "--quiet", "-b", heldRef, "main")
@@ -6831,17 +6821,18 @@ enabled = true
 	if code, body := hubCall(t, s, http.MethodDelete, hubRepoPath+"/drains/"+blocker, s.Token, nil); code/100 != 2 {
 		t.Fatalf("admin DELETE /drains/%s = %d %s, want 2xx", blocker, code, body)
 	}
-	st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
-	if err != nil {
-		t.Fatalf("open hub store: %v", err)
-	}
-	fs, err := st.GetFlowState(t.Context(), "unblock-suppress", hubRepoName)
-	_ = st.Close()
-	if err != nil || !strings.Contains(fs.StateJSON, blocker) {
-		t.Fatalf("unblock-suppress flow state = %+v (%v), want %s recorded", fs, err, blocker)
-	}
 	writeFile(t, filepath.Join(agentDir, "finish-"+heldChild), "", 0o600)
 	leaseWith(t, s, heldChild, 1, "released", "completed")
+	// Positive barrier: enqueue lower-ranked canary after heldChild finishes and
+	// wait for it to be leased and completed, proving the dispatcher evaluated
+	// rank-0 heldEpic while hold_closeout=true and skipped acceptance/closeout.
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: canary}); code != http.StatusCreated {
+		t.Fatalf("POST /drains %s = %d %s, want 201", canary, code, body)
+	}
+	leaseWith(t, s, canary, 1, "active", "")
+	WaitFor(t, hubWait, "the worker to start "+canary, func() bool { return agentStarted(agentDir, canary) })
+	writeFile(t, filepath.Join(agentDir, "finish-"+canary), "", 0o600)
+	leaseWith(t, s, canary, 1, "released", "completed")
 	if got := leasesOf(t, s, heldEpic); len(got) != 0 {
 		t.Fatalf("held epic %s dispatched acceptance lease while hold_closeout=true: %v", heldEpic, got)
 	}

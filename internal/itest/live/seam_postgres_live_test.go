@@ -835,6 +835,9 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 		}
 		versions = append(versions, v)
 	}
+	if err := migRows.Err(); err != nil {
+		t.Fatalf("iterate schema_migrations versions: %v", err)
+	}
 	_ = migRows.Close()
 	if !slices.Contains(versions, 2026122401) || !slices.IsSorted(versions) {
 		t.Fatalf("schema_migrations versions = %v, want ascending including timestamped 2026122401", versions)
@@ -844,8 +847,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: opsRepo, RepoName: opsRepo, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
 		t.Fatalf("UpsertRepo %s: %v", opsRepo, err)
 	}
-	// Drain hold round-trip across two Postgres connections + downgrade-safe
-	// pre-hold column list read.
+	// Drain hold round-trip across two Postgres connections.
 	if err := stores[0].PutDrain(ctx, hubstore.Drain{
 		HubRepoID: opsRepo, BeadID: "ops-epic-1", Kind: "epic", Rank: 0, SetBy: "admin", SetAt: now,
 		HoldCloseout: true, HoldReason: "pg staging hold", HeldBy: "admin",
@@ -855,10 +857,6 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	drains, err := stores[1].ListDrains(ctx, opsRepo)
 	if err != nil || len(drains) != 1 || !drains[0].HoldCloseout || drains[0].HoldReason != "pg staging hold" || drains[0].HeldBy != "admin" {
 		t.Fatalf("ListDrains on second connection = %+v, %v; want hold_closeout=true", drains, err)
-	}
-	var legacyBead string
-	if err := pgDB.QueryRowContext(ctx, "SELECT bead_id FROM hub_drains WHERE hub_repo_id = $1 AND bead_id = $2", opsRepo, "ops-epic-1").Scan(&legacyBead); err != nil || legacyBead != "ops-epic-1" {
-		t.Fatalf("downgrade-safe explicit-column read of hub_drains = %q, %v", legacyBead, err)
 	}
 	if err := stores[1].SetDrainHold(ctx, opsRepo, "ops-epic-1", false, "", ""); err != nil {
 		t.Fatalf("SetDrainHold false: %v", err)

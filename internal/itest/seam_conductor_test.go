@@ -1754,7 +1754,7 @@ func TestITCond07PostMergeCloseoutBlockedParkAndWedged(t *testing.T) {
 	// 7. Standalone parity for post-merge-chore vs blocking post-merge: an epic
 	// whose only remaining child carries post-merge-chore withholds that chore
 	// until epic/epic-2 merges, then detaches it as discovered-from and closes
-	// epic-2 immediately so downstream epic-3 unblocks.
+	// epic-2 immediately so downstream task-6 unblocks.
 	w.run(up, "git", "checkout", "--quiet", "-b", "epic/epic-2", "origin/main")
 	writeFile(t, filepath.Join(up, "chore-feature.txt"), "chore feature\n", 0o644)
 	w.run(up, "git", "add", "chore-feature.txt")
