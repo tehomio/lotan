@@ -640,12 +640,12 @@ func (s *Server) handleBacklog(w http.ResponseWriter, r *http.Request) {
 
 // minAnswerRoleClientVersion is the first client release that enforces
 // non-admin answer roles on admin-only questions and deploy-bead runs.
-const minAnswerRoleClientVersion = "0.27.1"
+const minAnswerRoleClientVersion = "0.27.2"
 
 // clientSupportsAnswerRole reports whether a client registered with version
 // enforces non-admin answer roles. Empty versions fail closed; otherwise the
 // check matches Register's hubversion.Admits rules (pre-release nightlies
-// below 0.27.1 are refused, unparseable versions such as "dev" are admitted).
+// below 0.27.2 are refused, unparseable versions such as "dev" are admitted).
 func clientSupportsAnswerRole(version string) bool {
 	return strings.TrimSpace(version) != "" && hubversion.Admits(minAnswerRoleClientVersion, version)
 }

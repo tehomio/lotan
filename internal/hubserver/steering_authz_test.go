@@ -152,7 +152,7 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 		})
 	}
 
-	refusedVersions := []string{"0.27.0", ""}
+	refusedVersions := []string{"0.27.1", ""}
 	for i, ver := range refusedVersions {
 		fc := registerWithVersion("refused-"+string(rune('a'+i)), ver)
 		answers := "/api/v1/clients/" + fc.id() + "/answers"
@@ -189,8 +189,8 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 				t.Fatalf("version %q caller %s: missing denied question.answer audit row with clientVersion (got %+v)", ver, caller.name, rows)
 			}
 		}
-		// Admins remain allowed even on 0.27.0 clients.
-		if ver == "0.27.0" {
+		// Admins remain allowed even on 0.27.1 clients.
+		if ver == "0.27.1" {
 			for _, caller := range []struct {
 				name string
 				hdr  map[string]string
@@ -207,7 +207,7 @@ func TestWorkerAnswerVersionGateForNonAdmins(t *testing.T) {
 		}
 	}
 
-	allowedVersions := []string{"0.27.1", "dev"}
+	allowedVersions := []string{"0.27.2", "dev"}
 	for i, ver := range allowedVersions {
 		fc := registerWithVersion("allowed-"+string(rune('a'+i)), ver)
 		answers := "/api/v1/clients/" + fc.id() + "/answers"

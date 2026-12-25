@@ -541,10 +541,10 @@ reauth_window = "15m"                           # default 15m
   answer never approves a deploy. To prevent older clients from accepting
   non-admin answers without enforcing roles, the hub refuses non-admin
   (`operator`, `supervisor`, or other non-admin role) worker answers targeting
-  clients older than `0.27.1` with `409 refused` (audited as denied
+  clients older than `0.27.2` with `409 refused` (audited as denied
   `question.answer`, nothing relayed; admin answers remain allowed). The version
   gate follows the same admission rules as `Register` (failing closed on an
-  empty version): pre-release `0.27.1-nightly.*` builds are refused, while
+  empty version): pre-release `0.27.2-nightly.*` builds are refused, while
   unparseable versions (such as `dev`) are admitted. Rollout order: keep
   `roles.operator` empty until the hub, every supervisor and every client are
   upgraded, upgrade the hub first and upgrade clients promptly
