@@ -78,6 +78,20 @@ type Input struct {
 	Exception *supervisorflows.WakeException
 	// wakeAck, when non-nil, receives the structured WakeOutcome from onServerWake.
 	wakeAck chan WakeOutcome
+	// wakeClaim coordinates SendWake timeout cancellation with onInput so a wake
+	// acked as skipped is never acted on later.
+	wakeClaim *atomic.Int32
+}
+
+const (
+	wakePending int32 = iota
+	wakeClaimed
+	wakeCancelled
+)
+
+type mcpProbeSample struct {
+	server string
+	err    error
 }
 
 // Wake is one reason the deterministic side woke the LLM.
@@ -213,6 +227,9 @@ type Runner struct {
 	triageFailed map[string]bool
 
 	mcpHealth            *MCPHealthTracker
+	mcpWG                sync.WaitGroup
+	mcpProbeResults      chan []mcpProbeSample
+	mcpProbeBusy         bool
 	running              atomic.Bool
 	driverUpAtomic       atomic.Bool
 	recyclePendingAtomic atomic.Bool
@@ -284,6 +301,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		triageWoken:           map[string]bool{},
 		triageFailed:          map[string]bool{},
 		mcpHealth:             NewMCPHealthTracker(cfg.MCPFailureThreshold),
+		mcpProbeResults:       make(chan []mcpProbeSample, 1),
 	}, nil
 }
 
@@ -357,6 +375,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		stopHB()
 		wg.Wait()
 		r.flowWG.Wait()
+		r.mcpWG.Wait()
 		r.shutdown()
 	}()
 	for _, hb := range []struct {
@@ -444,7 +463,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.reconcileTriage()
 			r.reconcilePrompts(ctx)
 		case <-mcpC:
-			r.probeMCPHealth(ctx)
+			r.startMCPProbe()
+		case results := <-r.mcpProbeResults:
+			r.onMCPProbeResults(results)
 		case res := <-r.flowResults:
 			r.onFlowResult(res)
 			r.reconcilePrompts(ctx) // flows publish and resolve cards
@@ -484,35 +505,61 @@ func (r *Runner) mcpHealthInterval() time.Duration {
 	return 0
 }
 
-// probeMCPHealth probes every configured MCP server and opens/refreshes or
-// prunes its supervisor-mcp-unhealthy level escalation.
-func (r *Runner) probeMCPHealth(ctx context.Context) {
-	if r.cfg.MCPProber == nil || len(r.cfg.Runtime.MCPServers) == 0 {
+// startMCPProbe probes every configured MCP server in a background goroutine
+// (at most one probe cycle in flight) and delivers the results back to the
+// orchestrator loop via mcpProbeResults so slow probes never block wakes.
+func (r *Runner) startMCPProbe() {
+	if r.mcpProbeBusy || r.cfg.MCPProber == nil || len(r.cfg.Runtime.MCPServers) == 0 {
 		return
 	}
-	for _, srv := range r.cfg.Runtime.MCPServers {
-		if ctx.Err() != nil {
-			return
+	r.mcpProbeBusy = true
+	servers := slices.Clone(r.cfg.Runtime.MCPServers)
+	prober := r.cfg.MCPProber
+	parent := r.flowCtx
+	r.mcpWG.Add(1)
+	go func() {
+		defer r.mcpWG.Done()
+		results := make([]mcpProbeSample, 0, len(servers))
+		for _, srv := range servers {
+			if parent.Err() != nil {
+				return
+			}
+			pctx, cancel := context.WithTimeout(parent, DefaultMCPProbeTimeout)
+			err := prober.Probe(pctx, srv)
+			cancel()
+			if parent.Err() != nil {
+				return
+			}
+			results = append(results, mcpProbeSample{server: srv.Name, err: err})
 		}
-		pctx, cancel := context.WithTimeout(ctx, DefaultMCPProbeTimeout)
-		err := r.cfg.MCPProber.Probe(pctx, srv)
-		cancel()
-		if err != nil {
-			unhealthy, count := r.mcpHealth.RecordFailure(srv.Name, err)
+		select {
+		case r.mcpProbeResults <- results:
+		case <-parent.Done():
+		}
+	}()
+}
+
+// onMCPProbeResults applies one completed MCP probe cycle on the orchestrator
+// goroutine, opening/refreshing or pruning supervisor-mcp-unhealthy escalations.
+func (r *Runner) onMCPProbeResults(results []mcpProbeSample) {
+	r.mcpProbeBusy = false
+	for _, res := range results {
+		if res.err != nil {
+			unhealthy, count := r.mcpHealth.RecordFailure(res.server, res.err)
 			if unhealthy {
 				r.update(func(s *RuntimeState) {
-					upsertMCPUnhealthyEscalation(s, srv.Name, err.Error(), count, r.clock.Now())
+					upsertMCPUnhealthyEscalation(s, res.server, res.err.Error(), count, r.clock.Now())
 				})
-				r.cfg.Logf("mcp health probe: %s failed (%d consecutive): %v", srv.Name, count, err)
+				r.cfg.Logf("mcp health probe: %s failed (%d consecutive): %v", res.server, count, res.err)
 			}
 			continue
 		}
-		recovered := r.mcpHealth.RecordSuccess(srv.Name)
-		if recovered || r.hasOpenMCPEscalation(srv.Name) {
+		recovered := r.mcpHealth.RecordSuccess(res.server)
+		if recovered || r.hasOpenMCPEscalation(res.server) {
 			r.update(func(s *RuntimeState) {
-				pruneMCPUnhealthyEscalation(s, srv.Name, r.clock.Now())
+				pruneMCPUnhealthyEscalation(s, res.server, r.clock.Now())
 			})
-			r.cfg.Logf("mcp health probe: %s recovered", srv.Name)
+			r.cfg.Logf("mcp health probe: %s recovered", res.server)
 		}
 	}
 }
@@ -546,38 +593,59 @@ func (r *Runner) WakeDegradedReason() string {
 
 // SendWake implements WakeSink: it evaluates MCP server health and runtime
 // state, skipping wakes targeting an unhealthy MCP server or a full queue, and
-// reporting ok|skipped|degraded for Hub SupervisorAck replies.
+// reporting ok|skipped|degraded for Hub SupervisorAck replies. Any path that
+// acks skipped guarantees the wake is dropped and never later delivered.
 func (r *Runner) SendWake(ctx context.Context, e supervisorflows.WakeException) (WakeOutcome, error) {
 	if srv := wakeTargetMCPServer(e); srv != "" && r.mcpHealth.IsUnhealthy(srv) {
 		return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "mcp-server-unhealthy:" + srv}, nil
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, dispatchTimeout)
-	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return WakeOutcome{}, fmt.Errorf("supervisorrun: runner busy: %w", err)
+	}
+	timer := r.clock.NewTimer(dispatchTimeout)
+	defer timer.Stop()
 	if !r.running.Load() {
-		if err := r.Send(sendCtx, Input{Kind: InputWake, Exception: &e}); err != nil {
-			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-				return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "runner-queue-full"}, nil
+		select {
+		case r.inputs <- Input{Kind: InputWake, Exception: &e}:
+		case <-timer.C():
+			if ctx.Err() != nil {
+				return WakeOutcome{}, fmt.Errorf("supervisorrun: runner busy: %w", ctx.Err())
 			}
-			return WakeOutcome{}, fmt.Errorf("supervisorrun: runner busy: %w", err)
+			return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "runner-queue-full"}, nil
+		case <-ctx.Done():
+			return WakeOutcome{}, fmt.Errorf("supervisorrun: runner busy: %w", ctx.Err())
 		}
 		if reason := r.WakeDegradedReason(); reason != "" {
 			return WakeOutcome{Status: WakeOutcomeDegraded, Reason: reason}, nil
 		}
 		return WakeOutcome{Status: WakeOutcomeOK}, nil
 	}
+	claim := new(atomic.Int32)
 	ack := make(chan WakeOutcome, 1)
-	if err := r.Send(sendCtx, Input{Kind: InputWake, Exception: &e, wakeAck: ack}); err != nil {
-		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "runner-queue-full"}, nil
+	select {
+	case r.inputs <- Input{Kind: InputWake, Exception: &e, wakeAck: ack, wakeClaim: claim}:
+	case <-timer.C():
+		if ctx.Err() != nil {
+			return WakeOutcome{}, fmt.Errorf("supervisorrun: runner busy: %w", ctx.Err())
 		}
-		return WakeOutcome{}, fmt.Errorf("supervisorrun: runner busy: %w", err)
+		return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "runner-queue-full"}, nil
+	case <-ctx.Done():
+		return WakeOutcome{}, fmt.Errorf("supervisorrun: runner busy: %w", ctx.Err())
 	}
 	select {
 	case out := <-ack:
 		return out, nil
-	case <-sendCtx.Done():
-		if ctx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
-			return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "runner-turn-wedged"}, nil
+	case <-timer.C():
+		if !claim.CompareAndSwap(wakePending, wakeCancelled) {
+			return <-ack, nil
+		}
+		if ctx.Err() != nil {
+			return WakeOutcome{}, ctx.Err()
+		}
+		return WakeOutcome{Status: WakeOutcomeSkipped, Reason: "runner-turn-wedged"}, nil
+	case <-ctx.Done():
+		if !claim.CompareAndSwap(wakePending, wakeCancelled) {
+			return <-ack, nil
 		}
 		return WakeOutcome{}, ctx.Err()
 	}
@@ -901,15 +969,15 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 	case InputApproval:
 		r.onApproval(ctx, in)
 	case InputWake:
+		if in.wakeClaim != nil && !in.wakeClaim.CompareAndSwap(wakePending, wakeClaimed) {
+			return
+		}
 		out := WakeOutcome{Status: WakeOutcomeOK}
 		if in.Exception != nil {
 			out = r.onServerWake(ctx, *in.Exception)
 		}
 		if in.wakeAck != nil {
-			select {
-			case in.wakeAck <- out:
-			default:
-			}
+			in.wakeAck <- out
 		}
 	case InputControl:
 		switch in.Action {

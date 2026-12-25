@@ -279,6 +279,7 @@ func (t *fakeTmp) Prune(_ context.Context, cutoff time.Time) (int, error) {
 type fakeStatus struct {
 	mu        sync.Mutex
 	anomalies []Anomaly
+	block     <-chan struct{}
 	calls     chan struct{}
 }
 
@@ -288,11 +289,25 @@ func (s *fakeStatus) set(a ...Anomaly) {
 	s.mu.Unlock()
 }
 
-func (s *fakeStatus) Collect(context.Context) (StatusReport, error) {
+func (s *fakeStatus) setBlock(ch <-chan struct{}) {
+	s.mu.Lock()
+	s.block = ch
+	s.mu.Unlock()
+}
+
+func (s *fakeStatus) Collect(ctx context.Context) (StatusReport, error) {
 	s.mu.Lock()
 	a := s.anomalies
+	block := s.block
 	s.mu.Unlock()
 	s.calls <- struct{}{}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return StatusReport{}, ctx.Err()
+		}
+	}
 	return StatusReport{SummaryText: "all quiet", Anomalies: a}, nil
 }
 
@@ -327,6 +342,7 @@ var errBoom = errors.New("boom")
 type fakeMCPProber struct {
 	mu     sync.Mutex
 	errs   map[string]error
+	block  <-chan struct{}
 	probed chan string
 }
 
@@ -340,13 +356,27 @@ func (p *fakeMCPProber) setErr(server string, err error) {
 	p.mu.Unlock()
 }
 
-func (p *fakeMCPProber) Probe(_ context.Context, server config.SupervisorMCPServer) error {
+func (p *fakeMCPProber) setBlock(ch <-chan struct{}) {
+	p.mu.Lock()
+	p.block = ch
+	p.mu.Unlock()
+}
+
+func (p *fakeMCPProber) Probe(ctx context.Context, server config.SupervisorMCPServer) error {
 	p.mu.Lock()
 	err := p.errs[server.Name]
+	block := p.block
 	p.mu.Unlock()
 	select {
 	case p.probed <- server.Name:
 	default:
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return err
 }

@@ -43,6 +43,12 @@ func TestMCPHealthProbeOpensEscalationAndPrunesOnRecovery(t *testing.T) {
 	if srv := mustReceive(t, prober.probed, "1st probe"); srv != "zaphon" {
 		t.Fatalf("probed = %q, want zaphon", srv)
 	}
+	eventually(t, "1st MCP probe failure recorded", func() bool {
+		g.runner.mcpHealth.mu.RLock()
+		n := g.runner.mcpHealth.failures["zaphon"]
+		g.runner.mcpHealth.mu.RUnlock()
+		return n == 1
+	})
 	outcome, err := g.runner.SendWake(ctx, mcpWake)
 	if err != nil || outcome.Status != WakeOutcomeOK {
 		t.Fatalf("after 1st failure: SendWake = %+v, %v; want ok", outcome, err)
@@ -60,7 +66,11 @@ func TestMCPHealthProbeOpensEscalationAndPrunesOnRecovery(t *testing.T) {
 	// 2nd consecutive failure: opens supervisor-mcp-unhealthy with dedup_key mcp:unhealthy:zaphon.
 	g.clock.Advance(60 * time.Second)
 	mustReceive(t, prober.probed, "2nd probe")
-	// Synchronize with runner loop via an unrelated wake, which should report degraded.
+	eventually(t, "mcp unhealthy escalation opened", func() bool {
+		s, err := g.store.Load()
+		return err == nil && len(s.Escalations) == 1
+	})
+	// Unrelated wake should report degraded while zaphon is unhealthy.
 	otherWake := supervisorflows.WakeException{
 		Flow:     supervisorflows.DeployFlowName,
 		Kind:     "deploy-ready",
@@ -97,6 +107,10 @@ func TestMCPHealthProbeOpensEscalationAndPrunesOnRecovery(t *testing.T) {
 	prober.setErr("zaphon", nil)
 	g.clock.Advance(60 * time.Second)
 	mustReceive(t, prober.probed, "recovery probe")
+	eventually(t, "mcp unhealthy escalation pruned", func() bool {
+		s, err := g.store.Load()
+		return err == nil && len(s.Escalations) == 0
+	})
 
 	okOut, err := g.runner.SendWake(ctx, mcpWake)
 	if err != nil || okOut.Status != WakeOutcomeOK || okOut.Reason != "" {
@@ -172,5 +186,137 @@ func TestDefaultMCPProberHTTPAndSSEScrubsSecrets(t *testing.T) {
 	mode = "down"
 	if err := prober.Probe(context.Background(), sseCfg); err == nil {
 		t.Fatal("sse down: Probe = nil, want error")
+	}
+}
+
+func TestMCPHealthProbeDoesNotBlockWakesAndRunsSingleFlight(t *testing.T) {
+	prober := newFakeMCPProber()
+	release := make(chan struct{})
+	prober.setBlock(release)
+	prober.setErr("slow-mcp", errors.New("timed out"))
+
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.MCPHealthIntervalSeconds = 60
+		c.Runtime.MCPServers = []config.SupervisorMCPServer{
+			{Name: "slow-mcp", Type: config.SupervisorMCPTypeStdio, Command: "/bin/true"},
+		}
+		c.MCPProber = prober
+	})
+	g.clock.waitFor(60 * time.Second)
+	mustReceive(t, g.drv.prompts, "bootstrap")
+	g.drv.emit(EventAgentEnd)
+
+	// Start a probe cycle that blocks inside Probe.
+	g.clock.Advance(60 * time.Second)
+	if srv := mustReceive(t, prober.probed, "in-flight probe"); srv != "slow-mcp" {
+		t.Fatalf("probed = %q, want slow-mcp", srv)
+	}
+
+	// While the probe is blocked, an unrelated wake must be acked ok (not skipped)
+	// and delivered to the harness without waiting for the probe to finish.
+	disp := &Dispatcher{Sink: g.runner}
+	deployWake := supervisorflows.WakeException{
+		Flow:     supervisorflows.DeployFlowName,
+		Kind:     "deploy-ready",
+		Severity: supervisorflows.WakeActionable,
+		Target:   "app",
+		Summary:  "deploy ready",
+	}.Normalize(supervisorflows.DeployFlowName, g.clock.Now())
+	out, err := disp.Wake(context.Background(), deployWake)
+	if err != nil || out.Status != WakeOutcomeOK {
+		t.Fatalf("Wake during blocked MCP probe = %+v, %v; want ok", out, err)
+	}
+	mustReceive(t, g.drv.prompts, "deploy wake delivered during blocked probe")
+	g.drv.emit(EventAgentEnd)
+
+	// A second tick while the first probe is still in flight must not start a
+	// concurrent probe cycle (single-flight).
+	g.clock.Advance(60 * time.Second)
+	g.sync()
+	select {
+	case srv := <-prober.probed:
+		t.Fatalf("unexpected concurrent probe for %q while first probe still in flight", srv)
+	default:
+	}
+
+	// Release the in-flight probe; its failure is recorded and the next tick runs.
+	prober.setBlock(nil)
+	close(release)
+	eventually(t, "1st probe failure applied", func() bool {
+		g.runner.mcpHealth.mu.RLock()
+		n := g.runner.mcpHealth.failures["slow-mcp"]
+		g.runner.mcpHealth.mu.RUnlock()
+		return n == 1
+	})
+	g.clock.Advance(60 * time.Second)
+	if srv := mustReceive(t, prober.probed, "next probe after release"); srv != "slow-mcp" {
+		t.Fatalf("probed = %q, want slow-mcp", srv)
+	}
+}
+
+func TestSkippedWedgedWakeIsDroppedAndNeverDelivered(t *testing.T) {
+	status := &fakeStatus{calls: make(chan struct{}, 4)}
+	block := make(chan struct{})
+	status.setBlock(block)
+
+	g := newRig(t, func(c *RunnerConfig) {
+		c.Runtime.StatusIntervalSec = 60
+		c.Status = status
+	})
+	g.clock.waitFor(60 * time.Second)
+	mustReceive(t, g.drv.prompts, "bootstrap")
+	g.drv.emit(EventAgentEnd)
+
+	// Wedge the runner loop inside the status pass.
+	g.clock.Advance(60 * time.Second)
+	mustReceive(t, status.calls, "status pass blocking runner loop")
+
+	type wakeRes struct {
+		out WakeOutcome
+		err error
+	}
+	resCh := make(chan wakeRes, 1)
+	disp := &Dispatcher{Sink: g.runner}
+	wedgedWake := supervisorflows.WakeException{
+		Flow:     supervisorflows.DeployFlowName,
+		Kind:     "deploy-ready",
+		Severity: supervisorflows.WakeActionable,
+		Target:   "app",
+		Summary:  "should be dropped on skip",
+	}.Normalize(supervisorflows.DeployFlowName, g.clock.Now())
+	go func() {
+		out, err := disp.Wake(context.Background(), wedgedWake)
+		resCh <- wakeRes{out: out, err: err}
+	}()
+
+	// Wait for SendWake to arm its dispatch timeout, then expire it deterministically.
+	g.clock.waitFor(dispatchTimeout)
+	g.clock.Advance(dispatchTimeout)
+	res := mustReceive(t, resCh, "skipped wake ack")
+	if res.err != nil || res.out.Status != WakeOutcomeSkipped || res.out.Reason != "runner-turn-wedged" {
+		t.Fatalf("wedged Wake = %+v, %v; want skipped runner-turn-wedged", res.out, res.err)
+	}
+
+	// Unblock the runner loop and drain it: the skipped wake must NOT be delivered.
+	status.setBlock(nil)
+	close(block)
+	g.sync()
+	g.noPrompt()
+
+	// Subsequent wake after the loop unblocks is acked ok and delivered normally.
+	okWake := supervisorflows.WakeException{
+		Flow:     supervisorflows.DeployFlowName,
+		Kind:     "deploy-ready",
+		Severity: supervisorflows.WakeActionable,
+		Target:   "app2",
+		Summary:  "delivered after recovery",
+	}.Normalize(supervisorflows.DeployFlowName, g.clock.Now())
+	okOut, err := disp.Wake(context.Background(), okWake)
+	if err != nil || okOut.Status != WakeOutcomeOK {
+		t.Fatalf("post-recovery Wake = %+v, %v; want ok", okOut, err)
+	}
+	prompt := mustReceive(t, g.drv.prompts, "post-recovery wake prompt")
+	if strings.Contains(prompt, "should be dropped on skip") || !strings.Contains(prompt, "delivered after recovery") {
+		t.Fatalf("unexpected prompt after recovery: %q", prompt)
 	}
 }
