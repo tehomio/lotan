@@ -834,6 +834,7 @@ var repoManifest = Manifest{
 		"update":     "unit-only:payload update; internal/cli update_cmd_test.go",
 		"verify":     "unit-only:installation verification; internal/cli verify_cmd_test.go",
 		"worker":     "it:IT-COND-01,IT-TRUST-04",
+		"vault":      "unit-only:worker vault probe CLI; internal/cli vault_cmd_test.go",
 		"worktrees":  "unit-only:worktree maintenance; internal/cli worktrees_cmd_test.go",
 	},
 	ConfigTables: map[string]string{

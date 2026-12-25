@@ -213,7 +213,10 @@ which journals the agent's lifetime and forwards signals.
   `lease_id`, stamps the held lease's fencing token, relays over `Connect` for
   up to 15 seconds, and answers with `WriteVaultProbeResponse`.
   `scheduler.RemoveRunVaultFiles` calls `RemoveVaultProbeFiles` so no probe
-  file reaches the run archive. `RequestVaultProbe` has no caller yet.
+  file reaches the run archive. `lotan vault probe`
+  (`internal/cli/vault_cmd.go`) calls `RequestVaultProbe` with
+  `$LOTAN_HUB_LEASE` and the run directory. It refuses every other `vault`
+  subcommand because seeding stays supervisor- and server-only.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
