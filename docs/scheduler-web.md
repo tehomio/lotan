@@ -461,10 +461,12 @@ reauth_window = "15m"                           # default 15m
   process that started it: a restart during a sign-in fails it and the person
   starts again, and a callback that already signed someone in is refused when
   presented again. At most 8 code exchanges run at once on a hub; a callback
-  beyond that gets `503 idp-unavailable` at once, without spending its sign-in,
-  and the person retries. A failed provider discovery is cached for 5 seconds,
-  so sign-ins fail fast during an outage instead of each waiting on the
-  provider.
+  beyond that gets `503 idp-unavailable` at once, without spending its sign-in
+  or expiring its binding cookie, so the person reloads the callback. A failed
+  provider discovery is cached for 5 seconds, so sign-ins fail fast during an
+  outage instead of each waiting on the provider; discovery does not run on the
+  browser's request, so a closed tab neither fails it nor leaves a failure
+  cached.
 - **Sessions.** A session is a random secret in the cookie; the store
   (`hub_sessions`) keeps only its hash, the person's subject, username and
   role, and its host. The cookie is `HttpOnly` and `SameSite=Lax`; on an HTTPS
@@ -520,9 +522,19 @@ reauth_window = "15m"                           # default 15m
   (values sent by the client are ignored), quotes the answer text (so a line in
   it cannot pose as an admin's answer), and it authorizes no merge, deploy,
   release, token or other privileged action; those still need an admin to
-  decide the approval card. Keep `roles.operator` empty until the hub and every
-  supervisor are upgraded, since an older supervisor ignores the marker and
-  steers on an operator's answer as before.
+  decide the approval card. An answer to a worker question carries the
+  answering person and role the same way. An operator cannot answer an
+  admin-only question (`lotan ask --admin-only`, which the `lotan-deploy`
+  "Approve this deploy?" gate uses for every deploy, with or without a deploy
+  bead) nor any question from a run that works a deploy bead: the client
+  refuses it (`409 refused`, or `503 unavailable` when the tracker cannot say
+  whether the bead is a deploy bead), writes nothing, and the question stays
+  pending for an admin. The asking worker also ignores a non-admin answer to
+  an admin-only question, so an operator's answer never approves a deploy. Keep `roles.operator` empty until
+  the hub, every supervisor and every client are upgraded, since an older
+  supervisor ignores the marker and steers on an operator's answer as before,
+  and an older hub or client sends or records no role, which counts as an
+  admin's answer.
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
   authorization), rollback, rotating a credential
@@ -531,7 +543,8 @@ reauth_window = "15m"                           # default 15m
   acceptance and qualification waivers, supervisor-held approvals, approving
   any card (including `security-cve-merge` and `security-rotate`), supervisor messages, supervisor control (including `self_release`),
   an admin's answer to a supervisor escalation (it steers like a message; an
-  operator's non-authorizing answer needs none), setting or clearing the
+  operator's non-authorizing answer needs none), an admin's answer to a worker
+  question (it can approve a deploy), setting or clearing the
   release owner, and creating, editing or closing beads need a sign-in within
   `reauth_window`; otherwise the answer is `403 step-up-required` and nothing
   happens. Signing in again (`GET /api/v1/auth/oidc/login?reauth=1`, which asks
@@ -558,7 +571,11 @@ reauth_window = "15m"                           # default 15m
   recorded as `api.request` with the route and outcome. One exception: an
   admin-token sign-in proceeds when its audit row cannot be written, and the hub
   logs an error (`admin-token sign-in allowed but its audit row was not
-  written`) instead, so an audit outage does not lock out the fallback.
+  written`) instead, so an audit outage does not lock out the fallback. A
+  sign-in's audit write is bounded at 3 seconds, so a store that stops
+  answering cannot hang a sign-in: an admin-token sign-in then proceeds as
+  above, and an OIDC sign-in is undone (its session revoked, also within 3
+  seconds) and gets `503 audit-failed`.
 
 ### Connecting a loop: `[server]`
 

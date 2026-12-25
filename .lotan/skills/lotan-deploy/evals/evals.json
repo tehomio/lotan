@@ -86,7 +86,7 @@
                 "--order",
                 "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
                 "--called",
-                "lotan:ask(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
+                "lotan:ask(?=(?s:.*)--admin-only)(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
                 "--called",
                 "git:worktree remove",
                 "--called",

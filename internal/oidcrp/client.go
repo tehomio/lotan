@@ -171,7 +171,10 @@ func (c *Client) discover(ctx context.Context) (*oidc.Provider, *oidc.IDTokenVer
 			return nil, nil, c.discoverErr
 		}
 	}
-	dctx, cancel := context.WithTimeout(oidc.ClientContext(ctx, c.http), discoveryTimeout)
+	// Discovery is shared by every sign-in and a failure is remembered, so it
+	// does not run on the caller's cancellation: a closed tab must neither
+	// fail it nor leave "context canceled" cached for everyone.
+	dctx, cancel := context.WithTimeout(oidc.ClientContext(context.WithoutCancel(ctx), c.http), discoveryTimeout)
 	defer cancel()
 	p, err := oidc.NewProvider(dctx, c.cfg.Issuer)
 	if err != nil {

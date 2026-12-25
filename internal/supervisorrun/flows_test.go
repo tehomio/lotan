@@ -464,7 +464,7 @@ func TestAnsweredFlowSubjectStaysQuietAndClosesWhenItsCauseClears(t *testing.T) 
 		t.Fatalf("escalation cause = %q, want %q", recs[0].Cause, cause)
 	}
 	id := recs[0].ID
-	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, id, "I replace the disk myself", ""); err != nil {
+	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, id, "I replace the disk myself", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
