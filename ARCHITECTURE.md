@@ -1096,8 +1096,10 @@ unavailable instead of running the agent unsandboxed.
   an SLO breach (or open regressions with `--fail-on-regression`), and 2 on
   usage, config, parse, or store or hub read errors. It sees no runner speed,
   so this repo's CI treats its exit 1 as a warning. The Tier-1 wall-clock gate
-  is a separate later step that scales the suite time by a same-runner CPU
-  probe (see [the testing reference](./docs/testing.md)).
+  runs later in `.github/workflows/ci.yml` and scales suite time by a
+  same-runner suite-like probe (spawns, file writes, and SQLite writes). It
+  warns on the normalized ceiling without retrying and fails only above the hard
+  stop (see [the testing reference](./docs/testing.md)).
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
