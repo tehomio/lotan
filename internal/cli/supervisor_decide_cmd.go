@@ -196,7 +196,7 @@ func runSupervisorAnswer(argv []string, opts options, stdout, stderr io.Writer) 
 		}
 	}
 	if err := hub.AnswerQuestion(ctx, clientID, runID, qid, text); err != nil {
-		if inRuntime && isHubAnswerRefusal(err) {
+		if inRuntime && isHubAnswerRefusal(err) && hubQuestionStillPending(ctx, hub, clientID, runID, qid) {
 			reopenQuestionEscalation(ctx, home, qid, "supervisor answer relay refused: "+err.Error())
 		}
 		return fail("%v", err)
@@ -250,6 +250,22 @@ func isHubAnswerRefusal(err error) bool {
 		return false
 	}
 	return he.Status == http.StatusForbidden || he.Code == "refused"
+}
+
+// hubQuestionStillPending reports whether (runID, qid) is still present in the
+// Hub's current state for clientID. If re-reading state fails, it returns true
+// so a refused escalation fails open toward the admin seeing it.
+func hubQuestionStillPending(ctx context.Context, hub *hubAPIClient, clientID, runID, qid string) bool {
+	state, err := hub.State(ctx, clientID)
+	if err != nil {
+		return true
+	}
+	for _, q := range state.GetBoard().GetFleet().GetQuestions() {
+		if q.GetRun() == runID && q.GetQuestionId() == qid {
+			return true
+		}
+	}
+	return false
 }
 
 func reopenQuestionEscalation(ctx context.Context, home, qid, whatChanged string) {

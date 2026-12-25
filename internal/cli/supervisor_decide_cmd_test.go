@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,30 +293,46 @@ func TestSupervisorAnswerInRuntimeRefusesAdminOnlyAndReopensOnHubRefusal(t *test
 	}
 
 	for _, tc := range []struct {
-		name       string
-		status     int
-		errCode    string
-		wantReopen bool
+		name            string
+		status          int
+		errCode         string
+		errMsg          string
+		postAnswerState string // "pending", "gone", or "error"
+		wantReopen      bool
 	}{
-		{"409 refused reopens", http.StatusConflict, "refused", true},
-		{"403 forbidden reopens", http.StatusForbidden, "forbidden", true},
-		{"404 not-found (not pending) does not reopen", http.StatusNotFound, "not-found", false},
-		{"409 client-offline does not reopen", http.StatusConflict, "client-offline", false},
+		{"409 refused while still pending reopens", http.StatusConflict, "refused", "hub reply", "pending", true},
+		{"403 forbidden while still pending reopens", http.StatusForbidden, "forbidden", "hub reply", "pending", true},
+		{"409 refused when state re-read fails reopens", http.StatusConflict, "refused", "hub reply", "error", true},
+		{"409 refused when no longer pending does not reopen", http.StatusConflict, "refused", "question is not pending", "gone", false},
+		{"409 client-offline does not reopen", http.StatusConflict, "client-offline", "hub reply", "pending", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
+			pendingState := &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
 				Questions: []*hubpb.QuestionView{{Run: "run-1", QuestionId: "q1", Question: "continue?", AdminOnly: false}},
 			}}}
+			emptyState := &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{}}}
+			var answered atomic.Bool
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/clients/c1/state":
-					raw, _ := protojson.Marshal(state)
+					st := pendingState
+					if answered.Load() {
+						switch tc.postAnswerState {
+						case "error":
+							http.Error(w, "state unavailable", http.StatusInternalServerError)
+							return
+						case "gone":
+							st = emptyState
+						}
+					}
+					raw, _ := protojson.Marshal(st)
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = w.Write(raw)
 				case "/api/v1/clients/c1/answers":
+					answered.Store(true)
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(tc.status)
-					_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.errCode, "message": "hub reply"})
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.errCode, "message": tc.errMsg})
 				default:
 					http.NotFound(w, r)
 				}

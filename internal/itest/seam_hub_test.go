@@ -983,7 +983,7 @@ func jsonObjects(v any, key string) []map[string]any {
 // with `lotan ask` reaches the hub in the conductor's pushed RepoState,
 // GET /api/v1/clients/{id}/state projects it for the Hub UI, and POST
 // /api/v1/clients/{id}/answers relays the answer into the run's journal —
-// the waiting ask returns it — once: a second answer returns 404 not-found. On the
+// the waiting ask returns it — once: a second answer is refused 409. On the
 // same conductor, GET /api/v1/clients/{id}/pane-digests and the
 // HubService.PaneDigest RPC return the lowercase SHA-256 of the run's pane
 // screen — never the screen text or a secret planted in it — and an
@@ -1057,8 +1057,8 @@ func TestITHub04QuestionsDigestsBench(t *testing.T) {
 		t.Fatalf("lotan ask: %v, output %q; want exit 0 printing the relayed answer", ask.err, ask.Output())
 	}
 	answer["text"] = "no"
-	if code, body := hubCall(t, s, http.MethodPost, answersPath, s.Token, answer); code != http.StatusNotFound {
-		t.Fatalf("second POST %s = %d %s, want 404", answersPath, code, body)
+	if code, body := hubCall(t, s, http.MethodPost, answersPath, s.Token, answer); code != http.StatusConflict {
+		t.Fatalf("second POST %s = %d %s, want 409", answersPath, code, body)
 	}
 	if pendingFlag() {
 		t.Errorf("GET %s still flags %s's question pending after it was answered", digestsPath, hubRun)

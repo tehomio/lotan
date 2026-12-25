@@ -1843,8 +1843,10 @@ supervisor answer` refuses `--admin-only` questions before relaying regardless
 of the Hub credential in use (including admin-token fallback) and reopens any
 matching `answered` question escalation to `needs_decision` with direct-answer
 guidance when refused locally or by the Hub (HTTP `403` or `409` with error code
-`refused`, not `409 client-offline` or `404 not-found` when the question is no
-longer pending). The
+`refused`) only while the question is still pending in Hub state (re-reading Hub
+state after the refusal and failing open to reopen if that read fails; not-pending
+replies are HTTP `409` `refused` per the Hub answer spec and do not reopen once
+the question is gone from state, nor do transient `409` `client-offline` replies). The
 `supervisor` role is allowed on routine (non-`admin_only`) worker questions
 without a tracker read, is refused on `admin_only` questions, and never approves
 a deploy.

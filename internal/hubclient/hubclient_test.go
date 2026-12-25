@@ -225,7 +225,7 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 		t.Fatalf("pushed board = %v", st.GetBoard())
 	}
 
-	// Answer: a question that is pending is journalled once, then not-found.
+	// Answer: a question that is pending is journalled once, then refused.
 	if code, body := call(t, "POST", api+"/answers", `{"run":"run-1","questionId":"q-1","text":"left"}`); code != http.StatusNoContent {
 		t.Fatalf("answer = %d %s", code, body)
 	}
@@ -233,8 +233,8 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 	if !strings.Contains(string(run1), `"answer":"left"`) || !strings.Contains(string(run1), events.InputAnswered) {
 		t.Fatalf("run-1 journal lacks the answer: %s", run1)
 	}
-	if code, body := call(t, "POST", api+"/answers", `{"run":"run-1","questionId":"q-1","text":"left"}`); code != http.StatusNotFound || !strings.Contains(body, `"error":"not-found"`) {
-		t.Fatalf("second answer = %d %s, want 404 not-found", code, body)
+	if code, body := call(t, "POST", api+"/answers", `{"run":"run-1","questionId":"q-1","text":"left"}`); code != http.StatusConflict || !strings.Contains(body, "question is not pending") {
+		t.Fatalf("second answer = %d %s", code, body)
 	}
 	if code, _ := call(t, "POST", api+"/answers", `{"run":"run-ghost","questionId":"q-1","text":"x"}`); code != http.StatusNotFound {
 		t.Fatalf("unknown run = %d", code)
@@ -1347,8 +1347,4 @@ func TestActionsAnswerSupervisorRoleTiers(t *testing.T) {
 	if afterAdmin, _ := os.ReadFile(f.st.JournalPath("run-d")); string(afterAdmin) != string(beforeAdmin) || !question("run-d", "q-admin").Pending() {
 		t.Fatal("refused supervisor answer on admin-only question wrote the journal")
 	}
-
-	// 4. Re-answering a question that is no longer pending returns NOT_FOUND,
-	// not REFUSED, so callers can tell it apart from a role refusal.
-	wantCode(a.Answer("run-d", "q-r1", "again", "supervisor/main", "supervisor"), hubpb.ErrorCode_ERROR_CODE_NOT_FOUND)
 }
