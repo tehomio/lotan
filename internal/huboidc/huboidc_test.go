@@ -80,7 +80,7 @@ func TestGitHubVerifierRefusesForgedAndMisaddressedTokens(t *testing.T) {
 		"expired":        signToken(t, key, "RS256", "k1", edited(func(c map[string]any) { c["exp"] = now.Add(-10 * time.Minute).Unix() })),
 		"not yet valid":  signToken(t, key, "RS256", "k1", edited(func(c map[string]any) { c["nbf"] = now.Add(10 * time.Minute).Unix() })),
 		"not a jws":      "abc.def",
-		"oversized":      strings.Repeat("a", 17*1024),
+		"oversized":      signToken(t, key, "RS256", "k1", edited(func(c map[string]any) { c["pad"] = strings.Repeat("a", 17*1024) })),
 	} {
 		if c, err := v.Verify(ctx, tok); err == nil {
 			t.Fatalf("%s: verified with claims %+v, want refused", name, c)
