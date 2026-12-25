@@ -11,6 +11,14 @@
 // caller for delivery to the worker; this package never logs or persists it,
 // and no error it returns carries token bytes or Vault response bodies. Only
 // the accessor is stored (hubstore hub_vault_leases).
+//
+// The server's own token comes from Config.AuthMethod: "token" (default) uses
+// a static token or token file; "kubernetes" and "approle" log in with the
+// projected ServiceAccount JWT or the AppRole role_id/secret_id, re-read from
+// their files on every login, and keep the resulting token only in memory,
+// logging in again before it expires and once, transparently, when Vault
+// refuses it (auth.go). JWTs, secret IDs and tokens are never logged,
+// persisted or echoed in errors.
 package hubvault
 
 import (
@@ -20,9 +28,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -42,7 +50,8 @@ const (
 )
 
 // ErrReauth means the server's own Vault token is missing, forbidden or not
-// renewable: only an operator can fix it, retrying will not help.
+// renewable (AuthMethodToken), or that login failed MaxReauthFailures times
+// in a row (kubernetes, approle): only an operator can fix it.
 var ErrReauth = errors.New("hubvault: vault token needs re-authentication")
 
 // Config configures a Client.
@@ -50,10 +59,29 @@ type Config struct {
 	// Address is the Vault base URL. It must be https, or http to a loopback
 	// host, without user info. Required.
 	Address string
-	// Token is the server's Vault token. TokenFile, when set, takes
-	// precedence and is re-read on every call so a rotated token is picked up.
+	// AuthMethod is AuthMethodToken (the default when empty),
+	// AuthMethodKubernetes or AuthMethodAppRole.
+	AuthMethod string
+	// Token is the server's Vault token (AuthMethodToken only). TokenFile,
+	// when set, takes precedence and is re-read on every call so a rotated
+	// token is picked up.
 	Token     string
 	TokenFile string
+	// K8sMount is the kubernetes auth mount (default DefaultK8sMount),
+	// K8sRole the login role (required for AuthMethodKubernetes) and
+	// K8sJWTFile the projected ServiceAccount token (default
+	// DefaultK8sJWTFile).
+	K8sMount   string
+	K8sRole    string
+	K8sJWTFile string
+	// AppRoleMount is the approle auth mount (default DefaultAppRoleMount);
+	// RoleIDFile and SecretIDFile are required for AuthMethodAppRole.
+	AppRoleMount string
+	RoleIDFile   string
+	SecretIDFile string
+	// MaxReauthFailures is how many consecutive login failures turn into
+	// ErrReauth (1..20; zero means DefaultMaxReauthFailures).
+	MaxReauthFailures int
 	// Namespace is sent as X-Vault-Namespace when set.
 	Namespace string
 	// CACert and CAPath add private authorities (a PEM file, a PEM directory).
@@ -66,6 +94,9 @@ type Config struct {
 	HTTP *http.Client
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// Logger receives login diagnostics (never credentials); nil means
+	// slog.Default().
+	Logger *slog.Logger
 }
 
 // Client is a Vault token-API client. Its methods are safe for concurrent use.
@@ -76,6 +107,9 @@ type Client struct {
 	tokenFile string
 	client    *http.Client
 	now       func() time.Time
+	log       *slog.Logger
+	auth      authSettings
+	st        authState
 }
 
 // New validates cfg and returns a Client. It does no network I/O.
@@ -87,8 +121,9 @@ func New(cfg Config) (*Client, error) {
 	if !config.IsSafeEndpointURL(addr) {
 		return nil, errors.New("hubvault: vault address must be https, or http to a loopback host, without user info")
 	}
-	if strings.TrimSpace(cfg.Token) == "" && cfg.TokenFile == "" {
-		return nil, errors.New("hubvault: a vault token or token file is required")
+	auth, err := resolveAuth(cfg)
+	if err != nil {
+		return nil, err
 	}
 	client := cfg.HTTP
 	if client == nil {
@@ -119,6 +154,7 @@ func New(cfg Config) (*Client, error) {
 	return &Client{
 		base: strings.TrimRight(addr, "/"), namespace: strings.TrimSpace(cfg.Namespace),
 		token: strings.TrimSpace(cfg.Token), tokenFile: cfg.TokenFile, client: client, now: now,
+		log: defaultLogger(cfg.Logger), auth: auth,
 	}, nil
 }
 
@@ -129,21 +165,20 @@ func (c *Client) Address() string { return c.base }
 func (c *Client) Namespace() string { return c.namespace }
 
 // Renew looks the server's own token up and, when Vault reports it
-// renewable, renews it. It returns nil on success, ErrReauth when the token
-// is missing, forbidden or not renewable, and otherwise a transient error.
+// renewable, renews it. For AuthMethodToken it returns ErrReauth when the
+// token is missing, forbidden or not renewable. For the login methods a
+// forbidden, non-renewable or max-TTL token is replaced by logging in again,
+// and ErrReauth comes only once login has failed MaxReauthFailures times in a
+// row. Any other failure is a transient error.
 func (c *Client) Renew(ctx context.Context) error {
-	token, err := c.serverToken()
-	if err != nil {
-		return err
-	}
-	status, body, err := c.do(ctx, http.MethodGet, "/v1/auth/token/lookup-self", nil, token)
+	status, body, token, err := c.doWithServerToken(ctx, http.MethodGet, "/v1/auth/token/lookup-self", nil)
 	if err != nil {
 		return err
 	}
 	switch status {
 	case http.StatusOK:
 	case http.StatusForbidden:
-		return ErrReauth
+		return c.forbidden("lookup-self")
 	default:
 		return statusError("lookup-self", status)
 	}
@@ -156,7 +191,7 @@ func (c *Client) Renew(ctx context.Context) error {
 		return errors.New("hubvault: vault lookup-self: malformed response")
 	}
 	if !lookup.Data.Renewable {
-		return ErrReauth
+		return c.reauth(ctx, token)
 	}
 	status, body, err = c.do(ctx, http.MethodPost, "/v1/auth/token/renew-self", []byte("{}"), token)
 	if err != nil {
@@ -164,15 +199,33 @@ func (c *Client) Renew(ctx context.Context) error {
 	}
 	switch status {
 	case http.StatusOK:
+		var renewed struct {
+			Auth *struct {
+				LeaseDuration int64 `json:"lease_duration"`
+			} `json:"auth"`
+		}
+		if json.Unmarshal(body, &renewed) == nil && renewed.Auth != nil {
+			c.extend(token, time.Duration(renewed.Auth.LeaseDuration)*time.Second)
+		}
 		return nil
 	case http.StatusForbidden:
-		return ErrReauth
+		return c.reauth(ctx, token)
 	case http.StatusBadRequest:
 		if errorsMention(body, "not renewable", "max ttl") {
-			return ErrReauth
+			return c.reauth(ctx, token)
 		}
 	}
 	return statusError("renew-self", status)
+}
+
+// reauth handles a server token that can no longer be renewed: ErrReauth for
+// a static token, one re-login for a login method.
+func (c *Client) reauth(ctx context.Context, token string) error {
+	if !c.loginAuth() {
+		return ErrReauth
+	}
+	_, err := c.relogin(ctx, token)
+	return err
 }
 
 // LeaseToken is a minted per-lease Vault token. Token is the raw secret: hand
@@ -210,10 +263,6 @@ func (c *Client) MintLeaseToken(ctx context.Context, req MintRequest) (LeaseToke
 		ttl = DefaultLeaseTokenTTL
 	}
 	ttl = max(ttl, time.Second)
-	token, err := c.serverToken()
-	if err != nil {
-		return LeaseToken{}, err
-	}
 	payload, _ := json.Marshal(map[string]any{
 		"policies":     []string{policy},
 		"ttl":          fmt.Sprintf("%ds", int64(ttl/time.Second)),
@@ -221,14 +270,14 @@ func (c *Client) MintLeaseToken(ctx context.Context, req MintRequest) (LeaseToke
 		"display_name": req.DisplayName,
 		"meta":         map[string]string{"source": "lotan-server"},
 	})
-	status, body, err := c.do(ctx, http.MethodPost, "/v1/auth/token/create", payload, token)
+	status, body, _, err := c.doWithServerToken(ctx, http.MethodPost, "/v1/auth/token/create", payload)
 	if err != nil {
 		return LeaseToken{}, err
 	}
 	switch status {
 	case http.StatusOK:
 	case http.StatusForbidden:
-		return LeaseToken{}, ErrReauth
+		return LeaseToken{}, c.forbidden("create")
 	default:
 		return LeaseToken{}, statusError("create", status)
 	}
@@ -260,12 +309,8 @@ func (c *Client) RevokeAccessor(ctx context.Context, accessor string) error {
 	if strings.TrimSpace(accessor) == "" {
 		return errors.New("hubvault: revoke needs an accessor")
 	}
-	token, err := c.serverToken()
-	if err != nil {
-		return err
-	}
 	payload, _ := json.Marshal(map[string]string{"accessor": accessor})
-	status, body, err := c.do(ctx, http.MethodPost, "/v1/auth/token/revoke-accessor", payload, token)
+	status, body, _, err := c.doWithServerToken(ctx, http.MethodPost, "/v1/auth/token/revoke-accessor", payload)
 	if err != nil {
 		return err
 	}
@@ -275,7 +320,7 @@ func (c *Client) RevokeAccessor(ctx context.Context, accessor string) error {
 	case status == http.StatusBadRequest && errorsMention(body, "invalid accessor"):
 		return nil
 	case status == http.StatusForbidden:
-		return ErrReauth
+		return c.forbidden("revoke-accessor")
 	}
 	return statusError("revoke-accessor", status)
 }
@@ -373,27 +418,6 @@ func (b *Broker) MintForLease(ctx context.Context, leaseID, hubRepoID, workflow 
 	return &t, nil
 }
 
-// serverToken resolves the server's token: TokenFile (re-read), else Token.
-func (c *Client) serverToken() (string, error) {
-	if c.tokenFile == "" {
-		return c.token, nil
-	}
-	f, err := os.Open(c.tokenFile)
-	if err != nil {
-		return "", ErrReauth
-	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, maxTokenFileBytes+1))
-	if err != nil || len(b) > maxTokenFileBytes {
-		return "", ErrReauth
-	}
-	t := strings.TrimSpace(string(b))
-	if t == "" {
-		return "", ErrReauth
-	}
-	return t, nil
-}
-
 // do sends one Vault request and returns the status and a capped body. A
 // transport failure is reduced to its cause without the request URL.
 func (c *Client) do(ctx context.Context, method, path string, body []byte, token string) (int, []byte, error) {
@@ -405,14 +429,16 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, token
 	if err != nil {
 		return 0, nil, errors.New("hubvault: vault: building request failed")
 	}
-	req.Header.Set("X-Vault-Token", token)
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
+	}
 	if c.namespace != "" {
 		req.Header.Set("X-Vault-Namespace", c.namespace)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	op := strings.TrimPrefix(path, "/v1/auth/token/")
+	op := opName(path)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return 0, nil, transportError(op, err, token)
@@ -437,6 +463,14 @@ func transportError(op string, err error, token string) error {
 		msg = "transport error"
 	}
 	return fmt.Errorf("hubvault: vault %s: %s", op, msg)
+}
+
+// opName shortens a Vault API path for errors and logs.
+func opName(path string) string {
+	if op, ok := strings.CutPrefix(path, "/v1/auth/token/"); ok {
+		return op
+	}
+	return strings.TrimPrefix(path, "/v1/")
 }
 
 func statusError(op string, status int) error {
