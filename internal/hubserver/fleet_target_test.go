@@ -104,6 +104,7 @@ func TestFleetTargetReachesItsGroupsHostsAndReportsTheLaggingOnes(t *testing.T) 
 }
 
 // @spec-ref: openspec/specs/lotan/worker/spec.md#Asset updates wait for the repository's workers
+// @spec-drift-reviewed: lotan-o9e6p
 func TestAssetPRMergeWaitsForEveryLiveWorkerOfItsRepository(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

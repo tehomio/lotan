@@ -44,6 +44,7 @@ type fakeHub struct {
 	mu       sync.Mutex
 	attempts int
 	down     bool
+	silent   bool
 	drop     chan struct{}
 }
 
@@ -97,6 +98,12 @@ func (h *fakeHub) setDown(down bool) {
 	}
 }
 
+func (h *fakeHub) setSilent(silent bool) {
+	h.mu.Lock()
+	h.silent = silent
+	h.mu.Unlock()
+}
+
 func (h *fakeHub) attemptCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -107,6 +114,7 @@ func (h *fakeHub) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	h.mu.Lock()
 	h.attempts++
 	down := h.down
+	silent := h.silent
 	drop := h.drop
 	h.mu.Unlock()
 	if down {
@@ -118,6 +126,11 @@ func (h *fakeHub) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	md, _ := metadata.FromIncomingContext(stream.Context())
 	if got := md.Get("authorization"); h.wantToken != "" && (len(got) != 1 || got[0] != "Bearer "+h.wantToken) {
 		return status.Error(codes.Unauthenticated, "bad token")
+	}
+	if !silent {
+		if err := stream.SendHeader(metadata.MD{}); err != nil {
+			return err
+		}
 	}
 	go func() {
 		for {

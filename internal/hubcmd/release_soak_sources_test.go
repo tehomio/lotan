@@ -412,3 +412,157 @@ func TestSoakProbeReaderRunsConfiguredURLAndWorkflowProbes(t *testing.T) {
 		t.Fatal("RunProbes succeeded on forge 502")
 	}
 }
+
+func TestSoakProbeReaderDoesNotFollowRedirects(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: "tehomio/zaphon", RepoName: "tehomio/zaphon", DefaultBranch: "main"}
+
+	loginHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login" {
+			loginHits++
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, "/login", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	// Default httpClient (nil) must refuse redirects via netutil.NewHTTPClient(..., true).
+	readers := &soakReaders{}
+	pol := hubsupervisor.ReleaseControlRepoPolicy{
+		Probes: map[string]hubsupervisor.ReleaseProbe{
+			"asherah": {URL: srv.URL + "/healthz"},
+		},
+	}
+	src := readers.sources(repo, pol)
+	got, err := src.Probes.RunProbes(ctx)
+	if err != nil {
+		t.Fatalf("RunProbes = %v", err)
+	}
+	if len(got) != 1 || got[0].OK || !strings.Contains(got[0].Detail, "302") {
+		t.Fatalf("RunProbes(redirect) = %+v, want OK=false with HTTP 302", got)
+	}
+	if loginHits != 0 {
+		t.Fatalf("redirect target /login was hit %d times, want 0", loginHits)
+	}
+}
+
+func TestSoakProbeReaderDropsURLFromErrors(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: "tehomio/zaphon", RepoName: "tehomio/zaphon", DefaultBranch: "main"}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	closedURL := srv.URL + "/secret-path?token=leaked-value"
+	srv.Close()
+
+	readers := &soakReaders{}
+	pol := hubsupervisor.ReleaseControlRepoPolicy{
+		Probes: map[string]hubsupervisor.ReleaseProbe{
+			"asherah": {URL: closedURL},
+		},
+	}
+	src := readers.sources(repo, pol)
+	got, err := src.Probes.RunProbes(ctx)
+	if err != nil {
+		t.Fatalf("RunProbes = %v", err)
+	}
+	if len(got) != 1 || got[0].OK {
+		t.Fatalf("RunProbes(closed server) = %+v, want OK=false", got)
+	}
+	if strings.Contains(got[0].Detail, "secret-path") || strings.Contains(got[0].Detail, "leaked-value") || strings.Contains(got[0].Detail, "http://") {
+		t.Fatalf("probe error leaked URL: %q", got[0].Detail)
+	}
+}
+
+func TestSoakProbeReaderUnreadableProbeDoesNotHideFailure(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: "tehomio/zaphon", RepoName: "tehomio/zaphon", DefaultBranch: "main"}
+
+	urlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(urlSrv.Close)
+
+	forgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"boom"}`, http.StatusBadGateway)
+	}))
+	t.Cleanup(forgeSrv.Close)
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("ghs_"+strings.Repeat("a", 30)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	forge, err := hubforge.New(hubforge.Config{TokenFile: tokenFile, APIURL: forgeSrv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readers := &soakReaders{forge: forge}
+	// "a-smoke" sorts before "b-health": unreadable workflow must not hide the failed URL probe.
+	pol := hubsupervisor.ReleaseControlRepoPolicy{
+		Probes: map[string]hubsupervisor.ReleaseProbe{
+			"a-smoke":  {Workflow: "soak_probe.yml", Repo: "tehomio/tevel", Ref: "main"},
+			"b-health": {URL: urlSrv.URL + "/healthz"},
+		},
+	}
+	src := readers.sources(repo, pol)
+	got, err := src.Probes.RunProbes(ctx)
+	if err == nil {
+		t.Fatal("RunProbes returned nil error despite unreadable workflow probe")
+	}
+	if len(got) != 1 || got[0].Name != "b-health" || got[0].OK {
+		t.Fatalf("RunProbes = %+v, err=%v; want failed b-health reading alongside error", got, err)
+	}
+}
+
+func TestSoakProbeReaderWorkflowRequiresRunCreatedAfterMerge(t *testing.T) {
+	repo := hubstore.Repo{HubRepoID: "tehomio/tevel", RepoName: "tehomio/tevel", DefaultBranch: "main"}
+	mergedAt := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	var gotCreatedQuery string
+	wfRuns := []map[string]any{
+		{"id": 10, "status": "completed", "conclusion": "success", "created_at": mergedAt.Add(-5 * time.Minute).Format(time.RFC3339)},
+	}
+	forgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCreatedQuery = r.URL.Query().Get("created")
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": wfRuns})
+	}))
+	t.Cleanup(forgeSrv.Close)
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("ghs_"+strings.Repeat("a", 30)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	forge, err := hubforge.New(hubforge.Config{TokenFile: tokenFile, APIURL: forgeSrv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readers := &soakReaders{forge: forge}
+	src := readers.sources(repo, hubsupervisor.ReleaseControlRepoPolicy{
+		Probes: map[string]hubsupervisor.ReleaseProbe{
+			"smoke": {Workflow: "soak_probe.yml", Repo: "tehomio/tevel", Ref: "main"},
+		},
+	})
+	ctx := releasesoak.WithProbeMinCreatedAt(context.Background(), mergedAt)
+
+	// Run created before rollout merge must be treated as missing (error).
+	if got, err := src.Probes.RunProbes(ctx); err == nil {
+		t.Fatalf("RunProbes accepted pre-merge workflow run: %+v", got)
+	}
+	if !strings.HasPrefix(gotCreatedQuery, ">="+mergedAt.Format(time.RFC3339)) {
+		t.Fatalf("forge created query = %q, want >=%s", gotCreatedQuery, mergedAt.Format(time.RFC3339))
+	}
+
+	// Run created after rollout merge passes.
+	wfRuns = []map[string]any{
+		{"id": 11, "status": "completed", "conclusion": "success", "created_at": mergedAt.Add(30 * time.Second).Format(time.RFC3339)},
+	}
+	got, err := src.Probes.RunProbes(ctx)
+	if err != nil || len(got) != 1 || !got[0].OK {
+		t.Fatalf("RunProbes(post-merge) = %+v, %v; want OK", got, err)
+	}
+}

@@ -270,7 +270,8 @@ func TestRunHoldAdmitsOnlyItsRunsFixPRsUntilAPersonTouchesTheHold(t *testing.T) 
 		t.Fatal(err)
 	}
 	runs := &fakeReleaseRuns{plan: &releasetrain.PlanAuthorization{
-		PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:d", CurrentDigest: "sha256:d", FixPRs: []int{9},
+		PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:d", CurrentDigest: "sha256:d",
+		FixPRs: []int{9}, FixPRHeads: map[int]string{9: "bbb"},
 	}}
 	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
 		{Number: 8, Title: "fix: unrelated", HeadSHA: "aaa", ChecksState: "SUCCESS"},

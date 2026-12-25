@@ -3,13 +3,17 @@ package hubsupervisor_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasecontrol"
+	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
 // A run that recovers from what stopped it: held time is not counted, a
@@ -343,5 +347,721 @@ func TestReleaseControlDoesNotRestartAFailedRollbackWithoutAResume(t *testing.T)
 	nh := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
 	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopRollbackFailed)) {
 		t.Fatalf("needs-human wakes = %+v, want one with the rollback-failed stop", nh)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// P2-2: A person's resume of a failed rollback is not lost when AcquireReleaseStepLock
+// bumps updated_at before a crash, nor when restartRollback hits a transient store error.
+func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
+	t.Run("lock bumps updated_at before crash", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, lotanControl)
+		g.f.revertChecks = "FAILURE"
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		soakFailed(t, g, run.RunID)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate hub taking the step lock (which bumps step.updated_at >= run.updated_at)
+		// and crashing before restartRollback persists the step.
+		rb := g.steps(t, run.RunID, 1)["rollback"]
+		g.clk.t = g.clk.t.Add(time.Minute)
+		if _, err := g.st.AcquireReleaseStepLock(ctx, rb.StepID, "crashed-hub", g.clk.now(), 5*time.Minute); err != nil {
+			t.Fatalf("AcquireReleaseStepLock: %v", err)
+		}
+		// Lock expires after restart; revert PR is now green.
+		g.f.setPR(rcTevel, rcRevertPR, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+		g.rt.set("0.15.0", "boot-3", g.clk.now())
+		g.c = g.controller(t)
+		g.clk.t = g.clk.t.Add(10 * time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+		if g.f.count("merge "+rcTevel+"#4001") != 1 {
+			t.Fatalf("calls = %v, want the revert merged after restart", g.f.calls)
+		}
+	})
+	t.Run("transient store error on restartRollback", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, lotanControl)
+		fs, _ := withFaults(t, g)
+		g.f.revertChecks = "FAILURE"
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		soakFailed(t, g, run.RunID)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		rbBefore := g.steps(t, run.RunID, 1)["rollback"]
+		wantFailure, _ := stepDetail(t, rbBefore)["failure"].(string)
+		if wantFailure == "" {
+			t.Fatalf("rollback failure is empty before resume")
+		}
+		g.f.setPR(rcTevel, rcRevertPR, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+		fs.set(func(s *faultyStore) { s.failStepTransition = true })
+		g.clk.t = g.clk.t.Add(time.Minute)
+		if _, err := g.c.Tick(ctx); err == nil {
+			t.Fatalf("Tick = nil, want transient store error")
+		}
+
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingBack {
+			t.Fatalf("run = %s after transient store error, want rolling_back", got.State)
+		}
+		rbAfter := g.steps(t, run.RunID, 1)["rollback"]
+		if rbAfter.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollback step = %s, want failed", rbAfter.Status)
+		}
+		if gotFail, _ := stepDetail(t, rbAfter)["failure"].(string); gotFail != wantFailure {
+			t.Fatalf("rollback failure = %q, want %q preserved", gotFail, wantFailure)
+		}
+		// Next tick succeeds and completes the rollback.
+		g.rt.set("0.15.0", "boot-3", g.clk.now())
+		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	})
+	t.Run("resumed rollback gets a fresh verify window and needs a person after a second failure", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, lotanControl)
+		g.pol.Fleet = false
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		soakFailed(t, g, run.RunID)
+		g.f.onMerge = nil
+
+		// Let the revert PR merge, while runtime stays stuck on 0.16.0 so rollback
+		// verification times out and stops for a person.
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 30)
+		rbFailed := g.steps(t, run.RunID, 1)["rollback"]
+		if rbFailed.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollback step = %s, want failed after verify timeout", rbFailed.Status)
+		}
+
+		// Resume: verification must get a fresh window instead of immediately timing out.
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+
+		rbResumed := g.steps(t, run.RunID, 1)["rollback"]
+		if rbResumed.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step after resume = %s (%s), want running with fresh verify window", rbResumed.Status, rbResumed.DetailJSON)
+		}
+
+		// Stay within the fresh verify window: still running.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout - 2*time.Minute)
+		g.tick(t)
+		if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step inside fresh verify window = %s (%s), want running", st.Status, st.DetailJSON)
+		}
+
+		// Let the fresh verify window expire: fails again and must NOT auto-restart
+		// without another person calling Resume.
+		g.clk.t = g.clk.t.Add(5 * time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+		for range 3 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("run = %s after second failure without person resume, want needs_human", got.State)
+		}
+		if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollback step = %s after second failure without person resume, want failed", st.Status)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin can always leave a release run, plan or freeze
+// P3-2: A failed forward step whose HandledAt was lost (crash right after saveRun)
+// is restarted on admin Resume instead of re-handling the same failure.
+func TestReleaseControlResumeRestartsForwardStepWhenHandledAtMissing(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "FAILURE" })
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 40)
+
+	// Simulate crash between saveRun(needs_human) and writing s.detail.HandledAt.
+	ro := g.steps(t, run.RunID, 1)["rollout"]
+	d := stepDetail(t, ro)
+	delete(d, "handled_at")
+	raw, _ := json.Marshal(d)
+	if err := g.st.UpdateReleaseStepResult(ctx, ro.StepID, ro.Status, ro.ExternalRef, string(raw), g.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("run = %s right after resume, want rolling_out", got.State)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+	if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("rollout step = %s, want succeeded after resume", st.Status)
+	}
+	if g.f.count("merge "+rcTevel+"#3598") != 1 {
+		t.Fatalf("calls = %v, want rollout companion PR merged once", g.f.calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// N1: A resumed rollout step keeps its RolloutPR, PreviousVersion and merge
+// record across resume: Flux PR and staged-monorepo pin PR are not searched
+// only among open PRs after merging, rollback is still offered on a later
+// failure, and PreviousVersion is not overwritten by the newly running hub.
+func TestReleaseControlResumeKeepsRolloutMergeAndPreviousVersion(t *testing.T) {
+	t.Run("flux-pr-keeps-merge-record-and-offers-rollback", func(t *testing.T) {
+		ctx := context.Background()
+		const fluxControl = `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`
+		g := newRCRig(t, fluxControl)
+		// Flux PR merges, but hub does not come up on 0.16.0 yet.
+		g.f.onMerge = func(repo string, n int) {
+			if repo == rcTevel && n > 4000 {
+				g.rt.set("0.15.0", "boot-3", g.clk.now())
+			}
+		}
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 40)
+		// Tick once so Flux PR #3597 merges and verifyRuntime starts waiting.
+		g.tick(t)
+		if g.f.count("merge "+rcTevel+"#3597") != 1 {
+			t.Fatalf("calls = %v, want Flux PR #3597 merged", g.f.calls)
+		}
+		// Hold the release so the verify timeout stops at needs_human instead of auto-rolling back.
+		setPersonHold(t, g, true, false)
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+
+		// Lift the hold and resume: rollout must keep its merged Flux PR and
+		// wait for runtime verification rather than searching open PRs again.
+		setPersonHold(t, g, false, false)
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("run after resume = %s, want rolling_out (waiting on verifyRuntime, not failing immediately)", got.State)
+		}
+		d := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"])
+		if pr, _ := d["rollout_pr"].(float64); int(pr) != rcFluxPR {
+			t.Fatalf("rollout detail after resume = %v, want rollout_pr=%d kept", d, rcFluxPR)
+		}
+		if prev, _ := d["previous_version"].(string); prev != "0.15.0" {
+			t.Fatalf("rollout detail after resume = %v, want previous_version=0.15.0 kept", d)
+		}
+
+		// If the hub still does not come up after another verify timeout, the
+		// run must still know the rollout merged and roll it back.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 15)
+		if g.f.count("revert "+rcTevel) != 1 {
+			t.Fatalf("calls = %v, want rollback revert opened for the kept Flux rollout merge", g.f.calls)
+		}
+	})
+
+	t.Run("companion-pr-keeps-previous-version-when-hub-already-upgraded", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, lotanControl)
+		// Do not immediately upgrade runtime on companion merge so verifyRuntime times out,
+		// and keep runtime on 0.16.0 when revert merges to verify rollback does not falsely pass.
+		g.f.onMerge = func(string, int) {}
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 40)
+		// Companion PR #3598 gets tag committed, then merges.
+		g.ticks(t, 3)
+		if g.f.count("merge "+rcTevel+"#3598") != 1 {
+			t.Fatalf("calls = %v, want companion PR #3598 merged", g.f.calls)
+		}
+		// Hold release so verify timeout goes to needs_human.
+		setPersonHold(t, g, true, false)
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+
+		// Now the hub comes up on the NEW version (0.16.0) before Aaron resumes.
+		g.rt.set("0.16.0", "boot-2", g.clk.now())
+		setPersonHold(t, g, false, false)
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+		d := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"])
+		if prev, _ := d["previous_version"].(string); prev != "0.15.0" {
+			t.Fatalf("rollout previous_version = %q, want 0.15.0 (must not be overwritten by running 0.16.0)", prev)
+		}
+
+		// Fail the soak: rollback must NOT count as verified while hub is still on 0.16.0.
+		if _, err := g.c.FailSoak(ctx, run.RunID, "errors spiked", supActor); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 5)
+		g.ticks(t, 3)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingBack {
+			t.Fatalf("run = %s while hub still runs 0.16.0, want rolling_back (not falsely verified)", got.State)
+		}
+		// Once hub actually returns to 0.15.0, rollback verifies and run retries.
+		g.rt.set("0.15.0", "boot-3", g.clk.now())
+		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 5)
+	})
+
+	t.Run("instance-pin-keeps-merge-record-and-verifies-workflows", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"unproven"}`)
+		g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+		g.pol.Soak.Probes = quietSignals{}
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.Archetype = string(releasecontrol.ArchetypeStagedMonorepo)
+		})
+		const pin = 20
+		g.f.addPR(repoID, supervisorforge.PRSummary{
+			Number: pin, Title: "chore: pin instances to 0.16.0", HeadRef: "release-pin/0.16.0", BaseRef: "main",
+			HeadSHA: "9999999999999999999999999999999999999999", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+		})
+		var pinMergeSHA string
+		g.f.onMerge = func(repo string, n int) {
+			if repo == repoID && n == pin {
+				g.f.mu.Lock()
+				pinMergeSHA = g.f.prs[repo][n].mergeSHA
+				g.f.mu.Unlock()
+				// Initial deploy workflow fails.
+				g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{
+					DatabaseID: 701, Status: "completed", Conclusion: "failure", HeadSHA: pinMergeSHA, CreatedAt: g.clk.now(),
+				})
+			}
+		}
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		// Database rollback is unproven, so the workflow failure stops at needs_human.
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 40)
+		if pinMergeSHA == "" {
+			t.Fatal("instance pin PR did not merge")
+		}
+
+		// A deploy workflow that succeeded shortly after the original merge
+		// (29m before resume) is only found if resume keeps the original
+		// MergedAt (rather than resetting it to resume time) and keeps the
+		// merge record without re-searching open PRs.
+		g.clk.t = g.clk.t.Add(30 * time.Minute)
+		g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{
+			DatabaseID: 702, Status: "completed", Conclusion: "success", HeadSHA: pinMergeSHA, CreatedAt: g.clk.now().Add(-29 * time.Minute),
+		})
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+		if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollout step = %s, want succeeded after resume", st.Status)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// N1: A soak that stopped for missing data (OutcomeEscalate) clears the stored
+// escalate result on resume so the soak runs fresh instead of failing at once.
+func TestReleaseControlResumeClearsSoakEscalateOutcome(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.pol.Fleet = false
+	logSig := &toggleLogRate{}
+	g.pol.Soak.LogRate = logSig
+
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	// Set up Ring 1 promotion and soaking plan so Pipeline records the full lifecycle.
+	g.editPlan(t, func(p *hubstore.ReleasePlan) {
+		p.State = hubstore.ReleasePlanSoaking
+	})
+	if _, err := g.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-r1-esc", HubRepoID: repoID, PlanID: rcPlan, Ring: hubstore.ReleaseRing1ProdSoak,
+		CommitSHA: rcRelSHA, ReleaseTag: "v0.16.0", Status: hubstore.ReleasePromoSoaking, StartedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+
+	// Telemetry goes unreachable during soak: run past twice the planned soak
+	// length (2 * 15m = 30m) until missing-data escalation.
+	logSig.setErr(errors.New("loki unreachable"))
+	for range 35 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if g.run(t, run.RunID).State == hubstore.ReleaseRunNeedsHuman {
+			break
+		}
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+		t.Fatalf("run = %s, want needs_human after soak missing-data escalation", got.State)
+	}
+
+	// Telemetry recovers; admin resumes the run.
+	logSig.setErr(nil)
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunSoaking {
+		t.Fatalf("run after resume = %s, want soaking (stored escalate result must be cleared)", got.State)
+	}
+
+	// Advance through a full fresh soak with healthy signals: run and plan both release.
+	for range 20 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if g.run(t, run.RunID).State == hubstore.ReleaseRunReleased {
+			break
+		}
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunReleased {
+		t.Fatalf("run = %s (soak=%s, step=%+v, plan=%s), want released after resumed soak passes",
+			got.State, got.SoakJSON, g.steps(t, run.RunID, 1)["soak"], g.plan(t, rcPlan).State)
+	}
+	if p := g.plan(t, rcPlan); p.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("plan = %s, want released after resumed soak passes", p.State)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// R1: A closed, never-merged Flux rollout PR is dropped on resume so the run
+// picks the new open Flux PR instead of looping on the closed one.
+func TestReleaseControlResumeReplacesClosedUnmergedFluxRolloutPR(t *testing.T) {
+	ctx := context.Background()
+	const fluxControl = `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`
+	g := newRCRig(t, fluxControl)
+	// Keep Flux PR #3597 unmerged on the first rollout tick so the hub records it without merging.
+	g.f.setPR(rcTevel, rcFluxPR, func(p *fakeRCPR) { p.pr.ChecksState = "PENDING" })
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunRollingOut, 40)
+	g.tick(t)
+	if pr, _ := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"])["rollout_pr"].(float64); int(pr) != rcFluxPR {
+		t.Fatalf("rollout_pr = %v, want %d recorded before close", pr, rcFluxPR)
+	}
+
+	// Close #3597 (and the unused companion fixture #3598): run stops for a person.
+	g.f.setPR(rcTevel, rcCompanion, func(p *fakeRCPR) { p.closed = true })
+	g.f.setPR(rcTevel, rcFluxPR, func(p *fakeRCPR) { p.closed = true })
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+
+	// Open a replacement Flux PR #3700 (tag-only, green) and resume.
+	const newFluxPR = 3700
+	g.f.addPR(rcTevel, supervisorforge.PRSummary{
+		Number: newFluxPR, Title: "flux: 0.16.0 (replacement)", HeadRef: "flux/0.16.0-v2", BaseRef: "main",
+		HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", BaseSHA: rcFluxBase, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+	}, rcFile)
+	g.f.putFile(rcTevel, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rcFile, "spec:\n"+markerLine("v0.16.0")+"\n")
+	g.f.onMerge = func(repo string, n int) {
+		if repo == rcTevel && n == newFluxPR {
+			g.rt.set("0.16.0", "boot-2", g.clk.now())
+		}
+	}
+
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+	if g.f.count(fmt.Sprintf("merge %s#%d", rcTevel, newFluxPR)) != 1 {
+		t.Fatalf("calls = %v, want replacement Flux PR #%d merged", g.f.calls, newFluxPR)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rollout and rollback move a version and its settings together
+// R1 (zaphon): After a failed deploy of pin PR #20 with unproven DB rollback,
+// opening a newer pin PR #21 of the same version and resuming takes #21 and
+// notes the replacement in the run, while keeping the superseded merge counted
+// so a later failure still freezes other plans.
+func TestReleaseControlResumeTakesNewerPinPRAfterFailedDeploy(t *testing.T) {
+	ctx := context.Background()
+	const oldPin, newPin = 20, 21
+	startFailedPin := func(t *testing.T) (*rcRig, hubstore.ReleaseRun) {
+		t.Helper()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"unproven"}`)
+		g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+		g.pol.Soak.Probes = quietSignals{}
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.Archetype = string(releasecontrol.ArchetypeStagedMonorepo)
+		})
+		g.f.addPR(repoID, supervisorforge.PRSummary{
+			Number: oldPin, Title: "chore: pin instances to 0.16.0", HeadRef: "release-pin/0.16.0", BaseRef: "main",
+			HeadSHA: "9999999999999999999999999999999999999999", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+		})
+		g.f.onMerge = func(repo string, n int) {
+			if repo != repoID {
+				return
+			}
+			g.f.mu.Lock()
+			sha := g.f.prs[repo][n].mergeSHA
+			g.f.mu.Unlock()
+			switch n {
+			case oldPin:
+				g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{
+					DatabaseID: 701, Status: "completed", Conclusion: "failure", HeadSHA: sha, CreatedAt: g.clk.now(),
+				})
+			case newPin:
+				g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{
+					DatabaseID: 702, Status: "completed", Conclusion: "success", HeadSHA: sha, CreatedAt: g.clk.now(),
+				})
+			}
+		}
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 40)
+		return g, run
+	}
+
+	t.Run("merges newer pin PR and records replacement", func(t *testing.T) {
+		g, run := startFailedPin(t)
+		g.f.addPR(repoID, supervisorforge.PRSummary{
+			Number: newPin, Title: "chore: pin instances to 0.16.0 (fix)", HeadRef: "release-pin/0.16.0-fix", BaseRef: "main",
+			HeadSHA: "8888888888888888888888888888888888888888", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+		})
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+		if g.f.count(fmt.Sprintf("merge %s#%d", repoID, newPin)) != 1 {
+			t.Fatalf("calls = %v, want newer pin PR #%d merged", g.f.calls, newPin)
+		}
+		d := stepDetail(t, g.steps(t, run.RunID, 1)["rollout"])
+		if pr, _ := d["rollout_pr"].(float64); int(pr) != newPin {
+			t.Fatalf("rollout_pr = %v, want %d", pr, newPin)
+		}
+		note, _ := d["note"].(string)
+		if !strings.Contains(note, "#20") || !strings.Contains(note, "#21") {
+			t.Fatalf("rollout step note = %q, want mention of replacing #20 with #21", note)
+		}
+	})
+
+	t.Run("later failure of replacement pin PR still freezes other plans", func(t *testing.T) {
+		g, run := startFailedPin(t)
+		queueOtherPlan(t, g)
+		// Open a replacement pin PR #21 that fails checks before merging.
+		g.f.addPR(repoID, supervisorforge.PRSummary{
+			Number: newPin, Title: "chore: pin instances to 0.16.0 (fix)", HeadRef: "release-pin/0.16.0-fix", BaseRef: "main",
+			HeadSHA: "8888888888888888888888888888888888888888", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "FAILURE",
+		})
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+		if p := g.plan(t, "plan-2"); p.State != hubstore.ReleasePlanFrozen {
+			t.Fatalf("other plan = %s after replacement pin PR failed, want frozen because superseded pin #20 is live", p.State)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// R2: After a soak stops for a person and the hub restarts on the same version
+// before resume, the resumed soak checks version and health once and uses the
+// current process as the new restart reference instead of rolling back.
+func TestReleaseControlResumeSoakUsesCurrentProcessAfterHubRestart(t *testing.T) {
+	ctx := context.Background()
+	startEscalated := func(t *testing.T) (*rcRig, hubstore.ReleaseRun, *toggleLogRate) {
+		t.Helper()
+		g := newRCRig(t, lotanControl)
+		g.pol.Fleet = false
+		logSig := &toggleLogRate{}
+		g.pol.Soak.LogRate = logSig
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.State = hubstore.ReleasePlanSoaking
+		})
+		if _, err := g.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: "promo-r2-" + t.Name(), HubRepoID: repoID, PlanID: rcPlan, Ring: hubstore.ReleaseRing1ProdSoak,
+			CommitSHA: rcRelSHA, ReleaseTag: "v0.16.0", Status: hubstore.ReleasePromoSoaking, StartedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+		logSig.setErr(errors.New("loki unreachable"))
+		for range 35 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunNeedsHuman {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("run = %s, want needs_human after soak escalation", got.State)
+		}
+		return g, run, logSig
+	}
+
+	t.Run("same version new boot id passes soak without rollback", func(t *testing.T) {
+		g, run, logSig := startEscalated(t)
+		// Hub restarts on the same version 0.16.0 after config fix.
+		logSig.setErr(nil)
+		g.rt.set("0.16.0", "boot-3", g.clk.now())
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		for range 20 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunReleased {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunReleased {
+			t.Fatalf("run = %s (soak=%s), want released after resumed soak with new boot id", got.State, got.SoakJSON)
+		}
+		if g.f.count("revert "+rcTevel) != 0 {
+			t.Fatalf("calls = %v, want no revert opened", g.f.calls)
+		}
+	})
+
+	t.Run("subsequent restart after resume is still detected", func(t *testing.T) {
+		g, run, logSig := startEscalated(t)
+		logSig.setErr(nil)
+		g.rt.set("0.16.0", "boot-3", g.clk.now())
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		// Start the resumed soak on boot-3.
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunSoaking {
+			t.Fatalf("run = %s, want soaking on boot-3", got.State)
+		}
+		// Hub restarts again during the resumed soak (boot-3 -> boot-4): must roll back.
+		g.rt.set("0.16.0", "boot-4", g.clk.now())
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 5)
+	})
+
+	t.Run("wrong version on resume stops for a person without rollback", func(t *testing.T) {
+		g, run, logSig := startEscalated(t)
+		logSig.setErr(nil)
+		g.rt.set("0.15.0", "boot-3", g.clk.now())
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 5)
+		if g.f.count("revert "+rcTevel) != 0 {
+			t.Fatalf("calls = %v, want no revert opened when version mismatches on resume", g.f.calls)
+		}
+	})
+
+	t.Run("transient soak save error on resume does not roll back", func(t *testing.T) {
+		g, run, logSig := startEscalated(t)
+		fs, _ := withFaults(t, g)
+		logSig.setErr(nil)
+		g.rt.set("0.16.0", "boot-3", g.clk.now())
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		fs.set(func(s *faultyStore) { s.failSoakSave = true })
+		g.clk.t = g.clk.t.Add(time.Minute)
+		if _, err := g.c.Tick(ctx); err == nil {
+			t.Fatal("Tick = nil, want transient soak save error")
+		}
+		for range 20 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunReleased {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunReleased {
+			t.Fatalf("run = %s (soak=%s), want released after recovering from soak save error", got.State, got.SoakJSON)
+		}
+		if g.f.count("revert "+rcTevel) != 0 {
+			t.Fatalf("calls = %v, want no revert opened after transient soak save error", g.f.calls)
+		}
+	})
+
+	t.Run("unreadable runtime on resume stops for a person after timeout", func(t *testing.T) {
+		g, run, logSig := startEscalated(t)
+		logSig.setErr(nil)
+		g.rt.setErr(errors.New("runtime health endpoint unreachable"))
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunSoaking {
+			t.Fatalf("run = %s right after first runtime read error, want soaking", got.State)
+		}
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 5)
+		if len(g.woke(hubsupervisor.WakeReleaseNeedsHuman)) == 0 {
+			t.Fatalf("want %s wake after runtime read timeout on soak resume", hubsupervisor.WakeReleaseNeedsHuman)
+		}
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// R7: After Resume restarts a failed rollback and the restarted revert fails
+// again, the run returns to needs_human with a rollback-failed stop, and no
+// further revert or merge happens without a second Resume, including after a
+// controller restart.
+func TestReleaseControlResumedRollbackThatFailsAgainRequiresSecondResume(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	g.f.revertChecks = "FAILURE"
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+
+	// First Resume restarts the failed rollback, but checks are still red.
+	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+		t.Fatal(err)
+	}
+	g.wakes = nil
+	g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 10)
+	rb := g.steps(t, run.RunID, 1)["rollback"]
+	if rb.Status != hubstore.ReleaseStepFailed {
+		t.Fatalf("rollback step = %s, want failed on second red check", rb.Status)
+	}
+	nh := escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopRollbackFailed)) {
+		t.Fatalf("needs-human wakes = %+v, want rollback-failed stop", nh)
+	}
+
+	// Simulate the hub stopping after storing the second failed rollback,
+	// before storing the run; even with green checks and a restarted
+	// controller, the rollback must not restart without a second Resume.
+	stripRaised(t, g, run.RunID, 1)
+	rb = g.steps(t, run.RunID, 1)["rollback"]
+	stored := g.run(t, run.RunID)
+	stored.State, stored.UpdatedAt = hubstore.ReleaseRunRollingBack, rb.UpdatedAt
+	if err := g.st.UpdateReleaseRun(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	g.f.setPR(rcTevel, rcRevertPR, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	reverts, merges := g.f.count("revert "+rcTevel), g.f.count("merge "+rcTevel+"#4001")
+	g.c, g.wakes = g.controller(t), nil
+	for range 2 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+		t.Fatalf("run = %s, want needs_human without a second Resume", got.State)
+	}
+	if g.f.count("revert "+rcTevel) != reverts || g.f.count("merge "+rcTevel+"#4001") != merges {
+		t.Fatalf("calls = %v, want no further revert or merge without a second Resume", g.f.calls)
+	}
+	if st := g.steps(t, run.RunID, 1)["rollback"]; st.Status != hubstore.ReleaseStepFailed {
+		t.Fatalf("rollback step = %s, want still failed", st.Status)
+	}
+	nh = escalations(g, hubsupervisor.WakeReleaseNeedsHuman)
+	if len(nh) == 0 || !strings.Contains(strings.Join(nh[len(nh)-1].Facts["stops"].([]string), ","), string(releasecontrol.StopRollbackFailed)) {
+		t.Fatalf("needs-human wakes after restart = %+v, want rollback-failed stop", nh)
 	}
 }

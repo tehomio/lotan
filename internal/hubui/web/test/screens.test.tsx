@@ -457,6 +457,39 @@ describe("Questions & research", () => {
     expect(findings[1].textContent).toContain("F-2");
     expect(findings[1].textContent).toContain("Missing TTL on hot keys");
   });
+
+  it("marks admin-only pending questions with an admin only cue and omits it on routine questions", () => {
+    const state = stateWith((s) => {
+      s.board!.fleet!.questions = [
+        {
+          run: "r1",
+          questionId: "q-deploy",
+          question: "Approve production deploy?",
+          askedBy: "lotan-deploy",
+          options: ["yes", "no"],
+          askedAt: "2026-01-01T00:00:00Z",
+          adminOnly: true,
+        },
+        {
+          run: "r2",
+          questionId: "q-routine",
+          question: "Use the cached fixture?",
+          askedBy: "senior-engineer",
+          options: ["yes", "no"],
+          askedAt: "2026-01-01T00:01:00Z",
+        },
+      ];
+    });
+    renderRepo("CLIENT_STATUS_LIVE", "questions", { states: { c1: state } });
+
+    const articles = screen.getAllByRole("article");
+    const adminArticle = articles.find((a) => a.textContent?.includes("Approve production deploy?"))!;
+    const routineArticle = articles.find((a) => a.textContent?.includes("Use the cached fixture?"))!;
+    expect(adminArticle).toBeTruthy();
+    expect(routineArticle).toBeTruthy();
+    expect(within(adminArticle).getByText("admin only")).toBeTruthy();
+    expect(within(routineArticle).queryByText("admin only")).toBeNull();
+  });
 });
 
 describe("Backlog", () => {

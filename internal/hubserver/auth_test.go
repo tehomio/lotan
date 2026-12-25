@@ -3,12 +3,15 @@ package hubserver
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -444,6 +447,95 @@ func TestAdminTokenSignInSurvivesAnAuditOutage(t *testing.T) {
 	r := doReq(t, http.DefaultClient, http.MethodPost, base+"/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
 	if r.StatusCode != http.StatusNoContent || len(r.Cookies()) != 1 || r.Cookies()[0].Name != SessionCookie {
 		t.Fatalf("admin-token sign-in with the audit store down = %d cookies %v, want 204 and the session cookie", r.StatusCode, r.Cookies())
+	}
+}
+
+// stalledAuditStore is a store that drops packets: AppendAudit (and, with
+// stallRevoke, RevokeSession) return only when their context ends.
+type stalledAuditStore struct {
+	hubstore.Store
+	stallRevoke bool
+	mu          sync.Mutex
+	actors      []string
+	revokes     int
+}
+
+func (s *stalledAuditStore) AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error) {
+	s.mu.Lock()
+	s.actors = append(s.actors, e.ActorName)
+	s.mu.Unlock()
+	<-ctx.Done()
+	return hubstore.AuditEntry{}, ctx.Err()
+}
+
+func (s *stalledAuditStore) RevokeSession(ctx context.Context, sessionID string, now time.Time) error {
+	s.mu.Lock()
+	s.revokes++
+	s.mu.Unlock()
+	if s.stallRevoke {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Store.RevokeSession(ctx, sessionID, now)
+}
+
+func (s *stalledAuditStore) seen() (actors []string, revokes int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.actors), s.revokes
+}
+
+// shortenSignInAuditTimeout sets signInAuditTimeout to d for one test.
+func shortenSignInAuditTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := signInAuditTimeout
+	signInAuditTimeout = d
+	t.Cleanup(func() { signInAuditTimeout = prev })
+}
+
+// shortenSignInStoreTimeout sets signInStoreTimeout to d for one test.
+func shortenSignInStoreTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := signInStoreTimeout
+	signInStoreTimeout = d
+	t.Cleanup(func() { signInStoreTimeout = prev })
+}
+
+// logRecorder is a slog handler keeping the messages logged.
+type logRecorder struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (l *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (l *logRecorder) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *logRecorder) WithGroup(string) slog.Handler            { return l }
+func (l *logRecorder) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	l.msgs = append(l.msgs, r.Message)
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *logRecorder) logged(substr string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.msgs, func(m string) bool { return strings.Contains(m, substr) })
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+func TestAdminTokenSignInDoesNotHangOnAStalledAuditWrite(t *testing.T) {
+	shortenSignInAuditTimeout(t, 20*time.Millisecond)
+	logs := &logRecorder{}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: &stalledAuditStore{Store: openTestStore(t)}, Log: slog.New(logs)})
+	// Well under the real bound, so only the shortened one can answer in time.
+	client := &http.Client{Timeout: 2 * time.Second}
+	r := doReq(t, client, http.MethodPost, base+"/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
+	if r.StatusCode != http.StatusNoContent || len(r.Cookies()) != 1 || r.Cookies()[0].Name != SessionCookie {
+		t.Fatalf("admin-token sign-in with a stalled audit store = %d cookies %v, want 204 and the session cookie", r.StatusCode, r.Cookies())
+	}
+	if !logs.logged("audit row was not written") {
+		t.Fatal("the unwritten audit row was not logged")
 	}
 }
 

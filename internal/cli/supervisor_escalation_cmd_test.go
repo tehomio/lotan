@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 // TestSupervisorEscalationRecordUpdateResolve drives the store-writing verbs
@@ -268,5 +271,58 @@ func TestSupervisorEscalationSeverityAnswerAndResolveFlags(t *testing.T) {
 		if code, _, errOut := runCapture(t, argv...); code != exitUsage || !strings.Contains(errOut, "usage:") {
 			t.Fatalf("%v = %d stderr=%q, want exit %d with usage:", argv, code, errOut, exitUsage)
 		}
+	}
+}
+
+// TestSupervisorEscalationListShowsANonAdminAnswerer pins that list keeps the
+// answerer and role: JSON carries them, and the text line marks an operator's
+// answer as information only even once the record is parked, while a local
+// (trusted) answer carries no attribution.
+func TestSupervisorEscalationListShowsANonAdminAnswerer(t *testing.T) {
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	ctx := context.Background()
+	es := supervisorrun.NewEscalationStore(supervisorrun.NewStore(home), nil)
+	rec, _, err := es.Record(ctx, supervisorrun.EscalationFields{Kind: "bump", Repo: "o/r", Target: "#12", Summary: "release stuck"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, rec.ID, "merge #12", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runCapture(t, "supervisor", "escalation", "park", "--reason", "waiting", rec.ID); code != exitOK {
+		t.Fatalf("park = %d out=%q stderr=%q", code, out, errOut)
+	}
+	const mark = `answered by "oidc:ada" (operator role, information only)`
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list"); code != exitOK || !strings.Contains(out, "[parked]") || !strings.Contains(out, mark) {
+		t.Fatalf("list = %d %q, want the parked record marked %s", code, out, mark)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--json"); code != exitOK ||
+		!strings.Contains(out, `"answered_by": "oidc:ada"`) || !strings.Contains(out, `"answer_role": "operator"`) ||
+		!strings.Contains(out, `"answer_information_only": true`) {
+		t.Fatalf("list --json = %d %q, want the answerer, role and information-only flag", code, out)
+	}
+
+	local, _, err := es.Record(ctx, supervisorrun.EscalationFields{Kind: "bump", Repo: "o/r", Target: "#13", Summary: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runCapture(t, "supervisor", "escalation", "answer", "--text", "rerun it", local.ID); code != exitOK {
+		t.Fatalf("answer = %d stderr=%q", code, errOut)
+	}
+	admin, _, err := es.Record(ctx, supervisorrun.EscalationFields{Kind: "bump", Repo: "o/r", Target: "#14", Summary: "another"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, admin.ID, "ship it", "", "oidc:boss", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "answered")
+	if code != exitOK || !strings.Contains(out, local.ID) || !strings.Contains(out, admin.ID) || strings.Contains(out, "information only") {
+		t.Fatalf("list answered = %d %q, want the local and admin answers not information only", code, out)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "answered", "--json"); code != exitOK ||
+		!strings.Contains(out, `"answered_by": "oidc:boss"`) || strings.Contains(out, `"answer_information_only": true`) {
+		t.Fatalf("list answered --json = %d %q, want the admin answer not information only", code, out)
 	}
 }

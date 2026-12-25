@@ -124,20 +124,22 @@ func mergeReleaseRun(prev, next ReleaseRunSnapshot) ReleaseRunSnapshot {
 		if next.Attempt == 0 {
 			next.Attempt = prev.Attempt
 		}
-		if next.RolloutRepo == "" {
-			next.RolloutRepo = prev.RolloutRepo
-		}
-		if next.RolloutPR == 0 {
-			next.RolloutPR = prev.RolloutPR
-		}
-		if next.RolloutMergeSHA == "" {
-			next.RolloutMergeSHA = prev.RolloutMergeSHA
-		}
-		if next.RolloutMergeMethod == "" {
-			next.RolloutMergeMethod = prev.RolloutMergeMethod
-		}
-		if next.ExpiresAt.IsZero() && next.State == prev.State {
-			next.ExpiresAt = prev.ExpiresAt
+		if next.Attempt == prev.Attempt {
+			if next.RolloutRepo == "" {
+				next.RolloutRepo = prev.RolloutRepo
+			}
+			if next.RolloutPR == 0 {
+				next.RolloutPR = prev.RolloutPR
+			}
+			if next.RolloutMergeSHA == "" {
+				next.RolloutMergeSHA = prev.RolloutMergeSHA
+			}
+			if next.RolloutMergeMethod == "" {
+				next.RolloutMergeMethod = prev.RolloutMergeMethod
+			}
+			if next.ExpiresAt.IsZero() && next.State == prev.State {
+				next.ExpiresAt = prev.ExpiresAt
+			}
 		}
 	}
 	return next
@@ -322,11 +324,43 @@ func (b *HubBridge) observeReleaseWake(e supervisorflows.WakeException) {
 }
 
 // onConnected resets the lost-connection outage tracker once the hub stream
-// has stayed up for hubHealthyAfter.
+// has stayed up for hubHealthyAfter, and resolves any open hub-lost-during-
+// rollout escalations.
 func (b *HubBridge) onConnected() {
+	b.clearOutage("hub connection restored")
+}
+
+// clearOutage resets the lost-connection outage tracker and resolves any open
+// hub-lost-during-rollout escalations with reason.
+func (b *HubBridge) clearOutage(reason string) {
 	b.mu.Lock()
 	b.disconnectedSince = time.Time{}
 	b.escalatedOutage = false
+	b.outageRank = 0
+	b.mu.Unlock()
+
+	if st := b.store(); st != nil {
+		now := b.clock.Now()
+		if _, err := st.Update(func(s *RuntimeState) {
+			closeEscalationsWhere(s, func(r EscalationRecord) (bool, string) {
+				if r.Kind == EscalationKindHubLostDuringRollout {
+					return true, reason
+				}
+				return false, ""
+			}, true, now)
+		}); err != nil {
+			b.logf("resolving local rollout outage escalations failed: %v", err)
+		}
+	}
+}
+
+// markDisconnected records the start of a hub outage if not already set.
+func (b *HubBridge) markDisconnected() {
+	now := b.clock.Now()
+	b.mu.Lock()
+	if b.disconnectedSince.IsZero() {
+		b.disconnectedSince = now
+	}
 	b.mu.Unlock()
 }
 
@@ -334,12 +368,7 @@ func (b *HubBridge) onConnected() {
 // across repeated reconnect failures) and checks whether the outage has
 // crossed HubLostRolloutDelay during an active rollout or soak.
 func (b *HubBridge) onDisconnected(ctx context.Context) {
-	now := b.clock.Now()
-	b.mu.Lock()
-	if b.disconnectedSince.IsZero() {
-		b.disconnectedSince = now
-	}
-	b.mu.Unlock()
+	b.markDisconnected()
 	b.checkLostRollout(ctx)
 }
 
@@ -398,9 +427,11 @@ func (b *HubBridge) checkLostRollout(ctx context.Context) {
 		b.mu.Unlock()
 		return
 	}
-	b.escalatedOutage = true
-	b.outageCount++
-	rank := b.outageCount
+	if b.outageRank == 0 {
+		b.outageCount++
+		b.outageRank = b.outageCount
+	}
+	rank := b.outageRank
 	b.mu.Unlock()
 
 	sort.Slice(active, func(i, j int) bool {
@@ -415,6 +446,7 @@ func (b *HubBridge) checkLostRollout(ctx context.Context) {
 	if st := b.store(); st != nil {
 		escStore = NewEscalationStore(st, b.clock)
 	}
+	allWritten := true
 	for _, run := range active {
 		revertCmd := RolloutRevertCommand(run)
 		fields := EscalationFields{
@@ -423,19 +455,59 @@ func (b *HubBridge) checkLostRollout(ctx context.Context) {
 			Repo:           run.Repo,
 			Target:         run.RunID,
 			RunID:          run.RunID,
-			Summary:        fmt.Sprintf("Hub connection lost for %s while release run %s is %s", elapsedRounded, run.RunID, run.State),
-			Diagnosis:      fmt.Sprintf("Hub at %s has been unreachable for %s during release run %s (%s); the hub cannot roll itself back.", b.cfg.Address, elapsedRounded, run.RunID, run.State),
+			Summary:        fmt.Sprintf("Hub unreachable from this host for %s while release run %s is %s", elapsedRounded, run.RunID, run.State),
+			Diagnosis:      fmt.Sprintf("Hub at %s has been unreachable from this host for %s during release run %s (%s); if the hub is down, it cannot roll itself back.", b.cfg.Address, elapsedRounded, run.RunID, run.State),
 			Recommendation: revertCmd,
 			AtRisk:         []string{supervisorflows.AtRiskProduction, supervisorflows.AtRiskRelease},
 			Blocking:       true,
-			Impact:         fmt.Sprintf("Hub is down after rollout of release run %s and cannot roll itself back", run.RunID),
+			Impact:         fmt.Sprintf("Hub is unreachable from this host during release run %s (%s); if the hub is down it cannot roll itself back", run.RunID, run.State),
 			ConditionRank:  &rank,
 		}
+		var rec EscalationRecord
 		if escStore != nil {
-			if _, _, err := escStore.Record(ctx, fields); err != nil {
+			var err error
+			rec, _, err = escStore.Record(ctx, fields)
+			if err != nil {
+				allWritten = false
 				b.logf("recording local rollout outage escalation for %s failed: %v", run.RunID, err)
+				continue
+			}
+		}
+		if b.cfg.Dispatcher != nil && b.cfg.Dispatcher.Sink != nil {
+			dedupKey := rec.DedupKey
+			if dedupKey == "" {
+				dedupKey = strings.Join([]string{fields.Flow, fields.Kind, fields.Repo, fields.Target}, "|")
+			}
+			we := supervisorflows.WakeException{
+				Schema:    supervisorflows.WakeSchema,
+				Flow:      supervisorflows.ReleaseRunFlowName,
+				Kind:      EscalationKindHubLostDuringRollout,
+				Severity:  supervisorflows.WakeEscalate,
+				Repo:      run.Repo,
+				Target:    run.RunID,
+				Summary:   fields.Summary,
+				DedupKey:  dedupKey,
+				CreatedAt: now.UTC().Format(time.RFC3339),
+				Facts: map[string]any{
+					"run_id":         run.RunID,
+					"state":          run.State,
+					"attempt":        run.Attempt,
+					"hub_address":    b.cfg.Address,
+					"revert_command": revertCmd,
+					"escalation_id":  rec.ID,
+				},
+			}
+			if err := b.cfg.Dispatcher.Wake(ctx, we); err != nil {
+				b.logf("delivering local wake for rollout outage %s failed: %v", run.RunID, err)
 			}
 		}
 		b.logf("local escalation (%s): %s — revert: %s", EscalationKindHubLostDuringRollout, fields.Summary, revertCmd)
+	}
+	if allWritten {
+		b.mu.Lock()
+		if !b.disconnectedSince.IsZero() {
+			b.escalatedOutage = true
+		}
+		b.mu.Unlock()
 	}
 }

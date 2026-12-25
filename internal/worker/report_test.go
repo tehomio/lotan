@@ -491,3 +491,32 @@ func assertDataEqual(t *testing.T, record events.Event, want map[string]any) {
 		}
 	}
 }
+
+// TestWaitForAnswer_AdminOnlySkipsNonAdminAnswers pins the worker-side admin
+// gate: on an admin-only question an operator-role answer line (one written
+// past the hub) is ignored, and the admin answer after it is returned.
+func TestWaitForAnswer_AdminOnlySkipsNonAdminAnswers(t *testing.T) {
+	path := journalPath(t)
+	questionID, err := AskAdminOnly(path, "tevel-a1", "Approve this deploy?", "", []string{"yes", "no"}, frozen)
+	if err != nil {
+		t.Fatalf("AskAdminOnly: %v", err)
+	}
+	if err := AnswerBy(path, "tevel-a1", questionID, "yes", "", "oidc:ada", "operator", frozen); err != nil {
+		t.Fatalf("AnswerBy: %v", err)
+	}
+	if err := AnswerBy(path, "tevel-a1", questionID, "yes", "", "supervisor/s1", events.RoleSupervisor, frozen); err != nil {
+		t.Fatalf("AnswerBy: %v", err)
+	}
+	if _, found, err := FindAnswer(path, questionID); err != nil || found {
+		t.Fatalf("FindAnswer = found %v, err %v; want non-admin answers skipped", found, err)
+	}
+	sleep := func(time.Duration) {
+		if err := AnswerBy(path, "tevel-a1", questionID, "no", "", "oidc:boss", "Admin", frozen); err != nil {
+			t.Fatalf("AnswerBy: %v", err)
+		}
+	}
+	answer, found, err := WaitForAnswer(path, questionID, nil, 0, sleep, nil)
+	if err != nil || !found || answer != "no" {
+		t.Fatalf("WaitForAnswer = %q, %v, %v; want the admin answer \"no\"", answer, found, err)
+	}
+}

@@ -85,6 +85,9 @@ const (
 	// rollback pull request to become mergeable and merge at one head
 	// before it stops for a person; red checks stop it at once.
 	ReleaseMergeWaitTimeout = time.Hour
+	// ReleaseFrozenWaitTimeout is how long a healthy soak waits while its
+	// release plan stays frozen or cancelled before escalating to a person.
+	ReleaseFrozenWaitTimeout = 2 * time.Hour
 	// ReleaseSupervisorWait is how long a needed review or diagnosis waits
 	// for the supervisor before it escalates (design §12).
 	ReleaseSupervisorWait = 30 * time.Minute
@@ -111,6 +114,9 @@ const (
 	// stopMergeStuck stops a run whose rollout or rollback pull request
 	// has red checks or did not merge within ReleaseMergeWaitTimeout.
 	stopMergeStuck releasecontrol.StopCode = "merge-stuck"
+	// stopPlanFrozen stops a run whose healthy soak waited on a frozen or
+	// cancelled plan past ReleaseFrozenWaitTimeout.
+	stopPlanFrozen releasecontrol.StopCode = "plan-frozen"
 )
 
 // ReleaseOperatorTarget is one trusted operator target
@@ -230,6 +236,7 @@ type ReleaseControlStore interface {
 	hubstore.ReleaseRunStore
 	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
 	GetReleasePlan(ctx context.Context, planID string) (hubstore.ReleasePlan, error)
+	GetReleasePlanFreezeState(ctx context.Context, planID string) (string, error)
 	ListReleasePlans(ctx context.Context, f hubstore.ReleasePlanFilter) ([]hubstore.ReleasePlan, error)
 	UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error
 	ListReleaseQualifications(ctx context.Context, f hubstore.ReleaseQualificationFilter) ([]hubstore.ReleaseQualification, error)
@@ -416,7 +423,8 @@ type ReleaseControllerOptions struct {
 	// Relay drains filed fix beads.
 	Relay supervisorflows.ActionRelay
 	// ClientVersions is the dispatcher the plan items' minClientVersion is
-	// applied to while their run is approved; nil applies none.
+	// applied to once their rollout is verified live on the hub; nil applies
+	// none.
 	ClientVersions ReleaseClientVersions
 	// InstanceID names this server in step row locks; "" is random.
 	InstanceID string
@@ -624,9 +632,10 @@ type rcRepo struct {
 	// returned is set when the release came back from an admin since the
 	// last tick: every run looks the outside state up again.
 	returned bool
-	// minClient is the highest minClientVersion of the approved runs' items;
-	// minUnsure is set when a run's contents could not be read, so the
-	// minimum is neither lowered nor cleared this pass.
+	// minClient is the highest minClientVersion of the runs whose rollout is
+	// verified live on the hub; minUnsure is set when a run's contents or
+	// steps could not be read, so the minimum is neither lowered nor cleared
+	// this pass.
 	minClient string
 	minUnsure bool
 
@@ -711,8 +720,11 @@ func (r *rcRepo) reconcile() {
 }
 
 // noteMinClientVersion folds the minClientVersion of run's items into the
-// repository's minimum once the run's contents are bound (approved): a run
-// still waiting for its approval restricts no worker.
+// repository's minimum once the run's rollout is verified live on the hub
+// (from the rollout's verification step on) and lifts it as soon as the run
+// rolls back or ends. A run still before rollout verification restricts no
+// worker, so a plan whose minimum equals its own version never deadlocks its
+// own preparation, conflict resolution or retry.
 func (r *rcRepo) noteMinClientVersion(run hubstore.ReleaseRun) {
 	if r.c.o.ClientVersions == nil || strings.TrimSpace(run.ControlDigest) == "" {
 		return
@@ -720,6 +732,25 @@ func (r *rcRepo) noteMinClientVersion(run hubstore.ReleaseRun) {
 	control, err := releasecontrol.Parse([]byte(run.ControlJSON))
 	if err != nil {
 		r.minUnsure = true // drive reports it
+		return
+	}
+	hasMin := false
+	for _, it := range control.Items {
+		if strings.TrimSpace(it.MinClientVersion) != "" {
+			hasMin = true
+			break
+		}
+	}
+	if !hasMin {
+		return
+	}
+	live, err := r.rolloutVerifiedLive(run)
+	if err != nil {
+		r.fail("run %s: reading steps for minimum client version: %w", run.RunID, err)
+		r.minUnsure = true
+		return
+	}
+	if !live {
 		return
 	}
 	for _, it := range control.Items {
@@ -741,6 +772,31 @@ func (r *rcRepo) noteMinClientVersion(run hubstore.ReleaseRun) {
 			r.minClient = v
 		}
 	}
+}
+
+// rolloutVerifiedLive reports whether run's current attempt has verified its
+// rollout live on the hub and has not begun rolling back.
+func (r *rcRepo) rolloutVerifiedLive(run hubstore.ReleaseRun) (bool, error) {
+	switch run.State {
+	case hubstore.ReleaseRunRollingBack, hubstore.ReleaseRunRetrying:
+		return false, nil
+	}
+	steps, err := r.c.o.Store.ListReleaseSteps(r.ctx, run.RunID, run.Attempt)
+	if err != nil {
+		return false, err
+	}
+	verified := false
+	for _, s := range steps {
+		switch s.Kind {
+		case string(releasecontrol.StepRollout):
+			if s.Status == hubstore.ReleaseStepSucceeded {
+				verified = true
+			}
+		case string(releasecontrol.StepRollback):
+			return false, nil
+		}
+	}
+	return verified, nil
 }
 
 // applyMinClientVersion makes the dispatcher's minimum client version of the
@@ -1160,6 +1216,7 @@ type rcDetail struct {
 	Stops      []releasecontrol.Stop `json:"stops,omitempty"`
 	NeedsHuman bool                  `json:"needs_human,omitempty"`
 	HandledAt  *time.Time            `json:"handled_at,omitempty"`
+	ResumedAt  *time.Time            `json:"resumed_at,omitempty"`
 
 	// prepare and merge
 	ItemPRs   map[string]int         `json:"item_prs,omitempty"`
@@ -1190,13 +1247,17 @@ type rcDetail struct {
 	RolloutPR          int        `json:"rollout_pr,omitempty"`
 	RolloutHead        string     `json:"rollout_head,omitempty"`
 	RolloutMergeSHA    string     `json:"rollout_merge_sha,omitempty"`
+	SupersededMergeSHA string     `json:"superseded_merge_sha,omitempty"`
 	RolloutMergeMethod string     `json:"rollout_merge_method,omitempty"`
 	MergedAt           *time.Time `json:"merged_at,omitempty"`
+	VerifySince        *time.Time `json:"verify_since,omitempty"`
+	ProbeSince         *time.Time `json:"probe_since,omitempty"`
 	PreviousVersion    string     `json:"previous_version,omitempty"`
 	FluxClosed         []int      `json:"flux_closed,omitempty"`
 	VerifiedBoot       string     `json:"verified_boot,omitempty"`
 	VerifiedStart      *time.Time `json:"verified_started_at,omitempty"`
 	RevertBranch       string     `json:"revert_branch,omitempty"`
+	Note               string     `json:"note,omitempty"`
 
 	// operator
 	Target       string     `json:"target,omitempty"`
@@ -1206,18 +1267,22 @@ type rcDetail struct {
 	DispatchedAt *time.Time `json:"dispatched_at,omitempty"`
 	NonceVoided  bool       `json:"nonce_voided,omitempty"`
 	JobDoneAt    *time.Time `json:"job_done_at,omitempty"`
-	// Claim, Plan and Result are written by the hub's claim and result
-	// routes (hubserver.ReleaseStepClaimKey, ReleaseStepPlanKey and
-	// ReleaseStepResultKey); the controller only keeps them.
-	Claim  json.RawMessage `json:"claim,omitempty"`
-	Plan   json.RawMessage `json:"plan,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
+	// Claim, ClaimHeld, Plan and Result are written by the hub's claim and
+	// result routes (hubserver.ReleaseStepClaimKey, ReleaseStepClaimHeldKey,
+	// ReleaseStepPlanKey and ReleaseStepResultKey); the controller only keeps them.
+	Claim     json.RawMessage `json:"claim,omitempty"`
+	ClaimHeld string          `json:"claim_held,omitempty"`
+	Plan      json.RawMessage `json:"plan,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
 
 	// soak and fleet
 	EarlyGeneration uint32     `json:"early_generation,omitempty"`
 	Generation      uint32     `json:"generation,omitempty"`
 	PublishedAt     *time.Time `json:"published_at,omitempty"`
 	Offline         []string   `json:"offline,omitempty"`
+	ReverifyRuntime bool       `json:"reverify_runtime,omitempty"`
+	ReverifySince   *time.Time `json:"reverify_since,omitempty"`
+	FrozenWaitSince *time.Time `json:"frozen_wait_since,omitempty"`
 
 	// Raised are the escalations the step raised (raise), kept so the
 	// first pass after a restart raises them again (reraise).
@@ -1230,16 +1295,20 @@ type rcDetail struct {
 	// FluxWaitSince is when the rollout first waited for Flux's pull
 	// request of its tag (rolloutPRNumber).
 	FluxWaitSince *time.Time `json:"flux_wait_since,omitempty"`
+	// PinWaitSince is when a staged-monorepo rollout first waited for its
+	// instance pin pull request (rolloutInstancePin).
+	PinWaitSince *time.Time `json:"pin_wait_since,omitempty"`
 
 	// fix
-	FailedStep  string         `json:"failed_step,omitempty"`
-	FailedAt    *time.Time     `json:"failed_at,omitempty"`
-	BaseSHA     string         `json:"base_sha,omitempty"`
-	FixPRs      []int          `json:"fix_prs,omitempty"`
-	RefusedPRs  []int          `json:"refused_fix_prs,omitempty"`
-	FrozenPlans []rcFrozenPlan `json:"frozen_plans,omitempty"`
-	HeldVersion string         `json:"held_version,omitempty"`
-	EscalatedAt *time.Time     `json:"escalated_at,omitempty"`
+	FailedStep  string            `json:"failed_step,omitempty"`
+	FailedAt    *time.Time        `json:"failed_at,omitempty"`
+	BaseSHA     string            `json:"base_sha,omitempty"`
+	FixPRs      []int             `json:"fix_prs,omitempty"`
+	FixPRHeads  map[string]string `json:"fix_pr_heads,omitempty"`
+	RefusedPRs  []int             `json:"refused_fix_prs,omitempty"`
+	FrozenPlans []rcFrozenPlan    `json:"frozen_plans,omitempty"`
+	HeldVersion string            `json:"held_version,omitempty"`
+	EscalatedAt *time.Time        `json:"escalated_at,omitempty"`
 	// Rank numbers the run's failures across its attempts (failureRank).
 	Rank    int             `json:"rank,omitempty"`
 	Changes []rcFixChange   `json:"changes,omitempty"`
@@ -1257,6 +1326,12 @@ func (d *rcDetail) keepRouteKeys(stored string) {
 	} {
 		if v, ok := obj[key]; ok {
 			*dst = v
+		}
+	}
+	if v, ok := obj[hubserver.ReleaseStepClaimHeldKey]; ok {
+		var held string
+		if json.Unmarshal(v, &held) == nil && held != "" {
+			d.ClaimHeld = held
 		}
 	}
 }
@@ -1337,7 +1412,12 @@ func (r *rcRun) digestInput() (releasecontrol.DigestInput, error) {
 }
 
 func (r *rcRun) controlOptions() releasecontrol.Options {
-	return releasecontrol.Options{Archetype: r.archetype(), Fleet: r.pol.Fleet, OperatorTargets: r.pol.operatorTargetNames()}
+	return releasecontrol.Options{
+		Archetype:       r.archetype(),
+		Fleet:           r.pol.Fleet,
+		OperatorTargets: r.pol.operatorTargetNames(),
+		PlanVersion:     strings.TrimSpace(r.plan.TargetVersion),
+	}
 }
 
 // controlCardID is the release-control-approve card of run at digest.
@@ -1673,8 +1753,17 @@ func (r *rcRun) planAuthorizationOf(rollback bool) (*releasetrain.PlanAuthorizat
 				a.Reviews = append(a.Reviews, s.detail.combinedReviews()...)
 			case s.row.Kind == stepKindFix:
 				for _, pr := range s.detail.FixPRs {
-					if !slices.Contains(s.detail.RefusedPRs, pr) && !slices.Contains(a.FixPRs, pr) {
+					if slices.Contains(s.detail.RefusedPRs, pr) {
+						continue
+					}
+					if !slices.Contains(a.FixPRs, pr) {
 						a.FixPRs = append(a.FixPRs, pr)
+					}
+					if sha := strings.TrimSpace(s.detail.FixPRHeads[prKey(pr)]); sha != "" {
+						if a.FixPRHeads == nil {
+							a.FixPRHeads = map[int]string{}
+						}
+						a.FixPRHeads[pr] = sha
 					}
 				}
 			case attempt == run.Attempt && s.row.Kind == string(releasecontrol.StepRelease):

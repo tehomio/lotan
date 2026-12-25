@@ -162,6 +162,10 @@ type Options struct {
 	OperatorTargets []string
 	// HostSettingKeys overrides DefaultHostSettingKeys when non-nil.
 	HostSettingKeys []string
+	// PlanVersion is the release plan's own target version, when it releases
+	// a version. When set and comparable, an item's minClientVersion above
+	// it is refused so a plan cannot require a version it does not ship.
+	PlanVersion string
 }
 
 // Parse decodes and normalizes a document, failing closed on an unknown
@@ -250,6 +254,10 @@ func Validate(c Control, o Options) error {
 			return refuse(CodeInvalidControl, "item %s has coupling %q, want %q or %q", it.Name(), it.Coupling, CouplingNone, CouplingCompanion)
 		case it.MinClientVersion != "" && !validVersion(it.MinClientVersion):
 			return refuse(CodeInvalidControl, "item %s has invalid minClientVersion %q", it.Name(), it.MinClientVersion)
+		case it.MinClientVersion != "" && strings.TrimSpace(o.PlanVersion) != "":
+			if order, ok := hubversion.Compare(it.MinClientVersion, strings.TrimSpace(o.PlanVersion)); ok && order > 0 {
+				return refuse(CodeInvalidControl, "item %s has minClientVersion %q above the plan's version %q", it.Name(), it.MinClientVersion, strings.TrimSpace(o.PlanVersion))
+			}
 		}
 		seen[it.Name()] = true
 	}

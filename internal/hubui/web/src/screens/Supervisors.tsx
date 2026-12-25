@@ -82,7 +82,14 @@ import {
 } from "react";
 import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { doThis, NeedsYouFacts, SeverityPill, Sev1Badge } from "../components/EscalationFacts";
+import {
+  doThis,
+  escalationAnswerLead,
+  InformationOnlyPill,
+  NeedsYouFacts,
+  SeverityPill,
+  Sev1Badge,
+} from "../components/EscalationFacts";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { releaseControl, ReleaseContents } from "../components/ReleaseContents";
 import { QuestionCard } from "../components/QuestionCard";
@@ -848,15 +855,18 @@ function QuietEscalationCard({ supervisorId, escalation: e, enabled, kind }: {
       </p>
       {kind === "answered" ? (
         <>
-          <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
-            <span className="text-muted">You said: </span>
-            {e.answer ? <q>{e.answer}</q> : <span className="text-muted">(no text)</span>}
-            {e.answeredAt && (
-              <span className="text-muted">
-                {" · "}
-                <Ago iso={e.answeredAt} />
-              </span>
-            )}
+          <p className="m-0 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[0.8125rem] whitespace-pre-wrap text-fg">
+            <span className="min-w-0 break-words">
+              <span className="text-muted">{escalationAnswerLead(e)} </span>
+              {e.answer ? <q>{e.answer}</q> : <span className="text-muted">(no text)</span>}
+              {e.answeredAt && (
+                <span className="text-muted">
+                  {" · "}
+                  <Ago iso={e.answeredAt} />
+                </span>
+              )}
+            </span>
+            {e.answerInformationOnly && <InformationOnlyPill />}
           </p>
           <p className={cx(MUTED, "mt-1 text-xs")}>Quiet until its state gets worse.</p>
         </>

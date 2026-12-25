@@ -94,6 +94,8 @@ type PRSummary struct {
 	ChecksHeld bool
 	Draft      bool
 	URL        string
+	// MergedAt is when the pull request was merged, zero when not merged or omitted.
+	MergedAt time.Time
 }
 
 // ReleaseAsset is one file attached to a release.

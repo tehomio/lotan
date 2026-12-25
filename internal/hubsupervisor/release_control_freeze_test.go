@@ -28,6 +28,12 @@ type faultyStore struct {
 	beforeTrainWrite func()
 	// failFixStep fails the next store of a fix step.
 	failFixStep bool
+	// failStepTransition fails the next TransitionReleaseStepStatus call.
+	failStepTransition bool
+	// failSoakSave fails the next UpdateReleaseRunIfState call with a non-empty SoakJSON.
+	failSoakSave bool
+	// beforeRunUpdate runs once, before the next UpdateReleaseRunIfState call.
+	beforeRunUpdate func()
 	// failPlan fails every read of this plan.
 	failPlan string
 }
@@ -37,9 +43,19 @@ func (s *faultyStore) UpsertReleaseTrain(ctx context.Context, rt hubstore.Releas
 	return s.Store.UpsertReleaseTrain(ctx, rt)
 }
 
+func (s *faultyStore) UpsertReleaseTrainIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, expectedUpdatedAt time.Time) error {
+	s.trainWrite()
+	return s.Store.UpsertReleaseTrainIfUpdatedAt(ctx, rt, expectedUpdatedAt)
+}
+
 func (s *faultyStore) UpsertReleaseTrainRunHold(ctx context.Context, rt hubstore.ReleaseTrain, runID string) error {
 	s.trainWrite()
 	return s.Store.UpsertReleaseTrainRunHold(ctx, rt, runID)
+}
+
+func (s *faultyStore) UpsertReleaseTrainRunHoldIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, runID string, expectedUpdatedAt time.Time) error {
+	s.trainWrite()
+	return s.Store.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, rt, runID, expectedUpdatedAt)
 }
 
 // trainWrite runs beforeTrainWrite once, before a write of the train.
@@ -64,6 +80,35 @@ func (s *faultyStore) CreateReleaseStep(ctx context.Context, st hubstore.Release
 		return hubstore.ReleaseStep{}, errors.New("the hub stopped before it stored the fix step")
 	}
 	return s.Store.CreateReleaseStep(ctx, st)
+}
+
+func (s *faultyStore) TransitionReleaseStepStatus(ctx context.Context, stepID, from, to, externalRef, detailJSON string, now time.Time) error {
+	s.mu.Lock()
+	fail := s.failStepTransition
+	if fail {
+		s.failStepTransition = false
+	}
+	s.mu.Unlock()
+	if fail {
+		return errors.New("transient step transition error")
+	}
+	return s.Store.TransitionReleaseStepStatus(ctx, stepID, from, to, externalRef, detailJSON, now)
+}
+
+func (s *faultyStore) UpdateReleaseRunIfState(ctx context.Context, run hubstore.ReleaseRun, expectedState string, expectedUpdatedAt time.Time) error {
+	s.mu.Lock()
+	if s.failSoakSave && run.SoakJSON != "" && run.SoakJSON != "{}" {
+		s.failSoakSave = false
+		s.mu.Unlock()
+		return errors.New("transient soak save error")
+	}
+	hook := s.beforeRunUpdate
+	s.beforeRunUpdate = nil
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return s.Store.UpdateReleaseRunIfState(ctx, run, expectedState, expectedUpdatedAt)
 }
 
 func (s *faultyStore) GetReleasePlan(ctx context.Context, planID string) (hubstore.ReleasePlan, error) {
@@ -230,6 +275,49 @@ func TestReleaseControlNeverErasesADeployHoldSetWhileItHoldsTheTrain(t *testing.
 	apply()
 	if rt, holdRun := train(t, g); !rt.DeployHold || !rt.ReleaseHold || holdRun != run.RunID {
 		t.Fatalf("release train = %+v (hold_run_id %q), want the person's deploy_hold next to the run's hold", rt, holdRun)
+	}
+}
+
+// P2-4(b): Without an in-process mutex, a concurrent Aaron hold written between
+// hub B's read and conditional write in liftRunHold triggers retry; hub B sees
+// Aaron's hold and does not lift it.
+func TestLiftRunHoldCrossProcessConflictDoesNotLiftPersonsHold(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	fs := &faultyStore{Store: g.st}
+	g.ctlStore = fs
+	g.lock = nil // intentionally nil to simulate two hub processes
+	g.c = g.controller(t)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	if rt, holdRun := train(t, g); !rt.ReleaseHold || holdRun != run.RunID {
+		t.Fatalf("train before cancel = %+v (hold_run_id %q), want run's hold", rt, holdRun)
+	}
+
+	// Between hub B's read of the train in liftRunHold and its conditional write,
+	// hub A records Aaron's own release_hold (clearing hold_run_id).
+	fs.set(func(s *faultyStore) {
+		s.beforeTrainWrite = func() {
+			if err := g.st.UpsertReleaseTrainRunHold(ctx, hubstore.ReleaseTrain{
+				HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+				ReleaseHold: true, HoldReason: "aaron took over hold",
+				UpdatedBy: "aaron", UpdatedAt: g.clk.now().Add(time.Second),
+			}, ""); err != nil {
+				t.Errorf("concurrent Aaron hold write: %v", err)
+			}
+		}
+	})
+	if _, err := g.c.Cancel(ctx, run.RunID, adminActor); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if _, err := g.c.Unfreeze(ctx, run.RunID, adminActor); err != nil {
+		t.Fatalf("Unfreeze: %v", err)
+	}
+	rt, holdRun := train(t, g)
+	if !rt.ReleaseHold || rt.UpdatedBy != "aaron" || rt.HoldReason != "aaron took over hold" || holdRun != "" {
+		t.Fatalf("release train after unfreeze = %+v (hold_run_id %q), want Aaron's hold preserved", rt, holdRun)
 	}
 }
 
@@ -494,4 +582,52 @@ func TestReleaseControlStopsForAPersonWhenARolloutOrRollbackPRCannotMerge(t *tes
 			t.Fatalf("calls = %v, want the red rollback PR left unmerged", g.f.calls)
 		}
 	})
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run stops at once when a person cancels or resumes it
+// P3-1: Cancelling a soaking run concurrently before/between freezeForRun and saveRun
+// leaves no new release_hold and no newly frozen queued plans behind.
+func TestReleaseControlCancelDuringFailureLeavesNoNewFreezeOrHold(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, lotanControl)
+	fs, _ := withFaults(t, g)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+
+	// Queue a second plan behind the soaking run.
+	const otherPlan = "plan-queued"
+	if _, err := g.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: otherPlan, HubRepoID: repoID, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, TargetVersion: "0.17.0",
+		State: hubstore.ReleasePlanAwaitingPlanApproval, CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger a soak failure, and cancel the run right between freezeForRun and saveRun.
+	if _, err := g.c.FailSoak(ctx, run.RunID, "errors spiked", adminActor); err != nil {
+		t.Fatal(err)
+	}
+	fs.set(func(s *faultyStore) {
+		s.beforeRunUpdate = func() {
+			// Cancel the run directly in the underlying store (as a concurrent admin cancel).
+			if _, err := g.controller(t).Cancel(ctx, run.RunID, adminActor); err != nil {
+				t.Errorf("concurrent cancel: %v", err)
+			}
+		}
+	})
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunCancelled {
+		t.Fatalf("run = %s, want cancelled", got.State)
+	}
+	if rt, err := g.st.GetReleaseTrain(ctx, repoID); err == nil && rt.ReleaseHold {
+		t.Fatalf("release_train = %+v, want no release_hold left by cancelled run", rt)
+	}
+	if p := g.plan(t, otherPlan); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("queued plan state = %s, want awaiting_plan_approval (not frozen by cancelled run)", p.State)
+	}
 }

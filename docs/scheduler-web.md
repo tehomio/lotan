@@ -218,7 +218,7 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
 #                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
 #                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
-# [repos."owner/repo".release_control]
+# [repos."owner/repo".release_control]   # lotan-server >= 0.26.0 only; add after 0.26.0 is settled, remove before rollback < 0.26.0 (exit 2 on unknown keys)
 #                                   enabled (off by default; needs [release_pipeline] for the repo and a server forge),
 #                                   max_attempts (1..3, default 3), soak_minutes (15..1440, default 60),
 #                                   soak_minutes_high_risk (default 120, not below soak_minutes), gate_paths (globs),
@@ -258,6 +258,15 @@ installation_id = 7890123
 private_key_file = "/etc/lotan/forge/private-key.pem"
 repositories = ["lotan", "tevel"]   # bare names or owner/repo; scopes the App token
 ```
+
+**Release-control config compatibility (`lotan-server >= 0.26.0`).** The
+`[repos."<id>".release_control]` table — including `require_probes`,
+`[repos."<id>".release_control.probes."<name>"]` (`url`, `workflow`, `repo`,
+`ref`), and `[repos."<id>".release_control.operator_targets."<name>"]` — is
+only understood in full by `lotan-server >= 0.26.0`. Add these keys to
+`--supervisor-config` only after `0.26.0` is settled (deployed and soaked), and
+remove them before rolling back to a version `< 0.26.0`, because unknown keys
+stop `lotan-server` with exit code `2` on older versions.
 
 #### Server forge
 
@@ -471,10 +480,12 @@ reauth_window = "15m"                           # default 15m
   process that started it: a restart during a sign-in fails it and the person
   starts again, and a callback that already signed someone in is refused when
   presented again. At most 8 code exchanges run at once on a hub; a callback
-  beyond that gets `503 idp-unavailable` at once, without spending its sign-in,
-  and the person retries. A failed provider discovery is cached for 5 seconds,
-  so sign-ins fail fast during an outage instead of each waiting on the
-  provider.
+  beyond that gets `503 idp-unavailable` at once, without spending its sign-in
+  or expiring its binding cookie, so the person reloads the callback. A failed
+  provider discovery is cached for 5 seconds, so sign-ins fail fast during an
+  outage instead of each waiting on the provider; discovery does not run on the
+  browser's request, so a closed tab neither fails it nor leaves a failure
+  cached.
 - **Sessions.** A session is a random secret in the cookie; the store
   (`hub_sessions`) keeps only its hash, the person's subject, username and
   role, and its host. The cookie is `HttpOnly` and `SameSite=Lax`; on an HTTPS
@@ -487,7 +498,12 @@ reauth_window = "15m"                           # default 15m
   or `absolute_timeout` after sign-in, whichever comes first; there are no
   refresh tokens, so a removed group takes effect at expiry or revocation.
   `DELETE /api/v1/auth/session` signs out (revokes the session and clears the
-  cookie); without `--oidc-config` it touches no session store. An admin with
+  cookie); without `--oidc-config` it touches no session store. OIDC session
+  store lookups, creations, revocations, and open-stream re-checks are bounded
+  at 3 seconds, so a database that stops answering fails fast (`503 unavailable`
+  on lookup or create) instead of hanging sign-in or API requests; admin-token
+  sign-in and admin-token API calls do not touch the session store and stay
+  unaffected. An admin with
   an all-repository credential lists sessions with `GET /api/v1/sessions` (`HubSessionList`, never a secret) and revokes one or
   every session of a person with `POST /api/v1/sessions/revoke`
   `{"sessionId":"..."}` or `{"subject":"..."}` (`{"revoked":N}`); the person's
@@ -530,9 +546,30 @@ reauth_window = "15m"                           # default 15m
   (values sent by the client are ignored), quotes the answer text (so a line in
   it cannot pose as an admin's answer), and it authorizes no merge, deploy,
   release, token or other privileged action; those still need an admin to
-  decide the approval card. Keep `roles.operator` empty until the hub and every
-  supervisor are upgraded, since an older supervisor ignores the marker and
-  steers on an operator's answer as before.
+  decide the approval card. An answer to a worker question carries the
+  answering person and role the same way. A supervisor token (`role=supervisor`)
+  may answer routine (`!admin_only`) worker questions without a tracker lookup,
+  is refused on `admin_only` questions, and never approves a deploy. An operator
+  cannot answer an admin-only question (`lotan ask --admin-only`, which the
+  `lotan-deploy` "Approve this deploy?" gate uses for every deploy, with or
+  without a deploy bead) nor any question from a run that works a deploy bead:
+  the client refuses it (`409 refused`, or `503 unavailable` when the tracker
+  cannot say whether the bead is a deploy bead), writes nothing, and the
+  question stays pending for an admin. The asking worker also ignores a
+  non-admin answer to an admin-only question, so an operator's or supervisor's
+  answer never approves a deploy. To prevent older clients from accepting
+  non-admin answers without enforcing roles, the hub refuses non-admin
+  (`operator`, `supervisor`, or other non-admin role) worker answers targeting
+  clients older than `0.27.2` with `409 refused` (audited as denied
+  `question.answer`, nothing relayed; admin answers remain allowed). The version
+  gate follows the same admission rules as `Register` (failing closed on an
+  empty version): pre-release `0.27.2-nightly.*` builds are refused, while
+  unparseable versions (such as `dev`) are admitted. Rollout order: keep
+  `roles.operator` empty until the hub, every supervisor and every client are
+  upgraded, upgrade the hub first and upgrade clients promptly
+  (`[update] follow = "hub"`), and until a client is upgraded the workaround for
+  a refused supervisor relay is to answer the question directly in the hub UI
+  (as an admin).
 - **Re-authentication.** For an OIDC session, minting or revoking tokens,
   starting or attaching a terminal, deploying (and granting the blanket deploy
   authorization), rollback, rotating a credential
@@ -541,7 +578,8 @@ reauth_window = "15m"                           # default 15m
   acceptance and qualification waivers, supervisor-held approvals, approving
   any card (including `security-cve-merge` and `security-rotate`), supervisor messages, supervisor control (including `self_release`),
   an admin's answer to a supervisor escalation (it steers like a message; an
-  operator's non-authorizing answer needs none), setting or clearing the
+  operator's non-authorizing answer needs none), an admin's answer to a worker
+  question (it can approve a deploy), setting or clearing the
   release owner, and creating, editing or closing beads need a sign-in within
   `reauth_window`; otherwise the answer is `403 step-up-required` and nothing
   happens. Signing in again (`GET /api/v1/auth/oidc/login?reauth=1`, which asks
@@ -563,12 +601,23 @@ reauth_window = "15m"                           # default 15m
   (`auth.sign_in`, refusals of a verified identity as `denied`),
   re-authentications (`auth.reauthenticate`), token mints and revocations
   (`token.mint`, `token.revoke`), terminal starts and attaches
-  (`terminal.start`, `terminal.attach`) are recorded for every credential, and
-  any change by an OIDC session whose handler writes no row of its own is
+  (`terminal.start`, `terminal.attach`), and worker question answers
+  (`question.answer`, naming the run and question id in target and detail
+  without raw answer text) are recorded for every credential (OIDC, admin token,
+  and supervisor token) whenever a store is configured; worker answer relay and
+  audit writes (and fallback `api.request` writes) are decoupled from request
+  cancellation and bounded at 3 seconds so a closed browser tab cannot drop the
+  audit row (if a post-ack `question.answer` audit write fails, the hub logs an
+  error and returns `500 audit-failed`). Any other change by an OIDC session
+  whose handler writes no row of its own is
   recorded as `api.request` with the route and outcome. One exception: an
   admin-token sign-in proceeds when its audit row cannot be written, and the hub
   logs an error (`admin-token sign-in allowed but its audit row was not
-  written`) instead, so an audit outage does not lock out the fallback.
+  written`) instead, so an audit outage does not lock out the fallback. A
+  sign-in's audit write is bounded at 3 seconds, so a store that stops
+  answering cannot hang a sign-in: an admin-token sign-in then proceeds as
+  above, and an OIDC sign-in is undone (its session revoked, also within 3
+  seconds) and gets `503 audit-failed`.
 
 ### Connecting a loop: `[server]`
 
@@ -1331,10 +1380,14 @@ hub store.
     live loop on another version) or offline; offline hosts never block.
   - A plan's minimum client version for a repository makes the dispatcher
     lease that repository's beads only to workers at or above it (a dev build
-    counts as below). The controller applies the highest `minClientVersion`
-    of the items of each approved, live run once the contents are bound,
-    applies it again on every pass (the dispatcher keeps it in memory, so a
-    hub restart loses it), and clears it when the run ends.
+    counts as below), except for a release run's own fix (`release-run:*`),
+    conflict (`release-conflict`), and combined-change review
+    (`release-combined-review`) beads. Attach refuses a `minClientVersion`
+    above the plan's own `targetVersion`. The controller applies the highest
+    `minClientVersion` of the items of each live run only once that run's
+    rollout is verified live on the hub, applies it again on every pass (the
+    dispatcher keeps it in memory, so a hub restart loses it), and lifts it as
+    soon as the run rolls back or ends.
   - `POST .../prs/{number}/merge` of a host's asset pull request
     (`lotan/update-assets-<version>`) is `409 asset-workers-behind`, naming
     the hosts, until every live worker of the repository runs that version.

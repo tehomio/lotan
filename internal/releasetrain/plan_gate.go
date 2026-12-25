@@ -165,6 +165,7 @@ const (
 	ReasonPlanNotApproved        = "release-plan-not-approved"
 	ReasonPlanDigestChanged      = "release-plan-digest-changed"
 	ReasonPlanChecksNotGreen     = "release-plan-checks-not-green"
+	ReasonFixHeadUnchecked       = "release-plan-fix-head-unchecked"
 	ReasonCombinedReviewRequired = "combined-change-review-required"
 	ReasonCombinedReviewFailed   = "combined-change-review-failed"
 	ReasonMajorReleaseNeedsHuman = "major_release_requires_human"
@@ -247,10 +248,11 @@ type PlanAuthorization struct {
 	ApprovedDigest string
 	CurrentDigest  string
 	// PRs and Epics are the plan's items; FixPRs the run's own fix pull
-	// requests.
-	PRs    []int
-	Epics  []string
-	FixPRs []int
+	// requests, and FixPRHeads the checked head SHA of each fix pull request.
+	PRs        []int
+	Epics      []string
+	FixPRs     []int
+	FixPRHeads map[int]string
 	// ReleaseStep reports that the run has reached its release step: the
 	// repository's (Component's) Release Please PR is the run's.
 	ReleaseStep bool
@@ -371,6 +373,8 @@ func CheckPlanAuthorization(a *PlanAuthorization, pr PlanPR) (role PlanRole, ok 
 		return role, false, ReasonPlanDigestChanged
 	case !strings.EqualFold(strings.TrimSpace(pr.ChecksState), checksGreen) || head == "":
 		return role, false, ReasonPlanChecksNotGreen
+	case role == PlanRoleFix && (strings.TrimSpace(a.FixPRHeads[pr.Number]) == "" || !strings.EqualFold(strings.TrimSpace(a.FixPRHeads[pr.Number]), head)):
+		return role, false, ReasonFixHeadUnchecked
 	}
 	if ok, why := a.CheckReview(pr.Number, head); !ok {
 		return role, false, why

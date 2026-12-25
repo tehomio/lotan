@@ -53,6 +53,17 @@ func appendReport(journalFile, runID, actor, event string, data map[string]any, 
 //
 // actor defaults to events.ActorWorker when "".
 func Ask(journalFile, runID, question, actor string, options []string, clock func() time.Time) (string, error) {
+	return ask(journalFile, runID, question, actor, options, false, clock)
+}
+
+// AskAdminOnly is Ask for a question only an admin may answer: the request
+// carries events.InputRequestedAdminOnlyKey, the hub refuses a non-admin
+// answer to it, and FindAnswer skips one.
+func AskAdminOnly(journalFile, runID, question, actor string, options []string, clock func() time.Time) (string, error) {
+	return ask(journalFile, runID, question, actor, options, true, clock)
+}
+
+func ask(journalFile, runID, question, actor string, options []string, adminOnly bool, clock func() time.Time) (string, error) {
 	if actor == "" {
 		actor = events.ActorWorker
 	}
@@ -61,11 +72,15 @@ func Ask(journalFile, runID, question, actor string, options []string, clock fun
 	// slice would marshal as JSON null where the journal wants [].
 	opts := make([]string, len(options))
 	copy(opts, options)
-	err := appendReport(journalFile, runID, actor, events.InputRequested, map[string]any{
+	data := map[string]any{
 		"question_id": questionID,
 		"question":    question,
 		"options":     opts,
-	}, clock)
+	}
+	if adminOnly {
+		data[events.InputRequestedAdminOnlyKey] = true
+	}
+	err := appendReport(journalFile, runID, actor, events.InputRequested, data, clock)
 	return questionID, err
 }
 
@@ -73,17 +88,34 @@ func Ask(journalFile, runID, question, actor string, options []string, clock fun
 //
 // actor defaults to events.ActorHuman when "".
 func Answer(journalFile, runID, questionID, text, actor string, clock func() time.Time) error {
+	return AnswerBy(journalFile, runID, questionID, text, actor, "", "", clock)
+}
+
+// AnswerBy is Answer naming who answered through the hub: answeredBy (the hub
+// actor name) and role (admin, supervisor, operator or viewer) are written as
+// the events.InputAnsweredByKey and events.InputAnsweredRoleKey data keys, each
+// omitted when "".
+func AnswerBy(journalFile, runID, questionID, text, actor, answeredBy, role string, clock func() time.Time) error {
 	if actor == "" {
 		actor = events.ActorHuman
 	}
-	return appendReport(journalFile, runID, actor, events.InputAnswered, map[string]any{
+	data := map[string]any{
 		"question_id": questionID,
 		"answer":      text,
-	}, clock)
+	}
+	if answeredBy != "" {
+		data[events.InputAnsweredByKey] = answeredBy
+	}
+	if role != "" {
+		data[events.InputAnsweredRoleKey] = role
+	}
+	return appendReport(journalFile, runID, actor, events.InputAnswered, data, clock)
 }
 
 // FindAnswer returns the FIRST recorded answer to questionID, and whether one
-// was found at all.
+// was found at all. Once questionID was asked admin-only, an answer whose
+// role is not admin (events.AdminAnswerRole) is skipped, so a journal line
+// written past the hub cannot release an admin gate.
 //
 // The (string, bool) pair separates "no answer" (found=false) from a
 // found-but-empty answer ("", true) is NOT the same state — a
@@ -91,14 +123,22 @@ func Answer(journalFile, runID, questionID, text, actor string, clock func() tim
 // answer at all.
 func FindAnswer(journalFile, questionID string) (string, bool, error) {
 	var answer string
-	found := false
+	found, adminOnly := false, false
 	err := journal.IterEvents(journalFile, func(record events.Event) bool {
-		if record.Event != events.InputAnswered {
+		if record.Event != events.InputAnswered && record.Event != events.InputRequested {
 			return true
 		}
 		// A non-string question_id never matches: the type assertion fails.
 		id, ok := record.Data["question_id"].(string)
 		if !ok || id != questionID {
+			return true
+		}
+		if record.Event == events.InputRequested {
+			// Sticky: a later re-request never lifts the admin gate.
+			adminOnly = adminOnly || record.Data[events.InputRequestedAdminOnlyKey] == true
+			return true
+		}
+		if role, _ := record.Data[events.InputAnsweredRoleKey].(string); adminOnly && !events.AdminAnswerRole(role) {
 			return true
 		}
 		// An absent, null or non-string answer reads as "".

@@ -185,6 +185,11 @@ type AnswerMemory struct {
 	// Text is the answer, scrubbed and bounded; untrusted.
 	Text       string    `json:"text"`
 	AnsweredAt time.Time `json:"answered_at"`
+	// Actor and Role name who answered, as the Hub authenticated them,
+	// scrubbed and bounded; both empty for a local (trusted) answer. An empty
+	// role, as in legacy state, reads as admin.
+	Actor string `json:"actor,omitempty"`
+	Role  string `json:"role,omitempty"`
 	// Snapshot is the subject's state when it was answered; only a state
 	// worse than this one breaks the silence.
 	Snapshot supervisorflows.Snapshot `json:"snapshot"`
@@ -274,6 +279,13 @@ type EscalationRecord struct {
 	// Answer and AnsweredAt are the operator's answer, when answered.
 	Answer     string    `json:"answer,omitempty"`
 	AnsweredAt time.Time `json:"answered_at,omitempty"`
+	// AnsweredBy and AnswerRole name who answered, as the Hub authenticated
+	// them; both empty for a local answer. AnswerInformationOnly is set when
+	// the role is neither empty nor admin: such an answer authorizes no
+	// privileged action. A legacy record with no role reads as admin.
+	AnsweredBy            string `json:"answered_by,omitempty"`
+	AnswerRole            string `json:"answer_role,omitempty"`
+	AnswerInformationOnly bool   `json:"answer_information_only,omitempty"`
 	// ClosedAt and CloseReason are set on RecentlyClosed records only.
 	ClosedAt    time.Time `json:"closed_at,omitempty"`
 	CloseReason string    `json:"close_reason,omitempty"`

@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,8 +43,9 @@ type oidcHub struct {
 
 // startOIDCHub starts a hub whose --oidc-config maps the groups readers,
 // ops and admins to viewer, operator and admin on three public URLs (two
-// plain HTTP hosts and one HTTPS host), plus appendTOML.
-func startOIDCHub(t *testing.T, appendTOML string, opts Options) *oidcHub {
+// plain HTTP hosts and one HTTPS host), plus appendTOML. rpOpts configure
+// its OIDC client.
+func startOIDCHub(t *testing.T, appendTOML string, opts Options, rpOpts ...oidcrp.Option) *oidcHub {
 	t.Helper()
 	idp, err := oidcrptest.New("hub", oidcClientSecret)
 	if err != nil {
@@ -71,7 +74,7 @@ admin = ["admins"]
 	if st == nil {
 		st = openTestStore(t)
 	}
-	opts.AuthToken, opts.Store, opts.Now, opts.OIDC = testToken, st, clock.Now, oidcrp.New(cfg)
+	opts.AuthToken, opts.Store, opts.Now, opts.OIDC = testToken, st, clock.Now, oidcrp.New(cfg, rpOpts...)
 	srv, base := startServer(t, opts)
 	return &oidcHub{t: t, idp: idp, st: st, srv: srv, base: base, clock: clock}
 }
@@ -104,6 +107,14 @@ func (h *oidcHub) call(method, host, path, body string, hdr map[string]string) (
 // callback's response.
 func (h *oidcHub) signIn(host string, user oidcrptest.User, q, cookie string) (*http.Response, string) {
 	h.t.Helper()
+	path, hdr := h.startSignIn(host, user, q, cookie)
+	return h.call(http.MethodGet, host, path, "", hdr)
+}
+
+// startSignIn plays a browser through signIn up to the provider's redirect
+// back and returns the callback's path and the headers to send it with.
+func (h *oidcHub) startSignIn(host string, user oidcrptest.User, q, cookie string) (string, map[string]string) {
+	h.t.Helper()
 	h.idp.SetUser(user)
 	resp, body := h.call(http.MethodGet, host, oidcLoginPath+q, "", nil)
 	if resp.StatusCode != http.StatusFound {
@@ -124,7 +135,7 @@ func (h *oidcHub) signIn(host string, user oidcrptest.User, q, cookie string) (*
 	if cookie != "" {
 		hdr["Cookie"] = strings.TrimPrefix(hdr["Cookie"]+"; "+cookie, "; ")
 	}
-	return h.call(http.MethodGet, host, cb.RequestURI(), "", hdr)
+	return cb.RequestURI(), hdr
 }
 
 // session signs user in on host and returns the session cookie header.
@@ -905,5 +916,292 @@ func TestOIDCSignInWithoutAuthTimeMustReauthenticateForADangerousAction(t *testi
 	}
 	if q := loc.Query(); q.Get("prompt") != "login" || !q.Has("max_age") || q.Get("max_age") != "0" {
 		t.Fatalf("re-authentication sends the provider %v, want prompt=login and max_age=0", q)
+	}
+}
+
+// holdTokenRequests holds every token request until release is closed.
+type holdTokenRequests struct {
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (h *holdTokenRequests) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/token") {
+		h.reached <- struct{}{}
+		<-h.release
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// expiresBinding reports whether resp expires a sign-in binding cookie.
+func expiresBinding(resp *http.Response) bool {
+	return slices.ContainsFunc(resp.Cookies(), func(c *http.Cookie) bool {
+		return (c.Name == bindingCookie || c.Name == secureBindingCookie) && c.MaxAge < 0
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestOIDCCallbackRefusedForCapacityCanBeRetried(t *testing.T) {
+	const most = 64
+	hold := &holdTokenRequests{reached: make(chan struct{}, most), release: make(chan struct{})}
+	var released sync.Once
+	release := func() { released.Do(func() { close(hold.release) }) }
+	t.Cleanup(release)
+	h := startOIDCHub(t, "", Options{}, oidcrp.WithHTTPClient(&http.Client{Transport: hold}))
+	callback := func(path string, hdr map[string]string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, h.base+path, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Host = hostA
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := noRedirect.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return resp, err
+	}
+
+	// Callbacks are held at the provider until one finds the exchange cap
+	// full; that one is answered at once.
+	type answer struct {
+		resp *http.Response
+		err  error
+	}
+	var held []chan answer
+	var refused *http.Response
+	var refusedPath string
+	var refusedHdr map[string]string
+	for refused == nil {
+		if len(held) == most {
+			t.Fatalf("%d held callbacks and none refused for capacity", most)
+		}
+		path, hdr := h.startSignIn(hostA, ada, "", "")
+		done := make(chan answer, 1)
+		go func() {
+			resp, err := callback(path, hdr)
+			done <- answer{resp, err}
+		}()
+		select {
+		case <-hold.reached:
+			held = append(held, done)
+		case a := <-done:
+			if a.err != nil || a.resp.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("callback beyond the cap = %+v, want 503", a)
+			}
+			refused, refusedPath, refusedHdr = a.resp, path, hdr
+		}
+	}
+	if expiresBinding(refused) {
+		t.Fatalf("a callback refused for capacity expired its binding cookie: %v", refused.Cookies())
+	}
+
+	release()
+	for _, done := range held {
+		if a := <-done; a.err != nil || a.resp.StatusCode != http.StatusFound {
+			t.Fatalf("held callback = %+v, want 302", a)
+		}
+	}
+	// The browser reloads the same callback with the cookie it kept.
+	resp, err := callback(refusedPath, refusedHdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusFound || !slices.ContainsFunc(resp.Cookies(), func(c *http.Cookie) bool { return c.Name == SessionCookie && c.Value != "" }) {
+		t.Fatalf("retried callback = %d cookies %v, want 302 with a session cookie", resp.StatusCode, resp.Cookies())
+	}
+	// A spent sign-in is refused, and its binding is expired.
+	resp, err = callback(refusedPath, refusedHdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized || !expiresBinding(resp) {
+		t.Fatalf("replayed callback = %d cookies %v, want 401 expiring the binding cookie", resp.StatusCode, resp.Cookies())
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+func TestOIDCSignInWhoseAuditStallsIsUndoneWithinABound(t *testing.T) {
+	for _, stallRevoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoke stalls %v", stallRevoke), func(t *testing.T) {
+			shortenSignInAuditTimeout(t, 20*time.Millisecond)
+			st := &stalledAuditStore{Store: openTestStore(t), stallRevoke: stallRevoke}
+			h := startOIDCHub(t, "", Options{Store: st})
+			path, hdr := h.startSignIn(hostA, ada, "", "")
+			type result struct {
+				status int
+				body   string
+			}
+			done := make(chan result, 1)
+			go func() {
+				// h.call may not fail the test off its goroutine; the
+				// callback is a plain request.
+				req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, h.base+path, nil)
+				req.Host = hostA
+				for k, v := range hdr {
+					req.Header.Set(k, v)
+				}
+				resp, err := noRedirect.Do(req)
+				if err != nil {
+					done <- result{body: err.Error()}
+					return
+				}
+				b, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				done <- result{resp.StatusCode, string(b)}
+			}()
+			select {
+			case r := <-done:
+				if r.status != http.StatusServiceUnavailable || !strings.Contains(r.body, "audit-failed") {
+					t.Fatalf("callback with a stalled audit store = %d %s, want 503 audit-failed", r.status, r.body)
+				}
+			case <-time.After(2 * time.Second): // well under the real bound
+				t.Fatal("callback with a stalled audit store did not answer within the bound")
+			}
+			actors, revokes := st.seen()
+			if len(actors) != 1 || actors[0] != "oidc:ada" || revokes != 1 {
+				t.Fatalf("audit actors %v, revocations %d; want one oidc:ada audit attempt and one revocation", actors, revokes)
+			}
+			if !stallRevoke {
+				if s := h.sessions(); len(s) != 1 || s[0].RevokedAt == nil {
+					t.Fatalf("sessions = %+v, want the unaudited session revoked", s)
+				}
+			}
+		})
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#Optional OpenID Connect sign-in for people
+// @spec-ref: openspec/specs/lotan/web/spec.md#Human sessions expire and can be revoked
+func TestOIDCSessionStoreStallsReturnWithinBound(t *testing.T) {
+	type callResult struct {
+		status int
+		body   string
+	}
+	doBounded := func(t *testing.T, method, url, host string, hdr map[string]string, bound time.Duration) callResult {
+		t.Helper()
+		done := make(chan callResult, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go func() {
+			req, _ := http.NewRequestWithContext(ctx, method, url, nil)
+			req.Host = host
+			for k, v := range hdr {
+				req.Header.Set(k, v)
+			}
+			resp, err := noRedirect.Do(req)
+			if err != nil {
+				done <- callResult{body: err.Error()}
+				return
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			done <- callResult{resp.StatusCode, string(b)}
+		}()
+		select {
+		case res := <-done:
+			return res
+		case <-time.After(bound):
+			cancel()
+			t.Fatalf("%s %s did not answer within %v", method, url, bound)
+			return callResult{}
+		}
+	}
+
+	// Well under the real 3s bound, so only the shortened timeout answers in time.
+	const bound = 2 * time.Second
+
+	t.Run("stalled CreateSession returns 503", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t), stallCreate: true}
+		h := startOIDCHub(t, "", Options{Store: st})
+		path, hdr := h.startSignIn(hostA, ada, "", "")
+		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
+		if res.status != http.StatusServiceUnavailable || !strings.Contains(res.body, "unavailable") {
+			t.Fatalf("callback with stalled CreateSession = %d %s, want 503 unavailable", res.status, res.body)
+		}
+	})
+
+	t.Run("stalled LookupSessionByHash on callback and api", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t)}
+		h := startOIDCHub(t, "", Options{Store: st})
+		priorCookie := h.session(hostA, ada)
+		path, hdr := h.startSignIn(hostA, ada, "", "")
+		hdr["Cookie"] = hdr["Cookie"] + "; " + priorCookie
+
+		st.stallLookup = true
+		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
+		if res.status != http.StatusFound {
+			t.Fatalf("callback with stalled LookupSessionByHash = %d %s, want 302", res.status, res.body)
+		}
+		apiRes := doBounded(t, http.MethodGet, h.base+"/api/v1/clients", hostA, map[string]string{"Cookie": priorCookie}, bound)
+		if apiRes.status != http.StatusServiceUnavailable {
+			t.Fatalf("GET /api/v1/clients with stalled LookupSessionByHash = %d %s, want 503", apiRes.status, apiRes.body)
+		}
+	})
+
+	t.Run("stalled RevokeSessionByHash on callback and sign-out", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t)}
+		h := startOIDCHub(t, "", Options{Store: st})
+		priorCookie := h.session(hostA, ada)
+		path, hdr := h.startSignIn(hostA, ada, "", "")
+		hdr["Cookie"] = hdr["Cookie"] + "; " + priorCookie
+
+		st.stallRevokeHash = true
+		res := doBounded(t, http.MethodGet, h.base+path, hostA, hdr, bound)
+		if res.status != http.StatusFound {
+			t.Fatalf("callback with stalled RevokeSessionByHash = %d %s, want 302", res.status, res.body)
+		}
+		outRes := doBounded(t, http.MethodDelete, h.base+"/api/v1/auth/session", hostA, as(priorCookie, hostA), bound)
+		if outRes.status != http.StatusNoContent {
+			t.Fatalf("sign-out with stalled RevokeSessionByHash = %d %s, want 204", outRes.status, outRes.body)
+		}
+	})
+
+	t.Run("stalled GetSession keeps stream alive until absolute expiry", func(t *testing.T) {
+		shortenSignInStoreTimeout(t, 20*time.Millisecond)
+		st := &stalledSessionStore{Store: openTestStore(t)}
+		h := sessionStreamHub(t, Options{Store: st})
+		cookie := h.session(hostA, ada)
+		st.stallGet = true
+		stream := h.openStream(hostA, "/api/v1/events", as(cookie, hostA))
+		keepsStreaming(t, stream, "stalled GetSession keeps stream alive")
+		h.clock.advance(4*time.Hour + time.Minute)
+		streamEnds(t, stream, "past absolute expiry with stalled GetSession")
+	})
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#The admin token remains a fallback
+func TestAdminTokenUnaffectedByStalledSessionStore(t *testing.T) {
+	st := &stalledSessionStore{
+		Store:           openTestStore(t),
+		stallCreate:     true,
+		stallLookup:     true,
+		stallRevokeHash: true,
+		stallGet:        true,
+	}
+	h := startOIDCHub(t, "", Options{Store: st})
+	client := &http.Client{Timeout: 2 * time.Second}
+
+	// Admin-token sign-in succeeds and sets session cookie without touching session store.
+	resp := doReq(t, client, http.MethodPost, h.base+"/api/v1/auth/session", `{"token":"`+testToken+`"}`, nil)
+	if resp.StatusCode != http.StatusNoContent || len(resp.Cookies()) != 1 {
+		t.Fatalf("admin-token sign-in with stalled session store = %d cookies %v, want 204", resp.StatusCode, resp.Cookies())
+	}
+	adminCookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
+
+	// Admin-token bearer and cookie API calls succeed without touching session store.
+	for name, hdr := range map[string]map[string]string{
+		"bearer": {"Authorization": "Bearer " + testToken},
+		"cookie": {"Cookie": adminCookie},
+	} {
+		r := doReq(t, client, http.MethodGet, h.base+"/api/v1/clients", "", hdr)
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("admin %s GET /api/v1/clients with stalled session store = %d, want 200", name, r.StatusCode)
+		}
 	}
 }
