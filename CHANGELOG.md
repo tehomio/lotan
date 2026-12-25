@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.3](https://github.com/tehomio/lotan/compare/v0.27.2...v0.27.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **hub:** keep approved security rotations alive past the request ([#877](https://github.com/tehomio/lotan/issues/877)) ([fd1603e](https://github.com/tehomio/lotan/commit/fd1603ee785e6c80bb15f576b5000bd7fee646d3))
+
 ## [0.27.2](https://github.com/tehomio/lotan/compare/v0.27.1...v0.27.2) (2026-12-25)
 
 
