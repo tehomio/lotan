@@ -836,6 +836,57 @@ func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *te
 	}
 }
 
+// A never_unattended deploy bead needs a per-run approval even on an adapter
+// that would otherwise run unapproved (an unreadable bead counts as one), and
+// a deploy the executor refuses is never attributed to the blanket grant.
+func TestNeverUnattendedDeployBeadNeedsAPerRunApprovalUnderABlanketGrant(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	marker := filepath.Join(t.TempDir(), "deploys")
+	prog := filepath.Join(t.TempDir(), "deploy.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho shipped >> "+marker+"\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+		t.Fatal(err)
+	}
+	runs := func() int {
+		b, _ := os.ReadFile(marker)
+		return strings.Count(string(b), "shipped")
+	}
+	writer := newFakeBeadWriter(deployBead("ok-1"), deployBead("nu-1", beads.WithLabels([]string{"deploy", "destructive"})))
+	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+		"routine": {Command: []string{prog}},
+		"guarded": {Command: []string{prog}, NeverBlanket: true},
+	}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor,
+		Guardrails:        config.Guardrails{NeverUnattended: []string{"destructive"}},
+		DeployCommitCheck: func(context.Context, hubstore.Repo, string) error { return nil },
+		BeadWriters:       func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/deploy-auth", testToken, `{"noExpiry":true}`); code != http.StatusOK {
+		t.Fatalf("grant = %d %v", code, body)
+	}
+	deploy := func(adapter, bead, commit string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"`+adapter+`","beadId":"`+bead+`","deploySha":"`+commit+`"}`)
+	}
+
+	for _, bead := range []string{"nu-1", "gone-1"} {
+		if code, body := deploy("routine", bead, "aaa1111"); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 0 {
+			t.Fatalf("routine deploy of %s = %d %v (runs=%d), want 409 approval-required", bead, code, body, runs())
+		}
+	}
+	if code, body := deploy("guarded", "ok-1", "bbb2222"); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 0 {
+		t.Fatalf("never_blanket deploy under the grant = %d %v (runs=%d), want 409 approval-required", code, body, runs())
+	}
+	for _, r := range auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=deploy.exec") {
+		if field(t, jsonOf(t, r), "detail", "decidedBy") != nil || field(t, jsonOf(t, r), "detail", "grantId") != nil {
+			t.Fatalf("refused deploy audit = %v, want no blanket attribution", r)
+		}
+	}
+	if code, body := deploy("routine", "ok-1", "ccc3333"); code != http.StatusOK || runs() != 1 {
+		t.Fatalf("routine deploy of a clean bead = %d %v (runs=%d), want it run", code, body, runs())
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 // A card the deploy flow settled under a blanket grant is no person's
 // approval: the deploy route re-checks the live grant and the bead's label

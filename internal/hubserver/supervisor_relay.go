@@ -330,8 +330,9 @@ func (s *Service) supervisorConnected(supervisorID string) bool {
 }
 
 // SendSupervisorWake pushes wake as a SupervisorCommand{Wake} to every
-// connected supervisor allowed to see its repository, without waiting for a
-// reply: a wake is a notification, and a runtime that answers it is ignored.
+// connected supervisor allowed to see its repository, without blocking on a
+// reply: a wake is a notification. Each push's SupervisorAck is awaited in
+// the background and counted as the wake's outcome (see sendWake).
 // A repository wake (HubRepoId set) reaches a repository-scoped supervisor
 // only when its principal allows that repository (resolved through
 // ServiceOptions.RepoName; unresolvable means wildcard-scoped supervisors
@@ -402,7 +403,7 @@ func (s *Service) sendWake(ctx context.Context, wake *hubpb.SupervisorWake, allo
 		select {
 		case c.out <- msg:
 			sent++
-			go s.awaitWakeAck(c, id, ack, wake)
+			go s.awaitWakeAck(c, id, ack, cmd.GetWake())
 		case <-c.gone:
 			c.forget(id)
 			s.recordWake(c.id, wake, WakeOutcome{Status: WakeDropped, Reason: "the SupervisorConnect stream ended"})

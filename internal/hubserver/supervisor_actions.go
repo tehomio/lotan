@@ -2727,6 +2727,13 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			blanketChecked = true
 		}
 	}
+	// A never_unattended deploy bead needs a per-run approved record even
+	// when the adapter would run unapproved; a person's approval already is
+	// one, so its deploy skips the tracker read.
+	neverBlanket := false
+	if state != hubdeploy.ApprovalApproved {
+		neverBlanket = s.deployBeadNeverUnattended(repo, body.BeadID)
+	}
 	// Release ownership was read before the commit check, which may wait on
 	// git: an admin taking ownership meanwhile must still stop this deploy.
 	// An unreadable record refuses a non-admin caller (fail closed).
@@ -2774,16 +2781,22 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	req := hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
 		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
+		NeverBlanket: neverBlanket,
 	}
+	byBlanket := false
 	if blanket != nil {
 		req.BlanketAuth, req.BlanketGrantID = true, blanket.GrantID
-		if state != hubdeploy.ApprovalApproved && !rt.DeployHold {
-			detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
-		}
+		byBlanket = state != hubdeploy.ApprovalApproved && !rt.DeployHold
 	}
 	res, err := s.opts.Deployer.Execute(r.Context(), req)
-	if detail["decidedBy"] == supervisorflows.DeployDecidedByBlanket && body.BeadID != "" && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
-		s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
+	// The grant decided the deploy only when the executor ran it (or
+	// dispatched it): a refusal (approval required, lock held, ...) leaves
+	// no blanket attribution in the audit row or on the bead.
+	if byBlanket && (err == nil || errors.As(err, new(*hubdeploy.FailedError))) {
+		detail["decidedBy"], detail["grantId"] = supervisorflows.DeployDecidedByBlanket, blanket.GrantID
+		if body.BeadID != "" {
+			s.attestBlanketDeploy(r.Context(), repo, body, approval, *blanket, res)
+		}
 	}
 	var failed *hubdeploy.FailedError
 	switch {

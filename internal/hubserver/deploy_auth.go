@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -427,6 +428,30 @@ func BlanketDeployRefusal(ctx context.Context, st approvalLister, hubRepoID, bea
 		}
 	}
 	return "", nil
+}
+
+// deployBeadNeverUnattended reports whether the deploy bead carries one of
+// repo's never_unattended tokens, so the executor holds it to a per-run
+// approved record a blanket grant never waives. With tokens configured, an
+// unreadable bead counts as carrying one (fail closed); no bead or no
+// tokens is false.
+func (s *Server) deployBeadNeverUnattended(repo hubstore.Repo, bead string) bool {
+	bead = strings.TrimSpace(bead)
+	tokens := s.neverUnattendedTokens(repo)
+	if bead == "" || !slices.ContainsFunc(tokens, func(t string) bool { return strings.TrimSpace(t) != "" }) {
+		return false
+	}
+	bw, err := s.beadWriter(repo)
+	if err != nil {
+		s.log.Warn("deploy never_unattended check: tracker unavailable", "bead", bead, "err", err)
+		return true
+	}
+	rec, err := bw.Show(bead)
+	if err != nil {
+		s.log.Warn("deploy never_unattended check: bead unreadable", "bead", bead, "err", err)
+		return true
+	}
+	return supervisorflows.NeverUnattendedLabelToken(rec.Labels, tokens) != ""
 }
 
 // beadLabelGuardrail names why rec's labels keep it from unattended work in

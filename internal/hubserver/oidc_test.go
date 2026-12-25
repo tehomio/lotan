@@ -296,8 +296,10 @@ func TestOIDCViewerAndOperatorAreDeniedUnclassifiedRoutes(t *testing.T) {
 	vic := h.session(hostA, viewer)
 	op := h.session(hostA, ada)
 
-	if r, b := h.call(http.MethodGet, hostA, "/api/v1/supervisors", "", as(vic, hostA)); r.StatusCode != http.StatusOK {
-		t.Fatalf("viewer read = %d %s, want 200", r.StatusCode, b)
+	for _, path := range []string{"/api/v1/supervisors", "/api/v1/locks"} {
+		if r, b := h.call(http.MethodGet, hostA, path, "", as(vic, hostA)); r.StatusCode != http.StatusOK {
+			t.Fatalf("viewer read %s = %d %s, want 200", path, r.StatusCode, b)
+		}
 	}
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/api/v1/supervisors/heartbeat", `{"supervisorId":"by-viewer"}`},

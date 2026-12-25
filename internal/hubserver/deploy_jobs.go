@@ -323,7 +323,11 @@ func (s *Server) loadDeployJob(w http.ResponseWriter, r *http.Request, action st
 	c.job = job
 	c.ev.Repo = job.HubRepoID
 	if why := job.mismatch(claims); why != "" {
-		s.deny(w, r, c.ev, http.StatusForbidden, "deploy-workflow-mismatch", why)
+		// The audit row keeps which claim mismatched; the caller learns only
+		// that its token does not match the job.
+		ev := c.ev
+		ev.Reason = why
+		s.deny(w, r, ev, http.StatusForbidden, "deploy-workflow-mismatch", "the OIDC token does not match this deploy job's workflow")
 		return c, false
 	}
 	return c, true

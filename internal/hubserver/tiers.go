@@ -49,6 +49,8 @@ var viewerRoutes = map[string]bool{
 	"GET /api/v1/repos/{repoId}/release-runs":                true,
 	"GET /api/v1/repos/{repoId}/release-runs/{runId}":        true,
 	"GET /api/v1/repos/{repoId}/deploy-auth":                 true,
+	"GET /api/v1/repos/{repoId}/deploy-jobs/{jobId}":         true,
+	"GET /api/v1/locks":                                      true,
 	"GET /api/v1/repos/{repoId}/devops/summary":              true,
 	"GET /api/v1/repos/{repoId}/devops/series":               true,
 	"GET /api/v1/repos/{repoId}/devops/regressions":          true,

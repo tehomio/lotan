@@ -149,7 +149,11 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 	}
 	byID := make(map[string]hubstore.Drain, len(stored))
 	for _, d := range stored {
-		if _, measured := progress[d.BeadID]; !measured {
+		if v, measured := progress[d.BeadID]; measured {
+			// The tracker measure knows nothing of the hub's closeout hold;
+			// mirror the stored state so the entry and its progress agree.
+			v.HoldCloseout, v.HoldReason = d.HoldCloseout, d.HoldReason
+		} else {
 			order = append(order, d.BeadID)
 		}
 		byID[d.BeadID] = d

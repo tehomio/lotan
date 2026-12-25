@@ -403,7 +403,7 @@ func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
 // person drains the bead again.
 func TestDrainHoldIsAdminOnlyAndRemovalSuppressesReadmission(t *testing.T) {
 	ctx := context.Background()
-	st := openTestStore(t)
+	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
 	tracker := beads.NewFake()
 	tracker.Records = map[string]beads.Record{"e1": beads.Bead("e1", "epic one"), "e2": beads.Bead("e2", "epic two")}
@@ -430,13 +430,17 @@ func TestDrainHoldIsAdminOnlyAndRemovalSuppressesReadmission(t *testing.T) {
 			t.Fatalf("%s PUT hold = %d %v, want 403", name, code, body)
 		}
 	}
+	events, _ := openEvents(t, base, "/api/v1/events", testToken)
 	if code, body := apiJSON(t, http.MethodPut, hold, testToken, `{"holdCloseout":true,"reason":"manual-only"}`); code != http.StatusOK ||
 		body["holdCloseout"] != true || body["holdReason"] != "manual-only" {
 		t.Fatalf("admin PUT hold = %d %v, want 200 held", code, body)
 	}
+	awaitEvent(t, events, "drains", actionRepo)
 	if code, body := apiJSON(t, http.MethodGet, drains, sup, ""); code != http.StatusOK ||
-		field(t, jsonOf(t, body), "drains", 1, "holdCloseout") != true || field(t, jsonOf(t, body), "drains", 1, "holdReason") != "manual-only" {
-		t.Fatalf("GET drains = %d %v, want e1 shown held", code, body)
+		field(t, jsonOf(t, body), "drains", 1, "holdCloseout") != true || field(t, jsonOf(t, body), "drains", 1, "holdReason") != "manual-only" ||
+		field(t, jsonOf(t, body), "drains", 1, "progress", "holdCloseout") != true ||
+		field(t, jsonOf(t, body), "drains", 1, "progress", "holdReason") != "manual-only" {
+		t.Fatalf("GET drains = %d %v, want e1 and its progress shown held", code, body)
 	}
 	if code, body := apiJSON(t, http.MethodPut, drains+"/e2/hold", testToken, `{"holdCloseout":false}`); code != http.StatusOK || body["holdCloseout"] == true {
 		t.Fatalf("admin release = %d %v, want 200 unheld", code, body)

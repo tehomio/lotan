@@ -159,6 +159,9 @@ func validateFleetTarget(t *hubpb.FleetTarget) error {
 			// Only a host-config tuning key applies to the whole host; a
 			// lifecycle setting is per repository.
 			return fmt.Errorf("%w: host setting %s needs a repo (only host-config keys apply host-wide)", ErrFleetTarget, key)
+		case strings.TrimSpace(hs.GetRepo()) != "" && hostConfigSettingKeys[key]:
+			// A host-config key tunes the whole host, never one repository.
+			return fmt.Errorf("%w: host setting %s applies host-wide and takes no repo", ErrFleetTarget, key)
 		case hs.GetMinVersion() != "" && !validFleetVersion(hs.GetMinVersion()):
 			return fmt.Errorf("%w: host setting %s has an invalid min_version %q", ErrFleetTarget, hs.GetKey(), hs.GetMinVersion())
 		}
