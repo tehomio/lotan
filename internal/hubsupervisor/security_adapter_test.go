@@ -469,3 +469,44 @@ func TestSecurityRunKeepsTheLeakCardOfARepoItCouldNotCheck(t *testing.T) {
 		t.Fatal("a run that found no active leak left the card open")
 	}
 }
+
+func TestHubSecurityAdapterWiresReleaseTrainAndCardStatus(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: repoID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: true, HoldReason: "freeze", UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := &hubsupervisor.HubSecurityAdapter{Store: st}
+	targets, err := adapter.Targets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].TrainMode != hubstore.ModePatchOnly || !targets[0].ReleaseHold {
+		t.Fatalf("Targets = %+v, want TrainMode=%q ReleaseHold=true", targets, hubstore.ModePatchOnly)
+	}
+
+	if got, err := adapter.CardStatus(ctx, "missing-card"); err != nil || got != "" {
+		t.Fatalf("CardStatus(missing) = %q, %v; want empty, nil", got, err)
+	}
+	card := supervisorflows.SecurityApprovalCard{
+		ID: "sec-cve-card-1", Kind: security.SecurityCVEMergeApprovalKind,
+		Repo: repoID, TargetRef: "#10", Summary: "Merge fix PR #10", Details: `{"pr":10}`,
+	}
+	if err := adapter.EnsureCard(ctx, card); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: card.ID, Status: hubstore.ApprovalRejected, DecidedBy: "admin", Now: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := adapter.CardStatus(ctx, card.ID); err != nil || got != hubstore.ApprovalRejected {
+		t.Fatalf("CardStatus(rejected) = %q, %v; want %q, nil", got, err, hubstore.ApprovalRejected)
+	}
+}

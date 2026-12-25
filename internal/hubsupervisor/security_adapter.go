@@ -223,8 +223,25 @@ func (a *HubSecurityAdapter) Targets(ctx context.Context) ([]supervisorflows.Sec
 			Rules:      rules,
 		})
 		a.applyReleaseOwner(ctx, repo.HubRepoID, &out[len(out)-1])
+		a.applyReleaseTrain(ctx, repo.HubRepoID, &out[len(out)-1])
 	}
 	return out, nil
+}
+
+// applyReleaseTrain records the repository's release train mode and hold on
+// target. An unreadable record fails closed by setting ReleaseHold.
+func (a *HubSecurityAdapter) applyReleaseTrain(ctx context.Context, hubRepoID string, target *supervisorflows.SecurityTarget) {
+	trains, ok := a.Store.(ReleaseTrainReader)
+	if !ok {
+		return
+	}
+	rt, err := releaseTrain(ctx, trains, hubRepoID)
+	if err != nil {
+		target.ReleaseHold = true
+		return
+	}
+	target.TrainMode = rt.Mode
+	target.ReleaseHold = rt.ReleaseHold
 }
 
 // applyReleaseOwner records the repository's release owner state on target,
@@ -330,6 +347,22 @@ func (a *HubSecurityAdapter) FileSecurityBead(ctx context.Context, repoRef strin
 		return "", fmt.Errorf("security beads: creating bead: %s", security.ScrubText(err.Error(), 256))
 	}
 	return rec.ID, nil
+}
+
+// CardStatus returns the current status of approval card id, or "" when no
+// such card exists.
+func (a *HubSecurityAdapter) CardStatus(ctx context.Context, id string) (string, error) {
+	if a.Store == nil {
+		return "", errors.New("security approvals: store is not configured")
+	}
+	card, err := a.Store.GetApproval(ctx, id)
+	if errors.Is(err, hubstore.ErrApprovalNotFound) || errors.Is(err, hubstore.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return card.Status, nil
 }
 
 // EnsureCard implements supervisorflows.SecurityApprovals.
