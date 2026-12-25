@@ -149,7 +149,7 @@ WHERE hub_locks.expires_at <= excluded.acquired_at
 		}
 		return false, holder, nil
 	}
-	return false, Lock{}, nil
+	return false, Lock{}, fmt.Errorf("hubstore: acquire lock %q: retry limit exceeded", lock.LockKey)
 }
 
 func (s *sqlStore) RenewLock(ctx context.Context, lockKey, ownerKind, ownerID string, expiresAt time.Time) (bool, error) {

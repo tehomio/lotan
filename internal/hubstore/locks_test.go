@@ -102,7 +102,21 @@ func testLocksLifecycle(t *testing.T, s Store) {
 		t.Fatalf("AcquireLock(l2 while held) = (%v, %+v, %v), want refused with lease-1", ok, holder, err)
 	}
 
-	// Re-entrant acquisition by same owner renews expiry.
+	// Same OwnerID with a different OwnerKind is not treated as the same owner.
+	lSameIDDiffKind := Lock{
+		LockKey:    "tf-homelab",
+		OwnerKind:  LockOwnerDeploy,
+		OwnerID:    "lease-1",
+		HubRepoID:  "o/r1",
+		AcquiredAt: t0.Add(1 * time.Minute),
+		ExpiresAt:  t0.Add(11 * time.Minute),
+	}
+	ok, holder, err = s.AcquireLock(ctx, lSameIDDiffKind)
+	if err != nil || ok || holder.OwnerKind != LockOwnerLease || holder.OwnerID != "lease-1" {
+		t.Fatalf("AcquireLock(same OwnerID, different OwnerKind) = (%v, %+v, %v), want refused with lease/lease-1", ok, holder, err)
+	}
+
+	// Re-entrant acquisition by same owner renews expiry beyond original t0+10m to t0+20m.
 	l1Renew := Lock{
 		LockKey:    "tf-homelab",
 		OwnerKind:  LockOwnerLease,
@@ -115,16 +129,45 @@ func testLocksLifecycle(t *testing.T, s Store) {
 	if err != nil || !ok || !holder.ExpiresAt.Equal(t0.Add(20*time.Minute)) {
 		t.Fatalf("re-entrant AcquireLock = (%v, %+v, %v)", ok, holder, err)
 	}
+	// Observable proof of re-entrant renewal: competing owner at t0+15m (past original t0+10m) is still refused.
+	l2At15m := Lock{
+		LockKey:    "tf-homelab",
+		OwnerKind:  LockOwnerDeploy,
+		OwnerID:    "deploy-1",
+		HubRepoID:  "o/r1",
+		AcquiredAt: t0.Add(15 * time.Minute),
+		ExpiresAt:  t0.Add(25 * time.Minute),
+	}
+	ok, holder, err = s.AcquireLock(ctx, l2At15m)
+	if err != nil || ok || holder.OwnerKind != LockOwnerLease || holder.OwnerID != "lease-1" {
+		t.Fatalf("AcquireLock(l2 at t0+15m after re-entrant renew) = (%v, %+v, %v), want refused with lease-1", ok, holder, err)
+	}
 
-	// RenewLock succeeds for holder and returns false for non-holder or unknown key.
+	// RenewLock succeeds for holder and returns false for non-holder, wrong kind, or unknown key.
 	if renewed, err := s.RenewLock(ctx, "tf-homelab", LockOwnerDeploy, "deploy-1", t0.Add(30*time.Minute)); err != nil || renewed {
 		t.Fatalf("RenewLock(wrong owner) = (%v, %v), want (false, nil)", renewed, err)
+	}
+	if renewed, err := s.RenewLock(ctx, "tf-homelab", LockOwnerDeploy, "lease-1", t0.Add(30*time.Minute)); err != nil || renewed {
+		t.Fatalf("RenewLock(same OwnerID, wrong OwnerKind) = (%v, %v), want (false, nil)", renewed, err)
 	}
 	if renewed, err := s.RenewLock(ctx, "tf-homelab", LockOwnerLease, "lease-1", t0.Add(30*time.Minute)); err != nil || !renewed {
 		t.Fatalf("RenewLock(owner) = (%v, %v), want (true, nil)", renewed, err)
 	}
 	if renewed, err := s.RenewLock(ctx, "no-such-lock", LockOwnerLease, "lease-1", t0.Add(30*time.Minute)); err != nil || renewed {
 		t.Fatalf("RenewLock(missing) = (%v, %v), want (false, nil)", renewed, err)
+	}
+	// Observable proof of RenewLock: competing owner at t0+25m (past prior t0+20m) is still refused.
+	l2At25m := Lock{
+		LockKey:    "tf-homelab",
+		OwnerKind:  LockOwnerDeploy,
+		OwnerID:    "deploy-1",
+		HubRepoID:  "o/r1",
+		AcquiredAt: t0.Add(25 * time.Minute),
+		ExpiresAt:  t0.Add(35 * time.Minute),
+	}
+	ok, holder, err = s.AcquireLock(ctx, l2At25m)
+	if err != nil || ok || holder.OwnerKind != LockOwnerLease || holder.OwnerID != "lease-1" {
+		t.Fatalf("AcquireLock(l2 at t0+25m after RenewLock) = (%v, %+v, %v), want refused with lease-1", ok, holder, err)
 	}
 
 	// TTL expiry reclaim: at expires_at, another owner reclaims atomically.
