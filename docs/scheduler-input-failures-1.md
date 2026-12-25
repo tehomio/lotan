@@ -50,6 +50,12 @@ lotan questions
 lotan answer --run tevel-a1 --answer dev
 ```
 
+`lotan ask --admin-only` marks a question only an admin may answer (the
+`admin_only` key on `input.requested`): the hub refuses an operator's or
+viewer's answer to it, and the waiting `lotan ask` skips any answer whose role
+is not admin. A local `lotan answer` carries no role and counts as an admin's.
+The `lotan-deploy` "Approve this deploy?" gate always asks this way.
+
 A run with an unanswered question is never merged.
 
 ## Blocked runs

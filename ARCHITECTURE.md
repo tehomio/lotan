@@ -569,8 +569,11 @@ which journals the agent's lifetime and forwards signals.
   `max_age=0`; otherwise `403 step-up-required` points at
   `/api/v1/auth/oidc/login?reauth=1`. Admin tokens are never asked to step
   up. Only an admin's answer approves a deploy: `internal/hubclient` refuses
-  a non-admin answer to a question from a run that works a `deploy` bead, and
-  the deploy pane's `askApproved` (`internal/cli/supervisor_deploy_adapter.go`)
+  a non-admin answer to an admin-only question (`lotan ask --admin-only`,
+  which `lotan-deploy`'s "Approve this deploy?" gate uses on any bead or
+  none) and to any question from a run that works a `deploy` bead; the
+  worker's `FindAnswer` skips a non-admin answer to an admin-only question;
+  and the deploy pane's `askApproved` (`internal/cli/supervisor_deploy_adapter.go`)
   counts only a `yes` whose role is admin or empty (a local answer or an
   older hub). `auditHumanChange` writes an `api.request` row for every
   state-changing OIDC request whose handler audited nothing itself.
@@ -1811,9 +1814,11 @@ unavailable instead of running the agent unsandboxed.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.
-- `hubclient.Actions.Answer` refuses a non-admin answer to a run working a
-  `deploy` bead with `REFUSED`, and with `UNAVAILABLE` when the tracker cannot
-  say whether the bead is a deploy bead; a refusal journals nothing.
+- `hubclient.Actions.Answer` refuses a non-admin answer to an admin-only
+  question with `REFUSED` whatever the bead, and to a run working a `deploy`
+  bead with `REFUSED`, or `UNAVAILABLE` when the tracker cannot say whether
+  the bead is a deploy bead; a refusal journals nothing. `worker.FindAnswer`
+  and `WaitForAnswer` skip a non-admin answer to an admin-only question.
 - `lotan-server serve` refuses to start on an `--oidc-config` that names an
   unknown key, holds an invalid value, or points at a missing or empty client
   secret file; the error names the key, never the secret. Loading never

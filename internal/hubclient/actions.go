@@ -119,21 +119,13 @@ func registeredFleet(cfg config.Config) *fleets.Registration {
 	return &regs[0]
 }
 
-// roleAdmin is the hub role whose answers may approve a deploy.
-const roleAdmin = "admin"
-
-// adminRole reports whether a hub role counts as admin. An empty role (an
-// older hub) is admin, like the escalation answers.
-func adminRole(role string) bool {
-	role = strings.TrimSpace(role)
-	return role == "" || strings.EqualFold(role, roleAdmin)
-}
-
 // Answer records a human answer to a pending question, exactly as
 // `shachar answer` does, naming who answered (actor and role, set by the hub).
-// A non-admin answer to a question from a run that works a deploy bead is
-// refused, because the deploy pane gates on its first answer; the tracker
-// lookup that decides it fails closed. Refusals write nothing.
+// A non-admin answer to an admin-only question (`lotan ask --admin-only`, the
+// deploy approval gate) is refused whatever the bead, and so is a non-admin
+// answer to any question from a run that works a deploy bead, because the
+// deploy pane gates on its first answer; the tracker lookup that decides the
+// latter fails closed. Refusals write nothing.
 func (a *Actions) Answer(run, questionID, text, actor, role string) error {
 	if !config.ValidRunID(run) {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "invalid run id")
@@ -150,13 +142,18 @@ func (a *Actions) Answer(run, questionID, text, actor, role string) error {
 	if _, known := board.Runs[run]; run != config.SchedulerRunID && !known {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "unknown run")
 	}
-	pending := slices.ContainsFunc(board.PendingQuestions(), func(pq model.PendingQuestion) bool {
+	pending := board.PendingQuestions()
+	i := slices.IndexFunc(pending, func(pq model.PendingQuestion) bool {
 		return pq.RunID == run && pq.Question.ID == questionID
 	})
-	if !pending {
+	if i < 0 {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "question is not pending")
 	}
-	if !adminRole(role) && run != config.SchedulerRunID {
+	admin := events.AdminAnswerRole(role)
+	if !admin && pending[i].Question.AdminOnly {
+		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "answering an admin-only question needs an admin")
+	}
+	if !admin && run != config.SchedulerRunID {
 		if err := a.refuseDeployAnswer(board.Runs[run].BeadID); err != nil {
 			return err
 		}

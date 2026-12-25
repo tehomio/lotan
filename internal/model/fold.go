@@ -1680,6 +1680,8 @@ func foldInputRequested(state RunState, record events.Event, data map[string]any
 		Actor:   actor,
 		Options: elemStringList(data["options"]),
 		AskedAt: record.TS,
+		// Only a JSON true marks the question admin-only.
+		AdminOnly: data[events.InputRequestedAdminOnlyKey] == true,
 	})
 	return state
 }

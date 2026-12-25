@@ -523,11 +523,14 @@ reauth_window = "15m"                           # default 15m
   it cannot pose as an admin's answer), and it authorizes no merge, deploy,
   release, token or other privileged action; those still need an admin to
   decide the approval card. An answer to a worker question carries the
-  answering person and role the same way. An operator cannot answer a question
-  from a run that works a deploy bead: the client refuses it (`409 refused`, or
-  `503 unavailable` when the tracker cannot say whether the bead is a deploy
-  bead), writes nothing, and the question stays pending for an admin. An
-  operator's answer never approves a deploy. Keep `roles.operator` empty until
+  answering person and role the same way. An operator cannot answer an
+  admin-only question (`lotan ask --admin-only`, which the `lotan-deploy`
+  "Approve this deploy?" gate uses for every deploy, with or without a deploy
+  bead) nor any question from a run that works a deploy bead: the client
+  refuses it (`409 refused`, or `503 unavailable` when the tracker cannot say
+  whether the bead is a deploy bead), writes nothing, and the question stays
+  pending for an admin. The asking worker also ignores a non-admin answer to
+  an admin-only question, so an operator's answer never approves a deploy. Keep `roles.operator` empty until
   the hub, every supervisor and every client are upgraded, since an older
   supervisor ignores the marker and steers on an operator's answer as before,
   and an older hub or client sends or records no role, which counts as an

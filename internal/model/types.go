@@ -54,6 +54,10 @@ type Question struct {
 	// answer or a line written before they existed, which reads as admin.
 	AnsweredBy   string
 	AnsweredRole string
+	// AdminOnly marks a question only an admin may answer (`lotan ask
+	// --admin-only`), folded from events.InputRequestedAdminOnlyKey; a
+	// missing or non-true value is false.
+	AdminOnly bool
 }
 
 // Pending reports whether this question is still waiting for an answer.

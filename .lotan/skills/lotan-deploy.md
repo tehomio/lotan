@@ -72,7 +72,7 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
   - Report `deploy.approved` with `grant_id` (`python3 .lotan/scripts/report_position.py deploy.approved "bead=<id> grant_id=<grant_id>" || true`).
   - Skip the yes/no `lotan ask` (waiving a `dangerous` `blast_radius`) and proceed immediately to `execute-verify`.
   - A blanket grant never waives `never_unattended`, never stands in for a person on a `needs-human` or `needs-spec` bead (including `needs-human:<x>` and `needs-spec:<x>`), and never covers an ad-hoc deploy: when `bead` is not set, or carries one of those labels, ask as below even under an effective grant.
-- **Otherwise (`effective: false` — `none`, `expired`, `revoked`, or `unavailable` — or no `bead` (ad-hoc), or a `never_unattended`, `needs-human` or `needs-spec` bead, including `needs-human:<x>`/`needs-spec:<x>`):** fall through to the normal single yes/no gate: show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --question "<plan>" --option yes --option no` when `$LOTAN_RUN` is set (never plain text); else ask in conversation.
+- **Otherwise (`effective: false` — `none`, `expired`, `revoked`, or `unavailable` — or no `bead` (ad-hoc), or a `never_unattended`, `needs-human` or `needs-spec` bead, including `needs-human:<x>`/`needs-spec:<x>`):** fall through to the normal single yes/no gate: show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --admin-only --question "<plan>" --option yes --option no` when `$LOTAN_RUN` is set (never plain text); else ask in conversation.
 - On **"yes"**: proceed immediately to `execute-verify`.
 - On **"no"**: stop as under Stop conditions.
 

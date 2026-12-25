@@ -10,7 +10,10 @@
 // or old journals start meaning something new.
 package events
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // Actor constants: who wrote a journal line. The string values are
 // written to the journal as is.
@@ -1009,6 +1012,24 @@ const (
 	// role of who answered: admin, operator or viewer.
 	InputAnsweredRoleKey = "role"
 )
+
+// InputRequestedAdminOnlyKey is the optional input.requested data key that
+// marks a question only an admin may answer (`lotan ask --admin-only`, the
+// deploy approval gate). Absent or not true reads as false.
+const InputRequestedAdminOnlyKey = "admin_only"
+
+// RoleAdmin is the hub role whose answers may approve a deploy or answer an
+// admin-only question.
+const RoleAdmin = "admin"
+
+// AdminAnswerRole reports whether an answerer's hub role (the
+// InputAnsweredRoleKey value) counts as admin. An empty role (a local answer,
+// or an older hub) is admin; otherwise the role must be RoleAdmin, ignoring
+// case and surrounding space.
+func AdminAnswerRole(role string) bool {
+	role = strings.TrimSpace(role)
+	return role == "" || strings.EqualFold(role, RoleAdmin)
+}
 
 // Note is a free-text journal entry; the scheduler's created-workspace note
 // also carries binding keys (see internal/scheduler/workertabs.go).

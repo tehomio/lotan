@@ -26,6 +26,7 @@ pass[0].questions[0].answer nil
 pass[0].questions[0].answered_at str ""
 pass[0].questions[0].answered_by str ""
 pass[0].questions[0].answered_role str ""
+pass[0].questions[0].admin_only bool false
 pass[0].ignored_beads seq len=0
 pass[0].bead_attempts seq len=0
 pass[0].focuses seq len=0
@@ -127,6 +128,7 @@ pass[0].pending_questions()[0].answer nil
 pass[0].pending_questions()[0].answered_at str ""
 pass[0].pending_questions()[0].answered_by str ""
 pass[0].pending_questions()[0].answered_role str ""
+pass[0].pending_questions()[0].admin_only bool false
 pass[0].prompts_seen_for() struct PromptsSeen
 pass[0].prompts_seen_for().domain str "rust"
 pass[0].prompts_seen_for().supervisor str ""
@@ -161,6 +163,7 @@ pass[1].questions[0].answer nil
 pass[1].questions[0].answered_at str ""
 pass[1].questions[0].answered_by str ""
 pass[1].questions[0].answered_role str ""
+pass[1].questions[0].admin_only bool false
 pass[1].ignored_beads seq len=0
 pass[1].bead_attempts seq len=0
 pass[1].focuses seq len=0
@@ -262,6 +265,7 @@ pass[1].pending_questions()[0].answer nil
 pass[1].pending_questions()[0].answered_at str ""
 pass[1].pending_questions()[0].answered_by str ""
 pass[1].pending_questions()[0].answered_role str ""
+pass[1].pending_questions()[0].admin_only bool false
 pass[1].prompts_seen_for() struct PromptsSeen
 pass[1].prompts_seen_for().domain str ""
 pass[1].prompts_seen_for().supervisor str ""
@@ -296,6 +300,7 @@ pass[2].questions[0].answer nil
 pass[2].questions[0].answered_at str ""
 pass[2].questions[0].answered_by str ""
 pass[2].questions[0].answered_role str ""
+pass[2].questions[0].admin_only bool false
 pass[2].ignored_beads seq len=0
 pass[2].bead_attempts seq len=0
 pass[2].focuses seq len=0
@@ -397,6 +402,7 @@ pass[2].pending_questions()[0].answer nil
 pass[2].pending_questions()[0].answered_at str ""
 pass[2].pending_questions()[0].answered_by str ""
 pass[2].pending_questions()[0].answered_role str ""
+pass[2].pending_questions()[0].admin_only bool false
 pass[2].prompts_seen_for() struct PromptsSeen
 pass[2].prompts_seen_for().domain str "nobody"
 pass[2].prompts_seen_for().supervisor str ""

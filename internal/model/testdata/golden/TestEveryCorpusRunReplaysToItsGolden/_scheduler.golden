@@ -26,6 +26,7 @@ pass[0].questions[0].answer nil
 pass[0].questions[0].answered_at str ""
 pass[0].questions[0].answered_by str ""
 pass[0].questions[0].answered_role str ""
+pass[0].questions[0].admin_only bool false
 pass[0].questions[1] struct Question
 pass[0].questions[1].id str "sq2"
 pass[0].questions[1].text str "which?"
@@ -36,6 +37,7 @@ pass[0].questions[1].answer str ""
 pass[0].questions[1].answered_at str "2026-07-28T12:02:00+00:00"
 pass[0].questions[1].answered_by str ""
 pass[0].questions[1].answered_role str ""
+pass[0].questions[1].admin_only bool false
 pass[0].ignored_beads seq len=6
 pass[0].ignored_beads[0] str "mol-b"
 pass[0].ignored_beads[1] str "shared"
@@ -225,6 +227,7 @@ pass[0].pending_questions()[0].answer nil
 pass[0].pending_questions()[0].answered_at str ""
 pass[0].pending_questions()[0].answered_by str ""
 pass[0].pending_questions()[0].answered_role str ""
+pass[0].pending_questions()[0].admin_only bool false
 pass[0].prompts_seen_for() struct PromptsSeen
 pass[0].prompts_seen_for().domain str "rust"
 pass[0].prompts_seen_for().supervisor str "1.5"
@@ -259,6 +262,7 @@ pass[1].questions[0].answer nil
 pass[1].questions[0].answered_at str ""
 pass[1].questions[0].answered_by str ""
 pass[1].questions[0].answered_role str ""
+pass[1].questions[0].admin_only bool false
 pass[1].questions[1] struct Question
 pass[1].questions[1].id str "sq2"
 pass[1].questions[1].text str "which?"
@@ -269,6 +273,7 @@ pass[1].questions[1].answer str ""
 pass[1].questions[1].answered_at str "2026-07-28T12:02:00+00:00"
 pass[1].questions[1].answered_by str ""
 pass[1].questions[1].answered_role str ""
+pass[1].questions[1].admin_only bool false
 pass[1].ignored_beads seq len=6
 pass[1].ignored_beads[0] str "mol-b"
 pass[1].ignored_beads[1] str "shared"
@@ -458,6 +463,7 @@ pass[1].pending_questions()[0].answer nil
 pass[1].pending_questions()[0].answered_at str ""
 pass[1].pending_questions()[0].answered_by str ""
 pass[1].pending_questions()[0].answered_role str ""
+pass[1].pending_questions()[0].admin_only bool false
 pass[1].prompts_seen_for() struct PromptsSeen
 pass[1].prompts_seen_for().domain str ""
 pass[1].prompts_seen_for().supervisor str "hash-legacy"
@@ -492,6 +498,7 @@ pass[2].questions[0].answer nil
 pass[2].questions[0].answered_at str ""
 pass[2].questions[0].answered_by str ""
 pass[2].questions[0].answered_role str ""
+pass[2].questions[0].admin_only bool false
 pass[2].questions[1] struct Question
 pass[2].questions[1].id str "sq2"
 pass[2].questions[1].text str "which?"
@@ -502,6 +509,7 @@ pass[2].questions[1].answer str ""
 pass[2].questions[1].answered_at str "2026-07-28T12:02:00+00:00"
 pass[2].questions[1].answered_by str ""
 pass[2].questions[1].answered_role str ""
+pass[2].questions[1].admin_only bool false
 pass[2].ignored_beads seq len=6
 pass[2].ignored_beads[0] str "mol-b"
 pass[2].ignored_beads[1] str "shared"
@@ -691,6 +699,7 @@ pass[2].pending_questions()[0].answer nil
 pass[2].pending_questions()[0].answered_at str ""
 pass[2].pending_questions()[0].answered_by str ""
 pass[2].pending_questions()[0].answered_role str ""
+pass[2].pending_questions()[0].admin_only bool false
 pass[2].prompts_seen_for() struct PromptsSeen
 pass[2].prompts_seen_for().domain str "nobody"
 pass[2].prompts_seen_for().supervisor str ""

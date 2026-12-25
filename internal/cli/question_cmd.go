@@ -110,6 +110,7 @@ type askFlags struct {
 	options   multiString
 	noWait    bool
 	timeout   trackedFloat
+	adminOnly bool
 }
 
 func runAskSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -129,6 +130,7 @@ func parseAskFlags(argv []string, stdout, stderr io.Writer) (askFlags, int, bool
 	fs.Var(&values.options, "option", "repeatable suggested answer")
 	fs.BoolVar(&values.noWait, "no-wait", false, "record and return the question id")
 	fs.Var(&values.timeout, "timeout", "seconds to wait for an answer")
+	fs.BoolVar(&values.adminOnly, "admin-only", false, "only an admin may answer (deploy approval)")
 	// `ask` declares no positional. pflag parses options wherever they sit, so
 	// the required-flag check below sees them whatever order they were given.
 	if code, ok := parseSubcommand(fs, argv, askUsage, stdout, stderr); !ok {
@@ -157,7 +159,11 @@ func executeAsk(values askFlags, opts options, stdout, stderr io.Writer) int {
 		return questionError(stderr, err)
 	}
 	st := store.New(cfg, questionClock)
-	questionID, err := worker.Ask(st.JournalPath(runID), runID, values.question.value, actor, []string(values.options), questionClock)
+	ask := worker.Ask
+	if values.adminOnly {
+		ask = worker.AskAdminOnly
+	}
+	questionID, err := ask(st.JournalPath(runID), runID, values.question.value, actor, []string(values.options), questionClock)
 	if err != nil {
 		return questionError(stderr, err)
 	}
@@ -296,7 +302,7 @@ func answerQuestionID(st *store.Store, runID, explicit string) (string, error) {
 }
 
 func askUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [options] ask [--run RUN] [--scheduler] --question QUESTION [--option OPTION] [--no-wait] [--timeout SECONDS]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s [options] ask [--run RUN] [--scheduler] --question QUESTION [--option OPTION] [--no-wait] [--timeout SECONDS] [--admin-only]\n\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "Request human input; waits for an answer unless --no-wait is set."); err != nil {
