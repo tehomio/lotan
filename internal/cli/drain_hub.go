@@ -325,9 +325,10 @@ func (h *hubDrains) list(only string, status bool) int {
 	if _, _, err := h.call(http.MethodGet, h.drainsPath(), nil, &list); err != nil {
 		return h.fail(err)
 	}
+	allDrains := list.GetDrains()
 	if only != "" {
-		kept := list.GetDrains()[:0]
-		for _, d := range list.GetDrains() {
+		var kept []*hubpb.HubDrainEntry
+		for _, d := range allDrains {
 			if d.GetBeadId() == only {
 				kept = append(kept, d)
 			}
@@ -401,7 +402,7 @@ func (h *hubDrains) list(only string, status bool) int {
 	}
 	_, _ = fmt.Fprintln(h.stdout, term.ScrubTerminalText(strings.Join(lines, "\n")))
 	if status {
-		if idleLine := drainstatus.FleetIdleLine(h.idleWaitReasons(list.GetDrains())); idleLine != "" {
+		if idleLine := drainstatus.FleetIdleLine(h.idleWaitReasons(allDrains)); idleLine != "" {
 			_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(idleLine))
 		}
 	}
@@ -422,8 +423,20 @@ func (h *hubDrains) idleWaitReasons(drains []*hubpb.HubDrainEntry) []string {
 	if !drainstatus.FleetIdleCandidate(entries) {
 		return nil
 	}
-	activeInProgress, extra := h.queryHubIdleDecisions()
+	activeInProgress, clientsReadable, extra := h.queryHubIdleDecisions()
+	if !clientsReadable && !allUnfinishedWedged(entries) {
+		return nil
+	}
 	return drainstatus.IdleWaitReasons(entries, activeInProgress, extra)
+}
+
+func allUnfinishedWedged(entries []drainstatus.Entry) bool {
+	for _, e := range entries {
+		if !e.Done && !e.Wedged {
+			return false
+		}
+	}
+	return true
 }
 
 func hubDrainEntryToStatus(d *hubpb.HubDrainEntry) drainstatus.Entry {
@@ -447,15 +460,17 @@ func hubDrainEntryToStatus(d *hubpb.HubDrainEntry) drainstatus.Entry {
 	return e
 }
 
-func (h *hubDrains) queryHubIdleDecisions() (activeInProgress bool, decisions []string) {
+func (h *hubDrains) queryHubIdleDecisions() (activeInProgress, clientsReadable bool, decisions []string) {
 	var clients hubpb.ClientList
 	if _, _, err := h.call(http.MethodGet, "/api/v1/clients", nil, &clients); err == nil {
+		clientsReadable = true
 		for _, c := range clients.GetClients() {
 			if c.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_LIVE || !hubClientMatchesRepo(c, h.repoID) {
 				continue
 			}
 			var state hubpb.RepoState
 			if _, _, err := h.call(http.MethodGet, "/api/v1/clients/"+url.PathEscape(c.GetClientId())+"/state", nil, &state); err != nil {
+				clientsReadable = false
 				continue
 			}
 			fleet := state.GetBoard().GetFleet()
@@ -480,7 +495,7 @@ func (h *hubDrains) queryHubIdleDecisions() (activeInProgress bool, decisions []
 		}
 	}
 	if activeInProgress {
-		return true, nil
+		return true, clientsReadable, nil
 	}
 	var supervisors hubpb.SupervisorList
 	if _, _, err := h.call(http.MethodGet, "/api/v1/supervisors", nil, &supervisors); err == nil {
@@ -502,7 +517,7 @@ func (h *hubDrains) queryHubIdleDecisions() (activeInProgress bool, decisions []
 			}
 		}
 	}
-	return false, decisions
+	return false, clientsReadable, decisions
 }
 
 func hubClientMatchesRepo(c *hubpb.ClientInfo, repoID string) bool {

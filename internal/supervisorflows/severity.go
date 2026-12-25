@@ -166,15 +166,28 @@ func IsOwnerDecisionKind(flow, kind, suggestedAction string) bool {
 // Subject names what an escalation is about, so one subject appears once
 // however many wakes, kinds or head SHAs concern it. A worker question
 // (flow "question", kind "worker-question") keys on "<repo>|question|<target>"
-// so it never merges into an unrelated bead or epic escalation and preserves
-// its own text. Otherwise, in order: the pull request ("<repo>|pr|#N"; "#N",
-// "N" and FactPR all name the same PR), the bead ("<repo>|bead|<id>", from
-// FactBead or FactEpic), the alert ("<repo>|alert|<key>", from FactAlertKey),
-// else "<repo>|<flow>|<kind>|<target>". The repo always separates subjects.
+// and any other owner-decision escalation (IsOwnerDecisionKind) keys on
+// "<repo>|owner-decision|<kind>|<target>" so it never merges into an unrelated
+// bead or epic escalation, keeps its own text, and is not silenced by an answer
+// to a different escalation about the same bead. Otherwise, in order: the pull
+// request ("<repo>|pr|#N"; "#N", "N" and FactPR all name the same PR), the bead
+// ("<repo>|bead|<id>", from FactBead or FactEpic), the alert
+// ("<repo>|alert|<key>", from FactAlertKey), else
+// "<repo>|<flow>|<kind>|<target>". The repo always separates subjects.
 func Subject(flow, kind, repo, target string, facts map[string]any) string {
 	repo = strings.TrimSpace(repo)
 	if normWord(flow) == "question" && normWord(kind) == "worker-question" {
 		return repo + "|question|" + strings.TrimSpace(target)
+	}
+	if IsOwnerDecisionKind(flow, kind, factString(facts, "suggested_action")) {
+		id := strings.TrimSpace(target)
+		if id == "" {
+			id = factString(facts, FactBead)
+		}
+		if id == "" {
+			id = factString(facts, FactEpic)
+		}
+		return strings.Join([]string{repo, "owner-decision", normWord(kind), id}, "|")
 	}
 	switch {
 	case prRef(target, facts) != "":

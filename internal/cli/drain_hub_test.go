@@ -441,4 +441,54 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisionsHub(t *testing.T) {
 			t.Fatalf("active in-progress hub worker must omit fleet-idle line:\n%s", stdout.String())
 		}
 	})
+
+	t.Run("filtered hub drain status judges fleet idleness across all active drains", func(t *testing.T) {
+		srv := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{
+				{
+					BeadId: "A", Kind: "epic",
+					Progress: &hubpb.DrainView{
+						Id: "A", Kind: "epic", Priority: 1, Total: 1, Closed: 0, Workable: 0,
+						NeedsHuman: []string{"a-held"}, Wedged: true,
+					},
+				},
+				{
+					BeadId: "B", Kind: "epic",
+					Progress: &hubpb.DrainView{
+						Id: "B", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 2,
+					},
+				},
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h.list("A", true); code != exitOK {
+			t.Fatalf("list(A, status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("filtered hub status A must omit fleet-idle line while drain B has workable work:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("hub fallback omits fleet idle line when endpoints fail and drain is not wedged", func(t *testing.T) {
+		srv := testHubDrainsServer(t, &hubpb.HubDrainList{
+			HubRepoId: "acme/app",
+			Drains: []*hubpb.HubDrainEntry{{
+				BeadId: "ep-1", Kind: "epic",
+				Progress: &hubpb.DrainView{
+					Id: "ep-1", Kind: "epic", Priority: 1, Total: 2, Closed: 0, Workable: 0,
+					NeedsHuman: []string{"ep-1.1"}, Wedged: false,
+				},
+			}},
+		})
+		var stdout, stderr bytes.Buffer
+		h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+		if code := h.list("", true); code != exitOK {
+			t.Fatalf("list(status=true) = %d, stderr=%q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "the fleet is idle, it waits for:") {
+			t.Fatalf("unwedged hub fallback must omit fleet-idle line when live endpoints are unreadable:\n%s", stdout.String())
+		}
+	})
 }

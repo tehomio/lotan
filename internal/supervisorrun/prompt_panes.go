@@ -275,7 +275,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 			delete(r.pushedQuestions, key)
 			continue
 		}
-		if pq.fresh || !resolvable(key) {
+		if pq.fresh || !resolvable(key) || (pq.q.ClientID != "" && unreadableRepos[pq.q.ClientID]) {
 			q := pq.q
 			if _, exists := desired[key]; !exists {
 				desired[key] = promptItem{kind: promptKindQuestion, name: "lotan ask " + q.RunID, q: &q}

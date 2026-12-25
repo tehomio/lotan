@@ -194,4 +194,21 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 	if qSubj == beadSubj {
 		t.Fatalf("question subject %q collided with bead subject %q", qSubj, beadSubj)
 	}
+	for _, tc := range []struct {
+		flow, kind, target string
+		facts              map[string]any
+		want               string
+	}{
+		{UnblockFlowName, WakeParkedNeedsHuman, "lotan-1", map[string]any{FactBead: "lotan-1"}, "tehomio/lotan|owner-decision|parked-needs-human|lotan-1"},
+		{UnblockFlowName, WakeBlockerHeld, "lotan-blk", map[string]any{FactBead: "lotan-1"}, "tehomio/lotan|owner-decision|blocker-held|lotan-blk"},
+		{"supervisor", "cost-gate", "lotan-1", map[string]any{FactBead: "lotan-1", "suggested_action": OwnerDecisionAction}, "tehomio/lotan|owner-decision|cost-gate|lotan-1"},
+	} {
+		got := Subject(tc.flow, tc.kind, "tehomio/lotan", tc.target, tc.facts)
+		if got != tc.want {
+			t.Errorf("Subject(%q, %q, %q) = %q, want %q", tc.flow, tc.kind, tc.target, got, tc.want)
+		}
+		if got == beadSubj {
+			t.Errorf("owner-decision subject %q collided with bead subject %q", got, beadSubj)
+		}
+	}
 }

@@ -215,4 +215,44 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisions(t *testing.T) {
 			t.Fatalf("active working run should suppress fleet-idle line:\n%s", got)
 		}
 	})
+
+	t.Run("filtered drain status judges fleet idleness across all active drains", func(t *testing.T) {
+		opts := drainOptions(t, "drains")
+		fake := drainFake(t)
+		fake.ChildrenByParent["A"] = []beads.Record{
+			beads.Bead("a-held", "Held bead", beads.WithStatus(beads.StatusBlocked), beads.WithLabels([]string{"needs-human"})),
+		}
+		fake.Statuses["a-held"] = beads.StatusBlocked
+		fake.ChildrenByParent["B"] = []beads.Record{
+			beads.Bead("b-open", "Workable bead", beads.WithStatus(beads.StatusOpen)),
+		}
+		fake.Statuses["b-open"] = beads.StatusOpen
+		mustDrain(t, opts, "add", "A")
+		mustDrain(t, opts, "add", "B")
+
+		if got := mustDrain(t, opts, "status", "A"); strings.Contains(got, "the fleet is idle, it waits for:") {
+			t.Fatalf("filtered status A must omit fleet-idle line while drain B has workable work:\n%s", got)
+		}
+		jsonOpts := opts
+		jsonOpts.json = true
+		var report drainstatus.Report
+		if err := json.Unmarshal([]byte(mustDrain(t, jsonOpts, "status", "A")), &report); err != nil {
+			t.Fatalf("drain status A --json: %v", err)
+		}
+		if len(report.Entries) != 1 || report.Entries[0].ID != "A" {
+			t.Fatalf("filtered JSON entries = %+v, want only A", report.Entries)
+		}
+		if len(report.IdleWaitingFor) != 0 {
+			t.Fatalf("filtered JSON idle_waiting_for = %#v, want empty while drain B is workable", report.IdleWaitingFor)
+		}
+
+		// Once B has no workable work left, filtered status A reports the idle fleet.
+		fake.ChildrenByParent["B"] = []beads.Record{
+			beads.Bead("b-open", "Workable bead", beads.WithStatus(beads.StatusClosed)),
+		}
+		fake.Statuses["b-open"] = beads.StatusClosed
+		if got := mustDrain(t, opts, "status", "A"); !strings.Contains(got, "the fleet is idle, it waits for: a-held (needs-human)\n") {
+			t.Fatalf("filtered status A should report fleet idle once all drains have 0 workable:\n%s", got)
+		}
+	})
 }

@@ -74,15 +74,13 @@ func (c focusContext) refuseNotDrain(id string, entries []drains.Entry, spellEmp
 
 // drainStatus measures the folded entries, or the one entry named id.
 func (c focusContext) drainStatus(id string) int {
-	entries := drains.Entries(c.board)
+	allEntries := drains.Entries(c.board)
 	if id != "" {
-		only, ok := drainEntriesFor(id, entries)
-		if !ok {
-			return c.refuseNotDrain(id, entries, false)
+		if _, ok := drainEntriesFor(id, allEntries); !ok {
+			return c.refuseNotDrain(id, allEntries, false)
 		}
-		entries = only
 	}
-	report, err := drainstatus.Measure(entries, string(c.cfg.SelectionMode()), newAdmissionBeads(c.cfg))
+	report, err := drainstatus.Measure(allEntries, string(c.cfg.SelectionMode()), newAdmissionBeads(c.cfg))
 	if err != nil {
 		return admissionError(c.stderr, err)
 	}
@@ -91,6 +89,15 @@ func (c focusContext) drainStatus(id string) int {
 		boardHasWorkingRun(c.board),
 		boardDecisionReasons(c.board),
 	)
+	if id != "" {
+		filtered := make([]drainstatus.Entry, 0, 1)
+		for _, entry := range report.Entries {
+			if entry.ID == id {
+				filtered = append(filtered, entry)
+			}
+		}
+		report.Entries = filtered
+	}
 	report.DeployAuth = drainstatus.NewDeployAuth(c.board.DeployAuth, deployAuthNow(), false, "")
 	return c.emitDrainStatus(report)
 }

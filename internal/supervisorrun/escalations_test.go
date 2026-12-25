@@ -431,3 +431,76 @@ func TestEscalationTriageExtendsOnceAndEscalatePromotes(t *testing.T) {
 		t.Errorf("escalating a needs_decision record = %v, want a no-op", err)
 	}
 }
+
+func TestSeedEscalationOwnerDecisionIsolatedFromBeadSubject(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	now := clock.Now()
+	parkWake := supervisorflows.ParkedNeedsHumanWake("hub:acme/app", "acme/app", supervisorflows.UnblockParked{
+		Bead:   "b-1",
+		RunID:  "run-1",
+		Reason: "needs waiver approval",
+	})
+
+	// (a) ParkedNeedsHumanWake must not merge into an existing unrelated escalation on the same bead.
+	st := &RuntimeState{}
+	exhaustWake := supervisorflows.WakeException{
+		Flow:     supervisorflows.UnblockFlowName,
+		Kind:     supervisorflows.WakeNonTransientExhaustion,
+		Severity: supervisorflows.WakeEscalate,
+		Repo:     "acme/app",
+		Target:   "run-1",
+		Summary:  "run-1 exhausted retries",
+		Facts:    map[string]any{supervisorflows.FactBead: "b-1"},
+		DedupKey: "unblock|non-transient-exhaustion|c1|run-1",
+	}
+	seedEscalation(st, exhaustWake, true, now, time.Time{})
+	res := seedEscalation(st, parkWake, true, now, time.Time{})
+	if res.Quiet || len(st.Escalations) != 2 {
+		t.Fatalf("after seeding parked wake alongside bead escalation: res=%+v count=%d, want 2 open escalations", res, len(st.Escalations))
+	}
+	parkRec := st.Escalations[1]
+	if parkRec.Kind != supervisorflows.WakeParkedNeedsHuman || !parkRec.NeedsDecision() || !strings.Contains(parkRec.Summary, "needs waiver approval") {
+		t.Fatalf("parked escalation = %+v, want needs_decision parked-needs-human with its own summary", parkRec)
+	}
+
+	// (b) An answer to an unrelated escalation about the same bead must not silence ParkedNeedsHumanWake.
+	store := NewStore(testHome(t))
+	es := NewEscalationStore(store, clock)
+	unrelated, _, err := es.Record(ctx, EscalationFields{
+		Flow: supervisorflows.UnblockFlowName, Kind: supervisorflows.WakeNonTransientExhaustion,
+		Repo: "acme/app", Target: "run-1", BeadID: "b-1", Summary: "retries exhausted",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, unrelated.ID, "retry later", "", "aaron", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Resolve(ctx, unrelated.ID, "dismissed", false); err != nil {
+		t.Fatal(err)
+	}
+	var seeded seedResult
+	if _, err := store.Update(func(s *RuntimeState) {
+		seeded = seedEscalation(s, parkWake, true, now, time.Time{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if seeded.Quiet || seeded.ID == "" {
+		t.Fatalf("unrelated bead answer silenced parked-needs-human: %+v", seeded)
+	}
+
+	// (c) Answering the parked-needs-human escalation itself still silences re-seeding the same decision.
+	if _, err := es.Answer(ctx, seeded.ID, "approved waiver", "", "aaron", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	var reseeded seedResult
+	if _, err := store.Update(func(s *RuntimeState) {
+		reseeded = seedEscalation(s, parkWake, true, now.Add(time.Minute), time.Time{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !reseeded.Quiet || reseeded.ID != seeded.ID {
+		t.Fatalf("re-seeded answered owner decision = %+v, want Quiet=true on %s", reseeded, seeded.ID)
+	}
+}

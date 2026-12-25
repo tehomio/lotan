@@ -209,6 +209,9 @@ func (s *prodPendingQuestions) PendingQuestions(ctx context.Context) ([]supervis
 			}
 			failures = append(failures, fmt.Errorf("%s: %w", label, err))
 			unreadable = append(unreadable, label)
+			if t.ClientID != "" && t.ClientID != label {
+				unreadable = append(unreadable, t.ClientID)
+			}
 			continue
 		}
 		read++
