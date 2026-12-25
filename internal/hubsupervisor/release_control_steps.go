@@ -1808,7 +1808,7 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 		r.diagnose(s, strings.Join(wfFailures, "; "))
 		return
 	case len(probeFailures) > 0:
-		waitOrTimeout(strings.Join(probeFailures, "; "), true)
+		waitOrTimeout(strings.Join(append(probeFailures, missing...), "; "), true)
 		return
 	case len(missing) > 0:
 		waitOrTimeout(strings.Join(missing, "; "), false)

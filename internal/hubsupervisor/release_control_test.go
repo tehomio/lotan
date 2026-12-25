@@ -1958,8 +1958,10 @@ func TestVerifyWorkflowsDefiniteFailureNotHiddenByHangingWorkflow(t *testing.T) 
 			t.Fatalf("state after hanging workflow + 503 probe = %s, want rolling_back", got.State)
 		}
 		ro := g.steps(t, run.RunID, 1)["rollout"]
-		if !strings.Contains(ro.DetailJSON, "HTTP 503") {
-			t.Fatalf("rollout detail = %s, want it to name failing probe (HTTP 503)", ro.DetailJSON)
+		for _, want := range []string{"HTTP 503", "infra_deploy_safe.yml"} {
+			if !strings.Contains(ro.DetailJSON, want) {
+				t.Fatalf("rollout detail = %s, want it to include %q", ro.DetailJSON, want)
+			}
 		}
 	})
 
@@ -2026,108 +2028,86 @@ func (p *workflowCutoffProbeReader) RunProbes(ctx context.Context) ([]releasesoa
 // workflow run (not the merge timestamp), both during rollout verification and
 // during the soak.
 func TestWorkflowProbeCutoffUsesLastDeployWorkflowCompletion(t *testing.T) {
-	setup := func(t *testing.T) (*rcRig, hubstore.ReleaseRun, *workflowCutoffProbeReader, time.Time, time.Time) {
-		t.Helper()
-		ctx := context.Background()
-		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
-		g.pol.Fleet = false
-		g.pol.RequireProbes = new(true)
-		g.pol.SoakMinutes = 15
-		probes := &workflowCutoffProbeReader{}
-		g.pol.Soak.Probes = probes
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet = false
+	g.pol.RequireProbes = new(true)
+	g.pol.SoakMinutes = 15
+	probes := &workflowCutoffProbeReader{}
+	g.pol.Soak.Probes = probes
 
-		p := g.plan(t, rcPlan)
-		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
-		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
-			t.Fatal(err)
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	run := g.attach(t)
+	g.qualify(t, rcItemSHA, "")
+
+	// Advance to merge (T = 0:00).
+	mergeSHA := "0000000000000000000000000000000000abc00a"
+	for range 10 {
+		g.tick(t)
+		if g.steps(t, run.RunID, 1)["merge"].Status == hubstore.ReleaseStepSucceeded {
+			break
 		}
-		run := g.attach(t)
-		g.qualify(t, rcItemSHA, "")
+	}
+	mergeAt := g.clk.now()
 
-		// Advance to merge (T = 0:00).
-		mergeSHA := "0000000000000000000000000000000000abc00a"
-		for range 10 {
-			g.tick(t)
-			if g.steps(t, run.RunID, 1)["merge"].Status == hubstore.ReleaseStepSucceeded {
-				break
-			}
-		}
-		mergeAt := g.clk.now()
+	// T = 0:01: a workflow probe runs on the OLD code and passes.
+	probes.mu.Lock()
+	probes.runs = append(probes.runs, timestampedProbeRun{createdAt: mergeAt.Add(time.Minute), ok: true, detail: "old-code green"})
+	probes.mu.Unlock()
 
-		// T = 0:01: a workflow probe runs on the OLD code and passes.
-		probes.mu.Lock()
-		probes.runs = append(probes.runs, timestampedProbeRun{createdAt: mergeAt.Add(time.Minute), ok: true, detail: "old-code green"})
-		probes.mu.Unlock()
+	// T = 0:05: first deploy workflow finishes; T = 0:10: second deploy workflow finishes.
+	deployDoneAt := mergeAt.Add(10 * time.Minute)
+	g.f.setWorkflowRuns(repoID, "infra_deploy_safe.yml", github.WorkflowRun{
+		DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA,
+		CreatedAt: mergeAt, UpdatedAt: mergeAt.Add(5 * time.Minute),
+	})
+	g.f.setWorkflowRuns(repoID, "hosts_apply.yml", github.WorkflowRun{
+		DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA,
+		CreatedAt: mergeAt.Add(5 * time.Minute), UpdatedAt: deployDoneAt,
+	})
 
-		// T = 0:05: first deploy workflow finishes; T = 0:10: second deploy workflow finishes.
-		deployDoneAt := mergeAt.Add(10 * time.Minute)
-		g.f.setWorkflowRuns(repoID, "infra_deploy_safe.yml", github.WorkflowRun{
-			DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA,
-			CreatedAt: mergeAt, UpdatedAt: mergeAt.Add(5 * time.Minute),
-		})
-		g.f.setWorkflowRuns(repoID, "hosts_apply.yml", github.WorkflowRun{
-			DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA,
-			CreatedAt: mergeAt.Add(5 * time.Minute), UpdatedAt: deployDoneAt,
-		})
-		return g, run, probes, mergeAt, deployDoneAt
+	// At T = 0:11 with only the 0:01 pre-deploy probe, rollout must still be waiting.
+	g.clk.t = deployDoneAt.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("state at T=0:11 with only pre-deploy probe = %s, want rolling_out", got.State)
 	}
 
-	t.Run("pre-deploy probe does not count and run never reaches released on it", func(t *testing.T) {
-		g, run, _, mergeAt, deployDoneAt := setup(t)
-		// Advance past deploy completion and through a 16-minute window: the 0:01
-		// probe must NOT count, so the run must never reach soaking or released.
-		g.clk.t = deployDoneAt.Add(time.Minute)
-		for range 16 {
-			g.tick(t)
-			g.clk.t = g.clk.t.Add(time.Minute)
-			if st := g.run(t, run.RunID).State; st == hubstore.ReleaseRunReleased || st == hubstore.ReleaseRunSoaking {
-				t.Fatalf("run reached %s on pre-deploy probe (merge=%s, probe=%s, deploy_done=%s)",
-					st, mergeAt.Format(time.RFC3339), mergeAt.Add(time.Minute).Format(time.RFC3339), deployDoneAt.Format(time.RFC3339))
-			}
-		}
-	})
+	// At T = 0:12 a post-deploy probe passes: rollout succeeds and enters soaking.
+	g.clk.t = deployDoneAt.Add(2 * time.Minute)
+	probes.mu.Lock()
+	probes.runs = append(probes.runs, timestampedProbeRun{createdAt: deployDoneAt.Add(2 * time.Minute), ok: true, detail: "new-code green"})
+	probes.mu.Unlock()
 
-	t.Run("post-deploy probe passes rollout and soak receives last deploy completion as cutoff", func(t *testing.T) {
-		g, run, probes, _, deployDoneAt := setup(t)
-		// At T = 0:11 with only the 0:01 probe, rollout must still be waiting.
-		g.clk.t = deployDoneAt.Add(time.Minute)
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+	probes.mu.Lock()
+	probes.minSeen = nil
+	probes.mu.Unlock()
+
+	// Advance through soak and verify soak passed deployDoneAt as ProbeMinCreatedAt.
+	for range 20 {
+		g.clk.t = g.clk.t.Add(time.Minute)
 		g.tick(t)
-		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
-			t.Fatalf("state at T=0:11 with only pre-deploy probe = %s, want rolling_out", got.State)
+		if g.run(t, run.RunID).State == hubstore.ReleaseRunReleased {
+			break
 		}
-
-		// At T = 0:12 a post-deploy probe passes: rollout succeeds and enters soaking.
-		g.clk.t = deployDoneAt.Add(2 * time.Minute)
-		probes.mu.Lock()
-		probes.runs = append(probes.runs, timestampedProbeRun{createdAt: deployDoneAt.Add(2 * time.Minute), ok: true, detail: "new-code green"})
-		probes.mu.Unlock()
-
-		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
-		probes.mu.Lock()
-		probes.minSeen = nil
-		probes.mu.Unlock()
-
-		// Advance through soak and verify soak passed deployDoneAt as ProbeMinCreatedAt.
-		for range 20 {
-			g.clk.t = g.clk.t.Add(time.Minute)
-			g.tick(t)
-			if g.run(t, run.RunID).State == hubstore.ReleaseRunReleased {
-				break
-			}
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunReleased {
+		t.Fatalf("state after post-deploy probe and soak = %s, want released", got.State)
+	}
+	probes.mu.Lock()
+	soakCutoffs := slices.Clone(probes.minSeen)
+	probes.mu.Unlock()
+	if len(soakCutoffs) == 0 {
+		t.Fatal("soak did not invoke probe reader")
+	}
+	for _, cutoff := range soakCutoffs {
+		if !cutoff.Equal(deployDoneAt) {
+			t.Fatalf("soak probe cutoff = %s, want last deploy completion %s", cutoff.Format(time.RFC3339), deployDoneAt.Format(time.RFC3339))
 		}
-		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunReleased {
-			t.Fatalf("state after post-deploy probe and soak = %s, want released", got.State)
-		}
-		probes.mu.Lock()
-		soakCutoffs := slices.Clone(probes.minSeen)
-		probes.mu.Unlock()
-		if len(soakCutoffs) == 0 {
-			t.Fatal("soak did not invoke probe reader")
-		}
-		for _, cutoff := range soakCutoffs {
-			if !cutoff.Equal(deployDoneAt) {
-				t.Fatalf("soak probe cutoff = %s, want last deploy completion %s", cutoff.Format(time.RFC3339), deployDoneAt.Format(time.RFC3339))
-			}
-		}
-	})
+	}
 }

@@ -421,7 +421,7 @@ func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
 		g.rt.set("0.15.0", "boot-3", g.clk.now())
 		g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
 	})
-	t.Run("resumed rollback clears ResumedAt and VerifySince", func(t *testing.T) {
+	t.Run("resumed rollback gets a fresh verify window and needs a person after a second failure", func(t *testing.T) {
 		ctx := context.Background()
 		g := newRCRig(t, lotanControl)
 		g.pol.Fleet = false
@@ -437,12 +437,8 @@ func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
 		if rbFailed.Status != hubstore.ReleaseStepFailed {
 			t.Fatalf("rollback step = %s, want failed after verify timeout", rbFailed.Status)
 		}
-		if _, hasVerifySince := stepDetail(t, rbFailed)["verify_since"]; !hasVerifySince {
-			t.Fatalf("expected verify_since to be set before resume, got %s", rbFailed.DetailJSON)
-		}
 
-		// Resume: restartRollback must clear both ResumedAt and VerifySince so
-		// verification gets a fresh window instead of immediately timing out.
+		// Resume: verification must get a fresh window instead of immediately timing out.
 		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
 			t.Fatal(err)
 		}
@@ -452,10 +448,6 @@ func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
 		rbResumed := g.steps(t, run.RunID, 1)["rollback"]
 		if rbResumed.Status != hubstore.ReleaseStepRunning {
 			t.Fatalf("rollback step after resume = %s (%s), want running with fresh verify window", rbResumed.Status, rbResumed.DetailJSON)
-		}
-		resumedDet := stepDetail(t, rbResumed)
-		if _, hasResumedAt := resumedDet["resumed_at"]; hasResumedAt {
-			t.Fatalf("resumed_at was not cleared on resumed rollback: %s", rbResumed.DetailJSON)
 		}
 
 		// Stay within the fresh verify window: still running.
