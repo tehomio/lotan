@@ -208,13 +208,16 @@ jobs:
       # timeout are the hard stops for a hang.
       #
       # The wall-clock gate normalizes for runner speed: a suite-like probe
-      # (parallel short process spawns, small file writes, and SQLite WAL
-      # writes, one worker per vCPU) runs before and after the suite, and a
-      # slower runner scales the elapsed time down by probe_ms / ref_ms (never
-      # up, capped at 2x). A pure-CPU loop missed Azure runners whose ALU
-      # matched AWS while running the multi-process suite ~1.93x slower (run
-      # 51721058229: 105-108s Azure vs 54-56s AWS; spawns ~1.60x, file/SQLite
-      # I/O ~2.47x; lotan-7ns3e, lotan-lnyvm). Until normalized times are proven
+      # (parallel `git --version` execs, non-fsync small file writes, and
+      # `PRAGMA synchronous=OFF` SQLite WAL ops matching `internal/itest`, one
+      # worker per vCPU) runs before and after the suite, and a slower runner
+      # scales the elapsed time down by probe_ms / ref_ms (never up, capped at
+      # 2x). A pure-CPU loop missed Azure runners whose ALU matched AWS while
+      # running the multi-process suite ~1.93x slower, and fsync-heavy SQLite
+      # (`synchronous=NORMAL` + `wal_checkpoint(TRUNCATE)`) anti-correlated with
+      # suite time on Azure (`r = -0.81` across runs 51721058229 and
+      # 51725281645) because `internal/itest` disables SQLite fsync
+      # (`_pragma=synchronous(OFF)`). Until normalized times are proven
       # trustworthy across runner classes, the 75s ceiling only warns (the
       # hub's change-point detector, watching tier1-integration via
       # `lotan devops record/check`, catches real slowdowns) and only the 150s
@@ -233,16 +236,20 @@ jobs:
           # runner-speed calibration (2x the ceiling).
           hard_stop=$((limit * 2))
           # Suite-like parallel reference workload: one worker per vCPU, each
-          # spawning short processes, writing/renaming/reading/unlinking small
-          # files, and committing SQLite WAL transactions in temp storage.
-          # File and SQLite loops are scaled ~3.2x (600 -> 1900, keeping 500
-          # spawns) so spawn share (~62% on AWS) matches the measured Azure/AWS
-          # elapsed ratio (~1.93x in run 51721058229: 105-108s Azure vs 54-56s
-          # AWS, where spawns ran ~1.60x slower and file+SQLite ~2.47x slower).
-          # ref_ms is calibrated from run 51721058229's AWS 4-vCPU attempts
-          # (predicted ~460ms after 3.2x file/SQLite scaling; to be confirmed
-          # on CI) so a fast AWS runner scales x1.00.
-          ref_ms=460
+          # running:
+          #   1. 200x `git --version` (real dynamically-linked binary exercising
+          #      fork/exec, dynamic linker, and page-cache cost instead of
+          #      minimal `/bin/true`),
+          #   2. 3000x 4 KiB write/replace/read/unlink without `os.fsync`
+          #      (matching disposable temp-dir worktrees/fixtures),
+          #   3. 8000x SQLite WAL INSERT+SELECT with `PRAGMA synchronous=OFF`
+          #      and no `wal_checkpoint(TRUNCATE)` (matching `internal/itest`
+          #      `startServerBinary`'s `_pragma=synchronous(OFF)`, exercising
+          #      parallel SQLite CPU/memory + buffered writes without fsync).
+          # Provisional ref_ms=500 targets the fast AWS 4-vCPU baseline (~245ms
+          # spawn, ~120ms file, ~110ms sqlite, ~25ms worker startup; to be
+          # confirmed on CI) so fast AWS runners scale x1.00.
+          ref_ms=500
           workers=$(nproc)
           run_probe() {
             python3 -c '
@@ -251,23 +258,21 @@ jobs:
           WORKER = """
           import json, os, shutil, sqlite3, subprocess, sys, tempfile, time
 
-          true_bin = shutil.which("true") or "/bin/true"
+          git_bin = shutil.which("git") or "/usr/bin/git"
           tmp = tempfile.mkdtemp(prefix="itest-probe-")
           try:
               t0 = time.perf_counter()
-              for _ in range(500):
-                  subprocess.run([true_bin], check=True)
+              for _ in range(200):
+                  subprocess.run([git_bin, "--version"], stdout=subprocess.DEVNULL, check=True)
               spawn_ms = int((time.perf_counter() - t0) * 1000)
 
               t1 = time.perf_counter()
               payload = b"x" * 4096
-              for i in range(1900):
+              for i in range(3000):
                   p_tmp = os.path.join(tmp, f"f{i}.tmp")
                   p_dst = os.path.join(tmp, f"f{i}.dat")
                   with open(p_tmp, "wb") as f:
                       f.write(payload)
-                      if i % 20 == 0:
-                          os.fsync(f.fileno())
                   os.replace(p_tmp, p_dst)
                   with open(p_dst, "rb") as f:
                       _ = f.read()
@@ -278,10 +283,10 @@ jobs:
               db_path = os.path.join(tmp, "probe.sqlite")
               con = sqlite3.connect(db_path)
               con.execute("PRAGMA journal_mode=WAL")
-              con.execute("PRAGMA synchronous=NORMAL")
+              con.execute("PRAGMA synchronous=OFF")
               con.execute("PRAGMA foreign_keys=ON")
               con.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
-              for i in range(1900):
+              for i in range(8000):
                   with con:
                       con.execute(
                           "INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)",
@@ -291,8 +296,6 @@ jobs:
                           "SELECT v FROM kv WHERE k = ?",
                           (f"k{i % 64}",),
                       ).fetchone()
-                  if i % 100 == 99:
-                      con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
               con.close()
               sqlite_ms = int((time.perf_counter() - t2) * 1000)
 

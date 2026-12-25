@@ -133,15 +133,18 @@
   `[release_pipeline]` enabled (`--supervisor-config`, plus a server forge);
   without it `POST .../release-plans` answers 409 `release-pipeline-disabled`.
 - The `go-integration` Tier-1 wall-clock gate's runner-speed probe must load
-  every vCPU (`nproc` parallel workers) with suite-like work (short process
-  spawns, small file writes, and SQLite WAL writes) weighted toward file and
-  SQLite I/O (~62% spawn share on AWS: 500 spawns, 1900 file/SQLite ops), not
-  a pure-CPU loop or a single thread: Azure-hosted 4-vCPU runners match AWS on
-  ALU speed yet ran the suite ~1.93x slower in CI run 51721058229 (~1.60x on
-  spawns, ~2.47x on file+SQLite I/O), and retrying on the same slow runner
-  repeats the same slowness (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). `ref_ms`
-  (`460`, predicted from run 51721058229's AWS attempts; to be confirmed on
-  CI) must stay calibrated to the parallel probe time on a fast AWS 4-vCPU
-  runner (so fast runners scale x1.00). The `Cloud:` line of the job's "Set up
-  job" log and the gate step's `Tier-1 runner identity:` line name the
-  runner's host.
+  every vCPU (`nproc` parallel workers) with suite-like work that avoids
+  `fsync`: `200` `git --version` execs (real dynamically-linked binary rather
+  than `/bin/true`), `3000` non-fsync small file writes, and `8000` SQLite WAL
+  ops with `PRAGMA synchronous=OFF` and no `wal_checkpoint(TRUNCATE)`. A
+  pure-CPU loop missed Azure runners (~1.93x slower on the suite), and
+  fsync-heavy SQLite (`synchronous=NORMAL` + `wal_checkpoint(TRUNCATE)`)
+  anti-correlated with suite wall-clock on Azure (`r = -0.81` across CI runs
+  51721058229 and 51725281645: 404–519ms on Azure sub-class (ii) while the
+  suite ran 66–92s) because `internal/itest/harness_test.go` disables SQLite
+  fsync (`_pragma=synchronous(OFF)`). Retrying on the same slow runner repeats
+  the same slowness (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). `ref_ms` (`500`,
+  provisional target for fast AWS 4-vCPU runners; to be confirmed on CI) must
+  stay calibrated to the parallel probe time on a fast AWS 4-vCPU runner (so
+  fast runners scale x1.00). The `Cloud:` line of the job's "Set up job" log
+  and the gate step's `Tier-1 runner identity:` line name the runner's host.
