@@ -7,6 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // fakeHubReply is one canned hub answer.
@@ -54,4 +57,31 @@ func (h *fakeRoutedHub) requests() []fakeHubRequest {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]fakeHubRequest(nil), h.reqs...)
+}
+
+// startProtoHubRoutes starts an httptest hub server that answers each path in
+// routes with protojson (returning 404 for unknown routes), checking both
+// decoded (URL.Path) and raw (URL.RawPath) paths.
+func startProtoHubRoutes(t *testing.T, routes map[string]proto.Message) *httptest.Server {
+	t.Helper()
+	mo := protojson.MarshalOptions{EmitUnpopulated: true}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		msg, ok := routes[r.URL.Path]
+		if !ok && r.URL.RawPath != "" {
+			msg, ok = routes[r.URL.RawPath]
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		raw, err := mo.Marshal(msg)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }

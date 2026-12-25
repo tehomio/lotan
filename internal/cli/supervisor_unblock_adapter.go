@@ -273,7 +273,7 @@ func (s *prodUnblockSource) localDrains(cfg config.Config, board model.Board) ([
 	}
 	var wedged []supervisorflows.UnblockWedgedEpic
 	for _, e := range report.Entries {
-		if !e.Wedged {
+		if !e.Wedged || e.Kind == string(drains.KindBead) {
 			continue
 		}
 		wedged = append(wedged, supervisorflows.UnblockWedgedEpic{
@@ -394,7 +394,7 @@ func (s *prodUnblockSource) remote(ctx context.Context, t supervisorTarget) (sup
 		if d.GetDone() {
 			continue
 		}
-		if d.GetWedged() && d.GetId() != "" {
+		if d.GetWedged() && d.GetId() != "" && d.GetKind() != string(drains.KindBead) {
 			c.WedgedEpics = append(c.WedgedEpics, supervisorflows.UnblockWedgedEpic{
 				Epic:       d.GetId(),
 				Reason:     d.GetWedgedReason(),

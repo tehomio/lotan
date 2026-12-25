@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/term"
 )
 
@@ -399,8 +400,157 @@ func (h *hubDrains) list(only string, status bool) int {
 		}
 	}
 	_, _ = fmt.Fprintln(h.stdout, term.ScrubTerminalText(strings.Join(lines, "\n")))
+	if status {
+		if idleLine := drainstatus.FleetIdleLine(h.idleWaitReasons(list.GetDrains())); idleLine != "" {
+			_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(idleLine))
+		}
+	}
 	_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(authLine))
 	return exitOK
+}
+
+// idleWaitReasons computes fleet-idle waiting reasons for hub drain status.
+// When unfinished drains have 0 workable beads and no closeout is actively
+// progressing, it queries existing Hub endpoints best-effort for active worker
+// runs, pending questions, and needs-you escalations, falling back gracefully
+// to each drain's Progress fields on auth or network errors.
+func (h *hubDrains) idleWaitReasons(drains []*hubpb.HubDrainEntry) []string {
+	entries := make([]drainstatus.Entry, len(drains))
+	for i, d := range drains {
+		entries[i] = hubDrainEntryToStatus(d)
+	}
+	if !drainstatus.FleetIdleCandidate(entries) {
+		return nil
+	}
+	activeInProgress, extra := h.queryHubIdleDecisions()
+	return drainstatus.IdleWaitReasons(entries, activeInProgress, extra)
+}
+
+func hubDrainEntryToStatus(d *hubpb.HubDrainEntry) drainstatus.Entry {
+	e := drainstatus.Entry{
+		ID:       d.GetBeadId(),
+		Kind:     d.GetKind(),
+		Closeout: hubDrainCloseout(d),
+	}
+	if p := d.GetProgress(); p != nil {
+		e.Total = int(p.GetTotal())
+		e.Closed = int(p.GetClosed())
+		e.Workable = int(p.GetWorkable())
+		e.Blocked = p.GetBlocked()
+		e.NeedsHuman = p.GetNeedsHuman()
+		e.NoAuto = p.GetNoAuto()
+		e.PostMerge = p.GetPostMerge()
+		e.Wedged = p.GetWedged()
+		e.WedgedReason = p.GetWedgedReason()
+		e.Done = p.GetDone()
+	}
+	return e
+}
+
+func (h *hubDrains) queryHubIdleDecisions() (activeInProgress bool, decisions []string) {
+	var clients hubpb.ClientList
+	if _, _, err := h.call(http.MethodGet, "/api/v1/clients", nil, &clients); err == nil {
+		for _, c := range clients.GetClients() {
+			if c.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_LIVE || !hubClientMatchesRepo(c, h.repoID) {
+				continue
+			}
+			var state hubpb.RepoState
+			if _, _, err := h.call(http.MethodGet, "/api/v1/clients/"+url.PathEscape(c.GetClientId())+"/state", nil, &state); err != nil {
+				continue
+			}
+			fleet := state.GetBoard().GetFleet()
+			questionRuns := map[string]bool{}
+			for _, q := range fleet.GetQuestions() {
+				if run := strings.TrimSpace(q.GetRun()); run != "" {
+					questionRuns[run] = true
+				}
+				if text := strings.TrimSpace(q.GetQuestion()); text != "" {
+					if run := strings.TrimSpace(q.GetRun()); run != "" {
+						decisions = append(decisions, fmt.Sprintf("%s: %s", run, text))
+					} else {
+						decisions = append(decisions, text)
+					}
+				}
+			}
+			for _, rv := range fleet.GetInProgress() {
+				if !rv.GetNeedsInput() && !questionRuns[strings.TrimSpace(rv.GetRun())] {
+					activeInProgress = true
+				}
+			}
+		}
+	}
+	if activeInProgress {
+		return true, nil
+	}
+	var supervisors hubpb.SupervisorList
+	if _, _, err := h.call(http.MethodGet, "/api/v1/supervisors", nil, &supervisors); err == nil {
+		for _, sv := range supervisors.GetSupervisors() {
+			if sv.GetStatus() == hubpb.SupervisorStatus_SUPERVISOR_STATUS_STALE || sv.GetSupervisorId() == "" {
+				continue
+			}
+			var rt hubpb.SupervisorRuntimeState
+			if _, _, err := h.call(http.MethodGet, "/api/v1/supervisors/"+url.PathEscape(sv.GetSupervisorId())+"/runtime", nil, &rt); err != nil {
+				continue
+			}
+			for _, e := range rt.GetEscalations() {
+				if !hubEscalationNeedsOwner(e) || !hubEscalationMatchesRepo(e, h.repoID) {
+					continue
+				}
+				if reason := formatHubEscalationReason(e); reason != "" {
+					decisions = append(decisions, reason)
+				}
+			}
+		}
+	}
+	return false, decisions
+}
+
+func hubClientMatchesRepo(c *hubpb.ClientInfo, repoID string) bool {
+	if repoID == "" {
+		return false
+	}
+	if id := strings.TrimSpace(c.GetHubRepoId()); id != "" {
+		return strings.EqualFold(id, repoID)
+	}
+	if name := strings.TrimSpace(c.GetRepoName()); name != "" {
+		return strings.EqualFold(name, repoID)
+	}
+	return strings.EqualFold(strings.TrimSpace(c.GetRepoKey()), repoID)
+}
+
+func hubEscalationNeedsOwner(e *hubpb.SupervisorEscalation) bool {
+	if e.GetNeedsYou() {
+		return true
+	}
+	switch e.GetDisposition() {
+	case "", "needs_decision":
+		return supervisorflows.IsOwnerDecisionKind(e.GetFlow(), e.GetKind(), e.GetSuggestedAction())
+	default:
+		return false
+	}
+}
+
+func hubEscalationMatchesRepo(e *hubpb.SupervisorEscalation, repoID string) bool {
+	if repoID == "" {
+		return false
+	}
+	if repo := strings.TrimSpace(e.GetRepo()); repo != "" {
+		return strings.EqualFold(repo, repoID)
+	}
+	return strings.EqualFold(strings.TrimSpace(e.GetClientId()), "hub:"+repoID)
+}
+
+func formatHubEscalationReason(e *hubpb.SupervisorEscalation) string {
+	bead := firstNonEmpty(strings.TrimSpace(e.GetBeadId()), strings.TrimSpace(e.GetTarget()))
+	summary := strings.TrimSpace(e.GetSummary())
+	switch {
+	case summary != "" && bead != "" && !strings.Contains(summary, bead):
+		return fmt.Sprintf("%s: %s", bead, summary)
+	case summary != "":
+		return summary
+	default:
+		return bead
+	}
 }
 
 // hubDrainCloseout maps a HubDrainEntry's closeout (falling back to its

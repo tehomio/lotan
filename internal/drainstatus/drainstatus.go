@@ -43,6 +43,11 @@ type Report struct {
 	// authorization; nil (and omitted from JSON) when none is active or held,
 	// so a report without one renders exactly as before.
 	DeployAuth *DeployAuth `json:"deploy_auth,omitempty"`
+	// IdleWaitingFor lists the owner-only decisions (pending questions,
+	// human-gated parks, needs-human/no-auto/decision-blocked beads, or
+	// needs-you escalations) holding an otherwise idle fleet; omitted when
+	// workable or in-progress work exists or no decision reasons apply.
+	IdleWaitingFor []string `json:"idle_waiting_for,omitempty"`
 }
 
 // Entry is the measurement of one drain. Entries of a Report are in Rank order.
@@ -287,6 +292,9 @@ func measureBead(entry *Entry, root beads.Record, client beads.Client) error {
 		if slices.Contains(root.Labels, labelNeedsHuman) {
 			entry.NeedsHuman = append(entry.NeedsHuman, root.ID)
 		}
+		if slices.Contains(root.Labels, labelNoAuto) {
+			entry.NoAuto = append(entry.NoAuto, root.ID)
+		}
 	}
 	shown, err := showAll(blockerIDs(root), client)
 	if err != nil {
@@ -296,6 +304,10 @@ func measureBead(entry *Entry, root beads.Record, client beads.Client) error {
 		entry.Workable = 1
 	}
 	entry.Outside = unfinishedBlockers(shown)
+	if entry.Closed < entry.Total && entry.Workable == 0 && root.Status != beads.StatusInProgress && len(entry.Outside) == 0 {
+		entry.Wedged = true
+		entry.WedgedReason = wedgedReason(*entry)
+	}
 	return nil
 }
 
@@ -477,6 +489,87 @@ func closeoutNotProgressing(c *Closeout) bool {
 		return true
 	}
 	return c.Stage == string(model.CloseoutReleaseFailed) || c.Stage == string(model.CloseoutPostMerge)
+}
+
+// FleetIdleCandidate reports whether entries could represent an idle fleet
+// waiting on decisions: at least one unfinished drain exists, total Workable is
+// 0, and no closeout is actively progressing on its own.
+func FleetIdleCandidate(entries []Entry) bool {
+	unfinished := 0
+	for _, e := range entries {
+		if !closeoutNotProgressing(e.Closeout) {
+			return false
+		}
+		if e.Workable > 0 {
+			return false
+		}
+		if !e.Done {
+			unfinished++
+		}
+	}
+	return unfinished > 0
+}
+
+// IdleWaitReasons returns the deduplicated owner-decision reasons holding an
+// idle fleet, combining extraDecisions (pending worker questions, human-gated
+// parks, needs-you escalations) with unfinished drains' NeedsHuman, NoAuto, and
+// Blocked bead IDs. It returns nil whenever workable work exists, an active
+// non-blocked run is in progress, a closeout is actively progressing, no
+// unfinished drain exists, or no decision reasons apply.
+func IdleWaitReasons(entries []Entry, activeInProgress bool, extraDecisions []string) []string {
+	if activeInProgress || !FleetIdleCandidate(entries) {
+		return nil
+	}
+	var reasons []string
+	seenText := map[string]bool{}
+	addReason := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seenText[s] {
+			return
+		}
+		seenText[s] = true
+		reasons = append(reasons, s)
+	}
+	for _, d := range extraDecisions {
+		addReason(d)
+	}
+
+	coveredByExtra := func(id string) bool {
+		for _, d := range reasons {
+			if d == id || strings.HasPrefix(d, id+":") || strings.HasPrefix(d, id+" ") {
+				return true
+			}
+		}
+		return false
+	}
+
+	seenBead := map[string]bool{}
+	addBead := func(id, label string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seenBead[id] || coveredByExtra(id) {
+			return
+		}
+		seenBead[id] = true
+		addReason(fmt.Sprintf("%s (%s)", id, label))
+	}
+	for _, e := range entries {
+		if e.Done {
+			continue
+		}
+		for _, id := range e.NeedsHuman {
+			addBead(id, labelNeedsHuman)
+		}
+		for _, id := range e.NoAuto {
+			addBead(id, labelNoAuto)
+		}
+		for _, id := range e.Blocked {
+			addBead(id, "blocked")
+		}
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return reasons
 }
 
 // wedgedReason builds a deterministic one-line summary of the held beads on a

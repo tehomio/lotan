@@ -7,6 +7,8 @@ import (
 
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/drainstatus"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/term"
 )
 
@@ -84,8 +86,70 @@ func (c focusContext) drainStatus(id string) int {
 	if err != nil {
 		return admissionError(c.stderr, err)
 	}
+	report.IdleWaitingFor = drainstatus.IdleWaitReasons(
+		report.Entries,
+		boardHasWorkingRun(c.board),
+		boardDecisionReasons(c.board),
+	)
 	report.DeployAuth = drainstatus.NewDeployAuth(c.board.DeployAuth, deployAuthNow(), false, "")
 	return c.emitDrainStatus(report)
+}
+
+// boardHasWorkingRun reports whether the board has an active, non-parked run
+// that is not currently waiting on a pending question.
+func boardHasWorkingRun(board model.Board) bool {
+	for _, run := range board.Active() {
+		if !run.Parked() && !run.NeedsInput() {
+			return true
+		}
+	}
+	return false
+}
+
+// boardDecisionReasons collects owner-decision reasons from the board: pending
+// worker questions (with their question text) and human-gated parks.
+func boardDecisionReasons(board model.Board) []string {
+	var reasons []string
+	for _, pq := range board.PendingQuestions() {
+		label := pq.RunID
+		if run, ok := board.Runs[pq.RunID]; ok && run.BeadID != "" {
+			label = run.BeadID
+		}
+		text := strings.TrimSpace(pq.Question.Text)
+		switch {
+		case label != "" && text != "":
+			reasons = append(reasons, fmt.Sprintf("%s: %s", label, text))
+		case text != "":
+			reasons = append(reasons, text)
+		case label != "":
+			reasons = append(reasons, label)
+		}
+	}
+	seenRuns := map[string]bool{}
+	appendPark := func(runID, beadID, action, kind string) {
+		if runID != "" {
+			if seenRuns[runID] {
+				return
+			}
+			seenRuns[runID] = true
+		}
+		id := firstNonEmpty(beadID, runID)
+		detail := firstNonEmpty(strings.TrimSpace(action), strings.TrimSpace(kind), "needs a person")
+		if id != "" {
+			reasons = append(reasons, fmt.Sprintf("%s: %s", id, detail))
+		} else {
+			reasons = append(reasons, detail)
+		}
+	}
+	for _, p := range scheduler.HumanGatedParks(board) {
+		appendPark(p.RunID, p.BeadID, p.Action, p.Kind)
+	}
+	for _, run := range board.Active() {
+		if run.Parked() && run.HumanGate != nil {
+			appendPark(run.RunID, run.BeadID, run.HumanGate.Action, run.HumanGate.Kind)
+		}
+	}
+	return reasons
 }
 
 func (c focusContext) emitDrainStatus(report drainstatus.Report) int {
