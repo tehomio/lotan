@@ -2386,3 +2386,237 @@ func TestDeployRunnerVaultPreflightFailureAuditsDeniedAndPropagatesFacts(t *test
 		t.Fatalf("at_risk = %#v, want [%s]", atRisk, supervisorflows.AtRiskRelease)
 	}
 }
+
+func TestDeployRunnerPostPreflightRecheck(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	runCase := func(t *testing.T, requireApproval bool, onPreflight func(ctx context.Context, st hubstore.Store)) (
+		hubstore.Store, *hubdeploy.FakeVault, *fakeRunner, *fakeSink,
+	) {
+		t.Helper()
+		ctx := context.Background()
+		st := newStore(t)
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		exp := now.Add(time.Hour)
+		if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+			HubRepoID: repoID, GrantID: "grant-1", GrantedBy: "alice",
+			GrantedAt: now.Add(-time.Minute), ExpiresAt: &exp, Note: "window",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+		cardID := "deploy-recheck-1"
+		details, _ := json.Marshal(supervisorflows.DeployCardDetails{Bead: "dep-recheck", Files: []string{"cmd/main.go"}, Commit: shaA})
+		if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+			ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID, Summary: "Deploy", Details: string(details),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Settle the card under the blanket grant (not a person's approval).
+		if err := approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant grant-1)"); err != nil {
+			t.Fatal(err)
+		}
+
+		vault := &hubdeploy.FakeVault{Token: "s.never-minted"}
+		pf := &hubdeploy.FakeVaultPreflighter{
+			Fn: func(pctx context.Context, _ string, specs []hubdeploy.VaultPreflightSpec) ([]hubdeploy.VaultPreflightResult, error) {
+				onPreflight(pctx, st)
+				res := make([]hubdeploy.VaultPreflightResult, len(specs))
+				for i, s := range specs {
+					res[i] = hubdeploy.VaultPreflightResult{SecretID: s.SecretID, Verdict: hubdeploy.PreflightVerdictPresent, SecretExists: true}
+				}
+				return res, nil
+			},
+		}
+		execRunner := &fakeRunner{}
+		sink := &fakeSink{}
+		wake := supervisorflows.WakeException{
+			Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: repoID, Target: "dep-recheck",
+			Summary: "deploy is approved", Facts: map[string]any{"card_id": cardID, "decided_by": supervisorflows.DeployDecidedByBlanket},
+			DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+		}
+		tracker := newFakeDoltTracker("dep", beads.Record{ID: "dep-recheck", Title: "Deploy", Labels: []string{"deploy"}})
+		h := newHost(t, hubsupervisor.Options{
+			Config:   config.DefaultSupervisor(),
+			Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: wake}},
+			Counters: &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }},
+			Sink:     sink,
+			Deploy: &hubsupervisor.DeployRunner{
+				Executor: &hubdeploy.Executor{
+					Adapters: map[string]hubdeploy.DeployAdapterConfig{
+						"prod": {
+							Command:         []string{"/bin/true"},
+							RequireApproval: requireApproval,
+							VaultPolicy:     "lotan-deploy",
+							PreflightVault:  []hubdeploy.VaultPreflightSpec{{SecretID: "adapter-secret"}},
+						},
+					},
+					Vault:          vault,
+					VaultPreflight: pf,
+					Runner:         execRunner,
+				},
+				Approvals:  approvals,
+				Trains:     st,
+				DeployAuth: st,
+				Audit:      st,
+				Adapter:    func(string, string) string { return "prod" },
+				Beads:      func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+				Now:        func() time.Time { return now },
+			},
+			Now: func() time.Time { return now },
+		})
+		if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(pf.Calls()); got != 1 {
+			t.Fatalf("preflight called %d time(s), want 1", got)
+		}
+		return st, vault, execRunner, sink
+	}
+
+	assertDeniedNoExec := func(t *testing.T, st hubstore.Store, vault *hubdeploy.FakeVault, execRunner *fakeRunner, sink *fakeSink, wantReason string) {
+		t.Helper()
+		if got := len(vault.Minted()); got != 0 {
+			t.Fatalf("vault minted %d token(s), want 0", got)
+		}
+		if got := execRunner.count(); got != 0 {
+			t.Fatalf("adapter executed %d time(s), want 0", got)
+		}
+		audits, err := st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 {
+			t.Fatalf("deploy.exec audits = %+v, %v; want 1", audits, err)
+		}
+		if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, wantReason) {
+			t.Fatalf("audit = outcome %q reason %q, want denied containing %q", audits[0].Outcome, audits[0].Reason, wantReason)
+		}
+		if strings.Contains(audits[0].DetailJSON, `"decidedBy"`) || strings.Contains(audits[0].DetailJSON, `"grantId"`) {
+			t.Fatalf("audit detail still carries blanket provenance: %s", audits[0].DetailJSON)
+		}
+		var failedWakes int
+		for _, w := range sink.got() {
+			if w.GetKind() == hubsupervisor.WakeDeployFailed {
+				failedWakes++
+			}
+		}
+		if failedWakes != 1 {
+			t.Fatalf("deploy-failed wakes = %d, want 1", failedWakes)
+		}
+	}
+
+	t.Run("unchanged live blanket grant during preflight executes once and audits blanket provenance", func(t *testing.T) {
+		st, vault, execRunner, sink := runCase(t, true, func(context.Context, hubstore.Store) {})
+		if got, rev := len(vault.Minted()), len(vault.Revoked()); got != 1 || rev != 1 {
+			t.Fatalf("vault minted=%d revoked=%d, want 1/1", got, rev)
+		}
+		if got := execRunner.count(); got != 1 {
+			t.Fatalf("adapter executed %d time(s), want 1", got)
+		}
+		audits, err := st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 {
+			t.Fatalf("deploy.exec audits = %+v, %v; want 1", audits, err)
+		}
+		if audits[0].Outcome != hubstore.AuditOK {
+			t.Fatalf("audit outcome = %q (reason=%q), want ok", audits[0].Outcome, audits[0].Reason)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(audits[0].DetailJSON), &detail); err != nil {
+			t.Fatalf("unmarshal audit detail %q: %v", audits[0].DetailJSON, err)
+		}
+		if detail["decidedBy"] != supervisorflows.DeployDecidedByBlanket || detail["grantId"] != "grant-1" {
+			t.Fatalf("audit detail = %v, want decidedBy=%s grantId=grant-1", detail, supervisorflows.DeployDecidedByBlanket)
+		}
+		for _, w := range sink.got() {
+			if w.GetKind() == hubsupervisor.WakeDeployFailed {
+				t.Fatalf("unexpected deploy-failed wake: %+v", w)
+			}
+		}
+	})
+
+	t.Run("deploy_hold set during preflight aborts before mint and exec", func(t *testing.T) {
+		st, vault, execRunner, sink := runCase(t, true, func(pctx context.Context, st hubstore.Store) {
+			if err := st.UpsertReleaseTrain(pctx, hubstore.ReleaseTrain{
+				HubRepoID: repoID, DeployHold: true, HoldReason: "held during preflight", UpdatedAt: now,
+			}); err != nil {
+				t.Errorf("UpsertReleaseTrain: %v", err)
+			}
+		})
+		assertDeniedNoExec(t, st, vault, execRunner, sink, hubdeploy.ErrDeployHold.Error())
+	})
+
+	t.Run("blanket grant revoked during preflight aborts blanket-settled card even when require_approval is false", func(t *testing.T) {
+		st, vault, execRunner, sink := runCase(t, false, func(pctx context.Context, st hubstore.Store) {
+			if _, _, err := st.RevokeDeployAuth(pctx, repoID, "alice", "revoked mid-preflight", now); err != nil {
+				t.Errorf("RevokeDeployAuth: %v", err)
+			}
+		})
+		assertDeniedNoExec(t, st, vault, execRunner, sink, hubdeploy.ErrApprovalRequired.Error())
+	})
+
+	t.Run("release_hold set during preflight aborts blanket-settled card", func(t *testing.T) {
+		st, vault, execRunner, sink := runCase(t, true, func(pctx context.Context, st hubstore.Store) {
+			if err := st.UpsertReleaseTrain(pctx, hubstore.ReleaseTrain{
+				HubRepoID: repoID, ReleaseHold: true, HoldReason: "frozen", UpdatedAt: now,
+			}); err != nil {
+				t.Errorf("UpsertReleaseTrain: %v", err)
+			}
+		})
+		assertDeniedNoExec(t, st, vault, execRunner, sink, hubdeploy.ErrApprovalRequired.Error())
+	})
+}
+
+func TestRunStagingPostPreflightRecheck(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	st := newStore(t)
+	vault := &hubdeploy.FakeVault{Token: "s.never-minted"}
+	pf := &hubdeploy.FakeVaultPreflighter{
+		Fn: func(pctx context.Context, _ string, specs []hubdeploy.VaultPreflightSpec) ([]hubdeploy.VaultPreflightResult, error) {
+			if err := st.UpsertReleaseTrain(pctx, hubstore.ReleaseTrain{
+				HubRepoID: repoID, DeployHold: true, HoldReason: "staging hold mid-preflight", UpdatedAt: now,
+			}); err != nil {
+				t.Errorf("UpsertReleaseTrain: %v", err)
+			}
+			res := make([]hubdeploy.VaultPreflightResult, len(specs))
+			for i, s := range specs {
+				res[i] = hubdeploy.VaultPreflightResult{SecretID: s.SecretID, Verdict: hubdeploy.PreflightVerdictPresent, SecretExists: true}
+			}
+			return res, nil
+		},
+	}
+	execs := &fakeRunner{}
+	runner := &hubsupervisor.DeployRunner{
+		Executor: &hubdeploy.Executor{
+			Adapters: map[string]hubdeploy.DeployAdapterConfig{
+				"staging": {
+					Command:        []string{"/bin/true"},
+					VaultPolicy:    "lotan-staging",
+					PreflightVault: []hubdeploy.VaultPreflightSpec{{SecretID: "s1"}},
+				},
+			},
+			Vault:          vault,
+			VaultPreflight: pf,
+			Runner:         execs,
+		},
+		Trains: st,
+		Audit:  st,
+		Now:    func() time.Time { return now },
+	}
+	_, err := runner.RunStaging(ctx, hubsupervisor.StagingRequest{
+		Adapter: "staging", HubRepoID: repoID, PlanID: "plan-recheck", RCTag: "v1.0.0-rc.1", HeadSHA: shaA,
+	})
+	if !errors.Is(err, hubdeploy.ErrDeployHold) {
+		t.Fatalf("RunStaging err = %v, want ErrDeployHold", err)
+	}
+	if got := len(vault.Minted()); got != 0 {
+		t.Fatalf("vault minted %d token(s), want 0", got)
+	}
+	if got := execs.count(); got != 0 {
+		t.Fatalf("staging adapter ran %d time(s), want 0", got)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "release_plan.staging.exec"})
+	if err != nil || len(audits) != 1 || audits[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("staging audits = %+v, %v; want 1 denied", audits, err)
+	}
+}

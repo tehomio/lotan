@@ -281,6 +281,13 @@ type Request struct {
 	// PreflightVault carries repo-level and per-request Vault pre-flight specs
 	// merged additively with the adapter's declarative PreflightVault.
 	PreflightVault []VaultPreflightSpec
+	// RecheckAuth, when set, runs after Vault pre-flight passes and before
+	// minting a Vault token or running the adapter command. It re-reads live
+	// deploy_hold and blanket-grant state so a hold or revocation set during a
+	// slow pre-flight stops the deploy. It may only narrow authority:
+	// deployHold can become true, and blanketActive counts only if BlanketAuth
+	// was already true at entry. Any non-nil error fails closed.
+	RecheckAuth func(ctx context.Context) (deployHold bool, blanketActive bool, err error)
 }
 
 // Result is the outcome of a run that started.
@@ -403,6 +410,25 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		if !allPreflightPresent(results, len(mergedPreflight)) {
 			return Result{BlastRadius: blast, Preflight: results}, &VaultPreflightError{
 				Results: results,
+			}
+		}
+		if req.RecheckAuth != nil {
+			recheckHold, recheckBlanket, err := req.RecheckAuth(ctx)
+			if err != nil {
+				return Result{BlastRadius: blast, Preflight: preflightResults}, err
+			}
+			if recheckHold {
+				return Result{BlastRadius: blast, Preflight: preflightResults}, ErrDeployHold
+			}
+			// RecheckAuth may only take authority away: blanket counts as
+			// active only if it was already active at entry and is still live.
+			blanket = blanket && recheckBlanket
+			if (cfg.RequireApproval || blast.Dangerous) && req.Approval != ApprovalApproved && !blanket {
+				why := "adapter requires approval"
+				if !cfg.RequireApproval {
+					why = blast.Callout
+				}
+				return Result{BlastRadius: blast, Preflight: preflightResults}, fmt.Errorf("%w (%s; approval is %q)", ErrApprovalRequired, why, req.Approval)
 			}
 		}
 	}
