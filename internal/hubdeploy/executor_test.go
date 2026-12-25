@@ -404,3 +404,200 @@ func TestExecuteRollbackReportsFailedRollbackAndRefusesWhenNotRunnable(t *testin
 		})
 	}
 }
+
+func TestValidatePreflightVault(t *testing.T) {
+	prog := script(t, "true")
+	tests := []struct {
+		name    string
+		specs   []VaultPreflightSpec
+		wantErr bool
+	}{
+		{"valid spec", []VaultPreflightSpec{{SecretID: "s1", SeedMode: SeedModeCreateOnly}}, false},
+		{"invalid spec", []VaultPreflightSpec{{Mount: "kv"}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DeployAdapterConfig{Command: []string{prog}, PreflightVault: tt.specs}
+			if err := cfg.Validate(); (err != nil) != tt.wantErr {
+				t.Fatalf("Validate = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestExecutePreflightOrderingAndFailClosed(t *testing.T) {
+	t.Run("hold and approval refuse before preflight runs", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		prog := script(t, "touch "+marker)
+		vault := &FakeVault{Token: "s.never-minted"}
+		pf := &FakeVaultPreflighter{
+			Results: []VaultPreflightResult{{SecretID: "s1", Verdict: PreflightVerdictPresent}},
+		}
+		cfg := DeployAdapterConfig{
+			Command:         []string{prog},
+			RequireApproval: true,
+			VaultPolicy:     "lotan-deploy",
+			PreflightVault:  []VaultPreflightSpec{{SecretID: "s1"}},
+		}
+		ex := &Executor{
+			Adapters:       map[string]DeployAdapterConfig{"k8s": cfg},
+			Vault:          vault,
+			VaultPreflight: pf,
+		}
+		for _, tc := range []struct {
+			name string
+			req  Request
+			want error
+		}{
+			{"deploy_hold", Request{Adapter: "k8s", HubRepoID: "org/repo", DeployHold: true, Approval: ApprovalApproved}, ErrDeployHold},
+			{"missing approval", Request{Adapter: "k8s", HubRepoID: "org/repo"}, ErrApprovalRequired},
+		} {
+			if _, err := ex.Execute(context.Background(), tc.req); !errors.Is(err, tc.want) {
+				t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
+			}
+		}
+		if got := len(pf.Calls()); got != 0 {
+			t.Fatalf("preflight called %d time(s) under hold/unapproved deploy, want 0", got)
+		}
+		if got := len(vault.Minted()); got != 0 {
+			t.Fatalf("vault minted %d token(s), want 0", got)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("adapter ran despite hold/approval refusal")
+		}
+	})
+
+	t.Run("nil preflighter fails closed without minting or running", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		prog := script(t, "touch "+marker)
+		vault := &FakeVault{Token: "s.never-minted"}
+		cfg := DeployAdapterConfig{
+			Command:        []string{prog},
+			VaultPolicy:    "lotan-deploy",
+			PreflightVault: []VaultPreflightSpec{{SecretID: "s1"}},
+		}
+		ex := &Executor{
+			Adapters: map[string]DeployAdapterConfig{"k8s": cfg},
+			Vault:    vault,
+		}
+		_, err := ex.Execute(context.Background(), Request{Adapter: "k8s", HubRepoID: "org/repo"})
+		if !errors.Is(err, ErrVaultPreflightFailed) {
+			t.Fatalf("Execute err = %v, want ErrVaultPreflightFailed", err)
+		}
+		if got := len(vault.Minted()); got != 0 {
+			t.Fatalf("vault minted %d token(s), want 0", got)
+		}
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatal("adapter ran despite nil VaultPreflight")
+		}
+	})
+
+	t.Run("non-present verdict or check error fails closed before token mint and command", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			results []VaultPreflightResult
+			err     error
+		}{
+			{
+				name: "policy-denied",
+				results: []VaultPreflightResult{
+					{SecretID: "s1", Verdict: PreflightVerdictPresent},
+					{SecretID: "s2", Verdict: "policy-denied", DeniedActor: "reader"},
+				},
+			},
+			{
+				name:    "incomplete results",
+				results: []VaultPreflightResult{{SecretID: "s1", Verdict: PreflightVerdictPresent}},
+			},
+			{
+				name: "extra results",
+				results: []VaultPreflightResult{
+					{SecretID: "s1", Verdict: PreflightVerdictPresent},
+					{SecretID: "s2", Verdict: PreflightVerdictPresent},
+					{SecretID: "s3", Verdict: PreflightVerdictPresent},
+				},
+			},
+			{
+				name:    "checker error",
+				results: []VaultPreflightResult{{SecretID: "s1", Verdict: "missing"}},
+				err:     errors.New("vault 503"),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "ran")
+				prog := script(t, "touch "+marker)
+				vault := &FakeVault{Token: "s.never-minted"}
+				pf := &FakeVaultPreflighter{Results: tc.results, Err: tc.err}
+				cfg := DeployAdapterConfig{
+					Command:        []string{prog},
+					VaultPolicy:    "lotan-deploy",
+					PreflightVault: []VaultPreflightSpec{{SecretID: "s1"}},
+				}
+				ex := &Executor{
+					Adapters:       map[string]DeployAdapterConfig{"k8s": cfg},
+					Vault:          vault,
+					VaultPreflight: pf,
+				}
+				res, err := ex.Execute(context.Background(), Request{
+					Adapter:        "k8s",
+					HubRepoID:      "org/repo",
+					ChangedFiles:   []string{"cmd/main.go"},
+					PreflightVault: []VaultPreflightSpec{{SecretID: "s2"}},
+				})
+				var pfErr *VaultPreflightError
+				if !errors.Is(err, ErrVaultPreflightFailed) || !errors.As(err, &pfErr) {
+					t.Fatalf("Execute err = %v, want *VaultPreflightError wrapping ErrVaultPreflightFailed", err)
+				}
+				if len(res.Preflight) != len(tc.results) || len(pfErr.Results) != len(tc.results) {
+					t.Fatalf("preflight results = res:%d err:%d, want %d", len(res.Preflight), len(pfErr.Results), len(tc.results))
+				}
+				if got := len(vault.Minted()); got != 0 {
+					t.Fatalf("vault minted %d token(s) after preflight failure, want 0", got)
+				}
+				if _, statErr := os.Stat(marker); statErr == nil {
+					t.Fatal("adapter ran despite preflight failure")
+				}
+			})
+		}
+	})
+
+	t.Run("all present merges additively and proceeds to mint and run", func(t *testing.T) {
+		prog := script(t, "echo deployed")
+		vault := &FakeVault{Token: "s.deploy-token"}
+		pf := &FakeVaultPreflighter{
+			Results: []VaultPreflightResult{
+				{SecretID: "s1", Verdict: PreflightVerdictPresent, Seeded: true, PublicKey: "ssh-ed25519 AAAA", Fingerprint: "SHA256:fp1"},
+				{SecretID: "s2", Verdict: PreflightVerdictPresent},
+			},
+		}
+		cfg := DeployAdapterConfig{
+			Command:        []string{prog},
+			VaultPolicy:    "lotan-deploy",
+			PreflightVault: []VaultPreflightSpec{{SecretID: "s1", AutoSeedMechanical: true}},
+		}
+		ex := &Executor{
+			Adapters:       map[string]DeployAdapterConfig{"k8s": cfg},
+			Vault:          vault,
+			VaultPreflight: pf,
+		}
+		res, err := ex.Execute(context.Background(), Request{
+			Adapter:        "k8s",
+			HubRepoID:      "org/repo",
+			PreflightVault: []VaultPreflightSpec{{SecretID: "s2"}},
+		})
+		if err != nil || !res.OK() || strings.TrimSpace(res.Stdout) != "deployed" {
+			t.Fatalf("Execute = %+v, %v; want deployed", res, err)
+		}
+		calls := pf.Calls()
+		if len(calls) != 1 || calls[0].HubRepoID != "org/repo" || len(calls[0].Specs) != 2 ||
+			calls[0].Specs[0].SecretID != "s1" || calls[0].Specs[1].SecretID != "s2" {
+			t.Fatalf("preflight calls = %+v, want 1 call with [s1, s2]", calls)
+		}
+		if len(res.Preflight) != 2 || !res.Preflight[0].Seeded || res.Preflight[0].Fingerprint != "SHA256:fp1" {
+			t.Fatalf("res.Preflight = %+v, want seeded preflight results", res.Preflight)
+		}
+		if len(vault.Minted()) != 1 || len(vault.Revoked()) != 1 {
+			t.Fatalf("vault minted=%d revoked=%d, want 1/1", len(vault.Minted()), len(vault.Revoked()))
+		}
+	})
+}

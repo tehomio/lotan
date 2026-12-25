@@ -120,6 +120,10 @@ type DeployAdapterConfig struct {
 	// window trigger the rollback: 1..MaxSoakErrorThreshold, with zero
 	// (unset) standing for DefaultSoakErrorThreshold.
 	SoakErrorThreshold int
+	// PreflightVault declares Vault secret pre-flight checks that must all
+	// report "present" before the adapter's Vault token is minted or Command
+	// runs.
+	PreflightVault []VaultPreflightSpec
 }
 
 // WithDefaults returns c with every unset optional knob filled in
@@ -185,6 +189,11 @@ func (c DeployAdapterConfig) Validate() error {
 	for name := range c.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
 			return fmt.Errorf("env name %q is invalid", name)
+		}
+	}
+	for i, spec := range c.PreflightVault {
+		if err := spec.Validate(); err != nil {
+			return fmt.Errorf("preflight_vault[%d]: %w", i, err)
 		}
 	}
 	return nil
@@ -269,6 +278,9 @@ type Request struct {
 	// (LOTAN_PREVIOUS_DEPLOY_SHA); for a rollback it is the target to restore
 	// (also LOTAN_ROLLBACK_TARGET_SHA).
 	PreviousDeploySHA string
+	// PreflightVault carries repo-level and per-request Vault pre-flight specs
+	// merged additively with the adapter's declarative PreflightVault.
+	PreflightVault []VaultPreflightSpec
 }
 
 // Result is the outcome of a run that started.
@@ -276,7 +288,10 @@ type Result struct {
 	Adapter string
 	// BlastRadius is the evaluation of Request.ChangedFiles.
 	BlastRadius supervisorflows.DeployBlastRadius
-	ExitCode    int
+	// Preflight records the non-secret Vault pre-flight results when pre-flight
+	// ran for this deploy.
+	Preflight []VaultPreflightResult
+	ExitCode  int
 	// Stdout and Stderr are bounded to MaxOutputBytes each, keeping the end
 	// (where a failure is reported), with a marker when cut.
 	Stdout, Stderr string
@@ -318,6 +333,10 @@ type Executor struct {
 	// Vault mints per-run tokens; required only by adapters with a
 	// VaultPolicy.
 	Vault VaultMinter
+	// VaultPreflight runs Vault pre-flight checks before minting the adapter's
+	// VaultPolicy token or running Command. Required whenever merged
+	// PreflightVault specs are non-empty (nil fails closed).
+	VaultPreflight VaultPreflighter
 	// Runner runs the command; nil is process.Default.
 	Runner process.Runner
 	// MaxOutputBytes bounds each output stream; zero is DefaultMaxOutputBytes.
@@ -328,8 +347,9 @@ type Executor struct {
 }
 
 // Execute runs req's adapter. It refuses (ErrUnknownAdapter, ErrDeployHold,
-// ErrApprovalRequired) before running anything. Once the adapter ran it
-// returns its Result; a failed run also returns a *FailedError.
+// ErrApprovalRequired, ErrVaultPreflightFailed) before running anything. Once
+// the adapter ran it returns its Result; a failed run also returns a
+// *FailedError.
 func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 	cfg, err := e.adapter(ctx, req)
 	if err != nil {
@@ -357,9 +377,47 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		return Result{BlastRadius: blast}, fmt.Errorf("%w (%s; approval is %q)", ErrApprovalRequired, why, req.Approval)
 	}
 
-	return e.runCommand(ctx, req, cfg, command{
+	mergedPreflight := MergePreflightSpecs(cfg.PreflightVault, req.PreflightVault)
+	var preflightResults []VaultPreflightResult
+	if len(mergedPreflight) > 0 {
+		for i, spec := range mergedPreflight {
+			if err := spec.Validate(); err != nil {
+				return Result{BlastRadius: blast}, &VaultPreflightError{
+					Cause: fmt.Errorf("preflight_vault[%d]: %w", i, err),
+				}
+			}
+		}
+		if e.VaultPreflight == nil {
+			return Result{BlastRadius: blast}, &VaultPreflightError{
+				Cause: fmt.Errorf("adapter %s requires vault pre-flight but no VaultPreflight checker is configured", req.Adapter),
+			}
+		}
+		results, err := e.VaultPreflight.Check(ctx, req.HubRepoID, mergedPreflight)
+		preflightResults = results
+		if err != nil {
+			return Result{BlastRadius: blast, Preflight: results}, &VaultPreflightError{
+				Results: results,
+				Cause:   err,
+			}
+		}
+		if !allPreflightPresent(results, len(mergedPreflight)) {
+			return Result{BlastRadius: blast, Preflight: results}, &VaultPreflightError{
+				Results: results,
+			}
+		}
+	}
+
+	res, err := e.runCommand(ctx, req, cfg, command{
 		kind: "deploy", argv: cfg.Command, timeout: cfg.Timeout, defaultTimeout: DefaultTimeout,
 	}, blast)
+	if len(preflightResults) > 0 {
+		res.Preflight = preflightResults
+		var failed *FailedError
+		if errors.As(err, &failed) {
+			failed.Result.Preflight = preflightResults
+		}
+	}
+	return res, err
 }
 
 // command is one argv of an adapter to run under the adapter's environment.
