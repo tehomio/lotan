@@ -1,11 +1,13 @@
 package hubstore
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -670,25 +672,69 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 	},
 }
 
-// LatestSchemaVersion returns the highest migration version defined by hubstore.
-func LatestSchemaVersion() int {
-	maxVer := 0
-	for _, m := range migrations {
-		if m.version > maxVer {
-			maxVer = m.version
+// registeredMigrations holds standalone timestamped migrations registered via
+// init() from internal/hubstore/migration_<YYYYMMDDNN>_<slug>.go files.
+var registeredMigrations []migration
+
+// registerMigration registers a standalone migration_<YYYYMMDDNN>_<slug>.go
+// file. It panics on non-positive versions, versions exceeding signed 32-bit
+// INTEGER range, or duplicate versions across migrations and
+// registeredMigrations.
+func registerMigration(m migration) {
+	if m.version <= 0 {
+		panic(fmt.Sprintf("hubstore: migration version must be positive, got %d", m.version))
+	}
+	if m.version > math.MaxInt32 {
+		panic(fmt.Sprintf("hubstore: migration version %d exceeds int32 max %d", m.version, math.MaxInt32))
+	}
+	for _, existing := range migrations {
+		if existing.version == m.version {
+			panic(fmt.Sprintf("hubstore: duplicate migration version %d", m.version))
 		}
 	}
-	return maxVer
+	for _, existing := range registeredMigrations {
+		if existing.version == m.version {
+			panic(fmt.Sprintf("hubstore: duplicate migration version %d", m.version))
+		}
+	}
+	registeredMigrations = append(registeredMigrations, m)
+}
+
+// allMigrations returns a copy of legacy migrations combined with
+// registeredMigrations, sorted ascending by version. It panics if any
+// duplicate version is present.
+func allMigrations() []migration {
+	all := make([]migration, 0, len(migrations)+len(registeredMigrations))
+	all = append(all, migrations...)
+	all = append(all, registeredMigrations...)
+	slices.SortFunc(all, func(a, b migration) int {
+		return cmp.Compare(a.version, b.version)
+	})
+	for i := 1; i < len(all); i++ {
+		if all[i].version == all[i-1].version {
+			panic(fmt.Sprintf("hubstore: duplicate migration version %d", all[i].version))
+		}
+	}
+	return all
+}
+
+// LatestSchemaVersion returns the highest migration version defined by hubstore.
+func LatestSchemaVersion() int {
+	all := allMigrations()
+	if len(all) == 0 {
+		return 0
+	}
+	return all[len(all)-1].version
 }
 
 // SchemaVersions returns every registered migration version, ascending. The
 // versions need not be contiguous.
 func SchemaVersions() []int {
-	vers := make([]int, 0, len(migrations))
-	for _, m := range migrations {
-		vers = append(vers, m.version)
+	all := allMigrations()
+	vers := make([]int, len(all))
+	for i, m := range all {
+		vers[i] = m.version
 	}
-	slices.Sort(vers)
 	return vers
 }
 
@@ -739,7 +785,7 @@ func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now
 		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("hubstore: create schema_migrations: %w", err)
 	}
-	for _, m := range migrations {
+	for _, m := range allMigrations() {
 		if m.version > maxVersion {
 			continue
 		}
