@@ -381,7 +381,8 @@ func (d *Dispatcher) ResolveEscalation(ctx context.Context, id, reason string, c
 // AnswerEscalation records the answer text to open escalation id
 // (EscalationStore.Answer: answered, remembered for its subject) and forwards
 // it to the supervisor LLM as operator input naming the escalation. actor and
-// role name who answered, as the Hub authenticated them; an answer from any
+// role name who answered, as the Hub authenticated them, and are kept with the
+// answer on the record and its memory; an answer from any
 // role but admin is marked as information only that authorizes no privileged
 // action (escalationAnswerInput). An empty role (an older Hub, or no Hub) is
 // treated as admin, so its text is unchanged.
@@ -396,7 +397,7 @@ func (d *Dispatcher) AnswerEscalation(ctx context.Context, id, text, actor, role
 	if d.Store == nil {
 		return errors.New("supervisorrun: no runtime store to answer escalations in")
 	}
-	rec, err := NewEscalationStore(d.Store, nil).Answer(ctx, id, text, "")
+	rec, err := NewEscalationStore(d.Store, nil).Answer(ctx, id, text, "", actor, role)
 	if err != nil {
 		return err
 	}
@@ -410,10 +411,6 @@ func (d *Dispatcher) AnswerEscalation(ctx context.Context, id, text, actor, role
 	return nil
 }
 
-// answererAdmin is the role whose escalation answers may steer the supervisor
-// like an admin message; it matches the Hub's admin role.
-const answererAdmin = "admin"
-
 // escalationAnswerInput is the steering text of an escalation answer. An
 // admin's (or a role-less) answer keeps the historical text byte for byte; any
 // other role's answer names the actor and role, states that it authorizes
@@ -421,7 +418,7 @@ const answererAdmin = "admin"
 // the answer so its text cannot reproduce the admin frame on a line of its own.
 func escalationAnswerInput(id, answer, actor, role string) string {
 	role = strings.TrimSpace(role)
-	if role == "" || role == answererAdmin {
+	if isAdminAnswerer(role) {
 		// The id is hex-safe; the answer is the operator's own text.
 		return fmt.Sprintf("Operator answered escalation %s (now answered; it stays quiet until its state gets worse): %s", id, answer)
 	}

@@ -219,21 +219,30 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var binding string
+	var presented []string
 	for _, name := range []string{secureBindingCookie, bindingCookie} {
-		if c, err := r.Cookie(name); err == nil && binding == "" {
-			binding = c.Value
-		}
-		if _, err := r.Cookie(name); err == nil {
-			http.SetCookie(w, &http.Cookie{
-				Name: name, Value: "", Path: "/", MaxAge: -1,
-				HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: name == secureBindingCookie || s.secureCookies(r),
-			})
+		if c, err := r.Cookie(name); err == nil {
+			if binding == "" {
+				binding = c.Value
+			}
+			presented = append(presented, name)
 		}
 	}
 	q := r.URL.Query()
 	id, err := s.opts.OIDC.Finish(r.Context(), oidcrp.FinishRequest{
 		State: q.Get("state"), Code: q.Get("code"), Error: q.Get("error"), Binding: binding,
 	})
+	// An unavailable provider or a saturated exchange cap does not spend the
+	// sign-in, so its binding is kept for the browser to retry the callback.
+	// Every other outcome ends the sign-in.
+	if !errors.Is(err, oidcrp.ErrUnavailable) {
+		for _, name := range presented {
+			http.SetCookie(w, &http.Cookie{
+				Name: name, Value: "", Path: "/", MaxAge: -1,
+				HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: name == secureBindingCookie || s.secureCookies(r),
+			})
+		}
+	}
 	cfg := s.opts.OIDC.Config()
 	switch {
 	case errors.Is(err, oidcrp.ErrNoAccess):
@@ -288,13 +297,23 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if prior == id.Subject {
 		action = actionReauth
 	}
-	ctx := withRequestActor(r, sessionPrincipal(sess)).Context()
-	if err := s.audit(ctx, AuditEvent{
+	// The audit write is bounded (signInAuditTimeout) so a store that
+	// drops packets cannot hang the sign-in, and it does not end with the
+	// request so a closed tab cannot leave a session unaudited.
+	actx, cancel := context.WithTimeout(
+		context.WithoutCancel(withRequestActor(r, sessionPrincipal(sess)).Context()), signInAuditTimeout)
+	err = s.audit(actx, AuditEvent{
 		Action: action, Target: sess.SessionID, Outcome: AuditOK,
 		Detail: map[string]any{"method": "oidc", "role": sess.Role, "host": sess.Host},
-	}); err != nil {
+	})
+	cancel()
+	if err != nil {
 		// Every sign-in is recorded: an unaudited one is undone.
-		_ = s.opts.Store.RevokeSession(context.WithoutCancel(r.Context()), sess.SessionID, now)
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), signInAuditTimeout)
+		if rerr := s.opts.Store.RevokeSession(rctx, sess.SessionID, now); rerr != nil {
+			s.log.Error("unaudited OIDC session could not be revoked", "session", sess.SessionID, "err", rerr)
+		}
+		cancel()
 		s.log.Error("OIDC sign-in refused: its audit row was not written", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "audit-failed", "the sign-in could not be audited; try again")
 		return

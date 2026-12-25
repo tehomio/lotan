@@ -184,10 +184,13 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   `normalized = elapsed / slowness`, where `slowness = probe / 2900ms`,
   clamped to **1x–2x** (GitHub's shared runners vary about 2x: the same code
   took 40s to 78s; the 2x cap times the 75s ceiling is the 150s hard stop).
-  The step **warns** when the raw wall-clock exceeds **60s**, **fails** when
-  `normalized` exceeds **75s** (the 60s budget plus a **15s** margin), and
-  **fails regardless of calibration** above a **150s** hard stop, which is
-  also the `go test -timeout` that catches hangs. A green run on a slow runner
+  The step **warns** when the raw wall-clock exceeds **60s**, **repeats once**
+  when every test passed and `normalized` exceeds **75s** (within the 150s hard
+  stop) so transient runner I/O or noisy-neighbor jitter does not fail a green
+  commit, **fails** when `normalized` still exceeds **75s** (the 60s budget plus
+  a **15s** margin) on both attempts, and **fails regardless of calibration**
+  above a **150s** hard stop, which is also the `go test -timeout` that catches
+  hangs. Failing tests are never retried. A green run on a slow runner
   therefore only warns; a real slowdown of the suite still raises
   `normalized`: on a x1.00 runner a suite more than 25% over the 60s budget
   fails. If the printed parallel probe time drifts from 2900ms on the fastest

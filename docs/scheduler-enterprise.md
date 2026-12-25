@@ -1553,7 +1553,11 @@ severity and `condition_rank`, and the union of the `at_risk` classes. A flow
 that reports a cause cleared (`Env.Clear`) closes the records with that
 cause. An operator's answer (`escalation answer`, or the Hub's answer
 command) marks the record `answered` and is remembered by subject for 30
-days, through a dismissal: a later wake or record on that subject stays quiet
+days, through a dismissal. The answerer and role the Hub authenticated are
+kept with the answer (`answered_by`, `answer_role`) and carried to any record
+the memory reattaches to; an answer from any role but admin is marked
+`answer_information_only` and authorizes no privileged action. With the
+memory, a later wake or record on that subject stays quiet
 (logged, no LLM wake) unless its state is worse (higher severity, a new
 `at_risk` class, a higher alert severity or `condition_rank`), which reopens
 it `needs_decision` with `what_changed` and one wake tagged `[worsened]`. A
