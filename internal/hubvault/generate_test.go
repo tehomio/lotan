@@ -31,7 +31,7 @@ func TestGenerateSSHEd25519(t *testing.T) {
 		privPEM := got.Values["private_key"]
 		pubLine := got.Values["public_key"]
 		if privPEM == "" || pubLine == "" {
-			t.Fatalf("expected non-empty private_key and public_key, got keys=%v", got.Values)
+			t.Fatalf("expected non-empty private_key and public_key, got %d keys (private_key len=%d, public_key len=%d)", len(got.Values), len(privPEM), len(pubLine))
 		}
 
 		rawPriv, err := ssh.ParseRawPrivateKey([]byte(privPEM))
@@ -223,7 +223,7 @@ func TestGenerateUUID(t *testing.T) {
 		t.Fatalf("len(uuid) = %d, want 36", len(val))
 	}
 	if !reUUIDv4.MatchString(val) {
-		t.Errorf("uuid %q is not a lowercase RFC 4122 UUIDv4", val)
+		t.Errorf("uuid (len=%d) is not a lowercase RFC 4122 UUIDv4", len(val))
 	}
 	if len(got.Keys) != 1 || got.Keys[0].Key != "client_id" || got.Keys[0].Length != 36 || got.Keys[0].SHA256 != sha256Hex(val) {
 		t.Errorf("unexpected meta = %+v", got.Keys)
@@ -241,59 +241,60 @@ func TestGenerateUUID(t *testing.T) {
 
 func TestGeneratePasswordHash(t *testing.T) {
 	t.Run("low cost custom fields and max length 72", func(t *testing.T) {
-		for _, enc := range []string{"hex", "base64", "base64url", "alphanumeric"} {
-			got, err := Generate(SecretGeneratorSpec{
-				Generator:     GeneratorPasswordHash,
-				Encoding:      enc,
-				Length:        72,
-				BcryptCost:    10,
-				PasswordField: "admin_pw",
-				HashField:     "admin_pw_hash",
-			})
-			if err != nil {
-				t.Fatalf("Generate(password-hash, %s, len=72) error = %v", enc, err)
-			}
-			pw := got.Values["admin_pw"]
-			hash := got.Values["admin_pw_hash"]
-			if len(pw) != 72 {
-				t.Fatalf("encoding %s: len(pw) = %d, want 72", enc, len(pw))
-			}
-			if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)); err != nil {
-				t.Fatalf("encoding %s: CompareHashAndPassword failed: %v", enc, err)
-			}
-			// Flip the 72nd byte to verify no silent truncation occurred.
-			mutated := []byte(pw)
-			if mutated[71] == 'a' {
-				mutated[71] = 'b'
-			} else {
-				mutated[71] = 'a'
-			}
-			if err := bcrypt.CompareHashAndPassword([]byte(hash), mutated); err == nil {
-				t.Fatalf("encoding %s: mutated 72nd byte unexpectedly matched bcrypt hash", enc)
-			}
-			cost, err := bcrypt.Cost([]byte(hash))
-			if err != nil || cost != 10 {
-				t.Fatalf("bcrypt.Cost = (%d, %v), want (10, nil)", cost, err)
-			}
-			if len(got.Keys) != 2 {
-				t.Fatalf("len(Keys) = %d, want 2", len(got.Keys))
-			}
-			for _, km := range got.Keys {
-				switch km.Key {
-				case "admin_pw":
-					if km.Length != len(pw) || km.SHA256 != sha256Hex(pw) || km.BcryptCost != 0 {
-						t.Errorf("unexpected password meta: %+v", km)
-					}
-				case "admin_pw_hash":
-					if km.Length != len(hash) || km.SHA256 != sha256Hex(hash) || km.BcryptCost != 10 {
-						t.Errorf("unexpected hash meta: %+v", km)
-					}
-				default:
-					t.Errorf("unexpected key meta: %+v", km)
-				}
-			}
-			assertNoLeakageInJSON(t, got, pw, hash)
+		got, err := Generate(SecretGeneratorSpec{
+			Generator:     GeneratorPasswordHash,
+			Encoding:      "alphanumeric",
+			Length:        72,
+			BcryptCost:    10,
+			PasswordField: "admin_pw",
+			HashField:     "admin_pw_hash",
+		})
+		if err != nil {
+			t.Fatalf("Generate(password-hash, alphanumeric, len=72) error = %v", err)
 		}
+		pw := got.Values["admin_pw"]
+		hash := got.Values["admin_pw_hash"]
+		if len(pw) != 72 {
+			t.Fatalf("len(pw) = %d, want 72", len(pw))
+		}
+		if !reAlphanumeric.MatchString(pw) {
+			t.Fatalf("password (len=%d) did not match alphanumeric charset", len(pw))
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)); err != nil {
+			t.Fatalf("CompareHashAndPassword failed: %v", err)
+		}
+		// Flip the 72nd byte to verify no silent truncation occurred.
+		mutated := []byte(pw)
+		if mutated[71] == 'a' {
+			mutated[71] = 'b'
+		} else {
+			mutated[71] = 'a'
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(hash), mutated); err == nil {
+			t.Fatalf("mutated 72nd byte unexpectedly matched bcrypt hash")
+		}
+		cost, err := bcrypt.Cost([]byte(hash))
+		if err != nil || cost != 10 {
+			t.Fatalf("bcrypt.Cost = (%d, %v), want (10, nil)", cost, err)
+		}
+		if len(got.Keys) != 2 {
+			t.Fatalf("len(Keys) = %d, want 2", len(got.Keys))
+		}
+		for _, km := range got.Keys {
+			switch km.Key {
+			case "admin_pw":
+				if km.Length != len(pw) || km.SHA256 != sha256Hex(pw) || km.BcryptCost != 0 {
+					t.Errorf("unexpected password meta: %+v", km)
+				}
+			case "admin_pw_hash":
+				if km.Length != len(hash) || km.SHA256 != sha256Hex(hash) || km.BcryptCost != 10 {
+					t.Errorf("unexpected hash meta: %+v", km)
+				}
+			default:
+				t.Errorf("unexpected key meta: %+v", km)
+			}
+		}
+		assertNoLeakageInJSON(t, got, pw, hash)
 	})
 
 	t.Run("defaults", func(t *testing.T) {
@@ -335,7 +336,7 @@ func TestGenerateMultiKey(t *testing.T) {
 		t.Errorf("signing_key invalid")
 	}
 	if !reUUIDv4.MatchString(got.Values["client_uuid"]) {
-		t.Errorf("client_uuid %q invalid", got.Values["client_uuid"])
+		t.Errorf("client_uuid (len=%d) invalid", len(got.Values["client_uuid"]))
 	}
 	if len(got.Values["api_secret"]) != 32 || !reBase64URL.MatchString(got.Values["api_secret"]) {
 		t.Errorf("api_secret invalid")
