@@ -68,7 +68,7 @@ func mint(t *testing.T, c *Client) {
 	}
 }
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestKubernetesLoginCachesTokenAndReLoginsWithRotatedJWTOn403(t *testing.T) {
 	v := newFakeVault(t)
 	c, jwtFile, _ := k8sClient(t, v)
@@ -92,7 +92,7 @@ func TestKubernetesLoginCachesTokenAndReLoginsWithRotatedJWTOn403(t *testing.T) 
 	}
 }
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestAppRoleLoginRereadsSecretIDAndLogsInAgainBeforeExpiry(t *testing.T) {
 	v := newFakeVault(t)
 	dir := t.TempDir()
@@ -120,7 +120,7 @@ func TestAppRoleLoginRereadsSecretIDAndLogsInAgainBeforeExpiry(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestRenewReLoginsSilentlyWhenTokenHitsMaxTTL(t *testing.T) {
 	v := newFakeVault(t)
 	c, _, _ := k8sClient(t, v)
@@ -139,7 +139,7 @@ func TestRenewReLoginsSilentlyWhenTokenHitsMaxTTL(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestRenewEscalatesErrReauthOnlyOnTheNthConsecutiveLoginFailure(t *testing.T) {
 	v := newFakeVault(t)
 	c, _, _ := k8sClient(t, v) // MaxReauthFailures unset: default 3
