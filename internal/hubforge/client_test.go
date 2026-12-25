@@ -1,7 +1,10 @@
 package hubforge
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -2164,4 +2167,342 @@ func TestOpenRevertPR(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 	})
+}
+
+type testZipEntry struct {
+	name  string
+	mode  os.FileMode
+	body  []byte
+	store bool
+}
+
+func makeTestZip(t *testing.T, entries []testZipEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		method := zip.Deflate
+		if e.store {
+			method = zip.Store
+		}
+		hdr := &zip.FileHeader{Name: e.name, Method: method}
+		if e.mode != 0 {
+			hdr.SetMode(e.mode)
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(e.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestReadRepoFile(t *testing.T) {
+	ctx := context.Background()
+	g := newFakeGitHub(t)
+	g.handle("GET /repos/tehomio/lotan/contents/release-please-config.json", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("ref") {
+		case sha40:
+			writeJSON(w, http.StatusOK, map[string]any{
+				"type":     "file",
+				"encoding": "base64",
+				"sha":      sha40,
+				"content":  base64.StdEncoding.EncodeToString([]byte(`{"packages":{".":{}}}`)),
+			})
+		case "missing-ref":
+			writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+		case "dir-ref":
+			writeJSON(w, http.StatusOK, map[string]any{"type": "dir", "sha": sha40})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "boom"})
+		}
+	})
+	c := newTestClient(t, g)
+
+	// 200 -> (content, true, nil) on both Client and PullRequestsAdapter.
+	data, found, err := c.PullRequests().ReadRepoFile(ctx, repoLotan, sha40, "release-please-config.json")
+	if err != nil || !found || string(data) != `{"packages":{".":{}}}` {
+		t.Fatalf("200 ReadRepoFile = (%q, %v, %v)", string(data), found, err)
+	}
+
+	// 404 -> (nil, false, nil).
+	data, found, err = c.ReadRepoFile(ctx, repoLotan, "missing-ref", "release-please-config.json")
+	if err != nil || found || data != nil {
+		t.Fatalf("404 ReadRepoFile = (%v, %v, %v), want (nil, false, nil)", data, found, err)
+	}
+
+	// Non-file -> (nil, false, err).
+	data, found, err = c.ReadRepoFile(ctx, repoLotan, "dir-ref", "release-please-config.json")
+	if err == nil || found || data != nil {
+		t.Fatalf("non-file ReadRepoFile = (%v, %v, %v), want error", data, found, err)
+	}
+
+	// 500 -> (nil, false, err).
+	data, found, err = c.ReadRepoFile(ctx, repoLotan, "err-ref", "release-please-config.json")
+	if err == nil || found || data != nil {
+		t.Fatalf("500 ReadRepoFile = (%v, %v, %v), want error", data, found, err)
+	}
+}
+
+func TestReadWorkflowArtifactFile(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("follows foreign redirect stripping Authorization and picks newest non-expired", func(t *testing.T) {
+		wantJSON := []byte(`{"schema":"lotan.release.sandbox/v1","verdict":"passed"}`)
+		zipPayload := makeTestZip(t, []testZipEntry{
+			{name: "lotan-rc-sandbox-report.json", body: wantJSON},
+		})
+		var foreignAuth string
+		blobSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			foreignAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zipPayload)
+		}))
+		t.Cleanup(blobSrv.Close)
+
+		g := newFakeGitHub(t)
+		g.json("GET /repos/tehomio/lotan/actions/runs/77/artifacts", http.StatusOK, map[string]any{
+			"artifacts": []map[string]any{
+				{"id": 10, "name": "rc-sandbox-report", "expired": false, "created_at": "2026-12-25T10:00:00Z"},
+				{"id": 12, "name": "rc-sandbox-report", "expired": true, "created_at": "2026-12-25T12:00:00Z"},
+				{"id": 11, "name": "rc-sandbox-report", "expired": false, "created_at": "2026-12-25T11:00:00Z"},
+			},
+		})
+		g.handle("GET /repos/tehomio/lotan/actions/artifacts/11/zip", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, blobSrv.URL+"/artifact.zip", http.StatusFound)
+		})
+		c := newTestClient(t, g)
+
+		got, err := c.ReadWorkflowArtifactFile(ctx, repoLotan, 77, "rc-sandbox-report", "lotan-rc-sandbox-report.json")
+		if err != nil {
+			t.Fatalf("ReadWorkflowArtifactFile: %v", err)
+		}
+		if string(got) != string(wantJSON) {
+			t.Fatalf("content = %q, want %q", string(got), string(wantJSON))
+		}
+		if foreignAuth != "" {
+			t.Fatalf("Authorization leaked to foreign redirect host: %q", foreignAuth)
+		}
+	})
+
+	t.Run("missing or expired artifact returns ErrArtifactNotFound", func(t *testing.T) {
+		g := newFakeGitHub(t)
+		g.json("GET /repos/tehomio/lotan/actions/runs/88/artifacts", http.StatusOK, map[string]any{
+			"artifacts": []map[string]any{
+				{"id": 20, "name": "rc-sandbox-report", "expired": true, "created_at": "2026-12-25T10:00:00Z"},
+				{"id": 21, "name": "other-artifact", "expired": false, "created_at": "2026-12-25T10:00:00Z"},
+			},
+		})
+		c := newTestClient(t, g)
+		if _, err := c.ReadWorkflowArtifactFile(ctx, repoLotan, 88, "rc-sandbox-report", "lotan-rc-sandbox-report.json"); !errors.Is(err, ErrArtifactNotFound) {
+			t.Fatalf("err = %v, want ErrArtifactNotFound", err)
+		}
+	})
+
+	t.Run("rejects oversized zip", func(t *testing.T) {
+		const chunkSize = 1500 << 10 // ~1.5 MiB, each under maxArtifactEntryBytes
+		entries := []testZipEntry{
+			{name: "lotan-rc-sandbox-report.json", body: []byte(`{"schema":"lotan.release.sandbox/v1","verdict":"passed"}`)},
+		}
+		for i := range 3 {
+			blob := make([]byte, chunkSize)
+			if _, err := rand.Read(blob); err != nil {
+				t.Fatal(err)
+			}
+			entries = append(entries, testZipEntry{
+				name:  fmt.Sprintf("padding-%d.bin", i),
+				body:  blob,
+				store: true,
+			})
+		}
+		oversizedZip := makeTestZip(t, entries)
+		if len(oversizedZip) <= maxArtifactZipBytes {
+			t.Fatalf("test zip size %d is not larger than maxArtifactZipBytes (%d)", len(oversizedZip), maxArtifactZipBytes)
+		}
+		g := newFakeGitHub(t)
+		g.json("GET /repos/tehomio/lotan/actions/runs/90/artifacts", http.StatusOK, map[string]any{
+			"artifacts": []map[string]any{{"id": 30, "name": "rc-sandbox-report", "expired": false}},
+		})
+		g.handle("GET /repos/tehomio/lotan/actions/artifacts/30/zip", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(oversizedZip)
+		})
+		c := newTestClient(t, g)
+		_, err := c.ReadWorkflowArtifactFile(ctx, repoLotan, 90, "rc-sandbox-report", "lotan-rc-sandbox-report.json")
+		if err == nil {
+			t.Fatal("oversized zip was not rejected")
+		}
+		if errors.Is(err, ErrArtifactNotFound) {
+			t.Fatalf("oversized zip returned ErrArtifactNotFound (%v), want size-limit error", err)
+		}
+	})
+
+	t.Run("rejects oversized uncompressed entry", func(t *testing.T) {
+		bigEntryZip := makeTestZip(t, []testZipEntry{
+			{name: "lotan-rc-sandbox-report.json", body: bytes.Repeat([]byte("a"), maxArtifactEntryBytes+1)},
+		})
+		g := newFakeGitHub(t)
+		g.json("GET /repos/tehomio/lotan/actions/runs/91/artifacts", http.StatusOK, map[string]any{
+			"artifacts": []map[string]any{{"id": 31, "name": "rc-sandbox-report", "expired": false}},
+		})
+		g.handle("GET /repos/tehomio/lotan/actions/artifacts/31/zip", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(bigEntryZip)
+		})
+		c := newTestClient(t, g)
+		if _, err := c.ReadWorkflowArtifactFile(ctx, repoLotan, 91, "rc-sandbox-report", "lotan-rc-sandbox-report.json"); err == nil {
+			t.Fatal("oversized uncompressed entry was not rejected")
+		}
+	})
+
+	t.Run("rejects zip-slip and symlink entries", func(t *testing.T) {
+		cases := map[string][]byte{
+			"zip-slip": makeTestZip(t, []testZipEntry{
+				{name: "../evil.json", body: []byte(`{}`)},
+				{name: "lotan-rc-sandbox-report.json", body: []byte(`{}`)},
+			}),
+			"symlink": makeTestZip(t, []testZipEntry{
+				{name: "lotan-rc-sandbox-report.json", mode: os.ModeSymlink | 0o777, body: []byte("/etc/passwd")},
+			}),
+		}
+		for name, payload := range cases {
+			t.Run(name, func(t *testing.T) {
+				g := newFakeGitHub(t)
+				g.json("GET /repos/tehomio/lotan/actions/runs/92/artifacts", http.StatusOK, map[string]any{
+					"artifacts": []map[string]any{{"id": 32, "name": "rc-sandbox-report", "expired": false}},
+				})
+				g.handle("GET /repos/tehomio/lotan/actions/artifacts/32/zip", func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write(payload)
+				})
+				c := newTestClient(t, g)
+				if _, err := c.ReadWorkflowArtifactFile(ctx, repoLotan, 92, "rc-sandbox-report", "lotan-rc-sandbox-report.json"); err == nil {
+					t.Fatalf("%s zip was not rejected", name)
+				}
+			})
+		}
+	})
+}
+
+func TestCreateEmptyCommit(t *testing.T) {
+	ctx := context.Background()
+	const (
+		parentSHA = "1111111111111111111111111111111111111111"
+		treeSHA   = "2222222222222222222222222222222222222222"
+		newSHA    = "3333333333333333333333333333333333333333"
+	)
+
+	t.Run("reuses tree omits author/committer and fast-forwards with force false", func(t *testing.T) {
+		g := newFakeGitHub(t)
+		g.json("GET /repos/tehomio/lotan/git/commits/"+parentSHA, http.StatusOK, map[string]any{
+			"sha":  parentSHA,
+			"tree": map[string]string{"sha": treeSHA},
+		})
+		g.json("POST /repos/tehomio/lotan/git/commits", http.StatusCreated, map[string]any{
+			"sha": newSHA,
+		})
+		g.json("PATCH /repos/tehomio/lotan/git/refs/heads/flux/rollout", http.StatusOK, map[string]any{
+			"ref": "refs/heads/flux/rollout",
+		})
+		c := newTestClient(t, g)
+
+		got, err := c.CreateEmptyCommit(ctx, repoLotan, "flux/rollout", parentSHA, "chore: trigger checks")
+		if err != nil || got != newSHA {
+			t.Fatalf("CreateEmptyCommit = (%q, %v), want (%q, nil)", got, err, newSHA)
+		}
+		posts := g.find("POST /repos/tehomio/lotan/git/commits")
+		if len(posts) != 1 {
+			t.Fatalf("POST /git/commits count = %d, want 1", len(posts))
+		}
+		var commitBody map[string]any
+		if err := json.Unmarshal([]byte(posts[0].body), &commitBody); err != nil {
+			t.Fatal(err)
+		}
+		if commitBody["tree"] != treeSHA || commitBody["message"] != "chore: trigger checks" {
+			t.Fatalf("commit payload = %v", commitBody)
+		}
+		if _, hasAuthor := commitBody["author"]; hasAuthor {
+			t.Fatalf("commit payload unexpectedly included author: %v", commitBody)
+		}
+		if _, hasCommitter := commitBody["committer"]; hasCommitter {
+			t.Fatalf("commit payload unexpectedly included committer: %v", commitBody)
+		}
+		parents, _ := commitBody["parents"].([]any)
+		if len(parents) != 1 || parents[0] != parentSHA {
+			t.Fatalf("parents = %v, want [%s]", parents, parentSHA)
+		}
+		patches := g.find("PATCH /repos/tehomio/lotan/git/refs/heads/flux/rollout")
+		if len(patches) != 1 {
+			t.Fatalf("PATCH ref count = %d, want 1", len(patches))
+		}
+		var patchBody map[string]any
+		if err := json.Unmarshal([]byte(patches[0].body), &patchBody); err != nil {
+			t.Fatal(err)
+		}
+		if patchBody["sha"] != newSHA || patchBody["force"] != false {
+			t.Fatalf("patch payload = %v, want sha=%s force=false", patchBody, newSHA)
+		}
+	})
+
+	t.Run("maps 422 on ref update to ErrCommitConflict", func(t *testing.T) {
+		g := newFakeGitHub(t)
+		g.json("GET /repos/tehomio/lotan/git/commits/"+parentSHA, http.StatusOK, map[string]any{
+			"sha":  parentSHA,
+			"tree": map[string]string{"sha": treeSHA},
+		})
+		g.json("POST /repos/tehomio/lotan/git/commits", http.StatusCreated, map[string]any{"sha": newSHA})
+		g.json("PATCH /repos/tehomio/lotan/git/refs/heads/flux/rollout", http.StatusUnprocessableEntity, map[string]any{
+			"message": "Update is not a fast forward",
+		})
+		c := newTestClient(t, g)
+
+		if _, err := c.CreateEmptyCommit(ctx, repoLotan, "flux/rollout", parentSHA, "chore: trigger checks"); !errors.Is(err, ErrCommitConflict) {
+			t.Fatalf("err = %v, want ErrCommitConflict", err)
+		}
+	})
+}
+
+func TestPRFilesIncludesPreviousFilenameAndRunAttempt(t *testing.T) {
+	ctx := context.Background()
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/42/files", http.StatusOK, []map[string]any{
+		{"filename": "CHANGELOG.md", "previous_filename": "docs/OLD_CHANGELOG.md"},
+		{"filename": ".release-please-manifest.json"},
+	})
+	g.json("GET /repos/tehomio/lotan/actions/workflows/rc_qualify.yml/runs", http.StatusOK, map[string]any{
+		"workflow_runs": []map[string]any{
+			{
+				"id":          501,
+				"name":        "RC Qualify",
+				"head_sha":    sha40,
+				"head_branch": "main",
+				"event":       "push",
+				"status":      "completed",
+				"conclusion":  "success",
+				"run_attempt": 3,
+			},
+		},
+	})
+	c := newTestClient(t, g)
+
+	files, err := c.PullRequests().PRFiles(ctx, repoLotan, 42)
+	if err != nil {
+		t.Fatalf("PRFiles: %v", err)
+	}
+	wantFiles := []string{"CHANGELOG.md", "docs/OLD_CHANGELOG.md", ".release-please-manifest.json"}
+	if strings.Join(files, ",") != strings.Join(wantFiles, ",") {
+		t.Fatalf("PRFiles = %v, want %v", files, wantFiles)
+	}
+
+	runs, err := c.ListWorkflowFileRuns(ctx, repoLotan, "rc_qualify.yml", WorkflowRunQuery{Branch: "main", HeadSHA: sha40})
+	if err != nil {
+		t.Fatalf("ListWorkflowFileRuns: %v", err)
+	}
+	if len(runs) != 1 || runs[0].RunAttempt != 3 {
+		t.Fatalf("runs = %+v, want 1 run with RunAttempt=3", runs)
+	}
 }
