@@ -1422,6 +1422,71 @@ auto_file_fix_bead = false
 	}
 }
 
+func TestSupervisorHostReleasePipelineFailsClosedWhenForgeIsNil(t *testing.T) {
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+
+	sup, err := ParseSupervisorConfig(`
+[release_pipeline]
+enabled = true
+require_attestation_for_release_pr = true
+
+[repos."org/app".release_pipeline]
+archetype = "versioned-artifact"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := hubserver.New(hubserver.Options{Store: st, AuthToken: "admin-tok"})
+	host, err := supervisorHost(sup, supervisorHostDeps{
+		Forge: nil, Store: st, Server: srv, Changes: srv.Registry(),
+		Mirrors: &hubcloseout.Mirrors{Dir: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		mainSHA = "1111111111111111111111111111111111111111"
+		relSHA  = "2222222222222222222222222222222222222222"
+	)
+	now := time.Now().UTC()
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-promoting-1", HubRepoID: "org/app", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanPromoting,
+		RCHeadSHA: mainSHA, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: "org/app", PRNumber: 12, HeadRef: "release-please--branches--main", BaseRef: "main",
+		HeadSHA: relSHA, BaseSHA: mainSHA, State: hubstore.ReleasePRReleased,
+		Version: "1.2.3", BumpKind: hubstore.ReleasePRBumpPatch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// With deps.Forge == nil, ReleasePipelineManager.Forge must remain an untyped
+	// nil (no nil-pointer panic on base-commit verification) and fail closed.
+	if err := host.SyncReleasePipeline(ctx); err != nil {
+		t.Fatalf("SyncReleasePipeline = %v", err)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-promoting-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.State != hubstore.ReleasePlanPromoting {
+		t.Fatalf("plan.State = %q, want %q (must fail closed without forge)", plan.State, hubstore.ReleasePlanPromoting)
+	}
+}
+
 func TestServeWiresReleasePipelineSoakFailureFreezeCallback(t *testing.T) {
 	clearForgeEnv(t)
 	ctx := context.Background()

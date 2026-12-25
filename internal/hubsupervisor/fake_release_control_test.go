@@ -12,6 +12,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
@@ -38,33 +39,46 @@ type fakeRCPR struct {
 // requests per repository, files per ref, workflow runs and releases. Its
 // MergePR applies the real release-train gate (hubcloseout.CheckMerge).
 type fakeRCForge struct {
-	mu       sync.Mutex
-	prs      map[string]map[int]*fakeRCPR
-	files    map[string]*hubforge.RepoFile // "<repo>@<ref>:<path>"
-	shaRuns  map[string][]github.WorkflowRun
-	wfRuns   map[string][]github.WorkflowRun // "<repo>/<workflow>"
-	heads    map[string]string               // "<repo>/<branch>"
-	releases map[string]*supervisorforge.ReleaseView
-	calls    []string
-	inputs   []map[string]string
-	nextPR   int
-	commits  int
+	mu        sync.Mutex
+	prs       map[string]map[int]*fakeRCPR
+	files     map[string]*hubforge.RepoFile // "<repo>@<ref>:<path>"
+	shaRuns   map[string][]github.WorkflowRun
+	wfRuns    map[string][]github.WorkflowRun // "<repo>/<workflow>"
+	runJobs   map[int64]forge.RunJobsResult
+	artifacts map[string][]byte // "<repo>/<runID>/<artifact>/<entry>"
+	heads     map[string]string // "<repo>/<branch>"
+	releases  map[string]*supervisorforge.ReleaseView
+	calls     []string
+	inputs    []map[string]string
+	nextPR    int
+	commits   int
 	// onMerge runs after a merge, outside the lock.
 	onMerge func(repo string, n int)
 	// onListRuns runs before ListWorkflowFileRuns answers, outside the lock.
 	onListRuns func()
 	// onRevert runs after a revert pull request is opened, outside the lock.
 	onRevert func(repo string, n int)
+	// onEmptyCommit runs after CreateEmptyCommit succeeds, outside the lock.
+	onEmptyCommit func()
 	// revertChecks, when set, is the checks state of every revert PR.
 	revertChecks string
 	// mergeErrs fails the next mergeErrs merges with a passing GitHub error.
 	mergeErrs int
+	// optional injected errors for qualification/base-commit/flux tests.
+	listRunsErr    error
+	listJobsErr    error
+	artifactErr    error
+	readFileErr    error
+	emptyCommitErr error
+	// emptyCommitChecks, when non-empty, sets the PR's ChecksState after CreateEmptyCommit.
+	emptyCommitChecks string
 }
 
 func newFakeRCForge() *fakeRCForge {
 	return &fakeRCForge{
 		prs: map[string]map[int]*fakeRCPR{}, files: map[string]*hubforge.RepoFile{}, shaRuns: map[string][]github.WorkflowRun{},
-		wfRuns: map[string][]github.WorkflowRun{}, heads: map[string]string{}, releases: map[string]*supervisorforge.ReleaseView{},
+		wfRuns: map[string][]github.WorkflowRun{}, runJobs: map[int64]forge.RunJobsResult{},
+		artifacts: map[string][]byte{}, heads: map[string]string{}, releases: map[string]*supervisorforge.ReleaseView{},
 		nextPR: 4000,
 	}
 }
@@ -109,6 +123,18 @@ func (f *fakeRCForge) setWorkflowRuns(repo, workflow string, runs ...github.Work
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.wfRuns[repo+"/"+workflow] = runs
+}
+
+func (f *fakeRCForge) setRunJobs(runID int64, res forge.RunJobsResult) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runJobs[runID] = res
+}
+
+func (f *fakeRCForge) setArtifact(repo string, runID int64, artifactName, entryName string, data []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.artifacts[fmt.Sprintf("%s/%d/%s/%s", repo, runID, artifactName, entryName)] = append([]byte(nil), data...)
 }
 
 func (f *fakeRCForge) record(format string, args ...any) {
@@ -220,6 +246,9 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listRunsErr != nil {
+		return nil, f.listRunsErr
+	}
 	var out []github.WorkflowRun
 	for _, w := range f.wfRuns[repo.HubRepoID+"/"+workflow] {
 		if q.HeadSHA != "" && !strings.EqualFold(w.HeadSHA, q.HeadSHA) {
@@ -231,6 +260,33 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 		out = append(out, w)
 	}
 	return out, nil
+}
+
+func (f *fakeRCForge) ListRunJobs(_ context.Context, repo hubstore.Repo, runID int64, attempt int) (forge.RunJobsResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("jobs %s %d/%d", repo.HubRepoID, runID, attempt)
+	if f.listJobsErr != nil {
+		return forge.RunJobsResult{}, f.listJobsErr
+	}
+	res := f.runJobs[runID]
+	res.Jobs = slices.Clone(res.Jobs)
+	return res, nil
+}
+
+func (f *fakeRCForge) ReadWorkflowArtifactFile(_ context.Context, repo hubstore.Repo, runID int64, artifactName, entryName string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("artifact %s %d %s/%s", repo.HubRepoID, runID, artifactName, entryName)
+	if f.artifactErr != nil {
+		return nil, f.artifactErr
+	}
+	key := fmt.Sprintf("%s/%d/%s/%s", repo.HubRepoID, runID, artifactName, entryName)
+	data, ok := f.artifacts[key]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s/%s", hubforge.ErrArtifactNotFound, artifactName, entryName)
+	}
+	return append([]byte(nil), data...), nil
 }
 
 func (f *fakeRCForge) DispatchWorkflow(_ context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
@@ -256,6 +312,72 @@ func (f *fakeRCForge) GetFile(_ context.Context, repo hubstore.Repo, ref, path s
 		return &cp, nil
 	}
 	return nil, fmt.Errorf("no file %s at %s", path, ref)
+}
+
+func (f *fakeRCForge) ReadRepoFile(_ context.Context, repo hubstore.Repo, ref, path string) ([]byte, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readFileErr != nil {
+		return nil, false, f.readFileErr
+	}
+	if rf := f.files[repo.HubRepoID+"@"+ref+":"+path]; rf != nil {
+		return append([]byte(nil), rf.Content...), true, nil
+	}
+	return nil, false, nil
+}
+
+func (f *fakeRCForge) CreateEmptyCommit(_ context.Context, repo hubstore.Repo, branch, expectedHeadSHA, _ string) (string, error) {
+	f.mu.Lock()
+	f.record("empty-commit %s@%s", repo.HubRepoID, branch)
+	if f.emptyCommitErr != nil {
+		err := f.emptyCommitErr
+		f.mu.Unlock()
+		return "", err
+	}
+	var target *fakeRCPR
+	for _, p := range f.prs[repo.HubRepoID] {
+		if p.pr.HeadRef == branch && !p.merged && !p.closed {
+			target = p
+			break
+		}
+	}
+	if target != nil && !strings.EqualFold(target.pr.HeadSHA, expectedHeadSHA) {
+		f.mu.Unlock()
+		return "", hubforge.ErrCommitConflict
+	}
+	f.commits++
+	sha := fmt.Sprintf("%040x", 0xe0000000+f.commits)
+	if target != nil {
+		oldPrefix := repo.HubRepoID + "@" + target.pr.HeadSHA + ":"
+		newPrefix := repo.HubRepoID + "@" + sha + ":"
+		var copied []struct {
+			key  string
+			file *hubforge.RepoFile
+		}
+		for k, rf := range f.files {
+			if path, ok := strings.CutPrefix(k, oldPrefix); ok && rf != nil {
+				cp := *rf
+				cp.Content = append([]byte(nil), rf.Content...)
+				copied = append(copied, struct {
+					key  string
+					file *hubforge.RepoFile
+				}{key: newPrefix + path, file: &cp})
+			}
+		}
+		for _, c := range copied {
+			f.files[c.key] = c.file
+		}
+		target.pr.HeadSHA = sha
+		if f.emptyCommitChecks != "" {
+			target.pr.ChecksState = f.emptyCommitChecks
+		}
+	}
+	hook := f.onEmptyCommit
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return sha, nil
 }
 
 // CommitFile replaces the file on branch and moves the head of the open
@@ -357,6 +479,23 @@ func (r *fakeRuntime) ReadProcess(context.Context) (releasesoak.ProcessReading, 
 
 func (r *fakeRuntime) CheckHealth(context.Context) (releasesoak.HealthReading, error) {
 	return releasesoak.HealthReading{Healthy: true}, nil
+}
+
+// fakeControlHooks is a minimal ReleaseControlHooks for pipeline unit tests.
+type fakeControlHooks struct {
+	controlled map[string]bool
+}
+
+func (f *fakeControlHooks) Controls(repo hubstore.Repo) bool {
+	return f.controlled[repo.HubRepoID]
+}
+
+func (f *fakeControlHooks) PromoteCarried(context.Context, hubstore.Repo, string, string) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeControlHooks) PlanCardExtras(context.Context, hubstore.Repo, hubstore.ReleasePlan) (map[string]any, error) {
+	return nil, nil
 }
 
 // fakeFleet stores fleet targets; every live host reaches a target at once.
@@ -638,4 +777,28 @@ type freezeStateErrStore struct {
 
 func (s *freezeStateErrStore) GetReleasePlanFreezeState(context.Context, string) (string, error) {
 	return "", s.err
+}
+
+// stepWriteErrStore wraps a hubstore.Store and fails TransitionReleaseStepStatus
+// once an error is armed, modelling a crash that blocks any subsequent step save.
+type stepWriteErrStore struct {
+	hubstore.Store
+	mu  sync.Mutex
+	err error
+}
+
+func (s *stepWriteErrStore) setErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err
+}
+
+func (s *stepWriteErrStore) TransitionReleaseStepStatus(ctx context.Context, stepID, expectedStatus, newStatus, externalRef, detailJSON string, now time.Time) error {
+	s.mu.Lock()
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.Store.TransitionReleaseStepStatus(ctx, stepID, expectedStatus, newStatus, externalRef, detailJSON, now)
 }

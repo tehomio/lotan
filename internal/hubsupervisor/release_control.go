@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/acceptance"
+	"github.com/tehomio/lotan/internal/forge"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
@@ -85,6 +86,10 @@ const (
 	// rollback pull request to become mergeable and merge at one head
 	// before it stops for a person; red checks stop it at once.
 	ReleaseMergeWaitTimeout = time.Hour
+	// ReleaseFluxChecksGrace is how long a verified tag-only Flux rollout PR
+	// may wait with no check runs before the hub pushes one empty commit to
+	// trigger pull_request workflows.
+	ReleaseFluxChecksGrace = time.Minute
 	// ReleaseFrozenWaitTimeout is how long a healthy soak waits while its
 	// release plan stays frozen or cancelled before escalating to a person.
 	ReleaseFrozenWaitTimeout = 2 * time.Hour
@@ -259,15 +264,23 @@ type ReleaseControlForge interface {
 	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
 	WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error)
 	ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error)
+	ListRunJobs(ctx context.Context, repo hubstore.Repo, runID int64, attempt int) (forge.RunJobsResult, error)
+	ReadWorkflowArtifactFile(ctx context.Context, repo hubstore.Repo, runID int64, artifactName, entryName string) ([]byte, error)
 	DispatchWorkflow(ctx context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error
 	RerunWorkflowRun(ctx context.Context, repo hubstore.Repo, runID int64) error
 	GetFile(ctx context.Context, repo hubstore.Repo, ref, path string) (*hubforge.RepoFile, error)
+	ReadRepoFile(ctx context.Context, repo hubstore.Repo, ref, path string) ([]byte, bool, error)
 	CommitFile(ctx context.Context, repo hubstore.Repo, branch, path, message string, content []byte, blobSHA string) (string, error)
+	CreateEmptyCommit(ctx context.Context, repo hubstore.Repo, branch, expectedHeadSHA, message string) (string, error)
 	OpenRevertPR(ctx context.Context, repo hubstore.Repo, rev hubforge.CommitReverter, req hubforge.RevertPRRequest) (*hubforge.CreatedPR, error)
 	ViewRelease(ctx context.Context, repo hubstore.Repo, tag string) (*supervisorforge.ReleaseView, error)
 }
 
-var _ ReleaseControlForge = (*hubforge.Client)(nil)
+var (
+	_ ReleaseControlForge             = (*hubforge.Client)(nil)
+	_ hubserver.ReleasePRContentForge = ReleaseControlForge(nil)
+	_ ReleasePipelineForge            = ReleaseControlForge(nil)
+)
 
 // ReleaseRuntimeReading is the hub's own process as it runs now.
 type ReleaseRuntimeReading struct {
@@ -1243,21 +1256,23 @@ type rcDetail struct {
 	ReleasePR int    `json:"release_pr,omitempty"`
 
 	// rollout and rollback
-	RolloutRepo        string     `json:"rollout_repo,omitempty"`
-	RolloutPR          int        `json:"rollout_pr,omitempty"`
-	RolloutHead        string     `json:"rollout_head,omitempty"`
-	RolloutMergeSHA    string     `json:"rollout_merge_sha,omitempty"`
-	SupersededMergeSHA string     `json:"superseded_merge_sha,omitempty"`
-	RolloutMergeMethod string     `json:"rollout_merge_method,omitempty"`
-	MergedAt           *time.Time `json:"merged_at,omitempty"`
-	VerifySince        *time.Time `json:"verify_since,omitempty"`
-	ProbeSince         *time.Time `json:"probe_since,omitempty"`
-	PreviousVersion    string     `json:"previous_version,omitempty"`
-	FluxClosed         []int      `json:"flux_closed,omitempty"`
-	VerifiedBoot       string     `json:"verified_boot,omitempty"`
-	VerifiedStart      *time.Time `json:"verified_started_at,omitempty"`
-	RevertBranch       string     `json:"revert_branch,omitempty"`
-	Note               string     `json:"note,omitempty"`
+	RolloutRepo            string     `json:"rollout_repo,omitempty"`
+	RolloutPR              int        `json:"rollout_pr,omitempty"`
+	RolloutHead            string     `json:"rollout_head,omitempty"`
+	RolloutMergeSHA        string     `json:"rollout_merge_sha,omitempty"`
+	SupersededMergeSHA     string     `json:"superseded_merge_sha,omitempty"`
+	RolloutMergeMethod     string     `json:"rollout_merge_method,omitempty"`
+	MergedAt               *time.Time `json:"merged_at,omitempty"`
+	VerifySince            *time.Time `json:"verify_since,omitempty"`
+	ProbeSince             *time.Time `json:"probe_since,omitempty"`
+	PreviousVersion        string     `json:"previous_version,omitempty"`
+	FluxClosed             []int      `json:"flux_closed,omitempty"`
+	FluxChecksTriggeredPR  int        `json:"flux_checks_triggered_pr,omitempty"`
+	FluxChecksTriggeredSHA string     `json:"flux_checks_triggered_sha,omitempty"`
+	VerifiedBoot           string     `json:"verified_boot,omitempty"`
+	VerifiedStart          *time.Time `json:"verified_started_at,omitempty"`
+	RevertBranch           string     `json:"revert_branch,omitempty"`
+	Note                   string     `json:"note,omitempty"`
 
 	// operator
 	Target       string     `json:"target,omitempty"`
