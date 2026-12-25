@@ -299,7 +299,8 @@ func TestSupervisorAnswerInRuntimeRefusesAdminOnlyAndReopensOnHubRefusal(t *test
 	}{
 		{"409 refused reopens", http.StatusConflict, "refused", true},
 		{"403 forbidden reopens", http.StatusForbidden, "forbidden", true},
-		{"409 not-pending does not reopen", http.StatusConflict, "not-pending", false},
+		{"404 not-found (not pending) does not reopen", http.StatusNotFound, "not-found", false},
+		{"409 client-offline does not reopen", http.StatusConflict, "client-offline", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{

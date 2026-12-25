@@ -1017,8 +1017,9 @@ codes `REFUSED`, `NOT_FOUND`, `UNAVAILABLE`, `INVALID`, `UNSUPPORTED` or
   against id, title and labels; each hit shows its id, title, status, priority,
   type and labels.
 - **Answer a question**: the same `input.answered` record (actor `human`) that
-  `lotan answer` appends. An invalid or unknown run is `NOT_FOUND`, a
-  question not pending `REFUSED`, an empty answer or one over 16 KiB `INVALID`.
+  `lotan answer` appends. An invalid or unknown run or a question that is not
+  pending is `NOT_FOUND`, a role refusal is `REFUSED`, and an empty answer or
+  one over 16 KiB is `INVALID`.
 - **Request Research**: appends `research.requested` to the `_scheduler`
   journal after re-checking eligibility on a fresh tracker read (below).
 - **Terminals**, relayed to the local herdr-core (hc) daemon over its unix

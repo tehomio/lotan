@@ -153,7 +153,7 @@ func (a *Actions) Answer(run, questionID, text, actor, role string) error {
 		return pq.RunID == run && pq.Question.ID == questionID
 	})
 	if i < 0 {
-		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "question is not pending")
+		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "question is not pending")
 	}
 	admin := events.AdminAnswerRole(role)
 	supervisor := events.SupervisorAnswerRole(role)
