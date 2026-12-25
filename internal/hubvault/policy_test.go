@@ -1,0 +1,222 @@
+package hubvault
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestVaultPolicyConfigValidation(t *testing.T) {
+	validBase := func() VaultPolicyConfig {
+		return VaultPolicyConfig{
+			ProbePolicy:      "lotan-vault-probe",
+			SeedPolicy:       "lotan-vault-seed",
+			ProbeTTL:         60 * time.Second,
+			SeedTTL:          60 * time.Second,
+			DefaultMount:     "kv",
+			DefaultAuthMount: "kubernetes",
+			Secrets: map[string]SecretSpec{
+				"ssh": {
+					Repos:        []string{"tehomio/tevel"},
+					Source:       SourceMechanical,
+					Path:         "jellyfin/rffmpeg-ssh",
+					ReaderPolicy: "vso-jellyfin",
+					RequiredKeys: []string{"private_key", "public_key"},
+					Generator:    SecretGeneratorSpec{Generator: GeneratorSSHEd25519},
+				},
+				"cf": {
+					Repos:        []string{"tehomio/tevel"},
+					Source:       SourceHuman,
+					Path:         "dns/cloudflare",
+					RequiredKeys: []string{"api_token"},
+				},
+			},
+			Repos: map[string]RepoVaultPolicy{
+				"tehomio/tevel": {
+					ProbePrefixes: []string{"kv/jellyfin/", "kv/dns/"},
+					SeedPrefixes:  []string{"kv/jellyfin/"},
+				},
+			},
+		}
+	}
+
+	if err := validBase().Validate(); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+
+	badCases := map[string]func(*VaultPolicyConfig){
+		"duplicate (mount, path)": func(c *VaultPolicyConfig) {
+			c.Secrets["dup"] = SecretSpec{
+				Repos:     []string{"*"},
+				Source:    SourceHuman,
+				Mount:     "kv", // collides with "ssh" which defaults to "kv"
+				Path:      "jellyfin/rffmpeg-ssh",
+				Generator: SecretGeneratorSpec{},
+			}
+		},
+		"human with generator": func(c *VaultPolicyConfig) {
+			s := c.Secrets["cf"]
+			s.Generator = SecretGeneratorSpec{Generator: GeneratorRandom}
+			c.Secrets["cf"] = s
+		},
+		"human with keys": func(c *VaultPolicyConfig) {
+			s := c.Secrets["cf"]
+			s.Generator = SecretGeneratorSpec{Keys: map[string]KeyGeneratorSpec{"a": {Generator: GeneratorUUID}}}
+			c.Secrets["cf"] = s
+		},
+		"mechanical without generator": func(c *VaultPolicyConfig) {
+			s := c.Secrets["ssh"]
+			s.Generator = SecretGeneratorSpec{}
+			c.Secrets["ssh"] = s
+		},
+		"prefix without trailing slash": func(c *VaultPolicyConfig) {
+			rp := c.Repos["tehomio/tevel"]
+			rp.ProbePrefixes = []string{"kv/jellyfin"}
+			c.Repos["tehomio/tevel"] = rp
+		},
+		"prefix without subpath": func(c *VaultPolicyConfig) {
+			rp := c.Repos["tehomio/tevel"]
+			rp.SeedPrefixes = []string{"kv/"}
+			c.Repos["tehomio/tevel"] = rp
+		},
+		"prefix with wildcard": func(c *VaultPolicyConfig) {
+			rp := c.Repos["tehomio/tevel"]
+			rp.ProbePrefixes = []string{"kv/app/*/"}
+			c.Repos["tehomio/tevel"] = rp
+		},
+		"probe_ttl too short": func(c *VaultPolicyConfig) {
+			c.ProbeTTL = 2 * time.Second
+		},
+		"seed_ttl too long": func(c *VaultPolicyConfig) {
+			c.SeedTTL = 11 * time.Minute
+		},
+		"invalid mount": func(c *VaultPolicyConfig) {
+			c.DefaultMount = "/kv"
+		},
+	}
+
+	for name, mutate := range badCases {
+		cfg := validBase()
+		mutate(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: Validate succeeded, want error", name)
+		}
+	}
+}
+
+func TestPolicyResolverAuthorizeProbeAndSeed(t *testing.T) {
+	cfg := VaultPolicyConfig{
+		ProbePolicy:      "lotan-probe",
+		SeedPolicy:       "lotan-seed",
+		ProbeTTL:         45 * time.Second,
+		SeedTTL:          30 * time.Second,
+		DefaultMount:     "kv",
+		DefaultAuthMount: "kubernetes",
+		Secrets: map[string]SecretSpec{
+			"rffmpeg": {
+				Repos:          []string{"tehomio/tevel"},
+				Source:         SourceMechanical,
+				Path:           "jellyfin/rffmpeg-ssh",
+				ReaderPolicy:   "vso-jellyfin",
+				ReaderAuthRole: "jellyfin",
+				RequiredKeys:   []string{"private_key", "public_key"},
+				Generator:      SecretGeneratorSpec{Generator: GeneratorSSHEd25519, Comment: "configured"},
+			},
+			"ext-api": {
+				Repos:        []string{"tehomio/tevel"},
+				Source:       SourceHuman,
+				Path:         "app/external-api",
+				RequiredKeys: []string{"api_token"},
+			},
+			"other-repo-secret": {
+				Repos:     []string{"org/other"},
+				Source:    SourceMechanical,
+				Path:      "app/other-only",
+				Generator: SecretGeneratorSpec{Generator: GeneratorUUID},
+			},
+		},
+		Repos: map[string]RepoVaultPolicy{
+			"tehomio/tevel": {
+				ProbePrefixes: []string{"kv/probe-only/"},
+				SeedPrefixes:  []string{"kv/app/"},
+			},
+		},
+	}
+
+	r, err := NewPolicyResolver(cfg)
+	if err != nil {
+		t.Fatalf("NewPolicyResolver: %v", err)
+	}
+
+	// 1. Registered secret fills omitted probe fields.
+	rp, err := r.AuthorizeProbe("tehomio/tevel", "tevel", ProbeRequest{SecretID: "rffmpeg"})
+	if err != nil {
+		t.Fatalf("AuthorizeProbe(rffmpeg): %v", err)
+	}
+	if rp.Request.Mount != "kv" || rp.Request.Path != "jellyfin/rffmpeg-ssh" ||
+		rp.Request.ReaderPolicy != "vso-jellyfin" || rp.Request.ReaderAuthRole != "jellyfin" ||
+		rp.Request.ReaderAuthMount != "kubernetes" || !slices.Equal(rp.Request.RequiredKeys, []string{"private_key", "public_key"}) ||
+		rp.Request.OpPolicy != "lotan-probe" || rp.Request.OpTTL != 45*time.Second {
+		t.Fatalf("resolved probe = %+v", rp)
+	}
+
+	// 2. Prefix boundary: kv/app/ does NOT match kv/app-prod/x.
+	if _, err := r.AuthorizeProbe("tehomio/tevel", "tevel", ProbeRequest{Mount: "kv", Path: "app-prod/x"}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("prefix boundary bypass: err = %v, want ErrPathNotAllowed", err)
+	}
+	if _, err := r.AuthorizeProbe("tehomio/tevel", "tevel", ProbeRequest{Mount: "kv", Path: "probe-only/x"}); err != nil {
+		t.Fatalf("probe_prefixes match failed: %v", err)
+	}
+
+	// 3. Cross-repo registered secret is denied even under caller's seed_prefixes.
+	if _, err := r.AuthorizeProbe("tehomio/tevel", "tevel", ProbeRequest{Mount: "kv", Path: "app/other-only"}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("cross-repo probe = %v, want ErrPathNotAllowed", err)
+	}
+	if _, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		Mount: "kv", Path: "app/other-only", Spec: SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("cross-repo seed = %v, want ErrPathNotAllowed", err)
+	}
+
+	// 4. Explicit source="human" ALWAYS wins over seed_prefixes (both by path and by secret_id).
+	if _, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		Mount: "kv", Path: "app/external-api", Spec: SecretGeneratorSpec{Generator: GeneratorRandom},
+	}); !errors.Is(err, ErrHumanSecretDenied) {
+		t.Fatalf("human secret under seed_prefixes (by path) = %v, want ErrHumanSecretDenied", err)
+	}
+	if _, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{SecretID: "ext-api"}); !errors.Is(err, ErrHumanSecretDenied) {
+		t.Fatalf("human secret (by id) = %v, want ErrHumanSecretDenied", err)
+	}
+
+	// 5. Registered mechanical secret enforces its configured generator spec (caller cannot downgrade).
+	rs, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		SecretID: "rffmpeg",
+		Spec:     SecretGeneratorSpec{Generator: GeneratorRandom, Length: 16},
+	})
+	if err != nil {
+		t.Fatalf("AuthorizeSeed(rffmpeg): %v", err)
+	}
+	if rs.Request.Spec.Generator != GeneratorSSHEd25519 || rs.Request.Spec.Comment != "configured" ||
+		rs.Request.OpPolicy != "lotan-seed" || rs.Request.OpTTL != 30*time.Second {
+		t.Fatalf("resolved seed did not enforce configured spec: %+v", rs)
+	}
+
+	// 6. Ad-hoc seed under seed_prefixes uses caller's validated generator spec.
+	rsAdHoc, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		Mount: "kv", Path: "app/new-token", Spec: SecretGeneratorSpec{Generator: GeneratorRandom, Length: 32},
+	})
+	if err != nil {
+		t.Fatalf("AuthorizeSeed(ad-hoc): %v", err)
+	}
+	if rsAdHoc.Request.Spec.Generator != GeneratorRandom || rsAdHoc.Request.Mode != SeedModeCreateOnly {
+		t.Fatalf("ad-hoc resolved seed = %+v", rsAdHoc)
+	}
+
+	// 7. Unknown path under probe-only prefix cannot be seeded.
+	if _, err := r.AuthorizeSeed("tehomio/tevel", "tevel", SeedRequest{
+		Mount: "kv", Path: "probe-only/x", Spec: SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("seed under probe-only prefix = %v, want ErrPathNotAllowed", err)
+	}
+}
