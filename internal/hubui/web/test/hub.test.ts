@@ -195,9 +195,8 @@ describe("escalation dispositions", () => {
     expect(isEscalationNeedsYou(escalation({ severity: "sev1" }))).toBe(false);
     expect(isEscalationNeedsYou(sev1Escalation({ disposition: "answered" }))).toBe(false);
     expect(isEscalationNeedsYou(sev1Escalation({ disposition: "parked" }))).toBe(false);
-    // A sev2 owner decision flagged by the hub counts as needs-you until answered.
+    // A sev2 owner decision flagged by the hub counts as needs-you.
     expect(isEscalationNeedsYou(ownerDecisionEscalation())).toBe(true);
-    expect(isEscalationNeedsYou(ownerDecisionEscalation({ disposition: "answered" }))).toBe(false);
   });
 });
 

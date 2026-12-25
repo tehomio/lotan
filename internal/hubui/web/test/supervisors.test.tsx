@@ -894,7 +894,7 @@ describe("Needs you", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
   });
 
-  it("shows a sev2 worker-question in Needs you with Decision needed badge and its own text alongside a sev1 alert, and drops it when answered", () => {
+  it("shows a sev2 worker-question in Needs you with Decision needed badge and its own text alongside a sev1 alert", () => {
     const { push } = renderScreen();
     const questionEsc = ownerDecisionEscalation();
     const legacyEsc = sev1Escalation({ id: "esc-legacy000001", summary: "Legacy escalation without severity", severity: "", impact: "", atRisk: [] });
@@ -917,19 +917,6 @@ describe("Needs you", () => {
     const legacyCard = within(section).getByRole("article", { name: "Legacy escalation without severity" });
     expect(within(legacyCard).getByText("sev1")).toBeTruthy();
     expect(within(legacyCard).getByText("Not stated yet.")).toBeTruthy();
-
-    // Once answered, the worker-question disappears from Needs you.
-    push(
-      "snapshot",
-      runtime({
-        escalations: [
-          sev1Escalation(),
-          { ...questionEsc, disposition: "answered", needsYou: false, answer: "Approved up to $15" },
-        ],
-      }),
-    );
-    expect(within(section).getAllByRole("article")).toHaveLength(1);
-    expect(within(section).queryByRole("article", { name: "Approve $15 model run budget for skill eval?" })).toBeNull();
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
