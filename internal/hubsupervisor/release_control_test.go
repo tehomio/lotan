@@ -73,6 +73,8 @@ type rcRig struct {
 	// clientVersions, when set, is the dispatcher the controller applies a
 	// plan's minClientVersion to.
 	clientVersions hubsupervisor.ReleaseClientVersions
+	// fixBeads, when set, files and drains conflict and review fix beads.
+	fixBeads *hubsupervisor.ReleaseFixBeads
 }
 
 func newRCRig(t *testing.T, control string) *rcRig {
@@ -152,6 +154,9 @@ func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 	}
 	if g.clientVersions != nil {
 		o.ClientVersions = g.clientVersions
+	}
+	if g.fixBeads != nil {
+		o.FixBeads = g.fixBeads
 	}
 	if g.sides != nil {
 		o.Sides = g.sides
@@ -1217,6 +1222,88 @@ func snapshotOf(e supervisorflows.WakeException) supervisorflows.Snapshot {
 func isSev1(e supervisorflows.WakeException) bool {
 	sev, _, _ := supervisorflows.Classify(e.Flow, e.Kind, e.Severity, e.Facts)
 	return sev == supervisorflows.Sev1
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator claims and release pull request merges read the holds at that moment
+// P3-3: When a hold arrives after an operator step is dispatched (and the job's claim is refused),
+// the step does not fail after ReleaseOperatorClaimTimeout or freeze other plans; once the job finishes
+// and the hold lifts, the controller resets dispatched -> pending, voids the old nonce, re-dispatches
+// a fresh job with a new nonce, and the fresh job claims and succeeds.
+func TestReleaseControlRedispatchesOperatorStepHeldAfterDispatch(t *testing.T) {
+	ctx := context.Background()
+	ctrl := strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"rollout"}],"databaseRollback"`, 1)
+	g := newRCRig(t, ctrl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+
+	// Queue another plan to ensure it is never frozen.
+	const otherPlan = "plan-queued-op"
+	if _, err := g.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: otherPlan, HubRepoID: repoID, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, TargetVersion: "0.17.0",
+		State: hubstore.ReleasePlanAwaitingPlanApproval, CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance until the operator step is dispatched (after rollout succeeds).
+	for range 50 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if st := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]; st.Status == hubstore.ReleaseStepDispatched {
+			break
+		}
+	}
+	op := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	if op.Status != hubstore.ReleaseStepDispatched {
+		t.Fatalf("operator step = %s, want dispatched", op.Status)
+	}
+	firstNonceHash, _ := stepDetail(t, op)["nonce_hash"].(string)
+	if firstNonceHash == "" {
+		t.Fatalf("first dispatch has empty nonce_hash")
+	}
+
+	// Set deploy_hold after dispatch; simulate the dispatched job running and completing after 409 claim refusal.
+	setPersonHold(t, g, false, true)
+	g.f.setWorkflowRuns(repoID, "vault-apply.yml", github.WorkflowRun{
+		DatabaseID: 501, Event: "workflow_dispatch", Status: "completed", Conclusion: "failure", CreatedAt: g.clk.now(),
+	})
+
+	// Advance well past ReleaseOperatorClaimTimeout while held: must not fail or freeze other plans.
+	for range 20 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("run = %s while held past claim timeout, want rolling_out (not failed/rolling_back)", got.State)
+	}
+	if p := g.plan(t, otherPlan); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("other plan = %s, want awaiting_plan_approval (not frozen)", p.State)
+	}
+	if st := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]; st.Status != hubstore.ReleaseStepPending {
+		t.Fatalf("operator step while held after job finished = %s, want pending", st.Status)
+	}
+
+	// Lift the hold: controller re-dispatches with a fresh nonce.
+	setPersonHold(t, g, false, false)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	op2 := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	if op2.Status != hubstore.ReleaseStepDispatched {
+		t.Fatalf("operator step after hold lifted = %s, want dispatched", op2.Status)
+	}
+	secondNonceHash, _ := stepDetail(t, op2)["nonce_hash"].(string)
+	if secondNonceHash == "" || secondNonceHash == firstNonceHash {
+		t.Fatalf("second nonce_hash = %q, want a fresh nonce different from %q", secondNonceHash, firstNonceHash)
+	}
+	if g.f.count("dispatch") != 2 {
+		t.Fatalf("dispatch count = %d, want 2", g.f.count("dispatch"))
+	}
+	// Simulate the fresh job claiming and succeeding.
+	if err := g.st.TransitionReleaseStepStatus(ctx, op2.StepID, hubstore.ReleaseStepDispatched, hubstore.ReleaseStepSucceeded, "502", op2.DetailJSON, g.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 5)
 }
 
 func TestReleaseControlRequiredProbesWithoutReaderNeverPass(t *testing.T) {

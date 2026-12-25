@@ -175,8 +175,12 @@ func (r *tableRig) seedCase(t *testing.T, repo, planState, promoStatus string, o
 			RCHeadSHA: tblHead, RCCyclesUsed: 1, MaxRCCycles: 2,
 			CreatedAt: rpStart.Add(-time.Hour), UpdatedAt: rpStart.Add(-time.Hour),
 		}
-		promoteDecided := false
+		planDecided, promoteDecided := false, false
 		switch planState {
+		case hubstore.ReleasePlanFrozen:
+			// An already-approved plan frozen with no recorded pre-freeze state
+			// falls back to needs_human on admin unfreeze.
+			planDecided = true
 		case hubstore.ReleasePlanAwaitingPromotionApproval:
 			p.PromoteApprovalID = promoteApproval
 		case hubstore.ReleasePlanPromoting, hubstore.ReleasePlanSoaking, hubstore.ReleasePlanReleased:
@@ -194,6 +198,13 @@ func (r *tableRig) seedCase(t *testing.T, repo, planState, promoStatus string, o
 			{ApprovalID: promoteApproval, HubRepoID: repo, Kind: releaseplan.PromoteKind, TargetRef: tblPlan(repo), Summary: "promote", DetailsJSON: string(promoteDetails), CreatedAt: rpStart},
 		} {
 			if _, err := st.PutApproval(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if planDecided {
+			if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+				ApprovalID: planApproval, Status: hubstore.ApprovalApproved, DecidedBy: "aaron", Now: rpStart,
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}

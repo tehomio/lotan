@@ -90,10 +90,13 @@ func trainHold(ctx context.Context, r ReleaseHoldReader, rt hubstore.ReleaseTrai
 	return releasetrain.NewHold(true, runID, rt.UpdatedBy, ReleaseHoldActors(actor)...), nil
 }
 
+const maxReleaseTrainCASAttempts = 5
+
 // RunHoldStore is the part of the store SetRunHold writes.
 type RunHoldStore interface {
 	ReleaseTrainReader
 	UpsertReleaseTrainRunHold(ctx context.Context, rt hubstore.ReleaseTrain, runID string) error
+	UpsertReleaseTrainRunHoldIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, runID string, expectedUpdatedAt time.Time) error
 }
 
 var _ RunHoldStore = hubstore.Store(nil)
@@ -109,27 +112,35 @@ var _ RunHoldStore = hubstore.Store(nil)
 // is left unchanged and SetRunHold reports false, so the run never takes
 // the hold over and never lifts it later.
 //
-// SetRunHold reads and rewrites the whole train row: the caller serializes
-// it against the hub's other release-state writers (the server's
-// per-repository release-state lock), or a deploy_hold set meanwhile is lost.
+// SetRunHold uses conditional compare-and-set on hub_release_train.updated_at
+// with bounded retry so concurrent writers across hub processes cannot clobber
+// a person's hold or deploy_hold.
 func SetRunHold(ctx context.Context, st RunHoldStore, hubRepoID, runID, reason, actor string, now time.Time) (bool, error) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		return false, errors.New("release hold: a run id is required")
 	}
-	rt, err := releaseTrain(ctx, st, hubRepoID)
-	if err != nil {
-		return false, fmt.Errorf("release hold: reading the release train: %w", err)
+	for attempt := 0; attempt < maxReleaseTrainCASAttempts; attempt++ {
+		rt, err := releaseTrain(ctx, st, hubRepoID)
+		if err != nil {
+			return false, fmt.Errorf("release hold: reading the release train: %w", err)
+		}
+		if rt.ReleaseHold && !releasetrain.NewHold(true, "", rt.UpdatedBy, ReleaseHoldActors(actor)...).SetByHub {
+			return false, nil
+		}
+		expectedUpdatedAt := rt.UpdatedAt
+		rt.ReleaseHold, rt.Mode = true, hubstore.ModePatchOnly
+		rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = supervisorflows.Scrub(reason, 1024), hubstore.DefaultHubActor, laterThan(now, expectedUpdatedAt)
+		err = st.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, rt, runID, expectedUpdatedAt)
+		if errors.Is(err, hubstore.ErrReleaseTrainConflict) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("release hold: setting release_hold for run %s: %w", runID, err)
+		}
+		return true, nil
 	}
-	if rt.ReleaseHold && !releasetrain.NewHold(true, "", rt.UpdatedBy, ReleaseHoldActors(actor)...).SetByHub {
-		return false, nil
-	}
-	rt.ReleaseHold, rt.Mode = true, hubstore.ModePatchOnly
-	rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = supervisorflows.Scrub(reason, 1024), hubstore.DefaultHubActor, now
-	if err := st.UpsertReleaseTrainRunHold(ctx, rt, runID); err != nil {
-		return false, fmt.Errorf("release hold: setting release_hold for run %s: %w", runID, err)
-	}
-	return true, nil
+	return false, fmt.Errorf("release hold: setting release_hold for run %s: %w", runID, hubstore.ErrReleaseTrainConflict)
 }
 
 // ReleaseFixBeadTracker files fix beads and finds an unfinished one by

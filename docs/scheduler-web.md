@@ -1290,10 +1290,14 @@ is audited as `denied`.
     live loop on another version) or offline; offline hosts never block.
   - A plan's minimum client version for a repository makes the dispatcher
     lease that repository's beads only to workers at or above it (a dev build
-    counts as below). The controller applies the highest `minClientVersion`
-    of the items of each approved, live run once the contents are bound,
-    applies it again on every pass (the dispatcher keeps it in memory, so a
-    hub restart loses it), and clears it when the run ends.
+    counts as below), except for a release run's own fix (`release-run:*`),
+    conflict (`release-conflict`), and combined-change review
+    (`release-combined-review`) beads. Attach refuses a `minClientVersion`
+    above the plan's own `targetVersion`. The controller applies the highest
+    `minClientVersion` of the items of each live run only once that run's
+    rollout is verified live on the hub, applies it again on every pass (the
+    dispatcher keeps it in memory, so a hub restart loses it), and lifts it as
+    soon as the run rolls back or ends.
   - `POST .../prs/{number}/merge` of a host's asset pull request
     (`lotan/update-assets-<version>`) is `409 asset-workers-behind`, naming
     the hosts, until every live worker of the repository runs that version.

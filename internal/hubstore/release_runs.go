@@ -198,6 +198,13 @@ type ReleaseRunStore interface {
 	// (a failed write stores neither). Returns ErrNotFound when rt's
 	// repository does not exist.
 	UpsertReleaseTrainRunHold(ctx context.Context, rt ReleaseTrain, runID string) error
+	// UpsertReleaseTrainRunHoldIfUpdatedAt is the compare-and-set form of
+	// UpsertReleaseTrainRunHold: when expectedUpdatedAt is zero it inserts
+	// only if no row exists (or updates a legacy zero-timestamp row); when
+	// non-zero it updates only if stored updated_at equals expectedUpdatedAt.
+	// Returns ErrNotFound when the repo/row is absent, or
+	// ErrReleaseTrainConflict on concurrent modification.
+	UpsertReleaseTrainRunHoldIfUpdatedAt(ctx context.Context, rt ReleaseTrain, runID string, expectedUpdatedAt time.Time) error
 	// ClearReleaseTrainHoldRunID clears hub_release_train.hold_run_id to NULL
 	// for hubRepoID (design §9: every holds route call clears hold_run_id).
 	// Idempotent: a no-op when no hub_release_train row exists.
@@ -864,14 +871,8 @@ func (s *sqlStore) SetReleaseTrainHoldRunID(ctx context.Context, hubRepoID, runI
 }
 
 func (s *sqlStore) UpsertReleaseTrainRunHold(ctx context.Context, rt ReleaseTrain, runID string) error {
-	if rt.HubRepoID == "" {
-		return errors.New("hubstore: release train hub_repo_id is required")
-	}
-	if rt.Mode == "" {
-		rt.Mode = ModePatchOnly
-	}
-	if rt.Mode != ModePatchOnly && rt.Mode != ModeAcceptingCapabilities {
-		return fmt.Errorf("hubstore: invalid release train mode %q", rt.Mode)
+	if err := validateReleaseTrain(&rt); err != nil {
+		return err
 	}
 	_, err := s.exec(ctx, `INSERT INTO hub_release_train (`+releaseTrainCols+`, hold_run_id) VALUES (?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT (hub_repo_id) DO UPDATE SET
@@ -885,6 +886,60 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
 		return ErrNotFound
 	}
 	return err
+}
+
+func (s *sqlStore) UpsertReleaseTrainRunHoldIfUpdatedAt(ctx context.Context, rt ReleaseTrain, runID string, expectedUpdatedAt time.Time) error {
+	if err := validateReleaseTrain(&rt); err != nil {
+		return err
+	}
+	if rt.UpdatedAt.IsZero() {
+		rt.UpdatedAt = time.Now().UTC()
+	}
+	holdID := sql.NullString{String: runID, Valid: runID != ""}
+	if expectedUpdatedAt.IsZero() {
+		res, err := s.exec(ctx, `INSERT INTO hub_release_train (`+releaseTrainCols+`, hold_run_id) VALUES (?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT (hub_repo_id) DO NOTHING`,
+			rt.HubRepoID, rt.Mode, rt.LastMajorTag, boolInt(rt.DeployHold), boolInt(rt.ReleaseHold), rt.HoldReason,
+			rt.PromptApprovalID, rt.UpdatedBy, formatTime(rt.UpdatedAt), holdID)
+		if s.d.isForeignKey(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if affected(res) > 0 {
+			return nil
+		}
+		// A row already exists: only succeed if it carries the legacy zero timestamp.
+		res, err = s.exec(ctx, `UPDATE hub_release_train SET
+  mode = ?, last_major_tag = ?, deploy_hold = ?, release_hold = ?, hold_reason = ?,
+  prompt_approval_id = ?, updated_by = ?, updated_at = ?, hold_run_id = ?
+WHERE hub_repo_id = ? AND updated_at = ?`,
+			rt.Mode, rt.LastMajorTag, boolInt(rt.DeployHold), boolInt(rt.ReleaseHold), rt.HoldReason,
+			rt.PromptApprovalID, rt.UpdatedBy, formatTime(rt.UpdatedAt), holdID,
+			rt.HubRepoID, formatTime(time.Time{}))
+		if err != nil {
+			return err
+		}
+		if affected(res) == 0 {
+			return ErrReleaseTrainConflict
+		}
+		return nil
+	}
+	res, err := s.exec(ctx, `UPDATE hub_release_train SET
+  mode = ?, last_major_tag = ?, deploy_hold = ?, release_hold = ?, hold_reason = ?,
+  prompt_approval_id = ?, updated_by = ?, updated_at = ?, hold_run_id = ?
+WHERE hub_repo_id = ? AND updated_at = ?`,
+		rt.Mode, rt.LastMajorTag, boolInt(rt.DeployHold), boolInt(rt.ReleaseHold), rt.HoldReason,
+		rt.PromptApprovalID, rt.UpdatedBy, formatTime(rt.UpdatedAt), holdID,
+		rt.HubRepoID, formatTime(expectedUpdatedAt))
+	if err != nil {
+		return err
+	}
+	if affected(res) == 0 {
+		return s.releaseTrainCASMiss(ctx, rt.HubRepoID)
+	}
+	return nil
 }
 
 func (s *sqlStore) ClearReleaseTrainHoldRunID(ctx context.Context, hubRepoID string) error {

@@ -161,3 +161,85 @@ func TestADeployHoldDuringARollbackLeavesTheRunsHoldItsOwn(t *testing.T) {
 	}
 	runsHold("after the rollback")
 }
+
+// P2-3(b): While a release run holds the train during rollback, Aaron calling
+// POST /release-train/open and POST /release-train/holds {"patchOnly":true}
+// leaves hold_run_id and hub UpdatedBy intact and does not stop the rollback.
+func TestOpenWindowAndPatchOnlyDuringRollbackLeaveRunsHoldItsOwn(t *testing.T) {
+	g := newRCRig(t, lotanControl)
+	g.f.revertChecks = "PENDING"
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+	soakFailed(t, g, run.RunID)
+	g.ticks(t, 2)
+	before, _ := train(t, g)
+	runsHold := func(when string) {
+		t.Helper()
+		rt, holdRun := train(t, g)
+		if !rt.ReleaseHold || holdRun != run.RunID || rt.UpdatedBy != hubstore.DefaultHubActor || rt.HoldReason != before.HoldReason {
+			t.Fatalf("release train %s = %+v (hold_run_id %q), want the run's own hold", when, rt, holdRun)
+		}
+	}
+	runsHold("before open/patchOnly")
+
+	base := g.hub(t)
+	if code, body := rcCall(t, http.MethodPost, base+"/api/v1/repos/"+repoID+"/release-train/open", rcAdminToken, `{"note":"open window"}`); code != http.StatusOK {
+		t.Fatalf("open window = %d %v", code, body)
+	}
+	runsHold("after release-train/open")
+
+	if code, body := rcCall(t, http.MethodPost, base+"/api/v1/repos/"+repoID+"/release-train/holds", rcAdminToken, `{"patchOnly":true,"reason":"manual patch only"}`); code != http.StatusOK {
+		t.Fatalf("patchOnly = %d %v", code, body)
+	}
+	runsHold("after patchOnly:true")
+
+	g.f.setPR(rcTevel, 4001, func(p *fakeRCPR) { p.pr.ChecksState = "SUCCESS" })
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 10)
+	if n := g.f.count("merge " + rcTevel + "#4001"); n != 1 {
+		t.Fatalf("calls = %v, want rollback merged once", g.f.calls)
+	}
+}
+
+// P2-4(a): Without an in-process mutex, a concurrent Aaron hold written between
+// hub B's read and conditional write in SetRunHold triggers retry; hub B sees
+// Aaron's hold and returns held=false with Aaron's hold and empty hold_run_id.
+func TestSetRunHoldCrossProcessConflictPreservesPersonsHold(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: repoID, Mode: hubstore.ModeAcceptingCapabilities,
+		UpdatedBy: "aaron", UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fs := &faultyStore{Store: st}
+	fs.set(func(s *faultyStore) {
+		s.beforeTrainWrite = func() {
+			// Hub A writes Aaron's hold between Hub B's read and write.
+			if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+				HubRepoID: repoID, Mode: hubstore.ModePatchOnly,
+				ReleaseHold: true, HoldReason: "aaron incident",
+				UpdatedBy: "aaron", UpdatedAt: rpStart.Add(time.Second),
+			}); err != nil {
+				t.Errorf("concurrent Aaron hold write: %v", err)
+			}
+		}
+	})
+	held, err := hubsupervisor.SetRunHold(ctx, fs, repoID, "run-1", "soak failed", "", rpStart.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("SetRunHold: %v", err)
+	}
+	if held {
+		t.Fatal("SetRunHold = true, want false after concurrent Aaron hold")
+	}
+	rt, err := st.GetReleaseTrain(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.ReleaseHold || rt.UpdatedBy != "aaron" || rt.HoldReason != "aaron incident" {
+		t.Fatalf("release train = %+v, want Aaron's hold preserved", rt)
+	}
+	if id, err := st.GetReleaseTrainHoldRunID(ctx, repoID); err != nil || id != "" {
+		t.Fatalf("hold_run_id = %q, %v; want empty", id, err)
+	}
+}

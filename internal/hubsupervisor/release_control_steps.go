@@ -243,8 +243,8 @@ func (r *rcRun) wait(s *rcStep, why string) {
 // count towards a merge or Flux wait (mergeStuck, rolloutPRNumber): both
 // start again once the hold is lifted.
 func (r *rcRun) heldWait(s *rcStep, why string) {
-	if s.detail.MergeSince != nil || s.detail.MergeHead != "" || s.detail.FluxWaitSince != nil {
-		s.detail.MergeSince, s.detail.MergeHead, s.detail.FluxWaitSince = nil, "", nil
+	if s.detail.MergeSince != nil || s.detail.MergeHead != "" || s.detail.FluxWaitSince != nil || s.detail.PinWaitSince != nil {
+		s.detail.MergeSince, s.detail.MergeHead, s.detail.FluxWaitSince, s.detail.PinWaitSince = nil, "", nil, nil
 		s.detail.Waiting = supervisorflows.Scrub(why, 400)
 		r.putStep(s)
 		return
@@ -258,6 +258,7 @@ func (r *rcRun) failStep(s *rcStep, why string, needsHuman bool, stops ...releas
 	why = supervisorflows.Scrub(why, 512)
 	s.row.Status, s.detail.Failure, s.detail.Waiting = hubstore.ReleaseStepFailed, why, ""
 	s.detail.NeedsHuman, s.detail.Stops = needsHuman, stops
+	s.detail.HandledAt, s.detail.ResumedAt = nil, nil
 	if r.putStep(s) {
 		r.audit(AuditActionReleaseRunStep, r.run.RunID, hubstore.AuditFailed, "step "+s.row.Kind+" failed: "+why,
 			map[string]any{"step_id": s.row.StepID, "attempt": r.run.Attempt, "seq": s.row.Seq})
@@ -299,7 +300,7 @@ func (r *rcRun) authorizationOf(rollback bool, extra ...int) (*releasetrain.Plan
 	}
 	if len(extra) > 0 {
 		b := *a
-		b.PRs, b.Epics, b.FixPRs, b.Reviews, b.ReleaseStep = slices.Clone(extra), nil, nil, nil, false
+		b.PRs, b.Epics, b.FixPRs, b.FixPRHeads, b.Reviews, b.ReleaseStep = slices.Clone(extra), nil, nil, nil, nil, false
 		return &b, nil
 	}
 	return a, nil
@@ -1560,6 +1561,14 @@ func (r *rcRun) rolloutInstancePin(steps []rcStep, s *rcStep) {
 				}
 			}
 			if n == 0 {
+				if s.detail.PinWaitSince == nil {
+					s.detail.PinWaitSince = new(r.now)
+					r.putStep(s)
+				} else if r.now.Sub(*s.detail.PinWaitSince) >= ReleaseMergeWaitTimeout {
+					why := fmt.Sprintf("no instance pin pull request of %s within %s", version, ReleaseMergeWaitTimeout)
+					r.failStep(s, why, true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+					return
+				}
 				r.wait(s, "awaiting the instance pin pull request of "+version)
 				return
 			}
@@ -1802,6 +1811,53 @@ func (r *rcRun) dispatchOperator(s *rcStep, cfg ReleaseOperatorTarget) {
 // when none of the workflow's dispatch runs since the dispatch is still
 // waiting or running, voiding its nonce so a late job cannot claim it.
 func (r *rcRun) awaitClaim(s *rcStep, cfg ReleaseOperatorTarget) {
+	target := r.repoFor(cmp.Or(s.detail.WorkflowRepo, cfg.Repo, r.repo.HubRepoID))
+	heldWhy := s.detail.ClaimHeld
+	if heldWhy == "" {
+		why, err := r.personNo(false, target)
+		switch {
+		case errors.Is(err, errRunMoved):
+			return
+		case err != nil:
+			heldWhy = "reading the release's owner, holds and plan: " + scrubError(err)
+		case why != "":
+			heldWhy = why
+		default:
+			if r.deployHeld(s, r.repo, target) {
+				heldWhy = cmp.Or(s.detail.Waiting, "deploy_hold is set")
+			}
+		}
+	}
+	if heldWhy != "" {
+		if s.detail.DispatchedAt != nil {
+			repo := r.repoFor(s.detail.WorkflowRepo)
+			runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, cfg.Workflow, hubforge.WorkflowRunQuery{Event: "workflow_dispatch", Since: *s.detail.DispatchedAt})
+			if err != nil {
+				r.wait(s, "looking up the dispatched job: "+scrubError(err))
+				return
+			}
+			for _, w := range runs {
+				if st := strings.ToLower(w.Status); st != "" && st != "completed" {
+					r.wait(s, fmt.Sprintf("job %d is %s; waiting for it to finish before re-dispatching", w.DatabaseID, st))
+					return
+				}
+			}
+		}
+		d := s.detail
+		d.NonceHash, d.DispatchedAt, d.ClaimHeld = "", nil, ""
+		d.Waiting = supervisorflows.Scrub(heldWhy, 400)
+		raw, _ := jsonMarshal(d)
+		if err := r.c.o.Store.TransitionReleaseStepStatus(r.ctx, s.row.StepID, hubstore.ReleaseStepDispatched, hubstore.ReleaseStepPending, s.row.ExternalRef, raw, r.now); err != nil {
+			if !errors.Is(err, hubstore.ErrReleaseStepConflict) {
+				r.fail("run %s: resetting held step %s: %w", r.run.RunID, s.row.StepID, err)
+			}
+			return // a claim won the race; the next tick watches the job
+		}
+		s.row.Status, s.detail, s.stored = hubstore.ReleaseStepPending, d, hubstore.ReleaseStepPending
+		r.changed = true
+		r.audit(AuditActionReleaseRunStep, s.row.StepID, hubstore.AuditOK, "operator step "+s.detail.Target+" returned to pending after hold", map[string]any{"run_id": r.run.RunID})
+		return
+	}
 	if s.detail.DispatchedAt == nil || r.now.Sub(*s.detail.DispatchedAt) < ReleaseOperatorClaimTimeout {
 		return
 	}
@@ -1937,6 +1993,19 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	}
 	switch state.Outcome {
 	case releasesoak.OutcomeHealthy:
+		// Do not finish the soak while the plan is frozen or cancelled:
+		// soakHealthy cannot release a frozen plan, so finishing now would
+		// end the run released while leaving the plan open.
+		p, err := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID)
+		if err != nil {
+			r.fail("run %s: reading plan %s: %w", r.run.RunID, r.plan.PlanID, err)
+			return
+		}
+		r.plan = p
+		if r.plan.State == hubstore.ReleasePlanFrozen || r.plan.State == hubstore.ReleasePlanCancelled {
+			r.wait(s, "soak is healthy; waiting while release plan "+r.plan.PlanID+" is "+r.plan.State)
+			return
+		}
 		// Only the controller records healthy.
 		if r.c.o.Pipeline != nil {
 			if err := r.c.o.Pipeline.recordControlledSoak(r.ctx, r.repo, r.plan.PlanID, true, ""); err != nil {
