@@ -29,10 +29,12 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -1669,5 +1671,294 @@ enabled = true
 	code, body = api(t, http.MethodPost, base+"/release-steps/nope/claim", admin, `{"nonce":"n"}`)
 	if code != http.StatusUnauthorized {
 		t.Fatalf("POST claim with a hub token = %d (%s), want 401 from the OIDC verifier", code, body)
+	}
+}
+
+func TestServeRefusesInvalidVaultSupervisorConfigWithExit2(t *testing.T) {
+	privateHome(t)
+	dbPath := filepath.Join(t.TempDir(), "should-not-open.sqlite")
+
+	for name, doc := range map[string]string{
+		"human secret with generator": `
+[vault]
+address = "https://vault.example.internal"
+token_file = "/run/secrets/vault-token"
+[vault.secrets."bad"]
+repos = ["org/app"]
+source = "human"
+path = "app/token"
+generator = "random"
+`,
+		"prefix without trailing slash": `
+[vault]
+address = "https://vault.example.internal"
+token_file = "/run/secrets/vault-token"
+[repos."org/app".vault]
+probe_prefixes = ["kv/app"]
+`,
+		"preflight_vault without vault table": `
+[deploy.adapters.app]
+command = ["/usr/local/bin/deploy"]
+[[deploy.adapters.app.preflight_vault]]
+path = "app/secret"
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfgPath := writeSupervisorConfig(t, doc)
+			var stderr bytes.Buffer
+			code := run(context.Background(), []string{"serve", "--db-dsn", dbPath, "--supervisor-config", cfgPath}, io.Discard, &stderr, nil)
+			if code != 2 {
+				t.Fatalf("serve = %d, want 2 (stderr: %s)", code, stderr.String())
+			}
+			if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("hub store %s should not be opened on exit 2 (stat err = %v)", dbPath, err)
+			}
+		})
+	}
+}
+
+func TestServeWiresVaultServiceAndDeployPreflight(t *testing.T) {
+	privateHome(t)
+	ctx := context.Background()
+
+	// Loopback fake Vault tracking KV-v2 secrets in memory.
+	var (
+		mu      sync.Mutex
+		kvData  = map[string]map[string]any{}
+		kvVer   = map[string]int{}
+		written []string
+	)
+	fakeVault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sys/health":
+			_, _ = io.WriteString(w, `{"initialized":true,"sealed":false,"version":"1.18.0"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/auth/token/lookup-self":
+			_, _ = io.WriteString(w, `{"data":{"renewable":true,"ttl":3600,"policies":["lotan-broker"]}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/create":
+			_, _ = io.WriteString(w, `{"auth":{"client_token":"hvs.ephemeral-child","accessor":"acc-ephemeral"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/revoke-accessor":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/kv/metadata/"):
+			key := strings.TrimPrefix(r.URL.Path, "/v1/kv/metadata/")
+			mu.Lock()
+			ver := kvVer[key]
+			mu.Unlock()
+			if ver == 0 {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"current_version": ver,
+					"versions": map[string]any{
+						fmt.Sprintf("%d", ver): map[string]any{"destroyed": false, "deletion_time": ""},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/kv/data/"):
+			key := strings.TrimPrefix(r.URL.Path, "/v1/kv/data/")
+			mu.Lock()
+			data, ok := kvData[key]
+			ver := kvVer[key]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"data":     data,
+					"metadata": map[string]any{"version": ver},
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/kv/data/"):
+			key := strings.TrimPrefix(r.URL.Path, "/v1/kv/data/")
+			var req struct {
+				Options struct {
+					CAS *int `json:"cas"`
+				} `json:"options"`
+				Data map[string]any `json:"data"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			cur := kvVer[key]
+			if req.Options.CAS != nil && *req.Options.CAS != cur {
+				mu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"errors":["check-and-set parameter did not match the current version"]}`)
+				return
+			}
+			kvVer[key] = cur + 1
+			kvData[key] = req.Data
+			for _, v := range req.Data {
+				if s, ok := v.(string); ok {
+					written = append(written, s)
+				}
+			}
+			newVer := kvVer[key]
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": newVer}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeVault.Close()
+
+	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: hubstore.DriverSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "repo-1", RepoName: "org/app", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	tokFile := writeFile(t, filepath.Join(t.TempDir(), "vault-token"), "hvs.server-broker-token\n")
+	cfgDoc := fmt.Sprintf(`
+[vault]
+address = %q
+token_file = %q
+probe_policy = "lotan-probe"
+seed_policy = "lotan-seed"
+probe_ttl = "30s"
+seed_ttl = "30s"
+default_mount = "kv"
+
+[vault.secrets."app-key"]
+repos = ["org/app"]
+source = "mechanical"
+path = "app/key"
+generator = "random"
+encoding = "hex"
+length = 32
+required_keys = ["value"]
+
+[vault.secrets."ext-api"]
+repos = ["org/app"]
+source = "human"
+path = "app/ext-api"
+required_keys = ["api_token"]
+
+[repos."org/app".vault]
+probe_prefixes = ["kv/app/"]
+seed_prefixes = ["kv/app/"]
+
+[deploy.adapters.rollout]
+command = ["/usr/bin/true"]
+
+[[deploy.adapters.rollout.preflight_vault]]
+secret_id = "app-key"
+auto_seed_mechanical = true
+seed_mode = "create-only"
+`, fakeVault.URL, tokFile)
+
+	cfgPath := writeSupervisorConfig(t, cfgDoc)
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + addr + "/api/v1"
+
+	// 1. GET /vault/status returns health + repo-scoped non-secret registry summary.
+	code, body := api(t, http.MethodGet, base+"/repos/repo-1/vault/status", admin, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /vault/status = %d (%s), want 200", code, body)
+	}
+	var stResp hubserver.VaultStatus
+	if err := json.Unmarshal([]byte(body), &stResp); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !stResp.Reachable || !stResp.TokenValid || stResp.DefaultMount != "kv" || len(stResp.Secrets) != 2 {
+		t.Fatalf("unexpected VaultStatus: %+v", stResp)
+	}
+
+	// 2. POST /vault/probe reports missing before seeding.
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/vault/probe", admin, `{"secretId":"app-key"}`)
+	if code != http.StatusOK || !strings.Contains(body, `"verdict":"missing"`) {
+		t.Fatalf("POST /vault/probe = %d (%s), want 200 verdict=missing", code, body)
+	}
+
+	// 3. POST /vault/seed refuses source="human" even under seed_prefixes.
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/vault/seed", admin, `{"secretId":"ext-api"}`)
+	if code != http.StatusForbidden || !strings.Contains(body, "human-secret-denied") {
+		t.Fatalf("POST /vault/seed(human) = %d (%s), want 403 human-secret-denied", code, body)
+	}
+
+	// 4. Verify hubVaultService.Check (deploy pre-flight) auto-seeds mechanical
+	// secrets, refuses human auto-seeding, and audits vault.probe + vault.seed
+	// with zero secret echo.
+	supCfg, err := ParseSupervisorConfig(cfgDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditDB := filepath.Join(t.TempDir(), "audit.sqlite")
+	auditStore, err := hubstore.Open(ctx, hubstore.Config{Driver: hubstore.DriverSQLite, DSN: auditDB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = auditStore.Close() }()
+	if err := auditStore.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "repo-1", RepoName: "org/app", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+
+	vs := supCfg.vaultService(auditStore, slog.Default())
+	if vs == nil {
+		t.Fatal("vaultService = nil")
+	}
+	pfResults, err := vs.Check(ctx, "repo-1", []hubdeploy.VaultPreflightSpec{
+		{SecretID: "app-key", AutoSeedMechanical: true, SeedMode: hubdeploy.SeedModeCreateOnly},
+		{SecretID: "ext-api", AutoSeedMechanical: true},
+	})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(pfResults) != 2 {
+		t.Fatalf("len(pfResults) = %d, want 2", len(pfResults))
+	}
+	if pfResults[0].Verdict != hubvault.VerdictPresent || !pfResults[0].Seeded || pfResults[0].SeedVersion != 1 {
+		t.Fatalf("mechanical preflight result = %+v, want present + seeded v1", pfResults[0])
+	}
+	if pfResults[1].Verdict != hubvault.VerdictMissing || pfResults[1].Seeded {
+		t.Fatalf("human preflight result = %+v, want missing + not seeded", pfResults[1])
+	}
+
+	// Verify audit rows recorded vault.probe and vault.seed with zero secret values.
+	entries, err := auditStore.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: "repo-1", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawProbe, sawSeedOK, sawSeedDenied bool
+	mu.Lock()
+	secretVals := slices.Clone(written)
+	mu.Unlock()
+	if len(secretVals) == 0 {
+		t.Fatal("expected fake Vault to record seeded secret value")
+	}
+	for _, e := range entries {
+		switch {
+		case e.Action == "vault.probe" && e.Outcome == hubstore.AuditOK:
+			sawProbe = true
+		case e.Action == "vault.seed" && e.Outcome == hubstore.AuditOK:
+			sawSeedOK = true
+		case e.Action == "vault.seed" && e.Outcome == hubstore.AuditDenied:
+			sawSeedDenied = true
+		}
+		for _, sv := range secretVals {
+			if strings.Contains(e.DetailJSON, sv) || strings.Contains(e.Reason, sv) {
+				t.Fatalf("audit row %s leaked secret value", e.Action)
+			}
+		}
+	}
+	if !sawProbe || !sawSeedOK || !sawSeedDenied {
+		t.Fatalf("audit rows missing expected actions: probe=%v seedOK=%v seedDenied=%v", sawProbe, sawSeedOK, sawSeedDenied)
 	}
 }

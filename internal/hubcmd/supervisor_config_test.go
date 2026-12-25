@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -1176,5 +1178,149 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleaseControl(t *testing.T) 
 	err = cfg.ValidateWithRuntime(false)
 	if err == nil || !strings.Contains(err.Error(), "repos.org/app.release_control") || !strings.Contains(err.Error(), "forge") {
 		t.Fatalf("ValidateWithRuntime(no forge) = %v, want a forge error naming the release_control table", err)
+	}
+}
+
+func TestParseSupervisorConfigVaultPoliciesAndPreflight(t *testing.T) {
+	doc := `
+[vault]
+address = "https://vault.example.internal"
+token_file = "/run/secrets/vault-token"
+probe_policy = "lotan-vault-probe"
+seed_policy = "lotan-vault-seed"
+probe_ttl = "45s"
+seed_ttl = "90s"
+default_mount = "kv"
+default_auth_mount = "kubernetes"
+
+[vault.secrets."jellyfin-rffmpeg-ssh"]
+repos = ["tehomio/tevel"]
+source = "mechanical"
+path = "jellyfin/rffmpeg-ssh"
+reader_policy = "vso-jellyfin"
+reader_auth_role = "jellyfin"
+reader_auth_mount = "kubernetes"
+generator = "ssh-ed25519"
+comment = "lotan-jellyfin-rffmpeg"
+required_keys = ["private_key", "public_key"]
+
+[vault.secrets."app-multi-key"]
+repos = ["*"]
+source = "mechanical"
+mount = "kv"
+path = "app/tokens"
+[vault.secrets."app-multi-key".keys.api_secret]
+generator = "random"
+encoding = "hex"
+length = 32
+[vault.secrets."app-multi-key".keys.session_id]
+generator = "uuid"
+
+[vault.secrets."cloudflare-api-token"]
+repos = ["tehomio/tevel"]
+source = "human"
+mount = "kv"
+path = "dns/cloudflare"
+reader_policy = "vso-external-dns"
+required_keys = ["api_token"]
+
+[repos."tehomio/tevel".vault]
+default_mount = "kv"
+default_auth_mount = "kubernetes"
+probe_prefixes = ["kv/jellyfin/", "kv/dns/"]
+seed_prefixes = ["kv/jellyfin/"]
+
+[deploy.adapters.helm-jellyfin]
+command = ["/usr/local/bin/deploy-helm"]
+
+[[deploy.adapters.helm-jellyfin.preflight_vault]]
+secret_id = "jellyfin-rffmpeg-ssh"
+auto_seed_mechanical = true
+seed_mode = "create-only"
+
+[repos."tehomio/tevel".deploy]
+adapter = "helm-jellyfin"
+
+[[repos."tehomio/tevel".deploy.preflight_vault]]
+secret_id = "cloudflare-api-token"
+check_keys = true
+`
+	cfg, err := ParseSupervisorConfig(doc)
+	if err != nil {
+		t.Fatalf("ParseSupervisorConfig: %v", err)
+	}
+	if cfg.VaultPolicy == nil {
+		t.Fatal("VaultPolicy = nil, want initialized PolicyResolver")
+	}
+
+	// Verify registry lookup and default_mount application.
+	spec, ok := cfg.VaultPolicy.LookupSecret("jellyfin-rffmpeg-ssh")
+	if !ok {
+		t.Fatal("LookupSecret(jellyfin-rffmpeg-ssh) = false")
+	}
+	if spec.Mount != "kv" || spec.Path != "jellyfin/rffmpeg-ssh" || spec.Source != hubvault.SourceMechanical {
+		t.Fatalf("unexpected spec: %+v", spec)
+	}
+	if spec.Generator.Generator != hubvault.GeneratorSSHEd25519 || spec.Generator.Comment != "lotan-jellyfin-rffmpeg" {
+		t.Fatalf("unexpected generator spec: %+v", spec.Generator)
+	}
+
+	// Verify PolicyResolver authorization semantics (human secret denied, mechanical allowed, prefix allowed).
+	probeRes, err := cfg.VaultPolicy.AuthorizeProbe("repo-1", "tehomio/tevel", hubvault.ProbeRequest{SecretID: "jellyfin-rffmpeg-ssh"})
+	if err != nil {
+		t.Fatalf("AuthorizeProbe(jellyfin-rffmpeg-ssh): %v", err)
+	}
+	if probeRes.Request.OpPolicy != "lotan-vault-probe" || probeRes.Request.OpTTL != 45*time.Second {
+		t.Fatalf("probe op policy/ttl = (%q, %s), want (lotan-vault-probe, 45s)", probeRes.Request.OpPolicy, probeRes.Request.OpTTL)
+	}
+	if _, err := cfg.VaultPolicy.AuthorizeSeed("repo-1", "tehomio/tevel", hubvault.SeedRequest{SecretID: "cloudflare-api-token"}); err == nil {
+		t.Fatal("AuthorizeSeed accepted source=human secret")
+	}
+
+	// Verify adapter and repo preflight_vault specs were parsed.
+	ac := cfg.Adapters["helm-jellyfin"]
+	if len(ac.PreflightVault) != 1 || ac.PreflightVault[0].SecretID != "jellyfin-rffmpeg-ssh" || !ac.PreflightVault[0].AutoSeedMechanical || ac.PreflightVault[0].SeedMode != hubdeploy.SeedModeCreateOnly {
+		t.Fatalf("adapter PreflightVault = %+v", ac.PreflightVault)
+	}
+	repoSpecs := cfg.repoPreflightVault(hubstore.Repo{HubRepoID: "repo-1", RepoName: "tehomio/tevel"})
+	if len(repoSpecs) != 1 || repoSpecs[0].SecretID != "cloudflare-api-token" || !repoSpecs[0].CheckKeys {
+		t.Fatalf("repoPreflightVault = %+v", repoSpecs)
+	}
+}
+
+func TestParseSupervisorConfigRefusesInvalidVaultPoliciesAndPreflight(t *testing.T) {
+	const baseVault = "[vault]\naddress = \"https://vault.example.internal\"\ntoken_file = \"/run/secrets/vault-token\"\n"
+	const baseAdapter = "[deploy.adapters.app]\ncommand = [\"/usr/local/bin/deploy\"]\n"
+
+	for name, doc := range map[string]string{
+		"unknown key under vault":                 baseVault + "unknown_vault_key = true\n",
+		"unknown key under vault.secrets":         baseVault + "[vault.secrets.\"s\"]\nrepos = [\"*\"]\nsource = \"human\"\npath = \"a/b\"\nbogus = 1\n",
+		"unknown key under repos.vault":           baseVault + "[repos.\"org/app\".vault]\nbogus = 1\n",
+		"unknown key under preflight_vault":       baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"a/b\"\nbogus = 1\n",
+		"probe_ttl too short":                     baseVault + "probe_ttl = \"1s\"\n",
+		"seed_ttl too long":                       baseVault + "seed_ttl = \"15m\"\n",
+		"probe_ttl zero":                          baseVault + "probe_ttl = \"0s\"\n",
+		"invalid default_mount":                   baseVault + "default_mount = \"/kv/\"\n",
+		"invalid default_auth_mount":              baseVault + "default_auth_mount = \"bad mount\"\n",
+		"invalid secret path":                     baseVault + "[vault.secrets.\"s\"]\nrepos = [\"*\"]\nsource = \"human\"\npath = \"../etc/passwd\"\n",
+		"duplicate mount+path across secrets":     baseVault + "[vault.secrets.\"a\"]\nrepos = [\"*\"]\nsource = \"human\"\npath = \"app/token\"\n[vault.secrets.\"b\"]\nrepos = [\"*\"]\nsource = \"human\"\nmount = \"kv\"\npath = \"app/token\"\n",
+		"human secret with generator":             baseVault + "[vault.secrets.\"bad\"]\nrepos = [\"org/app\"]\nsource = \"human\"\npath = \"app/token\"\ngenerator = \"random\"\n",
+		"human secret with keys":                  baseVault + "[vault.secrets.\"bad\"]\nrepos = [\"org/app\"]\nsource = \"human\"\npath = \"app/token\"\n[vault.secrets.\"bad\".keys.k]\ngenerator = \"uuid\"\n",
+		"mechanical secret without generator":     baseVault + "[vault.secrets.\"bad\"]\nrepos = [\"org/app\"]\nsource = \"mechanical\"\npath = \"app/token\"\n",
+		"prefix without trailing slash":           baseVault + "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app\"]\n",
+		"seed prefix with wildcard":               baseVault + "[repos.\"org/app\".vault]\nseed_prefixes = [\"kv/app/*/\"]\n",
+		"repo vault without vault table":          "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app/\"]\n",
+		"adapter preflight_vault without vault":   baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"app/secret\"\n",
+		"repo preflight_vault without vault":      "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\n",
+		"adapter preflight_vault unknown secret":  baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
+		"repo preflight_vault unknown secret":     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
+		"preflight_vault invalid seed_mode":       baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"app/secret\"\nseed_mode = \"overwrite\"\n",
+		"preflight_vault missing secret and path": baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\ncheck_keys = true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseSupervisorConfig(doc); err == nil {
+				t.Fatalf("ParseSupervisorConfig accepted invalid config %q", name)
+			}
+		})
 	}
 }
