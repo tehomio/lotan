@@ -218,8 +218,9 @@ which journals the agent's lifetime and forwards signals.
   for terminal attach. The hub relays each browser action over the client's
   `Connect` stream. It stamps a relayed `AnswerQuestion` (the answer to a
   worker's `lotan ask` question) with the authenticated caller's `actor` and
-  `role`, overwriting any sent in the body, and the client journals them as
-  the `answered_by` and `role` keys of `input.answered`. The unauthenticated `GET /api/v1/auth/methods`
+  `role`, overwriting any sent in the body, and writes a `question.answer`
+  audit row for every caller. The client journals those fields as the
+  `answered_by` and `role` keys of `input.answered`. The unauthenticated `GET /api/v1/auth/methods`
   (`AuthMethods` in `proto/lotan/hub/v1/http.proto`) tells a signed-out
   client the server version, the sign-in methods (`token`, `oidc`, or
   `none`) and capabilities. With `--oidc-config` the hub also serves
@@ -269,7 +270,8 @@ which journals the agent's lifetime and forwards signals.
   wake's repository, and it does not wait for a reply. Besides flow wakes, a
   worker's state push that adds an unanswered `lotan ask` question makes the
   hub push a `question`/`worker-question` wake
-  (`Service.SendSupervisorWakeForRepo`) only to supervisors whose token
+  (`Service.SendSupervisorWakeForRepo`, carrying `admin_only` from
+  `QuestionView`) only to supervisors whose token
   covers that client's repository. Taking or returning release ownership pushes
   `release-owner`/`release-owner-changed` to permitted supervisors. Freezing
   another owner's release plan pushes `release-owner`/`release-plan-frozen`.
@@ -296,14 +298,17 @@ which journals the agent's lifetime and forwards signals.
   relayed `SupervisorEscalationAnswer` (`proto/lotan/hub/v1/hub.proto`) with
   the authenticated caller's `actor` and `role`, overwriting any sent in the
   body. `Dispatcher.AnswerEscalation` (`internal/supervisorrun/attach_server.go`)
-  passes an admin's (or a role-less older hub's) answer to the supervisor LLM
-  as operator input; any other role's answer arrives quoted, naming the actor
-  and role, and marked as information that authorizes no privileged action.
+  refuses (`ErrEscalationRefused`) an answer to an escalation tied to a
+  tracked admin-only worker question. Otherwise it passes an admin's (or a
+  role-less older hub's) answer to the supervisor LLM as operator input; any
+  other role's answer arrives quoted, naming the actor and role, and marked as
+  information that authorizes no privileged action.
   An answer marks the
   escalation `answered` and is remembered by subject
-  (`internal/supervisorrun/answers.go`); the record and the memory keep the
-  answerer and role, and any role but admin sets `answer_information_only`,
-  which survives a reopen. A later wake on that subject stays
+  (`internal/supervisorrun/answers.go`). The record, the memory, and
+  `SupervisorEscalation` (`proto/lotan/hub/v1/hub.proto`) carry `answered_by`,
+  `answer_role`, and `answer_information_only` (true for any role but admin).
+  That attribution survives a reopen and an unattributed re-answer. A later wake on that subject stays
   quiet unless `supervisorflows.Worse` says it got worse, which reopens it
   with `what_changed`; a parked escalation that gets worse reopens the same
   way. Getting worse never makes an escalation better in another way: it
@@ -568,14 +573,23 @@ which journals the agent's lifetime and forwards signals.
   recent, and a re-authentication asks the provider for `prompt=login` and
   `max_age=0`; otherwise `403 step-up-required` points at
   `/api/v1/auth/oidc/login?reauth=1`. Admin tokens are never asked to step
-  up. Only an admin's answer approves a deploy: `internal/hubclient` refuses
-  a non-admin answer to an admin-only question (`lotan ask --admin-only`,
-  which `lotan-deploy`'s "Approve this deploy?" gate uses on any bead or
-  none) and to any question from a run that works a `deploy` bead; the
-  worker's `FindAnswer` skips a non-admin answer to an admin-only question;
-  and the deploy pane's `askApproved` (`internal/cli/supervisor_deploy_adapter.go`)
-  counts only a `yes` whose role is admin or empty (a local answer or an
-  older hub). `auditHumanChange` writes an `api.request` row for every
+  up. Only an admin's answer approves a deploy. `internal/hubclient` enforces
+  three answer tiers (`internal/events/vocabulary.go`): `admin` (or empty)
+  answers any question; `supervisor` (`RoleSupervisor`) answers routine
+  questions without a tracker read and is refused on admin-only questions
+  (`lotan ask --admin-only`, which `lotan-deploy`'s "Approve this deploy?"
+  gate uses on any bead or none); `operator` and other roles are refused on
+  admin-only questions and on any question from a run working a `deploy` bead.
+  The hub (`internal/hubserver/api.go`) refuses relaying a non-admin answer to
+  a client older than `0.27.2` (`409`, audited `denied`). Inside the
+  supervisor runtime, `lotan answer` (`internal/cli/question_cmd.go`) stamps
+  `role=supervisor` and refuses admin-only questions, and `lotan supervisor
+  answer` (`internal/cli/supervisor_decide_cmd.go`) refuses admin-only
+  questions before calling the hub. The worker's `FindAnswer` skips a
+  non-admin answer to an admin-only question, and the deploy pane's
+  `askApproved` (`internal/cli/supervisor_deploy_adapter.go`) counts only a
+  `yes` whose role is admin or empty (a local answer or an older hub).
+  `auditHumanChange` writes an `api.request` row for every
   state-changing OIDC request whose handler audited nothing itself.
   An audit row's repository and target carry only values the server
   resolved against its own records or configuration, or caller text passed
@@ -1816,11 +1830,28 @@ unavailable instead of running the agent unsandboxed.
 - `internal/hubclient` rewrites `<StateDir>/hub-state/deploy-auth.json` with
   `connected=false` and `effective=false` on startup, failed `Register`, and
   `Connect` stream disconnect, so sandboxed workers fail closed when offline.
-- `hubclient.Actions.Answer` refuses a non-admin answer to an admin-only
-  question with `REFUSED` whatever the bead, and to a run working a `deploy`
-  bead with `REFUSED`, or `UNAVAILABLE` when the tracker cannot say whether
-  the bead is a deploy bead; a refusal journals nothing. `worker.FindAnswer`
-  and `WaitForAnswer` skip a non-admin answer to an admin-only question.
+- `hubclient.Actions.Answer` enforces three answer tiers: `admin` (or empty)
+  passes; `supervisor` passes routine questions without a tracker read and is
+  refused (`REFUSED`) on admin-only questions; `operator` and other roles are
+  refused (`REFUSED`) on admin-only questions and on `deploy`-bead runs (or
+  `UNAVAILABLE` when the tracker lookup fails). Refusals journal nothing.
+  `worker.FindAnswer` and `WaitForAnswer` skip a non-admin answer to an
+  admin-only question.
+- Hub `handleAnswer` (`internal/hubserver/api.go`) refuses non-admin answers
+  relayed to clients older than `minAnswerRoleClientVersion` (`0.27.2`) with
+  `409`, audited as `denied`. It writes a `question.answer` audit row for
+  every caller under `signInAuditTimeout` (3 seconds), decoupled from request
+  cancellation. When the client accepts an answer and the audit write fails,
+  the hub logs the error and returns `500 audit-failed`.
+- `Dispatcher.AnswerEscalation` (`internal/supervisorrun/attach_server.go`)
+  refuses (`ErrEscalationRefused` / `REFUSED`) answers to escalations tied to
+  admin-only worker questions. `reopenAnsweredAdminOnlyEscalation`
+  (`internal/supervisorrun/prompt_panes.go`) reopens an answered escalation
+  whose admin-only question is still pending. Inside the supervisor runtime,
+  `lotan answer` refuses admin-only questions and stamps `role=supervisor`,
+  and `lotan supervisor answer` refuses admin-only questions pre-relay and
+  reopens the escalation (`EscalationStore.ReopenQuestionEscalation`) if the
+  hub refuses the relay while the question stays pending.
 - `lotan-server serve` refuses to start on an `--oidc-config` that names an
   unknown key, holds an invalid value, or points at a missing or empty client
   secret file; the error names the key, never the secret. Loading never
@@ -1852,8 +1883,12 @@ unavailable instead of running the agent unsandboxed.
   and a failed revocation is logged) and answers `503 audit-failed`. An
   admin-token sign-in is the fallback when everything else is down, so a
   failed audit write is logged and the sign-in proceeds.
-- `requireAuth` answers `503 unavailable` when the session store cannot be
-  read, never falling through to a weaker credential. A session-bound stream
+- OIDC session-store reads, writes, and revocations (`oidcPrincipal`,
+  `handleOIDCCallback`, `revokeCookieSessions`, `sessionLive`) run under a
+  3-second `signInStoreTimeout` (`internal/hubserver/auth.go`). `requireAuth`
+  answers `503 unavailable` when the session store stalls or cannot be read,
+  never falling through to a weaker credential; admin-token authentication
+  does not touch the session store and stays available. A session-bound stream
   re-reads its session every keepalive (15 seconds by default) and at once
   when this hub revokes a session or signs one out. A revocation through the
   offline `lotan-server session revoke` takes effect at the next keepalive.

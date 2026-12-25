@@ -8,6 +8,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/notify"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/worker"
@@ -249,6 +251,23 @@ func runAnswerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return questionError(stderr, err)
 	}
 	st := store.New(cfg, questionClock)
+	if isSupervisorRuntime() {
+		q, err := resolveSupervisorAnswerQuestion(st, runID, values.questionID)
+		if err != nil {
+			return questionError(stderr, err)
+		}
+		if q.AdminOnly {
+			return questionError(stderr, fmt.Errorf("%s/%s: answering an admin-only question needs an admin", runID, q.ID))
+		}
+		actor := cmp.Or(supervisorDeclaredActor(stderr, true, ""), events.RoleSupervisor)
+		if err := worker.AnswerBy(st.JournalPath(runID), runID, q.ID, values.answer.value, events.ActorHuman, actor, events.RoleSupervisor, questionClock); err != nil {
+			return questionError(stderr, err)
+		}
+		if _, err := fmt.Fprintf(stdout, "answered %s/%s\n", runID, q.ID); err != nil {
+			return exitUsage
+		}
+		return exitOK
+	}
 	questionID, err := answerQuestionID(st, runID, values.questionID)
 	if err != nil {
 		return questionError(stderr, err)
@@ -299,6 +318,27 @@ func answerQuestionID(st *store.Store, runID, explicit string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s: no unanswered question", runID)
+}
+
+func resolveSupervisorAnswerQuestion(st *store.Store, runID, explicit string) (model.Question, error) {
+	run, err := st.LoadRun(runID)
+	if err != nil {
+		return model.Question{}, err
+	}
+	if explicit != "" {
+		for i := len(run.Questions) - 1; i >= 0; i-- {
+			if run.Questions[i].ID == explicit {
+				return run.Questions[i], nil
+			}
+		}
+		return model.Question{}, fmt.Errorf("%s: unknown question %s", runID, explicit)
+	}
+	for i := len(run.Questions) - 1; i >= 0; i-- {
+		if run.Questions[i].Pending() {
+			return run.Questions[i], nil
+		}
+	}
+	return model.Question{}, fmt.Errorf("%s: no unanswered question", runID)
 }
 
 func askUsage(w io.Writer) {

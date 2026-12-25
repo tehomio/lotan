@@ -91,7 +91,9 @@ func (s *Server) sessionLive(ctx context.Context, p Principal) bool {
 	if !now.Before(p.sessionEnd) {
 		return false
 	}
-	sess, err := s.opts.Store.GetSession(ctx, p.sessionID)
+	sctx, cancel := context.WithTimeout(ctx, signInStoreTimeout)
+	sess, err := s.opts.Store.GetSession(sctx, p.sessionID)
+	cancel()
 	switch {
 	case errors.Is(err, hubstore.ErrSessionNotFound):
 		return false

@@ -198,6 +198,7 @@ func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 	st.Escalations[0].Severity, st.Escalations[0].Impact, st.Escalations[0].AtRisk = "sev1", "pool degraded", []string{"redundancy"}
 	st.Escalations[0].Subject, st.Escalations[0].Cause, st.Escalations[0].WhatChanged = "o/r|bead|b-1", "bead:b-1", "condition 1->2"
 	st.Escalations[0].Answer, st.Escalations[0].AnsweredAt = "on it", at
+	st.Escalations[0].AnsweredBy, st.Escalations[0].AnswerRole, st.Escalations[0].AnswerInformationOnly = "oidc:ada", "operator", true
 	st.Escalations[0].MergedKeys = []string{"k-later"}
 	st.RecentlyClosed = []EscalationRecord{{ID: "esc-9", Kind: "k", Summary: "over", ClosedAt: at, CloseReason: "cause cleared: pr:#4"}}
 	full := RuntimeStateProto(st, false)
@@ -207,7 +208,9 @@ func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 	got := full.GetEscalations()
 	if s := got[0]; s.GetSeverity() != "sev1" || s.GetImpact() != "pool degraded" || !slices.Equal(s.GetAtRisk(), []string{"redundancy"}) ||
 		s.GetSubject() != "o/r|bead|b-1" || s.GetCause() != "bead:b-1" || s.GetWhatChanged() != "condition 1->2" ||
-		s.GetAnswer() != "on it" || s.GetAnsweredAt() != "2026-05-01T12:30:00Z" || !slices.Equal(s.GetMergedKeys(), []string{"k-later"}) {
+		s.GetAnswer() != "on it" || s.GetAnsweredAt() != "2026-05-01T12:30:00Z" ||
+		s.GetAnsweredBy() != "oidc:ada" || s.GetAnswerRole() != "operator" || !s.GetAnswerInformationOnly() ||
+		!slices.Equal(s.GetMergedKeys(), []string{"k-later"}) {
 		t.Fatalf("severity fields = %v", s)
 	}
 	if len(got) != 3 {
@@ -377,6 +380,51 @@ func TestBridgeMarksANonAdminEscalationAnswerAsNonAuthorizing(t *testing.T) {
 		if strings.HasPrefix(strings.TrimSpace(line), "Operator answered escalation") {
 			t.Fatalf("operator answer input %q carries a line reading as an admin answer", in.Text)
 		}
+	}
+}
+
+func TestBridgeRefusesAdminOnlyQuestionEscalationAnswer(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	store := NewStore(testHome(t))
+	now := newFakeClock().Now()
+	q := PendingQuestion{
+		RepoID: "c9", ClientID: "c9", RunID: "run-deploy", BeadID: "lotan-d1",
+		QuestionID: "q-admin-bridge", Question: "Approve deploy?", AdminOnly: true,
+	}
+	var escID string
+	if _, err := store.Update(func(s *RuntimeState) {
+		escID = upsertQuestionEscalation(s, q, "needs admin", now)
+		mergePromptRecord(s, PromptPaneRecord{
+			Key: QuestionPromptKey(q.RepoID, q.RunID, q.QuestionID), Kind: promptKindQuestion,
+			QuestionID: q.QuestionID, EscalationID: escID, AdminOnly: true,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := startBridgeWithStore(t, hub, "", store)
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+
+	hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+		RequestId: "refuse-1",
+		Kind: &hubpb.SupervisorCommand_EscalationAnswer{EscalationAnswer: &hubpb.SupervisorEscalationAnswer{
+			EscalationId: escID, Text: "yes", Actor: "oidc:boss", Role: "admin",
+		}},
+	}}}
+	rep := nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "reply to refuse-1")
+	if rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("reply = %v, want ERROR_CODE_REFUSED", rep)
+	}
+	select {
+	case in := <-r.sink.got:
+		t.Fatalf("refused answer sent runner input %+v, want none", in)
+	default:
+	}
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Escalations) != 1 || !st.Escalations[0].NeedsDecision() || st.Escalations[0].Answer != "" || len(st.Answers) != 0 {
+		t.Fatalf("state after refused bridge answer = escalations %+v, answers %+v; want untouched needs_decision", st.Escalations, st.Answers)
 	}
 }
 

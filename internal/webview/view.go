@@ -142,6 +142,7 @@ type QuestionView struct {
 	AskedBy    string   `json:"asked_by"`
 	Options    []string `json:"options"`
 	AskedAt    string   `json:"asked_at"`
+	AdminOnly  bool     `json:"admin_only,omitempty"`
 }
 
 // RequestView is one pending research request.
@@ -332,5 +333,6 @@ func questionView(pq model.PendingQuestion) QuestionView {
 		AskedBy:    q.Actor,
 		Options:    append([]string{}, q.Options...),
 		AskedAt:    q.AskedAt,
+		AdminOnly:  q.AdminOnly,
 	}
 }

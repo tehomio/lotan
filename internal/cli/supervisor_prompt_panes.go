@@ -230,7 +230,7 @@ func (s *prodPendingQuestions) questionsOf(ctx context.Context, t supervisorTarg
 		for _, p := range board.PendingQuestions() {
 			out = append(out, supervisorrun.PendingQuestion{
 				RepoID: repoID, RepoRoot: t.RepoRoot, RunID: p.RunID, BeadID: board.Runs[p.RunID].BeadID, QuestionID: p.Question.ID,
-				Question: p.Question.Text, AskedBy: p.Question.Actor, Options: p.Question.Options,
+				Question: p.Question.Text, AskedBy: p.Question.Actor, Options: p.Question.Options, AdminOnly: p.Question.AdminOnly,
 			})
 		}
 	case s.hub != nil && t.ClientID != "":
@@ -250,7 +250,7 @@ func (s *prodPendingQuestions) questionsOf(ctx context.Context, t supervisorTarg
 		for _, q := range fleet.GetQuestions() {
 			out = append(out, supervisorrun.PendingQuestion{
 				RepoID: repoID, ClientID: t.ClientID, RunID: q.GetRun(), BeadID: beads[q.GetRun()], QuestionID: q.GetQuestionId(),
-				Question: q.GetQuestion(), AskedBy: q.GetAskedBy(), Options: q.GetOptions(),
+				Question: q.GetQuestion(), AskedBy: q.GetAskedBy(), Options: q.GetOptions(), AdminOnly: q.GetAdminOnly(),
 			})
 		}
 	default:

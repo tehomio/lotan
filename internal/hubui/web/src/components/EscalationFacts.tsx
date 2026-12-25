@@ -1,7 +1,7 @@
 // What a person needs to act on a sev1 escalation, shared by the Overview's
 // Needs you panel and the supervisor workstation: what happened, what is at
 // risk, the one thing to do, and what changed since the operator answered.
-import { Siren, TrendingUp } from "lucide-react";
+import { Info, Siren, TrendingUp } from "lucide-react";
 import type { SupervisorEscalation } from "../types";
 import { cx } from "../ui";
 
@@ -54,6 +54,46 @@ export function doThis(e: Pick<SupervisorEscalation, "recommendation" | "suggest
 }
 
 /**
+ * Formats the lead-in for a recorded escalation answer. Preserves "You said:"
+ * / "Earlier you said:" only for local or legacy answers (no actor and not
+ * information-only); otherwise names the actual actor and role so the UI never
+ * attributes someone else's answer to the viewer.
+ */
+export function escalationAnswerLead(
+  e: Pick<SupervisorEscalation, "answeredBy" | "answerRole" | "answerInformationOnly">,
+  earlier = false,
+): string {
+  const actor = e.answeredBy?.trim() ?? "";
+  const role = e.answerRole?.trim() ?? "";
+  if (!actor && !e.answerInformationOnly) {
+    return earlier ? "Earlier you said:" : "You said:";
+  }
+  if (actor) {
+    const who = role ? `${actor} (${role})` : actor;
+    return earlier ? `Earlier ${who} said:` : `${who} said:`;
+  }
+  const who = role || "non-admin";
+  return earlier ? `Earlier answer (${who}):` : `Answer (${who}):`;
+}
+
+/**
+ * Non-color cue marking an answer recorded by a non-admin role (authorizes no
+ * privileged action). Uses the panel surface so contrast stays >= 4.5:1 inside
+ * both warn-tinted callouts and inset digest cards across dark and light themes.
+ */
+export function InformationOnlyPill() {
+  return (
+    <span
+      title="Recorded by a non-admin role; does not authorize privileged actions."
+      className={cx(PILL, "border-warn/50 bg-panel text-warn")}
+    >
+      <Info aria-hidden="true" className="size-3 shrink-0" />
+      information only
+    </span>
+  );
+}
+
+/**
  * The facts of a needs-you escalation. summaryId names the summary so the
  * enclosing card can take its accessible name from it.
  */
@@ -69,8 +109,11 @@ export function NeedsYouFacts({ escalation: e, summaryId }: { escalation: Superv
             <span className="font-semibold">What changed: </span>
             {e.whatChanged}
             {e.answer && (
-              <span className="block text-muted">
-                Earlier you said: <q>{e.answer}</q>
+              <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-muted">
+                <span className="min-w-0 break-words">
+                  {escalationAnswerLead(e, true)} <q>{e.answer}</q>
+                </span>
+                {e.answerInformationOnly && <InformationOnlyPill />}
               </span>
             )}
           </p>

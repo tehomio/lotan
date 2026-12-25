@@ -497,6 +497,8 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 			code = hubpb.ErrorCode_ERROR_CODE_INVALID
 		case errors.Is(err, ErrUnknownApproval), errors.Is(err, ErrUnknownEscalation):
 			code = hubpb.ErrorCode_ERROR_CODE_NOT_FOUND
+		case errors.Is(err, ErrEscalationRefused):
+			code = hubpb.ErrorCode_ERROR_CODE_REFUSED
 		}
 		reply.Result = &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: code, Message: err.Error()}}
 	}
@@ -602,6 +604,7 @@ func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
 		ResumeCondition: e.ResumeCondition, ParkedAt: ts(e.ParkedAt),
 		Severity: string(e.Severity), Impact: e.Impact, AtRisk: e.AtRisk, Subject: e.Subject, Cause: e.Cause,
 		WhatChanged: e.WhatChanged, Answer: e.Answer, AnsweredAt: ts(e.AnsweredAt),
+		AnsweredBy: e.AnsweredBy, AnswerRole: e.AnswerRole, AnswerInformationOnly: e.AnswerInformationOnly,
 		ClosedAt: ts(e.ClosedAt), CloseReason: e.CloseReason, MergedKeys: e.MergedKeys,
 	}
 	// The triage fields are documented empty once the escalation left triage,

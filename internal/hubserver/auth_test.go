@@ -493,6 +493,14 @@ func shortenSignInAuditTimeout(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { signInAuditTimeout = prev })
 }
 
+// shortenSignInStoreTimeout sets signInStoreTimeout to d for one test.
+func shortenSignInStoreTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := signInStoreTimeout
+	signInStoreTimeout = d
+	t.Cleanup(func() { signInStoreTimeout = prev })
+}
+
 // logRecorder is a slog handler keeping the messages logged.
 type logRecorder struct {
 	mu   sync.Mutex

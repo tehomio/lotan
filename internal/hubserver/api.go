@@ -16,7 +16,9 @@ import (
 
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // maxSupervisorTextBytes bounds a supervisor message's text and an approval's
@@ -636,6 +638,31 @@ func (s *Server) handleBacklog(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, errUnexpectedReply)
 }
 
+// minAnswerRoleClientVersion is the first client release that enforces
+// non-admin answer roles on admin-only questions and deploy-bead runs.
+const minAnswerRoleClientVersion = "0.27.2"
+
+// clientSupportsAnswerRole reports whether a client registered with version
+// enforces non-admin answer roles. Empty versions fail closed; otherwise the
+// check matches Register's hubversion.Admits rules (pre-release nightlies
+// below 0.27.2 are refused, unparseable versions such as "dev" are admitted).
+func clientSupportsAnswerRole(version string) bool {
+	return strings.TrimSpace(version) != "" && hubversion.Admits(minAnswerRoleClientVersion, version)
+}
+
+// auditAnswerBestEffort records a denied or failed question.answer audit row
+// decoupled from request cancellation so a closed browser tab cannot drop it.
+func (s *Server) auditAnswerBestEffort(r *http.Request, ev AuditEvent) {
+	if s.opts.Store == nil {
+		return
+	}
+	actx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), signInAuditTimeout)
+	defer cancel()
+	if err := s.audit(actx, ev); err != nil {
+		s.log.Warn("action audit failed", "action", ev.Action, "outcome", ev.Outcome, "err", err)
+	}
+}
+
 func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	var body hubpb.AnswerQuestion
 	if !decodeBody(w, r, &body) {
@@ -651,17 +678,72 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Text = redact.Secrets(body.GetText())
 	// Who answered is the authenticated caller, never the body: the client
-	// refuses a non-admin answer on a deploy run and never counts it as a
-	// deploy approval. An admin's answer can approve a deploy, so from an
-	// OIDC session it needs a recent sign-in (the admin token is never asked).
+	// refuses a non-admin answer on an admin-only question or deploy run and
+	// never counts it as a deploy approval. An admin's answer can approve a
+	// deploy, so from an OIDC session it needs a recent sign-in (the admin
+	// token is never asked).
 	p, _ := PrincipalFrom(r.Context())
 	if p.Role == RoleAdmin && !s.recentSignIn(p) {
 		s.refuseStepUp(w, r)
 		return
 	}
+	clientID := r.PathValue("clientId")
+	hubRepoID, _, _, _ := s.reg.Dispatched(clientID)
+	target := security.SafeIdentifier(body.GetRun(), 128) + "/" + security.SafeIdentifier(body.GetQuestionId(), 128)
+	detail := map[string]any{
+		"clientId":   clientID,
+		"run":        body.GetRun(),
+		"questionId": body.GetQuestionId(),
+		"role":       p.Role,
+	}
+	ev := AuditEvent{Repo: hubRepoID, Action: actionQuestionAnswer, Target: target, Detail: detail}
+
+	if p.Role != RoleAdmin {
+		if ver, err := s.reg.ClientVersion(clientID); err == nil && !clientSupportsAnswerRole(ver) {
+			detail["clientVersion"] = ver
+			msg := fmt.Sprintf("client version %q is older than %s and cannot enforce non-admin answer roles; upgrade the client or have an admin answer directly", ver, minAnswerRoleClientVersion)
+			ev.Outcome, ev.Reason = AuditDenied, msg
+			s.auditAnswerBestEffort(r, ev)
+			writeError(w, http.StatusConflict, "refused", msg)
+			return
+		}
+	}
+
 	body.Actor, body.Role = p.Name, p.Role
-	s.relayAck(w, r, &hubpb.Request{Kind: &hubpb.Request_AnswerQuestion{AnswerQuestion: &body}},
-		func(rp *hubpb.Reply) bool { return rp.GetAnswerQuestion() != nil })
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.opts.RelayTimeout)
+	defer rcancel()
+	reply, err := s.svc.Call(rctx, clientID, &hubpb.Request{Kind: &hubpb.Request_AnswerQuestion{AnswerQuestion: &body}})
+	if err != nil {
+		status, code, msg := errorFor(err)
+		if status < http.StatusInternalServerError {
+			ev.Outcome = AuditDenied
+		} else {
+			ev.Outcome = AuditFailed
+		}
+		ev.Reason = msg
+		s.auditAnswerBestEffort(r, ev)
+		writeError(w, status, code, msg)
+		return
+	}
+	if reply.GetAnswerQuestion() == nil {
+		ev.Outcome, ev.Reason = AuditFailed, errUnexpectedReply.Error()
+		s.auditAnswerBestEffort(r, ev)
+		writeErr(w, errUnexpectedReply)
+		return
+	}
+	if s.opts.Store != nil {
+		ev.Outcome = AuditOK
+		actx, acancel := context.WithTimeout(context.WithoutCancel(r.Context()), signInAuditTimeout)
+		err := s.audit(actx, ev)
+		acancel()
+		if err != nil {
+			markAudited(r.Context())
+			s.log.Error("action applied but its audit row was not written", "action", ev.Action, "target", ev.Target, "err", err)
+			writeError(w, http.StatusInternalServerError, "audit-failed", "the action was applied but its audit row could not be written: "+err.Error())
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleResearch(w http.ResponseWriter, r *http.Request) {

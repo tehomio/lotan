@@ -432,7 +432,7 @@ func workerQuestionWake(nq NewQuestion) *hubpb.SupervisorWake {
 	details, _ := json.Marshal(map[string]any{
 		"severity": string(supervisorflows.WakeActionable), "client_id": nq.ClientID, "repo_key": nq.RepoKey, "repo_name": nq.RepoName,
 		"run": q.GetRun(), "bead": nq.Bead, "question_id": q.GetQuestionId(), "question": text,
-		"asked_by": q.GetAskedBy(), "options": options, "asked_at": q.GetAskedAt(),
+		"asked_by": q.GetAskedBy(), "options": options, "asked_at": q.GetAskedAt(), "admin_only": q.GetAdminOnly(),
 	})
 	summary := text
 	if r := []rune(summary); len(r) > maxWakeSummaryText {

@@ -748,3 +748,66 @@ func TestWarningDiskAlertOpensASev1Card(t *testing.T) {
 		t.Fatalf("card = %+v, want a sev1 needs_decision", rec)
 	}
 }
+
+// TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides pins
+// that re-answering an escalation without actor/role (such as a local CLI
+// `escalation answer` call) preserves an existing non-admin answerer's
+// attribution and information-only mark on both the record and answer memory,
+// while an explicit admin answer supersedes it.
+func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+
+	// Fresh escalation answered locally (no actor/role) remains trusted.
+	fresh, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: "local-1", Summary: "reboot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localAns, err := es.Answer(ctx, fresh.ID, "handled locally", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if localAns.AnsweredBy != "" || localAns.AnswerRole != "" || localAns.AnswerInformationOnly {
+		t.Fatalf("fresh local answer = %+v, want empty actor/role and not information-only", localAns)
+	}
+
+	// Operator answers via Hub, then local CLI re-records with a chore bead.
+	rec, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: "op-1", Summary: "reboot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, rec.ID, "yes, deploy", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	reanswered, err := es.Answer(ctx, rec.ID, "noted in chat", "lotan-c1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reanswered.AnsweredBy != "oidc:ada" || reanswered.AnswerRole != "operator" || !reanswered.AnswerInformationOnly {
+		t.Fatalf("reanswered record = %+v, want oidc:ada/operator with AnswerInformationOnly=true", reanswered)
+	}
+	st, err := es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, ok := st.Answers[rec.Subject]
+	if !ok || mem.Actor != "oidc:ada" || mem.Role != "operator" || mem.ChoreBead != "lotan-c1" || mem.Text != "noted in chat" {
+		t.Fatalf("answer memory = %+v (ok=%v), want oidc:ada/operator with chore bead lotan-c1", mem, ok)
+	}
+
+	// Explicit Hub admin answer supersedes operator attribution and clears AnswerInformationOnly.
+	overridden, err := es.Answer(ctx, rec.ID, "approved by admin", "", "oidc:boss", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overridden.AnsweredBy != "oidc:boss" || overridden.AnswerRole != "admin" || overridden.AnswerInformationOnly {
+		t.Fatalf("admin override = %+v, want oidc:boss/admin with AnswerInformationOnly=false", overridden)
+	}
+	st, err = es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mem := st.Answers[rec.Subject]; mem.Actor != "oidc:boss" || mem.Role != "admin" {
+		t.Fatalf("memory after admin override = %+v, want oidc:boss/admin", mem)
+	}
+}

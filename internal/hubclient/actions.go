@@ -121,11 +121,17 @@ func registeredFleet(cfg config.Config) *fleets.Registration {
 
 // Answer records a human answer to a pending question, exactly as
 // `shachar answer` does, naming who answered (actor and role, set by the hub).
-// A non-admin answer to an admin-only question (`lotan ask --admin-only`, the
-// deploy approval gate) is refused whatever the bead, and so is a non-admin
-// answer to any question from a run that works a deploy bead, because the
-// deploy pane gates on its first answer; the tracker lookup that decides the
-// latter fails closed. Refusals write nothing.
+// Roles are enforced in three tiers:
+//   - admin or empty (events.AdminAnswerRole): allowed on any question without
+//     a tracker read;
+//   - supervisor (events.SupervisorAnswerRole): refused on admin-only questions,
+//     allowed on routine questions without a tracker read (never approves a
+//     deploy);
+//   - any other role (operator, viewer, unknown): refused on admin-only
+//     questions and on any question from a run working a deploy bead, with the
+//     tracker lookup failing closed.
+//
+// Refusals write nothing.
 func (a *Actions) Answer(run, questionID, text, actor, role string) error {
 	if !config.ValidRunID(run) {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "invalid run id")
@@ -150,10 +156,11 @@ func (a *Actions) Answer(run, questionID, text, actor, role string) error {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "question is not pending")
 	}
 	admin := events.AdminAnswerRole(role)
+	supervisor := events.SupervisorAnswerRole(role)
 	if !admin && pending[i].Question.AdminOnly {
 		return refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "answering an admin-only question needs an admin")
 	}
-	if !admin && run != config.SchedulerRunID {
+	if !admin && !supervisor && run != config.SchedulerRunID {
 		if err := a.refuseDeployAnswer(board.Runs[run].BeadID); err != nil {
 			return err
 		}
