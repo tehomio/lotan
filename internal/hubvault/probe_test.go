@@ -334,22 +334,25 @@ func TestClientProbeKVv1MountRefusedAndNon200StatusError(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct {
-		mount      string
-		wantSubstr string
-	}{
-		{"forbidden", "HTTP 403"},
-		{"boom", "HTTP 500"},
-	} {
-		_, err := c.Probe(ctx, ProbeRequest{Mount: tc.mount, Path: "app/sec"})
-		if err == nil {
-			t.Fatalf("Probe(mount=%s) succeeded, want status error", tc.mount)
-		}
-		if errors.Is(err, ErrUnsupportedKVVersion) {
-			t.Fatalf("Probe(mount=%s) returned ErrUnsupportedKVVersion, want status error: %v", tc.mount, err)
-		}
-		if !strings.Contains(err.Error(), tc.wantSubstr) {
-			t.Fatalf("Probe(mount=%s) err = %v, want %q", tc.mount, err, tc.wantSubstr)
-		}
+	// 403 on sys/internal/ui/mounts maps to policy-denied/probe-token (mirroring
+	// real Vault when probe_policy grants no capability on the target mount/path).
+	res, err := c.Probe(ctx, ProbeRequest{Mount: "forbidden", Path: "app/sec"})
+	if err != nil {
+		t.Fatalf("Probe(mount=forbidden) err = %v, want policy-denied verdict", err)
+	}
+	if res.Verdict != VerdictPolicyDenied || res.DeniedActor != "probe-token" {
+		t.Fatalf("Probe(mount=forbidden) = (%s, %s), want (policy-denied, probe-token)", res.Verdict, res.DeniedActor)
+	}
+
+	// Other non-200 statuses (e.g. 500) still fail closed with statusError.
+	_, err = c.Probe(ctx, ProbeRequest{Mount: "boom", Path: "app/sec"})
+	if err == nil {
+		t.Fatal("Probe(mount=boom) succeeded, want status error")
+	}
+	if errors.Is(err, ErrUnsupportedKVVersion) {
+		t.Fatalf("Probe(mount=boom) returned ErrUnsupportedKVVersion, want status error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("Probe(mount=boom) err = %v, want %q", err, "HTTP 500")
 	}
 }

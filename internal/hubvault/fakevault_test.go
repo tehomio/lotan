@@ -193,6 +193,11 @@ func (v *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 
 	// Mount info: GET /v1/sys/internal/ui/mounts/<mount>/<subpath>
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/"); ok && r.Method == http.MethodGet {
+		if v.denyPaths["/v1/"+rest] {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
+			return
+		}
 		mount := rest
 		if m, _, cut := strings.Cut(rest, "/metadata/"); cut {
 			mount = m
