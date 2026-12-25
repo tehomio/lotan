@@ -201,12 +201,16 @@ func runDrainHold(hold bool, argv []string, opts options, stdout, stderr io.Writ
 	if err := checkHoldReason("--reason", reason); err != nil {
 		return drainFlagError(stderr, usage, err.Error())
 	}
-	hub, _, code, ok := drainRoute(opts, hubTokenFile, stdout, stderr)
-	if !ok {
-		return code
+	cfg, err := buildConfig(opts)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
+	hub, code, handled := hubDrainsFor(cfg, opts, hubTokenFile, stdout, stderr)
+	if !handled {
+		return refuseStandaloneHold(stderr, "drain "+verb)
 	}
 	if hub == nil {
-		return refuseStandaloneHold(stderr, "drain "+verb)
+		return code
 	}
 	hub.asJSON = asJSON
 	return hub.setHold(fs.Args()[0], hold, strings.TrimSpace(reason))

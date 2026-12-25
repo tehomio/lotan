@@ -148,6 +148,7 @@ func (e *hubActionError) hint() string {
 		Limit          int    `json:"limit"`
 		WindowHours    int    `json:"windowHours"`
 		ExistingBeadID string `json:"existingBeadId"`
+		ApprovalID     string `json:"approvalId"`
 	}
 	_ = json.Unmarshal(e.body, &doc)
 	switch {
@@ -166,6 +167,9 @@ func (e *hubActionError) hint() string {
 		return "the hub has no deploy job with that id for this --hub-repo; use the jobId from the `deploy run` reply (a job of another repository reads as unknown)"
 	case e.status == http.StatusConflict && e.code == "lock-held":
 		return "another lease or deploy job holds this lock; inspect the live holders with `lotan supervisor locks`, and retry once it releases or expires"
+	case e.status == http.StatusConflict && e.code == "approval-required" && (strings.Contains(e.message, "never_blanket") || strings.Contains(e.message, "never_unattended")):
+		return fmt.Sprintf("this deploy needs a per-run RoleAdmin approval that blanket deploy authorization cannot waive; ask an admin to approve %s, then retry with --approval %s",
+			firstNonEmpty(doc.ApprovalID, "its pending approval card"), firstNonEmpty(doc.ApprovalID, "ID"))
 	case e.status == http.StatusConflict && e.code == "commit-not-on-default-branch":
 		return "deploys run only from commits already on the default branch; merge the branch first or defer to a post-merge bead"
 	}
@@ -891,10 +895,21 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 		}
 		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "deploy"), body: body, render: func(raw []byte) string {
 			d := decodeInto[struct {
-				Adapter    string `json:"adapter"`
-				ExitCode   int    `json:"exitCode"`
-				DurationMs int64  `json:"durationMs"`
+				JobID        string `json:"jobId"`
+				Status       string `json:"status"`
+				Adapter      string `json:"adapter"`
+				WorkflowRepo string `json:"workflowRepo"`
+				WorkflowFile string `json:"workflowFile"`
+				WorkflowRef  string `json:"workflowRef"`
+				Target       string `json:"target"`
+				LockKey      string `json:"lockKey"`
+				ExitCode     int    `json:"exitCode"`
+				DurationMs   int64  `json:"durationMs"`
 			}](raw)
+			if d.JobID != "" {
+				return fmt.Sprintf("dispatched deploy job %s (%s) with adapter %s: target %s, workflow %s/%s@%s, lock %s",
+					d.JobID, firstNonEmpty(d.Status, "dispatched"), d.Adapter, d.Target, d.WorkflowRepo, d.WorkflowFile, d.WorkflowRef, d.LockKey)
+			}
 			return fmt.Sprintf("deployed with adapter %s: exit %d in %s", d.Adapter, d.ExitCode, (time.Duration(d.DurationMs) * time.Millisecond).Round(time.Second))
 		}}, nil
 	}

@@ -186,14 +186,19 @@ func hubDrainError(status int, body []byte) error {
 		return fmt.Errorf("lotan-server refused the credentials (HTTP 401); pass its admin token file with --hub-token-file PATH or $%s", hubAdminTokenEnv)
 	}
 	if status == http.StatusNotFound && e.Error == "not-drained" {
-		return fmt.Errorf("lotan-server refused the drain request (HTTP 404): %s; list the hub's drains with `%s drain list`, or admit it first with `%s drain add ID --hold`",
-			firstNonEmpty(detail, "not an active drain"), config.Program, config.Program)
+		return &hubNotDrainedError{fmt.Errorf("lotan-server refused the drain request (HTTP 404): %s; list the hub's drains with `%s drain list`",
+			firstNonEmpty(detail, "not an active drain"), config.Program)}
 	}
 	if detail == "" {
 		detail = http.StatusText(status)
 	}
 	return fmt.Errorf("lotan-server refused the drain request (HTTP %d): %s", status, detail)
 }
+
+// hubNotDrainedError is a 404 not-drained refusal.
+type hubNotDrainedError struct{ error }
+
+func (e *hubNotDrainedError) Unwrap() error { return e.error }
 
 func (h *hubDrains) fail(err error) int {
 	scrubbedPrintf(h.stderr, "%s: drain: %v\n", config.Program, err)
@@ -266,7 +271,7 @@ func (h *hubDrains) add(id, note string, maxPriority *int, ifAbsent, hold bool, 
 	}
 	suffix := ""
 	if hold {
-		suffix = " (closeout held" + holdReasonSuffix(holdReason) + ")"
+		suffix = " (closeout held" + holdReasonSuffix(entry.GetHoldReason()) + ")"
 	}
 	scrubbedPrintf(h.stdout, "added hub drain %s on %s%s\n", firstNonEmpty(entry.GetBeadId(), id), h.repoID, suffix)
 	return exitOK
@@ -286,6 +291,10 @@ func (h *hubDrains) setHold(id string, hold bool, reason string) int {
 	var entry hubpb.HubDrainEntry
 	req := &hubpb.HubDrainHoldRequest{HoldCloseout: hold, Reason: reason}
 	if _, _, err := h.call(http.MethodPut, h.drainsPath(id, "hold"), req, &entry); err != nil {
+		var notDrained *hubNotDrainedError
+		if hold && errors.As(err, &notDrained) {
+			err = fmt.Errorf("%w, or admit it already held with `%s drain add ID --hold`", err, config.Program)
+		}
 		return h.fail(fmt.Errorf("%s: %w", id, err))
 	}
 	if h.asJSON {

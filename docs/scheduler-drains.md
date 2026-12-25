@@ -677,7 +677,7 @@ an active one (the optional reason replaces any earlier one) and `drain unhold`
 releases it. Holds are `lotan-server` state
 (`PUT /api/v1/repos/{repoId}/drains/{beadId}/hold`) and need the hub's admin
 token: a supervisor or per-worker token gets `403`, and the error names
-`--hub-token-file`. In a standalone repository these verbs exit 1, and
+`--hub-token-file`. In a standalone repository these verbs are refused (exit 2), and
 `--hold` on `drain add` is refused the same way. `--hold-reason` without
 `--hold`, or a reason over 256 bytes, is a usage error (exit 2). A hold on a bead
 that is not an active drain answers `404 not-drained`, with a hint to list the

@@ -27,7 +27,11 @@ type fakeDeployAuthHub struct {
 	status        *hubpb.HubDeployAuthStatus
 	drains        *hubpb.HubDrainList
 	denyMutations int
-	reqs          []fakeHubRequest
+	// drainStatus and drainReply answer the drain mutations (POST drains, PUT
+	// drains/{id}/hold): a zero status is 200.
+	drainStatus int
+	drainReply  string
+	reqs        []fakeHubRequest
 	// root is the repository checkout whose [server] mode is "worker" at this hub.
 	root string
 }
@@ -63,9 +67,16 @@ func (h *fakeDeployAuthHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.reqs = append(h.reqs, fakeHubRequest{r.Method, r.URL.EscapedPath(), string(body)})
 	w.Header().Set("Content-Type", "application/json")
 	var doc []byte
+	drainsPath := "/api/v1/repos/" + url.PathEscape(fakeDeployAuthHubRepoID) + "/drains"
 	switch {
-	case r.URL.EscapedPath() == "/api/v1/repos/"+url.PathEscape(fakeDeployAuthHubRepoID)+"/drains" && r.Method == http.MethodGet:
+	case r.URL.EscapedPath() == drainsPath && r.Method == http.MethodGet:
 		doc, _ = protojson.Marshal(h.drains)
+	case strings.HasPrefix(r.URL.EscapedPath(), drainsPath) && r.Method != http.MethodGet:
+		if h.drainStatus != 0 {
+			w.WriteHeader(h.drainStatus)
+		}
+		_, _ = io.WriteString(w, h.drainReply)
+		return
 	case r.URL.EscapedPath() == "/api/v1/repos/"+url.PathEscape(fakeDeployAuthHubRepoID)+"/deploy-auth":
 		if r.Method != http.MethodGet && h.denyMutations != 0 {
 			w.WriteHeader(h.denyMutations)

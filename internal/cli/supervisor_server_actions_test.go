@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -57,6 +58,7 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 		wantMethod string
 		wantURI    string
 		wantBody   string // JSON; "" means no body
+		status     int    // the hub's reply status; 0 means 200
 		reply      string
 		wantText   string
 	}{
@@ -105,6 +107,13 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--bead", "b-7", "--deploy-sha", "abcdef1", "--changed-file", "a.go", "--changed-file", "b.go", "--approval", "ap-1"},
 			wantBody: `{"adapter":"prod","beadId":"b-7","deploySha":"abcdef1","changedFiles":["a.go","b.go"],"approvalId":"ap-1"}`,
 			reply:    `{"adapter":"prod","exitCode":0,"durationMs":2000}`, wantText: "deployed with adapter prod: exit 0 in 2s",
+		},
+		{
+			name: "deploy run dispatched to CI", wantMethod: "POST", wantURI: "/api/v1/repos/r1/deploy",
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "tf"},
+			wantBody: `{"adapter":"tf"}`, status: http.StatusAccepted,
+			reply:    `{"jobId":"job-1","status":"dispatched","adapter":"tf","workflowRepo":"acme/infra","workflowFile":"deploy.yml","workflowRef":"main","target":"homelab","lockKey":"tf-homelab"}`,
+			wantText: "dispatched deploy job job-1 (dispatched) with adapter tf: target homelab, workflow acme/infra/deploy.yml@main, lock tf-homelab",
 		},
 		{
 			name: "release-train status", wantMethod: "GET", wantURI: "/api/v1/repos/r1/release-train",
@@ -272,7 +281,7 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hub := startActionHub(t, http.StatusOK, tc.reply)
+			hub := startActionHub(t, cmp.Or(tc.status, http.StatusOK), tc.reply)
 
 			code, out, errOut := runCapture(t, append([]string{"supervisor"}, tc.args...)...)
 			if code != exitOK || errOut != "" {
@@ -496,6 +505,12 @@ func TestSupervisorGovernedVerbsHintOnTheRefusalsASupervisorCanActOn(t *testing.
 			reply:    `{"error":"lock-held","message":"lock tf-homelab is held by deploy-job:job-1"}`,
 			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "tf"},
 			wantHint: []string{"lock-held", "hint:", "lotan supervisor locks"},
+		},
+		{
+			name: "never blanket needs a per-run approval", status: http.StatusConflict,
+			reply:    `{"error":"approval-required","message":"deploy requires approval (never_blanket: requires per-run RoleAdmin approval; approval is \"pending\")","approvalId":"ap-9","approval":"pending"}`,
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod"},
+			wantHint: []string{"approval-required", "hint:", "blanket deploy authorization cannot waive", "approve ap-9", "--approval ap-9"},
 		},
 		{
 			name: "commit not on default branch", status: http.StatusConflict,
