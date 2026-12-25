@@ -2264,3 +2264,192 @@ func TestDeployRunnerReadsHoldAndGrantAfterTheTrackerReads(t *testing.T) {
 		})
 	}
 }
+
+func TestDeployRunnerGitHubWorkflowAndNeverBlanketFloor(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	setup := func(t *testing.T, adapterName string, cfg hubdeploy.DeployAdapterConfig, operatorApproved bool, lockHeld bool) (
+		*hubsupervisor.Host, *fakeSink, *hubdeploy.FakeDispatcher, *fakeDoltTracker, hubstore.Store, *[]hubdeploy.DeployJob,
+	) {
+		t.Helper()
+		st := newStore(t)
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/tevel", DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		exp := now.Add(time.Hour)
+		if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+			HubRepoID: repoID, GrantID: "grant-ci-1", GrantedBy: "alice",
+			GrantedAt: now.Add(-time.Hour), ExpiresAt: &exp,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+		cardID := "deploy-ci-" + adapterName
+		details, _ := json.Marshal(supervisorflows.DeployCardDetails{
+			Bead:   "tevel-dep1",
+			Files:  []string{"tf/main.tf"},
+			Commit: shaA,
+		})
+		if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+			ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID,
+			Summary: "deploy " + adapterName, Details: string(details),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if operatorApproved {
+			if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+				ApprovalID: cardID, Status: hubstore.ApprovalApproved, DecidedBy: "alice", Now: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant grant-ci-1)"); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		wf := &hubdeploy.FakeDispatcher{}
+		locks := &hubdeploy.FakeLocks{}
+		if lockHeld && cfg.LockKey != "" {
+			locks.Hold(cfg.LockKey, hubdeploy.LockOwner{Kind: "lease", ID: "lease-other"})
+		}
+		var jobs []hubdeploy.DeployJob
+		exec := &hubdeploy.Executor{
+			Adapters:  map[string]hubdeploy.DeployAdapterConfig{adapterName: cfg},
+			Workflows: wf,
+			Locks:     locks,
+			RecordJob: func(_ context.Context, j hubdeploy.DeployJob) error {
+				jobs = append(jobs, j)
+				return nil
+			},
+			VoidJob: func(context.Context, string) error { return nil },
+		}
+		tracker := newFakeDoltTracker("tevel", beads.Record{
+			ID: "tevel-dep1", Status: beads.StatusOpen, Labels: []string{"deploy"},
+		})
+		sink := &fakeSink{}
+		wake := supervisorflows.WakeException{
+			Flow: supervisorflows.DeployFlowName, Kind: supervisorflows.WakeDeployExec,
+			Severity: supervisorflows.WakeActionable, Repo: repoID, Target: "tevel-dep1",
+			Facts: map[string]any{"card_id": cardID},
+		}
+		host, err := hubsupervisor.New(hubsupervisor.Options{
+			Flows: []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: wake}},
+			Sink:  sink,
+			Deploy: &hubsupervisor.DeployRunner{
+				Executor:   exec,
+				Approvals:  approvals,
+				Trains:     st,
+				DeployAuth: st,
+				Audit:      st,
+				Adapter:    func(string, string) string { return adapterName },
+				Beads:      func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+				Now:        func() time.Time { return now },
+			},
+			Now: func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return host, sink, wf, tracker, st, &jobs
+	}
+
+	t.Run("routine github_workflow dispatches asynchronously under blanket grant without closing bead", func(t *testing.T) {
+		cfg := hubdeploy.DeployAdapterConfig{
+			Kind:           hubdeploy.AdapterKindGitHubWorkflow,
+			WorkflowRepo:   "tehomio/tevel",
+			WorkflowFile:   "deploy_tf_homelab.yml",
+			WorkflowRef:    "main",
+			WorkflowTarget: "tf/homelab",
+			LockKey:        "tf-homelab",
+			NeverBlanket:   false,
+		}
+		host, sink, wf, tracker, st, jobs := setup(t, "homelab", cfg, false, false)
+		if err := host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatalf("RunFlow: %v", err)
+		}
+		if len(sink.got()) != 0 {
+			t.Fatalf("unexpected wakes after async dispatch: %+v", sink.got())
+		}
+		if len(wf.Calls()) != 1 || len(*jobs) != 1 {
+			t.Fatalf("dispatches=%d jobs=%d, want 1/1", len(wf.Calls()), len(*jobs))
+		}
+		if rec, err := tracker.Show("tevel-dep1"); err != nil || rec.Status != beads.StatusOpen {
+			t.Fatalf("async github_workflow must leave deploy bead open, got status=%q err=%v", rec.Status, err)
+		}
+		audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 || audits[0].Outcome != hubstore.AuditOK || !strings.Contains(audits[0].DetailJSON, (*jobs)[0].ID) {
+			t.Fatalf("audits = %+v (err=%v), want 1 ok audit containing jobId", audits, err)
+		}
+	})
+
+	t.Run("never_blanket adapter refuses blanket grant and succeeds with per-run operator approval", func(t *testing.T) {
+		cfg := hubdeploy.DeployAdapterConfig{
+			Kind:           hubdeploy.AdapterKindGitHubWorkflow,
+			WorkflowRepo:   "tehomio/tevel",
+			WorkflowFile:   "deploy_tf_vault.yml",
+			WorkflowRef:    "main",
+			WorkflowTarget: "tf/vault/prod",
+			NeverBlanket:   true,
+		}
+		// Under blanket grant alone: refused with never_blanket, zero workflow dispatches.
+		host, sink, wf, _, st, _ := setup(t, "vault-prod", cfg, false, false)
+		if err := host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatalf("RunFlow (blanket): %v", err)
+		}
+		if len(wf.Calls()) != 0 {
+			t.Fatalf("never_blanket dispatched %d workflows under blanket grant, want 0", len(wf.Calls()))
+		}
+		wakes := sink.got()
+		if len(wakes) != 1 || wakes[0].GetKind() != hubsupervisor.WakeDeployFailed || !strings.Contains(wakes[0].GetSummary(), "never_blanket") {
+			t.Fatalf("wakes = %+v, want 1 deploy-failed citing never_blanket", wakes)
+		}
+		audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 || audits[0].Outcome != hubstore.AuditDenied {
+			t.Fatalf("audits = %+v (err=%v), want 1 denied audit", audits, err)
+		}
+
+		// With per-run operator approval: dispatches cleanly.
+		hostOK, sinkOK, wfOK, _, _, jobsOK := setup(t, "vault-prod", cfg, true, false)
+		if err := hostOK.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatalf("RunFlow (approved): %v", err)
+		}
+		if len(sinkOK.got()) != 0 || len(wfOK.Calls()) != 1 || len(*jobsOK) != 1 {
+			t.Fatalf("approved never_blanket: wakes=%d dispatches=%d jobs=%d, want 0/1/1", len(sinkOK.got()), len(wfOK.Calls()), len(*jobsOK))
+		}
+	})
+
+	t.Run("lock contention audits denied and raises sev2 release refusal", func(t *testing.T) {
+		cfg := hubdeploy.DeployAdapterConfig{
+			Kind:           hubdeploy.AdapterKindGitHubWorkflow,
+			WorkflowRepo:   "tehomio/tevel",
+			WorkflowFile:   "deploy_tf_homelab.yml",
+			WorkflowRef:    "main",
+			WorkflowTarget: "tf/homelab",
+			LockKey:        "tf-homelab",
+		}
+		host, sink, wf, _, st, _ := setup(t, "homelab", cfg, true, true)
+		if err := host.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatalf("RunFlow (locked): %v", err)
+		}
+		if len(wf.Calls()) != 0 {
+			t.Fatalf("locked adapter dispatched %d workflows, want 0", len(wf.Calls()))
+		}
+		wakes := sink.got()
+		if len(wakes) != 1 || wakes[0].GetKind() != hubsupervisor.WakeDeployFailed {
+			t.Fatalf("wakes = %+v, want 1 deploy-failed", wakes)
+		}
+		var ex supervisorflows.WakeException
+		if err := json.Unmarshal([]byte(wakes[0].GetDetailsJson()), &ex); err != nil {
+			t.Fatalf("unmarshal wake details: %v", err)
+		}
+		if sev, _, _ := supervisorflows.Classify(ex.Flow, ex.Kind, ex.Severity, ex.Facts); sev != supervisorflows.Sev2 {
+			t.Fatalf("lock contention wake severity = %s, want sev2", sev)
+		}
+		audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 || audits[0].Outcome != hubstore.AuditDenied {
+			t.Fatalf("audits = %+v (err=%v), want 1 denied audit", audits, err)
+		}
+	})
+}

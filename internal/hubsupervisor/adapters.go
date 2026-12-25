@@ -1007,6 +1007,11 @@ type DeployRunner struct {
 	// Adapter names the trusted adapter that deploys bead in hubRepoID; ""
 	// leaves that deploy to the supervisor LLM (the wake is forwarded).
 	Adapter func(hubRepoID, bead string) string
+	// AdapterConfig, when set, returns the trusted DeployAdapterConfig for an
+	// adapter name so DeployRunner enforces NeverBlanket even behind a custom
+	// DeployExecutor. When nil and Executor is *hubdeploy.Executor, it reads
+	// Executor.Adapters directly.
+	AdapterConfig func(name string) (hubdeploy.DeployAdapterConfig, bool)
 	// Beads opens hubRepoID's tracker to close the bead after a successful
 	// deploy; nil leaves the bead open. Its tracker also supplies the bead's
 	// labels for the blanket guardrail when it can Show a record; without
@@ -1040,6 +1045,17 @@ func (d *DeployRunner) now() time.Time {
 		return d.Now()
 	}
 	return time.Now()
+}
+
+func (d *DeployRunner) adapterConfig(name string) (hubdeploy.DeployAdapterConfig, bool) {
+	if d.AdapterConfig != nil {
+		return d.AdapterConfig(name)
+	}
+	if ex, ok := d.Executor.(*hubdeploy.Executor); ok && ex != nil {
+		cfg, found := ex.Adapters[name]
+		return cfg, found
+	}
+	return hubdeploy.DeployAdapterConfig{}, false
 }
 
 // run executes the deploy of one deploy-exec wake. handled is false when no
@@ -1199,6 +1215,16 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		}
 		return fmt.Errorf("%w (blanket deploy authorization does not apply: the bead %s)", err, blanketRefused)
 	}
+	adapterCfg, hasAdapterCfg := d.adapterConfig(adapter)
+	if hasAdapterCfg && adapterCfg.NeverBlanket && !rt.DeployHold && state != hubdeploy.ApprovalApproved {
+		// Blanket deploy authorization NEVER waives a never_blanket adapter:
+		// high-blast adapters (e.g. vault/prod, database, github) strictly
+		// require a per-run RoleAdmin approval.
+		err := fmt.Errorf("%w (never_blanket: requires per-run RoleAdmin approval; approval is %q)",
+			hubdeploy.ErrApprovalRequired, state)
+		d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+		return true, fail(err.Error())
+	}
 	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && !blanketActive {
 		switch {
 		case details.Dangerous:
@@ -1233,7 +1259,8 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
 		DeployHold: rt.DeployHold, Approval: state,
 		BlanketAuth: useBlanket, BlanketGrantID: grantID,
-		DeploySHA: details.Commit,
+		NeverBlanket: hasAdapterCfg && adapterCfg.NeverBlanket,
+		DeploySHA:    details.Commit,
 	})
 	err = withRefusal(err)
 	d.audit(ctx, repo, bead, adapter, cardID, decidedBy, grantID, res, err)
@@ -1242,6 +1269,12 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 			return true, fail(err.Error())
 		}
 		return true, failProd(err.Error())
+	}
+	// A CI-brokered github_workflow deploy returns Result.Job while the remote
+	// workflow runs asynchronously; its outcome arrives later via OIDC /result,
+	// so neither local post-deploy checks nor bead closure run here.
+	if res.Job != nil {
+		return true, nil
 	}
 	if d.PostDeploy != nil {
 		post, perr := d.PostDeploy.Run(ctx, hubserver.PostDeployRequest{
@@ -1279,7 +1312,8 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 // so production was never touched.
 func deployRefused(err error) bool {
 	return errors.Is(err, hubdeploy.ErrDeployHold) || errors.Is(err, hubdeploy.ErrApprovalRequired) ||
-		errors.Is(err, hubdeploy.ErrUnknownAdapter) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch)
+		errors.Is(err, hubdeploy.ErrUnknownAdapter) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch) ||
+		errors.Is(err, hubdeploy.ErrLockHeld)
 }
 
 // StagingRequest names one release candidate to deploy to Ring 0b staging.
@@ -1368,15 +1402,24 @@ func (d *DeployRunner) auditStaging(ctx context.Context, req StagingRequest, bea
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
 	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
-		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch),
+		errors.Is(err, hubdeploy.ErrLockHeld):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()
 	}
-	detail, _ := json.Marshal(map[string]any{
+	detailMap := map[string]any{
 		"adapter": req.Adapter, "planId": req.PlanID, "rcTag": req.RCTag, "headSha": req.HeadSHA,
 		"exitCode": res.ExitCode, "timedOut": res.TimedOut,
-	})
+	}
+	if res.Job != nil {
+		detailMap["dispatched"] = true
+		detailMap["jobId"] = res.Job.ID
+		detailMap["workflowRepo"] = res.Job.Repo
+		detailMap["workflowFile"] = res.Job.Workflow
+		detailMap["workflowTarget"] = res.Job.Target
+	}
+	detail, _ := json.Marshal(detailMap)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
 	_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{
@@ -1535,7 +1578,8 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID, d
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
 	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
-		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch),
+		errors.Is(err, hubdeploy.ErrLockHeld):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()
@@ -1543,6 +1587,13 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID, d
 	detailMap := map[string]any{
 		"adapter": adapter, "bead": bead, "approvalId": cardID, "exitCode": res.ExitCode,
 		"dangerous": res.BlastRadius.Dangerous, "timedOut": res.TimedOut,
+	}
+	if res.Job != nil {
+		detailMap["dispatched"] = true
+		detailMap["jobId"] = res.Job.ID
+		detailMap["workflowRepo"] = res.Job.Repo
+		detailMap["workflowFile"] = res.Job.Workflow
+		detailMap["workflowTarget"] = res.Job.Target
 	}
 	if decidedBy != "" {
 		detailMap["decidedBy"] = decidedBy
