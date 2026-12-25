@@ -282,6 +282,10 @@ type Client interface {
 	RemoveLabel(beadID, label string) error
 	Comment(beadID, text string) error
 	StatusOf(beadID string) (string, error)
+	// DetachChildToDiscoveredFrom converts childID's parent-child edge to
+	// parentID into a non-blocking discovered-from edge, so parentID can close
+	// without waiting on childID.
+	DetachChildToDiscoveredFrom(childID, parentID string) error
 }
 
 var _ Client = (*CLI)(nil)
@@ -955,7 +959,8 @@ func (c *CLI) AddDep(issueID, dependsOnID, depType string) error {
 // parent-child edge is put back and the add error returned; if that restore
 // fails too, the error says the child is left with neither edge.
 func (c *CLI) DetachChildToDiscoveredFrom(childID, parentID string) error {
-	if strings.TrimSpace(childID) == "" || strings.TrimSpace(parentID) == "" {
+	childID, parentID = strings.TrimSpace(childID), strings.TrimSpace(parentID)
+	if childID == "" || parentID == "" {
 		return errs.Beadsf("detach child: empty bead id")
 	}
 	if childID == parentID {
@@ -966,7 +971,8 @@ func (c *CLI) DetachChildToDiscoveredFrom(childID, parentID string) error {
 	}
 	if err := c.AddDep(childID, parentID, DiscoveredFromDependency); err != nil {
 		if restoreErr := c.AddDep(childID, parentID, parentChildDependency); restoreErr != nil {
-			return errs.Beadsf("detach child: %s left with no edge to %s: add discovered-from: %v; restore parent-child: %v", childID, parentID, err, restoreErr)
+			return errs.Wrap(errs.KindBeads, errors.Join(err, restoreErr),
+				"detach child: %s left with no edge to %s: add discovered-from: %v; restore parent-child: %v", childID, parentID, err, restoreErr)
 		}
 		return err
 	}

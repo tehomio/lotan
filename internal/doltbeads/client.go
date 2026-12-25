@@ -1211,6 +1211,7 @@ func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 // edge is already there (a retry); otherwise it is an error and nothing is
 // written.
 func (c *Client) DetachChildToDiscoveredFrom(childID, parentID string) error {
+	childID, parentID = strings.TrimSpace(childID), strings.TrimSpace(parentID)
 	if err := requireID("detach child", childID); err != nil {
 		return err
 	}

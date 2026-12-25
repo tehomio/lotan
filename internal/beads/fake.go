@@ -159,6 +159,12 @@ type Fake struct {
 	CreateError error
 	// Created records every CreateChild request in call order (cloned).
 	Created []CreateRequest
+	// DetachErr, when set, is returned by DetachChildToDiscoveredFrom, which
+	// then changes nothing (the call is still recorded).
+	DetachErr error
+	// DetachCalls is every DetachChildToDiscoveredFrom call, in call order,
+	// whatever the outcome.
+	DetachCalls []DetachCall
 	// nextCreatedID is a monotonic counter for deterministic Fake.CreateChild IDs.
 	nextCreatedID int
 }
@@ -167,6 +173,12 @@ type Fake struct {
 type ClosedSinceCall struct {
 	Since  time.Time
 	Labels []string
+}
+
+// DetachCall is one recorded DetachChildToDiscoveredFrom call.
+type DetachCall struct {
+	Child  string
+	Parent string
 }
 
 // NewFake returns a Fake with every map initialised, so a caller can write
@@ -435,6 +447,56 @@ func (f *Fake) Close(id, reason string) error {
 	f.Closed = append(f.Closed, id)
 	f.Statuses[id] = StatusClosed
 	f.CloseReasons[id] = reason
+	return nil
+}
+
+// DetachChildToDiscoveredFrom records the call, then returns DetachErr if
+// set, changing nothing. An empty or self-referential pair is refused as
+// errs.ErrBeads, as CLI refuses it. Otherwise it mirrors the detachment: the
+// child leaves ChildrenByParent[parentID] and LateChildren[parentID] (so
+// Children, Unfinished and Subtree stop reporting it under the parent), the
+// parent leaves BlockersByBead[childID] and the child's registered record's
+// blocking edges to it, and the child's record (a default one when none is
+// registered) gains a discovered-from dependency on the parent. Detaching an
+// already-detached child succeeds, as a retry does against the real clients.
+func (f *Fake) DetachChildToDiscoveredFrom(childID, parentID string) error {
+	f.DetachCalls = append(f.DetachCalls, DetachCall{Child: childID, Parent: parentID})
+	if f.DetachErr != nil {
+		return f.DetachErr
+	}
+	childID, parentID = strings.TrimSpace(childID), strings.TrimSpace(parentID)
+	if childID == "" || parentID == "" {
+		return errs.Beadsf("detach child: empty bead id")
+	}
+	if childID == parentID {
+		return errs.Beadsf("detach child: %s cannot be its own parent", childID)
+	}
+	isChild := func(r Record) bool { return r.ID == childID }
+	if kids, ok := f.ChildrenByParent[parentID]; ok {
+		f.ChildrenByParent[parentID] = slices.DeleteFunc(slices.Clone(kids), isChild)
+	}
+	if kids, ok := f.LateChildren[parentID]; ok {
+		f.LateChildren[parentID] = slices.DeleteFunc(slices.Clone(kids), isChild)
+	}
+	if blockers, ok := f.BlockersByBead[childID]; ok {
+		f.BlockersByBead[childID] = slices.DeleteFunc(slices.Clone(blockers), func(b string) bool { return b == parentID })
+	}
+	record := Bead(childID, "Do a thing")
+	if r, ok := f.Records[childID]; ok && r.ID != "" {
+		record = cloneRecord(r)
+	}
+	record.Dependencies = slices.DeleteFunc(record.Dependencies, func(d Dependency) bool {
+		return d.ID == parentID && strings.EqualFold(d.DependencyType, BlockingDependency)
+	})
+	if record.Parent == parentID {
+		record.Parent = ""
+	}
+	record.Dependencies = append(record.Dependencies, Dependency{
+		ID:             parentID,
+		DependencyType: DiscoveredFromDependency,
+		Status:         f.statusOf(parentID),
+	})
+	f.Records[childID] = record
 	return nil
 }
 
