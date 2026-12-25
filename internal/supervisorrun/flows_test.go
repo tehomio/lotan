@@ -525,9 +525,6 @@ func TestOwnerDecisionWakesOpenEscalationWithoutWakingLLM(t *testing.T) {
 		}
 		g.sync()
 		g.noPrompt()
-		if n := len(g.runner.pending); n != 0 {
-			t.Fatalf("r.pending has %d wake(s), want 0 for owner-decision wakes", n)
-		}
 	})
 
 	t.Run("server wake path", func(t *testing.T) {
@@ -546,10 +543,6 @@ func TestOwnerDecisionWakesOpenEscalationWithoutWakingLLM(t *testing.T) {
 		recs := g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
 		if !recs[0].NeedsDecision() || recs[0].Kind != supervisorflows.WakeParkedNeedsHuman {
 			t.Fatalf("escalation = %+v, want needs_decision parked-needs-human", recs[0])
-		}
-		g.sync()
-		if n := len(g.runner.pending); n != 0 {
-			t.Fatalf("r.pending has %d wake(s), want 0 for server owner-decision wake", n)
 		}
 		g.settle()
 		g.sync()

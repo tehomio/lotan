@@ -288,6 +288,12 @@ func (r *Runner) promptPass(ctx context.Context) {
 	}
 	tracked := map[string]PromptPaneRecord{}
 	for k, rec := range st.PromptPanes {
+		if inTriage(rec) && rec.TriageDeliveredAt.IsZero() && !rec.TriageExtended {
+			capAt := rec.TriageStartedAt.Add(r.questionTriageQueueWait())
+			if rec.TriageDeadlineAt.IsZero() || rec.TriageDeadlineAt.After(capAt) {
+				rec.TriageDeadlineAt = capAt
+			}
+		}
 		tracked[k] = rec
 	}
 
@@ -571,6 +577,12 @@ func mergePromptRecord(s *RuntimeState, rec PromptPaneRecord) PromptPaneRecord {
 		if rec.TriageStartedAt.Equal(old.TriageStartedAt) {
 			rec.TriageDeliveredAt, rec.TriageDeadlineAt = old.TriageDeliveredAt, old.TriageDeadlineAt
 			rec.TriageExtended = old.TriageExtended
+			if inTriage(rec) && rec.TriageDeliveredAt.IsZero() && !rec.TriageExtended {
+				capAt := rec.TriageStartedAt.Add(DefaultQuestionTriageMaxQueueWait)
+				if rec.TriageDeadlineAt.IsZero() || rec.TriageDeadlineAt.After(capAt) {
+					rec.TriageDeadlineAt = capAt
+				}
+			}
 		}
 		if rec.EscalationID == "" {
 			rec.EscalationID = old.EscalationID

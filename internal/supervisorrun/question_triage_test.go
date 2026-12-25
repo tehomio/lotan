@@ -108,6 +108,9 @@ func TestTriageHandsQuestionToOperatorPane(t *testing.T) {
 			if keys := g.launchKeys(); len(keys) != 0 {
 				g.t.Fatalf("launched %q before the queue backstop", keys)
 			}
+			if escs := g.state().Escalations; len(escs) != 0 {
+				g.t.Fatalf("escalations before 60s = %+v, want none", escs)
+			}
 			g.tick()
 		}},
 		{"supervisor LLM unavailable", func(g *promptRig) { g.startErr = errBoom }, func(*promptRig) {}},
@@ -135,6 +138,20 @@ func TestTriageHandsQuestionToOperatorPane(t *testing.T) {
 					t.Fatalf("prompt file lacks escalation reason:\n%s", raw)
 				}
 			}
+			if tc.name == "triage wake starved in the queue" {
+				st := g.state()
+				if len(st.Escalations) != 1 {
+					t.Fatalf("escalations = %+v, want 1", st.Escalations)
+				}
+				esc := st.Escalations[0]
+				if !esc.NeedsDecision() || esc.Severity != supervisorflows.Sev2 || esc.Flow != QuestionWakeFlow || esc.Kind != QuestionWakeKind ||
+					esc.Target != qt.QuestionID || !strings.Contains(esc.Summary, qt.Question) {
+					t.Fatalf("desktop escalation = %+v, want sev2 needs_decision worker-question with question text %q", esc, qt.Question)
+				}
+				if rec := st.PromptPanes[qtKey]; rec.EscalationID != esc.ID {
+					t.Fatalf("prompt record EscalationID = %q, want %q", rec.EscalationID, esc.ID)
+				}
+			}
 			pane := g.state().PromptPanes[qtKey].PaneID
 			if pane == "" {
 				t.Fatal("no pane recorded")
@@ -146,8 +163,8 @@ func TestTriageHandsQuestionToOperatorPane(t *testing.T) {
 			if _, closed, open := g.l.snapshot(); !slices.Contains(closed, pane) || len(open) != 0 {
 				t.Fatalf("pane %s not closed on the answer (closed %q, open %v)", pane, closed, open)
 			}
-			if recs := g.state().PromptPanes; len(recs) != 0 {
-				t.Fatalf("records = %+v, want none once answered", recs)
+			if st := g.state(); len(st.PromptPanes) != 0 || len(st.Escalations) != 0 {
+				t.Fatalf("after answer: records = %+v, escalations = %+v; want none", st.PromptPanes, st.Escalations)
 			}
 		})
 	}
@@ -302,6 +319,7 @@ func TestHeadlessAdminOnlyQuestionEscalationAndAutoReopen(t *testing.T) {
 	adminQ.QuestionID = "qt-admin"
 	adminQ.Question = "Approve production deploy?"
 	adminQ.AdminOnly = true
+	adminKey := QuestionPromptKey(adminQ.RepoID, adminQ.RunID, adminQ.QuestionID)
 
 	g := newTriageRig(t, adminQ)
 	g.prompt() // bootstrap
@@ -310,8 +328,11 @@ func TestHeadlessAdminOnlyQuestionEscalationAndAutoReopen(t *testing.T) {
 	g.noPrompt() // admin-only skips LLM triage and opens the escalation at once
 
 	esc := g.escalation()
-	if !esc.NeedsDecision() || esc.Recommendation == "" {
-		t.Fatalf("headless admin-only escalation = %+v, want needs_decision with non-empty Recommendation", esc)
+	if !esc.NeedsDecision() || esc.Target != adminQ.QuestionID || !strings.Contains(esc.Summary, adminQ.Question) || esc.Recommendation == "" {
+		t.Fatalf("headless admin-only escalation = %+v, want needs_decision for %s with question text and non-empty Recommendation", esc, adminQ.QuestionID)
+	}
+	if rec := g.state().PromptPanes[adminKey]; rec.EscalationID != esc.ID || inTriage(rec) {
+		t.Fatalf("prompt record = %+v, want EscalationID=%s and not in triage", rec, esc.ID)
 	}
 	d := &Dispatcher{Sink: newFakeSink(), Store: g.store, Feed: NewFeed()}
 	if err := d.AnswerEscalation(context.Background(), esc.ID, "yes, deploy", "oidc:boss", "admin"); !errors.Is(err, ErrEscalationRefused) {
@@ -390,48 +411,6 @@ func TestReopenQuestionEscalationReopensAnsweredAndPreservesAttribution(t *testi
 }
 
 func TestQuestionBehindLongTurnHandsToOwnerWithinOneMinute(t *testing.T) {
-	t.Run("desktop launcher", func(t *testing.T) {
-		g := newPromptRig(t)
-		g.triage = true
-		g.src.set(nil, qt)
-		g.start()
-		g.prompt() // bootstrap stays active (long turn blocks flushWakes)
-
-		// Before 60s (3 * 15s = 45s), still in triage: no pane and no escalation.
-		g.triageTicks(int(DefaultQuestionTriageMaxQueueWait/PromptReconcileInterval) - 1)
-		if keys := g.launchKeys(); len(keys) != 0 {
-			t.Fatalf("launched %q before 60s queue cap", keys)
-		}
-		if escs := g.state().Escalations; len(escs) != 0 {
-			t.Fatalf("escalations before 60s = %+v, want none", escs)
-		}
-
-		// At 60s, handToOperator launches the pane AND opens the sev2 worker-question escalation.
-		g.tick()
-		if keys := g.launchKeys(); !slices.Equal(keys, []string{qtKey}) {
-			t.Fatalf("launched %q, want %s", keys, qtKey)
-		}
-		st := g.state()
-		if len(st.Escalations) != 1 {
-			t.Fatalf("escalations = %+v, want 1", st.Escalations)
-		}
-		esc := st.Escalations[0]
-		if !esc.NeedsDecision() || esc.Severity != supervisorflows.Sev2 || esc.Flow != QuestionWakeFlow || esc.Kind != QuestionWakeKind ||
-			esc.Target != qt.QuestionID || !strings.Contains(esc.Summary, qt.Question) {
-			t.Fatalf("desktop escalation = %+v, want sev2 needs_decision worker-question with question text %q", esc, qt.Question)
-		}
-		if rec := st.PromptPanes[qtKey]; rec.EscalationID != esc.ID {
-			t.Fatalf("prompt record EscalationID = %q, want %q", rec.EscalationID, esc.ID)
-		}
-
-		// Answering closes both the pane and the escalation.
-		g.src.set(nil)
-		g.tick()
-		if st := g.state(); len(st.Escalations) != 0 || len(st.PromptPanes) != 0 {
-			t.Fatalf("after answer: escalations=%+v prompt_panes=%+v, want empty", st.Escalations, st.PromptPanes)
-		}
-	})
-
 	t.Run("headless", func(t *testing.T) {
 		g := newTriageRig(t, qt)
 		g.prompt() // bootstrap stays active (long turn blocks flushWakes)
@@ -515,22 +494,6 @@ func TestAdminOnlyQuestionSkipsTriageAndOpensEscalationImmediately(t *testing.T)
 			t.Fatalf("admin-only escalation = %+v", esc)
 		}
 		if rec := st.PromptPanes[adminKey]; rec.EscalationID != esc.ID || inTriage(rec) {
-			t.Fatalf("prompt record = %+v, want EscalationID=%s and not in triage", rec, esc.ID)
-		}
-	})
-
-	t.Run("headless", func(t *testing.T) {
-		g := newTriageRig(t, adminQ)
-		g.prompt() // bootstrap
-		g.settle()
-		g.sync()
-		g.noPrompt() // never wakes the LLM for triage
-
-		esc := g.escalation()
-		if !esc.NeedsDecision() || esc.Target != adminQ.QuestionID || !strings.Contains(esc.Summary, adminQ.Question) || esc.Recommendation == "" {
-			t.Fatalf("headless admin-only escalation = %+v", esc)
-		}
-		if rec := g.state().PromptPanes[adminKey]; rec.EscalationID != esc.ID || inTriage(rec) {
 			t.Fatalf("prompt record = %+v, want EscalationID=%s and not in triage", rec, esc.ID)
 		}
 	})
