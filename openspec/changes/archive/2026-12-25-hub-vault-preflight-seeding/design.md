@@ -101,15 +101,15 @@ Endpoints called using the ephemeral `probe_policy` token (or server token when 
      - Exact match (no `+` segment, no trailing `*`) matches iff `rule == target`.
      - `+` single-segment wildcard matches any single non-empty path segment (no `/`); multiple `+` segments are supported (e.g. `kv/data/+/rffmpeg-ssh`, `kv/data/+/*`).
      - Trailing `*` glob matches zero or more trailing characters including `/` (`kv/data/jellyfin/*` matches `kv/data/jellyfin/rffmpeg-ssh` and `kv/data/jellyfin/a/b`; `kv/data/jellyfin*` matches `kv/data/jellyfin` and `kv/data/jellyfin/x`). Non-trailing `*` is literal.
-     - **Most-specific-path-wins precedence (per Vault `pathRules`):**
-       1. Exact match beats any wildcard rule.
-       2. Among matching wildcard rules, a rule whose first wildcard (`+` or `*`) occurs later in the path wins.
-       3. At equal first-wildcard position, a finite-segment `+` rule (no trailing `*`) beats a trailing `*` glob; among two `+` rules, more segments then fewer wildcards wins; among two trailing `*` globs, longer literal prefix before `*` wins.
-     - **Multi-policy union & `deny` override:**
-       - Compute the winning rule's capabilities per policy and union them.
-       - If ANY policy's winning rule includes `"deny"` (or legacy `policy = "deny"`), `"deny"` overrides all other policies (`read` is denied).
+     - **Multi-policy union & `deny` override (per Vault `NewACL`):**
+       - Merge rules from all policies into a single set keyed by exact normalized rule path string (leading `/` stripped).
+       - Capabilities for rules sharing the exact same path pattern across policies (or within one policy) are unioned, and `"deny"` (or legacy `policy = "deny"`) on that same path pattern overrides all other capabilities for that pattern.
        - Legacy mappings: `policy = "read"` -> `["read","list"]`, `policy = "write"` -> `["create","read","update","delete","list"]`, `policy = "sudo"` -> `["create","read","update","delete","list","sudo"]`, `policy = "deny"` -> `["deny"]`.
-       - `"read"` is allowed iff effective capabilities do NOT contain `"deny"` AND contain `"read"` or `"root"` (note `"sudo"` alone does NOT imply `"read"`).
+     - **Most-specific-path-wins precedence (per Vault `pathRules`):**
+       - Select ONE winning rule from the merged rule set for the target path (no capability union across distinct matching path patterns):
+         1. Exact match beats all non-exact wildcard rules.
+         2. Among non-exact matching rules, Vault's priority order applies: (a) first wildcard (`+` or `*`) occurs later; (b) not ending in `*` beats ending in `*`; (c) fewer `+` segments; (d) longer path; (e) lexicographically greater.
+       - `"read"` is allowed iff the winning rule's effective capabilities do NOT contain `"deny"` AND contain `"read"` or `"root"` (note `"sudo"` alone does NOT imply `"read"`).
 
 #### Exact Probe Verdict Precedence
 Every `ProbeResult` sets one canonical `verdict` from `{"present", "missing", "policy-denied", "reader-missing"}` while always populating `secret_exists`, `current_version`, `keys_checked`, `keys`, `missing_keys`, `reader_checked`, `reader_exists`, `reader_allowed`, `evaluated_policies`, `missing_policies`, `denied_actor`, `eval_error`, and `detail`:
@@ -139,7 +139,7 @@ Multi-key entries (`keys` map on a `[vault.secrets."<id>"]` entry or ad-hoc `--k
   - Vault `400` mentioning `"check-and-set"` / `"did not match"` -> `ErrAlreadyExists` (HTTP `409 already-exists`).
 - **`mode = "add-missing-keys"` (opt-in):**
   - Reads `GET /v1/<mount>/data/<path>` under the `seed_policy` token.
-  - If `404` or metadata indicates deleted/destroyed current version -> falls through to `cas = 0` create.
+  - If `404` or metadata indicates deleted/destroyed current version -> falls through to create using `cas = data.metadata.version` when the response carries a prior version (soft-deleted/destroyed), otherwise `cas = 0`.
   - If `200`: extracts `currentVersion = data.metadata.version` and `existing = data.data`.
   - Never overwrites any existing non-empty key (`existing[k] != nil && existing[k] != ""`).
   - If all requested keys exist and are non-empty -> returns `SeedResult{Noop: true, Version: currentVersion, ExistingKeys: sorted}` without writing Vault.

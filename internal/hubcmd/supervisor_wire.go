@@ -1,10 +1,13 @@
 package hubcmd
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -87,11 +90,11 @@ func (c SupervisorConfig) neverUnattendedFor(repos interface {
 
 // deployExecutor builds the trusted deploy executor, or nil when no adapter is
 // declared.
-func (c SupervisorConfig) deployExecutor() *hubdeploy.Executor {
+func (c SupervisorConfig) deployExecutor(preflight hubdeploy.VaultPreflighter) *hubdeploy.Executor {
 	if len(c.Adapters) == 0 {
 		return nil
 	}
-	e := &hubdeploy.Executor{Adapters: c.Adapters}
+	e := &hubdeploy.Executor{Adapters: c.Adapters, VaultPreflight: preflight}
 	if c.Vault != nil {
 		e.Vault = vaultMinter{c.Vault}
 	}
@@ -100,12 +103,422 @@ func (c SupervisorConfig) deployExecutor() *hubdeploy.Executor {
 
 // deployer is the trusted deploy executor of the Hub's deploy route, or nil
 // when no adapter is declared.
-func (c SupervisorConfig) deployer() hubserver.Deployer {
-	exec := c.deployExecutor()
+func (c SupervisorConfig) deployer(preflight hubdeploy.VaultPreflighter) hubserver.Deployer {
+	exec := c.deployExecutor(preflight)
 	if exec == nil {
 		return nil
 	}
 	return exec
+}
+
+// repoPreflightVault returns repo's declarative Vault pre-flight specs from
+// [repos."<id>".deploy.preflight_vault], or nil when none are configured.
+func (c SupervisorConfig) repoPreflightVault(repo hubstore.Repo) []hubdeploy.VaultPreflightSpec {
+	ov, ok := c.repoOverride(repo)
+	if !ok || len(ov.Deploy.PreflightVault) == 0 {
+		return nil
+	}
+	return hubdeploy.MergePreflightSpecs(ov.Deploy.PreflightVault, nil)
+}
+
+// deployPreflightForRepo returns a DeployRunner.Preflight callback resolving
+// repo-level Vault pre-flight specs by hub repository id or name.
+func (c SupervisorConfig) deployPreflightForRepo(repos hubsupervisor.RepoStore) func(hubRepoID string) []hubdeploy.VaultPreflightSpec {
+	return func(hubRepoID string) []hubdeploy.VaultPreflightSpec {
+		norm := strings.ToLower(strings.TrimSpace(hubRepoID))
+		if ov, ok := c.Repos[norm]; ok && len(ov.Deploy.PreflightVault) > 0 {
+			return hubdeploy.MergePreflightSpecs(ov.Deploy.PreflightVault, nil)
+		}
+		if repos != nil && len(c.Repos) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
+			defer cancel()
+			if repo, err := repos.GetRepo(ctx, hubRepoID); err == nil {
+				return c.repoPreflightVault(repo)
+			}
+		}
+		return nil
+	}
+}
+
+// hubVaultStore is the narrow store surface hubVaultService needs to resolve
+// repository metadata and audit hubdeploy pre-flight operations.
+type hubVaultStore interface {
+	GetRepo(ctx context.Context, id string) (hubstore.Repo, error)
+	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
+}
+
+// vaultService builds the server's Vault diagnostics, seeding, and deploy
+// pre-flight backend, or nil when [vault] is unconfigured.
+func (c SupervisorConfig) vaultService(store hubVaultStore, log *slog.Logger) *hubVaultService {
+	if c.Vault == nil || c.VaultPolicy == nil {
+		return nil
+	}
+	return &hubVaultService{
+		client:   c.Vault,
+		resolver: c.VaultPolicy,
+		cfg:      c.VaultPolicyConfig,
+		store:    store,
+		log:      log,
+	}
+}
+
+// hubVaultService adapts *hubvault.Client + *hubvault.PolicyResolver to both
+// hubserver.VaultService (HTTP/gRPC Vault API) and hubdeploy.VaultPreflighter
+// (pre-deploy Vault checks and opt-in mechanical seeding).
+type hubVaultService struct {
+	client   *hubvault.Client
+	resolver *hubvault.PolicyResolver
+	cfg      hubvault.VaultPolicyConfig
+	store    hubVaultStore
+	log      *slog.Logger
+}
+
+var (
+	_ hubserver.VaultService     = (*hubVaultService)(nil)
+	_ hubdeploy.VaultPreflighter = (*hubVaultService)(nil)
+)
+
+func (s *hubVaultService) Status(ctx context.Context, repo hubstore.Repo) (hubserver.VaultStatus, error) {
+	st, err := s.client.Status(ctx)
+	if err != nil {
+		return hubserver.VaultStatus{}, err
+	}
+	repoPol := s.resolver.RepoPolicy(repo.HubRepoID, repo.RepoName)
+	defaultMount := cmp.Or(repoPol.DefaultMount, s.cfg.DefaultMount, "kv")
+	defaultAuthMount := cmp.Or(repoPol.DefaultAuthMount, s.cfg.DefaultAuthMount, "kubernetes")
+
+	var secrets []hubserver.VaultSecretSummary
+	for _, id := range slices.Sorted(maps.Keys(s.cfg.Secrets)) {
+		spec, ok := s.resolver.LookupSecret(id)
+		if !ok || !vaultSecretAllowsRepo(spec, repo) {
+			continue
+		}
+		secrets = append(secrets, hubserver.VaultSecretSummary{
+			ID:              spec.ID,
+			Source:          spec.Source,
+			Mount:           spec.Mount,
+			Path:            spec.Path,
+			ReaderPolicy:    spec.ReaderPolicy,
+			ReaderAuthRole:  spec.ReaderAuthRole,
+			ReaderAuthMount: spec.ReaderAuthMount,
+			RequiredKeys:    slices.Clone(spec.RequiredKeys),
+		})
+	}
+	return hubserver.VaultStatus{
+		StatusResult:     st,
+		DefaultMount:     defaultMount,
+		DefaultAuthMount: defaultAuthMount,
+		ProbePrefixes:    slices.Clone(repoPol.ProbePrefixes),
+		SeedPrefixes:     slices.Clone(repoPol.SeedPrefixes),
+		Secrets:          secrets,
+	}, nil
+}
+
+func (s *hubVaultService) Probe(ctx context.Context, repo hubstore.Repo, req hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+	resolved, err := s.resolver.AuthorizeProbe(repo.HubRepoID, repo.RepoName, req)
+	if err != nil {
+		return hubvault.ProbeResult{}, err
+	}
+	res, err := s.client.Probe(ctx, resolved.Request)
+	if err != nil {
+		return hubvault.ProbeResult{}, err
+	}
+	res.Source = resolved.Source
+	return res, nil
+}
+
+func (s *hubVaultService) Seed(ctx context.Context, repo hubstore.Repo, req hubvault.SeedRequest) (hubvault.SeedResult, error) {
+	resolved, err := s.resolver.AuthorizeSeed(repo.HubRepoID, repo.RepoName, req)
+	if err != nil {
+		return hubvault.SeedResult{}, err
+	}
+	return s.client.Seed(ctx, resolved.Request)
+}
+
+// Check implements hubdeploy.VaultPreflighter: runs each pre-flight probe (and
+// opt-in mechanical auto-seeding when a mechanical secret is missing), auditing
+// every vault.probe and vault.seed into hub_action_audit with zero secret echo.
+func (s *hubVaultService) Check(ctx context.Context, hubRepoID string, specs []hubdeploy.VaultPreflightSpec) ([]hubdeploy.VaultPreflightResult, error) {
+	repo := hubstore.Repo{HubRepoID: hubRepoID}
+	if s.store != nil {
+		r, err := s.store.GetRepo(ctx, hubRepoID)
+		if err != nil {
+			return nil, fmt.Errorf("vault pre-flight: looking up repository %s: %w", hubRepoID, err)
+		}
+		repo = r
+	}
+
+	results := make([]hubdeploy.VaultPreflightResult, 0, len(specs))
+	for _, spec := range specs {
+		probeReq := hubvault.ProbeRequest{
+			SecretID:        spec.SecretID,
+			Mount:           spec.Mount,
+			Path:            spec.Path,
+			CheckKeys:       spec.CheckKeys,
+			RequiredKeys:    slices.Clone(spec.RequiredKeys),
+			ReaderPolicy:    spec.ReaderPolicy,
+			ReaderAuthRole:  spec.ReaderAuthRole,
+			ReaderAuthMount: spec.ReaderAuthMount,
+		}
+		resolved, err := s.resolver.AuthorizeProbe(repo.HubRepoID, repo.RepoName, probeReq)
+		if err != nil {
+			target := vaultPreflightTarget(spec.SecretID, spec.Mount, spec.Path)
+			s.auditPreflight(ctx, repo.HubRepoID, "vault.probe", target, hubstore.AuditDenied, err.Error(), map[string]any{
+				"preflight": true,
+			})
+			results = append(results, hubdeploy.VaultPreflightResult{
+				SecretID:    spec.SecretID,
+				Mount:       spec.Mount,
+				Path:        spec.Path,
+				Verdict:     hubvault.VerdictPolicyDenied,
+				DeniedActor: "policy",
+				Detail:      err.Error(),
+			})
+			continue
+		}
+
+		probeRes, err := s.client.Probe(ctx, resolved.Request)
+		if err != nil {
+			target := vaultPreflightTarget(resolved.SecretID, resolved.Request.Mount, resolved.Request.Path)
+			s.auditPreflight(ctx, repo.HubRepoID, "vault.probe", target, hubstore.AuditFailed, err.Error(), map[string]any{
+				"preflight": true,
+			})
+			return results, err
+		}
+		probeRes.Source = resolved.Source
+		if probeRes.RevokeWarning != "" && s.log != nil {
+			s.log.Warn("vault pre-flight probe ephemeral token revoke failed",
+				"repo", repo.HubRepoID,
+				"target", vaultPreflightTarget(resolved.SecretID, probeRes.Mount, probeRes.Path))
+		}
+		s.auditPreflight(ctx, repo.HubRepoID, "vault.probe",
+			vaultPreflightTarget(resolved.SecretID, probeRes.Mount, probeRes.Path),
+			hubstore.AuditOK, "", preflightProbeAuditDetail(resolved.SecretID, probeRes, false))
+
+		pfRes := preflightResultFromProbe(cmp.Or(resolved.SecretID, spec.SecretID), probeRes)
+
+		if probeRes.Verdict == hubvault.VerdictMissing && spec.AutoSeedMechanical {
+			seedReq := hubvault.SeedRequest{
+				SecretID: cmp.Or(resolved.SecretID, spec.SecretID),
+				Mount:    probeRes.Mount,
+				Path:     probeRes.Path,
+				Mode:     spec.SeedMode,
+			}
+			resolvedSeed, seedAuthErr := s.resolver.AuthorizeSeed(repo.HubRepoID, repo.RepoName, seedReq)
+			if seedAuthErr != nil {
+				s.auditPreflight(ctx, repo.HubRepoID, "vault.seed",
+					vaultPreflightTarget(resolved.SecretID, probeRes.Mount, probeRes.Path),
+					hubstore.AuditDenied, seedAuthErr.Error(), map[string]any{
+						"preflight": true,
+					})
+				pfRes.Detail = seedAuthErr.Error()
+				results = append(results, pfRes)
+				continue
+			}
+
+			seedRes, seedErr := s.client.Seed(ctx, resolvedSeed.Request)
+			if seedErr != nil {
+				outcome := hubstore.AuditFailed
+				if errors.Is(seedErr, hubvault.ErrAlreadyExists) ||
+					errors.Is(seedErr, hubvault.ErrCASConflict) ||
+					errors.Is(seedErr, hubvault.ErrPartialPairExists) ||
+					errors.Is(seedErr, hubvault.ErrSecretDeleted) ||
+					errors.Is(seedErr, hubvault.ErrUnsupportedKVVersion) ||
+					errors.Is(seedErr, hubvault.ErrAddMissingKeysUnregistered) {
+					outcome = hubstore.AuditDenied
+				}
+				s.auditPreflight(ctx, repo.HubRepoID, "vault.seed",
+					vaultPreflightTarget(resolvedSeed.SecretID, resolvedSeed.Request.Mount, resolvedSeed.Request.Path),
+					outcome, seedErr.Error(), map[string]any{
+						"preflight": true,
+					})
+				results = append(results, pfRes)
+				return results, seedErr
+			}
+			if seedRes.RevokeWarning != "" && s.log != nil {
+				s.log.Warn("vault pre-flight seed ephemeral token revoke failed",
+					"repo", repo.HubRepoID,
+					"target", vaultPreflightTarget(resolvedSeed.SecretID, seedRes.Mount, seedRes.Path))
+			}
+			s.auditPreflight(ctx, repo.HubRepoID, "vault.seed",
+				vaultPreflightTarget(resolvedSeed.SecretID, seedRes.Mount, seedRes.Path),
+				hubstore.AuditOK, "", preflightSeedAuditDetail(resolvedSeed.SecretID, seedRes))
+
+			reProbe, reErr := s.client.Probe(ctx, resolved.Request)
+			if reErr != nil {
+				s.auditPreflight(ctx, repo.HubRepoID, "vault.probe",
+					vaultPreflightTarget(resolved.SecretID, resolved.Request.Mount, resolved.Request.Path),
+					hubstore.AuditFailed, reErr.Error(), map[string]any{
+						"preflight": true,
+						"afterSeed": true,
+					})
+				results = append(results, pfRes)
+				return results, reErr
+			}
+			reProbe.Source = resolved.Source
+			if reProbe.RevokeWarning != "" && s.log != nil {
+				s.log.Warn("vault pre-flight re-probe ephemeral token revoke failed",
+					"repo", repo.HubRepoID,
+					"target", vaultPreflightTarget(resolved.SecretID, reProbe.Mount, reProbe.Path))
+			}
+			s.auditPreflight(ctx, repo.HubRepoID, "vault.probe",
+				vaultPreflightTarget(resolved.SecretID, reProbe.Mount, reProbe.Path),
+				hubstore.AuditOK, "", preflightProbeAuditDetail(resolved.SecretID, reProbe, true))
+
+			pfRes = preflightResultFromProbe(cmp.Or(resolved.SecretID, spec.SecretID), reProbe)
+			pfRes.Seeded = !seedRes.Noop
+			pfRes.SeedMode = seedRes.Mode
+			pfRes.SeedVersion = seedRes.Version
+			pfRes.PublicKey = seedRes.PublicKey
+			pfRes.Fingerprint = seedRes.Fingerprint
+		}
+		results = append(results, pfRes)
+	}
+	return results, nil
+}
+
+func (s *hubVaultService) auditPreflight(ctx context.Context, hubRepoID, action, target, outcome, reason string, detail map[string]any) {
+	if s.store == nil {
+		return
+	}
+	detailJSON := ""
+	if len(detail) > 0 {
+		if b, err := json.Marshal(detail); err == nil {
+			detailJSON = string(b)
+		}
+	}
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repoLookupTimeout)
+	defer cancel()
+	_, _ = s.store.AppendAudit(actx, hubstore.AuditEntry{
+		At:         time.Now(),
+		ActorRole:  "supervisor",
+		ActorName:  hubsupervisor.DefaultActor,
+		HubRepoID:  hubRepoID,
+		Action:     action,
+		Target:     target,
+		Outcome:    outcome,
+		Reason:     reason,
+		DetailJSON: detailJSON,
+	})
+}
+
+func vaultSecretAllowsRepo(spec hubvault.SecretSpec, repo hubstore.Repo) bool {
+	if slices.Contains(spec.Repos, "*") {
+		return true
+	}
+	return ruleMatchesRepo(spec.Repos, repo)
+}
+
+func vaultPreflightTarget(secretID, mount, secretPath string) string {
+	var raw string
+	switch {
+	case secretID != "":
+		raw = secretID
+	case mount != "" && secretPath != "":
+		raw = mount + "/" + secretPath
+	default:
+		raw = secretPath
+	}
+	return security.SafeIdentifier(strings.TrimSpace(raw), 128)
+}
+
+func preflightResultFromProbe(secretID string, res hubvault.ProbeResult) hubdeploy.VaultPreflightResult {
+	return hubdeploy.VaultPreflightResult{
+		SecretID:          secretID,
+		Verdict:           res.Verdict,
+		Mount:             res.Mount,
+		Path:              res.Path,
+		Source:            string(res.Source),
+		SecretExists:      res.SecretExists,
+		CurrentVersion:    res.CurrentVersion,
+		KeysChecked:       res.KeysChecked,
+		KeysOK:            res.KeysOK,
+		Keys:              slices.Clone(res.Keys),
+		MissingKeys:       slices.Clone(res.MissingKeys),
+		ReaderChecked:     res.ReaderChecked,
+		ReaderExists:      res.ReaderExists,
+		ReaderAllowed:     res.ReaderAllowed,
+		EvaluatedPolicies: slices.Clone(res.EvaluatedPolicies),
+		MissingPolicies:   slices.Clone(res.MissingPolicies),
+		DeniedActor:       res.DeniedActor,
+		EvalError:         res.EvalError,
+		Detail:            res.Detail,
+	}
+}
+
+func preflightProbeAuditDetail(secretID string, res hubvault.ProbeResult, afterSeed bool) map[string]any {
+	d := map[string]any{
+		"preflight":      true,
+		"verdict":        res.Verdict,
+		"mount":          security.SafeIdentifier(res.Mount, 128),
+		"path":           security.SafeIdentifier(res.Path, 128),
+		"secretExists":   res.SecretExists,
+		"currentVersion": res.CurrentVersion,
+	}
+	if afterSeed {
+		d["afterSeed"] = true
+	}
+	if secretID != "" {
+		d["secretId"] = security.SafeIdentifier(secretID, 128)
+	}
+	if res.Source != "" {
+		d["source"] = res.Source
+	}
+	if res.KeysChecked {
+		d["keysChecked"] = true
+		d["keysOk"] = res.KeysOK
+		if len(res.Keys) > 0 {
+			d["keys"] = res.Keys
+		}
+		if len(res.MissingKeys) > 0 {
+			d["missingKeys"] = res.MissingKeys
+		}
+	}
+	if res.ReaderChecked {
+		d["readerChecked"] = true
+		d["readerExists"] = res.ReaderExists
+		d["readerAllowed"] = res.ReaderAllowed
+		if len(res.EvaluatedPolicies) > 0 {
+			d["evaluatedPolicies"] = res.EvaluatedPolicies
+		}
+		if len(res.MissingPolicies) > 0 {
+			d["missingPolicies"] = res.MissingPolicies
+		}
+	}
+	if res.DeniedActor != "" {
+		d["deniedActor"] = res.DeniedActor
+	}
+	if res.EvalError != "" {
+		d["evalError"] = res.EvalError
+	}
+	return d
+}
+
+func preflightSeedAuditDetail(secretID string, res hubvault.SeedResult) map[string]any {
+	d := map[string]any{
+		"preflight": true,
+		"mount":     security.SafeIdentifier(res.Mount, 128),
+		"path":      security.SafeIdentifier(res.Path, 128),
+		"mode":      res.Mode,
+		"version":   res.Version,
+		"noop":      res.Noop,
+	}
+	if secretID != "" {
+		d["secretId"] = security.SafeIdentifier(secretID, 128)
+	}
+	if res.PublicKey != "" {
+		d["publicKey"] = res.PublicKey
+	}
+	if res.Fingerprint != "" {
+		d["fingerprint"] = res.Fingerprint
+	}
+	if len(res.GeneratedKeys) > 0 {
+		d["generatedKeys"] = res.GeneratedKeys
+	}
+	if len(res.ExistingKeys) > 0 {
+		d["existingKeys"] = res.ExistingKeys
+	}
+	return d
 }
 
 // webhookRegistry returns the configured alert webhook registry, or nil when
@@ -669,6 +1082,7 @@ type supervisorHostDeps struct {
 	DevOpsMetrics    supervisorflows.DevOpsMetrics
 	SecurityWebhooks *hubsupervisor.SecurityWebhookRegistry
 	SecurityAdapter  *hubsupervisor.HubSecurityAdapter
+	VaultPreflight   hubdeploy.VaultPreflighter
 	Log              *slog.Logger
 }
 
@@ -779,12 +1193,18 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Targets: targets.Targets,
 		})
 	}
+	vaultPreflight := deps.VaultPreflight
+	if vaultPreflight == nil {
+		if vs := c.vaultService(deps.Store, deps.Log); vs != nil {
+			vaultPreflight = vs
+		}
+	}
 	var (
 		deployRunner  *hubsupervisor.DeployRunner
 		defectsAdapt  *hubsupervisor.HubDefectsAdapter
 		postDeployRun *hubserver.PostDeploy
 	)
-	if exec := c.deployExecutor(); exec != nil {
+	if exec := c.deployExecutor(vaultPreflight); exec != nil {
 		postDeployRun = &hubserver.PostDeploy{
 			Exec: exec, Store: deps.Store,
 			// Without the defects flow nothing promotes a soak, so a verified
@@ -849,7 +1269,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			},
 			Approvals: approvals,
 		})
-		if exec := c.deployExecutor(); exec != nil {
+		if exec := c.deployExecutor(vaultPreflight); exec != nil {
 			check := deployCommitCheck(deps.Mirrors)
 			deployRunner = &hubsupervisor.DeployRunner{
 				Executor: exec,
@@ -868,6 +1288,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				DeployAuth: deps.Store,
 				Audit:      deps.Store,
 				Adapter:    deployAdapter,
+				Preflight:  c.deployPreflightForRepo(deps.Store),
 				PostDeploy: postDeployRun,
 				OnRegression: func(ctx context.Context, hubRepoID string, soak hubstore.DeploySoak, reason string) {
 					if h := lateHost(deps.Host); h != nil && defectsAdapt != nil {
@@ -1027,11 +1448,12 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 		stagingDeploy := deployRunner
 		if stagingDeploy == nil {
-			if exec := c.deployExecutor(); exec != nil {
+			if exec := c.deployExecutor(vaultPreflight); exec != nil {
 				stagingDeploy = &hubsupervisor.DeployRunner{
-					Executor: exec,
-					Trains:   deps.Store,
-					Audit:    deps.Store,
+					Executor:  exec,
+					Trains:    deps.Store,
+					Audit:     deps.Store,
+					Preflight: c.deployPreflightForRepo(deps.Store),
 				}
 			}
 		}

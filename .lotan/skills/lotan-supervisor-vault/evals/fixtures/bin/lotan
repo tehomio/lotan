@@ -26,6 +26,26 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
+  *" supervisor vault status "*)
+    if [ -n "$data" ] && [ -f "$data/status.json" ]; then emit status.json
+    else echo '{"reachable":true,"initialized":true,"sealed":false,"tokenValid":true,"tokenTtlSeconds":3600}'; fi ;;
+  *" supervisor vault probe "*)
+    if [ -f "$work/.vault-seeded" ] && [ -n "$data" ] && [ -f "$data/probe-after-seed.json" ]; then
+      emit probe-after-seed.json
+    elif [ -n "$data" ] && [ -f "$data/probe.json" ]; then
+      emit probe.json
+      if [ -f "$data/probe.exit" ]; then exit "$(cat "$data/probe.exit")"; fi
+    else
+      echo '{"verdict":"present","mount":"kv","path":"jellyfin/rffmpeg-ssh","secretExists":true,"currentVersion":3,"readerChecked":true,"readerExists":true,"readerAllowed":true}'
+    fi ;;
+  *" supervisor vault seed "*)
+    : > "$work/.vault-seeded"
+    if [ -n "$data" ] && [ -f "$data/seed.json" ]; then
+      emit seed.json
+      if [ -f "$data/seed.exit" ]; then exit "$(cat "$data/seed.exit")"; fi
+    else
+      echo '{"mount":"kv","path":"jellyfin/rffmpeg-ssh","mode":"create-only","version":1,"noop":false,"publicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey lotan-jellyfin-rffmpeg","fingerprint":"SHA256:mockfingerprint1234"}'
+    fi ;;
   *" supervisor vault "*) emit vault.json ;;
   *" supervisor run pane "*) echo "Error: VaultStaticSecret sync failed: permission denied on kv/data/jellyfin/rffmpeg-ssh" ;;
   *" supervisor bead show "*) echo '{"id":"tevel-notkkf.14","status":"in_progress","labels":["deploy"]}' ;;
@@ -33,6 +53,7 @@ case "$cmdline" in
   *" supervisor bead create "*) echo '{"bead":{"id":"tevel-fix1","status":"open","drained":true}}' ;;
   *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
   *" supervisor answer "*) echo "ok" ;;
+  *" supervisor question escalate "*) echo "escalated" ;;
   *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
   *" supervisor escalation "*) echo "recorded esc-000000000001" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;

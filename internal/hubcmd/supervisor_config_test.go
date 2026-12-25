@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -1180,5 +1182,201 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleaseControl(t *testing.T) 
 	err = cfg.ValidateWithRuntime(false)
 	if err == nil || !strings.Contains(err.Error(), "repos.org/app.release_control") || !strings.Contains(err.Error(), "forge") {
 		t.Fatalf("ValidateWithRuntime(no forge) = %v, want a forge error naming the release_control table", err)
+	}
+}
+
+func TestParseSupervisorConfigVaultPoliciesAndPreflight(t *testing.T) {
+	doc := `
+[vault]
+address = "https://vault.example.internal"
+token_file = "/run/secrets/vault-token"
+probe_policy = "lotan-vault-probe"
+seed_policy = "lotan-vault-seed"
+probe_ttl = "45s"
+seed_ttl = "90s"
+default_mount = "secret"
+default_auth_mount = "kubernetes"
+
+[vault.secrets."jellyfin-rffmpeg-ssh"]
+repos = ["tehomio/tevel"]
+source = "mechanical"
+path = "jellyfin/rffmpeg-ssh"
+reader_policy = "vso-jellyfin"
+reader_auth_role = "jellyfin"
+reader_auth_mount = "kubernetes"
+generator = "ssh-ed25519"
+comment = "lotan-jellyfin-rffmpeg"
+required_keys = ["private_key", "public_key"]
+
+[vault.secrets."app-multi-key"]
+repos = ["*"]
+source = "mechanical"
+mount = "kv"
+path = "app/tokens"
+[vault.secrets."app-multi-key".keys.api_secret]
+generator = "random"
+encoding = "hex"
+length = 32
+[vault.secrets."app-multi-key".keys.session_id]
+generator = "uuid"
+
+[vault.secrets."cloudflare-api-token"]
+repos = ["tehomio/tevel"]
+source = "human"
+mount = "kv"
+path = "dns/cloudflare"
+reader_policy = "vso-external-dns"
+required_keys = ["api_token"]
+
+[repos."tehomio/tevel".vault]
+default_mount = "secret"
+default_auth_mount = "kubernetes"
+probe_prefixes = ["secret/jellyfin/", "kv/dns/"]
+seed_prefixes = ["secret/jellyfin/"]
+
+[deploy.adapters.helm-jellyfin]
+command = ["/usr/local/bin/deploy-helm"]
+
+[[deploy.adapters.helm-jellyfin.preflight_vault]]
+secret_id = "jellyfin-rffmpeg-ssh"
+auto_seed_mechanical = true
+seed_mode = "create-only"
+
+[repos."tehomio/tevel".deploy]
+adapter = "helm-jellyfin"
+
+[[repos."tehomio/tevel".deploy.preflight_vault]]
+secret_id = "cloudflare-api-token"
+check_keys = true
+`
+	cfg, err := ParseSupervisorConfig(doc)
+	if err != nil {
+		t.Fatalf("ParseSupervisorConfig: %v", err)
+	}
+	if cfg.VaultPolicy == nil {
+		t.Fatal("VaultPolicy = nil, want initialized PolicyResolver")
+	}
+
+	// Verify registry lookup and default_mount application.
+	spec, ok := cfg.VaultPolicy.LookupSecret("jellyfin-rffmpeg-ssh")
+	if !ok {
+		t.Fatal("LookupSecret(jellyfin-rffmpeg-ssh) = false")
+	}
+	if spec.Mount != "secret" || spec.Path != "jellyfin/rffmpeg-ssh" || spec.Source != hubvault.SourceMechanical {
+		t.Fatalf("unexpected spec: %+v", spec)
+	}
+	if spec.Generator.Generator != hubvault.GeneratorSSHEd25519 || spec.Generator.Comment != "lotan-jellyfin-rffmpeg" {
+		t.Fatalf("unexpected generator spec: %+v", spec.Generator)
+	}
+
+	// Verify PolicyResolver authorization semantics (human secret denied, mechanical allowed, prefix allowed).
+	probeRes, err := cfg.VaultPolicy.AuthorizeProbe("repo-1", "tehomio/tevel", hubvault.ProbeRequest{SecretID: "jellyfin-rffmpeg-ssh"})
+	if err != nil {
+		t.Fatalf("AuthorizeProbe(jellyfin-rffmpeg-ssh): %v", err)
+	}
+	if probeRes.Request.OpPolicy != "lotan-vault-probe" || probeRes.Request.OpTTL != 45*time.Second {
+		t.Fatalf("probe op policy/ttl = (%q, %s), want (lotan-vault-probe, 45s)", probeRes.Request.OpPolicy, probeRes.Request.OpTTL)
+	}
+	if _, err := cfg.VaultPolicy.AuthorizeSeed("repo-1", "tehomio/tevel", hubvault.SeedRequest{SecretID: "cloudflare-api-token"}); err == nil {
+		t.Fatal("AuthorizeSeed accepted source=human secret")
+	}
+
+	// Verify adapter and repo preflight_vault specs were parsed.
+	ac := cfg.Adapters["helm-jellyfin"]
+	if len(ac.PreflightVault) != 1 || ac.PreflightVault[0].SecretID != "jellyfin-rffmpeg-ssh" || !ac.PreflightVault[0].AutoSeedMechanical || ac.PreflightVault[0].SeedMode != hubdeploy.SeedModeCreateOnly {
+		t.Fatalf("adapter PreflightVault = %+v", ac.PreflightVault)
+	}
+	repoSpecs := cfg.repoPreflightVault(hubstore.Repo{HubRepoID: "repo-1", RepoName: "tehomio/tevel"})
+	if len(repoSpecs) != 1 || repoSpecs[0].SecretID != "cloudflare-api-token" || !repoSpecs[0].CheckKeys {
+		t.Fatalf("repoPreflightVault = %+v", repoSpecs)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Trusted server-side Vault policy, registry, allowlist, and pre-flight configuration
+func TestParseSupervisorConfigRefusesInvalidVaultPoliciesAndPreflight(t *testing.T) {
+	const baseVault = "[vault]\naddress = \"https://vault.example.internal\"\ntoken_file = \"/run/secrets/vault-token\"\n"
+	const baseAdapter = "[deploy.adapters.app]\ncommand = [\"/usr/local/bin/deploy\"]\n"
+
+	cases := []struct {
+		name    string
+		doc     string
+		wantErr string
+	}{
+		{
+			name:    "seed_ttl too long",
+			doc:     baseVault + "seed_ttl = \"15m\"\n",
+			wantErr: "seed_ttl",
+		},
+		{
+			name:    "probe_ttl zero",
+			doc:     baseVault + "probe_ttl = \"0s\"\n",
+			wantErr: "probe_ttl",
+		},
+		{
+			name:    "invalid default_mount",
+			doc:     baseVault + "default_mount = \"/kv/\"\n",
+			wantErr: "default_mount",
+		},
+		{
+			name:    "invalid default_auth_mount",
+			doc:     baseVault + "default_auth_mount = \"bad mount\"\n",
+			wantErr: "default_auth_mount",
+		},
+		{
+			name:    "prefix without trailing slash",
+			doc:     baseVault + "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app\"]\n",
+			wantErr: "probe_prefixes",
+		},
+		{
+			name:    "seed prefix with wildcard",
+			doc:     baseVault + "[repos.\"org/app\".vault]\nseed_prefixes = [\"kv/app/*/\"]\n",
+			wantErr: "seed_prefixes",
+		},
+		{
+			name:    "repo vault without vault table",
+			doc:     "[repos.\"org/app\".vault]\nprobe_prefixes = [\"kv/app/\"]\n",
+			wantErr: "requires a [vault] table",
+		},
+		{
+			name:    "adapter preflight_vault without vault",
+			doc:     baseAdapter + "[[deploy.adapters.app.preflight_vault]]\npath = \"app/secret\"\n",
+			wantErr: "preflight_vault requires a [vault] table",
+		},
+		{
+			name:    "repo preflight_vault without vault",
+			doc:     "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\n",
+			wantErr: "preflight_vault requires a [vault] table",
+		},
+		{
+			name:    "adapter preflight_vault unknown secret",
+			doc:     baseVault + baseAdapter + "[[deploy.adapters.app.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
+			wantErr: "unknown secret_id",
+		},
+		{
+			name:    "repo preflight_vault unknown secret",
+			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\nsecret_id = \"does-not-exist\"\n",
+			wantErr: "unknown secret_id",
+		},
+		{
+			name:    "repo preflight_vault invalid seed_mode",
+			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\nseed_mode = \"overwrite\"\n",
+			wantErr: "seed_mode",
+		},
+		{
+			name:    "path-only preflight_vault add-missing-keys with auto_seed",
+			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\nauto_seed_mechanical = true\nseed_mode = \"add-missing-keys\"\n",
+			wantErr: "requires a registered secret_id",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseSupervisorConfig(tc.doc)
+			if err == nil {
+				t.Fatalf("ParseSupervisorConfig accepted invalid config %q", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ParseSupervisorConfig error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
 	}
 }

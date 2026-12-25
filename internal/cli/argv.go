@@ -127,6 +127,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  worker      internal: run an agent inside a worker pane\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  vault       probe Vault secrets inside a hub-leased worker run\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  tick        reconcile the pane fleet once\n"); err != nil {
 		return
 	}

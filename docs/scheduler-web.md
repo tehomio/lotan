@@ -118,8 +118,17 @@ namespace = ""               # also: ca_cert, ca_path, timeout
 renew_interval = "10m"       # 1m..24h; renews the server's own token
 worker_policy = "lotan-worker"           # per-lease worker token policy (default for every repo)
 lease_token_ttl = "7m"       # default: --lease-ttl + 2m
+probe_policy = "lotan-vault-probe"       # optional ephemeral child token policy for probes (fail-closed)
+seed_policy = "lotan-vault-seed"         # optional ephemeral child token policy for seeding (fail-closed)
+probe_ttl = "60s"            # optional; 5s..10m, default 60s
+seed_ttl = "60s"             # optional; 5s..10m, default 60s
+default_mount = "kv"         # default KV-v2 mount
+default_auth_mount = "kubernetes"        # default auth mount for reader_auth_role
 [vault.worker_policies]      # optional overrides: "<hub_repo_id>" or "<hub_repo_id>/<workflow>"
 "org/app" = "lotan-worker-app"
+# [vault.secrets."<id>"]     # hybrid registry: repos, source ("mechanical"|"human"), mount, path,
+#                            # required_keys, reader_policy, reader_auth_role, reader_auth_mount,
+#                            # generator ("ssh-ed25519"|"random"|"uuid"|"password-hash") or [..keys.<k>]
 
 [guardrails]                 # optional; default ["destructive", "secrets"]
 never_unattended = ["destructive", "secrets"]
@@ -196,7 +205,8 @@ max_lease_abort_per_24h = 1  # 0..20
 # [repos."owner/repo".guardrails]   never_unattended = [...]
 # [repos."owner/repo".closeout]     enabled, terminal_gate
 # [repos."owner/repo".renovate]     enabled, auto_merge_majors, merge_method, max_fix_attempts, authors, labels
-# [repos."owner/repo".deploy]       enabled, require_approval, adapter
+# [repos."owner/repo".deploy]       enabled, require_approval, adapter, [[..preflight_vault]]
+# [repos."owner/repo".vault]        default_mount, default_auth_mount, probe_prefixes (trailing /), seed_prefixes (trailing /)
 # [repos."owner/repo".acceptance]   mode ("required" default | "off"), max_remediation_rounds (0..5, default 2)
 # [repos."owner/repo".release]      mode ("" | "none" | "release-please" | "workflow"), workflow_name,
 #                                   release_pr_merge ("human" default | "auto"), allow_no_checks (false),
@@ -1167,6 +1177,52 @@ is audited as `denied`.
 - `GET /api/v1/repos/{repoId}/prs`: the open pull requests, each with its
   release-train `classification` (`patch-safe`, `release-patch`, `release-minor`,
   `release-major`, `capability` or `unknown`), `mergeAllowed` and `blockedReason`.
+
+#### Hub-mediated Vault pre-flight, mechanical seeding, and worker probes
+
+When `--supervisor-config` configures `[vault]`, `lotan-server` exposes
+repo-scoped Vault diagnostics, immutable server-side mechanical seeding,
+fail-closed deploy pre-flight, and lease-bound worker probes. All Vault policy,
+secret registry, prefix allowlist, and pre-flight config comes solely from
+trusted `--supervisor-config` (never from a repository); invalid keys, paths,
+prefixes without a trailing `/`, out-of-range bounds, duplicate coordinates, a
+`source = "human"` entry declaring a generator, or `preflight_vault` without
+`[vault]` fail `lotan-server serve` startup with exit `2` before opening the
+hub store.
+
+**Configuration tables (`--supervisor-config`):**
+
+| Table / Key | Purpose |
+| --- | --- |
+| `[vault]` `probe_policy`, `seed_policy`, `probe_ttl`, `seed_ttl`, `default_mount`, `default_auth_mount` | Optional single-op child token policies (`renewable: false`, minted on demand and revoked on `defer`; fail-closed if Vault refuses `/v1/auth/token/create`, never falling back to the broker token) plus default KV-v2 and auth mounts. |
+| `[vault.secrets."<id>"]` | Registered secret entry: `repos` (`["owner/repo"]` or `["*"]`), `source` (`"mechanical"` or `"human"`), `mount`, `path`, `required_keys`, optional `reader_policy`, `reader_auth_role`, `reader_auth_mount`, and (for `mechanical` only) `generator` (`ssh-ed25519`, `random`, `uuid`, `password-hash`) or per-key `[vault.secrets."<id>".keys.<name>]`. |
+| `[repos."<id>".vault]` | Per-repo `default_mount`, `default_auth_mount`, `probe_prefixes`, and `seed_prefixes` (each prefix must end with `/`, fail-closed). An explicit `[vault.secrets.*]` entry with `source = "human"` always wins over `seed_prefixes`. |
+| `[[deploy.adapters.<name>.preflight_vault]]` / `[[repos."<id>".deploy.preflight_vault]]` | Declarative Vault pre-flight checks (`secret_id` or `mount`/`path`, `check_keys`, `required_keys`, `reader_policy`, `reader_auth_role`, `reader_auth_mount`, `auto_seed_mechanical` default `false`, `seed_mode` `create-only` \| `add-missing-keys`). |
+
+**HTTP and gRPC contracts:**
+
+- `GET /api/v1/repos/{repoId}/vault/status` (`RoleAdmin` or scoped `RoleSupervisor`; `403` for `RoleWorker`; `503` if `[vault]` is unset): returns Vault health, broker token validity/TTL, and the repository's non-secret `defaultMount`, `defaultAuthMount`, `probePrefixes`, `seedPrefixes`, and registered `secrets` summaries.
+- `POST /api/v1/repos/{repoId}/vault/probe` (`RoleAdmin` or scoped `RoleSupervisor`): accepts `{"secretId"}` or `{"mount"?,"path"}` plus optional `checkKeys`, `requiredKeys`, `readerPolicy`, `readerAuthRole`, `readerAuthMount`. Verifies the target mount is KV v2 via `/v1/sys/internal/ui/mounts/` (KV v1 or non-KV mounts are refused with `422 unsupported-kv-version`), probes KV-v2 `/metadata/` (and `/data/` server-side only when `checkKeys` or `requiredKeys` is set, projecting sorted key names only), and evaluates Vault HCL/JSON ACL policies and auth roles into one verdict: `reader-missing` (role or policy `404`), `policy-denied` (probe token `403` on mount/metadata/data/role/policy lookup with `deniedActor: "probe-token"`, or reader ACL omits/denies `read` on `<mount>/data/<path>` or fails to parse), `missing` (secret or any required key absent), or `present`. A version is live when `destroyed` is `false` and `deletion_time` is empty or in the future (`deletion_time > now`, e.g. from `delete_version_after`); it is treated as deleted only when `destroyed` is `true` or `deletion_time <= now`. An unparsable `deletion_time` fails closed (zero-echo error). Audited as `vault.probe`.
+- `POST /api/v1/repos/{repoId}/vault/seed` (`RoleAdmin` or scoped `RoleSupervisor`; OIDC admin sessions require a recent sign-in within the step-up reauth window, else `403 step-up-required`; bearer tokens are unaffected): verifies the target mount is KV v2 (`422 unsupported-kv-version` with zero writes on KV v1) and generates mechanical secrets strictly server-side (unknown JSON fields and caller literals refused with `400`). Refuses `source = "human"` with `403 human-secret-denied` even under `seed_prefixes`. Defaults to `mode = "create-only"` (`cas=0`: returns `201` on create, `409 already-exists` if present); opt-in `mode = "add-missing-keys"` is allowed only for secrets registered in `[vault.secrets."<id>"]` with `source = "mechanical"` (unregistered `seed_prefixes` matches are refused with `403 seed-mode-not-allowed`, and path-only `preflight_vault` entries with `auto_seed_mechanical = true` and `seed_mode = "add-missing-keys"` fail startup with exit `2`). In `add-missing-keys` mode, a live version with a future `deletion_time` is preserved (only missing keys are written with `cas=current_version`, `200` with `noop: true` if all keys already exist), while a soft-deleted (`deletion_time <= now`) or destroyed latest version is refused with `409 secret-deleted` (zero writes) and an unparsable `deletion_time` fails closed. Returns only non-secret metadata (`publicKey` + `SHA256` fingerprint for `ssh-ed25519`, fingerprints/key names for other generators). Audited as `vault.seed`.
+- `POST /api/v1/repos/{repoId}/deploy`: runs merged declarative (`adapter` + `repo`) and additive per-request `preflightVault` checks after hold and approval checks and before minting deploy tokens or executing the adapter. When `autoSeedMechanical` is `true` for a `missing` authorized mechanical secret whose reader policy allows `read`, pre-flight seeds it, verifies `present`, and audits `vault.seed`. Any non-`present` verdict fails closed with `409 vault-preflight-failed` (carrying non-secret verdicts), executes zero adapter commands, records a `denied` `deploy.exec` audit row, and attaches verdicts to `DeployRunner`'s `deploy-failed` wake.
+- `HubService.Connect` worker probe (`ConnectRequest.vault_probe = 12`, `ConnectResponse.vault_probe_result = 9`): handled off the receive loop, fenced on `(lease_id, fencing_token)` against live leases owned by `client_id` (stale, aborted, expired, or foreign leases refused with `ERROR_CODE_REFUSED` and a `denied` audit row), scoped strictly to `lease.HubRepoID`'s allowlist, refuses KV v1 mounts with `ERROR_CODE_UNSUPPORTED`, and audited as `vault.probe` for `RoleWorker`. Workers have no seed RPC.
+- Worker CLI `lotan vault probe --json` refusal `reason` values: whenever `error_code` is non-empty or on local `--timeout` expiry, the JSON response sets a stable `reason` string (omitted when the probe completes with a verdict) and exits `1` (local pre-IPC or I/O failures such as missing `$LOTAN_HUB_LEASE`, missing run dir, decode/write errors, or `context.Canceled` print only to stderr and exit `1`):
+  - `not-configured`: `[vault]` is not configured on this hub.
+  - `path-not-allowed`: the requested secret or path is not allowed for the lease's repository.
+  - `unavailable`: the hub or Vault could not complete the probe (an older `0.27.2` hub that times out after 15 s, Connect disconnect, local `--timeout` expiry, missing hub store, or a hub/Vault runtime error such as an unparsable `deletion_time`).
+  - `refused`: lease-fencing or authorization refusal (stale fencing token, expired/foreign/missing/mismatched lease).
+  - `invalid`: malformed or invalid probe request.
+  - `unsupported`: target mount is not a KV v2 secrets engine (e.g. KV v1).
+
+**Operational notes (Vault outage bypass & `0.27.2` rollback):**
+
+- **Emergency bypass when Vault is down:** there is no runtime override switch or flag to skip `preflight_vault`. When Vault is unreachable, sealed, or its token is expired, every deploy declaring a `preflight_vault` check fails closed with `409 vault-preflight-failed`. Rollbacks (`POST /api/v1/repos/{repoId}/rollback`) and verify commands skip Vault pre-flight, but deploy, rollback, and verify still fail for any adapter that sets `vault_policy` because the hub must mint a Vault token for the adapter. To unblock deploys during a Vault outage, edit `--supervisor-config` to remove or disable the affected `[[deploy.adapters.<name>.preflight_vault]]` / `[[repos."<id>".deploy.preflight_vault]]` entries and restart `lotan-server`; removing `preflight_vault` unblocks deploys and rollbacks only for adapters without `vault_policy`, as adapters that set `vault_policy` still need Vault to mint their token regardless of pre-flight.
+- **Rollback to `0.27.2`:** `lotan-server` `0.27.2` rejects unknown keys in `--supervisor-config` at startup (`unknown key ...`). There are no hub store schema changes, so rolling back to `0.27.2` is clean when none of the new Vault keys are configured (including with an existing `0.27.2` `[vault]` table). Once any of the following keys are present in `--supervisor-config`, a rolled-back `0.27.2` hub will not start until they are removed:
+  - `[vault]`: `probe_policy`, `seed_policy`, `probe_ttl`, `seed_ttl`, `default_mount`, `default_auth_mount`, and `[vault.secrets."<id>"]` (including `[vault.secrets."<id>".keys.<name>]`)
+  - `[repos."<id>"]`: `[repos."<id>".vault]` (`default_mount`, `default_auth_mount`, `probe_prefixes`, `seed_prefixes`) and `[[repos."<id>".deploy.preflight_vault]]`
+  - `[deploy.adapters.<name>]`: `[[deploy.adapters.<name>.preflight_vault]]`
+
+**Zero-echo guarantee:** neither HTTP responses, gRPC `VaultProbeResponse` messages, `lotan supervisor vault` / `lotan vault probe` CLI output, `hub_action_audit` rows, nor server logs ever include secret values, private keys, passwords, bcrypt hashes, broker Vault tokens, or ephemeral child tokens.
 - `POST .../prs/{number}/merge` (`{"headSha","method"?,"beadId"?,"override"?}`):
   merges at the reviewed head (`409 head-moved` otherwise). `patch-safe`,
   `release-patch`, and `release-minor` PRs are allowed in `patch-only`; a
