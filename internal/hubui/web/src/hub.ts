@@ -387,9 +387,9 @@ export const isEscalationNeedsDecision = (e: Pick<SupervisorEscalation, "disposi
   !isEscalationParked(e) && !isEscalationTriaging(e) && !isEscalationAnswered(e);
 
 /**
- * Whether an escalation needs the operator now. The hub decides (sev1,
- * needs_decision, not answered, its cause confirmed or past the check grace)
- * and stamps needsYou; the UI never upgrades anything else to needs-you.
+ * Whether an escalation needs the operator now. The hub decides (a sev1 alert
+ * or an owner-only decision, needs_decision, not answered, confirmed or past
+ * the check grace) and stamps needsYou; the UI never upgrades anything else.
  */
 export const isEscalationNeedsYou = (e: Pick<SupervisorEscalation, "disposition" | "needsYou">) =>
   e.needsYou === true && isEscalationNeedsDecision(e);
@@ -447,10 +447,10 @@ export const digestSize = (d: Record<DigestGroup, SupervisorEscalation[]>) =>
   d.decision.length + d.chores.length + d.inHand.length + d.answered.length + d.closed.length;
 
 /**
- * What waits on the operator across the supervisors: only the sev1
- * escalations the hub flags as needs-you. Worker questions, approvals and
- * every digest, parked or triaging escalation keep their own neutral counts
- * and never raise this one.
+ * What waits on the operator across the supervisors: only the escalations the
+ * hub flags as needs-you (sev1 alerts and owner-only decisions). Routine
+ * digest, parked and triaging escalations and approvals keep their own neutral
+ * counts and never raise this one.
  */
 export function supervisorAttentionCount(s: Pick<HubState, "supervisors">): number {
   return s.supervisors.reduce((n, sup) => n + (sup.needsYouEscalations ?? 0), 0);

@@ -117,6 +117,33 @@ export function sev1Escalation(over: Partial<SupervisorEscalation> = {}): Superv
   });
 }
 
+/** A sev2 worker-question the hub flags as needs-you: its own question text, no alert impact. */
+export function ownerDecisionEscalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
+  return escalation({
+    id: "esc-q00000000001",
+    dedupKey: "question|worker-question|tehomio/tevel|q-a5797f95",
+    flow: "question",
+    kind: "worker-question",
+    target: "q-a5797f95",
+    summary: "Approve $15 model run budget for skill eval?",
+    diagnosis: "",
+    recommendation: "",
+    suggestedAction: "owner-decision",
+    clientId: "",
+    runId: "",
+    beadId: "tevel-cost1",
+    disposition: "needs_decision",
+    severity: "sev2",
+    impact: "",
+    atRisk: [],
+    subject: "tehomio/tevel|question|q-a5797f95",
+    cause: "",
+    checkedAt: "2026-12-25T07:06:00Z",
+    needsYou: true,
+    ...over,
+  });
+}
+
 /**
  * The 20 escalations of 2026-12-24 as the hub shows them once severity,
  * dedup, self-closing and answer memory are in place: the ten Renovate PRs

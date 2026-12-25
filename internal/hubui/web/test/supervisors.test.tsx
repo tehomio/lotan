@@ -9,6 +9,7 @@ import {
   drain,
   escalation,
   exhaustedState,
+  ownerDecisionEscalation,
   parkedEscalation,
   replayEscalations,
   replaySupervisor,
@@ -893,6 +894,44 @@ describe("Needs you", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
   });
 
+  it("shows a sev2 worker-question in Needs you with Decision needed badge and its own text alongside a sev1 alert, and drops it when answered", () => {
+    const { push } = renderScreen();
+    const questionEsc = ownerDecisionEscalation();
+    const legacyEsc = sev1Escalation({ id: "esc-legacy000001", summary: "Legacy escalation without severity", severity: "", impact: "", atRisk: [] });
+    push("snapshot", runtime({ escalations: [sev1Escalation(), questionEsc, legacyEsc] }));
+
+    const section = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    expect(within(section).getAllByRole("article")).toHaveLength(3);
+
+    const qCard = within(section).getByRole("article", { name: "Approve $15 model run budget for skill eval?" });
+    expect(within(qCard).getByText("Decision needed")).toBeTruthy();
+    expect(within(qCard).queryByText(/^sev1$/i)).toBeNull();
+    expect(within(qCard).queryByText("At risk")).toBeNull();
+    expect(within(qCard).queryByText("Not stated yet.")).toBeNull();
+    expect(within(qCard).getByText("Reply with an owner decision.")).toBeTruthy();
+
+    const sev1Card = within(section).getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    expect(within(sev1Card).getByText("sev1")).toBeTruthy();
+    expect(within(sev1Card).queryByText("Decision needed")).toBeNull();
+
+    const legacyCard = within(section).getByRole("article", { name: "Legacy escalation without severity" });
+    expect(within(legacyCard).getByText("sev1")).toBeTruthy();
+    expect(within(legacyCard).getByText("Not stated yet.")).toBeTruthy();
+
+    // Once answered, the worker-question disappears from Needs you.
+    push(
+      "snapshot",
+      runtime({
+        escalations: [
+          sev1Escalation(),
+          { ...questionEsc, disposition: "answered", needsYou: false, answer: "Approved up to $15" },
+        ],
+      }),
+    );
+    expect(within(section).getAllByRole("article")).toHaveLength(1);
+    expect(within(section).queryByRole("article", { name: "Approve $15 model run budget for skill eval?" })).toBeNull();
+  });
+
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("says what changed on a sev1 that got worse after an answer, and lists it first", () => {
     const { push } = renderScreen();
@@ -1481,7 +1520,7 @@ describe("Supervisors", () => {
     expect(within(quiet).getByText("2 triaging")).toBeTruthy();
     expect(within(quiet).queryByText(/needs you|sev1|needs decision/)).toBeNull();
     const busy = screen.getByRole("article", { name: "b-host" });
-    expect(within(busy).getByText("sev1")).toBeTruthy();
+    expect(within(busy).queryByText(/^sev1$/i)).toBeNull();
     expect(within(busy).getByText("1 needs you")).toBeTruthy();
     expect(within(busy).getByText("9 in digest")).toBeTruthy();
     expect(within(busy).queryByText(/parked/)).toBeNull();

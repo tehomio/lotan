@@ -83,9 +83,11 @@ import {
 import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
+  DecisionNeededBadge,
   doThis,
   escalationAnswerLead,
   InformationOnlyPill,
+  isEscalationSev1,
   NeedsYouFacts,
   SeverityPill,
   Sev1Badge,
@@ -653,10 +655,11 @@ function ApprovalCard({ supervisorId, approval, enabled }: {
 }
 
 /**
- * An open escalation the operator can act on. The needs-you variant is a sev1
- * the hub says needs a person now: danger-toned, with what happened, what is
- * at risk, the one thing to do and what changed. The digest variant is a
- * quiet, not-urgent decision. Both answer through the answer route (the
+ * An open escalation the operator can act on. The needs-you variant is either
+ * a sev1 alert (danger-toned) or a non-sev1 owner decision (warn-toned, with
+ * a Decision needed badge), showing what happened, what is at risk (when
+ * stated or sev1), the one thing to do and what changed. The digest variant is
+ * a quiet, not-urgent decision. Both answer through the answer route (the
  * runtime remembers the answer and stays quiet until the state gets worse),
  * and offer Clear exhaustion (when the run is exhausted), Park and Dismiss.
  */
@@ -678,6 +681,7 @@ function EscalationCard({ supervisorId, escalation: e, enabled, variant = "needs
   const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
   const busy = send.busy || dismiss.busy || parking;
   const needsYou = variant === "needsYou";
+  const sev1 = isEscalationSev1(e);
   const suggestion = needsYou ? null : doThis(e);
   const answer = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -708,12 +712,16 @@ function EscalationCard({ supervisorId, escalation: e, enabled, variant = "needs
       aria-labelledby={summaryId}
       className={cx(
         "min-w-0 rounded-lg border bg-inset p-3",
-        needsYou ? "border-danger/60 border-l-4 border-l-danger-solid" : "border-line",
+        needsYou
+          ? sev1
+            ? "border-danger/60 border-l-4 border-l-danger-solid"
+            : "border-warn/50 border-l-4 border-l-warn"
+          : "border-line",
       )}
     >
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-        {needsYou ? <Sev1Badge /> : <SeverityPill severity={e.severity} />}
-        <Pill tone={needsYou ? "danger" : "neutral"}>{badge}</Pill>
+        {needsYou ? sev1 ? <Sev1Badge /> : <DecisionNeededBadge /> : <SeverityPill severity={e.severity} />}
+        <Pill tone={needsYou ? (sev1 ? "danger" : "warn") : "neutral"}>{badge}</Pill>
         <EscalationSource e={e} />
         <span aria-hidden="true">·</span>
         <Ago iso={e.createdAt} />
@@ -2316,7 +2324,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
         bodyClassName={needsYou.length > 0 ? "p-4" : "px-4 py-3"}
       >
         {!state ? (
-          <p className={MUTED}>No runtime state yet: a sev1 shows here once the supervisor pushes its state.</p>
+          <p className={MUTED}>
+            No runtime state yet: sev1 incidents and owner decisions show here once the supervisor pushes its state.
+          </p>
         ) : needsYou.length > 0 ? (
           <div className="[display:grid] grid-cols-[repeat(auto-fill,minmax(min(30rem,100%),1fr))] gap-3">
             {needsYou.map((e) => (
@@ -2445,7 +2455,6 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
 function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number }) {
   const approvals = s.pendingApprovals ?? 0;
   const subagents = s.inFlightSubagents ?? 0;
-  const needsYou = s.needsYouEscalations ?? 0;
   const digest = s.digestEscalations ?? 0;
   const parked = s.parkedEscalations ?? 0;
   const triaging = s.triagingEscalations ?? 0;
@@ -2463,13 +2472,6 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
               {plural(approvals, "pending approval")}
             </Pill>
           </li>
-          {needsYou > 0 && (
-            <li>
-              <Pill tone="danger" icon={Siren}>
-                {needsYou} needs you
-              </Pill>
-            </li>
-          )}
           {s.digestEscalations !== undefined && (
             <li>
               <Pill tone="neutral" icon={Inbox}>
@@ -2536,7 +2538,11 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
               Admin token
             </Pill>
           )}
-          {needsYou > 0 && <Sev1Badge />}
+          {needsYou > 0 && (
+            <Pill tone="danger" icon={Siren}>
+              {needsYou} needs you
+            </Pill>
+          )}
         </div>
         {!live && <DeleteSupervisor supervisor={s} label={label} />}
       </header>
