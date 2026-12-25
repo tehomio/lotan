@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
@@ -377,5 +379,33 @@ func TestHubActionRelayAppendsAutoAdmittedBlockerAfterExistingDrains(t *testing.
 	}
 	if !reflect.DeepEqual(gotOrder, wantOrder) {
 		t.Fatalf("drain order = %+v, want %+v", gotOrder, wantOrder)
+	}
+}
+
+func TestServerUnblockExtractsParkedLeaseReasonFromNotes(t *testing.T) {
+	notes := strings.Join([]string{
+		"unrelated note",
+		hubdispatch.FormatLeaseParkedNote("L1", "w1", 1, "older reason"),
+		hubdispatch.FormatLeaseParkedNote("L2", "w2", 2, "needs human decision: approve budget"),
+	}, "\n")
+	g := newParkedRig(t, []string{"tevel-p"},
+		beads.Record{ID: "tevel-p", Status: beads.StatusBlocked, Labels: []string{"needs-human"}, Notes: notes},
+	)
+
+	parked := parkedOf(g.clients(t))["hub:"+repoID]
+	if len(parked) != 1 || parked[0].Reason != "needs human decision: approve budget" {
+		t.Fatalf("parked = %+v, want latest hub-lease-parked reason", parked)
+	}
+
+	ws := g.wakes(t)
+	if len(ws) != 1 || ws[0].Kind != supervisorflows.WakeParkedNeedsHuman {
+		t.Fatalf("wakes = %+v, want one parked-needs-human wake", ws)
+	}
+	wantKey := supervisorflows.ParkedNeedsHumanWake("hub:"+repoID, repoID, parked[0]).DedupKey
+	if ws[0].DedupKey != wantKey {
+		t.Fatalf("DedupKey = %q, want %q", ws[0].DedupKey, wantKey)
+	}
+	if !strings.Contains(ws[0].Summary, "needs human decision: approve budget") || ws[0].Facts["reason"] != "needs human decision: approve budget" {
+		t.Fatalf("wake = %+v, want extracted park reason in summary and facts", ws[0])
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/drainstatus"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
@@ -904,7 +905,11 @@ func (v *unblockRepoView) drained(ctx context.Context) ([]supervisorflows.Unbloc
 			}
 			if parkedRecord(rec) && !parkedSeen[bead] {
 				parkedSeen[bead] = true
-				p := supervisorflows.UnblockParked{Bead: bead, Labels: slices.Clone(rec.Labels)}
+				p := supervisorflows.UnblockParked{
+					Bead:   bead,
+					Reason: parkedLeaseReason(rec.Notes),
+					Labels: slices.Clone(rec.Labels),
+				}
 				p.OpenBlockers, p.ClosedBlockers = v.splitBlockers(rec)
 				p.PRs = v.prRefs(ctx, rec.Notes)
 				parked = append(parked, p)
@@ -927,4 +932,24 @@ func (v *unblockRepoView) drained(ctx context.Context) ([]supervisorflows.Unbloc
 		}
 	}
 	return out, parked, wedged, werr
+}
+
+// parkedLeaseReason extracts the reason from the latest
+// "[hub-lease-parked] ... parked: <reason>" line in notes, or "" if none.
+func parkedLeaseReason(notes string) string {
+	var latest string
+	for _, line := range strings.Split(notes, "\n") {
+		_, afterTag, ok := strings.Cut(line, hubdispatch.NoteLeaseParked)
+		if !ok {
+			continue
+		}
+		_, afterParked, ok := strings.Cut(afterTag, "parked:")
+		if !ok {
+			continue
+		}
+		if reason := strings.TrimSpace(afterParked); reason != "" {
+			latest = reason
+		}
+	}
+	return latest
 }
