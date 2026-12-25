@@ -208,7 +208,7 @@ func (f *fakeRCForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha
 	return slices.Clone(f.shaRuns[sha]), nil
 }
 
-func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo, workflow string, _ hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
+func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
 	f.mu.Lock()
 	hook := f.onListRuns
 	f.mu.Unlock()
@@ -217,7 +217,14 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.wfRuns[repo.HubRepoID+"/"+workflow]), nil
+	var out []github.WorkflowRun
+	for _, w := range f.wfRuns[repo.HubRepoID+"/"+workflow] {
+		if !q.Since.IsZero() && !w.CreatedAt.IsZero() && w.CreatedAt.Before(q.Since) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out, nil
 }
 
 func (f *fakeRCForge) DispatchWorkflow(_ context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
@@ -416,6 +423,7 @@ type recordingProbeReader struct {
 	mu      sync.Mutex
 	ok      bool
 	detail  string
+	err     error
 	minSeen []time.Time
 }
 
@@ -424,6 +432,9 @@ func (f *recordingProbeReader) RunProbes(ctx context.Context) ([]releasesoak.Pro
 	defer f.mu.Unlock()
 	if t, ok := releasesoak.ProbeMinCreatedAt(ctx); ok {
 		f.minSeen = append(f.minSeen, t)
+	}
+	if f.err != nil {
+		return nil, f.err
 	}
 	return []releasesoak.ProbeReading{{Name: "asherah", OK: f.ok, Detail: f.detail}}, nil
 }

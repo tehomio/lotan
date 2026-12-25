@@ -1788,7 +1788,8 @@ func TestGetPRMergedReportsMergeCommitWithoutHydration(t *testing.T) {
 		writeJSON(w, 200, d)
 	})
 	got, mergeCommit, merged, err := newTestClient(t, g).GetPR(context.Background(), repoLotan, 8)
-	if err != nil || !merged || mergeCommit != sha('9') || got.Number != 8 || got.ChecksState != "" {
+	wantMergedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err != nil || !merged || mergeCommit != sha('9') || got.Number != 8 || got.ChecksState != "" || !got.MergedAt.Equal(wantMergedAt) {
 		t.Fatalf("GetPR = %+v merge=%q merged=%v err=%v", got, mergeCommit, merged, err)
 	}
 	if n := g.count(); n != 1 {

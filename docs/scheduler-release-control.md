@@ -233,14 +233,30 @@ invalid-release-run-state`) until an admin cancels it.
   by default — enforced both at config load when the repository's archetype is
   configured and at run time from the plan's archetype — unless `require_probes
   = false` is set explicitly; missing, unreadable, in-progress, or empty probe
-  results block rollout verification (timing out after 20 minutes on both
-  rollout and rollback verification) and soak completion (never a silent pass).
+  results block rollout verification and soak completion (never a silent pass).
+  Rollout and rollback deploy workflows are matched by head commit SHA alone
+  (and adopted merges record the forge's `merged_at` timestamp when available)
+  so merges or reverts discovered late still find their runs. Rollout
+  verification times out after 20 minutes from when verification begins: a
+  definite probe failure past the limit fails the step for diagnosis/rollback,
+  while timing out on missing data alone (e.g. a scheduled workflow probe that
+  has not run yet) stops the run for a person (`needs_human`) instead of rolling
+  back; on the rollback path any verification timeout escalates to
+  `needs_human`.
   URL probes refuse userinfo and query strings in config, do not follow
   redirects, and omit the URL from error details; workflow probes require a run
-  created at or after the rollout merge; and configured probes require two
-  consecutive failures during soak before failing the run (matching `/healthz`;
-  for single-run workflow probes, a failing run remains failing across samples
-  until superseded by a newer passing run).
+  created at or after the rollout merge (on a `continuous-gitops` retry, at or
+  after the start of the retry's `main_ci` step so pre-fix probe runs cannot
+  pass the retry); and configured probes require two consecutive failures during
+  soak before failing the run (matching `/healthz`; for single-run workflow
+  probes, a failing run remains failing across samples until superseded by a
+  newer passing run). At soak end, if any probe or `/healthz` consecutive
+  failure counter is above zero, the soak stays `soaking` to take another
+  confirming sample instead of passing healthy; if a pending failure is still
+  active when the soak reaches twice its planned length (`MaxEndAt`), the soak
+  escalates to `needs_human` rather than passing or extending forever (a
+  flapping probe that alternates fail/pass resets its consecutive counter on a
+  pass while emitting borderline wakes on each failure).
   The supervisor may extend a soak (up to twice its planned length) or fail it,
   never shorten or pass it; under release control
   `POST .../release-promotions/{promoId}/soak-result` answers

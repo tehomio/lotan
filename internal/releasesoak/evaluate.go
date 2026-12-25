@@ -407,8 +407,29 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 		}
 	}
 
-	// 4. End-of-soak evaluation when all enabled signals are readable.
-	if !now.Before(next.EndAt) && !hasMissingData {
+	pendingFailures := pendingFailureSignals(next, cfg.EnabledSignals)
+	hasPendingFailures := len(pendingFailures) > 0
+
+	// After twice the planned length with a pending consecutive failure, escalate
+	// (never pass healthy and never extend past MaxEndAt).
+	if !now.Before(next.MaxEndAt) && hasPendingFailures {
+		reason := fmt.Sprintf("soak reached twice its planned length (%s) with failing signal(s): %s",
+			2*next.PlannedDuration(), strings.Join(pendingFailures, ", "))
+		next.Outcome = OutcomeEscalate
+		next.Reason = reason
+		return next, Decision{
+			Outcome:    OutcomeEscalate,
+			Reason:     reason,
+			Wakes:      wakes,
+			ExtendedBy: extendedBy,
+			EndAt:      next.EndAt,
+			MaxEndAt:   next.MaxEndAt,
+		}
+	}
+
+	// 4. End-of-soak evaluation when all enabled signals are readable and no
+	// signal has an unresolved consecutive failure.
+	if !now.Before(next.EndAt) && !hasMissingData && !hasPendingFailures {
 		if slices.Contains(cfg.EnabledSignals, SignalDrains) {
 			if stalledRepos := stalledDrainRepos(next.Drains); len(stalledRepos) > 0 {
 				reason := "no bead closed or lease completed during soak in repository with workable beads: " + strings.Join(stalledRepos, ", ")
@@ -473,6 +494,8 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 			missing = neverReadSignals
 		}
 		reason = "soaking (waiting on unreadable signal(s): " + joinSignalKinds(missing) + ")"
+	} else if hasPendingFailures && !now.Before(next.EndAt) {
+		reason = "soaking (confirming failing signal(s): " + strings.Join(pendingFailures, ", ") + ")"
 	}
 	return next, Decision{
 		Outcome:    OutcomeSoaking,
@@ -524,6 +547,29 @@ func joinSignalKinds(sigs []SignalKind) string {
 	}
 	slices.Sort(parts)
 	return strings.Join(parts, ", ")
+}
+
+// pendingFailureSignals lists enabled signals whose consecutive-failure count
+// is above zero (below the failure threshold). While non-empty, end-of-soak
+// defers completion to take another sample, escalating if MaxEndAt is reached.
+func pendingFailureSignals(state State, enabled []SignalKind) []string {
+	var out []string
+	if slices.Contains(enabled, SignalServiceHealth) && state.ConsecutiveHealthFailures > 0 {
+		out = append(out, string(SignalServiceHealth))
+	}
+	if slices.Contains(enabled, SignalProbes) {
+		var failingProbes []string
+		for name, count := range state.ConsecutiveProbeFailures {
+			if count > 0 {
+				failingProbes = append(failingProbes, name)
+			}
+		}
+		if len(failingProbes) > 0 {
+			slices.Sort(failingProbes)
+			out = append(out, fmt.Sprintf("%s (%s)", SignalProbes, strings.Join(failingProbes, ", ")))
+		}
+	}
+	return out
 }
 
 // updateProbeFailures updates per-probe consecutive failure counts. For

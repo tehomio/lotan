@@ -983,6 +983,9 @@ func (c *Client) GetPR(ctx context.Context, repo hubstore.Repo, number int) (sup
 	mergeCommit := ""
 	if merged {
 		mergeCommit = w.MergeCommit
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(*w.MergedAt)); err == nil {
+			pr.MergedAt = t.UTC()
+		}
 	}
 	if w.prState() == model.PrOpen {
 		prs := []supervisorforge.PRSummary{pr}

@@ -1342,7 +1342,7 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 		if !r.adoptableRollout(s, repo, n, mergeSHA) {
 			return false
 		}
-		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted")
+		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted", pr.MergedAt)
 	}
 	if !open {
 		r.failStep(s, fmt.Sprintf("rollout pull request %s#%d was closed", repo.HubRepoID, n), true,
@@ -1419,7 +1419,7 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 	if err != nil {
 		r.fail("run %s: re-reading the rollout: %w", r.run.RunID, err)
 	}
-	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged")
+	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged", time.Time{})
 }
 
 // mergeReady reports whether a rollout or rollback pull request can merge
@@ -1475,13 +1475,16 @@ func (r *rcRun) adoptableRollout(s *rcStep, repo hubstore.Repo, n int, mergeSHA 
 	return false
 }
 
-func (r *rcRun) recordRolloutMerge(s *rcStep, repo hubstore.Repo, n int, mergeSHA, how string) bool {
+func (r *rcRun) recordRolloutMerge(s *rcStep, repo hubstore.Repo, n int, mergeSHA, how string, prMergedAt time.Time) bool {
 	mergedAt := r.now
 	if how == "adopted" {
-		// An adopted merge landed before this tick; apply the same 1-minute
-		// slack used for apply-workflow lookups so post-merge probes aren't
-		// filtered out.
-		mergedAt = mergedAt.Add(-time.Minute)
+		if !prMergedAt.IsZero() {
+			mergedAt = prMergedAt.UTC()
+		} else {
+			// Fallback when the forge omitted merged_at on an adopted merge:
+			// apply a 1-minute slack so post-merge probes aren't filtered out.
+			mergedAt = mergedAt.Add(-time.Minute)
+		}
 	}
 	s.detail.RolloutMergeSHA, s.detail.MergedAt = cmp.Or(mergeSHA, how), new(mergedAt)
 	if how == "merged" {
@@ -1593,7 +1596,9 @@ func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
 		}
 		// The first attempt rolls out its planned merge. A retry adopts that
 		// merge again, so its rollout is the default branch head main CI
-		// passed, which carries the run's fixes, applied since the failure.
+		// passed, which carries the run's fixes, with probe cut-off at the
+		// start of the retry's main CI step (never an earlier probe run on
+		// pre-fix code).
 		head, since := merge.detail.LastMerge, cmp.Or(merge.row.UpdatedAt, r.now)
 		if r.run.Attempt > 1 {
 			rollbacks, err := r.earlierSteps(releasecontrol.StepRollback)
@@ -1609,9 +1614,11 @@ func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
 			head = ""
 			if ci := findStep(steps, releasecontrol.StepMainCI); ci != nil {
 				head = ci.detail.HeadSHA
-			}
-			if fixes, err := r.earlierSteps(releasecontrol.StepKind(stepKindFix)); err == nil && len(fixes) > 0 {
-				since = fixes[len(fixes)-1].row.CreatedAt
+				if ci.detail.StartedAt != nil && !ci.detail.StartedAt.IsZero() {
+					since = *ci.detail.StartedAt
+				} else if !ci.row.CreatedAt.IsZero() {
+					since = ci.row.CreatedAt
+				}
 			}
 		}
 		if head == "" {
@@ -1641,7 +1648,7 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 		if !r.adoptableRollout(s, repo, n, mergeSHA) {
 			return false
 		}
-		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted")
+		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted", pr.MergedAt)
 	}
 	if !open {
 		r.failStep(s, fmt.Sprintf("rollout pull request %s#%d was closed", repo.HubRepoID, n), true,
@@ -1683,14 +1690,17 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 		return false
 	}
 	_, mergeSHA, _, _ = r.c.o.Forge.GetPR(r.ctx, repo, n)
-	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged")
+	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged", time.Time{})
 }
 
 // verifyWorkflows verifies a rollout by its apply workflows on the merge
-// commit and the configured probes; not within ReleaseRolloutVerifyTimeout of
-// when verification began (s.detail.VerifySince) is a failed attempt (or failed
-// rollback on the rollback path). Workflow lookups and probe cutoffs still use
-// since (the merge/fix timestamp).
+// commit and the configured probes. Deploy workflows are matched by head SHA
+// alone so a merge or revert discovered late still finds its run. Within
+// ReleaseRolloutVerifyTimeout of when verification began (s.detail.VerifySince):
+// a definite probe failure past the limit fails the step for diagnosis/rollback,
+// while timing out on missing data alone (no definite failure) stops for a
+// person (needs_human) without rolling back. Probe cutoffs still use since
+// (the merge or retry main-CI timestamp).
 func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since time.Time) {
 	if s.detail.VerifySince == nil {
 		s.detail.VerifySince = new(r.now)
@@ -1699,17 +1709,22 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 		}
 	}
 	verifySince := *s.detail.VerifySince
-	waitOrTimeout := func(why string) {
+	waitOrTimeout := func(why string, definiteFailure bool) {
 		if !verifySince.IsZero() && r.now.Sub(verifySince) >= ReleaseRolloutVerifyTimeout {
-			r.diagnose(s, fmt.Sprintf("rollout verification did not pass within %s (%s)", ReleaseRolloutVerifyTimeout, why))
+			if definiteFailure {
+				r.diagnose(s, fmt.Sprintf("rollout verification did not pass within %s (%s)", ReleaseRolloutVerifyTimeout, why))
+				return
+			}
+			r.failStep(s, fmt.Sprintf("rollout verification timed out after %s on missing data (%s)", ReleaseRolloutVerifyTimeout, why), true,
+				releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: why})
 			return
 		}
 		r.wait(s, why)
 	}
 	for _, wf := range r.pol.rolloutWorkflows(r.archetype()) {
-		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{Since: since.Add(-time.Minute)})
+		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{})
 		if err != nil {
-			waitOrTimeout(wf + ": " + scrubError(err))
+			waitOrTimeout(wf+": "+scrubError(err), false)
 			return
 		}
 		var mine []github.WorkflowRun
@@ -1719,13 +1734,13 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 			}
 		}
 		if len(mine) == 0 {
-			waitOrTimeout("waiting for " + wf + " on " + shortSHA(sha))
+			waitOrTimeout("waiting for "+wf+" on "+shortSHA(sha), false)
 			return
 		}
 		switch outcome, _ := ciOutcome(mine[:1]); outcome {
 		case releasecontrol.CISuccess:
 		case releasecontrol.CIPending:
-			waitOrTimeout(wf + " is running on " + shortSHA(sha))
+			waitOrTimeout(wf+" is running on "+shortSHA(sha), false)
 			return
 		default:
 			r.diagnose(s, fmt.Sprintf("%s failed on %s (%s)", wf, shortSHA(sha), outcome))
@@ -1738,20 +1753,20 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 		res, err := p.RunProbes(probeCtx)
 		for _, pr := range res {
 			if !pr.OK {
-				waitOrTimeout("probe " + pr.Name + " is not good yet: " + pr.Detail)
+				waitOrTimeout("probe "+pr.Name+" is not good yet: "+pr.Detail, true)
 				return
 			}
 		}
 		if err != nil {
-			waitOrTimeout("probes: " + scrubError(err))
+			waitOrTimeout("probes: "+scrubError(err), false)
 			return
 		}
 		if len(res) == 0 {
-			waitOrTimeout("probes: probe reader returned no probe readings")
+			waitOrTimeout("probes: probe reader returned no probe readings", false)
 			return
 		}
 	} else if needProbes {
-		waitOrTimeout("probes: no probe reader is configured")
+		waitOrTimeout("probes: no probe reader is configured", false)
 		return
 	}
 	r.succeed(s)
@@ -1979,7 +1994,7 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		r.diagnose(s, "the soak failed: "+state.Reason)
 	case releasesoak.OutcomeEscalate:
 		r.recordSoakFailed(state.Reason)
-		r.failStep(s, "the soak escalated: "+state.Reason, true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "soak data missing for twice its length"})
+		r.failStep(s, "the soak escalated: "+state.Reason, true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: cmp.Or(state.Reason, "soak reached twice its planned length")})
 	default:
 		r.wait(s, fmt.Sprintf("soaking until %s", state.EndAt.UTC().Format(time.RFC3339)))
 	}
