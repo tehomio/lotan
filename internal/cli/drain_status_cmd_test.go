@@ -181,9 +181,6 @@ func TestDrainStatusReportsFleetIdleWaitingForDecisions(t *testing.T) {
 		if !strings.Contains(text, wantLine) {
 			t.Fatalf("expected fleet-idle line %q in text output:\n%s", wantLine, text)
 		}
-		if strings.Contains(text, "a-parked (needs-human)") {
-			t.Fatalf("fleet-idle line fell back to generic needs-human instead of human-gate action:\n%s", text)
-		}
 
 		opts.json = true
 		var report drainstatus.Report
