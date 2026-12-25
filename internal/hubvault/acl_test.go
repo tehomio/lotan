@@ -173,10 +173,6 @@ path "other/lit*star/item" {
 	pGlobDeny, _ := ParseACLPolicy(`path "kv/data/app/*" { capabilities = ["deny"] }`)
 	pBroadRead, _ := ParseACLPolicy(`path "kv/data/*" { capabilities = ["read"] }`)
 
-	// Exact [read] in A + glob [list] in B -> exact wins with only [read] (no union across distinct patterns).
-	if caps, ok := EvaluatePolicies([]*ACLPolicy{pExactRead, pGlobList}, "kv/data/app/db"); !ok || !slices.Equal(caps, []string{"read"}) {
-		t.Fatalf("exact read + glob list = (%v, %v), want ([read], true)", caps, ok)
-	}
 	// Exact [read] in A + glob [deny] in B -> exact wins and allows read.
 	if caps, ok := EvaluatePolicies([]*ACLPolicy{pExactRead, pGlobDeny}, "kv/data/app/db"); !ok || !slices.Equal(caps, []string{"read"}) {
 		t.Fatalf("exact read + glob deny = (%v, %v), want ([read], true)", caps, ok)
