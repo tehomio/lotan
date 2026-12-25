@@ -634,8 +634,8 @@ func ParkAwaitsOwner(p UnblockParked) bool {
 }
 
 // ParkedNeedsHumanWake builds the WakeParkedNeedsHuman escalate wake for a
-// parked bead awaiting an owner decision. Both UnblockFlow and hubdispatch's
-// immediate park fast path use this builder so their dedup keys match.
+// parked bead awaiting an owner decision. It is the shared builder for
+// UnblockFlow and any immediate park fast path so their dedup keys match.
 func ParkedNeedsHumanWake(clientID, repo string, p UnblockParked) WakeException {
 	why := Scrub(p.Reason, 256)
 	summary := fmt.Sprintf("parked bead %s needs human decision", p.Bead)

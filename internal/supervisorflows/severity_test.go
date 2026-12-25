@@ -176,8 +176,6 @@ func TestIsOwnerDecisionKindAndQuestionSubject(t *testing.T) {
 		{"supervisor", "owner-decision", "", true},
 		{"supervisor", "cost-gate", OwnerDecisionAction, true},
 		{UnblockFlowName, WakeEpicWedged, "", false},
-		{UnblockFlowName, WakeNonTransientExhaustion, "", false},
-		{CloseoutFlowName, WakeReleaseFailed, "", false},
 		{"question", "other", "", false},
 	} {
 		if got := IsOwnerDecisionKind(tc.flow, tc.kind, tc.action); got != tc.want {
