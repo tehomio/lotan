@@ -1,6 +1,7 @@
 // The Supervisors list and the /supervisors/:id workstation: Delete on stale
 // supervisors, the fleet's active Release Please pull requests beside the
-// release-pr-merge approval cards, the two-column layout (Drains-first tabbed primary column with
+// release-pr-merge approval cards, wake counters and the deploy approval
+// tier (never_blanket or blanket-eligible), the two-column layout (Drains-first tabbed primary column with
 // Chat & wakes on demand beside a sticky rail), safe Markdown chat that
 // follows the end with "Jump to latest", the Cmd/Ctrl+Enter composer,
 // dialog-confirmed controls, the dangerous deploy badge, and escalations split
@@ -424,6 +425,85 @@ test.describe("supervisors list", () => {
     hub.supervisors[0] = { ...hub.supervisors[0], credentialRole: "supervisor" };
     await hub.emit(page, "supervisors", { supervisors: hub.supervisors });
     await expect(page.getByText("Admin token")).toHaveCount(0);
+  });
+});
+
+// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
+test.describe("wake counters and deploy approval tiers", () => {
+  test("counts each supervisor's wakes and badges a never_blanket deploy card apart from a routine one", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    hub.supervisors[0] = { ...hub.supervisors[0], wakesDelivered: 1_204, wakesSkipped: 3, wakesDropped: 1 };
+    hub.supervisors[1] = { ...hub.supervisors[1], wakesDelivered: 87, wakesSkipped: 0, wakesDropped: 0 };
+    const card = (approvalId: string, adapter: string, over: Partial<ServerApproval> = {}): ServerApproval => ({
+      approvalId,
+      hubRepoId: "tehomio/tevel",
+      kind: "deploy",
+      targetRef: `tevel-${adapter}`,
+      summary: `Deploy ${adapter} for tevel-${adapter}`,
+      details: {
+        adapter,
+        bead: `tevel-${adapter}`,
+        commit: "c0ffee0123456789c0ffee0123456789c0ffee01",
+        changedFiles: [`terraform/${adapter}/main.tf`],
+        dangerous: false,
+        callout: "",
+      },
+      status: "pending",
+      decidedBy: "",
+      decisionNote: "",
+      createdAt: before(300),
+      ...over,
+    });
+    const refusal = (approvalId: string, why: string) => ({
+      auditId: `a-${approvalId}`,
+      at: before(310),
+      actorRole: "supervisor",
+      actorName: "lotan-supervisor",
+      actorTokenId: "",
+      hubRepoId: "tehomio/tevel",
+      action: "deploy.exec",
+      target: approvalId,
+      outcome: "denied",
+      reason: `hubdeploy: deploy requires an approved approval (${why}; approval is "pending")`,
+      detail: { approvalId, approval: "pending" },
+    });
+    hub
+      .on("GET", "/api/v1/approvals", {
+        json: { approvals: [card("ap-vault", "vault-prod"), card("ap-dns", "dns")] },
+      })
+      .on("GET", "/api/v1/audit", (req) => ({
+        json: {
+          entries:
+            req.search.get("action") === "deploy.exec"
+              ? [refusal("ap-vault", "never_blanket: requires per-run RoleAdmin approval"), refusal("ap-dns", "adapter requires approval")]
+              : [],
+        },
+      }));
+    await page.goto("/supervisors");
+
+    const wakes = page.getByRole("article", { name: "control-01" }).getByRole("list", { name: "Wakes" });
+    await expect(wakes.getByRole("listitem")).toHaveText(["1,204 delivered", "3 skipped", "1 dropped"]);
+    await expect(page.getByRole("article", { name: "ci-runner" }).getByRole("list", { name: "Wakes" }).getByRole("listitem")).toHaveText([
+      "87 delivered",
+      "0 skipped",
+      "0 dropped",
+    ]);
+
+    const vault = page.getByRole("article").filter({ hasText: "Deploy vault-prod for tevel-vault-prod" });
+    await expect(vault).toContainText("never_blanket · per-run approval");
+    await expect(vault).toContainText("blanket deploy authorization does not apply");
+    await expect(vault).toContainText("terraform/vault-prod/main.tf");
+    const dns = page.getByRole("article").filter({ hasText: "Deploy dns for tevel-dns" });
+    await expect(dns).toContainText("blanket-eligible");
+    await expect(dns).not.toContainText("never_blanket");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisors-wakes-deploy-tiers");
+    await snap(page, testInfo, "supervisors-wakes-deploy-tiers");
+
+    await page.goto("/supervisors/sup-1");
+    await expect(page.getByRole("list", { name: "Wakes" })).toContainText("1 dropped");
+    await expectAccessible(page, testInfo, "supervisor-workstation-wakes");
+    await snap(page, testInfo, "supervisor-workstation-wakes");
   });
 });
 

@@ -1930,13 +1930,25 @@ action disabled.
   pending approvals, a sev1 badge and needs-you count from
   `needsYouEscalations`, a neutral digest count from `digestEscalations`,
   quiet neutral parked and triaging counts from `parkedEscalations` and
-  `triagingEscalations` when non-zero, and in-flight subagents). The
+  `triagingEscalations` when non-zero, and in-flight subagents), and its server
+  wake counters (`wakesDelivered`, `wakesSkipped`, `wakesDropped`) as
+  `N delivered`, `N skipped` (warning tone once non-zero) and `N dropped`
+  (danger tone once non-zero), also shown under the workstation heading. The
   Supervisors navigation badge counts only `needsYouEscalations`: no worker
   question, approval, digest, parked or triaging escalation raises it. A stale supervisor offers Delete
   (`DELETE /api/v1/supervisors/{id}`). Beside pending approvals, a fleet-wide
   **Active release PRs** panel lists tracked Release Please PRs across
   repositories (`GET /api/v1/release-prs`, live-updated on `release-prs` SSE;
-  hidden when none are tracked). Pending `release-pr-merge` approval cards show
+  hidden when none are tracked). A pending server-held `deploy` card shows its
+  adapter, bead, commit, blast-radius callout and changed files, a solid danger
+  badge when dangerous, and its approval tier: a solid
+  `never_blanket · per-run approval` (or `never_unattended`) badge with a note
+  that blanket deploy authorization does not apply, or a quiet
+  `blanket-eligible` badge. The tier comes from the card's details
+  (`neverBlanket`) or, failing that, from the hub's `deploy.exec` audit
+  refusal of that card's deploy, which cites
+  `never_blanket: requires per-run RoleAdmin approval`; without either the card
+  shows no tier. Pending `release-pr-merge` approval cards show
   the pinned PR, component, version, bump kind, and head SHA; a
   `release-plan-approve` card shows the plan, its train kind (`patch`,
   `batchable`, `solo`), risk score and reasons, target version and admitted
@@ -1953,7 +1965,9 @@ action disabled.
   cards link to the repository's Releases tab when a loop on it is
   registered. The action audit log's filter offers the `release_plan.*`,
   `release_qual.*`, `release_promo.*` and `release_run.*` actions and
-  re-fetches on `release-pipeline` and `release-runs` events.
+  re-fetches on `release-pipeline` and `release-runs` events, and also offers
+  `deploy.ci_claim`, `deploy.ci_result` and the `drain.*` actions
+  (`drain.add`, `drain.remove`, `drain.hold`, `drain.unhold`).
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
   `GET /api/v1/supervisors/{id}/events`, keeps its place while you read
@@ -2009,7 +2023,17 @@ action disabled.
   **Return to supervisor** (both behind a confirmation dialog) updated live on
   `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and nine tabs:
+  + `release-prs` SSE, hidden when none are tracked), a **CI deploy jobs** panel
+  above it for the repository's five most recent CI-brokered
+  (`github_workflow`) deploy jobs (their ids come from `deploy.exec` audit rows,
+  each read through `GET /api/v1/repos/{hubRepoId}/deploy-jobs/{jobId}`; status
+  `dispatched`, `running`, `succeeded`, `failed`, `expired` or `voided` with an
+  icon and its word, the approval tier badge, adapter and target, workflow
+  file and ref, bead, commit, lock key, claim deadline, the claiming run linked
+  to GitHub Actions, the reported Terraform plan counts and result summary;
+  re-read on approvals, deploy-auth and release-train events, on a reconnect,
+  every 15 s while a job is dispatched or running, and on Refresh; hidden when
+  there is none or the audit log is refused), and nine tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -2025,7 +2049,14 @@ action disabled.
     `leases` events and on a reconnect, with Retry on a failed load) with
     active drains shown by default and any done/closed drains collapsed behind
     a `Completed (n)` toggle, their progress, closeout stage, Add drain, Remove
-    and `no-auto` Allow, and the tab badge counts the active ones. Each drain
+    and `no-auto` Allow, and the tab badge counts the active ones. A drain
+    whose closeout an admin holds (`holdCloseout`) shows a `closeout held`
+    pill with a lock icon and a callout with who holds it and why
+    (`heldBy`, `holdReason`). Each active or held shared drain offers **Hold**
+    (with an optional reason) or **Unhold**, each behind a confirmation dialog,
+    sending `PUT /api/v1/repos/{hubRepoId}/drains/{beadId}/hold`
+    `{"holdCloseout","reason"}`; the hub refuses anyone but an admin, and the
+    refusal shows in the dialog. A standalone drain's hold is shown read-only. Each drain
     row (shared or standalone) shows a `wedged` danger pill with its visible
     `wedgedReason`, the `post-merge`, `blocked` and `needs-human` ids, and the
     closeout stage with its pull-request, release pull-request and release-run

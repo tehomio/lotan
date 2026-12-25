@@ -12,6 +12,8 @@ import {
   activeHubDrains,
   CloseoutLinks,
   closeoutTone,
+  HoldPill,
+  HoldReason,
   Ids,
   isWaiting,
   isWedged,
@@ -103,6 +105,7 @@ function DrainItem({ d }: { d: DrainView }) {
           <span className={cx("min-w-0 font-medium break-words", done && "text-muted")}>{d.title}</span>
           <Pill tone="neutral">{d.kind}</Pill>
           <Pill tone="neutral">{d.status}</Pill>
+          {d.holdCloseout && <HoldPill />}
           {waiting && <WaitingPill />}
           {wedged && <WedgedPill />}
           {done && (
@@ -132,6 +135,11 @@ function DrainItem({ d }: { d: DrainView }) {
           <Ids label="No-auto" ids={d.noAuto ?? []} />
           <Ids label="Post-merge" ids={d.postMerge ?? []} />
         </dl>
+        {d.holdCloseout && (
+          <div className="mt-2">
+            <HoldReason reason={d.holdReason} />
+          </div>
+        )}
         {waiting && (
           <div className="mt-2">
             <WaitingOn beadId={d.id} blockers={d.waitingOn ?? []} />

@@ -1,9 +1,10 @@
-// A hub repository's shared drains: the row (progress, closeout stage, no-auto
+// A hub repository's shared drains: the row (progress, closeout stage, the
+// admin's closeout hold with its reason and confirmed Hold/Unhold, no-auto
 // Allow, Remove), the Add drain and manual Allow forms, and the GET
 // /api/v1/repos/{id}/drains load that re-fetches on drains/leases events and
 // on a reconnect. The Overview's shared-repository panels and a worker-mode
 // repository's Closed & drains tab both render them.
-import { Check, ChevronRight, ExternalLink, Hourglass, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, Hourglass, Lock, LockOpen, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -160,6 +161,85 @@ export function WedgedReason({ reason }: { reason: string }) {
 }
 
 /**
+ * The closeout-hold pill a held drain carries in its header: a lock icon and
+ * the words, so it reads without color.
+ */
+export function HoldPill() {
+  return (
+    <Pill tone="warn" title="An admin holds this drain's closeout: its children still build">
+      <Lock aria-hidden="true" className="size-3" />
+      closeout held
+    </Pill>
+  );
+}
+
+/** Why a held drain's closeout waits, and who holds it. */
+export function HoldReason({ reason, heldBy }: { reason?: string; heldBy?: string }) {
+  return (
+    <p className="m-0 rounded-md border border-warn/45 bg-warn-tint px-2.5 py-1.5 text-xs break-words text-fg">
+      <span className="font-semibold text-warn">Closeout held{heldBy ? ` by ${heldBy}` : ""}:</span>{" "}
+      {reason || <span className="text-muted">no reason given</span>}
+      <span className="text-muted"> · Children keep building; acceptance, merge and closeout wait for Unhold.</span>
+    </p>
+  );
+}
+
+/**
+ * The admin's confirmed Hold (with an optional reason) or Unhold of a shared
+ * drain's closeout. The hub refuses anyone but an admin; the refusal shows in
+ * the dialog.
+ */
+export function DrainHoldControl({ drain, held, onChanged }: { drain: HubDrainEntry; held: boolean; onChanged: () => void }) {
+  return held ? (
+    <ConfirmDialog
+      tone="primary"
+      trigger={
+        <Button variant="secondary" size="sm" aria-label={`Unhold closeout of ${drain.beadId}`}>
+          <LockOpen aria-hidden="true" className="size-3.5" />
+          Unhold
+        </Button>
+      }
+      title={`Release the closeout hold on ${drain.beadId}?`}
+      description={
+        <>
+          The hub resumes acceptance, merge and closeout of <span className="font-mono text-fg">{drain.beadId}</span> once
+          its work is done. Admin only.
+        </>
+      }
+      confirmLabel="Unhold closeout"
+      onConfirm={async () => {
+        await api.setHubDrainHold(drain.hubRepoId, drain.beadId, false);
+        onChanged();
+      }}
+    />
+  ) : (
+    <ConfirmDialog
+      tone="primary"
+      trigger={
+        <Button variant="ghost" size="sm" aria-label={`Hold closeout of ${drain.beadId}`}>
+          <Lock aria-hidden="true" className="size-3.5" />
+          Hold
+        </Button>
+      }
+      title={`Hold the closeout of ${drain.beadId}?`}
+      description={
+        <>
+          Its children keep building, but the hub holds acceptance, merge and closeout of{" "}
+          <span className="font-mono text-fg">{drain.beadId}</span> until an admin releases the hold. The supervisor cannot
+          lift it. Admin only.
+        </>
+      }
+      reasonLabel="Reason"
+      confirmLabel="Hold closeout"
+      onConfirm={async (reason) => {
+        await api.setHubDrainHold(drain.hubRepoId, drain.beadId, true, reason);
+        onChanged();
+      }}
+    />
+  );
+}
+
+/**
  * One hub repository's shared drains (GET /api/v1/repos/{id}/drains), re-fetched
  * on every drains or leases event and on a reconnect. drains stays null until
  * the first load lands; an empty hubRepoId loads nothing.
@@ -237,7 +317,10 @@ function NoAutoChip({ repoId, bead, onAllowed }: { repoId: string; bead: string;
   );
 }
 
-/** One shared drain: progress, closeout stage, Remove and the no-auto beads waiting for an Allow. */
+/**
+ * One shared drain: progress, closeout stage, its closeout hold (badge, reason
+ * and Hold/Unhold), Remove and the no-auto beads waiting for an Allow.
+ */
 export function SharedDrainRow({
   drain,
   onChanged,
@@ -262,6 +345,9 @@ export function SharedDrainRow({
   const blocked = p?.blocked ?? [];
   const needsHuman = p?.needsHuman ?? [];
   const links = Boolean(closeout?.prUrl || closeout?.releasePrUrl || closeout?.releaseRunUrl || closeout?.releaseTag);
+  // The hub's stored hold is the source; the measured view mirrors it.
+  const held = Boolean(drain.holdCloseout ?? p?.holdCloseout);
+  const holdReason = drain.holdReason || p?.holdReason || "";
   return (
     <li className={cx("flex flex-col gap-2 py-3", inset)}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -269,6 +355,7 @@ export function SharedDrainRow({
           <span className="font-mono text-[0.8125rem] font-medium">{drain.beadId}</span>
           <Pill tone="neutral">{drain.kind}</Pill>
           {p?.title && <span className="min-w-0 truncate text-sm">{p.title}</span>}
+          {held && <HoldPill />}
           {waiting && <WaitingPill />}
           {wedged && <WedgedPill />}
           {closeout && (
@@ -289,6 +376,7 @@ export function SharedDrainRow({
           ) : (
             <span className="flex-1 text-xs text-muted">no tracker read</span>
           )}
+          {(held || isHubDrainActive(drain)) && <DrainHoldControl drain={drain} held={held} onChanged={onChanged} />}
           <ConfirmDialog
             trigger={
               <Button variant="ghost" size="sm" aria-label={`Remove drain ${drain.beadId}`} className="hover:text-danger">
@@ -296,7 +384,11 @@ export function SharedDrainRow({
               </Button>
             }
             title={`Remove the drain on ${drain.beadId}?`}
-            description="The hub stops dispatching its beads; leases already running finish. Its no-auto allowances end with it."
+            description={
+              held
+                ? "The hub stops dispatching its beads; leases already running finish. Its no-auto allowances end with it. Its closeout is held: only an admin may remove it."
+                : "The hub stops dispatching its beads; leases already running finish. Its no-auto allowances end with it."
+            }
             confirmLabel="Remove drain"
             onConfirm={async () => {
               await api.removeHubDrain(drain.hubRepoId, drain.beadId);
@@ -305,6 +397,7 @@ export function SharedDrainRow({
           />
         </div>
       </div>
+      {held && <HoldReason reason={holdReason} heldBy={drain.heldBy} />}
       {waiting && <WaitingOn beadId={drain.beadId} blockers={p?.waitingOn ?? []} />}
       {wedged && p?.wedgedReason && <WedgedReason reason={p.wedgedReason} />}
       {(postMerge.length > 0 || blocked.length > 0 || needsHuman.length > 0) && (

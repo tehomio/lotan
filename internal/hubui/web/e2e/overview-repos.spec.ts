@@ -4,7 +4,8 @@
 // (Clear exhausted, Kill pane, Add drain, quick Drain), inline research
 // findings, the release-train panel's held pull requests, the tracked Release
 // Please pull requests, the Dependencies tab and the blanket deploy
-// authorization (grant, countdown, deploy-hold callout, revoke). Screen data lives here; builders come from ./fixtures. Runs in
+// authorization (grant, countdown, deploy-hold callout, revoke), a shared
+// drain's confirmed closeout Hold/Unhold and the CI deploy jobs panel. Screen data lives here; builders come from ./fixtures. Runs in
 // desktop/mobile x dark/light projects (playwright.config.ts).
 import {
   before,
@@ -1269,5 +1270,161 @@ test.describe("deploy authorization", () => {
     await expect(confirm).toBeHidden();
     await expect(cardPanel.getByText("No expiry", { exact: true })).toBeVisible();
     expect(sent[`PUT ${HUB_REPO_PATH}/deploy-auth`]).toEqual([{ noExpiry: true }]);
+  });
+});
+
+// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
+test.describe("drain holds and CI deploy jobs", () => {
+  test("a held shared drain shows its hold badge and reason, and Unhold and Hold each ask in an accessible dialog", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    let drains: HubDrainEntry[] = sharedDrains().map((d) =>
+      d.beadId === "atlas-e1" ? { ...d, holdCloseout: true, holdReason: "apply vault/prod before closeout", heldBy: "aaron" } : d,
+    );
+    hub
+      .on("GET", `${HUB_REPO_PATH}/drains`, () => ({ json: { hubRepoId: HUB_REPO, drains } }))
+      .on("PUT", /\/drains\/[^/]+\/hold$/, (req) => {
+        record(sent, req);
+        const bead = decodeURIComponent(req.path.split("/").at(-2)!);
+        const body = req.body as { holdCloseout: boolean; reason?: string };
+        drains = drains.map((d) =>
+          d.beadId === bead
+            ? { ...d, holdCloseout: body.holdCloseout, holdReason: body.reason ?? "", heldBy: body.holdCloseout ? "dashboard" : "" }
+            : d,
+        );
+        return { json: drains.find((d) => d.beadId === bead) };
+      });
+    await page.goto("/repos/w01/drains");
+
+    const panel = page.getByRole("region", { name: /^Shared drains/ });
+    const held = panel.getByRole("listitem").filter({ hasText: "Tile cache rewrite" });
+    await expect(held.getByText("closeout held", { exact: true })).toBeVisible();
+    await expect(held.getByText("Closeout held by aaron:")).toBeVisible();
+    await expect(held.getByText("apply vault/prod before closeout")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains-held");
+    await snap(page, testInfo, "repo-worker-drains-held");
+
+    const unhold = held.getByRole("button", { name: "Unhold closeout of atlas-e1" });
+    await unhold.click();
+    const dialog = page.getByRole("alertdialog", { name: "Release the closeout hold on atlas-e1?" });
+    await expect(dialog).toContainText("Admin only.");
+    await expectAccessible(page, testInfo, "drain-unhold-dialog");
+    await snapViewport(page, testInfo, "drain-unhold-dialog");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(unhold).toBeFocused();
+    expect(sent[`PUT ${HUB_REPO_PATH}/drains/atlas-e1/hold`]).toBeUndefined();
+
+    await unhold.click();
+    await dialog.getByRole("button", { name: "Unhold closeout" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent[`PUT ${HUB_REPO_PATH}/drains/atlas-e1/hold`]).toEqual([{ holdCloseout: false }]);
+    await hub.emit(page, "drains", { hubRepoId: HUB_REPO });
+    await expect(held.getByText("closeout held", { exact: true })).toHaveCount(0);
+
+    // Hold the wedged atlas-e3 with a reason.
+    const wedged = panel.getByRole("listitem").filter({ hasText: "Edge cache rollout" });
+    await wedged.getByRole("button", { name: "Hold closeout of atlas-e3" }).click();
+    const hold = page.getByRole("alertdialog", { name: "Hold the closeout of atlas-e3?" });
+    await hold.getByLabel(/Reason/).fill("wait for the CDN cutover window");
+    await expectAccessible(page, testInfo, "drain-hold-dialog");
+    await snapViewport(page, testInfo, "drain-hold-dialog");
+    await hold.getByRole("button", { name: "Hold closeout" }).click();
+    await expect(hold).toBeHidden();
+    expect(sent[`PUT ${HUB_REPO_PATH}/drains/atlas-e3/hold`]).toEqual([{ holdCloseout: true, reason: "wait for the CDN cutover window" }]);
+    await hub.emit(page, "drains", { hubRepoId: HUB_REPO });
+    await expect(wedged.getByText("closeout held", { exact: true })).toBeVisible();
+    await expect(wedged.getByText("wait for the CDN cutover window")).toBeVisible();
+  });
+
+  test("the repository page follows its CI deploy jobs with their status, approval tier and result", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    const floorReason =
+      'hubdeploy: deploy requires an approved approval (never_blanket: requires per-run RoleAdmin approval; approval is "pending")';
+    const entry = (over: Record<string, unknown>) => ({
+      auditId: "a1",
+      at: before(600),
+      actorRole: "supervisor",
+      actorName: "lotan-supervisor",
+      actorTokenId: "",
+      hubRepoId: HUB_REPO,
+      action: "deploy.exec",
+      target: "atlas-d1",
+      outcome: "ok",
+      reason: "",
+      detail: {},
+      ...over,
+    });
+    const job = (over: Record<string, unknown>) => ({
+      jobId: "job-vault",
+      adapter: "vault-prod",
+      hubRepoId: HUB_REPO,
+      bead: "atlas-d1",
+      deploySha: "c0ffee0123456789c0ffee0123456789c0ffee01",
+      status: "running",
+      workflowRepo: "tehomio/tevel",
+      workflowFile: "deploy-vault.yml",
+      workflowRef: "main",
+      target: "vault/prod",
+      lockKey: "tf-vault-prod",
+      dispatchedAt: before(540),
+      claimDeadline: before(-360),
+      updatedAt: before(480),
+      claim: { runId: "123456", repository: "tehomio/tevel", workflowRef: "tehomio/tevel/.github/workflows/deploy-vault.yml@refs/heads/main", claimedAt: before(480) },
+      ...over,
+    });
+    hub
+      .on("GET", "/api/v1/audit", (req) => ({
+        json: {
+          entries:
+            req.search.get("action") === "deploy.exec" && req.search.get("hub_repo_id") === HUB_REPO
+              ? [
+                  entry({ auditId: "a3", at: before(120), target: "dns", detail: { adapter: "dns", jobId: "job-dns", dispatched: true } }),
+                  entry({ auditId: "a2", detail: { adapter: "vault-prod", approvalId: "ap-vault", jobId: "job-vault", dispatched: true } }),
+                  entry({ outcome: "denied", at: before(900), reason: floorReason, detail: { adapter: "vault-prod", approvalId: "ap-vault" } }),
+                ]
+              : [],
+        },
+      }))
+      .on("GET", `${HUB_REPO_PATH}/deploy-jobs/job-vault`, { json: job({}) })
+      .on("GET", `${HUB_REPO_PATH}/deploy-jobs/job-dns`, {
+        json: job({
+          jobId: "job-dns",
+          adapter: "dns",
+          bead: "",
+          target: "dns",
+          lockKey: "",
+          workflowFile: "deploy-dns.yml",
+          status: "failed",
+          dispatchedAt: before(180),
+          updatedAt: before(60),
+          claim: { runId: "123460", repository: "tehomio/tevel", workflowRef: "", claimedAt: before(170) },
+          result: {
+            status: "failed",
+            summary: "terraform apply failed: cloudflare_record.www already exists",
+            plan: { add: 1, change: 0, destroy: 0 },
+            reportedAt: before(60),
+          },
+        }),
+      });
+    await page.goto("/repos/w01");
+
+    const panel = page.getByRole("region", { name: /CI deploy jobs/ });
+    const rows = panel.getByRole("listitem");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText("Failed");
+    await expect(rows.nth(0)).toContainText("Plan: 1 to add, 0 to change, 0 to destroy");
+    await expect(rows.nth(0)).toContainText("terraform apply failed: cloudflare_record.www already exists");
+    await expect(rows.nth(0)).not.toContainText("never_blanket");
+    await expect(rows.nth(1)).toContainText("Running");
+    await expect(rows.nth(1)).toContainText("never_blanket · per-run approval");
+    await expect(rows.nth(1)).toContainText("tf-vault-prod");
+    await expect(rows.nth(1).getByRole("link", { name: /#123456/ })).toHaveAttribute(
+      "href",
+      "https://github.com/tehomio/tevel/actions/runs/123456",
+    );
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-ci-deploy-jobs");
+    await snap(page, testInfo, "repo-ci-deploy-jobs");
   });
 });

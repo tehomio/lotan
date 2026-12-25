@@ -96,6 +96,12 @@ export interface SupervisorInfo {
   digestEscalations?: number;
   /** Role of the credential the supervisor authenticated with ("supervisor" or "admin"); empty or absent when unknown. */
   credentialRole?: string;
+  /** Server wakes the supervisor acknowledged as handled; absent from older hubs. */
+  wakesDelivered?: number;
+  /** Server wakes the supervisor acknowledged but skipped or handled degraded; absent from older hubs. */
+  wakesSkipped?: number;
+  /** Server wakes that never reached the supervisor or got no acknowledgement; absent from older hubs. */
+  wakesDropped?: number;
 }
 
 export interface SupervisorList {
@@ -191,6 +197,10 @@ export interface DrainView {
   wedgedReason?: string;
   /** Unfinished blockers of the drain's own epic; nothing is workable while any remains. */
   waitingOn?: DrainBlocker[];
+  /** An admin parked the epic's closeout: children still build, acceptance, merge and closeout wait. */
+  holdCloseout?: boolean;
+  /** Why the closeout is held; empty when not held. */
+  holdReason?: string;
 }
 
 export interface RunTerminal {
@@ -698,6 +708,72 @@ export interface HubDrainEntry {
   closeoutFails: number;
   /** Live scope progress; unset when the tracker is unreachable. */
   progress: DrainView | null;
+  /** An admin parked the epic's closeout (absent from older hubs). */
+  holdCloseout?: boolean;
+  /** Why the closeout is held; empty when not held. */
+  holdReason?: string;
+  /** Who set the closeout hold; empty when not held. */
+  heldBy?: string;
+}
+
+/** The body of PUT /api/v1/repos/{repoId}/drains/{beadId}/hold (admin only). */
+export interface HubDrainHoldRequest {
+  holdCloseout: boolean;
+  /** Why the closeout is held, at most 256 bytes. */
+  reason?: string;
+}
+
+// CI-brokered deploy jobs (GET /api/v1/repos/{repoId}/deploy-jobs/{jobId}): a
+// github_workflow deploy adapter dispatches a GitHub Actions workflow that
+// claims the job and reports its result with an OIDC token.
+
+/** Where a CI deploy job stands. */
+export type DeployJobStatus = "dispatched" | "running" | "succeeded" | "failed" | "expired" | "voided";
+
+/** The workflow run that claimed a CI deploy job. */
+export interface DeployJobClaim {
+  runId: string;
+  runAttempt?: string;
+  repository: string;
+  workflowRef: string;
+  actor?: string;
+  claimedAt: string;
+}
+
+/** A Terraform plan's counts and resource addresses (never values). */
+export interface DeployJobPlan {
+  add: number;
+  change: number;
+  destroy: number;
+  addresses?: string[];
+}
+
+/** A CI deploy job's reported outcome. */
+export interface DeployJobResult {
+  status: string;
+  summary?: string;
+  plan?: DeployJobPlan | null;
+  reportedAt: string;
+}
+
+/** One CI deploy job as the hub reads it back (never its nonce). */
+export interface DeployJobView {
+  jobId: string;
+  adapter: string;
+  hubRepoId: string;
+  bead?: string;
+  deploySha?: string;
+  status: DeployJobStatus | (string & {});
+  workflowRepo: string;
+  workflowFile: string;
+  workflowRef: string;
+  target: string;
+  lockKey?: string;
+  dispatchedAt: string;
+  claimDeadline: string;
+  updatedAt: string;
+  claim?: DeployJobClaim | null;
+  result?: DeployJobResult | null;
 }
 
 export interface HubDrainList {

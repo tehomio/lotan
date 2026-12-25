@@ -1,6 +1,7 @@
 // One repository (client): a compact header with its metadata, the stale
 // banner (with Forget), the release-train panel, the blanket deploy
-// authorization (grant, countdown, revoke), the Release Please pull
+// authorization (grant, countdown, revoke), the recent CI-brokered deploy
+// jobs with their live status and approval tier, the Release Please pull
 // requests the hub tracks, and the route-backed section tabs with count
 // badges, Releases among them (the release pipeline's plan, RC qualification
 // and promotion rings). A hub-managed repository's one GET /release-train feeds the panel,
@@ -15,6 +16,7 @@ import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
 import { DeployAuthPanel } from "../components/DeployAuthPanel";
+import { DeployJobsPanel } from "../components/DeployJobs";
 import { ForgetClient, hubRepoAnchor } from "./Overview";
 import { activeHubDrains, drainNeedsPerson, hubDrainNeedsPerson, useHubDrains } from "./SharedDrains";
 import { ActiveWork } from "./ActiveWork";
@@ -950,6 +952,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
           }}
         />
       )}
+      {hubRepoId && <DeployJobsPanel hubRepoId={hubRepoId} />}
       {hubRepoId && (
         <ReleasePRsPanel
           prs={releasePRs.prs}
