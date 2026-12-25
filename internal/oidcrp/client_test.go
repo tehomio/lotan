@@ -451,6 +451,28 @@ func TestAnUnreachableProviderIsRetriedLazilyAfterABriefPause(t *testing.T) {
 	}
 }
 
+func TestACancelledRequestNeitherFailsNorPoisonsDiscovery(t *testing.T) {
+	h := newHarness(t, "")
+	now := time.Now()
+	h.client = oidcrp.New(h.client.Config(), oidcrp.WithClock(func() time.Time { return now }))
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// A browser that closed its tab does not decide whether the shared
+	// discovery succeeds.
+	if err := h.client.Available(cancelled); err != nil {
+		t.Fatalf("Available with a cancelled request: %v, want nil", err)
+	}
+	h.client = oidcrp.New(h.client.Config(), oidcrp.WithClock(func() time.Time { return now }))
+	if _, err := h.client.Begin(cancelled, oidcrp.BeginRequest{RedirectURL: callbackURL}); err != nil {
+		t.Fatalf("Begin with a cancelled request: %v, want nil", err)
+	}
+	// The clock has not moved, so a cached failure would still be served.
+	if _, err := h.signIn(t); err != nil {
+		t.Fatalf("sign-in after a cancelled request: %v", err)
+	}
+}
+
 // @spec-ref: openspec/specs/lotan/web/spec.md#Dangerous actions need a recent sign-in
 // @spec-drift-reviewed: supervisor-release-control
 func TestReauthenticationAsksTheProviderForAFreshLogin(t *testing.T) {

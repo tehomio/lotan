@@ -1398,6 +1398,11 @@ func (s *Server) supervisorRepoAllowed(w http.ResponseWriter, r *http.Request, p
 	return false
 }
 
+// signInAuditTimeout bounds the audit write of a browser sign-in (admin
+// token or OIDC) and the revocation of an OIDC session whose audit write
+// failed. A variable so tests can shorten it.
+var signInAuditTimeout = 3 * time.Second
+
 // handleSessionCreate exchanges {"token":"..."} for the session cookie.
 func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -1421,9 +1426,12 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	// outage) is logged and the sign-in proceeds.
 	if s.opts.Store != nil {
 		dash := Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorDashboard, viaFile: true, viaCookie: true}
-		err := s.audit(withRequestActor(r, dash).Context(), AuditEvent{
+		// A store that drops packets would otherwise hang the fallback.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(withRequestActor(r, dash).Context()), signInAuditTimeout)
+		err := s.audit(actx, AuditEvent{
 			Action: actionSignIn, Target: ActorDashboard, Outcome: AuditOK, Detail: map[string]any{"method": "token"},
 		})
+		cancel()
 		if err != nil {
 			s.log.Error("admin-token sign-in allowed but its audit row was not written",
 				"actor", ActorDashboard, "action", actionSignIn, "remote", r.RemoteAddr, "err", err)
