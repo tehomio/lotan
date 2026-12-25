@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
@@ -174,5 +177,171 @@ func TestSupervisorAnswerRefusals(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("hub saw %d requests from refused or disabled answers, want 0", calls)
+	}
+}
+
+func seedAnsweredQuestionEscalation(t *testing.T, home, qid string) string {
+	t.Helper()
+	ctx := context.Background()
+	es := supervisorrun.NewEscalationStore(supervisorrun.NewStore(home), nil)
+	rec, _, err := es.Record(ctx, supervisorrun.EscalationFields{
+		Flow: supervisorrun.QuestionWakeFlow, Kind: "worker-question",
+		Repo: "o/r", Target: qid, Summary: "worker asked a question",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, rec.ID, "yes", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	return rec.ID
+}
+
+func TestSupervisorAnswerInRuntimeRefusesAdminOnlyAndReopensOnHubRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		stateStatus int
+		questions   []*hubpb.QuestionView
+		promptAdmin bool
+		wantReopen  bool
+	}{
+		{
+			name:        "admin-only question refused before relay even with admin-token fallback",
+			stateStatus: http.StatusOK,
+			questions:   []*hubpb.QuestionView{{Run: "run-1", QuestionId: "q-admin", Question: "deploy?", AdminOnly: true}},
+			wantReopen:  true,
+		},
+		{
+			name:        "prompt pane admin-only overrides hub state false",
+			stateStatus: http.StatusOK,
+			questions:   []*hubpb.QuestionView{{Run: "run-1", QuestionId: "q-admin", Question: "deploy?", AdminOnly: false}},
+			promptAdmin: true,
+			wantReopen:  true,
+		},
+		{
+			name:        "hub state 500 fails closed with admin-token fallback",
+			stateStatus: http.StatusInternalServerError,
+		},
+		{
+			name:        "missing question in hub state fails closed with admin-token fallback",
+			stateStatus: http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var answerPosts int
+			state := &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
+				Questions: tc.questions,
+			}}}
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/clients/c1/state":
+					if tc.stateStatus != http.StatusOK {
+						w.WriteHeader(tc.stateStatus)
+						return
+					}
+					raw, err := protojson.Marshal(state)
+					if err != nil {
+						t.Error(err)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(raw)
+				case "/api/v1/clients/c1/answers":
+					answerPosts++
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+			// writeHubConfig configures only token_file (admin-token fallback, no supervisor_token_file).
+			home := writeHubConfig(t, strings.TrimPrefix(ts.URL, "http://"), true)
+			t.Setenv(supervisorrun.EnvSupervisorRuntime, "1")
+			if tc.promptAdmin {
+				if _, err := supervisorrun.NewStore(home).Update(func(s *supervisorrun.RuntimeState) {
+					s.PromptPanes = map[string]supervisorrun.PromptPaneRecord{
+						"q-admin": {QuestionID: "q-admin", AdminOnly: true},
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var escID string
+			if tc.wantReopen {
+				escID = seedAnsweredQuestionEscalation(t, home, "q-admin")
+			}
+
+			code, _, errOut := runCapture(t, "supervisor", "answer", "--client", "c1", "--run", "run-1", "--question-id", "q-admin", "--answer", "yes")
+			if code != exitError {
+				t.Fatalf("code=%d stderr=%q, want exit %d", code, errOut, exitError)
+			}
+			if answerPosts != 0 {
+				t.Fatalf("hub received %d answer POSTs, want 0", answerPosts)
+			}
+			if tc.wantReopen {
+				st, err := supervisorrun.NewStore(home).Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(st.Escalations) != 1 || st.Escalations[0].ID != escID ||
+					st.Escalations[0].Disposition != supervisorrun.EscalationDispositionNeedsDecision ||
+					st.Escalations[0].WhatChanged == "" {
+					t.Fatalf("escalation after pre-relay refusal = %+v, want reopened needs_decision with what_changed", st.Escalations)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		status     int
+		errCode    string
+		wantReopen bool
+	}{
+		{"409 refused reopens", http.StatusConflict, "refused", true},
+		{"403 forbidden reopens", http.StatusForbidden, "forbidden", true},
+		{"409 not-pending does not reopen", http.StatusConflict, "not-pending", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
+				Questions: []*hubpb.QuestionView{{Run: "run-1", QuestionId: "q1", Question: "continue?", AdminOnly: false}},
+			}}}
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/clients/c1/state":
+					raw, _ := protojson.Marshal(state)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(raw)
+				case "/api/v1/clients/c1/answers":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.errCode, "message": "hub reply"})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+			home := writeHubConfig(t, strings.TrimPrefix(ts.URL, "http://"), true)
+			t.Setenv(supervisorrun.EnvSupervisorRuntime, "1")
+			escID := seedAnsweredQuestionEscalation(t, home, "q1")
+
+			code, _, errOut := runCapture(t, "supervisor", "answer", "--client", "c1", "--run", "run-1", "--question-id", "q1", "--answer", "yes")
+			if code != exitError {
+				t.Fatalf("code=%d stderr=%q, want exit %d", code, errOut, exitError)
+			}
+			st, err := supervisorrun.NewStore(home).Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDisp := supervisorrun.EscalationDispositionAnswered
+			if tc.wantReopen {
+				wantDisp = supervisorrun.EscalationDispositionNeedsDecision
+			}
+			if len(st.Escalations) != 1 || st.Escalations[0].ID != escID || st.Escalations[0].Disposition != wantDisp {
+				t.Fatalf("escalation = %+v, want disposition %q", st.Escalations, wantDisp)
+			}
+			if tc.wantReopen && st.Escalations[0].WhatChanged == "" {
+				t.Fatalf("reopened escalation has empty what_changed: %+v", st.Escalations[0])
+			}
+		})
 	}
 }

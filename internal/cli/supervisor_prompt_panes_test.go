@@ -323,7 +323,7 @@ func TestPendingQuestionsFromLocalBoardsAndHubClients(t *testing.T) {
 	opts := questionOptions(repo)
 	t.Setenv("LOTAN_RUN", "worker-run")
 	for _, args := range [][]string{
-		{"--question", "Ship it?", "--option", "yes", "--option", "no", "--no-wait"},
+		{"--question", "Ship it?", "--option", "yes", "--option", "no", "--admin-only", "--no-wait"},
 		{"--scheduler", "--question", "Pause the fleet?", "--no-wait"},
 	} {
 		var out, errOut bytes.Buffer
@@ -337,7 +337,7 @@ func TestPendingQuestionsFromLocalBoardsAndHubClients(t *testing.T) {
 	}
 	hub := newFakeHub(t)
 	hub.states["c9"] = &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{
-		Questions: []*hubpb.QuestionView{{Run: "run-r", QuestionId: "qr", Question: "Remote?", Options: []string{"a"}}},
+		Questions: []*hubpb.QuestionView{{Run: "run-r", QuestionId: "qr", Question: "Remote?", Options: []string{"a"}, AdminOnly: true}},
 	}}}
 	src := &prodPendingQuestions{hub: hub.client(), targets: staticTargets{
 		{RepoRoot: repo, RepoKey: "rk", Local: true, Config: cfg},
@@ -351,14 +351,14 @@ func TestPendingQuestionsFromLocalBoardsAndHubClients(t *testing.T) {
 	for _, q := range got {
 		byRun[q.RunID] = q
 	}
-	if q := byRun["worker-run"]; len(got) != 3 || q.RepoRoot != repo || q.RepoID != "rk" || q.Question != "Ship it?" || !slices.Equal(q.Options, []string{"yes", "no"}) {
-		t.Fatalf("questions = %+v, want the worker, scheduler and remote ones", got)
+	if q := byRun["worker-run"]; len(got) != 3 || q.RepoRoot != repo || q.RepoID != "rk" || q.Question != "Ship it?" || !slices.Equal(q.Options, []string{"yes", "no"}) || !q.AdminOnly {
+		t.Fatalf("questions = %+v, want the worker (AdminOnly=true), scheduler and remote ones", got)
 	}
-	if q := byRun[config.SchedulerRunID]; q.RepoRoot != repo || q.Question != "Pause the fleet?" {
-		t.Errorf("scheduler question = %+v", q)
+	if q := byRun[config.SchedulerRunID]; q.RepoRoot != repo || q.Question != "Pause the fleet?" || q.AdminOnly {
+		t.Errorf("scheduler question = %+v, want AdminOnly=false", q)
 	}
-	if q := byRun["run-r"]; q.ClientID != "c9" || q.RepoRoot != "" || q.RepoID != "c9" || q.QuestionID != "qr" {
-		t.Errorf("remote question = %+v", q)
+	if q := byRun["run-r"]; q.ClientID != "c9" || q.RepoRoot != "" || q.RepoID != "c9" || q.QuestionID != "qr" || !q.AdminOnly {
+		t.Errorf("remote question = %+v, want AdminOnly=true", q)
 	}
 
 	var logs logLines
