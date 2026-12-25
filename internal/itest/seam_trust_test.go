@@ -102,9 +102,12 @@ func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 	// Each hostile committed file is refused before decode: exit 2, nothing on
 	// stdout (no document was rendered), the stderr names the file and the
 	// offending key and never the value it carried. All three entry verbs are
-	// checked on the first hostile file; remaining fixtures check `config`.
+	// checked on the first hostile fixture of each distinct committed file
+	// (.agents/lotan.toml and .agents/tiers.toml, which use separate loaders);
+	// remaining fixtures check `config`.
+	seenFile := map[string]bool{}
 	prevFile := ""
-	for i, tc := range []struct {
+	for _, tc := range []struct {
 		name    string
 		file    string // repo-relative committed path
 		fixture string
@@ -128,7 +131,8 @@ func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 		trustCommit(e, tc.file, trustFixture(t, tc.fixture), "feat: hostile "+tc.name)
 		prevFile = tc.file
 		verbs := allVerbs[:1]
-		if i == 0 {
+		if !seenFile[tc.file] {
+			seenFile[tc.file] = true
 			verbs = allVerbs
 		}
 		for _, verb := range verbs {
@@ -1022,6 +1026,7 @@ func TestITTrust04SandboxAndPAT(t *testing.T) {
 	if slices.Contains(bw[1].Args, "--unshare-net") {
 		t.Errorf("isolated bwrap argv has --unshare-net, which would discard pasta's namespace: %v", bw[1].Args)
 	}
+	// Formerly IT-TRUST-05 (regression bead lotan-zr5x).
 	t.Run("pat", func(t *testing.T) {
 		runITTrust05PATForge(t, ctx)
 	})
@@ -1037,7 +1042,7 @@ func trustHasSequence(args []string, seq ...string) bool {
 	return false
 }
 
-// ---- IT-TRUST-05 -------------------------------------------------------------
+// ---- IT-TRUST-05 (folded into IT-TRUST-04) ----------------------------------
 
 // trustGhTool is the strict fine-grained-PAT gh: the shared shim (which
 // answers 403 to any argv naming statusCheckRollup, as GitHub does a token

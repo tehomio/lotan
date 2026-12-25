@@ -649,6 +649,7 @@ admin_token_file = "` + hub.TokenFile + `"
 	if out := p.Output(); strings.Contains(out, "403") || strings.Contains(out, "PermissionDenied") || strings.Contains(out, "Unauthenticated") {
 		t.Errorf("the supervisor's hub bridge was refused:\n%s", out)
 	}
+	// Formerly IT-SUP-06 (regression bead lotan-jyi3).
 	t.Run("release", func(t *testing.T) {
 		runITSup06SelfRelease(t, ctx)
 	})
@@ -776,6 +777,7 @@ func TestITSup02DeployScopeAndApproval(t *testing.T) {
 	t.Run("scope", func(t *testing.T) {
 		runITSup02DeployScopeAndStaleCardPruning(t, ctx)
 	})
+	// Formerly IT-SUP-12.
 	t.Run("blanket_deploy_auth", func(t *testing.T) {
 		runITSup12BlanketDeployAuthSupervisorDeploys(t)
 	})
@@ -1023,6 +1025,7 @@ func TestITSup05VaultRenewerAndOIDCAlertsRedaction(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Non-secret OIDC projections in `lotan supervisor alerts --json` and `lotan config --json`",
 			"openspec/specs/lotan/configuration/spec.md#OIDC token discovery, caching, proactive refresh, and HTTP 401 retry",
 		},
+		Invariant:      "resilience:alert-source-unavailable-escalation-and-recovery",
 		RegressionBead: "lotan-q1ss",
 	})
 	w := newSupWorld(t, ctx, nil, nil)
@@ -1108,6 +1111,8 @@ client_secret_env = "ITEST_OIDC_SECRET"
 		t.Fatal(err)
 	}
 	leaks("runtime-state.json", string(raw))
+	// Formerly IT-SUP-15 (invariant resilience:alert-source-unavailable-escalation-and-recovery,
+	// regression bead lotan-nkxcs).
 	t.Run("alert_source_unavailable", func(t *testing.T) {
 		runITSup15AlertSourceUnavailableEscalationAndRecovery(t, ctx)
 	})
@@ -1606,7 +1611,7 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	p.terminate()
 }
 
-// ---- IT-SUP-12 --------------------------------------------------------------
+// ---- IT-SUP-12 (folded into IT-SUP-02) --------------------------------------
 
 // TestITSup12BlanketDeployAuthSupervisorDeploys: a lotan-server hosting a
 // trusted deploy adapter that requires approval, over the Dolt double. A
@@ -1973,7 +1978,7 @@ target_repo = %q
 	p.terminate()
 }
 
-// ---- IT-SUP-11 --------------------------------------------------------------
+// ---- IT-SUP-11 (folded into IT-SUP-08) --------------------------------------
 
 // TestITSup11ReleasePipelineCLIGoldenSuiteAndConfig exercises the release
 // pipeline CLI, two-tier Golden Bug-Bead Regression Suite, and configuration
@@ -2535,6 +2540,7 @@ max_test_seconds = 30
 	if res := w.lotan(w.Repo, "devops", "check", "--local", "--json"); res.Code != 0 {
 		t.Errorf("devops check --local without --fail-on-regression: exit %d\n%s%s, want 0 (no SLO breached)", res.Code, res.Stdout, res.Stderr)
 	}
+	// Formerly IT-SUP-11.
 	t.Run("release_pipeline_cli", func(t *testing.T) {
 		runITSup11ReleasePipelineCLIGoldenSuiteAndConfig(t, ctx)
 	})

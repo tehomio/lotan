@@ -676,6 +676,7 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 		t.Errorf("audit rows missing expected actor entries: aaronTake=%v supDenied=%v otherAdminConflict=%v fallbackDeclared=%v aaronReturn=%v supOK=%v\nentries=%+v",
 			sawAaronTake, sawSupDenied, sawOtherAdminConflict, sawFallbackDeclared, sawAaronReturn, sawSupOK, auditDoc.Entries)
 	}
+	// Formerly IT-HUB-18.
 	t.Run("blanket_deploy_auth", func(t *testing.T) {
 		runITHub18BlanketDeployAuthAPIAndWorkerMirror(t)
 	})
@@ -1401,6 +1402,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	if !slices.Equal(writes, []string{"close " + hubRun}) {
 		t.Errorf("tracker writes through the worker's bd = %q, want only the completed run's agent closing %s", writes, hubRun)
 	}
+	// Formerly IT-HUB-11 (invariant wiring:server-release-train-branch-sync-and-dependency-prs).
 	t.Run("forge", func(t *testing.T) {
 		runITHub11ServerForgeIsPureGoHTTP(t)
 	})
@@ -1409,7 +1411,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	})
 }
 
-// ---- IT-HUB-11 (forge) ------------------------------------------------------
+// ---- IT-HUB-11 (forge, folded into IT-HUB-02) -------------------------------
 
 const (
 	forgeAppID          = 4242
@@ -1475,7 +1477,7 @@ type fakeGitHub struct {
 	// ext serves the routes a scenario mounts beyond these (mount).
 	ext *http.ServeMux
 
-	// actions is IT-HUB-14's completed workflow-run history, newest first on
+	// actions is IT-HUB-14's (folded into IT-HUB-09) completed workflow-run history, newest first on
 	// the wire; nil leaves the Actions list answering the per-SHA stub.
 	actions []fakeActionsRun
 }
@@ -2407,7 +2409,7 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	}
 }
 
-// ---- IT-HUB-11 --------------------------------------------------------------
+// ---- IT-HUB-11 (folded into IT-HUB-02) --------------------------------------
 
 // gatePR is the part of a pull request view the release-train scenario reads.
 type gatePR struct {
@@ -2478,7 +2480,7 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 	return out.Entries
 }
 
-// TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies: a real
+// runITHub11ReleaseTrainBranchSync (folded into IT-HUB-02): a real
 // lotan-server with a [forge], a watching [release_train] with a short
 // branch-sync interval and a [dependencies] table, over a loopback fake GitHub
 // and a bare upstream repository, starts in patch-only and splits the held
@@ -2490,8 +2492,6 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // call for a BEHIND PR, persisting a DIRTY PR's conflict and waking once per
 // (head, base) pair, and clearing it once the PR is mergeable again; and
 // returns silently to patch-only when a new .0 release is tagged upstream.
-// runITHub11ForgeAndReleaseTrain legs run under IT-HUB-02 above.
-
 func runITHub11ReleaseTrainBranchSync(t *testing.T) {
 	e := NewEnv(t)
 	// Poisoned: the hub must never run gh.
@@ -3314,6 +3314,7 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 	t.Run("coexist", func(t *testing.T) {
 		runITHub09ServerFlowsFailClosedAndCoexist(t, ctx)
 	})
+	// Formerly IT-HUB-14.
 	t.Run("devops", func(t *testing.T) {
 		runITHub14DevOpsVelocityFlowIngestAndMetrics(t, ctx)
 	})
@@ -5978,7 +5979,7 @@ func doltIDs(children []DoltIssue) []string {
 	return ids
 }
 
-// ---- IT-HUB-18 --------------------------------------------------------------
+// ---- IT-HUB-18 (folded into IT-HUB-01) --------------------------------------
 
 // hubDeployAuthView is the HubDeployAuthStatus of GET/PUT/DELETE
 // /api/v1/repos/{repoId}/deploy-auth.
@@ -6294,7 +6295,7 @@ func watchHubSSE(t testing.TB, s *Server) func(event string) bool {
 	}
 }
 
-// ---- IT-HUB-14 --------------------------------------------------------------
+// ---- IT-HUB-14 (folded into IT-HUB-09) --------------------------------------
 
 // fakeActionsRun is one completed GitHub Actions run of the fake: created at
 // Created, picked up QueueMS later and executing for RunMS. A CacheHit run's

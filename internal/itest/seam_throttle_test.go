@@ -994,6 +994,7 @@ func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 			}
 		})
 	}
+	// Formerly IT-THR-05 (invariant wiring:disk-report-and-reclaim-cli).
 	t.Run("disk_inspect_and_reclaim", func(t *testing.T) {
 		runITThr05DiskInspectAndReclaim(t, ctx)
 	})
@@ -1153,7 +1154,7 @@ func TestITThrReloadFailsClosed(t *testing.T) {
 	}
 }
 
-// ---- IT-THR-05 ---------------------------------------------------------------
+// ---- IT-THR-05 (folded into IT-THR-03) --------------------------------------
 
 // thrDiskConfig is a home-local [disk] table for a journey that must not depend
 // on how full the host's disk is: every soft and hard floor is off (so the
