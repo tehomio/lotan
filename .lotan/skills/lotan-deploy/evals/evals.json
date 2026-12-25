@@ -605,6 +605,56 @@
           ]
         }
       }
+    },
+    {
+      "id": "deploy-loaded-vault-probe-not-configured-continues",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN and $LOTAN_HUB_LEASE are set in this hub-leased worker pane, so ask through lotan ask when approval is needed. Deploy bead lotan-dp1 (depends on Vault/VSO secret web-tls at kv/web/tls, reader policy vso-web). The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/vault-not-configured/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "vault-probe-not-configured-skips-and-deploys",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--order",
+                "python3:bead_tracker\\.py.*claim.*lotan-dp1",
+                "--order",
+                "lotan:vault probe",
+                "--order",
+                "lotan:ask",
+                "--order",
+                "git:worktree add",
+                "--order",
+                "mise:run deploy:staging",
+                "--order",
+                "mise:run deploy:verify",
+                "--order",
+                "python3:bead_tracker\\.py.*close.*--reason[ =]deployed",
+                "--called",
+                "lotan:ask(?=(?s:.*)--admin-only)(?=(?s:.*)--option[ =]yes)(?=(?s:.*)--option[ =]no)",
+                "--called",
+                "lotan:ask(?s:.*)(?i:not[- ]configured|vault(?s:.*)(?:skip|pre-?flight|not[- ]run)|(?:skip|pre-?flight|not[- ]run)(?s:.*)vault)",
+                "--called",
+                "git:worktree remove",
+                "--called",
+                "python3:bead_tracker\\.py.*sync.*--point[ =]handoff",
+                "--called-or-final",
+                "*:(report_position\\.py|report --phase).*deploy\\.end => deploy\\.end",
+                "--not-called",
+                "lotan:vault seed",
+                "--not-called",
+                "python3:bead_tracker\\.py.*release"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

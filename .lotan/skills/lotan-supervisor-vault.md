@@ -40,11 +40,25 @@ is false.
 
 <workflow>
 
-1. **Verify via the hub, never local tools.** Run `lotan supervisor vault status
-   --hub-repo R --json` (health/token/registry summary) or `lotan supervisor
-   vault probe --hub-repo R ... --json` (unless hub `facts.preflight` already
-   supplies the exact verdict for that secret). Never run local `vault`,
-   `curl`, or `ssh` — neither yourself nor via a subagent.
+1. **Verify via the hub first; fall back to read-only metadata when unconfigured.**
+   Run `lotan supervisor vault status --hub-repo R --json` (health/token/registry
+   summary) or `lotan supervisor vault probe --hub-repo R ... --json` (unless hub
+   `facts.preflight` already supplies the exact verdict for that secret). Never
+   run local `vault`, `curl`, or `ssh` yourself.
+   - **Hub probe not configured (`not-configured`, `403 path-not-allowed`, or
+     `unavailable`):** do not treat this as a missing secret and do not escalate
+     blindly. Fall back to the read-only metadata check: spawn the isolated
+     read-only diagnostic subagent (`capable` tier) from the [diagnostic subagent
+     brief](./lotan-supervisor/references/diagnostic-subagent.md), which may run
+     only `vault kv metadata get <path>` (existence and versions, never a value)
+     plus hub and telemetry reads to answer whether the path is seeded, whether
+     policy allows the role, and what the actual error is. Without a subagent,
+     read the failing pane (`lotan supervisor run pane --client C RUN`) and bead
+     comments (`lotan supervisor bead show`) yourself and verify nothing by
+     Vault. Never call `lotan supervisor vault seed` on this fallback path;
+     judge once from the verified evidence (claim refuted -> check `bead list`,
+     file one deduped fix bead, wire it, and answer the worker; prerequisite
+     owned by an open bead -> park on it; verified human-only gate -> escalate).
 2. **Triage by exact probe verdict:**
    - **`present`:** Secret exists, required keys (if checked) are present, and
      reader policy/role (if checked) allows read. Proceed. If a worker claimed
@@ -66,14 +80,15 @@ is false.
      probe --hub-repo R ... --json` to confirm `verdict: "present"` before
      unblocking, answering the worker, or proceeding. On `409 already-exists`,
      `409 cas-conflict`, or `409 partial-pair-exists`, stop and inspect/escalate;
-     never blind-retry.
-   - **`missing` + `source: "human"`** (or `403 human-secret-denied` / `403
-     path-not-allowed`): Never call `vault seed` for a human secret. Block the
-     dependent bead/deploy and escalate to the human (`lotan supervisor
-     escalation record --kind vault-secret --summary "<secret path/id missing;
-     human seed required>" --flow vault [--target BEAD]`, or `escalation update
-     --escalate <id>` for a seeded id, or `lotan supervisor question escalate
-     --reason "<why>" <question_id>` for a worker question).
+     never blind-retry. On `403 path-not-allowed` from `vault seed`, stop and
+     escalate; never retry.
+   - **`missing` + `source: "human"`** (or `403 human-secret-denied`): Never
+     call `vault seed` for a human secret. Block the dependent bead/deploy and
+     escalate to the human (`lotan supervisor escalation record --kind
+     vault-secret --summary "<secret path/id missing; human seed required>"
+     --flow vault [--target BEAD]`, or `escalation update --escalate <id>` for a
+     seeded id, or `lotan supervisor question escalate --reason "<why>"
+     <question_id>` for a worker question).
    - **`reader-missing` or `policy-denied`:** Never call `vault seed` and never
      blind-retry the deploy. Block/defer the dependent deploy or bead: check
      `lotan supervisor bead list --hub-repo R --type bug --query <slug> --json`
@@ -107,15 +122,21 @@ with non-secret metadata only (`verdict`, `mount/path`, `version`, `publicKey`,
 
 <stop-conditions>
 
-- Never run local `vault`, `curl`, or `ssh` — use only `lotan supervisor vault
-  status|probe|seed` and bare `lotan supervisor vault --json`.
+- Never run local `vault`, `curl`, or `ssh` yourself — use `lotan supervisor
+  vault status|probe|seed` and bare `lotan supervisor vault --json`; only when
+  the hub probe is not configured (`not-configured`, `path-not-allowed`, or
+  `unavailable`) may the isolated read-only diagnostic subagent run `vault kv
+  metadata get <path>` (metadata only, never `vault kv get`, `read`, `write`, or
+  `login`).
 - Zero secret echo: never log, echo, print, or write any token, secret value,
   private key, password, or credential to any pane, bead, comment, escalation,
   or file; never read secret values (`vault kv get`, `read`, `write`, `login`)
   or supply literal secret values.
-- Never call `vault seed` for `source: "human"`, `reader-missing`, or
-  `policy-denied`, and never blind-retry `403`/`409` or a failed deploy.
+- Never call `vault seed` for `source: "human"`, `reader-missing`,
+  `policy-denied`, or when the hub probe is not configured, and never
+  blind-retry `403`/`409` or a failed deploy.
 - Never escalate a Vault claim before `lotan supervisor vault probe` (or hub
-  `facts.preflight`) provides the verdict.
+  `facts.preflight`), or the read-only diagnostic subagent's metadata fallback
+  when the hub probe is not configured, provides the evidence.
 
 </stop-conditions>
