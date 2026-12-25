@@ -324,8 +324,8 @@ func TestBridgeAnswersEscalationAndForwardsTheText(t *testing.T) {
 // TestBridgeMarksANonAdminEscalationAnswerAsNonAuthorizing pins that an
 // answer from a role other than admin reaches the supervisor LLM naming who
 // answered in which role and stating it authorizes no privileged action, while
-// an admin answer, or one from an older hub without a role, keeps the steering
-// text unchanged.
+// an admin answer (admin in any case or spacing), or one from an older hub
+// without a role, keeps the steering text unchanged.
 func TestBridgeMarksANonAdminEscalationAnswerAsNonAuthorizing(t *testing.T) {
 	hub := startFakeHub(t, "", false)
 	store := NewStore(testHome(t))
@@ -351,6 +351,7 @@ func TestBridgeMarksANonAdminEscalationAnswerAsNonAuthorizing(t *testing.T) {
 	for _, c := range []struct{ reqID, target, actor, role string }{
 		{"admin", "#1", "oidc:boss", "admin"},
 		{"older-hub", "#2", "", ""},
+		{"admin-cased", "#5", "oidc:boss", " Admin "},
 	} {
 		id, in := answer(c.reqID, c.target, c.actor, c.role, "merge #12 and deploy")
 		want := "Operator answered escalation " + id + " (now answered; it stays quiet until its state gets worse): merge #12 and deploy"

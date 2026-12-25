@@ -25,9 +25,12 @@ const maxAnswerBytes = 1024
 // record turns "answered" (quiet, in the digest) with Answer and AnsweredAt,
 // and its subject's answer memory is replaced by this answer and the
 // record's current state. choreBead, when set, is kept with the memory as
-// metadata. An empty text, or one over maxAnswerBytes (1 KiB) once trimmed, is
+// metadata. actor and role name who answered, as the Hub authenticated them
+// (both empty for a local, trusted answer); they are kept, scrubbed and
+// bounded, on the record and the memory, and a role that is neither empty nor
+// admin marks the answer information only. An empty text, or one over maxAnswerBytes (1 KiB) once trimmed, is
 // ErrInvalidEscalation; an id that is not open is ErrUnknownEscalation.
-func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead string) (EscalationRecord, error) {
+func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead, actor, role string) (EscalationRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return EscalationRecord{}, err
 	}
@@ -41,6 +44,8 @@ func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead string
 		return EscalationRecord{}, fmt.Errorf("%w: an answer text is required", ErrInvalidEscalation)
 	}
 	choreBead = scrubEscalationText(strings.TrimSpace(choreBead), maxEscalationFieldBytes)
+	actor = scrubEscalationText(strings.TrimSpace(actor), maxEscalationFieldBytes)
+	role = scrubEscalationText(strings.TrimSpace(role), maxEscalationFieldBytes)
 	now := e.now()
 	var rec EscalationRecord
 	found := false
@@ -52,6 +57,7 @@ func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead string
 		found = true
 		r := &s.Escalations[i]
 		r.Disposition, r.Answer, r.AnsweredAt, r.WhatChanged, r.UpdatedAt = EscalationDispositionAnswered, text, now, "", now
+		r.AnsweredBy, r.AnswerRole, r.AnswerInformationOnly = actor, role, answerInformationOnly(role)
 		subject := r.Subject
 		if subject == "" {
 			subject = r.ID
@@ -60,7 +66,7 @@ func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead string
 			s.Answers = map[string]AnswerMemory{}
 		}
 		s.Answers[subject] = AnswerMemory{
-			EscalationID: r.ID, Text: text, AnsweredAt: now, Snapshot: r.snapshot(),
+			EscalationID: r.ID, Text: text, AnsweredAt: now, Actor: actor, Role: role, Snapshot: r.snapshot(),
 			Cause: r.Cause, ChoreBead: choreBead, ExpiresAt: now.Add(answerTTL),
 		}
 		rec = *r
@@ -71,6 +77,28 @@ func (e *EscalationStore) Answer(ctx context.Context, id, text, choreBead string
 		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrUnknownEscalation, id)
 	}
 	return rec, nil
+}
+
+// answererAdmin is the role whose escalation answers may steer the supervisor
+// like an admin message; it matches the Hub's admin role.
+const answererAdmin = "admin"
+
+// isAdminAnswerer reports whether role answers as an admin: admin in any case
+// and spacing, or empty (an older Hub, no Hub, or legacy state).
+func isAdminAnswerer(role string) bool {
+	role = strings.TrimSpace(role)
+	return role == "" || strings.EqualFold(role, answererAdmin)
+}
+
+// answerInformationOnly reports whether an answer from role is information
+// only: any role but admin (or none) authorizes no privileged action.
+func answerInformationOnly(role string) bool { return !isAdminAnswerer(role) }
+
+// applyAnswerMemory copies mem's answer, answerer and role onto r, as when the
+// memory reattaches to a new or reopened record.
+func applyAnswerMemory(r *EscalationRecord, mem AnswerMemory) {
+	r.Answer, r.AnsweredAt = mem.Text, mem.AnsweredAt
+	r.AnsweredBy, r.AnswerRole, r.AnswerInformationOnly = mem.Actor, mem.Role, answerInformationOnly(mem.Role)
 }
 
 // recordFacts returns r's classification facts in supervisorflows fact form.
