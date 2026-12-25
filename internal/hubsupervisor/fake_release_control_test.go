@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
@@ -17,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasesoak"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -208,7 +211,7 @@ func (f *fakeRCForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha
 	return slices.Clone(f.shaRuns[sha]), nil
 }
 
-func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo, workflow string, _ hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
+func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
 	f.mu.Lock()
 	hook := f.onListRuns
 	f.mu.Unlock()
@@ -217,7 +220,17 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.wfRuns[repo.HubRepoID+"/"+workflow]), nil
+	var out []github.WorkflowRun
+	for _, w := range f.wfRuns[repo.HubRepoID+"/"+workflow] {
+		if q.HeadSHA != "" && !strings.EqualFold(w.HeadSHA, q.HeadSHA) {
+			continue
+		}
+		if !q.Since.IsZero() && !w.CreatedAt.IsZero() && w.CreatedAt.Before(q.Since) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out, nil
 }
 
 func (f *fakeRCForge) DispatchWorkflow(_ context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
@@ -311,6 +324,7 @@ func (f *fakeRCForge) ViewRelease(_ context.Context, _ hubstore.Repo, tag string
 type fakeRuntime struct {
 	mu      sync.Mutex
 	reading hubsupervisor.ReleaseRuntimeReading
+	err     error
 }
 
 func (r *fakeRuntime) set(version, boot string, started time.Time) {
@@ -319,9 +333,18 @@ func (r *fakeRuntime) set(version, boot string, started time.Time) {
 	r.reading = hubsupervisor.ReleaseRuntimeReading{Version: version, Healthy: true, BootID: boot, StartedAt: started}
 }
 
+func (r *fakeRuntime) setErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
 func (r *fakeRuntime) ReadRuntime(context.Context) (hubsupervisor.ReleaseRuntimeReading, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.err != nil {
+		return hubsupervisor.ReleaseRuntimeReading{}, r.err
+	}
 	return r.reading, nil
 }
 
@@ -412,6 +435,26 @@ func (quietSignals) RunProbes(context.Context) ([]releasesoak.ProbeReading, erro
 	return []releasesoak.ProbeReading{{Name: "smoke", OK: true}}, nil
 }
 
+type recordingProbeReader struct {
+	mu      sync.Mutex
+	ok      bool
+	detail  string
+	err     error
+	minSeen []time.Time
+}
+
+func (f *recordingProbeReader) RunProbes(ctx context.Context) ([]releasesoak.ProbeReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := releasesoak.ProbeMinCreatedAt(ctx); ok {
+		f.minSeen = append(f.minSeen, t)
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []releasesoak.ProbeReading{{Name: "asherah", OK: f.ok, Detail: f.detail}}, nil
+}
+
 // fakeSides answers the combined-change review rule's "what did each side
 // change": heads in shared changed the same Go package on both sides.
 type fakeSides struct {
@@ -451,3 +494,148 @@ type fakeOIDC struct {
 }
 
 func (f fakeOIDC) Verify(context.Context, string) (hubserver.OIDCClaims, error) { return f.claims, nil }
+
+// minVersionTracker is a shared beads.Client (for hubdispatch) and
+// hubsupervisor.DefectBeadTracker (for ReleaseFixBeads) backed by beads.Fake.
+type minVersionTracker struct {
+	*beads.Fake
+	mu  sync.Mutex
+	seq int
+}
+
+func newMinVersionTracker(ready ...beads.Record) *minVersionTracker {
+	f := beads.NewFake()
+	for _, r := range ready {
+		if r.Status == "" {
+			r.Status = beads.StatusOpen
+		}
+		f.ReadyBeads = append(f.ReadyBeads, r)
+	}
+	return &minVersionTracker{Fake: f}
+}
+
+func (m *minVersionTracker) Ready() ([]beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Ready()
+}
+
+func (m *minVersionTracker) Unfinished() ([]beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Unfinished()
+}
+
+func (m *minVersionTracker) Claim(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Claim(id)
+}
+
+func (m *minVersionTracker) Show(id string) (beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Fake.Show(id)
+}
+
+func (m *minVersionTracker) addReady(rec beads.Record) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.Status == "" {
+		rec.Status = beads.StatusOpen
+	}
+	m.ReadyBeads = append(m.ReadyBeads, rec)
+}
+
+func (m *minVersionTracker) closeBead(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ReadyBeads = slices.DeleteFunc(m.ReadyBeads, func(r beads.Record) bool { return r.ID == id })
+	m.Closed = append(m.Closed, id)
+}
+
+func (m *minVersionTracker) Create(req doltbeads.CreateBeadRequest) (beads.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seq++
+	rec := beads.Record{
+		ID:       fmt.Sprintf("fix-%d", m.seq),
+		Title:    req.Title,
+		Status:   beads.StatusOpen,
+		Labels:   slices.Clone(req.Labels),
+		Parent:   req.Parent,
+		Metadata: req.Metadata,
+	}
+	m.ReadyBeads = append(m.ReadyBeads, rec)
+	return rec, nil
+}
+
+func (m *minVersionTracker) AddLabel(beadID, label string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.ReadyBeads {
+		if m.ReadyBeads[i].ID == beadID {
+			if !slices.Contains(m.ReadyBeads[i].Labels, label) {
+				m.ReadyBeads[i].Labels = append(m.ReadyBeads[i].Labels, label)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *minVersionTracker) StatusOf(beadID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.ReadyBeads {
+		if r.ID == beadID {
+			return r.Status, nil
+		}
+	}
+	if slices.Contains(m.Closed, beadID) {
+		return beads.StatusClosed, nil
+	}
+	return "", nil
+}
+
+// drainStoreRelay turns ReleaseFixBeads.DrainAdd into a live hub store drain
+// so the test's real hubdispatch.Dispatcher sees filed fix beads immediately.
+type drainStoreRelay struct {
+	supervisorflows.FakeRelay
+	st  hubstore.Store
+	now func() time.Time
+}
+
+func (r *drainStoreRelay) DrainAdd(ctx context.Context, _ string, beadID, _ string) error {
+	return r.st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: beadID, Kind: "bead", SetAt: r.now()})
+}
+
+// toggleLogRate is a soak LogRateReader whose error can be toggled during a test
+// to simulate a telemetry outage followed by recovery.
+type toggleLogRate struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (l *toggleLogRate) setErr(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.err = err
+}
+
+func (l *toggleLogRate) ReadLogRate(context.Context, time.Duration) (float64, error) {
+	l.mu.Lock()
+	err := l.err
+	l.mu.Unlock()
+	return 0, err
+}
+
+// freezeStateErrStore wraps a hubstore.Store and fails GetReleasePlanFreezeState.
+type freezeStateErrStore struct {
+	hubstore.Store
+	err error
+}
+
+func (s *freezeStateErrStore) GetReleasePlanFreezeState(context.Context, string) (string, error) {
+	return "", s.err
+}

@@ -59,18 +59,27 @@ func isoWriteLifecycle(t testing.TB, home string) {
 }
 
 // isoSiblingRepo creates a second Git checkout named name beside e.Repo (with
-// a bare origin and the lifecycle declaration) and returns its root.
+// a bare origin and the lifecycle declaration) by copying the suite's template
+// repo instead of running six git subprocesses, and returns its root.
 func isoSiblingRepo(t testing.TB, e *Env, name string) string {
 	t.Helper()
 	dir := filepath.Join(e.Root, name)
 	origin := filepath.Join(e.Root, name+"-origin.git")
-	e.run("", "git", "init", "--quiet", "--bare", "--initial-branch=main", origin)
-	e.run("", "git", "init", "--quiet", "--initial-branch=main", dir)
-	writeFile(t, filepath.Join(dir, "README.md"), "# "+name+"\n", 0o644)
-	e.run(dir, "git", "add", "README.md")
-	e.run(dir, "git", "commit", "--quiet", "-m", "initial commit")
-	e.run(dir, "git", "remote", "add", "origin", origin)
-	e.run(dir, "git", "push", "--quiet", "-u", "origin", "main")
+	if err := copyTree(bins.TemplateOrigin, origin); err != nil {
+		t.Fatalf("copy template origin for %s: %v", name, err)
+	}
+	if err := copyTree(bins.TemplateRepo, dir); err != nil {
+		t.Fatalf("copy template repo for %s: %v", name, err)
+	}
+	cfgPath := filepath.Join(dir, ".git", "config")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read copied git config for %s: %v", name, err)
+	}
+	updated := strings.ReplaceAll(string(b), bins.TemplateOrigin, origin)
+	if err := os.WriteFile(cfgPath, []byte(updated), 0o644); err != nil {
+		t.Fatalf("rewrite copied git config for %s: %v", name, err)
+	}
 	isoWriteLifecycle(t, e.Home)
 	return dir
 }
@@ -1282,9 +1291,11 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 	e.InstallShim("bd", &BdState{})
 	e.Git("-C", e.Repo, "remote", "set-url", "origin", "https://github.com/tehomio/lotan.git")
 	writeFile(t, filepath.Join(e.Repo, "internal", "payload", "gen", "main.go"), "package main\n", 0o644)
+	// Use the release-identical lotan for payload extraction here (IT-THR-02
+	// exercises init/verify/update with the race-built lotan).
 	lotan := func(dir string, args ...string) Result {
 		t.Helper()
-		return e.Run(ctx, dir, bins.Lotan, args...)
+		return e.Run(ctx, dir, bins.ReleaseLotan, args...)
 	}
 	if res := lotan(e.Repo, "init", "--yes"); res.Code != 0 {
 		t.Fatalf("lotan init --yes: exit %d\n%s\n%s", res.Code, res.Stdout, res.Stderr)

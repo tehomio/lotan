@@ -83,8 +83,14 @@ func (a *authenticator) oidcPrincipal(r *http.Request) (Principal, error) {
 	if a.oidc == nil || a.store == nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	for _, value := range sessionCookieValues(r) {
-		sess, err := a.store.LookupSessionByHash(r.Context(), hubstore.HashToken(value), a.now())
+	values := sessionCookieValues(r)
+	if len(values) == 0 {
+		return Principal{}, ErrUnauthenticated
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), signInStoreTimeout)
+	defer cancel()
+	for _, value := range values {
+		sess, err := a.store.LookupSessionByHash(ctx, hubstore.HashToken(value), a.now())
 		switch {
 		case errors.Is(err, hubstore.ErrSessionNotFound):
 			continue
@@ -128,14 +134,20 @@ func (s *Server) revokeCookieSessions(r *http.Request) (subject string) {
 	if s.opts.OIDC == nil || s.opts.Store == nil {
 		return ""
 	}
-	for _, value := range sessionCookieValues(r) {
+	values := sessionCookieValues(r)
+	if len(values) == 0 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), signInStoreTimeout)
+	defer cancel()
+	for _, value := range values {
 		hash := hubstore.HashToken(value)
 		if subject == "" {
-			if sess, err := s.opts.Store.LookupSessionByHash(r.Context(), hash, s.auth.now()); err == nil {
+			if sess, err := s.opts.Store.LookupSessionByHash(ctx, hash, s.auth.now()); err == nil {
 				subject = sess.Subject
 			}
 		}
-		err := s.opts.Store.RevokeSessionByHash(r.Context(), hash, s.auth.now())
+		err := s.opts.Store.RevokeSessionByHash(ctx, hash, s.auth.now())
 		if err != nil && !errors.Is(err, hubstore.ErrSessionNotFound) {
 			s.log.Warn("revoking a signed-out session failed", "err", err)
 		}
@@ -219,21 +231,30 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var binding string
+	var presented []string
 	for _, name := range []string{secureBindingCookie, bindingCookie} {
-		if c, err := r.Cookie(name); err == nil && binding == "" {
-			binding = c.Value
-		}
-		if _, err := r.Cookie(name); err == nil {
-			http.SetCookie(w, &http.Cookie{
-				Name: name, Value: "", Path: "/", MaxAge: -1,
-				HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: name == secureBindingCookie || s.secureCookies(r),
-			})
+		if c, err := r.Cookie(name); err == nil {
+			if binding == "" {
+				binding = c.Value
+			}
+			presented = append(presented, name)
 		}
 	}
 	q := r.URL.Query()
 	id, err := s.opts.OIDC.Finish(r.Context(), oidcrp.FinishRequest{
 		State: q.Get("state"), Code: q.Get("code"), Error: q.Get("error"), Binding: binding,
 	})
+	// An unavailable provider or a saturated exchange cap does not spend the
+	// sign-in, so its binding is kept for the browser to retry the callback.
+	// Every other outcome ends the sign-in.
+	if !errors.Is(err, oidcrp.ErrUnavailable) {
+		for _, name := range presented {
+			http.SetCookie(w, &http.Cookie{
+				Name: name, Value: "", Path: "/", MaxAge: -1,
+				HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: name == secureBindingCookie || s.secureCookies(r),
+			})
+		}
+	}
 	cfg := s.opts.OIDC.Config()
 	switch {
 	case errors.Is(err, oidcrp.ErrNoAccess):
@@ -275,10 +296,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prior := s.revokeCookieSessions(r)
-	sess, err := s.opts.Store.CreateSession(r.Context(), hubstore.NewSession{
+	cctx, ccancel := context.WithTimeout(r.Context(), signInStoreTimeout)
+	sess, err := s.opts.Store.CreateSession(cctx, hubstore.NewSession{
 		IDHash: hash, Subject: id.Subject, Username: id.Username, Role: string(id.Role), Host: pub.Host,
 		AuthTime: authTime, IdleTimeout: cfg.IdleTimeout, AbsoluteExpiresAt: now.Add(cfg.AbsoluteTimeout), Now: now,
 	})
+	ccancel()
 	if err != nil {
 		s.log.Error("OIDC session could not be stored", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "the session could not be stored; try again")
@@ -288,13 +311,23 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if prior == id.Subject {
 		action = actionReauth
 	}
-	ctx := withRequestActor(r, sessionPrincipal(sess)).Context()
-	if err := s.audit(ctx, AuditEvent{
+	// The audit write is bounded (signInAuditTimeout) so a store that
+	// drops packets cannot hang the sign-in, and it does not end with the
+	// request so a closed tab cannot leave a session unaudited.
+	actx, cancel := context.WithTimeout(
+		context.WithoutCancel(withRequestActor(r, sessionPrincipal(sess)).Context()), signInAuditTimeout)
+	err = s.audit(actx, AuditEvent{
 		Action: action, Target: sess.SessionID, Outcome: AuditOK,
 		Detail: map[string]any{"method": "oidc", "role": sess.Role, "host": sess.Host},
-	}); err != nil {
+	})
+	cancel()
+	if err != nil {
 		// Every sign-in is recorded: an unaudited one is undone.
-		_ = s.opts.Store.RevokeSession(context.WithoutCancel(r.Context()), sess.SessionID, now)
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), signInAuditTimeout)
+		if rerr := s.opts.Store.RevokeSession(rctx, sess.SessionID, now); rerr != nil {
+			s.log.Error("unaudited OIDC session could not be revoked", "session", sess.SessionID, "err", rerr)
+		}
+		cancel()
 		s.log.Error("OIDC sign-in refused: its audit row was not written", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "audit-failed", "the sign-in could not be audited; try again")
 		return
@@ -331,10 +364,14 @@ func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, id *oidc
 			name = ActorOIDCPrefix + id.Subject
 		}
 		p := Principal{Name: name, Subject: id.Subject, viaOIDC: true}
-		s.auditBestEffort(withRequestActor(r, p), AuditEvent{
+		actx, cancel := context.WithTimeout(context.WithoutCancel(withRequestActor(r, p).Context()), signInAuditTimeout)
+		if err := s.audit(actx, AuditEvent{
 			Action: actionSignIn, Target: id.Subject, Outcome: AuditDenied, Reason: msg,
 			Detail: map[string]any{"method": "oidc", "groups": id.Groups},
-		})
+		}); err != nil {
+			s.log.Warn("action audit failed", "action", actionSignIn, "outcome", AuditDenied, "err", err)
+		}
+		cancel()
 	}
 	writeError(w, http.StatusForbidden, code, msg)
 }

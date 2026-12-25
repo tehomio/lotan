@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -153,8 +156,26 @@ func (h *hubAPIClient) getProto(ctx context.Context, path string, msg proto.Mess
 	return nil
 }
 
-// postProto POSTs msg as protojson to path and requires a 2xx reply. The reply
-// body is not read: the Hub's acks are empty.
+// hubHTTPStatusError is a non-2xx HTTP reply from hubAPIClient, carrying any
+// bounded JSON error code and message returned by the Hub.
+type hubHTTPStatusError struct {
+	Path    string
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *hubHTTPStatusError) Error() string {
+	base := fmt.Sprintf("hub POST %s: HTTP %d", e.Path, e.Status)
+	if e.Message != "" {
+		return base + ": " + e.Message
+	}
+	return base
+}
+
+// postProto POSTs msg as protojson to path and requires a 2xx reply. On a
+// non-2xx reply it reads any bounded JSON error code and message into a
+// *hubHTTPStatusError.
 func (h *hubAPIClient) postProto(ctx context.Context, path string, msg proto.Message) error {
 	body, err := protojson.Marshal(msg)
 	if err != nil {
@@ -179,9 +200,19 @@ func (h *hubAPIClient) postProto(ctx context.Context, path string, msg proto.Mes
 		return fmt.Errorf("hub POST %s: %w", path, err) // *url.Error carries the URL, never the token
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, supervisorHubReadCap))
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, supervisorHubReadCap))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("hub POST %s: HTTP %d", path, resp.StatusCode)
+		he := &hubHTTPStatusError{Path: path, Status: resp.StatusCode}
+		var doc struct {
+			Error   string `json:"error"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(data, &doc) == nil {
+			he.Code = cmp.Or(strings.TrimSpace(doc.Error), strings.TrimSpace(doc.Code))
+			he.Message = strings.TrimSpace(doc.Message)
+		}
+		return he
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,6 +74,8 @@ type rcRig struct {
 	// clientVersions, when set, is the dispatcher the controller applies a
 	// plan's minClientVersion to.
 	clientVersions hubsupervisor.ReleaseClientVersions
+	// fixBeads, when set, files and drains conflict and review fix beads.
+	fixBeads *hubsupervisor.ReleaseFixBeads
 }
 
 func newRCRig(t *testing.T, control string) *rcRig {
@@ -152,6 +155,9 @@ func (g *rcRig) controller(t *testing.T) *hubsupervisor.ReleaseController {
 	}
 	if g.clientVersions != nil {
 		o.ClientVersions = g.clientVersions
+	}
+	if g.fixBeads != nil {
+		o.FixBeads = g.fixBeads
 	}
 	if g.sides != nil {
 		o.Sides = g.sides
@@ -1219,6 +1225,88 @@ func isSev1(e supervisorflows.WakeException) bool {
 	return sev == supervisorflows.Sev1
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator claims and release pull request merges read the holds at that moment
+// P3-3: When a hold arrives after an operator step is dispatched (and the job's claim is refused),
+// the step does not fail after ReleaseOperatorClaimTimeout or freeze other plans; once the job finishes
+// and the hold lifts, the controller resets dispatched -> pending, voids the old nonce, re-dispatches
+// a fresh job with a new nonce, and the fresh job claims and succeeds.
+func TestReleaseControlRedispatchesOperatorStepHeldAfterDispatch(t *testing.T) {
+	ctx := context.Background()
+	ctrl := strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"rollout"}],"databaseRollback"`, 1)
+	g := newRCRig(t, ctrl)
+	run := g.attach(t)
+	g.qualify(t, rcRelSHA, "0.16.0")
+
+	// Queue another plan to ensure it is never frozen.
+	const otherPlan = "plan-queued-op"
+	if _, err := g.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: otherPlan, HubRepoID: repoID, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, TargetVersion: "0.17.0",
+		State: hubstore.ReleasePlanAwaitingPlanApproval, CreatedAt: g.clk.now(), UpdatedAt: g.clk.now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance until the operator step is dispatched (after rollout succeeds).
+	for range 50 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if st := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]; st.Status == hubstore.ReleaseStepDispatched {
+			break
+		}
+	}
+	op := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	if op.Status != hubstore.ReleaseStepDispatched {
+		t.Fatalf("operator step = %s, want dispatched", op.Status)
+	}
+	firstNonceHash, _ := stepDetail(t, op)["nonce_hash"].(string)
+	if firstNonceHash == "" {
+		t.Fatalf("first dispatch has empty nonce_hash")
+	}
+
+	// Set deploy_hold after dispatch; simulate the dispatched job running and completing after 409 claim refusal.
+	setPersonHold(t, g, false, true)
+	g.f.setWorkflowRuns(repoID, "vault-apply.yml", github.WorkflowRun{
+		DatabaseID: 501, Event: "workflow_dispatch", Status: "completed", Conclusion: "failure", CreatedAt: g.clk.now(),
+	})
+
+	// Advance well past ReleaseOperatorClaimTimeout while held: must not fail or freeze other plans.
+	for range 20 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("run = %s while held past claim timeout, want rolling_out (not failed/rolling_back)", got.State)
+	}
+	if p := g.plan(t, otherPlan); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("other plan = %s, want awaiting_plan_approval (not frozen)", p.State)
+	}
+	if st := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]; st.Status != hubstore.ReleaseStepPending {
+		t.Fatalf("operator step while held after job finished = %s, want pending", st.Status)
+	}
+
+	// Lift the hold: controller re-dispatches with a fresh nonce.
+	setPersonHold(t, g, false, false)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	op2 := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	if op2.Status != hubstore.ReleaseStepDispatched {
+		t.Fatalf("operator step after hold lifted = %s, want dispatched", op2.Status)
+	}
+	secondNonceHash, _ := stepDetail(t, op2)["nonce_hash"].(string)
+	if secondNonceHash == "" || secondNonceHash == firstNonceHash {
+		t.Fatalf("second nonce_hash = %q, want a fresh nonce different from %q", secondNonceHash, firstNonceHash)
+	}
+	if g.f.count("dispatch") != 2 {
+		t.Fatalf("dispatch count = %d, want 2", g.f.count("dispatch"))
+	}
+	// Simulate the fresh job claiming and succeeding.
+	if err := g.st.TransitionReleaseStepStatus(ctx, op2.StepID, hubstore.ReleaseStepDispatched, hubstore.ReleaseStepSucceeded, "502", op2.DetailJSON, g.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 5)
+}
+
 func TestReleaseControlRequiredProbesWithoutReaderNeverPass(t *testing.T) {
 	t.Run("continuous-gitops plan without config opt-out waits in rollout and escalates in soak without probes", func(t *testing.T) {
 		ctx := context.Background()
@@ -1272,4 +1360,754 @@ func TestReleaseControlRequiredProbesWithoutReaderNeverPass(t *testing.T) {
 			t.Fatalf("soak step = %+v, want failed/escalated mentioning probes", step)
 		}
 	})
+}
+
+func TestVerifyWorkflowsTimesOutAfterRolloutVerifyTimeout(t *testing.T) {
+	t.Run("rollout verification fails after ReleaseRolloutVerifyTimeout and propagates merge timestamp", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: false, detail: "HTTP 503"}
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		// Advance to rollout step.
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunRollingOut {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("state = %s, want rolling_out", got.State)
+		}
+		// One tick during rollout should have passed MergedAt via ProbeMinCreatedAt.
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		probes.mu.Lock()
+		seenCount := len(probes.minSeen)
+		probes.mu.Unlock()
+		if seenCount == 0 {
+			t.Fatal("verifyWorkflows did not attach rollout merge timestamp to probe context")
+		}
+		// Advance past ReleaseRolloutVerifyTimeout (20m) with probe still failing.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		step := g.steps(t, run.RunID, 1)["rollout"]
+		if step.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step after %s with bad probe = %s (%s), want failed", hubsupervisor.ReleaseRolloutVerifyTimeout, step.Status, step.DetailJSON)
+		}
+	})
+
+	t.Run("rollback verification fails and escalates to needs_human after ReleaseRolloutVerifyTimeout", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: true, detail: "HTTP 200"}
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 30)
+
+		// Fail soak (2 consecutive probe failures) -> triggers rollback.
+		probes.mu.Lock()
+		probes.ok, probes.detail = false, "HTTP 503"
+		probes.mu.Unlock()
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 15)
+
+		// Let revert PR open and merge, and set apply workflows green on the revert commit
+		// while probes stay bad.
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			rb := g.steps(t, run.RunID, 1)["rollback"]
+			if strings.Contains(rb.DetailJSON, `"rollout_merge_sha"`) {
+				var det struct {
+					RolloutMergeSHA string `json:"rollout_merge_sha"`
+				}
+				_ = json.Unmarshal([]byte(rb.DetailJSON), &det)
+				if det.RolloutMergeSHA != "" {
+					for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+						g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: det.RolloutMergeSHA})
+					}
+					break
+				}
+			}
+		}
+
+		// Advance past ReleaseRolloutVerifyTimeout with probe still failing -> rollback fails to needs_human.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("state after rollback verify timeout = %s, want needs_human", got.State)
+		}
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollback step = %s (%s), want failed", rb.Status, rb.DetailJSON)
+		}
+
+		// A person resumes the timed-out rollback: it must get a fresh verification
+		// window instead of failing immediately against the old revert-merge time.
+		g.clk.t = g.clk.t.Add(time.Minute)
+		if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
+			t.Fatal(err)
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingBack {
+			t.Fatalf("state on first tick after resuming timed-out rollback = %s, want rolling_back", got.State)
+		}
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step after resume = %s (%s), want running", rb.Status, rb.DetailJSON)
+		}
+		// Probes recover within the fresh window -> rollback succeeds and advances to retrying.
+		probes.mu.Lock()
+		probes.ok, probes.detail = true, "HTTP 200"
+		probes.mu.Unlock()
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollback step after probes recover = %s (%s), want succeeded", rb.Status, rb.DetailJSON)
+		}
+	})
+
+	t.Run("continuous-gitops rollout reached >20 min after merge step does not fail immediately", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: false, detail: "HTTP 503"}
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		// Hold main_ci in progress for longer than ReleaseRolloutVerifyTimeout after the merge.
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 1, Status: "in_progress", HeadSHA: rcMainSHA})
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if st := g.steps(t, run.RunID, 1)["main_ci"]; st.Status == hubstore.ReleaseStepRunning {
+				break
+			}
+		}
+		if st := g.steps(t, run.RunID, 1)["main_ci"]; st.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("main_ci step = %+v, want running", st)
+		}
+		// Advance past ReleaseRolloutVerifyTimeout while main_ci is running, then pass main_ci.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + 5*time.Minute)
+		g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: rcMainSHA})
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		for range 5 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunRollingOut {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("state = %s, want rolling_out", got.State)
+		}
+		// First verification tick must NOT fail immediately despite merge being >20m old.
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if step := g.steps(t, run.RunID, 1)["rollout"]; step.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollout step immediately after entering rolling_out = %s (%s), want running", step.Status, step.DetailJSON)
+		}
+		// Once ReleaseRolloutVerifyTimeout elapses from verification start, it DOES time out.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		if step := g.steps(t, run.RunID, 1)["rollout"]; step.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout step after %s of verification = %s (%s), want failed", hubsupervisor.ReleaseRolloutVerifyTimeout, step.Status, step.DetailJSON)
+		}
+	})
+
+	t.Run("adopted staged-monorepo pin PR merged earlier finds its deploy run by commit SHA", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet, g.pol.RolloutRepo, g.pol.RolloutFile, g.pol.RolloutMarker = false, "", "", ""
+		g.pol.Soak.Probes = quietSignals{}
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeStagedMonorepo), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		const pin = 20
+		mergeSHA := fmt.Sprintf("%040x", 0xabc000+pin)
+		// Start with checks PENDING so the hub discovers the open pin PR and records RolloutPR=20 without merging it.
+		g.f.addPR(repoID, supervisorforge.PRSummary{Number: pin, Title: "chore: pin instances to 0.16.0", HeadRef: "release-pin/0.16.0", BaseRef: "main",
+			HeadSHA: "9999999999999999999999999999999999999999", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "PENDING"}, "instances/prod.yaml")
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+
+		for range 20 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if st := g.steps(t, run.RunID, 1)["rollout"]; strings.Contains(st.DetailJSON, `"rollout_pr":20`) {
+				break
+			}
+		}
+		if st := g.steps(t, run.RunID, 1)["rollout"]; !strings.Contains(st.DetailJSON, `"rollout_pr":20`) {
+			t.Fatalf("rollout step did not record pin PR 20: %+v", st)
+		}
+		// Hand-merge the pin PR and record its deploy run at the real merge time (30m before hub notices).
+		realMergeAt := g.clk.now()
+		g.f.setPR(repoID, pin, func(pr *fakeRCPR) {
+			pr.merged = true
+			pr.mergeSHA = mergeSHA
+			pr.pr.MergedAt = realMergeAt
+		})
+		g.f.setWorkflowRuns(repoID, "asherah_deploy.yml", github.WorkflowRun{
+			DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA, CreatedAt: realMergeAt,
+		})
+		// Hub wakes up 30 minutes later: must adopt the merge, record the PR's real merged_at, and find the 30-min-old deploy run by SHA.
+		g.clk.t = g.clk.t.Add(30 * time.Minute)
+		g.tick(t)
+		st := g.steps(t, run.RunID, 1)["rollout"]
+		if st.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollout step after adopting 30m-old merge = %s (%s), want succeeded", st.Status, st.DetailJSON)
+		}
+		var pinDet struct {
+			MergedAt *time.Time `json:"merged_at"`
+		}
+		if err := json.Unmarshal([]byte(st.DetailJSON), &pinDet); err != nil || pinDet.MergedAt == nil || !pinDet.MergedAt.Equal(realMergeAt) {
+			t.Fatalf("rollout merged_at = %v (err=%v), want %s (detail=%s)", pinDet.MergedAt, err, realMergeAt, st.DetailJSON)
+		}
+	})
+
+	t.Run("adopted versioned-artifact merge discovered late waits for runtime instead of diagnosing immediately", func(t *testing.T) {
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"rollout"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.f.onMerge = nil
+		// Keep companion checks PENDING so the hub commits the tag and records rollout_pr without merging.
+		g.f.setPR(rcTevel, rcCompanion, func(pr *fakeRCPR) {
+			pr.pr.ChecksState = "PENDING"
+		})
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+
+		for range 20 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if st := g.steps(t, run.RunID, 1)["rollout"]; strings.Contains(st.DetailJSON, fmt.Sprintf(`"rollout_pr":%d`, rcCompanion)) {
+				break
+			}
+		}
+		if st := g.steps(t, run.RunID, 1)["rollout"]; !strings.Contains(st.DetailJSON, fmt.Sprintf(`"rollout_pr":%d`, rcCompanion)) {
+			t.Fatalf("rollout step did not record companion PR %d: %+v", rcCompanion, st)
+		}
+
+		// Hand-merge the companion PR 30 minutes before the hub notices; runtime is still on 0.15.0.
+		realMergeAt := g.clk.now()
+		g.f.setPR(rcTevel, rcCompanion, func(pr *fakeRCPR) {
+			pr.merged = true
+			pr.mergeSHA = fmt.Sprintf("%040x", 0xabc000+rcCompanion)
+			pr.pr.MergedAt = realMergeAt
+		})
+		g.clk.t = g.clk.t.Add(30 * time.Minute)
+		g.tick(t)
+		st := g.steps(t, run.RunID, 1)["rollout"]
+		if st.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollout step on first check after 30m-old adopted merge = %s (%s), want running (waiting for runtime)", st.Status, st.DetailJSON)
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("run state = %s, want rolling_out", got.State)
+		}
+
+		// Once the hub restarts on 0.16.0 within ReleaseRolloutVerifyTimeout of VerifySince, rollout succeeds.
+		g.rt.set("0.16.0", "boot-2", g.clk.now())
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollout step after runtime reached 0.16.0 = %s (%s), want succeeded", st.Status, st.DetailJSON)
+		}
+	})
+
+	t.Run("adopted versioned-artifact revert discovered late waits for runtime instead of failing rollback immediately", func(t *testing.T) {
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"companion"}],"companions":[{"repo":"tehomio/tevel","pr":3598,"kind":"rollout"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.f.revertChecks = "PENDING"
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 30)
+
+		// Fail soak -> triggers rollback. Hub opens revert PR with PENDING checks and waits.
+		if _, err := g.c.FailSoak(context.Background(), run.RunID, "regression", supActor); err != nil {
+			t.Fatal(err)
+		}
+		g.f.onMerge = nil
+		var revertPR int
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			rb := g.steps(t, run.RunID, 1)["rollback"]
+			var det struct {
+				RolloutPR int `json:"rollout_pr"`
+			}
+			_ = json.Unmarshal([]byte(rb.DetailJSON), &det)
+			if det.RolloutPR > 0 {
+				revertPR = det.RolloutPR
+				break
+			}
+		}
+		if revertPR == 0 {
+			t.Fatal("rollback did not open revert PR")
+		}
+
+		// Hand-merge the revert PR 30 minutes before the hub notices; runtime is still on 0.16.0.
+		realRevertAt := g.clk.now()
+		g.f.setPR(rcTevel, revertPR, func(pr *fakeRCPR) {
+			pr.merged = true
+			pr.mergeSHA = fmt.Sprintf("%040x", 0xdead00+revertPR)
+			pr.pr.MergedAt = realRevertAt
+		})
+		g.clk.t = g.clk.t.Add(30 * time.Minute)
+		g.tick(t)
+		rb := g.steps(t, run.RunID, 1)["rollback"]
+		if rb.Status != hubstore.ReleaseStepRunning {
+			t.Fatalf("rollback step on first check after 30m-old adopted revert = %s (%s), want running (waiting for runtime)", rb.Status, rb.DetailJSON)
+		}
+
+		// Once the hub restarts on 0.15.0 within ReleaseRolloutVerifyTimeout of VerifySince, rollback succeeds.
+		g.rt.set("0.15.0", "boot-3", g.clk.now())
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollback step after runtime returned to 0.15.0 = %s (%s), want succeeded", rb.Status, rb.DetailJSON)
+		}
+	})
+
+	t.Run("adopted revert PR merged earlier finds its deploy run by commit SHA", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{ok: true, detail: "HTTP 200"}
+		g.pol.Soak.Probes = probes
+		g.f.revertChecks = "PENDING"
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 30)
+
+		// Fail soak -> triggers rollback. With PENDING checks, the hub opens the revert PR and records rollout_pr without merging it.
+		probes.mu.Lock()
+		probes.ok, probes.detail = false, "HTTP 503"
+		probes.mu.Unlock()
+		var revertPR int
+		for range 20 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			rb := g.steps(t, run.RunID, 1)["rollback"]
+			var det struct {
+				RolloutPR       int    `json:"rollout_pr"`
+				RolloutMergeSHA string `json:"rollout_merge_sha"`
+			}
+			_ = json.Unmarshal([]byte(rb.DetailJSON), &det)
+			if det.RolloutPR > 0 {
+				if det.RolloutMergeSHA != "" {
+					t.Fatalf("hub merged revert PR %d despite PENDING checks: %s", det.RolloutPR, rb.DetailJSON)
+				}
+				revertPR = det.RolloutPR
+				break
+			}
+		}
+		if revertPR == 0 {
+			t.Fatal("rollback did not open revert PR")
+		}
+
+		// Hand-merge the revert PR at realRevertAt and record its deploy runs at that time.
+		revertSHA := fmt.Sprintf("%040x", 0xdead00+revertPR)
+		realRevertAt := g.clk.now()
+		g.f.setPR(repoID, revertPR, func(pr *fakeRCPR) {
+			pr.merged = true
+			pr.mergeSHA = revertSHA
+			pr.pr.MergedAt = realRevertAt
+		})
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{
+				DatabaseID: 3, Status: "completed", Conclusion: "success", HeadSHA: revertSHA, CreatedAt: realRevertAt,
+			})
+		}
+		probes.mu.Lock()
+		probes.ok, probes.detail = true, "HTTP 200"
+		probes.mu.Unlock()
+
+		// Hub notices the hand-merged revert 30 minutes later: must adopt it, record realRevertAt, find the 30m-old deploy runs by SHA, and succeed.
+		g.clk.t = g.clk.t.Add(30 * time.Minute)
+		g.tick(t)
+		rb := g.steps(t, run.RunID, 1)["rollback"]
+		if rb.Status != hubstore.ReleaseStepSucceeded {
+			t.Fatalf("rollback step after adopting 30m-old revert = %s (%s), want succeeded", rb.Status, rb.DetailJSON)
+		}
+		var rbDet struct {
+			MergedAt *time.Time `json:"merged_at"`
+		}
+		if err := json.Unmarshal([]byte(rb.DetailJSON), &rbDet); err != nil || rbDet.MergedAt == nil || !rbDet.MergedAt.Equal(realRevertAt) {
+			t.Fatalf("rollback merged_at = %v (err=%v), want %s (detail=%s)", rbDet.MergedAt, err, realRevertAt, rb.DetailJSON)
+		}
+	})
+
+	t.Run("missing probe data timeout stops for a person instead of rolling back", func(t *testing.T) {
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		probes := &recordingProbeReader{err: errors.New("probe smoke: no workflow runs found created since merge")}
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		merge := "0000000000000000000000000000000000abc00a"
+		for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+			g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+		}
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunRollingOut {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("state = %s, want rolling_out", got.State)
+		}
+		// Advance past ReleaseRolloutVerifyTimeout (20m) with missing probe data (no definite failure).
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("state after missing-data verify timeout = %s, want needs_human (must not roll back on missing data)", got.State)
+		}
+		if rb := g.steps(t, run.RunID, 1)["rollback"]; rb.StepID != "" {
+			t.Fatalf("unexpected rollback step created on missing-data verify timeout: %+v", rb)
+		}
+	})
+}
+
+func TestContinuousGitOpsRetryProbeCutoffUsesMainCIStart(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet = false
+	g.pol.RequireProbes = new(true)
+	probes := &recordingProbeReader{ok: true, detail: "HTTP 200"}
+	g.pol.Soak.Probes = probes
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	run := g.attach(t)
+	g.qualify(t, rcItemSHA, "")
+	merge := "0000000000000000000000000000000000abc00a"
+	for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+		g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: merge})
+	}
+	// Fail attempt 1 at main_ci so it enters retrying without a rollback (rollback would refuse attempt 2 on continuous-gitops).
+	g.f.setRuns(rcMainSHA, github.WorkflowRun{DatabaseID: 900, Status: "completed", Conclusion: "failure", HeadSHA: rcMainSHA})
+	g.until(t, run.RunID, hubstore.ReleaseRunRetrying, 15)
+	failureRecordedAt := g.clk.now()
+
+	// Open a fix PR so the hub tracks it, then 60 minutes later it merges to main
+	// (an hourly probe at +30m on the old code must not pass attempt 2).
+	fixSHA := "0000000000000000000000000000000000fix002"
+	label := []string{hubsupervisor.ReleaseFixLabelPrefix + run.RunID}
+	g.f.addPR(repoID, supervisorforge.PRSummary{Number: 12, Title: "fix: probe", HeadRef: "fix/probe", BaseRef: "main", HeadSHA: fixSHA, Labels: label, ChecksState: "PENDING"}, "internal/a.go")
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	g.clk.t = g.clk.t.Add(59 * time.Minute)
+	g.f.setPR(repoID, 12, func(pr *fakeRCPR) {
+		pr.merged = true
+		pr.mergeSHA = fixSHA
+	})
+	g.f.heads[repoID+"/main"] = fixSHA
+	g.f.setRuns(fixSHA, github.WorkflowRun{DatabaseID: 901, Status: "completed", Conclusion: "success", HeadSHA: fixSHA})
+	for _, wf := range []string{"infra_deploy_safe.yml", "hosts_apply.yml"} {
+		g.f.setWorkflowRuns(repoID, wf, github.WorkflowRun{DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: fixSHA})
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 10)
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.qualify(t, fixSHA, "")
+
+	probes.mu.Lock()
+	probes.minSeen = nil
+	probes.mu.Unlock()
+
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 20)
+
+	probes.mu.Lock()
+	seen := slices.Clone(probes.minSeen)
+	probes.mu.Unlock()
+	if len(seen) == 0 {
+		t.Fatal("attempt 2 rollout did not pass ProbeMinCreatedAt to probe reader")
+	}
+	oldHourlyProbeAt := failureRecordedAt.Add(30 * time.Minute)
+	for _, cutoff := range seen {
+		if cutoff.Before(oldHourlyProbeAt) {
+			t.Fatalf("attempt 2 probe cutoff = %s, before old hourly probe %s (failure recorded at %s); want >= attempt 2 main_ci start",
+				cutoff.Format(time.RFC3339), oldHourlyProbeAt.Format(time.RFC3339), failureRecordedAt.Format(time.RFC3339))
+		}
+	}
+}
+
+// R3: verifyWorkflows must read all deploy workflows and probes before deciding
+// so a hanging/missing workflow never hides a definite workflow or probe failure.
+func TestVerifyWorkflowsDefiniteFailureNotHiddenByHangingWorkflow(t *testing.T) {
+	setupGitOps := func(t *testing.T, probes releasesoak.ProbeReader) (*rcRig, hubstore.ReleaseRun, string) {
+		t.Helper()
+		ctx := context.Background()
+		g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+		g.pol.Fleet = false
+		g.pol.RequireProbes = new(true)
+		g.pol.Soak.Probes = probes
+		p := g.plan(t, rcPlan)
+		p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+		if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+			t.Fatal(err)
+		}
+		run := g.attach(t)
+		g.qualify(t, rcItemSHA, "")
+		mergeSHA := "0000000000000000000000000000000000abc00a"
+		return g, run, mergeSHA
+	}
+
+	t.Run("hanging first workflow does not hide later failed workflow", func(t *testing.T) {
+		probes := &recordingProbeReader{ok: true, detail: "HTTP 200"}
+		g, run, mergeSHA := setupGitOps(t, probes)
+		g.f.setWorkflowRuns(repoID, "infra_deploy_safe.yml", github.WorkflowRun{
+			DatabaseID: 1, Status: "in_progress", HeadSHA: mergeSHA,
+		})
+		g.f.setWorkflowRuns(repoID, "hosts_apply.yml", github.WorkflowRun{
+			DatabaseID: 2, Status: "completed", Conclusion: "failure", HeadSHA: mergeSHA,
+		})
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 15)
+		ro := g.steps(t, run.RunID, 1)["rollout"]
+		if ro.Status != hubstore.ReleaseStepFailed {
+			t.Fatalf("rollout status = %s, want failed", ro.Status)
+		}
+		if !strings.Contains(ro.DetailJSON, "hosts_apply.yml") {
+			t.Fatalf("rollout detail = %s, want it to name hosts_apply.yml", ro.DetailJSON)
+		}
+	})
+
+	t.Run("hanging workflow does not hide failing URL probe", func(t *testing.T) {
+		probes := &recordingProbeReader{ok: false, detail: "HTTP 503"}
+		g, run, mergeSHA := setupGitOps(t, probes)
+		g.f.setWorkflowRuns(repoID, "infra_deploy_safe.yml", github.WorkflowRun{
+			DatabaseID: 1, Status: "in_progress", HeadSHA: mergeSHA,
+		})
+		g.f.setWorkflowRuns(repoID, "hosts_apply.yml", github.WorkflowRun{
+			DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA,
+		})
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunRollingOut {
+				break
+			}
+		}
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+			t.Fatalf("state = %s, want rolling_out", got.State)
+		}
+		// Advance past ReleaseRolloutVerifyTimeout: definite probe failure must trigger
+		// diagnosis/rollback (not needs_human on missing data) and name HTTP 503.
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingBack {
+			t.Fatalf("state after hanging workflow + 503 probe = %s, want rolling_back", got.State)
+		}
+		ro := g.steps(t, run.RunID, 1)["rollout"]
+		for _, want := range []string{"HTTP 503", "infra_deploy_safe.yml"} {
+			if !strings.Contains(ro.DetailJSON, want) {
+				t.Fatalf("rollout detail = %s, want it to include %q", ro.DetailJSON, want)
+			}
+		}
+	})
+
+	t.Run("missing data timeout names all missing workflows and probes", func(t *testing.T) {
+		probes := &recordingProbeReader{err: errors.New("probe smoke: no workflow runs")}
+		g, run, mergeSHA := setupGitOps(t, probes)
+		g.f.setWorkflowRuns(repoID, "infra_deploy_safe.yml", github.WorkflowRun{
+			DatabaseID: 1, Status: "in_progress", HeadSHA: mergeSHA,
+		})
+		// hosts_apply.yml has no run yet; probe reader returns an error.
+		for range 10 {
+			g.clk.t = g.clk.t.Add(time.Minute)
+			g.tick(t)
+			if g.run(t, run.RunID).State == hubstore.ReleaseRunRollingOut {
+				break
+			}
+		}
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseRolloutVerifyTimeout + time.Minute)
+		g.tick(t)
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunNeedsHuman {
+			t.Fatalf("state = %s, want needs_human", got.State)
+		}
+		ro := g.steps(t, run.RunID, 1)["rollout"]
+		for _, want := range []string{"infra_deploy_safe.yml", "hosts_apply.yml", "probe smoke"} {
+			if !strings.Contains(ro.DetailJSON, want) {
+				t.Fatalf("rollout detail = %s, want missing item %q", ro.DetailJSON, want)
+			}
+		}
+	})
+}
+
+type timestampedProbeRun struct {
+	createdAt time.Time
+	ok        bool
+	detail    string
+}
+
+type workflowCutoffProbeReader struct {
+	mu      sync.Mutex
+	runs    []timestampedProbeRun
+	minSeen []time.Time
+}
+
+func (p *workflowCutoffProbeReader) RunProbes(ctx context.Context) ([]releasesoak.ProbeReading, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cutoff, hasMin := releasesoak.ProbeMinCreatedAt(ctx)
+	if hasMin {
+		p.minSeen = append(p.minSeen, cutoff)
+	}
+	for i := len(p.runs) - 1; i >= 0; i-- {
+		r := p.runs[i]
+		if hasMin && r.createdAt.Before(cutoff.UTC().Truncate(time.Second)) {
+			continue
+		}
+		return []releasesoak.ProbeReading{{Name: "smoke", OK: r.ok, Detail: r.detail}}, nil
+	}
+	return nil, errors.New("probe smoke: no workflow runs found created since cutoff")
+}
+
+// R4: workflow probe cut-off must be the completion time of the last deploy
+// workflow run (not the merge timestamp), both during rollout verification and
+// during the soak.
+func TestWorkflowProbeCutoffUsesLastDeployWorkflowCompletion(t *testing.T) {
+	ctx := context.Background()
+	g := newRCRig(t, `{"items":[{"pr":10,"coupling":"none"}],"databaseRollback":"proven"}`)
+	g.pol.Fleet = false
+	g.pol.RequireProbes = new(true)
+	g.pol.SoakMinutes = 15
+	probes := &workflowCutoffProbeReader{}
+	g.pol.Soak.Probes = probes
+
+	p := g.plan(t, rcPlan)
+	p.Archetype, p.UpdatedAt = string(releasecontrol.ArchetypeContinuousGitOps), g.clk.now()
+	if err := g.st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
+		t.Fatal(err)
+	}
+	run := g.attach(t)
+	g.qualify(t, rcItemSHA, "")
+
+	// Advance to merge (T = 0:00).
+	mergeSHA := "0000000000000000000000000000000000abc00a"
+	for range 10 {
+		g.tick(t)
+		if g.steps(t, run.RunID, 1)["merge"].Status == hubstore.ReleaseStepSucceeded {
+			break
+		}
+	}
+	mergeAt := g.clk.now()
+
+	// T = 0:01: a workflow probe runs on the OLD code and passes.
+	probes.mu.Lock()
+	probes.runs = append(probes.runs, timestampedProbeRun{createdAt: mergeAt.Add(time.Minute), ok: true, detail: "old-code green"})
+	probes.mu.Unlock()
+
+	// T = 0:05: first deploy workflow finishes; T = 0:10: second deploy workflow finishes.
+	deployDoneAt := mergeAt.Add(10 * time.Minute)
+	g.f.setWorkflowRuns(repoID, "infra_deploy_safe.yml", github.WorkflowRun{
+		DatabaseID: 1, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA,
+		CreatedAt: mergeAt, UpdatedAt: mergeAt.Add(5 * time.Minute),
+	})
+	g.f.setWorkflowRuns(repoID, "hosts_apply.yml", github.WorkflowRun{
+		DatabaseID: 2, Status: "completed", Conclusion: "success", HeadSHA: mergeSHA,
+		CreatedAt: mergeAt.Add(5 * time.Minute), UpdatedAt: deployDoneAt,
+	})
+
+	// At T = 0:11 with only the 0:01 pre-deploy probe, rollout must still be waiting.
+	g.clk.t = deployDoneAt.Add(time.Minute)
+	g.tick(t)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("state at T=0:11 with only pre-deploy probe = %s, want rolling_out", got.State)
+	}
+
+	// At T = 0:12 a post-deploy probe passes: rollout succeeds and enters soaking.
+	g.clk.t = deployDoneAt.Add(2 * time.Minute)
+	probes.mu.Lock()
+	probes.runs = append(probes.runs, timestampedProbeRun{createdAt: deployDoneAt.Add(2 * time.Minute), ok: true, detail: "new-code green"})
+	probes.mu.Unlock()
+
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+	probes.mu.Lock()
+	probes.minSeen = nil
+	probes.mu.Unlock()
+
+	// Advance through soak and verify soak passed deployDoneAt as ProbeMinCreatedAt.
+	for range 20 {
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+		if g.run(t, run.RunID).State == hubstore.ReleaseRunReleased {
+			break
+		}
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunReleased {
+		t.Fatalf("state after post-deploy probe and soak = %s, want released", got.State)
+	}
+	probes.mu.Lock()
+	soakCutoffs := slices.Clone(probes.minSeen)
+	probes.mu.Unlock()
+	if len(soakCutoffs) == 0 {
+		t.Fatal("soak did not invoke probe reader")
+	}
+	for _, cutoff := range soakCutoffs {
+		if !cutoff.Equal(deployDoneAt) {
+			t.Fatalf("soak probe cutoff = %s, want last deploy completion %s", cutoff.Format(time.RFC3339), deployDoneAt.Format(time.RFC3339))
+		}
+	}
 }

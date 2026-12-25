@@ -11,6 +11,26 @@ import (
 // ErrReaderUnavailable is recorded when an enabled signal has no injected reader.
 var ErrReaderUnavailable = errors.New("signal reader not configured")
 
+type probeMinCreatedAtKey struct{}
+
+// WithProbeMinCreatedAt attaches the rollout merge timestamp to ctx so workflow
+// soak probes require a run created at or after the rollout merge.
+func WithProbeMinCreatedAt(ctx context.Context, since time.Time) context.Context {
+	if since.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, probeMinCreatedAtKey{}, since.UTC())
+}
+
+// ProbeMinCreatedAt returns the minimum workflow run creation timestamp from ctx.
+func ProbeMinCreatedAt(ctx context.Context) (time.Time, bool) {
+	if ctx == nil {
+		return time.Time{}, false
+	}
+	t, ok := ctx.Value(probeMinCreatedAtKey{}).(time.Time)
+	return t, ok && !t.IsZero()
+}
+
 // HealthReading is one probe of the released service's health endpoint.
 type HealthReading struct {
 	Healthy bool   `json:"healthy"`
@@ -258,10 +278,9 @@ func ReadSample(ctx context.Context, sources Sources, logWindow time.Duration, e
 				continue
 			}
 			v, err := sources.Probes.RunProbes(ctx)
+			s.Probes = v
 			if err != nil {
 				s.Errors[sig] = err
-			} else {
-				s.Probes = v
 			}
 		}
 	}

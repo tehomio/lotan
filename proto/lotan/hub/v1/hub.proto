@@ -563,6 +563,17 @@ message AnswerQuestion {
   string question_id = 2;
   // Answer text.
   string text = 3;
+  // Actor name of who answered, for example "oidc:ada". Set by the hub from
+  // the authenticated caller; a client-sent value is overwritten.
+  string actor = 4;
+  // Role of who answered: admin, supervisor, operator or viewer. Set by the hub
+  // from the authenticated caller; a client-sent value is overwritten. Empty
+  // from an older hub, which the client treats as admin. Admin (or empty)
+  // answers any question; supervisor answers routine (non-admin-only) questions
+  // without a tracker read, is refused on admin-only questions, and never
+  // approves a deploy; operator and other roles are refused on admin-only
+  // questions and on runs that work a deploy bead.
+  string role = 5;
 }
 
 // RequestResearch requests research for one bead.
@@ -1154,6 +1165,8 @@ message QuestionView {
   repeated string options = 5;
   // When it was asked, RFC 3339 UTC.
   string asked_at = 6;
+  // Whether only an admin may answer this question (`lotan ask --admin-only`).
+  bool admin_only = 7;
 }
 
 // RequestView mirrors webview.RequestView.
@@ -1804,6 +1817,15 @@ message SupervisorEscalation {
   // same subject or alert); it stays open while its own or any merged key is
   // still emitted.
   repeated string merged_keys = 35;
+  // Hub actor name of who answered the escalation, for example "oidc:ada";
+  // empty when answered locally or not answered.
+  string answered_by = 36;
+  // Hub role of who answered the escalation, for example "admin" or "operator";
+  // empty when answered locally or not answered.
+  string answer_role = 37;
+  // Whether the recorded answer is information-only (recorded by a non-admin
+  // role and does not authorize privileged actions).
+  bool answer_information_only = 38;
 }
 
 // SupervisorStatusSnapshot is the latest periodic status snapshot.

@@ -57,7 +57,7 @@ func TestSev1WakeSkipsTriageAndAnsweredSubjectWakesOnlyWhenWorse(t *testing.T) {
 	}
 	g.settle()
 
-	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, rec.ID, "replacement is on the way", ""); err != nil {
+	if _, err := NewEscalationStore(g.store, g.clock).Answer(ctx, rec.ID, "replacement is on the way", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// The same state again: quiet. The marker wake proves nothing came before it.
@@ -160,7 +160,7 @@ func TestDismissKeepsTheAnswerAndCauseGoneForgetsIt(t *testing.T) {
 		return rec
 	}
 	rec := raise()
-	if _, err := es.Answer(ctx, rec.ID, "I reboot it myself", "c-1"); err != nil {
+	if _, err := es.Answer(ctx, rec.ID, "I reboot it myself", "c-1", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := es.Resolve(ctx, rec.ID, "dismissed", false); err != nil {
@@ -187,6 +187,79 @@ func TestDismissKeepsTheAnswerAndCauseGoneForgetsIt(t *testing.T) {
 	}
 	if again := raise(); !again.NeedsDecision() {
 		t.Fatalf("recurrence after cause_gone = %+v, want a new needs_decision episode", again)
+	}
+}
+
+// TestAnswerKeepsTheAnswererAndRole pins that the Hub-authenticated actor
+// and role stay with the answer on the record and its memory, so a record the
+// memory reattaches to after a dismissal still says a non-admin answer is
+// information only; an admin role in any case is not.
+func TestAnswerKeepsTheAnswererAndRole(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+	cycle := func(target, actor, role string) (answered, again EscalationRecord) {
+		t.Helper()
+		rec, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: target, Summary: "reboot"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answered, err = es.Answer(ctx, rec.ID, "merge #12", "", actor, role); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := es.Resolve(ctx, rec.ID, "dismissed", false); err != nil {
+			t.Fatal(err)
+		}
+		if again, _, err = es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: target, Summary: "reboot"}); err != nil {
+			t.Fatal(err)
+		}
+		return answered, again
+	}
+
+	answered, again := cycle("greenboi", " oidc:ada ", "operator")
+	for name, r := range map[string]EscalationRecord{"answered": answered, "reattached": again} {
+		if r.Answer != "merge #12" || r.AnsweredBy != "oidc:ada" || r.AnswerRole != "operator" || !r.AnswerInformationOnly {
+			t.Fatalf("%s record = %+v, want oidc:ada's operator answer marked information only", name, r)
+		}
+	}
+	if !again.IsAnswered() {
+		t.Fatalf("reattached record = %+v, want it quiet (answered)", again)
+	}
+
+	if answered, again := cycle("blueboi", "oidc:boss", "Admin"); answered.AnswerInformationOnly || again.AnswerInformationOnly || again.AnswerRole != "Admin" {
+		t.Fatalf("admin answer = %+v, reattached %+v, want it not information only", answered, again)
+	}
+
+	// A worse wake reopening a dismissed answer through its memory keeps the
+	// answerer and role too.
+	seed := func(rank int) seedResult {
+		t.Helper()
+		e := supervisorflows.WakeException{
+			Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate, Repo: "r", Target: "ep-2", Summary: "release failed",
+			Facts: map[string]any{"epic": "ep-2", supervisorflows.FactConditionRank: rank},
+		}.Normalize(supervisorflows.CloseoutFlowName, es.Clock.Now())
+		var out seedResult
+		if _, err := es.Store.Update(func(s *RuntimeState) { out = seedEscalation(s, e, false, es.Clock.Now(), time.Time{}) }); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := seed(1)
+	if _, err := es.Answer(ctx, first.ID, "rerunning the release", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Resolve(ctx, first.ID, "dismissed", false); err != nil {
+		t.Fatal(err)
+	}
+	res := seed(2)
+	if res.ID == "" || res.WhatChanged == "" {
+		t.Fatalf("worse release failure = %+v, want it to reopen the card", res)
+	}
+	st, err := es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := escalationByID(t, st, res.ID); got.Answer != "rerunning the release" || got.AnsweredBy != "oidc:ada" || got.AnswerRole != "operator" || !got.AnswerInformationOnly {
+		t.Fatalf("reopened = %+v, want oidc:ada's operator answer marked information only", got)
 	}
 }
 
@@ -279,7 +352,7 @@ func TestAnsweredEscalationReopensWhenWorseAcrossReposAndAfterMemoryExpires(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rec, err = es.Answer(ctx, rec.ID, "known flake", ""); err != nil {
+		if rec, err = es.Answer(ctx, rec.ID, "known flake", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		return rec
@@ -355,7 +428,7 @@ func TestAnsweredAlertReopensWhenTheSameAlertTurnsCritical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := es.Answer(ctx, rec.ID, "fan replacement is on the way", ""); err != nil {
+	if _, err := es.Answer(ctx, rec.ID, "fan replacement is on the way", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -512,7 +585,7 @@ func TestQuietAlertNeverClosesASev1(t *testing.T) {
 	if risky.Severity != supervisorflows.Sev1 || plain.Severity != supervisorflows.Sev2 {
 		t.Fatalf("records = %s / %s, want sev1 and sev2", risky.Severity, plain.Severity)
 	}
-	if _, err := es.Answer(ctx, risky.ID, "disk ordered", ""); err != nil {
+	if _, err := es.Answer(ctx, risky.ID, "disk ordered", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -582,7 +655,7 @@ func TestWorseAlertNeverLowersASev1(t *testing.T) {
 			if settle == "parked" {
 				_, err = es.Park(ctx, rec.ID, "replacement fan ordered", "fan replaced")
 			} else {
-				_, err = es.Answer(ctx, rec.ID, "replacement fan ordered", "")
+				_, err = es.Answer(ctx, rec.ID, "replacement fan ordered", "", "", "")
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -626,7 +699,7 @@ func TestWorseAlertNeverLowersASev1(t *testing.T) {
 			return out
 		}
 		first := seed(map[string]any{"epic": "ep-2", supervisorflows.FactAtRisk: []any{"release"}, supervisorflows.FactBlocking: true, supervisorflows.FactConditionRank: 1})
-		if _, err := es.Answer(ctx, first.ID, "rerunning the release", ""); err != nil {
+		if _, err := es.Answer(ctx, first.ID, "rerunning the release", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := es.Resolve(ctx, first.ID, "dismissed", false); err != nil {
@@ -673,5 +746,68 @@ func TestWarningDiskAlertOpensASev1Card(t *testing.T) {
 	g.settle()
 	if rec := g.escalation(); rec.Severity != supervisorflows.Sev1 || !rec.NeedsDecision() {
 		t.Fatalf("card = %+v, want a sev1 needs_decision", rec)
+	}
+}
+
+// TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides pins
+// that re-answering an escalation without actor/role (such as a local CLI
+// `escalation answer` call) preserves an existing non-admin answerer's
+// attribution and information-only mark on both the record and answer memory,
+// while an explicit admin answer supersedes it.
+func TestUnattributedReanswerPreservesOperatorAttributionAndAdminOverrides(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+
+	// Fresh escalation answered locally (no actor/role) remains trusted.
+	fresh, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: "local-1", Summary: "reboot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localAns, err := es.Answer(ctx, fresh.ID, "handled locally", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if localAns.AnsweredBy != "" || localAns.AnswerRole != "" || localAns.AnswerInformationOnly {
+		t.Fatalf("fresh local answer = %+v, want empty actor/role and not information-only", localAns)
+	}
+
+	// Operator answers via Hub, then local CLI re-records with a chore bead.
+	rec, _, err := es.Record(ctx, EscalationFields{Kind: "reboot-needed", Repo: "r", Target: "op-1", Summary: "reboot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, rec.ID, "yes, deploy", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	reanswered, err := es.Answer(ctx, rec.ID, "noted in chat", "lotan-c1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reanswered.AnsweredBy != "oidc:ada" || reanswered.AnswerRole != "operator" || !reanswered.AnswerInformationOnly {
+		t.Fatalf("reanswered record = %+v, want oidc:ada/operator with AnswerInformationOnly=true", reanswered)
+	}
+	st, err := es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, ok := st.Answers[rec.Subject]
+	if !ok || mem.Actor != "oidc:ada" || mem.Role != "operator" || mem.ChoreBead != "lotan-c1" || mem.Text != "noted in chat" {
+		t.Fatalf("answer memory = %+v (ok=%v), want oidc:ada/operator with chore bead lotan-c1", mem, ok)
+	}
+
+	// Explicit Hub admin answer supersedes operator attribution and clears AnswerInformationOnly.
+	overridden, err := es.Answer(ctx, rec.ID, "approved by admin", "", "oidc:boss", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overridden.AnsweredBy != "oidc:boss" || overridden.AnswerRole != "admin" || overridden.AnswerInformationOnly {
+		t.Fatalf("admin override = %+v, want oidc:boss/admin with AnswerInformationOnly=false", overridden)
+	}
+	st, err = es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mem := st.Answers[rec.Subject]; mem.Actor != "oidc:boss" || mem.Role != "admin" {
+		t.Fatalf("memory after admin override = %+v, want oidc:boss/admin", mem)
 	}
 }

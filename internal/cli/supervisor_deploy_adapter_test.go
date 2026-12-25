@@ -528,3 +528,39 @@ func TestDeployAdapterPopulatesBlanketAuthLiveAndAttestsGrantComment(t *testing.
 		}
 	}
 }
+
+// TestDeployAdapterCountsOnlyAnAdminYesAsAskApproval pins that a yes answered
+// through the hub by an operator never approves a deploy, while an admin's yes
+// and a yes with no role (a local answer or an older journal line) do.
+func TestDeployAdapterCountsOnlyAnAdminYesAsAskApproval(t *testing.T) {
+	for _, c := range []struct {
+		role string
+		want bool
+	}{
+		{"operator", false},
+		{"supervisor", false},
+		{"viewer", false},
+		{" Admin ", true},
+		{"", true},
+	} {
+		f := newDeployFixture(t)
+		board, err := f.src.board(config.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := board.Runs["run-d1"]
+		run.Questions = slices.Clone(run.Questions)
+		run.Questions[0].AnsweredBy, run.Questions[0].AnsweredRole = "oidc:ada", c.role
+		board.Runs = map[string]model.RunState{"run-d1": run, "run-1": board.Runs["run-1"]}
+		f.src.board = func(config.Config) (model.Board, error) { return board, nil }
+
+		got, err := f.src.Deploys(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(got, func(d supervisorflows.DeployBead) bool { return d.Bead == "lotan-d1" })
+		if i < 0 || got[i].AskApproved != c.want {
+			t.Errorf("yes answered with role %q: deploys = %+v, want lotan-d1 AskApproved=%v", c.role, got, c.want)
+		}
+	}
+}

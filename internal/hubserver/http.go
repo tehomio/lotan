@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -337,7 +338,14 @@ func New(opts Options) *Server {
 		DeployAuthState:     deployAuthStateFunc(opts.Store, opts.Now),
 	})
 	auth := newAuthenticator(opts)
-	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))
+	gs := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(auth.unary),
+		grpc.ChainStreamInterceptor(auth.stream),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             10 * time.Second,
+			PermitWithoutStream: true,
+		}),
+	)
 	hubpb.RegisterHubServiceServer(gs, svc)
 	s := &Server{
 		opts: opts, reg: reg, svc: svc, grpc: gs, mux: http.NewServeMux(), routeWords: map[string]struct{}{}, log: log,

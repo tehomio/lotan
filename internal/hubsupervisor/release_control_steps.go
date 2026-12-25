@@ -243,8 +243,8 @@ func (r *rcRun) wait(s *rcStep, why string) {
 // count towards a merge or Flux wait (mergeStuck, rolloutPRNumber): both
 // start again once the hold is lifted.
 func (r *rcRun) heldWait(s *rcStep, why string) {
-	if s.detail.MergeSince != nil || s.detail.MergeHead != "" || s.detail.FluxWaitSince != nil {
-		s.detail.MergeSince, s.detail.MergeHead, s.detail.FluxWaitSince = nil, "", nil
+	if s.detail.MergeSince != nil || s.detail.MergeHead != "" || s.detail.FluxWaitSince != nil || s.detail.PinWaitSince != nil {
+		s.detail.MergeSince, s.detail.MergeHead, s.detail.FluxWaitSince, s.detail.PinWaitSince = nil, "", nil, nil
 		s.detail.Waiting = supervisorflows.Scrub(why, 400)
 		r.putStep(s)
 		return
@@ -258,6 +258,7 @@ func (r *rcRun) failStep(s *rcStep, why string, needsHuman bool, stops ...releas
 	why = supervisorflows.Scrub(why, 512)
 	s.row.Status, s.detail.Failure, s.detail.Waiting = hubstore.ReleaseStepFailed, why, ""
 	s.detail.NeedsHuman, s.detail.Stops = needsHuman, stops
+	s.detail.HandledAt, s.detail.ResumedAt = nil, nil
 	if r.putStep(s) {
 		r.audit(AuditActionReleaseRunStep, r.run.RunID, hubstore.AuditFailed, "step "+s.row.Kind+" failed: "+why,
 			map[string]any{"step_id": s.row.StepID, "attempt": r.run.Attempt, "seq": s.row.Seq})
@@ -299,7 +300,7 @@ func (r *rcRun) authorizationOf(rollback bool, extra ...int) (*releasetrain.Plan
 	}
 	if len(extra) > 0 {
 		b := *a
-		b.PRs, b.Epics, b.FixPRs, b.Reviews, b.ReleaseStep = slices.Clone(extra), nil, nil, nil, false
+		b.PRs, b.Epics, b.FixPRs, b.FixPRHeads, b.Reviews, b.ReleaseStep = slices.Clone(extra), nil, nil, nil, nil, false
 		return &b, nil
 	}
 	return a, nil
@@ -1342,7 +1343,7 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 		if !r.adoptableRollout(s, repo, n, mergeSHA) {
 			return false
 		}
-		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted")
+		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted", pr.MergedAt)
 	}
 	if !open {
 		r.failStep(s, fmt.Sprintf("rollout pull request %s#%d was closed", repo.HubRepoID, n), true,
@@ -1419,7 +1420,7 @@ func (r *rcRun) mergeRolloutPR(repo hubstore.Repo, tag string, s *rcStep) bool {
 	if err != nil {
 		r.fail("run %s: re-reading the rollout: %w", r.run.RunID, err)
 	}
-	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged")
+	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged", time.Time{})
 }
 
 // mergeReady reports whether a rollout or rollback pull request can merge
@@ -1475,8 +1476,18 @@ func (r *rcRun) adoptableRollout(s *rcStep, repo hubstore.Repo, n int, mergeSHA 
 	return false
 }
 
-func (r *rcRun) recordRolloutMerge(s *rcStep, repo hubstore.Repo, n int, mergeSHA, how string) bool {
-	s.detail.RolloutMergeSHA, s.detail.MergedAt = cmp.Or(mergeSHA, how), new(r.now)
+func (r *rcRun) recordRolloutMerge(s *rcStep, repo hubstore.Repo, n int, mergeSHA, how string, prMergedAt time.Time) bool {
+	mergedAt := r.now
+	if how == "adopted" {
+		if !prMergedAt.IsZero() {
+			mergedAt = prMergedAt.UTC()
+		} else {
+			// Fallback when the forge omitted merged_at on an adopted merge:
+			// apply a 1-minute slack so post-merge probes aren't filtered out.
+			mergedAt = mergedAt.Add(-time.Minute)
+		}
+	}
+	s.detail.RolloutMergeSHA, s.detail.MergedAt = cmp.Or(mergeSHA, how), new(mergedAt)
 	if how == "merged" {
 		s.detail.RolloutMergeMethod = string(supervisorforge.MergeSquash)
 	}
@@ -1515,8 +1526,15 @@ func (r *rcRun) closeFluxPRs(repo hubstore.Repo, s *rcStep, tag string, keep int
 
 // verifyRuntime verifies a hub rollout from inside the hub: it runs version,
 // /healthz is good and it has not restarted since; not within
-// ReleaseRolloutVerifyTimeout of the merge is a failed attempt.
+// ReleaseRolloutVerifyTimeout of when verification began (s.detail.VerifySince)
+// is a failed attempt.
 func (r *rcRun) verifyRuntime(s *rcStep, version string) {
+	if s.detail.VerifySince == nil {
+		s.detail.VerifySince = new(r.now)
+		if !r.putStep(s) {
+			return
+		}
+	}
 	rt, err := r.c.o.Runtime.ReadRuntime(r.ctx)
 	if err == nil && strings.TrimPrefix(rt.Version, "v") == version && rt.Healthy {
 		if s.detail.VerifiedBoot == "" {
@@ -1527,8 +1545,8 @@ func (r *rcRun) verifyRuntime(s *rcStep, version string) {
 			return
 		}
 	}
-	if s.detail.MergedAt != nil && r.now.Sub(*s.detail.MergedAt) >= ReleaseRolloutVerifyTimeout {
-		r.diagnose(s, fmt.Sprintf("the hub does not run %s healthy %s after the rollout merged", version, ReleaseRolloutVerifyTimeout))
+	if s.detail.VerifySince != nil && r.now.Sub(*s.detail.VerifySince) >= ReleaseRolloutVerifyTimeout {
+		r.diagnose(s, fmt.Sprintf("the hub does not run %s healthy %s after verification began", version, ReleaseRolloutVerifyTimeout))
 		return
 	}
 	why := "waiting for the hub to run " + version
@@ -1554,12 +1572,20 @@ func (r *rcRun) rolloutInstancePin(steps []rcStep, s *rcStep) {
 			}
 			prefix := cmp.Or(r.pol.InstancePinPrefix, "release-pin/")
 			for _, pr := range open {
-				if strings.HasPrefix(pr.HeadRef, prefix) && version != "" && (strings.Contains(pr.Title, version) || strings.Contains(pr.HeadRef, version)) {
+				if isPinPR(pr, prefix, version) {
 					n = pr.Number
 					break
 				}
 			}
 			if n == 0 {
+				if s.detail.PinWaitSince == nil {
+					s.detail.PinWaitSince = new(r.now)
+					r.putStep(s)
+				} else if r.now.Sub(*s.detail.PinWaitSince) >= ReleaseMergeWaitTimeout {
+					why := fmt.Sprintf("no instance pin pull request of %s within %s", version, ReleaseMergeWaitTimeout)
+					r.failStep(s, why, true, releasecontrol.Stop{Code: stopMergeStuck, Detail: why})
+					return
+				}
 				r.wait(s, "awaiting the instance pin pull request of "+version)
 				return
 			}
@@ -1575,6 +1601,31 @@ func (r *rcRun) rolloutInstancePin(steps []rcStep, s *rcStep) {
 	r.verifyWorkflows(repo, s, s.detail.RolloutMergeSHA, *s.detail.MergedAt)
 }
 
+func isPinPR(pr supervisorforge.PRSummary, prefix, version string) bool {
+	return strings.HasPrefix(pr.HeadRef, prefix) && version != "" &&
+		(strings.Contains(pr.Title, version) || strings.Contains(pr.HeadRef, version))
+}
+
+// newerOpenPinPR looks for an open staged-monorepo instance pin pull request
+// of the same version with a higher PR number than s.detail.RolloutPR.
+func (r *rcRun) newerOpenPinPR(steps []rcStep, s *rcStep) (int, hubstore.Repo, bool) {
+	version, _ := releasedVersion(steps)
+	repo := r.repoFor(cmp.Or(s.detail.RolloutRepo, r.pol.RolloutRepo, r.repo.HubRepoID))
+	open, err := r.c.o.Forge.ListOpenPRs(r.ctx, repo, nil, nil)
+	if err != nil {
+		r.fail("run %s: listing pin pull requests on resume: %w", r.run.RunID, err)
+		return 0, repo, false
+	}
+	prefix := cmp.Or(r.pol.InstancePinPrefix, "release-pin/")
+	newest := 0
+	for _, pr := range open {
+		if pr.Number > s.detail.RolloutPR && pr.Number > newest && isPinPR(pr, prefix, version) {
+			newest = pr.Number
+		}
+	}
+	return newest, repo, true
+}
+
 // rolloutGitOps follows a continuous-gitops repository's own apply: the
 // planned merge into the default branch is the rollout.
 func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
@@ -1586,7 +1637,9 @@ func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
 		}
 		// The first attempt rolls out its planned merge. A retry adopts that
 		// merge again, so its rollout is the default branch head main CI
-		// passed, which carries the run's fixes, applied since the failure.
+		// passed, which carries the run's fixes, with probe cut-off at the
+		// start of the retry's main CI step (never an earlier probe run on
+		// pre-fix code).
 		head, since := merge.detail.LastMerge, cmp.Or(merge.row.UpdatedAt, r.now)
 		if r.run.Attempt > 1 {
 			rollbacks, err := r.earlierSteps(releasecontrol.StepRollback)
@@ -1602,9 +1655,11 @@ func (r *rcRun) rolloutGitOps(steps []rcStep, s *rcStep) {
 			head = ""
 			if ci := findStep(steps, releasecontrol.StepMainCI); ci != nil {
 				head = ci.detail.HeadSHA
-			}
-			if fixes, err := r.earlierSteps(releasecontrol.StepKind(stepKindFix)); err == nil && len(fixes) > 0 {
-				since = fixes[len(fixes)-1].row.CreatedAt
+				if ci.detail.StartedAt != nil && !ci.detail.StartedAt.IsZero() {
+					since = *ci.detail.StartedAt
+				} else {
+					since = r.now
+				}
 			}
 		}
 		if head == "" {
@@ -1634,7 +1689,7 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 		if !r.adoptableRollout(s, repo, n, mergeSHA) {
 			return false
 		}
-		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted")
+		return r.recordRolloutMerge(s, repo, n, mergeSHA, "adopted", pr.MergedAt)
 	}
 	if !open {
 		r.failStep(s, fmt.Sprintf("rollout pull request %s#%d was closed", repo.HubRepoID, n), true,
@@ -1676,17 +1731,53 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 		return false
 	}
 	_, mergeSHA, _, _ = r.c.o.Forge.GetPR(r.ctx, repo, n)
-	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged")
+	return r.recordRolloutMerge(s, repo, n, mergeSHA, "merged", time.Time{})
 }
 
 // verifyWorkflows verifies a rollout by its apply workflows on the merge
-// commit and the configured probes.
+// commit and the configured probes. Deploy workflows are matched by head SHA
+// alone so a merge or revert discovered late still finds its run. All deploy
+// workflows and probes are read before deciding so a hanging or missing item
+// never hides a definite workflow or probe failure. When deploy workflows are
+// configured and all succeed, the latest matched deploy workflow's completion
+// time (UpdatedAt, falling back to CreatedAt) is used as the probe cut-off for
+// rollout verification and persisted in s.detail.ProbeSince for the soak;
+// otherwise since (the merge or retry main-CI timestamp) is used. Within
+// ReleaseRolloutVerifyTimeout of when verification began (s.detail.VerifySince):
+// a definite workflow failure diagnoses immediately, a definite probe failure
+// past the limit fails the step for diagnosis/rollback, while timing out on
+// missing data alone (no definite failure) stops for a person (needs_human)
+// without rolling back, naming all missing items.
 func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since time.Time) {
-	for _, wf := range r.pol.rolloutWorkflows(r.archetype()) {
-		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{Since: since.Add(-time.Minute)})
-		if err != nil {
-			r.wait(s, wf+": "+scrubError(err))
+	if s.detail.VerifySince == nil {
+		s.detail.VerifySince = new(r.now)
+		if !r.putStep(s) {
 			return
+		}
+	}
+	verifySince := *s.detail.VerifySince
+	waitOrTimeout := func(why string, definiteFailure bool) {
+		if !verifySince.IsZero() && r.now.Sub(verifySince) >= ReleaseRolloutVerifyTimeout {
+			if definiteFailure {
+				r.diagnose(s, fmt.Sprintf("rollout verification did not pass within %s (%s)", ReleaseRolloutVerifyTimeout, why))
+				return
+			}
+			r.failStep(s, fmt.Sprintf("rollout verification timed out after %s on missing data (%s)", ReleaseRolloutVerifyTimeout, why), true,
+				releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: why})
+			return
+		}
+		r.wait(s, why)
+	}
+	workflows := r.pol.rolloutWorkflows(r.archetype())
+	var wfFailures, probeFailures, missing []string
+	var deployDoneAt time.Time
+	allWorkflowsOK := true
+	for _, wf := range workflows {
+		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{HeadSHA: sha})
+		if err != nil {
+			allWorkflowsOK = false
+			missing = append(missing, wf+": "+scrubError(err))
+			continue
 		}
 		var mine []github.WorkflowRun
 		for _, w := range runs {
@@ -1695,40 +1786,60 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 			}
 		}
 		if len(mine) == 0 {
-			r.wait(s, "waiting for "+wf+" on "+shortSHA(sha))
-			return
+			allWorkflowsOK = false
+			missing = append(missing, "waiting for "+wf+" on "+shortSHA(sha))
+			continue
 		}
 		switch outcome, _ := ciOutcome(mine[:1]); outcome {
 		case releasecontrol.CISuccess:
+			doneAt := mine[0].UpdatedAt
+			if doneAt.IsZero() {
+				doneAt = mine[0].CreatedAt
+			}
+			if !doneAt.IsZero() && doneAt.After(deployDoneAt) {
+				deployDoneAt = doneAt
+			}
 		case releasecontrol.CIPending:
-			r.wait(s, wf+" is running on "+shortSHA(sha))
-			return
+			allWorkflowsOK = false
+			missing = append(missing, wf+" is running on "+shortSHA(sha))
 		default:
-			r.diagnose(s, fmt.Sprintf("%s failed on %s (%s)", wf, shortSHA(sha), outcome))
-			return
+			allWorkflowsOK = false
+			wfFailures = append(wfFailures, fmt.Sprintf("%s failed on %s (%s)", wf, shortSHA(sha), outcome))
 		}
+	}
+	probeSince := since
+	if len(workflows) > 0 && allWorkflowsOK && deployDoneAt.After(probeSince) {
+		probeSince = deployDoneAt
 	}
 	needProbes := r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0
 	if p := r.pol.Soak.Probes; p != nil {
-		res, err := p.RunProbes(r.ctx)
-		if err != nil {
-			r.wait(s, "probes: "+scrubError(err))
-			return
-		}
-		if len(res) == 0 {
-			r.wait(s, "probes: probe reader returned no probe readings")
-			return
-		}
+		probeCtx := releasesoak.WithProbeMinCreatedAt(r.ctx, probeSince)
+		res, err := p.RunProbes(probeCtx)
 		for _, pr := range res {
 			if !pr.OK {
-				r.wait(s, "probe "+pr.Name+" is not good yet: "+pr.Detail)
-				return
+				probeFailures = append(probeFailures, "probe "+pr.Name+" is not good yet: "+pr.Detail)
 			}
 		}
+		if err != nil {
+			missing = append(missing, "probes: "+scrubError(err))
+		} else if len(res) == 0 {
+			missing = append(missing, "probes: probe reader returned no probe readings")
+		}
 	} else if needProbes {
-		r.wait(s, "probes: no probe reader is configured")
+		missing = append(missing, "probes: no probe reader is configured")
+	}
+	switch {
+	case len(wfFailures) > 0:
+		r.diagnose(s, strings.Join(wfFailures, "; "))
+		return
+	case len(probeFailures) > 0:
+		waitOrTimeout(strings.Join(append(probeFailures, missing...), "; "), true)
+		return
+	case len(missing) > 0:
+		waitOrTimeout(strings.Join(missing, "; "), false)
 		return
 	}
+	s.detail.ProbeSince = new(probeSince)
 	r.succeed(s)
 }
 
@@ -1802,6 +1913,53 @@ func (r *rcRun) dispatchOperator(s *rcStep, cfg ReleaseOperatorTarget) {
 // when none of the workflow's dispatch runs since the dispatch is still
 // waiting or running, voiding its nonce so a late job cannot claim it.
 func (r *rcRun) awaitClaim(s *rcStep, cfg ReleaseOperatorTarget) {
+	target := r.repoFor(cmp.Or(s.detail.WorkflowRepo, cfg.Repo, r.repo.HubRepoID))
+	heldWhy := s.detail.ClaimHeld
+	if heldWhy == "" {
+		why, err := r.personNo(false, target)
+		switch {
+		case errors.Is(err, errRunMoved):
+			return
+		case err != nil:
+			heldWhy = "reading the release's owner, holds and plan: " + scrubError(err)
+		case why != "":
+			heldWhy = why
+		default:
+			if r.deployHeld(s, r.repo, target) {
+				heldWhy = cmp.Or(s.detail.Waiting, "deploy_hold is set")
+			}
+		}
+	}
+	if heldWhy != "" {
+		if s.detail.DispatchedAt != nil {
+			repo := r.repoFor(s.detail.WorkflowRepo)
+			runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, cfg.Workflow, hubforge.WorkflowRunQuery{Event: "workflow_dispatch", Since: *s.detail.DispatchedAt})
+			if err != nil {
+				r.wait(s, "looking up the dispatched job: "+scrubError(err))
+				return
+			}
+			for _, w := range runs {
+				if st := strings.ToLower(w.Status); st != "" && st != "completed" {
+					r.wait(s, fmt.Sprintf("job %d is %s; waiting for it to finish before re-dispatching", w.DatabaseID, st))
+					return
+				}
+			}
+		}
+		d := s.detail
+		d.NonceHash, d.DispatchedAt, d.ClaimHeld = "", nil, ""
+		d.Waiting = supervisorflows.Scrub(heldWhy, 400)
+		raw, _ := jsonMarshal(d)
+		if err := r.c.o.Store.TransitionReleaseStepStatus(r.ctx, s.row.StepID, hubstore.ReleaseStepDispatched, hubstore.ReleaseStepPending, s.row.ExternalRef, raw, r.now); err != nil {
+			if !errors.Is(err, hubstore.ErrReleaseStepConflict) {
+				r.fail("run %s: resetting held step %s: %w", r.run.RunID, s.row.StepID, err)
+			}
+			return // a claim won the race; the next tick watches the job
+		}
+		s.row.Status, s.detail, s.stored = hubstore.ReleaseStepPending, d, hubstore.ReleaseStepPending
+		r.changed = true
+		r.audit(AuditActionReleaseRunStep, s.row.StepID, hubstore.AuditOK, "operator step "+s.detail.Target+" returned to pending after hold", map[string]any{"run_id": r.run.RunID})
+		return
+	}
 	if s.detail.DispatchedAt == nil || r.now.Sub(*s.detail.DispatchedAt) < ReleaseOperatorClaimTimeout {
 		return
 	}
@@ -1875,19 +2033,70 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	}
 	if state.StartedAt.IsZero() {
 		var verified releasesoak.ProcessReading
+		reverified := false
 		if ro := findStep(steps, releasecontrol.StepRollout); ro != nil && ro.detail.VerifiedStart != nil {
-			verified = releasesoak.ProcessReading{BootID: ro.detail.VerifiedBoot, StartedAt: *ro.detail.VerifiedStart}
+			if s.detail.ReverifyRuntime && r.c.o.Runtime != nil {
+				version, _ := releasedVersion(steps)
+				rt, err := r.c.o.Runtime.ReadRuntime(r.ctx)
+				if err != nil {
+					if s.detail.ReverifySince == nil {
+						s.detail.ReverifySince = new(r.now)
+						r.putStep(s)
+					} else if r.now.Sub(*s.detail.ReverifySince) >= ReleaseRolloutVerifyTimeout {
+						r.failStep(s, fmt.Sprintf("cannot resume soak: reading the running version failed for %s: %s", ReleaseRolloutVerifyTimeout, scrubError(err)), true,
+							releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "runtime unreadable on soak resume"})
+						return
+					}
+					r.wait(s, "reading the running version after resume: "+scrubError(err))
+					return
+				}
+				if strings.TrimPrefix(rt.Version, "v") != version {
+					r.failStep(s, fmt.Sprintf("cannot resume soak: the hub runs %s instead of %s", cmp.Or(rt.Version, "unknown"), version), true,
+						releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "hub version does not match released version"})
+					return
+				}
+				if !rt.Healthy {
+					r.failStep(s, "cannot resume soak: the hub is not healthy", true,
+						releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "hub is not healthy on soak resume"})
+					return
+				}
+				verified = releasesoak.ProcessReading{BootID: rt.BootID, StartedAt: rt.StartedAt}
+				reverified = true
+			} else {
+				verified = releasesoak.ProcessReading{BootID: ro.detail.VerifiedBoot, StartedAt: *ro.detail.VerifiedStart}
+			}
 		}
 		minutes := releasecontrol.EffectiveSoakMinutes(r.control, r.pol.SoakMinutes, r.pol.SoakMinutesHighRisk, r.plan.TrainKind == hubstore.ReleaseTrainKindSolo)
 		state = releasesoak.NewState(r.now, minutes, verified)
 		if !r.saveSoak(state) {
 			return
 		}
+		if reverified {
+			s.detail.ReverifyRuntime = false
+			s.detail.ReverifySince = nil
+			if !r.putStep(s) {
+				return
+			}
+		}
 	}
 	// Retried every tick until published (it returns at once after).
 	r.publishEarly(steps, s)
+	// Re-read the plan before sampling so a frozen or cancelled plan keeps the
+	// soak non-terminal (continuing to sample and allowing supervisor actions)
+	// rather than locking OutcomeHealthy while waiting.
+	p, err := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID)
+	if err != nil {
+		r.fail("run %s: reading plan %s: %w", r.run.RunID, r.plan.PlanID, err)
+		return
+	}
+	r.plan = p
+	planHeld := r.plan.State == hubstore.ReleasePlanFrozen || r.plan.State == hubstore.ReleasePlanCancelled
+	if state.Outcome == releasesoak.OutcomeHealthy && planHeld {
+		state.Outcome = releasesoak.OutcomeSoaking
+	}
 	interval := cmp.Or(r.pol.SoakConfig.SampleInterval, releasesoak.DefaultSampleInterval)
-	if !state.Outcome.Terminal() && (state.LastSampleAt == nil || r.now.Sub(*state.LastSampleAt) >= interval) {
+	unfrozenAfterWait := !planHeld && s.detail.FrozenWaitSince != nil
+	if !state.Outcome.Terminal() && (state.LastSampleAt == nil || r.now.Sub(*state.LastSampleAt) >= interval || unfrozenAfterWait) {
 		soakCfg := r.pol.SoakConfig
 		if (r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0) && r.pol.Soak.Probes == nil {
 			// Probes are required or configured without a reader: enable
@@ -1900,7 +2109,28 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 			}
 		}
 		ev := &releasesoak.Evaluator{Config: soakCfg, Now: func() time.Time { return r.now }}
-		next, dec := ev.Evaluate(r.ctx, state, r.baseline(), r.pol.Soak)
+		soakCtx := r.ctx
+		if ro := findStep(steps, releasecontrol.StepRollout); ro != nil {
+			if ro.detail.ProbeSince != nil && !ro.detail.ProbeSince.IsZero() {
+				soakCtx = releasesoak.WithProbeMinCreatedAt(soakCtx, *ro.detail.ProbeSince)
+			} else if ro.detail.MergedAt != nil {
+				soakCtx = releasesoak.WithProbeMinCreatedAt(soakCtx, *ro.detail.MergedAt)
+			}
+		}
+		next, dec := ev.Evaluate(soakCtx, state, r.baseline(), r.pol.Soak)
+		waitingOnHeldPlan := next.Outcome == releasesoak.OutcomeHealthy && planHeld
+		if waitingOnHeldPlan {
+			// Keep the soak non-terminal while waiting on a frozen or cancelled
+			// plan so later ticks still sample (catching restarts) and a
+			// supervisor can still fail the soak.
+			next.Outcome = releasesoak.OutcomeSoaking
+			next.Reason = "soak is healthy; waiting while release plan " + r.plan.PlanID + " is " + r.plan.State
+			// The end wake tells the supervisor the soak is over (it stops
+			// watching the run for a hub outage), so hold it until the soak
+			// really finishes after the plan is released from its hold.
+			next.EndWakeSent = false
+			dec.Wakes = slices.DeleteFunc(dec.Wakes, func(w releasesoak.Wake) bool { return w.Trigger == releasesoak.WakeEnd })
+		}
 		if !r.saveSoak(next) {
 			return
 		}
@@ -1934,9 +2164,31 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 				fmt.Sprintf("%d:%s:%s", r.run.Attempt, w.Trigger, strings.Join(soakSignalNames(w.Signals), ",")),
 				facts)
 		}
+		if unfrozenAfterWait {
+			s.detail.FrozenWaitSince = nil
+			if !r.putStep(s) {
+				return
+			}
+		}
+		if waitingOnHeldPlan {
+			r.waitOnHeldPlan(s)
+			return
+		}
+	}
+	if state.Outcome == releasesoak.OutcomeSoaking && planHeld && s.detail.FrozenWaitSince != nil && !state.EndAt.IsZero() && !r.now.Before(state.EndAt) {
+		r.waitOnHeldPlan(s)
+		return
 	}
 	switch state.Outcome {
 	case releasesoak.OutcomeHealthy:
+		// Do not finish the soak while the plan is frozen or cancelled:
+		// soakHealthy cannot release a frozen plan, so finishing now would
+		// end the run released while leaving the plan open.
+		if planHeld {
+			r.waitOnHeldPlan(s)
+			return
+		}
+		s.detail.FrozenWaitSince = nil
 		// Only the controller records healthy.
 		if r.c.o.Pipeline != nil {
 			if err := r.c.o.Pipeline.recordControlledSoak(r.ctx, r.repo, r.plan.PlanID, true, ""); err != nil {
@@ -1950,10 +2202,24 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		r.diagnose(s, "the soak failed: "+state.Reason)
 	case releasesoak.OutcomeEscalate:
 		r.recordSoakFailed(state.Reason)
-		r.failStep(s, "the soak escalated: "+state.Reason, true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: "soak data missing for twice its length"})
+		r.failStep(s, "the soak escalated: "+state.Reason, true, releasecontrol.Stop{Code: releasecontrol.StopUnplanned, Detail: cmp.Or(state.Reason, "soak reached twice its planned length")})
 	default:
 		r.wait(s, fmt.Sprintf("soaking until %s", state.EndAt.UTC().Format(time.RFC3339)))
 	}
+}
+
+// waitOnHeldPlan bounds how long a healthy soak waits while its release plan
+// stays frozen or cancelled, escalating to a person after ReleaseFrozenWaitTimeout.
+func (r *rcRun) waitOnHeldPlan(s *rcStep) {
+	if s.detail.FrozenWaitSince == nil {
+		s.detail.FrozenWaitSince = new(r.now)
+		r.putStep(s)
+	} else if r.now.Sub(*s.detail.FrozenWaitSince) >= ReleaseFrozenWaitTimeout {
+		why := fmt.Sprintf("soak is healthy, but release plan %s stayed %s for %s", r.plan.PlanID, r.plan.State, ReleaseFrozenWaitTimeout)
+		r.failStep(s, why, true, releasecontrol.Stop{Code: stopPlanFrozen, Detail: fmt.Sprintf("release plan %s stayed %s", r.plan.PlanID, r.plan.State)})
+		return
+	}
+	r.wait(s, "soak is healthy; waiting while release plan "+r.plan.PlanID+" is "+r.plan.State)
 }
 
 // recordSoakFailed records the failed soak on the plan's Ring 1 promotion,

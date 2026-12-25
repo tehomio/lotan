@@ -983,6 +983,9 @@ func (c *Client) GetPR(ctx context.Context, repo hubstore.Repo, number int) (sup
 	mergeCommit := ""
 	if merged {
 		mergeCommit = w.MergeCommit
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(*w.MergedAt)); err == nil {
+			pr.MergedAt = t.UTC()
+		}
 	}
 	if w.prState() == model.PrOpen {
 		prs := []supervisorforge.PRSummary{pr}
@@ -1055,6 +1058,7 @@ type runWire struct {
 	Conclusion string `json:"conclusion"`
 	HTMLURL    string `json:"html_url"`
 	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // runsForSHA reads the Actions runs whose head commit is exactly sha, up to
@@ -1103,9 +1107,10 @@ func toWorkflowRuns(runs []runWire) []github.WorkflowRun {
 	out := make([]github.WorkflowRun, 0, len(runs))
 	for _, r := range runs {
 		created, _ := time.Parse(time.RFC3339, r.CreatedAt)
+		updated, _ := time.Parse(time.RFC3339, r.UpdatedAt)
 		out = append(out, github.WorkflowRun{
 			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
-			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created,
+			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created, UpdatedAt: updated,
 		})
 	}
 	return out
@@ -1695,6 +1700,8 @@ type WorkflowRunQuery struct {
 	Event string
 	// Branch is the run's head branch.
 	Branch string
+	// HeadSHA is the run's head commit SHA.
+	HeadSHA string
 	// Since keeps runs created at or after it.
 	Since time.Time
 }
@@ -1725,6 +1732,9 @@ func (c *Client) ListWorkflowFileRuns(ctx context.Context, repo hubstore.Repo, w
 	}
 	if q.Branch != "" {
 		vals.Set("branch", q.Branch)
+	}
+	if q.HeadSHA != "" {
+		vals.Set("head_sha", q.HeadSHA)
 	}
 	if !q.Since.IsZero() {
 		vals.Set("created", ">="+q.Since.UTC().Format(time.RFC3339))

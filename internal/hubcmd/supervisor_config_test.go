@@ -1115,6 +1115,10 @@ ref = "release"
 			"probe neither url nor wf": {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\n", "url or workflow"},
 			"probe both url and wf":    {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"https://example.com/healthz\"\nworkflow = \"p.yml\"\n", "url or workflow"},
 			"probe bad url scheme":     {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"file:///etc/passwd\"\n", "url"},
+			"probe url with userinfo":  {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"https://user:secret@example.com/healthz\"\n", "userinfo"},
+			"probe url with user only": {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"https://user@example.com/healthz\"\n", "userinfo"},
+			"probe url with query":     {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"https://example.com/healthz?token=secret\"\n", "query"},
+			"probe url with empty q":   {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"https://example.com/healthz?\"\n", "query"},
 			"probe url with repo":      {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nurl = \"https://example.com/healthz\"\nrepo = \"org/app\"\n", "workflow"},
 			"probe wf path traversal":  {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nworkflow = \"../p.yml\"\n", "workflow"},
 			"probe wf full ref":        {releaseControlPrelude + repo + "[repos.\"org/app\".release_control.probes.\"p1\"]\nworkflow = \"p.yml\"\nref = \"refs/heads/main\"\n", "ref"},
@@ -1357,6 +1361,11 @@ func TestParseSupervisorConfigRefusesInvalidVaultPoliciesAndPreflight(t *testing
 			name:    "repo preflight_vault invalid seed_mode",
 			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\nseed_mode = \"overwrite\"\n",
 			wantErr: "seed_mode",
+		},
+		{
+			name:    "path-only preflight_vault add-missing-keys with auto_seed",
+			doc:     baseVault + "[[repos.\"org/app\".deploy.preflight_vault]]\npath = \"app/secret\"\nauto_seed_mechanical = true\nseed_mode = \"add-missing-keys\"\n",
+			wantErr: "requires a registered secret_id",
 		},
 	}
 	for _, tc := range cases {

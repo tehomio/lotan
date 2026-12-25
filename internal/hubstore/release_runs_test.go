@@ -564,6 +564,51 @@ func testUpsertReleaseTrainRunHold(t *testing.T, s Store) {
 	if rt, id := read(); !reflect.DeepEqual(rt, lifted) || id != "" {
 		t.Fatalf("after clearing = %+v (hold_run_id %q), want %+v naming no run", rt, id, lifted)
 	}
+
+	// Conditional CAS writes (P2-4): insert on zero expectedUpdatedAt, conflict
+	// on concurrent insert/update, and hold_run_id preservation on UpsertReleaseTrainIfUpdatedAt.
+	mustRepo(t, s, "o/runcas")
+	casT1 := t0.Add(10 * time.Minute)
+	casT2 := t0.Add(11 * time.Minute)
+	casT3 := t0.Add(12 * time.Minute)
+	casInit := ReleaseTrain{HubRepoID: "o/runcas", Mode: ModePatchOnly, ReleaseHold: true, HoldReason: "soak", UpdatedBy: "lotan-server", UpdatedAt: casT1}
+	if err := s.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, casInit, "run-cas", time.Time{}); err != nil {
+		t.Fatalf("UpsertReleaseTrainRunHoldIfUpdatedAt initial insert: %v", err)
+	}
+	if err := s.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, casInit, "run-other", time.Time{}); !errors.Is(err, ErrReleaseTrainConflict) {
+		t.Fatalf("duplicate zero-timestamp insert = %v, want ErrReleaseTrainConflict", err)
+	}
+	if err := s.UpsertReleaseTrainIfUpdatedAt(ctx, ReleaseTrain{HubRepoID: "o/missing", UpdatedAt: casT1}, time.Time{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpsertReleaseTrainIfUpdatedAt unknown repo = %v, want ErrNotFound", err)
+	}
+	// UpsertReleaseTrainIfUpdatedAt with matching updated_at updates fields
+	// while keeping hold_run_id untouched.
+	casNext := casInit
+	casNext.Mode, casNext.UpdatedAt = ModeAcceptingCapabilities, casT2
+	if err := s.UpsertReleaseTrainIfUpdatedAt(ctx, casNext, casT1); err != nil {
+		t.Fatalf("UpsertReleaseTrainIfUpdatedAt matching updated_at: %v", err)
+	}
+	if id, err := s.GetReleaseTrainHoldRunID(ctx, "o/runcas"); err != nil || id != "run-cas" {
+		t.Fatalf("hold_run_id after UpsertReleaseTrainIfUpdatedAt = (%q, %v), want run-cas", id, err)
+	}
+	// Stale updated_at conflicts on both conditional methods.
+	casStale := casNext
+	casStale.UpdatedAt = casT3
+	if err := s.UpsertReleaseTrainIfUpdatedAt(ctx, casStale, casT1); !errors.Is(err, ErrReleaseTrainConflict) {
+		t.Fatalf("stale UpsertReleaseTrainIfUpdatedAt = %v, want ErrReleaseTrainConflict", err)
+	}
+	if err := s.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, casStale, "", casT1); !errors.Is(err, ErrReleaseTrainConflict) {
+		t.Fatalf("stale UpsertReleaseTrainRunHoldIfUpdatedAt = %v, want ErrReleaseTrainConflict", err)
+	}
+	// Matching updated_at clears hold_run_id atomically.
+	casClear := casNext
+	casClear.ReleaseHold, casClear.HoldReason, casClear.UpdatedAt = false, "", casT3
+	if err := s.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, casClear, "", casT2); err != nil {
+		t.Fatalf("UpsertReleaseTrainRunHoldIfUpdatedAt clear: %v", err)
+	}
+	if id, err := s.GetReleaseTrainHoldRunID(ctx, "o/runcas"); err != nil || id != "" {
+		t.Fatalf("hold_run_id after CAS clear = (%q, %v), want empty", id, err)
+	}
 }
 
 // TestMigrateV9ToV13PreservesDataAndSupportsDowngrade verifies:

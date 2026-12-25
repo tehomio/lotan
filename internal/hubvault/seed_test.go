@@ -192,38 +192,219 @@ func TestClientSeedAddMissingKeysPreservesExistingAndGuardsPairs(t *testing.T) {
 		t.Fatalf("existing JSON value was not preserved byte-identically: ver=%d body=%s", rawRes.Version, postedBody)
 	}
 
-	// Soft-deleted/destroyed latest version returning 404 with metadata.version uses that version as CAS.
-	var deletedCAS int
+	// Soft-deleted/destroyed latest version returning 404 with metadata.version MUST refuse with ErrSecretDeleted and zero POSTs (P3-1).
+	var deletedWrites int
 	v.rawHandlers["/v1/kv/data/app/softdeleted"] = func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"data":{"data":null,"metadata":{"version":3,"deletion_time":"2026-12-20T00:00:00Z"}}}`))
 			return
 		}
-		var body struct {
-			Options struct {
-				CAS int `json:"cas"`
-			} `json:"options"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		deletedCAS = body.Options.CAS
-		if deletedCAS != 3 {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"errors":["check-and-set parameter did not match the current version"]}`))
-			return
-		}
+		deletedWrites++
 		_, _ = w.Write([]byte(`{"data":{"version":4}}`))
 	}
-	delRes, err := c.Seed(ctx, SeedRequest{
+	if _, err := c.Seed(ctx, SeedRequest{
 		Mount: "kv",
 		Path:  "app/softdeleted",
 		Mode:  SeedModeAddMissingKeys,
 		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrSecretDeleted) {
+		t.Fatalf("Seed(softdeleted) err = %v, want ErrSecretDeleted", err)
+	}
+	if deletedWrites != 0 {
+		t.Fatalf("Seed(softdeleted) sent %d POST writes, want 0", deletedWrites)
+	}
+}
+
+func TestClientSeedAddMissingKeysDeletionTimeAndDestroyed(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	v := newFakeVault(t)
+	v.now = func() time.Time { return fixedNow }
+	c := newClient(t, v, func(cfg *Config) { cfg.Now = func() time.Time { return fixedNow } })
+
+	// 1. Future deletion_time: live secret.
+	// add-missing-keys preserves existing human keys and adds only missing keys.
+	v.kv["kv/app/future"] = &fakeKVv2Entry{
+		version:      2,
+		data:         map[string]any{"api_token": "HUMAN-TOKEN-KEEP", "db_password": "EXISTING-DB-PASSWORD"},
+		deletionTime: fixedNow.Add(48 * time.Hour).Format(time.RFC3339Nano),
+	}
+	resFuture, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/future",
+		Mode:  SeedModeAddMissingKeys,
+		Spec: SecretGeneratorSpec{
+			Keys: map[string]KeyGeneratorSpec{
+				"db_password": {Generator: GeneratorRandom, Length: 24},
+				"added_key":   {Generator: GeneratorUUID},
+			},
+		},
 	})
 	if err != nil {
-		t.Fatalf("Seed(softdeleted): %v", err)
+		t.Fatalf("add-missing-keys on future deletion_time: %v", err)
 	}
-	if delRes.Version != 4 || deletedCAS != 3 {
-		t.Fatalf("softdeleted seed = (ver=%d, cas=%d), want (4, 3)", delRes.Version, deletedCAS)
+	if resFuture.Noop || resFuture.Version != 3 {
+		t.Fatalf("future add-missing-keys result = %+v, want version 3 noop=false", resFuture)
+	}
+	if v.kv["kv/app/future"].data["api_token"] != "HUMAN-TOKEN-KEEP" ||
+		v.kv["kv/app/future"].data["db_password"] != "EXISTING-DB-PASSWORD" ||
+		v.kv["kv/app/future"].data["added_key"] == "" {
+		t.Fatalf("future add-missing-keys dropped or overwrote existing keys: %+v", v.kv["kv/app/future"].data)
+	}
+
+	// 2. Past deletion_time (200 with past deletion_time):
+	// add-missing-keys refuses with ErrSecretDeleted and 0 POST writes.
+	v.kv["kv/app/past"] = &fakeKVv2Entry{
+		version:      4,
+		data:         map[string]any{"api_token": "OLD"},
+		deletionTime: fixedNow.Add(-time.Minute).Format(time.RFC3339Nano),
+	}
+	writesBefore := v.writes
+	if _, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/past",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrSecretDeleted) {
+		t.Fatalf("add-missing-keys on past deletion_time = %v, want ErrSecretDeleted", err)
+	}
+	if v.writes != writesBefore {
+		t.Fatalf("add-missing-keys on past deletion_time sent %d POST writes, want 0", v.writes-writesBefore)
+	}
+
+	// 3. Destroyed version:
+	// add-missing-keys refuses with ErrSecretDeleted and 0 POST writes.
+	v.kv["kv/app/destroyed"] = &fakeKVv2Entry{
+		version:   5,
+		destroyed: true,
+	}
+	writesBefore = v.writes
+	if _, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/destroyed",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrSecretDeleted) {
+		t.Fatalf("add-missing-keys on destroyed = %v, want ErrSecretDeleted", err)
+	}
+	if v.writes != writesBefore {
+		t.Fatalf("add-missing-keys on destroyed sent %d POST writes, want 0", v.writes-writesBefore)
+	}
+
+	// 4. Unparsable deletion_time (both 200 and 404):
+	// add-missing-keys fails closed with zero-echo error and 0 POST writes.
+	const canary = "CANARY-BAD-DELETION-TIME"
+	v.kv["kv/app/unparsable"] = &fakeKVv2Entry{
+		version:      6,
+		data:         map[string]any{"k": "v"},
+		deletionTime: canary,
+	}
+	writesBefore = v.writes
+	_, err = c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/unparsable",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	})
+	if err == nil {
+		t.Fatal("add-missing-keys on unparsable deletion_time succeeded, want error")
+	}
+	if strings.Contains(err.Error(), canary) {
+		t.Fatalf("add-missing-keys leaked raw deletion_time: %v", err)
+	}
+	if v.writes != writesBefore {
+		t.Fatalf("add-missing-keys on unparsable sent %d POST writes, want 0", v.writes-writesBefore)
+	}
+
+	// Unparsable deletion_time in 404 body also fails closed with zero-echo error.
+	var unparsable404Writes int
+	v.rawHandlers["/v1/kv/data/app/unparsable404"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"data":{"data":null,"metadata":{"version":2,"deletion_time":"` + canary + `"}}}`))
+			return
+		}
+		unparsable404Writes++
+	}
+	_, err = c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/unparsable404",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	})
+	if err == nil || errors.Is(err, ErrSecretDeleted) {
+		t.Fatalf("404 with unparsable deletion_time err = %v, want parse error", err)
+	}
+	if strings.Contains(err.Error(), canary) {
+		t.Fatalf("404 unparsable deletion_time leaked raw value: %v", err)
+	}
+	if unparsable404Writes != 0 {
+		t.Fatalf("404 unparsable sent %d POST writes, want 0", unparsable404Writes)
+	}
+}
+
+func TestClientSeedKVv1MountRefusedAndGuards(t *testing.T) {
+	ctx := context.Background()
+	v := newFakeVault(t)
+	v.mountInfo["kv1"] = map[string]any{"path": "kv1/", "type": "kv", "options": nil}
+	v.mountsStatus["forbidden"] = http.StatusForbidden
+	c := newClient(t, v)
+
+	for _, mode := range []string{SeedModeCreateOnly, SeedModeAddMissingKeys} {
+		writesBefore := v.writes
+		if _, err := c.Seed(ctx, SeedRequest{
+			Mount: "kv1",
+			Path:  "app/sec",
+			Mode:  mode,
+			Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+		}); !errors.Is(err, ErrUnsupportedKVVersion) {
+			t.Fatalf("Seed(kv1, %s) err = %v, want ErrUnsupportedKVVersion", mode, err)
+		}
+		if v.writes != writesBefore {
+			t.Fatalf("Seed(kv1, %s) sent %d POST writes, want 0", mode, v.writes-writesBefore)
+		}
+	}
+
+	// Non-200 from mounts endpoint fails closed with status error (not ErrUnsupportedKVVersion) and 0 writes.
+	writesBefore := v.writes
+	_, err := c.Seed(ctx, SeedRequest{
+		Mount: "forbidden",
+		Path:  "app/sec",
+		Mode:  SeedModeCreateOnly,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	})
+	if err == nil || errors.Is(err, ErrUnsupportedKVVersion) || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("Seed(forbidden mount) err = %v, want HTTP 403 status error", err)
+	}
+	if v.writes != writesBefore {
+		t.Fatalf("Seed(forbidden mount) sent %d POST writes, want 0", v.writes-writesBefore)
+	}
+
+	// Defense-in-depth: HTTP 204 from writeKVv2CAS maps to ErrUnsupportedKVVersion.
+	v.rawHandlers["/v1/kv/data/app/kv1-204"] = func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+	if _, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/kv1-204",
+		Mode:  SeedModeCreateOnly,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrUnsupportedKVVersion) {
+		t.Fatalf("Seed(204) err = %v, want ErrUnsupportedKVVersion", err)
+	}
+
+	// Defense-in-depth: 200 with metadata.version <= 0 in add-missing-keys maps to ErrUnsupportedKVVersion.
+	v.rawHandlers["/v1/kv/data/app/kv1-nover"] = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"data":{"k":"v"},"metadata":{"version":0}}}`))
+	}
+	if _, err := c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/kv1-nover",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	}); !errors.Is(err, ErrUnsupportedKVVersion) {
+		t.Fatalf("Seed(version=0) err = %v, want ErrUnsupportedKVVersion", err)
 	}
 }

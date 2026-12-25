@@ -507,7 +507,7 @@ const repoURLPath = "/api/v1/repos/org%2Fapp"
 // TestServeForgeFlagsTurnTheForgeOn starts serve with the --forge-* flags over
 // a loopback fake GitHub: the PR listing is served from REST alone (no mirror
 // clone, gh never run). The list, closeout and merge flow through the compiled
-// binary, and the supervisor-config [forge] table, are covered by IT-HUB-11.
+// binary, and the supervisor-config [forge] table, are covered by IT-HUB-02.
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestServeForgeFlagsTurnTheForgeOn(t *testing.T) {
 	clearForgeEnv(t)
@@ -1728,6 +1728,9 @@ func TestServeWiresVaultServiceAndDeployPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	vaultSrv.kvVer["app/deleted"] = 1
+	vaultSrv.kvDeleted["app/deleted"] = true
+
 	tokFile := writeFile(t, filepath.Join(dir, "vault-token"), "hvs.server-broker-token\n")
 	cfgDoc := fmt.Sprintf(`
 [vault]
@@ -1753,6 +1756,15 @@ repos = ["org/app"]
 source = "human"
 path = "app/ext-api"
 required_keys = ["api_token"]
+
+[vault.secrets."deleted-key"]
+repos = ["org/app"]
+source = "mechanical"
+path = "app/deleted"
+generator = "random"
+encoding = "hex"
+length = 32
+required_keys = ["value"]
 
 [repos."org/app".vault]
 probe_prefixes = ["kv/app/"]
@@ -1785,7 +1797,7 @@ seed_mode = "create-only"
 	if err := json.Unmarshal([]byte(body), &stResp); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if !stResp.Reachable || !stResp.TokenValid || stResp.DefaultMount != "kv" || len(stResp.Secrets) != 2 {
+	if !stResp.Reachable || !stResp.TokenValid || stResp.DefaultMount != "kv" || len(stResp.Secrets) != 3 {
 		t.Fatalf("unexpected VaultStatus: %+v", stResp)
 	}
 
@@ -1829,6 +1841,14 @@ seed_mode = "create-only"
 		t.Fatalf("deploy adapter marker stat err = %v, want os.ErrNotExist on failed pre-flight", err)
 	}
 
+	// 4b. POST /deploy with a destroyed mechanical secret and add-missing-keys
+	// auto-seed fails closed with ErrSecretDeleted and audits vault.seed as AuditDenied.
+	deletedDeployReq := fmt.Sprintf(`{"adapter":"rollout","deploySha":%q,"preflightVault":[{"secretId":"deleted-key","autoSeedMechanical":true,"seedMode":"add-missing-keys"}]}`, headSHA)
+	code, body = api(t, http.MethodPost, base+"/repos/repo-1/deploy", admin, deletedDeployReq)
+	if code == http.StatusOK {
+		t.Fatalf("POST /deploy (destroyed mechanical secret) = %d (%s), want non-200 failure", code, body)
+	}
+
 	// 5. POST /deploy with only the adapter's mechanical pre-flight (now seeded)
 	// passes pre-flight and runs the deploy adapter.
 	code, body = api(t, http.MethodPost, base+"/repos/repo-1/deploy", admin, fmt.Sprintf(`{"adapter":"rollout","deploySha":%q}`, headSHA))
@@ -1848,19 +1868,22 @@ seed_mode = "create-only"
 	var auditResp struct {
 		Entries []struct {
 			Action  string `json:"action"`
+			Target  string `json:"target"`
 			Outcome string `json:"outcome"`
 		} `json:"entries"`
 	}
 	if err := json.Unmarshal([]byte(auditBody), &auditResp); err != nil {
 		t.Fatalf("decode audit: %v", err)
 	}
-	var sawProbe, sawSeedOK, sawSeedDenied, sawDeployDenied, sawDeployOK bool
+	var sawProbe, sawSeedOK, sawSeedDenied, sawDeletedSeedDenied, sawDeployDenied, sawDeployOK bool
 	for _, e := range auditResp.Entries {
 		switch {
 		case e.Action == "vault.probe" && e.Outcome == hubstore.AuditOK:
 			sawProbe = true
 		case e.Action == "vault.seed" && e.Outcome == hubstore.AuditOK:
 			sawSeedOK = true
+		case e.Action == "vault.seed" && e.Target == "deleted-key" && e.Outcome == hubstore.AuditDenied:
+			sawDeletedSeedDenied = true
 		case e.Action == "vault.seed" && e.Outcome == hubstore.AuditDenied:
 			sawSeedDenied = true
 		case e.Action == "deploy.exec" && e.Outcome == hubstore.AuditDenied:
@@ -1869,9 +1892,9 @@ seed_mode = "create-only"
 			sawDeployOK = true
 		}
 	}
-	if !sawProbe || !sawSeedOK || !sawSeedDenied || !sawDeployDenied || !sawDeployOK {
-		t.Fatalf("audit rows missing expected actions: probe=%v seedOK=%v seedDenied=%v deployDenied=%v deployOK=%v",
-			sawProbe, sawSeedOK, sawSeedDenied, sawDeployDenied, sawDeployOK)
+	if !sawProbe || !sawSeedOK || !sawSeedDenied || !sawDeletedSeedDenied || !sawDeployDenied || !sawDeployOK {
+		t.Fatalf("audit rows missing expected actions: probe=%v seedOK=%v seedDenied=%v deletedSeedDenied=%v deployDenied=%v deployOK=%v",
+			sawProbe, sawSeedOK, sawSeedDenied, sawDeletedSeedDenied, sawDeployDenied, sawDeployOK)
 	}
 	secretVals := vaultSrv.writtenValues()
 	if len(secretVals) == 0 {
