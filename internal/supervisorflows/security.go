@@ -889,6 +889,19 @@ type securityApprovalStateReader interface {
 	CardState(ctx context.Context, id string) (status string, resolvedAt time.Time, err error)
 }
 
+func (k *securityTick) canInspectApprovalCards() bool {
+	if _, ok := k.t.Store.(securityApprovalReader); ok {
+		return true
+	}
+	if _, ok := k.flow.Approvals.(securityApprovalStateReader); ok {
+		return true
+	}
+	if _, ok := k.flow.Approvals.(securityApprovalStatusReader); ok {
+		return true
+	}
+	return false
+}
+
 func (k *securityTick) approvalCardState(ctx context.Context, id string) (string, time.Time, error) {
 	if id == "" {
 		return "", time.Time{}, nil
@@ -1112,18 +1125,29 @@ func (k *securityTick) rotate(ctx context.Context, rule SecurityRotationRule, tr
 	gated := !rule.AutoRotate || k.flow.Rotator == nil
 	// A leak rotates once per finding. A gated schedule gets one card per
 	// cycle (a rejected card is not re-raised until a rotation succeeds, while
-	// a failed approved rotation can be retried with a fresh card); an
-	// automatic scheduled run gets a fresh record per attempt.
+	// a failed or cooldown-blocked approved rotation can be retried with a
+	// fresh card, waiting out the cooldown after a cooldown_blocked attempt);
+	// an automatic scheduled run gets a fresh record per attempt.
 	key := leak.FindingID
 	if trigger == security.RotationTriggerScheduled {
 		since := lastSucceeded(history)
-		if gated && hasRejectedScheduledSince(history, since) {
-			return "", false, nil
+		if gated {
+			if hasRejectedScheduledSince(history, since) {
+				return "", false, nil
+			}
+			cooldown := rule.Cooldown
+			if cooldown <= 0 {
+				cooldown = time.Hour
+			}
+			if lastRun := lastRan(history); !lastRun.IsZero() && k.env.Now.Sub(lastRun) < cooldown &&
+				hasCooldownBlockedScheduledSince(history, lastRun) {
+				return "", false, nil
+			}
 		}
 		key = "since:" + since.UTC().Format(time.RFC3339Nano)
 		if !gated {
 			key += "|at:" + k.env.Now.UTC().Format(time.RFC3339Nano)
-		} else if retries := countFailedScheduledSince(history, since); retries > 0 {
+		} else if retries := countRetryableScheduledSince(history, since); retries > 0 {
 			key += "|retry:" + strconv.Itoa(retries)
 		}
 	}
@@ -1310,7 +1334,8 @@ func (k *securityTick) scheduledRotations(ctx context.Context) error {
 // hub restart or disconnect: running rows older than staleRunningRotationAge
 // are marked failed, and pending_approval rows whose approval card was already
 // decided (rejected, withdrawn, or approved for at least staleRunningRotationAge
-// without completing) are reconciled so scheduledRotations can resume.
+// without completing) or is missing after staleRunningRotationAge are
+// reconciled so scheduledRotations can resume.
 func (k *securityTick) expireStaleRotations(ctx context.Context, ruleName string, history []hubstore.SecurityRotation) error {
 	var errs []error
 	for i := range history {
@@ -1374,6 +1399,18 @@ func (k *securityTick) expireStaleRotations(ctx context.Context, ruleName string
 				if rec.ErrorMessage == "" {
 					rec.ErrorMessage = "approved rotation interrupted before completion (stale pending_approval state recovered)"
 				}
+			case "":
+				if !k.canInspectApprovalCards() {
+					continue
+				}
+				if rec.StartedAt.IsZero() || k.env.Now.Sub(rec.StartedAt) < staleRunningRotationAge {
+					continue
+				}
+				rec.Status = security.RotationFailed
+				rec.CompletedAt = &done
+				if rec.ErrorMessage == "" {
+					rec.ErrorMessage = "approval card missing (stale pending_approval state recovered)"
+				}
 			default:
 				continue
 			}
@@ -1383,7 +1420,7 @@ func (k *securityTick) expireStaleRotations(ctx context.Context, ruleName string
 				continue
 			}
 			history[i] = saved
-			logf(k.env, "security: reconciled pending_approval rotation %s for %s to %s (card %s %s)", rec.RotationID, ruleName, rec.Status, cardID, cardStatus)
+			logf(k.env, "security: reconciled pending_approval rotation %s for %s to %s (card %s %s)", rec.RotationID, ruleName, rec.Status, cardID, firstOf(cardStatus, "missing"))
 		}
 	}
 	return errors.Join(errs...)
@@ -1399,10 +1436,27 @@ func hasRejectedScheduledSince(history []hubstore.SecurityRotation, since time.T
 	return false
 }
 
-func countFailedScheduledSince(history []hubstore.SecurityRotation, since time.Time) int {
+func hasCooldownBlockedScheduledSince(history []hubstore.SecurityRotation, lastRun time.Time) bool {
+	for _, r := range history {
+		if r.TriggerKind != security.RotationTriggerScheduled || r.Status != security.RotationCooldownBlocked {
+			continue
+		}
+		ts := r.StartedAt
+		if r.CompletedAt != nil && r.CompletedAt.After(ts) {
+			ts = *r.CompletedAt
+		}
+		if !ts.Before(lastRun) {
+			return true
+		}
+	}
+	return false
+}
+
+func countRetryableScheduledSince(history []hubstore.SecurityRotation, since time.Time) int {
 	n := 0
 	for _, r := range history {
-		if r.TriggerKind == security.RotationTriggerScheduled && r.Status == security.RotationFailed &&
+		if r.TriggerKind == security.RotationTriggerScheduled &&
+			(r.Status == security.RotationFailed || r.Status == security.RotationCooldownBlocked) &&
 			(since.IsZero() || r.StartedAt.After(since)) {
 			n++
 		}

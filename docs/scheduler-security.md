@@ -328,7 +328,11 @@ Gates, all on the server:
   window is recorded as `cooldown_blocked` unless an admin passes `--force`. A
   force never replaces an approval.
 - **`rotate_interval`**. Optional preventive rotation; the flow rotates a rule
-  whose last success is older than the interval.
+  whose last success is older than the interval. For gated rules
+  (`auto_rotate = false`), a rejected scheduled card stays suppressed until a
+  rotation succeeds and re-anchors the schedule, while a failed or
+  `cooldown_blocked` approved attempt retries with a fresh card (waiting out
+  `rotation_cooldown` after `cooldown_blocked`).
 
 A supervisor token cannot rotate or decide a `security-rotate` card: both are
 refused with `403`. The audit log records `security.rotate`, `security.ingest`,

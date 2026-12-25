@@ -67,12 +67,17 @@ type FakeSecurityApprovals struct {
 	withdrawn map[string]bool
 	rejected  map[string]bool
 	approved  map[string]time.Time
+	// EnsureErr fails EnsureCard when non-nil.
+	EnsureErr error
 }
 
 // EnsureCard implements SecurityApprovals.
 func (f *FakeSecurityApprovals) EnsureCard(_ context.Context, card SecurityApprovalCard) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.EnsureErr != nil {
+		return f.EnsureErr
+	}
 	if f.withdrawn[card.ID] || f.rejected[card.ID] {
 		return nil
 	}
