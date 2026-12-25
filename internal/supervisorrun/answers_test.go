@@ -228,6 +228,39 @@ func TestAnswerKeepsTheAnswererAndRole(t *testing.T) {
 	if answered, again := cycle("blueboi", "oidc:boss", "Admin"); answered.AnswerInformationOnly || again.AnswerInformationOnly || again.AnswerRole != "Admin" {
 		t.Fatalf("admin answer = %+v, reattached %+v, want it not information only", answered, again)
 	}
+
+	// A worse wake reopening a dismissed answer through its memory keeps the
+	// answerer and role too.
+	seed := func(rank int) seedResult {
+		t.Helper()
+		e := supervisorflows.WakeException{
+			Kind: supervisorflows.WakeReleaseFailed, Severity: supervisorflows.WakeEscalate, Repo: "r", Target: "ep-2", Summary: "release failed",
+			Facts: map[string]any{"epic": "ep-2", supervisorflows.FactConditionRank: rank},
+		}.Normalize(supervisorflows.CloseoutFlowName, es.Clock.Now())
+		var out seedResult
+		if _, err := es.Store.Update(func(s *RuntimeState) { out = seedEscalation(s, e, false, es.Clock.Now(), time.Time{}) }); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := seed(1)
+	if _, err := es.Answer(ctx, first.ID, "rerunning the release", "", "oidc:ada", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Resolve(ctx, first.ID, "dismissed", false); err != nil {
+		t.Fatal(err)
+	}
+	res := seed(2)
+	if res.ID == "" || res.WhatChanged == "" {
+		t.Fatalf("worse release failure = %+v, want it to reopen the card", res)
+	}
+	st, err := es.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := escalationByID(t, st, res.ID); got.Answer != "rerunning the release" || got.AnsweredBy != "oidc:ada" || got.AnswerRole != "operator" || !got.AnswerInformationOnly {
+		t.Fatalf("reopened = %+v, want oidc:ada's operator answer marked information only", got)
+	}
 }
 
 func TestClearedCausesCloseTheirEscalations(t *testing.T) {

@@ -310,8 +310,19 @@ func TestSupervisorEscalationListShowsANonAdminAnswerer(t *testing.T) {
 	if code, _, errOut := runCapture(t, "supervisor", "escalation", "answer", "--text", "rerun it", local.ID); code != exitOK {
 		t.Fatalf("answer = %d stderr=%q", code, errOut)
 	}
+	admin, _, err := es.Record(ctx, supervisorrun.EscalationFields{Kind: "bump", Repo: "o/r", Target: "#14", Summary: "another"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Answer(ctx, admin.ID, "ship it", "", "oidc:boss", "admin"); err != nil {
+		t.Fatal(err)
+	}
 	code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "answered")
-	if code != exitOK || !strings.Contains(out, local.ID) || strings.Contains(out, "information only") {
-		t.Fatalf("list answered = %d %q, want the local answer unattributed", code, out)
+	if code != exitOK || !strings.Contains(out, local.ID) || !strings.Contains(out, admin.ID) || strings.Contains(out, "information only") {
+		t.Fatalf("list answered = %d %q, want the local and admin answers not information only", code, out)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "answered", "--json"); code != exitOK ||
+		!strings.Contains(out, `"answered_by": "oidc:boss"`) || strings.Contains(out, `"answer_information_only": true`) {
+		t.Fatalf("list answered --json = %d %q, want the admin answer not information only", code, out)
 	}
 }
