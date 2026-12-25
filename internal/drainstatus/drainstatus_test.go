@@ -502,6 +502,32 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 		}
 	})
 
+	t.Run("post-merge-chore is listed with post-merge and withheld until integration", func(t *testing.T) {
+		tr := newTracker()
+		tr.root("E", "Chore epic")
+		tr.child("E", "chore", beads.WithLabels([]string{"post-merge-chore"}))
+		tr.child("E", "both", beads.WithLabels([]string{"post-merge-chore", "post-merge"}))
+
+		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure: %v", err)
+		}
+		got := report.Entries[0]
+		if got.Workable != 0 || !slices.Equal(got.PostMerge, []string{"both", "chore"}) {
+			t.Fatalf("entry = %+v, want 0 workable, post_merge=[both chore]", got)
+		}
+
+		integrated := epic("E", nil)
+		integrated.Closeout = &model.EpicCloseout{Epic: "E", Stage: model.CloseoutPostMerge}
+		report, err = Measure([]drains.Entry{integrated}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure (post-merge): %v", err)
+		}
+		if got := report.Entries[0]; got.Workable != 2 {
+			t.Errorf("integrated workable = %d, want 2", got.Workable)
+		}
+	})
+
 	t.Run("closeout stage and in_progress govern wedged detection", func(t *testing.T) {
 		tr := newTracker()
 		tr.root("E", "Stuck epic")
