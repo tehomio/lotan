@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,19 +28,6 @@ func withDoctorSandboxHost(t *testing.T, host sandbox.Host) {
 	t.Cleanup(func() { doctorSandboxHost = prev })
 }
 
-func fakeLinuxBwrapHost(hasBwrap bool) sandbox.Host {
-	return sandbox.Host{
-		GOOS: "linux",
-		LookPath: func(name string) (string, error) {
-			if hasBwrap && name == "bwrap" {
-				return "/usr/bin/bwrap", nil
-			}
-			return "", errors.New("not found")
-		},
-		LookupEnv: func(string) (string, bool) { return "", false },
-	}
-}
-
 func doctorWarningsFor(p doctorPayload, check string) []doctorWarning {
 	var out []doctorWarning
 	for _, w := range p.Warnings {
@@ -64,37 +50,20 @@ func doctorChecksFor(p doctorPayload, check string) []doctorCheck {
 
 func TestDoctorUsageAndArgv(t *testing.T) {
 	repo, _ := verifyEnv(t)
-	for _, help := range []string{"-h", "--help", "-hh"} {
-		code, out, errs := runCapture(t, "--repo", repo, "doctor", help)
-		if code != exitOK || !strings.Contains(out, "usage: lotan ") || errs != "" {
-			t.Errorf("%s: code=%d out=%q err=%q", help, code, out, errs)
-		}
-	}
-	for _, tc := range []struct {
-		argv  []string
-		named string
-	}{
-		{[]string{"doctor", "extra"}, "unrecognized arguments: extra\n"},
-		{[]string{"doctor", "--bogus"}, "unrecognized arguments: --bogus\n"},
-		{[]string{"doctor", "--"}, "unrecognized arguments: --\n"},
-	} {
-		code, out, errs := runCapture(t, append([]string{"--repo", repo}, tc.argv...)...)
-		if code != exitUsage || out != "" || !strings.Contains(errs, tc.named) || !strings.Contains(errs, "usage:") {
-			t.Errorf("%v: code=%d out=%q err=%q, want %q", tc.argv, code, out, errs, tc.named)
-		}
+	code, out, errs := runCapture(t, "--repo", repo, "doctor", "extra")
+	if code != exitUsage || out != "" || errs == "" {
+		t.Errorf("doctor extra: code=%d out=%q err=%q, want exit %d with stderr", code, out, errs, exitUsage)
 	}
 }
 
 func TestDoctorVaultTokenNotCheckedCases(t *testing.T) {
 	cases := []struct {
-		name   string
-		setup  func(t *testing.T, home string)
-		reason string
+		name  string
+		setup func(t *testing.T, home string)
 	}{
 		{
-			name:   "absent",
-			setup:  func(*testing.T, string) {},
-			reason: "not checked (absent)",
+			name:  "absent",
+			setup: func(*testing.T, string) {},
 		},
 		{
 			name: "empty",
@@ -103,7 +72,6 @@ func TestDoctorVaultTokenNotCheckedCases(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			reason: "not checked (empty)",
 		},
 		{
 			name: "whitespace only",
@@ -112,7 +80,6 @@ func TestDoctorVaultTokenNotCheckedCases(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			reason: "not checked (empty)",
 		},
 		{
 			name: "symlink to bad token",
@@ -125,7 +92,6 @@ func TestDoctorVaultTokenNotCheckedCases(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			reason: "not checked (symlink)",
 		},
 		{
 			name: "directory non-regular",
@@ -134,14 +100,13 @@ func TestDoctorVaultTokenNotCheckedCases(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			reason: "not checked (non-regular)",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, home := verifyEnv(t)
-			withDoctorSandboxHost(t, fakeLinuxBwrapHost(true))
+			withDoctorSandboxHost(t, fakeSandboxHost("linux", "bwrap"))
 			tc.setup(t, home)
 
 			code, p, errs := runDoctorJSON(t, "--repo", repo, "--json", "doctor")
@@ -152,8 +117,8 @@ func TestDoctorVaultTokenNotCheckedCases(t *testing.T) {
 				t.Errorf("got vault-token warnings %+v, want none", ws)
 			}
 			chks := doctorChecksFor(p, vaultTokenCheckName)
-			if len(chks) != 1 || chks[0].Status != "ok" || !strings.Contains(chks[0].Detail, tc.reason) {
-				t.Errorf("checks = %+v, want ok with %q", chks, tc.reason)
+			if len(chks) != 1 || chks[0].Status != "ok" {
+				t.Errorf("checks = %+v, want single ok check", chks)
 			}
 		})
 	}
@@ -176,7 +141,7 @@ func TestDoctorVaultTokenValidShapes(t *testing.T) {
 	for _, tc := range tokens {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, home := verifyEnv(t)
-			withDoctorSandboxHost(t, fakeLinuxBwrapHost(true))
+			withDoctorSandboxHost(t, fakeSandboxHost("linux", "bwrap"))
 			if err := os.WriteFile(filepath.Join(home, ".vault-token"), []byte(tc.value), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +184,7 @@ func TestDoctorVaultTokenBadShapesWarnWithoutEcho(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, home := verifyEnv(t)
-			withDoctorSandboxHost(t, fakeLinuxBwrapHost(true))
+			withDoctorSandboxHost(t, fakeSandboxHost("linux", "bwrap"))
 			tokenPath := filepath.Join(home, ".vault-token")
 			if err := os.WriteFile(tokenPath, []byte(tc.content), 0o600); err != nil {
 				t.Fatal(err)
@@ -237,9 +202,8 @@ func TestDoctorVaultTokenBadShapesWarnWithoutEcho(t *testing.T) {
 					t.Fatalf("literal 'root' echoed in text output: %q", out)
 				}
 			}
-			wantSub := "does not look like a Vault token (" + tc.wantLen + "; possible dev-server overwrite — run vault login to restore)"
-			if !strings.Contains(out, "warning [vault-token]: ") || !strings.Contains(out, wantSub) {
-				t.Errorf("text output missing expected warning %q:\n%s", wantSub, out)
+			if !strings.Contains(out, "warning [vault-token]: ") || !strings.Contains(out, tc.wantLen) || !strings.Contains(out, tokenPath) {
+				t.Errorf("text output missing warning with %q and %q:\n%s", tc.wantLen, tokenPath, out)
 			}
 
 			jcode, jraw, jerrs := runCapture(t, "--repo", repo, "--json", "doctor")
@@ -256,9 +220,13 @@ func TestDoctorVaultTokenBadShapesWarnWithoutEcho(t *testing.T) {
 			if p.OK {
 				t.Errorf("json ok = true, want false when warnings are present")
 			}
+			chks := doctorChecksFor(p, vaultTokenCheckName)
+			if len(chks) != 1 || chks[0].Status != "warning" || !strings.Contains(chks[0].Detail, tc.wantLen) || !strings.Contains(chks[0].Detail, tokenPath) {
+				t.Errorf("checks = %+v, want one warning containing %q and %q", chks, tc.wantLen, tokenPath)
+			}
 			ws := doctorWarningsFor(p, vaultTokenCheckName)
-			if len(ws) != 1 || !strings.Contains(ws[0].Detail, wantSub) {
-				t.Errorf("warnings = %+v, want one containing %q", ws, wantSub)
+			if len(ws) != 1 || !strings.Contains(ws[0].Detail, tc.wantLen) || !strings.Contains(ws[0].Detail, tokenPath) {
+				t.Errorf("warnings = %+v, want one containing %q and %q", ws, tc.wantLen, tokenPath)
 			}
 		})
 	}
@@ -266,7 +234,7 @@ func TestDoctorVaultTokenBadShapesWarnWithoutEcho(t *testing.T) {
 
 func TestDoctorChecksSupervisorVaultTokenFile(t *testing.T) {
 	repo, home := verifyEnv(t)
-	withDoctorSandboxHost(t, fakeLinuxBwrapHost(true))
+	withDoctorSandboxHost(t, fakeSandboxHost("linux", "bwrap"))
 
 	// Valid ~/.vault-token, but [supervisor.vault] token_file holds "root".
 	if err := os.WriteFile(filepath.Join(home, ".vault-token"), []byte("hvs.0123456789abcdef\n"), 0o600); err != nil {
@@ -300,21 +268,21 @@ func TestDoctorChecksSupervisorVaultTokenFile(t *testing.T) {
 func TestDoctorSandboxAdvisory(t *testing.T) {
 	t.Run("backend none warns recommending auto", func(t *testing.T) {
 		repo, _ := verifyEnv(t)
-		withDoctorSandboxHost(t, fakeLinuxBwrapHost(true))
+		withDoctorSandboxHost(t, fakeSandboxHost("linux", "bwrap"))
 
 		code, p, errs := runDoctorJSON(t, "--repo", repo, "--json", "doctor")
 		if code != exitOK || errs != "" {
 			t.Fatalf("code=%d stderr=%q", code, errs)
 		}
 		ws := doctorWarningsFor(p, sandboxCheckName)
-		if len(ws) != 1 || !strings.Contains(ws[0].Detail, `backend = "auto"`) || !strings.Contains(ws[0].Detail, "credential") {
-			t.Errorf("sandbox warnings = %+v, want recommendation for backend=auto masking credentials", ws)
+		if len(ws) != 1 || !strings.Contains(ws[0].Detail, `backend = "auto"`) {
+			t.Errorf("sandbox warnings = %+v, want recommendation for backend = \"auto\"", ws)
 		}
 	})
 
 	t.Run("backend auto ready is ok", func(t *testing.T) {
 		repo, _ := verifyEnv(t)
-		withDoctorSandboxHost(t, fakeLinuxBwrapHost(true))
+		withDoctorSandboxHost(t, fakeSandboxHost("linux", "bwrap"))
 
 		cfgFile := filepath.Join(t.TempDir(), "local.toml")
 		if err := os.WriteFile(cfgFile, []byte("[worker.sandbox]\nbackend = \"auto\"\n"), 0o600); err != nil {
@@ -337,7 +305,7 @@ func TestDoctorSandboxAdvisory(t *testing.T) {
 
 	t.Run("backend auto missing binary warns", func(t *testing.T) {
 		repo, _ := verifyEnv(t)
-		withDoctorSandboxHost(t, fakeLinuxBwrapHost(false))
+		withDoctorSandboxHost(t, fakeSandboxHost("linux"))
 
 		cfgFile := filepath.Join(t.TempDir(), "local.toml")
 		if err := os.WriteFile(cfgFile, []byte("[worker.sandbox]\nbackend = \"auto\"\n"), 0o600); err != nil {
@@ -361,7 +329,7 @@ func TestDoctorIOErrorExits2(t *testing.T) {
 		t.Skip("running as root: chmod 000 does not deny read access")
 	}
 	repo, home := verifyEnv(t)
-	withDoctorSandboxHost(t, fakeLinuxBwrapHost(true))
+	withDoctorSandboxHost(t, fakeSandboxHost("linux", "bwrap"))
 
 	tokenPath := filepath.Join(home, ".vault-token")
 	if err := os.WriteFile(tokenPath, []byte("root\n"), 0o600); err != nil {

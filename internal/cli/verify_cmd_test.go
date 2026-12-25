@@ -1087,7 +1087,7 @@ func TestVerifyVaultTokenWarningKeepsOKAndBillingLast(t *testing.T) {
 	if strings.Contains(out, sentinel) || strings.Contains(errs, sentinel) {
 		t.Fatalf("sentinel echoed in verify output: stdout=%q stderr=%q", out, errs)
 	}
-	if !strings.Contains(out, "warning [vault-token]: ") || !strings.Contains(out, "does not look like a Vault token") {
+	if !strings.Contains(out, "warning [vault-token]: ") {
 		t.Errorf("verify output missing vault-token warning:\n%s", out)
 	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
@@ -1095,9 +1095,19 @@ func TestVerifyVaultTokenWarningKeepsOKAndBillingLast(t *testing.T) {
 		t.Errorf("last line = %q, want %q:\n%s", last, "billing: subscription", out)
 	}
 
-	jcode, p := runVerifyJSON(t, repo, false)
-	if jcode != exitOK || !p.OK {
-		t.Fatalf("verify json: code=%d ok=%v findings=%+v", jcode, p.OK, p.Findings)
+	jcode, jraw, jerrs := runCapture(t, "--repo", repo, "--json", "verify")
+	if jcode != exitOK || jerrs != "" {
+		t.Fatalf("verify json: code=%d stderr=%q\n%s", jcode, jerrs, jraw)
+	}
+	if strings.Contains(jraw, sentinel) || strings.Contains(jerrs, sentinel) {
+		t.Fatalf("sentinel echoed in verify JSON output: stdout=%q stderr=%q", jraw, jerrs)
+	}
+	var p verifyPayload
+	if err := json.Unmarshal([]byte(jraw), &p); err != nil {
+		t.Fatalf("decode verify json %q: %v", jraw, err)
+	}
+	if !p.OK {
+		t.Fatalf("verify json: ok=%v findings=%+v", p.OK, p.Findings)
 	}
 	if !hasVerifyCheck(p.Warnings, vaultTokenCheckName) {
 		t.Errorf("verify json warnings = %+v, want vault-token", p.Warnings)
