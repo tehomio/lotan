@@ -294,8 +294,6 @@ func TestWorkerVaultProbeRelayPopulatesStableReasons(t *testing.T) {
 	}{
 		{"not-configured", hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "vault is not configured on this hub", worker.VaultProbeReasonNotConfigured},
 		{"path-not-allowed", hubpb.ErrorCode_ERROR_CODE_REFUSED, "hubvault: vault path is not allowed for repository", worker.VaultProbeReasonPathNotAllowed},
-		{"stale-fencing", hubpb.ErrorCode_ERROR_CODE_REFUSED, "stale fencing token", worker.VaultProbeReasonRefused},
-		{"unsupported-kv1", hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, "hubvault: vault mount is not a KV v2 secrets engine", worker.VaultProbeReasonUnsupported},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

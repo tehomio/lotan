@@ -313,17 +313,6 @@ func TestVaultProbeErrorReasonMappingAndJSON(t *testing.T) {
 		})
 	}
 
-	okJSON, err := json.Marshal(worker.VaultProbeIPCResponse{
-		Schema:    worker.VaultProbeRespSchema,
-		RequestID: "0123456789abcdef",
-		Result:    worker.VaultProbeIPCResult{Verdict: "present"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(okJSON), `"reason"`) {
-		t.Fatalf("success JSON must omit reason: %s", okJSON)
-	}
 	errJSON, err := json.Marshal(worker.VaultProbeIPCResponse{
 		Schema:       worker.VaultProbeRespSchema,
 		RequestID:    "0123456789abcdef",

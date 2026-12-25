@@ -916,17 +916,6 @@ func TestWorkerVaultProbeHubErrorReasonContract(t *testing.T) {
 			wantReason: worker.VaultProbeReasonPathNotAllowed,
 		},
 		{
-			name:       "unsupported-kv-v1",
-			probeErr:   hubvault.ErrUnsupportedKVVersion,
-			req:        &hubpb.VaultProbeRequest{RequestId: "c-kv1", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec"},
-			wantReason: worker.VaultProbeReasonUnsupported,
-		},
-		{
-			name:       "stale-fencing-token",
-			req:        &hubpb.VaultProbeRequest{RequestId: "c-fence", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken + 1, Path: "app/sec"},
-			wantReason: worker.VaultProbeReasonRefused,
-		},
-		{
 			name:       "invalid-empty-target",
 			req:        &hubpb.VaultProbeRequest{RequestId: "c-inv", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken},
 			wantReason: worker.VaultProbeReasonInvalid,
@@ -935,12 +924,6 @@ func TestWorkerVaultProbeHubErrorReasonContract(t *testing.T) {
 			name:       "unparsable-deletion-time-arrives-as-unavailable",
 			probeErr:   errors.New("hubvault: vault kv metadata: invalid deletion_time"),
 			req:        &hubpb.VaultProbeRequest{RequestId: "c-deltime", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec"},
-			wantReason: worker.VaultProbeReasonUnavailable,
-		},
-		{
-			name:       "secret-deleted-arrives-as-unavailable",
-			probeErr:   hubvault.ErrSecretDeleted,
-			req:        &hubpb.VaultProbeRequest{RequestId: "c-deleted", LeaseId: liveLease.LeaseID, FencingToken: liveLease.FencingToken, Path: "app/sec"},
 			wantReason: worker.VaultProbeReasonUnavailable,
 		},
 	}

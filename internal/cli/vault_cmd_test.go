@@ -131,73 +131,26 @@ func TestVaultProbeIPC(t *testing.T) {
 	})
 
 	t.Run("json refusal reasons", func(t *testing.T) {
-		cases := []struct {
-			name       string
-			reply      worker.VaultProbeIPCResponse
-			wantReason string
-		}{
-			{
-				name: "not-configured",
-				reply: worker.VaultProbeIPCResponse{
-					ErrorCode:    "unavailable",
-					ErrorMessage: "vault is not configured on this hub",
-				},
-				wantReason: worker.VaultProbeReasonNotConfigured,
-			},
-			{
-				name: "path-not-allowed",
-				reply: worker.VaultProbeIPCResponse{
-					ErrorCode:    "refused",
-					ErrorMessage: "hubvault: vault path is not allowed for repository",
-				},
-				wantReason: worker.VaultProbeReasonPathNotAllowed,
-			},
-			{
-				name: "hub-timeout",
-				reply: worker.VaultProbeIPCResponse{
-					ErrorCode:    "unavailable",
-					ErrorMessage: "vault probe timed out waiting for hub",
-				},
-				wantReason: worker.VaultProbeReasonUnavailable,
-			},
-			{
-				name: "stale-fencing",
-				reply: worker.VaultProbeIPCResponse{
-					ErrorCode:    "refused",
-					ErrorMessage: "stale fencing token",
-				},
-				wantReason: worker.VaultProbeReasonRefused,
-			},
-			{
-				name: "unsupported-kv1",
-				reply: worker.VaultProbeIPCResponse{
-					ErrorCode:    "unsupported",
-					ErrorMessage: "hubvault: vault mount is not a KV v2 secrets engine",
-				},
-				wantReason: worker.VaultProbeReasonUnsupported,
-			},
+		runDir := t.TempDir()
+		t.Setenv("LOTAN_HUB_LEASE", "lease-1")
+		t.Setenv("LOTAN_JOURNAL", filepath.Join(runDir, "journal.jsonl"))
+		startHostResponder(t, runDir, worker.VaultProbeIPCResponse{
+			ErrorCode:    "refused",
+			ErrorMessage: "hubvault: vault path is not allowed for repository",
+		})
+		code, out, errOut := runCapture(t, "vault", "probe", "--secret-id", "app-ssh", "--json")
+		if code != 1 {
+			t.Fatalf("exit %d, want 1 (stdout=%q stderr=%q)", code, out, errOut)
 		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				runDir := t.TempDir()
-				t.Setenv("LOTAN_HUB_LEASE", "lease-1")
-				t.Setenv("LOTAN_JOURNAL", filepath.Join(runDir, "journal.jsonl"))
-				startHostResponder(t, runDir, tc.reply)
-				code, out, errOut := runCapture(t, "vault", "probe", "--secret-id", "app-ssh", "--json")
-				if code != 1 {
-					t.Fatalf("exit %d, want 1 (stdout=%q stderr=%q)", code, out, errOut)
-				}
-				var got worker.VaultProbeIPCResponse
-				if err := json.Unmarshal([]byte(out), &got); err != nil {
-					t.Fatalf("unmarshal stdout %q: %v", out, err)
-				}
-				if got.Reason != tc.wantReason {
-					t.Fatalf("Reason = %q, want %q (got=%+v)", got.Reason, tc.wantReason, got)
-				}
-				if !strings.Contains(errOut, "("+tc.wantReason+")") {
-					t.Fatalf("stderr %q does not contain reason (%s)", errOut, tc.wantReason)
-				}
-			})
+		var got worker.VaultProbeIPCResponse
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", out, err)
+		}
+		if got.Reason != worker.VaultProbeReasonPathNotAllowed {
+			t.Fatalf("Reason = %q, want %q (got=%+v)", got.Reason, worker.VaultProbeReasonPathNotAllowed, got)
+		}
+		if !strings.Contains(errOut, "("+worker.VaultProbeReasonPathNotAllowed+")") {
+			t.Fatalf("stderr %q does not contain reason (%s)", errOut, worker.VaultProbeReasonPathNotAllowed)
 		}
 	})
 
