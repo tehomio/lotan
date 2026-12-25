@@ -1751,11 +1751,11 @@ surfaced once, on that client, not again under `hub:<repo>`. The LLM acts
 through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT`,
-`deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
+`deploy run`, `deploy status --hub-repo R JOB_ID` (a CI-brokered deploy job's state), `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
 takes `--client`). The diagnostic reads are `fleet [--client ID]` (the client
 list, or one client's runs, attention items and questions), `repos`,
-`drains --hub-repo R`, `leases [--hub-repo R] [--state S]`,
+`drains --hub-repo R`, `leases [--hub-repo R] [--state S]`, `locks [--hub-repo R]` (the live hub locks),
 `bead list --hub-repo R [--status S] [--label L] [--type T] [--parent ID]
 [--query Q] [--limit N]`, `bead show --hub-repo R BEAD_ID` (with comments),
 `run pane --client C [--lines N] RUN_ID` (the run's pane tail) and

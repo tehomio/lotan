@@ -87,7 +87,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, defects, devops, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, epic, deploy run, release-train, branch, audit, fleet, repos, drains, leases, drain add, lease abort, clear-exhausted, kill-pane, run pane, run logs, triage"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, defects, devops, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, epic, deploy run, deploy status, release-train, branch, audit, fleet, repos, drains, leases, locks, drain add, lease abort, clear-exhausted, kill-pane, run pane, run logs, triage"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -1271,7 +1271,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "bead, pr, deploy run, release-train, branch reset, audit  server-backed actions: each calls lotan-server's supervisor action API ([server] must be enabled; --hub-repo names the hub repository), prints a summary or, with --json, the hub's reply, and exits 1 with the hub's reason when it refuses."); err != nil {
+	if _, err := fmt.Fprintln(w, "bead, pr, deploy run|status, release-train, branch reset, audit, locks  server-backed actions: each calls lotan-server's supervisor action API ([server] must be enabled; --hub-repo names the hub repository), prints a summary or, with --json, the hub's reply, and exits 1 with the hub's reason when it refuses."); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "self-release run  runs the deterministic self-release flow once (RELEASE_HOLD check, tag, install, re-exec check); exits 2 on any failure."); err != nil {

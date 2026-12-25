@@ -17,8 +17,16 @@ import (
 
 const drainSubcommand = "drain"
 
+// maxDrainHoldReasonBytes is the longest closeout-hold reason the hub takes.
+const maxDrainHoldReasonBytes = 256
+
+const (
+	drainHoldVerb   = "hold"
+	drainUnholdVerb = "unhold"
+)
+
 // runDrainSubcommand is the drain family: add, remove, list, status and allow
-// manage the drain list; start, stop, restart and logs control the detached
+// manage the drain list; hold and unhold park or release a hub drain's closeout; start, stop, restart and logs control the detached
 // drain daemon (drain_daemon_cmd.go).
 // It works in both modes. Epic drains ride the focus admission path, which
 // keeps journalling the focus events that fold as epic drains; one-bead drains
@@ -44,6 +52,8 @@ func runDrainSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 		return runDrainStatus(rest, opts, stdout, stderr)
 	case "allow":
 		return runDrainAllow(rest, opts, stdout, stderr)
+	case drainHoldVerb, drainUnholdVerb:
+		return runDrainHold(verb == drainHoldVerb, rest, opts, stdout, stderr)
 	case drainStartVerb, drainStopVerb, drainRestartVerb:
 		return runDrainDaemon(verb, rest, opts, stdout, stderr)
 	case drainLogsVerb:
@@ -98,6 +108,10 @@ func runDrainAdd(argv []string, opts options, stdout, stderr io.Writer) int {
 	fs.StringVar(&note, "note", "", "why")
 	fs.BoolVar(&ifAbsent, "if-absent", false, "skip, exit 0, when the target is already drained or covered by an active drain")
 	fs.Var(&ceiling, "max-priority", "the epic drain's priority ceiling, an integer 0-4")
+	var hold bool
+	var holdReason string
+	fs.BoolVar(&hold, "hold", false, "hub drain: hold the epic's closeout from the start (admin only)")
+	fs.StringVar(&holdReason, "hold-reason", "", "why the closeout is held (needs --hold; at most 256 bytes)")
 	var hubTokenFile string
 	registerHubTokenFile(fs, &hubTokenFile)
 	if code, ok := parseRootReported(fs, drainSubcommand+" add", argv, drainAddUsage, drainAddUsage, stdout, stderr); !ok {
@@ -110,6 +124,12 @@ func runDrainAdd(argv []string, opts options, stdout, stderr io.Writer) int {
 	if code, ok := refuseRootExtras(fs, 1, stderr); !ok {
 		return code
 	}
+	if !hold && strings.TrimSpace(holdReason) != "" {
+		return drainFlagError(stderr, drainAddUsage, "argument --hold-reason: needs --hold")
+	}
+	if err := checkHoldReason("--hold-reason", holdReason); err != nil {
+		return drainFlagError(stderr, drainAddUsage, err.Error())
+	}
 	var maxPriority *int
 	if ceiling.set {
 		value := ceiling.value
@@ -120,9 +140,76 @@ func runDrainAdd(argv []string, opts options, stdout, stderr io.Writer) int {
 		return code
 	}
 	if hub != nil {
-		return hub.add(fs.Args()[0], note, maxPriority, ifAbsent)
+		return hub.add(fs.Args()[0], note, maxPriority, ifAbsent, hold, strings.TrimSpace(holdReason))
+	}
+	if hold {
+		return refuseStandaloneHold(stderr, "drain add --hold")
 	}
 	return focus.drainAdd(fs.Args()[0], note, maxPriority, ifAbsent)
+}
+
+// drainFlagError prints a verb's usage and the refused flag, returning the
+// usage exit code.
+func drainFlagError(stderr io.Writer, usage func(io.Writer), detail string) int {
+	usage(stderr)
+	scrubbedPrintf(stderr, "%s: error: %s\n", config.Program, detail)
+	return exitUsage
+}
+
+// checkHoldReason refuses a closeout-hold reason the hub would refuse.
+func checkHoldReason(flag, reason string) error {
+	if len(reason) > maxDrainHoldReasonBytes {
+		return fmt.Errorf("argument %s: over %d bytes", flag, maxDrainHoldReasonBytes)
+	}
+	return nil
+}
+
+// refuseStandaloneHold reports that a closeout hold is lotan-server state a
+// standalone repository has no drain list of.
+func refuseStandaloneHold(stderr io.Writer, verb string) int {
+	scrubbedPrintf(stderr, "%s: %s: closeout holds are lotan-server state; this repository is not a hub worker ([server] mode = \"worker\")\n", config.Program, verb)
+	return exitError
+}
+
+// runDrainHold is `drain hold ID [--reason R]` (hold true) and `drain unhold
+// ID`: it toggles a hub drain's closeout hold, which only the hub's admin may
+// do.
+func runDrainHold(hold bool, argv []string, opts options, stdout, stderr io.Writer) int {
+	verb, usage := drainUnholdVerb, drainUnholdUsage
+	if hold {
+		verb, usage = drainHoldVerb, drainHoldUsage
+	}
+	asJSON := opts.json
+	var reason string
+	fs := newSubcommandFlags(drainSubcommand + " " + verb)
+	fs.BoolVar(&asJSON, "json", opts.json, "print the hub's JSON document")
+	if hold {
+		fs.StringVar(&reason, "reason", "", "why the closeout is held (at most 256 bytes)")
+	}
+	var hubTokenFile string
+	registerHubTokenFile(fs, &hubTokenFile)
+	if code, ok := parseRootReported(fs, drainSubcommand+" "+verb, argv, usage, usage, stdout, stderr); !ok {
+		return code
+	}
+	if len(fs.Args()) == 0 {
+		usage(stderr)
+		return exitUsage
+	}
+	if code, ok := refuseRootExtras(fs, 1, stderr); !ok {
+		return code
+	}
+	if err := checkHoldReason("--reason", reason); err != nil {
+		return drainFlagError(stderr, usage, err.Error())
+	}
+	hub, _, code, ok := drainRoute(opts, hubTokenFile, stdout, stderr)
+	if !ok {
+		return code
+	}
+	if hub == nil {
+		return refuseStandaloneHold(stderr, "drain "+verb)
+	}
+	hub.asJSON = asJSON
+	return hub.setHold(fs.Args()[0], hold, strings.TrimSpace(reason))
 }
 
 func (c focusContext) drainAdd(id, note string, ceiling *int, ifAbsent bool) int {
@@ -433,19 +520,27 @@ func runDrainAllow(argv []string, opts options, stdout, stderr io.Writer) int {
 }
 
 func drainUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain [-h] {add,remove,list,status,allow,start,stop,restart,logs,deploy-auth} ...
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain [-h] {add,remove,list,status,allow,hold,unhold,start,stop,restart,logs,deploy-auth} ...
 
 commands:
   add ID [--if-absent] [--max-priority N] [--note NOTE]
+         [--hold [--hold-reason REASON]]
                 add an epic (optionally with a priority ceiling) or one bead to
                 the drain list; a bead takes no ceiling and may not sit under
                 an active drain; --if-absent skips, exit 0, what is already
-                drained or covered
+                drained or covered; --hold (hub only, admin) admits the drain
+                with its closeout held
   remove ID [--note NOTE]
                 end one drain
   list          list the active drains
   status [ID] [--json]
-                measure how far each drain has got and what stops it
+                measure how far each drain has got and what stops it (a hub
+                drain also shows an active closeout hold)
+  hold ID [--reason REASON] [--json]
+                hub only, admin: hold a drain's closeout; its children keep
+                building but acceptance, merge and closeout wait
+  unhold ID [--json]
+                hub only, admin: release a drain's closeout hold
   allow BEAD [BEAD ...] [--note NOTE]
                 clear no-auto beads inside an active epic drain for
                 unattended work
@@ -464,7 +559,7 @@ commands:
                 authorization (operator only; a grant needs a lifetime)
 
 In a hub-worker repository ([server] mode = "worker") add, remove, list,
-status, allow and deploy-auth manage lotan-server's shared state instead, with
+status, allow, hold, unhold and deploy-auth manage lotan-server's shared state instead, with
 the hub's admin token: --hub-token-file PATH, else $LOTAN_HUB_ADMIN_TOKEN_FILE,
 else [server] admin_token_file, else [server] token_file.
 `); err != nil {
@@ -473,7 +568,21 @@ else [server] admin_token_file, else [server] token_file.
 }
 
 func drainAddUsage(w io.Writer) {
-	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain add [-h] [--hub-token-file PATH] [--if-absent] [--max-priority N] [--note NOTE] id
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain add [-h] [--hub-token-file PATH] [--if-absent] [--max-priority N] [--note NOTE] [--hold [--hold-reason REASON]] id
+`); err != nil {
+		return
+	}
+}
+
+func drainHoldUsage(w io.Writer) {
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain hold [-h] [--json] [--hub-token-file PATH] [--reason REASON] id
+`); err != nil {
+		return
+	}
+}
+
+func drainUnholdUsage(w io.Writer) {
+	if _, err := fmt.Fprint(w, "usage: "+config.Program+` drain unhold [-h] [--json] [--hub-token-file PATH] id
 `); err != nil {
 		return
 	}

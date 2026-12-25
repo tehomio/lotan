@@ -185,6 +185,10 @@ func hubDrainError(status int, body []byte) error {
 	if status == http.StatusUnauthorized {
 		return fmt.Errorf("lotan-server refused the credentials (HTTP 401); pass its admin token file with --hub-token-file PATH or $%s", hubAdminTokenEnv)
 	}
+	if status == http.StatusNotFound && e.Error == "not-drained" {
+		return fmt.Errorf("lotan-server refused the drain request (HTTP 404): %s; list the hub's drains with `%s drain list`, or admit it first with `%s drain add ID --hold`",
+			firstNonEmpty(detail, "not an active drain"), config.Program, config.Program)
+	}
 	if detail == "" {
 		detail = http.StatusText(status)
 	}
@@ -235,8 +239,8 @@ func hubDeployAuthLine(s *hubpb.HubDeployAuthStatus) string {
 // add is `drain add`. lotan-server answers 201 with the admitted
 // HubDrainEntry, or — with if_absent, when the bead is already drained or
 // covered by an epic drain — 200 with the unchanged HubDrainList.
-func (h *hubDrains) add(id, note string, maxPriority *int, ifAbsent bool) int {
-	req := &hubpb.HubDrainAddRequest{BeadId: id, Note: note, IfAbsent: ifAbsent}
+func (h *hubDrains) add(id, note string, maxPriority *int, ifAbsent, hold bool, holdReason string) int {
+	req := &hubpb.HubDrainAddRequest{BeadId: id, Note: note, IfAbsent: ifAbsent, HoldCloseout: hold, HoldReason: holdReason}
 	if maxPriority != nil {
 		p := int32(*maxPriority) //nolint:gosec // 0-4, validated by the flag
 		req.MaxPriority = &p
@@ -260,7 +264,39 @@ func (h *hubDrains) add(id, note string, maxPriority *int, ifAbsent bool) int {
 		h.emitJSON(&entry)
 		return exitOK
 	}
-	scrubbedPrintf(h.stdout, "added hub drain %s on %s\n", firstNonEmpty(entry.GetBeadId(), id), h.repoID)
+	suffix := ""
+	if hold {
+		suffix = " (closeout held" + holdReasonSuffix(holdReason) + ")"
+	}
+	scrubbedPrintf(h.stdout, "added hub drain %s on %s%s\n", firstNonEmpty(entry.GetBeadId(), id), h.repoID, suffix)
+	return exitOK
+}
+
+// holdReasonSuffix is ": reason" for a non-empty reason, else "".
+func holdReasonSuffix(reason string) string {
+	if reason = strings.TrimSpace(reason); reason != "" {
+		return ": " + reason
+	}
+	return ""
+}
+
+// setHold is `drain hold` (hold true) or `drain unhold`: one PUT of the
+// drain's closeout hold, answered with the updated HubDrainEntry.
+func (h *hubDrains) setHold(id string, hold bool, reason string) int {
+	var entry hubpb.HubDrainEntry
+	req := &hubpb.HubDrainHoldRequest{HoldCloseout: hold, Reason: reason}
+	if _, _, err := h.call(http.MethodPut, h.drainsPath(id, "hold"), req, &entry); err != nil {
+		return h.fail(fmt.Errorf("%s: %w", id, err))
+	}
+	if h.asJSON {
+		h.emitJSON(&entry)
+		return exitOK
+	}
+	if hold {
+		scrubbedPrintf(h.stdout, "held closeout of hub drain %s on %s%s\n", id, h.repoID, holdReasonSuffix(entry.GetHoldReason()))
+		return exitOK
+	}
+	scrubbedPrintf(h.stdout, "released closeout hold of hub drain %s on %s\n", id, h.repoID)
 	return exitOK
 }
 
@@ -369,6 +405,9 @@ func (h *hubDrains) list(only string, status bool) int {
 		if c := hubDrainCloseout(d); c != nil {
 			lines = append(lines, "  "+c.Line())
 		}
+		if hold := hubDrainHoldLine(d); hold != "" {
+			lines = append(lines, "  "+hold)
+		}
 		if p == nil {
 			continue
 		}
@@ -401,6 +440,24 @@ func (h *hubDrains) list(only string, status bool) int {
 	_, _ = fmt.Fprintln(h.stdout, term.ScrubTerminalText(strings.Join(lines, "\n")))
 	_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(authLine))
 	return exitOK
+}
+
+// hubDrainHoldLine is the `drain status` line of an active closeout hold,
+// "" when the drain is not held. The entry's own hold state wins over the
+// mirror on its progress view.
+func hubDrainHoldLine(d *hubpb.HubDrainEntry) string {
+	held, reason := d.GetHoldCloseout(), d.GetHoldReason()
+	if !held && d.GetProgress().GetHoldCloseout() {
+		held, reason = true, d.GetProgress().GetHoldReason()
+	}
+	if !held {
+		return ""
+	}
+	line := "hold: closeout held"
+	if by := strings.TrimSpace(d.GetHeldBy()); by != "" {
+		line += " by " + by
+	}
+	return line + holdReasonSuffix(reason)
 }
 
 // hubDrainCloseout maps a HubDrainEntry's closeout (falling back to its

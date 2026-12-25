@@ -382,7 +382,7 @@ stderr, exits 2 and writes nothing to the journal. Exit 0 is success.
 `<id>` is a bead id; `bd` resolves a short id and the full id is journalled.
 
 In a hub-worker repository (`[server] mode = "worker"`), `add`, `remove`,
-`list`, `status` and `allow` act on lotan-server's shared drain list instead
+`list`, `status`, `allow`, `hold` and `unhold` act on lotan-server's shared drain list instead
 of the local journal, authenticated with the hub's admin token
 (`--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else `[server]
 admin_token_file`, else `[server] token_file`); a per-worker token's HTTP 403 is reported with that advice. See
@@ -661,6 +661,31 @@ outside a tree. The cost does not grow with the number of drains or the depth of
 their trees, and a tracker that is down fails the first read instead of partway
 through the report. Skills and scripts measure the drain list only through
 `lotan drain status`, never through the journal or the tracker.
+
+### lotan drain hold and unhold
+
+```sh
+lotan drain add <id> --hold [--hold-reason TEXT]
+lotan drain hold <id> [--reason TEXT] [--json] [--hub-token-file PATH]
+lotan drain unhold <id> [--json] [--hub-token-file PATH]
+```
+
+A hub drain's closeout can be held: the drain keeps building its children, but
+the hub suppresses acceptance, eval nudges, merge and closeout until the hold is
+released. `drain add --hold` admits the drain already held, `drain hold` parks
+an active one (the optional reason replaces any earlier one) and `drain unhold`
+releases it. Holds are `lotan-server` state
+(`PUT /api/v1/repos/{repoId}/drains/{beadId}/hold`) and need the hub's admin
+token: a supervisor or per-worker token gets `403`, and the error names
+`--hub-token-file`. In a standalone repository these verbs exit 1, and
+`--hold` on `drain add` is refused the same way. `--hold-reason` without
+`--hold`, or a reason over 256 bytes, is a usage error (exit 2). A hold on a bead
+that is not an active drain answers `404 not-drained`, with a hint to list the
+drains. `--json` prints the updated hub drain entry (`holdCloseout`,
+`holdReason`, `heldBy`).
+
+`lotan drain status` shows an active hold as `  hold: closeout held by <actor>:
+<reason>` under the drain, and its `--json` entries carry the same fields.
 
 ### lotan drain allow
 
