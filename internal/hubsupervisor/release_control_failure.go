@@ -90,7 +90,7 @@ func operatorRan(steps []rcStep) bool {
 // run already handled, on a run a person since resumed at that step, starts
 // the step again (it reports true and the walk continues).
 func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
-	if s.detail.HandledAt != nil {
+	if s.detail.HandledAt != nil || s.detail.ResumedAt != nil {
 		if stepStateOf(steps, *s) != r.run.State {
 			return false
 		}
@@ -147,16 +147,43 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 		}
 		rank = fix.Rank
 	}
-	held, frozen := false, 0
+	var (
+		held        bool
+		alreadyHeld bool
+		newlyFrozen []rcFrozenPlan
+	)
 	if freeze {
+		live, err := r.c.o.Store.GetReleaseRun(r.ctx, r.run.RunID)
+		if err != nil {
+			r.fail("run %s: re-reading before freeze: %w", r.run.RunID, err)
+			return false
+		}
+		if live.State != r.run.State || !live.UpdatedAt.Equal(r.run.UpdatedAt) {
+			return false
+		}
+		_, h, err := r.hold(r.repo)
+		if err != nil {
+			r.fail("run %s: reading release hold before freeze: %w", r.run.RunID, err)
+			return false
+		}
+		alreadyHeld = h.Active && h.RunID == r.run.RunID && h.SetByHub
 		var ok bool
-		if held, frozen, ok = r.freezeForRun(reason, fix.FrozenPlans); !ok {
+		if held, newlyFrozen, ok = r.freezeForRun(reason, fix.FrozenPlans); !ok {
 			return false
 		}
 	}
+	frozen := len(newlyFrozen)
 	next := r.run
 	next.State = string(out.State)
 	if !r.saveRun(next, releasecontrol.EventFail, "step "+s.row.Kind+" failed: "+reason) {
+		if freeze {
+			if live, err := r.c.o.Store.GetReleaseRun(r.ctx, r.run.RunID); err == nil && live.State == hubstore.ReleaseRunCancelled {
+				r.unfreeze(newlyFrozen)
+				if held && !alreadyHeld {
+					r.liftRunHold()
+				}
+			}
+		}
 		return false
 	}
 	s.detail.HandledAt = new(r.now)
@@ -437,7 +464,7 @@ func (r *rcRun) freezeIntent() ([]rcFrozenPlan, bool) {
 // frozen. A person's release_hold is never taken over: it stands unchanged
 // and held is false. The run's own plan keeps its state for the retry. It
 // returns how many plans it froze.
-func (r *rcRun) freezeForRun(reason string, intent []rcFrozenPlan) (held bool, frozen int, ok bool) {
+func (r *rcRun) freezeForRun(reason string, intent []rcFrozenPlan) (held bool, newlyFrozen []rcFrozenPlan, ok bool) {
 	holdReason := fmt.Sprintf("%s: %s", runFreezeReason(r.run.RunID), reason)
 	unlock := r.lockTrain()
 	held, err := SetRunHold(r.ctx, r.c.o.Store, r.repo.HubRepoID, r.run.RunID, holdReason, r.c.o.Actor, r.now)
@@ -447,7 +474,7 @@ func (r *rcRun) freezeForRun(reason string, intent []rcFrozenPlan) (held bool, f
 	}
 	if err != nil {
 		r.fail("run %s: %w", r.run.RunID, err)
-		return held, 0, false
+		return held, nil, false
 	}
 	if held {
 		r.audit(AuditActionReleaseRunHold, r.run.RunID, hubstore.AuditOK, holdReason, map[string]any{"hold_run_id": r.run.RunID})
@@ -466,14 +493,14 @@ func (r *rcRun) freezeForRun(reason string, intent []rcFrozenPlan) (held bool, f
 		p.State, p.FreezeReason, p.WaitingReason, p.UpdatedAt = hubstore.ReleasePlanFrozen, supervisorflows.Scrub(holdReason, 512), "", r.now
 		switch err := r.c.o.Store.UpdateReleasePlanIfState(r.ctx, p, fp.From); {
 		case err == nil:
-			frozen++
+			newlyFrozen = append(newlyFrozen, fp)
 		case errors.Is(err, hubstore.ErrReleasePlanConflict):
 		default:
 			r.fail("run %s: freezing plan %s: %w", r.run.RunID, p.PlanID, err)
 		}
 	}
 	r.changed = true
-	return held, frozen, true
+	return held, newlyFrozen, true
 }
 
 // ---- rollback (design §5) ----
@@ -506,12 +533,13 @@ func (r *rcRun) rollingBack() {
 		r.afterRollback(steps, true, "")
 		return
 	case hubstore.ReleaseStepFailed:
-		// Only a person's resume moves a run that needs a human back into
-		// rolling_back, so a run stored after its rollback failed was
-		// resumed: the rollback starts again. A failure stored after the
-		// run (the hub stopped before it recorded it) is recorded now.
-		if !rb.row.UpdatedAt.Before(r.run.UpdatedAt) || !r.restartRollback(rb) {
+		// Only a person's Resume stamps ResumedAt on the failed rollback step.
+		// Without it, the hub stopped before recording the failure on the run.
+		if rb.detail.ResumedAt == nil {
 			r.afterRollback(steps, false, rb.detail.Failure)
+			return
+		}
+		if !r.restartRollback(rb) {
 			return
 		}
 	}
@@ -539,17 +567,19 @@ func (r *rcRun) rollingBack() {
 // published fleet generation are kept; the failure and the merge wait are
 // cleared. A recorded revert merge is verified again from now on.
 func (r *rcRun) restartRollback(rb *rcStep) bool {
-	d := &rb.detail
+	next := *rb
+	d := &next.detail
 	if d.RolloutMergeSHA != "" && (r.archetype() == releasecontrol.ArchetypeVersionedArtifact || d.MergedAt == nil) {
 		// The hub's version check times out from MergedAt; workflow runs are
 		// still looked up from the revert's merge.
 		d.MergedAt = new(r.now)
 	}
-	d.Failure, d.NeedsHuman, d.Stops, d.Waiting, d.MergeSince, d.MergeHead, d.HandledAt = "", false, nil, "", nil, "", nil
-	rb.row.Status = hubstore.ReleaseStepRunning
-	if !r.putStep(rb) {
+	d.Failure, d.NeedsHuman, d.Stops, d.Waiting, d.MergeSince, d.MergeHead, d.HandledAt, d.ResumedAt = "", false, nil, "", nil, "", nil, nil
+	next.row.Status = hubstore.ReleaseStepRunning
+	if !r.putStep(&next) {
 		return false
 	}
+	*rb = next
 	r.audit(AuditActionReleaseRunRollback, r.run.RunID, hubstore.AuditOK, "the failed rollback starts again after a person resumed the run",
 		map[string]any{"run_id": r.run.RunID, "attempt": r.run.Attempt, "step_id": rb.row.StepID})
 	return true
@@ -847,9 +877,14 @@ func (r *rcRun) retrying() {
 			continue
 		}
 		nOpen++
+		head := strings.TrimSpace(pr.HeadSHA)
+		if head == "" {
+			r.wait(f, fmt.Sprintf("fix pull request #%d has no head commit", pr.Number))
+			return
+		}
 		// A fix pull request becomes the run's fix (passing its hold) only
-		// once its change is read and checked: one whose files cannot be
-		// read waits unstored.
+		// once its change is read and checked at its current head: one whose
+		// files cannot be read waits unstored.
 		change, err := r.fixChange(pr.Number)
 		if err != nil {
 			r.wait(f, scrubError(err))
@@ -861,11 +896,18 @@ func (r *rcRun) retrying() {
 			if !slices.Contains(f.detail.RefusedPRs, pr.Number) {
 				f.detail.RefusedPRs = append(f.detail.RefusedPRs, pr.Number)
 			}
+			delete(f.detail.FixPRHeads, prKey(pr.Number))
 			stops = append(stops, st...)
 			continue
 		}
 		if !slices.Contains(f.detail.FixPRs, pr.Number) {
 			f.detail.FixPRs, changed = append(f.detail.FixPRs, pr.Number), true
+		}
+		if f.detail.FixPRHeads == nil {
+			f.detail.FixPRHeads = map[string]string{}
+		}
+		if key := prKey(pr.Number); !strings.EqualFold(f.detail.FixPRHeads[key], head) {
+			f.detail.FixPRHeads[key], changed = head, true
 		}
 	}
 	if len(stops) > 0 {
@@ -929,6 +971,8 @@ func (r *rcRun) pruneFixPRs(f *rcStep, label string) bool {
 		}
 		if merged || (open && slices.Contains(pr.Labels, label)) {
 			kept = append(kept, n)
+		} else {
+			delete(f.detail.FixPRHeads, prKey(n))
 		}
 	}
 	if len(kept) == len(f.detail.FixPRs) {

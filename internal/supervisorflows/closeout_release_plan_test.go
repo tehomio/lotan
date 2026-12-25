@@ -13,7 +13,7 @@ import (
 func coPlan() *releasetrain.PlanAuthorization {
 	return &releasetrain.PlanAuthorization{
 		PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:aa", CurrentDigest: "sha256:aa",
-		Epics: []string{"e1"}, FixPRs: []int{8}, ReleaseStep: true,
+		Epics: []string{"e1"}, FixPRs: []int{8}, FixPRHeads: map[int]string{8: coHead}, ReleaseStep: true,
 	}
 }
 
