@@ -58,6 +58,8 @@ type fakeRCForge struct {
 	onListRuns func()
 	// onRevert runs after a revert pull request is opened, outside the lock.
 	onRevert func(repo string, n int)
+	// onEmptyCommit runs after CreateEmptyCommit succeeds, outside the lock.
+	onEmptyCommit func()
 	// revertChecks, when set, is the checks state of every revert PR.
 	revertChecks string
 	// mergeErrs fails the next mergeErrs merges with a passing GitHub error.
@@ -326,10 +328,11 @@ func (f *fakeRCForge) ReadRepoFile(_ context.Context, repo hubstore.Repo, ref, p
 
 func (f *fakeRCForge) CreateEmptyCommit(_ context.Context, repo hubstore.Repo, branch, expectedHeadSHA, _ string) (string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record("empty-commit %s@%s", repo.HubRepoID, branch)
 	if f.emptyCommitErr != nil {
-		return "", f.emptyCommitErr
+		err := f.emptyCommitErr
+		f.mu.Unlock()
+		return "", err
 	}
 	var target *fakeRCPR
 	for _, p := range f.prs[repo.HubRepoID] {
@@ -339,6 +342,7 @@ func (f *fakeRCForge) CreateEmptyCommit(_ context.Context, repo hubstore.Repo, b
 		}
 	}
 	if target != nil && !strings.EqualFold(target.pr.HeadSHA, expectedHeadSHA) {
+		f.mu.Unlock()
 		return "", hubforge.ErrCommitConflict
 	}
 	f.commits++
@@ -367,6 +371,11 @@ func (f *fakeRCForge) CreateEmptyCommit(_ context.Context, repo hubstore.Repo, b
 		if f.emptyCommitChecks != "" {
 			target.pr.ChecksState = f.emptyCommitChecks
 		}
+	}
+	hook := f.onEmptyCommit
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
 	return sha, nil
 }
@@ -768,4 +777,28 @@ type freezeStateErrStore struct {
 
 func (s *freezeStateErrStore) GetReleasePlanFreezeState(context.Context, string) (string, error) {
 	return "", s.err
+}
+
+// stepWriteErrStore wraps a hubstore.Store and fails TransitionReleaseStepStatus
+// once an error is armed, modelling a crash that blocks any subsequent step save.
+type stepWriteErrStore struct {
+	hubstore.Store
+	mu  sync.Mutex
+	err error
+}
+
+func (s *stepWriteErrStore) setErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err
+}
+
+func (s *stepWriteErrStore) TransitionReleaseStepStatus(ctx context.Context, stepID, expectedStatus, newStatus, externalRef, detailJSON string, now time.Time) error {
+	s.mu.Lock()
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.Store.TransitionReleaseStepStatus(ctx, stepID, expectedStatus, newStatus, externalRef, detailJSON, now)
 }

@@ -2367,6 +2367,45 @@ func TestReleaseControlFluxPRTriggersChecksOnce(t *testing.T) {
 		}
 	})
 
+	t.Run("crash after CreateEmptyCommit before post-commit save does not retry after restart", func(t *testing.T) {
+		g, _ := setupRollout(t, tagOnlyControl, "", false)
+		crashStore := &stepWriteErrStore{Store: g.st}
+		g.ctlStore = crashStore
+		g.c = g.controller(t)
+
+		// First tick records MergeSince at the initial PR head.
+		g.tick(t)
+
+		// Once CreateEmptyCommit succeeds, block all subsequent step writes from
+		// the old controller to model a crash before the post-commit save.
+		g.f.onEmptyCommit = func() {
+			crashStore.setErr(errors.New("process crashed before post-commit save"))
+		}
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFluxChecksGrace)
+		if _, err := g.c.Tick(ctx); err == nil {
+			t.Fatalf("Tick after simulated crash succeeded, want error from blocked post-commit save")
+		}
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits at crash = %d, want 1", g.f.count("empty-commit "))
+		}
+
+		// Rebuild the controller on the same underlying store. The first tick
+		// observes the new head SHA from the empty commit and starts MergeSince;
+		// advancing past 2*ReleaseFluxChecksGrace and ticking 3 times must not
+		// trigger a second empty commit.
+		g.f.onEmptyCommit = nil
+		g.ctlStore = nil
+		g.c = g.controller(t)
+		g.tick(t)
+		g.clk.t = g.clk.t.Add(2 * hubsupervisor.ReleaseFluxChecksGrace)
+		g.tick(t)
+		g.tick(t)
+		g.tick(t)
+		if g.f.count("empty-commit ") != 1 {
+			t.Fatalf("empty commits after crash and restart = %d, want 1", g.f.count("empty-commit "))
+		}
+	})
+
 	t.Run("ErrCommitConflict waits without failing the step", func(t *testing.T) {
 		g, run := setupRollout(t, tagOnlyControl, "", false)
 		g.tick(t)
