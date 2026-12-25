@@ -1239,6 +1239,9 @@ func (m *ReleasePipelineManager) recordControlledSoak(ctx context.Context, repo 
 	if err != nil {
 		return err
 	}
+	if healthy && (p.State == hubstore.ReleasePlanFrozen || p.State == hubstore.ReleasePlanCancelled) {
+		return fmt.Errorf("release plan %s is %s", p.PlanID, p.State)
+	}
 	promo, ok := r.ring1(planID)
 	switch {
 	case healthy && ok:

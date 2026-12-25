@@ -211,7 +211,7 @@ func (f *fakeRCForge) WorkflowRunsForSHA(_ context.Context, _ hubstore.Repo, sha
 	return slices.Clone(f.shaRuns[sha]), nil
 }
 
-func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo, workflow string, _ hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
+func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo, workflow string, q hubforge.WorkflowRunQuery) ([]github.WorkflowRun, error) {
 	f.mu.Lock()
 	hook := f.onListRuns
 	f.mu.Unlock()
@@ -220,7 +220,18 @@ func (f *fakeRCForge) ListWorkflowFileRuns(_ context.Context, repo hubstore.Repo
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.wfRuns[repo.HubRepoID+"/"+workflow]), nil
+	runs := f.wfRuns[repo.HubRepoID+"/"+workflow]
+	if q.Since.IsZero() {
+		return slices.Clone(runs), nil
+	}
+	var out []github.WorkflowRun
+	for _, r := range runs {
+		if !r.CreatedAt.IsZero() && r.CreatedAt.Before(q.Since) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 func (f *fakeRCForge) DispatchWorkflow(_ context.Context, repo hubstore.Repo, workflow, ref string, inputs map[string]string) error {
@@ -568,4 +579,34 @@ type drainStoreRelay struct {
 
 func (r *drainStoreRelay) DrainAdd(ctx context.Context, _ string, beadID, _ string) error {
 	return r.st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: beadID, Kind: "bead", SetAt: r.now()})
+}
+
+// toggleLogRate is a soak LogRateReader whose error can be toggled during a test
+// to simulate a telemetry outage followed by recovery.
+type toggleLogRate struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (l *toggleLogRate) setErr(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.err = err
+}
+
+func (l *toggleLogRate) ReadLogRate(context.Context, time.Duration) (float64, error) {
+	l.mu.Lock()
+	err := l.err
+	l.mu.Unlock()
+	return 0, err
+}
+
+// freezeStateErrStore wraps a hubstore.Store and fails GetReleasePlanFreezeState.
+type freezeStateErrStore struct {
+	hubstore.Store
+	err error
+}
+
+func (s *freezeStateErrStore) GetReleasePlanFreezeState(context.Context, string) (string, error) {
+	return "", s.err
 }

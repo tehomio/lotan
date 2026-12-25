@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasecontrol"
 	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releasesoak"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -94,8 +95,28 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 		if stepStateOf(steps, *s) != r.run.State {
 			return false
 		}
-		keep := rcDetail{Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
-			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge, RolloutRepo: s.detail.RolloutRepo}
+		if s.kind() == releasecontrol.StepSoak {
+			if st, err := releasesoak.UnmarshalState(r.run.SoakJSON); err == nil && st.Outcome == releasesoak.OutcomeEscalate {
+				next := r.run
+				next.SoakJSON = "{}"
+				if !r.saveRun(next, "", "") {
+					return false
+				}
+			}
+		}
+		keep := rcDetail{
+			Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
+			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge,
+			RolloutRepo: s.detail.RolloutRepo, RolloutPR: s.detail.RolloutPR,
+			RolloutMergeSHA: s.detail.RolloutMergeSHA, RolloutMergeMethod: s.detail.RolloutMergeMethod,
+			MergedAt: s.detail.MergedAt, PreviousVersion: s.detail.PreviousVersion, FluxClosed: s.detail.FluxClosed,
+			EarlyGeneration: s.detail.EarlyGeneration,
+		}
+		if keep.RolloutMergeSHA != "" && (r.archetype() == releasecontrol.ArchetypeVersionedArtifact || keep.MergedAt == nil) {
+			// The hub's version check times out from MergedAt; workflow runs
+			// are still looked up from the rollout's merge.
+			keep.MergedAt = new(r.now)
+		}
 		s.row.Status, s.row.ExternalRef, s.detail = hubstore.ReleaseStepPending, "", keep
 		r.relookup = true
 		return r.putStep(s)

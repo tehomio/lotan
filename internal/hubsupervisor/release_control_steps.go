@@ -1993,6 +1993,19 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 	}
 	switch state.Outcome {
 	case releasesoak.OutcomeHealthy:
+		// Do not finish the soak while the plan is frozen or cancelled:
+		// soakHealthy cannot release a frozen plan, so finishing now would
+		// end the run released while leaving the plan open.
+		p, err := r.c.o.Store.GetReleasePlan(r.ctx, r.plan.PlanID)
+		if err != nil {
+			r.fail("run %s: reading plan %s: %w", r.run.RunID, r.plan.PlanID, err)
+			return
+		}
+		r.plan = p
+		if r.plan.State == hubstore.ReleasePlanFrozen || r.plan.State == hubstore.ReleasePlanCancelled {
+			r.wait(s, "soak is healthy; waiting while release plan "+r.plan.PlanID+" is "+r.plan.State)
+			return
+		}
 		// Only the controller records healthy.
 		if r.c.o.Pipeline != nil {
 			if err := r.c.o.Pipeline.recordControlledSoak(r.ctx, r.repo, r.plan.PlanID, true, ""); err != nil {
