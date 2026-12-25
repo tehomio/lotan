@@ -402,7 +402,7 @@ func (d *Dispatcher) applyReportLocked(ctx context.Context, l hubstore.Lease, no
 			}
 		}
 	case outcome == OutcomeParked:
-		err = tr.Block(l.BeadID, fmt.Sprintf("%s %s parked: %s", NoteLeaseParked, who, detail))
+		err = tr.Block(l.BeadID, FormatLeaseParkedNote(l.LeaseID, l.WorkerClientID, l.FencingToken, detail))
 	default:
 		err = tr.Release(l.BeadID, fmt.Sprintf("%s %s ended %s: %s", NoteLeaseFailed, who, outcome, detail))
 	}
@@ -433,6 +433,13 @@ func (d *Dispatcher) applyReportLocked(ctx context.Context, l hubstore.Lease, no
 	d.queueVaultRevokeLocked(l.LeaseID)
 	d.Wake()
 	return nil
+}
+
+// FormatLeaseParkedNote formats the tracker note written when a worker parks a
+// lease so producers and parsers share the exact "[hub-lease-parked] ... parked: <reason>" shape.
+func FormatLeaseParkedNote(leaseID, workerClientID string, fencingToken uint32, reason string) string {
+	return fmt.Sprintf("%s lease %s on worker %s (fencing_token %d) parked: %s",
+		NoteLeaseParked, leaseID, workerClientID, fencingToken, reason)
 }
 
 // parkedPRRefRes match pull request references in park reasons and bead notes

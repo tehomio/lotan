@@ -1092,4 +1092,37 @@ func TestLeaseReportParkedEmitsParkedNeedsHumanWake(t *testing.T) {
 			t.Fatalf("emitted wakes = %+v, want none when bead has an open blocker", got)
 		}
 	})
+
+	t.Run("reason referencing a PR emits no wake", func(t *testing.T) {
+		var mu sync.Mutex
+		var wakes []supervisorflows.WakeException
+		h := newHarnessWith(t, DefaultReposConfig(), func(o *Options) {
+			o.Acceptance = &AcceptanceHooks{
+				EmitWake: func(_ context.Context, e supervisorflows.WakeException) {
+					mu.Lock()
+					wakes = append(wakes, e)
+					mu.Unlock()
+				},
+			}
+		})
+		bead := beads.Bead("b-pr", "waiting on pull request")
+		ready(h, bead)
+		h.tracker.Records["b-pr"] = bead
+		h.repoWithDrains(hubstore.Drain{BeadID: "b-pr"})
+		sess := h.connect("w", 1, linux())
+		h.tick()
+		l := h.leases("w")[0]
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: 1, Accepted: true})
+
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeParked, Reason: "awaiting PR #12",
+		})
+
+		mu.Lock()
+		got := slices.Clone(wakes)
+		mu.Unlock()
+		if len(got) != 0 {
+			t.Fatalf("emitted wakes = %+v, want none when park reason references a PR", got)
+		}
+	})
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
@@ -384,8 +385,8 @@ func TestHubActionRelayAppendsAutoAdmittedBlockerAfterExistingDrains(t *testing.
 func TestServerUnblockExtractsParkedLeaseReasonFromNotes(t *testing.T) {
 	notes := strings.Join([]string{
 		"unrelated note",
-		"[hub-lease-parked] lease L1 on worker w1 (fencing_token 1) parked: older reason",
-		"[hub-lease-parked] lease L2 on worker w2 (fencing_token 2) parked: needs human decision: approve budget",
+		hubdispatch.FormatLeaseParkedNote("L1", "w1", 1, "older reason"),
+		hubdispatch.FormatLeaseParkedNote("L2", "w2", 2, "needs human decision: approve budget"),
 	}, "\n")
 	g := newParkedRig(t, []string{"tevel-p"},
 		beads.Record{ID: "tevel-p", Status: beads.StatusBlocked, Labels: []string{"needs-human"}, Notes: notes},
