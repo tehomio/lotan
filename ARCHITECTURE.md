@@ -747,6 +747,21 @@ which journals the agent's lifetime and forwards signals.
   present. `lotan worker` starts
   that wrapper in its own process group and signals the whole group, so no
   agent outlives its pane.
+- **Worker Vault token guard.** `internal/worker`
+  (`internal/worker/vault_guard.go`) isolates each worker's `vault` CLI token
+  storage from the operator's `~/.vault-token`. Before starting the child,
+  `worker.Run` creates a `0700` guard directory beside the run journal (falling
+  back to `os.TempDir()`). It writes a `0600` `vault.hcl` and a `0700` POSIX
+  `sh` token helper, then exports `VAULT_CONFIG_PATH` (`EnvVaultConfigPath`) to
+  the child. Injection runs after `[worker.env_policy]` deny rules, so broad
+  rules such as `VAULT_*` do not disable it. Setting `VAULT_CONFIG_PATH` in
+  `Options.ExtraEnv` (`[worker.env]`) skips the guard. The helper confines
+  `store`, `get`, and `erase` to the guard directory, never touching
+  `~/.vault-token`. On `get`, it falls back to `$VAULT_TOKEN_FILE` for leased
+  workers. `worker.Run` removes the guard directory when the child exits. The
+  guard intercepts only `vault` CLI token-helper calls; `[worker.sandbox]`
+  masks `~/.vault-token` from direct filesystem access. See
+  [the security reference](./docs/scheduler-security.md#worker-vault-token-guard).
 - **Eval credentials.** `skill`, `persona`, and `context eval run` without
   `--key-env` seed each trial with an access-only copy of the operator's Pi
   login (`internal/evalcore`). Refresh tokens are blanked, `!command` keys are
@@ -1956,6 +1971,16 @@ unavailable instead of running the agent unsandboxed.
   so a Vault outage never stalls worker streams. A failed revocation is logged,
   and the sweep on each tick retries every accessor whose lease has ended. The token TTL bounds any token the hub
   never recorded.
+- **Worker Vault token guard and offline diagnostics.** If `worker.Run` cannot
+  create the per-run Vault guard, it writes one diagnostic line to stderr and
+  starts the child anyway (fail-open). `lotan doctor`
+  (`internal/cli/doctor_cmd.go`) inspects `~/.vault-token`, any distinct
+  `[supervisor.vault] token_file`, and `[worker.sandbox]` offline and
+  read-only. It opens token files with `O_NOFOLLOW` and a 4 KiB cap, and echoes
+  no token bytes. It warns on malformed shapes or `backend = "none"`, exiting 0
+  on warnings and 2 on usage or I/O errors. `lotan verify`
+  (`internal/cli/verify_cmd.go`) appends the same token-shape warnings and
+  ignores token-file I/O errors so asset verification continues.
 - **Branch sync.** `BranchSyncer` in `internal/hubsupervisor` only watches
   held PRs for conflicts and never calls update-branch: a `BEHIND` branch
   without a conflict is left alone, since GitHub squash-merges it directly. A
