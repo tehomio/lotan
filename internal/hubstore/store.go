@@ -135,6 +135,9 @@ type Drain struct {
 	Allowed       []string            // no-auto override bead IDs
 	Closeout      *model.EpicCloseout // nil when none
 	CloseoutFails int
+	HoldCloseout  bool
+	HoldReason    string
+	HeldBy        string
 }
 
 // NextDrainRank is one past the highest rank in existing.
@@ -266,6 +269,9 @@ type Store interface {
 	// SetDrainCloseout persists (or, with nil, clears) the drain's EpicCloseout
 	// and closeout failure count.
 	SetDrainCloseout(ctx context.Context, hubRepoID, beadID string, c *model.EpicCloseout, fails int) error
+	// SetDrainHold sets or clears the drain's closeout hold state. ErrNotFound
+	// when the drain does not exist.
+	SetDrainHold(ctx context.Context, hubRepoID, beadID string, hold bool, reason, heldBy string) error
 
 	// CreateLease inserts a pending_ack lease with fencing_token one greater
 	// than any lease currently recorded for (hub_repo_id, bead_id); a deleted
@@ -312,6 +318,7 @@ type Store interface {
 	ReleasePipelineStore
 	ReleaseRunStore
 	SessionStore
+	LockStore
 
 	// GetReleaseOwner returns the repository's release owner record from
 	// hub_flow_state (flow_name = "release-owner"). ErrNotFound means no admin
@@ -556,7 +563,7 @@ func (s *sqlStore) DeleteRepo(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	for _, tbl := range []string{"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks"} {
+	for _, tbl := range []string{"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_locks"} {
 		if _, err := s.exec(ctx, `DELETE FROM `+tbl+` WHERE hub_repo_id = ?`, id); err != nil {
 			return err
 		}
@@ -566,20 +573,22 @@ func (s *sqlStore) DeleteRepo(ctx context.Context, id string) error {
 
 // ---- drains ----
 
-const drainCols = `hub_repo_id, bead_id, kind, rank, max_priority, note, set_by, set_at, allowed_json, closeout_json, closeout_fails`
+const drainCols = `hub_repo_id, bead_id, kind, rank, max_priority, note, set_by, set_at, allowed_json, closeout_json, closeout_fails, hold_closeout, hold_reason, held_by`
 
 func scanDrain(sc scanner) (Drain, error) {
 	var (
-		d        Drain
-		maxPrio  sql.NullInt64
-		setAt    string
-		allowed  string
-		closeout sql.NullString
+		d            Drain
+		maxPrio      sql.NullInt64
+		setAt        string
+		allowed      string
+		closeout     sql.NullString
+		holdCloseout int
 	)
 	if err := sc.Scan(&d.HubRepoID, &d.BeadID, &d.Kind, &d.Rank, &maxPrio, &d.Note, &d.SetBy, &setAt,
-		&allowed, &closeout, &d.CloseoutFails); err != nil {
+		&allowed, &closeout, &d.CloseoutFails, &holdCloseout, &d.HoldReason, &d.HeldBy); err != nil {
 		return Drain{}, err
 	}
+	d.HoldCloseout = holdCloseout != 0
 	if maxPrio.Valid {
 		v := int(maxPrio.Int64)
 		d.MaxPriority = &v
@@ -627,12 +636,13 @@ func (s *sqlStore) PutDrain(ctx context.Context, d Drain) error {
 	if d.MaxPriority != nil {
 		maxPrio = *d.MaxPriority
 	}
-	_, err = s.exec(ctx, `INSERT INTO hub_drains (hub_repo_id, bead_id, kind, rank, max_priority, note, set_by, set_at, allowed_json)
-VALUES (?,?,?,?,?,?,?,?,?)
+	_, err = s.exec(ctx, `INSERT INTO hub_drains (hub_repo_id, bead_id, kind, rank, max_priority, note, set_by, set_at, allowed_json, hold_closeout, hold_reason, held_by)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT (hub_repo_id, bead_id) DO UPDATE SET
   kind = excluded.kind, rank = excluded.rank, max_priority = excluded.max_priority,
   note = excluded.note, set_by = excluded.set_by, set_at = excluded.set_at`,
-		d.HubRepoID, d.BeadID, d.Kind, d.Rank, maxPrio, d.Note, d.SetBy, formatTime(d.SetAt), allowed)
+		d.HubRepoID, d.BeadID, d.Kind, d.Rank, maxPrio, d.Note, d.SetBy, formatTime(d.SetAt), allowed,
+		boolInt(d.HoldCloseout), d.HoldReason, d.HeldBy)
 	if s.d.isForeignKey(err) {
 		return ErrNotFound
 	}

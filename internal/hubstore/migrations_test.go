@@ -14,9 +14,9 @@ func TestRegisteredTimestampMigrationsApplyInAscendingOrder(t *testing.T) {
 	t.Cleanup(func() { registeredMigrations = orig })
 
 	// Register out of order to verify allMigrations sorts ascending before execution.
-	// 2026122402 depends on the table created by 2026122401, so out-of-order execution would fail.
-	const vEarlier = 2026122401
-	const vLater = 2026122402
+	// 2099010102 depends on the table created by 2099010101, so out-of-order execution would fail.
+	const vEarlier = 2099010101
+	const vLater = 2099010102
 	registerMigration(migration{
 		version: vLater,
 		statements: []string{
@@ -109,7 +109,7 @@ func TestRegisterMigrationPanicsOnInvalidOrDuplicateVersion(t *testing.T) {
 	orig := slices.Clone(registeredMigrations)
 	t.Cleanup(func() { registeredMigrations = orig })
 
-	registerMigration(migration{version: 2026122499})
+	registerMigration(migration{version: 2099010199})
 
 	tests := []struct {
 		name    string
@@ -119,7 +119,7 @@ func TestRegisterMigrationPanicsOnInvalidOrDuplicateVersion(t *testing.T) {
 		{"negative", -5},
 		{"exceeds int32", math.MaxInt32 + 1},
 		{"duplicate legacy", 1},
-		{"duplicate registered", 2026122499},
+		{"duplicate registered", 2099010199},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
