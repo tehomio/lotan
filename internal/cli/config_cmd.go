@@ -373,6 +373,7 @@ type configSupervisorVaultDocument struct {
 	TokenFile               string `json:"token_file"`
 	RenewIntervalMinutes    int    `json:"renew_interval_minutes"`
 	EscalateInteractiveAuth bool   `json:"escalate_interactive_auth"`
+	LocalRenewInHubMode     bool   `json:"local_renew_in_hub_mode"`
 }
 
 // configSupervisorHostHygieneDocument is [supervisor.host_hygiene].

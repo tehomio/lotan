@@ -229,7 +229,7 @@ func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo, now time.Tim
 	}
 	var epics []hubstore.Drain
 	for _, d := range drains {
-		if d.Kind == "epic" {
+		if d.Kind == "epic" && !d.HoldCloseout {
 			epics = append(epics, d)
 		}
 	}
@@ -314,6 +314,9 @@ func (d *drainPass) persist() error {
 // subtree bottom-up, each through the closeout gate, and removes the drain
 // once its epic is closed (or gone).
 func (p *repoPass) drain(ctx context.Context, drain hubstore.Drain, unfinished []beads.Record) error {
+	if drain.HoldCloseout {
+		return nil
+	}
 	d := &drainPass{repoPass: p, ctx: ctx, drain: drain, closeout: drain.Closeout, fails: drain.CloseoutFails}
 	remaining := without(unfinished, p.closed)
 	index := map[string]beads.Record{}
@@ -364,7 +367,7 @@ func (p *repoPass) drain(ctx context.Context, drain hubstore.Drain, unfinished [
 		return d.archiveCloseout(*archive)
 	}
 	if d.closeout != nil && d.closeout.Stage == model.CloseoutPostMerge {
-		return nil
+		return d.closeAfterPostMerge(drain.BeadID, root, without(unfinished, p.closed), index, hold)
 	}
 	remaining = without(unfinished, p.closed)
 	prePlan := selection.PreMergeFinishedEpics(drain.BeadID, remaining, index, hold)
@@ -473,43 +476,56 @@ func (d *drainPass) closeOne(id string, rec beads.Record) (done bool, err error)
 	return true, nil
 }
 
-// preMergeReady re-reads rec's unfinished subtree from the tracker and reports
-// whether all non-PostMergeSet descendants are closed, along with the count of
-// remaining post-merge beads. A tracker read error logs and returns (false, 0).
+// preMergeReady reports whether all non-PostMergeSet descendants of rec are
+// closed and how many post-merge beads remain.
 func (d *drainPass) preMergeReady(rec beads.Record) (ready bool, postMergeRemaining int) {
+	ready, _, blockingCount, chores := d.preMergeState(rec)
+	return ready, blockingCount + len(chores)
+}
+
+// preMergeState re-reads rec's unfinished subtree from the tracker and reports
+// whether all non-PostMergeSet descendants are closed, along with the fresh
+// subtree, the count of remaining blocking post-merge beads, and the
+// non-blocking post-merge chore set. A tracker read error logs and returns
+// ready == false.
+func (d *drainPass) preMergeState(rec beads.Record) (ready bool, subtree []beads.Record, blockingCount int, chores map[string]struct{}) {
 	subtree, err := d.bc.Subtree(rec.ID)
 	if err != nil {
 		d.r.o.Log.Warn("hub epic closeout: cannot re-read subtree", "epic", rec.ID, "err", err)
-		return false, 0
+		return false, nil, 0, nil
 	}
 	plan := selection.PreMergeFinishedEpics(rec.ID, subtree, map[string]beads.Record{rec.ID: rec}, nil)
 	if !plan.RootFinished {
-		return false, 0
+		return false, nil, 0, nil
 	}
-	pm := selection.PostMergeSet(rec.ID, subtree)
+	blocking := selection.PostMergeBlockingSet(rec.ID, subtree)
+	chores = selection.PostMergeChoreSet(rec.ID, subtree)
 	n := 0
 	for _, r := range subtree {
-		if _, ok := pm[r.ID]; ok && !selection.IsEpic(selection.ParseBead(r)) {
+		if _, ok := blocking[r.ID]; ok && !selection.IsEpic(selection.ParseBead(r)) {
 			n++
 		}
 	}
 	if n == 0 {
-		n = len(pm)
+		n = len(blocking)
 	}
-	return true, n
+	return true, subtree, n, chores
 }
 
 // integratePreMerge gates a pre-merge-finished drain epic whose only remaining
 // unfinished descendants are in PostMergeSet. Once the closeout gate (and,
-// when engaged, a fresh OpenSpec re-check) passes, it persists
-// model.CloseoutPostMerge without closing the epic so post-merge children
-// unlock targeting the default branch.
+// when engaged, a fresh OpenSpec re-check) passes:
+//   - when blocking post-merge beads remain, it persists model.CloseoutPostMerge
+//     without closing the epic so those beads unlock targeting the default branch;
+//   - when only non-blocking post-merge-chore beads remain, it detaches them as
+//     discovered-from follow-ups with a merge-SHA handoff note, closes the parent
+//     epic immediately, and ends the drain.
 func (d *drainPass) integratePreMerge(id string, rec beads.Record) error {
 	if rec.ID == "" {
 		rec = beads.Record{ID: id}
 	}
-	ready, pmCount := d.preMergeReady(rec)
-	if !ready || pmCount == 0 {
+	ready, subtree, blockingCount, chores := d.preMergeState(rec)
+	if !ready || (blockingCount == 0 && len(chores) == 0) {
 		return nil
 	}
 	g, sink, gerr := d.gate(rec)
@@ -524,6 +540,11 @@ func (d *drainPass) integratePreMerge(id string, rec beads.Record) error {
 	if hold {
 		return nil
 	}
+	if engaged && blockingCount == 0 && id == d.drain.BeadID {
+		if held, aerr := d.holdForAcceptance(); held || aerr != nil {
+			return aerr
+		}
+	}
 	if engaged {
 		guard := closeout.NewOpenSpecGuard(d.runner, d.path, d.base(), d.logGuardError)
 		if _, _, held := guard(rec); held {
@@ -534,6 +555,16 @@ func (d *drainPass) integratePreMerge(id string, rec beads.Record) error {
 			return nil
 		}
 	}
+	if blockingCount == 0 {
+		if err := d.detachPostMergeChores(id, subtree, chores, sink.facts.PRNumber, sink.facts.MergeSHA, map[string]struct{}{}); err != nil {
+			return err
+		}
+		if cerr := d.bc.Close(id, closedReason); cerr != nil {
+			return d.closeFailed(id, cerr)
+		}
+		d.closed[id] = struct{}{}
+		return d.end()
+	}
 	d.fails = 0
 	return sink.Upsert(model.EpicCloseout{
 		Epic:        id,
@@ -543,8 +574,92 @@ func (d *drainPass) integratePreMerge(id string, rec beads.Record) error {
 		MergeSHA:    sink.facts.MergeSHA,
 		ReleaseMode: sink.facts.ReleaseMode,
 		ReleaseTag:  sink.facts.ReleaseTag,
-		Detail:      fmt.Sprintf("integration landed; %d post-merge bead(s) remaining", pmCount),
+		Detail:      fmt.Sprintf("integration landed; %d post-merge bead(s) remaining", blockingCount),
 	})
+}
+
+// closeAfterPostMerge closes an epic already in model.CloseoutPostMerge once
+// every blocking post-merge child has finished and only non-blocking
+// post-merge-chore children remain, detaching those chores first.
+func (d *drainPass) closeAfterPostMerge(
+	id string, rec beads.Record, remaining []beads.Record, index map[string]beads.Record, hold selection.HoldFunc,
+) error {
+	postPlan := selection.PostMergeFinishedEpics(id, remaining, index, hold)
+	if !postPlan.RootFinished {
+		return nil
+	}
+	subtree, err := d.bc.Subtree(id)
+	if err != nil {
+		d.r.o.Log.Warn("hub epic closeout: cannot re-read subtree", "epic", id, "err", err)
+		return nil
+	}
+	if !selection.PostMergeFinishedEpics(id, subtree, map[string]beads.Record{id: rec}, nil).RootFinished {
+		return nil
+	}
+	if len(selection.PostMergeBlockingSet(id, subtree)) > 0 {
+		return nil
+	}
+	chores := selection.PostMergeChoreSet(id, subtree)
+	if len(chores) > 0 {
+		if err := d.detachPostMergeChores(id, subtree, chores, d.closeout.PRNumber, d.closeout.MergeSHA, map[string]struct{}{}); err != nil {
+			return err
+		}
+	}
+	if cerr := d.bc.Close(id, closedReason); cerr != nil {
+		return d.closeFailed(id, cerr)
+	}
+	d.closed[id] = struct{}{}
+	return d.end()
+}
+
+// detachPostMergeChores detaches direct chore children of parentID via
+// DetachChildToDiscoveredFrom, attaches a merge-SHA handoff note, and
+// recursively detaches/closes any non-chore sub-epics under parentID whose
+// remaining children were chores.
+func (d *drainPass) detachPostMergeChores(
+	parentID string, subtree []beads.Record, chores map[string]struct{}, prNumber int, mergeSHA string, visited map[string]struct{},
+) error {
+	if _, seen := visited[parentID]; seen {
+		return nil
+	}
+	visited[parentID] = struct{}{}
+	children := beads.IndexChildren(subtree)
+	note := choreDetachNote(parentID, defaultBranch(d.repo), mergeSHA, prNumber)
+	for _, ch := range children[parentID] {
+		if _, isChore := chores[ch.ID]; isChore {
+			if err := d.bc.DetachChildToDiscoveredFrom(ch.ID, parentID); err != nil {
+				return fmt.Errorf("detaching post-merge-chore %s from %s: %w", ch.ID, parentID, err)
+			}
+			if nerr := d.bc.Note(ch.ID, note); nerr != nil {
+				d.r.o.Log.Warn("hub epic closeout: noting detached chore", "chore", ch.ID, "epic", parentID, "err", nerr)
+			}
+			continue
+		}
+		if selection.IsEpic(selection.ParseBead(ch)) {
+			if err := d.detachPostMergeChores(ch.ID, subtree, chores, prNumber, mergeSHA, visited); err != nil {
+				return err
+			}
+			if cerr := d.bc.Close(ch.ID, closedReason); cerr != nil {
+				return fmt.Errorf("closing sub-epic %s after chore detach: %w", ch.ID, cerr)
+			}
+			d.closed[ch.ID] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func choreDetachNote(parentID, branch, mergeSHA string, prNumber int) string {
+	parts := []string{fmt.Sprintf("detached from epic %s as post-merge-chore after integration", parentID)}
+	if prNumber > 0 {
+		parts = append(parts, fmt.Sprintf("PR #%d", prNumber))
+	}
+	if mergeSHA != "" {
+		parts = append(parts, "merge_sha "+mergeSHA)
+	}
+	if branch != "" {
+		parts = append(parts, "target "+branch)
+	}
+	return "[post-merge-chore] " + strings.Join(parts, "; ")
 }
 
 // closeFailed counts a failed tracker close against the drain, persisted so

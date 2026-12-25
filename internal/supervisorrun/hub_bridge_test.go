@@ -546,3 +546,86 @@ func TestBridgeDeliversFleetTarget(t *testing.T) {
 		t.Fatal("timed out waiting for the fleet target")
 	}
 }
+
+func TestBridgeWakeAckOutcomesAndScrubbedReason(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	feed := NewFeed()
+	sink := newFakeSink()
+	health := &fakeWakeHealth{}
+	b, err := NewHubBridge(HubBridgeConfig{
+		Address:      hub.addr,
+		SupervisorID: "sup-1",
+		Host:         "box-a",
+		Feed:         feed,
+		Dispatcher:   &Dispatcher{Sink: sink, Feed: feed, Health: health},
+		BackoffMin:   10 * time.Millisecond,
+		BackoffMax:   50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	})
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+
+	sendWake := func(id string, w *hubpb.SupervisorWake) *hubpb.SupervisorAck {
+		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: &hubpb.SupervisorCommand{
+			RequestId: id, Kind: &hubpb.SupervisorCommand_Wake{Wake: w},
+		}}}
+		rep := nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "wake reply "+id)
+		if rep.GetAck() == nil {
+			t.Fatalf("%s: reply = %v, want ack", id, rep)
+		}
+		return rep.GetAck()
+	}
+
+	mcpWake := &hubpb.SupervisorWake{
+		Flow:        supervisorflows.AlertsFlowName,
+		Kind:        supervisorflows.AlertsWakeMCPPoll,
+		Target:      "discord",
+		Summary:     "poll discord",
+		DetailsJson: `{"facts":{"server":"zaphon"}}`,
+	}
+
+	// Healthy: outcome == "ok", reason == "".
+	ack := sendWake("w-ok", mcpWake)
+	if ack.GetOutcome() != WakeOutcomeOK || ack.GetReason() != "" {
+		t.Fatalf("healthy ack = %+v, want outcome=ok reason=''", ack)
+	}
+	mustReceive(t, sink.got, "ok wake input")
+
+	// Unhealthy target MCP server: outcome == "skipped", reason == "mcp-server-unhealthy:zaphon", not queued.
+	health.set([]string{"zaphon"}, "")
+	ack = sendWake("w-skip", mcpWake)
+	if ack.GetOutcome() != WakeOutcomeSkipped || ack.GetReason() != "mcp-server-unhealthy:zaphon" {
+		t.Fatalf("skipped ack = %+v, want outcome=skipped reason=mcp-server-unhealthy:zaphon", ack)
+	}
+	select {
+	case in := <-sink.got:
+		t.Fatalf("skipped wake was unexpectedly delivered to sink: %+v", in)
+	default:
+	}
+
+	// Degraded with secret + ANSI control + over-256-byte reason: scrubbed and capped at 256 bytes.
+	const leaked = "ghp_1234567890abcdef1234567890abcdef1234"
+	longReason := "\x1b[31mrecycle-pending\x1b[0m token=" + leaked + " " + strings.Repeat("x", 300)
+	health.set(nil, longReason)
+	ack = sendWake("w-deg", &hubpb.SupervisorWake{Flow: "deploy", Kind: "deploy-ready", Target: "app", Summary: "ready"})
+	if ack.GetOutcome() != WakeOutcomeDegraded {
+		t.Fatalf("degraded ack = %+v, want outcome=degraded", ack)
+	}
+	if len(ack.GetReason()) == 0 || len(ack.GetReason()) > maxSupervisorAckReasonBytes {
+		t.Fatalf("degraded reason len = %d, want 1..%d", len(ack.GetReason()), maxSupervisorAckReasonBytes)
+	}
+	if strings.Contains(ack.GetReason(), leaked) || strings.Contains(ack.GetReason(), "\x1b") {
+		t.Fatalf("degraded reason not scrubbed: %q", ack.GetReason())
+	}
+	mustReceive(t, sink.got, "degraded wake input")
+}

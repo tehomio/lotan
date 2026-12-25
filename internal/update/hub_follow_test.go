@@ -346,3 +346,178 @@ func TestFollowWatchStepsOnTheFollowerInterval(t *testing.T) {
 		})
 	}
 }
+
+// hostConfig is the host's ~/.lotan/config.toml ("" when absent).
+func hostConfig(t *testing.T, h *fakeHost) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(h.dir, "config.toml"))
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// A hub host-config tuning setting (disk.gocache_max_gib) is written to the host's
+// ~/.lotan/config.toml with mode 0600 once the host settles, keeping the file's other tables, and
+// is removed again by a rollback that the setting's minimum version does not cover.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Host fleet targets apply allowlisted operational `config.toml` tuning keys
+func TestFollowAppliesHostConfigTuning(t *testing.T) {
+	h := newFakeHost(t)
+	home := h.repoHome("k1")
+	cfg := filepath.Join(h.dir, "config.toml")
+	if err := os.WriteFile(cfg, []byte("# local\n[update]\nchannel = \"stable\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := h.follower(101, FollowLoop, "1.2.0", "o/r", home, &fakeDrain{})
+
+	if err := a.Offer(FleetTarget{Version: "1.2.0", Generation: 3, Settings: []HostSetting{
+		{Key: "disk.gocache_max_gib", Value: "20"}, // a host setting names no repository
+	}}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	for range 3 {
+		a.Step()
+	}
+	got := hostConfig(t, h)
+	if !strings.Contains(got, "gocache_max_gib = 20") || !strings.Contains(got, "# local") || !strings.Contains(got, `channel = "stable"`) {
+		t.Fatalf("config.toml after settling:\n%s", got)
+	}
+	if info, err := os.Stat(cfg); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("config.toml mode = %v, %v, want 0600", info.Mode().Perm(), err)
+	}
+	if st := h.state(); st.Settled != 3 {
+		t.Errorf("state = %+v, want generation 3 settled", st)
+	}
+	if lifecycle(t, home) != "" {
+		t.Errorf("a host-config setting reached lifecycle.toml:\n%s", lifecycle(t, home))
+	}
+}
+
+// A host with no loop has nobody but the supervisor to apply a host-config setting: it writes the
+// setting (0600) on a same-version target, and after upgrading it restarts and writes it there.
+func TestFollowSupervisorOnlyHostAppliesHostConfig(t *testing.T) {
+	h := newFakeHost(t)
+	set := []HostSetting{{Key: "disk.gocache_max_gib", Value: "20"}}
+	sup := h.follower(103, FollowSupervisor, "1.2.0", "", "", nil)
+	if err := sup.Offer(FleetTarget{Version: "1.2.0", Generation: 1, Settings: set}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	sup.Step()
+	if got := hostConfig(t, h); !strings.Contains(got, "gocache_max_gib = 20") {
+		t.Fatalf("same-version target: config.toml:\n%s", got)
+	}
+	if info, err := os.Stat(filepath.Join(h.dir, "config.toml")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("config.toml mode = %v, %v, want 0600", info.Mode().Perm(), err)
+	}
+
+	set[0].Value = "30"
+	if err := sup.Offer(FleetTarget{Version: "1.3.0", Generation: 2, Settings: set}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if restart := sup.Step(); !restart || len(h.applied) != 1 {
+		t.Fatalf("upgrade: restart = %v, applied = %+v", restart, h.applied)
+	}
+	if strings.Contains(hostConfig(t, h), "= 30") {
+		t.Fatal("setting written by the binary being replaced")
+	}
+	h.follower(103, FollowSupervisor, "1.3.0", "", "", nil).Step()
+	if got := hostConfig(t, h); !strings.Contains(got, "gocache_max_gib = 30") || h.state().Settled != 2 {
+		t.Fatalf("after upgrade: config.toml:\n%s\nstate %+v", got, h.state())
+	}
+}
+
+// A host-config setting that is out of range, unknown or secret refuses the whole target and
+// leaves ~/.lotan/config.toml exactly as it was.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Host fleet targets apply allowlisted operational `config.toml` tuning keys
+func TestFollowRefusesBadHostConfigSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, value, want string
+	}{
+		{"below range", "disk.gocache_max_gib", "-5", "outside the allowed range"},
+		{"above range", "disk.gocache_max_gib", "501", "outside the allowed range"},
+		{"not a number", "disk.gocache_max_gib", "NaN", "not a finite number"},
+		{"unknown key", "disk.npm_cache_max_gib", "5", "not on the list"},
+		{"secret key", "vault.token_file", "/tmp/x", "may never set"},
+		{"command key", "worker.command", "sh", "may never set"},
+		{"environment key", "worker.env.TOKEN", "x", "may never set"},
+		{"server key", "server.url", "https://evil", "may never set"},
+		{"sandbox key", "sandbox.mode", "off", "may never set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost(t)
+			home := h.repoHome("k1")
+			cfg := filepath.Join(h.dir, "config.toml")
+			const original = "[disk]\nnpm_cache_max_gib = 3\n"
+			if err := os.WriteFile(cfg, []byte(original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a := h.follower(101, FollowLoop, "1.2.0", "o/r", home, &fakeDrain{})
+			err := a.Offer(FleetTarget{Version: "1.2.0", Generation: 1, Settings: []HostSetting{
+				{Key: tc.key, Value: tc.value, Repo: "o/r"},
+			}})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("offer = %v, want %q", err, tc.want)
+			}
+			for range 3 {
+				a.Step()
+			}
+			if got := hostConfig(t, h); got != original {
+				t.Errorf("config.toml changed:\n%s", got)
+			}
+		})
+	}
+}
+
+// A config.toml the host's own validation refuses is never replaced by the setting.
+func TestFollowLeavesAnInvalidHostConfigUntouched(t *testing.T) {
+	h := newFakeHost(t)
+	home := h.repoHome("k1")
+	cfg := filepath.Join(h.dir, "config.toml")
+	const original = "[disk]\nhygiene_interval_minutes = -3\n"
+	if err := os.WriteFile(cfg, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := h.follower(101, FollowLoop, "1.2.0", "o/r", home, &fakeDrain{})
+	if err := a.Offer(FleetTarget{Version: "1.2.0", Generation: 1, Settings: []HostSetting{
+		{Key: "disk.gocache_max_gib", Value: "20"},
+	}}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	for range 3 {
+		a.Step()
+	}
+	if got := hostConfig(t, h); got != original {
+		t.Errorf("config.toml changed:\n%s", got)
+	}
+	if st := h.state(); st.Settled != 0 || !h.noted("writing host setting disk.gocache_max_gib failed") {
+		t.Errorf("state = %+v notes = %v, want an unsettled generation and a reported failure", st, h.notes)
+	}
+}
+
+// A rollback removes the hub's host-config setting before restoring the old binary.
+func TestFollowRollbackRemovesHostConfigTuning(t *testing.T) {
+	h := newFakeHost(t)
+	home := h.repoHome("k1")
+	h.snaps = []SnapshotManifest{{SnapshotID: "snap-120", Version: "1.2.0"}}
+	cfg := filepath.Join(h.dir, "config.toml")
+	if err := os.WriteFile(cfg, []byte("[disk]\ngocache_max_gib = 20\nnpm_cache_max_gib = 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := h.follower(101, FollowLoop, "1.3.0", "o/r", home, &fakeDrain{})
+	var atRollback string
+	h.onRollback = func() { atRollback = hostConfig(t, h) }
+	if err := a.Offer(FleetTarget{Version: "1.2.0", Rollback: true, Generation: 4, Settings: []HostSetting{
+		{Key: "disk.gocache_max_gib", Value: "20"},
+	}}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	for range 3 {
+		a.Step()
+	}
+	if len(h.rolled) != 1 || strings.Contains(atRollback, "gocache_max_gib") || !strings.Contains(atRollback, "npm_cache_max_gib = 3") {
+		t.Errorf("rolled %d times; config at rollback:\n%s", len(h.rolled), atRollback)
+	}
+}

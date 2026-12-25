@@ -46,6 +46,8 @@ var (
 	ErrUnavailable = errors.New("service: the per-user service manager is not available")
 	// ErrInvalidUnit reports a Unit that cannot be rendered safely.
 	ErrInvalidUnit = errors.New("service: invalid unit")
+	// ErrNotInstalled reports a refresh of a repository whose unit was never installed.
+	ErrNotInstalled = errors.New("service: no unit installed for the repository")
 )
 
 var (
@@ -170,6 +172,31 @@ func (m Manager) Install(u Unit, opts InstallOptions) error {
 		return m.installSystemd(u, opts)
 	case "darwin":
 		return m.installLaunchd(u, opts)
+	}
+	return fmt.Errorf("%w: %q", ErrUnsupported, m.GOOS)
+}
+
+// Refresh re-renders key's installed unit from u without altering its enablement and without
+// stopping, restarting or signalling the running service or the worker panes it spawned: on Linux
+// it atomically rewrites service.env (0600) and, only when the executable changed, the shared
+// template unit followed by a daemon-reload; on macOS it atomically rewrites the LaunchAgent
+// plist (EnvironmentVariables and ProgramArguments, AbandonProcessGroup kept). A running service
+// picks the new environment up at its next start. It returns ErrNotInstalled when no unit exists.
+func (m Manager) Refresh(u Unit) error {
+	if err := m.validate(u); err != nil {
+		return err
+	}
+	if m.GOOS != "linux" && m.GOOS != "darwin" {
+		return fmt.Errorf("%w: %q", ErrUnsupported, m.GOOS)
+	}
+	if !m.IsInstalled(u.Key) {
+		return fmt.Errorf("%w: %s", ErrNotInstalled, u.Key)
+	}
+	switch m.GOOS {
+	case "linux":
+		return m.refreshSystemd(u)
+	case "darwin":
+		return m.refreshLaunchd(u)
 	}
 	return fmt.Errorf("%w: %q", ErrUnsupported, m.GOOS)
 }

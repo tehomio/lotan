@@ -123,8 +123,10 @@ type supervisorRunnerInputs struct {
 //
 // With [server] enabled the supervisor is thin (the deterministic flows, the
 // approvals and the Vault token live in lotan-server): the runner carries no
-// flow, no ApprovalStore and no Vault renewer, and reads fleet state from the
-// Hub alone. Only the optional host-hygiene tmp cleaner stays local.
+// flow, no ApprovalStore and, by default, no local Vault renewer (unless
+// [supervisor.vault] local_renew_in_hub_mode = true is explicitly set), and
+// reads fleet state from the Hub alone. Only the optional host-hygiene tmp
+// cleaner stays local.
 func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.RunnerConfig, error) {
 	sup := in.Config.Supervisor
 	store := supervisorrun.NewStore(in.Home)
@@ -185,7 +187,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 			rc.FlowPollInterval = d
 		}
 	}
-	if !thin && sup.Vault.Enabled {
+	if (!thin || sup.Vault.LocalRenewInHubMode) && sup.Vault.Enabled {
 		rc.VaultConfig = sup.Vault
 		tokenFile := ""
 		if sup.Vault.TokenFile != "" {
@@ -259,14 +261,34 @@ func supervisorPluginRegistry(opts options, home, repoRoot string) supervisorrun
 // production backing wired into rc. Both are static checks on configuration
 // and wiring; neither dials anything.
 //
-// A thin supervisor (thin) runs no flow, so the only built-in plugin it wires
-// is host_hygiene; the others are server-side and are not checked here.
+// A thin supervisor (thin) runs no flow, so the only built-in plugins it
+// checks are host_hygiene and (when opted in via local_renew_in_hub_mode)
+// vault; the others are server-side and are not checked here.
+//
+// A standalone supervisor started without a repository (repoRoot == "") must
+// configure target_repo or channel_repos on every enabled mcp or http alert
+// source so alerts cannot fail silently; repo-scoped configs inherit --repo.
 func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config, thin bool) error {
 	if err := config.ValidateCustomPluginSkills(cfg.Supervisor, cfg.RepoRoot); err != nil {
 		return err
 	}
 	if thin {
-		return supervisorrun.ValidateRunnerWiring(rc, config.Supervisor{HostHygiene: cfg.Supervisor.HostHygiene})
+		sup := config.Supervisor{HostHygiene: cfg.Supervisor.HostHygiene}
+		if cfg.Supervisor.Vault.LocalRenewInHubMode {
+			sup.Vault = cfg.Supervisor.Vault
+		}
+		return supervisorrun.ValidateRunnerWiring(rc, sup)
+	}
+	if cfg.RepoRoot == "" && cfg.Supervisor.Alerts.Enabled {
+		for _, name := range slices.Sorted(maps.Keys(cfg.Supervisor.Alerts.Sources)) {
+			src := cfg.Supervisor.Alerts.Sources[name]
+			if !src.Enabled || (src.Transport != "mcp" && src.Transport != "http") {
+				continue
+			}
+			if strings.TrimSpace(src.TargetRepo) == "" && len(src.ChannelRepos) == 0 {
+				return fmt.Errorf("supervisor.alerts.sources.%s: target_repo or channel_repos is required for transport %q without a repository", name, src.Transport)
+			}
+		}
 	}
 	return supervisorrun.ValidateRunnerWiring(rc, cfg.Supervisor)
 }

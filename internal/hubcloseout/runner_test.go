@@ -859,3 +859,105 @@ func TestRunnerBacksOffOnForgeRateLimit(t *testing.T) {
 		t.Fatalf("CloseoutFails = %d, want 0", d.CloseoutFails)
 	}
 }
+
+func TestHeldDrainSuppressesCloseoutUntilHoldReleased(t *testing.T) {
+	h := newHub(t)
+	h.beads.ChildrenByParent[epic] = nil // all children finished
+	if err := h.store.SetDrainHold(context.Background(), repoID, epic, true, "release freeze", "alice"); err != nil {
+		t.Fatalf("SetDrainHold: %v", err)
+	}
+
+	// Tick 1 (held): no PR opened, no closeout recorded, epic stays open.
+	h.tick()
+	if len(h.forge.Created) != 0 {
+		t.Fatalf("created PRs while held = %+v, want none", h.forge.Created)
+	}
+	if slices.Contains(h.beads.Closed, epic) {
+		t.Fatal("epic closed while drain is held")
+	}
+	if d := h.drain(); d.Closeout != nil || !d.HoldCloseout {
+		t.Fatalf("drain while held = %+v, want HoldCloseout=true and nil Closeout", d)
+	}
+
+	// Release the hold: closeout resumes and opens the integration PR.
+	if err := h.store.SetDrainHold(context.Background(), repoID, epic, false, "", ""); err != nil {
+		t.Fatalf("SetDrainHold(false): %v", err)
+	}
+	h.tick()
+	if len(h.forge.Created) != 1 || h.forge.Created[0].Head != "epic/"+epic {
+		t.Fatalf("created PRs after unhold = %+v, want one integration PR", h.forge.Created)
+	}
+}
+
+func TestPostMergeChoreDetachesAndClosesParentEpicWhileBlockingPostMergeHolds(t *testing.T) {
+	t.Run("chore-only remainder detaches and closes parent epic on merge", func(t *testing.T) {
+		h := newHub(t)
+		const choreBead = "lot-1.chore"
+		h.beads.ChildrenByParent[epic] = []beads.Record{
+			beads.Bead(choreBead, "Sync Miro diagram", beads.WithLabels([]string{"post-merge-chore"})),
+		}
+
+		// Pass 1: opens integration PR.
+		h.tick()
+		if len(h.forge.Created) != 1 || h.forge.Created[0].Head != "epic/"+epic {
+			t.Fatalf("created PRs = %+v, want one integration PR", h.forge.Created)
+		}
+
+		// Pass 2: PR merges -> detaches chore, notes merge SHA, closes parent epic, removes drain.
+		sha := h.merge()
+		pr := model.NewPullRequest(1)
+		pr.State, pr.MergeSHA, pr.URL = model.PrMerged, sha, "https://example/pr/1"
+		h.forge.ByBranch["epic/"+epic] = pr
+		h.tick()
+		if len(h.beads.DetachCalls) != 1 || h.beads.DetachCalls[0] != (beads.DetachCall{Child: choreBead, Parent: epic}) {
+			t.Fatalf("DetachCalls = %+v, want [{%s %s}]", h.beads.DetachCalls, choreBead, epic)
+		}
+		if notes := strings.Join(h.beads.Notes[choreBead], "\n"); !strings.Contains(notes, sha) || !strings.Contains(notes, "[post-merge-chore]") {
+			t.Fatalf("chore notes = %q, want merge SHA %s and [post-merge-chore] marker", notes, sha)
+		}
+		if !slices.Equal(h.beads.Closed, []string{epic}) {
+			t.Fatalf("closed = %v, want [%s]", h.beads.Closed, epic)
+		}
+		if ds, err := h.store.ListDrains(context.Background(), repoID); err != nil || len(ds) != 0 {
+			t.Fatalf("drains = %v, %v; want finished drain removed", ds, err)
+		}
+	})
+
+	t.Run("blocking post-merge holds in stage post-merge then chore detaches when blocking closes", func(t *testing.T) {
+		h := newHub(t)
+		const blockBead = "lot-1.pm"
+		const choreBead = "lot-1.chore"
+		h.beads.ChildrenByParent[epic] = []beads.Record{
+			beads.Bead(blockBead, "Post-merge deploy", beads.WithLabels([]string{"post-merge"})),
+			beads.Bead(choreBead, "Post-merge chore", beads.WithLabels([]string{"post-merge-chore"})),
+		}
+
+		// Pass 1: opens integration PR.
+		h.tick()
+		// Pass 2: PR merges -> enters CloseoutPostMerge without closing epic or detaching chore yet.
+		sha := h.merge()
+		pr := model.NewPullRequest(1)
+		pr.State, pr.MergeSHA, pr.URL = model.PrMerged, sha, "https://example/pr/1"
+		h.forge.ByBranch["epic/"+epic] = pr
+		h.tick()
+		if c := h.drain().Closeout; c == nil || c.Stage != model.CloseoutPostMerge || c.MergeSHA != sha {
+			t.Fatalf("closeout = %+v, want post-merge with merge_sha %s", c, sha)
+		}
+		if len(h.beads.Closed) != 0 || len(h.beads.DetachCalls) != 0 {
+			t.Fatalf("closed=%v detach=%v; want epic held while blocking post-merge remains", h.beads.Closed, h.beads.DetachCalls)
+		}
+
+		// Pass 3: blocking post-merge closes -> chore detaches and parent epic closes.
+		h.beads.Statuses[blockBead] = beads.StatusClosed
+		h.tick()
+		if len(h.beads.DetachCalls) != 1 || h.beads.DetachCalls[0] != (beads.DetachCall{Child: choreBead, Parent: epic}) {
+			t.Fatalf("DetachCalls = %+v, want [{%s %s}]", h.beads.DetachCalls, choreBead, epic)
+		}
+		if !slices.Equal(h.beads.Closed, []string{epic}) {
+			t.Fatalf("closed = %v, want [%s]", h.beads.Closed, epic)
+		}
+		if ds, err := h.store.ListDrains(context.Background(), repoID); err != nil || len(ds) != 0 {
+			t.Fatalf("drains = %v, %v; want finished drain removed", ds, err)
+		}
+	})
+}

@@ -208,7 +208,7 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  repo        the repository registry --repo targets resolve against (repo list|register|unregister|alias|autostart)\n"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "  service     install, remove and inspect the per-repository OS service for the drain daemon (service install|uninstall|status)\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "  service     install, remove and inspect the per-repository OS service for the drain daemon (service install|uninstall|refresh|status)\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  up          ensure the supervisor pane and start drain daemons\n"); err != nil {

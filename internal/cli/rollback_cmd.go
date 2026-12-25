@@ -153,6 +153,8 @@ type rollbackHubListDoc struct {
 type rollbackHostApplyDoc struct {
 	rollbackHeader
 	update.RollbackResult
+	// ServiceWarnings are the warnings of the best-effort refresh of the installed OS services.
+	ServiceWarnings []string `json:"service_warnings,omitempty"`
 }
 
 type rollbackHubApplyDoc struct {
@@ -383,6 +385,14 @@ func (c rollbackCommand) hostApply() int {
 	text := fmt.Sprintf("restored %s from snapshot %s at %s", res.RestoredVersion, res.SnapshotID, res.Exe)
 	if res.BlockedVersion != "" && res.HoldWritten {
 		text += fmt.Sprintf("\nhold: %s is blocked until `%s rollback clear-hold --host`", res.BlockedVersion, config.Program)
+	}
+	// The restore is done and kept whatever happens here: the restored binary's units are
+	// re-rendered from this process, which has the session environment the child lacked.
+	if res.Exe != "" {
+		doc.ServiceWarnings = refreshServicesAfterUpdate(res.Exe)
+		for _, w := range doc.ServiceWarnings {
+			text += "\nwarning: " + w
+		}
 	}
 	return c.emit(doc, text)
 }

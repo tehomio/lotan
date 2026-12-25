@@ -233,7 +233,7 @@ func Rollback(ctx context.Context, req RollbackRequest) (res RollbackResult, ret
 			reconcileArgv := rollbackAssetsArgv(exeDst, legacyUser)
 			out, runErr := runner.Run(reconcileArgv, process.Options{
 				Cwd:     workDir,
-				Env:     UserScopeEnv(),
+				Env:     childScopeEnv(),
 				Timeout: 2 * time.Minute,
 				NoCheck: true,
 			})

@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/term"
@@ -271,7 +272,7 @@ func (f *Follower) validate(t FleetTarget) error {
 		if err := lifecycleconfig.CheckHostSetting(s.Key, s.Value); err != nil {
 			return err
 		}
-		if strings.TrimSpace(s.Repo) == "" {
+		if !lifecycleconfig.IsHostConfigSetting(s.Key) && strings.TrimSpace(s.Repo) == "" {
 			return fmt.Errorf("host setting %q names no repository", s.Key)
 		}
 		if s.MinVersion != "" {
@@ -408,7 +409,7 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 	gen := st.Target.Generation
 	f.marker(gen)
 	switch {
-	case gen == 0 || st.Refused == gen || f.onTarget(st.Target):
+	case gen == 0 || st.Refused == gen:
 		return false
 	case st.Failed == gen && st.Escalate:
 		f.say(fmt.Sprintf("hub follow: ESCALATE: the host rollback to lotan %s (generation %d) failed, so this host stops: %s",
@@ -418,6 +419,19 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 		f.say(fmt.Sprintf("hub follow: staying on lotan %s: the update to %s (generation %d) failed: %s",
 			f.o.Request.Current, st.Target.Version, gen, st.Failure))
 		return false
+	case f.onTarget(st.Target):
+		// A host with no loop has nobody else to apply the fleet's host
+		// settings, so the supervisor settles the generation itself.
+		if st.Settled != gen {
+			loops, err := f.liveLoops()
+			switch {
+			case err != nil:
+				f.say(fmt.Sprintf("hub follow: not settling generation %d: %v", gen, err))
+			case len(loops) == 0:
+				f.settle(st)
+			}
+		}
+		return false
 	}
 	loops, err := f.liveLoops()
 	if err != nil {
@@ -425,19 +439,12 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 		return false
 	}
 	if len(loops) == 0 && st.Applied != gen {
-		// No loop on this host: the supervisor is the updater.
+		// No loop on this host: the supervisor is the updater. It restarts onto
+		// the target and settles the host settings there, so the setting
+		// minimum versions are judged against the version that runs them.
 		f.update(gen)
-		if st, _ = f.readState(); st.Applied == gen {
-			_ = f.withState(func(s *FollowState) bool {
-				if s.Target.Generation != gen || s.Settled == gen {
-					return false
-				}
-				s.Settled = gen
-				return true
-			})
-		}
 	}
-	if st, _ = f.readState(); st.Target.Generation != gen || st.Applied != gen || st.Settled != gen {
+	if st, _ = f.readState(); st.Target.Generation != gen || st.Applied != gen || (len(loops) > 0 && st.Settled != gen) {
 		return false
 	}
 	if ok, err := f.allLoops(func(m FollowMarker) bool { return sameVersion(m.Version, st.Target.Version) }); err != nil || !ok {
@@ -526,6 +533,12 @@ func (f *Follower) down(t FleetTarget) (failure string, escalate bool) {
 		if s.MinVersion != "" && !settingRefusedBy(s, want) {
 			continue // the restored version accepts it
 		}
+		if lifecycleconfig.IsHostConfigSetting(s.Key) {
+			if err := lifecycleconfig.RemoveHostConfigSetting(f.o.Dir, s.Key, config.ValidateUserGlobalConfig); err != nil {
+				return fmt.Sprintf("remove host setting %s: %v", s.Key, err), false
+			}
+			continue
+		}
 		dirs, err := f.repoHomes(s.Repo)
 		if err != nil {
 			return fmt.Sprintf("remove host setting %s for %s: %v", s.Key, s.Repo, err), false
@@ -574,6 +587,14 @@ func (f *Follower) settle(st FollowState) {
 		cur, _ := ParseVersion(f.o.Request.Current)
 		for _, s := range st.Target.Settings {
 			if settingRefusedBy(s, cur) {
+				continue
+			}
+			if lifecycleconfig.IsHostConfigSetting(s.Key) {
+				// A host-config tuning key belongs to the host, not to one repository.
+				if err := lifecycleconfig.WriteHostConfigSetting(f.o.Dir, s.Key, s.Value, config.ValidateUserGlobalConfig); err != nil {
+					f.say(fmt.Sprintf("hub follow: writing host setting %s failed: %v", s.Key, err))
+					return
+				}
 				continue
 			}
 			dirs, err := f.repoHomes(s.Repo)

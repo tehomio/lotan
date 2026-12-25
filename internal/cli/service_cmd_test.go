@@ -112,3 +112,56 @@ func TestServiceInstallCapturesHerdrSpace(t *testing.T) {
 		}
 	})
 }
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan service refresh` and post-update `service.env` refresh
+func TestServiceRefreshRerendersEnvWithoutRestarting(t *testing.T) {
+	home := daemonHome(t)
+	_, runner := installFakeDaemons(t)
+	prev := serviceExecutable
+	serviceExecutable = func() (string, error) { return "/opt/lotan/bin/lotan", nil }
+	t.Cleanup(func() { serviceExecutable = prev })
+	repo := gitRepoAt(t, t.TempDir(), "lotan", "")
+	mustRun(t, "repo", "register", repo, "--alias", "lot")
+	key := homeLayoutOf(t, repo).RepoKey
+	t.Setenv("PATH", "/old/bin")
+	mustRun(t, "service", "install", "lot", "--no-start")
+	envFile := filepath.Join(home, ".lotan/repos", key, "service.env")
+	calls := len(runner.Calls)
+
+	t.Setenv("PATH", "/new/bin")
+	doc := decodeJSON[serviceStatusDocument](t, mustRun(t, "service", "refresh", "--all", "--json"))
+	if doc.Schema != serviceStatusSchema || len(doc.Units) != 1 || !doc.Units[0].Installed || doc.Units[0].Error != "" {
+		t.Fatalf("refresh = %+v", doc)
+	}
+	raw, err := os.ReadFile(envFile)
+	if err != nil || !strings.Contains(string(raw), `PATH="/new/bin"`) {
+		t.Fatalf("service.env = %q, %v, want the live PATH", raw, err)
+	}
+	if fi, err := os.Stat(envFile); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("service.env mode = %v, %v", fi.Mode().Perm(), err)
+	}
+	for _, c := range runner.Calls[calls:] {
+		if slices.Contains(c, "start") || slices.Contains(c, "stop") || slices.Contains(c, "restart") || slices.Contains(c, "enable") || slices.Contains(c, "disable") {
+			t.Errorf("refresh ran %v", c)
+		}
+	}
+
+	// No target defaults to every installed unit.
+	if err := os.Remove(envFile); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "service", "install", "lot", "--no-start")
+	mustRun(t, "service", "refresh")
+}
+
+func TestServiceRefreshReportsAnUnitThatIsNotInstalled(t *testing.T) {
+	daemonHome(t)
+	installFakeDaemons(t)
+	repo := gitRepoAt(t, t.TempDir(), "lotan", "")
+	mustRun(t, "repo", "register", repo, "--alias", "lot")
+	code, out, _ := runCapture(t, "service", "refresh", "lot", "--json")
+	doc := decodeJSON[serviceStatusDocument](t, out)
+	if code != exitDaemonFailed || len(doc.Units) != 1 || doc.Units[0].Error == "" {
+		t.Fatalf("code %d doc %+v", code, doc)
+	}
+}

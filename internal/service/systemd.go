@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -66,6 +68,22 @@ func (m Manager) installSystemd(u Unit, opts InstallOptions) error {
 		enable = append(enable, "--now")
 	}
 	return m.runChecked(append(enable, m.systemdInstance(u.Key))...)
+}
+
+// refreshSystemd rewrites service.env and, when the executable the shared template runs changed,
+// the template; the enable state and the running instance are never touched.
+func (m Manager) refreshSystemd(u Unit) error {
+	if err := m.writeEnvFile(u.Key, u.Env); err != nil {
+		return err
+	}
+	want := []byte(renderSystemdTemplate(u.Executable))
+	if cur, err := os.ReadFile(m.systemdTemplatePath()); err == nil && bytes.Equal(cur, want) {
+		return nil
+	}
+	if err := writeFile(m.systemdTemplatePath(), want, 0o644); err != nil {
+		return err
+	}
+	return m.runChecked("systemctl", "--user", "daemon-reload")
 }
 
 func (m Manager) uninstallSystemd(key string) error {

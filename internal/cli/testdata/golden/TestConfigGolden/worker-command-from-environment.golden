@@ -345,7 +345,8 @@
       "address": "",
       "token_file": "",
       "renew_interval_minutes": 10,
-      "escalate_interactive_auth": true
+      "escalate_interactive_auth": true,
+      "local_renew_in_hub_mode": false
     },
     "host_hygiene": {
       "enabled": false,

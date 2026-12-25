@@ -34,7 +34,93 @@ const (
 	hubClientPrefix = "hub:"
 	// defaultPaneDigestTimeout bounds one PaneDigest relay call.
 	defaultPaneDigestTimeout = 5 * time.Second
+	// UnblockSuppressFlowName is the hub_flow_state flow_name storing
+	// operator-removed drain suppressions keyed by hub_repo_id.
+	UnblockSuppressFlowName      = "unblock-suppress"
+	unblockSuppressSchemaVersion = 1
 )
+
+// UnblockSuppression records that a RoleAdmin explicitly removed a drain so
+// automatic unblock admission (HubActionRelay.admitHubDrain) will not re-admit
+// it until the bead closes or a RoleAdmin explicitly re-drains it.
+type UnblockSuppression struct {
+	RemovedBy string    `json:"removed_by"`
+	RemovedAt time.Time `json:"removed_at"`
+}
+
+// LoadUnblockSuppressions reads the operator-removal suppression map for
+// hubRepoID from hub_flow_state. An absent row returns an empty map and nil.
+func LoadUnblockSuppressions(ctx context.Context, store FlowStateStore, hubRepoID string) (map[string]UnblockSuppression, error) {
+	if store == nil || strings.TrimSpace(hubRepoID) == "" {
+		return map[string]UnblockSuppression{}, nil
+	}
+	fs, err := store.GetFlowState(ctx, UnblockSuppressFlowName, hubRepoID)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return map[string]UnblockSuppression{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]UnblockSuppression{}
+	if strings.TrimSpace(fs.StateJSON) == "" {
+		return out, nil
+	}
+	if err := json.Unmarshal([]byte(fs.StateJSON), &out); err != nil {
+		return nil, fmt.Errorf("hubsupervisor: decode unblock-suppress state for %s: %w", hubRepoID, err)
+	}
+	return out, nil
+}
+
+// RecordUnblockSuppression records that removedBy explicitly removed beadID
+// from hubRepoID's drains so automatic unblock admission refuses to re-admit it.
+func RecordUnblockSuppression(ctx context.Context, store FlowStateStore, hubRepoID, beadID, removedBy string, now time.Time) error {
+	if store == nil || strings.TrimSpace(hubRepoID) == "" || strings.TrimSpace(beadID) == "" {
+		return nil
+	}
+	m, err := LoadUnblockSuppressions(ctx, store, hubRepoID)
+	if err != nil {
+		return err
+	}
+	m[beadID] = UnblockSuppression{
+		RemovedBy: supervisorflows.Scrub(removedBy, 128),
+		RemovedAt: now.UTC(),
+	}
+	return saveUnblockSuppressions(ctx, store, hubRepoID, m, now.UTC())
+}
+
+// ClearUnblockSuppression removes beadID from hubRepoID's operator-removal
+// suppression memory (e.g. when a RoleAdmin explicitly re-drains it).
+func ClearUnblockSuppression(ctx context.Context, store FlowStateStore, hubRepoID, beadID string, now time.Time) error {
+	if store == nil || strings.TrimSpace(hubRepoID) == "" || strings.TrimSpace(beadID) == "" {
+		return nil
+	}
+	m, err := LoadUnblockSuppressions(ctx, store, hubRepoID)
+	if err != nil {
+		return err
+	}
+	if _, ok := m[beadID]; !ok {
+		return nil
+	}
+	delete(m, beadID)
+	return saveUnblockSuppressions(ctx, store, hubRepoID, m, now.UTC())
+}
+
+func saveUnblockSuppressions(ctx context.Context, store FlowStateStore, hubRepoID string, m map[string]UnblockSuppression, now time.Time) error {
+	if len(m) == 0 {
+		return store.DeleteFlowState(ctx, UnblockSuppressFlowName, hubRepoID)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("hubsupervisor: encode unblock-suppress state for %s: %w", hubRepoID, err)
+	}
+	return store.PutFlowState(ctx, hubstore.FlowState{
+		FlowName:      UnblockSuppressFlowName,
+		StateKey:      hubRepoID,
+		SchemaVersion: unblockSuppressSchemaVersion,
+		StateJSON:     string(raw),
+		UpdatedAt:     now.UTC(),
+	})
+}
 
 // heldDrainLabels keep a bead out of an automatic hub drain admission. The
 // consent label no-auto (selection.ConsentLabels) is among them: draining a
@@ -88,8 +174,12 @@ var _ ClientRegistry = (*hubserver.Registry)(nil)
 // and waking hubdispatch — while relaying standalone clients and all
 // ClearExhausted / KillPane actions over Relay.
 type HubActionRelay struct {
-	Relay             supervisorflows.ActionRelay
-	Store             HubDrainStore
+	Relay supervisorflows.ActionRelay
+	Store HubDrainStore
+	// FlowState, when set, reads and prunes operator-removal suppression memory
+	// (hub_flow_state "unblock-suppress"). When nil, HubActionRelay uses Store
+	// if it implements FlowStateStore.
+	FlowState         FlowStateStore
 	Registry          ClientRegistry
 	Trackers          func(repo hubstore.Repo) (beads.Client, error)
 	Wake              DispatcherWaker
@@ -130,6 +220,16 @@ func (r *HubActionRelay) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+func (r *HubActionRelay) flowState() FlowStateStore {
+	if r.FlowState != nil {
+		return r.FlowState
+	}
+	if fs, ok := r.Store.(FlowStateStore); ok {
+		return fs
+	}
+	return nil
 }
 
 // ClearExhausted implements supervisorflows.ActionRelay, within the shared
@@ -253,6 +353,38 @@ func (r *HubActionRelay) admitHubDrain(ctx context.Context, hubRepoID, beadID, r
 		return fmt.Errorf("%w: %s", supervisorflows.ErrRelayRefused, msg)
 	}
 
+	if fs := r.flowState(); fs != nil {
+		suppressed, err := LoadUnblockSuppressions(ctx, fs, repo.HubRepoID)
+		if err != nil {
+			r.auditDrain(ctx, repo.HubRepoID, beadID, hubstore.AuditFailed, err.Error(), reason)
+			return fmt.Errorf("hubsupervisor: drain add %s: reading operator suppressions: %w", beadID, err)
+		}
+		if len(suppressed) > 0 {
+			pruned := false
+			for id := range suppressed {
+				if id == beadID {
+					if strings.EqualFold(rec.Status, beads.StatusClosed) {
+						delete(suppressed, id)
+						pruned = true
+					}
+					continue
+				}
+				if other, serr := cli.Show(id); serr == nil && strings.EqualFold(other.Status, beads.StatusClosed) {
+					delete(suppressed, id)
+					pruned = true
+				}
+			}
+			if pruned {
+				_ = saveUnblockSuppressions(ctx, fs, repo.HubRepoID, suppressed, r.now().UTC())
+			}
+			if entry, ok := suppressed[beadID]; ok {
+				msg := fmt.Sprintf("operator-suppressed: bead %s was removed by %s", beadID, supervisorflows.Scrub(entry.RemovedBy, 64))
+				r.auditDrain(ctx, repo.HubRepoID, beadID, hubstore.AuditDenied, msg, reason)
+				return fmt.Errorf("%w: %s", supervisorflows.ErrRelayRefused, msg)
+			}
+		}
+	}
+
 	kind := string(drains.KindBead)
 	if strings.EqualFold(rec.IssueType, "epic") {
 		kind = string(drains.KindEpic)
@@ -261,6 +393,13 @@ func (r *HubActionRelay) admitHubDrain(ctx context.Context, hubRepoID, beadID, r
 	if err != nil {
 		r.auditDrain(ctx, repo.HubRepoID, beadID, hubstore.AuditFailed, err.Error(), reason)
 		return fmt.Errorf("hubsupervisor: drain add %s: %w", beadID, err)
+	}
+	for _, d := range existing {
+		if d.BeadID == beadID && d.HoldCloseout {
+			msg := fmt.Sprintf("operator-suppressed: bead %s is currently a held drain", beadID)
+			r.auditDrain(ctx, repo.HubRepoID, beadID, hubstore.AuditDenied, msg, reason)
+			return fmt.Errorf("%w: %s", supervisorflows.ErrRelayRefused, msg)
+		}
 	}
 	err = r.Store.PutDrain(ctx, hubstore.Drain{
 		HubRepoID: repo.HubRepoID,
