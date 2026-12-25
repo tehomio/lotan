@@ -2264,3 +2264,125 @@ func TestDeployRunnerReadsHoldAndGrantAfterTheTrackerReads(t *testing.T) {
 		})
 	}
 }
+
+func TestDeployRunnerVaultPreflightFailureAuditsDeniedAndPropagatesFacts(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+	cardID := "deploy-preflight-1"
+	details, _ := json.Marshal(supervisorflows.DeployCardDetails{Bead: "dep-pf", Files: []string{"cmd/main.go"}, Commit: strings.Repeat("a", 40)})
+	if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+		ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID, Summary: "Deploy", Details: string(details),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	person := &hubsupervisor.Approvals{Store: st, Actor: "alice", Now: func() time.Time { return now }}
+	if err := person.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved by alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	pf := &hubdeploy.FakeVaultPreflighter{
+		Results: []hubdeploy.VaultPreflightResult{
+			{SecretID: "adapter-secret", Verdict: hubdeploy.PreflightVerdictPresent},
+			{
+				SecretID:      "repo-secret",
+				Verdict:       "policy-denied",
+				Mount:         "kv",
+				Path:          "app/secret",
+				ReaderChecked: true,
+				ReaderExists:  true,
+				ReaderAllowed: false,
+				DeniedActor:   "reader",
+			},
+		},
+	}
+	execRunner := &fakeRunner{}
+	sink := &fakeSink{}
+	wake := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeDeployExec, Severity: supervisorflows.WakeActionable, Repo: repoID, Target: "dep-pf",
+		Summary: "deploy is approved", Facts: map[string]any{"card_id": cardID},
+		DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+	}
+	h := newHost(t, hubsupervisor.Options{
+		Config:   config.DefaultSupervisor(),
+		Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: wake}},
+		Counters: &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }},
+		Sink:     sink,
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{
+					"prod": {
+						Command:         []string{"/bin/true"},
+						RequireApproval: true,
+						PreflightVault:  []hubdeploy.VaultPreflightSpec{{SecretID: "adapter-secret"}},
+					},
+				},
+				VaultPreflight: pf,
+				Runner:         execRunner,
+			},
+			Approvals: approvals,
+			Trains:    st,
+			Audit:     st,
+			Adapter:   func(string, string) string { return "prod" },
+			Preflight: func(hubRepoID string) []hubdeploy.VaultPreflightSpec {
+				if hubRepoID != repoID {
+					t.Errorf("Preflight(%q), want %q", hubRepoID, repoID)
+				}
+				return []hubdeploy.VaultPreflightSpec{{SecretID: "repo-secret"}}
+			},
+			Now: func() time.Time { return now },
+		},
+		Now: func() time.Time { return now },
+	})
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if n := execRunner.count(); n != 0 {
+		t.Fatalf("deploy executed %d time(s), want 0", n)
+	}
+	calls := pf.Calls()
+	if len(calls) != 1 || len(calls[0].Specs) != 2 ||
+		calls[0].Specs[0].SecretID != "adapter-secret" || calls[0].Specs[1].SecretID != "repo-secret" {
+		t.Fatalf("preflight calls = %+v, want [adapter-secret, repo-secret]", calls)
+	}
+	audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(audits) != 1 {
+		t.Fatalf("deploy.exec audits = %+v, %v; want 1", audits, err)
+	}
+	if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, hubdeploy.ErrVaultPreflightFailed.Error()) {
+		t.Fatalf("audit = outcome %q reason %q, want denied with ErrVaultPreflightFailed", audits[0].Outcome, audits[0].Reason)
+	}
+	if !strings.Contains(audits[0].DetailJSON, `"policy-denied"`) {
+		t.Fatalf("audit detail = %s, want preflight verdict included", audits[0].DetailJSON)
+	}
+
+	var failedWakes []*hubpb.SupervisorWake
+	for _, w := range sink.got() {
+		if w.GetKind() == hubsupervisor.WakeDeployFailed {
+			failedWakes = append(failedWakes, w)
+		}
+	}
+	if len(failedWakes) != 1 {
+		t.Fatalf("deploy-failed wakes = %d, want 1", len(failedWakes))
+	}
+	var wakeEx supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(failedWakes[0].GetDetailsJson()), &wakeEx); err != nil {
+		t.Fatalf("unmarshal wake details: %v", err)
+	}
+	rawPF, ok := wakeEx.Facts["preflight"].([]any)
+	if !ok || len(rawPF) != 2 {
+		t.Fatalf("wake facts[preflight] = %#v, want 2 preflight results", wakeEx.Facts["preflight"])
+	}
+	second, _ := rawPF[1].(map[string]any)
+	if second["secretId"] != "repo-secret" || second["verdict"] != "policy-denied" {
+		t.Fatalf("second preflight fact = %#v, want repo-secret policy-denied", second)
+	}
+	atRisk, _ := wakeEx.Facts[supervisorflows.FactAtRisk].([]any)
+	if len(atRisk) != 1 || atRisk[0] != supervisorflows.AtRiskRelease {
+		t.Fatalf("at_risk = %#v, want [%s]", atRisk, supervisorflows.AtRiskRelease)
+	}
+}
