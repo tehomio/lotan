@@ -3258,7 +3258,9 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Kind == approvalKindSecurityRotate && status == hubstore.ApprovalRejected {
-		s.markSecurityRotationRejected(r.Context(), st, a, actor(r))
+		finCtx, finCancel := detachedRotationCtx(r, securityRotateFinalizeTimeout)
+		defer finCancel()
+		s.markSecurityRotationRejected(finCtx, st, a, actor(r))
 	}
 	if a.Kind == approvalKindReleaseTrain && status == hubstore.ApprovalApproved {
 		unlock := s.lockReleaseState(a.HubRepoID)

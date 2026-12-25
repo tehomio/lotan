@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 )
@@ -65,6 +66,7 @@ type FakeSecurityApprovals struct {
 	cards     map[string]SecurityApprovalCard
 	withdrawn map[string]bool
 	rejected  map[string]bool
+	approved  map[string]time.Time
 }
 
 // EnsureCard implements SecurityApprovals.
@@ -74,6 +76,9 @@ func (f *FakeSecurityApprovals) EnsureCard(_ context.Context, card SecurityAppro
 	if f.withdrawn[card.ID] || f.rejected[card.ID] {
 		return nil
 	}
+	if _, ok := f.approved[card.ID]; ok {
+		return nil
+	}
 	if f.cards == nil {
 		f.cards = map[string]SecurityApprovalCard{}
 	}
@@ -81,6 +86,17 @@ func (f *FakeSecurityApprovals) EnsureCard(_ context.Context, card SecurityAppro
 		f.cards[card.ID] = card
 	}
 	return nil
+}
+
+// Approve marks id as approved at time at, removing it from pending cards.
+func (f *FakeSecurityApprovals) Approve(id string, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.cards, id)
+	if f.approved == nil {
+		f.approved = map[string]time.Time{}
+	}
+	f.approved[id] = at
 }
 
 // Reject marks id as rejected by an operator, removing it from pending cards.
@@ -96,18 +112,27 @@ func (f *FakeSecurityApprovals) Reject(id string) {
 
 // CardStatus reports the current status of id, or "" when unknown.
 func (f *FakeSecurityApprovals) CardStatus(_ context.Context, id string) (string, error) {
+	st, _, err := f.CardState(context.Background(), id)
+	return st, err
+}
+
+// CardState reports the current status and resolved timestamp of id.
+func (f *FakeSecurityApprovals) CardState(_ context.Context, id string) (string, time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if at, ok := f.approved[id]; ok {
+		return hubstore.ApprovalApproved, at, nil
+	}
 	if f.rejected[id] {
-		return hubstore.ApprovalRejected, nil
+		return hubstore.ApprovalRejected, time.Time{}, nil
 	}
 	if f.withdrawn[id] {
-		return hubstore.ApprovalWithdrawn, nil
+		return hubstore.ApprovalWithdrawn, time.Time{}, nil
 	}
 	if _, ok := f.cards[id]; ok {
-		return hubstore.ApprovalPending, nil
+		return hubstore.ApprovalPending, time.Time{}, nil
 	}
-	return "", nil
+	return "", time.Time{}, nil
 }
 
 // WithdrawStale implements SecurityApprovals.

@@ -138,7 +138,10 @@ type SecurityStore interface {
 
 	// PruneSecurityRecords deletes terminal history older than before: fixed or
 	// dismissed findings last seen before it, completed rotations started before
-	// it, and finished audits started before it. Returns rows deleted. Open and
+	// it (preserving the latest succeeded rotation per repo and rule so
+	// schedules with rotate_interval longer than the retention window never lose
+	// their last-succeeded anchor), and finished audits started before it
+	// (preserving the latest audit per repo). Returns rows deleted. Open and
 	// in-flight records are never pruned.
 	PruneSecurityRecords(ctx context.Context, before time.Time) (int64, error)
 
@@ -614,8 +617,33 @@ func (s *sqlStore) PruneSecurityRecords(ctx context.Context, before time.Time) (
 	var total int64
 	for _, q := range []string{
 		`DELETE FROM hub_security_findings WHERE last_seen_at < ? AND status IN ('fixed','dismissed')`,
-		`DELETE FROM hub_security_rotations WHERE started_at < ? AND status NOT IN ('pending_approval','running')`,
-		`DELETE FROM hub_security_audits WHERE started_at < ? AND status IN ('completed','skipped','failed')`,
+		`DELETE FROM hub_security_rotations
+		 WHERE started_at < ?
+		   AND status NOT IN ('pending_approval','running')
+		   AND (
+		     status <> 'succeeded'
+		     OR EXISTS (
+		       SELECT 1 FROM hub_security_rotations newer
+		       WHERE newer.hub_repo_id = hub_security_rotations.hub_repo_id
+		         AND newer.rule_name = hub_security_rotations.rule_name
+		         AND newer.status = 'succeeded'
+		         AND (
+		           newer.started_at > hub_security_rotations.started_at
+		           OR (newer.started_at = hub_security_rotations.started_at AND newer.rotation_id > hub_security_rotations.rotation_id)
+		         )
+		     )
+		   )`,
+		`DELETE FROM hub_security_audits
+		 WHERE started_at < ?
+		   AND status IN ('completed','skipped','failed')
+		   AND EXISTS (
+		     SELECT 1 FROM hub_security_audits newer
+		     WHERE newer.hub_repo_id = hub_security_audits.hub_repo_id
+		       AND (
+		         newer.started_at > hub_security_audits.started_at
+		         OR (newer.started_at = hub_security_audits.started_at AND newer.audit_id > hub_security_audits.audit_id)
+		       )
+		   )`,
 	} {
 		res, err := s.exec(ctx, q, cutoff)
 		if err != nil {

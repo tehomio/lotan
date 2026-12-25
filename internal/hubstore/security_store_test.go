@@ -336,6 +336,10 @@ func testSecurityPrune(t *testing.T, s Store) {
 	if _, err := s.MarkMissingSourceFindingsFixed(ctx, "o/r", "cve", "dep", []string{"b"}, t0); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.UpsertSecurityRotation(ctx, SecurityRotation{RotationID: "older-done", HubRepoID: "o/r", RuleName: "r",
+		TriggerKind: "manual", Backend: "adapter", Status: "succeeded", StartedAt: t0.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.UpsertSecurityRotation(ctx, SecurityRotation{RotationID: "done", HubRepoID: "o/r", RuleName: "r",
 		TriggerKind: "manual", Backend: "adapter", Status: "succeeded", StartedAt: t0}); err != nil {
 		t.Fatal(err)
@@ -386,8 +390,13 @@ func testSecurityPrune(t *testing.T, s Store) {
 		}
 	}
 	rs, _ := s.ListSecurityRotations(ctx, SecurityRotationFilter{HubRepoID: "o/r"})
-	if len(rs) != 2 {
-		t.Fatalf("rotations after prune = %+v, want in-flight and recent-done", rs)
+	if len(rs) != 3 {
+		t.Fatalf("rotations after prune = %+v, want latest succeeded (done), in-flight and recent-done", rs)
+	}
+	for _, r := range rs {
+		if r.RotationID == "older-done" {
+			t.Fatalf("superseded succeeded rotation older-done was not pruned: %+v", rs)
+		}
 	}
 	as, _ := s.ListSecurityAudits(ctx, "o/r")
 	if len(as) != 1 || as[0].AuditID != "recent-au" {

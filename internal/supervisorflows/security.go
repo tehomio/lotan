@@ -881,12 +881,43 @@ type securityApprovalStatusReader interface {
 	CardStatus(ctx context.Context, id string) (string, error)
 }
 
-func (k *securityTick) cveCardStatus(ctx context.Context, id string) string {
-	r, ok := k.flow.Approvals.(securityApprovalStatusReader)
-	if !ok {
-		return ""
+type securityApprovalReader interface {
+	GetApproval(ctx context.Context, approvalID string) (hubstore.Approval, error)
+}
+
+type securityApprovalStateReader interface {
+	CardState(ctx context.Context, id string) (status string, resolvedAt time.Time, err error)
+}
+
+func (k *securityTick) approvalCardState(ctx context.Context, id string) (string, time.Time, error) {
+	if id == "" {
+		return "", time.Time{}, nil
 	}
-	status, err := r.CardStatus(ctx, id)
+	if sr, ok := k.t.Store.(securityApprovalReader); ok {
+		a, err := sr.GetApproval(ctx, id)
+		if err == nil {
+			var resolved time.Time
+			if a.ResolvedAt != nil {
+				resolved = *a.ResolvedAt
+			}
+			return a.Status, resolved, nil
+		}
+		if !errors.Is(err, hubstore.ErrApprovalNotFound) && !errors.Is(err, hubstore.ErrNotFound) {
+			return "", time.Time{}, err
+		}
+	}
+	if r, ok := k.flow.Approvals.(securityApprovalStateReader); ok {
+		return r.CardState(ctx, id)
+	}
+	if r, ok := k.flow.Approvals.(securityApprovalStatusReader); ok {
+		status, err := r.CardStatus(ctx, id)
+		return status, time.Time{}, err
+	}
+	return "", time.Time{}, nil
+}
+
+func (k *securityTick) cveCardStatus(ctx context.Context, id string) string {
+	status, _, err := k.approvalCardState(ctx, id)
 	if err != nil {
 		logf(k.env, "security: reading approval card %s: %v", id, err)
 		return ""
@@ -1080,13 +1111,20 @@ func (k *securityTick) rotate(ctx context.Context, rule SecurityRotationRule, tr
 	}
 	gated := !rule.AutoRotate || k.flow.Rotator == nil
 	// A leak rotates once per finding. A gated schedule gets one card per
-	// cycle (a rejected card is not re-raised until a rotation succeeds); an
+	// cycle (a rejected card is not re-raised until a rotation succeeds, while
+	// a failed approved rotation can be retried with a fresh card); an
 	// automatic scheduled run gets a fresh record per attempt.
 	key := leak.FindingID
 	if trigger == security.RotationTriggerScheduled {
-		key = "since:" + lastSucceeded(history).UTC().Format(time.RFC3339Nano)
+		since := lastSucceeded(history)
+		if gated && hasRejectedScheduledSince(history, since) {
+			return "", false, nil
+		}
+		key = "since:" + since.UTC().Format(time.RFC3339Nano)
 		if !gated {
 			key += "|at:" + k.env.Now.UTC().Format(time.RFC3339Nano)
+		} else if retries := countFailedScheduledSince(history, since); retries > 0 {
+			key += "|retry:" + strconv.Itoa(retries)
 		}
 	}
 	rotationID := "rot-" + shortHash(k.t.HubRepoID+"\x00"+rule.Name+"\x00"+trigger+"\x00"+key)
@@ -1102,8 +1140,34 @@ func (k *securityTick) rotate(ctx context.Context, rule SecurityRotationRule, tr
 		if k.flow.Approvals == nil {
 			return "", false, nil
 		}
+		cardID := SecurityRotateCardID(rotationID)
+		if status, _, serr := k.approvalCardState(ctx, cardID); serr == nil {
+			switch status {
+			case hubstore.ApprovalRejected:
+				return rotationID, false, nil
+			case hubstore.ApprovalApproved, hubstore.ApprovalWithdrawn:
+				// Avoid silently wedging on a colliding terminal card ID:
+				// derive a fresh rotation/card ID bound to the current tick.
+				logf(k.env, "security: rotation card %s for %s already %s; deriving fresh rotation id", cardID, rule.Name, status)
+				for attempt := 0; ; attempt++ {
+					candKey := key + "|at:" + k.env.Now.UTC().Format(time.RFC3339Nano)
+					if attempt > 0 {
+						candKey += "|" + strconv.Itoa(attempt)
+					}
+					candRot := "rot-" + shortHash(k.t.HubRepoID+"\x00"+rule.Name+"\x00"+trigger+"\x00"+candKey)
+					candCard := SecurityRotateCardID(candRot)
+					st, _, cerr := k.approvalCardState(ctx, candCard)
+					if cerr != nil || st == "" || st == hubstore.ApprovalPending {
+						rotationID = candRot
+						cardID = candCard
+						break
+					}
+				}
+			}
+		}
+		rec.RotationID = rotationID
 		rec.Status = security.RotationPendingApproval
-		rec.ApprovalID = SecurityRotateCardID(rotationID)
+		rec.ApprovalID = cardID
 		if _, err := k.t.Store.UpsertSecurityRotation(ctx, rec); err != nil {
 			return "", false, fmt.Errorf("recording rotation %s: %w", rotationID, err)
 		}
@@ -1209,7 +1273,7 @@ func (k *securityTick) scheduledRotations(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("listing rotations of %s: %w", rule.Name, err))
 			continue
 		}
-		if err := k.expireStaleRunningRotations(ctx, rule.Name, history); err != nil {
+		if err := k.expireStaleRotations(ctx, rule.Name, history); err != nil {
 			errs = append(errs, err)
 		}
 		if slices.ContainsFunc(history, func(r hubstore.SecurityRotation) bool {
@@ -1242,34 +1306,108 @@ func (k *securityTick) scheduledRotations(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// expireStaleRunningRotations marks any running rotation row older than
-// staleRunningRotationAge as failed (e.g. left behind by a hub restart
-// mid-rotation) and updates history in place so scheduledRotations can resume.
-func (k *securityTick) expireStaleRunningRotations(ctx context.Context, ruleName string, history []hubstore.SecurityRotation) error {
+// expireStaleRotations recovers non-terminal rotation rows left behind by a
+// hub restart or disconnect: running rows older than staleRunningRotationAge
+// are marked failed, and pending_approval rows whose approval card was already
+// decided (rejected, withdrawn, or approved for at least staleRunningRotationAge
+// without completing) are reconciled so scheduledRotations can resume.
+func (k *securityTick) expireStaleRotations(ctx context.Context, ruleName string, history []hubstore.SecurityRotation) error {
 	var errs []error
 	for i := range history {
-		if history[i].Status != security.RotationRunning {
-			continue
+		switch history[i].Status {
+		case security.RotationRunning:
+			if history[i].StartedAt.IsZero() || k.env.Now.Sub(history[i].StartedAt) < staleRunningRotationAge {
+				continue
+			}
+			rec := history[i]
+			done := k.env.Now
+			rec.Status = security.RotationFailed
+			rec.CompletedAt = &done
+			if rec.ErrorMessage == "" {
+				rec.ErrorMessage = "rotation interrupted before completion (stale running state recovered)"
+			}
+			saved, err := k.t.Store.UpsertSecurityRotation(ctx, rec)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("recovering stale rotation %s of %s: %w", rec.RotationID, ruleName, err))
+				continue
+			}
+			history[i] = saved
+			logf(k.env, "security: marked stale running rotation %s for %s failed after %s", rec.RotationID, ruleName, k.env.Now.Sub(rec.StartedAt).Round(time.Second))
+		case security.RotationPendingApproval:
+			cardID := history[i].ApprovalID
+			if cardID == "" {
+				cardID = SecurityRotateCardID(history[i].RotationID)
+			}
+			cardStatus, resolvedAt, err := k.approvalCardState(ctx, cardID)
+			if err != nil {
+				logf(k.env, "security: reading approval card %s for %s: %v", cardID, ruleName, err)
+				continue
+			}
+			rec := history[i]
+			done := k.env.Now
+			switch cardStatus {
+			case hubstore.ApprovalRejected:
+				if !resolvedAt.IsZero() {
+					done = resolvedAt
+				}
+				rec.Status = security.RotationRejected
+				rec.CompletedAt = &done
+			case hubstore.ApprovalWithdrawn:
+				if !resolvedAt.IsZero() {
+					done = resolvedAt
+				}
+				rec.Status = security.RotationFailed
+				rec.CompletedAt = &done
+				if rec.ErrorMessage == "" {
+					rec.ErrorMessage = "approval card withdrawn"
+				}
+			case hubstore.ApprovalApproved:
+				ref := resolvedAt
+				if ref.IsZero() {
+					ref = rec.StartedAt
+				}
+				if ref.IsZero() || k.env.Now.Sub(ref) < staleRunningRotationAge {
+					continue
+				}
+				rec.Status = security.RotationFailed
+				rec.CompletedAt = &done
+				if rec.ErrorMessage == "" {
+					rec.ErrorMessage = "approved rotation interrupted before completion (stale pending_approval state recovered)"
+				}
+			default:
+				continue
+			}
+			saved, err := k.t.Store.UpsertSecurityRotation(ctx, rec)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("recovering pending_approval rotation %s of %s: %w", rec.RotationID, ruleName, err))
+				continue
+			}
+			history[i] = saved
+			logf(k.env, "security: reconciled pending_approval rotation %s for %s to %s (card %s %s)", rec.RotationID, ruleName, rec.Status, cardID, cardStatus)
 		}
-		if history[i].StartedAt.IsZero() || k.env.Now.Sub(history[i].StartedAt) < staleRunningRotationAge {
-			continue
-		}
-		rec := history[i]
-		done := k.env.Now
-		rec.Status = security.RotationFailed
-		rec.CompletedAt = &done
-		if rec.ErrorMessage == "" {
-			rec.ErrorMessage = "rotation interrupted before completion (stale running state recovered)"
-		}
-		saved, err := k.t.Store.UpsertSecurityRotation(ctx, rec)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("recovering stale rotation %s of %s: %w", rec.RotationID, ruleName, err))
-			continue
-		}
-		history[i] = saved
-		logf(k.env, "security: marked stale running rotation %s for %s failed after %s", rec.RotationID, ruleName, k.env.Now.Sub(rec.StartedAt).Round(time.Second))
 	}
 	return errors.Join(errs...)
+}
+
+func hasRejectedScheduledSince(history []hubstore.SecurityRotation, since time.Time) bool {
+	for _, r := range history {
+		if r.TriggerKind == security.RotationTriggerScheduled && r.Status == security.RotationRejected &&
+			(since.IsZero() || r.StartedAt.After(since)) {
+			return true
+		}
+	}
+	return false
+}
+
+func countFailedScheduledSince(history []hubstore.SecurityRotation, since time.Time) int {
+	n := 0
+	for _, r := range history {
+		if r.TriggerKind == security.RotationTriggerScheduled && r.Status == security.RotationFailed &&
+			(since.IsZero() || r.StartedAt.After(since)) {
+			n++
+		}
+	}
+	return n
 }
 
 // lastSucceeded is when the most recent succeeded rotation started.

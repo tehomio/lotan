@@ -791,3 +791,148 @@ func TestSecurityFlowDoesNotReAskAfterRejectedCVECard(t *testing.T) {
 		t.Fatalf("new HeadSHA wakes = %+v, want %s", wakes, SecurityWakeCVEApproval)
 	}
 }
+
+func TestSecurityFlowPrunePreservesScheduleAnchorAndAvoidsCardCollision(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("long_interval_survives_prune", func(t *testing.T) {
+		w := newSecWorld(t)
+		rot := &FakeSecurityRotator{Outcome: SecurityRotationOutcome{Status: security.RotationSucceeded}}
+		w.flow.Rotator = rot
+		w.rules = []SecurityRotationRule{{
+			Name: "long-key", Backend: security.RotationBackendAdapter,
+			AutoRotate: true, RotateInterval: 180 * 24 * time.Hour,
+		}}
+
+		// Initial rotation succeeds at t0.
+		w.tick()
+		if len(rot.Requests()) != 1 {
+			t.Fatalf("initial rotations = %d, want 1", len(rot.Requests()))
+		}
+
+		// Day 100: prune with 90d retention (older than t0), then tick.
+		// The latest succeeded row must survive so the 180d rule does not rotate early.
+		w.now = w.now.Add(100 * 24 * time.Hour)
+		if _, err := w.store.PruneSecurityRecords(ctx, w.now.Add(-90*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		w.tick()
+		if len(rot.Requests()) != 1 {
+			t.Fatalf("rotations at day 100 after prune = %d, want 1 (must not rotate early)", len(rot.Requests()))
+		}
+
+		// Day 181: interval elapsed, schedule rotates again.
+		w.now = w.now.Add(81 * 24 * time.Hour)
+		w.tick()
+		if len(rot.Requests()) != 2 {
+			t.Fatalf("rotations at day 181 = %d, want 2", len(rot.Requests()))
+		}
+	})
+
+	t.Run("colliding_approved_card_derives_fresh_card", func(t *testing.T) {
+		w := newSecWorld(t)
+		w.rules = []SecurityRotationRule{{
+			Name: "db-pass", Backend: security.RotationBackendAdapter,
+			RotateInterval: 30 * 24 * time.Hour,
+		}}
+		// Seed a pre-existing approved card at the deterministic initial cycle ID
+		// with no matching rotation row (simulating a colliding terminal card).
+		initRotID := "rot-" + shortHash("acme/app\x00db-pass\x00"+security.RotationTriggerScheduled+"\x00since:"+time.Time{}.UTC().Format(time.RFC3339Nano))
+		w.approvals.Approve(SecurityRotateCardID(initRotID), w.now.Add(-40*24*time.Hour))
+
+		w.tick()
+		if len(w.approvals.Pending()) != 1 {
+			t.Fatalf("pending cards after collision = %+v, want 1 fresh approvable card", w.approvals.Pending())
+		}
+		for id := range w.approvals.Pending() {
+			if id == SecurityRotateCardID(initRotID) {
+				t.Fatalf("reused colliding card ID %s", id)
+			}
+		}
+	})
+}
+
+func TestSecurityFlowRecoversDecidedPendingApprovalRotations(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("approved_card_without_execution_recovers_after_stale_age", func(t *testing.T) {
+		w := newSecWorld(t)
+		w.rules = []SecurityRotationRule{{
+			Name: "db-pass", Backend: security.RotationBackendAdapter,
+			RotateInterval: 24 * time.Hour,
+		}}
+
+		w.tick()
+		if len(w.approvals.Pending()) != 1 {
+			t.Fatalf("initial pending cards = %d, want 1", len(w.approvals.Pending()))
+		}
+		var firstCardID string
+		for id := range w.approvals.Pending() {
+			firstCardID = id
+		}
+
+		// Operator approves card, then hub restarts before Execute finishes:
+		// card is approved, rotation row stays pending_approval.
+		w.approvals.Approve(firstCardID, w.now)
+
+		// Inside staleRunningRotationAge (10m < 30m): do not expire yet.
+		w.now = w.now.Add(10 * time.Minute)
+		w.tick()
+		if len(w.approvals.Pending()) != 0 {
+			t.Fatalf("pending cards inside stale window = %d, want 0", len(w.approvals.Pending()))
+		}
+
+		// Past staleRunningRotationAge (35m >= 30m): recover row as failed and
+		// open a fresh pending approval card so the schedule resumes.
+		w.now = w.now.Add(25 * time.Minute)
+		w.tick()
+		if len(w.approvals.Pending()) != 1 {
+			t.Fatalf("pending cards after stale recovery = %d, want 1 fresh card", len(w.approvals.Pending()))
+		}
+		rows, err := w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failedCount, pendingCount int
+		for _, r := range rows {
+			switch r.Status {
+			case security.RotationFailed:
+				failedCount++
+			case security.RotationPendingApproval:
+				pendingCount++
+			}
+		}
+		if failedCount != 1 || pendingCount != 1 {
+			t.Fatalf("rotation rows after recovery = %+v, want 1 failed + 1 pending_approval", rows)
+		}
+	})
+
+	t.Run("rejected_card_reconciles_row_without_reraising", func(t *testing.T) {
+		w := newSecWorld(t)
+		w.rules = []SecurityRotationRule{{
+			Name: "db-pass", Backend: security.RotationBackendAdapter,
+			RotateInterval: 24 * time.Hour,
+		}}
+
+		w.tick()
+		var firstCardID string
+		for id := range w.approvals.Pending() {
+			firstCardID = id
+		}
+		// Card rejected without row update (e.g. crash/disconnect).
+		w.approvals.Reject(firstCardID)
+
+		w.now = w.now.Add(time.Minute)
+		w.tick()
+		if len(w.approvals.Pending()) != 0 {
+			t.Fatalf("pending cards after rejected reconciliation = %d, want 0", len(w.approvals.Pending()))
+		}
+		rows, err := w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Status != security.RotationRejected {
+			t.Fatalf("rotation rows after rejected reconciliation = %+v, want 1 rejected", rows)
+		}
+	})
+}

@@ -1062,16 +1062,23 @@ func TestHubPrunesOldTerminalSecurityRecordsPeriodically(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.UpsertSecurityRotation(ctx, hubstore.SecurityRotation{
-		RotationID: "rot-old", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerScheduled,
-		Backend: security.RotationBackendAdapter, Status: security.RotationSucceeded, StartedAt: old,
-	}); err != nil {
-		t.Fatal(err)
+	for _, rot := range []hubstore.SecurityRotation{
+		{RotationID: "rot-older", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerScheduled,
+			Backend: security.RotationBackendAdapter, Status: security.RotationSucceeded, StartedAt: old.Add(-time.Hour)},
+		{RotationID: "rot-old", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerScheduled,
+			Backend: security.RotationBackendAdapter, Status: security.RotationSucceeded, StartedAt: old},
+	} {
+		if _, err := st.UpsertSecurityRotation(ctx, rot); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := st.UpsertSecurityAudit(ctx, hubstore.SecurityAudit{
-		AuditID: "aud-old", HubRepoID: actionRepo, TriggerKind: "scheduled", Status: "completed", StartedAt: old,
-	}); err != nil {
-		t.Fatal(err)
+	for _, aud := range []hubstore.SecurityAudit{
+		{AuditID: "aud-older", HubRepoID: actionRepo, TriggerKind: "scheduled", Status: "completed", StartedAt: old.Add(-time.Hour)},
+		{AuditID: "aud-old", HubRepoID: actionRepo, TriggerKind: "scheduled", Status: "completed", StartedAt: old},
+	} {
+		if _, err := st.UpsertSecurityAudit(ctx, aud); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	_, _ = startServer(t, Options{AuthToken: testToken, Store: st, Now: clock.Now, SecurityPruneTicks: ticks})
@@ -1100,11 +1107,12 @@ func TestHubPrunesOldTerminalSecurityRecordsPeriodically(t *testing.T) {
 		t.Fatalf("findings after initial prune = %v, want recent-fixed and old-open only", gotIDs)
 	}
 	rots, err := st.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: actionRepo})
-	if err != nil || len(rots) != 0 {
-		t.Fatalf("rotations after initial prune = %+v, %v; want empty", rots, err)
+	if err != nil || len(rots) != 1 || rots[0].RotationID != "rot-old" {
+		t.Fatalf("rotations after initial prune = %+v, %v; want only latest succeeded rot-old", rots, err)
 	}
-	if _, err := st.LastSecurityAudit(ctx, actionRepo); !errors.Is(err, hubstore.ErrNotFound) {
-		t.Fatalf("LastSecurityAudit after initial prune = %v, want ErrNotFound", err)
+	auds, err := st.ListSecurityAudits(ctx, actionRepo)
+	if err != nil || len(auds) != 1 || auds[0].AuditID != "aud-old" {
+		t.Fatalf("audits after initial prune = %+v, %v; want only latest aud-old", auds, err)
 	}
 
 	// Once retention passes, the recently fixed finding is pruned while the open one stays.
@@ -1116,5 +1124,80 @@ func TestHubPrunesOldTerminalSecurityRecordsPeriodically(t *testing.T) {
 	}
 	if len(findings) != 1 || findings[0].FindingID != "f-old-open" {
 		t.Fatalf("findings after retention passed = %+v, want only f-old-open", findings)
+	}
+}
+
+// TestSecurityRotateRejectSurvivesClientDisconnect verifies that if a client
+// disconnects immediately after Reject commits on a security-rotate approval
+// card, markSecurityRotationRejected still updates the rotation row to
+// rejected under a detached bounded context instead of leaving it stuck in
+// pending_approval.
+func TestSecurityRotateRejectSurvivesClientDisconnect(t *testing.T) {
+	ctx := context.Background()
+	inner := openTestStore(t)
+	seedRepo(t, inner)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	rotID := "rot-rej-disc"
+	cardID := "sec-rot-rej-disc"
+	if _, err := inner.UpsertSecurityRotation(ctx, hubstore.SecurityRotation{
+		RotationID:  rotID,
+		HubRepoID:   actionRepo,
+		RuleName:    "api-key",
+		TriggerKind: security.RotationTriggerScheduled,
+		ApprovalID:  cardID,
+		Backend:     security.RotationBackendAdapter,
+		Status:      security.RotationPendingApproval,
+		StartedAt:   now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(supervisorflows.SecurityRotateApprovalDetails{
+		Repo:       actionRepo,
+		HubRepoID:  actionRepo,
+		Rule:       "api-key",
+		RotationID: rotID,
+		Trigger:    security.RotationTriggerScheduled,
+		Backend:    security.RotationBackendAdapter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inner.PutApproval(ctx, hubstore.Approval{
+		ApprovalID:  cardID,
+		HubRepoID:   actionRepo,
+		Kind:        supervisorflows.SecurityRotateApprovalKind,
+		TargetRef:   "api-key",
+		Summary:     "Rotate api-key",
+		DetailsJSON: string(raw),
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+	st := &fakePostResolveCancelStore{Store: inner, onResolved: cancelReq}
+	srv := New(Options{AuthToken: testToken, Store: st, SecurityRotator: &fakeSecurityRotator{}})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+cardID+"/decide", strings.NewReader(`{"decision":"reject","note":"defer"}`)).WithContext(reqCtx)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	gotCard, err := inner.GetApproval(ctx, cardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCard.Status != hubstore.ApprovalRejected {
+		t.Fatalf("approval status = %q, want rejected", gotCard.Status)
+	}
+	gotRot, err := inner.GetSecurityRotation(ctx, actionRepo, rotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRot.Status != security.RotationRejected || gotRot.CompletedAt == nil {
+		t.Fatalf("rotation after reject disconnect = %+v, want rejected with CompletedAt", gotRot)
 	}
 }

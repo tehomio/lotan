@@ -568,3 +568,19 @@ func (f *fakeSecurityWebhook) Ingest(ctx context.Context, hubRepoID, source stri
 	}
 	return out, nil
 }
+
+// fakePostResolveCancelStore wraps a hubstore.Store and invokes onResolved
+// immediately after ResolveApproval commits, letting disconnect tests cancel
+// the caller context deterministically before post-commit bookkeeping runs.
+type fakePostResolveCancelStore struct {
+	hubstore.Store
+	onResolved func()
+}
+
+func (s *fakePostResolveCancelStore) ResolveApproval(ctx context.Context, d hubstore.ApprovalDecision) error {
+	err := s.Store.ResolveApproval(ctx, d)
+	if err == nil && s.onResolved != nil {
+		s.onResolved()
+	}
+	return err
+}
