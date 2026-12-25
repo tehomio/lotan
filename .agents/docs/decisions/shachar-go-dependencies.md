@@ -66,6 +66,17 @@ unimported requires. Remove the `tool` line when the first consumer lands.
 - **Supply chain:** BSD-3-Clause, Go project (`golang.org/x`). Hashes pinned in
   `go.sum`.
 
+## golang.org/x/crypto v0.62.0
+
+- **Replaces:** nothing in-tree. Provides OpenSSH Ed25519 private/public key
+  marshalling and SHA-256 fingerprints (`golang.org/x/crypto/ssh`) and bcrypt
+  password hashing (`golang.org/x/crypto/bcrypt`) for server-side mechanical
+  secret generation in `internal/hubvault/generate.go`.
+- **Why the tree:** pure Go, no cgo; adds zero new transitive modules beyond
+  the already-present `golang.org/x/sys`.
+- **Supply chain:** BSD-3-Clause, maintained by the Go team (`golang.org/x`).
+  Hashes pinned in `go.sum`.
+
 ## Transitive additions (registered with their parent)
 
 | Module | Version | License | Pulled in by |
