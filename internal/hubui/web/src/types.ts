@@ -222,6 +222,8 @@ export interface QuestionView {
   askedBy: string;
   options: string[];
   askedAt: string;
+  /** Whether only an admin may answer this question (`lotan ask --admin-only`). */
+  adminOnly?: boolean;
 }
 
 export interface RequestView {
@@ -542,6 +544,12 @@ export interface SupervisorEscalation {
   answer?: string;
   /** When it was answered, RFC 3339 UTC; empty when not answered. */
   answeredAt?: string;
+  /** Hub actor name of who answered (e.g. "oidc:ada"); empty when local or unanswered. */
+  answeredBy?: string;
+  /** Hub role of who answered (e.g. "admin" or "operator"); empty when local or unanswered. */
+  answerRole?: string;
+  /** Whether the answer came from a non-admin role and authorizes no privileged action. */
+  answerInformationOnly?: boolean;
   /** When it closed, RFC 3339 UTC; set only on recently closed records. */
   closedAt?: string;
   /** Why it closed; set only on recently closed records. */

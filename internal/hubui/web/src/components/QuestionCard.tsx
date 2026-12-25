@@ -1,7 +1,7 @@
 // One pending run question with its option buttons and answer form, shared by
 // the per-repo Questions tab and the Supervisor screen's aggregated list.
 // Choosing an option fills the answer; Cmd/Ctrl+Enter in the answer sends it.
-import { CircleCheck, LoaderCircle, Send } from "lucide-react";
+import { CircleCheck, LoaderCircle, Send, ShieldAlert } from "lucide-react";
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "../api";
 import { Ago, Button, cx, ErrorText, Kbd, modKey, useAction } from "../ui";
@@ -42,6 +42,15 @@ export function QuestionCard({ q, clientId, live, repo }: {
         <span className="mono">{q.run}</span>
         <span aria-hidden="true">·</span>
         <span>{q.askedBy}</span>
+        {q.adminOnly && (
+          <span
+            title="Only an admin can answer this question."
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-danger/40 bg-danger-tint px-2 text-[0.6875rem] leading-[1.125rem] font-semibold whitespace-nowrap text-danger"
+          >
+            <ShieldAlert aria-hidden="true" className="size-3 shrink-0" />
+            admin only
+          </span>
+        )}
         <span aria-hidden="true">·</span>
         <Ago iso={q.askedAt} />
       </p>

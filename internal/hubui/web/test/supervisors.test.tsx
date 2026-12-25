@@ -912,6 +912,62 @@ describe("Needs you", () => {
     expect(cards[1].textContent).toContain("Prod ingress is down");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("attributes a reopened sev1 answer to its actor and role and marks non-admin answers information only", () => {
+    const { push } = renderScreen();
+    push(
+      "snapshot",
+      runtime({
+        escalations: [
+          sev1Escalation({
+            id: "esc-op-reopen",
+            summary: "Deploy gate escalated",
+            whatChanged: "severity sev2->sev1",
+            answer: "Looks fine to me",
+            answeredBy: "oidc:ada",
+            answerRole: "operator",
+            answerInformationOnly: true,
+          }),
+          sev1Escalation({
+            id: "esc-anon-info",
+            summary: "Pool degraded again",
+            whatChanged: "second disk failed",
+            answer: "Checking",
+            answeredBy: "",
+            answerRole: "operator",
+            answerInformationOnly: true,
+          }),
+          sev1Escalation({
+            id: "esc-admin-reopen",
+            summary: "Ingress flapped again",
+            whatChanged: "5xx rate rose",
+            answer: "Hold rollout",
+            answeredBy: "oidc:boss",
+            answerRole: "admin",
+            answerInformationOnly: false,
+          }),
+        ],
+      }),
+    );
+    const needs = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    const opCard = within(needs).getByRole("article", { name: "Deploy gate escalated" });
+    expect(opCard.textContent).toContain("oidc:ada");
+    expect(opCard.textContent).toContain("operator");
+    expect(opCard.textContent).toContain("information only");
+    expect(opCard.textContent).not.toContain("Earlier you said");
+
+    const anonInfoCard = within(needs).getByRole("article", { name: "Pool degraded again" });
+    expect(anonInfoCard.textContent).toContain("Earlier answer (operator):");
+    expect(anonInfoCard.textContent).toContain("information only");
+    expect(anonInfoCard.textContent).not.toContain("Earlier you said");
+
+    const adminCard = within(needs).getByRole("article", { name: "Ingress flapped again" });
+    expect(adminCard.textContent).toContain("oidc:boss");
+    expect(adminCard.textContent).toContain("admin");
+    expect(adminCard.textContent).not.toContain("Earlier you said");
+    expect(adminCard.textContent).not.toContain("information only");
+  });
+
   it("says nothing needs you without a needs-you escalation, and with the field absent", () => {
     const { push } = renderScreen();
     expect(screen.getByText(/No runtime state yet/)).toBeTruthy();
@@ -1333,6 +1389,73 @@ describe("Digest", () => {
     const chores = within(region(/^Digest/)).getByRole("region", { name: /^Overdue chores/ });
     expect(within(chores).getByText("Reboot greenboi is overdue")).toBeTruthy();
     expect(screen.getByRole("heading", { name: /^Needs you/ }).textContent).toContain("0");
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("attributes answered digest cards to the actual actor and role, with an information-only cue only for non-admins", () => {
+    const { push } = renderScreen();
+    push(
+      "snapshot",
+      runtime({
+        escalations: [
+          escalation({
+            id: "esc-op",
+            severity: "sev2",
+            disposition: "answered",
+            needsYou: false,
+            summary: "Deploy staging candidate",
+            answer: "Looks ready",
+            answeredAt: "2026-12-24T12:00:00Z",
+            answeredBy: "oidc:ada",
+            answerRole: "operator",
+            answerInformationOnly: true,
+          }),
+          escalation({
+            id: "esc-admin",
+            severity: "sev2",
+            disposition: "answered",
+            needsYou: false,
+            summary: "Rotate cluster cert",
+            answer: "Approved for maintenance window",
+            answeredAt: "2026-12-24T12:05:00Z",
+            answeredBy: "oidc:boss",
+            answerRole: "admin",
+            answerInformationOnly: false,
+          }),
+          escalation({
+            id: "esc-no-role",
+            severity: "sev2",
+            disposition: "answered",
+            needsYou: false,
+            summary: "Actor without role reply",
+            answer: "Noted",
+            answeredAt: "2026-12-24T12:10:00Z",
+            answeredBy: "oidc:ada",
+            answerRole: "",
+          }),
+        ],
+      }),
+    );
+
+    const digest = openDigest();
+    const answered = within(digest).getByRole("region", { name: /^Answered/ });
+
+    const opCard = within(answered).getByRole("article", { name: "Deploy staging candidate" });
+    expect(opCard.textContent).toContain("oidc:ada");
+    expect(opCard.textContent).toContain("operator");
+    expect(opCard.textContent).toContain("information only");
+    expect(opCard.textContent).not.toContain("You said");
+
+    const adminCard = within(answered).getByRole("article", { name: "Rotate cluster cert" });
+    expect(adminCard.textContent).toContain("oidc:boss");
+    expect(adminCard.textContent).toContain("admin");
+    expect(adminCard.textContent).not.toContain("You said");
+    expect(adminCard.textContent).not.toContain("information only");
+
+    const noRoleCard = within(answered).getByRole("article", { name: "Actor without role reply" });
+    expect(noRoleCard.textContent).toContain("oidc:ada said:");
+    expect(noRoleCard.textContent).not.toContain("You said");
+    expect(noRoleCard.textContent).not.toContain("information only");
   });
 });
 
