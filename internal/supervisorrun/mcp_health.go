@@ -25,9 +25,6 @@ import (
 )
 
 const (
-	// DefaultMCPHealthInterval is the default periodic MCP health-probe cadence.
-	DefaultMCPHealthInterval = 5 * time.Minute
-
 	// DefaultMCPProbeTimeout bounds a single MCP server health probe.
 	DefaultMCPProbeTimeout = 10 * time.Second
 
