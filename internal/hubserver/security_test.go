@@ -239,6 +239,32 @@ func TestSecurityRotateRBACCooldownAndAudit(t *testing.T) {
 		t.Fatalf("rotator called on supervisor 403: %d", len(rot.calls()))
 	}
 
+	// Recovered pending_approval rows that never executed (missing/withdrawn card)
+	// must not count as a last run for cooldown.
+	recNow := time.Now().UTC()
+	for i, msg := range []string{
+		"approval card withdrawn",
+		"approval card missing (stale pending_approval state recovered)",
+	} {
+		done := recNow
+		if _, err := st.UpsertSecurityRotation(context.Background(), hubstore.SecurityRotation{
+			RotationID:   fmt.Sprintf("rot-recovered-%d", i),
+			HubRepoID:    actionRepo,
+			RuleName:     "recovered-rule",
+			TriggerKind:  security.RotationTriggerScheduled,
+			Backend:      security.RotationBackendAdapter,
+			Status:       security.RotationFailed,
+			ErrorMessage: msg,
+			StartedAt:    recNow,
+			CompletedAt:  &done,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last, err := lastRotationRun(context.Background(), st, actionRepo, "recovered-rule"); err != nil || !last.IsZero() {
+		t.Fatalf("lastRotationRun(recovered-rule) = (%v, %v), want (zero, nil)", last, err)
+	}
+
 	// RoleAdmin succeeds and records rotation + audit.
 	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"db-pass"}`)
 	if code != http.StatusOK {

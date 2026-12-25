@@ -850,6 +850,65 @@ func TestSecurityFlowPrunePreservesScheduleAnchorAndAvoidsCardCollision(t *testi
 			}
 		}
 	})
+
+	t.Run("prune_of_older_failed_retries_does_not_wedge_gated_schedule", func(t *testing.T) {
+		w := newSecWorld(t)
+		w.rules = []SecurityRotationRule{{
+			Name: "db-pass", Backend: security.RotationBackendAdapter,
+			RotateInterval: 24 * time.Hour, Cooldown: time.Hour,
+		}}
+
+		// Day 0: first scheduled card fails.
+		w.tick()
+		rows, err := w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("day 0 rotations = %+v, %v", rows, err)
+		}
+		r0 := rows[0]
+		w.approvals.Approve(r0.ApprovalID, w.now)
+		done0 := w.now
+		r0.Status, r0.CompletedAt = security.RotationFailed, &done0
+		if _, err := w.store.UpsertSecurityRotation(ctx, r0); err != nil {
+			t.Fatal(err)
+		}
+
+		// Day 45: retry card fails.
+		w.now = w.now.Add(45 * 24 * time.Hour)
+		w.tick()
+		rows, err = w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("day 45 rotations = %+v, %v", rows, err)
+		}
+		var r1 hubstore.SecurityRotation
+		for _, r := range rows {
+			if r.Status == security.RotationPendingApproval {
+				r1 = r
+			}
+		}
+		w.approvals.Approve(r1.ApprovalID, w.now)
+		done1 := w.now
+		r1.Status, r1.CompletedAt = security.RotationFailed, &done1
+		if _, err := w.store.UpsertSecurityRotation(ctx, r1); err != nil {
+			t.Fatal(err)
+		}
+
+		// Day 100: 90-day prune deletes r0 while r1 survives; day 101 tick must
+		// still raise one fresh card instead of colliding with r1.
+		w.now = w.now.Add(55 * 24 * time.Hour)
+		if _, err := w.store.PruneSecurityRecords(ctx, w.now.Add(-90*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		w.now = w.now.Add(24 * time.Hour)
+		w.tick()
+		if len(w.approvals.Pending()) != 1 {
+			t.Fatalf("pending cards after prune = %+v, want 1 fresh card", w.approvals.Pending())
+		}
+		for id := range w.approvals.Pending() {
+			if id == r0.ApprovalID || id == r1.ApprovalID {
+				t.Fatalf("reused prior card ID %s after prune", id)
+			}
+		}
+	})
 }
 
 func TestSecurityFlowRecoversDecidedPendingApprovalRotations(t *testing.T) {
@@ -882,12 +941,19 @@ func TestSecurityFlowRecoversDecidedPendingApprovalRotations(t *testing.T) {
 			t.Fatalf("pending cards inside stale window = %d, want 0", len(w.approvals.Pending()))
 		}
 
-		// Past staleRunningRotationAge (35m >= 30m): recover row as failed and
-		// open a fresh pending approval card so the schedule resumes.
+		// Past staleRunningRotationAge (35m >= 30m, still inside default 1h cooldown):
+		// recover row as failed and hold the retry card until cooldown elapses.
 		w.now = w.now.Add(25 * time.Minute)
 		w.tick()
+		if len(w.approvals.Pending()) != 0 {
+			t.Fatalf("pending cards inside cooldown after stale recovery = %d, want 0", len(w.approvals.Pending()))
+		}
+
+		// Past cooldown (65m >= 1h): open one fresh pending approval card.
+		w.now = w.now.Add(30 * time.Minute)
+		w.tick()
 		if len(w.approvals.Pending()) != 1 {
-			t.Fatalf("pending cards after stale recovery = %d, want 1 fresh card", len(w.approvals.Pending()))
+			t.Fatalf("pending cards after stale recovery and cooldown = %d, want 1 fresh card", len(w.approvals.Pending()))
 		}
 		rows, err := w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
 		if err != nil {
@@ -964,11 +1030,18 @@ func TestSecurityFlowRetriesCooldownBlockedScheduledRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Next tick raises retry card #2; approving it inside cooldown stores cooldown_blocked.
+		// Inside cooldown (+5m < 1h) after plain failed attempt: hold retry card.
 		w.now = w.now.Add(5 * time.Minute)
 		w.tick()
+		if len(w.approvals.Pending()) != 0 {
+			t.Fatalf("pending cards inside cooldown after failure = %+v, want 0", w.approvals.Pending())
+		}
+
+		// Past cooldown (+65m >= 1h): raises retry card #2.
+		w.now = w.now.Add(time.Hour)
+		w.tick()
 		if len(w.approvals.Pending()) != 1 {
-			t.Fatalf("pending cards after failure = %d, want 1", len(w.approvals.Pending()))
+			t.Fatalf("pending cards after failure cooldown = %d, want 1", len(w.approvals.Pending()))
 		}
 		rows, err = w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
 		if err != nil || len(rows) != 2 {
@@ -979,6 +1052,15 @@ func TestSecurityFlowRetriesCooldownBlockedScheduledRotation(t *testing.T) {
 			if r.Status == security.RotationPendingApproval {
 				second = r
 			}
+		}
+		// Another run starts a new cooldown window, so approving card #2 stores cooldown_blocked.
+		manualDone := w.now
+		if _, err := w.store.UpsertSecurityRotation(ctx, hubstore.SecurityRotation{
+			RotationID: "rot-manual-between", HubRepoID: "acme/app", RuleName: "db-pass",
+			TriggerKind: security.RotationTriggerManual, Backend: security.RotationBackendAdapter,
+			Status: security.RotationFailed, StartedAt: w.now, CompletedAt: &manualDone,
+		}); err != nil {
+			t.Fatal(err)
 		}
 		w.approvals.Approve(second.ApprovalID, w.now)
 		done2 := w.now
@@ -1092,11 +1174,19 @@ func TestSecurityFlowRecoversPendingApprovalWithMissingCard(t *testing.T) {
 		t.Fatalf("pending cards inside stale age = %d, want 0", len(w.approvals.Pending()))
 	}
 
-	// Past staleRunningRotationAge (35m >= 30m): recover row as failed and raise one fresh card.
+	// Past staleRunningRotationAge (35m >= 30m, still inside default 1h cooldown):
+	// recover row as failed without starting cooldown and raise one fresh card immediately.
 	w.now = w.now.Add(25 * time.Minute)
 	w.tick()
 	if len(w.approvals.Pending()) != 1 {
 		t.Fatalf("pending cards after missing-card recovery = %d, want 1", len(w.approvals.Pending()))
+	}
+	rows, err := w.store.ListSecurityRotations(ctx, hubstore.SecurityRotationFilter{HubRepoID: "acme/app", RuleName: "db-pass"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lastRan(rows); !got.IsZero() {
+		t.Fatalf("lastRan after missing-card recovery = %v, want zero", got)
 	}
 
 	// Repeat tick does not storm cards.

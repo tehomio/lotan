@@ -332,7 +332,20 @@ Gates, all on the server:
   (`auto_rotate = false`), a rejected scheduled card stays suppressed until a
   rotation succeeds and re-anchors the schedule, while a failed or
   `cooldown_blocked` approved attempt retries with a fresh card (waiting out
-  `rotation_cooldown` after `cooldown_blocked`).
+  `rotation_cooldown` from the last executed run; recovered `pending_approval`
+  rows that never executed do not start the cooldown).
+
+**Stale recovery and history retention.** On each tick `SecurityFlow` reconciles
+non-terminal rotation rows: `running` rows older than 30 minutes are marked
+`failed`, `pending_approval` rows whose card was `rejected` become `rejected`,
+rows whose card was `withdrawn` become `failed` immediately, and rows whose card
+was `approved` without completing or is missing are marked `failed` after 30
+minutes so the schedule can resume (withdrawn and missing-card recoveries never
+executed and do not count toward `rotation_cooldown`). On startup and daily
+thereafter, `lotan-server` prunes terminal security history (fixed or dismissed
+findings, terminal rotations, and completed audits) older than 90 days, always
+keeping the latest succeeded rotation per rule, the latest audit per repository,
+and all non-terminal rows.
 
 A supervisor token cannot rotate or decide a `security-rotate` card: both are
 refused with `403`. The audit log records `security.rotate`, `security.ingest`,

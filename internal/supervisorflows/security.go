@@ -1126,7 +1126,7 @@ func (k *securityTick) rotate(ctx context.Context, rule SecurityRotationRule, tr
 	// A leak rotates once per finding. A gated schedule gets one card per
 	// cycle (a rejected card is not re-raised until a rotation succeeds, while
 	// a failed or cooldown-blocked approved rotation can be retried with a
-	// fresh card, waiting out the cooldown after a cooldown_blocked attempt);
+	// fresh card after rotation_cooldown elapses from the last executed run);
 	// an automatic scheduled run gets a fresh record per attempt.
 	key := leak.FindingID
 	if trigger == security.RotationTriggerScheduled {
@@ -1140,20 +1140,37 @@ func (k *securityTick) rotate(ctx context.Context, rule SecurityRotationRule, tr
 				cooldown = time.Hour
 			}
 			if lastRun := lastRan(history); !lastRun.IsZero() && k.env.Now.Sub(lastRun) < cooldown &&
-				hasCooldownBlockedScheduledSince(history, lastRun) {
+				hasRetryableScheduledSince(history, since) {
 				return "", false, nil
 			}
 		}
 		key = "since:" + since.UTC().Format(time.RFC3339Nano)
 		if !gated {
 			key += "|at:" + k.env.Now.UTC().Format(time.RFC3339Nano)
-		} else if retries := countRetryableScheduledSince(history, since); retries > 0 {
-			key += "|retry:" + strconv.Itoa(retries)
+		} else if latest, ok := latestRetryableScheduledSince(history, since); ok {
+			key += "|after:" + latest.RotationID
 		}
 	}
 	rotationID := "rot-" + shortHash(k.t.HubRepoID+"\x00"+rule.Name+"\x00"+trigger+"\x00"+key)
-	if gated && slices.ContainsFunc(history, func(r hubstore.SecurityRotation) bool { return r.RotationID == rotationID }) {
-		return rotationID, false, nil
+	existingRow := func(id string) (hubstore.SecurityRotation, bool) {
+		for _, r := range history {
+			if r.RotationID == id {
+				return r, true
+			}
+		}
+		return hubstore.SecurityRotation{}, false
+	}
+	needFreshID := false
+	if gated {
+		if existing, ok := existingRow(rotationID); ok {
+			if trigger != security.RotationTriggerScheduled ||
+				existing.Status == security.RotationPendingApproval ||
+				existing.Status == security.RotationRunning ||
+				existing.Status == security.RotationRejected {
+				return rotationID, false, nil
+			}
+			needFreshID = true
+		}
 	}
 	rec := hubstore.SecurityRotation{
 		RotationID: rotationID, HubRepoID: k.t.HubRepoID, RuleName: rule.Name, TriggerKind: trigger,
@@ -1165,27 +1182,37 @@ func (k *securityTick) rotate(ctx context.Context, rule SecurityRotationRule, tr
 			return "", false, nil
 		}
 		cardID := SecurityRotateCardID(rotationID)
-		if status, _, serr := k.approvalCardState(ctx, cardID); serr == nil {
-			switch status {
-			case hubstore.ApprovalRejected:
-				return rotationID, false, nil
-			case hubstore.ApprovalApproved, hubstore.ApprovalWithdrawn:
-				// Avoid silently wedging on a colliding terminal card ID:
-				// derive a fresh rotation/card ID bound to the current tick.
-				logf(k.env, "security: rotation card %s for %s already %s; deriving fresh rotation id", cardID, rule.Name, status)
-				for attempt := 0; ; attempt++ {
-					candKey := key + "|at:" + k.env.Now.UTC().Format(time.RFC3339Nano)
-					if attempt > 0 {
-						candKey += "|" + strconv.Itoa(attempt)
-					}
-					candRot := "rot-" + shortHash(k.t.HubRepoID+"\x00"+rule.Name+"\x00"+trigger+"\x00"+candKey)
-					candCard := SecurityRotateCardID(candRot)
-					st, _, cerr := k.approvalCardState(ctx, candCard)
-					if cerr != nil || st == "" || st == hubstore.ApprovalPending {
-						rotationID = candRot
-						cardID = candCard
-						break
-					}
+		if !needFreshID {
+			if status, _, serr := k.approvalCardState(ctx, cardID); serr == nil {
+				switch status {
+				case hubstore.ApprovalRejected:
+					return rotationID, false, nil
+				case hubstore.ApprovalApproved, hubstore.ApprovalWithdrawn:
+					needFreshID = true
+					logf(k.env, "security: rotation card %s for %s already %s; deriving fresh rotation id", cardID, rule.Name, status)
+				}
+			}
+		} else {
+			logf(k.env, "security: rotation id %s for %s collides with terminal row; deriving fresh rotation id", rotationID, rule.Name)
+		}
+		if needFreshID {
+			// Avoid silently wedging on a colliding terminal row or card ID:
+			// derive a fresh rotation/card ID bound to the current tick.
+			for attempt := 0; ; attempt++ {
+				candKey := key + "|at:" + k.env.Now.UTC().Format(time.RFC3339Nano)
+				if attempt > 0 {
+					candKey += "|" + strconv.Itoa(attempt)
+				}
+				candRot := "rot-" + shortHash(k.t.HubRepoID+"\x00"+rule.Name+"\x00"+trigger+"\x00"+candKey)
+				if _, exists := existingRow(candRot); exists {
+					continue
+				}
+				candCard := SecurityRotateCardID(candRot)
+				st, _, cerr := k.approvalCardState(ctx, candCard)
+				if cerr != nil || st == "" || st == hubstore.ApprovalPending {
+					rotationID = candRot
+					cardID = candCard
+					break
 				}
 			}
 		}
@@ -1436,32 +1463,64 @@ func hasRejectedScheduledSince(history []hubstore.SecurityRotation, since time.T
 	return false
 }
 
-func hasCooldownBlockedScheduledSince(history []hubstore.SecurityRotation, lastRun time.Time) bool {
+func hasRetryableScheduledSince(history []hubstore.SecurityRotation, since time.Time) bool {
 	for _, r := range history {
-		if r.TriggerKind != security.RotationTriggerScheduled || r.Status != security.RotationCooldownBlocked {
+		if r.TriggerKind != security.RotationTriggerScheduled {
 			continue
 		}
-		ts := r.StartedAt
-		if r.CompletedAt != nil && r.CompletedAt.After(ts) {
-			ts = *r.CompletedAt
+		if r.Status != security.RotationCooldownBlocked &&
+			(r.Status != security.RotationFailed || rotationNeverExecuted(r)) {
+			continue
 		}
-		if !ts.Before(lastRun) {
+		if since.IsZero() || r.StartedAt.After(since) {
 			return true
 		}
 	}
 	return false
 }
 
-func countRetryableScheduledSince(history []hubstore.SecurityRotation, since time.Time) int {
-	n := 0
+func latestRetryableScheduledSince(history []hubstore.SecurityRotation, since time.Time) (hubstore.SecurityRotation, bool) {
+	var latest hubstore.SecurityRotation
+	found := false
 	for _, r := range history {
-		if r.TriggerKind == security.RotationTriggerScheduled &&
-			(r.Status == security.RotationFailed || r.Status == security.RotationCooldownBlocked) &&
-			(since.IsZero() || r.StartedAt.After(since)) {
-			n++
+		if r.TriggerKind != security.RotationTriggerScheduled ||
+			(r.Status != security.RotationFailed && r.Status != security.RotationCooldownBlocked) ||
+			(!since.IsZero() && !r.StartedAt.After(since)) {
+			continue
+		}
+		if !found || rotationAfter(r, latest) {
+			latest = r
+			found = true
 		}
 	}
-	return n
+	return latest, found
+}
+
+func rotationAfter(a, b hubstore.SecurityRotation) bool {
+	if !a.StartedAt.Equal(b.StartedAt) {
+		return a.StartedAt.After(b.StartedAt)
+	}
+	var ac, bc time.Time
+	if a.CompletedAt != nil {
+		ac = *a.CompletedAt
+	}
+	if b.CompletedAt != nil {
+		bc = *b.CompletedAt
+	}
+	if !ac.Equal(bc) {
+		return ac.After(bc)
+	}
+	return a.RotationID > b.RotationID
+}
+
+// rotationNeverExecuted reports whether a failed rotation row was recovered
+// from pending_approval without ever executing (withdrawn or missing card).
+func rotationNeverExecuted(r hubstore.SecurityRotation) bool {
+	if r.Status != security.RotationFailed {
+		return false
+	}
+	return r.ErrorMessage == "approval card withdrawn" ||
+		r.ErrorMessage == "approval card missing (stale pending_approval state recovered)"
 }
 
 // lastSucceeded is when the most recent succeeded rotation started.
@@ -1475,13 +1534,18 @@ func lastSucceeded(history []hubstore.SecurityRotation) time.Time {
 	return t
 }
 
-// lastRan is when the rule last actually ran (running, succeeded or failed).
+// lastRan is when the rule last actually ran (running, succeeded, or a failed
+// attempt that actually executed).
 func lastRan(history []hubstore.SecurityRotation) time.Time {
 	var t time.Time
 	for _, r := range history {
 		switch r.Status {
-		case security.RotationRunning, security.RotationSucceeded, security.RotationFailed:
+		case security.RotationRunning, security.RotationSucceeded:
 			if r.StartedAt.After(t) {
+				t = r.StartedAt
+			}
+		case security.RotationFailed:
+			if !rotationNeverExecuted(r) && r.StartedAt.After(t) {
 				t = r.StartedAt
 			}
 		}

@@ -1011,13 +1011,27 @@ func lastRotationRun(ctx context.Context, st hubstore.Store, hubRepoID, ruleName
 	var last time.Time
 	for _, r := range rows {
 		switch r.Status {
-		case security.RotationRunning, security.RotationSucceeded, security.RotationFailed:
+		case security.RotationRunning, security.RotationSucceeded:
 			if r.StartedAt.After(last) {
+				last = r.StartedAt
+			}
+		case security.RotationFailed:
+			if !rotationNeverExecuted(r) && r.StartedAt.After(last) {
 				last = r.StartedAt
 			}
 		}
 	}
 	return last, nil
+}
+
+// rotationNeverExecuted reports whether a failed rotation row was recovered
+// from pending_approval without ever executing (withdrawn or missing card).
+func rotationNeverExecuted(r hubstore.SecurityRotation) bool {
+	if r.Status != security.RotationFailed {
+		return false
+	}
+	return r.ErrorMessage == "approval card withdrawn" ||
+		r.ErrorMessage == "approval card missing (stale pending_approval state recovered)"
 }
 
 func rotationStatusFromResult(res hubrotate.Result, err error) string {
