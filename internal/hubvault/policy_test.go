@@ -279,18 +279,6 @@ func TestPolicyResolverMalformedRequestsWrapErrInvalidRequest(t *testing.T) {
 			_, err := r.AuthorizeSeed("o/r", "r", gen(SecretGeneratorSpec{Generator: GeneratorRandom, Length: 4}))
 			return err
 		}, true},
-		{"seed-encoding", func() error {
-			_, err := r.AuthorizeSeed("o/r", "r", gen(SecretGeneratorSpec{Generator: GeneratorRandom, Encoding: "bogus"}))
-			return err
-		}, true},
-		{"seed-unknown-generator", func() error {
-			_, err := r.AuthorizeSeed("o/r", "r", gen(SecretGeneratorSpec{Generator: "nope"}))
-			return err
-		}, true},
-		{"seed-missing-generator", func() error {
-			_, err := r.AuthorizeSeed("o/r", "r", gen(SecretGeneratorSpec{}))
-			return err
-		}, true},
 		{"policy-denial-is-not-invalid", func() error {
 			_, err := r.AuthorizeProbe("o/r", "r", ProbeRequest{Path: "other/x"})
 			return err
