@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -189,20 +189,17 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 func TestWorkerVaultProbeLeaseFencingAndNonBlockingStream(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
-	var nowUnixNano atomic.Int64
-	nowUnixNano.Store(now.UnixNano())
-	clock := func() time.Time { return time.Unix(0, nowUnixNano.Load()).UTC() }
 
 	st := openTestStore(t)
 	seedRepo(t, st)
 
 	vault := &fakeVaultService{}
-	srv, base := startServer(t, Options{
+	_, base := startServer(t, Options{
 		ServerVersion: "dev",
 		AuthToken:     testToken,
 		Store:         st,
 		Vault:         vault,
-		Now:           clock,
+		Now:           func() time.Time { return now },
 	})
 
 	// Register and connect a worker client.
@@ -370,9 +367,14 @@ func TestWorkerVaultProbeLeaseFencingAndNonBlockingStream(t *testing.T) {
 		t.Fatalf("expected RoleWorker audit row with actorName=%q in %v", reg.GetClientId(), rows)
 	}
 
-	// 3. Slow VaultProbe must not block the Connect receive loop (Heartbeats keep flowing).
+	// 3. Slow VaultProbe must not block the Connect receive loop: a fast probe
+	// refused before any vault call must complete before the slow probe is released.
 	started := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSlow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseSlow()
+
 	vault.probeFn = func(ctx context.Context, _ hubstore.Repo, _ hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
 		close(started)
 		select {
@@ -391,30 +393,59 @@ func TestWorkerVaultProbeLeaseFencingAndNonBlockingStream(t *testing.T) {
 	}
 	<-started
 
-	// Advance clock slightly and send Heartbeat while VaultProbe is blocked.
-	nowUnixNano.Store(now.Add(time.Second).UnixNano())
 	if err := stream.Send(&hubpb.ConnectRequest{
-		Body: &hubpb.ConnectRequest_Heartbeat{Heartbeat: &hubpb.Heartbeat{}},
+		Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: &hubpb.VaultProbeRequest{
+			RequestId: "r-fast", LeaseId: "",
+		}},
 	}); err != nil {
-		t.Fatalf("Send Heartbeat while probe blocked: %v", err)
-	}
-	// Verify registry stays live / accepts heartbeat immediately.
-	if live, err := srv.Registry().Live(reg.GetClientId()); err != nil || !live {
-		t.Fatalf("client live = %v err=%v, want true", live, err)
+		t.Fatalf("Send fast VaultProbe while slow probe blocked: %v", err)
 	}
 
-	close(release)
-	for {
-		msg, err := stream.Recv()
-		if err != nil {
-			t.Fatalf("Recv slow probe: %v", err)
-		}
-		if res := msg.GetVaultProbeResult(); res != nil {
-			if res.GetRequestId() != "r-slow" || res.GetVerdict() != hubvault.VerdictPresent {
-				t.Fatalf("slow probe result = %+v, want r-slow present", res)
+	type recvResult struct {
+		res *hubpb.VaultProbeResponse
+		err error
+	}
+	recvProbe := func(deadline time.Duration) (*hubpb.VaultProbeResponse, error) {
+		rctx, cancel := context.WithTimeout(ctx, deadline)
+		defer cancel()
+		ch := make(chan recvResult, 1)
+		go func() {
+			for {
+				msg, err := stream.Recv()
+				if err != nil {
+					ch <- recvResult{err: err}
+					return
+				}
+				if res := msg.GetVaultProbeResult(); res != nil {
+					ch <- recvResult{res: res}
+					return
+				}
 			}
-			break
+		}()
+		select {
+		case r := <-ch:
+			return r.res, r.err
+		case <-rctx.Done():
+			cancelStream()
+			return nil, rctx.Err()
 		}
+	}
+
+	fastRes, err := recvProbe(2 * time.Second)
+	if err != nil {
+		t.Fatalf("Recv r-fast while r-slow blocked: %v", err)
+	}
+	if fastRes.GetRequestId() != "r-fast" || fastRes.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_REFUSED {
+		t.Fatalf("r-fast result while r-slow blocked = %+v, want r-fast ERROR_CODE_REFUSED", fastRes)
+	}
+
+	releaseSlow()
+	slowRes, err := recvProbe(2 * time.Second)
+	if err != nil {
+		t.Fatalf("Recv r-slow: %v", err)
+	}
+	if slowRes.GetRequestId() != "r-slow" || slowRes.GetVerdict() != hubvault.VerdictPresent {
+		t.Fatalf("slow probe result = %+v, want r-slow present", slowRes)
 	}
 }
 
@@ -458,11 +489,36 @@ func TestVaultHTTPAuditTargetScrubbedAndBounded(t *testing.T) {
 		}
 	}
 
+	// Success responses with secret-bearing or oversized mount/path scrub and bound detail fields.
+	vault.probeFn = func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
+		return hubvault.ProbeResult{
+			Verdict:      hubvault.VerdictPresent,
+			Mount:        ghTok,
+			Path:         "app/" + bigSecret,
+			SecretExists: true,
+		}, nil
+	}
+	vault.seedFn = func(context.Context, hubstore.Repo, hubvault.SeedRequest) (hubvault.SeedResult, error) {
+		return hubvault.SeedResult{
+			Mount:   ghTok,
+			Path:    "app/" + bigSecret,
+			Mode:    hubvault.SeedModeCreateOnly,
+			Version: 1,
+		}, nil
+	}
+	if code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/probe", testToken, `{"path":"app/ok"}`); code != http.StatusOK {
+		t.Fatalf("POST /vault/probe ok = %d %v, want 200", code, resp)
+	}
+	if code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken, `{"path":"app/ok"}`); code != http.StatusCreated {
+		t.Fatalf("POST /vault/seed ok = %d %v, want 201", code, resp)
+	}
+
 	for _, action := range []string{actionVaultProbe, actionVaultSeed} {
 		rows := auditRows(t, base, testToken, "action="+action+"&hub_repo_id="+actionRepo)
-		if len(rows) < 4 {
-			t.Fatalf("expected at least 4 %s audit rows, got %d", action, len(rows))
+		if len(rows) < 5 {
+			t.Fatalf("expected at least 5 %s audit rows, got %d", action, len(rows))
 		}
+		var okSeen int
 		for _, row := range rows {
 			target, _ := row["target"].(string)
 			if len(target) > maxVaultAuditTargetBytes {
@@ -471,6 +527,22 @@ func TestVaultHTTPAuditTargetScrubbedAndBounded(t *testing.T) {
 			if target != redact.Placeholder {
 				t.Fatalf("%s audit target = %q, want %q", action, target, redact.Placeholder)
 			}
+			if row["outcome"] == AuditOK {
+				okSeen++
+				detail, _ := row["detail"].(map[string]any)
+				for _, field := range []string{"mount", "path"} {
+					val, _ := detail[field].(string)
+					if len(val) > maxVaultAuditTargetBytes {
+						t.Fatalf("%s audit detail[%q] length %d exceeds cap %d", action, field, len(val), maxVaultAuditTargetBytes)
+					}
+					if val != redact.Placeholder {
+						t.Fatalf("%s audit detail[%q] = %q, want %q", action, field, val, redact.Placeholder)
+					}
+				}
+			}
+		}
+		if okSeen != 1 {
+			t.Fatalf("expected 1 %s ok audit row, got %d", action, okSeen)
 		}
 		raw, _ := json.Marshal(rows)
 		s := string(raw)

@@ -522,8 +522,8 @@ func (s *Server) writeVaultError(w http.ResponseWriter, r *http.Request, ev Audi
 func vaultProbeAuditDetail(secretID string, res hubvault.ProbeResult, extra map[string]any) map[string]any {
 	d := map[string]any{
 		"verdict":        res.Verdict,
-		"mount":          res.Mount,
-		"path":           res.Path,
+		"mount":          safeAuditIdentifier(res.Mount),
+		"path":           safeAuditIdentifier(res.Path),
 		"secretExists":   res.SecretExists,
 		"currentVersion": res.CurrentVersion,
 	}
@@ -568,8 +568,8 @@ func vaultProbeAuditDetail(secretID string, res hubvault.ProbeResult, extra map[
 
 func vaultSeedAuditDetail(secretID string, res hubvault.SeedResult) map[string]any {
 	d := map[string]any{
-		"mount":   res.Mount,
-		"path":    res.Path,
+		"mount":   safeAuditIdentifier(res.Mount),
+		"path":    safeAuditIdentifier(res.Path),
 		"mode":    res.Mode,
 		"version": res.Version,
 		"noop":    res.Noop,
