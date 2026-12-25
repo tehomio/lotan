@@ -415,6 +415,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 		r.launchPrompt(ctx, tracked, key, item, rec)
 	}
 
+	r.armQuestionDeadlineTimer(tracked)
 	if headless {
 		return // no pane ever wrote a prompt file
 	}
@@ -424,6 +425,40 @@ func (r *Runner) promptPass(ctx context.Context) {
 	}
 	if err := sweepPromptFiles(r.cfg.Store.home, keep); err != nil {
 		r.cfg.Logf("prompt panes: sweep: %s", scrubbedHarnessError(err.Error()))
+	}
+}
+
+// armQuestionDeadlineTimer arms a one-shot timer for the earliest upcoming
+// undelivered question triage deadline so hand-off fires at TriageDeadlineAt
+// without waiting for the next PromptReconcileInterval tick.
+func (r *Runner) armQuestionDeadlineTimer(tracked map[string]PromptPaneRecord) {
+	now := r.clock.Now()
+	var earliest time.Time
+	for _, rec := range tracked {
+		if !inTriage(rec) || !rec.TriageDeliveredAt.IsZero() || !rec.TriageDeadlineAt.After(now) {
+			continue
+		}
+		if earliest.IsZero() || rec.TriageDeadlineAt.Before(earliest) {
+			earliest = rec.TriageDeadlineAt
+		}
+	}
+	if earliest.IsZero() {
+		r.stopQuestionDeadlineTimer()
+		return
+	}
+	if r.questionDeadlineTimer != nil && earliest.Equal(r.questionDeadlineAt) {
+		return
+	}
+	r.stopQuestionDeadlineTimer()
+	r.questionDeadlineTimer = r.clock.NewTimer(earliest.Sub(now))
+	r.questionDeadlineAt = earliest
+}
+
+func (r *Runner) stopQuestionDeadlineTimer() {
+	if r.questionDeadlineTimer != nil {
+		r.questionDeadlineTimer.Stop()
+		r.questionDeadlineTimer = nil
+		r.questionDeadlineAt = time.Time{}
 	}
 }
 

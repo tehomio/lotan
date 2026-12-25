@@ -932,6 +932,7 @@ test.describe("sev1 needs you and the digest", () => {
     await snapViewport(page, testInfo, "supervisor-needs-you-worse");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
   test("shows a sev2 owner decision alongside a sev1 alert with Decision needed badge and no empty At risk", async ({ page, hub }, testInfo) => {
     workstation(hub);
     const decision = ownerDecisionEscalation();

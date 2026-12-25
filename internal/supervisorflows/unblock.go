@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/selection"
 )
 
@@ -637,7 +638,7 @@ func ParkAwaitsOwner(p UnblockParked) bool {
 // parked bead awaiting an owner decision. It is the shared builder for
 // UnblockFlow and any immediate park fast path so their dedup keys match.
 func ParkedNeedsHumanWake(clientID, repo string, p UnblockParked) WakeException {
-	why := Scrub(p.Reason, 256)
+	why := Scrub(redact.Secrets(p.Reason), 256)
 	summary := fmt.Sprintf("parked bead %s needs human decision", p.Bead)
 	if why != "" {
 		summary = fmt.Sprintf("parked bead %s needs human decision: %s", p.Bead, why)

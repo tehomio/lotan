@@ -308,6 +308,7 @@ func TestRegistryPublishesNeedsYouWhenTheCheckGraceRunsOut(t *testing.T) {
 	published("late check after the grace", true)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Severity-tiered supervisor escalations with self-closing causes and answer memory
 func TestRegistryNeedsYouIncludesOwnerDecisionsRegardlessOfSeverity(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)}
 	r := NewRegistry(time.Minute, 0, clock.now)

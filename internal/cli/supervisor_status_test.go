@@ -271,6 +271,12 @@ func TestStatusCollectorWedgedDrainAnomaly(t *testing.T) {
 			Wedged:       true,
 			WedgedReason: "should be ignored",
 		},
+		{
+			Id:           "d-bead",
+			Kind:         "bead",
+			Wedged:       true,
+			WedgedReason: "needs-human",
+		},
 	}
 	c := localCollector(
 		[]supervisorTarget{{RepoRoot: "/work/alpha", Local: true}},

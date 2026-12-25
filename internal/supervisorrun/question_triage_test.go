@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
@@ -437,6 +438,32 @@ func TestQuestionBehindLongTurnHandsToOwnerWithinOneMinute(t *testing.T) {
 		g.tick()
 		if st := g.state(); len(st.Escalations) != 0 || len(st.PromptPanes) != 0 {
 			t.Fatalf("after answer: escalations=%+v prompt_panes=%+v, want empty", st.Escalations, st.PromptPanes)
+		}
+
+		// A question pushed mid-tick (5s after a reconcile tick) hands off at
+		// exactly +60s via the one-shot deadline timer, without waiting for
+		// the next 15s reconcile tick at +75s.
+		g.clock.Advance(5 * time.Second)
+		g.sync()
+		mid := PendingQuestion{RepoID: "repo-a", RunID: "run-mid", QuestionID: "qt-mid", Question: "Ship mid-tick?"}
+		g.src.set(nil, mid)
+		g.pushQuestion()
+		midKey := QuestionPromptKey(mid.RepoID, mid.RunID, mid.QuestionID)
+		eventually(t, "mid-tick question enters triage", func() bool {
+			return inTriage(g.state().PromptPanes[midKey])
+		})
+		g.clock.waitFor(DefaultQuestionTriageMaxQueueWait)
+		g.clock.Advance(DefaultQuestionTriageMaxQueueWait - time.Second)
+		g.sync()
+		if escs := g.state().Escalations; len(escs) != 0 {
+			t.Fatalf("mid-tick escalations before 60s = %+v, want none", escs)
+		}
+		g.clock.Advance(time.Second)
+		eventually(t, "mid-tick question hands off at 60s without waiting for reconcile tick", func() bool {
+			return len(g.state().Escalations) == 1
+		})
+		if esc := g.escalation(); !esc.NeedsDecision() || esc.Target != mid.QuestionID {
+			t.Fatalf("mid-tick escalation = %+v, want needs_decision for %s", esc, mid.QuestionID)
 		}
 	})
 }

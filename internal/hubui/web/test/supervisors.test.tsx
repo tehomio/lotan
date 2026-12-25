@@ -894,6 +894,7 @@ describe("Needs you", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs you");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("shows a sev2 worker-question in Needs you with Decision needed badge and its own text alongside a sev1 alert", () => {
     const { push } = renderScreen();
     const questionEsc = ownerDecisionEscalation();

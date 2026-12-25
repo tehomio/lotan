@@ -686,6 +686,7 @@ describe("Overview", () => {
     expect(within(offline).getByRole("link", { name: "Respond on far-box" })).toBeTruthy();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
   it("shows non-sev1 owner decisions in Needs you with Decision needed badge alongside sev1 alerts, omitting empty At risk", async () => {
     stubFetch((url) => {
       if (url === "/api/v1/repos") return json({ repos: [] });
