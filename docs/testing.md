@@ -175,14 +175,28 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   processes (`/bin/true`), writing/renaming/reading/unlinking small files, and
   committing SQLite WAL transactions in temp storage. A pure-CPU loop missed
   Azure-hosted runners whose ALU speed matched AWS-hosted runners while
-  spawning processes and writing files ~1.45x slower (lotan-7ns3e,
-  lotan-lnyvm), and retrying on the same slow runner only measured the same
-  slowness twice, so there is no retry. The probe's mean before/after wall time
-  until the last worker ends is compared with `ref_ms`, calibrated to the fast
-  (AWS-hosted, 4 vCPU) runner class so such a runner scales x1.00; the step
-  also logs the before/after breakdown for `spawn`, `file`, and `sqlite` plus
-  the runner's DMI vendor/product and image identity so measurements can be
-  compared across runner classes. `normalized = elapsed / slowness`, where
+  running the multi-process suite ~1.93x slower (lotan-7ns3e, lotan-lnyvm),
+  and retrying on the same slow runner only measured the same slowness twice,
+  so there is no retry. Across 5 attempts of CI run `51721058229` (4 vCPU
+  each, all green), Azure runners averaged **106s** elapsed (105s, 105s,
+  108s; test-sum 480–508s) vs **55s** on AWS (56s, 54s; test-sum 248–249s) —
+  an elapsed ratio of **~1.93x** — while the initial 500-spawn / 600-file /
+  600-SQLite probe averaged **627ms** Azure (614–636ms: spawn 437–464ms,
+  file 78–89ms, sqlite 52–53ms) vs **368ms** AWS (365–371ms: spawn
+  281–286ms, file 31–32ms, sqlite 23–25ms), a ratio of only **~1.70x**
+  (spawn ~1.60x, file ~2.7x, sqlite ~2.2x, file+sqlite combined ~2.47x),
+  leaving normalized Azure vs AWS times ~12% apart because file+SQLite were
+  only ~16% of the AWS probe. Solving `1.60*s + 2.47*(1-s) = 1.93` gives a
+  ~62% spawn share, so the file and SQLite loops are scaled ~3.2x
+  (600 → 1900 iterations each, keeping 500 spawns), predicting ~460ms on AWS
+  and ~890ms on Azure. The probe's mean before/after wall time until the last
+  worker ends is compared with `ref_ms` (calibrated from run `51721058229`'s
+  AWS 4-vCPU attempts to `460`ms, to be confirmed on CI) so fast AWS runners
+  scale x1.00; the gate step logs (and appends to `$GITHUB_STEP_SUMMARY`) the
+  before/after breakdown for `spawn`, `file`, and `sqlite` plus the runner's
+  DMI vendor/product and image identity so measurements can be compared
+  across runner classes. If the post-suite probe fails, it warns and falls
+  back to the pre-suite reading instead of hiding `go test` output. `normalized = elapsed / slowness`, where
   `slowness = probe / ref_ms`, clamped to **1x–2x** (the 2x cap times the 75s
   ceiling is the 150s hard stop). The gate **warns** when the raw wall-clock
   exceeds **60s**, **warns** (without failing) when `normalized` exceeds **75s**

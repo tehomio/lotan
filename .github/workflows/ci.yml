@@ -212,8 +212,9 @@ jobs:
       # writes, one worker per vCPU) runs before and after the suite, and a
       # slower runner scales the elapsed time down by probe_ms / ref_ms (never
       # up, capped at 2x). A pure-CPU loop missed Azure runners whose ALU
-      # matched AWS while spawning processes and writing files ~1.45x slower
-      # (lotan-7ns3e, lotan-lnyvm). Until normalized times are proven
+      # matched AWS while running the multi-process suite ~1.93x slower (run
+      # 51721058229: 105-108s Azure vs 54-56s AWS; spawns ~1.60x, file/SQLite
+      # I/O ~2.47x; lotan-7ns3e, lotan-lnyvm). Until normalized times are proven
       # trustworthy across runner classes, the 75s ceiling only warns (the
       # hub's change-point detector, watching tier1-integration via
       # `lotan devops record/check`, catches real slowdowns) and only the 150s
@@ -234,11 +235,14 @@ jobs:
           # Suite-like parallel reference workload: one worker per vCPU, each
           # spawning short processes, writing/renaming/reading/unlinking small
           # files, and committing SQLite WAL transactions in temp storage.
-          # ref_ms is calibrated to the fast (AWS-hosted, 4 vCPU) runner class
-          # so such a runner scales x1.00 (provisional initial value pending
-          # PR CI measurements across AWS and Azure runners; recalibrate from
-          # logged probe totals if needed).
-          ref_ms=1600
+          # File and SQLite loops are scaled ~3.2x (600 -> 1900, keeping 500
+          # spawns) so spawn share (~62% on AWS) matches the measured Azure/AWS
+          # elapsed ratio (~1.93x in run 51721058229: 105-108s Azure vs 54-56s
+          # AWS, where spawns ran ~1.60x slower and file+SQLite ~2.47x slower).
+          # ref_ms is calibrated from run 51721058229's AWS 4-vCPU attempts
+          # (predicted ~460ms after 3.2x file/SQLite scaling; to be confirmed
+          # on CI) so a fast AWS runner scales x1.00.
+          ref_ms=460
           workers=$(nproc)
           run_probe() {
             python3 -c '
@@ -257,7 +261,7 @@ jobs:
 
               t1 = time.perf_counter()
               payload = b"x" * 4096
-              for i in range(600):
+              for i in range(1900):
                   p_tmp = os.path.join(tmp, f"f{i}.tmp")
                   p_dst = os.path.join(tmp, f"f{i}.dat")
                   with open(p_tmp, "wb") as f:
@@ -277,7 +281,7 @@ jobs:
               con.execute("PRAGMA synchronous=NORMAL")
               con.execute("PRAGMA foreign_keys=ON")
               con.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
-              for i in range(600):
+              for i in range(1900):
                   with con:
                       con.execute(
                           "INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)",
@@ -322,8 +326,15 @@ jobs:
           status=$?
           set -e
           elapsed=$((SECONDS - start))
-          probe_after_out=$(run_probe "$workers")
-          read -r probe_after spawn_after file_after sqlite_after <<< "$probe_after_out"
+          if probe_after_out=$(run_probe "$workers"); then
+            read -r probe_after spawn_after file_after sqlite_after <<< "$probe_after_out"
+          else
+            echo "::warning::post-suite runner probe failed; using pre-suite probe values"
+            probe_after=$probe_before
+            spawn_after=$spawn_before
+            file_after=$file_before
+            sqlite_after=$sqlite_before
+          fi
           probe=$(((probe_before + probe_after) / 2))
           spawn=$(((spawn_before + spawn_after) / 2))
           file=$(((file_before + file_after) / 2))
@@ -411,9 +422,20 @@ jobs:
         run: |
           # shellcheck disable=SC1091
           . "$RUNNER_TEMP/itest-timing.env"
-          echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms (before ${probe_before}ms, after ${probe_after}ms) with ${workers} parallel workers vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, warn ceiling ${limit}s, hard stop ${hard_stop}s)"
-          echo "Tier-1 probe components (ms): spawn=${spawn} (before ${spawn_before}, after ${spawn_after}), file=${file} (before ${file_before}, after ${file_after}), sqlite=${sqlite} (before ${sqlite_before}, after ${sqlite_after})"
-          echo "Tier-1 runner identity: vendor=${runner_vendor}; product=${runner_product}; image=${runner_image}; vcpus=${workers}"
+          wall_line="Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms (before ${probe_before}ms, after ${probe_after}ms) with ${workers} parallel workers vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, warn ceiling ${limit}s, hard stop ${hard_stop}s)"
+          comp_line="Tier-1 probe components (ms): spawn=${spawn} (before ${spawn_before}, after ${spawn_after}), file=${file} (before ${file_before}, after ${file_after}), sqlite=${sqlite} (before ${sqlite_before}, after ${sqlite_after})"
+          id_line="Tier-1 runner identity: vendor=${runner_vendor}; product=${runner_product}; image=${runner_image}; vcpus=${workers}"
+          echo "$wall_line"
+          echo "$comp_line"
+          echo "$id_line"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Tier-1 integration wall-clock"
+              echo "- ${wall_line}"
+              echo "- ${comp_line}"
+              echo "- ${id_line}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "$elapsed" -gt "$hard_stop" ]; then
             echo "::error::the Tier-1 integration suite took ${elapsed}s, over the ${hard_stop}s hard stop"
             exit 1

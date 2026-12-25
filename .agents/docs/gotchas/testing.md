@@ -134,11 +134,14 @@
   without it `POST .../release-plans` answers 409 `release-pipeline-disabled`.
 - The `go-integration` Tier-1 wall-clock gate's runner-speed probe must load
   every vCPU (`nproc` parallel workers) with suite-like work (short process
-  spawns, small file writes, and SQLite WAL writes), not a pure-CPU loop or a
-  single thread: some Azure-hosted runners match AWS on ALU speed yet run the
-  multi-process suite ~1.45x slower on process spawns and filesystem/SQLite
-  I/O, and retrying on the same slow runner repeats the same slowness
-  (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). `ref_ms` must stay calibrated to the
-  parallel probe time on a fast AWS 4-vCPU runner (so fast runners scale
-  x1.00). The `Cloud:` line of the job's "Set up job" log and the gate step's
-  `Tier-1 runner identity:` line name the runner's host.
+  spawns, small file writes, and SQLite WAL writes) weighted toward file and
+  SQLite I/O (~62% spawn share on AWS: 500 spawns, 1900 file/SQLite ops), not
+  a pure-CPU loop or a single thread: Azure-hosted 4-vCPU runners match AWS on
+  ALU speed yet ran the suite ~1.93x slower in CI run 51721058229 (~1.60x on
+  spawns, ~2.47x on file+SQLite I/O), and retrying on the same slow runner
+  repeats the same slowness (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). `ref_ms`
+  (`460`, predicted from run 51721058229's AWS attempts; to be confirmed on
+  CI) must stay calibrated to the parallel probe time on a fast AWS 4-vCPU
+  runner (so fast runners scale x1.00). The `Cloud:` line of the job's "Set up
+  job" log and the gate step's `Tier-1 runner identity:` line name the
+  runner's host.
