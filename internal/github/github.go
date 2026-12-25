@@ -633,6 +633,7 @@ type WorkflowRun struct {
 	Event        string
 	Status       string
 	Conclusion   string
+	RunAttempt   int
 	URL          string
 	// CreatedAt and UpdatedAt are zero when the forge reported nothing parseable.
 	CreatedAt time.Time
