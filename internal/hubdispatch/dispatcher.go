@@ -466,11 +466,12 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		ProseBlockers: beads.ProseBlockers(ready, unfinished),
 	})
 	for _, c := range sel.Candidates {
+		if held > 0 && freeSlots(minWorkers) <= held {
+			break // the rest wait for the acceptance runs whose tips are being read
+		}
 		pool := minWorkers
 		if exemptFromMinVersion(c.Labels) {
 			pool = allWorkers
-		} else if held > 0 && freeSlots(minWorkers) <= held {
-			continue // wait for the acceptance runs whose tips are being read
 		}
 		req := RequirementsOf(c.Labels)
 		w := pickWorker(pool, req, active, func(clientID string) bool {
