@@ -951,6 +951,10 @@ message DrainView {
   string wedged_reason = 23;
   // Unfinished blockers of the drain's own epic; nothing is workable while any remains.
   repeated DrainBlocker waiting_on = 24;
+  // Whether the epic's closeout is held and must not proceed.
+  bool hold_closeout = 25;
+  // Why the closeout is held; empty when not held.
+  string hold_reason = 26;
 }
 
 // DrainCloseout mirrors drainstatus.Closeout, the closeout of one drain's epic.
@@ -1576,8 +1580,14 @@ message SupervisorReply {
   }
 }
 
-// SupervisorAck is the empty success outcome of a SupervisorCommand.
-message SupervisorAck {}
+// SupervisorAck is the outcome of a SupervisorCommand.
+message SupervisorAck {
+  // Structured outcome: "ok" (default when empty), "skipped", or "degraded".
+  string outcome = 1;
+  // Bounded non-secret reason, at most 256 bytes, set when outcome is
+  // skipped or degraded.
+  string reason = 2;
+}
 
 // SupervisorContextMeter is the supervisor's context-window accounting.
 message SupervisorContextMeter {
