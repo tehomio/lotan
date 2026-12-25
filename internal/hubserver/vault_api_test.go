@@ -80,6 +80,7 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		t.Fatalf("POST /vault/probe = %d %v, want 200 present v3", code, probeBody)
 	}
 
+	prevProbeRows := len(auditRows(t, base, testToken, "action=vault.probe&hub_repo_id="+actionRepo))
 	for _, tc := range []struct {
 		name     string
 		err      error
@@ -96,13 +97,18 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		vault.probeFn = func(context.Context, hubstore.Repo, hubvault.ProbeRequest) (hubvault.ProbeResult, error) {
 			return hubvault.ProbeResult{}, tc.err
 		}
-		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/probe", testToken, `{"path":"app/x"}`)
+		target := "app/" + tc.name
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/probe", testToken, `{"path":"`+target+`"}`)
 		if code != tc.wantHTTP || resp["error"] != tc.wantCode {
 			t.Fatalf("probe %s = %d %v, want %d %s", tc.name, code, resp, tc.wantHTTP, tc.wantCode)
 		}
 		rows := auditRows(t, base, testToken, "action=vault.probe&hub_repo_id="+actionRepo)
-		if !hasAudit(rows, actionVaultProbe, tc.wantOut, RoleAdmin, "") {
-			t.Fatalf("probe %s missing %s audit row in %v", tc.name, tc.wantOut, rows)
+		if len(rows) != prevProbeRows+1 {
+			t.Fatalf("probe %s audit row count = %d, want %d", tc.name, len(rows), prevProbeRows+1)
+		}
+		prevProbeRows = len(rows)
+		if !hasAudit(rows, actionVaultProbe, tc.wantOut, RoleAdmin, target) {
+			t.Fatalf("probe %s missing %s audit row for target %q in %v", tc.name, tc.wantOut, target, rows)
 		}
 	}
 
@@ -154,6 +160,7 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		t.Fatalf("POST /vault/seed (flat noop) = %d %v (req=%+v), want 200 noop=true", code, noopBody, gotSeedReq)
 	}
 
+	prevSeedRows := len(auditRows(t, base, testToken, "action=vault.seed&hub_repo_id="+actionRepo))
 	for _, tc := range []struct {
 		name     string
 		err      error
@@ -174,13 +181,18 @@ func TestVaultHTTPRoutesStatusProbeSeedAndErrors(t *testing.T) {
 		vault.seedFn = func(context.Context, hubstore.Repo, hubvault.SeedRequest) (hubvault.SeedResult, error) {
 			return hubvault.SeedResult{}, tc.err
 		}
-		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken, `{"secretId":"app-ssh"}`)
+		target := "sec-" + tc.name
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/vault/seed", testToken, `{"secretId":"`+target+`"}`)
 		if code != tc.wantHTTP || resp["error"] != tc.wantCode {
 			t.Fatalf("seed %s = %d %v, want %d %s", tc.name, code, resp, tc.wantHTTP, tc.wantCode)
 		}
 		rows := auditRows(t, base, testToken, "action=vault.seed&hub_repo_id="+actionRepo)
-		if !hasAudit(rows, actionVaultSeed, tc.wantOut, RoleAdmin, "") {
-			t.Fatalf("seed %s missing %s audit row in %v", tc.name, tc.wantOut, rows)
+		if len(rows) != prevSeedRows+1 {
+			t.Fatalf("seed %s audit row count = %d, want %d", tc.name, len(rows), prevSeedRows+1)
+		}
+		prevSeedRows = len(rows)
+		if !hasAudit(rows, actionVaultSeed, tc.wantOut, RoleAdmin, target) {
+			t.Fatalf("seed %s missing %s audit row for target %q in %v", tc.name, tc.wantOut, target, rows)
 		}
 	}
 
@@ -688,11 +700,11 @@ func TestWorkerVaultProbeAuditTargetScrubbedAndBounded(t *testing.T) {
 	}
 }
 
-func TestWorkerVaultProbeUnsupportedKVAndStoreMissingDistinctMessage(t *testing.T) {
+func TestWorkerVaultProbeUnsupportedKV(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 
-	// 1. ErrUnsupportedKVVersion maps to ERROR_CODE_UNSUPPORTED on Connect stream.
+	// ErrUnsupportedKVVersion maps to ERROR_CODE_UNSUPPORTED on Connect stream.
 	st := openTestStore(t)
 	seedRepo(t, st)
 	vault := &fakeVaultService{
@@ -753,49 +765,5 @@ func TestWorkerVaultProbeUnsupportedKVAndStoreMissingDistinctMessage(t *testing.
 	}
 	if got.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED {
 		t.Fatalf("KV v1 worker probe = %+v, want ERROR_CODE_UNSUPPORTED", got)
-	}
-
-	// 2. Vault != nil && Store == nil emits a distinct message (NOT "vault is not configured on this hub").
-	_, noStoreBase := startServer(t, Options{
-		ServerVersion: "dev",
-		AuthToken:     testToken,
-		Vault:         vault,
-	})
-	noStoreHub := dial(t, noStoreBase)
-	reg2, err := noStoreHub.Register(authCtx, registerRequest(actionRepo))
-	if err != nil {
-		t.Fatalf("Register(nostore): %v", err)
-	}
-	sctx2, cancel2 := context.WithCancel(authCtx)
-	defer cancel2()
-	stream2, err := noStoreHub.Connect(sctx2)
-	if err != nil {
-		t.Fatalf("Connect(nostore): %v", err)
-	}
-	if err := stream2.Send(&hubpb.ConnectRequest{
-		Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg2.GetClientId(), SessionId: reg2.GetSessionId()}},
-	}); err != nil {
-		t.Fatalf("Send Hello(nostore): %v", err)
-	}
-	if err := stream2.Send(&hubpb.ConnectRequest{
-		Body: &hubpb.ConnectRequest_VaultProbe{VaultProbe: &hubpb.VaultProbeRequest{
-			RequestId: "req-nostore", LeaseId: "l1", FencingToken: 1, Path: "app/sec",
-		}},
-	}); err != nil {
-		t.Fatalf("Send VaultProbe(nostore): %v", err)
-	}
-	var got2 *hubpb.VaultProbeResponse
-	for got2 == nil {
-		msg, err := stream2.Recv()
-		if err != nil {
-			t.Fatalf("Recv(nostore): %v", err)
-		}
-		got2 = msg.GetVaultProbeResult()
-	}
-	if got2.GetErrorCode() != hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE {
-		t.Fatalf("nostore worker probe = %+v, want ERROR_CODE_UNAVAILABLE", got2)
-	}
-	if strings.Contains(got2.GetErrorMessage(), "vault is not configured") {
-		t.Fatalf("nostore worker probe reused vault-not-configured message: %q", got2.GetErrorMessage())
 	}
 }

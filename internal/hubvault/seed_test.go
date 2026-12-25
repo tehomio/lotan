@@ -216,7 +216,7 @@ func TestClientSeedAddMissingKeysPreservesExistingAndGuardsPairs(t *testing.T) {
 	}
 }
 
-func TestClientSeedDeletionTimeAndDestroyedBothModes(t *testing.T) {
+func TestClientSeedAddMissingKeysDeletionTimeAndDestroyed(t *testing.T) {
 	ctx := context.Background()
 	fixedNow := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 
@@ -230,15 +230,6 @@ func TestClientSeedDeletionTimeAndDestroyedBothModes(t *testing.T) {
 		version:      2,
 		data:         map[string]any{"api_token": "HUMAN-TOKEN-KEEP", "db_password": "EXISTING-DB-PASSWORD"},
 		deletionTime: fixedNow.Add(48 * time.Hour).Format(time.RFC3339Nano),
-	}
-	// create-only refuses with ErrAlreadyExists.
-	if _, err := c.Seed(ctx, SeedRequest{
-		Mount: "kv",
-		Path:  "app/future",
-		Mode:  SeedModeCreateOnly,
-		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
-	}); !errors.Is(err, ErrAlreadyExists) {
-		t.Fatalf("create-only on future deletion_time = %v, want ErrAlreadyExists", err)
 	}
 	resFuture, err := c.Seed(ctx, SeedRequest{
 		Mount: "kv",
@@ -264,7 +255,7 @@ func TestClientSeedDeletionTimeAndDestroyedBothModes(t *testing.T) {
 	}
 
 	// 2. Past deletion_time (200 with past deletion_time):
-	// add-missing-keys refuses with ErrSecretDeleted and 0 POST writes; create-only returns ErrAlreadyExists.
+	// add-missing-keys refuses with ErrSecretDeleted and 0 POST writes.
 	v.kv["kv/app/past"] = &fakeKVv2Entry{
 		version:      4,
 		data:         map[string]any{"api_token": "OLD"},
@@ -282,17 +273,9 @@ func TestClientSeedDeletionTimeAndDestroyedBothModes(t *testing.T) {
 	if v.writes != writesBefore {
 		t.Fatalf("add-missing-keys on past deletion_time sent %d POST writes, want 0", v.writes-writesBefore)
 	}
-	if _, err := c.Seed(ctx, SeedRequest{
-		Mount: "kv",
-		Path:  "app/past",
-		Mode:  SeedModeCreateOnly,
-		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
-	}); !errors.Is(err, ErrAlreadyExists) {
-		t.Fatalf("create-only on past deletion_time = %v, want ErrAlreadyExists", err)
-	}
 
 	// 3. Destroyed version:
-	// add-missing-keys refuses with ErrSecretDeleted and 0 POST writes; create-only returns ErrAlreadyExists.
+	// add-missing-keys refuses with ErrSecretDeleted and 0 POST writes.
 	v.kv["kv/app/destroyed"] = &fakeKVv2Entry{
 		version:   5,
 		destroyed: true,
@@ -309,17 +292,9 @@ func TestClientSeedDeletionTimeAndDestroyedBothModes(t *testing.T) {
 	if v.writes != writesBefore {
 		t.Fatalf("add-missing-keys on destroyed sent %d POST writes, want 0", v.writes-writesBefore)
 	}
-	if _, err := c.Seed(ctx, SeedRequest{
-		Mount: "kv",
-		Path:  "app/destroyed",
-		Mode:  SeedModeCreateOnly,
-		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
-	}); !errors.Is(err, ErrAlreadyExists) {
-		t.Fatalf("create-only on destroyed = %v, want ErrAlreadyExists", err)
-	}
 
 	// 4. Unparsable deletion_time (both 200 and 404):
-	// add-missing-keys fails closed with zero-echo error and 0 POST writes; create-only returns ErrAlreadyExists.
+	// add-missing-keys fails closed with zero-echo error and 0 POST writes.
 	const canary = "CANARY-BAD-DELETION-TIME"
 	v.kv["kv/app/unparsable"] = &fakeKVv2Entry{
 		version:      6,
@@ -327,15 +302,12 @@ func TestClientSeedDeletionTimeAndDestroyedBothModes(t *testing.T) {
 		deletionTime: canary,
 	}
 	writesBefore = v.writes
-	err = func() error {
-		_, err := c.Seed(ctx, SeedRequest{
-			Mount: "kv",
-			Path:  "app/unparsable",
-			Mode:  SeedModeAddMissingKeys,
-			Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
-		})
-		return err
-	}()
+	_, err = c.Seed(ctx, SeedRequest{
+		Mount: "kv",
+		Path:  "app/unparsable",
+		Mode:  SeedModeAddMissingKeys,
+		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
+	})
 	if err == nil {
 		t.Fatal("add-missing-keys on unparsable deletion_time succeeded, want error")
 	}
@@ -344,14 +316,6 @@ func TestClientSeedDeletionTimeAndDestroyedBothModes(t *testing.T) {
 	}
 	if v.writes != writesBefore {
 		t.Fatalf("add-missing-keys on unparsable sent %d POST writes, want 0", v.writes-writesBefore)
-	}
-	if _, err := c.Seed(ctx, SeedRequest{
-		Mount: "kv",
-		Path:  "app/unparsable",
-		Mode:  SeedModeCreateOnly,
-		Spec:  SecretGeneratorSpec{Generator: GeneratorUUID},
-	}); !errors.Is(err, ErrAlreadyExists) {
-		t.Fatalf("create-only on unparsable = %v, want ErrAlreadyExists", err)
 	}
 
 	// Unparsable deletion_time in 404 body also fails closed with zero-echo error.

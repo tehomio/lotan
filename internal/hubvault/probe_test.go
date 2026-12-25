@@ -323,11 +323,12 @@ func TestClientProbeKVv1MountRefusedAndNon200StatusError(t *testing.T) {
 	v.mountInfo["kv1"] = map[string]any{"path": "kv1/", "type": "kv", "options": nil}
 	v.mountInfo["kv1opt"] = map[string]any{"path": "kv1opt/", "type": "kv", "options": map[string]string{"version": "1"}}
 	v.mountInfo["pki"] = map[string]any{"path": "pki/", "type": "pki", "options": nil}
+	v.mountInfo["mismatch"] = map[string]any{"path": "other/", "type": "kv", "options": map[string]string{"version": "2"}}
 	v.mountsStatus["forbidden"] = http.StatusForbidden
 	v.mountsStatus["boom"] = http.StatusInternalServerError
 	c := newClient(t, v)
 
-	for _, mount := range []string{"kv1", "kv1opt", "pki"} {
+	for _, mount := range []string{"kv1", "kv1opt", "pki", "mismatch"} {
 		if _, err := c.Probe(ctx, ProbeRequest{Mount: mount, Path: "app/sec"}); !errors.Is(err, ErrUnsupportedKVVersion) {
 			t.Fatalf("Probe(mount=%s) err = %v, want ErrUnsupportedKVVersion", mount, err)
 		}
