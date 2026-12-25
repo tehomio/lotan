@@ -433,3 +433,53 @@ func TestReleaseControlAdminUnfreezeSurfacesFreezeStateReadError(t *testing.T) {
 		t.Fatalf("plan = %s after freeze state read error, want still frozen (must not fall back to needs_human)", p.State)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin unfreezes any frozen release plan
+// R5: Waiting on a frozen plan after the soak end is bounded and wakes a person,
+// keeps sampling so a hub restart is detected, and lets a supervisor fail the soak.
+func TestReleaseControlFrozenPlanWaitSamplesAllowsFailAndEscalates(t *testing.T) {
+	ctx := context.Background()
+	startFrozenAtSoakEnd := func(t *testing.T) (*rcRig, hubstore.ReleaseRun) {
+		t.Helper()
+		g := newRCRig(t, lotanControl)
+		g.pol.Fleet = false
+		run := g.attach(t)
+		g.qualify(t, rcRelSHA, "0.16.0")
+		g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 40)
+		g.editPlan(t, func(p *hubstore.ReleasePlan) {
+			p.State = hubstore.ReleasePlanFrozen
+			p.FreezeReason = "supervisor: hold before release"
+		})
+		// Reach the soak's planned end while the plan is frozen.
+		g.clk.t = g.clk.t.Add(20 * time.Minute)
+		g.ticks(t, 2)
+		if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunSoaking {
+			t.Fatalf("run while plan frozen = %s, want soaking", got.State)
+		}
+		return g, run
+	}
+
+	t.Run("supervisor can fail soak while waiting on frozen plan", func(t *testing.T) {
+		g, run := startFrozenAtSoakEnd(t)
+		if _, err := g.c.FailSoak(ctx, run.RunID, "errors detected during freeze", supActor); err != nil {
+			t.Fatalf("FailSoak while waiting on frozen plan = %v, want nil", err)
+		}
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 5)
+	})
+
+	t.Run("hub restart during frozen plan wait is detected and rolls back", func(t *testing.T) {
+		g, run := startFrozenAtSoakEnd(t)
+		g.rt.set("0.16.0", "boot-3", g.clk.now())
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunRollingBack, 5)
+	})
+
+	t.Run("frozen plan wait is bounded and wakes a person", func(t *testing.T) {
+		g, run := startFrozenAtSoakEnd(t)
+		g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseFrozenWaitTimeout + time.Minute)
+		g.until(t, run.RunID, hubstore.ReleaseRunNeedsHuman, 5)
+		if len(g.woke(hubsupervisor.WakeReleaseNeedsHuman)) == 0 {
+			t.Fatalf("want %s wake after frozen plan wait limit", hubsupervisor.WakeReleaseNeedsHuman)
+		}
+	})
+}

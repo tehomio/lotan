@@ -96,7 +96,8 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 			return false
 		}
 		if s.kind() == releasecontrol.StepSoak {
-			if st, err := releasesoak.UnmarshalState(r.run.SoakJSON); err == nil && st.Outcome == releasesoak.OutcomeEscalate {
+			if st, err := releasesoak.UnmarshalState(r.run.SoakJSON); err == nil &&
+				(st.Outcome == releasesoak.OutcomeEscalate || (st.Outcome == releasesoak.OutcomeSoaking && s.detail.FrozenWaitSince != nil)) {
 				next := r.run
 				next.SoakJSON = "{}"
 				if !r.saveRun(next, "", "") {
@@ -107,10 +108,37 @@ func (r *rcRun) handleFailure(steps []rcStep, s *rcStep) bool {
 		keep := rcDetail{
 			Target: s.detail.Target, Reviews: s.detail.Reviews, Requests: s.detail.Requests, Merged: s.detail.Merged,
 			ItemPRs: s.detail.ItemPRs, LastMerge: s.detail.LastMerge,
-			RolloutRepo: s.detail.RolloutRepo, RolloutPR: s.detail.RolloutPR,
+			RolloutRepo:     s.detail.RolloutRepo,
 			RolloutMergeSHA: s.detail.RolloutMergeSHA, RolloutMergeMethod: s.detail.RolloutMergeMethod,
 			MergedAt: s.detail.MergedAt, PreviousVersion: s.detail.PreviousVersion, FluxClosed: s.detail.FluxClosed,
 			EarlyGeneration: s.detail.EarlyGeneration,
+			Note:            s.detail.Note,
+		}
+		if s.detail.RolloutMergeSHA != "" {
+			// Keep RolloutPR only when a merge is recorded; an unmerged
+			// closed rollout PR is dropped so resume picks a new open PR.
+			keep.RolloutPR = s.detail.RolloutPR
+		}
+		if s.kind() == releasecontrol.StepSoak {
+			// After resume, check version and health once and use the current
+			// hub process as the new restart reference for the soak.
+			keep.ReverifyRuntime = true
+		}
+		if s.kind() == releasecontrol.StepRollout && r.archetype() == releasecontrol.ArchetypeStagedMonorepo &&
+			s.detail.RolloutMergeSHA != "" && s.detail.RolloutPR > 0 {
+			newer, pinRepo, ok := r.newerOpenPinPR(steps, s)
+			if !ok {
+				return false
+			}
+			if newer > 0 {
+				note := fmt.Sprintf("replaced rollout pin pull request %s#%d with newer open pin %s#%d on resume",
+					pinRepo.HubRepoID, s.detail.RolloutPR, pinRepo.HubRepoID, newer)
+				keep.RolloutPR = newer
+				keep.RolloutMergeSHA, keep.RolloutMergeMethod, keep.MergedAt = "", "", nil
+				keep.Note = note
+				r.audit(AuditActionReleaseRunStep, s.row.StepID, hubstore.AuditOK, note,
+					map[string]any{"run_id": r.run.RunID, "previous_pr": s.detail.RolloutPR, "rollout_pr": newer})
+			}
 		}
 		if keep.RolloutMergeSHA != "" && (r.archetype() == releasecontrol.ArchetypeVersionedArtifact || keep.MergedAt == nil) {
 			// The hub's version check times out from MergedAt; workflow runs

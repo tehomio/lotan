@@ -85,6 +85,9 @@ const (
 	// rollback pull request to become mergeable and merge at one head
 	// before it stops for a person; red checks stop it at once.
 	ReleaseMergeWaitTimeout = time.Hour
+	// ReleaseFrozenWaitTimeout is how long a healthy soak waits while its
+	// release plan stays frozen or cancelled before escalating to a person.
+	ReleaseFrozenWaitTimeout = 2 * time.Hour
 	// ReleaseSupervisorWait is how long a needed review or diagnosis waits
 	// for the supervisor before it escalates (design §12).
 	ReleaseSupervisorWait = 30 * time.Minute
@@ -111,6 +114,9 @@ const (
 	// stopMergeStuck stops a run whose rollout or rollback pull request
 	// has red checks or did not merge within ReleaseMergeWaitTimeout.
 	stopMergeStuck releasecontrol.StopCode = "merge-stuck"
+	// stopPlanFrozen stops a run whose healthy soak waited on a frozen or
+	// cancelled plan past ReleaseFrozenWaitTimeout.
+	stopPlanFrozen releasecontrol.StopCode = "plan-frozen"
 )
 
 // ReleaseOperatorTarget is one trusted operator target
@@ -1248,6 +1254,7 @@ type rcDetail struct {
 	VerifiedBoot       string     `json:"verified_boot,omitempty"`
 	VerifiedStart      *time.Time `json:"verified_started_at,omitempty"`
 	RevertBranch       string     `json:"revert_branch,omitempty"`
+	Note               string     `json:"note,omitempty"`
 
 	// operator
 	Target       string     `json:"target,omitempty"`
@@ -1270,6 +1277,8 @@ type rcDetail struct {
 	Generation      uint32     `json:"generation,omitempty"`
 	PublishedAt     *time.Time `json:"published_at,omitempty"`
 	Offline         []string   `json:"offline,omitempty"`
+	ReverifyRuntime bool       `json:"reverify_runtime,omitempty"`
+	FrozenWaitSince *time.Time `json:"frozen_wait_since,omitempty"`
 
 	// Raised are the escalations the step raised (raise), kept so the
 	// first pass after a restart raises them again (reraise).
