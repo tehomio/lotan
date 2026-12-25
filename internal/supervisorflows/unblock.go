@@ -34,6 +34,10 @@ const (
 	// referenced pull requests) have all resolved, so the supervisor can
 	// unpark it with `lotan supervisor bead unblock`.
 	WakeParkResolved = "park-resolved"
+	// WakeParkedNeedsHuman: a parked run or bead has no open mechanical
+	// prerequisite (no open blocker, no open or unknown pull request, and not
+	// resolved from a prior prerequisite), so it awaits an owner decision.
+	WakeParkedNeedsHuman = "parked-needs-human"
 	// WakeBlockerHeld: auto_admit_blockers holds an open upstream blocker back
 	// instead of draining it, because it carries a consent label (no-auto),
 	// its labels could not be read, or a person removed its drain entry
@@ -225,7 +229,7 @@ func (*UnblockFlow) Interval(cfg config.Supervisor) time.Duration {
 
 // LevelKinds implements LevelFlow.
 func (*UnblockFlow) LevelKinds() []string {
-	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported, WakeEpicWedged, WakeParkResolved, WakeBlockerHeld}
+	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported, WakeEpicWedged, WakeParkResolved, WakeParkedNeedsHuman, WakeBlockerHeld}
 }
 
 // Tick implements Flow. A failing action does not stop the others; its error
@@ -469,7 +473,7 @@ func (u *unblockRun) wakeHeld(c UnblockClient, blocker, held string, labels, bea
 	default:
 		why = "a person removed it from the drain"
 	}
-	u.wake(c, WakeBlockerHeld, WakeActionable, blocker,
+	u.wake(c, WakeBlockerHeld, WakeEscalate, blocker,
 		fmt.Sprintf("blocker %s of %s is held out of the drain (%s); only a person can drain it", blocker, beadIDs[0], why),
 		map[string]any{"blocker": blocker, "beads": slices.Clone(beadIDs), "held": held, "labels": slices.Clone(labels)})
 }
@@ -613,28 +617,79 @@ func parkResolved(p UnblockParked) bool {
 	return signal
 }
 
-// surfaceParked emits one actionable wake per parked bead whose recorded
-// prerequisites have all resolved. The flow never unparks a bead itself.
+// ParkAwaitsOwner reports whether a parked bead awaits an owner decision:
+// it has a bead id, its prerequisites have not resolved (not a
+// WakeParkResolved case), it has no open blockers, and it has no open or
+// unknown-state pull requests.
+func ParkAwaitsOwner(p UnblockParked) bool {
+	if p.Bead == "" || parkResolved(p) || len(p.OpenBlockers) > 0 {
+		return false
+	}
+	for _, pr := range p.PRs {
+		if pr.State != PRRefGone {
+			return false
+		}
+	}
+	return true
+}
+
+// ParkedNeedsHumanWake builds the WakeParkedNeedsHuman escalate wake for a
+// parked bead awaiting an owner decision. It is the shared builder for
+// UnblockFlow and any immediate park fast path so their dedup keys match.
+func ParkedNeedsHumanWake(clientID, repo string, p UnblockParked) WakeException {
+	why := Scrub(p.Reason, 256)
+	summary := fmt.Sprintf("parked bead %s needs human decision", p.Bead)
+	if why != "" {
+		summary = fmt.Sprintf("parked bead %s needs human decision: %s", p.Bead, why)
+	}
+	return WakeException{
+		Flow:     UnblockFlowName,
+		Kind:     WakeParkedNeedsHuman,
+		Severity: WakeEscalate,
+		Repo:     repo,
+		Target:   p.Bead,
+		Summary:  summary,
+		Facts: map[string]any{
+			"client": clientID,
+			"bead":   p.Bead,
+			"run":    p.RunID,
+			"reason": why,
+			"labels": slices.Clone(p.Labels),
+		},
+		DedupKey: strings.Join([]string{UnblockFlowName, WakeParkedNeedsHuman, clientID, p.Bead}, "|"),
+	}
+}
+
+// surfaceParked emits one actionable WakeParkResolved wake per parked bead
+// whose recorded prerequisites have all resolved, or one escalate
+// WakeParkedNeedsHuman wake when the park awaits the owner. The flow never
+// unparks a bead itself.
 func (u *unblockRun) surfaceParked(c UnblockClient) {
 	seen := map[string]bool{}
 	for _, p := range c.Parked {
-		if p.Bead == "" || seen[p.Bead] || !parkResolved(p) {
+		if p.Bead == "" || seen[p.Bead] {
 			continue
 		}
-		seen[p.Bead] = true
-		prs := make([]map[string]any, 0, len(p.PRs))
-		for _, pr := range p.PRs {
-			prs = append(prs, map[string]any{"number": pr.Number, "state": pr.State})
+		switch {
+		case parkResolved(p):
+			seen[p.Bead] = true
+			prs := make([]map[string]any, 0, len(p.PRs))
+			for _, pr := range p.PRs {
+				prs = append(prs, map[string]any{"number": pr.Number, "state": pr.State})
+			}
+			u.wake(c, WakeParkResolved, WakeActionable, p.Bead,
+				fmt.Sprintf("parked bead %s has no open prerequisite left; unpark it with `lotan supervisor bead unblock`", p.Bead),
+				map[string]any{
+					"bead":            p.Bead,
+					"run":             p.RunID,
+					"reason":          Scrub(p.Reason, 256),
+					"closed_blockers": slices.Clone(p.ClosedBlockers),
+					"prs":             prs,
+					"labels":          slices.Clone(p.Labels),
+				})
+		case ParkAwaitsOwner(p):
+			seen[p.Bead] = true
+			u.excs = append(u.excs, ParkedNeedsHumanWake(c.ClientID, c.Repo, p))
 		}
-		u.wake(c, WakeParkResolved, WakeActionable, p.Bead,
-			fmt.Sprintf("parked bead %s has no open prerequisite left; unpark it with `lotan supervisor bead unblock`", p.Bead),
-			map[string]any{
-				"bead":            p.Bead,
-				"run":             p.RunID,
-				"reason":          Scrub(p.Reason, 256),
-				"closed_blockers": slices.Clone(p.ClosedBlockers),
-				"prs":             prs,
-				"labels":          slices.Clone(p.Labels),
-			})
 	}
 }

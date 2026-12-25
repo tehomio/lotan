@@ -138,14 +138,44 @@ func Classify(flow, kind string, wake WakeSeverity, facts map[string]any) (sev S
 	return Sev2, atRisk, impact
 }
 
+// OwnerDecisionAction is the suggested action for an escalation that requires
+// a decision only the owner can take (cost approval, waiver, admin-only, or
+// human gate).
+const OwnerDecisionAction = "owner-decision"
+
+// IsOwnerDecisionKind reports whether an escalation represents a decision only
+// the owner can take, so it surfaces as needs-you regardless of alert severity
+// while severity stays strictly for alerts.
+func IsOwnerDecisionKind(flow, kind, suggestedAction string) bool {
+	flow = normWord(flow)
+	kind = normWord(kind)
+	suggestedAction = normWord(suggestedAction)
+	if suggestedAction == OwnerDecisionAction {
+		return true
+	}
+	if flow == "question" && kind == "worker-question" {
+		return true
+	}
+	switch kind {
+	case WakeParkedNeedsHuman, WakeBlockerHeld, OwnerDecisionAction:
+		return true
+	}
+	return false
+}
+
 // Subject names what an escalation is about, so one subject appears once
-// however many wakes, kinds or head SHAs concern it. In order: the pull
-// request ("<repo>|pr|#N"; "#N", "N" and FactPR all name the same PR), the
-// bead ("<repo>|bead|<id>", from FactBead or FactEpic), the alert
-// ("<repo>|alert|<key>", from FactAlertKey), else "<repo>|<flow>|<kind>|<target>".
-// The repo always separates subjects.
+// however many wakes, kinds or head SHAs concern it. A worker question
+// (flow "question", kind "worker-question") keys on "<repo>|question|<target>"
+// so it never merges into an unrelated bead or epic escalation and preserves
+// its own text. Otherwise, in order: the pull request ("<repo>|pr|#N"; "#N",
+// "N" and FactPR all name the same PR), the bead ("<repo>|bead|<id>", from
+// FactBead or FactEpic), the alert ("<repo>|alert|<key>", from FactAlertKey),
+// else "<repo>|<flow>|<kind>|<target>". The repo always separates subjects.
 func Subject(flow, kind, repo, target string, facts map[string]any) string {
 	repo = strings.TrimSpace(repo)
+	if normWord(flow) == "question" && normWord(kind) == "worker-question" {
+		return repo + "|question|" + strings.TrimSpace(target)
+	}
 	switch {
 	case prRef(target, facts) != "":
 		return repo + "|pr|" + prRef(target, facts)
