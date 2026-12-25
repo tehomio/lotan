@@ -96,6 +96,30 @@ Before opening patrol incidents, dispatching Tier 1 remediations, or sending ale
 - **WHEN** a server-side `NotifierPlugin` targets an endpoint resolving to loopback, RFC1918, link-local, or CGNAT address space
 - **THEN** the dial guard refuses the connection fail-closed, records `status = "failed"` in `hub_notification_log`, and performs zero network I/O to the private host
 
+### Requirement: Blast-radius correlation, automatic recent-change correlation, postmortem toil loop, and watcher self-monitoring
+
+`flows.alerts` SHALL support four SRE intelligence controls: (1) declarative `[watcher.topology]` service dependency correlation linking downstream child incidents to an active root incident via `parent_incident_id` (including retroactive adoption within `storm_window`) and suppressing duplicate child approval cards, beads, and outbound alerts while the root remains open; (2) automatic Tier 0 recent-change correlation combining hub-native deploy/PR history and pluggable `ChangeProvider` `WatchJob`s (`change_query`) over `change_lookback` into `evidence_json.recent_changes`; (3) `[watcher.postmortem]` learning triggers that file or update one deduplicated preventative engineering bead (`postmortem_bead_id`) and emit `postmortem_due` when a root incident resolves with severity in `on_severities` or reaches `recurrence_threshold` within `recurrence_window`; and (4) `[watcher.self_monitor]` hub-side meta-monitoring opening a `source_kind = "self"` `sev1` incident when required watcher runners are offline past `runner_offline_after` (or `sev2` when an enabled check is stale past `check_stale_multiplier * interval`) and auto-resolving on recovery.
+
+#### Scenario: Root service outage suppresses downstream child storm under parent_incident_id
+
+- **WHEN** a root service configured in `[watcher.topology]` opens an incident and two dependent child services fail within `storm_window`
+- **THEN** the child incidents record `parent_incident_id` pointing to the root incident and emit zero duplicate approval cards, Tier 2 beads, or outbound notifications while the root remains open
+
+#### Scenario: New root incident automatically attaches correlated recent changes from hub and ChangeProvider
+
+- **WHEN** a new root incident opens and a recent deploy, merged PR, or `ChangeProvider` rotation/reconcile occurred within `change_lookback`
+- **THEN** `lotan-server` persists those scrubbed change entries in `evidence_json.recent_changes`, logs a `change_correlated` event, and includes them in notifications and approval cards
+
+#### Scenario: Resolved sev1 or recurring incident triggers one deduplicated postmortem toil-reduction bead
+
+- **WHEN** a root `sev1` incident resolves (or a recurring incident hits `recurrence_threshold` within `recurrence_window`)
+- **THEN** `lotan-server` records `postmortem_requested`, files or updates a single deduplicated preventative engineering bead in `postmortem_bead_id`, and emits a `postmortem_due` notification
+
+#### Scenario: Offline watcher runners open a hub-side sev1 self-incident and auto-resolve on reconnect
+
+- **WHEN** all runners matching an enabled check's `runner_tags` remain disconnected beyond `runner_offline_after`
+- **THEN** `lotan-server` opens a `source_kind = "self"` `sev1` incident that bypasses quiet hours to page via `NotifierHub`, and automatically resolves it once a matching runner reconnects
+
 ### Requirement: Authenticated incident, check, and watcher-runner HTTP/SSE APIs
 
 `lotan-server` SHALL expose repo-scoped HTTP APIs and SSE `ChangeIncidents` updates for inspecting and managing incidents, patrol checks, and connected watcher runners: `GET /api/v1/repos/{repoId}/incidents`, `GET /api/v1/repos/{repoId}/incidents/{incidentId}`, `GET /api/v1/repos/{repoId}/watcher/checks`, `GET /api/v1/watcher/runners`, `POST /api/v1/repos/{repoId}/incidents/{incidentId}/resolve`, `POST /api/v1/repos/{repoId}/incidents/{incidentId}/suppress`, `POST /api/v1/repos/{repoId}/watcher/run-check`, and `POST /api/v1/repos/{repoId}/incidents/{incidentId}/remediate`. Read routes SHALL admit `viewer`, `operator`, `admin`, and repo-scoped `RoleSupervisor`; resolve, suppress, and on-demand check triggers SHALL admit `operator`, `admin`, and repo-scoped `RoleSupervisor` with audit rows; manual remediation triggers SHALL be strictly `RoleAdmin`-only (with OIDC step-up) and audited.

@@ -69,7 +69,7 @@ message WatchJob {
   uint32 attempt = 2;
   string hub_repo_id = 3;
   string incident_id = 4;
-  string kind = 5;                   // "probe"|"log_query"|"metric_query"|"silence_check"|"remediate"
+  string kind = 5;                   // "probe"|"log_query"|"metric_query"|"change_query"|"silence_check"|"remediate"
   string plugin = 6;
   string target_name = 7;
   string spec_json = 8;              // allowlisted params + secret_ref names (<= 32 KiB; never raw secrets)
@@ -128,8 +128,9 @@ CREATE TABLE hub_incidents (
   incident_id          TEXT PRIMARY KEY,
   hub_repo_id          TEXT NOT NULL,
   fingerprint          TEXT NOT NULL,
+  parent_incident_id   TEXT NOT NULL DEFAULT '',
   source               TEXT NOT NULL,
-  source_kind          TEXT NOT NULL CHECK (source_kind IN ('probe','webhook','poll','manual')),
+  source_kind          TEXT NOT NULL CHECK (source_kind IN ('probe','webhook','poll','manual','self')),
   service              TEXT NOT NULL DEFAULT '',
   check_name           TEXT NOT NULL DEFAULT '',
   severity             TEXT NOT NULL CHECK (severity IN ('sev1','sev2','sev3','info')),
@@ -139,9 +140,11 @@ CREATE TABLE hub_incidents (
   diagnosis            TEXT NOT NULL DEFAULT '',
   runbook_ref          TEXT NOT NULL DEFAULT '',
   bead_id              TEXT NOT NULL DEFAULT '',
+  postmortem_bead_id   TEXT NOT NULL DEFAULT '',
   approval_id          TEXT NOT NULL DEFAULT '',
   escalation_key       TEXT NOT NULL DEFAULT '',
   occurrence_count     INTEGER NOT NULL DEFAULT 1,
+  resolved_count       INTEGER NOT NULL DEFAULT 0,
   remediation_attempts INTEGER NOT NULL DEFAULT 0,
   circuit_open_until   TEXT,
   suppressed_by        TEXT NOT NULL DEFAULT '',
@@ -153,6 +156,7 @@ CREATE TABLE hub_incidents (
   UNIQUE (hub_repo_id, fingerprint)
 );
 CREATE INDEX idx_hub_incidents_repo_status ON hub_incidents (hub_repo_id, status, last_seen_at DESC);
+CREATE INDEX idx_hub_incidents_parent ON hub_incidents (parent_incident_id) WHERE parent_incident_id <> '';
 CREATE INDEX idx_hub_incidents_seen ON hub_incidents (last_seen_at);
 
 CREATE TABLE hub_incident_events (
@@ -160,10 +164,11 @@ CREATE TABLE hub_incident_events (
   incident_id TEXT NOT NULL REFERENCES hub_incidents(incident_id) ON DELETE CASCADE,
   hub_repo_id TEXT NOT NULL,
   kind        TEXT NOT NULL CHECK (kind IN (
-                'detected','recurred','suppressed','triaged',
+                'detected','recurred','suppressed','correlated','change_correlated','triaged',
                 'approval_requested','approval_decided',
                 'remediation_dispatched','remediation_succeeded','remediation_failed',
-                'circuit_tripped','escalated','bead_linked','resolved','reopened','comment'
+                'circuit_tripped','escalated','bead_linked','postmortem_requested',
+                'resolved','reopened','comment'
               )),
   actor       TEXT NOT NULL DEFAULT '',
   summary     TEXT NOT NULL DEFAULT '',
@@ -227,7 +232,7 @@ CREATE TABLE hub_notification_log (
   notifier        TEXT NOT NULL,
   event_kind      TEXT NOT NULL CHECK (event_kind IN (
                     'incident_opened','incident_resolved','incident_escalated',
-                    'approval_pending','escalation_needs_decision','digest'
+                    'approval_pending','escalation_needs_decision','postmortem_due','digest'
                   )),
   dedup_key       TEXT NOT NULL,
   severity        TEXT NOT NULL CHECK (severity IN ('sev1','sev2','sev3','info')),
@@ -259,18 +264,24 @@ CREATE INDEX idx_hub_notification_log_repo ON hub_notification_log (hub_repo_id,
 ## 4. Neutral Plugin Architecture & External Plugin Protocol
 
 ### Package Layout
-- `internal/watcher/`: neutral Go plugin interfaces (`ProbePlugin`, `LogQueryPlugin`, `MetricQueryPlugin`, `SilencePlugin`, `RemediationPlugin`, `NotifierPlugin`), registry, typed `ParamSchema` validator, symlink-friendly `SecretResolver`, redaction/taint framing, Tier 0/1/2 state machine, quiet-hours engine, `StandaloneEngine`, and `RunnerClient`.
+- `internal/watcher/`: neutral Go plugin interfaces (`ProbePlugin`, `LogQueryPlugin`, `MetricQueryPlugin`, `SilencePlugin`, `ChangeProvider`, `RemediationPlugin`, `NotifierPlugin`), registry, typed `ParamSchema` validator, symlink-friendly `SecretResolver`, redaction/taint framing, Tier 0/1/2 state machine, blast-radius correlation, quiet-hours engine, `StandaloneEngine`, and `RunnerClient`.
 - `internal/watcher/builtin/`: compiled-in zero-dependency Go providers:
   - `http`: HTTP/JSON probes + allowlisted Tier 1 actions (`arr_command` e.g. Prowlarr `ApplicationIndexerSync` with `forceSync: true`, and `arr_manual_import` with strict `rejections == []` `PreCheck` and queue-clearance `PostVerify`).
-  - `promql`: Prometheus/Mimir instant query (`MetricQueryPlugin` + threshold `ProbePlugin`).
+  - `promql`: Prometheus/Mimir instant query (`MetricQueryPlugin` + threshold `ProbePlugin`, supporting both health thresholds and `predict_linear` capacity-runway forecasting).
   - `loki`: Loki `/loki/api/v1/query_range` (`LogQueryPlugin`, bounded line/byte limits).
   - `alertmanager`: Alertmanager/Grafana `/api/v2/silences` (`SilencePlugin`, matching comment tag prefix e.g. `[tevel-maint:`).
-  - `k8s`: pure-Go Kubernetes REST client over in-cluster SA token or kubeconfig (`ProbePlugin` + pod `LogQueryPlugin` inspecting Pods/CrashLoopBackOff/OOMKills, Flux `Kustomization`/`HelmRelease`, and VSO `VaultStaticSecret`/`VaultDynamicSecret` status — zero `kubectl` exec).
+  - `k8s`: pure-Go Kubernetes REST client over in-cluster SA token or kubeconfig (`ProbePlugin`, pod `LogQueryPlugin`, and `ChangeProvider` inspecting Pods/CrashLoopBackOff/OOMKills, Flux `Kustomization`/`HelmRelease` status & `lastAppliedRevision` transitions, and VSO `VaultStaticSecret`/`VaultDynamicSecret` sync status & rotation timestamps — zero `kubectl` exec).
   - `notifier`: `discord`, `slack`, and generic `webhook` (optional HMAC-SHA256 header) with custom `DialContext` SSRF guard refusing RFC1918, loopback, link-local (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), and multicast IPs on `lotan-server`.
 - `internal/watcher/extplugin/`:
-  - `external-http`: generic HTTP/JSON-RPC adapter (`POST <endpoint>/v1/lotan-watcher/<capability>`, schema `lotan.watcher.plugin.req/v1` ≤ 32 KiB → `lotan.watcher.plugin.resp/v1` ≤ 64 KiB, `DisallowUnknownFields`, Bearer auth via `secret_file`/`secret_env`).
+  - `external-http`: generic HTTP/JSON-RPC adapter (`POST <endpoint>/v1/lotan-watcher/<capability>` where `capability` includes `probe|log_query|metric_query|change_query|silence|remediate_precheck|remediate_execute|remediate_postverify|notify`, schema `lotan.watcher.plugin.req/v1` ≤ 32 KiB → `lotan.watcher.plugin.resp/v1` ≤ 64 KiB, `DisallowUnknownFields`, Bearer auth via `secret_file`/`secret_env`).
   - `external-exec` and `external-mcp`: **runner/worker-only** (hub startup exits `2` if configured on `lotan-server`). `external-exec` invokes a static absolute binary path directly via `exec.CommandContext` (zero shell, scrubbed env + explicit `env_allow`, stdin JSON → stdout JSON ≤ 64 KiB); `external-mcp` invokes an allowlisted MCP tool on the runner/worker and scrubs/frames output.
-- `internal/hubsupervisor/watcher_dispatch.go`, `watcher_coordinator.go`, `notifier_hub.go`: hub-side job routing, patrol scheduler, approval-gated remediation coordinator, and outbound notification hub.
+- `internal/hubsupervisor/watcher_dispatch.go`, `watcher_coordinator.go`, `notifier_hub.go`: hub-side job routing, patrol scheduler, blast-radius & change correlation, approval-gated remediation coordinator, postmortem/toil loop, runner/check self-monitor, and outbound notification hub.
+
+### SRE Intelligence & Storm / Toil Controls
+- **Blast-radius correlation (`[watcher.topology]`):** Optional declarative `services.<name>.depends_on = [...]` graph (validated acyclic at startup). When a child service fails while a transitive dependency already has an active root incident (or when a root fails within `storm_window` after child incidents opened), child incidents link via `parent_incident_id`, log `'correlated'`, and suppress duplicate Tier 1 approval cards, Tier 2 beads, and outbound notifications while the root incident remains open. When the root resolves, linked children re-evaluate on the next check cycle.
+- **Automatic recent-change correlation (`ChangeProvider` + hub-native history):** When any root incident opens, `WatcherCoordinator` gathers recent changes within `change_lookback` (default `60m`) from both hub-native sources (`hub_action_audit` deploy/merge events, `hub_deploy_soaks`, recent `hubforge` merged PRs — zero new hub egress) and any configured runner `ChangeProvider`s (e.g., `k8s` Flux `lastAppliedRevision` / VSO `lastRotation` timestamps, or external ArgoCD/Terraform/feature-flag plugins). The bounded, scrubbed change list is persisted under `evidence_json.recent_changes` with a `'change_correlated'` event and included in notifications, approval cards, and Tier 0 wakes.
+- **Post-incident learning & toil elimination (`[watcher.postmortem]`):** When a root incident transitions to `resolved` (incrementing `resolved_count`) and either its severity matches `on_severities` (default `["sev1"]`) or its resolutions/remediations within `recurrence_window` (default `336h` / 14d) reach `recurrence_threshold` (default `3`), `WatcherCoordinator` compiles a structured postmortem summary (first/last seen, MTTR, root cause, correlated recent changes, Tier 1 actions, blast radius), files or updates **one deduplicated preventative engineering bead** (`postmortem_bead_id`), logs `'postmortem_requested'`, emits a thin-supervisor postmortem wake, and sends a `postmortem_due` notification.
+- **Meta-monitoring (`[watcher.self_monitor]`):** `lotan-server` monitors its own data plane with zero external dependencies: if zero runners matching an enabled check's `runner_tags` are connected for `runner_offline_after` (default `5m`), `WatcherCoordinator` opens a `source_kind = "self"` `sev1` incident and pages immediately (bypassing quiet hours); if an enabled check has no results for `check_stale_multiplier * interval` (default `3`), it opens a `source_kind = "self"` `sev2` incident. Both auto-resolve once matching runners reconnect and checks resume.
 
 ### Three-Tier Autonomy & Anti-Thrash Controls
 1. **Tier 0 (Observe & Diagnose):** Patrol checks run on runner schedules; on reaching `failure_threshold` consecutive failures (not silenced by `SilencePlugin`), hub opens/updates `hub_incidents`, optionally dispatches correlated `LogQueryPlugin` / `MetricQueryPlugin` `WatchJob`s (e.g. Loki logs for `prowlarr` or `qbittorrent01` `openvpn.*`), and wakes thin supervisor for read-only forensic diagnosis when needed.
@@ -310,10 +321,34 @@ timeout = "10s"
 enabled = true
 default_check_interval = "5m"
 job_timeout = "45s"
+change_lookback = "60m"
+change_providers = ["k8s_cluster"]
 incident_retention_days = 90
 check_retention_days = 14
 notification_retention_days = 30
 silence_provider = "grafana_alertmanager"
+
+[watcher.self_monitor]
+enabled = true
+runner_offline_after = "5m"
+check_stale_multiplier = 3
+
+[watcher.postmortem]
+enabled = true
+on_severities = ["sev1"]
+recurrence_threshold = 3
+recurrence_window = "336h"                      # 14d
+auto_file_bead = true
+bead_labels = ["postmortem", "toil-reduction"]
+
+[watcher.topology]
+storm_window = "5m"
+[watcher.topology.services.prowlarr]
+depends_on = ["postgres", "vault", "cluster"]
+[watcher.topology.services.sonarr]
+depends_on = ["postgres", "prowlarr", "qbittorrent", "cluster"]
+[watcher.topology.services.radarr]
+depends_on = ["postgres", "prowlarr", "qbittorrent", "cluster"]
 
 [watcher.quiet_hours]
 enabled = true
@@ -411,6 +446,22 @@ query = "sum(rate(node_network_receive_bytes_total{instance=\"qbittorrent01\", d
 operator = "lt"
 threshold = 1.0
 diagnose_loki_query = "{host=\"qbittorrent01\", unit=~\"openvpn.*\"}"
+
+[watcher.checks.capacity_runway_disks]
+enabled = true
+repo = "tehomio/tevel"
+service = "storage"
+plugin = "promql"
+provider = "mimir"
+runner_tags = ["in-cluster"]
+interval = "30m"
+failure_threshold = 2
+severity = "sev3"
+runbook_ref = "docs/runbooks/db-local-storage.md"
+[watcher.checks.capacity_runway_disks.params]
+query = "count(predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay\"}[24h], 7*86400) < 0) or vector(0)"
+operator = "gt"
+threshold = 0.0
 
 [watcher.remediations.prowlarr_force_sync]
 enabled = true
@@ -514,7 +565,7 @@ Per `docs/testing.md` (behavior-driven policy, anti-over-mocking real seams, Tie
 - `.lotan/skills/lotan-supervisor-alerts`: mandatory `mise run go:skills:lint` + `lotan skill eval prepare/run/score` per `AGENTS.md`.
 
 ### IT Impact
-- **add `IT-HUB-25`** (`internal/itest/seam_hub_watcher_test.go`, `Boundary: "hub"`, `MaxDuration: 15s`): boots real `lotan-server` + `lotan watcher runner` over gRPC + loopback fake targets/Alertmanager/Discord webhook; verifies runner auth/scoping (zero bead leases), `WatchJob` patrol → durable `hub_incidents` across restart, maintenance silence suppression, quiet-hours hold vs `sev1` page, default `require_approval = true` `incident-remediate` card + `403` for non-admin + `RoleAdmin` approve → `PreCheck`/`Execute`/`PostVerify` + failed post-verify/reject → circuit breaker & Tier 2 bead escalation, opt-in `require_approval = false`, `NotifierPlugin` for `escalation_needs_decision` + SSRF block, and bounded `lotan.incident.*` OTel metrics.
+- **add `IT-HUB-25`** (`internal/itest/seam_hub_watcher_test.go`, `Boundary: "hub"`, `MaxDuration: 15s`): boots real `lotan-server` + `lotan watcher runner` over gRPC + loopback fake targets/Alertmanager/Discord webhook; verifies runner auth/scoping (zero bead leases), `WatchJob` patrol → durable `hub_incidents` across restart, blast-radius topology grouping (`parent_incident_id` suppressing child storms while root is open), automatic Tier 0 recent-change correlation (`ChangeProvider` + hub deploy/PR history in `evidence_json.recent_changes`), maintenance silence suppression, quiet-hours hold vs `sev1` page, default `require_approval = true` `incident-remediate` card + `403` for non-admin + `RoleAdmin` approve → `PreCheck`/`Execute`/`PostVerify` + failed post-verify/reject → circuit breaker & Tier 2 bead escalation, opt-in `require_approval = false`, postmortem/toil-reduction bead filing on resolved `sev1` or `>= N` recurrences, hub-side self-monitor (`runner_offline_after` → `source_kind = "self"` `sev1` incident + auto-resolve on reconnect), `NotifierPlugin` for `escalation_needs_decision` + SSRF block, and bounded `lotan.incident.*` OTel metrics.
 - **add `IT-SUP-15`** (`internal/itest/seam_supervisor_watcher_test.go`, `Boundary: "supervisor"`, `MaxDuration: 15s`): verifies no-server `lotan watcher run --once --json` over local SQLite with built-in + `external-http` + `external-exec` plugins, local `lotan watcher approve`, `lotan.watcher.*/v1` JSON CLI verbs, and fail-closed `exit 2` startup config validation.
 - **update `IT-HUB-09`** (`internal/itest/seam_hub_test.go`): verify unified `AlertsFlow` → `DefectsFlow` `IncidentSubscriber` webhook path persists `hub_incidents` and correlates defects without hijacking or duplicating beads.
 - **update `IT-LIVE-04`** (`internal/itest/live/seam_postgres_live_test.go`): verify Postgres migration `v15`, `(hub_repo_id, fingerprint)` uniqueness, `PruneIncidents`, and `DeleteRepo` cleanup.
@@ -528,6 +579,7 @@ Per `docs/testing.md` (behavior-driven policy, anti-over-mocking real seams, Tie
 | `lotan/supervisor-server-actions` | Three-tier incident autonomy with approval-gated Tier 1 remediation by default | `SpecRefs` in `IT-HUB-25` |
 | `lotan/supervisor-server-actions` | Pluggable maintenance silence suppression and quiet-hours notification holding | `SpecRefs` in `IT-HUB-25` |
 | `lotan/supervisor-server-actions` | Reusable server-side NotifierPlugin plane with SSRF protection | `SpecRefs` in `IT-HUB-25` |
+| `lotan/supervisor-server-actions` | Blast-radius correlation, automatic recent-change correlation, postmortem toil loop, and watcher self-monitoring | `SpecRefs` in `IT-HUB-25` |
 | `lotan/supervisor-server-actions` | Authenticated incident, check, and watcher-runner HTTP/SSE APIs | `SpecRefs` in `IT-HUB-25` |
 | `lotan/configuration` | Trusted server-side watcher and notifier configuration with fail-closed validation | `SpecRefs` in `IT-HUB-25`, `IT-SUP-15` |
 | `lotan/cli` | Standalone no-server watcher execution and hub-connected runner CLI | `SpecRefs` in `IT-SUP-15`, `IT-HUB-25` |

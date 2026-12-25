@@ -2,7 +2,7 @@
 
 ### Requirement: Hub dashboard Incidents tab and incident-remediate approval cards
 
-The embedded Hub Web UI SHALL add a repository `Incidents` tab (`RepoPage`) backed by the incident and check HTTP APIs and live `ChangeIncidents` SSE updates, displaying patrol check health, failure streaks, maintenance suppression badges, filterable incidents, incident event/action timelines, and role-gated Resolve, Suppress, and Run Check actions. Pending `hub_approvals` cards of `kind = "incident-remediate"` SHALL render alongside pending PR and deploy approval cards with service, incident summary, playbook name, allowlisted parameters, runbook reference, and Approve/Reject controls, satisfying WCAG 2.2 AA across dark/light themes and desktop/mobile viewports with zero console errors.
+The embedded Hub Web UI SHALL add a repository `Incidents` tab (`RepoPage`) backed by the incident and check HTTP APIs and live `ChangeIncidents` SSE updates, displaying patrol check health, runner-offline status alerts, failure streaks, maintenance suppression badges, filterable incidents with parent/child blast-radius grouping, incident event/action timelines with correlated recent changes and postmortem bead links, and role-gated Resolve, Suppress, and Run Check actions. Pending `hub_approvals` cards of `kind = "incident-remediate"` SHALL render alongside pending PR and deploy approval cards with service, incident summary, playbook name, allowlisted parameters, runbook reference, and Approve/Reject controls, satisfying WCAG 2.2 AA across dark/light themes and desktop/mobile viewports with zero console errors.
 
 #### Scenario: Repository Incidents tab renders live check health, incident timeline, and operator resolve/suppress/run-check controls with SSE refresh
 
