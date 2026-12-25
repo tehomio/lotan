@@ -120,6 +120,87 @@ func TestTheHubClaimRouteAcceptsTheNonceTheControllerDispatched(t *testing.T) {
 	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Operator claims and release pull request merges read the holds at that moment
+// P3-3: When a 409 claim refusal records claim_held and the hold lifts before
+// the controller ticks (even past ReleaseOperatorClaimTimeout), awaitClaim reads
+// claim_held, returns the step to pending once the job completes, and
+// re-dispatches with a fresh nonce instead of failing with 'no job claimed'.
+func TestTheHubClaimRefusalWritesClaimHeldAndControllerRedispatchesWithoutActiveHold(t *testing.T) {
+	g := newRCRig(t, strings.Replace(lotanControl, `"databaseRollback"`, `"operatorSteps":[{"target":"tf/vault-prod","after":"merge"}],"databaseRollback"`, 1))
+	run := g.attach(t)
+	for range 10 {
+		if g.f.count("dispatch") > 0 {
+			break
+		}
+		g.clk.t = g.clk.t.Add(time.Minute)
+		g.tick(t)
+	}
+	if len(g.f.inputs) != 1 {
+		t.Fatalf("calls = %v, want the operator workflow dispatched once", g.f.calls)
+	}
+	in1 := g.f.inputs[0]
+	op1 := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	firstNonceHash, _ := stepDetail(t, op1)[hubserver.ReleaseStepNonceHashKey].(string)
+	if firstNonceHash == "" {
+		t.Fatalf("first dispatch has empty nonce_hash")
+	}
+
+	// Brief hold arrives, the dispatched job's claim hits 409 and records claim_held,
+	// then the hold lifts before the controller ever ticks.
+	base := g.hub(t)
+	stepURL := base + "/api/v1/release-steps/" + in1["step_id"]
+	setPersonHold(t, g, false, true)
+	if code, body := rcCall(t, http.MethodPost, stepURL+"/claim", "oidc", `{"nonce":"`+in1["nonce"]+`"}`); code != http.StatusConflict {
+		t.Fatalf("claim while held = %d %v, want 409", code, body)
+	}
+	if held, _ := stepDetail(t, g.steps(t, run.RunID, 1)["operator:tf/vault-prod"])[hubserver.ReleaseStepClaimHeldKey].(string); held == "" {
+		t.Fatalf("step detail missing %q after 409 claim refusal", hubserver.ReleaseStepClaimHeldKey)
+	}
+	setPersonHold(t, g, false, false)
+
+	// The refused job completes; advance past the 15m claim timeout with NO hold set.
+	g.f.setWorkflowRuns(rcTevel, rcOperatorWF, github.WorkflowRun{
+		DatabaseID: 555, Event: "workflow_dispatch", Status: "completed", Conclusion: "failure", CreatedAt: g.clk.now(),
+	})
+	g.clk.t = g.clk.t.Add(hubsupervisor.ReleaseOperatorClaimTimeout + 5*time.Minute)
+	g.tick(t)
+
+	// awaitClaim must read claim_held, reset dispatched -> pending, and NOT fail the step.
+	opPending := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	if opPending.Status != hubstore.ReleaseStepPending {
+		t.Fatalf("operator step after claim_held tick = %s (%s), want pending", opPending.Status, opPending.DetailJSON)
+	}
+	if d := stepDetail(t, opPending); d[hubserver.ReleaseStepClaimHeldKey] != nil || d[hubserver.ReleaseStepNonceHashKey] != nil || d["failure"] != nil {
+		t.Fatalf("pending step detail = %v, want claim_held, nonce_hash, and failure cleared", d)
+	}
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunMerging {
+		t.Fatalf("run = %s after claim_held reset, want merging (not needs_human)", got.State)
+	}
+
+	// Next tick re-dispatches with a fresh nonce; the fresh job claims and succeeds.
+	g.clk.t = g.clk.t.Add(time.Minute)
+	g.tick(t)
+	if len(g.f.inputs) != 2 {
+		t.Fatalf("dispatches = %d (%v), want 2", len(g.f.inputs), g.f.calls)
+	}
+	in2 := g.f.inputs[1]
+	if in2["nonce"] == "" || in2["nonce"] == in1["nonce"] {
+		t.Fatalf("second dispatch nonce = %q, want fresh nonce different from %q", in2["nonce"], in1["nonce"])
+	}
+	op2 := g.steps(t, run.RunID, 1)["operator:tf/vault-prod"]
+	secondNonceHash, _ := stepDetail(t, op2)[hubserver.ReleaseStepNonceHashKey].(string)
+	if op2.Status != hubstore.ReleaseStepDispatched || secondNonceHash == "" || secondNonceHash == firstNonceHash {
+		t.Fatalf("redispatched step = %s (nonce_hash=%q), want dispatched with fresh nonce_hash", op2.Status, secondNonceHash)
+	}
+	if code, body := rcCall(t, http.MethodPost, stepURL+"/claim", "oidc", `{"nonce":"`+in2["nonce"]+`"}`); code != http.StatusOK {
+		t.Fatalf("claim with fresh nonce = %d %v, want 200", code, body)
+	}
+	if code, body := rcCall(t, http.MethodPost, stepURL+"/result", "oidc", `{"status":"succeeded","summary":"applied"}`); code != http.StatusOK {
+		t.Fatalf("succeeded report = %d %v, want 200", code, body)
+	}
+	g.until(t, run.RunID, hubstore.ReleaseRunQualifying, 5)
+}
+
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A failed release retries at most twice before a human decides
 // @spec-drift-reviewed: lotan-cxpa7.19
 func TestReleaseRunRoutesResumeIntoARetryAndRefuseStaleSteering(t *testing.T) {

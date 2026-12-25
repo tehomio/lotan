@@ -260,7 +260,7 @@ func TestReleaseControlPinsCheckedFixPRHead(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A lost card is rebuilt and the wait for Flux is bounded
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A stopped release run always has a card
 // P3-4: Staged-monorepo rollout with no instance pin PR waits ReleaseMergeWaitTimeout
 // (excluding held time), then fails with stopMergeStuck, moves to needs_human, and emits WakeReleaseNeedsHuman.

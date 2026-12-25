@@ -577,7 +577,8 @@ func TestReleaseControlStopsForAPersonWhenARolloutOrRollbackPRCannotMerge(t *tes
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A person's hold stands and a cancelled run's freeze can be undone
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run never takes over a person's hold or leaves a freeze behind
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#A release run stops at once when a person cancels or resumes it
 // P3-1: Cancelling a soaking run concurrently before/between freezeForRun and saveRun
 // leaves no new release_hold and no newly frozen queued plans behind.
 func TestReleaseControlCancelDuringFailureLeavesNoNewFreezeOrHold(t *testing.T) {

@@ -420,7 +420,8 @@ func TestReleaseControlRollbackResumeSurvivesLockAndStoreError(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Held time is not counted and a resume restarts a failed rollback
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Persisted release runs that survive restarts
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#An admin can always leave a release run, plan or freeze
 // P3-2: A failed forward step whose HandledAt was lost (crash right after saveRun)
 // is restarted on admin Resume instead of re-handling the same failure.
 func TestReleaseControlResumeRestartsForwardStepWhenHandledAtMissing(t *testing.T) {
@@ -443,12 +444,14 @@ func TestReleaseControlResumeRestartsForwardStepWhenHandledAtMissing(t *testing.
 	if _, err := g.c.Resume(ctx, run.RunID, false, adminActor); err != nil {
 		t.Fatal(err)
 	}
-	g.clk.t = g.clk.t.Add(time.Minute)
-	g.tick(t)
-	if got := g.run(t, run.RunID); got.State == hubstore.ReleaseRunNeedsHuman {
-		t.Fatalf("run = %s after resume with missing handled_at, want step restarted and advancing", got.State)
+	if got := g.run(t, run.RunID); got.State != hubstore.ReleaseRunRollingOut {
+		t.Fatalf("run = %s right after resume, want rolling_out", got.State)
 	}
-	if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status == hubstore.ReleaseStepFailed {
-		t.Fatalf("rollout step = %s, want restarted (not failed)", st.Status)
+	g.until(t, run.RunID, hubstore.ReleaseRunSoaking, 10)
+	if st := g.steps(t, run.RunID, 1)["rollout"]; st.Status != hubstore.ReleaseStepSucceeded {
+		t.Fatalf("rollout step = %s, want succeeded after resume", st.Status)
+	}
+	if g.f.count("merge "+rcTevel+"#3598") != 1 {
+		t.Fatalf("calls = %v, want rollout companion PR merged once", g.f.calls)
 	}
 }
