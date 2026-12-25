@@ -200,6 +200,21 @@ invalid-release-run-state`) until an admin cancels it.
   bead per try; after 2 failed tries the run asks a person. A merge needs a
   passing combined-change review when a sync had conflicts, both sides changed
   the same package, or either side changed a risk path.
+- **Qualification and release PR.** Under release control, the hub reads
+  `rc_qualify_workflow` (default `rc_qualify.yml` for `versioned-artifact`) at
+  `main`'s tip (the `main` CI step's head) through its server forge instead of
+  requiring a hub token in GitHub. It counts only a completed `push` or
+  `workflow_dispatch` run on the default branch whose `rc_sandbox_layer1` and
+  `rc_attest` jobs succeeded, records failed runs as failed, and reads
+  `database_rollback` (`proven`/`unproven`, default `unproven`) from the
+  `rc-sandbox-report` artifact; it records the qualification with the plan id
+  (adopting an existing non-waived row at that SHA) and never overwrites waived
+  rows (`POST .../release-qualifications` remains for manual or other posting).
+  A Release Please PR is accepted on its own `head_sha` qualification or on a
+  passed qualification of its `base_sha` when that base is `main`'s tip and the
+  PR changes only `.release-please-manifest.json` and the changelog resolved
+  from `release-please-config.json` at the base commit; anything else fails
+  closed. Superseding prior qualifications happens only against a qualified SHA.
 
 ## Rollout, soak and failure
 
@@ -218,7 +233,12 @@ invalid-release-run-state`) until an admin cancels it.
   passing GitHub error after a long hold is waited out. The hub also waits at
   most that hour for Flux's tag-only PR of the new version (held time again
   not counted); without it the rollout step fails and the run stops for a
-  person with a card. A blanket deploy
+  person with a card. When a verified tag-only Flux PR is ready (not draft, not
+  conflicting, not checks-held) and still has no checks after a 1-minute grace
+  (`ReleaseFluxChecksGrace`), the hub pushes one empty commit to its branch via
+  the Git Data API (no force) to start checks — at most once per PR, recorded on
+  the step before pushing so restarts and resumes never push a second one —
+  while the 1-hour `ReleaseMergeWaitTimeout` remains the fallback. A blanket deploy
   grant never deploys while `release_hold` is set, so it cannot deploy
   around the freeze a failed soak sets.
 - **Operator steps** run only as the configured workflow, dispatched on the
@@ -431,10 +451,11 @@ approval, then an attach refused after the approval (409) and by another
 repository's supervisor (403), both audited; the planned merge in
 `patch-only` while an unplanned capability PR stays refused; the supervisor's
 review, soak and resume limits and the claim route refusing hub and forged
-tokens; the release PR merged on the plan's authority and the published
-release; the rollout through Flux's tag-only PR in the GitOps repository, with
-a restart in the middle that reports the new version and repeats no step; a
-soak the supervisor fails, the rollback through a revert PR made from the
+tokens; the release PR merged on the plan's authority (with `rc_qualify` ingestion and
+the base-commit release PR gate) and the published release; the rollout
+through Flux's tag-only PR in the GitOps repository (including the empty-commit
+check trigger), with a restart in the middle that reports the new version and
+repeats no step; a soak the supervisor fails, the rollback through a revert PR made from the
 GitOps mirror and verified by a restart on the old version; the run's fix PR
 merged through its hold and attempt 2 (a new qualification, release PR and
 rollout); a healthy soak and the operator step after it, claimed exactly once
