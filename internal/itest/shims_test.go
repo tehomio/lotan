@@ -49,11 +49,13 @@ import (
 
 // shimHandlers maps a tool name to its handler.
 var shimHandlers = map[string]func(*shimIO) int{
-	"bd":  bdShim,
-	"gh":  ghShim,
-	"pi":  piShim,
-	"agy": agyShim,
-	"hc":  hcShim,
+	"bd":        bdShim,
+	"gh":        ghShim,
+	"pi":        piShim,
+	"agy":       agyShim,
+	"hc":        hcShim,
+	"systemctl": systemctlShim,
+	"launchctl": launchctlShim,
 }
 
 // ShimCall is one recorded invocation.
@@ -549,6 +551,35 @@ func bdShim(s *shimIO) int {
 			b.Labels = slices.DeleteFunc(b.Labels, func(l string) bool { return l == pos[2] })
 			if pos[0] == "add" {
 				b.Labels = append(b.Labels, pos[2])
+			}
+			return 0
+		case "dep":
+			if len(pos) != 3 || (pos[0] != "add" && pos[0] != "remove") {
+				return s.unsupported()
+			}
+			b := st.find(pos[1])
+			if b == nil {
+				return s.fail("no issue found matching %q", pos[1])
+			}
+			target := pos[2]
+			if pos[0] == "remove" {
+				if b.Parent == target {
+					b.Parent = ""
+				}
+				b.Dependencies = slices.DeleteFunc(b.Dependencies, func(d beads.Dependency) bool {
+					return depTarget(d) == target
+				})
+				return 0
+			}
+			kind := cmp.Or(flags["type"], beads.BlockingDependency)
+			if kind == bdParentChild {
+				b.Parent = target
+				return 0
+			}
+			if !slices.ContainsFunc(b.Dependencies, func(d beads.Dependency) bool {
+				return depTarget(d) == target && depType(d) == kind
+			}) {
+				b.Dependencies = append(b.Dependencies, beads.Dependency{IssueID: b.ID, DependsOnID: target, Type: kind})
 			}
 			return 0
 		case "config":
@@ -1397,6 +1428,86 @@ func (st *HcState) find(ref string) *HcTerminal {
 func splitLabel(arg string) (string, string, bool) {
 	k, v, ok := strings.Cut(arg, "=")
 	return k, v, ok && k != ""
+}
+
+// ServiceMgrState is the persisted state of the systemctl and launchctl shims.
+type ServiceMgrState struct {
+	Calls []ShimCall `json:"calls"`
+}
+
+// systemctlShim answers the systemctl --user verbs internal/service sends
+// during install, uninstall, status and refresh. Any other verb (including
+// stop and restart) is recorded and rejected with exit 1.
+func systemctlShim(s *shimIO) int {
+	return runLocked(s, func(st *ServiceMgrState) int {
+		st.Calls = append(st.Calls, s.call())
+		if len(s.args) < 2 || s.args[0] != "--user" {
+			return s.unsupported()
+		}
+		switch s.args[1] {
+		case "show-environment", "daemon-reload":
+			if len(s.args) != 2 {
+				return s.unsupported()
+			}
+			return 0
+		case "enable":
+			if len(s.args) == 3 || (len(s.args) == 4 && s.args[2] == "--now") {
+				return 0
+			}
+			return s.unsupported()
+		case "disable":
+			if len(s.args) == 4 && s.args[2] == "--now" {
+				return 0
+			}
+			return s.unsupported()
+		case "is-enabled":
+			if len(s.args) != 3 {
+				return s.unsupported()
+			}
+			_, _ = io.WriteString(s.stdout, "enabled\n")
+			return 0
+		case "is-active":
+			if len(s.args) != 3 {
+				return s.unsupported()
+			}
+			_, _ = io.WriteString(s.stdout, "active\n")
+			return 0
+		default:
+			return s.unsupported()
+		}
+	})
+}
+
+// launchctlShim answers the launchctl verbs internal/service sends during
+// install, uninstall and status. Any other verb (including kickstart) is
+// recorded and rejected with exit 1.
+func launchctlShim(s *shimIO) int {
+	return runLocked(s, func(st *ServiceMgrState) int {
+		st.Calls = append(st.Calls, s.call())
+		if len(s.args) == 0 {
+			return s.unsupported()
+		}
+		switch s.args[0] {
+		case "bootout":
+			if len(s.args) != 2 {
+				return s.unsupported()
+			}
+			return 0
+		case "bootstrap":
+			if len(s.args) != 3 {
+				return s.unsupported()
+			}
+			return 0
+		case "print":
+			if len(s.args) != 2 {
+				return s.unsupported()
+			}
+			_, _ = io.WriteString(s.stdout, "state = running\n")
+			return 0
+		default:
+			return s.unsupported()
+		}
+	})
 }
 
 // hcShim answers the hc verbs herdrcore.CLI sends (internal/herdrcore

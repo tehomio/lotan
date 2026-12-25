@@ -788,6 +788,7 @@ transient_patterns = ["429", "rate limit", "rate-limit", "timeout", "temporary f
 
 [supervisor.vault]
 enabled = false
+local_renew_in_hub_mode = false   # default false: hub-mode supervisor lets lotan-server own Vault renewal
 address = ""                      # "" = VAULT_ADDR; https, or loopback http; never a token
 token_file = ""                   # "" = VAULT_TOKEN, then ~/.vault-token; a path, "~/" expanded
 renew_interval_minutes = 10       # 1..1440
@@ -1382,7 +1383,21 @@ The `agy` driver passes the list as `session/new` `mcpServers` (ACP `stdio`
 entries with `args` and `env`, `http`/`sse` entries with `headers`), resolving
 `env_from` and `headers_from` from the supervisor's environment at each harness
 start; an unset host variable is left out, and every resolved value is
-redacted from the harness stderr the runner logs.
+redacted from the harness stderr the runner logs. When `mcp_health_interval_seconds`
+is positive (default `300`, `30..3600`, `0` disables), the runner periodically probes
+each configured MCP server; two consecutive failures open a `supervisor-mcp-unhealthy`
+escalation (automatically pruned on recovery), and wakes targeting an unhealthy MCP
+server reply with `SupervisorAck{outcome: "skipped", reason: "mcp-server-unhealthy:<name>"}`
+so `lotan-server` can track wake health and escalate after consecutive skips.
+
+**Host operational settings and `lotan service refresh`.** Fleet targets may deliver
+allowlisted non-secret operational tuning keys (such as `disk.gocache_max_gib`, range
+`0.5..500`) to `~/.lotan/config.toml` atomically (`0600`, re-validated by
+`config.ValidateUserGlobalConfig`; unknown, out-of-range, and secret keys are refused).
+`lotan service refresh [TARGET...|--all] [--json]` re-renders `0600` `service.env`
+(and macOS LaunchAgent plists) without stopping running worker panes, and `lotan update`
+invokes it automatically after a binary swap (warning without rolling back if the user
+service manager is unavailable).
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is

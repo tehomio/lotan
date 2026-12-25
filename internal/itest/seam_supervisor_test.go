@@ -1116,6 +1116,35 @@ client_secret_env = "ITEST_OIDC_SECRET"
 		t.Fatal(err)
 	}
 	leaks("runtime-state.json", string(raw))
+
+	// Hub-mode supervisorrun disables local [supervisor.vault] renewal by default
+	// (local_renew_in_hub_mode = false) so only lotan-server renews Vault.
+	s := w.StartServer()
+	w.userConfig(`[server]
+enabled = true
+address = "` + s.Addr + `"
+token_file = "` + s.TokenFile + `"
+admin_token_file = "` + s.TokenFile + `"
+
+[supervisor.vault]
+enabled = true
+address = "` + vault.URL + `"
+token_file = "` + tokenFile + `"
+`)
+	lookupsBefore, renewalsBefore := vault.Counts()
+	pHub := w.startSupervisor("sup-hub-vault", w.Repo)
+	WaitFor(t, supStepTimeout, "hub-mode supervisor to connect to lotan-server", func() bool {
+		var list hubpb.SupervisorList
+		hubGet(t, s, "/api/v1/supervisors", &list)
+		return slices.ContainsFunc(list.GetSupervisors(), func(info *hubpb.SupervisorInfo) bool {
+			return info.GetSupervisorId() == "sup-hub-vault"
+		})
+	})
+	if lookupsAfter, renewalsAfter := vault.Counts(); lookupsAfter != lookupsBefore || renewalsAfter != renewalsBefore {
+		t.Errorf("hub-mode supervisor performed local Vault calls (lookups %d->%d, renewals %d->%d), want disabled by default when local_renew_in_hub_mode=false",
+			lookupsBefore, lookupsAfter, renewalsBefore, renewalsAfter)
+	}
+	pHub.terminate()
 }
 
 // ---- IT-SUP-09 --------------------------------------------------------------
@@ -1509,6 +1538,18 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	WaitFor(t, supStepTimeout, "the hub to count 2 triaging and 0 open escalations", func() bool {
 		open, triaging, ok := hubSupervisorCounts(t, s, id)
 		return ok && open == 0 && triaging == 2
+	})
+	// Verify the thin supervisor returned structured SupervisorAck{outcome:"ok"}
+	// on SupervisorConnect wakes, advancing wakes_delivered on the hub.
+	WaitFor(t, supStepTimeout, "the hub to report wakes_delivered >= 2 for "+id, func() bool {
+		var list hubpb.SupervisorList
+		hubGet(t, s, "/api/v1/supervisors", &list)
+		for _, info := range list.GetSupervisors() {
+			if info.GetSupervisorId() == id && info.GetWakesDelivered() >= 2 {
+				return true
+			}
+		}
+		return false
 	})
 	res := w.lotan(w.Repo, "supervisor", "escalation", "list", "--disposition", "triaging", "--json")
 	if res.Code != 0 || !strings.Contains(res.Stdout, extendID) || !strings.Contains(res.Stdout, escalateID) {

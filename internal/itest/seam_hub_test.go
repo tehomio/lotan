@@ -35,6 +35,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -877,6 +878,101 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 
 	worker.Stop()
 	s.Stop()
+
+	t.Run("host-config-and-service-refresh", func(t *testing.T) {
+		runITHub03HostConfigAndServiceRefresh(t, ctx)
+	})
+}
+
+func runITHub03HostConfigAndServiceRefresh(t *testing.T, ctx context.Context) {
+	e := NewEnv(t)
+	// 1. User-global ~/.lotan/config.toml (0600) surfaces disk.gocache_max_gib
+	// via `lotan --json config`, while a group-readable (0644) config.toml is
+	// refused fail-closed.
+	cfgPath := filepath.Join(e.Home, ".lotan", "config.toml")
+	writeFile(t, cfgPath, "[disk]\ngocache_max_gib = 24\n", 0o600)
+	res := e.Lotan(ctx, "--json", "config")
+	if res.Code != 0 || !strings.Contains(res.Stdout, `"gocache_max_gib": 24`) {
+		t.Fatalf("lotan --json config: exit %d\nstdout: %s\nstderr: %s\nwant gocache_max_gib: 24", res.Code, res.Stdout, res.Stderr)
+	}
+	if err := os.Chmod(cfgPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.Lotan(ctx, "--json", "config"); res.Code == 0 {
+		t.Fatalf("lotan --json config accepted group-readable 0644 %s, want refusal", cfgPath)
+	}
+	if err := os.Chmod(cfgPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. lotan service refresh re-renders 0600 service.env (or launchd plist
+	// on darwin) with the updated PATH without stopping or restarting the
+	// running service.
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return
+	}
+	mgrTool := "systemctl"
+	if runtime.GOOS == "darwin" {
+		mgrTool = "launchctl"
+	}
+	e.InstallShim(mgrTool, &ServiceMgrState{})
+
+	if res := e.Lotan(ctx, "service", "install"); res.Code != 0 {
+		t.Fatalf("lotan service install: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	pathsRes := e.Lotan(ctx, "--json", "config", "--paths")
+	var paths struct {
+		RepoKey string `json:"repo_key"`
+	}
+	if pathsRes.Code != 0 || json.Unmarshal([]byte(pathsRes.Stdout), &paths) != nil || paths.RepoKey == "" {
+		t.Fatalf("lotan --json config --paths = %d %s", pathsRes.Code, pathsRes.Stdout)
+	}
+	envFile := filepath.Join(e.Home, ".lotan", "repos", paths.RepoKey, "service.env")
+	if runtime.GOOS == "darwin" {
+		envFile = filepath.Join(e.Home, "Library", "LaunchAgents", "io.tehom.lotan.drain."+paths.RepoKey+".plist")
+	}
+
+	refreshedBin := filepath.Join(e.Root, "refreshed-bin")
+	if err := os.MkdirAll(refreshedBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	beforeRaw, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read %s after install: %v", envFile, err)
+	}
+	if strings.Contains(string(beforeRaw), refreshedBin) {
+		t.Fatalf("%s already contains %s before refresh:\n%s", envFile, refreshedBin, beforeRaw)
+	}
+	var beforeMgr ServiceMgrState
+	e.ReadShimState(mgrTool, &beforeMgr)
+
+	e.Setenv("PATH", refreshedBin+string(os.PathListSeparator)+e.Getenv("PATH"))
+	res = e.Lotan(ctx, "service", "refresh", "--json")
+	if res.Code != 0 {
+		t.Fatalf("lotan service refresh --json: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	if runtime.GOOS == "linux" {
+		fi, err := os.Stat(envFile)
+		if err != nil {
+			t.Fatalf("stat %s: %v", envFile, err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Errorf("%s mode = %04o, want 0600", envFile, perm)
+		}
+	}
+	afterRaw, err := os.ReadFile(envFile)
+	if err != nil || !strings.Contains(string(afterRaw), refreshedBin) {
+		t.Errorf("%s after refresh = %q (%v), want updated PATH carrying %s", envFile, afterRaw, err, refreshedBin)
+	}
+	var afterMgr ServiceMgrState
+	e.ReadShimState(mgrTool, &afterMgr)
+	for _, call := range afterMgr.Calls[len(beforeMgr.Calls):] {
+		joined := strings.Join(call.Args, " ")
+		if strings.Contains(joined, "stop") || strings.Contains(joined, "restart") ||
+			strings.Contains(joined, "bootout") || strings.Contains(joined, "kickstart") {
+			t.Errorf("lotan service refresh stopped/restarted the service via %s %q", mgrTool, joined)
+		}
+	}
 }
 
 // hubLifecycle is the scenario repositories' .lotan/adapters/lifecycle.toml:
@@ -1386,6 +1482,172 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	}
 	if !slices.Equal(writes, []string{"close " + hubRun}) {
 		t.Errorf("tracker writes through the worker's bd = %q, want only the completed run's agent closing %s", writes, hubRun)
+	}
+	loop.Stop()
+	s.Stop()
+
+	t.Run("locks", func(t *testing.T) {
+		runITHub02LocksMutualExclusionAndAPI(t)
+	})
+}
+
+func runITHub02LocksMutualExclusionAndAPI(t *testing.T) {
+	const (
+		lockA    = "app-lock-a"
+		lockB    = "app-lock-b"
+		unlocked = "app-free"
+		lockKey  = "tf-homelab"
+	)
+	e := NewEnv(t)
+	dolt := StartDolt(t,
+		DoltIssue{ID: lockA, Title: "Apply TF A", Priority: 1, Labels: []string{"lock:" + lockKey}},
+		DoltIssue{ID: lockB, Title: "Apply TF B", Priority: 1, Labels: []string{"lock:" + lockKey}},
+		DoltIssue{ID: unlocked, Title: "Unrelated task", Priority: 1},
+	)
+	p := 1
+	var mine []BdBead
+	for _, id := range []string{lockA, lockB, unlocked} {
+		mine = append(mine, BdBead{Record: beads.Record{
+			ID: id, Title: id, Status: beads.StatusInProgress, IssueType: "task", Priority: &p,
+		}, Assignee: "lotan-hub"})
+	}
+	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: mine})
+
+	deployScript := filepath.Join(e.Root, "deploy-tf")
+	writeFile(t, deployScript, "#!/bin/sh\nexit 0\n", 0o700)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[deploy]
+default_adapter = "tf"
+
+[deploy.adapters.tf]
+command = [%q]
+timeout = "30s"
+lock_key = %q
+lock_ttl = "30s"
+`, deployScript, lockKey), 0o600)
+
+	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg, "--dispatch-interval", "100ms")
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+	workerToken := mintWorkerToken(t, s, "w-locks", hubRepoName)
+	supToken := func() string {
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, map[string]any{"name": "sup-locks", "role": "supervisor", "repos": []string{hubRepoName}})
+		var minted struct {
+			Token string `json:"token"`
+		}
+		if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil || minted.Token == "" {
+			t.Fatalf("mint supervisor token = %d %s", code, body)
+		}
+		return minted.Token
+	}()
+
+	tokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, tokenFile, workerToken+"\n", 0o600)
+	agentDir := filepath.Join(e.Root, "agent")
+	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt, MaxPanes: 2,
+		WorkerCommand: []string{leaseAgent(e, agentDir)}}.configure()
+	installLifecycle(e)
+	hubLoop{e: e, Interval: "0.2"}.start("lotan loop (worker)")
+	waitClient(t, s, "the locks worker to register", func(c *hubpb.ClientInfo) bool { return c.GetMode() == "worker" })
+
+	for _, id := range []string{lockA, lockB, unlocked} {
+		if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: id}); code != http.StatusCreated {
+			t.Fatalf("POST %s/drains %s = %d %s, want 201", hubRepoPath, id, code, body)
+		}
+	}
+
+	// Work-conserving mutual exclusion: unlocked and exactly one of lockA/lockB
+	// lease concurrently, while the second lock:tf-homelab bead waits.
+	leaseWith(t, s, unlocked, 1, "active", "")
+	var firstLocked, secondLocked string
+	WaitFor(t, hubWait, "one of the locked beads to be leased", func() bool {
+		if len(leasesOf(t, s, lockA)) > 0 {
+			firstLocked, secondLocked = lockA, lockB
+			return true
+		}
+		if len(leasesOf(t, s, lockB)) > 0 {
+			firstLocked, secondLocked = lockB, lockA
+			return true
+		}
+		return false
+	})
+	firstLease := leaseWith(t, s, firstLocked, 1, "active", "")
+	WaitFor(t, hubWait, "the worker to start "+firstLocked+" and "+unlocked, func() bool {
+		return agentStarted(agentDir, firstLocked) && agentStarted(agentDir, unlocked)
+	})
+	if got := leasesOf(t, s, secondLocked); len(got) != 0 {
+		t.Fatalf("second locked bead %s was leased concurrently with %s: %v", secondLocked, firstLocked, got)
+	}
+
+	// GET /api/v1/locks: admin and repo-scoped supervisor see the live lock;
+	// worker token is refused 403.
+	type lockListResp struct {
+		Locks []struct {
+			LockKey   string `json:"lockKey"`
+			OwnerKind string `json:"ownerKind"`
+			OwnerID   string `json:"ownerId"`
+			HubRepoID string `json:"hubRepoId"`
+		} `json:"locks"`
+	}
+	getLocks := func(token, query string) (int, lockListResp) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, "/api/v1/locks"+query, token, nil)
+		var out lockListResp
+		if code == http.StatusOK {
+			if err := json.Unmarshal(body, &out); err != nil {
+				t.Fatalf("decode GET /api/v1/locks: %v (%s)", err, body)
+			}
+		}
+		return code, out
+	}
+	if code, _ := getLocks(workerToken, ""); code != http.StatusForbidden {
+		t.Errorf("worker GET /api/v1/locks = %d, want 403", code)
+	}
+	for _, tok := range []string{s.Token, supToken} {
+		code, list := getLocks(tok, "?hub_repo_id="+hubRepoName)
+		if code != http.StatusOK || len(list.Locks) != 1 || list.Locks[0].LockKey != lockKey ||
+			list.Locks[0].OwnerKind != "lease" || list.Locks[0].OwnerID != firstLease.GetLeaseId() || list.Locks[0].HubRepoID != hubRepoName {
+			t.Fatalf("GET /api/v1/locks = %d %+v, want 1 live lease lock %s owned by %s", code, list, lockKey, firstLease.GetLeaseId())
+		}
+	}
+
+	// Deploy adapter sharing lock_key refuses 409 lock-held while the lease holds it.
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", s.Token, map[string]any{"adapter": "tf", "deploySha": mainSHA}); code != http.StatusConflict || gateError(body) != "lock-held" {
+		t.Fatalf("POST deploy while lease holds %s = %d %s, want 409 lock-held", lockKey, code, body)
+	}
+
+	// Complete firstLocked -> lock released -> secondLocked leases and completes.
+	writeFile(t, filepath.Join(agentDir, "finish-"+unlocked), "", 0o600)
+	writeFile(t, filepath.Join(agentDir, "finish-"+firstLocked), "", 0o600)
+	leaseWith(t, s, firstLocked, 1, "released", "completed")
+	leaseWith(t, s, secondLocked, 1, "active", "")
+	WaitFor(t, hubWait, "the worker to start "+secondLocked, func() bool { return agentStarted(agentDir, secondLocked) })
+	writeFile(t, filepath.Join(agentDir, "finish-"+secondLocked), "", 0o600)
+	leaseWith(t, s, secondLocked, 1, "released", "completed")
+
+	WaitFor(t, hubWait, "hub_locks to clear after both locked beads finish", func() bool {
+		code, list := getLocks(s.Token, "")
+		return code == http.StatusOK && len(list.Locks) == 0
+	})
+
+	// TTL expiry reclaim: a stale lock row whose ExpiresAt is in the past is
+	// hidden from GET /api/v1/locks and reclaimed by POST /deploy.
+	st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
+	if err != nil {
+		t.Fatalf("open hub store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	past := time.Now().UTC().Add(-2 * time.Minute)
+	if ok, _, err := st.AcquireLock(t.Context(), hubstore.Lock{
+		LockKey: lockKey, OwnerKind: "deploy", OwnerID: "stale-job", HubRepoID: hubRepoName,
+		AcquiredAt: past.Add(-time.Minute), ExpiresAt: past,
+	}); err != nil || !ok {
+		t.Fatalf("seed expired lock: ok=%v err=%v", ok, err)
+	}
+	if code, list := getLocks(s.Token, ""); code != http.StatusOK || len(list.Locks) != 0 {
+		t.Errorf("GET /api/v1/locks with only expired lock = %d %+v, want empty", code, list)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", s.Token, map[string]any{"adapter": "tf", "deploySha": mainSHA}); code != http.StatusOK {
+		t.Fatalf("POST deploy reclaiming expired lock = %d %s, want 200", code, body)
 	}
 }
 
@@ -2237,11 +2499,16 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 		RegressionBead: "lotan-5k1e",
 	})
 	const (
-		epic      = "app-5"
-		preMerge  = "app-5.1"
-		postMerge = "app-5.2"
-		dependent = "app-5.3"
-		epicRef   = "epic/" + epic
+		epic           = "app-5"
+		preMerge       = "app-5.1"
+		postMerge      = "app-5.2"
+		dependent      = "app-5.3"
+		epicRef        = "epic/" + epic
+		choreEpic      = "app-6"
+		chorePre       = "app-6.1"
+		choreChild     = "app-6.2"
+		downstreamEpic = "app-7"
+		choreEpicRef   = "epic/" + choreEpic
 	)
 	e := NewEnv(t)
 	dolt := StartDolt(t,
@@ -2249,6 +2516,10 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 		DoltIssue{ID: preMerge, Title: "Build the service", Parent: epic, Priority: 1},
 		DoltIssue{ID: postMerge, Title: "Enable the main-only workflow", Parent: epic, Priority: 1, Labels: []string{"post-merge"}},
 		DoltIssue{ID: dependent, Title: "Pin the main-built digest", Parent: epic, Priority: 1, Blockers: []string{postMerge}},
+		DoltIssue{ID: choreEpic, Title: "Ship the chore epic", IssueType: "epic", Priority: 1},
+		DoltIssue{ID: chorePre, Title: "Pre-merge work for chore epic", Parent: choreEpic, Priority: 1, Status: "closed"},
+		DoltIssue{ID: choreChild, Title: "Sync Miro board after merge", Parent: choreEpic, Priority: 1, Labels: []string{"post-merge-chore"}},
+		DoltIssue{ID: downstreamEpic, Title: "Downstream epic waiting on chore epic", IssueType: "epic", Priority: 1, Blockers: []string{choreEpic}},
 	)
 	// The worker's own bd holds each bead as the hub claims it.
 	p := 1
@@ -2381,6 +2652,45 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	})
 	if prs := gh.pullsOf(epicRef); len(prs) != 1 {
 		t.Errorf("pull requests from %s = %+v, want the one integration PR, never a second over the kept branch", epicRef, prs)
+	}
+
+	// 4. post-merge-chore vs blocking post-merge: an epic whose only remaining
+	// child carries post-merge-chore withholds it until the integration PR
+	// merges, then detaches it as discovered-from and closes the parent epic
+	// immediately so the downstream epic unblocks.
+	e.run(up, "git", "checkout", "--quiet", "-b", choreEpicRef, "origin/main")
+	writeFile(t, filepath.Join(up, "chore-service.txt"), "chore\n", 0o644)
+	e.run(up, "git", "add", "chore-service.txt")
+	e.run(up, "git", "commit", "--quiet", "-m", "feat: build the chore service")
+	e.run(up, "git", "push", "--quiet", "origin", choreEpicRef)
+	choreTip := e.run(up, "git", "rev-parse", "HEAD")
+
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: choreEpic}); code != http.StatusCreated {
+		t.Fatalf("POST %s/drains %s = %d %s, want 201", hubRepoPath, choreEpic, code, body)
+	}
+	WaitFor(t, hubWait, "the closeout runner to open the integration PR for "+choreEpic, func() bool {
+		c := hubDrainCloseout(t, s, choreEpic)
+		return c != nil && c.GetStage() == "pr-open"
+	})
+	if got := leasesOf(t, s, choreChild); len(got) != 0 {
+		t.Fatalf("post-merge-chore %s was leased before %s merged: %v", choreChild, choreEpicRef, got)
+	}
+	e.run(up, "git", "checkout", "--quiet", "main")
+	e.run(up, "git", "merge", "--quiet", "--squash", "origin/"+choreEpicRef)
+	e.run(up, "git", "commit", "--quiet", "-m", "feat: ship the chore epic (#101)")
+	e.run(up, "git", "push", "--quiet", "origin", "main")
+	choreMergeSHA := e.run(up, "git", "rev-parse", "HEAD")
+	gh.update(choreEpicRef, func(p *forgePR) { p.SHA, p.Merged, p.MergeSHA = choreTip, true, choreMergeSHA })
+	WaitFor(t, hubWait, "the hub to detach "+choreChild+", close "+choreEpic+" and end its drain", func() bool {
+		is, _ := dolt.Issue(choreEpic)
+		return is.Status == "closed" && len(hubDrainIDs(t, s)) == 0
+	})
+	detached, _ := dolt.Issue(choreChild)
+	if detached.Status != "open" || detached.Parent != "" || !slices.Equal(detached.DiscoveredFrom, []string{choreEpic}) {
+		t.Errorf("post-merge-chore %s after merge = %+v, want open, Parent cleared, DiscoveredFrom [%s]", choreChild, detached, choreEpic)
+	}
+	if ds, _ := dolt.Issue(downstreamEpic); ds.Status != "open" || !slices.Equal(ds.Blockers, []string{choreEpic}) {
+		t.Errorf("downstream epic %s = %+v, want open with closed blocker %s", downstreamEpic, ds, choreEpic)
 	}
 	if calls, _, _ := gh.snapshot(); slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "unhandled") }) {
 		t.Errorf("the hub made REST calls the fake does not serve: %v", calls)
@@ -2839,6 +3149,7 @@ func hubGetJSON(t testing.TB, s *Server, path string, out any) {
 type hubSupervisorStream struct {
 	mu    sync.Mutex
 	wakes []*hubpb.SupervisorWake
+	ackFn func(*hubpb.SupervisorWake) *hubpb.SupervisorAck
 }
 
 // connectHubSupervisor opens a SupervisorConnect stream to s as the admin and
@@ -2874,13 +3185,20 @@ func connectHubSupervisorAs(t testing.TB, s *Server, id, token string) *hubSuper
 				return
 			}
 			cmd := msg.GetCommand()
+			ack := &hubpb.SupervisorAck{}
 			if w := cmd.GetWake(); w != nil {
 				sup.mu.Lock()
 				sup.wakes = append(sup.wakes, w)
+				fn := sup.ackFn
 				sup.mu.Unlock()
+				if fn != nil {
+					if custom := fn(w); custom != nil {
+						ack = custom
+					}
+				}
 			}
 			if err := stream.Send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Reply{
-				Reply: &hubpb.SupervisorReply{RequestId: cmd.GetRequestId(), Result: &hubpb.SupervisorReply_Ack{Ack: &hubpb.SupervisorAck{}}},
+				Reply: &hubpb.SupervisorReply{RequestId: cmd.GetRequestId(), Result: &hubpb.SupervisorReply_Ack{Ack: ack}},
 			}}); err != nil {
 				return
 			}
@@ -3304,6 +3622,8 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `deploy` flow withholds `post-merge` deploy beads until `CloseoutPostMerge`",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering",
+			"openspec/specs/lotan/configuration/spec.md#Pluggable alert source validation",
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
 	})
@@ -3313,6 +3633,240 @@ func TestITHub09FlowsAndAlerts(t *testing.T) {
 	t.Run("coexist", func(t *testing.T) {
 		runITHub09ServerFlowsFailClosedAndCoexist(t, ctx)
 	})
+	t.Run("vault-auth-and-wake-health", func(t *testing.T) {
+		runITHub09VaultAuthAndWakeHealth(t)
+	})
+}
+
+func runITHub09VaultAuthAndWakeHealth(t *testing.T) {
+	e := NewEnv(t)
+	dolt := StartDolt(t)
+	repos := forgeHubRepos(e, dolt, e.Origin)
+
+	// Fake Vault server supporting kubernetes login, approle login, lookup-self
+	// and renew-self, with a 403 silent re-login switch.
+	var (
+		vmu             sync.Mutex
+		k8sLogins       int
+		approleLogins   int
+		expectedJWT     = "sa-jwt-v1-sentinel"
+		force403OnToken = "s.k8s-tok-1-sentinel"
+	)
+	const (
+		k8sTok1       = "s.k8s-tok-1-sentinel"
+		k8sTok2       = "s.k8s-tok-2-sentinel"
+		approleTok    = "s.approle-tok-sentinel"
+		approleRole   = "role-id-sentinel"
+		approleSecret = "secret-id-sentinel"
+	)
+	jwtFile := filepath.Join(e.Root, "k8s-sa.jwt")
+	writeFile(t, jwtFile, expectedJWT+"\n", 0o600)
+	vmux := http.NewServeMux()
+	vmux.HandleFunc("POST /v1/auth/kubernetes/login", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Role string `json:"role"`
+			JWT  string `json:"jwt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		vmu.Lock()
+		wantJWT := expectedJWT
+		if req.Role == "lotan-server" && req.JWT == wantJWT {
+			k8sLogins++
+			n := k8sLogins
+			vmu.Unlock()
+			tok := k8sTok1
+			if n >= 2 {
+				tok = k8sTok2
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"auth": map[string]any{"client_token": tok, "lease_duration": 60, "renewable": true},
+			})
+			return
+		}
+		vmu.Unlock()
+		http.Error(w, `{"errors":["permission denied"]}`, http.StatusUnauthorized)
+	})
+	vmux.HandleFunc("POST /v1/auth/approle/login", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RoleID   string `json:"role_id"`
+			SecretID string `json:"secret_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RoleID != approleRole || req.SecretID != approleSecret {
+			http.Error(w, `{"errors":["invalid approle"]}`, http.StatusUnauthorized)
+			return
+		}
+		vmu.Lock()
+		approleLogins++
+		vmu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"auth": map[string]any{"client_token": approleTok, "lease_duration": 60, "renewable": true},
+		})
+	})
+	tokenOK := func(w http.ResponseWriter, r *http.Request) bool {
+		tok := r.Header.Get("X-Vault-Token")
+		vmu.Lock()
+		forced := force403OnToken
+		if forced != "" && tok == forced {
+			expectedJWT = "sa-jwt-v2-sentinel"
+			_ = os.WriteFile(jwtFile, []byte(expectedJWT+"\n"), 0o600)
+			vmu.Unlock()
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return false
+		}
+		vmu.Unlock()
+		return true
+	}
+	vmux.HandleFunc("GET /v1/auth/token/lookup-self", func(w http.ResponseWriter, r *http.Request) {
+		if !tokenOK(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ttl": 60, "renewable": true, "policies": []string{"default"}}})
+	})
+	vmux.HandleFunc("POST /v1/auth/token/renew-self", func(w http.ResponseWriter, r *http.Request) {
+		if !tokenOK(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"lease_duration": 60, "renewable": true}})
+	})
+	vaultSrv := httptest.NewServer(vmux)
+	t.Cleanup(vaultSrv.Close)
+
+	webhookSecret := filepath.Join(e.Root, "wh-secret")
+	writeFile(t, webhookSecret, "itest-wh-health\n", 0o600)
+
+	// Pre-register repo and seed a stale watermark for zaphon in hub_flow_state
+	// so WakeHealthTracker emits alert-watermark-stale on startup.
+	first := e.StartServer("--repos-config", repos)
+	waitHubRepo(t, first)
+	first.Stop()
+	st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: first.DBPath})
+	if err != nil {
+		t.Fatalf("open hub store: %v", err)
+	}
+	staleAt := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	if err := st.PutFlowState(t.Context(), hubstore.FlowState{
+		FlowName: "wake-health", StateKey: "watermark:zaphon", SchemaVersion: 1,
+		StateJSON: fmt.Sprintf(`{"source":"zaphon","last_cursor":"cur-stale","last_advanced_at":%q}`, staleAt),
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed stale watermark: %v", err)
+	}
+	_ = st.Close()
+
+	supCfg := filepath.Join(e.Root, "supervisor-k8s.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[vault]
+address = %q
+auth_method = "kubernetes"
+k8s_role = "lotan-server"
+k8s_jwt_file = %q
+renew_interval = "1m"
+max_reauth_failures = 2
+
+[flows.alerts]
+enabled = true
+
+[alerts]
+poll_interval = "1m"
+wake_skip_escalation_threshold = 3
+watermark_stale_after = "1s"
+
+[alerts.sources.zaphon]
+provider = "custom"
+transport = "mcp"
+server = "zaphon"
+target_repo = %q
+
+[alerts.webhooks.grafana]
+secret_file = %q
+target_repo = %q
+`, vaultSrv.URL, jwtFile, hubRepoName, webhookSecret, hubRepoName), 0o600)
+
+	s := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	sup := connectHubSupervisor(t, s, "sup-health")
+	sup.mu.Lock()
+	sup.ackFn = func(w *hubpb.SupervisorWake) *hubpb.SupervisorAck {
+		if w.GetFlow() == "alerts" {
+			return &hubpb.SupervisorAck{Outcome: "skipped", Reason: "mcp-server-unhealthy:zaphon"}
+		}
+		return &hubpb.SupervisorAck{Outcome: "ok"}
+	}
+	sup.mu.Unlock()
+
+	// 1. Vault kubernetes login succeeds, hits 403 on k8sTok1, rotates SA JWT
+	// and silently re-logs in (k8sLogins >= 2) with zero vault-reauth wake.
+	WaitFor(t, hubWait, "Vault kubernetes initial login and silent 403 re-login", func() bool {
+		vmu.Lock()
+		defer vmu.Unlock()
+		return k8sLogins >= 2
+	})
+	for _, w := range sup.snapshot() {
+		if w.GetFlow() == "vault" && w.GetKind() == "vault-reauth" {
+			t.Errorf("silent Vault k8s re-login emitted unexpected vault-reauth wake: %v", w)
+		}
+	}
+
+	// 2. Stale alert watermark emits alert-watermark-stale wake.
+	sup.waitWake(t, "wake-health", "alert-watermark-stale", "source", "zaphon")
+
+	// 3. Consecutive skipped wakes (N=3) emit supervisor-wake-skipped and
+	// increment SupervisorInfo.{wakes_delivered, wakes_skipped}.
+	const hook = "/api/v1/alerts/webhook/grafana"
+	for range 3 {
+		if code, body := hubCall(t, s, http.MethodPost, hook, "itest-wh-health", grafanaPayload("firing", "fp-skip", "Zaphon skip test")); code != http.StatusOK {
+			t.Fatalf("POST webhook firing = %d %s", code, body)
+		}
+		if code, body := hubCall(t, s, http.MethodPost, hook, "itest-wh-health", grafanaPayload("resolved", "fp-skip", "Zaphon skip test")); code != http.StatusOK {
+			t.Fatalf("POST webhook resolved = %d %s", code, body)
+		}
+	}
+	sup.waitKind(t, "wake-health", "supervisor-wake-skipped")
+
+	var supList hubpb.SupervisorList
+	WaitFor(t, hubWait, "GET /api/v1/supervisors to report wakes_skipped>=3 and wakes_delivered>=1", func() bool {
+		hubGet(t, s, "/api/v1/supervisors", &supList)
+		for _, info := range supList.GetSupervisors() {
+			if info.GetSupervisorId() == "sup-health" && info.GetWakesSkipped() >= 3 && info.GetWakesDelivered() >= 1 {
+				return true
+			}
+		}
+		return false
+	})
+	s.Stop()
+
+	// 4. Vault approle login succeeds with zero secret leak.
+	roleFile := filepath.Join(e.Root, "role-id")
+	secretFile := filepath.Join(e.Root, "secret-id")
+	writeFile(t, roleFile, approleRole+"\n", 0o600)
+	writeFile(t, secretFile, approleSecret+"\n", 0o600)
+	approleCfg := filepath.Join(e.Root, "supervisor-approle.toml")
+	writeFile(t, approleCfg, fmt.Sprintf(`[vault]
+address = %q
+auth_method = "approle"
+role_id_file = %q
+secret_id_file = %q
+renew_interval = "1m"
+`, vaultSrv.URL, roleFile, secretFile), 0o600)
+	s2 := e.StartServer("--repos-config", repos, "--supervisor-config", approleCfg)
+	WaitFor(t, hubWait, "Vault approle login", func() bool {
+		vmu.Lock()
+		defer vmu.Unlock()
+		return approleLogins >= 1
+	})
+	s2.Stop()
+
+	out := s.Output() + s2.Output()
+	for _, secret := range []string{"sa-jwt-v1-sentinel", "sa-jwt-v2-sentinel", k8sTok1, k8sTok2, approleTok, approleSecret} {
+		if strings.Contains(out, secret) {
+			t.Errorf("lotan-server output leaked Vault secret %q:\n%s", secret, out)
+		}
+	}
 }
 
 func runITHub09ServerFlowsFailClosedAndCoexist(t *testing.T, ctx context.Context) {
@@ -3328,6 +3882,9 @@ func runITHub09ServerFlowsFailClosedAndCoexist(t *testing.T, ctx context.Context
 		if _, err := os.Stat(filepath.Join(e.Root, "refuse-"+flow, "hub.sqlite")); err == nil {
 			t.Errorf("[flows.%s] without a forge opened the hub store before refusing", flow)
 		}
+	}
+	if res := refuseServe(ctx, e, "refuse-mcp-no-repo", "[flows.alerts]\nenabled = true\n[alerts.sources.zaphon]\nprovider = \"custom\"\ntransport = \"mcp\"\nserver = \"zaphon\"\n"); res.Code != 2 || !strings.Contains(res.Stderr, "alerts.sources.zaphon") || !strings.Contains(res.Stderr, "target_repo") {
+		t.Errorf("serve with enabled mcp alert source missing target_repo/channel_repos: exit %d, stderr %q; want exit 2 naming alerts.sources.zaphon and target_repo", res.Code, res.Stderr)
 	}
 
 	// ---- the shared backends ----
@@ -4208,6 +4765,163 @@ soak_window = "10m"
 	for _, bad := range []string{"panic", "database is locked", "itest-sentry-secret", "alice@example.com"} {
 		if strings.Contains(s.Output(), bad) {
 			t.Errorf("lotan-server output contains %q:\n%s", bad, s.Output())
+		}
+	}
+
+	t.Run("ci-deploy-broker", func(t *testing.T) {
+		runITHub15CIDeployBrokerAndNeverBlanket(t)
+	})
+}
+
+func runITHub15CIDeployBrokerAndNeverBlanket(t *testing.T) {
+	e := NewEnv(t)
+	oidc := newSeamOIDC(t)
+	e.Setenv(seamEnvJWKS, oidc.URL)
+	const (
+		routineBead = "app-dep-homelab"
+		vaultBead   = "app-dep-vault"
+	)
+	dolt := StartDolt(t,
+		DoltIssue{ID: routineBead, Title: "Deploy homelab", IssueType: "task", Labels: []string{"deploy"}},
+		DoltIssue{ID: vaultBead, Title: "Deploy vault/prod", IssueType: "task", Labels: []string{"deploy"}},
+	)
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+	keyPath, pub := writeForgeKey(t, e.Root)
+	rf := newReleaseForge(t, pub, nil, nil, "")
+
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+[deploy]
+default_adapter = "tf-homelab"
+
+[deploy.adapters.tf-homelab]
+kind = "github_workflow"
+workflow_repo = %q
+workflow_file = "deploy-homelab.yml"
+workflow_ref = "main"
+workflow_target = "homelab"
+require_approval = true
+lock_key = "tf-homelab"
+lock_ttl = "30s"
+
+[deploy.adapters.tf-vault]
+kind = "github_workflow"
+workflow_repo = %q
+workflow_file = "deploy-vault.yml"
+workflow_ref = "main"
+workflow_target = "vault/prod"
+require_approval = true
+never_blanket = true
+`, forgeAppID, forgeInstallationID, keyPath, rf.app.URL, hubRepoName, hubRepoName), 0o600)
+
+	s := e.StartSeamServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+	workerToken := mintWorkerToken(t, s, "w-ci-deploy", hubRepoName)
+	supToken := func() string {
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, map[string]any{"name": "sup-ci", "role": "supervisor", "repos": []string{hubRepoName}})
+		var minted struct {
+			Token string `json:"token"`
+		}
+		if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil || minted.Token == "" {
+			t.Fatalf("mint supervisor token = %d %s", code, body)
+		}
+		return minted.Token
+	}()
+
+	// Grant blanket deploy authorization on the repo.
+	if code, body := hubCall(t, s, http.MethodPut, hubRepoPath+"/deploy-auth", s.Token, map[string]any{
+		"noExpiry": true, "note": "routine deploys",
+	}); code != http.StatusOK {
+		t.Fatalf("PUT deploy-auth = %d %s, want 200", code, body)
+	}
+
+	// 1. never_blanket floor: high-blast tf-vault refuses blanket auth (409)
+	// while routine tf-homelab dispatches (202 Accepted) under blanket auth.
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
+		"adapter": "tf-vault", "beadId": vaultBead, "deploySha": mainSHA,
+	}); code != http.StatusConflict || gateError(body) != "approval-required" {
+		t.Fatalf("supervisor POST deploy never_blanket tf-vault = %d %s, want 409 approval-required", code, body)
+	}
+	code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", supToken, map[string]any{
+		"adapter": "tf-homelab", "beadId": routineBead, "deploySha": mainSHA,
+	})
+	var dispatched struct {
+		JobID  string `json:"jobId"`
+		Status string `json:"status"`
+	}
+	if code != http.StatusAccepted || json.Unmarshal(body, &dispatched) != nil || dispatched.JobID == "" || dispatched.Status != "dispatched" {
+		t.Fatalf("supervisor POST deploy routine tf-homelab = %d %s, want 202 dispatched with jobId", code, body)
+	}
+	jobID := dispatched.JobID
+
+	// 2. Workflow dispatch carried job_id and one-time nonce.
+	calls := rf.dispatched()
+	if len(calls) != 1 || calls[0].Workflow != "deploy-homelab.yml" || calls[0].Inputs["job_id"] != jobID || calls[0].Inputs["nonce"] == "" {
+		t.Fatalf("dispatched workflows = %+v, want 1 dispatch for deploy-homelab.yml carrying job_id=%s and nonce", calls, jobID)
+	}
+	nonce := calls[0].Inputs["nonce"]
+
+	// 3. OIDC-only auth on /claim and /result: hub bearer tokens are refused 401.
+	claimPath := "/api/v1/deploy-jobs/" + jobID + "/claim"
+	resultPath := "/api/v1/deploy-jobs/" + jobID + "/result"
+	for _, tok := range []string{s.Token, supToken, workerToken} {
+		if code, body := hubCall(t, s, http.MethodPost, claimPath, tok, map[string]any{"nonce": nonce}); code != http.StatusUnauthorized {
+			t.Errorf("hub token on %s = %d %s, want 401", claimPath, code, body)
+		}
+		if code, body := hubCall(t, s, http.MethodPost, resultPath, tok, map[string]any{"status": "succeeded"}); code != http.StatusUnauthorized {
+			t.Errorf("hub token on %s = %d %s, want 401", resultPath, code, body)
+		}
+	}
+
+	oidcJWT := oidc.sign(t, map[string]any{
+		"event_name":   "workflow_dispatch",
+		"ref":          "refs/heads/main",
+		"workflow_ref": hubRepoName + "/.github/workflows/deploy-homelab.yml@refs/heads/main",
+		"run_id":       "9001",
+	})
+	if code, body := hubCall(t, s, http.MethodPost, claimPath, oidcJWT, map[string]any{"nonce": "wrong-nonce"}); code != http.StatusUnauthorized {
+		t.Errorf("OIDC /claim with wrong nonce = %d %s, want 401", code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, claimPath, oidcJWT, map[string]any{"nonce": nonce}); code != http.StatusOK {
+		t.Fatalf("OIDC /claim = %d %s, want 200", code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, claimPath, oidcJWT, map[string]any{"nonce": nonce}); code != http.StatusConflict {
+		t.Fatalf("replay OIDC /claim = %d %s, want 409", code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, resultPath, oidcJWT, map[string]any{
+		"status": "succeeded", "summary": "homelab apply complete",
+	}); code != http.StatusOK {
+		t.Fatalf("OIDC /result = %d %s, want 200", code, body)
+	}
+
+	// 4. GET /api/v1/repos/{repoId}/deploy-jobs/{jobId}: admin & supervisor
+	// read succeeded status (never echoing nonce); worker is refused 403.
+	jobPath := hubRepoPath + "/deploy-jobs/" + jobID
+	if code, body := hubCall(t, s, http.MethodGet, jobPath, workerToken, nil); code != http.StatusForbidden {
+		t.Errorf("worker GET %s = %d %s, want 403", jobPath, code, body)
+	}
+	for _, tok := range []string{s.Token, supToken} {
+		code, raw := hubCall(t, s, http.MethodGet, jobPath, tok, nil)
+		var view struct {
+			JobID  string `json:"jobId"`
+			Status string `json:"status"`
+			Result *struct {
+				Status  string `json:"status"`
+				Summary string `json:"summary"`
+			} `json:"result"`
+		}
+		if code != http.StatusOK || json.Unmarshal(raw, &view) != nil || view.JobID != jobID || view.Status != "succeeded" ||
+			view.Result == nil || view.Result.Summary != "homelab apply complete" {
+			t.Fatalf("GET %s = %d %s, want 200 succeeded with summary", jobPath, code, raw)
+		}
+		if strings.Contains(string(raw), nonce) {
+			t.Errorf("GET %s leaked the one-time nonce", jobPath)
 		}
 	}
 }
@@ -5962,6 +6676,197 @@ sed "s/HEADSHA/$LOTAN_ACCEPTANCE_HEAD_SHA/" "$dir/report-$LOTAN_ACCEPTANCE_HEAD_
 	}
 	if got := mergedPRs(); !slices.Equal(got, []string{strconv.Itoa(prOf(passing)), strconv.Itoa(prOf(fixable))}) {
 		t.Errorf("forge merges %v, want the passed epic's PR then the waived epic's", got)
+	}
+
+	t.Run("hold-and-suppress", func(t *testing.T) {
+		runITHub13DrainHoldAndSuppression(t)
+	})
+}
+
+func runITHub13DrainHoldAndSuppression(t *testing.T) {
+	const (
+		heldEpic  = "app-held"
+		heldChild = "app-held.1"
+		canary    = "app-canary"
+		gated     = "app-gated"
+		blocker   = "app-blk"
+		gated2    = "app-gated2"
+		blocker2  = "app-blk2"
+		heldRef   = "epic/" + heldEpic
+	)
+	e := NewEnv(t)
+	dolt := StartDolt(t,
+		DoltIssue{ID: heldEpic, Title: "Held epic", IssueType: "epic", Priority: 1, Metadata: `{"openspec_change":"change-held"}`},
+		DoltIssue{ID: heldChild, Title: "Build held epic", Parent: heldEpic, Priority: 1},
+		DoltIssue{ID: canary, Title: "Dispatch barrier bead", Priority: 2},
+		DoltIssue{ID: gated, Title: "Gated on blocker", Priority: 1, Blockers: []string{blocker}},
+		DoltIssue{ID: blocker, Title: "Upstream blocker", Priority: 2},
+		DoltIssue{ID: gated2, Title: "Second gated bead", Priority: 1, Blockers: []string{blocker2}},
+		DoltIssue{ID: blocker2, Title: "Second upstream blocker", Priority: 2},
+	)
+	p := 1
+	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: []BdBead{
+		{Record: beads.Record{ID: heldChild, Title: heldChild, Status: beads.StatusInProgress, IssueType: "task", Priority: &p, Parent: heldEpic}, Assignee: "lotan-hub"},
+		{Record: beads.Record{ID: heldEpic, Title: heldEpic, Status: beads.StatusInProgress, IssueType: "epic", Priority: &p}, Assignee: "lotan-hub"},
+		{Record: beads.Record{ID: canary, Title: canary, Status: beads.StatusInProgress, IssueType: "task", Priority: &p}, Assignee: "lotan-hub"},
+	}})
+
+	e.Git("checkout", "--quiet", "-b", heldRef, "main")
+	writeFile(t, filepath.Join(e.Repo, "held.txt"), "held\n", 0o644)
+	e.Git("add", "held.txt")
+	e.Git("commit", "--quiet", "-m", "feat: held")
+	e.Git("push", "--quiet", "origin", heldRef)
+	heldTip := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
+
+	keyPath, pub := writeForgeKey(t, e.Root)
+	gh := newFakeGitHub(t, pub, []forgePR{
+		{Number: 20, Title: "feat: ship held", Ref: heldRef, SHA: heldTip},
+	})
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+[flows.unblock]
+enabled = true
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
+	repos := forgeHubRepos(e, dolt, e.Origin)
+
+	// Seed heldEpic (with hold_closeout=true) and gated before UnblockFlow's
+	// first tick, while also exercising RBAC on POST /drains and PUT .../hold.
+	first := e.StartServer("--strict-worker-auth", "--repos-config", repos)
+	waitHubRepo(t, first)
+	supToken := func() string {
+		code, body := hubCall(t, first, http.MethodPost, "/api/v1/tokens", first.Token, map[string]any{"name": "sup-hold", "role": "supervisor", "repos": []string{hubRepoName}})
+		var minted struct {
+			Token string `json:"token"`
+		}
+		if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil || minted.Token == "" {
+			t.Fatalf("mint supervisor token = %d %s", code, body)
+		}
+		return minted.Token
+	}()
+	if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/drains", supToken, &hubpb.HubDrainAddRequest{
+		BeadId: heldEpic, HoldCloseout: true, HoldReason: "sup-hold",
+	}); code != http.StatusForbidden {
+		t.Fatalf("supervisor POST /drains with holdCloseout = %d %s, want 403", code, body)
+	}
+	if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/drains", first.Token, &hubpb.HubDrainAddRequest{
+		BeadId: heldEpic, HoldCloseout: true, HoldReason: "wait for staging",
+	}); code != http.StatusCreated {
+		t.Fatalf("admin POST /drains with holdCloseout = %d %s, want 201", code, body)
+	}
+	holdPath := hubRepoPath + "/drains/" + heldEpic + "/hold"
+	if code, body := hubCall(t, first, http.MethodPut, holdPath, supToken, &hubpb.HubDrainHoldRequest{
+		HoldCloseout: false,
+	}); code != http.StatusForbidden {
+		t.Fatalf("supervisor PUT %s = %d %s, want 403", holdPath, code, body)
+	}
+	if code, body := hubCall(t, first, http.MethodDelete, hubRepoPath+"/drains/"+heldEpic, supToken, nil); code != http.StatusForbidden {
+		t.Fatalf("supervisor DELETE held drain %s = %d %s, want 403", heldEpic, code, body)
+	}
+	if code, body := hubCall(t, first, http.MethodPut, holdPath, first.Token, &hubpb.HubDrainHoldRequest{
+		HoldCloseout: true, Reason: "operator hold",
+	}); code != http.StatusOK {
+		t.Fatalf("admin PUT %s = %d %s, want 200", holdPath, code, body)
+	}
+	entry := hubDrainEntry(t, first, heldEpic)
+	if !entry.GetHoldCloseout() || entry.GetHoldReason() != "operator hold" {
+		t.Fatalf("drain %s after PUT hold = %v, want holdCloseout=true holdReason=%q", heldEpic, entry, "operator hold")
+	}
+	if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/drains", first.Token, &hubpb.HubDrainAddRequest{BeadId: gated}); code != http.StatusCreated {
+		t.Fatalf("POST /drains %s = %d %s, want 201", gated, code, body)
+	}
+	first.Stop()
+
+	// Start server with UnblockFlow + closeout + dispatcher.
+	s := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg,
+		"--dispatch-interval", "100ms", "--closeout-interval", "100ms")
+	agentDir := filepath.Join(e.Root, "agent")
+	tokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, tokenFile, mintWorkerToken(t, s, "w-hold", hubRepoName)+"\n", 0o600)
+	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt, MaxPanes: 1,
+		WorkerCommand: []string{leaseAgent(e, agentDir)}}.configure()
+	installLifecycle(e)
+	worker := hubLoop{e: e, Interval: "0.2"}.start("lotan loop (worker)")
+	waitClient(t, s, "the hold worker to register", func(c *hubpb.ClientInfo) bool { return c.GetMode() == "worker" })
+
+	// 1. UnblockFlow admits blocker appended via nextDrainRank (never rank 0
+	// ahead of heldEpic and gated).
+	WaitFor(t, hubWait, "UnblockFlow to admit "+blocker, func() bool {
+		return slices.Contains(hubDrainIDs(t, s), blocker)
+	})
+	var drainList hubpb.HubDrainList
+	hubGet(t, s, hubRepoPath+"/drains", &drainList)
+	var blockerRank int32
+	for _, d := range drainList.GetDrains() {
+		if d.GetBeadId() == blocker {
+			blockerRank = d.GetRank()
+		}
+	}
+	if blockerRank == 0 {
+		t.Errorf("auto-admitted blocker %s got rank 0 (drains=%v), want appended via nextDrainRank", blocker, drainList.GetDrains())
+	}
+
+	// 2. While held, pre-merge child builds and completes, but acceptance and
+	// closeout are suppressed until admin clears the hold.
+	leaseWith(t, s, heldChild, 1, "active", "")
+	WaitFor(t, hubWait, "the worker to start "+heldChild, func() bool { return agentStarted(agentDir, heldChild) })
+	// Admin DELETE records unblock-suppress while the single worker slot is
+	// busy on heldChild, so blocker is never leased.
+	if code, body := hubCall(t, s, http.MethodDelete, hubRepoPath+"/drains/"+blocker, s.Token, nil); code/100 != 2 {
+		t.Fatalf("admin DELETE /drains/%s = %d %s, want 2xx", blocker, code, body)
+	}
+	writeFile(t, filepath.Join(agentDir, "finish-"+heldChild), "", 0o600)
+	leaseWith(t, s, heldChild, 1, "released", "completed")
+	// Positive barrier: enqueue lower-ranked canary after heldChild finishes and
+	// wait for it to be leased and completed, proving the dispatcher evaluated
+	// rank-0 heldEpic while hold_closeout=true and skipped acceptance/closeout.
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: canary}); code != http.StatusCreated {
+		t.Fatalf("POST /drains %s = %d %s, want 201", canary, code, body)
+	}
+	leaseWith(t, s, canary, 1, "active", "")
+	WaitFor(t, hubWait, "the worker to start "+canary, func() bool { return agentStarted(agentDir, canary) })
+	writeFile(t, filepath.Join(agentDir, "finish-"+canary), "", 0o600)
+	leaseWith(t, s, canary, 1, "released", "completed")
+	if got := leasesOf(t, s, heldEpic); len(got) != 0 {
+		t.Fatalf("held epic %s dispatched acceptance lease while hold_closeout=true: %v", heldEpic, got)
+	}
+	if _, _, merges := gh.snapshot(); len(merges) != 0 {
+		t.Fatalf("held epic %s merged while hold_closeout=true: %v", heldEpic, merges)
+	}
+
+	// 3. Clear hold on heldEpic: acceptance now dispatches.
+	if code, body := hubCall(t, s, http.MethodPut, holdPath, s.Token, &hubpb.HubDrainHoldRequest{HoldCloseout: false}); code != http.StatusOK {
+		t.Fatalf("admin PUT %s unhold = %d %s, want 200", holdPath, code, body)
+	}
+	l := leaseWith(t, s, heldEpic, 1, "active", "")
+	if l.GetWorkflow() != "acceptance" {
+		t.Fatalf("lease of %s after unhold = %v, want acceptance workflow", heldEpic, l)
+	}
+	// 4. Add gated2 (blocked by blocker2) and restart server with UnblockFlow
+	// so it runs a fresh tick: blocker2 is admitted (proving the tick ran),
+	// while operator-removed blocker is NOT re-admitted; explicit admin POST
+	// clears suppression.
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: gated2}); code != http.StatusCreated {
+		t.Fatalf("POST /drains %s = %d %s, want 201", gated2, code, body)
+	}
+	worker.Stop()
+	s.Stop()
+
+	s2 := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	WaitFor(t, hubWait, "UnblockFlow to admit "+blocker2+" on restart tick", func() bool {
+		return slices.Contains(hubDrainIDs(t, s2), blocker2)
+	})
+	if slices.Contains(hubDrainIDs(t, s2), blocker) {
+		t.Errorf("UnblockFlow re-admitted operator-removed drain %s despite unblock-suppress", blocker)
+	}
+	if code, body := hubCall(t, s2, http.MethodPost, hubRepoPath+"/drains", s2.Token, &hubpb.HubDrainAddRequest{BeadId: blocker}); code != http.StatusCreated {
+		t.Fatalf("explicit admin re-add of %s = %d %s, want 201", blocker, code, body)
 	}
 }
 
