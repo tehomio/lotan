@@ -28,7 +28,7 @@ The operator uses both. The system depends on these external systems:
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel` |
 | HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
-| GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps; the hub verifies their tokens against GitHub's published JWKS | `internal/hubserver` (`GitHubOIDC`, `JWKSKeySet`) |
+| GitHub Actions OIDC | Identity of the CI jobs that claim and report release operator steps; the hub verifies their tokens against GitHub's published JWKS | `internal/huboidc` (`GitHubVerifier`, `JWKSKeySet`), used by `internal/hubserver` |
 | OpenID Connect provider | Optional identity provider for hub browser sign-in of people in the `viewer`, `operator` and `admin` roles; the hub validates `--oidc-config` at startup and contacts the provider only from its sign-in and callback routes | `internal/oidcrp` (`github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`) |
 
 ```mermaid
@@ -546,18 +546,20 @@ which journals the agent's lifetime and forwards signals.
   /api/v1/release-steps/{stepId}/claim` and `/result` accept only a GitHub
   Actions OIDC token (`RoleOIDC`), checked first in `requireAuth`. Hub tokens,
   session cookies and `--insecure-no-auth` never admit them, and no other
-  route accepts an OIDC token. `GitHubOIDC` verifies an RS256 signature
-  against keys that `JWKSKeySet` fetches from GitHub's JWKS URL and caches,
-  refetching an unknown key id at most once a minute. It then checks the
+  route accepts an OIDC token. `huboidc.GitHubVerifier` verifies an RS256
+  signature against keys that `huboidc.JWKSKeySet` fetches from GitHub's JWKS
+  URL and caches, refetching an unknown key id at most once a minute. It then checks the
   GitHub issuer, the `lotan-hub` audience, and `exp` and `nbf` with one
   minute of leeway. The step handlers add more checks. The token must be a
   `workflow_dispatch` run of the operator target's repository, workflow and
   ref as configured in the server's own config
   (`Options.ReleaseOperatorTargets`), never in the plan or the repository.
   A claim must present the step's one-time nonce; the hub stores only its
-  SHA-256 (`NewReleaseStepNonce`, `ReleaseNonceHash`) and compares in constant
-  time. A result must come from the workflow run that claimed the step. The
-  audit trail records every refusal as `denied` and never names the token.
+  SHA-256 (`NewReleaseStepNonce`, `ReleaseNonceHash`, over `huboidc.NewNonce`
+  and `huboidc.NonceHash`) and compares in constant time
+  (`huboidc.VerifyNonce`). A result must come from the workflow run that
+  claimed the step. The audit trail records every refusal as `denied` and
+  never names the token.
 - **Push webhook credentials.** A per-source webhook Bearer secret
   (`RoleWebhook`) is checked in constant time by `WebhookRegistry` for
   `POST /api/v1/alerts/webhook/{source}` and by `DefectWebhookRegistry` for
@@ -935,7 +937,8 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (`GitHubOIDC`, `JWKSKeySet`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication (bearer tokens, the admin-token cookie, OIDC sign-in and sessions in `oidc.go`, and the human role route table in `tiers.go`), relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the hub's per-escalation check state behind the needs-you and digest counts, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, the defect ingest route and defect, soak, retro (which backfills the retro-confirmed origin onto the defect row and its primary forward-fix bead) and rollback routes behind the `DefectWebhookHandler` and `DefectsBackend` seams, `PostDeploy` (the one post-deploy verify, soak and auto-rollback path), supervisor wake delivery, the release run routes behind the `ReleaseRunController` and `ReleasePlanSource` seams, the OIDC-tier release step claim and result routes (token verification in `internal/huboidc`), and the per-host-group fleet version target (`SetFleetTarget`, `FleetStatus`, `RepoWorkersAt`). `internal/hubcmd` sets `ReleaseRuns`, `ReleasePlans`, `ReleaseOIDC`, `ReleaseOperatorTargets` and `ReleaseControlEnabled` only when a repository enables release control; otherwise those routes answer `409` or `503` |
+| `internal/huboidc` | GitHub Actions OIDC token verification for the hub, importing only the standard library: `GitHubVerifier` checks the RS256 signature against a `KeySource` (`JWKSKeySet` on `GitHubJWKSURL`, cached and refetched on an unknown key id at most once a minute), then issuer, audience, `exp` and `nbf`; `WorkflowRun.Mismatch` checks the repository, workflow file, ref and event; and `NewNonce`, `NonceHash` and `VerifyNonce` mint a one-time nonce, return only its `sha256:` hash for the caller to store, and compare in constant time; the caller enforces single use. `internal/hubserver` uses it for release step claims |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, the atomic `<StateDir>/hub-state/deploy-auth.json` mirror of `DeployAuthState`, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip, leased ahead of drained beads; beads then follow drains tiered by each drain bead's priority) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake; a per-repository minimum client version (`SetMinClientVersion`, in memory, set by the release controller) withholds leases from workers below it or with an unparseable version |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |

@@ -3,24 +3,15 @@ package hubserver
 import (
 	"cmp"
 	"context"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math/big"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/huboidc"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releasecontrol"
@@ -36,29 +27,24 @@ import (
 // GitHub Actions OIDC defaults.
 const (
 	// GitHubOIDCIssuer is the iss of every GitHub Actions OIDC token.
-	GitHubOIDCIssuer = "https://token.actions.githubusercontent.com"
+	GitHubOIDCIssuer = huboidc.GitHubIssuer
 	// GitHubOIDCJWKSURL is where GitHub publishes the token signing keys.
-	GitHubOIDCJWKSURL = GitHubOIDCIssuer + "/.well-known/jwks"
+	GitHubOIDCJWKSURL = huboidc.GitHubJWKSURL
 	// ReleaseOIDCAudience is the aud a job requests for the hub.
-	ReleaseOIDCAudience = "lotan-hub"
+	ReleaseOIDCAudience = huboidc.HubAudience
 	// ReleaseStepEvent is the only event_name that may claim a step.
-	ReleaseStepEvent = "workflow_dispatch"
+	ReleaseStepEvent = huboidc.EventWorkflowDispatch
 	// DefaultReleaseStepRef is the ref an operator workflow must run on when
 	// its target names none.
-	DefaultReleaseStepRef = "refs/heads/main"
+	DefaultReleaseStepRef = huboidc.DefaultRef
 
 	// RoleOIDC is the Principal role of a verified GitHub Actions OIDC token,
 	// valid only on the release step routes.
 	RoleOIDC = "oidc"
 
-	defaultOIDCLeeway      = time.Minute
-	defaultJWKSMinRefresh  = time.Minute
-	maxJWKSBytes           = 1 << 20
-	maxOIDCTokenBytes      = 16 * 1024
-	maxPlanAddresses       = 1000
-	maxPlanAddressBytes    = 512
-	maxStepSummaryBytes    = 2048
-	releaseNonceHashPrefix = "sha256:"
+	maxPlanAddresses    = 1000
+	maxPlanAddressBytes = 512
+	maxStepSummaryBytes = 2048
 
 	actionReleaseStepClaim  = "release_step.claim"
 	actionReleaseStepResult = "release_step.result"
@@ -68,296 +54,24 @@ const (
 // OIDC token for the hub; it never names the token.
 var errOIDC = errors.New("release step routes accept only a valid GitHub Actions OIDC token for the hub")
 
-// OIDCClaims are the verified claims of a GitHub Actions OIDC token.
-type OIDCClaims struct {
-	Issuer   string
-	Subject  string
-	Audience []string
-	// Repository is owner/repo of the workflow run; Ref the ref it runs on
-	// (refs/heads/main); WorkflowRef owner/repo/.github/workflows/<file>@<ref>.
-	Repository  string
-	Ref         string
-	WorkflowRef string
-	EventName   string
-	// RunID is the workflow run id, stored as the step's external_ref.
-	RunID      string
-	RunAttempt string
-	Actor      string
-	ExpiresAt  time.Time
-	NotBefore  time.Time
-	IssuedAt   time.Time
-}
+// OIDCClaims are the verified claims of a GitHub Actions OIDC token; RunID
+// is stored as the step's external_ref.
+type OIDCClaims = huboidc.Claims
 
 // OIDCVerifier verifies a bearer token as a GitHub Actions OIDC token for the
 // hub: signature, iss, aud, exp and nbf.
-type OIDCVerifier interface {
-	Verify(ctx context.Context, token string) (OIDCClaims, error)
-}
+type OIDCVerifier = huboidc.Verifier
 
 // OIDCKeySource resolves a JWS key id to its RSA public key.
-type OIDCKeySource interface {
-	PublicKey(ctx context.Context, kid string) (*rsa.PublicKey, error)
-}
+type OIDCKeySource = huboidc.KeySource
 
-// GitHubOIDC is the OIDCVerifier for GitHub Actions tokens: RS256 signatures
-// checked against Keys, the GitHub issuer, the hub audience, and exp and nbf
-// with a small leeway.
-type GitHubOIDC struct {
-	// Keys resolves signing keys; a *JWKSKeySet on GitHubOIDCJWKSURL in
-	// production.
-	Keys OIDCKeySource
-	// Issuer defaults to GitHubOIDCIssuer; Audience to ReleaseOIDCAudience.
-	Issuer   string
-	Audience string
-	// Leeway is the clock skew allowed on exp and nbf; zero means one minute.
-	Leeway time.Duration
-	// Now is the clock; nil means time.Now.
-	Now func() time.Time
-}
+// GitHubOIDC is the OIDCVerifier for GitHub Actions tokens (RS256 against
+// Keys, the GitHub issuer, the hub audience, exp and nbf with leeway).
+type GitHubOIDC = huboidc.GitHubVerifier
 
-type jwsHeader struct {
-	Alg string `json:"alg"`
-	Kid string `json:"kid"`
-}
-
-// oidcAudience decodes aud as a string or a list of strings.
-type oidcAudience []string
-
-func (a *oidcAudience) UnmarshalJSON(b []byte) error {
-	var one string
-	if err := json.Unmarshal(b, &one); err == nil {
-		*a = []string{one}
-		return nil
-	}
-	var many []string
-	if err := json.Unmarshal(b, &many); err != nil {
-		return err
-	}
-	*a = many
-	return nil
-}
-
-type oidcPayload struct {
-	Iss         string       `json:"iss"`
-	Sub         string       `json:"sub"`
-	Aud         oidcAudience `json:"aud"`
-	Exp         *json.Number `json:"exp"`
-	Nbf         *json.Number `json:"nbf"`
-	Iat         *json.Number `json:"iat"`
-	Repository  string       `json:"repository"`
-	Ref         string       `json:"ref"`
-	WorkflowRef string       `json:"workflow_ref"`
-	EventName   string       `json:"event_name"`
-	RunID       string       `json:"run_id"`
-	RunAttempt  string       `json:"run_attempt"`
-	Actor       string       `json:"actor"`
-}
-
-func numericDate(n *json.Number) (time.Time, bool) {
-	if n == nil {
-		return time.Time{}, false
-	}
-	f, err := n.Float64()
-	if err != nil {
-		return time.Time{}, false
-	}
-	return time.Unix(int64(f), 0), true
-}
-
-// Verify implements OIDCVerifier.
-func (g *GitHubOIDC) Verify(ctx context.Context, token string) (OIDCClaims, error) {
-	if g == nil || g.Keys == nil {
-		return OIDCClaims{}, errors.New("no OIDC signing keys are configured")
-	}
-	if len(token) > maxOIDCTokenBytes {
-		return OIDCClaims{}, errors.New("token too large")
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return OIDCClaims{}, errors.New("not a compact JWS")
-	}
-	hb, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return OIDCClaims{}, errors.New("malformed JWS header")
-	}
-	var h jwsHeader
-	if err := json.Unmarshal(hb, &h); err != nil {
-		return OIDCClaims{}, errors.New("malformed JWS header")
-	}
-	if h.Alg != "RS256" {
-		return OIDCClaims{}, fmt.Errorf("unsupported JWS alg %q", h.Alg)
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || len(sig) == 0 {
-		return OIDCClaims{}, errors.New("malformed JWS signature")
-	}
-	key, err := g.Keys.PublicKey(ctx, h.Kid)
-	if err != nil {
-		return OIDCClaims{}, fmt.Errorf("signing key %q: %w", h.Kid, err)
-	}
-	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, sum[:], sig); err != nil {
-		return OIDCClaims{}, errors.New("bad JWS signature")
-	}
-	pb, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return OIDCClaims{}, errors.New("malformed JWS payload")
-	}
-	dec := json.NewDecoder(strings.NewReader(string(pb)))
-	dec.UseNumber()
-	var p oidcPayload
-	if err := dec.Decode(&p); err != nil {
-		return OIDCClaims{}, errors.New("malformed JWS payload")
-	}
-	issuer, audience := g.Issuer, g.Audience
-	if issuer == "" {
-		issuer = GitHubOIDCIssuer
-	}
-	if audience == "" {
-		audience = ReleaseOIDCAudience
-	}
-	leeway := g.Leeway
-	if leeway <= 0 {
-		leeway = defaultOIDCLeeway
-	}
-	now := time.Now()
-	if g.Now != nil {
-		now = g.Now()
-	}
-	exp, hasExp := numericDate(p.Exp)
-	nbf, hasNbf := numericDate(p.Nbf)
-	iat, _ := numericDate(p.Iat)
-	switch {
-	case p.Iss != issuer:
-		return OIDCClaims{}, fmt.Errorf("issuer %q is not %q", p.Iss, issuer)
-	case !slices.Contains(p.Aud, audience):
-		return OIDCClaims{}, fmt.Errorf("audience is not %q", audience)
-	case !hasExp:
-		return OIDCClaims{}, errors.New("token has no exp")
-	case !now.Before(exp.Add(leeway)):
-		return OIDCClaims{}, errors.New("token expired")
-	case hasNbf && now.Add(leeway).Before(nbf):
-		return OIDCClaims{}, errors.New("token not yet valid")
-	}
-	return OIDCClaims{
-		Issuer: p.Iss, Subject: p.Sub, Audience: p.Aud,
-		Repository: p.Repository, Ref: p.Ref, WorkflowRef: p.WorkflowRef, EventName: p.EventName,
-		RunID: p.RunID, RunAttempt: p.RunAttempt, Actor: p.Actor,
-		ExpiresAt: exp, NotBefore: nbf, IssuedAt: iat,
-	}, nil
-}
-
-// JWKSKeySet is an OIDCKeySource that fetches a JSON Web Key Set over HTTP
-// and caches its RSA keys. An unknown key id refetches the set, at most once
-// per MinRefresh, so a key rotation is picked up without a restart.
-type JWKSKeySet struct {
-	// URL is the JWKS location (GitHubOIDCJWKSURL).
-	URL string
-	// Client defaults to a client with a 10 second timeout.
-	Client *http.Client
-	// MinRefresh bounds refetches; zero means one minute.
-	MinRefresh time.Duration
-	// Now is the clock; nil means time.Now.
-	Now func() time.Time
-
-	mu        sync.Mutex
-	keys      map[string]*rsa.PublicKey
-	fetchedAt time.Time
-}
-
-type jwk struct {
-	Kty string `json:"kty"`
-	Kid string `json:"kid"`
-	Use string `json:"use"`
-	N   string `json:"n"`
-	E   string `json:"e"`
-}
-
-// PublicKey implements OIDCKeySource.
-func (k *JWKSKeySet) PublicKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	now := time.Now
-	if k.Now != nil {
-		now = k.Now
-	}
-	minRefresh := k.MinRefresh
-	if minRefresh <= 0 {
-		minRefresh = defaultJWKSMinRefresh
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if key := k.keys[kid]; key != nil {
-		return key, nil
-	}
-	if k.keys != nil && now().Sub(k.fetchedAt) < minRefresh {
-		return nil, errors.New("unknown key id")
-	}
-	keys, err := k.fetch(ctx)
-	k.fetchedAt = now()
-	if err != nil {
-		return nil, err
-	}
-	k.keys = keys
-	if key := keys[kid]; key != nil {
-		return key, nil
-	}
-	return nil, errors.New("unknown key id")
-}
-
-func (k *JWKSKeySet) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error) {
-	client := k.Client
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.URL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("jwks request: %w", err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetching jwks: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetching jwks: HTTP %d", resp.StatusCode)
-	}
-	var set struct {
-		Keys []jwk `json:"keys"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJWKSBytes)).Decode(&set); err != nil {
-		return nil, fmt.Errorf("decoding jwks: %w", err)
-	}
-	out := map[string]*rsa.PublicKey{}
-	for _, key := range set.Keys {
-		if key.Kty != "RSA" || (key.Use != "" && key.Use != "sig") {
-			continue
-		}
-		pub, err := rsaKey(key.N, key.E)
-		if err != nil {
-			continue
-		}
-		out[key.Kid] = pub
-	}
-	return out, nil
-}
-
-func rsaKey(n64, e64 string) (*rsa.PublicKey, error) {
-	nb, err := base64.RawURLEncoding.DecodeString(n64)
-	if err != nil || len(nb) == 0 {
-		return nil, errors.New("bad modulus")
-	}
-	eb, err := base64.RawURLEncoding.DecodeString(e64)
-	if err != nil || len(eb) == 0 || len(eb) > 4 {
-		return nil, errors.New("bad exponent")
-	}
-	e := 0
-	for _, b := range eb {
-		e = e<<8 | int(b)
-	}
-	if e < 3 {
-		return nil, errors.New("bad exponent")
-	}
-	return &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: e}, nil
-}
+// JWKSKeySet is an OIDCKeySource that fetches and caches a JSON Web Key Set,
+// refetching on an unknown key id at most once per MinRefresh.
+type JWKSKeySet = huboidc.JWKSKeySet
 
 // ReleaseOperatorTarget is the trusted configuration of one operator target
 // (--supervisor-config operator_targets): the repository and workflow file
@@ -369,46 +83,18 @@ type ReleaseOperatorTarget struct {
 	Ref string
 }
 
-func (t ReleaseOperatorTarget) ref() string {
-	if r := strings.TrimSpace(t.Ref); r != "" {
-		return r
-	}
-	return DefaultReleaseStepRef
-}
-
-// workflowRef is the workflow_ref claim a run of t carries.
-func (t ReleaseOperatorTarget) workflowRef() string {
-	return strings.TrimSpace(t.Repository) + "/.github/workflows/" + strings.TrimSpace(t.Workflow) + "@" + t.ref()
-}
-
-// workflowRefMatches reports whether ref is t's workflow_ref. Only the
-// repository owner/name compares case-insensitively (GitHub treats it so);
-// the workflow path and the ref compare exactly.
-func (t ReleaseOperatorTarget) workflowRefMatches(ref string) bool {
-	repo := strings.TrimSpace(t.Repository)
-	if len(ref) < len(repo) || !strings.EqualFold(ref[:len(repo)], repo) {
-		return false
-	}
-	want := t.workflowRef()
-	return ref[len(repo):] == want[len(repo):]
+// workflowRun is the identity a run of t's workflow carries.
+func (t ReleaseOperatorTarget) workflowRun() huboidc.WorkflowRun {
+	return huboidc.WorkflowRun{Repository: t.Repository, Workflow: t.Workflow, Ref: t.Ref, Event: ReleaseStepEvent}
 }
 
 // mismatch reports why claims are not a workflow_dispatch run of t on its
 // ref, or "" when they are.
 func (t ReleaseOperatorTarget) mismatch(c OIDCClaims) string {
-	switch {
-	case strings.TrimSpace(t.Repository) == "" || strings.TrimSpace(t.Workflow) == "":
+	if strings.TrimSpace(t.Repository) == "" || strings.TrimSpace(t.Workflow) == "" {
 		return "the operator target has no configured workflow"
-	case !strings.EqualFold(c.Repository, strings.TrimSpace(t.Repository)):
-		return fmt.Sprintf("repository %q is not the target's %q", c.Repository, t.Repository)
-	case c.Ref != t.ref():
-		return fmt.Sprintf("ref %q is not %q", c.Ref, t.ref())
-	case !t.workflowRefMatches(c.WorkflowRef):
-		return fmt.Sprintf("workflow_ref %q is not %q", c.WorkflowRef, t.workflowRef())
-	case c.EventName != ReleaseStepEvent:
-		return fmt.Sprintf("event_name %q is not %q", c.EventName, ReleaseStepEvent)
 	}
-	return ""
+	return t.workflowRun().Mismatch(c)
 }
 
 // Keys of an operator step's detail_json shared by the release controller
@@ -477,18 +163,12 @@ type ReleaseStepResult struct {
 // NewReleaseStepNonce returns a fresh one-time nonce for an operator step
 // dispatch and its ReleaseNonceHash; the controller stores only the hash.
 func NewReleaseStepNonce() (nonce, hash string, err error) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", "", err
-	}
-	nonce = hex.EncodeToString(b[:])
-	return nonce, ReleaseNonceHash(nonce), nil
+	return huboidc.NewNonce()
 }
 
 // ReleaseNonceHash is "sha256:<hex>" of nonce.
 func ReleaseNonceHash(nonce string) string {
-	sum := sha256.Sum256([]byte(nonce))
-	return releaseNonceHashPrefix + hex.EncodeToString(sum[:])
+	return huboidc.NonceHash(nonce)
 }
 
 // ReadReleaseStepDetail decodes the ReleaseStepDetail of a step's
@@ -692,10 +372,7 @@ func (s *Server) handleReleaseStepClaim(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	nonce := strings.TrimSpace(body.Nonce)
-	stored := strings.TrimSpace(c.detail.NonceHash)
-	if nonce == "" || stored == "" ||
-		subtle.ConstantTimeCompare([]byte(ReleaseNonceHash(nonce)), []byte(stored)) != 1 {
+	if !huboidc.VerifyNonce(body.Nonce, c.detail.NonceHash) {
 		s.deny(w, r, c.ev, http.StatusUnauthorized, "unauthenticated", "the step nonce does not match")
 		return
 	}
