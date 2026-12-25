@@ -798,6 +798,7 @@ var repoManifest = Manifest{
 		"context":               coverOffline,
 		"devops":                "it:IT-SUP-08",
 		"defect":                "it:IT-SUP-09",
+		"doctor":                "unit-only:offline local environment doctor; internal/cli doctor_cmd_test.go",
 		"disk":                  "it:IT-THR-03",
 		"done":                  "it:IT-COND-01",
 		"down":                  "it:IT-ISO-03",

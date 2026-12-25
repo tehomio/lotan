@@ -235,6 +235,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  verify      check the installed agent assets against this binary\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  doctor      check local environment health (Vault token shape, worker sandbox posture)\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  skill       lint, audit, test and eval skill packages; print the skill standards (skill lint|standards|audit|test|eval)\n"); err != nil {
 		return
 	}
