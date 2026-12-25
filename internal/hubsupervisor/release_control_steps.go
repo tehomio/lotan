@@ -2125,6 +2125,11 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 			// supervisor can still fail the soak.
 			next.Outcome = releasesoak.OutcomeSoaking
 			next.Reason = "soak is healthy; waiting while release plan " + r.plan.PlanID + " is " + r.plan.State
+			// The end wake tells the supervisor the soak is over (it stops
+			// watching the run for a hub outage), so hold it until the soak
+			// really finishes after the plan is released from its hold.
+			next.EndWakeSent = false
+			dec.Wakes = slices.DeleteFunc(dec.Wakes, func(w releasesoak.Wake) bool { return w.Trigger == releasesoak.WakeEnd })
 		}
 		if !r.saveSoak(next) {
 			return
