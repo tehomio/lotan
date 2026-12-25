@@ -1,6 +1,10 @@
 package hubcmd
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -8,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
@@ -1015,4 +1020,230 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleaseControl(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "repos.org/app.release_control") || !strings.Contains(err.Error(), "forge") {
 		t.Fatalf("ValidateWithRuntime(no forge) = %v, want a forge error naming the release_control table", err)
 	}
+}
+
+func TestParseSupervisorConfigOpsAutonomyValid(t *testing.T) {
+	t.Run("kubernetes vault, mcp alerts with routing, wake health, and github_workflow adapter", func(t *testing.T) {
+		doc := `
+[vault]
+address = "https://vault.example.com:8200"
+auth_method = "kubernetes"
+k8s_mount = "k8s-prod"
+k8s_role = "lotan-server"
+k8s_jwt_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+max_reauth_failures = 5
+
+[forge]
+token_env = "GH_TOKEN"
+
+[flows.alerts]
+enabled = true
+
+[alerts]
+wake_skip_escalation_threshold = 4
+watermark_stale_after = "45m"
+
+[alerts.sources.zaphon]
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts-*"]
+channel_repos = { "alerts-homelab" = "tehomio/tevel" }
+
+[alerts.sources.disabled_mcp]
+enabled = false
+provider = "custom"
+transport = "mcp"
+server = "offline"
+
+[deploy.adapters.tf-homelab]
+kind = "github_workflow"
+workflow_repo = "tehomio/tevel"
+workflow_file = "deploy_tf_homelab.yml"
+workflow_ref = "main"
+workflow_target = "tf/homelab"
+never_blanket = true
+lock_key = "tf-homelab"
+lock_ttl = "25m"
+
+[deploy.adapters.local-app]
+command = ["/usr/local/bin/deploy-app"]
+never_blanket = true
+lock_key = "app-prod"
+`
+		cfg, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatalf("ParseSupervisorConfig: %v", err)
+		}
+		if cfg.Vault == nil || !cfg.VaultFlow {
+			t.Fatalf("Vault = %v, VaultFlow = %v; want non-nil and true", cfg.Vault, cfg.VaultFlow)
+		}
+		if cfg.WakeSkipEscalationThreshold != 4 {
+			t.Fatalf("WakeSkipEscalationThreshold = %d, want 4", cfg.WakeSkipEscalationThreshold)
+		}
+		if cfg.WatermarkStaleAfter != 45*time.Minute {
+			t.Fatalf("WatermarkStaleAfter = %s, want 45m", cfg.WatermarkStaleAfter)
+		}
+		ac := cfg.Adapters["tf-homelab"]
+		if ac.Kind != hubdeploy.AdapterKindGitHubWorkflow || ac.WorkflowRepo != "tehomio/tevel" ||
+			ac.WorkflowFile != "deploy_tf_homelab.yml" || ac.WorkflowRef != "main" ||
+			ac.WorkflowTarget != "tf/homelab" || !ac.NeverBlanket ||
+			ac.LockKey != "tf-homelab" || ac.LockTTL != 25*time.Minute {
+			t.Fatalf("tf-homelab adapter = %+v", ac)
+		}
+		if !cfg.hasWorkflowAdapter() {
+			t.Fatal("hasWorkflowAdapter() = false, want true")
+		}
+		if err := cfg.ValidateWithRuntime(true); err != nil {
+			t.Fatalf("ValidateWithRuntime(with forge) = %v", err)
+		}
+		if err := cfg.ValidateWithRuntime(false); err == nil || !strings.Contains(err.Error(), "deploy.adapters.tf-homelab") {
+			t.Fatalf("ValidateWithRuntime(no forge) = %v, want error naming deploy.adapters.tf-homelab", err)
+		}
+	})
+
+	t.Run("approle vault expands home paths without reading files", func(t *testing.T) {
+		doc := `
+[vault]
+address = "https://vault.example.com:8200"
+auth_method = "approle"
+approle_mount = "approle-prod"
+role_id_file = "~/vault/role-id"
+secret_id_file = "~/vault/secret-id"
+max_reauth_failures = 1
+`
+		cfg, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatalf("ParseSupervisorConfig(approle): %v", err)
+		}
+		if cfg.Vault == nil || !cfg.VaultFlow {
+			t.Fatalf("Vault = %v, VaultFlow = %v; want non-nil and true", cfg.Vault, cfg.VaultFlow)
+		}
+	})
+}
+
+func TestServeOpsConfigInvalidExits2NamingKeyWithoutSecret(t *testing.T) {
+	const sentinelSecret = "s.SUPER_SECRET_SENTINEL_9911"
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "secret-token")
+	if err := os.WriteFile(secretFile, []byte(sentinelSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		doc     string
+		wantKey string
+	}{
+		{
+			name:    "vault kubernetes missing k8s_role",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"kubernetes\"\n",
+			wantKey: "vault.k8s_role",
+		},
+		{
+			name:    "vault approle mixed with token_file",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"approle\"\ntoken_file = " + quoteTOML(secretFile) + "\nrole_id_file = \"/etc/vault/role\"\nsecret_id_file = \"/etc/vault/secret\"\n",
+			wantKey: "vault.token_file",
+		},
+		{
+			name:    "vault approle missing secret_id_file",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"approle\"\nrole_id_file = \"/etc/vault/role\"\n",
+			wantKey: "vault.secret_id_file",
+		},
+		{
+			name:    "vault unknown auth_method",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"kerberos\"\n",
+			wantKey: "vault.auth_method",
+		},
+		{
+			name:    "vault max_reauth_failures zero",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"kubernetes\"\nk8s_role = \"lotan\"\nmax_reauth_failures = 0\n",
+			wantKey: "vault.max_reauth_failures",
+		},
+		{
+			name:    "vault max_reauth_failures above 20",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"kubernetes\"\nk8s_role = \"lotan\"\nmax_reauth_failures = 21\n",
+			wantKey: "vault.max_reauth_failures",
+		},
+		{
+			name:    "vault unknown key",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"kubernetes\"\nk8s_role = \"lotan\"\nraw_secret = \"" + sentinelSecret + "\"\n",
+			wantKey: "vault.raw_secret",
+		},
+		{
+			name:    "enabled mcp alert source missing repo routing",
+			doc:     "[flows.alerts]\nenabled = true\n[alerts.sources.zaphon]\nprovider = \"discord\"\ntransport = \"mcp\"\nserver = \"zaphon\"\nchannel_patterns = [\"alerts-*\"]\n",
+			wantKey: "alerts.sources.zaphon",
+		},
+		{
+			name:    "alerts wake_skip_escalation_threshold zero",
+			doc:     "[alerts]\nwake_skip_escalation_threshold = 0\n",
+			wantKey: "alerts.wake_skip_escalation_threshold",
+		},
+		{
+			name:    "alerts wake_skip_escalation_threshold above 20",
+			doc:     "[alerts]\nwake_skip_escalation_threshold = 21\n",
+			wantKey: "alerts.wake_skip_escalation_threshold",
+		},
+		{
+			name:    "alerts watermark_stale_after zero",
+			doc:     "[alerts]\nwatermark_stale_after = \"0s\"\n",
+			wantKey: "alerts.watermark_stale_after",
+		},
+		{
+			name:    "github_workflow adapter refuses vault_policy",
+			doc:     "[vault]\naddress = \"https://vault.example.com:8200\"\nauth_method = \"kubernetes\"\nk8s_role = \"lotan\"\n[deploy.adapters.tf-homelab]\nkind = \"github_workflow\"\nworkflow_repo = \"tehomio/tevel\"\nworkflow_file = \"deploy.yml\"\nworkflow_target = \"tf/homelab\"\nvault_policy = \"tf-homelab\"\n",
+			wantKey: "deploy.adapters.tf-homelab",
+		},
+		{
+			name:    "github_workflow adapter refuses command",
+			doc:     "[deploy.adapters.tf-homelab]\nkind = \"github_workflow\"\nworkflow_repo = \"tehomio/tevel\"\nworkflow_file = \"deploy.yml\"\nworkflow_target = \"tf/homelab\"\ncommand = [\"/bin/true\"]\n",
+			wantKey: "deploy.adapters.tf-homelab",
+		},
+		{
+			name:    "deploy adapter invalid lock_key",
+			doc:     "[deploy.adapters.tf-homelab]\ncommand = [\"/bin/true\"]\nlock_key = \"BAD KEY!\"\n",
+			wantKey: "deploy.adapters.tf-homelab",
+		},
+		{
+			name:    "deploy adapter negative lock_ttl",
+			doc:     "[deploy.adapters.tf-homelab]\ncommand = [\"/bin/true\"]\nlock_key = \"tf-homelab\"\nlock_ttl = \"-5m\"\n",
+			wantKey: "deploy.adapters.tf-homelab.lock_ttl",
+		},
+		{
+			name:    "github_workflow adapter without server forge",
+			doc:     "[deploy.adapters.tf-homelab]\nkind = \"github_workflow\"\nworkflow_repo = \"tehomio/tevel\"\nworkflow_file = \"deploy.yml\"\nworkflow_target = \"tf/homelab\"\n",
+			wantKey: "deploy.adapters.tf-homelab",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgPath := filepath.Join(t.TempDir(), "supervisor.toml")
+			if err := os.WriteFile(cfgPath, []byte(tc.doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			code := run(context.Background(), []string{
+				"serve",
+				"--listen", "127.0.0.1:0",
+				"--db-dsn", filepath.Join(t.TempDir(), "hub.sqlite"),
+				"--supervisor-config", cfgPath,
+			}, io.Discard, &stderr, nil)
+			if code != 2 {
+				t.Fatalf("serve exit = %d, want 2; stderr:\n%s", code, stderr.String())
+			}
+			out := stderr.String()
+			if !strings.Contains(out, tc.wantKey) {
+				t.Fatalf("stderr does not name %q:\n%s", tc.wantKey, out)
+			}
+			if strings.Contains(out, sentinelSecret) {
+				t.Fatalf("stderr echoed secret sentinel:\n%s", out)
+			}
+		})
+	}
+}
+
+func quoteTOML(s string) string {
+	return `"` + strings.ReplaceAll(s, `\`, `\\`) + `"`
 }

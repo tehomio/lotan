@@ -408,6 +408,26 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host.QueueApprovalDecided(a)
 			}
 		},
+		OnWakeOutcome: func(supervisorID string, wake *hubpb.SupervisorWake, out hubserver.WakeOutcome) {
+			if host == nil || wake == nil {
+				return
+			}
+			ev := hubsupervisor.WakeOutcomeEvent{
+				Flow:         wake.GetFlow(),
+				Target:       wake.GetTarget(),
+				Repo:         wake.GetHubRepoId(),
+				SupervisorID: supervisorID,
+				Outcome:      out.Status,
+				Reason:       out.Reason,
+			}
+			go func() {
+				wctx, cancel := context.WithTimeout(loops, repoLookupTimeout)
+				defer cancel()
+				if err := host.RecordWakeOutcome(wctx, ev); err != nil && loops.Err() == nil {
+					log.Warn("wake health: recording wake outcome failed", "supervisor", supervisorID, "flow", ev.Flow, "err", err)
+				}
+			}()
+		},
 	}
 	if cfg.OIDC != nil {
 		srvOpts.OIDC = oidcrp.New(cfg.OIDC)
@@ -432,7 +452,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host:    func() *hubsupervisor.Host { return host },
 			}
 		}
-		srvOpts.Deployer = supCfg.deployer()
+		srvOpts.Deployer = supCfg.deployer(store, forgeClient)
 		if supCfg.releasePipelineActive() {
 			srvOpts.ReleasePipelineEnabled = func(repo hubstore.Repo) bool {
 				return supCfg.ReleasePipelinePolicy(repo).Enabled
@@ -446,8 +466,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			srvOpts.ReleaseControlEnabled = func(repo hubstore.Repo) bool { return supCfg.ReleaseControlPolicy(repo).Enabled }
 			srvOpts.ReleaseRuns = releaseLink.API
 			srvOpts.ReleasePlans = releaseLink.Plans
-			srvOpts.ReleaseOIDC = seams.releaseOIDC()
 			srvOpts.ReleaseOperatorTargets = supCfg.releaseOperatorTargets()
+		}
+		if releaseLink != nil || supCfg.hasWorkflowAdapter() {
+			srvOpts.ReleaseOIDC = seams.releaseOIDC()
 		}
 		srvOpts.OnReleaseSoakFailure = func(ctx context.Context, repo hubstore.Repo, promo hubstore.ReleasePromotion, reason string) (hubserver.ReleaseSoakFailureResult, error) {
 			if host == nil || !supCfg.ReleasePipelinePolicy(repo).Enabled {
@@ -521,6 +543,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	})
 	if host != nil {
 		wg.Go(func() { host.Run(loops) })
+	}
+	if supCfg != nil && supCfg.hasWorkflowAdapter() {
+		wg.Go(func() {
+			runDeployJobReaper(loops, store, time.Minute, log)
+		})
 	}
 	err = srv.Serve(ctx, l)
 	stopLoops()
@@ -668,6 +695,37 @@ func runMirrorMaintenance(
 					"maintained_mirrors", res.MaintainedMirrors,
 					"reclaimed_bytes", res.ReclaimedBytes,
 				)
+			}
+		}
+	}
+}
+
+// runDeployJobReaper periodically expires unclaimed CI-brokered deploy jobs
+// whose claim deadline has passed, voiding their nonces and releasing their
+// hub_locks.
+func runDeployJobReaper(ctx context.Context, store hubstore.Store, interval time.Duration, log *slog.Logger) {
+	if store == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n, err := hubserver.ExpireDeployJobs(ctx, store, time.Now().UTC())
+			if err != nil {
+				if log != nil && ctx.Err() == nil {
+					log.Warn("deploy job reaper failed", "err", err)
+				}
+				continue
+			}
+			if n > 0 && log != nil {
+				log.Info("expired unclaimed deploy jobs", "count", n)
 			}
 		}
 	}
