@@ -1009,7 +1009,7 @@ const (
 	// actor name of who answered, for example "oidc:ada".
 	InputAnsweredByKey = "answered_by"
 	// InputAnsweredRoleKey is the input.answered data key carrying the hub
-	// role of who answered: admin, operator or viewer.
+	// role of who answered: admin, supervisor, operator or viewer.
 	InputAnsweredRoleKey = "role"
 )
 
@@ -1022,6 +1022,11 @@ const InputRequestedAdminOnlyKey = "admin_only"
 // admin-only question.
 const RoleAdmin = "admin"
 
+// RoleSupervisor is the hub role carried by managed supervisor tokens and
+// local supervisor-runtime answers: allowed on routine questions without a
+// tracker read, refused on admin-only questions, and never approving a deploy.
+const RoleSupervisor = "supervisor"
+
 // AdminAnswerRole reports whether an answerer's hub role (the
 // InputAnsweredRoleKey value) counts as admin. An empty role (a local answer,
 // or an older hub) is admin; otherwise the role must be RoleAdmin, ignoring
@@ -1029,6 +1034,13 @@ const RoleAdmin = "admin"
 func AdminAnswerRole(role string) bool {
 	role = strings.TrimSpace(role)
 	return role == "" || strings.EqualFold(role, RoleAdmin)
+}
+
+// SupervisorAnswerRole reports whether an answerer's hub role (the
+// InputAnsweredRoleKey value) is RoleSupervisor, ignoring case and surrounding
+// space.
+func SupervisorAnswerRole(role string) bool {
+	return strings.EqualFold(strings.TrimSpace(role), RoleSupervisor)
 }
 
 // Note is a free-text journal entry; the scheduler's created-workspace note
