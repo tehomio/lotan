@@ -409,7 +409,16 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 	gen := st.Target.Generation
 	f.marker(gen)
 	switch {
-	case gen == 0 || st.Refused == gen || f.onTarget(st.Target):
+	case gen == 0 || st.Refused == gen:
+		return false
+	case f.onTarget(st.Target):
+		// A host with no loop has nobody else to apply the fleet's host
+		// settings, so the supervisor settles the generation itself.
+		if st.Settled != gen {
+			if loops, err := f.liveLoops(); err == nil && len(loops) == 0 {
+				f.settle(st)
+			}
+		}
 		return false
 	case st.Failed == gen && st.Escalate:
 		f.say(fmt.Sprintf("hub follow: ESCALATE: the host rollback to lotan %s (generation %d) failed, so this host stops: %s",
@@ -426,19 +435,12 @@ func (f *Follower) stepSupervisor(st FollowState) bool {
 		return false
 	}
 	if len(loops) == 0 && st.Applied != gen {
-		// No loop on this host: the supervisor is the updater.
+		// No loop on this host: the supervisor is the updater. It restarts onto
+		// the target and settles the host settings there, so the setting
+		// minimum versions are judged against the version that runs them.
 		f.update(gen)
-		if st, _ = f.readState(); st.Applied == gen {
-			_ = f.withState(func(s *FollowState) bool {
-				if s.Target.Generation != gen || s.Settled == gen {
-					return false
-				}
-				s.Settled = gen
-				return true
-			})
-		}
 	}
-	if st, _ = f.readState(); st.Target.Generation != gen || st.Applied != gen || st.Settled != gen {
+	if st, _ = f.readState(); st.Target.Generation != gen || st.Applied != gen || (len(loops) > 0 && st.Settled != gen) {
 		return false
 	}
 	if ok, err := f.allLoops(func(m FollowMarker) bool { return sameVersion(m.Version, st.Target.Version) }); err != nil || !ok {

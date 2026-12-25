@@ -44,7 +44,7 @@ var hostConfigSettings = map[string]func(value string) (float64, error){
 // policy. They are refused by name, ahead of the allowlist lookup, so adding
 // a key to either allowlist can never reach them.
 var neverHostSettingSections = []string{
-	"server", "vault", "forge", "worker.env", "worker.command", "supervisor.alerts", "sandbox",
+	"server", "vault", "forge", "worker.env", "worker.command", "supervisor.alerts", "sandbox", "worker.sandbox",
 }
 
 // floatInRange accepts a finite decimal number in [lo, hi].
@@ -86,6 +86,9 @@ func HostSettingKeys() []string {
 // under a credential, command, environment, server or sandbox table, and a
 // value that key's rule refuses.
 func CheckHostSetting(key, value string) error {
+	if section, never := neverHostSettingSection(key); never {
+		return fmt.Errorf("host setting %q is under [%s], which a hub may never set", key, section)
+	}
 	if IsHostConfigSetting(key) {
 		_, err := hostConfigSettings[key](value)
 		if err != nil {

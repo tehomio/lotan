@@ -83,7 +83,12 @@ func editHostConfig(privateRoot, key string, validate HostConfigValidator, edit 
 	}
 	var probe map[string]any
 	if _, err := toml.Decode(string(src), &probe); err != nil {
-		return fmt.Errorf("host setting: %s: invalid TOML: %w", path, err)
+		// Position only: a ParseError echoes the value tokens, which may be [worker.env] secrets.
+		var parse toml.ParseError
+		if errors.As(err, &parse) {
+			return fmt.Errorf("host setting: %s: invalid TOML (at line %d, column %d)", path, parse.Position.Line, parse.Position.Col)
+		}
+		return fmt.Errorf("host setting: %s: invalid TOML", path)
 	}
 	out, changed, err := edit(src)
 	if err != nil {

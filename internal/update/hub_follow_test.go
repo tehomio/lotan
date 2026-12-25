@@ -395,6 +395,39 @@ func TestFollowAppliesHostConfigTuning(t *testing.T) {
 	}
 }
 
+// A host with no loop has nobody but the supervisor to apply a host-config setting: it writes the
+// setting (0600) on a same-version target, and after upgrading it restarts and writes it there.
+func TestFollowSupervisorOnlyHostAppliesHostConfig(t *testing.T) {
+	h := newFakeHost(t)
+	set := []HostSetting{{Key: "disk.gocache_max_gib", Value: "20"}}
+	sup := h.follower(103, FollowSupervisor, "1.2.0", "", "", nil)
+	if err := sup.Offer(FleetTarget{Version: "1.2.0", Generation: 1, Settings: set}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	sup.Step()
+	if got := hostConfig(t, h); !strings.Contains(got, "gocache_max_gib = 20") {
+		t.Fatalf("same-version target: config.toml:\n%s", got)
+	}
+	if info, err := os.Stat(filepath.Join(h.dir, "config.toml")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("config.toml mode = %v, %v, want 0600", info.Mode().Perm(), err)
+	}
+
+	set[0].Value = "30"
+	if err := sup.Offer(FleetTarget{Version: "1.3.0", Generation: 2, Settings: set}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if restart := sup.Step(); !restart || len(h.applied) != 1 {
+		t.Fatalf("upgrade: restart = %v, applied = %+v", restart, h.applied)
+	}
+	if strings.Contains(hostConfig(t, h), "= 30") {
+		t.Fatal("setting written by the binary being replaced")
+	}
+	h.follower(103, FollowSupervisor, "1.3.0", "", "", nil).Step()
+	if got := hostConfig(t, h); !strings.Contains(got, "gocache_max_gib = 30") || h.state().Settled != 2 {
+		t.Fatalf("after upgrade: config.toml:\n%s\nstate %+v", got, h.state())
+	}
+}
+
 // A host-config setting that is out of range, unknown or secret refuses the whole target and
 // leaves ~/.lotan/config.toml exactly as it was.
 func TestFollowRefusesBadHostConfigSettings(t *testing.T) {

@@ -47,6 +47,19 @@ func UserScopeEnv() map[string]string {
 	return env
 }
 
+// ChildEnvVar marks the environment of the `update --assets-only` child that Apply and Rollback
+// run under UserScopeEnv. That child has stripped the session variables a service unit captures
+// (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, TMUX, ...), so it must not refresh installed
+// services: the caller's own process does, with the real environment.
+const ChildEnvVar = "LOTAN_UPDATE_INTERNAL_CHILD"
+
+// childScopeEnv is UserScopeEnv marked as the internal update child (see ChildEnvVar).
+func childScopeEnv() map[string]string {
+	env := UserScopeEnv()
+	env[ChildEnvVar] = "1"
+	return env
+}
+
 // HealthProbeOptions configures post-swap or post-rollback health and soak verification.
 type HealthProbeOptions struct {
 	Exe              string

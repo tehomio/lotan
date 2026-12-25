@@ -903,7 +903,7 @@ func TestUpdateAssetsOnlyUnreadableStateDirDefersCheckoutRetirement(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/cli/spec.md#Requirement: `lotan service refresh` and post-update `service.env` refresh
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan service refresh` and post-update `service.env` refresh
 func TestUpdateRefreshesInstalledServicesAfterTheSwap(t *testing.T) {
 	home := daemonHome(t)
 	installFakeDaemons(t)
@@ -931,6 +931,37 @@ func TestUpdateRefreshesInstalledServicesAfterTheSwap(t *testing.T) {
 	tmpl, err := os.ReadFile(filepath.Join(home, ".config/systemd/user/lotan-drain@.service"))
 	if err != nil || !strings.Contains(string(tmpl), "/opt/new/lotan") {
 		t.Errorf("template = %q, %v, want the swapped executable", tmpl, err)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan service refresh` and post-update `service.env` refresh
+func TestUpdateAssetsOnlyChildLeavesTheServiceRefreshToItsParent(t *testing.T) {
+	home := daemonHome(t)
+	installFakeDaemons(t)
+	prev := serviceExecutable
+	serviceExecutable = func() (string, error) { return "/opt/lotan/bin/lotan", nil }
+	t.Cleanup(func() { serviceExecutable = prev })
+	repo := gitRepoAt(t, t.TempDir(), "lotan", "")
+	mustRun(t, "repo", "register", repo, "--alias", "lot")
+	key := homeLayoutOf(t, repo).RepoKey
+	t.Setenv("PATH", "/old/bin")
+	mustRun(t, "service", "install", "lot", "--no-start")
+	serviceEnv := func() string {
+		raw, err := os.ReadFile(filepath.Join(home, ".lotan/repos", key, "service.env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+
+	t.Setenv("PATH", "/new/bin")
+	t.Setenv(update.ChildEnvVar, "1")
+	if code, _, errs := runCapture(t, "--repo", repo, "update", "--assets-only"); code != exitOK || !strings.Contains(serviceEnv(), `PATH="/old/bin"`) {
+		t.Fatalf("internal child: code %d stderr %q service.env %q, want it left for the parent", code, errs, serviceEnv())
+	}
+	t.Setenv(update.ChildEnvVar, "")
+	if code, _, errs := runCapture(t, "--repo", repo, "update", "--assets-only"); code != exitOK || !strings.Contains(serviceEnv(), `PATH="/new/bin"`) {
+		t.Fatalf("direct --assets-only: code %d stderr %q service.env %q, want the refreshed PATH", code, errs, serviceEnv())
 	}
 }
 

@@ -242,7 +242,7 @@ func TestCaptureEnvPreservesAndScrubsHerdrSpace(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/cli/spec.md#Requirement: `lotan service refresh` and post-update `service.env` refresh
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan service refresh` and post-update `service.env` refresh
 func TestSystemdRefreshRewritesEnvWithoutTouchingEnablementOrPanes(t *testing.T) {
 	m, rr := newManager(t, "linux")
 	if err := m.Install(unit(keyA), service.InstallOptions{NoStart: true}); err != nil {

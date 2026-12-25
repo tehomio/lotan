@@ -113,7 +113,7 @@ func TestServiceInstallCapturesHerdrSpace(t *testing.T) {
 	})
 }
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/cli/spec.md#Requirement: `lotan service refresh` and post-update `service.env` refresh
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan service refresh` and post-update `service.env` refresh
 func TestServiceRefreshRerendersEnvWithoutRestarting(t *testing.T) {
 	home := daemonHome(t)
 	_, runner := installFakeDaemons(t)

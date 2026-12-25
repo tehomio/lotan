@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -204,10 +205,14 @@ func updateAssetsOnly(rs resolvedScope, userTarget install.Target, opts options,
 	if err != nil {
 		return 0, err
 	}
-	if exe, exeErr := serviceExecutable(); exeErr == nil {
-		doc.ServiceWarnings = refreshServicesAfterUpdate(exe)
-		for _, w := range doc.ServiceWarnings {
-			text += "\nwarning: " + w
+	// The internal child of update.Apply / update.Rollback runs with a scrubbed environment, so
+	// it leaves the service refresh to its parent, which has the real one.
+	if os.Getenv(update.ChildEnvVar) == "" {
+		if exe, exeErr := serviceExecutable(); exeErr == nil {
+			doc.ServiceWarnings = refreshServicesAfterUpdate(exe)
+			for _, w := range doc.ServiceWarnings {
+				text += "\nwarning: " + w
+			}
 		}
 	}
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(text), opts.json)
