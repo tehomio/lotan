@@ -514,7 +514,7 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 				if d.GetDone() {
 					continue
 				}
-				if d.GetWedged() && d.GetId() != "" {
+				if d.GetWedged() && d.GetId() != "" && d.GetKind() != string(drains.KindBead) {
 					c.WedgedEpics = append(c.WedgedEpics, supervisorflows.UnblockWedgedEpic{
 						Epic:       d.GetId(),
 						Reason:     d.GetWedgedReason(),
@@ -831,7 +831,7 @@ func hubWedgedEpics(drainRows []hubstore.Drain, cli beads.Client) ([]supervisorf
 	}
 	var out []supervisorflows.UnblockWedgedEpic
 	for _, e := range report.Entries {
-		if !e.Wedged {
+		if !e.Wedged || e.Kind == string(drains.KindBead) {
 			continue
 		}
 		out = append(out, supervisorflows.UnblockWedgedEpic{

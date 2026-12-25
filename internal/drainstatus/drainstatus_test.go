@@ -191,7 +191,21 @@ func TestMeasureEntries(t *testing.T) {
 			entry: drains.Entry{ID: "B", Kind: drains.KindBead, MaxPriority: ptr(0), Note: "go"},
 			want: want(Entry{
 				ID: "B", Kind: "bead", Title: "Lone bead", Status: "open", Priority: 2, Note: "go",
-				Total: 1, Workable: 1,
+				Total: 1, Workable: 1, NoAuto: ids("B"),
+			}),
+		},
+		{
+			name: "a one-bead drain, blocked and wedged",
+			setup: func(tr *tracker) {
+				tr.f.Records["B"] = beads.Bead("B", "Blocked bead", beads.WithStatus("blocked"), beads.WithLabels([]string{"needs-human", "no-auto"}))
+				tr.f.Statuses["B"] = "blocked"
+			},
+			entry: drains.Entry{ID: "B", Kind: drains.KindBead},
+			want: want(Entry{
+				ID: "B", Kind: "bead", Title: "Blocked bead", Status: "blocked", Priority: 1,
+				Total: 1, Blocked: ids("B"), NeedsHuman: ids("B"), NoAuto: ids("B"),
+				Wedged:       true,
+				WedgedReason: "0 workable, 0 in_progress; remaining beads held (blocked: B; needs-human: B; no-auto: B)",
 			}),
 		},
 		{
