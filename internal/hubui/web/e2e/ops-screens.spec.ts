@@ -18,6 +18,10 @@ import type {
   DefectView,
   DeploySoakView,
   HubTokenInfo,
+  SecurityAudit,
+  SecurityFinding,
+  SecurityRotation,
+  SecuritySummaryResponse,
   TerminalList,
   TokenRole,
 } from "../src/types";
@@ -590,6 +594,296 @@ test.describe("tokens", () => {
     await expect(dialog.getByRole("link", { name: "Sign in again" })).toBeVisible();
     await expectAccessible(page, testInfo, "token-revoke-step-up");
     await snapViewport(page, testInfo, "token-revoke-step-up");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Security (read-only tab)
+
+const SEC_REPO = "tehomio/tevel";
+const SEC_REPO_PATH = `/api/v1/repos/${encodeURIComponent(SEC_REPO)}`;
+
+const SEC_AUDIT_1: SecurityAudit = {
+  auditId: "audit-01",
+  hubRepoId: SEC_REPO,
+  headSha: "8a1b2c3d4e5f67890123",
+  triggerKind: "scheduled",
+  beadId: "tevel-aud1",
+  status: "completed",
+  matchedPathsCount: 24,
+  findingsCount: 1,
+  startedAt: before(86_400),
+  completedAt: before(85_600),
+  summary: "Weekly review-appsec audit completed across 24 security-sensitive paths",
+};
+
+const SEC_FINDINGS: SecurityFinding[] = [
+  {
+    findingId: "f-leak-01",
+    hubRepoId: SEC_REPO,
+    fingerprint: "fp11223344556677",
+    kind: "secret_leak",
+    source: "gitleaks",
+    severity: "critical",
+    status: "open",
+    title: "GitHub Personal Access Token exposed in deploy config",
+    filePath: "config/deploy.env",
+    lineNumber: 14,
+    commitSha: "deadbeef1234567890",
+    ruleId: "github-pat",
+    secretType: "github-pat",
+    beadId: "tevel-p01",
+    rotationId: "rot-01",
+    occurrenceCount: 1,
+    firstSeenAt: before(3_600),
+    lastSeenAt: before(1_200),
+  },
+  {
+    findingId: "f-cve-02",
+    hubRepoId: SEC_REPO,
+    fingerprint: "fpaabbccddeeff00",
+    kind: "cve",
+    source: "dependabot",
+    externalId: "dep-108",
+    severity: "high",
+    status: "pr_linked",
+    title: "HTTP/2 rapid reset DoS in golang.org/x/net",
+    advisoryId: "GHSA-4374-p667-p6c8",
+    packageName: "golang.org/x/net",
+    ecosystem: "go",
+    installedVersion: "0.24.0",
+    fixedVersion: "0.33.0",
+    beadId: "tevel-cve2",
+    prNumber: 418,
+    occurrenceCount: 3,
+    firstSeenAt: before(172_800),
+    lastSeenAt: before(600),
+    detail: { cvss: 7.5, vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H" },
+  },
+  {
+    findingId: "f-sast-03",
+    hubRepoId: SEC_REPO,
+    fingerprint: "fp99887766554433",
+    kind: "sast",
+    source: "trivy",
+    severity: "medium",
+    status: "fixed",
+    title: "Container runs as root in Dockerfile",
+    filePath: "Dockerfile",
+    lineNumber: 8,
+    ruleId: "DS002",
+    occurrenceCount: 1,
+    firstSeenAt: before(432_000),
+    lastSeenAt: before(86_400),
+    resolvedAt: before(43_200),
+  },
+];
+
+const SEC_ROTATIONS: SecurityRotation[] = [
+  {
+    rotationId: "rot-01",
+    hubRepoId: SEC_REPO,
+    ruleName: "github-deploy-token",
+    triggerKind: "secret_leak",
+    findingId: "f-leak-01",
+    approvalId: "ap-rot-01",
+    backend: "vault_kv_v2",
+    targetRef: "secret/data/tevel/github",
+    status: "pending_approval",
+    actor: "security-flow",
+    startedAt: before(1_100),
+  },
+  {
+    rotationId: "rot-02",
+    hubRepoId: SEC_REPO,
+    ruleName: "db-approle",
+    triggerKind: "scheduled",
+    backend: "vault_approle",
+    targetRef: "auth/approle/role/tevel",
+    status: "succeeded",
+    verifyPassed: true,
+    actor: "security-flow",
+    startedAt: before(172_800),
+    completedAt: before(172_740),
+  },
+  {
+    rotationId: "rot-03",
+    hubRepoId: SEC_REPO,
+    ruleName: "eso-sync",
+    triggerKind: "manual",
+    backend: "adapter",
+    targetRef: "k8s/eso-sync",
+    status: "cooldown_blocked",
+    actor: "admin",
+    errorMessage: "rotation cooldown active until next window",
+    startedAt: before(3_000),
+    completedAt: before(2_999),
+  },
+];
+
+function securityHub(hub: HubMock) {
+  let findings = [...SEC_FINDINGS];
+  let summary: SecuritySummaryResponse = {
+    hubRepoId: SEC_REPO,
+    openTotal: 2,
+    openSecretLeaks: 1,
+    bySeverity: { critical: 1, high: 1 },
+    byKind: { secret_leak: 1, cve: 1 },
+    byStatus: { open: 1, pr_linked: 1, fixed: 1 },
+    pendingRotations: 1,
+    lastAudit: SEC_AUDIT_1,
+    audits: [SEC_AUDIT_1],
+  };
+
+  hub.clients = [client({ clientId: "c01", mode: "worker", hubRepoId: SEC_REPO, repoName: SEC_REPO })];
+  hub.states = { c01: repoState() };
+  hub
+    .on("GET", `${SEC_REPO_PATH}/security/summary`, () => ({ json: summary }))
+    .on("GET", `${SEC_REPO_PATH}/security/findings`, (req) => {
+      const kind = req.search.get("kind") ?? "";
+      const severity = req.search.get("severity") ?? "";
+      const status = req.search.get("status") ?? "";
+      const source = req.search.get("source") ?? "";
+      const list = findings.filter(
+        (f) =>
+          (!kind || f.kind === kind) &&
+          (!severity || f.severity === severity) &&
+          (!status || f.status === status) &&
+          (!source || f.source === source),
+      );
+      return { json: { hubRepoId: SEC_REPO, findings: list } };
+    })
+    .on("GET", new RegExp(`^${SEC_REPO_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/security/findings/([^/]+)$`), (req) => {
+      const id = decodeURIComponent(req.path.split("/").pop()!);
+      const hit = findings.find((f) => f.findingId === id);
+      return hit ? { json: hit } : { status: 404, json: { error: "finding-not-found", message: "not found" } };
+    })
+    .on("GET", `${SEC_REPO_PATH}/security/rotations`, () => ({ json: { hubRepoId: SEC_REPO, rotations: SEC_ROTATIONS } }));
+
+  return {
+    updateAfterSSE(nextFindings: SecurityFinding[], nextSummary: SecuritySummaryResponse) {
+      findings = nextFindings;
+      summary = nextSummary;
+    },
+  };
+}
+
+test.describe("security", () => {
+  test("renders read-only security KPIs, P0 leak banner, filterable findings, redacted drawer, rotations, audits and live SSE refresh", async ({ page, hub }, testInfo) => {
+    const state = securityHub(hub);
+    await page.goto("/repos/c01/security");
+
+    // Urgent P0 containment banner visible without raw secret bytes.
+    const p0Banner = page.getByRole("alert").filter({ hasText: "P0 Containment" });
+    await expect(p0Banner).toBeVisible();
+    await expect(p0Banner).toContainText("1 active secret leak detected");
+    await expect(p0Banner).toContainText("config/deploy.env:14");
+
+    // Findings, rotations & audits tables populated.
+    await expect(page.getByText("HTTP/2 rapid reset DoS in golang.org/x/net")).toBeVisible();
+    await expect(page.getByText("github-deploy-token").first()).toBeVisible();
+    await expect(page.getByText("Weekly review-appsec audit completed")).toBeVisible();
+
+    // Strictly read-only: zero mutation buttons inside the Security tab panel.
+    await expect(page.getByRole("button", { name: /^(Rotate|Dismiss|Trigger audit|Approve|Reject)/i })).toHaveCount(0);
+
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "security");
+    await snap(page, testInfo, "security");
+
+    // Filter findings by kind=cve.
+    await page.getByLabel("Filter by kind").selectOption("cve");
+    await expect(page.getByText("HTTP/2 rapid reset DoS in golang.org/x/net")).toBeVisible();
+    await expect(page.getByText("GitHub Personal Access Token exposed in deploy config")).toHaveCount(0);
+
+    // Open the redacted detail drawer and verify Escape restores focus.
+    const inspectBtn = page.getByRole("button", { name: "Details for HTTP/2 rapid reset DoS in golang.org/x/net" });
+    await inspectBtn.click();
+    const drawer = page.getByRole("dialog", { name: "HTTP/2 rapid reset DoS in golang.org/x/net" });
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText("GHSA-4374-p667-p6c8");
+    await expect(drawer).toContainText("CVSS:3.1");
+    await expectAccessible(page, testInfo, "security-drawer");
+    await snapViewport(page, testInfo, "security-drawer");
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(inspectBtn).toBeFocused();
+
+    // Clear filters and verify SSE `event: security` refreshes the view live without reload.
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page.getByText("GitHub Personal Access Token exposed in deploy config")).toBeVisible();
+
+    state.updateAfterSSE(
+      SEC_FINDINGS.filter((f) => f.findingId !== "f-leak-01"),
+      {
+        hubRepoId: SEC_REPO,
+        openTotal: 1,
+        openSecretLeaks: 0,
+        bySeverity: { high: 1 },
+        byKind: { cve: 1 },
+        byStatus: { pr_linked: 1, fixed: 1 },
+        pendingRotations: 0,
+        lastAudit: SEC_AUDIT_1,
+        audits: [SEC_AUDIT_1],
+      },
+    );
+    await hub.emit(page, "security", { hubRepoId: SEC_REPO });
+    await expect(p0Banner).toHaveCount(0);
+    await expect(page.getByText("zero exposed")).toBeVisible();
+  });
+
+  test("handles standalone, HTTP 501, empty, and retryable error states accessibly", async ({ page, hub }, testInfo) => {
+    // 1. Standalone loop (no hubRepoId).
+    hub.clients = [client({ clientId: "c-solo", mode: "standalone", hubRepoId: "" })];
+    hub.states = { "c-solo": repoState() };
+    await page.goto("/repos/c-solo/security");
+    await expect(page.getByText(/This loop is standalone/)).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "security-standalone");
+
+    // 2. HTTP 501 unsupported hub.
+    hub.allowConsole(/Failed to load resource: the server responded with a status of 501/);
+    hub.clients = [client({ clientId: "c01", mode: "worker", hubRepoId: SEC_REPO, repoName: SEC_REPO })];
+    hub.states = { c01: repoState() };
+    hub
+      .on("GET", `${SEC_REPO_PATH}/security/summary`, { status: 501, json: { error: "not-implemented", message: "unsupported" } })
+      .on("GET", `${SEC_REPO_PATH}/security/findings`, { status: 501, json: { error: "not-implemented", message: "unsupported" } })
+      .on("GET", `${SEC_REPO_PATH}/security/rotations`, { status: 501, json: { error: "not-implemented", message: "unsupported" } });
+    await page.goto("/repos/c01/security");
+    await expect(page.getByText(/Security API is not supported by this hub \(HTTP 501\)/)).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "security-501");
+
+    // 3. Retryable error recovering to empty state on Retry.
+    hub.allowConsole(/Failed to load resource: the server responded with a status of 500/);
+    let fail = true;
+    hub
+      .on("GET", `${SEC_REPO_PATH}/security/summary`, () =>
+        fail
+          ? { status: 500, json: { error: "internal", message: "db busy" } }
+          : { json: { hubRepoId: SEC_REPO, openTotal: 0, openSecretLeaks: 0, bySeverity: {}, byKind: {}, byStatus: {}, pendingRotations: 0, audits: [] } },
+      )
+      .on("GET", `${SEC_REPO_PATH}/security/findings`, () =>
+        fail ? { status: 500, json: { error: "internal", message: "db busy" } } : { json: { hubRepoId: SEC_REPO, findings: [] } },
+      )
+      .on("GET", `${SEC_REPO_PATH}/security/rotations`, () =>
+        fail ? { status: 500, json: { error: "internal", message: "db busy" } } : { json: { hubRepoId: SEC_REPO, rotations: [] } },
+      );
+    await page.goto("/repos/c01/security");
+    await expect(page.getByRole("button", { name: "Retry loading security summary" })).toBeVisible();
+    await expectAccessible(page, testInfo, "security-error");
+
+    fail = false;
+    await page.getByRole("button", { name: "Retry loading security summary" }).click();
+    await page.getByRole("button", { name: "Retry loading security findings" }).click();
+    await page.getByRole("button", { name: "Retry loading credential rotations" }).click();
+    await expect(page.getByText("No security findings recorded for this repository.")).toBeVisible();
+    await expect(page.getByText("No credential rotations recorded for this repository.")).toBeVisible();
+    await expect(page.getByText("No periodic AppSec audits recorded for this repository.")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "security-empty");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "security-empty");
   });
 });
 

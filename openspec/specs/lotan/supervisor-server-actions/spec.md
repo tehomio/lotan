@@ -457,7 +457,7 @@ Every hub read verb that the shipped `lotan-supervisor*` skills name SHALL work 
 
 ### Requirement: Open fix-bead deduplication and server-side drain guardrails
 
-`POST /api/v1/repos/{repoId}/beads` SHALL accept `dedupKey` and `fixesBead`, refusing duplicate unfinished fix beads with HTTP `409 duplicate-fix-bead` carrying `existingBeadId`, and SHALL permit `drain: true` on `bug` fix beads unless carrying `needs-human`, `needs-spec`, or `never_unattended` guardrails (`409 guardrail-blocked`). `POST /api/v1/repos/{repoId}/drains` SHALL likewise refuse guarded beads with HTTP `409 guardrail-blocked` and audit every outcome. A guardrail label SHALL NOT be removed by a plain bead write: `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (the only supervisor route that removes labels) SHALL refuse a caller other than `RoleAdmin` whose `removeLabels` names `needs-human`, `needs-spec` or a server or repository `never_unattended` token, in every form the label guardrail matches (`needs-human:<x>`, `<dimension>:<token>`), or the `deploy` label that gates the unblock route, in every form the deploy-bead matcher recognises (any case, `deploy:<x>`, `<dimension>:deploy`), with HTTP `409 guardrail-label`, applying none of the request's edits and recording a `denied` `bead.update` audit row. A parked bead is unparked through the governed `POST /api/v1/repos/{repoId}/beads/{beadId}/unblock` with a person's approval: a card the deploy flow settled under a blanket deploy grant (decided by `hubsupervisor` with the blanket approval note) SHALL NOT admit an unblock, whether named by `approvalId` or found by the bead, and is answered HTTP `409 approval-required`. Any other guardrail label is a person's to remove. Adding a guardrail label and removing any other label stay allowed.
+`POST /api/v1/repos/{repoId}/beads` SHALL accept `dedupKey` and `fixesBead`, refusing duplicate unfinished fix beads with HTTP `409 duplicate-fix-bead` carrying `existingBeadId`, and SHALL permit `drain: true` on `bug` fix beads unless carrying `needs-human`, `needs-spec`, or `never_unattended` guardrails (`409 guardrail-blocked`). `POST /api/v1/repos/{repoId}/drains` SHALL likewise refuse guarded beads with HTTP `409 guardrail-blocked` and audit every outcome. A guardrail label SHALL NOT be removed by a plain bead write: `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (the only supervisor route that removes labels) SHALL refuse a caller other than `RoleAdmin` whose `removeLabels` names `needs-human`, `needs-spec` or a server or repository `never_unattended` token, in every form the label guardrail matches (`needs-human:<x>`, `<dimension>:<token>`), or the `deploy` label that gates the unblock route, in every form the deploy-bead matcher recognises (any case, `deploy:<x>`, `<dimension>:deploy`), with HTTP `409 guardrail-label`, applying none of the request's edits and recording a `denied` `bead.update` audit row. A parked bead is unparked through the governed `POST /api/v1/repos/{repoId}/beads/{beadId}/unblock` with a person's approval: a card the deploy flow settled under a blanket deploy grant (decided by `hubsupervisor` with the blanket approval note) SHALL NOT admit an unblock, whether named by `approvalId` or found by the bead, and is answered HTTP `409 approval-required`. Any other guardrail label is a person's to remove. A bead labelled `security-secret-leak` SHALL be gated the same way for a caller other than `RoleAdmin`: its unblock needs a card a person approved for that bead (`409 approval-required` otherwise, never a card settled under a blanket deploy grant), and `removeLabels` naming `security-secret-leak` answers HTTP `409 guardrail-label`. Adding a guardrail label and removing any other label stay allowed.
 
 #### Scenario: Duplicate open fix bead returns `409` with existing bead ID
 
@@ -1127,6 +1127,49 @@ An admin SHALL be able to move a frozen plan out of its freeze with `POST /api/v
 - **WHEN** a caller sends `POST /api/v1/repos/{repoId}/devops/ingest` with that repo's symlinked `secret_file` token (including after atomic symlink rotation)
 - **THEN** `lotan-server` persists the report, runs incremental SLO/flake evaluation, records an `ok` `devops.ingest` audit row, publishes a `devops` SSE event, and returns `200`
 - **AND** presenting that same token to another repository's ingest route or to `GET /api/v1/repos/{repoId}/devops/summary` fails with HTTP `401`
+
+### Requirement: Server-hosted SecurityFlow dual-source ingestion
+`lotan-server` SHALL host a deterministic `security` flow (`SecurityFlow`) polling GitHub Dependabot and Secret Scanning alerts (skipping `403`/`404` cleanly) and accepting push CI findings (`generic`, `govulncheck`, `trivy`, `gitleaks`, `sarif`) at `POST /api/v1/security/ingest/{source}` (`AuthWebhook`, audited `security.ingest`).
+
+#### Scenario: Private repo without GHAS skips gracefully
+- **WHEN** `SecurityFlow` polls GitHub Secret Scanning on a private repo returning `403` or `404`
+- **THEN** the poll skips cleanly without error-log storms or bogus beads
+
+### Requirement: High/Critical CVE correlation with Renovate PRs
+For `high` and `critical` CVEs, `SecurityFlow` SHALL correlate open Renovate/Dependabot PRs (fast-tracking green non-major PRs without guardrails, or raising a dedicated `security-cve-merge` card for major/guardrail PRs) and file a deduped P1 `security-cve` bead only when no healthy fix PR exists (`drain_mode = "auto"`, `max_open_beads = 3`, skipping `never_unattended`). A PR label carrying `needs-human` or `needs-spec`, in either half of a `dimension:value` label too, SHALL count as a guardrail and never be fast-tracked.
+
+#### Scenario: High CVE correlates with green Renovate PR without duplicate bead
+- **WHEN** `SecurityFlow` ingests a `high` CVE matching an open green non-major Renovate PR with zero guardrails
+- **THEN** the finding links `pr_number`, fast-tracks merge pinned to the head SHA, and files no duplicate `security-cve` bead
+
+#### Scenario: Medium CVE is stored without filing a bead
+- **WHEN** `SecurityFlow` ingests a `medium` CVE under default `min_severity = "high"`
+- **THEN** the finding is persisted in `hub_security_findings` and zero beads or wakes are emitted
+
+### Requirement: Zero-echo secret-leak containment
+All secret-leak ingest paths SHALL drop or scrub raw secret material synchronously before persistence (`ErrSecretEchoBlocked`), filing a deduped P0 `security-secret-leak` + `needs-human` bead (never auto-drained, never rewriting git history, never setting `deploy_hold`) and emitting an urgent wake that names `security` at risk (sev1). A run that could not check a repository (its tick failed, or security is disabled for it) SHALL leave that repository's open `security-secret-leak` escalation open, even when the run succeeded for another repository.
+
+#### Scenario: Secret leak never echoes raw secret bytes
+- **WHEN** `gitleaks` ingest reports a secret leak
+- **THEN** zero raw secret bytes appear in `hub_security_findings`, the P0 `needs-human` bead, audit logs, or wakes
+
+### Requirement: Hybrid server-only credential rotation with approval and cooldown gates
+`lotan-server` SHALL rotate credentials strictly server-side via pure-Go Vault APIs (`RevokeLeaseID`, `RotateAppRoleSecretID`, `RotateKVv2Secret`) and `--supervisor-config` non-shell adapters (`hubrotate`), gated by `auto_rotate` (default `false` -> `RoleAdmin` `security-rotate` card), `rotation_cooldown`, and `verify_command`. A failed automatic rotation SHALL raise `security-rotation-failed`, naming `security` at risk when a leak triggered it and `production` when the credential changed but was not verified (sev1), and nothing otherwise (sev2, the digest). The `security-cve-approval` and `security-rotate-approval` wakes SHALL name nothing at risk (sev2): the approval card asks the person.
+
+#### Scenario: Admin approval executes rotation and enforces cooldown
+- **WHEN** `RoleAdmin` approves a `security-rotate` card via `POST /api/v1/approvals/{approvalId}/decide`
+- **THEN** `lotan-server` runs the Vault/adapter rotation and `verify_command`, audits `approval.decide` and `security.rotate`, publishes SSE `security`, and blocks immediate re-rotation under `rotation_cooldown`
+
+#### Scenario: Supervisor role is refused on manual rotation and approval decisions
+- **WHEN** a `RoleSupervisor` token calls `POST /api/v1/repos/{repoId}/security/rotate` or approves a `security-rotate` card
+- **THEN** `lotan-server` responds `403` and performs no rotation
+
+### Requirement: Periodic opt-in AppSec audits and read-only security HTTP/SSE routes
+When `[security.audit] enabled = true`, `SecurityFlow` SHALL read `[security_trigger]` from bare Git mirrors without checkout and file a deduped P2 `security-audit` bead per interval. `lotan-server` SHALL serve repo-scoped `GET /api/v1/repos/{repoId}/security/{summary,findings,findings/{findingId},rotations}`, `POST .../security/audit`, emit SSE `security`, and persist in `hubstore` migration v11.
+
+#### Scenario: Scheduled audit skips repo with empty security_trigger
+- **WHEN** `[security.audit]` is enabled for a repo whose `.agents/lifecycle.toml` has an empty `[security_trigger]`
+- **THEN** `SecurityFlow` records a `skipped` audit entry and files no `security-audit` bead
 
 ### Requirement: Hub blanket deploy authorization persistence, RBAC API, and live worker push
 

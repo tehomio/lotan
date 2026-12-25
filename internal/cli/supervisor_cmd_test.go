@@ -669,7 +669,7 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	for _, p := range doc.Plugins {
 		names = append(names, p["name"].(string))
 	}
-	want := []string{"alerts", "closeout", "defects", "deploy", "devops", "host_hygiene", "renovate", "self_release", "unblock", "vault", "backups", "zeta"}
+	want := []string{"alerts", "closeout", "defects", "deploy", "devops", "host_hygiene", "renovate", "security", "self_release", "unblock", "vault", "backups", "zeta"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("order = %v, want %v", names, want)
 	}
@@ -680,17 +680,17 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	if doc.Plugins[3]["enabled"] != false || doc.Plugins[3]["active"] != false {
 		t.Fatalf("deploy = %v, want disabled and inactive", doc.Plugins[3])
 	}
-	backups := doc.Plugins[10]
+	backups := doc.Plugins[11]
 	if backups["kind"] != "custom" || backups["active"] != true || backups["skill"] != filepath.Join(home, "skills", "backups.md") ||
 		!reflect.DeepEqual(backups["command"], []any{"/usr/bin/backup", "--quick"}) || backups["interval_seconds"] != float64(900) ||
 		!reflect.DeepEqual(backups["config"], map[string]any{"bucket": "prod"}) {
 		t.Fatalf("backups = %v", backups)
 	}
-	if zeta := doc.Plugins[11]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
+	if zeta := doc.Plugins[12]; zeta["active"] != false || zeta["skill"] != filepath.Join(doc.RepoRoot, "skills", "zeta.md") {
 		t.Fatalf("zeta = %v, want inactive with its skill resolved against the repo", zeta)
 	}
-	if _, ok := doc.Plugins[11]["command"]; ok {
-		t.Fatalf("zeta = %v, want command and interval_seconds omitted when unset", doc.Plugins[11])
+	if _, ok := doc.Plugins[12]["command"]; ok {
+		t.Fatalf("zeta = %v, want command and interval_seconds omitted when unset", doc.Plugins[12])
 	}
 
 	code, out, _ := runCapture(t, "--repo", repo, "supervisor", "plugins")
@@ -724,7 +724,7 @@ func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
 	}
-	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 10 {
+	if doc.Scope != "user" || doc.RepoRoot != "" || len(doc.Plugins) != 11 {
 		t.Fatalf("document = %+v", doc)
 	}
 	for _, p := range doc.Plugins {
@@ -745,7 +745,8 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 		"[supervisor.devops]\nenabled = true\npoll_interval_minutes = 15\nretention_days = 60\ningest_url = \"https://hub.example/api/v1/repos/r1/devops/ingest\"\ningest_token_file = \"~/.devops-token\"\n\n"+
 		"[supervisor.vault]\nenabled = true\naddress = \"https://vault.example:8200\"\ntoken_file = \"~/.vault-token-ops\"\nrenew_interval_minutes = 20\n\n"+
 		"[supervisor.unblock]\nenabled = true\nstall_minutes = 30\ntransient_patterns = []\n\n"+
-		"[supervisor.defects]\nenabled = true\nstorm_threshold = 20\nmax_drain_priority = 1\n")
+		"[supervisor.defects]\nenabled = true\nstorm_threshold = 20\nmax_drain_priority = 1\n\n"+
+		"[supervisor.security]\nenabled = true\npoll_interval_minutes = 30\nmin_severity = \"critical\"\naudit_enabled = true\n")
 	for verb, want := range map[string]map[string]any{
 		"defects": {"enabled": true, "active": true, "poll_interval": "1m", "drain_mode": "auto", "storm_threshold": float64(20),
 			"max_drain_priority": float64(1), "max_open_defects_per_repo": float64(5), "inbound_revert_poll": true,
@@ -762,6 +763,9 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 		"vault": {"enabled": true, "active": true, "renew_interval_minutes": float64(20), "escalate_interactive_auth": true,
 			"address": "https://vault.example:8200", "token_file": filepath.Join(home, ".vault-token-ops")},
 		"host-hygiene": {"enabled": true, "tmp_dir": filepath.Join(home, "tmp"), "prune_percent": float64(70), "alert_percent": float64(80)},
+		"security": {"enabled": true, "active": true, "poll_interval_minutes": float64(30), "poll_github": true,
+			"min_severity": "critical", "max_open_beads": float64(3), "merge_method": "squash", "auto_rotate": false,
+			"audit_enabled": true, "audit_interval_days": float64(7)},
 	} {
 		code, out, errOut := runCapture(t, "--repo", repo, "supervisor", verb, "--json")
 		if code != exitOK || errOut != "" {

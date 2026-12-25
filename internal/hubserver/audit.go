@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // Audit outcomes, re-exported so action handlers need no hubstore import.
@@ -90,7 +92,7 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
 		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID, ActorSubject: p.Subject,
-		HubRepoID: ev.Repo, Action: ev.Action, Target: ev.Target,
+		HubRepoID: s.auditRepoRef(ctx, ev.Repo), Action: ev.Action, Target: ev.Target,
 		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
 	})
 	if err != nil {
@@ -98,6 +100,98 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	}
 	markAudited(ctx)
 	return nil
+}
+
+// auditRepoRef returns the repo value an audit row may carry for id. A repo id
+// that is provably clean (security.SafeIdentifier leaves it unchanged, as for
+// qa/alpha) is recorded verbatim, and so is a token-like id the store resolves
+// to one of its own repos. Anything else is caller text the server never
+// matched to a repo (an unknown path segment or query value), recorded as the
+// redaction placeholder. A store error fails closed the same way.
+func (s *Server) auditRepoRef(ctx context.Context, id string) string {
+	if id == "" || security.SafeIdentifier(id, 128) == id {
+		return id
+	}
+	if s.opts.Store != nil {
+		if _, err := s.opts.Store.GetRepo(ctx, id); err == nil {
+			return id
+		}
+	}
+	return redact.Placeholder
+}
+
+// auditRoutePath returns the path of the mux pattern r matches, e.g.
+// /api/v1/repos/{repoId}/security/rotate, or "" when r matches no registered
+// route (the /api/ catch-all, a method the route does not serve, a path that
+// is not canonical).
+func (s *Server) auditRoutePath(r *http.Request) string {
+	if _, ok := apiSegments(r); !ok {
+		return ""
+	}
+	_, pat, _ := strings.Cut(s.routePattern(r), " ")
+	if pat == "" || pat == "/api/" || strings.Contains(pat, "...}") {
+		return ""
+	}
+	return pat
+}
+
+// auditRequestRepo is the repo an api.request row for r may name. A path that
+// matches no route names no repo the server can vouch for, so only an id the
+// store resolves survives; anything else is the redaction placeholder.
+func (s *Server) auditRequestRepo(r *http.Request, id string) string {
+	if id == "" || s.auditRoutePath(r) != "" || s.opts.Store == nil {
+		return id
+	}
+	if _, err := s.opts.Store.GetRepo(r.Context(), id); err != nil {
+		return redact.Placeholder
+	}
+	return id
+}
+
+// knownClient reports whether id is a client the hub registry holds.
+func (s *Server) knownClient(id string) bool {
+	_, err := s.reg.RepoName(id)
+	return err == nil
+}
+
+// auditRequestTarget is the Target of an api.request row: the method and the
+// request path. The path is shown against the route it matched: a literal
+// route word (api, repos, security, rotate) stays readable, the {repoId}
+// segment goes through auditRepoRef and every other wildcard segment (bead,
+// finding, drain, lease ids) through security.SafeIdentifier, so no
+// caller-supplied segment lands in the row unscrubbed. A path that matches no
+// route has no caller segment the server can vouch for: only literal words of
+// registered routes stay readable and every other segment is the redaction
+// placeholder.
+func (s *Server) auditRequestTarget(r *http.Request) string {
+	pat := s.auditRoutePath(r)
+	seg, _ := apiSegments(r)
+	parts := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
+	want := strings.Split(strings.TrimPrefix(pat, "/"), "/")
+	if pat == "" || len(want) != len(parts) || len(seg) != len(parts) {
+		for i, part := range parts {
+			if _, ok := s.routeWords[part]; !ok && part != "" {
+				parts[i] = redact.Placeholder
+			}
+		}
+		return r.Method + " /" + strings.Join(parts, "/")
+	}
+	for i, w := range want {
+		switch {
+		case !strings.HasPrefix(w, "{"):
+			parts[i] = w
+		case w == "{repoId}":
+			if ref := s.auditRepoRef(r.Context(), seg[i]); ref != seg[i] {
+				parts[i] = ref
+			}
+		case w == "{clientId}" && s.knownClient(seg[i]):
+		default:
+			if security.SafeIdentifier(seg[i], 128) != seg[i] {
+				parts[i] = redact.Placeholder
+			}
+		}
+	}
+	return r.Method + " /" + strings.Join(parts, "/")
 }
 
 func encodeAuditDetail(v any, declared string) ([]byte, error) {

@@ -473,6 +473,27 @@ func bdShim(s *shimIO) int {
 			// `lotan init --stealth` initializes its private tracker; the
 			// shim's state is the tracker, so there is nothing to create.
 			return 0
+		case "create":
+			// `bd create --json --title=T [--description=D] [--type=T]
+			// [--priority=N] [--labels=a,b]` (the supervisor's bead filers)
+			// files an open bead bd-<n> and prints it.
+			title := flags["title"]
+			if title == "" && len(pos) == 1 {
+				title = pos[0]
+			}
+			if title == "" {
+				return s.unsupported()
+			}
+			priority, _ := strconv.Atoi(cmp.Or(flags["priority"], "2"))
+			rec := beads.Record{
+				ID: fmt.Sprintf("bd-%d", len(st.Beads)+1), Title: title, Description: flags["description"],
+				Status: beads.StatusOpen, IssueType: cmp.Or(flags["type"], "task"), Priority: &priority,
+			}
+			if l := flags["labels"]; l != "" {
+				rec.Labels = strings.Split(l, ",")
+			}
+			st.Beads = append(st.Beads, BdBead{Record: rec})
+			return s.printJSON(rec)
 		case "ready":
 			out := []BdBead{}
 			for _, b := range st.Beads {
@@ -674,6 +695,17 @@ type GhState struct {
 	// ActionsJobs the jobs of each run by decimal run id.
 	ActionsRuns []map[string]any            `json:"actions_runs,omitempty"`
 	ActionsJobs map[string][]map[string]any `json:"actions_jobs,omitempty"`
+	// DependabotAlerts and SecretScanningAlerts are the raw open alerts
+	// `gh api --paginate --slurp repos/{owner}/{repo}/{dependabot,
+	// secret-scanning}/alerts` returns (one page), and SecretLocations the
+	// locations of each Secret Scanning alert by decimal number. A non-zero
+	// DependabotStatus or SecretScanningStatus is the HTTP error that API
+	// answers instead (403/404: no GitHub Advanced Security).
+	DependabotAlerts     []map[string]any            `json:"dependabot_alerts,omitempty"`
+	SecretScanningAlerts []map[string]any            `json:"secret_scanning_alerts,omitempty"`
+	SecretLocations      map[string][]map[string]any `json:"secret_locations,omitempty"`
+	DependabotStatus     int                         `json:"dependabot_status,omitempty"`
+	SecretScanningStatus int                         `json:"secret_scanning_status,omitempty"`
 }
 
 // GhRelease is one release of the lotan release repository.
@@ -729,6 +761,9 @@ func ghShim(s *shimIO) int {
 			return st.actionsAPI(s)
 		}
 		if s.args[0] == "api" {
+			if code, ok := st.securityAPI(s); ok {
+				return code
+			}
 			sha, ok := commitStatusSHA(s.args[1])
 			if !ok {
 				return s.unsupported()
@@ -835,6 +870,36 @@ func (st *GhState) actionsAPI(s *shimIO) int {
 	}
 	_, _ = fmt.Fprintf(s.stdout, "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-RateLimit-Remaining: 4000\r\n\r\n%s\n", raw)
 	return 0
+}
+
+// securityAPI answers `gh api` for the Dependabot and Secret Scanning alert
+// lists (slurped: an array of pages) and one alert's locations; ok is false
+// for any other path.
+func (st *GhState) securityAPI(s *shimIO) (code int, ok bool) {
+	path := s.args[len(s.args)-1]
+	page := func(status int, alerts []map[string]any) int {
+		if status != 0 {
+			return s.fail("gh: Resource not accessible (HTTP %d)", status)
+		}
+		if alerts == nil {
+			alerts = []map[string]any{}
+		}
+		return s.printJSON([]any{alerts})
+	}
+	switch {
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/dependabot/alerts?"):
+		return page(st.DependabotStatus, st.DependabotAlerts), true
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/secret-scanning/alerts?"):
+		return page(st.SecretScanningStatus, st.SecretScanningAlerts), true
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/secret-scanning/alerts/") && strings.Contains(path, "/locations"):
+		n, _, _ := strings.Cut(strings.TrimPrefix(path, "repos/{owner}/{repo}/secret-scanning/alerts/"), "/")
+		locs := st.SecretLocations[n]
+		if locs == nil {
+			locs = []map[string]any{}
+		}
+		return s.printJSON(locs), true
+	}
+	return 0, false
 }
 
 // commitStatusSHA matches repos/{owner}/{repo}/commits/<sha>/status.

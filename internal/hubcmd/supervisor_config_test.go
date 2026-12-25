@@ -1,6 +1,7 @@
 package hubcmd
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -834,6 +835,167 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleasePipeline(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestParseSupervisorConfigSecurity(t *testing.T) {
+	dir := t.TempDir()
+	secretTarget := filepath.Join(dir, "gitleaks.token")
+	secretLink := filepath.Join(dir, "gitleaks.link")
+	if err := os.WriteFile(secretTarget, []byte("whsec-test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretTarget, secretLink); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("webhook-only security flow allowed without forge", func(t *testing.T) {
+		doc := `
+[flows.security]
+enabled = true
+
+[security]
+poll_github = false
+min_severity = "high"
+max_open_beads = 4
+merge_method = "rebase"
+
+[security.ingest.webhooks.gitleaks]
+format = "gitleaks"
+secret_file = "` + secretLink + `"
+repos = ["tehomio/lotan"]
+
+[security.rotation.adapters.eso-sync]
+command = ["/usr/local/bin/eso-sync", "--all"]
+verify_command = ["/usr/local/bin/eso-verify"]
+timeout = "2m"
+
+[security.rotation.rules.api-token]
+backend = "adapter"
+adapter = "eso-sync"
+auto_rotate = false
+rotation_cooldown = "30m"
+rotate_interval = "720h"
+secret_types = ["github-pat"]
+paths = ["config/*.env"]
+
+[security.audit]
+enabled = true
+interval_days = 14
+
+[repos."tehomio/lotan".security]
+enabled = true
+min_severity = "critical"
+audit_enabled = true
+`
+		cfg, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatalf("ParseSupervisorConfig: %v", err)
+		}
+		if !cfg.SecurityFlow || !cfg.Supervisor.Security.Enabled {
+			t.Fatal("expected SecurityFlow and Supervisor.Security.Enabled to be true")
+		}
+		if cfg.Supervisor.Security.PollGitHub {
+			t.Fatal("expected PollGitHub = false")
+		}
+		if err := cfg.ValidateWithRuntime(false); err != nil {
+			t.Fatalf("ValidateWithRuntime(false) for webhook-only security flow = %v, want nil", err)
+		}
+		if len(cfg.SecurityWebhooks) != 1 || cfg.SecurityWebhooks["gitleaks"].Format != "gitleaks" {
+			t.Fatalf("SecurityWebhooks = %+v", cfg.SecurityWebhooks)
+		}
+		if len(cfg.RotationAdapters) != 1 || len(cfg.RotationRules) != 1 {
+			t.Fatalf("RotationAdapters=%d RotationRules=%d", len(cfg.RotationAdapters), len(cfg.RotationRules))
+		}
+		if !cfg.Supervisor.Security.AuditEnabled || cfg.Supervisor.Security.AuditIntervalDays != 14 {
+			t.Fatalf("audit config = %+v", cfg.Supervisor.Security)
+		}
+		ov, ok := cfg.Repos["tehomio/lotan"]
+		if !ok || ov.Security == nil || ov.Security.MinSeverity != "critical" {
+			t.Fatalf("repo security override = %+v", ov)
+		}
+	})
+
+	t.Run("poll_github enabled without forge fails ValidateWithRuntime", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[flows.security]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.ValidateWithRuntime(false); err == nil {
+			t.Fatal("expected ValidateWithRuntime(false) to fail when poll_github is true")
+		}
+		if err := cfg.ValidateWithRuntime(true); err != nil {
+			t.Fatalf("ValidateWithRuntime(true) = %v, want nil", err)
+		}
+	})
+
+	t.Run("fail closed on shell-wrapped adapter, missing secret file, vault backend without vault", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			doc     string
+			wantErr string
+		}{
+			{
+				name: "shell-wrapped rotation adapter",
+				doc: `
+[security.rotation.adapters.bad]
+command = ["/bin/sh", "-c", "echo hi"]
+`,
+				wantErr: "is a shell",
+			},
+			{
+				name: "missing webhook secret file",
+				doc: `
+[security.ingest.webhooks.gitleaks]
+secret_file = "` + filepath.Join(dir, "does-not-exist") + `"
+`,
+				wantErr: "does-not-exist",
+			},
+			{
+				name: "reserved poll source webhook name dependabot",
+				doc: `
+[security.ingest.webhooks.dependabot]
+secret_file = "` + secretLink + `"
+`,
+				wantErr: "reserved",
+			},
+			{
+				name: "reserved poll source webhook name github-secret-scanning",
+				doc: `
+[security.ingest.webhooks.github-secret-scanning]
+secret_file = "` + secretLink + `"
+`,
+				wantErr: "reserved",
+			},
+			{
+				name: "vault_kv_v2 rule without vault table",
+				doc: `
+[security.rotation.rules.db]
+backend = "vault_kv_v2"
+mount = "secret"
+path = "app/db"
+key = "password"
+`,
+				wantErr: "needs a [vault] table",
+			},
+			{
+				name: "security webhooks without flow",
+				doc: `
+[security.ingest.webhooks.gitleaks]
+format = "gitleaks"
+secret_file = "` + secretLink + `"
+`,
+				wantErr: "requires [flows.security] enabled = true",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := ParseSupervisorConfig(tc.doc)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseSupervisorConfig(%s) err = %v, want substring %q", tc.name, err, tc.wantErr)
+				}
+			})
+		}
+	})
 }
 
 const releaseControlPrelude = `

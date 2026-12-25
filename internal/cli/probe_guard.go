@@ -8,10 +8,13 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/spf13/pflag"
 )
 
 // envQAProbe is exported by .lotan/scripts/qa_probe.py to mark a process tree
@@ -76,6 +79,8 @@ func probeGuardRefuses(command string, argv []string) bool {
 		return probeDevOpsMutates(argv)
 	case supervisorSubcommand:
 		return !probeSupervisorReadOnly(argv)
+	case securitySubcommand:
+		return probeSecurityMutates(argv)
 	}
 	return probeRefusedCommands[command]
 }
@@ -117,9 +122,49 @@ func probeDevOpsMutates(argv []string) bool {
 	return false
 }
 
+// probeSecurityMutates reports whether `lotan security <argv>` may write
+// outside the process, as an allowlist. The bare family, --help and the
+// status/list/show verbs read only. audit and rotate parse with the verbs' own
+// flag sets (pflag semantics: value flags consume their next token, "--" ends
+// flags, --list goes through strconv.ParseBool) and run only as --list; a parse
+// error refuses (fail closed). record and every other verb are refused.
+func probeSecurityMutates(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	var f *securityFlags
+	var list func() bool
+	switch argv[0] {
+	case "-h", "--help", "status", "list", "show":
+		return false
+	case "audit":
+		var target *bool
+		f, target = newSecurityAuditFlags(options{})
+		list = func() bool { return *target }
+	case "rotate":
+		var args *securityRotateArgs
+		f, args = newSecurityRotateFlags(options{})
+		list = func() bool { return args.list }
+	default:
+		return true
+	}
+	if err := f.fs.Parse(argv[1:]); err != nil {
+		return !errors.Is(err, pflag.ErrHelp)
+	}
+	return !list()
+}
+
 // probeSupervisorReadOnly reports whether `lotan supervisor <argv>` is one of
-// the read-only inspection verbs a probe may run: plugins and the devops
-// summary. Every other supervisor verb stays refused.
+// the read-only inspection verbs a probe may run: plugins, the devops summary
+// and the security settings view (a read-only builtin plugin). Every other
+// supervisor verb stays refused.
 func probeSupervisorReadOnly(argv []string) bool {
-	return len(argv) > 0 && (argv[0] == supervisorPluginsVerb || argv[0] == devopsSubcommand)
+	if len(argv) == 0 {
+		return false
+	}
+	switch argv[0] {
+	case supervisorPluginsVerb, devopsSubcommand, securitySubcommand:
+		return true
+	}
+	return false
 }
