@@ -396,6 +396,39 @@ match a `github-pat` leak. An entry outside the vocabulary normalises to
 is that entry. Leak beads and wakes name the leak by its vocabulary secret type
 only.
 
+## Worker Vault token guard
+
+Every worker started by `lotan worker` (`worker.Run`) gets a per-run Vault
+token-helper guard so `vault` CLI commands inside a worker pane (including
+`vault server -dev` without `-dev-no-store-token` and `vault login`) cannot
+read or overwrite the operator's `~/.vault-token`.
+
+- **Injection and lifecycle.** Before spawning the child, `worker.Run` creates
+  a `0700` per-run guard directory beside the run journal (falling back to
+  `os.TempDir()`), writes a `0600` `vault.hcl` pointing `token_helper` at a
+  `0700` POSIX `sh` script inside that directory, and exports
+  `VAULT_CONFIG_PATH` to the child. The guard directory is removed on worker
+  exit. Setup errors fail open with one diagnostic line on stderr.
+- **Precedence and opt-out.** `VAULT_CONFIG_PATH` is injected after
+  `[worker.env_policy]` `deny` rules, so a broad deny rule such as `VAULT_*`
+  cannot disable the guard. Setting `VAULT_CONFIG_PATH` explicitly in
+  `[worker.env]` (`Options.ExtraEnv`) opts out and skips creating the guard.
+- **Token helper semantics.** `store` writes the token from stdin to a `0600`
+  file inside the per-run guard directory (never `$HOME/.vault-token`) and
+  prints a short notice on stderr. `get` prints that per-run file if present,
+  else the contents of `$VAULT_TOKEN_FILE` when set and readable (preserving
+  leased worker access), else nothing. `erase` removes only the per-run file.
+  As a result, unleased workers no longer read `~/.vault-token` through the
+  `vault` CLI.
+- **Defense in depth and residual gaps.** The guard only intercepts `vault`
+  CLI token-helper calls. It does not block direct filesystem reads or writes
+  to `~/.vault-token`, and subagents that do not inherit the worker's
+  environment (for example, a Claude Code adapter environment allowlist or
+  separate `herdr` panes) do not receive `VAULT_CONFIG_PATH`; those gaps are
+  tracked in follow-ups. Enabling `[worker.sandbox]` with `backend = "auto"`
+  masks host credential files (including `~/.vault-token`) from the worker
+  filesystem altogether.
+
 ## `lotan security`
 
 `lotan security status|list|show|record|audit|rotate` prints the
