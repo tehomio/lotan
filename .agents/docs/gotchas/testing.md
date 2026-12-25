@@ -132,19 +132,18 @@
 - The live RC smoke's release-plan journey needs the server's trusted
   `[release_pipeline]` enabled (`--supervisor-config`, plus a server forge);
   without it `POST .../release-plans` answers 409 `release-pipeline-disabled`.
-- The `go-integration` Tier-1 wall-clock gate's runner-speed probe must load
-  every vCPU (`nproc` parallel workers) with suite-like work that avoids
-  `fsync`: `200` `git --version` execs (real dynamically-linked binary rather
-  than `/bin/true`), `3000` non-fsync small file writes, and `8000` SQLite WAL
-  ops with `PRAGMA synchronous=OFF` and no `wal_checkpoint(TRUNCATE)`. A
-  pure-CPU loop missed Azure runners (~1.93x slower on the suite), and
-  fsync-heavy SQLite (`synchronous=NORMAL` + `wal_checkpoint(TRUNCATE)`)
-  anti-correlated with suite wall-clock on Azure (`r = -0.81` across CI runs
-  51721058229 and 51725281645: 404–519ms on Azure sub-class (ii) while the
-  suite ran 66–92s) because `internal/itest/harness_test.go` disables SQLite
-  fsync (`_pragma=synchronous(OFF)`). Retrying on the same slow runner repeats
-  the same slowness (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). `ref_ms` (`500`,
-  provisional target for fast AWS 4-vCPU runners; to be confirmed on CI) must
-  stay calibrated to the parallel probe time on a fast AWS 4-vCPU runner (so
-  fast runners scale x1.00). The `Cloud:` line of the job's "Set up job" log
-  and the gate step's `Tier-1 runner identity:` line name the runner's host.
+- The `go-integration` Tier-1 wall-clock gate's runner-speed normalization is
+  **not proven**: on PR #866 (4 vCPU, all tests green), AWS `m8id.xlarge` ran
+  54–56s raw (5 runs) while Azure `"Virtual Machine"` ran 66–108s raw in at
+  least two sub-classes; the fsync-SQLite probe (`5086f5ec`, run 51725281645)
+  varied 154–487ms on Azure and normalized Azure to 33–52s vs AWS 51s; the
+  current non-fsync probe (`22cef899`: `nproc` workers × `200` `git --version`,
+  `3000` non-fsync file ops, `8000` SQLite WAL ops with `synchronous=OFF`,
+  provisional `ref_ms=500`) has one run so far (51733628795: Azure 103s, probe
+  1011ms, clamped x2.00, normalized 51s) and back-computes to only ±10–14%.
+  The 75s normalized ceiling therefore stays warn-only, the 150s raw hard stop
+  is the only failing limit, and the hub's change-point detector catches real
+  slowdowns; proof and any return to a failing ceiling are tracked in
+  `lotan-904fs`. Retrying on the same slow runner repeats the same slowness
+  (lotan-drz2g, lotan-7ns3e, lotan-lnyvm). The `Cloud:` line of "Set up job"
+  and `Tier-1 runner identity:` in the gate step name the runner's host.

@@ -167,60 +167,38 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   `$RUNNER_TEMP/itest.jsonl` (a failing test fails the job after its output is
   printed), records it with `lotan devops record` and runs `lotan devops
   check`, whose SLO breach is only a warning annotation because it cannot see
-  the runner's speed. The wall-clock gate is a later step that measures the
-  suite, not the runner, with one rule: the suite wall-clock is normalised by a
-  same-runner calibration, a parallel suite-like probe timed before and after
-  the suite: one Python worker per vCPU (`nproc` separate processes at once, as
-  loaded as the multi-process suite keeps the runner), each spawning `200`
-  `git --version` processes (exercising fork/exec, dynamic linking, and
-  page-cache cost rather than minimal `/bin/true`), writing/renaming/reading/
-  unlinking `3000` small files without `fsync`, and committing `8000` SQLite
-  WAL transactions with `PRAGMA synchronous=OFF` and no
-  `wal_checkpoint(TRUNCATE)` (matching `internal/itest/harness_test.go`'s
-  `_pragma=synchronous(OFF)`). A pure-CPU loop missed Azure-hosted runners
-  whose ALU speed matched AWS-hosted runners while running the multi-process
-  suite ~1.93x slower (lotan-7ns3e, lotan-lnyvm), and retrying on the same
-  slow runner only measured the same slowness twice, so there is no retry.
-  Across 15 green 4-vCPU attempts from CI runs `51721058229` (5 attempts) and
-  `51725281645` (10 attempts), AWS averaged **54.7s** (54–56s) while Azure
-  split into two sub-classes: sub-class (i) averaged **104.7s** (103–108s;
-  `/bin/true` spawn 1.60x, file 2.64x, fsync-SQLite 2.24x) and sub-class (ii)
-  ran **66–92s** (`/bin/true` spawn 0.94–1.31x, file 1.52–2.21x) while
-  fsync-SQLite (`synchronous=NORMAL` + `wal_checkpoint(TRUNCATE)`) spiked to
-  **404–519ms** (5.6–7.2x AWS), anti-correlating with suite wall-clock on
-  Azure (`r = -0.81`) and pinning `slowness` at `2.00x` (crushing normalized
-  times to 33–46s). Back-computing non-negative weights on the old
-  `(/bin/true, fsync-file, fsync-sqlite)` readings cannot close below ±14.1%
-  without fsync overfitting (47–62s at 400 spawns / 4500 file ops / 0 SQLite,
-  bounded by `B9/B4` elapsed 1.37x vs max component ratio 1.21x), whereas the
-  prebuild `go build` duration tracked Azure suite time at `r = +0.982`
-  (within ±10.5% combined with file I/O). Reshaping the probe to drop `fsync`
-  from both file and SQLite phases and spawn `git --version` aligns all three
-  phases with the suite's actual workload. The probe's mean before/after wall
-  time until the last worker ends is compared with `ref_ms` (provisional
-  `500`ms targeting the fast AWS 4-vCPU baseline, to be confirmed on CI) so
-  fast AWS runners scale x1.00; the gate step logs (and appends to
-  `$GITHUB_STEP_SUMMARY`) the before/after breakdown for `spawn`, `file`, and
-  `sqlite` plus the runner's DMI vendor/product and image identity so
-  measurements can be compared across runner classes. If the post-suite probe
-  fails, it warns and falls back to the pre-suite reading instead of hiding
-  `go test` output. `normalized = elapsed / slowness`, where
-  `slowness = probe / ref_ms`, clamped to **1x–2x** (the 2x cap times the 75s
-  ceiling is the 150s hard stop). The gate **warns** when the raw wall-clock
-  exceeds **60s**, **warns** (without failing) when `normalized` exceeds **75s**
-  (the 60s budget plus a **15s** margin) until normalized times are proven
-  trustworthy across runner classes — real slowdowns are caught by the hub's
-  change-point detector watching `tier1-integration` via `lotan devops
-  record/check` — and **fails regardless of calibration** above a **150s** hard
-  stop, which is also the `go test -timeout` that catches hangs. If the printed
-  parallel probe time drifts from `ref_ms` on the fastest healthy AWS runners,
-  retune `ref_ms` in the run step: a reference above the fast runners' probe
-  loosens nothing there (the 1x floor) but under-scales slow runners, and one
-  below it scales fast runners above x1.00 and lets a real slowdown pass. The
-  gate runs after the record step, so a slow run is still recorded. When the
-  `LOTAN_DEVOPS_INGEST_URL` and `LOTAN_DEVOPS_INGEST_TOKEN` secrets exist
-  (never on a fork PR) the report is also pushed to the hub, whose change-point
-  detector watches the run history for slower drifts.
+  the runner's speed. A later wall-clock gate step runs a parallel before/after
+  probe (`nproc` Python workers, each spawning `200` `git --version` processes,
+  writing/renaming/reading/unlinking `3000` small files without `fsync`, and
+  committing `8000` SQLite WAL transactions with `PRAGMA synchronous=OFF` and
+  no `wal_checkpoint(TRUNCATE)`), compares the mean probe wall time to a
+  provisional `ref_ms = 500`, clamps `slowness = probe / ref_ms` to **1x–2x**,
+  and computes `normalized = elapsed / slowness` (falling back to the pre-suite
+  reading with a warning if the post-suite probe fails). It logs (and appends
+  to `$GITHUB_STEP_SUMMARY`) the `spawn`/`file`/`sqlite` breakdown plus the
+  runner's DMI vendor/product and image identity. **Runner-speed normalization
+  is not proven:** a pure-CPU loop missed slow Azure runners and retrying on
+  the same runner only repeated the slowness (lotan-7ns3e, lotan-lnyvm); on PR
+  #866 (all 4 vCPU, all tests green), AWS `m8id.xlarge` ran **54–56s** raw (5
+  runs) while Azure `"Virtual Machine"` ran **66–108s** raw across at least two
+  sub-classes; with the `5086f5ec` probe (run `51725281645`), Azure alone
+  normalized to **33–52s** vs AWS **51s** and the fsync-SQLite phase varied
+  **154–487ms** on Azure; the `22cef899` probe (`git --version`, no `fsync`,
+  SQLite `synchronous=OFF`, provisional `ref_ms=500`) has only one run so far
+  (`51733628795`: Azure 103s raw, probe 1011ms = spawn 317 / file 325 / sqlite
+  341, clamped x2.00, normalized 51s) and back-computes to only **±10–14%** on
+  the earlier data, so neither `ref_ms=500` nor the probe weights are
+  validated. Accordingly, the gate **warns** above **60s** raw and **warns
+  only** above **75s** normalized; the **150s** raw hard stop (also the
+  `go test -timeout` that catches hangs) is the **only failing limit**, while
+  real slowdowns are caught by the hub's change-point detector watching
+  `tier1-integration` via `lotan devops record/check`. Proving normalization
+  across runner classes and any return to a failing normalized ceiling are
+  tracked in follow-up bead `lotan-904fs`. The gate runs after the record step,
+  so a slow run is still recorded. When the `LOTAN_DEVOPS_INGEST_URL` and
+  `LOTAN_DEVOPS_INGEST_TOKEN` secrets exist (never on a fork PR) the report is
+  also pushed to the hub, whose change-point detector watches the run history
+  for slower drifts.
   Each scenario has a **15s** ceiling enforced by `Register` (doubled under
   `-race`; a `live` scenario may ask for up to 5 minutes). Scenarios run in
   parallel on isolated `Env`s; a scenario's subtests run sequentially (no
