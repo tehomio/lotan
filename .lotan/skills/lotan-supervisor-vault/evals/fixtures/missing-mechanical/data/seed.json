@@ -1,0 +1,13 @@
+{
+  "mount": "kv",
+  "path": "jellyfin/rffmpeg-ssh",
+  "mode": "create-only",
+  "version": 1,
+  "noop": false,
+  "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey lotan-jellyfin-rffmpeg",
+  "fingerprint": "SHA256:mockfingerprint1234",
+  "generatedKeys": [
+    {"key": "private_key", "length": 419},
+    {"key": "public_key", "length": 82}
+  ]
+}

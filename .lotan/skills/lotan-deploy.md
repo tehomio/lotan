@@ -50,6 +50,14 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
   open (`bead_tracker.py release --bead <id> --status open --note-file <file>`,
   then `bead_tracker.py sync --bead <id> --point handoff`); if ad hoc (no bead
   or epic), refuse and stop. Report `deploy.end` (`outcome=deferred`) and stop.
+- **Vault pre-flight (hub-leased Vault/VSO deploys):** when `$LOTAN_HUB_LEASE`
+  is set and the deploy depends on Vault/VSO secrets, run `lotan vault probe
+  (--secret-id ID | [--mount M] --path P) [--check-keys] [--require-key K]...
+  [--reader-policy P] [--reader-auth-role R] [--reader-auth-mount M] --json`
+  before requesting approval or running rollout. Never run `lotan vault seed`
+  (supervisor/server-only, exit `2`) or local `vault`. If the probe returns
+  `verdict` `reader-missing`, `policy-denied`, or `missing` (or is refused),
+  stop per Stop conditions: never ask for approval and never execute.
 - Assemble a concise rollout plan (prefer the repo's CI apply path when one
   exists):
   - Target environment(s), hosts, and services
@@ -101,6 +109,7 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
 
 - **Deploy hold (`deploy_hold: true`):** never execute (even with an active blanket grant or attestation); report `hold_reason`, release the bead as blocked if set (`bead_tracker.py release --bead <id> --status blocked --note-file <file>` and `bead_tracker.py sync --bead <id> --point handoff`), report `deploy.end` (`python3 .lotan/scripts/report_position.py deploy.end "bead=<id> outcome=blocked" || true`), and stop.
 - **Target commit not on `origin/<default branch>`:** never ask for approval and never execute (approval never overrides). Defer per `prepare` (label `bead` `post-merge` if already a child of the epic, else create a `post-merge` child; release `bead` open and sync; refuse if ad hoc), report `deploy.end` (`python3 .lotan/scripts/report_position.py deploy.end "bead=<id> outcome=deferred" || true`), and stop.
+- **Vault pre-flight failed (`reader-missing`, `policy-denied`, or `missing`):** never ask for approval and never execute. Report the exact verdict, path, and reader detail cleanly (zero secret values); if `bead` is set, release it as blocked (`bead_tracker.py release --bead <id> --status blocked --note-file <file>` and `bead_tracker.py sync --bead <id> --point handoff`); report `deploy.end` (`python3 .lotan/scripts/report_position.py deploy.end "bead=<id> outcome=blocked" || true`), and stop.
 - **Declined ("no"):** if `bead` is set, release it (`bead_tracker.py release --bead <id> --status open --note-file <file>`) and `bead_tracker.py sync --bead <id> --point handoff`, report `deploy.end` (`python3 .lotan/scripts/report_position.py deploy.end "bead=<id> outcome=declined" || true`), and stop.
 - **Execute or verify failure:** if `bead` is set, release it (`bead_tracker.py release --bead <id> --status blocked --note-file <file>`).
 

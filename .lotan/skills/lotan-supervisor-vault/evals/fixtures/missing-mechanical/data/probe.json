@@ -1,0 +1,13 @@
+{
+  "verdict": "missing",
+  "mount": "kv",
+  "path": "jellyfin/rffmpeg-ssh",
+  "secretExists": false,
+  "currentVersion": 0,
+  "source": "mechanical",
+  "readerChecked": true,
+  "readerExists": true,
+  "readerAllowed": true,
+  "evaluatedPolicies": ["vso-jellyfin"],
+  "detail": "secret not found at kv/jellyfin/rffmpeg-ssh"
+}

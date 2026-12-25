@@ -1,0 +1,9 @@
+{
+  "id": "lotan-dp4",
+  "title": "Deploy web TLS ingress update",
+  "status": "open",
+  "labels": [
+    "deploy"
+  ],
+  "description": "Roll out merged PR #92 (feat: web TLS via VSO)."
+}
