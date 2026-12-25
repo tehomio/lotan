@@ -103,3 +103,19 @@ max_flake_waste_minutes_per_week = 30
 max_duration_seconds = 60
 p90_seconds = 45
 max_test_seconds = 30
+
+[security_trigger]
+prefixes = [
+  "internal/hubserver/",
+  "internal/hubvault/",
+  "internal/hubdeploy/",
+  "internal/hubrotate/",
+  "internal/hubforge/",
+  "internal/sandbox/",
+  "internal/redact/",
+  "internal/security/",
+  "internal/config/enterprise.go",
+  ".github/workflows/",
+]
+tokens = ["auth", "token", "secret", "vault", "sandbox", "webhook", "rotate"]
+basenames = ["Dockerfile", "mise.toml"]

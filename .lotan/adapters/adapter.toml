@@ -20,6 +20,7 @@ plan-architect = "Use this agent to independently ground a prospective planning 
 principal-architect = "Use this agent strictly for frontier deep design: introducing or removing a crate, service, or proto package, a cross-boundary or compatibility-affecting schema change, auth/secret design, or an infra topology change. It is read-only and produces the work-graph spec plus blast-radius and rollback analysis; prefer architect for standard Build and Research work."
 qa-breaker = "Use this agent for context-isolated adversarial QA probing of a branch diff against specs and public contracts in a clean worktree. It is read-only on the repository, runs ephemeral probes in $TMPDIR, and never edits or commits code or tests."
 release-mechanic = "Use this agent to run the scripted release plumbing of a workflow step: PR preflight, PR body and creation, merge, and executing human-approved deploys cleanly. It follows the step body directly, stops and reports unexpected failures for failure-triager, and never executes unapproved destructive actions."
+review-appsec = "Use this agent for focused application security review of diffs matching lifecycle.security_trigger or periodic read-only AppSec codebase audits: authz/authn bypasses, injection, SSRF, path traversal, privilege escalation, and secret exposure. Strictly read-only; never edits files, runs mutating commands, or blocks on theoretical hardening."
 review-senior-engineer = "Use this agent for single-pass pragmatic code review of a diff: block (must-fix) only on real bugs, regressions, security/safety flaws, broken contracts, or unjustified complexity — never style nitpicks. It is read-only and never writes or edits code."
 sdet = "Use this agent to cover behavioral test adequacy and adversarial acceptance checks against docs/testing.md: unprotected changed behavior, hollow assertions, real-semantics violations, complete-pipeline budget regressions, and missing test-framework pieces. It is a read-only reviewer and never writes or edits tests."
 senior-engineer = "Use this agent for a spec with genuine ambiguity: edge cases described by intent, trade-offs left to implementation time, or unfamiliar surrounding code with no precedent. It writes code and minimal behavioral tests where behavior changes (zero new tests when existing coverage or static validation suffices), and escalates spec blockers to architect."
@@ -41,6 +42,7 @@ plan-architect = "review"
 principal-architect = "author"
 qa-breaker = "review"
 release-mechanic = "author"
+review-appsec = "review"
 review-senior-engineer = "review"
 sdet = "review"
 senior-engineer = "author"
@@ -77,6 +79,9 @@ excludeTools = "edit, bg_run_pi_attested"
 excludeTools = "edit, write, bg_run_pi_attested"
 
 [persona.pi.release-mechanic]
+
+[persona.pi.review-appsec]
+excludeTools = "edit, write, bg_run_pi_attested"
 
 [persona.pi.review-senior-engineer]
 excludeTools = "edit, write, bg_run_pi_attested"
