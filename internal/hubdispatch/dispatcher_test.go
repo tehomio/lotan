@@ -959,3 +959,127 @@ func TestMinimumClientVersionHoldsARepositorysBeadsBackFromOlderWorkers(t *testi
 		t.Fatalf("after clearing the minimum the older workers got %v, want the remaining bead", got)
 	}
 }
+
+func TestLockLabelsSerializeBeadsWorkConservinglyAndFollowLeaseLifecycle(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h,
+		beads.Bead("b-tf-1", "tf 1", beads.WithLabels([]string{"LOCK:TF-Homelab"})),
+		beads.Bead("b-tf-2", "tf 2", beads.WithLabels([]string{"lock:tf-homelab"})),
+		beads.Bead("b-free", "unlocked"),
+	)
+	h.repoWithDrains(
+		hubstore.Drain{BeadID: "b-tf-1"},
+		hubstore.Drain{BeadID: "b-tf-2"},
+		hubstore.Drain{BeadID: "b-free"},
+	)
+	sess := h.connect("w", 3, linux())
+
+	// Tick 1: b-tf-1 and b-free lease concurrently; b-tf-2 is deferred (work-conserving).
+	h.tick()
+	got := h.leases("w")
+	if len(got) != 2 {
+		t.Fatalf("leases = %v, want 2 (b-tf-1 and b-free)", got)
+	}
+	byBead := map[string]*hubpb.DispatchLease{}
+	for _, l := range got {
+		byBead[l.GetBeadId()] = l
+	}
+	l1 := byBead["b-tf-1"]
+	if l1 == nil || byBead["b-free"] == nil || byBead["b-tf-2"] != nil {
+		t.Fatalf("leased beads = %v, want b-tf-1 and b-free only", byBead)
+	}
+
+	// Ack and renew extends the lock expiry alongside the lease.
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l1.GetLeaseId(), FencingToken: 1, Accepted: true})
+	h.advance(3 * time.Minute)
+	h.d.LeaseRenew(h.ctx, "w", sess, &hubpb.LeaseRenew{LeaseIds: []string{l1.GetLeaseId()}})
+	_ = h.take("w")
+	locks, err := h.store.ListLocks(h.ctx, testRepo, h.now)
+	if err != nil || len(locks) != 1 || locks[0].LockKey != "tf-homelab" || locks[0].OwnerID != l1.GetLeaseId() {
+		t.Fatalf("locks after renew = %+v, %v; want tf-homelab held by %s", locks, err, l1.GetLeaseId())
+	}
+	if wantExp := h.now.Add(DefaultLeaseTTL); !locks[0].ExpiresAt.Equal(wantExp) {
+		t.Fatalf("lock expires_at = %v, want %v", locks[0].ExpiresAt, wantExp)
+	}
+
+	// Still locked on another tick while b-tf-1 is active.
+	h.tick()
+	if extra := h.leases("w"); len(extra) != 0 {
+		t.Fatalf("unexpected leases while lock held = %v", extra)
+	}
+
+	// Reporting b-tf-1 releases the lock so b-tf-2 dispatches next tick.
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+		LeaseId: l1.GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted,
+	})
+	h.tick()
+	got2 := h.leases("w")
+	if len(got2) != 1 || got2[0].GetBeadId() != "b-tf-2" {
+		t.Fatalf("leases after report = %v, want b-tf-2", got2)
+	}
+	l2 := got2[0]
+
+	// Worker refusal releases the lock cleanly.
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l2.GetLeaseId(), FencingToken: 1, Accepted: false, Reason: "busy"})
+	locks, err = h.store.ListLocks(h.ctx, testRepo, h.now)
+	if err != nil || len(locks) != 0 {
+		t.Fatalf("locks after refusal = %+v, %v; want none", locks, err)
+	}
+
+	// Re-dispatch b-tf-2 on another worker, then AbortLease releases the lock.
+	h.connect("w2", 1, linux())
+	h.tick()
+	got3 := h.leases("w2")
+	if len(got3) != 1 || got3[0].GetBeadId() != "b-tf-2" {
+		t.Fatalf("leases on w2 = %v, want b-tf-2", got3)
+	}
+	if err := h.d.AbortLease(h.ctx, got3[0].GetLeaseId(), "operator stop"); err != nil {
+		t.Fatalf("AbortLease: %v", err)
+	}
+	locks, err = h.store.ListLocks(h.ctx, testRepo, h.now)
+	if err != nil || len(locks) != 0 {
+		t.Fatalf("locks after abort = %+v, %v; want none", locks, err)
+	}
+}
+
+func TestLockLabelPartialAcquisitionRollsBackAndExpiresWithLease(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h,
+		beads.Bead("b-multi", "needs a and b", beads.WithLabels([]string{"lock:b", "lock:a", "lock:invalid key", "lock:"})),
+		beads.Bead("b-only-a", "needs a", beads.WithLabels([]string{"lock:a"})),
+	)
+	h.repoWithDrains(hubstore.Drain{BeadID: "b-multi"}, hubstore.Drain{BeadID: "b-only-a"})
+
+	// Pre-hold lock:b via a deploy owner so b-multi acquires lock:a then fails on lock:b.
+	ok, _, err := h.store.AcquireLock(h.ctx, hubstore.Lock{
+		LockKey: "b", OwnerKind: hubstore.LockOwnerDeploy, OwnerID: "deploy-1",
+		HubRepoID: testRepo, AcquiredAt: h.now, ExpiresAt: h.now.Add(10 * time.Minute),
+	})
+	if err != nil || !ok {
+		t.Fatalf("AcquireLock(b) = %v, %v", ok, err)
+	}
+
+	sess := h.connect("w", 2, linux())
+	h.tick()
+
+	// b-multi rolled back lock:a, so b-only-a was able to acquire lock:a in the same tick.
+	got := h.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != "b-only-a" {
+		t.Fatalf("leases = %v, want only b-only-a after b-multi rollback", got)
+	}
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: got[0].GetLeaseId(), FencingToken: 1, Accepted: true})
+
+	// Expiry releases b-only-a's lock (disconnect worker so tick doesn't immediately re-lease it).
+	h.disconnect("w")
+	h.advance(DefaultLeaseTTL + time.Minute)
+	h.tick()
+	locks, err := h.store.ListLocks(h.ctx, testRepo, h.now)
+	if err != nil {
+		t.Fatalf("ListLocks: %v", err)
+	}
+	for _, lk := range locks {
+		if lk.LockKey == "a" {
+			t.Fatalf("lock:a still held after lease expiry: %+v", lk)
+		}
+	}
+}

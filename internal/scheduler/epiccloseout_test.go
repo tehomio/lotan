@@ -712,3 +712,64 @@ func TestBacklogPassIntegratesAnEpicAheadOfItsPostMergeWork(t *testing.T) {
 	}
 	coStage(t, w, "tevel-e", model.CloseoutPostMerge)
 }
+
+func TestPostMergeChoreDetachesAndClosesParentEpicOnMerge(t *testing.T) {
+	w := coWorld(t, "", "2\n", []string{"tevel-e"})
+	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
+		"tevel-e": {ecTask("tevel-e.chore", beads.WithLabels([]string{"post-merge-chore"}))},
+	})
+
+	// Pass 1: opens integration PR while chore is withheld.
+	out, _ := coPass(t, w, "tevel-e")
+	coAssertHeld(t, out, w, "tevel-e")
+	coStage(t, w, "tevel-e", model.CloseoutPROpen)
+
+	// Pass 2: integration PR merges -> detaches chore, notes merge SHA, closes tevel-e immediately.
+	coMerge(w, "tevel-e", coTip, "m1")
+	out, _ = coPass(t, w, "tevel-e")
+	if len(w.Beads.DetachCalls) != 1 || w.Beads.DetachCalls[0] != (beads.DetachCall{Child: "tevel-e.chore", Parent: "tevel-e"}) {
+		t.Fatalf("DetachCalls = %+v, want [{tevel-e.chore tevel-e}]", w.Beads.DetachCalls)
+	}
+	if notes := strings.Join(w.Beads.Notes["tevel-e.chore"], "\n"); !strings.Contains(notes, "m1") || !strings.Contains(notes, "[post-merge-chore]") {
+		t.Fatalf("chore notes = %q, want merge_sha m1 and [post-merge-chore]", notes)
+	}
+	coAssertClosed(t, w, "tevel-e")
+	if _, ok := out.closed["tevel-e"]; !ok {
+		t.Fatalf("out.closed = %v, want tevel-e", out.closed)
+	}
+	ev := ecClosedEvents(w)[0]
+	if ev.Data["merge_sha"] != "m1" || fmt.Sprint(ev.Data["pr_number"]) != "7" {
+		t.Errorf("epic.closed data = %v, want merge_sha m1 and pr_number 7", ev.Data)
+	}
+}
+
+func TestBlockingPostMergeHoldsUntilClosedThenDetachesChoreAndClosesEpic(t *testing.T) {
+	w := coWorld(t, "", "2\n", []string{"tevel-e"})
+	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
+		"tevel-e": {
+			ecTask("tevel-e.pm", beads.WithLabels([]string{"post-merge"})),
+			ecTask("tevel-e.chore", beads.WithLabels([]string{"post-merge-chore"})),
+		},
+	})
+
+	// Pass 1: opens PR. Pass 2: PR merges -> enters CloseoutPostMerge because tevel-e.pm is blocking.
+	coPass(t, w, "tevel-e")
+	coMerge(w, "tevel-e", coTip, "m1")
+	coPass(t, w, "tevel-e")
+	if len(w.Beads.Closed) != 0 || len(w.Beads.DetachCalls) != 0 {
+		t.Fatalf("Closed=%v DetachCalls=%v; want epic held in post-merge", w.Beads.Closed, w.Beads.DetachCalls)
+	}
+	coStage(t, w, "tevel-e", model.CloseoutPostMerge)
+
+	// Pass 3: blocking post-merge child closes -> chore detaches and parent closes with saved facts.
+	w.Beads.Statuses = map[string]string{"tevel-e.pm": beads.StatusClosed}
+	coPass(t, w, "tevel-e")
+	if len(w.Beads.DetachCalls) != 1 || w.Beads.DetachCalls[0] != (beads.DetachCall{Child: "tevel-e.chore", Parent: "tevel-e"}) {
+		t.Fatalf("DetachCalls = %+v, want [{tevel-e.chore tevel-e}]", w.Beads.DetachCalls)
+	}
+	coAssertClosed(t, w, "tevel-e")
+	ev := ecClosedEvents(w)[0]
+	if ev.Data["merge_sha"] != "m1" || fmt.Sprint(ev.Data["pr_number"]) != "7" {
+		t.Errorf("epic.closed data = %v, want merge_sha m1 and pr_number 7", ev.Data)
+	}
+}

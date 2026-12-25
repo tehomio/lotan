@@ -83,6 +83,7 @@ func (d *Dispatcher) takeBackLocked(
 		return fmt.Errorf("lease %s: %w", l.LeaseID, err)
 	}
 	d.log.Info("hub dispatch: lease taken back", "lease", l.LeaseID, "bead", l.BeadID, "state", state, "reason", reason)
+	d.releaseLeaseLocksLocked(ctx, l.LeaseID)
 	d.queueVaultRevokeLocked(l.LeaseID)
 	if l.Workflow == events.WorkflowAcceptance {
 		d.resetAcceptanceLocked(tr, l.BeadID, now)
@@ -227,6 +228,8 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 			To: hubstore.LeaseActive, Now: now, ExpiresAt: &exp,
 		}); err != nil {
 			d.log.Warn("hub dispatch: activating lease", "lease", l.LeaseID, "err", err)
+		} else {
+			d.renewLeaseLocksLocked(ctx, l.HubRepoID, l.LeaseID, now, exp)
 		}
 		return
 	}
@@ -281,6 +284,7 @@ func (d *Dispatcher) LeaseRenew(ctx context.Context, clientID, sessionID string,
 				d.log.Warn("hub dispatch: renewing lease", "lease", id, "err", err)
 				continue
 			}
+			d.renewLeaseLocksLocked(ctx, l.HubRepoID, l.LeaseID, now, expires)
 		}
 		if reason != "" {
 			d.renewedLocked(w, l, false, "", reason)
@@ -340,8 +344,9 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 			return
 		}
 		l.State, l.ReportOutcome, l.ReportDetail = hubstore.LeaseCompleting, outcome, detail
-		// The run is over: its Vault token goes now (spec: revoke on
-		// LeaseReport); the revoke at release repeats harmlessly.
+		// The run is over: its Vault token and locks go now (spec: revoke/release
+		// on LeaseReport); the cleanup at release repeats harmlessly.
+		d.releaseLeaseLocksLocked(ctx, l.LeaseID)
 		d.queueVaultRevokeLocked(l.LeaseID)
 	}
 	if err := d.applyReportLocked(ctx, l, now); err != nil {
@@ -424,6 +429,7 @@ func (d *Dispatcher) applyReportLocked(ctx context.Context, l hubstore.Lease, no
 	if !beadGone && outcome == OutcomeCompleted && l.Workflow != events.WorkflowResearch {
 		d.removeClosedBeadDrainLocked(ctx, l.HubRepoID, l.BeadID)
 	}
+	d.releaseLeaseLocksLocked(ctx, l.LeaseID)
 	d.queueVaultRevokeLocked(l.LeaseID)
 	d.Wake()
 	return nil

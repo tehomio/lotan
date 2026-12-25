@@ -650,8 +650,24 @@ func (d *Dispatcher) leaseLocked(
 		}
 		return false, nil
 	}
+	if lockKeys := LockKeysOf(spec.Labels); len(lockKeys) > 0 {
+		acquired, holder, lerr := d.acquireLeaseLocksLocked(ctx, hubRepoID, l.LeaseID, lockKeys, now, l.ExpiresAt)
+		if lerr != nil || !acquired {
+			if lerr != nil {
+				d.log.Warn("hub dispatch: acquiring lease locks", "repo", hubRepoID, "bead", spec.BeadID, "err", lerr)
+			} else {
+				d.log.Debug("hub dispatch: bead skipped; lock held", "repo", hubRepoID, "bead", spec.BeadID,
+					"lock_key", holder.LockKey, "holder_kind", holder.OwnerKind, "holder_id", holder.OwnerID)
+			}
+			if derr := d.store.DeleteLease(ctx, l.LeaseID); derr != nil {
+				d.log.Warn("hub dispatch: rolling back lease", "lease", l.LeaseID, "err", derr)
+			}
+			return false, nil
+		}
+	}
 	if err := tr.Claim(spec.BeadID); err != nil && !errors.Is(err, beads.ErrClaimAdopted) {
 		d.log.Info("hub dispatch: claim lost", "repo", hubRepoID, "bead", spec.BeadID, "err", err)
+		d.releaseLeaseLocksLocked(ctx, l.LeaseID)
 		if derr := d.store.DeleteLease(ctx, l.LeaseID); derr != nil {
 			d.log.Warn("hub dispatch: rolling back lease", "lease", l.LeaseID, "err", derr)
 		}
@@ -700,6 +716,7 @@ func (d *Dispatcher) releaseUnpushedLocked(ctx context.Context, tr beads.Client,
 		LeaseID: l.LeaseID, Fencing: l.FencingToken, From: []hubstore.LeaseState{hubstore.LeasePendingAck},
 		To: hubstore.LeaseReleased, Reason: reason, Now: now,
 	})
+	d.releaseLeaseLocksLocked(ctx, l.LeaseID)
 	d.queueVaultRevokeLocked(l.LeaseID)
 	if l.Workflow == events.WorkflowAcceptance {
 		d.resetAcceptanceLocked(tr, l.BeadID, now)
