@@ -457,6 +457,40 @@ describe("Questions & research", () => {
     expect(findings[1].textContent).toContain("F-2");
     expect(findings[1].textContent).toContain("Missing TTL on hot keys");
   });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("marks admin-only pending questions with an admin only cue and omits it on routine questions", () => {
+    const state = stateWith((s) => {
+      s.board!.fleet!.questions = [
+        {
+          run: "r1",
+          questionId: "q-deploy",
+          question: "Approve production deploy?",
+          askedBy: "lotan-deploy",
+          options: ["yes", "no"],
+          askedAt: "2026-01-01T00:00:00Z",
+          adminOnly: true,
+        },
+        {
+          run: "r2",
+          questionId: "q-routine",
+          question: "Use the cached fixture?",
+          askedBy: "senior-engineer",
+          options: ["yes", "no"],
+          askedAt: "2026-01-01T00:01:00Z",
+        },
+      ];
+    });
+    renderRepo("CLIENT_STATUS_LIVE", "questions", { states: { c1: state } });
+
+    const articles = screen.getAllByRole("article");
+    const adminArticle = articles.find((a) => a.textContent?.includes("Approve production deploy?"))!;
+    const routineArticle = articles.find((a) => a.textContent?.includes("Use the cached fixture?"))!;
+    expect(adminArticle).toBeTruthy();
+    expect(routineArticle).toBeTruthy();
+    expect(within(adminArticle).getByText("admin only")).toBeTruthy();
+    expect(within(routineArticle).queryByText("admin only")).toBeNull();
+  });
 });
 
 describe("Backlog", () => {
@@ -649,6 +683,41 @@ describe("Overview", () => {
     const offline = await within(panel).findByRole("article", { name: "Needs you on far-box" });
     await waitFor(() => expect(offline.textContent).toContain("2 sev1 escalations on far-box"));
     expect(within(offline).getByRole("link", { name: "Respond on far-box" })).toBeTruthy();
+  });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  it("shows the actual answerer, role, and information-only cue on a reopened sev1 in Overview", async () => {
+    stubFetch((url) => {
+      if (url === "/api/v1/repos") return json({ repos: [] });
+      if (url === "/api/v1/leases") return json({ leases: [] });
+      if (url === "/api/v1/supervisors/sup-1/runtime") {
+        return json({
+          supervisorId: "sup-1",
+          escalations: [
+            sev1Escalation({
+              whatChanged: "condition 1->2; at risk +data",
+              answer: "Looks fine to deploy",
+              answeredBy: "oidc:ada",
+              answerRole: "operator",
+              answerInformationOnly: true,
+            }),
+          ],
+        });
+      }
+      return undefined;
+    });
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [replaySupervisor()],
+      }),
+    );
+
+    const panel = screen.getByRole("heading", { name: /^Needs you/ }).closest("section")!;
+    const card = await within(panel).findByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    expect(card.textContent).toContain("oidc:ada");
+    expect(card.textContent).toContain("operator");
+    expect(card.textContent).toContain("information only");
+    expect(card.textContent).not.toContain("Earlier you said");
   });
 
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges

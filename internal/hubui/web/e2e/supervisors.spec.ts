@@ -930,4 +930,105 @@ test.describe("sev1 needs you and the digest", () => {
     await expectAccessible(page, testInfo, "supervisor-needs-you-worse");
     await snapViewport(page, testInfo, "supervisor-needs-you-worse");
   });
+
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub shows only sev1 as needs-you, digest separately
+  test("attributes escalation answers by actor and role, flags non-admin information-only replies, and marks admin-only questions", async ({
+    page,
+    hub,
+  }, testInfo) => {
+    replay(hub);
+    hub.states["c01"].board!.fleet!.questions = [
+      question({
+        run: "r-deploy",
+        questionId: "q-admin",
+        question: "Approve production deploy for tevel v0.27.1?",
+        askedBy: "lotan-deploy",
+        options: ["yes", "no"],
+        adminOnly: true,
+      }),
+      question({
+        run: "r-routine",
+        questionId: "q-routine",
+        question: "Use the cached fixture for retry?",
+        askedBy: "senior-engineer",
+        options: ["yes", "no"],
+      }),
+    ];
+    const state = runtime({
+      pendingApprovals: [],
+      escalations: [
+        sev1Escalation({
+          whatChanged: "condition 1->2; a second disk reports errors",
+          answer: "Looks fine to keep running",
+          answeredBy: "oidc:ada",
+          answerRole: "operator",
+          answerInformationOnly: true,
+        }),
+        escalation({
+          id: "esc-op-digest",
+          severity: "sev2",
+          disposition: "answered",
+          needsYou: false,
+          summary: "greenboi needs a reboot for a kernel update",
+          answer: "Can wait until Saturday",
+          answeredAt: before(3_600),
+          answeredBy: "oidc:ada",
+          answerRole: "operator",
+          answerInformationOnly: true,
+        }),
+        escalation({
+          id: "esc-admin-digest",
+          severity: "sev2",
+          disposition: "answered",
+          needsYou: false,
+          summary: "mac01 needs a reboot for a macOS update",
+          answer: "Approved for tonight",
+          answeredAt: before(1_800),
+          answeredBy: "oidc:boss",
+          answerRole: "admin",
+          answerInformationOnly: false,
+        }),
+      ],
+    });
+    hub.stream(EVENTS, [{ event: "snapshot", data: state }]);
+    hub.runtimes["sup-1"] = state;
+
+    await page.goto("/supervisors/sup-1");
+
+    const needs = page.getByRole("region", { name: /^Needs you/ });
+    const reopened = needs.getByRole("article", { name: "Disk scsi2 is failing in pool leviathan" });
+    await expect(reopened).toContainText("Earlier oidc:ada (operator) said:");
+    await expect(reopened).toContainText("information only");
+    await expect(reopened).not.toContainText("Earlier you said");
+
+    const rail = page.getByRole("complementary", { name: "Supervisor controls" });
+    await rail.getByRole("button", { name: /^Digest/ }).click();
+    const digest = rail.getByRole("region", { name: /^Digest/ });
+    const answered = digest.getByRole("region", { name: /^Answered/ });
+
+    const opCard = answered.getByRole("article", { name: "greenboi needs a reboot for a kernel update" });
+    await expect(opCard).toContainText("oidc:ada (operator) said:");
+    await expect(opCard).toContainText("information only");
+    await expect(opCard).not.toContainText("You said");
+
+    const adminCard = answered.getByRole("article", { name: "mac01 needs a reboot for a macOS update" });
+    await expect(adminCard).toContainText("oidc:boss (admin) said:");
+    await expect(adminCard).not.toContainText("You said");
+    await expect(adminCard).not.toContainText("information only");
+
+    const questions = rail.getByRole("region", { name: /^Active questions/ });
+    const adminQ = questions.getByRole("article").filter({ hasText: "Approve production deploy for tevel v0.27.1?" });
+    const routineQ = questions.getByRole("article").filter({ hasText: "Use the cached fixture for retry?" });
+    await expect(adminQ).toContainText("admin only");
+    await expect(routineQ).not.toContainText("admin only");
+
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-attribution");
+    await snap(page, testInfo, "supervisor-attribution");
+
+    await questions.scrollIntoViewIfNeeded();
+    await snapViewport(page, testInfo, "supervisor-attribution-questions");
+    await digest.scrollIntoViewIfNeeded();
+    await snapViewport(page, testInfo, "supervisor-attribution-digest");
+  });
 });
