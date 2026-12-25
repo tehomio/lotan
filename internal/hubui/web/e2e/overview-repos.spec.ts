@@ -1273,7 +1273,7 @@ test.describe("deploy authorization", () => {
   });
 });
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
 test.describe("drain holds and CI deploy jobs", () => {
   test("a held shared drain shows its hold badge and reason, and Unhold and Hold each ask in an accessible dialog", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);

@@ -428,7 +428,7 @@ test.describe("supervisors list", () => {
   });
 });
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
 test.describe("wake counters and deploy approval tiers", () => {
   test("counts each supervisor's wakes and badges a never_blanket deploy card apart from a routine one", async ({ page, hub }, testInfo) => {
     workstation(hub);

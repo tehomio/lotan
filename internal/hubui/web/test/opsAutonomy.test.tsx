@@ -51,7 +51,7 @@ function audit(detail: Record<string, unknown>, reason = ""): AuditEntry {
 const refusal = (approvalId: string, why: string) =>
   audit({ approvalId }, `hubdeploy: deploy requires an approved approval (${why}; approval is "pending")`);
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
 describe("held drain whose children all closed", () => {
   it("stays among the active drains with its Unhold control, apart from a finished drain", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
@@ -78,7 +78,7 @@ describe("held drain whose children all closed", () => {
   });
 });
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
 describe("deploy approval tier", () => {
   it("reads the card's own floor first, then a refusal of any republish of the card, else null", () => {
     expect(deployFloor("ap-1", { neverBlanket: true }, null)).toBe("never_blanket");
@@ -115,7 +115,7 @@ describe("deploy approval tier", () => {
   });
 });
 
-// @spec-ref: openspec/changes/supervisor-vault-and-ops-autonomy/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI surfaces drain holds, wake health counters, and CI-brokered deploy tiers
 describe("CI deploy job run link", () => {
   const job = (claim: DeployJobView["claim"], workflowRepo = "org/infra"): DeployJobView => ({
     jobId: "job-1",
