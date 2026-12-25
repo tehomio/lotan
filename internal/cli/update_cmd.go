@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -43,6 +44,9 @@ type updateAssetsDocument struct {
 	Unexpected       []string        `json:"unexpected"`
 	CheckoutRetired  []string        `json:"checkout_retired,omitempty"`
 	CheckoutDeferred []string        `json:"checkout_deferred,omitempty"`
+	// ServiceWarnings are the warnings of the best-effort refresh of the installed OS service
+	// units; they never fail the update.
+	ServiceWarnings []string `json:"service_warnings,omitempty"`
 }
 
 type updateDocument struct {
@@ -68,6 +72,9 @@ type updateDocument struct {
 	// RollbackError is set when that rollback itself failed (the host holds
 	// further updates until `lotan rollback clear-hold --host`).
 	RollbackError string `json:"rollback_error,omitempty"`
+	// ServiceWarnings are the warnings of the best-effort refresh of the installed OS service
+	// units after the swap; the swap is never rolled back for them.
+	ServiceWarnings []string `json:"service_warnings,omitempty"`
 }
 
 // runUpdateSubcommand swaps in the newest release on the chosen channel (--channel,
@@ -198,6 +205,16 @@ func updateAssetsOnly(rs resolvedScope, userTarget install.Target, opts options,
 	if err != nil {
 		return 0, err
 	}
+	// The internal child of update.Apply / update.Rollback runs with a scrubbed environment, so
+	// it leaves the service refresh to its parent, which has the real one.
+	if os.Getenv(update.ChildEnvVar) == "" {
+		if exe, exeErr := serviceExecutable(); exeErr == nil {
+			doc.ServiceWarnings = refreshServicesAfterUpdate(exe)
+			for _, w := range doc.ServiceWarnings {
+				text += "\nwarning: " + w
+			}
+		}
+	}
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(text), opts.json)
 	return code, nil
 }
@@ -284,6 +301,11 @@ func updateEmitSwapped(res update.Result, ch update.Channel, asJSON bool, stdout
 			out.Assets = append(out.Assets, json.RawMessage("null"))
 		}
 		text.WriteString(a.Stdout)
+	}
+	// The swap is done and kept whatever happens here: a refresh that cannot run is a warning.
+	out.ServiceWarnings = refreshServicesAfterUpdate(res.Exe)
+	for _, w := range out.ServiceWarnings {
+		fmt.Fprintf(&text, "warning: %s\n", w)
 	}
 	emitTo(stdout, stderr, out, term.ScrubTerminalText(text.String()), asJSON)
 	if res.AssetsOK() {

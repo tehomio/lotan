@@ -344,7 +344,7 @@ func reconcileTargets(runner process.Runner, exe string, req Request) []AssetRun
 				continue
 			}
 			defer func() { _ = os.RemoveAll(dir) }()
-			opts.Cwd, opts.Env = dir, UserScopeEnv()
+			opts.Cwd, opts.Env = dir, childScopeEnv()
 		}
 		out, runErr := runner.Run(argv, opts)
 		run := AssetRun{Target: t, Argv: argv, ExitCode: out.ReturnCode, Stdout: out.Stdout, Stderr: out.Stderr}

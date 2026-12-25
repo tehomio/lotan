@@ -13,6 +13,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubversion"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 )
 
 // Fleet version target, hub side (supervisor-release-control design §7):
@@ -142,9 +143,17 @@ func validateFleetTarget(t *hubpb.FleetTarget) error {
 		return fmt.Errorf("%w: unknown direction %d", ErrFleetTarget, t.GetDirection())
 	}
 	for _, hs := range t.GetSettings() {
+		// A host-config tuning key belongs to the whole host, so it names no repository; a
+		// per-repository lifecycle key needs one.
+		hostConfig := lifecycleconfig.IsHostConfigSetting(hs.GetKey())
+		checkErr := lifecycleconfig.CheckHostSetting(hs.GetKey(), hs.GetValue())
 		switch {
-		case strings.TrimSpace(hs.GetKey()) == "" || strings.TrimSpace(hs.GetRepo()) == "":
-			return fmt.Errorf("%w: a host setting needs a key and a repo", ErrFleetTarget)
+		case strings.TrimSpace(hs.GetKey()) == "":
+			return fmt.Errorf("%w: a host setting needs a key", ErrFleetTarget)
+		case checkErr != nil:
+			return fmt.Errorf("%w: %w", ErrFleetTarget, checkErr)
+		case !hostConfig && strings.TrimSpace(hs.GetRepo()) == "":
+			return fmt.Errorf("%w: host setting %s needs a repo", ErrFleetTarget, hs.GetKey())
 		case hs.GetMinVersion() != "" && !validFleetVersion(hs.GetMinVersion()):
 			return fmt.Errorf("%w: host setting %s has an invalid min_version %q", ErrFleetTarget, hs.GetKey(), hs.GetMinVersion())
 		}

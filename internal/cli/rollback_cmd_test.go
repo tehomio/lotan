@@ -67,6 +67,9 @@ func TestRollbackHostStatusListAndClearHold(t *testing.T) {
 
 func TestRollbackHostApplyRestoresASnapshotAndPinsTheRunningVersion(t *testing.T) {
 	updateSetVersion(t, "1.3.0")
+	// hostApply refreshes installed services for the restored binary: keep that off the real host.
+	daemonHome(t)
+	installFakeDaemons(t)
 	var got []update.RollbackRequest
 	old := rollbackHost
 	t.Cleanup(func() { rollbackHost = old })

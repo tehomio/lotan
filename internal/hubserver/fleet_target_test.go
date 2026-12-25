@@ -2,8 +2,10 @@ package hubserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -100,6 +102,32 @@ func TestFleetTargetReachesItsGroupsHostsAndReportsTheLaggingOnes(t *testing.T) 
 	}
 	if ok, behind := srv.RepoWorkersAt("", "0.21.0"); ok || len(behind) == 0 {
 		t.Fatalf("RepoWorkersAt = %v %v, want the older hosts behind", ok, behind)
+	}
+}
+
+// A fleet target may carry a repo-less host-config tuning key; a secret key and a repo-less
+// per-repository lifecycle key are refused.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Operational host tuning settings in fleet target allowlist
+func TestFleetTargetValidatesHostConfigSettings(t *testing.T) {
+	target := func(key, value, repo string) *hubpb.FleetTarget {
+		return &hubpb.FleetTarget{Version: "0.21.0", Generation: 1, Settings: []*hubpb.FleetHostSetting{{Key: key, Value: value, Repo: repo}}}
+	}
+	if err := validateFleetTarget(target("disk.gocache_max_gib", "20", "")); err != nil {
+		t.Fatalf("repo-less disk.gocache_max_gib refused: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		target *hubpb.FleetTarget
+		want   string
+	}{
+		"secret key":              {target("vault.token_file", "/tmp/x", ""), "may never set"},
+		"secret key with a repo":  {target("vault.token_file", "/tmp/x", "owner/repo"), "may never set"},
+		"out of range":            {target("disk.gocache_max_gib", "-5", ""), "outside the allowed range"},
+		"repo-less lifecycle key": {target("acceptance.mode", "off", ""), "needs a repo"},
+	} {
+		err := validateFleetTarget(tc.target)
+		if err == nil || !errors.Is(err, ErrFleetTarget) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want an ErrFleetTarget containing %q", name, err, tc.want)
+		}
 	}
 }
 

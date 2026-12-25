@@ -774,6 +774,21 @@ label when unset) into the unit's environment so `herdr-core` workers appear in
 the workspace across restarts and reboots. Without a service manager, the
 `setsid` path above is used.
 
+`lotan service refresh [TARGET ... | --all] [--json]` re-renders each installed
+unit with the live environment (a fresh `PATH` and multiplexer variables): it
+atomically rewrites `service.env` (`0600`) on Linux, rewriting the shared
+template unit and running `daemon-reload` only when the lotan executable moved,
+and the LaunchAgent plist's `EnvironmentVariables` and `ProgramArguments` on
+macOS. It never enables, disables, starts, stops or restarts a unit, so
+running worker panes are untouched and the new environment applies at the
+unit's next start. Without a target it covers every installed unit; a target
+with no installed unit is reported in its `error` and exits non-zero.
+`lotan update` runs the same refresh after a successful swap and after
+`update --assets-only` when units are installed; it is best-effort (an
+unavailable service manager or a failed unit is a `service_warnings` entry of
+the update document and a `warning:` line, never a rollback or a failed update;
+run `lotan service refresh` to retry).
+
 `lotan up [TARGET ... | --all] [--no-supervisor]` ensures the supervisor pane
 is running (see [`scheduler-enterprise.md`](scheduler-enterprise.md#supervisor-launch-settings))
 and starts each target's drain. `lotan down [TARGET ... | --all] [--supervisor]

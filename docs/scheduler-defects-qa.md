@@ -254,6 +254,11 @@ Two local-only `[update]` keys tune this (refused in a committed
 | `soak_seconds` | `0..1800` | `0` | keep probing the swapped binary for this long before accepting it; `0` is one immediate probe |
 | `rollback_keep_snapshots` | `1..10` | `3` | how many snapshots to retain; older ones are pruned |
 
+`update` then refreshes the installed OS service units (`lotan service refresh`,
+see [scheduler-drains.md](scheduler-drains.md#registry-services-and-up--down)) as
+a non-fatal step: a refresh that cannot run is reported in `service_warnings` and
+never rolls the swap back.
+
 `update --json` adds `snapshot_id` (the snapshot captured before the swap) and
 `rolled_back` to its document, and `rollback_error` when the restore itself
 failed. A rolled-back update reports `"swapped": false, "rolled_back": true` on

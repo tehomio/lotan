@@ -97,13 +97,23 @@ const (
 // takes neither. --all also refuses a state directory override, which would
 // put every repository's daemon in one directory.
 func daemonTargetConflict(opts options, positional []string, all bool) string {
+	if msg := daemonSelectionConflict(opts, positional, all); msg != "" {
+		return msg
+	}
+	if all && (opts.stateDir != "" || os.Getenv(config.StateDirEnv) != "") {
+		return "--all cannot be combined with --state-dir or " + config.StateDirEnv + ": each repository keeps its own state directory"
+	}
+	return ""
+}
+
+// daemonSelectionConflict is daemonTargetConflict without the state-directory rule: the
+// --repo, positional target and --all combinations that name conflicting repositories.
+func daemonSelectionConflict(opts options, positional []string, all bool) string {
 	switch {
 	case opts.repo != "" && len(positional) > 0:
 		return "pass the repository either as --repo or as a positional target, not both"
 	case all && (opts.repo != "" || len(positional) > 0):
 		return "--all selects the repositories itself; it takes no --repo or positional target"
-	case all && (opts.stateDir != "" || os.Getenv(config.StateDirEnv) != ""):
-		return "--all cannot be combined with --state-dir or " + config.StateDirEnv + ": each repository keeps its own state directory"
 	}
 	return ""
 }
