@@ -246,17 +246,24 @@ invalid-release-run-state`) until an admin cancels it.
   Rollout and rollback deploy workflows are matched by head commit SHA alone
   (and adopted merges record the forge's `merged_at` timestamp when available)
   so merges or reverts discovered late still find their runs. Rollout
-  verification times out after 20 minutes from when verification begins: a
-  definite probe failure past the limit fails the step for diagnosis/rollback,
-  while timing out on missing data alone (e.g. a scheduled workflow probe that
-  has not run yet) stops the run for a person (`needs_human`) instead of rolling
-  back; on the rollback path any verification timeout escalates to
+  verification reads all configured deploy workflows and probes before deciding
+  so a hanging or missing workflow never hides a definite workflow or probe
+  failure: a failed deploy workflow triggers diagnosis/rollback immediately, a
+  definite probe failure past the 20-minute verification limit (measured from
+  when verification begins) fails the step for diagnosis/rollback, and only
+  when there is no definite failure does timing out on missing data (e.g. a
+  hanging deploy workflow or a scheduled workflow probe that has not run yet)
+  stop the run for a person (`needs_human`) without rolling back, naming all
+  missing items; on the rollback path any verification timeout escalates to
   `needs_human`.
   URL probes refuse userinfo and query strings in config, do not follow
   redirects, and omit the URL from error details; workflow probes require a run
-  created at or after the rollout merge (on a `continuous-gitops` retry, at or
-  after the start of the retry's `main_ci` step so pre-fix probe runs cannot
-  pass the retry); and configured probes require two consecutive failures during
+  created at or after the completion time of the last deploy workflow run
+  (persisted on the rollout step so rollout verification and soak share the
+  same cut-off, preventing pre-deploy probes on old code from counting), or at
+  or after the rollout merge (on a `continuous-gitops` retry, the start of the
+  retry's `main_ci` step) when no deploy workflow is configured; and configured
+  probes require two consecutive failures during
   soak before failing the run (matching `/healthz`; for single-run workflow
   probes, a failing run remains failing across samples until superseded by a
   newer passing run). After any probe or `/healthz` failure, that signal must

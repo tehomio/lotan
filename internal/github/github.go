@@ -634,8 +634,9 @@ type WorkflowRun struct {
 	Status       string
 	Conclusion   string
 	URL          string
-	// CreatedAt is zero when gh printed nothing parseable.
+	// CreatedAt and UpdatedAt are zero when the forge reported nothing parseable.
 	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // PullRequestRef is one pull request as PullRequestsForBase reports it:

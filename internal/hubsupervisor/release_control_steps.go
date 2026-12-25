@@ -1711,12 +1711,18 @@ func (r *rcRun) mergeRolloutByNumber(repo hubstore.Repo, n int, s *rcStep) bool 
 
 // verifyWorkflows verifies a rollout by its apply workflows on the merge
 // commit and the configured probes. Deploy workflows are matched by head SHA
-// alone so a merge or revert discovered late still finds its run. Within
+// alone so a merge or revert discovered late still finds its run. All deploy
+// workflows and probes are read before deciding so a hanging or missing item
+// never hides a definite workflow or probe failure. When deploy workflows are
+// configured and all succeed, the latest matched deploy workflow's completion
+// time (UpdatedAt, falling back to CreatedAt) is used as the probe cut-off for
+// rollout verification and persisted in s.detail.ProbeSince for the soak;
+// otherwise since (the merge or retry main-CI timestamp) is used. Within
 // ReleaseRolloutVerifyTimeout of when verification began (s.detail.VerifySince):
-// a definite probe failure past the limit fails the step for diagnosis/rollback,
-// while timing out on missing data alone (no definite failure) stops for a
-// person (needs_human) without rolling back. Probe cutoffs still use since
-// (the merge or retry main-CI timestamp).
+// a definite workflow failure diagnoses immediately, a definite probe failure
+// past the limit fails the step for diagnosis/rollback, while timing out on
+// missing data alone (no definite failure) stops for a person (needs_human)
+// without rolling back, naming all missing items.
 func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since time.Time) {
 	if s.detail.VerifySince == nil {
 		s.detail.VerifySince = new(r.now)
@@ -1737,11 +1743,16 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 		}
 		r.wait(s, why)
 	}
-	for _, wf := range r.pol.rolloutWorkflows(r.archetype()) {
+	workflows := r.pol.rolloutWorkflows(r.archetype())
+	var wfFailures, probeFailures, missing []string
+	var deployDoneAt time.Time
+	allWorkflowsOK := true
+	for _, wf := range workflows {
 		runs, err := r.c.o.Forge.ListWorkflowFileRuns(r.ctx, repo, wf, hubforge.WorkflowRunQuery{HeadSHA: sha})
 		if err != nil {
-			waitOrTimeout(wf+": "+scrubError(err), false)
-			return
+			allWorkflowsOK = false
+			missing = append(missing, wf+": "+scrubError(err))
+			continue
 		}
 		var mine []github.WorkflowRun
 		for _, w := range runs {
@@ -1750,41 +1761,60 @@ func (r *rcRun) verifyWorkflows(repo hubstore.Repo, s *rcStep, sha string, since
 			}
 		}
 		if len(mine) == 0 {
-			waitOrTimeout("waiting for "+wf+" on "+shortSHA(sha), false)
-			return
+			allWorkflowsOK = false
+			missing = append(missing, "waiting for "+wf+" on "+shortSHA(sha))
+			continue
 		}
 		switch outcome, _ := ciOutcome(mine[:1]); outcome {
 		case releasecontrol.CISuccess:
+			doneAt := mine[0].UpdatedAt
+			if doneAt.IsZero() {
+				doneAt = mine[0].CreatedAt
+			}
+			if !doneAt.IsZero() && doneAt.After(deployDoneAt) {
+				deployDoneAt = doneAt
+			}
 		case releasecontrol.CIPending:
-			waitOrTimeout(wf+" is running on "+shortSHA(sha), false)
-			return
+			allWorkflowsOK = false
+			missing = append(missing, wf+" is running on "+shortSHA(sha))
 		default:
-			r.diagnose(s, fmt.Sprintf("%s failed on %s (%s)", wf, shortSHA(sha), outcome))
-			return
+			allWorkflowsOK = false
+			wfFailures = append(wfFailures, fmt.Sprintf("%s failed on %s (%s)", wf, shortSHA(sha), outcome))
 		}
+	}
+	probeSince := since
+	if len(workflows) > 0 && allWorkflowsOK && deployDoneAt.After(probeSince) {
+		probeSince = deployDoneAt
 	}
 	needProbes := r.pol.ProbesRequired(r.archetype()) || len(r.pol.Probes) > 0
 	if p := r.pol.Soak.Probes; p != nil {
-		probeCtx := releasesoak.WithProbeMinCreatedAt(r.ctx, since)
+		probeCtx := releasesoak.WithProbeMinCreatedAt(r.ctx, probeSince)
 		res, err := p.RunProbes(probeCtx)
 		for _, pr := range res {
 			if !pr.OK {
-				waitOrTimeout("probe "+pr.Name+" is not good yet: "+pr.Detail, true)
-				return
+				probeFailures = append(probeFailures, "probe "+pr.Name+" is not good yet: "+pr.Detail)
 			}
 		}
 		if err != nil {
-			waitOrTimeout("probes: "+scrubError(err), false)
-			return
-		}
-		if len(res) == 0 {
-			waitOrTimeout("probes: probe reader returned no probe readings", false)
-			return
+			missing = append(missing, "probes: "+scrubError(err))
+		} else if len(res) == 0 {
+			missing = append(missing, "probes: probe reader returned no probe readings")
 		}
 	} else if needProbes {
-		waitOrTimeout("probes: no probe reader is configured", false)
+		missing = append(missing, "probes: no probe reader is configured")
+	}
+	switch {
+	case len(wfFailures) > 0:
+		r.diagnose(s, strings.Join(wfFailures, "; "))
+		return
+	case len(probeFailures) > 0:
+		waitOrTimeout(strings.Join(probeFailures, "; "), true)
+		return
+	case len(missing) > 0:
+		waitOrTimeout(strings.Join(missing, "; "), false)
 		return
 	}
+	s.detail.ProbeSince = new(probeSince)
 	r.succeed(s)
 }
 
@@ -2004,8 +2034,12 @@ func (r *rcRun) execSoak(steps []rcStep, s *rcStep) {
 		}
 		ev := &releasesoak.Evaluator{Config: soakCfg, Now: func() time.Time { return r.now }}
 		soakCtx := r.ctx
-		if ro := findStep(steps, releasecontrol.StepRollout); ro != nil && ro.detail.MergedAt != nil {
-			soakCtx = releasesoak.WithProbeMinCreatedAt(soakCtx, *ro.detail.MergedAt)
+		if ro := findStep(steps, releasecontrol.StepRollout); ro != nil {
+			if ro.detail.ProbeSince != nil && !ro.detail.ProbeSince.IsZero() {
+				soakCtx = releasesoak.WithProbeMinCreatedAt(soakCtx, *ro.detail.ProbeSince)
+			} else if ro.detail.MergedAt != nil {
+				soakCtx = releasesoak.WithProbeMinCreatedAt(soakCtx, *ro.detail.MergedAt)
+			}
 		}
 		next, dec := ev.Evaluate(soakCtx, state, r.baseline(), r.pol.Soak)
 		if !r.saveSoak(next) {

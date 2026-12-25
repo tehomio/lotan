@@ -595,7 +595,7 @@ func (r *rcRun) restartRollback(rb *rcStep) bool {
 		// are measured from VerifySince, which is cleared below.
 		d.MergedAt = new(r.now)
 	}
-	d.Failure, d.NeedsHuman, d.Stops, d.Waiting, d.MergeSince, d.MergeHead, d.HandledAt, d.ResumedAt, d.VerifySince = "", false, nil, "", nil, "", nil, nil, nil
+	d.Failure, d.NeedsHuman, d.Stops, d.Waiting, d.MergeSince, d.MergeHead, d.HandledAt, d.ResumedAt, d.VerifySince, d.ProbeSince = "", false, nil, "", nil, "", nil, nil, nil, nil
 	next.row.Status = hubstore.ReleaseStepRunning
 	if !r.putStep(&next) {
 		return false

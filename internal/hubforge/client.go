@@ -1058,6 +1058,7 @@ type runWire struct {
 	Conclusion string `json:"conclusion"`
 	HTMLURL    string `json:"html_url"`
 	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // runsForSHA reads the Actions runs whose head commit is exactly sha, up to
@@ -1106,9 +1107,10 @@ func toWorkflowRuns(runs []runWire) []github.WorkflowRun {
 	out := make([]github.WorkflowRun, 0, len(runs))
 	for _, r := range runs {
 		created, _ := time.Parse(time.RFC3339, r.CreatedAt)
+		updated, _ := time.Parse(time.RFC3339, r.UpdatedAt)
 		out = append(out, github.WorkflowRun{
 			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
-			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created,
+			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created, UpdatedAt: updated,
 		})
 	}
 	return out
