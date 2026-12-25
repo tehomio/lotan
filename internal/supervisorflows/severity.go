@@ -360,9 +360,14 @@ func factStrings(v any) []string {
 	return slices.Compact(out)
 }
 
+// maxPRDigits bounds a pull request number; a security finding's fingerprint is
+// 16 hex digits, which can all be decimal.
+const maxPRDigits = 9
+
 // prRef returns "#N" when the target or FactPR names a pull request, else "".
 // "#3604", "3604" and 3604 all give "#3604". A leading "#" or bare digits is
-// a PR; any other target is not, and neither is an alert's target (its key).
+// a PR; any other target is not, and neither is an alert's target (its key) nor
+// a number too long for a PR (an all-digit security fingerprint).
 func prRef(target string, facts map[string]any) string {
 	cands := []string{factString(facts, FactPR)}
 	if factString(facts, FactAlertKey) == "" { // an alert's target is its key, which may be numeric
@@ -370,7 +375,7 @@ func prRef(target string, facts map[string]any) string {
 	}
 	for _, s := range cands {
 		d := strings.TrimPrefix(s, "#")
-		if n, err := strconv.Atoi(d); err == nil && n > 0 && d == strconv.Itoa(n) {
+		if n, err := strconv.Atoi(d); err == nil && n > 0 && len(d) <= maxPRDigits && d == strconv.Itoa(n) {
 			return "#" + d
 		}
 	}

@@ -24,11 +24,13 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -78,10 +80,12 @@ const (
 
 // Approval kinds the action routes create or act on.
 const (
-	approvalKindDeploy         = "deploy"
-	approvalKindReleaseTrain   = "release-train"
-	approvalKindRenovateMerge  = supervisorflows.RenovateMergeApprovalKind
-	approvalKindReleasePRMerge = supervisorflows.ReleasePRMergeApprovalKind
+	approvalKindDeploy           = "deploy"
+	approvalKindReleaseTrain     = "release-train"
+	approvalKindRenovateMerge    = supervisorflows.RenovateMergeApprovalKind
+	approvalKindSecurityRotate   = supervisorflows.SecurityRotateApprovalKind
+	approvalKindSecurityCVEMerge = security.SecurityCVEMergeApprovalKind
+	approvalKindReleasePRMerge   = supervisorflows.ReleasePRMergeApprovalKind
 )
 
 // BeadWriter is the tracker write surface the bead routes use;
@@ -1244,13 +1248,14 @@ type depEdit struct {
 // updateStep is one tracker edit of a bead update, named for the audit row.
 // guardrailLabelRemoval returns the first of remove that is a guardrail
 // label (needs-spec, needs-human, or a server or repository
-// never_unattended token, in any form the label guardrail matches) or a
-// deploy label (any form selection.IsDeployBead matches) with why, when the
+// never_unattended token, in any form the label guardrail matches), a
+// deploy label (any form selection.IsDeployBead matches) or a
+// security-secret-leak label (carriesLeakLabel) with why, when the
 // caller is not a person (RoleAdmin), or "". A guardrail label holds a bead
 // back from unattended work and from a blanket deploy grant, so only the
 // governed unblock route (with its approval) or a person removes it. The
-// deploy label gates that unblock route: removing it would let a supervisor
-// unblock the bead ungated and then add it back.
+// deploy and security-secret-leak labels gate that unblock route: removing
+// one would let a supervisor unblock the bead ungated and then add it back.
 func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remove []string) (label, why string) {
 	if p, ok := PrincipalFrom(r.Context()); ok && p.Role == RoleAdmin {
 		return "", ""
@@ -1262,8 +1267,17 @@ func (s *Server) guardrailLabelRemoval(r *http.Request, repo hubstore.Repo, remo
 		if selection.IsDeployBead(selection.ParseBead(beads.Record{Labels: []string{l}})) {
 			return l, "marks a deploy bead, which the unblock route gates on a person's approval"
 		}
+		if carriesLeakLabel([]string{l}) {
+			return l, "marks a leaked credential, which the unblock route gates on a person's approval"
+		}
 	}
 	return "", ""
+}
+
+// carriesLeakLabel reports whether labels mark a bead that contains a leaked
+// credential (security-secret-leak, matched as the guardrail labels are).
+func carriesLeakLabel(labels []string) bool {
+	return supervisorflows.NeverUnattendedLabelToken(labels, []string{supervisorflows.SecuritySecretLeakLabel}) != ""
 }
 
 type updateStep struct {
@@ -1447,8 +1461,9 @@ var heldLabels = []string{labelNeedsHuman, labelClaimReplicationHalted}
 
 type beadUnblockRequest struct {
 	Reason string `json:"reason"`
-	// ApprovalID names the approved card a gated (deploy or
-	// never_unattended) bead needs; it must target the bead in this repo.
+	// ApprovalID names the approved card a gated (deploy, never_unattended
+	// or, for a supervisor, security-secret-leak) bead needs; it must target
+	// the bead in this repo.
 	ApprovalID string `json:"approvalId"`
 }
 
@@ -1546,8 +1561,9 @@ func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo,
 // handleBeadUnblock serves POST /api/v1/repos/{repoId}/beads/{beadId}/unblock:
 // the governed unpark of a bead that is blocked or carries needs-human /
 // claim-replication-halted. It is refused 409 for a closed or unparked bead,
-// one with open blocks dependencies, or a gated (deploy / never_unattended)
-// bead without an approved decision targeting it. Otherwise it removes the
+// one with open blocks dependencies, or a gated (deploy / never_unattended /
+// security-secret-leak unless the caller is RoleAdmin) bead without an
+// approved decision targeting it. Otherwise it removes the
 // held labels, reopens the bead with the reason noted (while any old lease
 // still excludes it), aborts that live lease, wakes the dispatcher and
 // resolves the open supervisor escalations about the bead.
@@ -1604,7 +1620,13 @@ func (s *Server) handleBeadUnblock(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%s still has open blocking dependencies: %s", id, strings.Join(blockers, ", ")))
 		return
 	}
-	if gate := s.unblockGate(repo, rec); gate != "" {
+	gate := s.unblockGate(repo, rec)
+	if p, ok := PrincipalFrom(r.Context()); gate == "" && carriesLeakLabel(rec.Labels) && (!ok || p.Role != RoleAdmin) {
+		// An unblock drops needs-human and resolves the leak's sev1 card,
+		// which only a person decides.
+		gate = supervisorflows.SecuritySecretLeakLabel
+	}
+	if gate != "" {
 		detail["gate"] = gate
 		var allowed func(string) (bool, error)
 		if p, _ := PrincipalFrom(r.Context()); !p.AllowsRepo("") {
@@ -3071,9 +3093,14 @@ type approvalDecideRequest struct {
 // (human only; approving a dangerous card is admin-only and, for an OIDC
 // session, needs a recent sign-in: dangerousApprovalAdmitted). The token's repository scope must cover the card's
 // repository; otherwise, for every kind, it answers 404 approval-not-found
-// like an unknown id (audited denied). The first decision wins (409
-// afterwards). Approving a release-train card opens the capability window. The decision wakes the
-// connected supervisors and the server flow waiting on it.
+// like an unknown id (audited denied). Approving any card, including a
+// security-cve-merge or security-rotate card, is admin-only and, for an OIDC
+// session, needs a recent sign-in (dangerousApprovalAdmitted); rejecting is
+// open to an operator. The first decision wins (409 afterwards). Approving a
+// renovate-merge, security-cve-merge or security-rotate card runs its merge
+// or rotation; rejecting a security-rotate card marks its rotation rejected.
+// Approving a release-train card opens the capability window. The decision
+// wakes the connected supervisors and the server flow waiting on it.
 func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	if !s.requireHuman(w, r) {
 		return
@@ -3126,9 +3153,18 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	if !s.dangerousApprovalAdmitted(w, r, a.Kind, status, ev) {
 		return
 	}
-	if a.Kind == approvalKindRenovateMerge && status == hubstore.ApprovalApproved {
-		s.decideRenovateMergeApproval(w, r, st, a, body.Note, ev)
-		return
+	if status == hubstore.ApprovalApproved {
+		switch a.Kind {
+		case approvalKindRenovateMerge:
+			s.decideRenovateMergeApproval(w, r, st, a, body.Note, ev)
+			return
+		case approvalKindSecurityCVEMerge:
+			s.decideSecurityCVEMergeApproval(w, r, st, a, body.Note, ev)
+			return
+		case approvalKindSecurityRotate:
+			s.decideSecurityRotateApproval(w, r, st, a, body.Note, ev)
+			return
+		}
 	}
 	if a.Kind == approvalKindReleasePRMerge && status == hubstore.ApprovalApproved {
 		s.decideReleasePRMergeApproval(w, r, st, a, body.Note, ev)
@@ -3167,6 +3203,9 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.failInternal(w, r, ev, err)
 		return
+	}
+	if a.Kind == approvalKindSecurityRotate && status == hubstore.ApprovalRejected {
+		s.markSecurityRotationRejected(r.Context(), st, a, actor(r))
 	}
 	if a.Kind == approvalKindReleaseTrain && status == hubstore.ApprovalApproved {
 		unlock := s.lockReleaseState(a.HubRepoID)
@@ -3233,6 +3272,20 @@ func (s *Server) checkDeployApprovalCommit(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
+// prMergeApprovalSpec holds the pinned fields shared by renovate-merge and
+// security-cve-merge approval cards.
+type prMergeApprovalSpec struct {
+	Repo        string
+	PRNumber    int
+	HeadSHA     string
+	MergeMethod string
+	Gate        string
+	AdvisoryID  string
+	// CheckReleaseOwner applies release ownership (checkReleaseOwner) to the
+	// merge, as the release-pr-merge approval does.
+	CheckReleaseOwner bool
+}
+
 // decideRenovateMergeApproval executes an operator approval of a renovate-merge
 // card. All pre-checks run before ResolveApproval so any refusal leaves the
 // card pending and retryable. Once resolved, the hub merges the PR pinned to
@@ -3252,24 +3305,67 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
 		return
 	}
-	wantTarget := "#" + strconv.Itoa(details.PRNumber)
-	if !strings.EqualFold(details.Repo, a.HubRepoID) || a.TargetRef != wantTarget {
-		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
-			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, details.Repo, wantTarget, a.HubRepoID, a.TargetRef))
+	s.executePRMergeApproval(w, r, st, a, prMergeApprovalSpec{
+		Repo:        details.Repo,
+		PRNumber:    details.PRNumber,
+		HeadSHA:     details.HeadSHA,
+		MergeMethod: details.MergeMethod,
+		Gate:        details.Gate,
+	}, note, decideEv)
+}
+
+// decideSecurityCVEMergeApproval executes an operator approval of a
+// security-cve-merge card using the shared head-SHA-pinned PR merge helper.
+func (s *Server) decideSecurityCVEMergeApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
 		return
 	}
-	method := supervisorforge.MergeMethod(details.MergeMethod)
+	if s.opts.PullRequests == nil {
+		s.fail(w, r, decideEv, http.StatusServiceUnavailable, "unavailable", "no forge access is configured on this hub")
+		return
+	}
+	details, err := security.ParseSecurityCVEMergeApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+		return
+	}
+	s.executePRMergeApproval(w, r, st, a, prMergeApprovalSpec{
+		Repo:        details.Repo,
+		PRNumber:    details.PRNumber,
+		HeadSHA:     details.HeadSHA,
+		MergeMethod: details.MergeMethod,
+		Gate:        details.Gate,
+		AdvisoryID:  details.AdvisoryID,
+		// A CVE fix merge is a release-affecting merge: it honours an admin
+		// release owner like the release-pr-merge approval.
+		CheckReleaseOwner: true,
+	}, note, decideEv)
+}
+
+func (s *Server) executePRMergeApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, spec prMergeApprovalSpec, note string, decideEv AuditEvent) {
+	wantTarget := "#" + strconv.Itoa(spec.PRNumber)
+	if !strings.EqualFold(spec.Repo, a.HubRepoID) || a.TargetRef != wantTarget {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, spec.Repo, wantTarget, a.HubRepoID, a.TargetRef))
+		return
+	}
+	method := supervisorforge.MergeMethod(spec.MergeMethod)
+	mergeDetail := map[string]any{
+		"approvalId": a.ApprovalID,
+		"headSha":    spec.HeadSHA,
+		"method":     method,
+		"gate":       spec.Gate,
+	}
+	if spec.AdvisoryID != "" {
+		mergeDetail["advisoryId"] = spec.AdvisoryID
+	}
 	mergeEv := AuditEvent{
 		Repo:   a.HubRepoID,
 		Action: actionPRMerge,
 		Target: wantTarget,
 		Reason: note,
-		Detail: map[string]any{
-			"approvalId": a.ApprovalID,
-			"headSha":    details.HeadSHA,
-			"method":     method,
-			"gate":       details.Gate,
-		},
+		Detail: mergeDetail,
 	}
 	repo, err := st.GetRepo(r.Context(), a.HubRepoID)
 	switch {
@@ -3277,12 +3373,23 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		s.fail(w, r, mergeEv, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
 		return
 	case err != nil:
-		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, mergeEv, err)
 		return
+	}
+	var own ownerCheckResult
+	if spec.CheckReleaseOwner {
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, repo, &decideEv, func(owner hubstore.ReleaseOwner) (bool, error) {
+			return true, nil
+		})
+		if !ok {
+			return
+		}
+		applyOwnerConflictDetail(&mergeEv, own)
 	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, mergeEv, err)
 		return
 	}
 	open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
@@ -3290,32 +3397,36 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
 		return
 	}
-	idx := slices.IndexFunc(open, func(p supervisorforge.PRSummary) bool { return p.Number == details.PRNumber })
+	idx := slices.IndexFunc(open, func(p supervisorforge.PRSummary) bool { return p.Number == spec.PRNumber })
 	if idx < 0 {
-		s.fail(w, r, mergeEv, http.StatusNotFound, "pr-not-found", fmt.Sprintf("#%d is not an open pull request of %s", details.PRNumber, repo.HubRepoID))
+		s.fail(w, r, mergeEv, http.StatusNotFound, "pr-not-found", fmt.Sprintf("#%d is not an open pull request of %s", spec.PRNumber, repo.HubRepoID))
 		return
 	}
 	pr := open[idx]
-	if !strings.EqualFold(pr.HeadSHA, details.HeadSHA) {
-		s.deny(w, r, mergeEv, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the approved %s", pr.Number, pr.HeadSHA, details.HeadSHA))
+	if !strings.EqualFold(pr.HeadSHA, spec.HeadSHA) {
+		s.deny(w, r, mergeEv, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the approved %s", pr.Number, pr.HeadSHA, spec.HeadSHA))
 		return
 	}
 	if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
-		detail := map[string]any{
+		readinessDetail := map[string]any{
 			"approvalId":    a.ApprovalID,
-			"headSha":       details.HeadSHA,
+			"headSha":       spec.HeadSHA,
 			"method":        method,
-			"gate":          details.Gate,
+			"gate":          spec.Gate,
 			"readinessCode": code,
 		}
-		reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, detail)
-		mergeEv.Detail = detail
+		if spec.AdvisoryID != "" {
+			readinessDetail["advisoryId"] = spec.AdvisoryID
+		}
+		reason = s.readinessRefusal(r.Context(), repo, pr, code, reason, readinessDetail)
+		mergeEv.Detail = readinessDetail
+		applyOwnerConflictDetail(&mergeEv, own)
 		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
 		return
 	}
 	req := hubcloseout.MergeRequest{
 		Number:        pr.Number,
-		HeadSHA:       details.HeadSHA,
+		HeadSHA:       spec.HeadSHA,
 		Method:        method,
 		Title:         pr.Title,
 		HeadRef:       pr.HeadRef,
@@ -3349,12 +3460,13 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
 		return
 	case err != nil:
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, decideEv, err)
 		return
 	}
 	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&decideEv, own)
 	decideEv.Outcome = AuditOK
 	s.auditBestEffort(r, decideEv)
 	s.publish(ChangeApprovals, a.HubRepoID)
@@ -3362,14 +3474,19 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 	class := releasetrain.ClassifyPR(releasetrain.PRInput{
 		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
 	}).String()
-	mergeEv.Detail = map[string]any{
+	doneDetail := map[string]any{
 		"approvalId":     a.ApprovalID,
-		"headSha":        details.HeadSHA,
+		"headSha":        spec.HeadSHA,
 		"method":         method,
-		"gate":           details.Gate,
+		"gate":           spec.Gate,
 		"classification": class,
 		"mode":           rt.Mode,
 	}
+	if spec.AdvisoryID != "" {
+		doneDetail["advisoryId"] = spec.AdvisoryID
+	}
+	mergeEv.Detail = doneDetail
+	applyOwnerConflictDetail(&mergeEv, own)
 	if err := s.opts.PullRequests.MergePR(r.Context(), repo, req); err != nil {
 		s.approvalDecided(r.Context(), a)
 		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
@@ -3379,9 +3496,14 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
 		return
 	}
+	if spec.CheckReleaseOwner {
+		s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.approvalDecided(r.Context(), a)
-	s.succeed(w, r, mergeEv, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, r, mergeEv, http.StatusOK, out)
 }
 
 // releasePRStates are the hub_release_prs lifecycle states GET /release-prs
@@ -3759,6 +3881,163 @@ func releaseInFlight(ctx context.Context, st hubstore.Store, hubRepoID string, e
 
 func releaseInFlightMsg(hubRepoID string, p *hubstore.ReleasePR) string {
 	return fmt.Sprintf("release PR #%d of %s is still %s", p.PRNumber, hubRepoID, p.State)
+}
+
+// decideSecurityRotateApproval executes an operator approval of a
+// security-rotate card server-side via SecurityRotator, auditing both
+// approval.decide and security.rotate and publishing ChangeApprovals +
+// ChangeSecurity SSE events.
+func (s *Server) decideSecurityRotateApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	if s.opts.SecurityRotator == nil {
+		s.fail(w, r, decideEv, http.StatusServiceUnavailable, "unavailable", "no security rotation executor is configured on this hub")
+		return
+	}
+	details, err := supervisorflows.ParseSecurityRotateApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+		return
+	}
+	if !strings.EqualFold(details.HubRepoID, a.HubRepoID) || a.TargetRef != details.Rule {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, details.HubRepoID, details.Rule, a.HubRepoID, a.TargetRef))
+		return
+	}
+	repoRefs := []string{a.HubRepoID}
+	switch repo, gerr := st.GetRepo(r.Context(), a.HubRepoID); {
+	case gerr == nil && repo.RepoName != "":
+		repoRefs = append(repoRefs, repo.RepoName)
+	case gerr != nil && !errors.Is(gerr, hubstore.ErrNotFound):
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "failed to load repository for rotation scope check")
+		return
+	}
+	if !s.opts.SecurityRotator.AllowsRepo(details.Rule, repoRefs...) {
+		msg := fmt.Sprintf("rotation rule %q is not authorized for repository %q", details.Rule, a.HubRepoID)
+		s.deny(w, r, decideEv, http.StatusForbidden, "forbidden", msg)
+		return
+	}
+
+	now := s.auth.now().UTC()
+	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID,
+		Status:     hubstore.ApprovalApproved,
+		DecidedBy:  actor(r),
+		Note:       note,
+		Now:        now,
+	})
+	switch {
+	case errors.Is(err, hubstore.ErrApprovalNotPending):
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+		return
+	case err != nil:
+		s.failInternal(w, r, decideEv, err)
+		return
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	decideEv.Outcome = AuditOK
+	s.auditBestEffort(r, decideEv)
+	s.publish(ChangeApprovals, a.HubRepoID)
+
+	lastRun, err := lastRotationRun(r.Context(), st, a.HubRepoID, details.Rule)
+	if err != nil {
+		s.approvalDecided(r.Context(), a)
+		s.fail(w, r, AuditEvent{Repo: a.HubRepoID, Action: actionSecurityRotate, Target: details.Rule},
+			http.StatusInternalServerError, "internal", "failed to read rotation history")
+		return
+	}
+
+	rotEv := AuditEvent{
+		Repo:   a.HubRepoID,
+		Action: actionSecurityRotate,
+		Target: details.Rule,
+		Reason: note,
+		Detail: map[string]any{
+			"approvalId": a.ApprovalID,
+			"rule":       details.Rule,
+			"rotationId": details.RotationID,
+			"trigger":    details.Trigger,
+			"findingId":  details.FindingID,
+		},
+	}
+
+	res, rerr := s.opts.SecurityRotator.Execute(r.Context(), hubrotate.Request{
+		Rule:      details.Rule,
+		HubRepoID: a.HubRepoID,
+		Trigger:   details.Trigger,
+		FindingID: details.FindingID,
+		LastRun:   lastRun,
+		Approval:  hubrotate.ApprovalApproved,
+	})
+
+	backend := string(res.Backend)
+	if backend == "" {
+		backend = details.Backend
+	}
+	if backend == "" {
+		backend = security.RotationBackendAdapter
+	}
+	done := s.auth.now().UTC()
+	rec := hubstore.SecurityRotation{
+		RotationID:   details.RotationID,
+		HubRepoID:    a.HubRepoID,
+		RuleName:     details.Rule,
+		TriggerKind:  details.Trigger,
+		FindingID:    details.FindingID,
+		ApprovalID:   a.ApprovalID,
+		Backend:      backend,
+		TargetRef:    details.TargetRef,
+		Status:       rotationStatusFromResult(res, rerr),
+		VerifyPassed: res.VerifyPassed,
+		Actor:        actor(r),
+		StartedAt:    now,
+		CompletedAt:  &done,
+	}
+	if rerr != nil {
+		rec.ErrorMessage = security.ScrubText(rerr.Error(), security.MaxFieldBytes)
+	}
+	if _, uerr := st.UpsertSecurityRotation(r.Context(), rec); uerr != nil {
+		s.log.Warn("persist approved security rotation failed", "repo", a.HubRepoID, "rotation_id", details.RotationID, "err", uerr)
+	}
+	s.publish(ChangeSecurity, a.HubRepoID)
+	s.approvalDecided(r.Context(), a)
+
+	switch {
+	case errors.Is(rerr, hubrotate.ErrRotationCooldown):
+		s.deny(w, r, rotEv, http.StatusConflict, "rotation-cooldown", security.ScrubLine(rerr.Error(), 256))
+		return
+	case errors.Is(rerr, hubrotate.ErrUnknownRule), errors.Is(rerr, hubrotate.ErrUnknownAdapter):
+		s.deny(w, r, rotEv, http.StatusNotFound, "unknown-rule", security.ScrubLine(rerr.Error(), 256))
+		return
+	case rerr != nil:
+		s.fail(w, r, rotEv, http.StatusBadGateway, "rotation-failed", security.ScrubLine(rerr.Error(), 256))
+		return
+	}
+	s.succeed(w, r, rotEv, http.StatusOK, newApprovalView(a))
+}
+
+func (s *Server) markSecurityRotationRejected(ctx context.Context, st hubstore.Store, a hubstore.Approval, decidedBy string) {
+	details, err := supervisorflows.ParseSecurityRotateApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		return
+	}
+	existing, err := st.GetSecurityRotation(ctx, a.HubRepoID, details.RotationID)
+	if err != nil {
+		return
+	}
+	now := s.auth.now().UTC()
+	existing.Status = security.RotationRejected
+	existing.Actor = decidedBy
+	existing.CompletedAt = &now
+	if _, err := st.UpsertSecurityRotation(ctx, existing); err != nil {
+		s.log.Warn("mark security rotation rejected failed", "repo", a.HubRepoID, "rotation_id", details.RotationID, "err", err)
+		return
+	}
+	s.publish(ChangeSecurity, a.HubRepoID)
 }
 
 // approvalDecided wakes whatever waits on a decided approval: the configured

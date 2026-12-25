@@ -93,6 +93,13 @@ describe("hubReducer", () => {
     expect(s.defectsVersion).toEqual({ "org/app": 2, "org/other": 1 });
   });
 
+  it("bumps securityVersion on each security event", () => {
+    let s = hubReducer(initialHubState, { type: "security", data: { hubRepoId: "tehomio/lotan" } });
+    s = hubReducer(s, { type: "security", data: { hubRepoId: "tehomio/lotan" } });
+
+    expect(s.securityVersion).toBe(2);
+  });
+
   it("replaces and sorts supervisors on supervisors events", () => {
     let s = hubReducer(initialHubState, {
       type: "supervisors",
@@ -251,10 +258,19 @@ class FakeEventSource {
   closed = false;
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
+  listeners = new Map<string, ((ev: MessageEvent<string>) => void)[]>();
   constructor(readonly url: string) {
     FakeEventSource.instances.push(this);
   }
-  addEventListener() {}
+  addEventListener(type: string, cb: (ev: MessageEvent<string>) => void) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(cb);
+    this.listeners.set(type, list);
+  }
+  emit(type: string, data: unknown) {
+    const ev = new MessageEvent(type, { data: JSON.stringify(data) });
+    for (const cb of this.listeners.get(type) ?? []) cb(ev);
+  }
   close() {
     this.closed = true;
     this.readyState = 2;
@@ -290,6 +306,19 @@ describe("useHubStream reconnects", () => {
     act(() => es.open());
     expect(result.current).toMatchObject({ connected: true, reconnectVersion: 1 });
     expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it("subscribes to security SSE events and increments securityVersion", () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const { result } = renderHook(() => useHubStream());
+    const es = FakeEventSource.instances[0];
+
+    act(() => es.open());
+    expect(result.current.securityVersion).toBe(0);
+
+    act(() => es.emit("security", { hubRepoId: "tehomio/lotan" }));
+    expect(result.current.securityVersion).toBe(1);
   });
 
   it("reopens a stream the browser gave up on (e.g. a proxy 502) and counts it as a reconnect", () => {

@@ -75,6 +75,7 @@ func TestSubjectFallsBackToBeadThenAlertThenKind(t *testing.T) {
 		{"bead", "x", map[string]any{FactBead: "lotan-1"}, "r|bead|lotan-1"},
 		{"epic", "x", map[string]any{FactEpic: "lotan-2"}, "r|bead|lotan-2"},
 		{"alert key even when numeric", "12345", map[string]any{FactAlertKey: "disk-1", FactSource: "truenas"}, "r|alert|disk-1"},
+		{"all-digit fingerprint is no PR", "1234567890123456", map[string]any{FactBead: "sec-1"}, "r|bead|sec-1"},
 		{"nothing", "t", nil, "r|f|k|t"},
 	} {
 		if got := Subject("f", "k", "r", tc.target, tc.facts); got != tc.want {

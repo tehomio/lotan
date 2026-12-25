@@ -27,9 +27,11 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -902,9 +904,10 @@ func TestDeployOfABlanketSettledCardRechecksTheGrantAndLabelGuardrail(t *testing
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
-// A blanket deploy grant authorizes deploys only: citing a release pipeline
-// or release-pr-merge card on the deploy route is refused, runs nothing, and
-// leaves those cards pending for the person who must decide them.
+// A blanket deploy grant authorizes deploys only: citing a release pipeline,
+// release-pr-merge, CVE fast-track or credential rotation card on the deploy
+// route is refused, runs nothing, and leaves those cards pending for the
+// person who must decide them.
 func TestBlanketGrantNeverStandsInForReleaseApprovalCards(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -920,7 +923,8 @@ func TestBlanketGrantNeverStandsInForReleaseApprovalCards(t *testing.T) {
 	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/deploy-auth", testToken, `{"noExpiry":true}`); code != http.StatusOK {
 		t.Fatalf("grant = %d %v", code, body)
 	}
-	for _, kind := range []string{supervisorflows.ReleasePRMergeApprovalKind, releaseplan.PlanApproveKind, releaseplan.PromoteKind} {
+	for _, kind := range []string{supervisorflows.ReleasePRMergeApprovalKind, releaseplan.PlanApproveKind, releaseplan.PromoteKind,
+		security.SecurityCVEMergeApprovalKind, supervisorflows.SecurityRotateApprovalKind} {
 		card, err := st.PutApproval(t.Context(), hubstore.Approval{
 			HubRepoID: actionRepo, Kind: kind, TargetRef: "rel-1", Summary: kind, DetailsJSON: `{}`, CreatedAt: time.Now(),
 		})
@@ -1789,6 +1793,147 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 	}
 }
 
+func TestApprovalDecideSecurityCVEMergeAndRotate(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	prs := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{
+				Number: 77, Title: "fix(deps): update golang.org/x/net to v0.38.0", HeadRef: "renovate/x-net",
+				HeadSHA: "sha77", ChecksState: "success", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+			},
+		},
+	}
+	rot := &fakeSecurityRotator{}
+	_, base := startServer(t, Options{
+		AuthToken:       testToken,
+		Store:           st,
+		PullRequests:    prs,
+		SecurityRotator: rot,
+	})
+	supTok := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	// 1. security-cve-merge: head moved -> 409 head-moved, card stays pending.
+	staleDetails, err := security.SecurityCVEMergeApprovalDetails{
+		Repo: actionRepo, PRNumber: 77, HeadSHA: "oldsha", MergeMethod: "squash",
+		Gate: security.GateMajor, AdvisoryID: "CVE-2026-0001",
+	}.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-cve-stale", HubRepoID: actionRepo, Kind: approvalKindSecurityCVEMerge,
+		TargetRef: "#77", Summary: "Merge CVE fix #77", DetailsJSON: staleDetails, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-cve-stale/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "head-moved" {
+		t.Fatalf("stale security-cve-merge = %d %v, want 409 head-moved", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "sec-cve-stale"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("stale card status = %v, %v; want pending", a.Status, err)
+	}
+
+	// 2. security-cve-merge: pinned head matches -> merges PR, audits approval.decide + pr.merge.
+	okDetails, err := security.SecurityCVEMergeApprovalDetails{
+		Repo: actionRepo, PRNumber: 77, HeadSHA: "sha77", MergeMethod: "squash",
+		Gate: security.GateMajor, AdvisoryID: "CVE-2026-0001",
+	}.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-cve-77", HubRepoID: actionRepo, Kind: approvalKindSecurityCVEMerge,
+		TargetRef: "#77", Summary: "Merge CVE fix #77", DetailsJSON: okDetails, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-cve-77/decide", testToken, `{"decision":"approve","note":"ship CVE fix"}`); code != http.StatusOK {
+		t.Fatalf("approve security-cve-merge = %d %v, want 200", code, body)
+	}
+	if merges := prs.merges(); len(merges) != 1 || merges[0].Number != 77 || merges[0].HeadSHA != "sha77" {
+		t.Fatalf("merges = %+v, want #77 @ sha77", merges)
+	}
+
+	// 3. security-rotate: supervisor refused 403; admin approve executes rotation and audits both.
+	if _, err := st.UpsertSecurityRotation(ctx, hubstore.SecurityRotation{
+		RotationID: "rot-1", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerSecretLeak,
+		ApprovalID: "sec-rot-1", Backend: security.RotationBackendAdapter, Status: security.RotationPendingApproval,
+		StartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotDetails, _ := json.Marshal(supervisorflows.SecurityRotateApprovalDetails{
+		Repo: actionRepo, HubRepoID: actionRepo, Rule: "api-key", RotationID: "rot-1",
+		Trigger: security.RotationTriggerSecretLeak, Backend: security.RotationBackendAdapter,
+	})
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-rot-1", HubRepoID: actionRepo, Kind: approvalKindSecurityRotate,
+		TargetRef: "api-key", Summary: "Rotate api-key", DetailsJSON: string(rotDetails), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-1/decide", supTok, `{"decision":"approve"}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor decide security-rotate = %d, want 403", code)
+	}
+	if len(rot.calls()) != 0 {
+		t.Fatalf("rotator called on supervisor 403")
+	}
+
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-1/decide", testToken, `{"decision":"approve","note":"rotate now"}`); code != http.StatusOK {
+		t.Fatalf("admin approve security-rotate = %d %v, want 200", code, body)
+	}
+	if calls := rot.calls(); len(calls) != 1 || calls[0].Rule != "api-key" || calls[0].Approval != hubrotate.ApprovalApproved {
+		t.Fatalf("rotator calls = %+v", calls)
+	}
+	storedRot, err := st.GetSecurityRotation(ctx, actionRepo, "rot-1")
+	if err != nil || storedRot.Status != security.RotationSucceeded {
+		t.Fatalf("stored rotation = %+v, %v; want succeeded", storedRot, err)
+	}
+
+	// 4. Rejecting a security-rotate card marks the rotation row rejected.
+	if _, err := st.UpsertSecurityRotation(ctx, hubstore.SecurityRotation{
+		RotationID: "rot-2", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerScheduled,
+		ApprovalID: "sec-rot-2", Backend: security.RotationBackendAdapter, Status: security.RotationPendingApproval,
+		StartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotDetails2, _ := json.Marshal(supervisorflows.SecurityRotateApprovalDetails{
+		Repo: actionRepo, HubRepoID: actionRepo, Rule: "api-key", RotationID: "rot-2",
+		Trigger: security.RotationTriggerScheduled, Backend: security.RotationBackendAdapter,
+	})
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-rot-2", HubRepoID: actionRepo, Kind: approvalKindSecurityRotate,
+		TargetRef: "api-key", Summary: "Rotate api-key", DetailsJSON: string(rotDetails2), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-2/decide", testToken, `{"decision":"reject","note":"defer"}`); code != http.StatusOK {
+		t.Fatalf("reject security-rotate = %d %v, want 200", code, body)
+	}
+	storedRot2, err := st.GetSecurityRotation(ctx, actionRepo, "rot-2")
+	if err != nil || storedRot2.Status != security.RotationRejected {
+		t.Fatalf("rejected rotation = %+v, %v; want rejected", storedRot2, err)
+	}
+
+	decideRows := auditRows(t, base, testToken, "action=approval.decide")
+	if !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "sec-cve-77") ||
+		!hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "sec-rot-1") {
+		t.Fatalf("approval.decide audit missing security cards: %v", decideRows)
+	}
+	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
+	if !hasAudit(mergeRows, "pr.merge", AuditOK, RoleAdmin, "#77") {
+		t.Fatalf("pr.merge audit missing security-cve-merge #77: %v", mergeRows)
+	}
+	rotRows := auditRows(t, base, testToken, "action=security.rotate")
+	if !hasAudit(rotRows, actionSecurityRotate, AuditOK, RoleAdmin, "api-key") {
+		t.Fatalf("security.rotate audit missing: %v", rotRows)
+	}
+}
+
 // governedClient registers a standalone conductor of actionRepo that answers
 // ClearExhausted and KillPane, and returns its id.
 func governedClient(t *testing.T, srv *Server, base string) string {
@@ -2270,6 +2415,64 @@ func TestBeadUnblockRefusesACardSettledUnderTheBlanketGrant(t *testing.T) {
 	}
 	if rec, _ := writer.Show("rp-1"); rec.Status != beads.StatusBlocked || !slices.Contains(rec.Labels, "needs-human") {
 		t.Fatalf("bead = %+v, want still blocked with needs-human", rec)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// A supervisor cannot unpark a leaked-credential bead, which would drop
+// needs-human and resolve its sev1 card: without a card a person approved for
+// it (one settled under a blanket grant does not count) the unblock is refused
+// 409 approval-required, the gating label cannot be removed first, and the
+// card stays open. A person's approval, or an admin, unblocks it.
+func TestBeadUnblockOfASecretLeakBeadNeedsAPerson(t *testing.T) {
+	ctx := context.Background()
+	writer := newFakeBeadWriter(parkedBead("rp-1", "security-secret-leak"), parkedBead("rp-2", "security-secret-leak"))
+	h := startUnblockHub(t, writer, true)
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHub()
+	sup := newFakeSupervisor(t, h.srv, hub, supHello("sup-1"), ackAll)
+	sup.pushState(&hubpb.SupervisorRuntimeState{Escalations: []*hubpb.SupervisorEscalation{
+		{Id: "esc-1", Kind: "security-secret-leak", Repo: actionRepo, BeadId: "rp-1", Severity: "sev1", Summary: "leak"},
+	}})
+	waitFor(t, func() bool { _, err := h.srv.reg.SupervisorRuntime("sup-1"); return err == nil })
+	approve := func(decidedBy, note string) string {
+		a, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: actionRepo, Kind: "deploy", TargetRef: "rp-1", Summary: "?", CreatedAt: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: a.ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: decidedBy, Note: note, Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		return a.ApprovalID
+	}
+
+	settled := approve(ActorHubSupervisor, "approved under blanket deploy authorization (grant g)")
+	for _, body := range []string{`{"reason":"go"}`, `{"reason":"go","approvalId":"` + settled + `"}`} {
+		if code, resp := h.unblock(t, h.sup, "rp-1", body); code != http.StatusConflict || resp["error"] != "approval-required" {
+			t.Fatalf("supervisor unblock %s = %d %v, want 409 approval-required", body, code, resp)
+		}
+	}
+	if code, resp := apiJSON(t, http.MethodPatch, h.base+actionRepoURL+"/beads/rp-1", h.sup, `{"removeLabels":["security-secret-leak"]}`); code != http.StatusConflict || resp["error"] != "guardrail-label" {
+		t.Fatalf("supervisor removing the leak label = %d %v, want 409 guardrail-label", code, resp)
+	}
+	if rec, _ := writer.Show("rp-1"); rec.Status != beads.StatusBlocked || !slices.Contains(rec.Labels, "needs-human") || !slices.Contains(rec.Labels, "security-secret-leak") {
+		t.Fatalf("bead = %+v, want unchanged", rec)
+	}
+	select {
+	case cmd := <-sup.commands:
+		t.Fatalf("supervisor command = %v, want the leak card left open", cmd)
+	default:
+	}
+
+	if code, resp := h.unblock(t, testToken, "rp-2", `{"reason":"rotated"}`); code != http.StatusOK {
+		t.Fatalf("admin unblock = %d %v, want 200", code, resp)
+	}
+	approve("ops", "rotated")
+	if code, resp := h.unblock(t, h.sup, "rp-1", `{"reason":"rotated"}`); code != http.StatusOK || resp["escalationsResolved"] != float64(1) {
+		t.Fatalf("unblock a person approved = %d %v, want 200 with the card resolved", code, resp)
 	}
 }
 

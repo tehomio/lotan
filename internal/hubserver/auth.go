@@ -33,6 +33,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/oidcrp"
+	"github.com/tehomio/lotan/internal/security"
 )
 
 // SessionCookie is the browser session cookie: the admin-token cookie POST
@@ -784,6 +785,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 					return
 				}
 			}
+			if source, ok := securityIngestSource(r); ok {
+				var admitted bool
+				r, admitted = s.authenticateSecurityIngest(w, r, source)
+				if !admitted {
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 			p, err := s.auth.httpPrincipal(r)
 			switch {
 			case errors.Is(err, errStore):
@@ -978,7 +988,7 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 				return r, false
 			}
 			if !allowed {
-				msg := fmt.Sprintf("%s token is not authorized for %s %q", p.Role, wr.label, source)
+				msg := fmt.Sprintf("%s token is not authorized for %s %q", p.Role, wr.label, security.SafeIdentifier(source, 128))
 				wr.audit(r, source, AuditDenied, msg, nil)
 				writeError(w, http.StatusForbidden, "forbidden", msg)
 				return r, false
@@ -989,8 +999,9 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 			return r, false
 		default:
-			wr.audit(r, source, AuditDenied, errForbiddenSupervisor.Error(), nil)
-			writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+			msg := forbiddenRoleMessage(p.Role)
+			wr.audit(r, source, AuditDenied, msg, nil)
+			writeError(w, http.StatusForbidden, codeForbiddenRole, msg)
 			return r, false
 		}
 	}
@@ -1012,6 +1023,72 @@ func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request
 	wr.audit(r, source, AuditDenied, ErrUnauthenticated.Error(), nil)
 	writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 	return r, false
+}
+
+// securityIngestSource reports whether r targets POST /api/v1/security/ingest/{source}
+// with a canonical path and returns the unescaped {source} segment.
+func securityIngestSource(r *http.Request) (string, bool) {
+	if r.Method != http.MethodPost {
+		return "", false
+	}
+	seg, ok := apiSegments(r)
+	if !ok || len(seg) != 5 || seg[0] != "api" || seg[1] != "v1" || seg[2] != "security" || seg[3] != "ingest" {
+		return "", false
+	}
+	return seg[4], true
+}
+
+// authenticateSecurityIngest applies scoped authentication for
+// POST /api/v1/security/ingest/{source}. With configured security webhooks it
+// is authenticateWebhookRoute: an all-repository admin passes, a
+// repository-scoped admin or supervisor passes when its scope AllowsSupervisor
+// accepts the source, a worker gets 403, and only then is a Bearer token
+// checked as the source's webhook secret. Without them the route admits hub
+// credentials only (no webhook secret exists): an all-repository admin, and a
+// repository-scoped admin or supervisor whose scope handleSecurityIngest then
+// checks against the target repository. Webhook secrets are never consulted
+// by httpPrincipal or grpcPrincipal.
+func (s *Server) authenticateSecurityIngest(w http.ResponseWriter, r *http.Request, source string) (*http.Request, bool) {
+	audit := func(r *http.Request, source, outcome, reason string, detail any) {
+		// source is the caller's path text until a configured webhook
+		// matches it, so the row carries it through SafeIdentifier.
+		s.auditSecurityIngest(r, "", security.SafeIdentifier(source, 128), outcome, reason, detail)
+	}
+	if s.opts.SecurityWebhooks != nil {
+		return s.authenticateWebhookRoute(w, r, source, webhookRoute{
+			label: "security ingest webhook", handler: s.opts.SecurityWebhooks, audit: audit,
+		})
+	}
+	p, err := s.auth.httpPrincipal(r)
+	switch {
+	case errors.Is(err, errStore):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		return r, false
+	case err != nil:
+		audit(r, source, AuditDenied, ErrUnauthenticated.Error(), nil)
+		writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
+		return r, false
+	}
+	// A browser attaches the session cookie to a cross-site POST on its own,
+	// so a cookie principal needs an allowed Origin here too, as on the
+	// configured-webhook branch, before the handler or an audit row.
+	if !s.checkCookieOrigin(w, r, p) {
+		return r, false
+	}
+	r = withRequestActor(r, p)
+	switch p.Role {
+	case RoleAdmin, RoleSupervisor:
+		return r, true
+	case RoleWorker:
+		audit(r, source, AuditDenied, errForbiddenWorker.Error(), nil)
+		writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
+		return r, false
+	default:
+		msg := forbiddenRoleMessage(p.Role)
+		audit(r, source, AuditDenied, msg, nil)
+		writeError(w, http.StatusForbidden, codeForbiddenRole, msg)
+		return r, false
+	}
 }
 
 // requireHuman is the reusable guard for human-only endpoints (token admin,
@@ -1044,7 +1121,7 @@ func (s *Server) auditDenied(r *http.Request, hubRepoID, reason string) {
 		return
 	}
 	err := s.audit(r.Context(), AuditEvent{
-		Repo: hubRepoID, Action: "api.request", Target: r.Method + " " + r.URL.EscapedPath(),
+		Repo: s.auditRequestRepo(r, hubRepoID), Action: "api.request", Target: s.auditRequestTarget(r),
 		Outcome: AuditDenied, Reason: reason,
 	})
 	if err != nil {
@@ -1106,6 +1183,9 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) == 5 && seg[4] == "release-owner" && method != http.MethodGet {
 			return true
 		}
+		if len(seg) >= 6 && seg[4] == "security" && seg[5] == "rotate" {
+			return true
+		}
 		// Resume, cancel and step confirmation of a release run.
 		if len(seg) == 7 && seg[4] == "release-runs" && (seg[6] == "resume" || seg[6] == "cancel") {
 			return true
@@ -1139,7 +1219,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "release-runs", "deploy", "deploy-auth", "defects", "soaks", "rollback", "devops", "security":
 				return true, seg[3], "", ""
 			}
 		}
@@ -1392,7 +1472,7 @@ func (s *Server) supervisorRepoAllowed(w http.ResponseWriter, r *http.Request, p
 	case p.AllowsRepo(repo.RepoName):
 		return true
 	}
-	msg := fmt.Sprintf("token is not authorized for repository %q", hubRepoID)
+	msg := fmt.Sprintf("token is not authorized for repository %q", security.SafeIdentifier(hubRepoID, 128))
 	s.auditDenied(r, hubRepoID, msg)
 	writeError(w, http.StatusForbidden, "forbidden", msg)
 	return false

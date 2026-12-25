@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/tehomio/lotan/compare/v0.26.0...v0.27.0) (2026-12-25)
+
+
+### Features
+
+* **rmmq:** [epic] Practical Security Hygiene: AppSec Review, Urgent CVE Triage & Hybrid Credential Rotation (appsec-review-and-cve-triage) ([#793](https://github.com/tehomio/lotan/issues/793)) ([c0362bb](https://github.com/tehomio/lotan/commit/c0362bbf5f05138c3d5d30e2414813ec6fb43457))
+
 ## [0.26.0](https://github.com/tehomio/lotan/compare/v0.25.0...v0.26.0) (2026-12-24)
 
 

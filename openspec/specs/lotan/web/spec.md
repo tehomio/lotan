@@ -384,6 +384,13 @@ The Hub Web UI SHALL provide a read-only `Velocity` tab on `RepoPage` (`/repos/:
 - **THEN** the tab displays SLO compliance, CI execution vs. queue latency trends with change-point markers, confirmed regressions, and top flaky tests across dark/light themes and desktop/mobile viewports with zero WCAG 2.2 AA or console violations
 - **AND** when the hub returns HTTP `501` (`unsupported`), the tab renders an inline informational state while all other repository tabs continue working
 
+### Requirement: Read-only Security tab and ChangeSecurity SSE updates in Hub Web UI
+The Hub Web UI SHALL expose a read-only `Security` tab (`/repos/:client/security`) subscribed to `event: security` SSE updates displaying KPI counts, P0 secret-leak banners (zero raw secrets), filterable redacted findings, rotation status, and AppSec audits with standalone/empty/error states meeting WCAG 2.2 AA.
+
+#### Scenario: Security tab renders redacted findings and updates on SSE security event
+- **WHEN** a browser views `/repos/:client/security` and `lotan-server` emits a `security` SSE event
+- **THEN** the tab refreshes without full reload, renders zero mutation controls or raw secrets, and passes `mise run hubui:verify` WCAG 2.2 AA checks
+
 ### Requirement: Hub shows only sev1 as needs-you, digest separately
 
 The Hub Web UI SHALL count only `needs_you_escalations` (sev1 escalations the hub flags `needs_you`) in the Supervisors navigation badge and the Overview "Needs you" KPI; worker questions, approvals and every other escalation SHALL keep neutral counts. It SHALL show needs-you escalations first, on the Overview (fetched from `GET /api/v1/supervisors/{id}/runtime`, tolerating `404` and `409`) and on the supervisor workstation, each with what happened, what is at risk (impact and at-risk classes), the one thing to do and, when set, what changed. It SHALL list everything else in a separate, quiet Digest (not-urgent decisions, overdue chores, items in hand, answered items with the operator's answer, and recently closed items with their reason) that counts as nothing waiting. The escalation answer box SHALL post `{"text"}` to `POST /api/v1/supervisors/{id}/escalations/{escalationId}/answer`. These views SHALL meet WCAG 2.2 AA.

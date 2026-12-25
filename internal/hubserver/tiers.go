@@ -17,62 +17,69 @@ import (
 // an OIDC admin reach every route; a viewer reaches only viewerRoutes; an
 // operator reaches viewerRoutes and operatorRoutes.
 //
+// POST /api/v1/security/ingest/{source} is deliberately unlisted: it is an
+// admin-only machine route for CI and scanner webhooks, never a person's.
+//
 // The release control actions stay admin-only by being unlisted: attaching
 // release contents, reviews, soak extend and fail, cancel, lifting a finished
 // run's freeze (unfreeze), a plan's unfreeze, and taking or returning release
 // ownership (which also needs a recent sign-in). The release step claim and
-// result routes never
-// reach this table: they accept only a GitHub Actions OIDC token, checked
-// before any session (requireAuth, releaseStepRoute).
+// result routes never reach this table: they accept only a GitHub Actions OIDC
+// token, checked before any session (requireAuth, releaseStepRoute).
 
 // viewerRoutes are the reads of hub state and its streams. Token and session
 // administration and terminal attach are not reads a viewer may make.
 var viewerRoutes = map[string]bool{
-	"GET /api/v1/hub":                                        true,
-	"GET /api/v1/clients":                                    true,
-	"GET /api/v1/clients/{clientId}/state":                   true,
-	"GET /api/v1/supervisors":                                true,
-	"GET /api/v1/supervisors/{supervisorId}/runtime":         true,
-	"GET /api/v1/supervisors/{supervisorId}/events":          true,
-	"GET /api/v1/repos":                                      true,
-	"GET /api/v1/repos/{repoId}/drains":                      true,
-	"GET /api/v1/leases":                                     true,
-	"GET /api/v1/repos/{repoId}/beads":                       true,
-	"GET /api/v1/repos/{repoId}/beads/{beadId}":              true,
-	"GET /api/v1/repos/{repoId}/prs":                         true,
-	"GET /api/v1/repos/{repoId}/release-train":               true,
-	"GET /api/v1/repos/{repoId}/release-plans":               true,
-	"GET /api/v1/repos/{repoId}/release-plans/{planId}":      true,
-	"GET /api/v1/repos/{repoId}/release-qualifications":      true,
-	"GET /api/v1/repos/{repoId}/release-promotions":          true,
-	"GET /api/v1/repos/{repoId}/release-owner":               true,
-	"GET /api/v1/repos/{repoId}/release-runs":                true,
-	"GET /api/v1/repos/{repoId}/release-runs/{runId}":        true,
-	"GET /api/v1/repos/{repoId}/deploy-auth":                 true,
-	"GET /api/v1/repos/{repoId}/devops/summary":              true,
-	"GET /api/v1/repos/{repoId}/devops/series":               true,
-	"GET /api/v1/repos/{repoId}/devops/regressions":          true,
-	"GET /api/v1/approvals":                                  true,
-	"GET /api/v1/release-prs":                                true,
-	"GET /api/v1/audit":                                      true,
-	"GET /api/v1/repos/{repoId}/defects":                     true,
-	"GET /api/v1/repos/{repoId}/defects/{defectId}":          true,
-	"GET /api/v1/repos/{repoId}/soaks":                       true,
-	"GET /api/v1/events":                                     true,
-	"GET /api/v1/clients/{clientId}/backlog":                 true,
-	"GET /api/v1/clients/{clientId}/benchmarks":              true,
-	"GET /api/v1/clients/{clientId}/benchmarks/runs/{runId}": true,
-	"GET /api/v1/clients/{clientId}/benchmarks/compare":      true,
-	"GET /api/v1/clients/{clientId}/pane-digests":            true,
-	"GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail":  true,
-	"GET /api/v1/clients/{clientId}/runs/{runId}/events":     true,
-	"GET /api/v1/clients/{clientId}/terminals":               true,
+	"GET /api/v1/hub":                                          true,
+	"GET /api/v1/clients":                                      true,
+	"GET /api/v1/clients/{clientId}/state":                     true,
+	"GET /api/v1/supervisors":                                  true,
+	"GET /api/v1/supervisors/{supervisorId}/runtime":           true,
+	"GET /api/v1/supervisors/{supervisorId}/events":            true,
+	"GET /api/v1/repos":                                        true,
+	"GET /api/v1/repos/{repoId}/drains":                        true,
+	"GET /api/v1/leases":                                       true,
+	"GET /api/v1/repos/{repoId}/beads":                         true,
+	"GET /api/v1/repos/{repoId}/beads/{beadId}":                true,
+	"GET /api/v1/repos/{repoId}/prs":                           true,
+	"GET /api/v1/repos/{repoId}/release-train":                 true,
+	"GET /api/v1/repos/{repoId}/release-plans":                 true,
+	"GET /api/v1/repos/{repoId}/release-plans/{planId}":        true,
+	"GET /api/v1/repos/{repoId}/release-qualifications":        true,
+	"GET /api/v1/repos/{repoId}/release-promotions":            true,
+	"GET /api/v1/repos/{repoId}/release-owner":                 true,
+	"GET /api/v1/repos/{repoId}/release-runs":                  true,
+	"GET /api/v1/repos/{repoId}/release-runs/{runId}":          true,
+	"GET /api/v1/repos/{repoId}/deploy-auth":                   true,
+	"GET /api/v1/repos/{repoId}/devops/summary":                true,
+	"GET /api/v1/repos/{repoId}/devops/series":                 true,
+	"GET /api/v1/repos/{repoId}/devops/regressions":            true,
+	"GET /api/v1/repos/{repoId}/security/summary":              true,
+	"GET /api/v1/repos/{repoId}/security/findings":             true,
+	"GET /api/v1/repos/{repoId}/security/findings/{findingId}": true,
+	"GET /api/v1/repos/{repoId}/security/rotations":            true,
+	"GET /api/v1/approvals":                                    true,
+	"GET /api/v1/release-prs":                                  true,
+	"GET /api/v1/audit":                                        true,
+	"GET /api/v1/repos/{repoId}/defects":                       true,
+	"GET /api/v1/repos/{repoId}/defects/{defectId}":            true,
+	"GET /api/v1/repos/{repoId}/soaks":                         true,
+	"GET /api/v1/events":                                       true,
+	"GET /api/v1/clients/{clientId}/backlog":                   true,
+	"GET /api/v1/clients/{clientId}/benchmarks":                true,
+	"GET /api/v1/clients/{clientId}/benchmarks/runs/{runId}":   true,
+	"GET /api/v1/clients/{clientId}/benchmarks/compare":        true,
+	"GET /api/v1/clients/{clientId}/pane-digests":              true,
+	"GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail":    true,
+	"GET /api/v1/clients/{clientId}/runs/{runId}/events":       true,
+	"GET /api/v1/clients/{clientId}/terminals":                 true,
 }
 
 // operatorRoutes are the routine actions an operator adds to a viewer's
 // reads: answer (questions, approval cards and escalations), drain, unblock,
-// abort and clear. Approving a card is further held to the admin role in the
-// handler (dangerousApprovalAdmitted) unless its kind is in
+// abort, clear and an on-demand security audit. Approving a card (any kind,
+// including security-cve-merge and security-rotate) is further held to the
+// admin role in the handler (dangerousApprovalAdmitted) unless its kind is in
 // operatorApprovableKinds, which is empty today; an operator may reject any
 // card.
 var operatorRoutes = map[string]bool{
@@ -88,20 +95,23 @@ var operatorRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/beads/{beadId}/unblock":                         true,
 	"POST /api/v1/leases/{leaseId}/abort":                                        true,
 	"POST /api/v1/clients/{clientId}/clear-exhausted":                            true,
+	"POST /api/v1/repos/{repoId}/security/audit":                                 true,
 }
 
 // stepUpRoutes need, from an OIDC session, a sign-in within the configured
 // re-authentication window: token administration, terminal start and attach,
 // deploy (and the blanket authorization to deploy), rollback, merge,
 // promotion, opening the release train's capability window (it approves the
-// pending release-train card), waivers, supervisor-held approvals, the
+// pending release-train card), waivers, supervisor-held approvals and the
 // routes that steer the supervisor: messages, control (including
-// self_release), release ownership and bead edits (create, labels, close),
-// and resuming a release run, confirming its operator step or unfreezing a
-// release plan (each lets the run merge, release or roll out).
-// Dangerous approval cards are checked in handleApprovalDecide and an
-// admin's escalation answer, which steers like a message, in
-// handleSupervisorEscalationAnswer. The admin token is never asked.
+// self_release), release ownership, bead edits (create, labels, close),
+// credential rotation (admin-only: it is in neither viewerRoutes nor
+// operatorRoutes), and resuming a release run, confirming its operator step or
+// unfreezing a release plan (each lets the run merge, release or roll out).
+// Dangerous approval cards, including security-cve-merge and security-rotate,
+// are checked in handleApprovalDecide and an admin's escalation answer, which
+// steers like a message, in handleSupervisorEscalationAnswer. The admin token
+// is never asked.
 var stepUpRoutes = map[string]bool{
 	"POST /api/v1/tokens":                                                     true,
 	"DELETE /api/v1/tokens/{tokenId}":                                         true,
@@ -123,6 +133,7 @@ var stepUpRoutes = map[string]bool{
 	"POST /api/v1/repos/{repoId}/beads":                                       true,
 	"PATCH /api/v1/repos/{repoId}/beads/{beadId}":                             true,
 	"POST /api/v1/repos/{repoId}/beads/{beadId}/close":                        true,
+	"POST /api/v1/repos/{repoId}/security/rotate":                             true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/resume":                 true,
 	"POST /api/v1/repos/{repoId}/release-runs/{runId}/steps/{stepId}/confirm": true,
 	"POST /api/v1/repos/{repoId}/release-plans/{planId}/unfreeze":             true,
@@ -153,6 +164,12 @@ func (s *Server) routePattern(r *http.Request) string {
 	return pattern
 }
 
+// forbiddenRoleMessage is the 403 reason for a human role (viewer or
+// operator) the route does not admit.
+func forbiddenRoleMessage(role string) string {
+	return fmt.Sprintf("the %s role cannot use this route", role)
+}
+
 // humanRouteAdmitted applies the role table and the re-authentication rule
 // to an OIDC session. It writes the 403 (audited) and returns false when the
 // request must not proceed.
@@ -166,7 +183,7 @@ func (s *Server) humanRouteAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		allowed = viewerRoutes[pattern] || operatorRoutes[pattern]
 	}
 	if !allowed {
-		msg := fmt.Sprintf("the %s role cannot use this route", p.Role)
+		msg := forbiddenRoleMessage(p.Role)
 		s.auditDenied(r, "", msg)
 		writeError(w, http.StatusForbidden, codeForbiddenRole, msg)
 		return false
@@ -248,7 +265,7 @@ func (s *Server) auditHumanChange(next http.Handler, w http.ResponseWriter, r *h
 		repo = seg[3]
 	}
 	s.auditBestEffort(r, AuditEvent{
-		Repo: repo, Action: "api.request", Target: r.Method + " " + r.URL.EscapedPath(), Outcome: outcome,
+		Repo: s.auditRequestRepo(r, repo), Action: "api.request", Target: s.auditRequestTarget(r), Outcome: outcome,
 		Reason: http.StatusText(status), Detail: map[string]any{"status": status},
 	})
 }
