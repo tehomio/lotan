@@ -3,6 +3,7 @@ package hubsupervisor_test
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 )
@@ -22,6 +23,13 @@ func (s runNamingFails) UpsertReleaseTrainRunHold(ctx context.Context, rt hubsto
 		return errNamingRun
 	}
 	return s.Store.UpsertReleaseTrainRunHold(ctx, rt, runID)
+}
+
+func (s runNamingFails) UpsertReleaseTrainRunHoldIfUpdatedAt(ctx context.Context, rt hubstore.ReleaseTrain, runID string, expectedUpdatedAt time.Time) error {
+	if runID != "" {
+		return errNamingRun
+	}
+	return s.Store.UpsertReleaseTrainRunHoldIfUpdatedAt(ctx, rt, runID, expectedUpdatedAt)
 }
 
 func (s runNamingFails) SetReleaseTrainHoldRunID(ctx context.Context, hubRepoID, runID string) error {

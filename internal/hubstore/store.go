@@ -68,6 +68,10 @@ var (
 	// ErrReleaseOwnerConflict is returned by SetReleaseOwner when
 	// expectedGeneration does not match the current stored generation.
 	ErrReleaseOwnerConflict = errors.New("hubstore: release owner generation mismatch")
+	// ErrReleaseTrainConflict is returned by UpsertReleaseTrainIfUpdatedAt and
+	// UpsertReleaseTrainRunHoldIfUpdatedAt when another writer updated the
+	// hub_release_train row since it was read.
+	ErrReleaseTrainConflict = errors.New("hubstore: release train updated concurrently")
 )
 
 // Config selects and locates the backing database.
@@ -252,7 +256,8 @@ type Store interface {
 	UpsertRepo(ctx context.Context, r Repo) error
 	GetRepo(ctx context.Context, hubRepoID string) (Repo, error) // ErrNotFound
 	ListRepos(ctx context.Context) ([]Repo, error)               // by hub_repo_id
-	// DeleteRepo removes a repo and, by cascade, its drains and leases.
+	// DeleteRepo removes a repo and, by cascade, its drains and leases, and
+	// deletes its security findings, rotations and audits in the same tx.
 	DeleteRepo(ctx context.Context, hubRepoID string) error // ErrNotFound
 
 	// ListDrains returns a repo's drains ordered by rank then bead id.
@@ -307,6 +312,7 @@ type Store interface {
 	SyncConfigTokens(ctx context.Context, tokens []ConfigToken, now time.Time) error
 
 	SupervisorStateStore
+	SecurityStore
 	DevOpsStore
 	DefectStore
 	ReleasePipelineStore
@@ -543,25 +549,36 @@ func (s *sqlStore) ListRepos(ctx context.Context) ([]Repo, error) {
 	return out, rows.Err()
 }
 
-func (s *sqlStore) DeleteRepo(ctx context.Context, id string) error {
-	res, err := s.exec(ctx, `DELETE FROM hub_repos WHERE hub_repo_id = ?`, id)
+func (s *sqlStore) DeleteRepo(ctx context.Context, id string) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if err = deleteSecurityRows(ctx, tx, s.d, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, s.d.rebind(`DELETE FROM hub_repos WHERE hub_repo_id = ?`), id)
 	if err != nil {
 		return err
 	}
 	if affected(res) == 0 {
-		return ErrNotFound
+		err = ErrNotFound
+		return err
 	}
-	for _, tbl := range []string{"hub_devops_runs", "hub_devops_jobs", "hub_devops_tests", "hub_devops_regressions"} {
-		if _, err := s.exec(ctx, `DELETE FROM `+tbl+` WHERE hub_repo_id = ?`, id); err != nil {
+	for _, tbl := range []string{
+		"hub_devops_runs", "hub_devops_jobs", "hub_devops_tests", "hub_devops_regressions",
+		"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks",
+	} {
+		if _, err = tx.ExecContext(ctx, s.d.rebind(`DELETE FROM `+tbl+` WHERE hub_repo_id = ?`), id); err != nil {
 			return err
 		}
 	}
-	for _, tbl := range []string{"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks"} {
-		if _, err := s.exec(ctx, `DELETE FROM `+tbl+` WHERE hub_repo_id = ?`, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	return tx.Commit()
 }
 
 // ---- drains ----

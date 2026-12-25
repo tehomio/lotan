@@ -38,7 +38,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_sessions", "hub_release_steps", "hub_release_runs", "hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_deploy_auth", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_sessions", "hub_release_steps", "hub_release_runs", "hub_security_audits", "hub_security_rotations", "hub_security_findings", "hub_devops_regressions", "hub_devops_tests", "hub_devops_jobs", "hub_devops_runs", "hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_deploy_auth", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -142,6 +142,12 @@ func runContract(t *testing.T, open backend) {
 		"reset counters":                          testCounters,
 		"vault lease accessor lifecycle":          testVaultLeases,
 		"flow state crud":                         testFlowState,
+		"security findings dedupe and filters":    testSecurityFindings,
+		"security missing source reconciled":      testSecurityReconcile,
+		"security rotations and audits":           testSecurityRotationsAudits,
+		"security zero-echo fails closed":         testSecurityZeroEcho,
+		"security prune keeps open records":       testSecurityPrune,
+		"security repo delete cascades":           testSecurityRepoDelete,
 		"devops runs, jobs, tests, regressions":   testDevOps,
 		"defect store":                            testDefectStore,
 		"supervisor budgets rolling window":       testSupervisorBudgets,
@@ -1909,6 +1915,47 @@ func testReleasePipeline(t *testing.T, s Store) {
 	}
 	if p, err := s.GetReleasePlan(ctx, "plan-1"); err != nil || p.State != ReleasePlanFrozen || p.FreezeReason != "soak failure" {
 		t.Fatalf("plan-1 after freeze = (%+v, %v)", p, err)
+	}
+	// Pre-freeze states are recorded atomically in hub_flow_state.
+	if from, err := s.GetReleasePlanFreezeState(ctx, "plan-1"); err != nil || from != ReleasePlanQualifying {
+		t.Fatalf("GetReleasePlanFreezeState(plan-1) = (%q, %v), want qualifying", from, err)
+	}
+	if from, err := s.GetReleasePlanFreezeState(ctx, "plan-active"); err != nil || from != ReleasePlanActive {
+		t.Fatalf("GetReleasePlanFreezeState(plan-active) = (%q, %v), want active", from, err)
+	}
+	if from, err := s.GetReleasePlanFreezeState(ctx, "plan-released"); err != nil || from != "" {
+		t.Fatalf("GetReleasePlanFreezeState(plan-released) = (%q, %v), want empty", from, err)
+	}
+	// Double-freeze via UpdateReleasePlanIfState leaves pre-freeze state untouched.
+	p1Frozen, err := s.GetReleasePlan(ctx, "plan-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1Frozen.FreezeReason = "double freeze"
+	p1Frozen.UpdatedAt = t0.Add(11 * time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, p1Frozen, ReleasePlanFrozen); err != nil {
+		t.Fatalf("double-freeze UpdateReleasePlanIfState: %v", err)
+	}
+	if from, err := s.GetReleasePlanFreezeState(ctx, "plan-1"); err != nil || from != ReleasePlanQualifying {
+		t.Fatalf("GetReleasePlanFreezeState after double-freeze = (%q, %v), want qualifying", from, err)
+	}
+	// Unfreezing clears the recorded pre-freeze state in the same tx.
+	p1Unfrozen := p1Frozen
+	p1Unfrozen.State, p1Unfrozen.FreezeReason, p1Unfrozen.UpdatedAt = ReleasePlanQualifying, "", t0.Add(12*time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, p1Unfrozen, ReleasePlanFrozen); err != nil {
+		t.Fatalf("unfreeze UpdateReleasePlanIfState: %v", err)
+	}
+	if from, err := s.GetReleasePlanFreezeState(ctx, "plan-1"); err != nil || from != "" {
+		t.Fatalf("GetReleasePlanFreezeState after unfreeze = (%q, %v), want empty", from, err)
+	}
+	// Re-freezing via UpdateReleasePlanIfState records the new pre-freeze state.
+	p1Refrozen := p1Unfrozen
+	p1Refrozen.State, p1Refrozen.FreezeReason, p1Refrozen.UpdatedAt = ReleasePlanFrozen, "re-frozen", t0.Add(13*time.Minute)
+	if err := s.UpdateReleasePlanIfState(ctx, p1Refrozen, ReleasePlanQualifying); err != nil {
+		t.Fatalf("re-freeze UpdateReleasePlanIfState: %v", err)
+	}
+	if from, err := s.GetReleasePlanFreezeState(ctx, "plan-1"); err != nil || from != ReleasePlanQualifying {
+		t.Fatalf("GetReleasePlanFreezeState after re-freeze = (%q, %v), want qualifying", from, err)
 	}
 	if p, err := s.GetReleasePlan(ctx, "plan-released"); err != nil || p.State != ReleasePlanReleased {
 		t.Fatalf("released plan mutated by freeze: %+v, %v", p, err)

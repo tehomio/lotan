@@ -387,6 +387,16 @@
       "recurrence_window": "168h",
       "inbound_revert_poll": true
     },
+    "security": {
+      "enabled": false,
+      "poll_interval_minutes": 60,
+      "poll_github": true,
+      "min_severity": "high",
+      "max_open_beads": 3,
+      "merge_method": "squash",
+      "audit_enabled": false,
+      "audit_interval_days": 7
+    },
     "plugins": {}
   },
   "disk": {

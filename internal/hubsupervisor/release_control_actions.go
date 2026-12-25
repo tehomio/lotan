@@ -310,6 +310,7 @@ func (c *ReleaseController) Resume(ctx context.Context, runID string, retry bool
 		return false, ErrReleaseRunState
 	}
 	to := hubstore.ReleaseRunRetrying
+	var target *rcStep
 	if !retry {
 		r := &rcRun{rcRepo: c.newRepoRun(ctx, repo, c.policy(repo)), run: run}
 		steps, err := r.steps(run.Attempt)
@@ -320,17 +321,36 @@ func (c *ReleaseController) Resume(ctx context.Context, runID string, retry bool
 		if rb := findStep(steps, releasecontrol.StepRollback); rb != nil && rb.row.Status == hubstore.ReleaseStepFailed {
 			// The failed version may still run: the rollback starts again,
 			// never the forward step that failed before it.
-			to = hubstore.ReleaseRunRollingBack
+			to, target = hubstore.ReleaseRunRollingBack, rb
 		} else {
-			for _, s := range steps {
+			for i := range steps {
+				s := &steps[i]
 				if isForward(s.row.Kind) && !rcStatus(s.row.Status).Done() {
-					to = stepStateOf(steps, s)
+					to, target = stepStateOf(steps, *s), s
 					break
 				}
 			}
 		}
 		if to == "" {
 			return false, ErrReleaseRunState
+		}
+	}
+	// Validate actor/owner/state transition BEFORE recording any resume marker on the step.
+	if _, err = c.checkPersonMove(ctx, run, repo, to, releasecontrol.EventResume, a); err != nil {
+		return false, err
+	}
+	if !retry && target != nil && target.row.Status == hubstore.ReleaseStepFailed {
+		now := c.o.Now()
+		d := target.detail
+		d.keepRouteKeys(target.row.DetailJSON)
+		d.ResumedAt = new(now)
+		raw, merr := json.Marshal(d)
+		if merr != nil {
+			return false, merr
+		}
+		if err := c.o.Store.TransitionReleaseStepStatus(ctx, target.row.StepID,
+			hubstore.ReleaseStepFailed, hubstore.ReleaseStepFailed, target.row.ExternalRef, string(raw), now); err != nil {
+			return false, err
 		}
 	}
 	return c.personMove(ctx, run, repo, to, releasecontrol.EventResume, a)
@@ -345,7 +365,7 @@ func (c *ReleaseController) Cancel(ctx context.Context, runID string, a ReleaseA
 	return c.personMove(ctx, run, repo, hubstore.ReleaseRunCancelled, releasecontrol.EventCancel, a)
 }
 
-func (c *ReleaseController) personMove(ctx context.Context, run hubstore.ReleaseRun, repo hubstore.Repo, to string, ev releasecontrol.RunEvent, a ReleaseActor) (bool, error) {
+func (c *ReleaseController) checkPersonMove(ctx context.Context, run hubstore.ReleaseRun, repo hubstore.Repo, to string, ev releasecontrol.RunEvent, a ReleaseActor) (bool, error) {
 	rec, err := c.o.Store.GetReleaseOwner(ctx, repo.HubRepoID)
 	owned := err == nil && rec.OwnerRole == "admin"
 	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
@@ -357,6 +377,14 @@ func (c *ReleaseController) personMove(ctx context.Context, run hubstore.Release
 	})
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrReleaseRunState, err)
+	}
+	return d.WarnOwner, nil
+}
+
+func (c *ReleaseController) personMove(ctx context.Context, run hubstore.ReleaseRun, repo hubstore.Repo, to string, ev releasecontrol.RunEvent, a ReleaseActor) (bool, error) {
+	warn, err := c.checkPersonMove(ctx, run, repo, to, ev, a)
+	if err != nil {
+		return false, err
 	}
 	prev, read := run.State, run.UpdatedAt
 	run.State, run.UpdatedAt = to, laterThan(c.o.Now(), read)
@@ -371,7 +399,7 @@ func (c *ReleaseController) personMove(ctx context.Context, run hubstore.Release
 		c.enqueueStateWake(repo.HubRepoID, run, rolloutRepo)
 		c.attached(repo.HubRepoID, run.RunID)
 	}
-	return d.WarnOwner, nil
+	return warn, nil
 }
 
 // Unfreeze is a person undoing the freeze of a cancelled (or released) run:

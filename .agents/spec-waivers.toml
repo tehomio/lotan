@@ -221,3 +221,11 @@ reason = "meta-or-one-time-migration: a release-readiness and attended machine-c
 [[waiver]]
 spec_ref = "openspec/specs/lotan/payload/spec.md#Bundled hidden lotan-supervisor-devops plugin skill and behavioral evals"
 reason = "skill-eval: plugin skill content; verifier: mise run go:adapters:check, mise run go:skills:lint, mise run go:context:lint and lotan skill eval (.lotan/skills/lotan-supervisor-devops/evals)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Read-only review-appsec persona and bundled security skills"
+reason = "skill-eval: persona and skill content (.lotan/personas/review-appsec.md and its adapter.toml review role, .lotan/skills/lotan-appsec-audit.md, hidden .lotan/skills/lotan-supervisor-security.md); verifier: mise run go:adapters:check, mise run go:personas:lint, mise run go:skills:lint and lotan skill eval (.lotan/skills/lotan-appsec-audit/evals, .lotan/skills/lotan-supervisor-security/evals); the review-role read-only rendering itself is bound by internal/adapters render tests"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Conditional security-trigger AppSec review gate"
+reason = "skill-eval: formula and skill prose (review-gate in .beads/formulas/lotan-build.formula.toml, review-verify in .beads/formulas/lotan-build-direct.formula.toml, .lotan/skills/lotan-hygiene-review.md); verifier: lotan skill eval of the affected skills and workflows, mise run go:skills:lint and formula review; a Go test over formula prose would be a fake prose test"

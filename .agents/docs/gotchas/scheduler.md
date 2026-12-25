@@ -98,6 +98,16 @@ file must set a private `HOME` and write it there (see
 `mirrorCoreToUserCore` in `internal/cli/verify_cmd_test.go`), or the code reads
 the suite home and the test silently finds no ladder.
 
+## Pre-gate hub routes must enforce admin scope themselves
+
+`requireAuth` sends push routes (`/alerts/webhook/`, `/defects/ingest/`,
+`/security/ingest/`, and the DevOps ingest) to their own authenticator before
+`scopedAdminAdmitted` runs, so the #740 default-deny gate never sees them. A
+new pre-gate route must reuse `authenticateWebhookRoute` (or treat a
+repository-scoped admin token like a supervisor token) and check the target
+repository in its handler; admitting `RoleAdmin` wholesale lets a scoped admin
+write into a foreign repository.
+
 ## Rendered reviewer tables cannot follow the Gemini fallback
 
 `pi-subagents` resolves a `subagent` call that names a persona directly

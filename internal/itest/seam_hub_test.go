@@ -7,7 +7,7 @@ package itest_test
 // release-train gate and branch sync, the epic acceptance gate, escaped-defect
 // ingest, soak rollback and circuit breakers, the agentic release pipeline,
 // and blanket deploy authorization and its worker mirror
-// (IT-HUB-01..04, 06, 09..15, 17, 18, 20). Every
+// (IT-HUB-01..04, 06, 09..18, 20). Every
 // scenario runs the compiled lotan-server over a real SQLite hub store and
 // compiled lotan loops, stubbing only the external edges: the shared Dolt
 // tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
@@ -6971,4 +6971,423 @@ func serverOutputs(servers ...*Server) string {
 		b.WriteString(s.Output())
 	}
 	return b.String()
+}
+
+// ---- IT-HUB-16 --------------------------------------------------------------
+
+// hubPostRaw POSTs body verbatim (a scanner report need not be one JSON
+// value) with token as the bearer.
+func hubPostRaw(t testing.TB, s *Server, path, token string, body []byte) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.URL+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: hubWait}).Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("POST %s: read body: %v", path, err)
+	}
+	return resp.StatusCode, out
+}
+
+// hubSecurityFinding is the part of a GET /security/findings row a scenario
+// asserts.
+type hubSecurityFinding struct {
+	FindingID   string `json:"findingId"`
+	Kind        string `json:"kind"`
+	Source      string `json:"source"`
+	Severity    string `json:"severity"`
+	Status      string `json:"status"`
+	AdvisoryID  string `json:"advisoryId"`
+	PackageName string `json:"packageName"`
+	FilePath    string `json:"filePath"`
+	LineNumber  int    `json:"lineNumber"`
+	SecretType  string `json:"secretType"`
+	BeadID      string `json:"beadId"`
+	PRNumber    int    `json:"prNumber"`
+	RotationID  string `json:"rotationId"`
+}
+
+func hubSecurityFindings(t testing.TB, s *Server, query string) []hubSecurityFinding {
+	t.Helper()
+	var out struct {
+		Findings []hubSecurityFinding `json:"findings"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/security/findings"+query, &out)
+	return out.Findings
+}
+
+// hubSecurityRotation is the part of a GET /security/rotations row a scenario
+// asserts.
+type hubSecurityRotation struct {
+	RotationID   string `json:"rotationId"`
+	RuleName     string `json:"ruleName"`
+	TriggerKind  string `json:"triggerKind"`
+	ApprovalID   string `json:"approvalId"`
+	Status       string `json:"status"`
+	VerifyPassed *bool  `json:"verifyPassed"`
+}
+
+func hubSecurityRotations(t testing.TB, s *Server, token string) []hubSecurityRotation {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/security/rotations", token, nil)
+	var out struct {
+		Rotations []hubSecurityRotation `json:"rotations"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+		t.Fatalf("GET security/rotations = %d %s, want 200", code, body)
+	}
+	return out.Rotations
+}
+
+// doltIssuesLabelled is the Dolt double's issues carrying label.
+func doltIssuesLabelled(dolt *DoltServer, label string) []DoltIssue {
+	var out []DoltIssue
+	for _, is := range dolt.Issues() {
+		if slices.Contains(is.Labels, label) {
+			out = append(out, is)
+		}
+	}
+	return out
+}
+
+// TestITHub16SecurityIngestTriageAndRotation: a lotan-server hosting
+// [flows.security] over a loopback GitHub (no Advanced Security: its alert
+// APIs answer 404), the shared Dolt double, two per-source ingest webhooks
+// and a trusted rotation adapter. A relative adapter argv refuses to start
+// (exit 2) before the store opens. The gitleaks webhook admits only its own
+// secret (no, a wrong or another source's secret answers 401, a worker token
+// 403) and the ingest is audited; the leak, whose report carries the raw
+// secret, is stored, filed as one P0 needs-human security-secret-leak bead
+// kept off the drain list, woken urgently and published over SSE, and the
+// raw secret appears in none of the findings API, the bead, the audit trail,
+// the wakes or the server output. A govulncheck report fast-tracks the high
+// CVE that a green non-major Dependabot PR fixes (merged pinned to its head),
+// files one drained P1 security-cve bead for the high CVE with no fix PR and
+// nothing for the medium one. The leak's rotation rule is not auto_rotate, so
+// it waits on a security-rotate card: a supervisor token can neither rotate
+// nor decide it (403); an admin approval runs the adapter and its verify
+// command, is audited and leaves the rule in cooldown, so an immediate manual
+// rotation is refused 409 and recorded cooldown_blocked. A manual audit of a
+// repository with no [security_trigger] records a skipped audit.
+func TestITHub16SecurityIngestTriageAndRotation(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-16",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted SecurityFlow dual-source ingestion",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#High/Critical CVE correlation with Renovate PRs",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Zero-echo secret-leak containment",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Hybrid server-only credential rotation with approval and cooldown gates",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Periodic opt-in AppSec audits and read-only security HTTP/SSE routes",
+			"openspec/specs/lotan/configuration/spec.md#Fail-closed server security and rotation configuration",
+			"openspec/specs/lotan/testing/spec.md#Security integration journeys and sealed manifests",
+		},
+	})
+	e := NewEnv(t)
+	e.InstallShim("gh", &GhState{}) // poisoned: the hub must never run gh
+	dolt := StartDolt(t)
+	repos := forgeHubRepos(e, dolt, e.Origin)
+	// The raw secret is assembled at run time so no scanner flags this file.
+	rawSecret := "ghp_" + strings.Repeat("Qw7E", 9)
+
+	yamlSHA := strings.Repeat("e1", 20)
+	keyPath, pub := writeForgeKey(t, e.Root)
+	gh := newFakeGitHub(t, pub, []forgePR{{
+		Number: 11, Title: "chore(deps): bump github.com/example/yaml from 1.4.0 to 1.4.2", Ref: "dependabot/go_modules/github.com/example/yaml-1.4.2",
+		SHA: yamlSHA, Author: "dependabot[bot]",
+	}})
+
+	secrets := filepath.Join(e.Root, "secrets")
+	writeFile(t, filepath.Join(secrets, "gitleaks"), "itest-sec-gitleaks\n", 0o600)
+	writeFile(t, filepath.Join(secrets, "govulncheck"), "itest-sec-govulncheck\n", 0o600)
+	// The trusted adapter logs each rotation and verification.
+	rotateLog := filepath.Join(e.Root, "rotate.log")
+	rotateScript, verifyScript := filepath.Join(e.Root, "rotate"), filepath.Join(e.Root, "verify")
+	writeFile(t, rotateScript, "#!/bin/sh\nprintf 'rotate %s %s\\n' \"$LOTAN_ROTATION_RULE\" \"$LOTAN_ROTATION_TRIGGER\" >> \"$1\"\n", 0o700)
+	writeFile(t, verifyScript, "#!/bin/sh\nprintf 'verify %s\\n' \"$LOTAN_ROTATION_RULE\" >> \"$1\"\n", 0o700)
+	securityCfg := func(command string) string {
+		return fmt.Sprintf(`[flows.security]
+enabled = true
+
+[security]
+min_severity = "high"
+max_open_beads = 3
+
+[security.ingest.webhooks.gitleaks]
+format = "gitleaks"
+secret_file = %q
+
+[security.ingest.webhooks.govulncheck]
+format = "govulncheck"
+secret_file = %q
+
+[security.rotation.adapters.eso]
+command = [%q, %q]
+verify_command = [%q, %q]
+timeout = "10s"
+
+[security.rotation.rules.gh-pat]
+backend = "adapter"
+adapter = "eso"
+auto_rotate = false
+rotation_cooldown = "1h"
+secret_types = ["github-pat"]
+`, filepath.Join(secrets, "gitleaks"), filepath.Join(secrets, "govulncheck"), command, rotateLog, verifyScript, rotateLog)
+	}
+
+	// ---- fail closed: a relative adapter argv never opens the store ----
+	res := refuseServe(ctx, e, "refuse-security", strings.Replace(securityCfg("rotate"), "max_open_beads = 3\n", "max_open_beads = 3\npoll_github = false\n", 1))
+	if res.Code != 2 || !strings.Contains(res.Stderr, "security.rotation.adapters.eso") {
+		t.Errorf("serve with a relative rotation adapter argv: exit %d, stderr %q; want exit 2 naming the adapter", res.Code, res.Stderr)
+	}
+	if _, err := os.Stat(filepath.Join(e.Root, "refuse-security", "hub.sqlite")); err == nil {
+		t.Error("the refused hub opened its store")
+	}
+
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL)+securityCfg(rotateScript), 0o600)
+	s := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+	sup := connectHubSupervisor(t, s, "sup-security")
+	sse := watchHubSSE(t, s)
+	workerToken := mintWorkerToken(t, s, "itest-worker", hubRepoName)
+	supToken := mintToken(t, s, "itest-sup", "supervisor", hubRepoName)
+
+	// ---- the gitleaks webhook: per-source auth, then the leak ----
+	gitleaksPath := "/api/v1/security/ingest/gitleaks?hub_repo_id=" + url.QueryEscape(hubRepoName)
+	leakReport, err := json.Marshal([]map[string]any{{
+		"Description": "GitHub Personal Access Token", "RuleID": "github-pat", "File": "deploy/app.env", "StartLine": 3,
+		"Commit": strings.Repeat("c0", 20), "Secret": rawSecret, "Match": "TOKEN=" + rawSecret, "Message": "add " + rawSecret,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, token string
+		want        int
+	}{
+		{"no token", "", http.StatusUnauthorized},
+		{"a wrong secret", "itest-sec-nope", http.StatusUnauthorized},
+		{"another source's secret", "itest-sec-govulncheck", http.StatusUnauthorized},
+		{"a worker token", workerToken, http.StatusForbidden},
+	} {
+		if code, out := hubPostRaw(t, s, gitleaksPath, c.token, leakReport); code != c.want {
+			t.Errorf("gitleaks ingest with %s = %d %s, want %d", c.name, code, out, c.want)
+		}
+	}
+	code, out := hubPostRaw(t, s, gitleaksPath, "itest-sec-gitleaks", leakReport)
+	var ingested struct {
+		Stored     int      `json:"stored"`
+		FindingIDs []string `json:"findingIds"`
+	}
+	if code != http.StatusOK || json.Unmarshal(out, &ingested) != nil || ingested.Stored != 1 {
+		t.Fatalf("gitleaks ingest with its own secret = %d %s, want 200 storing one finding", code, out)
+	}
+	if rows := hubAuditRows(t, s, "security.ingest"); countPrefix(rows, "ok:") != 1 || countPrefix(rows, "denied:") == 0 {
+		t.Errorf("security.ingest audit rows %v, want one ok row and the refusals", rows)
+	}
+	leaks := hubSecurityFindings(t, s, "?kind=secret_leak")
+	if len(leaks) != 1 {
+		t.Fatalf("secret_leak findings %+v, want the one ingested", leaks)
+	}
+	leak := leaks[0]
+	leakBeads := doltIssuesLabelled(dolt, "security-secret-leak")
+	if len(leakBeads) != 1 {
+		t.Fatalf("security-secret-leak beads %+v, want one", leakBeads)
+	}
+	lb := leakBeads[0]
+	if lb.Priority != 0 || !slices.Contains(lb.Labels, "needs-human") || !strings.Contains(lb.Description, "deploy/app.env:3") {
+		t.Errorf("the leak bead %+v, want P0 needs-human naming deploy/app.env:3", lb)
+	}
+	if leak.Source != "gitleaks" || leak.Severity != "critical" || leak.SecretType != "github-pat" || leak.BeadID != lb.ID || leak.RotationID == "" {
+		t.Errorf("the leak finding %+v, want a critical github-pat leak from gitleaks linked to bead %s and a rotation", leak, lb.ID)
+	}
+	if hubDrainEntry(t, s, lb.ID) != nil {
+		t.Errorf("the needs-human leak bead %s was admitted to the drain list", lb.ID)
+	}
+	leakWake := sup.waitKind(t, "security", "security-secret-leak")
+	if f := wakeFacts(t, leakWake); f["urgent"] != true || f["bead"] != lb.ID || f["file_path"] != "deploy/app.env" || fmt.Sprint(f["at_risk"]) != "[security]" {
+		t.Errorf("the leak wake facts %v, want an urgent wake with security at risk (sev1) naming bead %s and deploy/app.env", f, lb.ID)
+	}
+	sup.waitKind(t, "security", "security-rotate-approval")
+	WaitFor(t, hubWait, "the security SSE event", func() bool { return sse("security") })
+
+	// ---- govulncheck: fast-track, P1 bead, medium stored ----
+	vuln := func(id, alias, module, version, fixed, function string) string {
+		osv, _ := json.Marshal(map[string]any{"osv": map[string]any{"id": id, "aliases": []string{alias}, "summary": module + " is vulnerable"}})
+		frame := map[string]any{"module": module, "version": version}
+		if function != "" {
+			frame["package"], frame["function"] = module, function
+		}
+		finding, _ := json.Marshal(map[string]any{"finding": map[string]any{"osv": id, "fixed_version": fixed, "trace": []any{frame}}})
+		return string(osv) + "\n" + string(finding) + "\n"
+	}
+	stream := vuln("GO-2026-0101", "CVE-2026-2101", "github.com/example/yaml", "v1.4.0", "v1.4.2", "Unmarshal") +
+		vuln("GO-2026-0102", "CVE-2026-2102", "github.com/example/jwt", "v2.0.0", "v2.0.5", "Parse") +
+		vuln("GO-2026-0103", "CVE-2026-2103", "github.com/example/color", "v1.0.0", "v1.0.1", "")
+	vulnPath := "/api/v1/security/ingest/govulncheck?hub_repo_id=" + url.QueryEscape(hubRepoName)
+	if code, out := hubPostRaw(t, s, vulnPath, "itest-sec-govulncheck", []byte(stream)); code != http.StatusOK {
+		t.Fatalf("govulncheck ingest = %d %s, want 200", code, out)
+	}
+	byPkg := map[string]hubSecurityFinding{}
+	for _, f := range hubSecurityFindings(t, s, "?kind=cve") {
+		byPkg[f.PackageName] = f
+	}
+	yaml, jwt, color := byPkg["github.com/example/yaml"], byPkg["github.com/example/jwt"], byPkg["github.com/example/color"]
+	if yaml.Severity != "high" || yaml.Status != "pr_linked" || yaml.PRNumber != 11 || yaml.BeadID != "" {
+		t.Errorf("the yaml CVE %+v, want high and pr_linked to #11 with no bead", yaml)
+	}
+	calls, _, merges := gh.snapshot()
+	if len(merges) != 1 || merges[0]["number"] != "11" || merges[0]["sha"] != yamlSHA {
+		t.Errorf("REST merges %v, want only the fix PR #11 pinned to %s", merges, yamlSHA)
+	}
+	// Each triage polled the GitHub alert APIs, which answer 404 without
+	// Advanced Security; the poll skipped them and triage went on.
+	for _, api := range []string{"/dependabot/alerts", "/secret-scanning/alerts"} {
+		if !slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, api) }) {
+			t.Errorf("GitHub calls %v, want a poll of %s", calls, api)
+		}
+	}
+	cveBeads := doltIssuesLabelled(dolt, "security-cve")
+	if len(cveBeads) != 1 || jwt.Severity != "high" || jwt.BeadID != cveBeads[0].ID || cveBeads[0].Priority != 1 || slices.Contains(cveBeads[0].Labels, "needs-human") {
+		t.Fatalf("the jwt CVE %+v and security-cve beads %+v, want one P1 bead for it", jwt, cveBeads)
+	}
+	if hubDrainEntry(t, s, cveBeads[0].ID) == nil {
+		t.Errorf("the security-cve bead %s was not admitted to the drain list", cveBeads[0].ID)
+	}
+	if color.Severity != "medium" || color.Status != "open" || color.BeadID != "" {
+		t.Errorf("the color CVE %+v, want a medium finding stored open with no bead", color)
+	}
+
+	// ---- rotation: approval-gated, admin only, then cooldown ----
+	code, out = hubCall(t, s, http.MethodGet, "/api/v1/approvals?kind=security-rotate", s.Token, nil)
+	var cards struct {
+		Approvals []struct {
+			ApprovalID string `json:"approvalId"`
+			TargetRef  string `json:"targetRef"`
+			Status     string `json:"status"`
+		} `json:"approvals"`
+	}
+	if code != http.StatusOK || json.Unmarshal(out, &cards) != nil || len(cards.Approvals) != 1 {
+		t.Fatalf("security-rotate cards = %d %s, want one", code, out)
+	}
+	card := cards.Approvals[0]
+	if card.TargetRef != "gh-pat" || card.Status != "pending" {
+		t.Fatalf("the security-rotate card %+v, want a pending card for gh-pat", card)
+	}
+	rotate := map[string]any{"rule": "gh-pat"}
+	if code, out := hubCall(t, s, http.MethodPost, hubRepoPath+"/security/rotate", supToken, rotate); code != http.StatusForbidden {
+		t.Errorf("a supervisor's manual rotation = %d %s, want 403", code, out)
+	}
+	if code, out := hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+card.ApprovalID+"/decide", supToken, map[string]string{"decision": "approve"}); code != http.StatusForbidden {
+		t.Errorf("a supervisor's approval of the security-rotate card = %d %s, want 403", code, out)
+	}
+	if _, err := os.Stat(rotateLog); err == nil {
+		t.Fatal("the adapter ran before an admin approved")
+	}
+	if rots := hubSecurityRotations(t, s, supToken); len(rots) != 1 || rots[0].Status != "pending_approval" || rots[0].ApprovalID != card.ApprovalID || rots[0].RotationID != leak.RotationID {
+		t.Errorf("rotations read by the supervisor %+v, want the leak's pending_approval rotation", rots)
+	}
+	if code, out := hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+card.ApprovalID+"/decide", s.Token, map[string]string{"decision": "approve", "note": "rotate it"}); code != http.StatusOK {
+		t.Fatalf("the admin approval = %d %s, want 200", code, out)
+	}
+	logBody, err := os.ReadFile(rotateLog)
+	if err != nil || string(logBody) != "rotate gh-pat secret_leak\nverify gh-pat\n" {
+		t.Errorf("the adapter log %q (%v), want one rotation of gh-pat for the leak and its verification", logBody, err)
+	}
+	if rots := hubSecurityRotations(t, s, s.Token); len(rots) != 1 || rots[0].Status != "succeeded" || rots[0].VerifyPassed == nil || !*rots[0].VerifyPassed {
+		t.Errorf("rotations after the approval %+v, want the one rotation succeeded and verified", rots)
+	}
+	if rows := hubAuditRows(t, s, "approval.decide"); !slices.Equal(rows, []string{"ok:rotate it"}) {
+		t.Errorf("approval.decide audit rows %v, want only the admin's approval", rows)
+	}
+	if rows := hubAuditRows(t, s, "api.request"); countPrefix(rows, "denied:") < 2 {
+		t.Errorf("api.request audit rows %v, want the supervisor's two refusals", rows)
+	}
+	if code, out := hubCall(t, s, http.MethodPost, hubRepoPath+"/security/rotate", s.Token, rotate); code != http.StatusConflict || !strings.Contains(string(out), "rotation-cooldown") {
+		t.Errorf("an immediate manual rotation = %d %s, want 409 rotation-cooldown", code, out)
+	}
+	if rows := hubAuditRows(t, s, "security.rotate"); countPrefix(rows, "ok:") != 1 || countPrefix(rows, "denied:") != 1 {
+		t.Errorf("security.rotate audit rows %v, want the approved rotation and the cooldown refusal", rows)
+	}
+	statuses := map[string]int{}
+	for _, r := range hubSecurityRotations(t, s, s.Token) {
+		statuses[r.Status]++
+	}
+	if statuses["succeeded"] != 1 || statuses["cooldown_blocked"] != 1 {
+		t.Errorf("rotation statuses %v, want one succeeded and one cooldown_blocked", statuses)
+	}
+	if logBody, _ := os.ReadFile(rotateLog); strings.Count(string(logBody), "rotate ") != 1 {
+		t.Errorf("the adapter log %q, want exactly one rotation", logBody)
+	}
+
+	// ---- the read API and a manual audit ----
+	var summary struct {
+		OpenTotal  int            `json:"openTotal"`
+		BySeverity map[string]int `json:"bySeverity"`
+		ByKind     map[string]int `json:"byKind"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/security/summary", &summary)
+	if summary.ByKind["cve"] != 3 || summary.BySeverity["medium"] != 1 {
+		t.Errorf("security summary %+v, want 3 active CVEs, one of them medium", summary)
+	}
+	code, out = hubCall(t, s, http.MethodGet, hubRepoPath+"/security/findings/"+url.PathEscape(leak.FindingID), supToken, nil)
+	if code != http.StatusOK || !strings.Contains(string(out), "deploy/app.env") {
+		t.Errorf("GET the leak finding as the supervisor = %d %s, want 200", code, out)
+	}
+	code, out = hubCall(t, s, http.MethodPost, hubRepoPath+"/security/audit", supToken, nil)
+	var audit struct {
+		Status      string `json:"status"`
+		TriggerKind string `json:"triggerKind"`
+		BeadID      string `json:"beadId"`
+	}
+	if code != http.StatusOK || json.Unmarshal(out, &audit) != nil || audit.Status != "skipped" || audit.TriggerKind != "manual" || audit.BeadID != "" {
+		t.Errorf("a manual audit without [security_trigger] = %d %s, want 200 recording a skipped audit and no bead", code, out)
+	}
+	if n := len(doltIssuesLabelled(dolt, "security-audit")); n != 0 {
+		t.Errorf("the skipped audit filed %d security-audit beads, want none", n)
+	}
+
+	// ---- zero echo, everywhere ----
+	_, auditAll := hubCall(t, s, http.MethodGet, "/api/v1/audit", s.Token, nil)
+	_, findingsAll := hubCall(t, s, http.MethodGet, hubRepoPath+"/security/findings", s.Token, nil)
+	_, leakDetail := hubCall(t, s, http.MethodGet, hubRepoPath+"/security/findings/"+url.PathEscape(leak.FindingID), s.Token, nil)
+	haystacks := map[string]string{"the audit trail": string(auditAll), "the findings API": string(findingsAll), "the leak detail": string(leakDetail), "the server output": s.Output()}
+	for _, is := range dolt.Issues() {
+		haystacks["bead "+is.ID] = is.Title + "\n" + is.Description + "\n" + strings.Join(is.Labels, ",")
+	}
+	for _, w := range sup.snapshot() {
+		haystacks["wake "+w.GetKind()] = w.GetDetailsJson()
+	}
+	for where, text := range haystacks {
+		if strings.Contains(text, rawSecret) {
+			t.Errorf("%s holds the raw secret", where)
+		}
+	}
+	if strings.Contains(s.Output(), "itest-sec-") {
+		t.Errorf("lotan-server output leaked an ingest secret:\n%s", s.Output())
+	}
+	var ranGh GhState
+	e.ReadShimState("gh", &ranGh)
+	if len(ranGh.Calls) != 0 {
+		t.Errorf("lotan-server ran gh %d times: %v", len(ranGh.Calls), ranGh.Calls)
+	}
 }

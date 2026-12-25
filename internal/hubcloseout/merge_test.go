@@ -146,7 +146,7 @@ func TestCheckMergePlanAuthorityAndRunHold(t *testing.T) {
 	plan := func() *releasetrain.PlanAuthorization {
 		return &releasetrain.PlanAuthorization{
 			PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:aa", CurrentDigest: "sha256:aa",
-			PRs: []int{510}, FixPRs: []int{600}, ReleaseStep: true,
+			PRs: []int{510}, FixPRs: []int{600}, FixPRHeads: map[int]string{600: sha}, ReleaseStep: true,
 		}
 	}
 	planned := MergeRequest{Number: 510, Title: "feat: planned", HeadSHA: sha, Mode: releasetrain.ModePatchOnly, ChecksState: "SUCCESS", Plan: plan()}
@@ -163,6 +163,10 @@ func TestCheckMergePlanAuthorityAndRunHold(t *testing.T) {
 		{"a planned PR with pending checks waits", with(planned, func(r *MergeRequest) { r.ChecksState = "PENDING" }), releasetrain.ReasonPlanChecksNotGreen},
 		{"a planned item does not pass the run's hold", with(planned, runHold), "release_hold"},
 		{"the run's fix PR passes its own run's hold", with(planned, func(r *MergeRequest) { runHold(r); r.Number, r.Title = 600, "fix: soak regression" }), ""},
+		{"the run's fix PR at an unchecked head is refused", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HeadSHA = 600, "fix: soak regression", "fedcba9876543210fedcba9876543210fedcba98"
+		}), releasetrain.ReasonFixHeadUnchecked},
 		{"the run's release PR passes its own run's hold", with(planned, func(r *MergeRequest) {
 			runHold(r)
 			r.Number, r.Title, r.HeadRef = 3, "chore(main): release 0.17.0", rpRef

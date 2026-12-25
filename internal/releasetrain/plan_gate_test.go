@@ -90,7 +90,7 @@ func TestCheckPlanAuthorization(t *testing.T) {
 	plan := func(f func(a *PlanAuthorization)) *PlanAuthorization {
 		a := &PlanAuthorization{
 			PlanID: "plan-1", RunID: "run-1", Approved: true, ApprovedDigest: "sha256:aa", CurrentDigest: "sha256:aa",
-			PRs: []int{510}, Epics: []string{"lotan-lgw5"}, FixPRs: []int{600}, ReleaseStep: true,
+			PRs: []int{510}, Epics: []string{"lotan-lgw5"}, FixPRs: []int{600}, FixPRHeads: map[int]string{600: head}, ReleaseStep: true,
 		}
 		if f != nil {
 			f(a)
@@ -111,6 +111,8 @@ func TestCheckPlanAuthorization(t *testing.T) {
 		{"a planned capability PR is authorized", plan(nil), feat, PlanRoleItem, ""},
 		{"a planned epic is authorized", plan(nil), with(feat, func(p *PlanPR) { p.Number, p.HeadRef = 9, "epic/lotan-lgw5" }), PlanRoleItem, ""},
 		{"a run's fix PR is covered", plan(nil), with(feat, func(p *PlanPR) { p.Number, p.Class = 600, ClassPatchSafe }), PlanRoleFix, ""},
+		{"a fix PR without a checked head refuses", plan(func(a *PlanAuthorization) { a.FixPRHeads = nil }), with(feat, func(p *PlanPR) { p.Number, p.Class = 600, ClassPatchSafe }), PlanRoleFix, ReasonFixHeadUnchecked},
+		{"a fix PR whose head moved since check refuses", plan(nil), with(feat, func(p *PlanPR) { p.Number, p.Class, p.HeadSHA = 600, ClassPatchSafe, moved }), PlanRoleFix, ReasonFixHeadUnchecked},
 		{"the run's minor release PR is authorized", plan(nil), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.Class = 3, rpRef, ClassReleaseMinor }), PlanRoleRelease, ""},
 		{"a major release still needs its card", plan(nil), with(feat, func(p *PlanPR) { p.Number, p.HeadRef, p.Class = 3, rpRef, ClassReleaseMajor }), PlanRoleRelease, ReasonMajorReleaseNeedsHuman},
 		{"a release PR before the release step is not the run's", plan(func(a *PlanAuthorization) { a.ReleaseStep = false }), with(feat, func(p *PlanPR) { p.HeadRef, p.Class = rpRef, ClassReleaseMinor }), PlanRoleNone, ""},

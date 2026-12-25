@@ -58,6 +58,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 	defectsEnabled, defectsActive := plain(func(s Supervisor) bool { return s.Defects.Enabled })
 	hygieneEnabled, hygieneActive := plain(func(s Supervisor) bool { return s.HostHygiene.Enabled })
 	releaseEnabled, releaseActive := plain(func(s Supervisor) bool { return s.SelfRelease.Enabled })
+	securityEnabled, securityActive := plain(func(s Supervisor) bool { return s.Security.Enabled })
 	unblockEnabled, unblockActive := plain(func(s Supervisor) bool { return s.Unblock.Enabled })
 	vaultEnabled, vaultActive := plain(func(s Supervisor) bool { return s.Vault.Enabled })
 	return []SupervisorPluginDescriptor{
@@ -72,6 +73,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 		builtin("renovate", "renovate", SupervisorRenovateStatePath,
 			func(s Supervisor) bool { return s.Renovate.Enabled },
 			func(s Supervisor) bool { return s.Renovate.Enabled && len(s.Renovate.Authors) > 0 }),
+		builtin("security", "security", nil, securityEnabled, securityActive),
 		builtin("self_release", "self-release", nil, releaseEnabled, releaseActive),
 		builtin("unblock", "unblock", nil, unblockEnabled, unblockActive),
 		builtin("vault", "vault", nil, vaultEnabled, vaultActive),

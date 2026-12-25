@@ -1239,6 +1239,9 @@ func (m *ReleasePipelineManager) recordControlledSoak(ctx context.Context, repo 
 	if err != nil {
 		return err
 	}
+	if healthy && (p.State == hubstore.ReleasePlanFrozen || p.State == hubstore.ReleasePlanCancelled) {
+		return fmt.Errorf("release plan %s is %s", p.PlanID, p.State)
+	}
 	promo, ok := r.ring1(planID)
 	switch {
 	case healthy && ok:
@@ -1475,15 +1478,20 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 }
 
 // holdTrain sets release_hold and patch-only with reason on the repository's
-// release train.
+// release train. While either hold is already set, updated_by stays the
+// existing hold's author so a person's hold never reads as the hub's.
 func (r *plRun) holdTrain(reason string) {
 	rt, err := releaseTrain(r.ctx, r.m.Store, r.repo.HubRepoID)
 	if err != nil {
 		r.fail("reading the release train: %w", err)
 		return
 	}
+	prevDeployHold, prevReleaseHold := rt.DeployHold, rt.ReleaseHold
 	rt.ReleaseHold, rt.Mode = true, hubstore.ModePatchOnly
-	rt.HoldReason, rt.UpdatedBy, rt.UpdatedAt = supervisorflows.Scrub(reason, 1024), r.m.actor(), r.now
+	rt.HoldReason, rt.UpdatedAt = supervisorflows.Scrub(reason, 1024), r.now
+	if !prevDeployHold && !prevReleaseHold {
+		rt.UpdatedBy = r.m.actor()
+	}
 	if err := r.m.Store.UpsertReleaseTrain(r.ctx, rt); err != nil {
 		r.fail("setting release_hold: %w", err)
 		return

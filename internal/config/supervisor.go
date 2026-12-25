@@ -1,8 +1,9 @@
 // The [supervisor] table: the local-only supervisor-pane launch keys
 // (command, cwd, multiplexer, session, pane_name, id), the managed
 // [supervisor.runtime], [supervisor.unblock], [supervisor.devops] in
-// supervisor_devops.go, the nine other built-in plugins in
-// supervisor_plugins.go, and custom [supervisor.plugins.<name>] entries. All
+// supervisor_devops.go, [supervisor.security] in supervisor_security.go, the
+// other built-in plugins in supervisor_plugins.go, and custom
+// [supervisor.plugins.<name>] entries. All
 // are LOCAL-ONLY (absent from committableKeys, so a committed layer is refused
 // before decode): the launch command runs on the operator's machine, an alert
 // source names an MCP server, command or endpoint there, and every other
@@ -66,6 +67,7 @@ type Supervisor struct {
 	HostHygiene SupervisorHostHygiene             `toml:"host_hygiene"`
 	DevOps      SupervisorDevOps                  `toml:"devops"`
 	Defects     SupervisorDefects                 `toml:"defects"`
+	Security    SupervisorSecurity                `toml:"security"`
 	Plugins     map[string]SupervisorCustomPlugin `toml:"plugins"`
 }
 
@@ -321,6 +323,7 @@ func DefaultSupervisor() Supervisor {
 		HostHygiene: DefaultSupervisorHostHygiene(),
 		DevOps:      DefaultSupervisorDevOps(),
 		Defects:     DefaultSupervisorDefects(),
+		Security:    DefaultSupervisorSecurity(),
 		Plugins:     map[string]SupervisorCustomPlugin{},
 	}
 }
@@ -717,6 +720,7 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 		{"vault", &dst.Vault},
 		{"host_hygiene", &dst.HostHygiene},
 		{"defects", &dst.Defects},
+		{"security", &dst.Security},
 		{"runtime", &dst.Runtime},
 		{"devops", &dst.DevOps},
 	} {
@@ -923,6 +927,9 @@ func validateSupervisor(section Supervisor) error {
 		return err
 	}
 	if err := validateSupervisorDefects(section.Defects); err != nil {
+		return err
+	}
+	if err := validateSupervisorSecurity(section.Security); err != nil {
 		return err
 	}
 	return validateSupervisorPlugins(section.Plugins)

@@ -29,7 +29,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
-// supervisorFlowKit is the six deterministic flows (design
+// supervisorFlowKit is the seven deterministic flows (design
 // deterministic-supervisor-flows §5) registered for one supervisor process,
 // with the template environment every flow run starts from. `supervisor run`
 // hands Registry and Env to the runner; `supervisor self-release run` runs
@@ -86,7 +86,7 @@ func newSupervisorFlowKit(cfg config.Config, home string, server config.Server, 
 }
 
 // newSupervisorFlowKitWithStore registers closeout, renovate, unblock,
-// self_release, alerts, chores, deploy and defects with their production adapters, plus one
+// self_release, alerts, chores, deploy, defects and security with their production adapters, plus one
 // CustomPluginFlow per custom plugin that has a command. targets names the
 // repositories the flows act on and hub (nil when [server] is not enabled) is
 // the Hub's HTTP API for the remote ones. One ApprovalStore over store backs
@@ -136,6 +136,14 @@ func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config
 			Origins: defectBeads,
 			Reverts: gitDefectReverts{run: process.Default},
 			Targets: defectsTargets(targets, &defectsStores{}),
+		},
+		// Standalone security has no approvals surface and no rotator:
+		// rotation executes only on lotan-server, so gated PRs and leaks
+		// surface as wakes and needs-human beads.
+		&supervisorflows.SecurityFlow{
+			Beads:   &bdSecurityBeads{},
+			Mirror:  gitSecurityMirror{},
+			Targets: securityTargets(targets, &securityStores{}, logf),
 		},
 	}
 	names := make([]string, 0, len(cfg.Supervisor.Plugins))
@@ -193,6 +201,188 @@ func renovateTargets(targets targetResolver) func(context.Context) ([]supervisor
 		}
 		return out, nil
 	}
+}
+
+// securityTargets lists, each tick, the local repositories whose layered
+// [supervisor.security] is enabled, each with its own guardrails, forge,
+// standalone security store and loop to admit a CVE bead on. A repository
+// whose store cannot open is skipped with a log line, not the whole tick.
+func securityTargets(targets targetResolver, stores *securityStores, logf func(string, ...any)) func(context.Context) ([]supervisorflows.SecurityTarget, error) {
+	return func(ctx context.Context) ([]supervisorflows.SecurityTarget, error) {
+		resolved, err := targets.Resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var out []supervisorflows.SecurityTarget
+		for _, t := range resolved {
+			if !t.Local || !t.Config.Supervisor.Security.Enabled {
+				continue
+			}
+			st, repoID, err := stores.open(ctx, t.RepoRoot)
+			if err != nil {
+				if logf != nil {
+					logf("security: %s: opening the security store: %v", t.RepoRoot, err)
+				}
+				continue
+			}
+			out = append(out, supervisorflows.SecurityTarget{
+				RepoRoot:   t.RepoRoot,
+				HubRepoID:  repoID,
+				Security:   t.Config.Supervisor.Security,
+				Guardrails: t.Config.Guardrails,
+				Forge:      supervisorforge.NewGH(t.Config.Forge, nil),
+				Store:      st,
+				ClientID:   unblockClientID(t),
+			})
+		}
+		return out, nil
+	}
+}
+
+// securityStoreName is the standalone security store's file under a
+// repository's home directory: ~/.lotan/repos/<key>/security.sqlite.
+const securityStoreName = "security.sqlite"
+
+// standaloneSecurityStore is where repoRoot's standalone security store lives
+// and the hub_repo_id its rows carry: the layout's RepoKey, stable across
+// every linked worktree of the repository.
+func standaloneSecurityStore(repoRoot string) (path, repoID string, err error) {
+	layout, err := config.ResolveLayout(repoRoot)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.Join(layout.RepoDir, securityStoreName), layout.RepoKey, nil
+}
+
+// securityStores opens each repository's standalone security store once and
+// keeps it for the life of the supervisor process.
+type securityStores struct {
+	mu     sync.Mutex
+	stores map[string]hubstore.SecurityStore
+}
+
+func (s *securityStores) open(ctx context.Context, repoRoot string) (hubstore.SecurityStore, string, error) {
+	path, repoID, err := standaloneSecurityStore(repoRoot)
+	if err != nil {
+		return nil, "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, ok := s.stores[path]; ok {
+		return st, repoID, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, "", err
+	}
+	st, err := hubstore.OpenSecuritySQLite(ctx, path)
+	if err != nil {
+		return nil, "", err
+	}
+	if s.stores == nil {
+		s.stores = map[string]hubstore.SecurityStore{}
+	}
+	s.stores[path] = st
+	return st, repoID, nil
+}
+
+// bdSecurityBeads is the supervisorflows.SecurityBeads over the repositories'
+// bd trackers: it lists the unfinished beads carrying a security label and
+// files new ones with `bd create --json`.
+type bdSecurityBeads struct{ bdFixBeads }
+
+var _ supervisorflows.SecurityBeads = (*bdSecurityBeads)(nil)
+
+// OpenSecurityBeads implements supervisorflows.SecurityBeads.
+func (b *bdSecurityBeads) OpenSecurityBeads(_ context.Context, repoRoot string) ([]supervisorflows.SecurityBead, error) {
+	cli, _, err := b.client(repoRoot)
+	if err != nil {
+		return nil, fmt.Errorf("security beads: %w", err)
+	}
+	records, err := cli.Unfinished()
+	if err != nil {
+		return nil, fmt.Errorf("security beads: %w", err)
+	}
+	out := []supervisorflows.SecurityBead{}
+	for _, r := range records {
+		if slices.ContainsFunc(r.Labels, func(l string) bool {
+			return l == supervisorflows.SecurityCVELabel || l == supervisorflows.SecuritySecretLeakLabel || l == supervisorflows.SecurityAuditLabel
+		}) {
+			out = append(out, supervisorflows.SecurityBead{ID: r.ID, Title: r.Title, Labels: slices.Clone(r.Labels)})
+		}
+	}
+	return out, nil
+}
+
+// FileSecurityBead implements supervisorflows.SecurityBeads.
+func (b *bdSecurityBeads) FileSecurityBead(ctx context.Context, repoRoot string, spec supervisorflows.FixBeadSpec) (string, error) {
+	return b.FileFixBead(ctx, repoRoot, spec)
+}
+
+// securityGitTimeout bounds each git plumbing call of the audit mirror.
+const securityGitTimeout = 30 * time.Second
+
+// gitSecurityMirror is the standalone supervisorflows.SecurityMirror: git
+// plumbing (rev-parse, ls-tree, show) over the checkout's object store at the
+// default branch head (origin/HEAD, else HEAD). It never checks anything out
+// and runs no hook.
+type gitSecurityMirror struct{ run process.Runner }
+
+func (g gitSecurityMirror) git(repoRoot string, args ...string) (string, error) {
+	run := g.run
+	if run == nil {
+		run = process.Default
+	}
+	res, err := run.Run(append([]string{"git", "-C", repoRoot}, args...), process.Options{Cwd: repoRoot, Timeout: securityGitTimeout, Env: config.GitEnv()})
+	if err != nil {
+		return "", fmt.Errorf("git %s failed", args[0])
+	}
+	return res.Stdout, nil
+}
+
+func (g gitSecurityMirror) head(repoRoot string) (string, error) {
+	for _, ref := range []string{"origin/HEAD", "HEAD"} {
+		if out, err := g.git(repoRoot, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
+			if sha := strings.TrimSpace(out); sha != "" {
+				return sha, nil
+			}
+		}
+	}
+	return "", errors.New("no default branch head")
+}
+
+// ReadHeadFile implements supervisorflows.SecurityMirror.
+func (g gitSecurityMirror) ReadHeadFile(_ context.Context, repoRoot, rel string) ([]byte, string, error) {
+	head, err := g.head(repoRoot)
+	if err != nil {
+		return nil, "", err
+	}
+	listed, err := g.git(repoRoot, "ls-tree", "--name-only", head, "--", rel)
+	if err != nil {
+		return nil, head, err
+	}
+	if strings.TrimSpace(listed) != rel {
+		return nil, head, fmt.Errorf("%s: %w", rel, os.ErrNotExist)
+	}
+	out, err := g.git(repoRoot, "show", head+":"+rel)
+	if err != nil {
+		return nil, head, err
+	}
+	return []byte(out), head, nil
+}
+
+// ListHeadFiles implements supervisorflows.SecurityMirror.
+func (g gitSecurityMirror) ListHeadFiles(_ context.Context, repoRoot, head string) ([]string, error) {
+	out, err := g.git(repoRoot, "ls-tree", "-r", "-z", "--name-only", head)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
 }
 
 // choreRepos names the local repositories whose human chores the chores flow

@@ -733,6 +733,23 @@ export class HubMock {
     }
     const ro = /^\/api\/v1\/repos\/([^/]+)\/release-owner$/.exec(req.path);
     if (ro) return json(200, releaseOwner({ hubRepoId: decodeURIComponent(ro[1]) }));
+    const secSummary = /^\/api\/v1\/repos\/([^/]+)\/security\/summary$/.exec(req.path);
+    if (secSummary) {
+      return json(200, {
+        hubRepoId: decodeURIComponent(secSummary[1]),
+        openTotal: 0,
+        openSecretLeaks: 0,
+        bySeverity: {},
+        byKind: {},
+        byStatus: {},
+        pendingRotations: 0,
+        audits: [],
+      });
+    }
+    const secFindings = /^\/api\/v1\/repos\/([^/]+)\/security\/findings$/.exec(req.path);
+    if (secFindings) return json(200, { hubRepoId: decodeURIComponent(secFindings[1]), findings: [] });
+    const secRotations = /^\/api\/v1\/repos\/([^/]+)\/security\/rotations$/.exec(req.path);
+    if (secRotations) return json(200, { hubRepoId: decodeURIComponent(secRotations[1]), rotations: [] });
     switch (req.path) {
       case "/api/v1/hub":
         return json(200, this.hub);

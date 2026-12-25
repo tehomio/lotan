@@ -49,7 +49,8 @@ const (
 // operatorApprovableKinds are the approval card kinds an operator may
 // approve. It is an allowlist: every other kind, including one the hub does
 // not know, needs the admin role and, for an OIDC admin, a recent sign-in.
-// Every kind the hub and its supervisors create today deploys, merges,
+// Every kind the hub and its supervisors create today deploys, merges
+// (including security-cve-merge), rotates a credential (security-rotate),
 // promotes, releases (self_release) or opens the capability window, so the
 // list is empty; add a kind only when approving it changes nothing that
 // rejecting it would not.
